@@ -1,6 +1,8 @@
 """Ranked league tiers (the 2025+ ranked system).
 
-The API reports a player's ranked league as ``leagueTier`` (e.g. "Legend I", "Electro League 32").
+The API reports a player's ranked league as ``leagueTier`` (e.g. "Legend League I", "Electro League
+32"). The top three tiers were "Legend III/II/I" until the Town Hall 19 update (Nov 2026) renamed them
+"Legend League III/II/I"; both names are accepted, since stored data still has the old ones.
 The legacy ``league`` field now reads "Unranked" for everyone, and coc.py 4.0 doesn't expose
 ``leagueTier`` yet, so we read it from the raw API payload (the client runs with
 ``raw_attribute=True``).
@@ -39,12 +41,28 @@ LEAGUE_TIERS: tuple[str, ...] = (
     "Titan League 25", "Titan League 26", "Titan League 27",
     "Dragon League 28", "Dragon League 29", "Dragon League 30",
     "Electro League 31", "Electro League 32", "Electro League 33",
-    "Legend III", "Legend II", "Legend I",
+    "Legend League III", "Legend League II", "Legend League I",
 )  # fmt: skip
-_TIER_INDEX = {name.lower(): i for i, name in enumerate(LEAGUE_TIERS)}
-_TIER_INDEX["legend league"] = len(LEAGUE_TIERS) - 1  # legacy name
+_LEGEND_RENAMED = re.compile(r"legend league (i{1,3})")
 
-LEGEND_ONE = "Legend I"
+
+def _key(name: str) -> str:
+    """Lookup key for a tier name: lowercase, with "Legend League I" and the pre-Nov 2026 "Legend I"
+    sharing one key ("legend i"). The old single "Legend League" (no number) stays as it is."""
+    key = " ".join(name.lower().split())
+    return _LEGEND_RENAMED.sub(r"legend \1", key) if _LEGEND_RENAMED.fullmatch(key) else key
+
+
+def _index(names: Sequence[str]) -> dict[str, int]:
+    index = {_key(n): i for i, n in enumerate(names)}
+    index.setdefault("legend league", len(names) - 1)  # the pre-ranked name of the top league
+    return index
+
+
+_TIER_INDEX = _index(LEAGUE_TIERS)
+tier_key = _key  # for matching a stored tier name against a live one
+
+LEGEND_ONE = "Legend League I"
 MIN_TRACKED_TIER = _TIER_INDEX["dragon league 28"]
 DAILY_ATTACK_CAP = {"legend i": 8}
 WEEKLY_ATTACK_CAP = {"legend ii": 30, "legend iii": 24}
@@ -53,7 +71,7 @@ WEEKLY_CAP_BANDS = ((6, 6), (12, 8), (18, 10), (27, 12), (30, 14), (33, 18))
 
 
 def tier_number(name: str | None) -> int | None:
-    return _TIER_INDEX.get(name.lower()) if name else None
+    return _TIER_INDEX.get(_key(name)) if name else None
 
 
 def is_tracked_ranked(name: str | None) -> bool:
@@ -67,7 +85,7 @@ def is_legend_tier(name: str | None) -> bool:
 
 
 def is_legend_one(name: str | None) -> bool:
-    return bool(name) and name.lower() in ("legend i", "legend league")
+    return bool(name) and _key(name) in ("legend i", "legend league")
 
 
 def set_tiers(names: Sequence[str]) -> list[str]:
@@ -79,10 +97,9 @@ def set_tiers(names: Sequence[str]) -> list[str]:
     cleaned = tuple(n for n in names if n)
     if len(cleaned) < 2:
         return []
-    added = [n for n in cleaned if n.lower() not in _TIER_INDEX]
+    added = [n for n in cleaned if _key(n) not in _TIER_INDEX]
     LEAGUE_TIERS = cleaned
-    _TIER_INDEX = {n.lower(): i for i, n in enumerate(cleaned)}
-    _TIER_INDEX.setdefault("legend league", len(cleaned) - 1)
+    _TIER_INDEX = _index(cleaned)
     MIN_TRACKED_TIER = _TIER_INDEX.get("dragon league 28", MIN_TRACKED_TIER)
     return added
 
@@ -92,7 +109,7 @@ FIRST_DAY_CAP = 7  # first Legend I day after promotion
 
 def daily_attack_cap(name: str | None, first_day: bool = False) -> int | None:
     """Attacks (and defenses) allowed per legend day, or None when the tier has no daily cap."""
-    cap = DAILY_ATTACK_CAP.get(name.lower()) if name else None
+    cap = DAILY_ATTACK_CAP.get(_key(name)) if name else None
     return FIRST_DAY_CAP if cap is not None and first_day else cap
 
 
@@ -107,7 +124,7 @@ def weekly_attack_cap(name: str | None) -> int | None:
     ("Electro League 32"), so a reordered tier list doesn't shift them."""
     if not name:
         return None
-    if (cap := WEEKLY_ATTACK_CAP.get(name.lower())) is not None:
+    if (cap := WEEKLY_ATTACK_CAP.get(_key(name))) is not None:
         return cap
     m = re.search(r"(\d+)\s*$", name)
     number = int(m.group(1)) if m else None

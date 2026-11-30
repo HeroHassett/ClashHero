@@ -17,6 +17,7 @@ from urllib.parse import quote
 import coc
 
 from clashhero.config import Config, ConfigError
+from clashhero.services.army import parse_army
 from clashhero.services.battlelog import KNOWN_TYPES, parse_battles
 from clashhero.services.snapshots import ClanSnap, PlayerSnap
 from clashhero.utils import ranked
@@ -107,6 +108,15 @@ async def run(cfg: Config) -> int:
             r.ok(f"{len(battles)} battles, types {types}")
         if not any(b.ranked for b in battles):
             r.warn("no ranked battles in the top player's log; ranked battle types may have changed")
+        armies = [parse_army(b.army_share_code) for b in battles if b.attack and b.army_share_code]
+        unknown_ids = sorted(set().union(*(a.unknown() for a in armies)))
+        if unknown_ids:
+            r.warn(
+                f"army codes have unit IDs this version can't name: {unknown_ids}. They show as '?'; "
+                "add them to NEWER_IDS in services/army.py"
+            )
+        elif armies:
+            r.ok(f"every unit in {len(armies)} attack armies is known")
 
         print("Season schedule")
         raw = getattr(player, "_raw_data", {}) or {}

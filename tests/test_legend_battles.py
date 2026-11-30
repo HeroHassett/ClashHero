@@ -89,7 +89,7 @@ def test_alert_embed_with_battle_log_details():
     assert second.endswith(" TH17")
     fields = {f.name: f.value for f in e.fields}
     assert fields["Attacks"] == "**1/8** · ▲ **+32**" and fields["Net today"] == "▲ **+32**"
-    assert e.footer.text == "Legend I battle"
+    assert e.footer.text == "Legend League I battle"
 
     d = E.alert_embed(
         name="Amy",

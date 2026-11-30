@@ -50,7 +50,31 @@ NEWER_IDS: dict[tuple[str, int], str] = {
     ("equipment", 61): "Portal Pendant",
 }
 
-NEWER_HOUSING: dict[tuple[str, int], int] = {("troop", 109): 26}
+# Squads (Town Hall 19 update): troop IDs 195-206 in unlock order, which is also the order the API
+# lists them in. Barch (195), Minion (198), Balloon (199), Healer (203), P.E.K.K.A Titan (204) and
+# Dragons (205) were confirmed by full TH19 armies adding up to the 352 housing space; the rest
+# follow the same order. Names as the API spells them ("Dragons Squad").
+SQUADS: tuple[tuple[str, int], ...] = (
+    ("Barch Squad", 15),
+    ("Giant Wizard Squad", 25),
+    ("Wall Breaker Squad", 8),
+    ("Minion Squad", 12),
+    ("Balloon Squad", 16),
+    ("Golem Witch Squad", 55),
+    ("Hog Rider Squad", 48),
+    ("Miner Squad", 48),
+    ("Healer Squad", 70),
+    ("P.E.K.K.A Titan Squad", 46),  # 44 at Squad level 3
+    ("Dragons Squad", 85),
+    ("Baby Dragon Squad", 26),  # 24 at Squad level 3
+)
+FIRST_SQUAD_ID = 195
+NEWER_IDS.update({("troop", FIRST_SQUAD_ID + i): name for i, (name, _) in enumerate(SQUADS)})
+
+NEWER_HOUSING: dict[tuple[str, int], int] = {
+    ("troop", 109): 26,
+    **{("troop", FIRST_SQUAD_ID + i): space for i, (_, space) in enumerate(SQUADS)},
+}
 
 _STATIC_KEYS = {
     "troops": "troop",
@@ -144,12 +168,19 @@ class Army:
     def __bool__(self) -> bool:
         return any((self.heroes, self.troops, self.spells, self.cc_troops, self.cc_spells))
 
-    def names(self) -> set[str]:
-        """Every known unit name in the army (for fetching icons)."""
+    def _units(self) -> list[Unit]:
         units = [*self.troops, *self.spells, *self.cc_troops, *self.cc_spells]
         for h in self.heroes:
             units += [h.hero, *(h.equipment), *([h.pet] if h.pet else [])]
-        return {u.name for u in units if u.name}
+        return units
+
+    def names(self) -> set[str]:
+        """Every known unit name in the army (for fetching icons)."""
+        return {u.name for u in self._units() if u.name}
+
+    def unknown(self) -> set[tuple[str, int]]:
+        """(kind, id) of every unit this version can't name yet."""
+        return {(u.kind, u.id) for u in self._units() if not u.name}
 
 
 def _unit(kind: str, unit_id: int, count: int = 1) -> Unit:

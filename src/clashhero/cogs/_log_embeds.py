@@ -47,7 +47,7 @@ SETTING_LABELS = {
     "labels": "Labels",
 }
 # Display order for unit kinds inside a player's upgrade list.
-UNIT_KIND_ORDER = {"Hero": 0, "Equipment": 1, "Pet": 2, "Troop": 3, "Siege": 4, "Spell": 5}
+UNIT_KIND_ORDER = {"Hero": 0, "Equipment": 1, "Pet": 2, "Troop": 3, "Squad": 4, "Siege": 5, "Spell": 6}
 
 # (kind, unit name, old level or None if newly unlocked, new level)
 UnitChange = tuple[str, str, int | None, int]

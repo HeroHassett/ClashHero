@@ -14,6 +14,7 @@ from clashhero.services.battlelog import estimate_legend_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import chunk_lines, display_width, pad, player_link, signed, table, ts
 from clashhero.utils.fmt import stars as text_stars
+from clashhero.utils.ranked import LEGEND_ONE
 from clashhero.utils.seasons import Window, season_by_id, season_label
 from clashhero.utils.style import SEP
 
@@ -241,7 +242,7 @@ def alert_embed(
     e.add_field(name="Attacks", value=f"**{count(stats.attacks, stats.cap)}** · {_trophies(stats.offense)}")
     e.add_field(name="Defenses", value=f"**{count(stats.defenses, stats.cap)}** · {_trophies(stats.defense)}")
     e.add_field(name="Net today", value=_trophies(stats.net))
-    kind_label = {"legend": "Legend I battle", "ranked": "Ranked battle"}.get(battle_type or "")
+    kind_label = {"legend": f"{LEGEND_ONE} battle", "ranked": "Ranked battle"}.get(battle_type or "")
     footer = " · ".join(x for x in (clan_name, kind_label) if x)
     if footer:
         e.set_footer(text=footer, icon_url=badge_url if clan_name and badge_url else None)

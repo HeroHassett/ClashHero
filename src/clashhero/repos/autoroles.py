@@ -7,7 +7,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from clashhero.db.database import Database, Row
-from clashhero.utils.ranked import is_legend_tier
+from clashhero.utils.ranked import is_legend_tier, tier_key
 
 KINDS = (
     "clan_role",
@@ -214,6 +214,8 @@ def desired_roles(
 ) -> set[int]:
     """Roles a Discord user should hold given their linked accounts."""
     by: dict[tuple[str, str, str], int] = {(m.kind, m.scope, m.key): m.role_id for m in mappings}
+    # League roles match by tier key, so a role set up as "Legend I" still matches "Legend League I".
+    league_roles = {tier_key(m.key): m.role_id for m in mappings if m.kind == "league"}
     out: set[int] = set()
     family = [a for a in accounts if a.clan_tag in family_clans]
     considered = accounts if allow_non_family else family
@@ -230,7 +232,7 @@ def desired_roles(
             out.add(rid)
         if a.builder_hall and (rid := by.get(("builder_hall", "", str(a.builder_hall)))):
             out.add(rid)
-        if a.league and (rid := by.get(("league", "", a.league.lower()))):
+        if a.league and (rid := league_roles.get(tier_key(a.league))):
             out.add(rid)
         if a.builder_league and (rid := by.get(("builder_league", "", a.builder_league.lower()))):
             out.add(rid)

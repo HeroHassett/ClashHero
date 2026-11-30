@@ -212,9 +212,9 @@ async def legend_one_candidates(db: Database, since_day: str) -> set[str]:
     queries = (
         "SELECT player_tag FROM season_finishes WHERE season_id = "
         "(SELECT MAX(season_id) FROM season_finishes)",
-        "SELECT player_tag FROM player_country_ranks WHERE league = 'Legend I'",
+        "SELECT player_tag FROM player_country_ranks WHERE league IN ('Legend League I', 'Legend I')",
         "SELECT player_tag FROM player_ranks",
-        "SELECT player_tag FROM players WHERE league = 'Legend I'",
+        "SELECT player_tag FROM players WHERE league IN ('Legend League I', 'Legend I')",
         "SELECT DISTINCT opponent_tag FROM legend_events WHERE battle_type = 'legend' "
         "AND opponent_tag IS NOT NULL AND legend_day >= ?",
         "SELECT player_tag FROM legend_day_full_ranks WHERE legend_day = "

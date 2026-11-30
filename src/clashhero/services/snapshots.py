@@ -302,11 +302,16 @@ def has_activity(old: PlayerSnap, new: PlayerSnap) -> bool:
 # ------------------------------------------------------------------ units and clan settings
 
 
+def is_squad(name: str) -> bool:
+    """Squads (Town Hall 19 update) come in the API's troop list: "Barch Squad", "Dragons Squad"."""
+    return name.endswith(" Squad")
+
+
 def unit_levels(raw: dict | None) -> dict[str, int]:
     """Home-village unit levels from a raw player payload: {"Kind:Name": level}.
 
-    Kinds: Troop, Siege, Pet, Spell, Hero, Equipment. Super troops are skipped (their level mirrors
-    the base troop); boosts are tracked separately by active_super_troops().
+    Kinds: Troop, Squad, Siege, Pet, Spell, Hero, Equipment. Super troops are skipped (their level
+    mirrors the base troop); boosts are tracked separately by active_super_troops().
     """
     if not isinstance(raw, dict):
         return {}
@@ -323,6 +328,8 @@ def unit_levels(raw: dict | None) -> dict[str, int]:
             if not name or u.get("village", "home") != "home" or name in supers:
                 continue
             kind = "Pet" if name in pets else "Siege" if name in sieges else default_kind
+            if is_squad(name):
+                kind = "Squad"
             out[f"{kind}:{name}"] = int(u.get("level") or 0)
     return out
 
@@ -394,7 +401,7 @@ def home_units(player: Any, kind: str) -> list[tuple[str, int]]:
 
     Reads the raw API payload, so units or levels newer than coc.py's bundled game data can't
     break it (coc.py's own Player.heroes/.pets/... raise on levels it doesn't know). Troops exclude
-    pets and super troops.
+    pets, super troops and Squads.
     """
     raw = getattr(player, "_raw_data", None)
     if isinstance(raw, dict):
@@ -404,7 +411,7 @@ def home_units(player: Any, kind: str) -> list[tuple[str, int]]:
             items = raw.get(_RAW_UNIT_KEYS[kind]) or []
             if kind == "troops":
                 skip = set(PETS_ORDER) | set(SUPER_TROOP_ORDER)
-                items = [u for u in items if u.get("name") not in skip]
+                items = [u for u in items if u.get("name") not in skip and not is_squad(u.get("name") or "")]
         return [
             (u["name"], int(u.get("level") or 0))
             for u in items

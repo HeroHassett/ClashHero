@@ -30,9 +30,9 @@ from discord.utils import escape_markdown
 from clashhero.services.army import housing_space, parse_army
 from clashhero.services.country_flags import flag_emoji
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.snapshots import home_units
+from clashhero.services.snapshots import home_units, is_squad
 from clashhero.utils.fmt import clan_link, pad, role_name, ts
-from clashhero.utils.ranked import league_name
+from clashhero.utils.ranked import LEGEND_ONE, league_name
 from clashhero.utils.style import ICONS, SEP, bar, chip, chip_width, grid, header, summary
 
 # ------------------------------------------------------------------ time
@@ -214,6 +214,8 @@ def unit_levels(player: Any) -> list[UnitLevel]:
             if not name or u.get("village", "home") != "home" or name in skip:
                 continue
             cat = "pets" if name in PETS_ORDER else "sieges" if name in SIEGE_MACHINE_ORDER else default_cat
+            if is_squad(name):
+                cat = "squads"
             static = _static_unit(client, cat, name)
             max_th, max_prev = _max_for(static, th), _max_for(static, th - 1)
             approximate = False
@@ -233,6 +235,7 @@ _STATIC_GETTERS = {
     "heroes": lambda c, n: c.get_hero(n, 1),
     "pets": lambda c, n: c.get_pet(n, 1),
     "equipment": lambda c, n: c.get_equipment(n, 1),
+    "squads": lambda c, n: None,  # not in coc.py's game data yet
 }
 
 
@@ -306,10 +309,11 @@ MESSAGE_BUDGET = 5600
 GRID_COLUMNS = 52  # monospace columns a row of chips may take (fits a desktop embed)
 MORE_NOT_SHOWN = "-# … more not shown (too long for one Discord message)"
 
-UNIT_GROUPS = ("troops", "dark", "spells", "heroes", "pets", "equipment", "sieges")
+UNIT_GROUPS = ("troops", "dark", "squads", "spells", "heroes", "pets", "equipment", "sieges")
 GROUP_TITLES = {
     "troops": "Troops",
     "dark": "Dark Troops",
+    "squads": "Squads",
     "spells": "Spells",
     "heroes": "Heroes",
     "pets": "Pets",
@@ -710,7 +714,8 @@ def profile_parts(
     lines.append(_stat(trophy, "Best Trophies", f"{p.best_trophies:,} (all-time high)"))
     if best_finish:  # best season-end global rank in Legend I (finished seasons only)
         finish = f"#{best_finish.rank:,} ({best_finish.trophies:,})"
-        lines.append(_stat(EMOJIS.league("Legend I") or trophy, "Best Finish", finish))
+        legend = EMOJIS.league(LEGEND_ONE) or EMOJIS.league("Legend I")  # renamed in Nov 2026
+        lines.append(_stat(legend or trophy, "Best Finish", finish))
     clan = getattr(p, "clan", None)
     if clan:
         role = role_name(_enum(getattr(p, "role", None)) or None)
