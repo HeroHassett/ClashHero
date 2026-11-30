@@ -1,0 +1,501 @@
+"""Replies and their menus: errors stay private, menus grey out when they time out, buttons on a
+shared message answer privately for anyone but the person who ran the command, long lists are
+paged instead of cut, and alerts can't be edited into a state /track add refuses."""
+
+import asyncio
+from datetime import timedelta
+from types import SimpleNamespace as NS
+
+import discord
+import pytest
+
+from clashhero.cogs import _base
+from clashhero.cogs import army as army_cog
+from clashhero.cogs import legends as cog
+from clashhero.cogs import reminders as rem
+from clashhero.cogs import setup as setup_cog
+from clashhero.cogs.autoroles import list_sections
+from clashhero.cogs.privacy import ConfirmDelete
+from clashhero.repos import reminders as R
+from clashhero.repos.autoroles import Mapping
+from clashhero.repos.legends import BoardEntry, DayStats
+from clashhero.services.emojis import EMOJIS
+from clashhero.utils.ranked import LEAGUE_TIERS
+from clashhero.utils.resolve import ResolveError
+
+
+class Response:
+    def __init__(self, *, deferred_type=None):
+        self.type = deferred_type
+        self.sent, self.edits, self.deferred = [], [], []
+
+    def is_done(self):
+        return self.type is not None or bool(self.sent)
+
+    async def defer(self, **kw):
+        self.deferred.append(kw)
+        self.type = discord.InteractionResponseType.deferred_channel_message
+
+    async def send_message(self, **kw):
+        self.sent.append(kw)
+
+    async def edit_message(self, **kw):
+        self.edits.append(kw)
+
+
+class Followup:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, *args, **kw):
+        self.sent.append(kw)
+
+
+def interaction(user_id=1, *, message=None, response=None, original=None):
+    i = NS(
+        client=NS(),
+        guild_id=None,
+        command=None,
+        user=NS(id=user_id),
+        message=message,
+        response=response or Response(),
+        followup=Followup(),
+        edits=[],
+        deleted=[],
+    )
+
+    async def edit_original_response(**kw):
+        i.edits.append(kw)
+
+    async def original_response():
+        return original
+
+    async def delete_original_response():
+        i.deleted.append(True)
+
+    i.edit_original_response = edit_original_response
+    i.original_response = original_response
+    i.delete_original_response = delete_original_response
+    return i
+
+
+def shared_message(runner_id):
+    """A public message posted by a command ``runner_id`` ran."""
+    return NS(flags=NS(ephemeral=False), interaction_metadata=NS(user=NS(id=runner_id)))
+
+
+# ------------------------------------------------------------------ errors stay private
+
+
+async def test_errors_after_a_public_defer_replace_the_placeholder_privately():
+    thinking = NS(flags=NS(loading=True, ephemeral=False))
+    i = interaction(
+        response=Response(deferred_type=discord.InteractionResponseType.deferred_channel_message),
+        original=thinking,
+    )
+    await _base.send_error(i, ResolveError("Nope."))
+    assert i.deleted == [True]  # the public "thinking..." placeholder is gone
+    [sent] = i.followup.sent
+    assert sent["ephemeral"] and "Nope." in sent["embed"].description
+
+
+async def test_errors_leave_a_reply_already_sent_alone():
+    posted = NS(flags=NS(loading=False, ephemeral=False))
+    i = interaction(
+        response=Response(deferred_type=discord.InteractionResponseType.deferred_channel_message),
+        original=posted,
+    )
+    await _base.send_error(i, ResolveError("Nope."))
+    assert i.deleted == [] and i.followup.sent[0]["ephemeral"]
+    fresh = interaction()
+    await _base.send_error(fresh, ResolveError("Nope."))
+    assert fresh.response.sent[0]["ephemeral"]
+
+
+# ------------------------------------------------------------------ menus that time out
+
+
+class Message:
+    def __init__(self):
+        self.edits = []
+
+    async def edit(self, **kw):
+        self.edits.append(kw)
+
+
+async def test_menus_grey_out_when_they_time_out():
+    for view in (
+        army_cog.HelpView(NS(), {"War": [("/war current", "x")]}),
+        ConfirmDelete(NS(), 1),
+        cog.Pager(1, 3, None),
+    ):
+        view.message = Message()
+        await view.on_timeout()
+        assert all(item.disabled for item in view.children)
+        assert view.message.edits == [{"view": view}]
+
+
+async def test_the_account_menu_greys_out_but_day_buttons_keep_working():
+    view = cog.AltSelectView(1, [("#2PQ", "Amy"), ("#2PR", "Bob")], None)
+    view.add_item(cog.LegendLogsButton("#2PQ"))
+    view.message = Message()
+    await view.on_timeout()
+    assert view.select.disabled and not view.children[1].item.disabled
+
+
+async def test_remember_keeps_the_sent_message():
+    view = _base.ExpiringView()
+    sent = Message()
+    await view.remember(interaction(), sent)
+    assert view.message is sent
+    later = _base.ExpiringView()
+    i = interaction(original=sent)
+    await later.remember(i)
+    assert later.message is sent
+
+
+class Clicky(_base.ExpiringView):
+    """A view whose button updates its message in place, or (``reply``) answers with a new one."""
+
+    reply = False
+
+    @discord.ui.button(label="Go")
+    async def go(self, interaction, _button) -> None:
+        if self.reply:
+            await interaction.response.send_message(content="hi", ephemeral=True)
+        else:
+            await interaction.response.edit_message(view=self)
+
+
+class UpdatingResponse(Response):
+    async def edit_message(self, **kw):
+        self.edits.append(kw)
+        self.type = discord.InteractionResponseType.message_update
+
+
+def reply_message(*, private: bool, mid: int = 7):
+    m = Message()
+    m.flags, m.id = NS(ephemeral=private), mid
+    return m
+
+
+def from_server(i, *, expires_in=timedelta(minutes=15), channel=None):
+    """``i`` as an interaction in a server channel the bot can see, its token valid ``expires_in``."""
+    i.guild_id, i.app_permissions, i.data = 1, discord.Permissions.all(), {}
+    i.expires_at = discord.utils.utcnow() + expires_in
+    i.channel = channel
+    return i
+
+
+async def test_a_click_on_a_private_reply_greys_it_out_through_the_newest_token():
+    view = Clicky(timeout=600)
+    first = reply_message(private=True)
+    await view.remember(from_server(interaction(original=first)))
+    assert view.message is first and view.channel_message is None
+    click = from_server(interaction(message=reply_message(private=True), response=UpdatingResponse()))
+    await view._scheduled_task(view.go, click)
+    assert view.message_expires == click.expires_at  # the click's token: 15 minutes from the click
+    other = from_server(interaction(message=reply_message(private=True)))  # answered with a new reply
+    view.reply = True
+    await view._scheduled_task(view.go, other)
+    assert view.message_expires == click.expires_at  # its token can't edit this message
+    await view.on_timeout()
+    assert click.edits == [{"view": view}] and first.edits == [] and view.go.disabled
+    view.stop()
+
+
+async def test_a_public_reply_greys_out_with_the_bots_own_token_once_the_interactions_ran_out():
+    by_bot = Message()
+    channel = NS(get_partial_message=lambda mid: by_bot if mid == 7 else None)
+    view = Clicky(timeout=600)
+    sent = reply_message(private=False)
+    await view.remember(from_server(interaction(original=sent), channel=channel))
+    assert view.channel_message is by_bot and view._cutoff is None  # nothing to cut short
+    view.message_expires = discord.utils.utcnow() - timedelta(seconds=1)  # 15 minutes later
+    await view.on_timeout()
+    assert sent.edits == [] and by_bot.edits == [{"view": view}]
+    # A click on it keeps the message itself, which the bot's token edits.
+    clicked = Clicky(timeout=600)
+    on_public = reply_message(private=False)
+    await clicked._scheduled_task(clicked.go, from_server(interaction(message=on_public)))
+    assert clicked.channel_message is on_public
+    clicked.stop()
+
+
+async def test_a_private_reply_times_out_before_its_token_runs_out():
+    view = Clicky(timeout=600)  # longer than the token has left
+    sent = reply_message(private=True)
+    left = _base.TOKEN_MARGIN + timedelta(milliseconds=50)  # it greys out 50 ms from now
+    await view.remember(from_server(interaction(original=sent), expires_in=left))
+    assert view._cutoff is not None and not view.is_finished()
+    await asyncio.sleep(0.2)
+    assert view.is_finished() and view.go.disabled and sent.edits == [{"view": view}]
+
+
+# ------------------------------------------------------------------ shared messages
+
+
+async def test_pager_turns_for_its_owner_and_answers_others_privately():
+    async def render(page):
+        return discord.Embed(title=f"page {page}")
+
+    pager = cog.Pager(1, 3, render)
+    mine = interaction(1, message=shared_message(1))
+    await pager._turn(mine, 1)
+    assert pager.page == 1 and mine.response.edits[0]["embed"].title == "page 1"
+    other = interaction(2, message=shared_message(1))
+    await pager._turn(other, 1)
+    assert pager.page == 1  # the shared message didn't move
+    [reply] = other.response.sent
+    assert reply["ephemeral"] and reply["embed"].title == "page 2"
+    assert reply["view"].owner_id == 2 and reply["view"].page == 2
+
+
+async def test_account_switcher_options_and_private_copies(monkeypatch):
+    monkeypatch.setitem(EMOJIS._by_name, "th17", "<:th17:1234567890123456789>")
+    rows = [{"player_tag": f"#P{i:02d}", "name": f"Acct {i}", "town_hall": 17} for i in range(30)]
+
+    async def render(tag):
+        return discord.Embed(title=tag), None
+
+    view = cog.AltSelectView(1, rows, render, current="#P28")
+    options = view.select.options
+    assert len(options) == 25 and any(o.value == "#P28" and o.default for o in options)
+    assert options[0].emoji.id == 1234567890123456789 and options[0].description == "#P00"
+    other = interaction(2, message=shared_message(1))
+    view.select._values = ["#P03"]
+    await view._on_select(other)
+    assert other.response.edits == [] and other.response.deferred[0]["ephemeral"]
+    assert other.followup.sent[0]["ephemeral"] and other.followup.sent[0]["embed"].title == "#P03"
+    mine = interaction(1, message=shared_message(1))
+    await view._on_select(mine)
+    assert mine.response.edits[0]["embed"].title == "#P03"
+    assert [o.value for o in view.select.options if o.default] == ["#P03"]  # ticked
+
+
+async def test_legend_view_buttons_answer_others_privately(monkeypatch):
+    async def render(*args, **kwargs):
+        return discord.Embed(title="day"), None
+
+    monkeypatch.setattr(cog, "render_legend_view", render)
+    button = cog.LegendViewButton("season", "#2PQ", "2026-11-30")
+    other = interaction(2, message=shared_message(1))
+    await button.callback(other)
+    assert other.edits == [] and other.response.deferred[0] == {"ephemeral": True, "thinking": True}
+    assert other.followup.sent[0]["ephemeral"] and other.followup.sent[0]["embed"].title == "day"
+    runner = interaction(1, message=shared_message(1))
+    await button.callback(runner)
+    assert runner.edits[0]["embed"].title == "day" and runner.followup.sent == []
+    private = interaction(2, message=NS(flags=NS(ephemeral=True)))
+    await button.callback(private)
+    assert private.edits  # a private reply: only the clicker sees it, so it switches in place
+
+
+def test_leaderboard_menus_list_all_fifty(monkeypatch):
+    monkeypatch.setitem(EMOJIS._by_name, "th17", "<:th17:1234567890123456789>")
+    entries = [BoardEntry(f"#P{i}", f"Player {i}", 17, 5500 - i, DayStats(f"#P{i}", [40])) for i in range(50)]
+    view = cog.board_view(7, entries)
+    selects = [c.item for c in view.children]
+    assert [len(s.options) for s in selects] == [25, 25]
+    assert [s.custom_id for s in selects] == ["lg:board:7", "lg:board:7:1"]
+    assert all(cog.BoardSelect.__discord_ui_compiled_template__.fullmatch(s.custom_id) for s in selects)
+    assert selects[1].placeholder.endswith("(#26–50)")
+    first = selects[0].options[0]
+    assert first.label == "Player 0" and first.description == "#1 · 5,500 trophies · today +40"
+
+
+# ------------------------------------------------------------------ /help
+
+
+class FakeCog:
+    def __init__(self, *names):
+        self.names = names
+
+    def walk_app_commands(self):
+        return [NS(qualified_name=n, description=f"about {n}") for n in self.names]
+
+
+def test_help_uses_section_titles_in_page_order():
+    bot = NS(
+        cogs={
+            "War": FakeCog("war current"),
+            "Setup": FakeCog("setup clan"),
+            "Legends": FakeCog("legends day"),
+        }
+    )
+    assert list(army_cog.command_catalog(bot)) == ["Server setup", "Legends and ranked", "War"]
+
+
+async def test_help_ticks_the_chosen_category_and_keeps_every_one():
+    categories = {f"Category {i:02d}": [("/x", "y")] for i in range(30)}
+    view = army_cog.HelpView(NS(), categories)
+    assert [len(s.options) for s in view.selects] == [25, 5]  # none dropped past 25
+    i = interaction()
+    i.guild_id = None
+    await view.show(i, "Category 27")
+    ticked = [o.value for s in view.selects for o in s.options if o.default]
+    assert ticked == ["Category 27"]
+    assert i.response.edits[0]["embeds"][0].title == "Help · Category 27"
+
+
+# ------------------------------------------------------------------ /track edit
+
+
+def sub(**kw):
+    base = {
+        "attacks": 1,
+        "defenses": 1,
+        "ping_role_id": None,
+        "channel_id": 0,
+        "day_end_reminder": 0,
+        "guild_id": 5,
+    }
+    return {**base, **kw}
+
+
+def test_track_edit_follows_the_add_rules():
+    cog.check_alert_edit(sub(), {"attacks": 0}, 5)
+    with pytest.raises(ResolveError, match="at least one"):
+        cog.check_alert_edit(sub(defenses=0), {"attacks": 0}, 5)
+    cog.check_alert_edit(sub(defenses=0, day_end_reminder=1), {"attacks": 0}, 5)  # the reminder is on
+    with pytest.raises(ResolveError, match="channel alerts"):
+        cog.check_alert_edit(sub(), {"ping_role_id": 9}, 5)  # a DM alert can't ping a role
+    cog.check_alert_edit(sub(channel_id=3), {"ping_role_id": 9}, 5)
+    with pytest.raises(ResolveError, match="another server"):
+        cog.check_alert_edit(sub(guild_id=None), {"channel_id": 3}, 5)
+
+
+def test_alert_channels_must_be_open_to_the_caller():
+    closed = NS(mention="#secret", permissions_for=lambda who: NS(view_channel=True, send_messages=False))
+    with pytest.raises(discord.app_commands.AppCommandError, match="can't post in #secret"):
+        _base.check_user_can_post(closed, NS(id=1, guild=NS()))
+    _base.check_user_can_post(closed, NS(id=1, guild=None))  # not in a server: nothing to check
+    open_ = NS(mention="#general", permissions_for=lambda who: NS(view_channel=True, send_messages=True))
+    _base.check_user_can_post(open_, NS(id=1, guild=NS()))
+
+
+# ------------------------------------------------------------------ lists paged, never cut
+
+
+def test_section_embeds_split_by_fields_and_characters():
+    lines = [f"line {i} " + "x" * 90 for i in range(200)]
+    embeds = _base.section_embeds("Roles", [("Town Hall", lines), ("Settings", ["on"])])
+    assert len(embeds) > 1 and embeds[0].title == f"Roles (1/{len(embeds)})"
+    assert all(len(e) <= 6000 and len(e.fields) <= 25 for e in embeds)
+    values = "\n".join(f.value for e in embeds for f in e.fields)
+    assert all(f"line {i} " in values for i in range(200))
+
+
+def test_autorole_list_shows_every_mapping_within_limits(monkeypatch):
+    monkeypatch.setattr(EMOJIS, "_by_name", {f"th{t}": f"<:th{t}:1234567890123456789>" for t in range(1, 20)})
+    maps = [Mapping("town_hall", "", str(t), 900000000000000000 + t) for t in range(3, 20)]
+    clans = [f"#CL{i}" for i in range(10)]
+    for c in clans:
+        maps += [
+            Mapping("clan_role", c, k, 910000000000000000) for k in ("leader", "coLeader", "admin", "member")
+        ]
+        maps.append(Mapping("war", c, "war", 920000000000000000))
+    maps += [Mapping("league", "", lg.lower(), 930000000000000000) for lg in LEAGUE_TIERS]
+    maps += [Mapping("trophy_band", "", f"{b}-{b + 99}", 940000000000000000) for b in range(5000, 6000, 100)]
+    settings = {
+        "auto_update": 1,
+        "removal_delay_hours": 0,
+        "allow_not_linked": 0,
+        "allow_non_family": 0,
+        "only_verified_clan_roles": 0,
+    }
+    names = {c: f"*Clan* {i}" for i, c in enumerate(clans)}
+    embeds = _base.section_embeds("Autoroles", list_sections(maps, names, settings))
+    assert all(len(e) <= 6000 and len(e.fields) <= 25 for e in embeds)
+    values = "\n".join(f.value for e in embeds for f in e.fields)
+    assert values.count("→ <@&") == len(maps) and "more" not in values
+    assert "**\\*Clan\\* 0**" in values  # clan names escaped
+
+
+def test_alias_and_category_lists():
+    rows = [
+        {"clan_tag": "#A", "name": "*Alpha*", "alias": "AH1", "category": "Main"},
+        {"clan_tag": "#B", "name": None, "alias": "B", "category": None},
+        *(
+            {"clan_tag": f"#C{i}", "name": f"Clan {i}", "alias": None, "category": f"Cat {i:02d}"}
+            for i in range(40)
+        ),
+    ]
+    assert setup_cog.alias_lines(rows) == ["`AH1` → **\\*Alpha\\*** `#A`", "`B  ` → `#B`"]  # no "?"
+    lines = setup_cog.category_lines(rows)
+    assert lines[0] == "**Cat 00** · 1 clan" and lines[-2:] == ["\n**Uncategorized** · 1 clan", "• `#B`"]
+    assert sum(1 for line in lines if line.lstrip("\n").startswith("**")) == 42  # all 42 categories
+
+
+# ------------------------------------------------------------------ reminders
+
+
+def test_reminder_pings_are_plain_text_and_fit():
+    pending = [R.Pending("#A", "*_King_*", "0/2"), R.Pending("#B", "@everyone", "0/2")]
+    text = "".join(rem.build_messages("Go!", [("__Clan__", pending)], {"#A": 1}, True))
+    assert "<@1> \\*\\_King\\_\\* 0/2" in text and "**\\_\\_Clan\\_\\_**" in text
+    assert "@everyone" not in text  # a name can't ping anyone
+    long = rem.build_messages("x" * 2500, [("Clan", pending)], {}, True)
+    assert all(len(m) <= 2000 for m in long) and len(long) == 2
+    many = [R.Pending(f"#P{i}", f"Player number {i:02d}", "0/2") for i in range(200)]
+    pieces = rem.build_messages("Go!", [("Clan", many)], {f"#P{i}": 1 for i in range(200)}, True)
+    assert all(len(m) <= 2000 for m in pieces) and "".join(pieces).count("Player number") == 200
+
+
+def test_reminder_list_blocks_quote_one_clipped_line():
+    row = {
+        "id": 1,
+        "type": "war",
+        "duration_seconds": 3600,
+        "channel_id": 5,
+        "clans": "",
+        "message": "a\n" + "b" * 200,
+    }
+    quote = rem.reminder_block(row).split("\n")[-1]
+    assert quote.startswith("> a b") and quote.endswith("…") and len(quote) <= 84
+
+
+async def test_games_reminders_use_this_events_cap(db):
+    for tag, points in (("#A", 4000), ("#B", 4600), ("#C", 100)):
+        await db.execute(
+            "INSERT INTO players (player_tag, name, clan_tag, town_hall, updated_at) "
+            "VALUES (?, ?, '#CLAN', 16, 'x')",
+            (tag, tag),
+        )
+        await db.execute(
+            "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+            "VALUES ('2026-11', ?, '#CLAN', ?, 'x')",
+            (tag, points),
+        )
+    usual = await R.games_pending(db, "#CLAN", "2026-11")
+    assert sorted(p.player_tag for p in usual) == ["#C"]
+    raised = await R.games_pending(db, "#CLAN", "2026-11", 5000)
+    assert sorted(p.player_tag for p in raised) == ["#A", "#B", "#C"]  # 4,000 isn't done in a 5,000 event
+    assert next(p.detail for p in raised if p.player_tag == "#A") == "4000/5000"
+
+
+# ------------------------------------------------------------------ maintenance notice
+
+
+def test_maintenance_notice_moves_the_clan_to_the_footer():
+    from datetime import UTC, datetime
+
+    client = NS(collector=NS(in_maintenance=True, maintenance_since=datetime(2026, 11, 30, 8, tzinfo=UTC)))
+    e = discord.Embed(title="Legends today")
+    e.set_author(name="Clan", icon_url="https://badge")
+    e.set_footer(text="Updated")
+    _base.add_maintenance_notice(client, e)
+    assert e.author.name.startswith("🛠️ Clash of Clans API maintenance since 08:00 UTC")
+    assert (e.footer.text, e.footer.icon_url) == ("Clan · Updated", "https://badge")
+    calm = discord.Embed(title="t")
+    assert _base.add_maintenance_notice(NS(), calm).author.name is None
+
+
+async def test_paged_lists_can_carry_the_maintenance_notice():
+    from datetime import UTC, datetime
+
+    i = interaction()
+    i.client = NS(collector=NS(in_maintenance=True, maintenance_since=datetime(2026, 11, 30, 8, tzinfo=UTC)))
+    await _base.send_embeds(i, [discord.Embed(title="Reminders")], ephemeral=True, notice=True)
+    [sent] = i.response.sent
+    assert sent["ephemeral"] and sent["embeds"][0].author.name.startswith("🛠️")

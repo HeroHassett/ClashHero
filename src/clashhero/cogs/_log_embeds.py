@@ -4,7 +4,7 @@ so they're easy to test. Colors may be overridden per subscription by outbox.sen
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,8 +14,9 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._info_embeds import rush_report, unit_levels
 from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
+from clashhero.repos.capital import GAMES_PLAYER_CAP
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import chunk_lines, clan_link, duration, player_link, role_name, ts
+from clashhero.utils.fmt import MISSING, chunk_lines, clan_link, duration, player_link, role_name, ts
 from clashhero.utils.ranked import league_name, tier_number
 from clashhero.utils.style import ICONS
 
@@ -65,6 +66,88 @@ def _get(row: Mapping[str, Any] | None, key: str, default: Any = None) -> Any:
 
 def _truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+FIELD_CHARS = 1024  # Discord's limit for a field value
+DESCRIPTION_CHARS = 4000  # an embed description holds 4,096
+EMBED_CHARS = 5800  # an embed holds 6,000 characters in all; keep a margin
+EMBED_FIELDS = 25
+_MORE_ROOM = 24  # room kept for a "… and 123 more" line
+
+Section = tuple[str, Sequence[str]]  # (field name, lines)
+CONTINUED = "\u200b"  # a blank field name: a list going on in the next field reads as one list
+
+
+def _fits(e: discord.Embed) -> bool:
+    return len(e) <= EMBED_CHARS and len(e.fields) <= EMBED_FIELDS and len(e.description or "") <= 4096
+
+
+def _add_sections(e: discord.Embed, sections: Sequence[Section], *, inline: bool = False) -> discord.Embed:
+    """Each section as fields of whole lines, going on in blank-named fields when one field
+    isn't enough."""
+    for name, lines in sections:
+        for i, chunk in enumerate(chunk_lines(lines, FIELD_CHARS)):
+            e.add_field(name=name if i == 0 else CONTINUED, value=chunk.rstrip("\n"), inline=inline)
+    return e
+
+
+def _add_sections_within(e: discord.Embed, sections: Sequence[Section], *, inline: bool = False) -> None:
+    """Like ``_add_sections``, but stopping at Discord's limits: the lines that don't fit are
+    counted ("… and 12 more") at the end of their section."""
+    for name, lines in sections:
+        shown = 0
+        for i, chunk in enumerate(chunk_lines(lines, FIELD_CHARS - _MORE_ROOM)):
+            field_name = name if i == 0 else CONTINUED
+            value = chunk.rstrip("\n")
+            room = EMBED_CHARS - len(e) - len(field_name) - _MORE_ROOM
+            if len(e.fields) >= EMBED_FIELDS - 1 or len(value) > room:
+                break
+            e.add_field(name=field_name, value=value, inline=inline)
+            shown += value.count("\n") + 1
+        rest = len(lines) - shown
+        if rest and shown:
+            last = e.fields[-1]
+            e.set_field_at(
+                len(e.fields) - 1, name=last.name, value=f"{last.value}\n… and {rest} more", inline=inline
+            )
+        elif rest and len(e.fields) < EMBED_FIELDS and len(e) + len(name) + _MORE_ROOM <= EMBED_CHARS:
+            e.add_field(name=name, value=f"{rest} not shown", inline=inline)
+
+
+def _fitted(
+    build: Callable[[], discord.Embed], variants: Sequence[Sequence[Section]], *, inline: bool = False
+):
+    """``build()`` with the first variant of sections that fits Discord's limits whole (each
+    variant shorter than the one before, e.g. names without links); the last one cut to fit,
+    counting what's left out, when none does."""
+    for sections in variants:
+        e = _add_sections(build(), sections, inline=inline)
+        if _fits(e):
+            return e
+    e = build()
+    _add_sections_within(e, variants[-1], inline=inline)
+    return e
+
+
+def _described(build: Callable[[], discord.Embed], variants: Sequence[Sequence[str]], name: str = CONTINUED):
+    """``build()`` with the first variant of lines that fits whole: in the description, any
+    overflow in fields after it (named ``name``); the last variant cut to fit when none does."""
+    for lines in variants:
+        e = build()
+        head = chunk_lines(lines, DESCRIPTION_CHARS)
+        e.description = head[0].rstrip("\n")
+        rest = lines[e.description.count("\n") + 1 :] if lines else []
+        _add_sections(e, [(name, rest)] if rest else [])
+        if _fits(e):
+            return e
+    e = build()
+    lines = variants[-1]
+    head = chunk_lines(lines, DESCRIPTION_CHARS - _MORE_ROOM)
+    e.description = head[0].rstrip("\n")
+    rest = lines[e.description.count("\n") + 1 :]
+    if rest:
+        _add_sections_within(e, [(name, rest)])
+    return e
 
 
 def _arrow(direction: str, color: str = "") -> str:
@@ -155,12 +238,11 @@ def clan_attribute_embed(
     arrow = "" if up is None else _arrow("up" if up else "down")
     icon_new = _war_league_icon(new) if attribute == "war_league" else ""
     icon_old = _war_league_icon(old) if attribute == "war_league" else ""
-    value_new = f"{new:,}" if isinstance(new, int) else str(new or "None")
-    value_old = f"{old:,}" if isinstance(old, int) else str(old or "None")
-    lines = [
-        " ".join(x for x in (arrow, f"{label}:", icon_new, f"**{value_new}**") if x),
-        " ".join(x for x in ("was", icon_old, value_old) if x),
-    ]
+    value_new = f"{new:,}" if isinstance(new, int) else str(new or MISSING)
+    lines = [" ".join(x for x in (arrow, f"{label}:", icon_new, f"**{value_new}**") if x)]
+    if old not in (None, ""):  # a first value (nothing stored before) has nothing to compare
+        value_old = f"{old:,}" if isinstance(old, int) else str(old)
+        lines.append(" ".join(x for x in ("was", icon_old, value_old) if x))
     e = discord.Embed(description="\n".join(lines), color=GREEN if up else RED if up is False else GOLD)
     clan_author(e, clan_name, clan_tag, badge_url)
     e.timestamp = at
@@ -456,7 +538,7 @@ def donations_embed(
         if rows:
             sections.append((f"{arrow} **{label}**", [line(d, amount(d), kind) for d in rows]))
     e = discord.Embed(
-        title=f"{clan_name} ({clan_tag})",
+        title=_truncate(f"{escape_markdown(clan_name)} ({clan_tag})", 256),
         url=clan_link(clan_tag),
         description=_fit_sections(sections, 4000),
         color=BLUE,
@@ -497,7 +579,15 @@ class GamesProgress:
     town_hall: int | None = None
 
 
-CLAN_GAMES_MAX = 4000  # points one player can earn
+CLAN_GAMES_MAX = GAMES_PLAYER_CAP  # points one player can usually earn; some Clan Games raise it
+
+
+def games_cap(cap: int | None = None) -> int:
+    """The points one player can earn in this Clan Games, the one rule every Clan Games display
+    and reminder uses: ``cap`` when someone gave one (the /clangames or /live option, for an event
+    that raises it), else the usual 4,000. The API doesn't say, and stored points can't tell: a
+    single over-counted total would change it for every clan."""
+    return cap or CLAN_GAMES_MAX
 
 
 def clan_games_progress_embed(
@@ -507,28 +597,31 @@ def clan_games_progress_embed(
     clan_tag: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
+    cap: int | None = None,
 ) -> discord.Embed:
     """Who earned Clan Games points, most first: Town Hall icon, points gained, linked name and
-    their total so far (a check once they've maxed)."""
+    their total so far (an up arrow once they've maxed). Everyone is listed: names lose their
+    links when that's what it takes to fit. ``cap``: the per-player cap (see ``games_cap``)."""
     icon = EMOJIS.get("ui_clan_games")
-    lines = []
-    for p in sorted(entries, key=lambda x: (-x.points, x.name.lower())):
-        total = f"{p.total:,}/{CLAN_GAMES_MAX:,}" + (f" {_arrow('up')}" if p.total >= CLAN_GAMES_MAX else "")
-        lines.append(
-            " ".join(
-                x
-                for x in (th_icon(p.town_hall), f"**+{p.points:,}**", player_ref(p.name, p.tag), f"· {total}")
-                if x
+    cap = games_cap(cap)
+
+    def lines(linked: bool) -> list[str]:
+        out = []
+        for p in sorted(entries, key=lambda x: (-x.points, x.name.lower())):
+            total = f"{p.total:,}/{cap:,}" + (f" {_arrow('up')}" if p.total >= cap else "")
+            name = player_ref(p.name, p.tag) if linked else escape_markdown(p.name)
+            out.append(
+                " ".join(x for x in (th_icon(p.town_hall), f"**+{p.points:,}**", name, f"· {total}") if x)
             )
-        )
-    e = discord.Embed(
-        title=" ".join(x for x in (icon, "Clan Games progress") if x),
-        description=_fit_lines(lines, 4000),
-        color=GOLD,
-    )
-    clan_author(e, clan_name, clan_tag, badge_url)
-    e.timestamp = at
-    return e
+        return out
+
+    def build() -> discord.Embed:
+        e = discord.Embed(title=" ".join(x for x in (icon, "Clan Games progress") if x), color=GOLD)
+        clan_author(e, clan_name, clan_tag, badge_url)
+        e.timestamp = at
+        return e
+
+    return _described(build, [lines(True), lines(False)])
 
 
 # ------------------------------------------------------------------ upgrades / boosts / settings
@@ -646,9 +739,13 @@ def super_troops_embeds(
     )
 
 
+def _unset(value: Any) -> bool:
+    return value is None or value == "" or value == [] or value == ()
+
+
 def setting_value(setting: str, value: Any) -> str:
-    if value is None or value == "" or value == []:
-        return "None"
+    if _unset(value):
+        return MISSING
     if setting == "type":
         return CLAN_TYPE_LABELS.get(value, str(value))
     if setting == "war_frequency":
@@ -696,6 +793,10 @@ def clan_settings_embed(
             if removed := sorted(before - after):
                 parts.append("removed " + ", ".join(f"**{x}**" for x in removed))
             lines.append(f"**{label}**: {'; '.join(parts) or 'reordered'}")
+        elif _unset(old):
+            lines.append(f"**{label}** set to **{setting_value(setting, new)}**")
+        elif _unset(new):
+            lines.append(f"**{label}** cleared · was {setting_value(setting, old)}")
         else:
             lines.append(f"**{label}**: {setting_value(setting, old)} → **{setting_value(setting, new)}**")
     if lines:
@@ -720,12 +821,14 @@ def _war_scores(e: discord.Embed, war: Mapping[str, Any]) -> None:
         name = war.get(f"{side}_name") or ("Us" if side == "clan" else "Opponent")
         stars = war.get(f"{prefix}_stars") or 0
         destruction = war.get(f"{prefix}_destruction") or 0
-        e.add_field(name=_truncate(name, 100), value=f"{star} **{stars}** · {destruction:.2f}%")
+        e.add_field(
+            name=_truncate(escape_markdown(name), 256), value=f"{star} **{stars}** · {destruction:.2f}%"
+        )
 
 
 def _war_footer(e: discord.Embed, war: Mapping[str, Any], text: str, at: datetime | None) -> discord.Embed:
     """The opponent's badge with "vs <opponent>" and ``text``, and the time."""
-    vs = f"vs {war.get('opponent_name') or '?'}"
+    vs = f"vs {war['opponent_name']}" if war.get("opponent_name") else ""
     e.set_footer(text=" · ".join(x for x in (vs, text) if x), icon_url=war.get("opponent_badge_url") or None)
     e.timestamp = at
     return e
@@ -768,23 +871,24 @@ def war_attack_embed(
 def war_state_embed(war: Mapping[str, Any], new_state: str, *, at: datetime | None = None) -> discord.Embed:
     """A war's preparation day, battle day or result: our clan as the author, the opponent
     (linked, its badge as the thumbnail) in the title, the times, and the score once it's on."""
-    opp = war.get("opponent_name") or "?"
-    size = war.get("team_size") or "?"
+    opp = war.get("opponent_name")
+    size = war.get("team_size")
     label = war_label(war)
+    title = f"{label} vs {escape_markdown(opp)}" if opp else label
+    sizes = f"{size} vs {size}" if size else ""
     if new_state == "preparation":
-        title = f"{label} vs {opp}"
-        desc = f"**Preparation day** · {size} vs {size}\nBattle day starts {ts(war.get('start_time'), 'F')}"
+        starts = f"Battle day starts {ts(war['start_time'], 'F')}" if war.get("start_time") else ""
+        desc = "\n".join(x for x in (" · ".join(x for x in ("**Preparation day**", sizes) if x), starts) if x)
         color = BLUE
     elif new_state == "inWar":
-        title = f"{label} vs {opp}"
-        desc = f"**Battle day** · {size} vs {size}\nEnds {ts(war.get('end_time'), 'R')}"
+        ends = f"Ends {ts(war['end_time'], 'R')}" if war.get("end_time") else ""
+        desc = "\n".join(x for x in (" · ".join(x for x in ("**Battle day**", sizes) if x), ends) if x)
         color = GOLD
     else:
         result = war.get("result")
         word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
         arrow = _arrow("up") if result == "win" else _arrow("down") if result == "lose" else ""
-        title = f"{label} vs {opp}"
-        desc = " ".join(x for x in (arrow, f"**{word}**", f"· {size} vs {size}") if x)
+        desc = " ".join(x for x in (arrow, f"**{word}**", f"· {sizes}" if sizes else "") if x)
         color = {"win": GREEN, "lose": RED}.get(result, GREY)
     e = discord.Embed(
         title=_truncate(title, 256),
@@ -842,34 +946,40 @@ def missed_attacks_embed(
     *,
     at: datetime | None = None,
 ) -> discord.Embed:
-    """Who didn't use all their attacks, grouped by how many they missed: map position, linked
-    name and Town Hall."""
-    e = discord.Embed(title="Missed attacks", color=RED)
-    clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
-    by_missing: dict[int, list[str]] = {}
-    for m, used in missed:
-        who = player_ref(m["name"], m["player_tag"]) if m.get("player_tag") else escape_markdown(m["name"])
-        line = " ".join(x for x in (f"**{m['map_position']}.**", th_icon(m.get("town_hall")), who) if x)
-        by_missing.setdefault(per_member - used, []).append(line)
-    for n in sorted(by_missing, reverse=True):
-        noun = "attack" if n == 1 else "attacks"
-        e.add_field(
-            name=f"{_arrow('down')} {n} {noun} missed", value=_fit_lines(by_missing[n], 1024), inline=False
-        )
-    if not missed:
-        e.description = f"{_arrow('up')} Everyone used all their attacks."
-        e.color = GREEN
-    return _war_footer(e, war, war_label(war), at)
+    """Who didn't use all their attacks, grouped by how many they missed: map position, Town Hall
+    and linked name. Everyone is listed (names lose their links when that's what it takes)."""
+
+    def build() -> discord.Embed:
+        e = discord.Embed(title="Missed attacks", color=RED if missed else GREEN)
+        clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
+        if not missed:
+            e.description = f"{_arrow('up')} Everyone used all their attacks."
+        return _war_footer(e, war, war_label(war), at)
+
+    def sections(linked: bool) -> list[Section]:
+        by_missing: dict[int, list[str]] = {}
+        for m, used in missed:
+            name = m.get("name") or m.get("player_tag") or MISSING
+            tag = m.get("player_tag")
+            who = player_ref(name, tag) if linked and tag else escape_markdown(name)
+            pos = f"**{m['map_position']}.**" if m.get("map_position") else ""
+            by_missing.setdefault(per_member - used, []).append(
+                " ".join(x for x in (pos, th_icon(m.get("town_hall")), who) if x)
+            )
+        return [
+            (f"{_arrow('down')} {n} {'attack' if n == 1 else 'attacks'} missed", by_missing[n])
+            for n in sorted(by_missing, reverse=True)
+        ]
+
+    return _fitted(build, [sections(True), sections(False)])
 
 
-def _fit_lines(lines: Sequence[str], limit: int) -> str:
-    """Lines joined, cut with "… and N more" to stay within ``limit`` characters."""
-    for keep in range(len(lines), -1, -1):
-        rest = len(lines) - keep
-        text = "\n".join([*lines[:keep], *([f"… and {rest} more"] if rest else [])])
-        if len(text) <= limit:
-            return text
-    return f"{len(lines)} players"
+def month_label(month: str) -> str:
+    """``2026-11`` as ``November 2026`` (anything else as it is)."""
+    try:
+        return datetime.strptime(month, "%Y-%m").strftime("%B %Y")
+    except (TypeError, ValueError):
+        return str(month)
 
 
 @dataclass(frozen=True)
@@ -889,17 +999,36 @@ def cwl_lineup_embed(
     badge_url: str | None = None,
     at: datetime | None = None,
 ) -> discord.Embed:
-    """Players added to and removed from the clan's CWL roster: Town Hall icon and linked name."""
-    e = discord.Embed(title=f"CWL {season} lineup changed", color=BLUE)
-    clan_author(e, clan_name, clan_tag, badge_url)
-    for label, arrow, players in (("Added", _arrow("up"), added), ("Removed", _arrow("down"), removed)):
-        if players:
-            lines = [
-                " ".join(x for x in (th_icon(p.town_hall), player_ref(p.name, p.tag)) if x) for p in players
-            ]
-            e.add_field(name=f"{arrow} {label}", value=_fit_lines(lines, 1024))
-    e.timestamp = at
-    return e
+    """Players added to and removed from the clan's CWL roster: Town Hall icon and linked name,
+    everyone listed (names lose their links when that's what it takes to fit)."""
+
+    def build() -> discord.Embed:
+        e = discord.Embed(title=f"CWL lineup changed · {month_label(season)}", color=BLUE)
+        clan_author(e, clan_name, clan_tag, badge_url)
+        e.timestamp = at
+        return e
+
+    def sections(linked: bool) -> list[Section]:
+        out = []
+        for label, arrow, players in (("Added", _arrow("up"), added), ("Removed", _arrow("down"), removed)):
+            if players:
+                lines = [
+                    " ".join(
+                        x
+                        for x in (
+                            th_icon(p.town_hall),
+                            player_ref(p.name, p.tag) if linked else escape_markdown(p.name),
+                        )
+                        if x
+                    )
+                    for p in players
+                ]
+                out.append((f"{arrow} {label}" + (f" ({len(players)})" if len(players) > 1 else ""), lines))
+        return out
+
+    variants = [sections(True), sections(False)]
+    side_by_side = all(len("\n".join(lines)) <= FIELD_CHARS for _, lines in variants[0])
+    return _fitted(build, variants, inline=side_by_side)
 
 
 # ------------------------------------------------------------------ capital
@@ -961,23 +1090,46 @@ def raid_summary_embed(
                 stat("", _get(season, "districts_destroyed", 0), "districts destroyed"),
             )
         ),
-        stat(medal, _get(season, "offensive_reward", "?"), "offense medals")
-        + " · "
-        + stat("", _get(season, "defensive_reward", "?"), "defense medals"),
     ]
-    raiders = [
-        " ".join(x for x in (f"**{i}.**", escape_markdown(m["name"]), "·", gold, f"**{m['loot']:,}**") if x)
-        + f" · {m['attacks']}/{m['attack_limit']}"
-        for i, m in enumerate(sorted(members, key=lambda m: -m["loot"])[:30], 1)
-    ]
-    e = discord.Embed(title="Raid weekend summary", description="\n".join(lines), color=GOLD)
-    clan_author(e, clan_name, clan_tag, badge_url)
-    if raiders:
-        e.add_field(
-            name="Raiders", value=_fit_lines([r.replace("  ", " ") for r in raiders], 1024), inline=False
+    medals = [  # the rewards are only known once the weekend is fully counted
+        stat(icon, value, label)
+        for icon, key, label in (
+            (medal, "offensive_reward", "offense medals"),
+            ("", "defensive_reward", "defense medals"),
         )
-    e.timestamp = at
-    return e
+        if (value := _get(season, key)) is not None
+    ]
+    if medals:
+        lines.append(" · ".join(medals))
+    ranked = sorted(members, key=lambda m: -(m["loot"] or 0))
+
+    def raiders(icons: bool) -> list[str]:
+        return [
+            " ".join(
+                x
+                for x in (
+                    f"**{i}.**",
+                    escape_markdown(m["name"] or MISSING),
+                    "·",
+                    gold if icons else "",
+                    f"**{m['loot'] or 0:,}**",
+                )
+                if x
+            )
+            + f" · {m['attacks']}/{m['attack_limit']}"
+            for i, m in enumerate(ranked, 1)
+        ]
+
+    def build() -> discord.Embed:
+        e = discord.Embed(title="Raid weekend summary", description="\n".join(lines), color=GOLD)
+        clan_author(e, clan_name, clan_tag, badge_url)
+        e.timestamp = at
+        return e
+
+    if not ranked:
+        return build()
+    name = f"Raiders ({len(ranked)})" if len(ranked) > 1 else "Raiders"
+    return _fitted(build, [[(name, raiders(True))], [(name, raiders(False))]])
 
 
 def maintenance_embed(started: bool, at: datetime, since: datetime | None = None) -> discord.Embed:

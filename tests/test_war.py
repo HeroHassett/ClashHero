@@ -484,9 +484,14 @@ def interaction_for(db, coc=None):
     return War(bot), interaction, reply.sent
 
 
-async def test_remaining_pings_in_the_message_when_asked(db):
+async def test_remaining_pings_in_the_message_when_asked(db, monkeypatch):
     from clashhero.cogs.war import War
+    from clashhero.utils import checks
 
+    async def manager(interaction, scope="bot"):
+        return True
+
+    monkeypatch.setattr(checks, "has_permission", manager)
     w = fake_war()
     w.opponent.attacks = [NS(attacker_tag="#A")]  # Alice has 1 left, Bob 2
     await db.link_player("#B", 77)
@@ -505,6 +510,16 @@ async def test_remaining_pings_in_the_message_when_asked(db):
     assert msg["embed"].author.name == "Us"
     await War.remaining.callback(cog, interaction, None, False)
     assert sent[1]["content"] is None and "<@" not in sent[1]["embed"].description
+
+
+async def test_remaining_pings_need_a_manager(db):
+    from clashhero.cogs.war import War
+    from clashhero.utils.checks import MissingManagerRole
+
+    cog, interaction, sent = interaction_for(db)  # a plain member
+    with pytest.raises(MissingManagerRole):
+        await War.remaining.callback(cog, interaction, None, True)
+    assert sent == []  # nobody was pinged, nothing was looked up
 
 
 async def test_war_log_command(db):

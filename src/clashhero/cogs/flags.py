@@ -11,16 +11,22 @@ from discord import app_commands
 from discord.ext import commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._log_embeds import clan_author, player_embed, player_ref
 from clashhero.events import MemberJoined
 from clashhero.repos import flags as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_dm, send_server_log
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import chunk_lines, make_embed, player_link, ts
-from clashhero.utils.resolve import ResolveError, parse_tag, player_autocomplete, resolve_clans
-from clashhero.utils.style import SEP, chip, chip_width, ok_embed
+from clashhero.utils.fmt import clip, guild_color, player_link, ts
+from clashhero.utils.resolve import (
+    ResolveError,
+    clans_autocomplete,
+    parse_tag,
+    player_autocomplete,
+    resolve_clans,
+)
+from clashhero.utils.style import SEP, chip, chip_width, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +57,7 @@ def flag_line(r, *, player: bool = True) -> str:
         head += f" · {player_label(r['name'], r['player_tag'])}"
     lines = [head]
     if r["reason"]:
-        reason = r["reason"] if len(r["reason"]) <= 300 else r["reason"][:299].rstrip() + "…"
+        reason = r["reason"] if len(r["reason"]) <= 300 else clip(r["reason"], 300)
         lines.append(f"> {reason}")
     meta = f"by <@{r['created_by']}> {ts(r['created_at'], 'd')}"
     if r["expires_at"]:
@@ -155,6 +161,7 @@ def dm_embed(
     total: int | None = None,
 ) -> discord.Embed:
     """What a flagged player's linked Discord user receives."""
+    guild_name = escape_markdown(guild_name)
     if flag_type == "ban":
         title = f"You were banned from {guild_name}'s clans"
     else:
@@ -279,7 +286,7 @@ class Flags(BaseCog):
         include_expired="Also show expired flags",
         min_strike_weight="Only players whose strike weight total is at least this",
     )
-    @app_commands.autocomplete(player=player_autocomplete)
+    @app_commands.autocomplete(player=player_autocomplete, clans=clans_autocomplete)
     async def list_(
         self,
         interaction: discord.Interaction,
@@ -300,27 +307,22 @@ class Flags(BaseCog):
             include_expired=include_expired,
             min_strike_weight=min_strike_weight,
         )
-        blocks = fit_blocks([flags_summary(rows), *(flag_line(r) for r in rows)], sep="\n\n")
-        embeds = await self._pages(interaction.guild_id, "Flags", blocks if rows else ["No flags."], "\n")
-        await interaction.response.send_message(embeds=embeds, ephemeral=True)
-
-    async def _pages(
-        self, guild_id: int, title: str, lines: Sequence[str], gap: str = ""
-    ) -> list[discord.Embed]:
-        """``lines`` (already cut to fit one message) over as many embeds as they need, titled once.
-        ``gap`` is an extra line break between lines."""
-        embeds = []
-        for i, chunk in enumerate(chunk_lines([line + gap for line in lines])):
-            e = await make_embed(self.bot, guild_id, title=title if i == 0 else None)
-            e.description = chunk.strip()
-            embeds.append(e)
-        return embeds
+        # The counts first, then a blank line after each flag.
+        blocks = [f"{flag_line(r)}\n" for r in rows]
+        embeds = list_embeds(
+            "Flags",
+            [flags_summary(rows) + "\n", *blocks] if rows else [],
+            color=await guild_color(self.bot, interaction.guild_id),
+            empty="No flags.",
+        )
+        await send_embeds(interaction, embeds, ephemeral=True)
 
     @flag.command(name="summary", description="Players' active strike totals, highest first")
     @app_commands.describe(
         clans="Only players currently in these clans (tags/aliases)",
         min_strike_weight="Only players whose strike weight total is at least this",
     )
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def summary(
         self,
         interaction: discord.Interaction,
@@ -336,9 +338,13 @@ class Flags(BaseCog):
             min_weight=min_strike_weight,
         )
         width = chip_width(r["total"] for r in rows)
-        lines = fit_blocks([summary_line(i, r, width) for i, r in enumerate(rows, 1)])
-        embeds = await self._pages(interaction.guild_id, "Strike totals", lines or ["No active strikes."])
-        await interaction.response.send_message(embeds=embeds, ephemeral=True)
+        embeds = list_embeds(
+            "Strike totals",
+            [summary_line(i, r, width) for i, r in enumerate(rows, 1)],
+            color=await guild_color(self.bot, interaction.guild_id),
+            empty="No active strikes.",
+        )
+        await send_embeds(interaction, embeds, ephemeral=True)
 
     @commands.Cog.listener()
     async def on_clash_member_join(self, event: MemberJoined) -> None:

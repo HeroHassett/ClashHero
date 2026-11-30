@@ -34,10 +34,11 @@ from clashhero.cogs._war_embeds import (
     standings_description,
     state_value,
     war_overview_embed,
+    with_notice,
 )
 from clashhero.repos import war as war_repo
 from clashhero.services import cards
-from clashhero.utils.fmt import guild_color, make_embed, player_link
+from clashhero.utils.fmt import MISSING, guild_color, maintenance_notice, make_embed, player_link
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import ICONS
@@ -79,7 +80,7 @@ def season_title(season: str | None) -> str:
     try:
         return datetime.strptime(season or "", "%Y-%m").strftime("%B %Y")
     except ValueError:
-        return season or "?"
+        return season or MISSING
 
 
 def current_round(rounds: Sequence[Sequence[dict]]) -> int:
@@ -177,7 +178,8 @@ class CWL(BaseCog):
         group = await self._group(tag)
         r, w = await self._our_war(tag, group, round)
         color = await guild_color(self.bot, interaction.guild_id)
-        await interaction.followup.send(embed=war_overview_embed(w, tag, color, label=f"CWL round {r}"))
+        e = war_overview_embed(w, tag, color, label=f"CWL round {r}")
+        await interaction.followup.send(embed=with_notice(e, maintenance_notice(self.bot)))
 
     @cwl.command(name="lineup", description="Both lineups for a CWL round")
     @app_commands.describe(round="Round 1-7 (default: the latest started round)")
@@ -193,7 +195,8 @@ class CWL(BaseCog):
         group = await self._group(tag)
         r, w = await self._our_war(tag, group, round)
         color = await guild_color(self.bot, interaction.guild_id)
-        await interaction.followup.send(embed=lineup_embed(w, tag, color, label=f"CWL round {r}"))
+        e = lineup_embed(w, tag, color, label=f"CWL round {r}")
+        await interaction.followup.send(embed=with_notice(e, maintenance_notice(self.bot)))
 
     @cwl.command(name="stats", description="Group standings (stars incl. +10 per win, destruction)")
     @app_commands.autocomplete(clan=clan_autocomplete)

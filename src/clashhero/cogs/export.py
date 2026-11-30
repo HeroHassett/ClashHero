@@ -2,23 +2,66 @@
 
 from __future__ import annotations
 
+import csv
 import io
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import discord
 from discord import app_commands
 
 from clashhero.cogs._base import BaseCog
-from clashhero.cogs._info_embeds import rows_from, to_csv
+from clashhero.cogs._info_embeds import rows_from
 from clashhero.cogs.info import SEASON_CHOICES, season_window
 from clashhero.db.database import Database
 from clashhero.repos import stats
 from clashhero.utils.checks import manager
-from clashhero.utils.resolve import resolve_clans
-from clashhero.utils.seasons import Window, clan_games
+from clashhero.utils.resolve import clans_autocomplete, resolve_clans
+from clashhero.utils.seasons import Window, clan_games, utcnow
 
 Export = tuple[str, bytes]
+
+# A cell starting with one of these is run as a formula by Excel, LibreOffice and Google Sheets
+# (a player could name themselves "=HYPERLINK(...)").
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+GAMES_CHOICES = [
+    app_commands.Choice(name="Latest Clan Games", value="current"),
+    app_commands.Choice(name="The Clan Games before", value="previous"),
+]
+
+
+def safe_cell(value: Any) -> Any:
+    """``value`` for a CSV cell: None as empty, and text that a spreadsheet would run as a
+    formula quoted with a leading ' (numbers are left alone, so negative numbers stay numbers)."""
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.startswith(_FORMULA_START):
+        return "'" + value
+    return value
+
+
+def to_csv(headers: Sequence[str], rows: Iterable[Sequence[Any]]) -> bytes:
+    """A CSV file (UTF-8 with a BOM so Excel reads player names right) safe to open in a
+    spreadsheet."""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(headers)
+    for r in rows:
+        w.writerow([safe_cell(v) for v in r])
+    return buf.getvalue().encode("utf-8-sig")
+
+
+def games_window(choice: str | None, now: datetime | None = None) -> Window:
+    """The latest Clan Games that have started (``current``), or the ones before (``previous``)."""
+    now = now or utcnow()
+    games = clan_games(now)
+    if games.start > now:  # this month's haven't started: the latest are last month's
+        games = clan_games(games.start - timedelta(days=28))
+    if choice == "previous":
+        games = clan_games(games.start - timedelta(days=28))
+    return games
 
 
 async def export_members(db: Database, tags: Sequence[str], window: Window) -> Export:
@@ -127,13 +170,26 @@ async def export_missed(db: Database, tags: Sequence[str], window: Window) -> Ex
 
 
 async def export_capital(db: Database, tags: Sequence[str], window: Window) -> Export:
+    """Raid weekends that ended in the season (a weekend can start up to 3 days before it)."""
     cols = ["clan_tag", "start_time", "player_tag", "name", "attacks", "attack_limit", "loot"]
-    rows = await stats.raid_member_rows(db, tags, window.start - timedelta(days=3))
+    since = window.start - timedelta(days=3)
+    rows = [
+        r
+        for r in await stats.raid_member_rows(db, tags, since)
+        if _parse(r["start_time"]) + timedelta(days=3) <= window.end
+    ]
     return "capital-raids.csv", to_csv(cols, rows_from(rows, cols))
 
 
-async def export_clangames(db: Database, tags: Sequence[str], window: Window) -> Export:
-    games = clan_games(datetime.now(UTC))
+def _parse(raw: str) -> datetime:
+    dt = datetime.fromisoformat(raw)
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+async def export_clangames(
+    db: Database, tags: Sequence[str], window: Window, games: Window | None = None
+) -> Export:
+    games = games or games_window("current")
     cols = ["games_id", "clan_tag", "player_tag", "name", "points", "updated_at"]
     rows = await stats.clan_games_players(db, tags, games.id)
     return f"clan-games-{games.id}.csv", to_csv(cols, rows_from(rows, cols))
@@ -198,7 +254,7 @@ DESCRIPTIONS = {
     "cwl": "CWL attacks in the season",
     "missed": "Missed war attacks in the season",
     "capital": "Capital raid participation (season)",
-    "clangames": "Clan Games points (this month)",
+    "clangames": "Clan Games points",
     "users": "Discord users and their linked accounts",
 }
 
@@ -216,7 +272,7 @@ class Exports(BaseCog, name="Export"):
         interaction: discord.Interaction,
         kind: str,
         clans: str | None,
-        season: app_commands.Choice[str] | None,
+        season: app_commands.Choice[str] | None = None,
     ) -> None:
         tags = await resolve_clans(interaction, clans)
         await interaction.response.defer(ephemeral=True)
@@ -224,6 +280,8 @@ class Exports(BaseCog, name="Export"):
         fn = EXPORTERS[kind]
         if kind == "users":
             filename, data = await fn(self.db, tags, window, user_namer(interaction.guild))
+        elif kind == "clangames":
+            filename, data = await fn(self.db, tags, window, games_window(season.value if season else None))
         else:
             filename, data = await fn(self.db, tags, window)
         lines = data.count(b"\n") - 1
@@ -235,20 +293,16 @@ class Exports(BaseCog, name="Export"):
 
     @export.command(name="members", description=DESCRIPTIONS["members"])
     @manager("bot")
-    @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(clans=_CLANS_HELP)
-    async def cmd_members(
-        self,
-        interaction: discord.Interaction,
-        clans: str | None = None,
-        season: app_commands.Choice[str] | None = None,
-    ) -> None:
-        await self._run(interaction, "members", clans, season)
+    @app_commands.autocomplete(clans=clans_autocomplete)
+    async def cmd_members(self, interaction: discord.Interaction, clans: str | None = None) -> None:
+        await self._run(interaction, "members", clans)
 
     @export.command(name="season", description=DESCRIPTIONS["season"])
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_season(
         self,
         interaction: discord.Interaction,
@@ -261,6 +315,7 @@ class Exports(BaseCog, name="Export"):
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_wars(
         self,
         interaction: discord.Interaction,
@@ -273,6 +328,7 @@ class Exports(BaseCog, name="Export"):
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_attacks(
         self,
         interaction: discord.Interaction,
@@ -285,6 +341,7 @@ class Exports(BaseCog, name="Export"):
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_cwl(
         self,
         interaction: discord.Interaction,
@@ -297,6 +354,7 @@ class Exports(BaseCog, name="Export"):
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_missed(
         self,
         interaction: discord.Interaction,
@@ -309,6 +367,7 @@ class Exports(BaseCog, name="Export"):
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_capital(
         self,
         interaction: discord.Interaction,
@@ -319,27 +378,23 @@ class Exports(BaseCog, name="Export"):
 
     @export.command(name="clangames", description=DESCRIPTIONS["clangames"])
     @manager("bot")
-    @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.choices(games=GAMES_CHOICES)
+    @app_commands.describe(clans=_CLANS_HELP, games="Which Clan Games (default: the latest)")
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_clangames(
         self,
         interaction: discord.Interaction,
         clans: str | None = None,
-        season: app_commands.Choice[str] | None = None,
+        games: app_commands.Choice[str] | None = None,
     ) -> None:
-        await self._run(interaction, "clangames", clans, season)
+        await self._run(interaction, "clangames", clans, games)
 
     @export.command(name="users", description=DESCRIPTIONS["users"])
     @manager("bot")
-    @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(clans=_CLANS_HELP)
-    async def cmd_users(
-        self,
-        interaction: discord.Interaction,
-        clans: str | None = None,
-        season: app_commands.Choice[str] | None = None,
-    ) -> None:
-        await self._run(interaction, "users", clans, season)
+    @app_commands.autocomplete(clans=clans_autocomplete)
+    async def cmd_users(self, interaction: discord.Interaction, clans: str | None = None) -> None:
+        await self._run(interaction, "users", clans)
 
 
 async def setup(bot) -> None:

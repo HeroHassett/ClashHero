@@ -13,16 +13,22 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog
-from clashhero.cogs._info_embeds import fit, short, sym, with_icon
+from clashhero.cogs._info_embeds import fit, sym, with_icon
+from clashhero.cogs._live_embeds import games_cap
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
+from clashhero.cogs._war_embeds import cwl_season_label, fit_body, rank_table
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals, season_window, war_league_icon
 from clashhero.repos import stats
-from clashhero.utils.fmt import clan_link, make_embed, table, ts
-from clashhero.utils.resolve import resolve_clans
-from clashhero.utils.seasons import clan_games, cwl_season_id
+from clashhero.repos.capital import GAMES_TIERS
+from clashhero.utils.fmt import MISSING, clan_link, clip, make_embed, ts
+from clashhero.utils.resolve import clans_autocomplete, resolve_clans
+from clashhero.utils.seasons import Window, clan_games, cwl_season_id, season_label
 from clashhero.utils.style import ICONS
 
 STATE_LABELS = {"preparation": "Preparation", "inWar": "Battle day", "warEnded": "Ended"}
+CLANS_HELP = "Tags/aliases separated by spaces (default: all)"
+TABLE_LIMIT = 1800  # characters per table: two tables and the totals share a description
+NAME_WIDTH = 16
 
 # /summary best: each category's game icon (shown once it's uploaded).
 BEST_ICONS = {
@@ -44,19 +50,35 @@ def section(title: str) -> str:
     return f"\n**{title}**\n"
 
 
+def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
+    """A per-clan table, the clan's name in the LAST column (nothing can be lined up after a name
+    in Discord's code font)."""
+    return rank_table(rows, [*headers, "CLAN"], limit=TABLE_LIMIT, name_width=NAME_WIDTH)
+
+
+def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
+    """A players table, the player's name last."""
+    return rank_table(rows, [*headers, "NAME"], limit=TABLE_LIMIT, name_width=NAME_WIDTH)
+
+
+def season_footer(w: Window, prefix: str = "Season") -> str:
+    """``Season Nov 2 – Nov 30, 2026``."""
+    return f"{prefix} {season_label(w)}"
+
+
 def war_block(name: str, war: Mapping[str, Any] | None) -> list[str]:
     """/summary wars, one clan: the matchup (the opponent linked); the war and its size; the score
     with a green ▲ when ahead or a red ▼ when behind (once battle day starts); and the day's end."""
     if not war:
         return [f"**{escape_markdown(name)}** · not in war"]
-    opponent = escape_markdown(war.get("opponent_name") or "?")
-    if war.get("opponent_tag"):
-        opponent = f"[{opponent}]({clan_link(war['opponent_tag'])})"
-    size = war.get("team_size") or "?"
-    lines = [
-        f"**{escape_markdown(name)}** vs **{opponent}**",
-        f"{sym('ui_sword', '⚔️')} {war_label(war)} · {size} vs {size}",
-    ]
+    head = f"**{escape_markdown(name)}**"
+    if war.get("opponent_name"):
+        opponent = escape_markdown(war["opponent_name"])
+        if war.get("opponent_tag"):
+            opponent = f"[{opponent}]({clan_link(war['opponent_tag'])})"
+        head += f" vs **{opponent}**"
+    size = war.get("team_size")
+    lines = [head, f"{sym('ui_sword', '⚔️')} {war_label(war)}" + (f" · {size} vs {size}" if size else "")]
     state = war.get("state")
     if state != "preparation":
         ours = (war.get("clan_stars") or 0, war.get("clan_destruction") or 0)
@@ -69,7 +91,7 @@ def war_block(name: str, war: Mapping[str, Any] | None) -> list[str]:
     elif state == "inWar":
         when = f"Battle day · ends {ts(war.get('end_time'))}"
     else:
-        when = f"{STATE_LABELS.get(state, state)} {ts(war.get('end_time'))}"
+        when = f"{STATE_LABELS.get(state) or 'Ended'} {ts(war.get('end_time'))}"
     lines.append(f"{ICONS['time']} {when}")
     return lines
 
@@ -83,7 +105,8 @@ def cwl_block(name: str, league: str, status: str) -> list[str]:
 def best_field(title: str, rows: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
     """/summary best, one category: its icon and name, then the top players with their values
     right-aligned in chips so the column lines up."""
-    value = "\n".join(f"`{r['value']:>7,}` {escape_markdown(short(r['name'], 18))}" for r in rows) or "—"
+    value = "\n".join(f"`{r['value']:>7,}` {escape_markdown(clip(r['name'] or MISSING, 18))}" for r in rows)
+    value = value or MISSING
     return with_icon(sym(BEST_ICONS.get(title, "")), title), fit(value, 1024, "\n")
 
 
@@ -128,7 +151,7 @@ class Summary(BaseCog):
         return tags, names
 
     async def _send(self, interaction: discord.Interaction, title: str, body: str, footer: str | None = None):
-        e = await make_embed(self.bot, interaction.guild_id, title=title, description=body[:4096])
+        e = await make_embed(self.bot, interaction.guild_id, title=title, description=fit_body(body))
         if footer:
             e.set_footer(text=footer)
         if interaction.response.is_done():
@@ -138,7 +161,8 @@ class Summary(BaseCog):
 
     @summary.command(name="donations", description="Season donations per clan and top donors")
     @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans="Tags/aliases separated by spaces (default: all)")
+    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def donations(
         self,
         interaction: discord.Interaction,
@@ -149,50 +173,49 @@ class Summary(BaseCog):
         w = season_window(season)
         per_clan = await stats.season_totals_by_clan(self.db, tags, w.id)
         top = await stats.top_season_players(self.db, tags, w.id, "donations", 15)
-        body = table(
+        body = clan_table(
             [
                 (
-                    short(names.get(r["clan_tag"], r["clan_tag"]), 16),
-                    f"{r['donations']:,}",
-                    f"{r['received']:,}",
+                    f"{r['donations'] or 0:,}",
+                    f"{r['received'] or 0:,}",
+                    names.get(r["clan_tag"], r["clan_tag"]),
                 )
                 for r in per_clan
             ],
-            ["CLAN", "DONATED", "RECEIVED"],
+            ["DONATED", "RECEIVED"],
         )
-        body += section("Top donors") + table(
-            [(i + 1, f"{r['value']:,}", short(r["name"])) for i, r in enumerate(top)], ["#", "DON", "NAME"]
+        body += section("Top donors") + player_table(
+            [(i + 1, f"{r['value']:,}", r["name"]) for i, r in enumerate(top)], ["#", "DON"]
         )
         totals = donation_totals(
             sum(r["donations"] or 0 for r in per_clan), sum(r["received"] or 0 for r in per_clan)
         )
         title = with_icon(sym("ui_donate_troops"), "Donations summary")
-        await self._send(interaction, title, f"{totals}\n{body}", f"Season ending {w.id}")
+        await self._send(interaction, title, f"{totals}\n{body}", season_footer(w))
 
     @summary.command(name="trophies", description="Trophy totals per clan and top players")
+    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def trophies(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         tags, names = await self._ctx(interaction, clans)
         per_clan = await stats.clan_trophy_summary(self.db, tags)
         top = await stats.top_trophy_players(self.db, tags, 15)
-        body = table(
+        body = clan_table(
             [
-                (
-                    short(r["name"] or r["clan_tag"], 16),
-                    r["members"],
-                    f"{r['total']:,}",
-                    round(r["average"] or 0),
-                )
+                (r["members"], f"{r['total'] or 0:,}", round(r["average"] or 0), r["name"] or r["clan_tag"])
                 for r in per_clan
             ],
-            ["CLAN", "MEM", "TOTAL", "AVG"],
+            ["MEM", "TOTAL", "AVG"],
         )
-        body += section("Top players") + table(
-            [(i + 1, r["trophies"], r["town_hall"] or "?", short(r["name"])) for i, r in enumerate(top)],
-            ["#", "CUPS", "TH", "NAME"],
+        body += section("Top players") + player_table(
+            [(i + 1, r["trophies"] or 0, r["town_hall"] or MISSING, r["name"]) for i, r in enumerate(top)],
+            ["#", "CUPS", "TH"],
         )
         await self._send(interaction, with_icon(sym("res_trophy"), "Trophy summary"), body)
 
     @summary.command(name="wars", description="Current war status for every clan")
+    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def wars(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         tags, names = await self._ctx(interaction, clans)
         rows = {r["clan_tag"]: dict(r) for r in await stats.current_wars(self.db, tags)}
@@ -202,6 +225,8 @@ class Summary(BaseCog):
 
     @summary.command(name="war-results", description="Season war wins/losses per clan")
     @app_commands.choices(season=SEASON_CHOICES)
+    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def war_results(
         self,
         interaction: discord.Interaction,
@@ -211,24 +236,26 @@ class Summary(BaseCog):
         tags, names = await self._ctx(interaction, clans)
         w = season_window(season)
         rows = await stats.war_results(self.db, tags, w.start, w.end)
-        body = table(
+        body = clan_table(
             [
                 (
-                    short(r["clan_name"] or r["clan_tag"], 16),
                     r["wins"],
                     r["losses"],
                     r["ties"],
                     win_rate(r["wins"], r["total"]),
+                    r["clan_name"] or r["clan_tag"],
                 )
                 for r in rows
             ],
-            ["CLAN", "W", "L", "T", "WIN%"],
+            ["W", "L", "T", "WIN%"],
         )
         title = with_icon(sym("ui_sword"), "War results")
-        await self._send(interaction, title, body, f"Wars started in season ending {w.id}")
+        await self._send(interaction, title, body, season_footer(w, "Wars started in the season"))
 
     @summary.command(name="missed-wars", description="Missed war attacks this season, per clan and player")
     @app_commands.choices(season=SEASON_CHOICES)
+    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def missed_wars(
         self,
         interaction: discord.Interaction,
@@ -239,19 +266,21 @@ class Summary(BaseCog):
         w = season_window(season)
         rows = await stats.missed_attacks(self.db, tags, w.start, w.end)
         per_clan = missed_by_clan(rows)
-        body = table(
+        body = clan_table(
             [
-                (short(names.get(t, t), 16), d["attacks"], d["players"], d["wars"])
+                (d["attacks"], d["players"], d["wars"], names.get(t, t))
                 for t, d in sorted(per_clan.items(), key=lambda kv: -kv[1]["attacks"])
             ],
-            ["CLAN", "MISSED", "PLAYERS", "WARS"],
+            ["MISSED", "PLAYERS", "WARS"],
         )
-        body += section("Players") + table(
-            [(m, wars, short(n)) for n, _, m, wars in missed_by_player(rows)[:25]], ["MISSED", "WARS", "NAME"]
+        body += section("Players") + player_table(
+            [(m, wars, n) for n, _, m, wars in missed_by_player(rows)], ["MISSED", "WARS"]
         )
-        await self._send(interaction, f"{arrow('down')} Missed attacks", body, f"Season ending {w.id}")
+        await self._send(interaction, f"{arrow('down')} Missed attacks", body, season_footer(w))
 
     @summary.command(name="cwl-status", description="CWL league and current status for every clan")
+    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def cwl_status(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         tags, names = await self._ctx(interaction, clans)
         await interaction.response.defer()
@@ -266,55 +295,65 @@ class Summary(BaseCog):
                     state, state
                 )
                 rounds = sum(1 for r in (group.rounds or []) if r and r[0] != "#0")
-                status += f" · round {rounds}/{group.number_of_rounds}"
+                total = group.number_of_rounds
+                status += f" · round {rounds}/{total}" if total else f" · round {rounds}"
             except coc.NotFound:
                 status = "Not spun / not in CWL"
             except coc.PrivateWarLog:
                 status = "War log private"
             lines.append("\n".join(cwl_block(names.get(t, t), league, status)))
-        title = with_icon(sym("ui_cwl_star"), f"CWL status · {cwl_season_id()}")
+        title = with_icon(sym("ui_cwl_star"), f"CWL status · {cwl_season_label(cwl_season_id())}")
         await self._send(interaction, title, fit("\n\n".join(lines), 4000, "\n\n"))
 
     @summary.command(name="clan-games", description="Clan Games points per clan and top scorers")
+    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def clan_games_summary(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         tags, names = await self._ctx(interaction, clans)
         games = clan_games(datetime.now(UTC))
-        per_clan = await stats.clan_games_by_clan(self.db, tags, games.id)
-        top = await stats.clan_games_players(self.db, tags, games.id, 15)
-        body = table(
+        players = await stats.clan_games_players(self.db, tags, games.id)
+        cap = games_cap()
+        per_clan = games_by_clan(players, cap)
+        body = clan_table(
             [
                 (
-                    short(r["clan_name"] or r["clan_tag"], 16),
-                    f"{r['points']:,}",
-                    r["participants"],
-                    r["maxed"],
+                    f"{d['points']:,}",
+                    f"{d['tier']}/{len(GAMES_TIERS)}",
+                    d["players"],
+                    d["maxed"],
+                    names.get(t, t),
                 )
-                for r in per_clan
+                for t, d in per_clan
             ],
-            ["CLAN", "POINTS", "PLAYERS", "MAXED"],
+            ["POINTS", "TIER", "PLAYERS", "MAXED"],
         )
-        body += section("Top scorers") + table(
-            [(i + 1, r["points"], short(r["name"])) for i, r in enumerate(top)], ["#", "PTS", "NAME"]
+        body += section("Top scorers") + player_table(
+            [(i + 1, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:15])], ["#", "PTS"]
         )
-        body += f"\n{ICONS['time']} {ts(games.start, 'D')} → {ts(games.end, 'D')}"
-        await self._send(interaction, with_icon(sym("ui_clan_games"), f"Clan Games · {games.id}"), body)
+        body += (
+            f"\n{ICONS['time']} {ts(games.start, 'D')} → {ts(games.end, 'D')} · cap **{cap:,}** per player"
+        )
+        title = with_icon(sym("ui_clan_games"), f"Clan Games · {cwl_season_label(games.id)}")
+        await self._send(interaction, title, body)
 
     @summary.command(name="capital", description="Last raid weekend results per clan")
+    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def capital(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         tags, names = await self._ctx(interaction, clans)
         rows = await stats.latest_raids(self.db, tags)
-        body = table(
+        body = clan_table(
             [
                 (
-                    short(r["clan_name"] or r["clan_tag"], 16),
                     f"{r['total_loot'] or 0:,}",
                     r["member_attacks"] or 0,
                     r["participants"],
                     r["districts_destroyed"] or 0,
+                    r["clan_name"] or r["clan_tag"],
                 )
                 for r in rows
             ],
-            ["CLAN", "LOOT", "ATK", "PLAYERS", "DIST"],
+            ["LOOT", "ATK", "PLAYERS", "DIST"],
         )
         await self._send(
             interaction, with_icon(sym("res_capital_gold"), "Capital raids (latest weekend)"), body
@@ -322,6 +361,8 @@ class Summary(BaseCog):
 
     @summary.command(name="activity", description="Most active players this season")
     @app_commands.choices(season=SEASON_CHOICES)
+    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def activity(
         self,
         interaction: discord.Interaction,
@@ -332,22 +373,22 @@ class Summary(BaseCog):
         w = season_window(season)
         per_clan = await stats.season_totals_by_clan(self.db, tags, w.id)
         top = await stats.top_season_players(self.db, tags, w.id, "activity", 20)
-        body = table(
+        body = clan_table(
             [
-                (short(names.get(r["clan_tag"], r["clan_tag"]), 16), r["activity"])
+                (r["activity"] or 0, names.get(r["clan_tag"], r["clan_tag"]))
                 for r in sorted(per_clan, key=lambda r: -(r["activity"] or 0))
             ],
-            ["CLAN", "ACTIVITY"],
+            ["ACTIVITY"],
         )
-        body += section("Most active") + table(
-            [(i + 1, r["value"], short(r["name"])) for i, r in enumerate(top)], ["#", "SCORE", "NAME"]
+        body += section("Most active") + player_table(
+            [(i + 1, r["value"], r["name"]) for i, r in enumerate(top)], ["#", "SCORE"]
         )
-        await self._send(
-            interaction, with_icon(sym("ui_stopwatch"), "Activity"), body, f"Season ending {w.id}"
-        )
+        await self._send(interaction, with_icon(sym("ui_stopwatch"), "Activity"), body, season_footer(w))
 
     @summary.command(name="best", description="Top performers this season across categories")
     @app_commands.choices(season=SEASON_CHOICES)
+    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def best(
         self,
         interaction: discord.Interaction,
@@ -370,8 +411,22 @@ class Summary(BaseCog):
         for title, rows in sections:
             name, value = best_field(title, rows)
             e.add_field(name=name, value=value)
-        e.set_footer(text=f"Season ending {w.id}")
+        e.set_footer(text=season_footer(w))
         await interaction.response.send_message(embed=e)
+
+
+def games_by_clan(rows: Sequence[Mapping[str, Any]], cap: int) -> list[tuple[str, dict[str, int]]]:
+    """[(clan tag, {points, tier, players, maxed})] from Clan Games player rows, most points
+    first: each player counts up to ``cap``."""
+    out: dict[str, dict[str, int]] = {}
+    for r in rows:
+        d = out.setdefault(r["clan_tag"], {"points": 0, "players": 0, "maxed": 0})
+        d["points"] += min(r["points"], cap)
+        d["players"] += 1
+        d["maxed"] += r["points"] >= cap
+    for d in out.values():
+        d["tier"] = sum(1 for t in GAMES_TIERS if d["points"] >= t)
+    return sorted(out.items(), key=lambda kv: -kv[1]["points"])
 
 
 async def setup(bot) -> None:

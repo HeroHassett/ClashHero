@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 import discord
@@ -16,7 +17,7 @@ from clashhero.repos import capital as cap_repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import make_embed, player_link, ts
 from clashhero.utils.resolve import clan_autocomplete, player_autocomplete, resolve_clan
-from clashhero.utils.seasons import game_season, previous_game_season, utcnow
+from clashhero.utils.seasons import game_season, previous_game_season, season_label, utcnow
 
 SEASON_CHOICES = [
     app_commands.Choice(name="This season", value="current"),
@@ -51,20 +52,30 @@ def raid_weekend_lines(summary: Mapping[str, Any]) -> list[str]:
 
 
 def raid_weekend_text(summary: Mapping[str, Any], members: Sequence[Mapping[str, Any]]) -> str:
-    """The weekend's totals, then every raider by loot in a table."""
+    """The weekend's totals, then every raider by loot in a table (name last)."""
     head = "\n".join(raid_weekend_lines(summary))
     if not members:
         return f"{head}\n\nNobody has raided yet."
     data = [
-        (i, m["name"][:14], f"{m['attacks']}/{m['attack_limit']}", f"{m['loot']:,}")
+        (i, f"{m['attacks']}/{m['attack_limit']}", f"{m['loot']:,}", m["name"])
         for i, m in enumerate(members, 1)
     ]
-    return f"{head}\n\n{fit_table(data, ['#', 'PLAYER', 'HITS', 'LOOT'], 4090 - len(head))}"
+    return f"{head}\n\n{fit_table(data, ['#', 'HITS', 'LOOT', 'PLAYER'], 4090 - len(head))}"
+
+
+def weekend_label(start: str, now: datetime | None = None) -> str:
+    """A raid weekend's start as ``Nov 27`` (``Nov 28 2025`` when it isn't this year)."""
+    try:
+        d = datetime.fromisoformat(start)
+    except ValueError:
+        return start[:10]
+    year = "" if d.year == (now or utcnow()).year else f" {d.year}"
+    return f"{d:%b} {d.day}{year}"
 
 
 def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
-    """Totals over the weekends shown, then one row per weekend (the player column only when
-    several accounts are listed)."""
+    """Totals over the weekends shown, then one row per weekend (the player's name last, only
+    when several accounts are listed)."""
     if not rows:
         return "No raids recorded yet."
     gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
@@ -75,15 +86,17 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
         + _stat(sword, sum(r["attacks"] for r in rows), "attacks")
     )
     if one_player:
-        data = [(r["start_time"][:10], f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}") for r in rows]
-        headers = ["WEEKEND", "HITS", "LOOT"]
-    else:
         data = [
-            (r["start_time"][:10], r["name"][:12], f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}")
+            (weekend_label(r["start_time"]), f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}")
             for r in rows
         ]
-        headers = ["WEEKEND", "PLAYER", "HITS", "LOOT"]
-    return f"{head}\n\n{fit_table(data, headers, 4090 - len(head))}"
+        table = fit_table(data, ["WEEKEND", "HITS", "LOOT"], 4090 - len(head), left=(0,), named=False)
+        return f"{head}\n\n{table}"
+    data = [
+        (weekend_label(r["start_time"]), f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}", r["name"])
+        for r in rows
+    ]
+    return f"{head}\n\n{fit_table(data, ['WEEKEND', 'HITS', 'LOOT', 'PLAYER'], 4090 - len(head), left=(0,))}"
 
 
 class Capital(BaseCog):
@@ -161,7 +174,7 @@ class Capital(BaseCog):
         tag = await resolve_clan(interaction, clan)
         s = previous_game_season() if season and season.value == "last" else game_season()
         rows = await cap_repo.capital_contributions(self.db, tag, s.id)
-        data = [(i + 1, r["name"][:16], f"{r['capital_gold']:,}") for i, r in enumerate(rows[:50])]
+        data = [(i + 1, f"{r['capital_gold']:,}", r["name"]) for i, r in enumerate(rows)]
         total = sum(r["capital_gold"] for r in rows)
         gold = EMOJIS.get("res_capital_gold")
         ended = s.end <= utcnow()
@@ -172,7 +185,7 @@ class Capital(BaseCog):
                 icon_text(EMOJIS.get("ui_stopwatch"), f"Season {'ended' if ended else 'ends'} {ts(s.end)}"),
             ]
         )
-        body = fit_table(data, ["#", "PLAYER", "GOLD"], 4090 - len(head)) if data else ""
+        body = fit_table(data, ["#", "GOLD", "PLAYER"], 4090 - len(head)) if data else ""
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(
             self.bot,
@@ -180,6 +193,7 @@ class Capital(BaseCog):
             title=icon_text(gold, "Capital Gold contributions"),
             description=f"{head}\n\n{body or 'No contributions recorded yet.'}",
         )
+        e.set_footer(text=f"Season {season_label(s)}")
         clan_row_header(e, clan_row, tag)
         await interaction.response.send_message(embed=e)
 

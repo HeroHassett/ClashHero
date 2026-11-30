@@ -15,8 +15,9 @@ from datetime import UTC, datetime, timedelta
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
+from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, section_embeds, send_embeds
 from clashhero.cogs._log_embeds import arrow
 from clashhero.constants import ROLE_RANK
 from clashhero.events import WarStateChanged
@@ -24,7 +25,7 @@ from clashhero.repos import autoroles as repo
 from clashhero.repos.autoroles import Account, Mapping
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import manager, require
-from clashhero.utils.fmt import make_embed, role_name
+from clashhero.utils.fmt import guild_color, make_embed, role_name
 from clashhero.utils.ranked import LEAGUE_TIERS
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.style import ICONS, SEP, fail_embed, ok_embed
@@ -97,7 +98,8 @@ def th_label(level: int, prefix: str = "TH") -> str:
 
 def mapping_line(m: Mapping, clan_names: dict[str, str]) -> str:
     """One /autorole list row: what gives the role (with its game icon) → the role."""
-    clan = f"**{clan_names.get(m.scope) or m.scope}**" if m.scope else ""
+    name = clan_names.get(m.scope)
+    clan = f"**{escape_markdown(name) if name and name != m.scope else m.scope}**" if m.scope else ""
     if m.kind in ("town_hall", "builder_hall") and m.key.isdigit():
         label = th_label(int(m.key), "TH" if m.kind == "town_hall" else "BH")
     elif m.kind == "league":
@@ -132,14 +134,22 @@ def _mapping_order(m: Mapping) -> tuple[str, int, str]:
     return (m.scope, rank, m.key)
 
 
-def _fit(lines: list[str], limit: int) -> str:
-    """Lines joined, the last ones replaced by "… N more" to stay within ``limit`` characters."""
-    for keep in range(len(lines), 0, -1):
-        rest = len(lines) - keep
-        text = "\n".join([*lines[:keep], *([f"… {rest} more"] if rest else [])])
-        if len(text) <= limit:
-            return text
-    return f"{len(lines)} roles"
+def list_sections(
+    mappings: list[Mapping], clan_names: dict[str, str], settings
+) -> list[tuple[str, list[str]]]:
+    """/autorole list: each kind's mappings (every one of them; a long kind goes on in more
+    fields and embeds), then the settings."""
+    groups: dict[str, list[Mapping]] = {}
+    for m in mappings:
+        groups.setdefault(m.kind, []).append(m)
+    sections = [
+        (
+            f"{KIND_LABEL.get(kind, kind)} ({len(maps)})",
+            [mapping_line(m, clan_names) for m in sorted(maps, key=_mapping_order)],
+        )
+        for kind, maps in groups.items()
+    ]
+    return [*sections, ("Settings", settings_text(settings).split("\n"))]
 
 
 @dataclass
@@ -381,7 +391,7 @@ class Autoroles(BaseCog):
     async def _clan_label(self, tag: str) -> str:
         """``**Clan** `#TAG```, or just the tag when the clan isn't stored yet."""
         row = await self.db.get_clan_row(tag)
-        return f"**{row['name']}** `{tag}`" if row and row["name"] else f"`{tag}`"
+        return f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
 
     @autorole.command(name="town-hall", description="Role for a Town Hall level (omit role to remove)")
     @manager()
@@ -518,20 +528,14 @@ class Autoroles(BaseCog):
     @autorole.command(name="list", description="Show autorole configuration")
     async def list_(self, interaction: discord.Interaction) -> None:
         ctx = await self.context(interaction.guild_id)
-        embed = await make_embed(self.bot, interaction.guild_id, title="Autoroles")
         clan_names = {t: r["name"] or r["alias"] or t for t, r in ctx.family.items()}
-        groups: dict[str, list[Mapping]] = {}
-        for m in ctx.mappings:
-            groups.setdefault(m.kind, []).append(m)
-        for kind, maps in groups.items():
-            lines = [mapping_line(m, clan_names) for m in sorted(maps, key=_mapping_order)]
-            embed.add_field(
-                name=f"{KIND_LABEL.get(kind, kind)} ({len(lines)})", value=_fit(lines, 1024), inline=False
-            )
-        embed.add_field(name="Settings", value=settings_text(ctx.settings), inline=False)
-        if not groups:
-            embed.description = "No autoroles configured."
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        embeds = section_embeds(
+            "Autoroles",
+            list_sections(ctx.mappings, clan_names, ctx.settings),
+            color=await guild_color(self.bot, interaction.guild_id),
+            description=None if ctx.mappings else "No autoroles configured.",
+        )
+        await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
     @autorole.command(name="disable", description="Remove all autoroles of a type")
     @app_commands.choices(kind=KIND_CHOICES)

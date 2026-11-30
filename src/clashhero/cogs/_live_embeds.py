@@ -11,10 +11,19 @@ from typing import Any
 import discord
 from discord.utils import escape_markdown
 
-from clashhero.cogs._log_embeds import arrow, clan_author, star_icon, th_icon, war_label, war_stars
+from clashhero.cogs._log_embeds import (
+    arrow,
+    clan_author,
+    games_cap,
+    star_icon,
+    th_icon,
+    war_label,
+    war_stars,
+)
+from clashhero.cogs._war_embeds import rank_table
 from clashhero.repos.capital import GAMES_PLAYER_CAP, GAMES_TIERS
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import clan_link, table, ts
+from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, ts
 from clashhero.utils.style import bar
 
 # Clan Games reward tiers (clan total points) and per-player cap.
@@ -64,7 +73,7 @@ def clan_header(e: discord.Embed, name: str | None, tag: str | None, badge_url: 
     if badge_url:
         e.set_thumbnail(url=badge_url)
     if name and e.title:
-        e.title = _truncate(f"{name}: {e.title}", 256)
+        e.title = _truncate(f"{escape_markdown(name)}: {e.title}", 256)
     return e
 
 
@@ -73,15 +82,19 @@ def clan_row_header(e: discord.Embed, clan_row: Mapping[str, Any] | None, tag: s
     return clan_header(e, _val(clan_row, "name", tag), tag, _val(clan_row, "badge_url"))
 
 
-def fit_table(rows: Sequence[Sequence[object]], headers: Sequence[str], limit: int) -> str:
-    """``utils.fmt.table`` cut to the first rows that fit ``limit`` characters, with
-    "… and N more" under the code block when rows were left out."""
-    for keep in range(len(rows), -1, -1):
-        rest = len(rows) - keep
-        text = table(rows[:keep], headers) + (f"\n… and {rest} more" if rest else "")
-        if len(text) <= limit:
-            return text
-    return f"{len(rows)} rows"
+def fit_table(
+    rows: Sequence[Sequence[object]],
+    headers: Sequence[str],
+    limit: int,
+    *,
+    name_width: int | None = 18,
+    left: Sequence[int] = (),
+    named: bool = True,
+) -> str:
+    """A table (``_war_embeds.rank_table``: numbers right-aligned, the name in the LAST column)
+    cut to the first rows that fit ``limit`` characters, with "… and N more" under the code block
+    when rows were left out."""
+    return rank_table(rows, headers, limit=limit, name_width=name_width, left=left, named=named)
 
 
 def fit_names(names: Sequence[str], limit: int = 1024) -> str:
@@ -126,14 +139,20 @@ def _war_status(war: Mapping[str, Any], size: int) -> tuple[list[str], discord.C
     return lines, {"win": GREEN, "lose": RED}.get(result, GREY)
 
 
+def short_name(name: str | None, width: int = 14) -> str:
+    """A name clipped to ``width`` columns (never inside an emoji or accent) for a line of text,
+    markdown escaped; MISSING when unknown."""
+    return escape_markdown(clip(name, width)) if name else MISSING
+
+
 def _attack_line(a: Mapping[str, Any], names: Mapping[str, str]) -> str:
     """``⚔ Alice → 5. Bob ★★☆ 87%``: sword for our attacks, shield for theirs."""
     icon = EMOJIS.get("ui_shield", "🛡️") if a["is_opponent"] else EMOJIS.get("ui_sword", "⚔️")
-    who = escape_markdown(names.get(a["attacker_tag"], "?")[:14])
+    who = short_name(names.get(a["attacker_tag"]))
     pos = _val(a, "defender_pos")
     defender = names.get(_val(a, "defender_tag", ""))
     spot = f"**{pos}.**" if pos else ""
-    target = icon_text(spot, escape_markdown(defender[:14]) if defender else "") or "?"
+    target = icon_text(spot, short_name(defender) if defender else "") or MISSING
     result = f"{war_stars(a['stars'], _val(a, 'new_stars'))} **{a['destruction']:.0f}%**"
     return f"{icon} {who} → {target} {result}"
 
@@ -171,11 +190,12 @@ def war_embed(
     war = dict(war)
     size = war.get("team_size") or 0
     per = war.get("attacks_per_member") or 1
-    opponent = war.get("opponent_name") or "?"
+    opponent = war.get("opponent_name") or MISSING
     ours = war.get("clan_name") or clan_name
     status, color = _war_status(war, size)
+    vs = f" vs {escape_markdown(war['opponent_name'])}" if war.get("opponent_name") else ""
     e = discord.Embed(
-        title=_truncate(f"{war_label(war)} vs {opponent}", 256),
+        title=_truncate(f"{war_label(war)}{vs}", 256),
         url=clan_link(war["opponent_tag"]) if war.get("opponent_tag") else None,
         description="\n".join(status),
         color=color,
@@ -188,7 +208,7 @@ def war_embed(
         for side, name in (("clan", ours), ("opponent", opponent)):
             score = f"{star} **{war.get(f'{side}_stars') or 0}** · {war.get(f'{side}_destruction') or 0:.2f}%"
             used = f"{sword} **{war.get(f'{side}_attacks') or 0}**/{size * per} attacks"
-            e.add_field(name=_truncate(name, 256), value=f"{score}\n{used}")
+            e.add_field(name=_truncate(escape_markdown(name), 256), value=f"{score}\n{used}")
     e.add_field(name="Our lineup", value=th_breakdown(members, False)[:1024], inline=False)
     e.add_field(name="Their lineup", value=th_breakdown(members, True)[:1024], inline=False)
     recent = sorted(attacks, key=lambda a: -a["attack_order"])[:8]
@@ -202,6 +222,11 @@ def war_embed(
 
 
 # ------------------------------------------------------------------ Clan Games
+
+
+def games_total(rows: Sequence[Mapping[str, Any]], cap: int) -> int:
+    """The clan's points: each player counts up to the cap."""
+    return sum(min(_val(r, "points", 0), cap) for r in rows)
 
 
 def games_summary_lines(total: int) -> list[str]:
@@ -227,12 +252,21 @@ def games_window_line(starts: datetime | None, ends: datetime, now: datetime | N
 
 
 def games_table(rows: Sequence[Mapping[str, Any]], limit: int, cap: int = CLAN_GAMES_PLAYER_MAX) -> str:
-    """Leaderboard by points (✅ once a player has hit the cap), cut to fit ``limit``."""
+    """Leaderboard by points, the player's name last (✅ after it once they've hit the cap), cut
+    to fit ``limit``."""
     data = [
-        (i, (r["name"] or r["player_tag"])[:16], f"{r['points']:,}" + (" ✅" if r["points"] >= cap else ""))
+        (
+            i,
+            f"{r['points']:,}",
+            cell_text(r["name"] or r["player_tag"], 16) + (" ✅" if r["points"] >= cap else ""),
+        )
         for i, r in enumerate(rows, 1)
     ]
-    return fit_table(data, ["#", "PLAYER", "POINTS"], limit) if data else "No points recorded yet."
+    return (
+        fit_table(data, ["#", "POINTS", "PLAYER"], limit, name_width=None)
+        if data
+        else "No points recorded yet."
+    )
 
 
 def clan_games_embed(
@@ -243,14 +277,17 @@ def clan_games_embed(
     window_start: datetime | None = None,
     clan_tag: str | None = None,
     badge_url: str | None = None,
+    cap: int | None = None,
 ) -> discord.Embed:
-    total = sum(r["points"] for r in rows)
-    head = [*games_summary_lines(total), games_window_line(window_start, window_end)]
+    cap = games_cap(cap)
+    head = [*games_summary_lines(games_total(rows, cap)), games_window_line(window_start, window_end)]
+    if cap != CLAN_GAMES_PLAYER_MAX:  # an event with a raised cap
+        head[0] += f" · cap **{cap:,}** per player"
     text = "\n".join(head)
     top = sorted(rows, key=lambda r: (-r["points"], r["name"] or r["player_tag"]))
     e = discord.Embed(
         title=icon_text(EMOJIS.get("ui_clan_games"), "Clan Games"),
-        description=f"{text}\n\n{games_table(top, 4000 - len(text))}",
+        description=f"{text}\n\n{games_table(top, 4000 - len(text), cap)}",
         color=GOLD,
     )
     clan_author(e, clan_name, clan_tag, badge_url)
@@ -275,9 +312,8 @@ def last_seen_embed(
 
     lines = []
     for r in sorted(rows, key=key, reverse=True):
-        seen = _ago(r["last_seen"])
-        lines.append((r["name"][:15], seen, r["day"] or 0, r["week"] or 0))
-    body = fit_table(lines, ["NAME", "SEEN", "24H", "7D"], 4000) if lines else "No members tracked yet."
+        lines.append((_ago(r["last_seen"]), r["day"] or 0, r["week"] or 0, r["name"]))
+    body = fit_table(lines, ["SEEN", "24H", "7D", "NAME"], 4000) if lines else "No members tracked yet."
     e = discord.Embed(title=icon_text(EMOJIS.get("ui_stopwatch"), "Last seen"), description=body, color=BLUE)
     clan_author(e, clan_name, clan_tag, badge_url)
     e.set_footer(text="Estimated from observed activity")
@@ -307,14 +343,14 @@ def clan_showcase_embed(
     if clan is None:
         return discord.Embed(title="Clan not collected yet", color=GREY)
     e = discord.Embed(
-        title=f"{clan['name']} ({clan['clan_tag']})",
+        title=_truncate(f"{escape_markdown(clan['name'] or MISSING)} ({clan['clan_tag']})", 256),
         url=clan_link(clan["clan_tag"]),
-        description=description or None,
+        description=_truncate(description, 4096) if description else None,
         color=discord.Color.blurple(),
     )
     if clan["badge_url"]:
         e.set_thumbnail(url=clan["badge_url"])
-    e.add_field(name="Level", value=f"**{clan['level'] or '?'}**")
+    e.add_field(name="Level", value=f"**{clan['level'] or MISSING}**")
     e.add_field(name="Members", value=f"**{clan['member_count'] or len(members)}**/50")
     league = clan["war_league"]
     e.add_field(name="War League", value=icon_text(war_league_icon(league), league or "—"))

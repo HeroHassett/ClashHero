@@ -1,0 +1,182 @@
+"""Legend tables with the names players really use: the name is always the last column (a name
+drawn wider than its width can't push other columns out of line), cleaned for the code block,
+and nothing shows "None", "?" or a raw date."""
+
+from types import SimpleNamespace as NS
+
+from clashhero.cogs import _legend_embeds as E
+from clashhero.cogs import legends as cog
+from clashhero.repos.legends import BoardEntry, DayStats, Hit, SeasonDay, SeasonSummary, WeekDay
+from clashhero.utils.fmt import display_width
+
+SPARKLE = "Xc✨Hassan"
+FULLWIDTH = "Ｈ Ｉ Ｍ Ａ Ｗ Ａ Ｒ Ｉ"
+POINTING = "☝PROKING☝"
+BACKTICKS = "evil```name"
+RTL = "‮evil"  # a right-to-left override: would reverse the rest of the line
+NAMES = [SPARKLE, FULLWIDTH, POINTING, BACKTICKS, RTL, "Bob"]
+
+
+def code_rows(text: str) -> list[str]:
+    """The rows of the first code block in ``text`` (header and rule included)."""
+    inside = text.split("```")[1]
+    return [line for line in inside.split("\n") if line]
+
+
+def hit(kind, trophies, name="Opp", stars=3, pct=100):
+    return Hit(kind, trophies, "2026-11-30T10:00:00+00:00", None, "#O", name, 17, stars, pct)
+
+
+def entry(i: int, name: str, *, town_hall: int | None = 17) -> BoardEntry:
+    stats = DayStats(
+        f"#P{i}",
+        [40] * 8,
+        [-16] * 8,
+        attack_hits=[hit("attack", 40) for _ in range(8)],
+        defense_hits=[hit("defense", -16, stars=1, pct=55) for _ in range(8)],
+    )
+    return BoardEntry(f"#P{i}", name, town_hall, 5500 - i, stats)
+
+
+def assert_name_last(rows: list[str], names: list[str]) -> None:
+    """Each row ends with its player's name, cleaned for the code block (plain letters for
+    fullwidth ones, no backticks or direction controls)."""
+    for row, name in zip(rows[2:], names, strict=True):
+        cleaned = name.replace("```", "'''").replace("\u202e", "")
+        cleaned = cleaned.translate({cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)})
+        assert row.endswith(cleaned), row
+    assert "\u202e" not in "".join(rows) and "```" not in "".join(rows)
+    assert rows[0].rstrip().endswith(("Name", "Clan", "Player · Clan"))
+
+
+def test_board_puts_the_name_last():
+    entries = [entry(i, n) for i, n in enumerate(NAMES)]
+    e = E.board_embed(title="Legend leaderboard", entries=entries)
+    rows = code_rows(e.description)
+    assert rows[0].split() == ["#", "TH", "Cups", "Today", "Atk", "Def", "3★", "Name"]
+    assert_name_last(rows, NAMES)
+    # the columns before the name line up whatever the name: the same width on every row
+    widths = {display_width(r[: r.rindex("  ") + 2]) for r in rows[2:]}
+    assert len(widths) == 1
+    assert rows[3].endswith("H I M A W A R I")  # fullwidth letters as plain ones
+    assert rows[5].endswith("evil'''name") and rows[6].endswith(" evil")
+
+
+def test_board_of_fifty_fits_and_closes_its_code_block():
+    entries = [entry(i, NAMES[i % len(NAMES)] * 3) for i in range(50)]
+    e = E.board_embed(title="t", entries=entries, latest=8)
+    assert e.description.count("```") == 2 and len(e.description) <= 4096 and len(e) <= 6000
+    assert len(code_rows(e.description)) == 52  # header, rule, everyone
+    assert all(display_width(r.split("  ")[-1]) <= E.NAME_WIDTH for r in code_rows(e.description)[2:])
+
+
+def test_unknown_town_hall_shows_a_dash():
+    [row] = E.board_lines([entry(1, "Amy", town_hall=None)])
+    assert row[1] == "—" and row[-1] == "Amy"
+
+
+def test_clan_day_summary_names_last_and_no_none():
+    rows = [
+        dict(
+            player_tag="#A",
+            name=FULLWIDTH,
+            start=5400,
+            end=None,
+            offense=120,
+            defense=-40,
+            net=80,
+            triples=None,
+        ),
+        dict(player_tag="#B", name=POINTING, start=None, end=None, offense=0, defense=0, net=0, triples=None),
+        dict(
+            player_tag="#C", name=BACKTICKS, start=5300, end=5340, offense=80, defense=-40, net=40, triples=2
+        ),
+    ]
+    e = E.clan_day_embed(clan_name="Clan", clan_tag="#C", day="2026-11-29", rows=rows)
+    table = code_rows(e.description)
+    assert table[0].split() == ["#", "Start", "End", "Off", "Def", "Net", "3★", "Name"]
+    assert "None" not in e.description and "?" not in e.description
+    assert table[3].split()[:3] == ["2", "—", "—"]  # unknown start and end
+    assert_name_last(table, [r["name"] for r in rows])
+
+
+def test_top_players_and_clans_put_names_last():
+    players = [
+        NS(tag="#A", rank=1, name=SPARKLE, trophies=6000, clan=NS(name="Ãʟɪᴇɴ - x 厶")),
+        NS(tag="#B", rank=2, name=FULLWIDTH, trophies=5990, clan=None),
+        NS(tag="#C", rank=3, name=BACKTICKS, trophies=5980, clan=NS(name="a```b")),
+    ]
+    e = E.top_players_embed(title="t", players=players, page=0, pages=1, highlight={"#B"})
+    rows = code_rows(e.description)
+    assert rows[0].split()[:2] == ["#", "Cups"] and rows[0].endswith("Player · Clan")
+    assert rows[2].endswith(f"{SPARKLE} · Ãʟɪᴇɴ - x 厶") and rows[3].startswith("★2")
+    assert rows[3].endswith("H I M A W A R I") and rows[4].endswith("evil'''name · a'''b")
+    clans = [NS(tag="#A", rank=1, name=FULLWIDTH, points=50000, member_count=50)]
+    c = E.top_clans_embed(title="t", clans=clans, page=0, pages=1, highlight={"#A"})
+    assert code_rows(c.description)[2].endswith("50  H I M A W A R I")
+
+
+def test_top_today_table_and_title():
+    rows = [
+        {"player_tag": "#A", "name": RTL, "trophies": None, "total": 120, "battles": 3},
+        {"player_tag": "#B", "name": None, "trophies": 5600, "total": 80, "battles": 2},
+    ]
+    table = code_rows(cog.top_today_table(rows))
+    assert table[0].split() == ["#", "Cups", "Total", "N", "Name"]
+    assert table[2].split()[:4] == ["1", "—", "+120", "3"] and table[2].endswith(" evil")
+    assert table[3].endswith("#B")  # no stored name: the tag
+
+
+def test_battle_lines_clean_names():
+    lines = E.battle_lines(
+        [hit("attack", 40, BACKTICKS), hit("attack", 32, RTL), hit("defense", -16, FULLWIDTH)]
+    )
+    assert lines[0].endswith("evil'''name") and lines[1].endswith("evil") and "‮" not in lines[1]
+    assert lines[2].endswith("H I M A W A R I")
+
+
+def test_markdown_lines_clip_by_width_and_escape():
+    value = E.latest_battles_value(
+        [(FULLWIDTH, hit("attack", 40, "x```y")), ("*_King_*", hit("defense", -8))]
+    )
+    assert "**Ｈ Ｉ Ｍ Ａ Ｗ Ａ Ｒ Ｉ**" in value  # a 15-letter name in wide letters isn't cut
+    assert "\\*\\_King\\_\\*" in value and "x\\`\\`\\`y" in value
+
+
+def test_no_none_question_marks_or_iso_dates():
+    days = [SeasonDay("2026-11-03", None, None, DayStats("#A", [40], [-20]))]
+    rows = E.season_rows(SeasonSummary(days))
+    assert rows[0][:3] == ["Nov 3", "—", "—"]
+    week = E.week_embed(
+        name="A",
+        tag="#A",
+        league=None,
+        week_id="2026-11-23",
+        days=[WeekDay("2026-11-23", None, None, DayStats("#A"))],
+        weekly_cap=None,
+    )
+    assert "Nov 23" in week.description and "11-23" not in week.description and "-  " not in week.description
+    seasons = [dict(season_id="2026-11-02", final_trophies=None, peak_trophies=None, days=3, attacks=0)]
+    hist = E.history_embed(name="A", tag="#A", seasons=seasons, best_trophies=None, names=["a", "b"])
+    assert "Nov 2 – Nov 30, 2026" in hist.description and "?" not in hist.description
+    battle = dict(
+        player_tag="#A",
+        player_name=None,
+        opponent_tag=None,
+        opponent_name=None,
+        kind="defense",
+        trophies=-40,
+        stars=3,
+        destruction=100,
+        opponent_th=None,
+        occurred_at=None,
+    )
+    army = E.army_embed(battle=battle, fields=[])
+    assert "?" not in army.title and "?" not in army.description
+
+
+def test_name_history_keeps_the_newest():
+    names = [f"Name number {i:03d}" for i in range(200)]
+    e = E.history_embed(name="A", tag="#A", seasons=[], best_trophies=None, names=names)
+    value = e.fields[0].value
+    assert len(value) <= 1024 and value.startswith("… → ") and value.endswith("Name number 199")

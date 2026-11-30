@@ -25,9 +25,18 @@ from discord.ext import commands, tasks
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import _log_embeds as L
-from clashhero.cogs._base import BaseCog, send_error
+from clashhero.cogs._accounts_ui import account_options, th_emoji
+from clashhero.cogs._base import (
+    BaseCog,
+    ExpiringView,
+    add_maintenance_notice,
+    check_user_can_post,
+    send_embeds,
+    send_error,
+)
 from clashhero.cogs._info_embeds import summarize_army
 from clashhero.cogs.army import army_embed_fields
+from clashhero.cogs.logs import check_can_post
 from clashhero.events import LegendBattle
 from clashhero.repos import legends as repo
 from clashhero.repos import ranks
@@ -38,7 +47,7 @@ from clashhero.services.battlelog import army_link, estimate_legend_result, fetc
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_clan_log, send_dm, send_to_channel, update_live_message
 from clashhero.utils.checks import has_permission, manager
-from clashhero.utils.fmt import clan_link, guild_color, signed, table, ts
+from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, guild_color, signed, ts
 from clashhero.utils.ranked import (
     daily_attack_cap,
     is_legend_one,
@@ -49,6 +58,7 @@ from clashhero.utils.ranked import (
 from clashhero.utils.resolve import (
     ResolveError,
     clan_autocomplete,
+    clans_autocomplete,
     parse_tag,
     player_autocomplete,
     resolve_clan,
@@ -65,7 +75,7 @@ from clashhero.utils.seasons import (
     season_for_date,
     season_label,
 )
-from clashhero.utils.style import SEP, fail_embed, ok_embed
+from clashhero.utils.style import SEP, fail_embed, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +118,21 @@ def alert_line(sub, where: str) -> str:
     return SEP.join(parts)
 
 
+def top_today_table(rows: Sequence[Any]) -> str:
+    """/top today: rank, trophies, the day's total and battles, the name last."""
+    lines = [
+        [
+            i,
+            r["trophies"] if r["trophies"] is not None else MISSING,
+            signed(r["total"]),
+            r["battles"],
+            cell_text(r["name"] or r["player_tag"], E.NAME_WIDTH),
+        ]
+        for i, r in enumerate(rows, 1)
+    ]
+    return E.fit_table(lines, ["#", "Cups", "Total", "N", "Name"])
+
+
 def _reminder_on(sub) -> bool:
     try:
         return bool(sub["day_end_reminder"])
@@ -123,6 +148,27 @@ def fit_lines(lines: Sequence[str], limit: int) -> str:
         if len(text) <= limit:
             return text
     return f"{len(lines)} alerts"
+
+
+def _check_alert_channel(interaction: discord.Interaction, channel: Any) -> None:
+    """Refuse an alert channel the caller can't post in themselves, or ClashHero can't post in."""
+    check_user_can_post(channel, interaction.user)
+    check_can_post(channel, interaction.guild and interaction.guild.me)
+
+
+def check_alert_edit(sub: Any, changes: Mapping[str, Any], guild_id: int | None) -> None:
+    """Refuse a /track edit that leaves an alert in a state /track add wouldn't create: nothing
+    on, a ping role on a DM alert, or a channel in a server other than the alert's."""
+    merged = {**{k: sub[k] for k in ("attacks", "defenses", "ping_role_id", "channel_id")}, **changes}
+    merged.setdefault("day_end_reminder", _reminder_on(sub))
+    if not (merged["attacks"] or merged["defenses"] or merged["day_end_reminder"]):
+        raise ResolveError("Turn on at least one of attacks, defenses or the reminder.")
+    if merged["ping_role_id"] and not merged["channel_id"]:
+        raise ResolveError("A ping role only applies to channel alerts.")
+    if "channel_id" in changes and sub["guild_id"] != guild_id:
+        raise ResolveError(
+            "That alert was set up in a direct message or another server. Use `/track add` here instead."
+        )
 
 
 async def _can_manage_sub(interaction: discord.Interaction, sub) -> bool:
@@ -588,8 +634,10 @@ def _view_emoji(view: str) -> discord.PartialEmoji | str:
 
 
 class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEND_VIEW_TEMPLATE):
-    """Switches a /legends logs or /legends armies message to another view of the player's day,
-    editing it in place. Persistent: works on old messages after a restart. Anyone may click."""
+    """Switches a /legends logs or /legends armies message to another view of the player's day.
+    Whoever ran the command (or anyone, on a private reply) switches the message in place;
+    anyone else gets the view as a private reply, so a shared message never changes under other
+    people. Persistent: works on old messages after a restart."""
 
     def __init__(
         self, view: str, tag: str, day: str, *, current: bool = False, details: bool = False
@@ -610,8 +658,12 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
         return cls(match["view"], match["tag"], match["day"], details=bool(match["details"]))
 
     async def callback(self, interaction: discord.Interaction) -> None:
+        in_place = _owns_message(interaction)
         try:
-            await interaction.response.defer()
+            if in_place:
+                await interaction.response.defer()
+            else:
+                await interaction.response.defer(ephemeral=True, thinking=True)
             embed, file = await render_legend_view(
                 interaction.client,
                 interaction.guild_id,
@@ -620,11 +672,17 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
                 self.day,
                 details=self.details,
             )
-            await interaction.edit_original_response(
-                embed=embed,
-                attachments=[file] if file else [],
-                view=legend_view_row(self.target, self.tag, self.day, details=self.details),
-            )
+            add_maintenance_notice(interaction.client, embed)
+            view = legend_view_row(self.target, self.tag, self.day, details=self.details)
+            if in_place:
+                await interaction.edit_original_response(
+                    embed=embed, attachments=[file] if file else [], view=view
+                )
+            else:
+                reply: dict[str, Any] = {"embed": embed, "view": view, "ephemeral": True}
+                if file is not None:
+                    reply["file"] = file
+                await interaction.followup.send(**reply)
         except Exception as e:  # buttons have no command error handler
             await send_error(interaction, e)
 
@@ -755,6 +813,7 @@ async def _send_view(
     embed, file = await render_legend_view(
         interaction.client, interaction.guild_id, view, tag, day, details=details
     )
+    add_maintenance_notice(interaction.client, embed)
     reply: dict[str, Any] = {"embed": embed, "view": legend_view_row(view, tag, day, details=details)}
     if file is not None:
         reply["file"] = file
@@ -949,6 +1008,20 @@ def card_message(card: DayCard, view: discord.ui.View | None) -> dict[str, Any]:
 def _is_private(message: discord.Message | None) -> bool:
     """Whether a button sits on a private ("Only you can see this") reply."""
     return bool(message is not None and message.flags.ephemeral)
+
+
+def _ran_by(message: Any, user: Any) -> bool:
+    """Whether ``user`` ran the command that posted ``message``."""
+    meta = getattr(message, "interaction_metadata", None) or getattr(message, "interaction", None)
+    runner = getattr(meta, "user", None)
+    return runner is not None and user is not None and runner.id == user.id
+
+
+def _owns_message(interaction: discord.Interaction) -> bool:
+    """Whether a click may change the message its button sits on: a private reply (only the
+    clicker sees it), or a reply to a command the clicker ran."""
+    message = getattr(interaction, "message", None)
+    return message is None or _is_private(message) or _ran_by(message, getattr(interaction, "user", None))
 
 
 async def _card_click(
@@ -1233,20 +1306,31 @@ def alert_view(event: LegendBattle) -> discord.ui.View:
     return view
 
 
-class BoardSelect(discord.ui.DynamicItem[discord.ui.Select], template=r"lg:board:(?P<guild>\d+)"):
-    def __init__(self, guild_id: int, options: list[discord.SelectOption] | None = None) -> None:
+class BoardSelect(
+    discord.ui.DynamicItem[discord.ui.Select], template=r"lg:board:(?P<guild>\d+)(?::(?P<part>\d+))?"
+):
+    """A menu under the live leaderboard: a player's legend day, as a private reply. A board of
+    more than 25 players gets one menu per 25 (``part`` 1, 2, ...; the first keeps the old id)."""
+
+    def __init__(
+        self,
+        guild_id: int,
+        options: list[discord.SelectOption] | None = None,
+        part: int = 0,
+        placeholder: str = "View a player's legend day",
+    ) -> None:
         super().__init__(
             discord.ui.Select(
-                custom_id=f"lg:board:{guild_id}",
-                placeholder="View a player's legend day",
-                options=options or [discord.SelectOption(label="—", value="none")],
+                custom_id=f"lg:board:{guild_id}" + (f":{part}" if part else ""),
+                placeholder=placeholder,
+                options=options or [discord.SelectOption(label=MISSING, value="none")],
             )
         )
-        self.guild_id = guild_id
+        self.guild_id, self.part = guild_id, part
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match: re.Match[str]):
-        return cls(int(match["guild"]))
+        return cls(int(match["guild"]), part=int(match["part"] or 0))
 
     async def callback(self, interaction: discord.Interaction) -> None:
         values = interaction.data.get("values") or []  # type: ignore[union-attr]
@@ -1254,64 +1338,113 @@ class BoardSelect(discord.ui.DynamicItem[discord.ui.Select], template=r"lg:board
             await interaction.response.defer()
             return
         embed = await _day_card(interaction.client, values[0], legend_day_id(), interaction.guild_id)
+        add_maintenance_notice(interaction.client, embed)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
+BOARD_MENU_SIZE = 25  # options in a select menu
+
+
+def board_option(rank: int, e: repo.BoardEntry) -> discord.SelectOption:
+    """A leaderboard player in the menu: the name, their Town Hall icon, and rank, trophies and
+    today's net as the description."""
+    emoji = th_emoji(e.town_hall)
+    facts = [
+        f"#{rank}",
+        f"{e.trophies:,} trophies" if e.trophies is not None else "",
+        f"today {signed(e.stats.net)}",
+    ]
+    if emoji is None and e.town_hall:
+        facts.insert(1, f"TH{e.town_hall}")
+    return discord.SelectOption(
+        label=clip(e.name or e.player_tag, 100),
+        value=e.player_tag,
+        description=SEP.join(x for x in facts if x),
+        emoji=emoji,
+    )
+
+
 def board_view(guild_id: int, entries: list[repo.BoardEntry]) -> discord.ui.View | None:
+    """One menu per 25 players (a select menu holds 25), each saying which ranks it lists."""
     if not entries:
         return None
-    options = [
-        discord.SelectOption(label=f"{e.name} ({e.trophies})"[:100], value=e.player_tag) for e in entries[:25]
-    ]
     view = discord.ui.View(timeout=None)
-    view.add_item(BoardSelect(guild_id, options))
+    parts = [entries[i : i + BOARD_MENU_SIZE] for i in range(0, len(entries), BOARD_MENU_SIZE)][:5]
+    for n, chunk in enumerate(parts):
+        first = n * BOARD_MENU_SIZE + 1
+        options = [board_option(first + i, e) for i, e in enumerate(chunk)]
+        placeholder = "View a player's legend day"
+        if len(parts) > 1:
+            placeholder += f" (#{first}–{first + len(chunk) - 1})"
+        view.add_item(BoardSelect(guild_id, options, part=n, placeholder=placeholder))
     return view
 
 
 # ------------------------------------------------------------------ ephemeral views
 
 
-class OwnerView(discord.ui.View):
-    def __init__(self, owner_id: int, timeout: float = 180) -> None:
-        super().__init__(timeout=timeout)
-        self.owner_id = owner_id
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.owner_id:
-            await interaction.response.send_message(
-                embed=fail_embed("This menu isn't yours."), ephemeral=True
-            )
-            return False
-        return True
-
-    async def on_error(self, interaction, error, item) -> None:
-        await send_error(interaction, error)
+def _account_rows(accounts: Sequence[Any]) -> list[Mapping[str, Any]]:
+    """Linked accounts as rows for ``account_options``: rows (``player_tag``, ``name``,
+    ``town_hall``) as they are, or (tag, name) pairs."""
+    out: list[Mapping[str, Any]] = []
+    for a in accounts:
+        if isinstance(a, tuple):
+            tag, name = a[0], a[1] if len(a) > 1 else None
+            out.append({"player_tag": tag, "name": name, "town_hall": a[2] if len(a) > 2 else None})
+        else:
+            out.append(a)
+    return out
 
 
-class AltSelectView(OwnerView):
-    """Switch a reply between the user's linked accounts. ``render(tag)`` gives (embed or None,
-    image file or None); the message is edited to show exactly that."""
+class AltSelectView(ExpiringView):
+    """Switch a reply between the user's linked accounts (each with its Town Hall icon, the one
+    shown ticked). ``render(tag)`` gives (embed or None, image file or None); for whoever ran the
+    command the message is edited to show exactly that, anyone else gets it as a private reply
+    (a shared message never changes under other people). ``accounts``: linked-account rows
+    (``player_tag``, ``name``, ``town_hall``) or (tag, name) pairs; ``current``: the account
+    shown first. ``buttons(tag)``: the account's own buttons, under the menu. Only the menu
+    greys out at the timeout: the day card buttons are persistent and keep working."""
 
     def __init__(
         self,
         owner_id: int,
-        accounts: list[tuple[str, str]],
+        accounts: Sequence[Any],
         render,
         buttons: Callable[[str], Awaitable[list[discord.ui.Item]]] | None = None,
+        current: str | None = None,
+        timeout: float = 600,
     ) -> None:
-        super().__init__(owner_id)
+        super().__init__(timeout=timeout)
+        self.owner_id = owner_id
         self.render, self.buttons = render, buttons
+        self.accounts = _account_rows(accounts)
         select = discord.ui.Select(
-            placeholder="Switch account",
-            options=[discord.SelectOption(label=f"{n} ({t})"[:100], value=t) for t, n in accounts[:25]],
+            placeholder="Switch account", options=account_options(self.accounts, current)
         )
         select.callback = self._on_select
         self.select = select
         self.add_item(select)
 
+    def expiring_items(self) -> list[discord.ui.Item]:
+        return [self.select]
+
+    async def on_error(self, interaction, error, item) -> None:
+        await send_error(interaction, error)
+
     async def _on_select(self, interaction: discord.Interaction) -> None:
         tag = self.select.values[0]
+        user = getattr(interaction, "user", None)
+        if (
+            user is not None
+            and user.id != self.owner_id
+            and not _is_private(getattr(interaction, "message", None))
+        ):
+            await self._private_copy(interaction, tag)
+            return
         embed, file = await self.render(tag)
+        if embed is not None:
+            add_maintenance_notice(interaction.client, embed)
+        self.select.options = account_options(self.accounts, tag)  # tick the one now shown
         if self.buttons is not None:  # the account's own buttons (``buttons(tag)``) under the select
             for item in [c for c in self.children if c is not self.select]:
                 self.remove_item(item)
@@ -1319,28 +1452,66 @@ class AltSelectView(OwnerView):
                 self.add_item(item)
         await interaction.response.edit_message(embed=embed, attachments=[file] if file else [], view=self)
 
+    async def _private_copy(self, interaction: discord.Interaction, tag: str) -> None:
+        """Someone else's pick: that account's reply, privately, with its own buttons."""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        embed, file = await self.render(tag)
+        reply: dict[str, Any] = {"ephemeral": True}
+        if embed is not None:
+            reply["embed"] = add_maintenance_notice(interaction.client, embed)
+        if file is not None:
+            reply["file"] = file
+        items = await self.buttons(tag) if self.buttons is not None else []
+        if items:
+            view = discord.ui.View(timeout=None)
+            for item in items:
+                view.add_item(item)
+            reply["view"] = view
+        await interaction.followup.send(**reply)
 
-class Pager(OwnerView):
-    def __init__(self, owner_id: int, pages: int, render: Callable[[int], Awaitable[discord.Embed]]):
-        super().__init__(owner_id)
-        self.page, self.pages, self.render = 0, pages, render
+
+class Pager(ExpiringView):
+    """◀ ▶ under a public list. Whoever ran the command turns the page in place; anyone else gets
+    the page they asked for as a private reply, with their own pager. Greyed out on timeout."""
+
+    def __init__(
+        self,
+        owner_id: int,
+        pages: int,
+        render: Callable[[int], Awaitable[discord.Embed]],
+        page: int = 0,
+        timeout: float = 600,
+    ):
+        super().__init__(timeout=timeout)
+        self.owner_id = owner_id
+        self.page, self.pages, self.render = page, pages, render
         self._sync()
 
     def _sync(self) -> None:
         self.prev.disabled = self.page <= 0
         self.next.disabled = self.page >= self.pages - 1
 
+    async def _turn(self, interaction: discord.Interaction, step: int) -> None:
+        page = max(0, min(self.pages - 1, self.page + step))
+        if interaction.user.id == self.owner_id or _is_private(getattr(interaction, "message", None)):
+            self.page = page
+            self._sync()
+            await interaction.response.edit_message(embed=await self.render(page), view=self)
+            return
+        mine = Pager(interaction.user.id, self.pages, self.render, page=page, timeout=self.timeout or 600)
+        await interaction.response.send_message(embed=await self.render(page), view=mine, ephemeral=True)
+        await mine.remember(interaction)
+
+    async def on_error(self, interaction, error, item) -> None:
+        await send_error(interaction, error)
+
     @discord.ui.button(label="◀", style=discord.ButtonStyle.secondary)
     async def prev(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        self.page -= 1
-        self._sync()
-        await interaction.response.edit_message(embed=await self.render(self.page), view=self)
+        await self._turn(interaction, -1)
 
     @discord.ui.button(label="▶", style=discord.ButtonStyle.secondary)
     async def next(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        self.page += 1
-        self._sync()
-        await interaction.response.edit_message(embed=await self.render(self.page), view=self)
+        await self._turn(interaction, 1)
 
 
 # ------------------------------------------------------------------ cog
@@ -1458,6 +1629,7 @@ class Legends(BaseCog):
             color=await guild_color(self.bot, gid),
             latest=E.LATEST_BATTLES,
         )
+        add_maintenance_notice(self.bot, embed)
         await update_live_message(self.bot, row, embeds=[embed], view=board_view(gid, entries))
 
     @tasks.loop(minutes=1)
@@ -1559,7 +1731,7 @@ class Legends(BaseCog):
             if s["player_tag"] in seen:
                 continue
             seen.add(s["player_tag"])
-            label = f"{s['name'] or '?'} ({s['player_tag']})"
+            label = f"{s['name']} ({s['player_tag']})" if s["name"] else s["player_tag"]
             if current.lower() in label.lower():
                 out.append(app_commands.Choice(name=label[:100], value=s["player_tag"]))
         return out[:25]
@@ -1597,7 +1769,9 @@ class Legends(BaseCog):
         if to_channel:
             if interaction.guild_id is None:
                 raise ResolveError("Channel alerts can only be set up inside a server.")
-            channel_id = (channel or interaction.channel).id  # type: ignore[union-attr]
+            target = channel or interaction.channel
+            _check_alert_channel(interaction, target)
+            channel_id = target.id  # type: ignore[union-attr]
         if ping_role and not to_channel:
             raise ResolveError("A ping role only applies to channel alerts.")
         if ping_role and not await has_permission(interaction):
@@ -1659,12 +1833,13 @@ class Legends(BaseCog):
         gid = interaction.guild_id if await has_permission(interaction) else None
         subs = await repo.list_subscriptions(self.db, user_id=interaction.user.id, guild_id=gid)
         lines = [alert_line(s, "DM" if s["channel_id"] == 0 else f"<#{s['channel_id']}>") for s in subs]
-        embed = discord.Embed(
-            title=f"Legend alerts ({len(subs)})" if subs else "Legend alerts",
+        embeds = list_embeds(
+            f"Legend alerts ({len(subs)})" if subs else "Legend alerts",
+            lines,
             color=await guild_color(self.bot, interaction.guild_id),
-            description=fit_lines(lines, 4000) if lines else "No alerts set up. Use `/track add`.",
+            empty="No alerts set up. Use `/track add`.",
         )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
     @track.command(name="edit", description="Change alerts for a player")
     @app_commands.autocomplete(player=_sub_autocomplete)
@@ -1686,6 +1861,12 @@ class Legends(BaseCog):
             raise ResolveError(f"You have no alerts for `{tag}` that you can edit.")
         if ping_role and not await has_permission(interaction):
             raise ResolveError("Only managers can set a ping role.")
+        if ping_role and clear_ping:
+            raise ResolveError("Pick a ping role or clear it, not both.")
+        if channel is not None:
+            if interaction.guild_id is None:
+                raise ResolveError("Channel alerts can only be set up inside a server.")
+            _check_alert_channel(interaction, channel)
         changes: dict[str, Any] = {}
         if attacks is not None:
             changes["attacks"] = int(attacks)
@@ -1701,6 +1882,8 @@ class Legends(BaseCog):
             changes["day_end_reminder"] = int(reminder)
         if not changes:
             raise ResolveError("Nothing to change.")
+        for s in subs:  # the same rules as /track add
+            check_alert_edit(s, changes, interaction.guild_id)
         for s in subs:
             try:
                 await repo.update_subscription(self.db, s["id"], **changes)
@@ -1738,15 +1921,19 @@ class Legends(BaseCog):
 
         await interaction.response.defer()
         card = await stored_day_card(self.bot, tag, day, gid)
+        if card.embed is not None:
+            add_maintenance_notice(self.bot, card.embed)
         view = day_card_view(tag, day, card)
+        switcher = None
         if not player:
             links = await self.db.get_links((user or interaction.user).id)
             if len(links) > 1:
-                accounts = [(r["player_tag"], r["name"] or "?") for r in links]
-                view = AltSelectView(interaction.user.id, accounts, render, buttons)
+                view = switcher = AltSelectView(interaction.user.id, links, render, buttons, current=tag)
                 for item in day_card_items(tag, day, card):
                     view.add_item(item)
-        await interaction.followup.send(**card_message(card, view))
+        sent = await interaction.followup.send(**card_message(card, view))
+        if switcher is not None:
+            await switcher.remember(interaction, sent)
 
     @legends.command(
         name="armies", description="The armies a player faced on defense (or used to attack) on a legend day"
@@ -1797,6 +1984,7 @@ class Legends(BaseCog):
             weekly_cap=weekly_attack_cap(league),
             color=await guild_color(self.bot, interaction.guild_id),
         )
+        add_maintenance_notice(self.bot, embed)
         file = None
         if not is_legend_one(league):  # Legend I is shown day by day (/legends day), as in the game
             rank = await ranks.current_rank(self.db, tag, now=_now())
@@ -1870,7 +2058,7 @@ class Legends(BaseCog):
             names=names,
             color=await guild_color(self.bot, interaction.guild_id),
         )
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
 
     @legends.command(name="clan", description="Today's legend leaderboard for a clan's members")
     @app_commands.autocomplete(clan=clan_autocomplete)
@@ -1890,10 +2078,11 @@ class Legends(BaseCog):
             clan_tag=tag,
             badge_url=row["badge_url"] if row else None,
         )
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
 
     @legends.command(name="leaderboard", description="Family-wide legend ranking across this server's clans")
     @app_commands.describe(clans="Clan tags/aliases separated by spaces (default: all)")
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def legends_leaderboard(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         if interaction.guild_id is None:
             raise ResolveError("Use this inside a server.")
@@ -1907,7 +2096,7 @@ class Legends(BaseCog):
         )
         end = game_season().end
         embed.add_field(name="Season ends", value=f"{ts(end, 'D')} · {ts(end, 'R')}")
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
 
     # -------------------------------------------------------------- /legendboard
 
@@ -2008,10 +2197,10 @@ class Legends(BaseCog):
             entries=entries,
             color=await guild_color(self.bot, interaction.guild_id),
         )
-        missing = set(tags) - {e.player_tag for e in entries}
-        if missing:
-            embed.add_field(name="Waiting for data", value=", ".join(sorted(missing))[:1024], inline=False)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        missing = sorted(set(tags) - {e.player_tag for e in entries})
+        if missing:  # at most 50 tags: always within a field
+            embed.add_field(name=f"Waiting for data ({len(missing)})", value=", ".join(missing), inline=False)
+        await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed), ephemeral=True)
 
     @legendboard.command(name="post", description="Refresh (or re-post) the live leaderboard now")
     @manager()
@@ -2091,7 +2280,8 @@ class Legends(BaseCog):
                 color=color,
             )
 
-        await interaction.followup.send(embed=await render(0), view=Pager(interaction.user.id, pages, render))
+        pager = Pager(interaction.user.id, pages, render)
+        await pager.remember(interaction, await interaction.followup.send(embed=await render(0), view=pager))
 
     @top.command(name="clans", description="Top clans globally or in a country")
     @app_commands.autocomplete(location=_location_autocomplete)
@@ -2114,7 +2304,8 @@ class Legends(BaseCog):
                 color=color,
             )
 
-        await interaction.followup.send(embed=await render(0), view=Pager(interaction.user.id, pages, render))
+        pager = Pager(interaction.user.id, pages, render)
+        await pager.remember(interaction, await interaction.followup.send(embed=await render(0), view=pager))
 
     @top.command(name="today", description="Best offense or defense today among tracked players")
     @app_commands.choices(
@@ -2132,19 +2323,13 @@ class Legends(BaseCog):
     ) -> None:
         day = legend_day_id()
         rows = await repo.top_today(self.db, day, mode.value, min_battles)
-        lines = [
-            [i, (r["name"] or r["player_tag"])[:15], r["trophies"] or "?", signed(r["total"]), r["battles"]]
-            for i, r in enumerate(rows, 1)
-        ]
         embed = discord.Embed(
-            title=f"{mode.name} · legend day {day}",
+            title=f"{mode.name} · Legend day {E._date(day)}",
             color=await guild_color(self.bot, interaction.guild_id),
-            description=table(lines, ["#", "Name", "Cups", "Total", "N"])
-            if rows
-            else "No battles yet today.",
+            description=top_today_table(rows) if rows else "No battles yet today.",
         )
-        embed.set_footer(text="Among players this bot tracks")
-        await interaction.response.send_message(embed=embed)
+        embed.set_footer(text="Among players ClashHero tracks · days reset 05:00 UTC")
+        await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
 
 
 async def setup(bot) -> None:

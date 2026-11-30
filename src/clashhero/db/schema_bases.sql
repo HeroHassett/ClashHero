@@ -30,3 +30,11 @@ CREATE TABLE IF NOT EXISTS base_settings (
     guild_id INTEGER PRIMARY KEY,
     voting   INTEGER NOT NULL DEFAULT 1
 );
+
+-- A base's screenshot, kept here because the link to a slash command's attachment expires after a
+-- day or so; posts attach the file again. Its own table so listing bases doesn't load images.
+CREATE TABLE IF NOT EXISTS base_images (
+    base_id  INTEGER PRIMARY KEY REFERENCES war_bases (id) ON DELETE CASCADE,
+    filename TEXT    NOT NULL,
+    data     BLOB    NOT NULL
+);

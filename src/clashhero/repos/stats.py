@@ -247,17 +247,6 @@ async def raid_member_rows(db: Database, clan_tags: Sequence[str], since: dateti
     )
 
 
-async def clan_games_by_clan(db: Database, clan_tags: Sequence[str], games_id: str) -> list[Row]:
-    return await db.fetchall(
-        f"SELECT g.clan_tag, c.name AS clan_name, SUM(g.points) AS points, "
-        f"COUNT(*) AS participants, SUM(g.points >= 4000) AS maxed "
-        f"FROM clan_games_points g LEFT JOIN clans c ON c.clan_tag = g.clan_tag "
-        f"WHERE g.games_id = ? AND g.clan_tag IN ({_in(clan_tags)}) "
-        f"GROUP BY g.clan_tag ORDER BY points DESC",
-        (games_id, *clan_tags),
-    )
-
-
 async def clan_games_players(
     db: Database, clan_tags: Sequence[str], games_id: str, limit: int | None = None
 ) -> list[Row]:

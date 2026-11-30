@@ -6,10 +6,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, ExpiringView, add_maintenance_notice
 from clashhero.cogs._info_embeds import ArmySummary, army_link, army_param, summarize_army, unit_icon
+from clashhero.commands_doc import SECTION_TITLES
 from clashhero.constants import SUPERCELL_DISCLAIMER
-from clashhero.utils.fmt import chunk_lines, make_embed
+from clashhero.utils.fmt import chunk_lines, guild_color, make_embed
+from clashhero.utils.style import SEP, embed_pages, list_embeds
 
 
 def _unit(name: str) -> str:
@@ -95,49 +97,88 @@ class Army(BaseCog):
             interaction.guild_id,
             title="ClashHero help",
             description="Pick a category below to see its commands.\n\n"
-            + "\n".join(f"**{cat}** · {len(cmds)} commands" for cat, cmds in categories.items()),
+            + "\n".join(f"**{cat}**{SEP}{_count(cmds)}" for cat, cmds in categories.items()),
         )
         e.set_footer(text=SUPERCELL_DISCLAIMER)
-        await interaction.response.send_message(embed=e, view=HelpView(self.bot, categories), ephemeral=True)
+        view = HelpView(self.bot, categories)
+        await interaction.response.send_message(embed=e, view=view, ephemeral=True)
+        await view.remember(interaction)
+
+
+def _count(cmds: list) -> str:
+    return f"{len(cmds)} command{'s' if len(cmds) != 1 else ''}"
 
 
 def command_catalog(bot: commands.Bot) -> dict[str, list[tuple[str, str]]]:
-    """{cog name: [(qualified command name, description)]} for every loaded app command."""
+    """{section title: [(qualified command name, description)]} for every loaded app command,
+    titled and ordered as on the website's Commands page (``commands_doc``)."""
     out: dict[str, list[tuple[str, str]]] = {}
-    for cog_name, cog in sorted(bot.cogs.items()):
+    for cog_name, cog in bot.cogs.items():
         cmds = []
         for cmd in cog.walk_app_commands():
             if isinstance(cmd, app_commands.Group):
                 continue
             cmds.append((f"/{cmd.qualified_name}", cmd.description))
         if cmds:
-            out[cog_name] = sorted(cmds)
-    return out
+            out.setdefault(SECTION_TITLES.get(cog_name, cog_name), []).extend(cmds)
+    order = list(SECTION_TITLES.values())
+    titles = sorted(out, key=lambda t: (order.index(t) if t in order else len(order), t))
+    return {t: sorted(out[t]) for t in titles}
 
 
-class HelpView(discord.ui.View):
+MENU_SIZE = 25  # options in a select menu
+
+
+class HelpView(ExpiringView):
+    """The /help category menu (a second one past 25 categories), the one shown ticked; greyed
+    out once it times out."""
+
     def __init__(self, bot: commands.Bot, categories: dict[str, list[tuple[str, str]]]) -> None:
         super().__init__(timeout=300)
         self.bot = bot
         self.categories = categories
-        select = discord.ui.Select(
-            placeholder="Choose a category",
-            options=[
-                discord.SelectOption(label=cat[:100], description=f"{len(c)} commands")
-                for cat, c in list(categories.items())[:25]
-            ],
-        )
-        select.callback = self.on_select
-        self.add_item(select)
-        self.select = select
+        names = list(categories)
+        self.selects: list[discord.ui.Select] = []
+        for i in range(0, min(len(names), MENU_SIZE * 5), MENU_SIZE):
+            part = names[i : i + MENU_SIZE]
+            select = discord.ui.Select(
+                placeholder="Choose a category"
+                + (f" ({i + 1}–{i + len(part)})" if len(names) > MENU_SIZE else ""),
+                options=self._options(part, None),
+            )
+            select.callback = self._make_callback(select)
+            self.add_item(select)
+            self.selects.append(select)
+        self.select = self.selects[0] if self.selects else None
 
-    async def on_select(self, interaction: discord.Interaction) -> None:
-        cat = self.select.values[0]
-        lines = [f"`{name}` · {desc}" for name, desc in self.categories.get(cat, [])]
-        e = await make_embed(
-            self.bot, interaction.guild_id, title=f"Help · {cat}", description=chunk_lines(lines, 4000)[0]
-        )
-        await interaction.response.edit_message(embed=e, view=self)
+    def _options(self, names: list[str], chosen: str | None) -> list[discord.SelectOption]:
+        return [
+            discord.SelectOption(
+                label=name[:100],
+                value=name[:100],
+                description=_count(self.categories[name]),
+                default=name == chosen,
+            )
+            for name in names
+        ]
+
+    def _make_callback(self, select: discord.ui.Select):
+        async def callback(interaction: discord.Interaction) -> None:
+            await self.show(interaction, select.values[0])
+
+        return callback
+
+    def page(self, chosen: str, color: discord.Color | None = None) -> list[discord.Embed]:
+        """The chosen category's commands, every one (in more embeds when they don't fit one)."""
+        lines = [f"`{name}`{SEP}{desc}" for name, desc in self.categories.get(chosen, [])]
+        return list_embeds(f"Help · {chosen}", lines, color=color, empty="No commands here.")
+
+    async def show(self, interaction: discord.Interaction, chosen: str) -> None:
+        for select in self.selects:  # tick the chosen category, untick the rest
+            select.options = self._options([o.value for o in select.options], chosen)
+        color = await guild_color(self.bot, interaction.guild_id)
+        embeds = [add_maintenance_notice(self.bot, e) for e in self.page(chosen, color)]
+        await interaction.response.edit_message(embeds=embed_pages(embeds)[0], view=self)
 
 
 async def setup(bot) -> None:

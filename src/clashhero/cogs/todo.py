@@ -9,13 +9,14 @@ import discord
 from discord import app_commands
 
 from clashhero.cogs._base import BaseCog
-from clashhero.cogs._info_embeds import ago, short
+from clashhero.cogs._info_embeds import ago
 from clashhero.cogs._live_embeds import clan_row_header
 from clashhero.cogs._log_embeds import player_ref, th_icon
+from clashhero.cogs._war_embeds import rank_table
 from clashhero.repos import todo as T
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import require
-from clashhero.utils.fmt import chunk_lines, make_embed, role_name, table, ts
+from clashhero.utils.fmt import MISSING, chunk_lines, make_embed, role_name, ts
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.seasons import utcnow
 from clashhero.utils.style import ICONS, fail_embed, ok_embed
@@ -79,6 +80,16 @@ def todo_pages(accounts: Sequence[T.AccountTodo], limit: int = PAGE_LIMIT) -> li
     if cur:
         pages.append(cur)
     return pages
+
+
+def inactive_table(rows: Sequence[Mapping[str, Any]], now, limit: int = 3600) -> str:
+    """Last seen, Town Hall, role, then the name LAST (a name can't be lined up exactly in
+    Discord's code font, so nothing comes after it)."""
+    data = [
+        (ago(r["last_seen"], now), r["town_hall"] or MISSING, role_name(r["clan_role"]), r["name"])
+        for r in rows
+    ]
+    return rank_table(data, ["SEEN", "TH", "ROLE", "NAME"], limit=limit, left=(0, 2))
 
 
 def ping_lines(rows: Sequence[Mapping[str, Any]], links: Mapping[str, int]) -> tuple[list[str], int]:
@@ -147,7 +158,7 @@ class Todo(BaseCog):
             await require(interaction, "bot")
         tag = await resolve_clan(interaction, clan)
         clan_row = await self.db.get_clan_row(tag)
-        clan_name = clan_row["name"] if clan_row else tag
+        clan_name = discord.utils.escape_markdown(clan_row["name"] if clan_row and clan_row["name"] else tag)
         now = utcnow()
         members = await T.clan_member_activity(self.db, tag)
         if not members:
@@ -160,13 +171,7 @@ class Todo(BaseCog):
                 )
             )
             return
-        body = table(
-            [
-                (ago(r["last_seen"], now), r["town_hall"] or "?", role_name(r["clan_role"]), short(r["name"]))
-                for r in rows[:MAX_ROWS]
-            ],
-            ["SEEN", "TH", "ROLE", "NAME"],
-        )
+        body = inactive_table(rows[:MAX_ROWS], now)
         more = f" (showing {MAX_ROWS})" if len(rows) > MAX_ROWS else ""
         head = f"**{len(rows)}** of {len(members)} members not seen for **{days}+** days{more}"
         embed = await make_embed(

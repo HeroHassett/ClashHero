@@ -11,6 +11,7 @@ from discord import app_commands
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._war_embeds import (
     PERIOD_CHOICES,
+    TOP_PLAYERS,
     WAR_TYPE_CHOICES,
     attack_rank_table,
     attack_totals,
@@ -30,13 +31,15 @@ from clashhero.cogs._war_embeds import (
     war_log_embed,
     war_overview_embed,
     war_sides,
+    with_notice,
 )
 from clashhero.repos import war as war_repo
 from clashhero.utils.checks import has_permission, require
-from clashhero.utils.fmt import guild_color, make_embed
+from clashhero.utils.fmt import chunk_lines, guild_color, maintenance_notice, make_embed
 from clashhero.utils.resolve import (
     ResolveError,
     clan_autocomplete,
+    clans_autocomplete,
     player_autocomplete,
     resolve_clan,
     resolve_clans,
@@ -68,7 +71,8 @@ class War(BaseCog):
         await interaction.response.defer()
         w = await self._live_war(tag)
         color = await guild_color(self.bot, interaction.guild_id)
-        await interaction.followup.send(embed=war_overview_embed(w, tag, color))
+        e = war_overview_embed(w, tag, color)
+        await interaction.followup.send(embed=with_notice(e, maintenance_notice(self.bot)))
 
     @war.command(name="lineup", description="Both lineups by map position with stars on each base")
     @app_commands.autocomplete(clan=clan_autocomplete)
@@ -77,14 +81,17 @@ class War(BaseCog):
         await interaction.response.defer()
         w = await self._live_war(tag)
         color = await guild_color(self.bot, interaction.guild_id)
-        await interaction.followup.send(embed=lineup_embed(w, tag, color))
+        e = lineup_embed(w, tag, color)
+        await interaction.followup.send(embed=with_notice(e, maintenance_notice(self.bot)))
 
     @war.command(name="remaining", description="Members who still have war attacks left")
-    @app_commands.describe(mention="Ping the linked Discord users")
+    @app_commands.describe(mention="Ping the linked Discord users (Bot Manager)")
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def remaining(
         self, interaction: discord.Interaction, clan: str | None = None, mention: bool = False
     ) -> None:
+        if mention:
+            await require(interaction, "bot")  # pings up to 50 people
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
         w = await self._live_war(tag)
@@ -99,13 +106,14 @@ class War(BaseCog):
         links = await self.db.links_for_tags([m["tag"] for m, _ in left]) if mention else {}
         e = await make_embed(self.bot, interaction.guild_id, title="Remaining attacks")
         remaining_embed(e, w, tag, left, links)
-        # Mentions inside an embed never notify anyone, so the pings go in the message itself.
-        pings = " ".join(dict.fromkeys(f"<@{links[m['tag']]}>" for m, _ in left if m["tag"] in links))
-        await interaction.followup.send(
-            content=pings[:2000] or None,
-            embed=e,
-            allowed_mentions=discord.AllowedMentions(users=mention),
-        )
+        # Mentions inside an embed never notify anyone, so the pings go in the message itself
+        # (whole mentions per message: one cut in half would show as raw text).
+        pings = list(dict.fromkeys(f"<@{links[m['tag']]}>" for m, _ in left if m["tag"] in links))
+        chunks = [c.replace("\n", " ").strip() for c in chunk_lines(pings, 1990)] if pings else [""]
+        allowed = discord.AllowedMentions(everyone=False, roles=False, users=mention)
+        await interaction.followup.send(content=chunks[0] or None, embed=e, allowed_mentions=allowed)
+        for text in chunks[1:]:
+            await interaction.followup.send(content=text, allowed_mentions=allowed)
 
     @war.command(name="log", description="Recent war results from the in-game war log")
     @app_commands.autocomplete(clan=clan_autocomplete)
@@ -153,7 +161,8 @@ class War(BaseCog):
         )
         color = await guild_color(self.bot, interaction.guild_id)
         tag = tags[0] if len(tags) == 1 else None
-        await interaction.response.send_message(embed=history_embed(name, label, h, color, tag=tag))
+        e = history_embed(name, label, h, color, tag=tag)
+        await interaction.response.send_message(embed=with_notice(e, maintenance_notice(self.bot)))
 
     # ------------------------------------------------------------------ /caller
 
@@ -266,7 +275,7 @@ class War(BaseCog):
         clans="Clan tags/aliases separated by spaces (default: all)", town_hall="Only attackers of this TH"
     )
     @app_commands.choices(period=PERIOD_CHOICES, war_type=WAR_TYPE_CHOICES)
-    @app_commands.autocomplete(clans=clan_autocomplete)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def stats_attacks(
         self,
         interaction: discord.Interaction,
@@ -284,7 +293,7 @@ class War(BaseCog):
         )
         rows = [r for r in rows if r[1].attacks >= min_attacks]
         wars = await war_repo.count_wars(self.db, tags, since=since, until=until, war_type=kind)
-        top = rows[:40]
+        top = rows[:TOP_PLAYERS]
         names = await war_repo.player_names(self.db, [t for t, _ in top])
         e = await make_embed(
             self.bot,
@@ -296,7 +305,9 @@ class War(BaseCog):
                 else "No war attacks recorded for these filters."
             ),
         )
-        e.set_footer(text=stats_footer(war_type.name if war_type else None, label, wars, town_hall))
+        e.set_footer(
+            text=stats_footer(war_type.name if war_type else None, label, wars, town_hall, len(rows))
+        )
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 
     @stats.command(name="defense", description="War defense hold rates per player")
@@ -304,7 +315,7 @@ class War(BaseCog):
         clans="Clan tags/aliases separated by spaces (default: all)", town_hall="Only defenders of this TH"
     )
     @app_commands.choices(period=PERIOD_CHOICES, war_type=WAR_TYPE_CHOICES)
-    @app_commands.autocomplete(clans=clan_autocomplete)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     async def stats_defense(
         self,
         interaction: discord.Interaction,
@@ -320,7 +331,7 @@ class War(BaseCog):
             self.db, tags, since=since, until=until, war_type=kind, town_hall=town_hall
         )
         wars = await war_repo.count_wars(self.db, tags, since=since, until=until, war_type=kind)
-        top = rows[:40]
+        top = rows[:TOP_PLAYERS]
         names = await war_repo.player_names(self.db, [t for t, _ in top])
         e = await make_embed(
             self.bot,
@@ -332,7 +343,9 @@ class War(BaseCog):
                 else "No war defenses recorded for these filters."
             ),
         )
-        e.set_footer(text=stats_footer(war_type.name if war_type else None, label, wars, town_hall))
+        e.set_footer(
+            text=stats_footer(war_type.name if war_type else None, label, wars, town_hall, len(rows))
+        )
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 
 

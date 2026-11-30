@@ -5,6 +5,12 @@ import discord
 from clashhero.cogs import _live_embeds as L
 from clashhero.services.emojis import EMOJIS
 
+
+def code_lines(text: str) -> list[str]:
+    assert text.startswith("```\n") and text.endswith("\n```")
+    return text[4:-4].split("\n")
+
+
 WAR = {
     "war_type": "cwl",
     "cwl_round": 2,
@@ -114,7 +120,7 @@ def test_clan_games_embed():
     head, board = e.description.split("\n\n")
     assert head.split("\n")[0] == "**7,600** clan points · tier **2**/6"
     assert "**4,400** to tier 3" in head and "Ends <t:" in head
-    assert "4,000 ✅" in board and "#B" in board and board.startswith("```")
+    assert code_lines(board) == ["#  POINTS  PLAYER", "1   4,000  A ✅", "2   3,600  #B"]  # name last
     soon = L.clan_games_embed("Clan", [], end, window_start=end - timedelta(hours=1))
     assert "Starts <t:" in soon.description and "No points recorded yet." in soon.description
 

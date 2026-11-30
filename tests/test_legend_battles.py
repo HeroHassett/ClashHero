@@ -420,7 +420,7 @@ async def test_board_and_clan_views_with_battles(db):
         )
     entries = await repo.board_entries(db, ["#A", "#B"], DAY)
     lines = E.board_lines(entries)
-    assert [r[-1] for r in lines] == ["-", 1]  # Bob has no battle-log data, Amy tripled once
+    assert [r[-2:] for r in lines] == [["—", "Bob"], [1, "Amy"]]  # Bob: no battle-log data; Amy tripled once
 
     e = E.board_embed(title="t", entries=entries, latest=8)
     assert "3★" in e.description.split("\n")[1]

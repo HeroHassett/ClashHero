@@ -126,7 +126,7 @@ def test_war_attack_post(monkeypatch):
     assert (e.author.name, e.author.icon_url) == ("Aurora", "https://badge/ours.png")
     assert [(f.name, f.value) for f in e.fields] == [
         ("Aurora", "<:ui_war_star:1> **42** · 95.33%"),  # ours first, named
-        ("VN WAR_PRO", "<:ui_war_star:1> **39** · 90.10%"),
+        ("VN WAR\\_PRO", "<:ui_war_star:1> **39** · 90.10%"),
     ]
     assert e.footer.text == "vs VN WAR_PRO · CWL round 7 · 14/15 attacks"
     assert (e.footer.icon_url, e.timestamp, e.color) == ("https://badge/theirs.png", at, E.GREEN)
@@ -136,7 +136,7 @@ def test_war_attack_post(monkeypatch):
 
 def test_war_state_posts():
     prep = E.war_state_embed(CWL_WAR, "preparation")
-    assert prep.title == "CWL round 7 vs VN WAR_PRO" and prep.url.endswith("tag=OPP")
+    assert prep.title == "CWL round 7 vs VN WAR\\_PRO" and prep.url.endswith("tag=OPP")  # markdown escaped
     assert prep.thumbnail.url == "https://badge/theirs.png" and prep.author.name == "Aurora"
     assert prep.description.startswith("**Preparation day** · 15 vs 15") and not prep.fields
     battle = E.war_state_embed(CWL_WAR, "inWar")
@@ -555,7 +555,7 @@ def test_clan_settings_embed():
     assert "**Required Town Hall**: TH12 → **TH14**" in lines
     assert "**Required trophies**: 1,000 → **2,400**" in lines
     assert "**Public war log**: Yes → **No**" in lines
-    assert "**Location**: None → **International**" in lines
+    assert "**Location** set to **International**" in lines  # never "None"
     assert "**Labels**: added **Clan Games**, **Competitive**; removed **Friendly**" in lines
     old, new = embed.fields
     assert old.name == "Old description" and old.value == "Old \\*rules\\*"

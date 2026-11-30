@@ -12,14 +12,16 @@ from discord.ext import commands, tasks
 
 from clashhero import events as ev
 from clashhero.cogs import _live_embeds as L
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, send_embeds
+from clashhero.cogs._war_embeds import with_notice
+from clashhero.cogs.bases import check_can_post
 from clashhero.constants import LIVE_KINDS
 from clashhero.services.outbox import update_live_message
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import make_embed
-from clashhero.utils.resolve import clan_autocomplete, resolve_clan
+from clashhero.utils.fmt import guild_color, maintenance_notice
+from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.seasons import clan_games
-from clashhero.utils.style import ICONS, SEP, ok_embed
+from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +55,20 @@ def live_line(r, clan_name: str | None = None) -> str:
     return f"{icon} **{kind}**{SEP}{clan_label(clan_name, r['scope'])} → <#{r['channel_id']}>"
 
 
+def board_options(cap: int | None) -> dict:
+    """What a live Clan Games board stores: the cap given (None: the usual one) and the Clan
+    Games it was given for."""
+    return {"cap": cap, "games_id": clan_games().id}
+
+
+def board_cap(options: dict | None, games_id: str) -> int | None:
+    """The cap a live Clan Games board was given, for the Clan Games it was given for only (an
+    event's raised cap doesn't carry over to the next one); None: the usual cap. A board stored
+    without its Clan Games keeps its cap until the command is run again."""
+    opts = options or {}
+    return opts.get("cap") if opts.get("games_id", games_id) == games_id else None
+
+
 class Live(BaseCog):
     live = app_commands.Group(name="live", description="Auto-updating embeds", guild_only=True)
 
@@ -75,6 +91,10 @@ class Live(BaseCog):
         return row["name"] if row else clan_tag
 
     async def render(self, kind: str, clan_tag: str, options: dict | None = None) -> discord.Embed:
+        """The live embed, with the API maintenance notice while the API is down."""
+        return with_notice(await self._render(kind, clan_tag, options), maintenance_notice(self.bot))
+
+    async def _render(self, kind: str, clan_tag: str, options: dict | None = None) -> discord.Embed:
         clan = await self.db.get_clan_row(clan_tag)
         name = clan["name"] if clan else clan_tag
         badge = {"clan_tag": clan_tag, "badge_url": clan["badge_url"] if clan else None}
@@ -97,7 +117,9 @@ class Live(BaseCog):
                 "WHERE g.games_id = ? AND g.clan_tag = ?",
                 (window.id, clan_tag),
             )
-            return L.clan_games_embed(name, rows, window.end, window_start=window.start, **badge)
+            return L.clan_games_embed(
+                name, rows, window.end, window_start=window.start, cap=board_cap(options, window.id), **badge
+            )
         if kind == "last_seen":
             rows = await self.db.fetchall(
                 "SELECT p.name, p.last_seen, "
@@ -156,6 +178,22 @@ class Live(BaseCog):
 
     # ------------------------------------------------------------------ commands
 
+    async def _row(self, guild_id: int, kind: str, tag: str):
+        return await self.db.fetchone(
+            "SELECT * FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ?", (guild_id, kind, tag)
+        )
+
+    async def _delete_message(self, channel_id: int, message_id: int | None) -> None:
+        """Best effort: remove a live message that's no longer kept up to date, so nobody reads a
+        frozen board as current."""
+        if not message_id:
+            return
+        try:
+            ch = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
+            await ch.get_partial_message(message_id).delete()  # type: ignore[union-attr]
+        except discord.HTTPException:
+            pass
+
     async def _create(
         self,
         interaction: discord.Interaction,
@@ -166,16 +204,21 @@ class Live(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan)
         target = channel or interaction.channel
+        check_can_post(interaction, channel)
         await interaction.response.defer(ephemeral=True)
-        await self.db.upsert_live_message(interaction.guild_id, kind, tag, target.id, None, options)
-        row = await self.db.fetchone(
-            "SELECT * FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ?",
-            (interaction.guild_id, kind, tag),
-        )
-        await self.refresh_row(row)
+        old = await self._row(interaction.guild_id, kind, tag)
+        keep = None
+        if old is not None:
+            if old["channel_id"] == target.id:
+                keep = old["message_id"]  # same channel: keep editing the message already there
+            else:
+                await self._delete_message(old["channel_id"], old["message_id"])
+        await self.db.upsert_live_message(interaction.guild_id, kind, tag, target.id, keep, options)
+        await self.refresh_row(await self._row(interaction.guild_id, kind, tag))
         label = clan_label(await self._clan_name(tag), tag)
+        verb = "updated" if keep else "posted"
         await interaction.followup.send(
-            embed=ok_embed(f"Live **{LIVE_KINDS[kind]}** for {label} posted in {target.mention}.")
+            embed=ok_embed(f"Live **{LIVE_KINDS[kind]}** for {label} {verb} in {target.mention}.")
         )
 
     @live.command(name="war", description="Live embed of the clan's current war")
@@ -201,6 +244,7 @@ class Live(BaseCog):
         await self._create(interaction, "cwl_embed", clan, channel)
 
     @live.command(name="clan-games", description="Live Clan Games leaderboard")
+    @app_commands.describe(cap="Per-player points cap when this Clan Games raises it (default 4000)")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
     async def live_games(
@@ -208,8 +252,10 @@ class Live(BaseCog):
         interaction: discord.Interaction,
         clan: str | None = None,
         channel: discord.TextChannel | None = None,
+        cap: app_commands.Range[int, 1000, 10000] | None = None,
     ) -> None:
-        await self._create(interaction, "clan_games", clan, channel)
+        # Always stored, no cap included, so running it again without one clears an earlier cap.
+        await self._create(interaction, "clan_games", clan, channel, board_options(cap))
 
     @live.command(name="last-seen", description="Live last-seen / activity board")
     @app_commands.autocomplete(clan=clan_autocomplete)
@@ -239,7 +285,7 @@ class Live(BaseCog):
             log.debug("Could not fetch clan description", exc_info=True)
         await self._create(interaction, "clan_embed", tag, channel, {"description": description or ""})
 
-    @live.command(name="remove", description="Stop a live embed")
+    @live.command(name="remove", description="Stop a live embed and delete its message")
     @app_commands.choices(kind=KIND_CHOICES)
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
@@ -247,10 +293,17 @@ class Live(BaseCog):
         self, interaction: discord.Interaction, kind: app_commands.Choice[str], clan: str | None = None
     ) -> None:
         tag = await resolve_clan(interaction, clan)
-        await self.db.delete_live_message(interaction.guild_id, kind.value, tag)
         label = clan_label(await self._clan_name(tag), tag)
+        row = await self._row(interaction.guild_id, kind.value, tag)
+        if row is None:
+            raise ResolveError(f"There's no live **{kind.name}** for {label}. See `/live list`.")
+        await self.db.delete_live_message(interaction.guild_id, kind.value, tag)
+        await self._delete_message(row["channel_id"], row["message_id"])
         await interaction.response.send_message(
-            embed=ok_embed(f"Stopped **{kind.name}** for {label}."), ephemeral=True
+            embed=ok_embed(
+                f"Stopped **{kind.name}** for {label} and removed its message in <#{row['channel_id']}>."
+            ),
+            ephemeral=True,
         )
 
     @live.command(name="list", description="List live embeds in this server")
@@ -263,13 +316,10 @@ class Live(BaseCog):
             clan = await self.db.get_clan_row(tag)
             names[tag] = clan["name"] if clan else None
         lines = [live_line(r, names.get(r["scope"])) for r in rows]
-        embed = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title="Live embeds",
-            description="\n".join(lines)[:4000] or "None yet. Try `/live war`.",
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        color = await guild_color(self.bot, interaction.guild_id)
+        embeds = list_embeds("Live embeds", lines, color=color, empty="None yet. Try `/live war`.")
+        notice = maintenance_notice(self.bot)
+        await send_embeds(interaction, [with_notice(e, notice) for e in embeds], ephemeral=True)
 
 
 async def setup(bot) -> None:

@@ -87,7 +87,7 @@ def test_base_list_and_usage_lines():
         "player_tag": "#P",
         "used_at": "2026-11-02T10:00:00+00:00",
     }
-    assert usage_line(use).startswith(f"`R?` `TH17` **Box** · [#P]({player_link('#P')}) · <t:")
+    assert usage_line(use).startswith(f"` —` `TH17` **Box** · [#P]({player_link('#P')}) · <t:")
     named = usage_line({**use, "player_name": "Ann"})
     assert f"· [Ann]({player_link('#P')}) ·" in named
     assert usage_line({**use, "war_round": 3, "player_tag": None}).startswith("`R3` `TH17` **Box** · — · ")

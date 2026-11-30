@@ -87,17 +87,17 @@ def name_column(lines: list[str], name: str) -> int:
 def test_cwl_season_label():
     assert cwl_season_label("2026-11") == "Nov 2026"
     assert cwl_season_label("2027-01") == "Jan 2027"
-    assert cwl_season_label(None) == "?" and cwl_season_label("odd") == "odd"
+    assert cwl_season_label(None) == "—" and cwl_season_label("odd") == "odd"
 
 
 def test_cwl_round_lines():
     assert cwl_round_line(cwl_row(2, 2, 78.4, 21, 17), 4) == "`R2` ★★☆ ` 78%` → #21 TH17"
     assert cwl_round_line(cwl_row(5, 3, 100.0, 1, 18), 4) == "`R5` ★★★ `100%` → #1 TH18"
-    assert cwl_round_line(cwl_row(1, 0, 8.0, None, None)) == "`R1` ☆☆☆ `8%` → #?"
+    assert cwl_round_line(cwl_row(1, 0, 8.0, None, None)) == "`R1` ☆☆☆ `8%` → —"
     assert cwl_round_line(cwl_row(3)) == "`R3` ▼ missed"
     assert cwl_round_line(cwl_row(6, state="inWar")) == "`R6` not attacked yet"
     assert cwl_round_line(cwl_row(7, state="preparation")) == "`R7` preparation day"
-    assert cwl_round_line(cwl_row(None)) == "`R?` ▼ missed"
+    assert cwl_round_line(cwl_row(None)) == "`—` ▼ missed"
 
 
 def test_cwl_round_line_icons(monkeypatch):
@@ -259,18 +259,23 @@ def test_rank_table_header_and_alignment():
     assert lines[0] == "#   TH  RATE   HITS   NAME"
     assert lines[1:] == [
         " 1  18  100.0  12/12  Bob",
-        " 2  17   93.9  31/33  海神 a very long name indeed",
+        " 2  17   93.9  31/33  海神 a very long …",  # clipped to 18 columns (the CJK take 2 each)
         "10   9    5.0   1/20  Carl",
     ]
     # Names start in the same column whatever their length or script.
-    assert {name_column(lines, n) for n in ("NAME", "Bob", "海神 a very long name indeed", "Carl")} == {22}
+    assert {name_column(lines, n) for n in ("NAME", "Bob", "海神 a very long …", "Carl")} == {22}
 
 
 def test_rank_table_escapes_backticks_and_respects_limit():
     lines = code_lines(rank_table([(1, "x```y")], ("#", "NAME")))
     assert lines[1] == "1  x'''y"
     many = rank_table([(i, "n" * 30) for i in range(200)], ("#", "NAME"), limit=1000)
-    assert len(many) <= 1000 and many.endswith("\n```")
+    block, more = many.rsplit("\n", 1)
+    assert (
+        len(many) <= 1000
+        and block.endswith("\n```")
+        and more == f"… and {200 - len(code_lines(block)) + 1} more"
+    )
 
 
 def test_attack_rank_table():
@@ -281,7 +286,7 @@ def test_attack_rank_table():
         "#  TH  RATE   HITS   NAME",
         "1  17  100.0  12/12  #B",
         "2  18   93.9  31/33  Alice",
-        "3   ?    0.0    0/0  #Z",
+        "3   —    0.0    0/0  #Z",
     ]
     assert attack_totals([("#A", a), ("#B", b)]).split("\n") == [
         "⚔️ **45** attacks · ▼ **2** missed",
@@ -354,7 +359,11 @@ def test_standings_description_names_our_place(monkeypatch):
     head, ours, table_text = text.split("\n", 2)
     assert head == "**Crystal League I** · Round **3**/7"
     assert ours == "▲ **Us\\_** · **2nd** of 2 · ★ **45** stars"
-    assert table_text.startswith("```\n# Clan ★  Dest W-L-T")
+    assert code_lines(table_text) == [
+        "#  ★   DEST  W-L-T  CLAN",
+        "1  60    0%  3-0-0  Top",
+        "2  45    0%  2-1-0  Us_",
+    ]
     # No league known, our clan didn't move: no icon, no arrow.
     head, ours, _ = standings_description(rows, "#C", round_no=1, rounds=7).split("\n", 2)
     assert head == "Round **1**/7" and ours.startswith("**Us\\_** · **2nd**")
@@ -512,7 +521,7 @@ def test_calls_embed():
     assert e.description.split("\n") == [
         "**1.** TH16 Xeno ★★☆ → **Alice** <@5> · _ring\\_base_",
         "**2.** Yan → <@6>",
-        "**9.** ? →",
+        "**9.** — →",
     ]
     assert e.footer.text == "3 of 15 bases claimed"
     empty = calls_embed(discord.Embed(), {**war, "war_type": "random"}, [], {}, {}, {})

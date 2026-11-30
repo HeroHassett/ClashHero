@@ -210,7 +210,7 @@ def test_games_embed_text():
     text = games_embed_text(s, "Ends soon")
     head, board = text.split("\n\n")
     assert head == "**5,000** clan points · tier **1**/6\n▰▰▰▰▰▱▱▱▱▱▱▱ **2,500** to tier 2\nEnds soon"
-    assert "5,000 ✅" in board and "1,000 ✅" not in board
+    assert "  5,000  A ✅" in board and "B ✅" not in board  # the mark goes after the name, last
     assert month_label("2026-11") == "November 2026" and month_label("soon") == "soon"
 
 
@@ -229,3 +229,21 @@ async def test_clangames_command(db):
     assert e.title == "Clan Games October 2026" and e.author.name == "Main"
     assert e.description.startswith("**4,000** clan points · tier **1**/6\n")
     assert (e.fields[0].name, e.fields[0].value) == ("▼ No points yet (2)", "Bob, Dan")
+
+
+async def test_clangames_cap_is_4000_unless_given(db):
+    from clashhero.cogs.clangames import ClanGames
+
+    await seed_raid(db)
+    await add_clan(db)
+    await db.execute(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES ('2026-10', '#A', '#C', 4300, 'x'), ('2026-10', '#B', '#C', 1000, 'x')"
+    )
+    inter, bot = interaction(db, guild_id=1)
+    await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", None, False)
+    usual = inter.response.sent[0]["embed"].description
+    assert usual.startswith("**5,000** clan points") and "cap **" not in usual  # 4,300 counts as 4,000
+    await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", 5000, False)
+    raised = inter.response.sent[1]["embed"].description
+    assert raised.startswith("**5,300** clan points") and "cap **5,000** per player" in raised

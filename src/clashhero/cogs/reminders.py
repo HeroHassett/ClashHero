@@ -11,14 +11,15 @@ from discord import app_commands
 from discord.ext import tasks
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, send_embeds
+from clashhero.cogs._log_embeds import games_cap
 from clashhero.repos import reminders as R
 from clashhero.services.outbox import send_to_channel
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import make_embed
-from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clans
+from clashhero.utils.fmt import clip, guild_color
+from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import clan_games
-from clashhero.utils.style import ICONS, SEP, chip, fail_embed, ok_embed
+from clashhero.utils.style import ICONS, SEP, chip, fail_embed, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +42,9 @@ WAR_TYPE_CHOICES = [
     app_commands.Choice(name="CWL rounds", value="cwl"),
 ]
 ROLE_WORDS = ("member", "elder", "co-leader", "leader")
+MESSAGE_LIMIT = 1000  # characters of a reminder's own message: the pings fill the rest of 2,000
+DISCORD_LIMIT = 2000  # characters in a Discord message
+PING_MENTIONS = discord.AllowedMentions(everyone=False, roles=True, users=True)
 FILTER_HELP = {
     "min_th": "Only ping members at this Town Hall or above",
     "max_th": "Only ping members at this Town Hall or below",
@@ -75,11 +79,32 @@ def reminder_block(r, names: Mapping[str, str] | None = None) -> str:
     clans = ", ".join(
         f"**{escape_markdown(names[t])}**" if names.get(t) else chip(t) for t in (r["clans"] or "").split()
     )
-    lines = [head, SEP.join(x for x in (f"<#{r['channel_id']}>", clans) if x), f"> {r['message'][:80]}"]
+    message = clip(" ".join((r["message"] or "").split()), 80)  # one line, whole characters
+    lines = [head, SEP.join(x for x in (f"<#{r['channel_id']}>", clans) if x), f"> {message}"]
     desc = R.Filters.from_row(r).describe()
     if desc:
         lines.append(f"> Only: {desc}")
     return "\n".join(lines)
+
+
+def _plain(text: str) -> str:
+    """A name as plain text in a message: no markdown, no mentions."""
+    return discord.utils.escape_mentions(escape_markdown(text or ""))
+
+
+def _split_list(line: str, limit: int) -> list[str]:
+    """A line longer than ``limit`` split between its comma-separated entries."""
+    if len(line) <= limit:
+        return [line]
+    out, cur = [], ""
+    for part in line.split(", "):
+        if cur and len(cur) + 2 + len(part) > limit:
+            out.append(cur)
+            cur = part
+        else:
+            cur = f"{cur}, {part}" if cur else part
+    out.append(cur)
+    return [clip(x, limit) if len(x) > limit else x for x in out]
 
 
 def build_messages(
@@ -91,37 +116,43 @@ def build_messages(
     limit: int = 1900,
     icon: str = "",
 ) -> list[str]:
-    """Render reminder text. Each section is (clan name, pending players), headed by the clan
-    with ``icon`` (the event's game icon). Linked players are mentioned (grouped per Discord
-    user); unlinked ones are listed by name."""
-    head = message
+    """Render reminder text, each piece within Discord's 2,000 characters. Each section is (clan
+    name, pending players), headed by the clan with ``icon`` (the event's game icon). Linked
+    players are mentioned (grouped per Discord user); unlinked ones are listed by name. Names
+    are plain text (no markdown or mentions)."""
+    head = message if len(message) <= DISCORD_LIMIT else clip(message, DISCORD_LIMIT)
     if not include_list:
         return [head]
     body: list[str] = []
     for clan_name, pending in sections:
         if not pending:
             continue
-        body.append(f"\n{icon + ' ' if icon else ''}**{clan_name}** · **{len(pending)}** remaining")
+        body.append(f"\n{icon + ' ' if icon else ''}**{_plain(clan_name)}** · **{len(pending)}** remaining")
         by_user: dict[int, list[str]] = {}
         unlinked: list[str] = []
         for p in pending:
             uid = links.get(p.player_tag)
             if uid is not None and allowed_user(uid):
-                by_user.setdefault(uid, []).append(f"{p.name} {p.detail}")
+                by_user.setdefault(uid, []).append(f"{_plain(p.name)} {p.detail}")
             elif uid is None:
-                unlinked.append(f"{p.name} {p.detail}")
+                unlinked.append(f"{_plain(p.name)} {p.detail}")
         for uid, accts in by_user.items():
             body.append(f"<@{uid}> " + ", ".join(accts))
         if unlinked:
             body.append("Not linked: " + ", ".join(unlinked))
     if not body:
         return []
-    out, cur = [], head
-    for line in body:
-        if len(cur) + len(line) + 1 > limit:
-            out.append(cur)
-            cur = ""
-        cur += line + "\n"
+    out: list[str] = []
+    cur = head
+    if len(head) > limit:  # a long message goes alone, the list after it
+        out.append(head)
+        cur = ""
+    for raw in body:
+        for line in _split_list(raw, limit):
+            if cur and len(cur) + len(line) + 1 > limit:
+                out.append(cur)
+                cur = ""
+            cur += line + "\n"
     out.append(cur)
     return out
 
@@ -167,7 +198,7 @@ class Reminders(BaseCog):
             return (
                 f"games:{window.id}:{clan_tag}",
                 window.end,
-                await R.games_pending(self.db, clan_tag, window.id),
+                await R.games_pending(self.db, clan_tag, window.id, games_cap()),
             )
         return None
 
@@ -311,14 +342,14 @@ class Reminders(BaseCog):
         **FILTER_HELP,
     )
     @app_commands.choices(type=TYPE_CHOICES, war_type=WAR_TYPE_CHOICES)
-    @app_commands.autocomplete(clan_roles=_roles_autocomplete)
+    @app_commands.autocomplete(clan_roles=_roles_autocomplete, clans=clans_autocomplete)
     @manager("bot")
     async def create(
         self,
         interaction: discord.Interaction,
         type: app_commands.Choice[str],
         duration: str,
-        message: str,
+        message: app_commands.Range[str, 1, MESSAGE_LIMIT],
         clans: str | None = None,
         channel: discord.TextChannel | None = None,
         exclude_participant_list: bool = False,
@@ -374,18 +405,14 @@ class Reminders(BaseCog):
             r["clan_tag"]: r["name"] or r["alias"]
             for r in await self.db.get_guild_clan_rows(interaction.guild_id)
         }
-        blocks = [reminder_block(r, names) for r in rows]
-        text = "\n\n".join(blocks)
-        while len(text) > 4000:  # whole reminders only
-            blocks.pop()
-            text = "\n\n".join(blocks) + f"\n\n-# … {len(rows) - len(blocks)} more"
-        embed = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title="Reminders",
-            description=text or "No reminders. Use `/reminders create`.",
+        blocks = [reminder_block(r, names) + "\n" for r in rows]  # whole reminders, a blank line between
+        embeds = list_embeds(
+            f"Reminders ({len(rows)})" if rows else "Reminders",
+            blocks,
+            color=await guild_color(self.bot, interaction.guild_id),
+            empty="No reminders. Use `/reminders create`.",
         )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
     @reminders.command(name="edit", description='Edit a reminder (0 or "any" clears a filter)')
     @app_commands.describe(
@@ -402,14 +429,14 @@ class Reminders(BaseCog):
         raid_min_left="Raid reminders: only ping members with at least N attacks left (0 = off)",
     )
     @app_commands.choices(war_type=WAR_TYPE_CHOICES)
-    @app_commands.autocomplete(clan_roles=_roles_autocomplete)
+    @app_commands.autocomplete(clan_roles=_roles_autocomplete, clans=clans_autocomplete)
     @manager("bot")
     async def edit(
         self,
         interaction: discord.Interaction,
         id: int,
         duration: str | None = None,
-        message: str | None = None,
+        message: app_commands.Range[str, 1, MESSAGE_LIMIT] | None = None,
         channel: discord.TextChannel | None = None,
         clans: str | None = None,
         min_th: app_commands.Range[int, 0, 20] | None = None,
@@ -465,13 +492,13 @@ class Reminders(BaseCog):
 
     @reminders.command(name="now", description="Ping members with remaining attacks right now")
     @app_commands.choices(type=TYPE_CHOICES)
-    @app_commands.autocomplete(clans=clan_autocomplete)
+    @app_commands.autocomplete(clans=clans_autocomplete)
     @manager("bot")
     async def now(
         self,
         interaction: discord.Interaction,
         type: app_commands.Choice[str],
-        message: str = "Reminder: please use your attacks!",
+        message: app_commands.Range[str, 1, MESSAGE_LIMIT] = "Reminder: please use your attacks!",
         clans: str | None = None,
     ) -> None:
         tags = await resolve_clans(interaction, clans)
@@ -498,7 +525,7 @@ class Reminders(BaseCog):
             await interaction.followup.send(embed=ok_embed("Everyone is done. 🎉"))
             return
         for text in msgs:
-            await interaction.followup.send(text, allowed_mentions=discord.AllowedMentions(users=True))
+            await interaction.followup.send(text, allowed_mentions=PING_MENTIONS)
 
     @reminders.command(name="config", description="Limit who gets pinged with a role")
     @app_commands.choices(type=TYPE_CHOICES, mode=MODE_CHOICES)

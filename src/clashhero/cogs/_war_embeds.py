@@ -4,7 +4,9 @@ embed builders (they accept coc.py objects or anything with the same attributes)
 Builders follow the style of the log posts (``_log_embeds``): the game's icons (Town Halls, war
 stars, sword and shield, green and red arrows) in short labelled lines with bold numbers; clans
 with their badges and both clans named in every score; players linked to their profiles. Custom
-emojis don't render in code, so ranking tables stay plain text in code blocks, names last."""
+emojis don't render in code, so ranking tables stay plain text in code blocks, names last: even
+a name measured exactly can't be aligned in Discord's code font (wide letters and emoji are drawn
+narrower than two columns), so nothing may follow it on its line."""
 
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ from clashhero.repos.war import (
     war_result,
 )
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import clan_link, display_width, pad, player_link, table, ts
+from clashhero.utils.fmt import MISSING, cell_text, clan_link, display_width, pad, player_link, ts
 from clashhero.utils.resolve import resolve_player
 from clashhero.utils.seasons import game_season, previous_game_season
 from clashhero.utils.style import ICONS, SEP, chip, chip_width
@@ -99,7 +101,7 @@ def ordinal(n: int) -> str:
 
 
 def escape(text: str | None) -> str:
-    return discord.utils.escape_markdown(text or "?")
+    return discord.utils.escape_markdown(text) if text else MISSING
 
 
 def _cut(text: str, limit: int) -> str:
@@ -112,12 +114,12 @@ def _join(*parts: str) -> str:
 
 
 def _th(th: int | None) -> str:
-    return str(th) if th else "?"
+    return str(th) if th else MISSING
 
 
 def th_text(level: int | None) -> str:
-    """The Town Hall's icon (``TH17`` when it isn't uploaded), ``TH?`` when unknown."""
-    return th_icon(level) or "TH?"
+    """The Town Hall's icon (``TH17`` when it isn't uploaded), ``—`` when unknown."""
+    return th_icon(level) or MISSING
 
 
 def war_league_icon(name: str | None) -> str:
@@ -171,6 +173,18 @@ def set_clan(e: discord.Embed, name: str | None, tag: str | None, badge_url: str
         return clan_author(e, name, tag, badge_url)
     if name or tag:
         e.set_footer(text=SEP.join(x for x in (name or tag, e.footer.text) if x), icon_url=badge_url or None)
+    return e
+
+
+def with_notice(e: discord.Embed, notice: str | None) -> discord.Embed:
+    """Show ``notice`` (``fmt.maintenance_notice``) as the author line of an embed built without
+    ``make_embed``; the clan that was there moves to the start of the footer, as ``set_clan`` does."""
+    if not notice:
+        return e
+    name, icon = e.author.name, e.author.icon_url
+    e.set_author(name=notice)
+    if name:
+        e.set_footer(text=SEP.join(x for x in (name, e.footer.text) if x), icon_url=icon or e.footer.icon_url)
     return e
 
 
@@ -276,34 +290,65 @@ def add_fields(
     return len(fields)
 
 
+NAME_WIDTH = 18  # columns a name may take in a table before it's clipped (phones wrap ~40)
+
+
 def rank_table(
-    rows: Sequence[Sequence[object]], headers: Sequence[str], *, limit: int = DESCRIPTION_LIMIT - 200
+    rows: Sequence[Sequence[object]],
+    headers: Sequence[str],
+    *,
+    limit: int = DESCRIPTION_LIMIT - 200,
+    name_width: int | None = NAME_WIDTH,
+    left: Iterable[int] = (),
+    named: bool = True,
 ) -> str:
-    """Ranking table in a code block: uppercase header, two spaces between columns, values
-    right-aligned so digits line up, and the last column (names) unpadded so a long name can't
-    push the others out of line. Rows that would take it past ``limit`` characters are left off."""
-    cells = [[str(c).replace("`", "'") for c in r] for r in rows]
-    last = len(headers) - 1
+    """Table in a code block: uppercase header, two spaces between columns, values right-aligned
+    so digits line up (columns in ``left`` left-aligned), and the name LAST, unpadded and clipped
+    to ``name_width`` columns, so a name drawn wider or narrower than it measures can't push other
+    columns out of line (``named=False``: a table without names, every column aligned). Rows that
+    would take it past ``limit`` characters are left off, with "… and N more" under the block."""
+    if named:
+        cells = [
+            [str(c).replace("`", "'") for c in r[:-1]] + [cell_text(_text(r[-1]), name_width)] for r in rows
+        ]
+    else:
+        cells = [[str(c).replace("`", "'") for c in r] for r in rows]
+    last = len(headers) - 1 if named else len(headers)
+    lefts = set(left)
     widths = [max(display_width(r[i]) for r in [list(headers), *cells]) for i in range(last)]
 
     def line(r: Sequence[str], *, head: bool = False) -> str:
-        cols = [pad(c, widths[i], right=not head) for i, c in enumerate(r[:last])]
-        return "  ".join([*cols, r[last]]).rstrip()
+        cols = [pad(c, widths[i], right=not head and i not in lefts) for i, c in enumerate(r[:last])]
+        return "  ".join([*cols, *r[last:]]).rstrip()
+
+    def more(n: int) -> str:
+        return f"\n… and {n} more" if n else ""
 
     lines = [line(headers, head=True)]
     size = len(lines[0]) + len("```\n\n```")
-    for r in cells:
+    for shown, r in enumerate(cells):
         text = line(r)
-        if size + 1 + len(text) > limit:
-            break
+        if size + 1 + len(text) + len(more(len(cells) - shown - 1)) > limit:
+            return "```\n" + "\n".join(lines) + "\n```" + more(len(cells) - shown)
         lines.append(text)
         size += 1 + len(text)
     return "```\n" + "\n".join(lines) + "\n```"
 
 
-def _plain(name: str | None, limit: int) -> str:
-    """A name cut to ``limit`` for a code block (no backticks to break out of it)."""
-    return (name or "?")[:limit].replace("`", "'")
+def _text(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
+def fit_body(text: str, limit: int = DESCRIPTION_LIMIT) -> str:
+    """``text`` (headings and tables) cut at a line break to fit ``limit`` characters, closing a
+    code block it was cut inside and ending with "…"."""
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 6]
+    cut = cut[: cut.rfind("\n")] if "\n" in cut else cut
+    if cut.count("```") % 2:
+        cut += "\n```"
+    return cut + "\n…"
 
 
 # ------------------------------------------------------------------ live war
@@ -372,34 +417,34 @@ def war_overview_embed(
 
 
 def lineup_embed(war: Any, clan_tag: str, color: discord.Color, *, label: str | None = None) -> discord.Embed:
-    """Both lineups by map position in a table (plain text: it's a code block), with the stars
-    our best attack took on each of their bases. Our clan as the author, the opponent's badge as
-    the thumbnail."""
+    """Both lineups by map position, a table per clan (position, Town Hall, name last; on theirs
+    also the stars our best attack took on each base). Two names can't share a line and stay
+    aligned, so the clans come one under the other. Our clan as the author, the opponent's badge
+    as the thumbnail."""
     ours, theirs = war_sides(war, clan_tag)
-    rows = []
     our_members = sorted(ours.members, key=lambda m: m.map_position)
     their_members = sorted(theirs.members, key=lambda m: m.map_position)
-    for i in range(max(len(our_members), len(their_members))):
-        a = our_members[i] if i < len(our_members) else None
-        b = their_members[i] if i < len(their_members) else None
-        rows.append(
-            (
-                i + 1,
-                f"TH{a.town_hall} {_plain(a.name, 12)}" if a else "",
-                f"TH{b.town_hall} {_plain(b.name, 12)}" if b else "",
-                _stars_on(war, b) if b else "",
-            )
-        )
+    our_rows = [(i, _th(m.town_hall), m.name) for i, m in enumerate(our_members, 1)]
+    their_rows = [(i, _th(m.town_hall), _stars_on(war, m), m.name) for i, m in enumerate(their_members, 1)]
+    heads = (
+        f"{ICONS['clan']} **{escape(ours.name)}** · {plural(len(our_rows), 'player')}",
+        f"{ICONS['war']} **{escape(theirs.name)}** · {plural(len(their_rows), 'player')}",
+    )
+    room = (DESCRIPTION_LIMIT - sum(len(h) for h in heads) - 8) // 2
+    blocks = (
+        rank_table(our_rows, ("#", "TH", "NAME"), limit=room, name_width=20),
+        rank_table(their_rows, ("#", "TH", "★", "NAME"), limit=room, name_width=20, left=(2,)),
+    )
     label = label or ("CWL" if getattr(war, "is_cwl", False) else "War")
     e = discord.Embed(
         title=_cut(f"{label} lineup vs {escape(theirs.name)}", 256),
         url=clan_link(theirs.tag) if getattr(theirs, "tag", None) else None,
+        description="\n\n".join(f"{head}\n{block}" for head, block in zip(heads, blocks, strict=True)),
         color=color,
     )
     clan_author(e, ours.name, ours.tag, side_badge(ours))
     if badge := side_badge(theirs):
         e.set_thumbnail(url=badge)
-    e.description = table(rows, ["#", _plain(ours.name, 15), _plain(theirs.name, 15), "★"])[:4096]
     e.set_footer(text="★ = our best attack on each of their bases")
     return e
 
@@ -494,7 +539,7 @@ def calls_embed(
     lines = []
     for c in callers:
         enemy = enemies.get(c["position"])
-        base = _join(th_icon(enemy.get("town_hall")), escape(enemy["name"])) if enemy else "?"
+        base = _join(th_icon(enemy.get("town_hall")), escape(enemy["name"])) if enemy else MISSING
         got = best.get(enemy["player_tag"], 0) if enemy else 0
         who = f"**{escape(names[c['player_tag']])}**" if names.get(c["player_tag"] or "") else ""
         who = _join(who, f"<@{c['user_id']}>" if c["user_id"] else "")
@@ -503,8 +548,8 @@ def calls_embed(
     e.description = (
         fit_more(lines, DESCRIPTION_LIMIT - 96) if lines else "No bases claimed yet. Use `/caller assign`."
     )
-    opp = war.get("opponent_name") or "?"
-    e.title = _cut(f"{war_label(war)} calls vs {escape(opp)}", 256)
+    opp = war.get("opponent_name")
+    e.title = _cut(f"{war_label(war)} calls" + (f" vs {escape(opp)}" if opp else ""), 256)
     e.url = clan_link(war["opponent_tag"]) if war.get("opponent_tag") else None
     if war.get("opponent_badge_url"):
         e.set_thumbnail(url=war["opponent_badge_url"])
@@ -648,9 +693,22 @@ def defense_totals(rows: Sequence[tuple[str, DefenseSummary]]) -> str:
     return "\n".join(lines)
 
 
-def stats_footer(war_type: str | None, period: str, wars: int, town_hall: int | None = None) -> str:
-    """``Regular wars · TH16 · last 30 days · 12 wars``"""
-    parts = (war_type or "All wars", f"TH{town_hall}" if town_hall else None, period, plural(wars, "war"))
+TOP_PLAYERS = 40  # players a /stats table shows
+
+
+def stats_footer(
+    war_type: str | None, period: str, wars: int, town_hall: int | None = None, players: int = 0
+) -> str:
+    """``Regular wars · TH16 · last 30 days · 12 wars`` (``· top 40 of 57 players`` when the
+    table can't show them all)."""
+    top = f"top {TOP_PLAYERS} of {players} players" if players > TOP_PLAYERS else None
+    parts = (
+        war_type or "All wars",
+        f"TH{town_hall}" if town_hall else None,
+        period,
+        plural(wars, "war"),
+        top,
+    )
     return SEP.join(p for p in parts if p)
 
 
@@ -662,7 +720,7 @@ def cwl_season_label(season: str | None) -> str:
     try:
         return datetime.strptime(season or "", "%Y-%m").strftime("%b %Y")
     except ValueError:
-        return season or "?"
+        return season or MISSING
 
 
 def cwl_member_table(rows: Sequence[CWLMemberStats], *, missed: bool = False) -> str:
@@ -702,11 +760,13 @@ def cwl_stars_summary(rows: Sequence[CWLMemberStats]) -> str:
 
 
 def standings_table(rows: Sequence[Standing]) -> str:
+    """The group's clans by standing: stars (with the win bonus), destruction, wins-losses-ties,
+    the clan's name last."""
     data = [
-        (i + 1, _plain(s.name, 15), s.total_stars, f"{s.destruction:.0f}", f"{s.wins}-{s.losses}-{s.ties}")
+        (i + 1, s.total_stars, f"{s.destruction:.0f}%", f"{s.wins}-{s.losses}-{s.ties}", s.name)
         for i, s in enumerate(rows)
     ]
-    return table(data, ["#", "Clan", "★", "Dest", "W-L-T"])
+    return rank_table(data, ["#", "★", "DEST", "W-L-T", "CLAN"])
 
 
 def standings_description(
@@ -768,11 +828,11 @@ def cwl_group_fields(clans: Sequence[Any], clan_tag: str) -> list[tuple[str, str
 def cwl_round_line(r: Mapping[str, Any], dest_width: int | None = None) -> str:
     """Round chip, stars (silver = already taken, gold = new), destruction chip, the enemy base's
     map position and Town Hall (``R2 ★★☆ 78% → #21 <th17>``), or missed / not played yet."""
-    rnd = chip(f"R{r.get('cwl_round') or '?'}")
+    rnd = chip(f"R{r['cwl_round']}" if r.get("cwl_round") else MISSING)
     a = r.get("attack")
     if a:
         dest = chip(f"{a['destruction']:.0f}%", dest_width)
-        target = f"#{a['target_pos']}" if a.get("target_pos") else "#?"
+        target = f"#{a['target_pos']}" if a.get("target_pos") else MISSING
         return _join(
             rnd, war_stars(a["stars"], a.get("new_stars")), dest, "→", target, th_icon(a.get("defender_th"))
         )

@@ -9,13 +9,13 @@ import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs.logs import embed_pages, log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
 from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import clan_link, guild_color, make_embed
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_tag, resolve_clan
-from clashhero.utils.style import SEP, chip, fail_embed, ok_embed
+from clashhero.utils.style import SEP, chip, fail_embed, list_embeds, ok_embed
 
 ROLE_OPTIONS = {
     "bot_manager": "bot_manager_role",
@@ -49,7 +49,10 @@ def parse_hex_color(raw: str) -> int:
 def clan_linked_text(name: str, tag: str, channel_mention: str | None = None) -> str:
     """Confirmation for /setup clan: what was linked and the next step."""
     default = f" Default clan for {channel_mention}." if channel_mention else ""
-    return f"Linked **{name}** `{tag}` to this server.{default}\nNext: `/logs clan` to pick log channels."
+    return (
+        f"Linked **{escape_markdown(name)}** `{tag}` to this server.{default}\n"
+        "Next: `/logs clan` to pick log channels."
+    )
 
 
 def _ordered(kinds: set[str], order: dict[str, str]) -> list[str]:
@@ -72,7 +75,7 @@ def setup_list_embeds(
         lines = []
         meta = [
             f"Alias {chip(r['alias'])}" if r["alias"] else "",
-            f"Category **{r['category']}**" if r["category"] else "",
+            f"Category **{escape_markdown(r['category'])}**" if r["category"] else "",
         ]
         if any(meta):
             lines.append(SEP.join(x for x in meta if x))
@@ -103,6 +106,36 @@ def setup_list_embeds(
         ]
         embeds.append(discord.Embed(title="Server logs", description="\n".join(lines)[:4000], color=color))
     return embeds
+
+
+def clan_label(row) -> str:
+    """A linked clan in a list: its name in bold (markdown escaped) and tag; the tag alone when
+    its name isn't stored yet."""
+    tag = row["clan_tag"]
+    return f"**{escape_markdown(row['name'])}** `{tag}`" if row["name"] else f"`{tag}`"
+
+
+def alias_lines(rows: Sequence) -> list[str]:
+    """/alias list rows: the alias as a chip (padded so the arrows line up), then the clan."""
+    aliased = [r for r in rows if r["alias"]]
+    width = max((len(r["alias"]) for r in aliased), default=0)
+    return [f"{chip(r['alias'], width, right=False)} → {clan_label(r)}" for r in aliased]
+
+
+def category_lines(rows: Sequence) -> list[str]:
+    """/category list: each category (in bold, with its count) and its clans under it, a blank
+    line between categories; clans without one last, under "Uncategorized"."""
+    groups: dict[str, list[str]] = {}
+    for r in rows:
+        groups.setdefault(r["category"] or "", []).append(f"• {clan_label(r)}")
+    order = sorted(groups, key=lambda c: (c == "", c.lower()))
+    lines: list[str] = []
+    for i, name in enumerate(order):
+        clans = groups[name]
+        title = escape_markdown(name) if name else "Uncategorized"
+        lines.append(("\n" if i else "") + f"**{title}** · {len(clans)} clan{'s' if len(clans) != 1 else ''}")
+        lines.extend(clans)
+    return lines
 
 
 async def is_clan_leader(bot, user_id: int, clan_tag: str) -> bool:
@@ -163,7 +196,7 @@ class Setup(BaseCog):
         tag = await resolve_clan(interaction, clan)
         row = await self.db.get_clan_row(tag)
         await self.db.remove_guild_clan(interaction.guild_id, tag)
-        label = f"**{row['name']}** `{tag}`" if row and row["name"] else f"`{tag}`"
+        label = f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
         await interaction.response.send_message(
             embed=ok_embed(f"Unlinked {label} and removed its logs and live messages."), ephemeral=True
         )
@@ -233,19 +266,13 @@ class Setup(BaseCog):
     @alias.command(name="list", description="List clan aliases")
     async def alias_list(self, interaction: discord.Interaction) -> None:
         rows = await self.db.get_guild_clan_rows(interaction.guild_id)
-        aliased = [r for r in rows if r["alias"]]
-        width = max((len(r["alias"]) for r in aliased), default=0)
-        lines = [
-            f"{chip(r['alias'], width, right=False)} → **{r['name'] or '?'}** `{r['clan_tag']}`"
-            for r in aliased
-        ]
-        embed = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title="Clan aliases",
-            description="\n".join(lines)[:4000] or "No aliases set. Use `/alias set`.",
+        embeds = list_embeds(
+            "Clan aliases",
+            alias_lines(rows),
+            color=await guild_color(self.bot, interaction.guild_id),
+            empty="No aliases set. Use `/alias set`.",
         )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
     # ------------------------------------------------------------------ /category
 
@@ -264,22 +291,23 @@ class Setup(BaseCog):
         await self.db.set_clan_category(
             interaction.guild_id, tag, category.strip() if category else None, order
         )
-        msg = f"`{tag}` is now in **{category}**" if category else f"Cleared the category for `{tag}`"
+        msg = (
+            f"`{tag}` is now in **{escape_markdown(category.strip())}**"
+            if category
+            else f"Cleared the category for `{tag}`"
+        )
         await interaction.response.send_message(embed=ok_embed(msg + "."), ephemeral=True)
 
     @category.command(name="list", description="Show clans grouped by category")
     async def category_list(self, interaction: discord.Interaction) -> None:
         rows = await self.db.get_guild_clan_rows(interaction.guild_id)
-        groups: dict[str, list[str]] = {}
-        for r in rows:
-            name = escape_markdown(r["name"] or "?")
-            groups.setdefault(r["category"] or "Uncategorized", []).append(f"**{name}** `{r['clan_tag']}`")
-        embed = await make_embed(self.bot, interaction.guild_id, title="Clan categories")
-        for name, clans in groups.items():
-            embed.add_field(name=f"{name} ({len(clans)})", value="\n".join(clans)[:1024], inline=False)
-        if not groups:
-            embed.description = "No clans linked yet."
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        embeds = list_embeds(
+            "Clan categories",
+            category_lines(rows),
+            color=await guild_color(self.bot, interaction.guild_id),
+            empty="No clans linked yet.",
+        )
+        await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
     # ------------------------------------------------------------------ /config
 
@@ -357,7 +385,7 @@ class Setup(BaseCog):
         missing_guild = [p for p in GUILD_PERMS if not getattr(me.guild_permissions, p)]
         embed = await make_embed(self.bot, guild.id, title="Permission check")
         embed.add_field(
-            name=f"In #{getattr(channel, 'name', '?')}",
+            name=f"In #{channel.name}" if getattr(channel, "name", None) else "In this channel",
             value=", ".join(missing_chan) if missing_chan else "All good ✅",
             inline=False,
         )

@@ -100,6 +100,9 @@ class FakeResponse:
     async def defer(self, **kwargs):
         self.deferred = True
 
+    def is_done(self):
+        return self.deferred
+
 
 def player(tag, name, th, *active):
     troops = [{"name": t, "level": 1, "superTroopIsActive": True} for t in active]
@@ -114,6 +117,6 @@ async def test_boosts_command_reads_raw_payloads(db):
     assert interaction.response.deferred
     assert coc.requested == ["#A", "#B"]
     [msg] = interaction.followup.sent
-    embed = msg["embed"]
+    [embed] = msg["embeds"]
     assert "**1** of 2 members" in embed.description
     assert [(f.name, f.value) for f in embed.fields] == [("Super Archer (1)", "TH16 Alice")]

@@ -18,6 +18,7 @@ from typing import Any
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
+from discord.utils import escape_markdown
 
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
@@ -221,7 +222,7 @@ class Logs(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan)
         row = await self.db.get_clan_row(tag)
-        label = f"**{row['name']}** `{tag}`" if row and row["name"] else f"`{tag}`"
+        label = f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
         if disable:
             await self.db.set_clan_log(interaction.guild_id, tag, log_type.value, None)
             await interaction.response.send_message(
@@ -399,6 +400,7 @@ class Logs(BaseCog):
             clan_tag=clan_tag,
             badge_url=await self._badge(clan_tag),
             at=datetime.now(UTC),
+            cap=E.games_cap(),
         )
         await send_clan_log(self.bot, clan_tag, "clan_games", embed)
 

@@ -51,6 +51,7 @@ from clashhero.services.snapshots import (
 )
 from clashhero.utils.ranked import daily_attack_cap, defenses_gain, is_legend_one, is_tracked_ranked
 from clashhero.utils.seasons import (
+    Window,
     clan_games,
     cwl_season_id,
     game_season,
@@ -125,6 +126,18 @@ def _sides(war: Any, clan_tag: str) -> tuple[Any, Any]:
     if getattr(war.clan, "tag", None) == clan_tag:
         return war.clan, war.opponent
     return war.opponent, war.clan
+
+
+def games_gain_is_this_event(seen: datetime | None, games: Window) -> bool:
+    """Whether a player's "Games Champion" gain since their snapshot from ``seen`` was all earned
+    in the Clan Games ``games``. Points are only earned while Clan Games run, so it was if that
+    snapshot is from after the previous Clan Games ended. An older snapshot (the player wasn't
+    polled for a while), or one from an unknown time, may span an earlier event as well: such a
+    gain can't be split, and booking all of it would put the player past the cap."""
+    if seen is None:
+        return False
+    previous = clan_games(games.start.replace(day=1) - timedelta(days=1))
+    return seen >= previous.end
 
 
 class Collector:
@@ -453,7 +466,12 @@ class Collector:
                 await self._sync_battles(old, new, *logged, now, crossing, first_look=first_look)
             if old is not None:
                 await self._apply_player_diff(
-                    old, new, now, battle_log_read=logged is not None, crossing=crossing
+                    old,
+                    new,
+                    now,
+                    battle_log_read=logged is not None,
+                    crossing=crossing,
+                    seen=self._player_seen.get(tag),
                 )
             else:
                 await self._ensure_name(new, now)
@@ -533,7 +551,10 @@ class Collector:
         *,
         battle_log_read: bool = False,
         crossing: Crossing = NO_CROSSING,
+        seen: datetime | None = None,
     ) -> None:
+        """Events and stats from what changed between two snapshots of a player. ``seen``: when
+        ``old`` was taken (None: not known)."""
         clan = new.clan_tag
         if old.clan_tag != new.clan_tag:
             self.dispatch(ev.PlayerClanChanged(new.tag, new.name, old.clan_tag, new.clan_tag, new.clan_name))
@@ -565,7 +586,11 @@ class Collector:
         if games_delta > 0:
             games = clan_games(now)
             games_id = games.id if now >= games.start else None
-            if games_id:
+            if games_id and not games_gain_is_this_event(seen, games):
+                log.debug(
+                    "Skipped %s's Clan Games gain of %d: it may span an earlier event", new.tag, games_delta
+                )
+            elif games_id:
                 await self.db.execute(
                     "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, "
                     "updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (games_id, player_tag) DO "

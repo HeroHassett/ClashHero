@@ -53,7 +53,7 @@ def test_build_season_and_metrics():
     assert s.avg_offense == 35
     assert s.avg_defense_per_day == -20
     rows = E.season_rows(s)
-    assert rows[0] == ["11-06", 5000, 5040, "+40", "+0", "1/0"]
+    assert rows[0] == ["Nov 6", "5000", "5040", "+40", "+0", "1/0"]
 
 
 def test_sort_board():
@@ -237,6 +237,7 @@ def test_history_embed():
     e = E.history_embed(name="Amy", tag="#A", seasons=seasons, best_trophies=6123, names=["Old_1", "Amy"])
     assert e.title == "Amy (#A)" and e.url == player_link("#A")
     assert e.description.startswith("**Legend history**\n```") and "5300" in e.description
+    assert "Nov 2 – Nov 30, 2026" in e.description and "2026-11-02" not in e.description  # by its dates
     fields = {f.name: f.value for f in e.fields}
     assert fields == {"All-time best": "🏆 **6,123**", "Name history": "Old\\_1 → Amy"}
     assert e.footer.text is None
@@ -244,7 +245,18 @@ def test_history_embed():
     assert empty.description == "**Legend history**\nNo seasons recorded yet." and not empty.fields
     many = [{**seasons[0], "season_id": f"S{i:04d}"} for i in range(300)]
     long = E.history_embed(name="Amy", tag="#A", seasons=many, best_trophies=None, names=[])
-    assert len(long.description) <= 4000 and long.description.endswith("\n```")  # the code block closes
+    assert len(long.description) <= 4000 and long.description.endswith(" more")
+    assert "\n```\n… " in long.description  # the code block closes, the seasons left off are counted
+
+
+def test_history_seasons_ending_in_the_same_month_read_apart():
+    seasons = [
+        {"season_id": sid, "final_trophies": 5300, "peak_trophies": 5400, "days": 28, "attacks": 200}
+        for sid in ("2027-11-01", "2027-10-04")  # both end in November 2027
+    ]
+    e = E.history_embed(name="Amy", tag="#A", seasons=seasons, best_trophies=None, names=[])
+    assert "Nov 1 – Nov 29, 2027" in e.description and "Oct 4 – Nov 1, 2027" in e.description
+    assert "Nov 2027" not in e.description
 
 
 def test_board_embed_clan_author():

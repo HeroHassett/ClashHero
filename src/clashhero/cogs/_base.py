@@ -4,16 +4,20 @@ would answer an error twice."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 import coc
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from clashhero.utils.fmt import MISSING, chunk_lines, maintenance_notice
 from clashhero.utils.resolve import parse_tag
-from clashhero.utils.style import embed_pages, fail_embed
+from clashhero.utils.style import SEP, embed_pages, fail_embed
 
 if TYPE_CHECKING:
     from clashhero.bot import ClashHeroBot
@@ -65,7 +69,24 @@ def error_message(error: BaseException) -> str | None:
     return None
 
 
+async def _drop_public_placeholder(interaction: discord.Interaction) -> None:
+    """A command that deferred publicly still shows "ClashHero is thinking..." to everyone, and
+    the first follow-up would replace it, so an error would be public whatever it asks for.
+    Delete that placeholder first; the error then goes out as a private follow-up. A reply that
+    already went out, or a private one, is left alone."""
+    response = interaction.response
+    if getattr(response, "type", None) is not discord.InteractionResponseType.deferred_channel_message:
+        return
+    try:
+        original = await interaction.original_response()
+        if original.flags.loading and not original.flags.ephemeral:
+            await interaction.delete_original_response()
+    except discord.HTTPException:
+        pass
+
+
 async def send_error(interaction: discord.Interaction, error: BaseException) -> None:
+    """The friendly error reply, always private (only whoever ran the command or clicked sees it)."""
     msg = error_message(error)
     if msg is None:
         name = getattr(interaction.command, "qualified_name", "?")
@@ -74,6 +95,7 @@ async def send_error(interaction: discord.Interaction, error: BaseException) -> 
     embed = fail_embed(msg)
     try:
         if interaction.response.is_done():
+            await _drop_public_placeholder(interaction)
             await interaction.followup.send(embed=embed, ephemeral=True)
         else:
             await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -82,13 +104,221 @@ async def send_error(interaction: discord.Interaction, error: BaseException) -> 
 
 
 async def send_embeds(
-    interaction: discord.Interaction, embeds: list[discord.Embed], *, ephemeral: bool = False
+    interaction: discord.Interaction,
+    embeds: list[discord.Embed],
+    *,
+    ephemeral: bool = False,
+    notice: bool = False,
 ) -> None:
     """Send embeds (e.g. from ``style.list_embeds``) in as many messages as Discord's limits need:
     the first as the reply (or a follow-up when the command already deferred), the rest as
-    follow-ups."""
+    follow-ups. ``notice``: show the API maintenance notice on them, as ``make_embed`` does."""
+    if notice:
+        embeds = [add_maintenance_notice(getattr(interaction, "client", None), e) for e in embeds]
     for i, page in enumerate(embed_pages(embeds)):
         if i == 0 and not interaction.response.is_done():
             await interaction.response.send_message(embeds=page, ephemeral=ephemeral)
         else:
             await interaction.followup.send(embeds=page, ephemeral=ephemeral)
+
+
+# ------------------------------------------------------------------ shared reply helpers
+
+FIELD_CHARS = 1024  # Discord's limit for a field value
+EMBED_FIELDS = 25  # fields per embed
+EMBED_CHARS = 5800  # an embed may hold 6,000 characters in all; keep a margin
+
+
+def section_embeds(
+    title: str,
+    sections: Sequence[tuple[str, Sequence[str]]],
+    *,
+    color: discord.Color | int | None = None,
+    description: str | None = None,
+    empty: str = "Nothing here yet.",
+) -> list[discord.Embed]:
+    """Headed lists as embed fields, never cut: each (name, lines) section in fields of whole
+    lines ("Name (cont.)" when one field isn't enough), as many embeds as the 25 fields and
+    6,000 characters an embed may hold need ("Title (2/3)"). Send them with ``send_embeds``."""
+    embeds = [discord.Embed(title=title, description=description, color=color)]
+    if not any(lines for _, lines in sections):
+        embeds[0].description = "\n\n".join(x for x in (description, empty) if x)
+        return embeds
+    for name, lines in sections:
+        for i, chunk in enumerate(chunk_lines([ln[:FIELD_CHARS] for ln in lines], FIELD_CHARS)):
+            field_name = name if i == 0 else f"{name} (cont.)"
+            value = chunk.rstrip("\n") or MISSING
+            e = embeds[-1]
+            if len(e.fields) >= EMBED_FIELDS or len(e) + len(field_name) + len(value) > EMBED_CHARS:
+                e = discord.Embed(title=title, color=color)
+                embeds.append(e)
+            e.add_field(name=field_name, value=value, inline=False)
+    if len(embeds) > 1:
+        for n, e in enumerate(embeds, 1):
+            e.title = f"{title} ({n}/{len(embeds)})"
+    return embeds
+
+
+def add_maintenance_notice(client: Any, embed: discord.Embed) -> discord.Embed:
+    """Show the API maintenance notice on an embed built without ``make_embed`` (as ``make_embed``
+    does: in the author line). A clan already in the author line moves to the footer's start."""
+    notice = maintenance_notice(client)
+    if not notice or embed.author.name == notice:
+        return embed
+    if embed.author.name:
+        footer = SEP.join(x for x in (embed.author.name, embed.footer.text) if x)
+        embed.set_footer(text=footer, icon_url=embed.author.icon_url or embed.footer.icon_url)
+    embed.set_author(name=notice)
+    return embed
+
+
+def check_user_can_post(channel: Any, user: Any) -> None:
+    """Refuse a channel the user couldn't post in themselves (so a command can't be used to post
+    where they have no access)."""
+    if not hasattr(channel, "permissions_for") or getattr(user, "guild", None) is None:
+        return  # not a server member (a DM): nothing to check
+    perms = channel.permissions_for(user)
+    if not (perms.view_channel and perms.send_messages):
+        raise app_commands.AppCommandError(
+            f"You can't post in {channel.mention} yourself, so I won't post there for you."
+        )
+
+
+TOKEN_MARGIN = timedelta(minutes=1)  # grey out a view this long before the token editing it runs out
+_UPDATES_IN_PLACE = (
+    discord.InteractionResponseType.message_update,
+    discord.InteractionResponseType.deferred_message_update,
+)
+
+
+class UpdatedReply:
+    """The message a click updated in place, edited through that click's interaction token (the
+    only way to edit a private reply)."""
+
+    def __init__(self, interaction: discord.Interaction) -> None:
+        self.interaction = interaction
+
+    async def edit(self, **kwargs: Any) -> Any:
+        return await self.interaction.edit_original_response(**kwargs)
+
+
+def _bot_can_edit(interaction: Any, message: Any) -> bool:
+    """Whether the bot's own token, which doesn't expire, can edit ``message``: a public message
+    in a server channel the bot can see. (A private reply only takes an interaction's token.)"""
+    flags = getattr(message, "flags", None)
+    perms = getattr(interaction, "app_permissions", None)
+    return (
+        flags is not None
+        and not flags.ephemeral
+        and getattr(interaction, "guild_id", None) is not None
+        and bool(getattr(perms, "view_channel", False))
+    )
+
+
+class ExpiringView(discord.ui.View):
+    """A view whose buttons and menus are greyed out when it times out, instead of failing with
+    "This interaction failed". ``remember`` keeps the message it's on, and every click refreshes
+    that: a public message is then also edited with the bot's own token, which doesn't expire. A
+    private one can only be edited through an interaction's token, which works for 15 minutes
+    after that interaction, so such a view times out early rather than outlive the newest token
+    that can edit it (its timeout restarts on every click)."""
+
+    message: Any = None  # edited at the timeout: the reply, through an interaction's token
+    message_expires: datetime | None = None  # when that token stops working (None: not known)
+    channel_message: Any = None  # the same message when public, edited with the bot's own token
+    _cutoff: asyncio.TimerHandle | None = None
+    _greying: asyncio.Task | None = None
+
+    def expiring_items(self) -> list[discord.ui.Item]:
+        """The controls that stop working at the timeout (all of them; a view that also carries
+        persistent buttons, which keep working, names just its own)."""
+        return list(self.children)
+
+    async def on_timeout(self) -> None:
+        self._cancel_cutoff()
+        for item in self.expiring_items():
+            if hasattr(item, "disabled"):
+                item.disabled = True
+        for target in self._edit_targets():
+            try:
+                await target.edit(view=self)
+                return
+            except discord.HTTPException:
+                continue
+
+    def _edit_targets(self) -> list[Any]:
+        """What can still edit the message: the interaction token while it works (whatever the
+        bot may see), then the bot's own token."""
+        out = []
+        expires = self.message_expires
+        if self.message is not None and (expires is None or discord.utils.utcnow() < expires):
+            out.append(self.message)
+        if self.channel_message is not None and self.channel_message is not self.message:
+            out.append(self.channel_message)
+        return out
+
+    async def remember(self, interaction: discord.Interaction, sent: Any = None) -> None:
+        """Keep the message this view was sent with: ``sent`` (what ``followup.send`` returned),
+        else the interaction's original response."""
+        if sent is not None and hasattr(sent, "edit"):
+            message = sent
+        else:
+            original = getattr(interaction, "original_response", None)
+            if original is None:
+                return
+            try:
+                message = await original()
+            except discord.HTTPException:
+                message = None
+        self.message = message
+        self.message_expires = getattr(interaction, "expires_at", None) if message is not None else None
+        partial = getattr(getattr(interaction, "channel", None), "get_partial_message", None)
+        mid = getattr(message, "id", None)
+        if partial is not None and mid is not None and _bot_can_edit(interaction, message):
+            self.channel_message = partial(mid)
+        self._schedule_cutoff()
+
+    async def _scheduled_task(self, item: discord.ui.Item, interaction: discord.Interaction) -> None:
+        # discord.py runs each click through here (checks, timeout refresh, the item's callback).
+        await super()._scheduled_task(item, interaction)
+        self._note_click(interaction)
+
+    def _note_click(self, interaction: discord.Interaction) -> None:
+        """After a click: the message it came from, when the bot's own token can edit that, and
+        the click's token, when the click updated the message in place (it then edits it for the
+        next 15 minutes)."""
+        message = getattr(interaction, "message", None)
+        if message is not None and _bot_can_edit(interaction, message):
+            self.channel_message = message
+        if getattr(getattr(interaction, "response", None), "type", None) in _UPDATES_IN_PLACE:
+            self.message = UpdatedReply(interaction)
+            self.message_expires = getattr(interaction, "expires_at", None)
+        self._schedule_cutoff()
+
+    def _schedule_cutoff(self) -> None:
+        """When only an interaction token can edit the message, time the view out a minute before
+        that token runs out (the usual timeout still comes first when it's sooner)."""
+        self._cancel_cutoff()
+        expires = self.message_expires
+        if self.timeout is None or self.is_finished() or self.channel_message is not None:
+            return
+        if self.message is None or expires is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        delay = (expires - TOKEN_MARGIN - discord.utils.utcnow()).total_seconds()
+        self._cutoff = loop.call_later(max(delay, 0), self._time_out_now)
+
+    def _cancel_cutoff(self) -> None:
+        if self._cutoff is not None:
+            self._cutoff.cancel()
+            self._cutoff = None
+
+    def _time_out_now(self) -> None:
+        self._cutoff = None
+        if self.is_finished():
+            return
+        self.stop()
+        self._greying = asyncio.create_task(self.on_timeout())

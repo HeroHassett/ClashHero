@@ -15,7 +15,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from clashhero import __version__
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, ExpiringView
 from clashhero.cogs._log_embeds import player_ref
 from clashhero.constants import SUPERCELL_DISCLAIMER
 from clashhero.services import privacy
@@ -51,7 +51,9 @@ def fit_lines(lines: list[str], limit: int = 1024) -> str:
     return f"{len(lines)} accounts"
 
 
-class ConfirmDelete(discord.ui.View):
+class ConfirmDelete(ExpiringView):
+    """Delete my data / Cancel; greyed out (nothing deleted) when it times out."""
+
     def __init__(self, cog: Privacy, user_id: int) -> None:
         super().__init__(timeout=120)
         self.cog = cog
@@ -104,7 +106,7 @@ class Privacy(BaseCog):
             )
         e.add_field(
             name="Records linked to your Discord ID",
-            value="\n".join(record_lines(summary))[:1024] or "None",
+            value=fit_lines(record_lines(summary)) if summary else "Nothing stored.",
             inline=False,
         )
         e.set_footer(text="Use /privacy delete to remove all of it.")
@@ -112,13 +114,15 @@ class Privacy(BaseCog):
 
     @privacy_group.command(name="delete", description="Delete all data linked to your Discord account")
     async def delete(self, interaction: discord.Interaction) -> None:
+        view = ConfirmDelete(self, interaction.user.id)
         await interaction.response.send_message(
             "This removes your linked accounts, alerts, roster signups and target calls in **every** "
             "server, and anonymises things you configured for servers (such as reminders). "
             "It can't be undone.",
-            view=ConfirmDelete(self, interaction.user.id),
+            view=view,
             ephemeral=True,
         )
+        await view.remember(interaction)
 
     @app_commands.command(name="about", description="About ClashHero, its terms and privacy policy")
     async def about(self, interaction: discord.Interaction) -> None:

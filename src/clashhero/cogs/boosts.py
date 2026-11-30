@@ -7,11 +7,12 @@ from collections.abc import Iterable, Mapping, Sequence
 import discord
 from discord import app_commands
 
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._log_embeds import clan_author, th_icon
+from clashhero.cogs._war_embeds import with_notice
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import active_super_troops
-from clashhero.utils.fmt import chunk_lines, guild_color
+from clashhero.utils.fmt import chunk_lines, guild_color, maintenance_notice
 from clashhero.utils.resolve import clan_autocomplete, resolve_clan
 
 # Discord caps an embed at 6000 chars in total; leave room for title/description/footer.
@@ -41,6 +42,7 @@ def boosts_embeds(
     color: discord.Color | int | None = None,
     *,
     badge_url: str | None = None,
+    notice: str | None = None,
 ) -> list[discord.Embed]:
     """One field per super troop (its icon, name and how many have it) listing who has it
     active with their Town Hall icon; the clan (badge, linked) as the author. Split across embeds
@@ -56,7 +58,7 @@ def boosts_embeds(
     if by_troop:
         desc = f"**{boosted}** of {members} members have a super troop active."
     else:
-        desc = f"Nobody in **{clan_name}** has a super troop active right now."
+        desc = f"Nobody in **{discord.utils.escape_markdown(clan_name)}** has a super troop active right now."
 
     pages: list[list[tuple[str, str]]] = [[]]
     size = 0
@@ -80,7 +82,7 @@ def boosts_embeds(
         for name, value in page:
             e.add_field(name=name, value=value, inline=True)
         e.set_footer(text=clan_tag)
-        embeds.append(e)
+        embeds.append(with_notice(e, notice))
     return embeds
 
 
@@ -102,9 +104,11 @@ class Boosts(BaseCog):
         boosted = sum(1 for _, _, troops in players if troops)
         color = await guild_color(self.bot, interaction.guild_id)
         badge = getattr(getattr(c, "badge", None), "url", None)
-        embeds = boosts_embeds(c.name, c.tag, by_troop, boosted, len(players), color, badge_url=badge)
-        for embed in embeds:
-            await interaction.followup.send(embed=embed)
+        notice = maintenance_notice(self.bot)
+        embeds = boosts_embeds(
+            c.name, c.tag, by_troop, boosted, len(players), color, badge_url=badge, notice=notice
+        )
+        await send_embeds(interaction, embeds)
 
 
 async def setup(bot) -> None:

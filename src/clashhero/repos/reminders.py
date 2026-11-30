@@ -11,6 +11,7 @@ from typing import Any
 from clashhero.constants import ROLE_NAMES, ROLE_RANK
 from clashhero.db import Database
 from clashhero.db.database import Row
+from clashhero.repos.capital import GAMES_PLAYER_CAP
 
 REMINDER_TYPES = ("war", "cwl", "raid", "games")
 MIN_DURATION = timedelta(minutes=15)
@@ -20,7 +21,6 @@ MAX_DURATION = {
     "raid": timedelta(days=3),
     "games": timedelta(days=6),
 }
-CLAN_GAMES_TARGET = 4000
 RAID_BASE_ATTACKS = 5
 WAR_TYPES = ("random", "friendly", "cwl")
 
@@ -395,7 +395,11 @@ async def raid_pending(db: Database, clan_tag: str, start_time: str) -> list[Pen
     return out
 
 
-async def games_pending(db: Database, clan_tag: str, games_id: str) -> list[Pending]:
+async def games_pending(
+    db: Database, clan_tag: str, games_id: str, cap: int = GAMES_PLAYER_CAP
+) -> list[Pending]:
+    """Members below this Clan Games' per-player ``cap`` (the usual 4,000 unless an event raises
+    it), with their points so far."""
     points = {
         r["player_tag"]: r["points"]
         for r in await db.fetchall(
@@ -405,16 +409,8 @@ async def games_pending(db: Database, clan_tag: str, games_id: str) -> list[Pend
     out = []
     for p in await db.clan_member_rows(clan_tag):
         pts = points.get(p["player_tag"], 0)
-        if pts < CLAN_GAMES_TARGET:
+        if pts < cap:
             out.append(
-                Pending(
-                    p["player_tag"],
-                    p["name"],
-                    f"{pts}/{CLAN_GAMES_TARGET}",
-                    p["town_hall"],
-                    p["clan_role"],
-                    pts,
-                    CLAN_GAMES_TARGET,
-                )
+                Pending(p["player_tag"], p["name"], f"{pts}/{cap}", p["town_hall"], p["clan_role"], pts, cap)
             )
     return out
