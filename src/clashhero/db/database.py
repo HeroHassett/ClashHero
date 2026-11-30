@@ -255,20 +255,36 @@ class Database:
     # ------------------------------------------------------------------ player links
 
     async def link_player(self, player_tag: str, discord_user_id: int, *, verified: bool = False) -> None:
-        """Link (or re-link) an account. A user's first account becomes their default."""
-        has_default = await self.fetchval(
-            "SELECT 1 FROM player_links WHERE discord_user_id = ? AND is_default = 1 AND player_tag != ?",
-            (discord_user_id, player_tag),
-        )
+        """Link (or re-link) an account. A user's first account becomes their default; a user
+        it's moved away from gets their oldest remaining account as default if it was theirs."""
+        async with self.batch():
+            previous = await self.fetchval(
+                "SELECT discord_user_id FROM player_links WHERE player_tag = ?", (player_tag,)
+            )
+            has_default = await self.fetchval(
+                "SELECT 1 FROM player_links WHERE discord_user_id = ? AND is_default = 1 AND player_tag != ?",
+                (discord_user_id, player_tag),
+            )
+            await self.execute(
+                "INSERT INTO player_links (player_tag, discord_user_id, is_default, verified) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT (player_tag) DO UPDATE SET "
+                "discord_user_id = excluded.discord_user_id, is_default = excluded.is_default, "
+                "verified = MAX(excluded.verified, CASE WHEN player_links.discord_user_id = "
+                "excluded.discord_user_id THEN player_links.verified ELSE 0 END), "
+                "linked_at = CASE WHEN player_links.discord_user_id = excluded.discord_user_id "
+                "THEN player_links.linked_at ELSE datetime('now') END",
+                (player_tag, discord_user_id, 0 if has_default else 1, int(verified)),
+            )
+            if previous is not None and previous != discord_user_id:
+                await self._ensure_default(previous)
+
+    async def _ensure_default(self, discord_user_id: int) -> None:
+        """Make the user's oldest link their default when none of their links is."""
         await self.execute(
-            "INSERT INTO player_links (player_tag, discord_user_id, is_default, verified) "
-            "VALUES (?, ?, ?, ?) ON CONFLICT (player_tag) DO UPDATE SET "
-            "discord_user_id = excluded.discord_user_id, is_default = excluded.is_default, "
-            "verified = MAX(excluded.verified, CASE WHEN player_links.discord_user_id = "
-            "excluded.discord_user_id THEN player_links.verified ELSE 0 END), "
-            "linked_at = CASE WHEN player_links.discord_user_id = excluded.discord_user_id "
-            "THEN player_links.linked_at ELSE datetime('now') END",
-            (player_tag, discord_user_id, 0 if has_default else 1, int(verified)),
+            "UPDATE player_links SET is_default = 1 WHERE player_tag = (SELECT player_tag FROM "
+            "player_links WHERE discord_user_id = ? ORDER BY linked_at, rowid LIMIT 1) AND NOT EXISTS "
+            "(SELECT 1 FROM player_links WHERE discord_user_id = ? AND is_default = 1)",
+            (discord_user_id, discord_user_id),
         )
 
     async def set_default_account(self, discord_user_id: int, player_tag: str) -> None:
@@ -279,14 +295,22 @@ class Database:
             )
 
     async def unlink_player(self, player_tag: str) -> None:
-        await self.execute("DELETE FROM player_links WHERE player_tag = ?", (player_tag,))
+        """Remove a link. When it was the owner's default, their oldest remaining account
+        becomes the default."""
+        async with self.batch():
+            owner = await self.fetchval(
+                "SELECT discord_user_id FROM player_links WHERE player_tag = ?", (player_tag,)
+            )
+            await self.execute("DELETE FROM player_links WHERE player_tag = ?", (player_tag,))
+            if owner is not None:
+                await self._ensure_default(owner)
 
     async def get_links(self, discord_user_id: int) -> list[Row]:
         """A user's links, default first, joined with cached player info."""
         return await self.fetchall(
-            "SELECT l.*, p.name, p.town_hall, p.trophies, p.clan_tag, p.clan_role "
+            "SELECT l.*, p.name, p.town_hall, p.trophies, p.league, p.clan_tag, p.clan_role "
             "FROM player_links l LEFT JOIN players p ON p.player_tag = l.player_tag "
-            "WHERE l.discord_user_id = ? ORDER BY l.is_default DESC, l.linked_at",
+            "WHERE l.discord_user_id = ? ORDER BY l.is_default DESC, l.linked_at, l.rowid",
             (discord_user_id,),
         )
 
@@ -412,6 +436,54 @@ class Database:
 
     async def get_player_row(self, player_tag: str) -> Row | None:
         return await self.fetchone("SELECT * FROM players WHERE player_tag = ?", (player_tag,))
+
+    _PLAYER_COLUMNS = frozenset(
+        {
+            "name",
+            "town_hall",
+            "exp_level",
+            "trophies",
+            "best_trophies",
+            "league",
+            "war_stars",
+            "attack_wins",
+            "defense_wins",
+            "war_opted_in",
+            "clan_tag",
+            "clan_role",
+            "heroes_total",
+            "builder_hall",
+            "builder_trophies",
+            "builder_league",
+        }
+    )
+
+    async def store_player_row(self, player_tag: str, values: dict[str, Any], updated_at: str) -> None:
+        """Save what's known about a player (e.g. just fetched for /link), so lists show their
+        name and Town Hall before the collector's next pass. ``values`` maps ``players`` columns
+        to values; last_seen is left alone."""
+        cols = {k: v for k, v in values.items() if k in self._PLAYER_COLUMNS}
+        if "name" not in cols:
+            raise ValueError("a player row needs a name")
+        names = [*cols, "updated_at"]
+        updates = ", ".join(f"{c} = excluded.{c}" for c in names)
+        await self.execute(
+            f"INSERT INTO players (player_tag, {', '.join(names)}) "
+            f"VALUES (?, {', '.join('?' * len(names))}) "
+            f"ON CONFLICT (player_tag) DO UPDATE SET {updates}",
+            (player_tag, *cols.values(), updated_at),
+        )
+
+    async def player_clan_seasons(self, player_tag: str) -> list[Row]:
+        """The clans a player was seen in each season (from season stats), newest season first,
+        with the clan's name when it's tracked."""
+        return await self.fetchall(
+            "SELECT s.season_id, s.clan_tag, c.name AS clan_name, SUM(s.activity) AS activity "
+            "FROM season_stats s LEFT JOIN clans c ON c.clan_tag = s.clan_tag "
+            "WHERE s.player_tag = ? AND s.clan_tag != '' "
+            "GROUP BY s.season_id, s.clan_tag ORDER BY s.season_id DESC, activity DESC",
+            (player_tag,),
+        )
 
     async def get_clan_row(self, clan_tag: str) -> Row | None:
         return await self.fetchone("SELECT * FROM clans WHERE clan_tag = ?", (clan_tag,))

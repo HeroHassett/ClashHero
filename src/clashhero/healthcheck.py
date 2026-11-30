@@ -84,7 +84,7 @@ async def run(cfg: Config) -> int:
             from clashhero.cogs._info_embeds import unit_levels
 
             units = unit_levels(player)
-            behind = [u.name for u in units if u.approximate]
+            behind = [u.name for u in units if u.approximate or not u.known]
             if behind:
                 r.warn(
                     f"coc.py's game data is behind the game for {len(behind)}/{len(units)} units "

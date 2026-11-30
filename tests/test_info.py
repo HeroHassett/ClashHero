@@ -291,3 +291,92 @@ def test_cwl_and_best_blocks(monkeypatch):
     )
     assert best_field("Clan Games", []) == ("Clan Games", "—")  # no icon uploaded: the name alone
     assert section("Top donors") == "\n**Top donors**\n"  # a table's code block ends without a newline
+
+
+# ------------------------------------------------------------------ /clan commands
+
+
+def info_cog(db, clan=None):
+    from types import SimpleNamespace as NS
+
+    from clashhero.cogs.info import Info
+
+    async def get_clan(tag):
+        return clan
+
+    return Info(NS(db=db, coc=NS(get_clan=get_clan), collector=None))
+
+
+def command_interaction(db):
+    from types import SimpleNamespace as NS
+
+    sent = []
+
+    class Response:
+        done = False
+
+        async def defer(self, **kwargs):
+            self.done = True
+
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+
+        def is_done(self):
+            return self.done
+
+    async def followup_send(**kwargs):
+        sent.append(kwargs)
+
+    interaction = NS(
+        client=NS(db=db),
+        guild_id=None,
+        channel_id=None,
+        user=NS(id=1),
+        response=Response(),
+        followup=NS(send=followup_send),
+    )
+    return interaction, sent
+
+
+async def test_member_tables_show_dashes_not_question_marks(db):
+    cog = info_cog(db)
+    rows = [
+        {"player_tag": "#A", "name": "海神_`x`", "town_hall": None, "trophies": None, "clan_role": None,
+         "heroes_total": None, "war_opted_in": None},
+        {"player_tag": "#B", "name": "Bo", "town_hall": 15, "trophies": 4000, "clan_role": "admin",
+         "heroes_total": 200, "war_opted_in": 1},
+    ]  # fmt: skip
+    for mode in ("th", "trophies", "role", "heroes", "war-pref", "join-date"):
+        body = await cog._members_table("#C", [dict(r) for r in rows], mode)
+        assert "?" not in body and "None" not in body, mode
+        assert body.count("```") == 2, mode  # the backtick in a name can't end the code block
+        lines = body.splitlines()
+        assert lines[1].split()[-1] == "NAME", mode  # names last
+    th = await cog._members_table("#C", [dict(r) for r in rows], "th")
+    assert th.splitlines()[3].startswith("15 ") and th.splitlines()[4].startswith("—  ")
+
+
+async def test_activity_title_stays_under_the_title_limit(db):
+    cog = info_cog(db)
+    assert await cog._activity_title([f"#C{i}" for i in range(40)]) == "Activity · 40 clans"
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C1', 'Al_pha', 'x')")
+    assert await cog._activity_title(["#C1"]) == "Activity · Al\\_pha"
+    assert await cog._activity_title(["#ZZZ"]) == "Activity · #ZZZ"
+
+
+async def test_clan_info_title_is_escaped(db):
+    clan = sample_clan(name="*Best*_Clan", tag="#2J8", description="hi", badge=None)
+    cog = info_cog(db, clan)
+    interaction, sent = command_interaction(db)
+    await cog.clan_info.callback(cog, interaction, "#2J8")
+    assert sent[0]["embed"].title == "\\*Best\\*\\_Clan (#2J8)"
+
+
+async def test_donations_footer_names_the_season(db):
+    from clashhero.utils.seasons import game_season, season_label
+
+    cog = info_cog(db)
+    interaction, sent = command_interaction(db)
+    await cog.clan_donations.callback(cog, interaction, "#2J8")
+    footer = sent[0]["embed"].footer.text
+    assert footer == f"Season · {season_label(game_season())}"  # not "Season ending 2026-11-30"

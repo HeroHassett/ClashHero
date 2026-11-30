@@ -85,7 +85,8 @@ def test_account_line_uses_game_icons(monkeypatch):
     row = {"player_tag": "#A", "name": "Al", "town_hall": 16, "trophies": 5100, "clan_tag": None}
     line = account_line({**row, "is_default": 0, "verified": 0}, {})
     assert line == f"<:th16:1> **[Al]({player_link('#A')})** (#A) · <:res_trophy:1>**5,100** · no clan"
-    assert account_line({**row, "town_hall": None, "is_default": 0, "verified": 0}, {}).startswith("TH? ")
+    no_th = account_line({**row, "town_hall": None, "is_default": 0, "verified": 0}, {})
+    assert no_th.startswith(f"**[Al]({player_link('#A')})**")  # no "TH?" while the Town Hall is unknown
 
 
 def test_whois_fields(monkeypatch):

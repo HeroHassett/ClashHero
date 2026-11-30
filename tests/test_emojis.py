@@ -58,7 +58,8 @@ def test_unit_grid_uses_icons_only_when_complete(registry):
     assert "`Barbarian" in info.chip_grid(cells)[0]  # one icon missing: keep the text grid
     registry.load([E("barbarian"), E("archer")])
     row = info.chip_grid(cells)[0]
-    assert row.startswith("<:barbarian:1>`13/13✓`") and "<:archer:1>` 12/13`" in row
+    # The level and the ✓ are padded apart, so every "/" lines up.
+    assert row.startswith("<:barbarian:1>`13/13✓`") and "<:archer:1>`12/13 `" in row
 
 
 def test_th_spread_and_profile_icons(registry):

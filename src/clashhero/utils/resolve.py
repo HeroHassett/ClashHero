@@ -1,15 +1,20 @@
 """Turn user input into clan/player tags, plus autocomplete helpers.
 
 Clan input accepts a tag, an alias, or nothing (falls back to the channel's default clan, then
-to the server's only clan). Player input accepts a tag, nothing (the caller's default linked
-account), or a mention-style user via the separate ``user`` option on commands.
+to the server's only clan). Player input accepts a tag, a player's name, an @mention (that
+user's default account), or nothing (the caller's default linked account); commands also have a
+separate ``user`` option.
 """
 
 from __future__ import annotations
 
+import re
+from typing import Any
+
 import discord
 from discord import app_commands
 
+from clashhero.utils.fmt import clip
 from clashhero.utils.tags import is_valid_tag, normalize_tag
 
 
@@ -22,6 +27,23 @@ def parse_tag(raw: str) -> str:
     if not is_valid_tag(tag):
         raise ResolveError(f"`{raw}` doesn't look like a valid tag.")
     return tag
+
+
+_MENTION = re.compile(r"<@!?(\d{1,21})>")
+MAX_NAME_MATCHES = 5  # players listed when a name matches several
+
+
+def like_pattern(text: str) -> str:
+    """``%text%`` for ``LIKE ? ESCAPE '\\'``, with ``%`` and ``_`` in ``text`` matched literally."""
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def tag_or_none(raw: str) -> str | None:
+    """``raw`` as a player/clan tag when it is one (spaces inside are ignored), else None. Names
+    made only of tag letters ("Lucy", "Guy") pass too: without a leading ``#``, look for a player
+    of that name first (see ``resolve_player``)."""
+    tag = normalize_tag(re.sub(r"\s+", "", raw))
+    return tag if is_valid_tag(tag) else None
 
 
 async def resolve_clan(
@@ -61,20 +83,82 @@ async def resolve_clans(interaction: discord.Interaction, raw: str | None) -> li
     return [await resolve_clan(interaction, p) for p in parts]
 
 
+async def _default_account(interaction: discord.Interaction, user_id: int) -> str:
+    tags = await interaction.client.db.get_linked_tags(user_id)
+    if not tags:
+        who = "You have" if user_id == interaction.user.id else f"<@{user_id}> has"
+        raise ResolveError(f"{who} no linked accounts. Give a player tag or use `/link create`.")
+    return tags[0]
+
+
+async def _name_matches(
+    interaction: discord.Interaction, name: str, user_id: int | None
+) -> list[tuple[str, str]]:
+    """(tag, name) of the players called ``name`` (any case): among the user's (or the caller's)
+    linked accounts first, then (with no user given) the server's clan members."""
+    db = interaction.client.db
+    wanted = name.casefold()
+    links = await db.get_links(user_id or interaction.user.id)
+    matches = [(r["player_tag"], r["name"]) for r in links if (r["name"] or "").casefold() == wanted]
+    if not matches and user_id is None and interaction.guild_id is not None:
+        rows = await db.fetchall(
+            "SELECT player_tag, name FROM players WHERE clan_tag IN "
+            "(SELECT clan_tag FROM guild_clans WHERE guild_id = ?) AND name = ? COLLATE NOCASE "
+            "ORDER BY trophies DESC LIMIT ?",
+            (interaction.guild_id, name, MAX_NAME_MATCHES + 1),
+        )
+        matches = [(r["player_tag"], r["name"]) for r in rows]
+    return matches
+
+
+async def _tag_for_name(interaction: discord.Interaction, name: str, user_id: int | None) -> str:
+    """The tag of the player called ``name`` (see ``_name_matches``). Text that could also be a
+    tag ("Lucy") is read as one when no player has that name."""
+    matches = await _name_matches(interaction, name, user_id)
+    if len(matches) == 1:
+        return matches[0][0]
+    if matches:
+        listed = ", ".join(f"`{tag}`" for tag, _ in matches[:MAX_NAME_MATCHES])
+        raise ResolveError(f"Several players are called that ({listed}). Give the tag instead.")
+    tag = tag_or_none(name)
+    if tag is not None:
+        return tag
+    shown = discord.utils.escape_markdown(clip(name, 40))
+    raise ResolveError(
+        f"**{shown}** isn't a player tag, and no linked account or clan member here has that name. "
+        "Give the tag (like `#2PP0JCCL`)."
+    )
+
+
 async def resolve_player(
     interaction: discord.Interaction,
     raw: str | None,
     user: discord.abc.User | None = None,
 ) -> str:
-    db = interaction.client.db
-    if raw:
-        return parse_tag(raw)
-    target = user or interaction.user
-    tags = await db.get_linked_tags(target.id)
-    if not tags:
-        who = "You have" if target.id == interaction.user.id else f"{target.mention} has"
-        raise ResolveError(f"{who} no linked accounts. Give a player tag or use `/link create`.")
-    return tags[0]
+    """A player tag from a tag, a player's name or an @mention (that user's default account);
+    with nothing given, ``user``'s (or the caller's) default account. Given both a player and a
+    user, the player must be one of that user's accounts."""
+    raw = (raw or "").strip()
+    if not raw:
+        return await _default_account(interaction, (user or interaction.user).id)
+    mention = _MENTION.fullmatch(raw)
+    if mention:
+        user_id = int(mention[1])
+        if user is not None and user.id != user_id:
+            raise ResolveError("Pick a player or a user, not two different users.")
+        return await _default_account(interaction, user_id)
+    if raw.startswith("#"):
+        tag = tag_or_none(raw)
+        if tag is None:
+            raise ResolveError(f"`{raw}` doesn't look like a valid tag.")
+    else:  # a name first: "Lucy" or "Guy" are also valid tags
+        tag = await _tag_for_name(interaction, raw, user.id if user else None)
+    if user is not None and tag not in await interaction.client.db.get_linked_tags(user.id):
+        raise ResolveError(
+            f"`{tag}` isn't linked to {user.mention}. Give a player or a user, not both "
+            "(the user shows their default account)."
+        )
+    return tag
 
 
 async def resolve_user_tags(interaction: discord.Interaction, user: discord.abc.User) -> list[str]:
@@ -119,29 +203,52 @@ async def clans_autocomplete(
     return out[:25]
 
 
+def player_choice_label(name: str | None, town_hall: int | None, tag: str) -> str:
+    """``Name (TH18, #TAG)`` for an autocomplete choice (``Name (#TAG)`` when the Town Hall isn't
+    known, the tag alone without a name), at most 100 characters."""
+    facts = f"TH{town_hall}, {tag}" if town_hall else tag
+    suffix = f" ({facts})"
+    return f"{clip(name, 100 - len(suffix))}{suffix}" if name else tag
+
+
+def _choices_from(rows: Any, typed: str, seen: set[str]) -> list[app_commands.Choice[str]]:
+    out = []
+    for r in rows:
+        tag = r["player_tag"]
+        label = player_choice_label(r["name"], r["town_hall"], tag)
+        if tag not in seen and typed in label.casefold():
+            seen.add(tag)
+            out.append(app_commands.Choice(name=label, value=tag))
+    return out
+
+
 async def player_autocomplete(
     interaction: discord.Interaction, current: str
 ) -> list[app_commands.Choice[str]]:
-    """Caller's linked accounts first, then members of the server's clans."""
+    """The accounts of the user picked in the command's ``user`` option (only theirs), else the
+    caller's linked accounts first, then members of the server's clans."""
     db = interaction.client.db
-    cur = current.lower()
-    rows = await db.get_links(interaction.user.id)
-    seen, out = set(), []
-    for r in rows:
-        label = f"{r['name'] or '?'} ({r['player_tag']})"
-        if cur in label.lower():
-            out.append(app_commands.Choice(name=label[:100], value=r["player_tag"]))
-            seen.add(r["player_tag"])
+    typed = current.strip().casefold()
+    chosen = getattr(getattr(interaction, "namespace", None), "user", None)
+    chosen_id = getattr(chosen, "id", None)
+    seen: set[str] = set()
+    out = _choices_from(await db.get_links(chosen_id or interaction.user.id), typed, seen)
+    if chosen_id is not None:
+        return out[:25]
     if interaction.guild_id is not None and len(out) < 25:
         members = await db.fetchall(
             "SELECT player_tag, name, town_hall FROM players WHERE clan_tag IN "
             "(SELECT clan_tag FROM guild_clans WHERE guild_id = ?) AND "
-            "(name LIKE ? OR player_tag LIKE ?) ORDER BY name LIMIT 50",
-            (interaction.guild_id, f"%{current}%", f"%{current.upper()}%"),
+            "(name LIKE ? ESCAPE '\\' OR player_tag LIKE ? ESCAPE '\\') ORDER BY name LIMIT 50",
+            (interaction.guild_id, like_pattern(current.strip()), like_pattern(current.strip().upper())),
         )
-        for r in members:
-            if r["player_tag"] in seen:
-                continue
-            label = f"{r['name']} (TH{r['town_hall']}, {r['player_tag']})"
-            out.append(app_commands.Choice(name=label[:100], value=r["player_tag"]))
+        out += _choices_from(members, typed, seen)
     return out[:25]
+
+
+async def linked_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """Only the caller's linked accounts (for /link default and /link delete)."""
+    rows = await interaction.client.db.get_links(interaction.user.id)
+    return _choices_from(rows, current.strip().casefold(), set())[:25]

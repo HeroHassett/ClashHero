@@ -23,7 +23,7 @@ from clashhero.cogs._info_embeds import (
     parse_player_page_id,
     percent,
     player_page_id,
-    profile_parts,
+    profile_text,
     rush_report,
     rushed_blocks,
     units_blocks,
@@ -36,7 +36,7 @@ from clashhero.utils.fmt import display_width
 
 
 def test_custom_id_round_trip():
-    for page in ("profile", "units", "upgrades", "rushed"):
+    for page in ("profile", "units", "upgrades", "rushed", "history"):
         for refresh in (False, True):
             cid = player_page_id(page, "#2PP0JCCL", refresh=refresh)
             assert len(cid) <= 100
@@ -70,13 +70,17 @@ async def test_button_rebuilt_from_custom_id():
 async def test_page_buttons_highlight_current():
     view = player_page_view("units", "#2PP0JCCL")
     buttons = [child.item for child in view.children]
-    assert [b.label for b in buttons] == ["Profile", "Units", "Upgrades", "Rushed", "↻"]
-    assert len({b.custom_id for b in buttons}) == 5  # unique within the message
+    assert [b.label for b in buttons] == ["Profile", "Units", "Upgrades", "Rushed", "↻", "Clan History"]
+    assert [child.row for child in view.children] == [0, 0, 0, 0, 0, 1]  # 5 a row at most
+    assert len({b.custom_id for b in buttons}) == 6  # unique within the message
     current = buttons[1]
     assert current.disabled and current.style is discord.ButtonStyle.primary
     assert not any(b.disabled for i, b in enumerate(buttons) if i != 1)
     assert buttons[4].custom_id == "pl:units:2PP0JCCL:r"
+    assert buttons[5].custom_id == "pl:history:2PP0JCCL"
     assert view.timeout is None and view.is_persistent()
+    history = [child.item for child in player_page_view("history", "#2PP0JCCL").children]
+    assert history[5].disabled and history[4].custom_id == "pl:history:2PP0JCCL:r"
 
 
 # ------------------------------------------------------------------ grids and grouping
@@ -186,7 +190,8 @@ def test_page_headers_use_town_hall_icon(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"th17": "<:th17:1>", "ui_heroes": "<:ui_heroes:2>"})
     assert units_blocks(sample(), 17)[0][0] == "<:th17:1> **Units** at TH17"
     upgrades = upgrades_blocks(sample(), 17)[0]
-    assert upgrades == ["<:th17:1> **Upgrades left** at TH17", "**5** upgrades · **49** levels"]
+    assert upgrades[:2] == ["<:th17:1> **Upgrades left** at TH17", "**5** upgrades · **49** levels"]
+    assert upgrades[3] == "<:ui_heroes:2> **Heroes** unknown"  # sample units carry no cost data
     assert rushed_blocks(sample(), 17)[0][2:4] == [
         "<:ui_heroes:2> Heroes **15.8%**",
         "<:th17:1> Overall **12.5%**",
@@ -279,20 +284,17 @@ def profile_player(**extra):
 
 
 def test_profile_one_stat_per_line():
-    desc, fields = profile_parts(
-        profile_player(), discord_id=42, verified=True, season=(4, 118), names=["Old_one"]
-    )
-    assert fields == []  # everything is in the description: no inline columns to wrap
+    desc = profile_text(profile_player(), discord_id=42, verified=True, season=(4, 118), names=["Old_one"])
     lines = desc.splitlines()
     assert lines[0] == "TH **18** XP **239** 🏆 **4,961** ⭐ **685**"
     for expected in (
         "**Season Stats**",
-        "🏰 **Donated** 4",
-        "🏰 **Received** 118",
+        "🏰 **Donated** ▲ 4",  # blue ▲ given, red ▼ received, as in the donation log
+        "🏰 **Received** ▼ 118",
         "🗡️ **Attacks Won** 0",
         "🏆 **Best Trophies** 5,249 (all-time high)",
         "**Achievement Stats**",
-        "**Total Loot** Gold 2B+ Elixir 1.2B DE 74.5M",
+        "**Loot** Gold 2B+ · Elixir 1.2B · DE 74.5M",
         "🏰 **Troops Donated** 385,903",
         "🧪 **Spells Donated** 18,282",
         "🪵 **Siege Donated** 6,128",
@@ -308,7 +310,7 @@ def test_profile_one_stat_per_line():
         "**Previous Names** Old\\_one",
     ):
         assert expected in lines, expected
-    opted_out = profile_parts(profile_player(war_opted_in=False))[0].splitlines()
+    opted_out = profile_text(profile_player(war_opted_in=False)).splitlines()
     assert "⚔️ **War** ▼ Opted out" in opted_out
     assert "[Best\\_Clan](" in desc and "(Elder)" in desc
     assert len(desc) <= 4096
@@ -325,11 +327,11 @@ def test_profile_uses_game_symbols_once_uploaded(monkeypatch):
         " res_capital_gold ui_xp ui_clan_games res_trophy res_gold ui_stopwatch ui_arrow_up archer_queen"
     ).split()
     monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1>" for n in icons})
-    desc, _ = profile_parts(profile_player(), season=(4, 0), last_seen="2026-11-08T03:26:07+00:00")
+    desc = profile_text(profile_player(), season=(4, 0), last_seen="2026-11-08T03:26:07+00:00")
     lines = desc.splitlines()
     assert lines[0].startswith("TH **18** <:ui_xp:1> **239** <:res_trophy:1> **4,961** <:ui_war_star:1>")
     for expected in (
-        "<:ui_donate_troops:1> **Donated** 4",
+        "<:ui_donate_troops:1> **Donated** ▲ 4",
         "<:ui_donate_troops:1> **Troops Donated** 385,903",
         "<:ui_donate_spells:1> **Spells Donated** 18,282",
         "<:ui_donate_sieges:1> **Siege Donated** 6,128",
@@ -347,37 +349,37 @@ def test_profile_uses_game_symbols_once_uploaded(monkeypatch):
 def test_profile_shows_country_flag():
     from clashhero.repos.ranks import CountryRank
 
-    desc, _ = profile_parts(profile_player(), country=CountryRank(57, "US", "United States"))
+    desc = profile_text(profile_player(), country=CountryRank(57, "US", "United States"))
     assert desc.splitlines()[1].endswith("🇺🇸 United States")
     assert "#57" not in desc  # the flag only; ranks shown are global
-    assert "🇺🇸" not in profile_parts(profile_player())[0]
+    assert "🇺🇸" not in profile_text(profile_player())
 
 
 def test_profile_best_finish():
     from clashhero.repos.ranks import Finish
 
-    desc, _ = profile_parts(profile_player(), best_finish=Finish(9013, 4980, "v2-2026-10-26T05:00:00Z"))
+    desc = profile_text(profile_player(), best_finish=Finish(9013, 4980, "v2-2026-10-26T05:00:00Z"))
     assert "🏆 **Best Finish** #9,013 (4,980)" in desc.splitlines()
-    assert "Best Finish" not in profile_parts(profile_player())[0]
+    assert "Best Finish" not in profile_text(profile_player())
 
 
 # ------------------------------------------------------------------ the whole card
 
 
-def fake_client(player, collector=None):
+def fake_client(player, db, collector=None):
     async def get_player(tag):
         return player
 
-    return NS(coc=NS(get_player=get_player), collector=collector)
+    return NS(coc=NS(get_player=get_player), db=db, collector=collector)
 
 
-async def test_player_page_shows_clan_with_badge():
+async def test_player_page_shows_clan_with_badge(db):
     from clashhero.cogs.info import render_player_page
     from clashhero.utils.fmt import clan_link, player_link
 
     clan = NS(name="Best_Clan", tag="#2QQ", badge=NS(url="https://badge/b.png"))
     player = profile_player(name="Al_ex", clan=clan, _raw_data={"troops": [], "heroes": []})
-    embeds, view = await render_player_page(fake_client(player), None, "#2PP", "units")
+    embeds, view = await render_player_page(fake_client(player, db), None, "#2PP", "units")
     e = embeds[0]
     assert (e.title, e.url) == ("Al\\_ex (#2PP)", player_link("#2PP"))
     assert (e.author.name, e.author.url, e.author.icon_url) == (
@@ -385,19 +387,19 @@ async def test_player_page_shows_clan_with_badge():
         clan_link("#2QQ"),
         "https://badge/b.png",
     )
-    assert e.footer.text == "Units · TH18" and len(view.children) == 5
+    assert e.footer.text == "Units · TH18" and len(view.children) == 6  # not linked: no account menu
     clanless, _ = await render_player_page(
-        fake_client(profile_player(clan=None, _raw_data={})), None, "#2PP", "units"
+        fake_client(profile_player(clan=None, _raw_data={}), db), None, "#2PP", "units"
     )
     assert clanless[0].author.name is None
 
 
-async def test_player_page_keeps_maintenance_notice():
+async def test_player_page_keeps_maintenance_notice(db):
     from clashhero.cogs.info import render_player_page
 
     clan = NS(name="Best", tag="#2QQ", badge=None)
     player = profile_player(clan=clan, _raw_data={"troops": []})
     collector = NS(in_maintenance=True, maintenance_since=None)
-    [e], _ = await render_player_page(fake_client(player, collector), None, "#2PP", "units")
+    [e], _ = await render_player_page(fake_client(player, db, collector), None, "#2PP", "units")
     assert e.author.name == "Best (#2QQ)" and e.author.icon_url is None  # no badge: no icon
     assert e.description.startswith("-# 🛠️ Clash of Clans API maintenance")  # moved, not lost

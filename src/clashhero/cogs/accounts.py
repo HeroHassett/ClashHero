@@ -6,32 +6,52 @@ autoroles/nicknames update immediately, and posts the "welcome" server log.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+import coc
 import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._info_embeds import fit
 from clashhero.cogs._log_embeds import player_ref, th_icon
 from clashhero.cogs.info import badge_of, clan_heading
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_server_log
+from clashhero.services.snapshots import PlayerSnap
 from clashhero.utils.checks import has_permission, require
-from clashhero.utils.fmt import chunk_lines, make_embed, player_link, role_name, ts
+from clashhero.utils.fmt import (
+    MISSING,
+    clan_link,
+    guild_color,
+    maintenance_notice,
+    make_embed,
+    player_link,
+    role_name,
+    ts,
+)
 from clashhero.utils.ranked import league_name
 from clashhero.utils.resolve import (
     ResolveError,
     clan_autocomplete,
+    like_pattern,
+    linked_autocomplete,
     parse_tag,
     player_autocomplete,
+    player_choice_label,
     resolve_clan,
+    resolve_player,
 )
-from clashhero.utils.style import SEP, header, ok_embed
+from clashhero.utils.style import SEP, header, list_embeds, ok_embed
+
+log = logging.getLogger(__name__)
 
 MAX_ACCOUNTS = 25
+TAG_OPTION = "Player tag (in game: tap your name on your profile to copy it)"
 
 
 def _field(row: Any, key: str) -> Any:
@@ -57,15 +77,28 @@ def trophy_stat(trophies: int | None, league: str | None = None) -> str:
     return f"{EMOJIS.league(league) or EMOJIS.get('res_trophy', '🏆')}**{trophies:,}**"
 
 
-def account_line(r, clan_names: dict[str, str]) -> str:
+def clan_text(clan_tag: str | None, clan_names: Mapping[str, str]) -> str:
+    """The clan's name (escaped), or its tag linked to it in game when ClashHero doesn't track
+    it; "no clan" without one."""
+    if not clan_tag:
+        return "no clan"
+    name = clan_names.get(clan_tag)
+    return escape_markdown(name) if name else f"[{clan_tag}]({clan_link(clan_tag)})"
+
+
+def account_line(r, clan_names: Mapping[str, str]) -> str:
     """/profile: ⭐ default and ✅ verified, then the Town Hall's icon, the name linked to the
-    in-game profile with its tag, trophies and clan."""
+    in-game profile with its tag, trophies (beside the league's icon) and clan."""
     marks = ("⭐ " if r["is_default"] else "") + ("✅ " if r["verified"] else "")
-    th = th_icon(r["town_hall"]) or "TH?"
-    name = f"**{player_ref(r['name'] or '?', r['player_tag'])}** ({r['player_tag']})"
-    clan = escape_markdown(clan_names.get(r["clan_tag"] or "", r["clan_tag"] or "no clan"))
-    facts = SEP.join(x for x in (trophy_stat(r["trophies"]), clan) if x)
-    return f"{marks}{th} {name} · {facts}"
+    tag = r["player_tag"]
+    name = f"**{player_ref(r['name'], tag)}** ({tag})" if r["name"] else f"**{player_ref(tag, tag)}**"
+    who = " ".join(x for x in (th_icon(r["town_hall"]), name) if x)
+    facts = SEP.join(
+        x
+        for x in (trophy_stat(r["trophies"], _field(r, "league")), clan_text(r["clan_tag"], clan_names))
+        if x
+    )
+    return f"{marks}{who} · {facts}"
 
 
 def account_label(name: str, tag: str, town_hall: int | None = None) -> str:
@@ -108,14 +141,87 @@ def whois_fields(link: Any, player: Any, history: Any) -> list[tuple[str, str, b
         fields = [("Linked to", "Nobody", False)]
     if player:
         fields += [
-            ("Town Hall", town_hall_stat(player["town_hall"]) or "?", True),
-            ("Trophies", trophy_stat(player["trophies"], _field(player, "league")) or "—", True),
+            ("Town Hall", town_hall_stat(player["town_hall"]) or MISSING, True),
+            ("Trophies", trophy_stat(player["trophies"], _field(player, "league")) or MISSING, True),
             ("Role", role_name(player["clan_role"]), True),
         ]
     if history:
         names = [f"{escape_markdown(h['name'])} · {ts(h['first_seen'], 'd')}" for h in history[-15:]]
         fields.append(("Name history", fit("\n".join(names), 1024, "\n"), False))
     return fields
+
+
+def whois_player(player: Any) -> dict[str, Any]:
+    """What /whois shows of a player fetched from the API, shaped like a ``players`` row."""
+    snap = PlayerSnap.from_coc(player)
+    return {
+        "name": snap.name,
+        "town_hall": snap.town_hall or None,
+        "trophies": snap.trophies,
+        "league": snap.league,
+        "clan_role": snap.clan_role,
+        "clan_tag": snap.clan_tag,
+    }
+
+
+def player_row_values(player: Any) -> dict[str, Any]:
+    """``players`` columns for a player just fetched from the API (see Database.store_player_row)."""
+    snap = PlayerSnap.from_coc(player)
+    return {
+        "name": snap.name,
+        "town_hall": snap.town_hall or None,
+        "exp_level": snap.exp_level,
+        "trophies": snap.trophies,
+        "best_trophies": snap.best_trophies,
+        "league": snap.league,
+        "war_stars": snap.war_stars,
+        "attack_wins": snap.attack_wins,
+        "defense_wins": snap.defense_wins,
+        "war_opted_in": None if snap.war_opted_in is None else int(snap.war_opted_in),
+        "clan_tag": snap.clan_tag,
+        "clan_role": snap.clan_role,
+        "heroes_total": snap.heroes_total,
+        "builder_hall": snap.builder_hall or None,
+        "builder_trophies": snap.builder_trophies,
+        "builder_league": snap.builder_league,
+    }
+
+
+def takeover_error(tag: str, owner_id: int, *, verified: bool = False) -> ResolveError:
+    """Refusal for linking an account someone else has linked, without proof of ownership. A
+    verified link moves only through /verify; an unverified one also by a Links Manager of a
+    server its owner is a member of (see ``Accounts._may_manage_link``)."""
+    if verified:
+        return ResolveError(
+            f"`{tag}` is linked to <@{owner_id}> and verified. Only `/verify` can move it: it takes "
+            "the account's in-game API token, so only whoever owns the account can."
+        )
+    return ResolveError(
+        f"`{tag}` is already linked to <@{owner_id}>. To move it to you, prove it's yours with "
+        "`/verify` (it takes the account's in-game API token). A Links Manager can move it only in a "
+        f"server <@{owner_id}> is a member of."
+    )
+
+
+def _check_takeover(tag: str, existing: Any, target_id: int, is_manager: bool) -> bool:
+    """Whether linking ``tag`` to ``target_id`` takes it from someone else; raises when that
+    isn't allowed: a verified link moves only through /verify, an unverified one only for a
+    Links Manager (who also needs the account or its owner in their server)."""
+    if existing is None or existing["discord_user_id"] == target_id:
+        return False
+    if existing["verified"] or not is_manager:
+        raise takeover_error(tag, existing["discord_user_id"], verified=bool(existing["verified"]))
+    return True
+
+
+def out_of_reach_error(tag: str, owner_id: int, action: str) -> ResolveError:
+    """Refusal for a Links Manager moving or removing a link from a server the account and its
+    owner have nothing to do with (``action``: "moved" or "unlinked")."""
+    return ResolveError(
+        f"`{tag}` is linked to <@{owner_id}>, who isn't a member of this server, so it can't be "
+        f"{action} from here. <@{owner_id}> can unlink it, and whoever owns the account in game can "
+        "take it over with `/verify`."
+    )
 
 
 def linked_post(player: Any, user_mention: str) -> tuple[str, list[str]]:
@@ -133,6 +239,39 @@ class Accounts(BaseCog):
     async def _clan_names(self) -> dict[str, str]:
         rows = await self.db.fetchall("SELECT clan_tag, name FROM clans")
         return {r["clan_tag"]: r["name"] for r in rows}
+
+    async def _store(self, player: Any) -> None:
+        """Save the account's details now, so lists show it before the collector's next pass."""
+        try:
+            await self.db.store_player_row(
+                player.tag, player_row_values(player), datetime.now(UTC).isoformat()
+            )
+        except Exception:  # only a cache: the link itself already succeeded
+            log.exception("Couldn't save player %s after linking", player.tag)
+
+    async def _may_manage_link(self, interaction: discord.Interaction, owner_id: int) -> bool:
+        """A Links Manager may move or remove someone else's link only when its owner is a member
+        of this server. Links are shared by every server, and anyone can make a server and add any
+        clan to it, so neither managing a server nor having the account's clan proves anything;
+        anyone else must prove ownership with /verify."""
+        guild = interaction.guild
+        if guild is None:
+            return False
+        if guild.get_member(owner_id) is not None:
+            return True
+        fetch = getattr(guild, "fetch_member", None)
+        if fetch is None:
+            return False
+        try:
+            await fetch(owner_id)
+        except discord.HTTPException:
+            return False
+        return True
+
+    async def _check_room(self, user_id: int, tag: str) -> None:
+        owned = await self.db.get_linked_tags(user_id)
+        if tag not in owned and len(owned) >= MAX_ACCOUNTS:
+            raise ResolveError(f"A user can link at most {MAX_ACCOUNTS} accounts.")
 
     async def _after_link(self, interaction: discord.Interaction, user: discord.abc.User, player):
         if interaction.guild_id is None:
@@ -157,7 +296,11 @@ class Accounts(BaseCog):
     # ------------------------------------------------------------------ /link
 
     @link.command(name="create", description="Link a Clash account (to you or, for managers, a user)")
-    @app_commands.describe(user="Link to someone else (Links Manager)", is_default="Make it the default")
+    @app_commands.describe(
+        player_tag=TAG_OPTION,
+        user="Link it to someone else (Links Managers)",
+        is_default="Make it the default account",
+    )
     async def link_create(
         self,
         interaction: discord.Interaction,
@@ -172,17 +315,17 @@ class Accounts(BaseCog):
             raise app_commands.CheckFailure(
                 "You need Manage Server or the Links Manager role to link for others."
             )
-        existing = await self.db.get_link(tag)
-        if existing and existing["discord_user_id"] != target.id and existing["verified"] and not is_manager:
-            raise ResolveError(
-                "That account is verified by another user. Ask a Links Manager, or `/verify` it."
-            )
-        owned = await self.db.get_linked_tags(target.id)
-        if tag not in owned and len(owned) >= MAX_ACCOUNTS:
-            raise ResolveError(f"A user can link at most {MAX_ACCOUNTS} accounts.")
+        _check_takeover(tag, await self.db.get_link(tag), target.id, is_manager)
+        await self._check_room(target.id, tag)
         await interaction.response.defer(ephemeral=True)
         player = await self.coc.get_player(tag)
+        existing = await self.db.get_link(player.tag)  # again: it may have changed meanwhile
+        if _check_takeover(tag, existing, target.id, is_manager) and not await self._may_manage_link(
+            interaction, existing["discord_user_id"]
+        ):
+            raise out_of_reach_error(tag, existing["discord_user_id"], "moved")
         await self.db.link_player(player.tag, target.id)
+        await self._store(player)
         if is_default:
             await self.db.set_default_account(target.id, player.tag)
         moved = (
@@ -198,24 +341,62 @@ class Accounts(BaseCog):
         )
         await self._after_link(interaction, target, player)
 
+    async def _delete_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """The caller's linked accounts; for Links Managers also accounts linked by members of
+        the server's clans."""
+        choices = await linked_autocomplete(interaction, current)
+        if (
+            len(choices) >= 25
+            or interaction.guild_id is None
+            or not await has_permission(interaction, "links")
+        ):
+            return choices
+        seen = {c.value for c in choices}
+        typed = current.strip()
+        rows = await self.db.fetchall(
+            "SELECT p.player_tag, p.name, p.town_hall FROM players p "
+            "JOIN player_links l ON l.player_tag = p.player_tag WHERE p.clan_tag IN "
+            "(SELECT clan_tag FROM guild_clans WHERE guild_id = ?) AND "
+            "(p.name LIKE ? ESCAPE '\\' OR p.player_tag LIKE ? ESCAPE '\\') ORDER BY p.name LIMIT 50",
+            (interaction.guild_id, like_pattern(typed), like_pattern(typed.upper())),
+        )
+        for r in rows:
+            if r["player_tag"] not in seen:
+                seen.add(r["player_tag"])
+                label = player_choice_label(r["name"], r["town_hall"], r["player_tag"])
+                choices.append(app_commands.Choice(name=label, value=r["player_tag"]))
+        return choices[:25]
+
     @link.command(name="delete", description="Unlink a Clash account")
-    @app_commands.autocomplete(player_tag=player_autocomplete)
+    @app_commands.describe(
+        player_tag="One of your linked accounts (Links Managers: this server's members or clans)"
+    )
+    @app_commands.autocomplete(player_tag=_delete_autocomplete)
     async def link_delete(self, interaction: discord.Interaction, player_tag: str) -> None:
         tag = parse_tag(player_tag)
         link = await self.db.get_link(tag)
         if link is None:
             raise ResolveError(f"`{tag}` isn't linked.")
-        if link["discord_user_id"] != interaction.user.id:
+        owner = link["discord_user_id"]
+        if owner != interaction.user.id:
             await require(interaction, "links")
+            await interaction.response.defer(ephemeral=True)  # the check may ask Discord
+            if not await self._may_manage_link(interaction, owner):
+                raise out_of_reach_error(tag, owner, "unlinked")
         player = await self.db.get_player_row(tag)
         await self.db.unlink_player(tag)
         label = account_label(player["name"], tag) if player and player["name"] else f"`{tag}`"
-        await interaction.response.send_message(
-            embed=ok_embed(f"Unlinked {label} from <@{link['discord_user_id']}>."), ephemeral=True
-        )
+        embed = ok_embed(f"Unlinked {label} from <@{owner}>.")
+        if interaction.response.is_done():
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        else:
+            await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @link.command(name="default", description="Choose your default account")
-    @app_commands.autocomplete(player_tag=player_autocomplete)
+    @app_commands.describe(player_tag="One of your linked accounts")
+    @app_commands.autocomplete(player_tag=linked_autocomplete)
     async def link_default(self, interaction: discord.Interaction, player_tag: str) -> None:
         tag = parse_tag(player_tag)
         if tag not in await self.db.get_linked_tags(interaction.user.id):
@@ -232,6 +413,7 @@ class Accounts(BaseCog):
         )
 
     @link.command(name="list", description="Show which clan members are linked")
+    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def link_list(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan)
@@ -241,19 +423,16 @@ class Accounts(BaseCog):
         lines = link_list_lines(members, links)
         if members:
             lines.insert(0, f"🔗 **{len(links)}**/{len(members)} linked\n")
-        embeds = []
-        for i, chunk in enumerate(chunk_lines(lines or ["No members known yet."])):
-            e = await make_embed(self.bot, interaction.guild_id, title="Linked accounts" if i == 0 else None)
-            e.description = chunk
-            if i == 0:  # the clan with its badge above the list
-                clan_heading(
-                    e,
-                    clan_row["name"] if clan_row else None,
-                    tag,
-                    clan_row["badge_url"] if clan_row else None,
-                )
-            embeds.append(e)
-        await interaction.response.send_message(embeds=embeds[:10], ephemeral=True)
+        color = await guild_color(self.bot, interaction.guild_id)
+        embeds = list_embeds("Linked accounts", lines, color=color, empty="No members known yet.")
+        # The clan with its badge above the list.
+        clan_heading(
+            embeds[0],
+            clan_row["name"] if clan_row else None,
+            tag,
+            clan_row["badge_url"] if clan_row else None,
+        )
+        await send_embeds(interaction, embeds, ephemeral=True)
 
     # ------------------------------------------------------------------ /verify
 
@@ -264,12 +443,14 @@ class Accounts(BaseCog):
     )
     async def verify(self, interaction: discord.Interaction, player_tag: str, token: str) -> None:
         tag = parse_tag(player_tag)
+        await self._check_room(interaction.user.id, tag)
         await interaction.response.defer(ephemeral=True)
         ok = await self.coc.verify_player_token(tag, token.strip())
         if not ok:
             raise ResolveError("That token is invalid or expired. Generate a fresh one in-game.")
         player = await self.coc.get_player(tag)
         await self.db.link_player(player.tag, interaction.user.id, verified=True)
+        await self._store(player)
         await interaction.followup.send(
             embed=ok_embed(
                 f"Account verified. You control {account_label(player.name, player.tag, player.town_hall)}"
@@ -280,35 +461,66 @@ class Accounts(BaseCog):
     # ------------------------------------------------------------------ /profile, /whois
 
     @app_commands.command(name="profile", description="Show a user's linked accounts")
+    @app_commands.describe(user="Whose accounts (default: yours)")
     async def profile(self, interaction: discord.Interaction, user: discord.User | None = None) -> None:
         target = user or interaction.user
         rows = await self.db.get_links(target.id)
         names = await self._clan_names()
-        embed = await make_embed(self.bot, interaction.guild_id, title=f"{target.display_name}'s accounts")
-        embed.set_thumbnail(url=target.display_avatar.url)
-        lines = [account_line(r, names) for r in rows]
-        embed.description = fit("\n".join(lines), 4096, "\n") if lines else "No linked accounts."
-        embed.set_footer(text="⭐ default · ✅ verified")
-        await interaction.response.send_message(embed=embed)
+        embeds = list_embeds(
+            f"{escape_markdown(target.display_name)}'s accounts",
+            [account_line(r, names) for r in rows],
+            color=await guild_color(self.bot, interaction.guild_id),
+            empty="No linked accounts. Link one with `/link create`.",
+        )
+        embeds[0].set_thumbnail(url=target.display_avatar.url)
+        notice = maintenance_notice(self.bot)
+        if notice:
+            embeds[0].set_author(name=notice)
+        count = f"{len(rows)} account{'' if len(rows) == 1 else 's'}"
+        embeds[-1].set_footer(text=SEP.join(("⭐ default", "✅ verified", count)))
+        await send_embeds(interaction, embeds)
 
     @app_commands.command(name="whois", description="Who owns a Clash account, plus its name history")
+    @app_commands.describe(player_tag="Player tag or name")
     @app_commands.autocomplete(player_tag=player_autocomplete)
     async def whois(self, interaction: discord.Interaction, player_tag: str) -> None:
-        tag = parse_tag(player_tag)
+        tag = await resolve_player(interaction, player_tag)
+        await interaction.response.defer()
         link = await self.db.get_link(tag)
-        player = await self.db.get_player_row(tag)
+        row = await self.db.get_player_row(tag)
         history = await self.db.name_history(tag)
-        name = escape_markdown(player["name"]) if player else tag
+        try:
+            fetched = await self.coc.get_player(tag)
+        except (TimeoutError, coc.ClashOfClansException):
+            if row is None and link is None:
+                raise
+            fetched = None
+        info = whois_player(fetched) if fetched is not None else (dict(row) if row else None)
+        name = escape_markdown(info["name"]) if info and info["name"] else None
         embed = await make_embed(
-            self.bot, interaction.guild_id, title=f"{name} ({tag})", url=player_link(tag)
+            self.bot,
+            interaction.guild_id,
+            title=f"{name} ({tag})" if name else tag,
+            url=player_link(tag),
         )
-        for field_name, value, inline in whois_fields(link, player, history):
+        if fetched is None and row is not None:  # the API couldn't say: show what was saved, and when
+            embed.description = (
+                f"-# Saved data from {ts(row['updated_at'])}; the Clash API couldn't be reached."
+            )
+        for field_name, value, inline in whois_fields(link, info, history):
             embed.add_field(name=field_name, value=value, inline=inline)
-        clan_tag = player["clan_tag"] if player else None
-        if clan_tag:  # the player's clan with its badge above their name
-            clan = await self.db.get_clan_row(clan_tag)
-            clan_heading(embed, clan["name"] if clan else None, clan_tag, clan["badge_url"] if clan else None)
-        await interaction.response.send_message(embed=embed)
+        clan = getattr(fetched, "clan", None)
+        if clan is not None:  # the player's clan with its badge above their name
+            clan_heading(embed, clan.name, clan.tag, badge_of(clan))
+        elif fetched is None and info and info.get("clan_tag"):
+            saved = await self.db.get_clan_row(info["clan_tag"])
+            clan_heading(
+                embed,
+                saved["name"] if saved else None,
+                info["clan_tag"],
+                saved["badge_url"] if saved else None,
+            )
+        await interaction.followup.send(embed=embed)
 
 
 async def setup(bot) -> None:
