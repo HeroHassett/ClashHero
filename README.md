@@ -30,8 +30,9 @@ so leaders spend less time on spreadsheets and more time attacking.
 ## Features
 
 **Legend and ranked tracking.** Every ranked attack and defense with the opponent, stars,
-destruction and army used. Alerts by DM or in a channel, day, week and season logs with a
-season-so-far chart, live leaderboards and global rankings.
+destruction and army used. Alerts by DM or in a channel, with one-tap views of your day and your
+opponent's, and a reminder an hour before the day ends if you still have attacks left. Day, week
+and season logs with a season-so-far chart, live leaderboards and global rankings.
 
 **War and CWL.** Hit rates by Town Hall difference, missed attacks, defense holds, target calling,
 CWL standings and round-by-round history for every member.

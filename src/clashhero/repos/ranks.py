@@ -71,6 +71,19 @@ async def eod_rank(db: Database, tag: str, legend_day: str) -> int | None:
     )
 
 
+async def eod_trophies(db: Database, tag: str, legend_day: str) -> int | None:
+    """The player's trophies at the end of ``legend_day`` from the stored rankings (ClashHero's
+    own full Legend I ranking first, else the API's top 200), for players whose days ClashHero
+    doesn't record itself; None when neither has them."""
+    for table in ("legend_day_full_ranks", "legend_day_ranks"):
+        trophies = await db.fetchval(
+            f"SELECT trophies FROM {table} WHERE player_tag = ? AND legend_day = ?", (tag, legend_day)
+        )
+        if trophies is not None:
+            return trophies
+    return None
+
+
 async def eod_ranks(db: Database, tag: str, first_day: str, last_day: str) -> dict[str, int]:
     """The player's end-of-day global rank for each legend day from ``first_day`` to ``last_day``
     that has one (as :func:`eod_rank`: ClashHero's own full ranking first, else the top 200)."""

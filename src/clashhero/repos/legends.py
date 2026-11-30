@@ -8,7 +8,9 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from clashhero.db.database import Database, Row
-from clashhero.utils.ranked import daily_attack_cap, is_tracked_ranked
+from clashhero.services.battlelog import Battle, rule_trophies
+from clashhero.utils.ranked import daily_attack_cap, is_legend_one, is_tracked_ranked, weekly_attack_cap
+from clashhero.utils.seasons import legend_day_bounds, legend_day_id, ranked_week
 
 BATTLES_PER_DAY = 8
 MAX_HIT = 40
@@ -136,6 +138,67 @@ def aggregate_day(rows: Iterable[Any]) -> dict[str, DayStats]:
     return out
 
 
+def live_day_stats(
+    player_tag: str, battles: Iterable[Battle], day: str, cap: int | None = BATTLES_PER_DAY
+) -> DayStats:
+    """A legend day read straight from a battle log, for a player ClashHero doesn't track: the
+    ranked battles of ``day``, oldest first, with their trophies from the stars/destruction rule
+    (0 where the rule can't tell, e.g. a 0-star Legend I battle). Nothing is stored."""
+    stats = DayStats(player_tag, cap=cap)
+    for b in sorted(
+        (b for b in battles if b.ranked and legend_day_id(b.occurred_at) == day), key=lambda b: b.timestamp
+    ):
+        hit = Hit(
+            kind=b.kind,
+            trophies=rule_trophies(b) or 0,
+            occurred_at=b.occurred_at.isoformat(),
+            opponent_tag=b.opponent_tag or None,
+            opponent_name=b.opponent_name,
+            opponent_th=b.opponent_th,
+            stars=b.stars,
+            destruction=b.destruction,
+            army_share_code=b.army_share_code,
+        )
+        if hit.kind == "attack":
+            stats.attacks.append(hit.trophies)
+            stats.attack_hits.append(hit)
+        else:
+            stats.defenses.append(hit.trophies)
+            stats.defense_hits.append(hit)
+    return stats
+
+
+# ------------------------------------------------------------------ one-hour reminders
+
+REMINDER_LEAD = timedelta(hours=1)  # reminders go out this long before the day (or week) ends
+REMINDER_GRACE = timedelta(minutes=15)  # ... or up to this much later, e.g. after a restart
+
+
+@dataclass(frozen=True)
+class ReminderWindow:
+    period: str  # the legend day (Legend I) or the ranked week's start, YYYY-MM-DD
+    ends_at: datetime
+    weekly: bool  # tiers below Legend I count attacks per weekly tournament
+
+
+def reminder_window(now: datetime, league: str | None) -> ReminderWindow | None:
+    """The period a one-hour reminder is due for at ``now``, or None. Legend I attacks reset
+    daily (05:00 UTC), the tracked tiers below it weekly (Monday 05:00 UTC); the reminder is due
+    from an hour before the reset until 45 minutes before it."""
+    if not is_tracked_ranked(league):
+        return None
+    if is_legend_one(league):
+        start, end = legend_day_bounds(now)
+        window = ReminderWindow(start.date().isoformat(), end, weekly=False)
+    elif weekly_attack_cap(league):
+        week = ranked_week(now)
+        window = ReminderWindow(week.id, week.end, weekly=True)
+    else:
+        return None
+    left = window.ends_at - now
+    return window if REMINDER_LEAD - REMINDER_GRACE < left <= REMINDER_LEAD else None
+
+
 @dataclass
 class SeasonDay:
     day: str
@@ -250,14 +313,26 @@ async def add_subscription(
     attacks: bool = True,
     defenses: bool = True,
     ping_role_id: int | None = None,
+    reminder: bool = False,
     created_by: int,
 ) -> int:
     await db.execute(
         "INSERT INTO legend_subscriptions (guild_id, user_id, player_tag, channel_id, attacks, "
-        "defenses, ping_role_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "defenses, ping_role_id, day_end_reminder, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (player_tag, user_id, channel_id) DO UPDATE SET attacks = excluded.attacks, "
-        "defenses = excluded.defenses, ping_role_id = excluded.ping_role_id",
-        (guild_id, user_id, player_tag, channel_id, int(attacks), int(defenses), ping_role_id, created_by),
+        "defenses = excluded.defenses, ping_role_id = excluded.ping_role_id, "
+        "day_end_reminder = excluded.day_end_reminder",
+        (
+            guild_id,
+            user_id,
+            player_tag,
+            channel_id,
+            int(attacks),
+            int(defenses),
+            ping_role_id,
+            int(reminder),
+            created_by,
+        ),
     )
     return await db.fetchval(
         "SELECT id FROM legend_subscriptions WHERE player_tag = ? AND user_id = ? AND channel_id = ?",
@@ -270,7 +345,7 @@ async def get_subscription(db: Database, sub_id: int) -> Row | None:
 
 
 async def update_subscription(db: Database, sub_id: int, **fields: Any) -> None:
-    allowed = {"attacks", "defenses", "ping_role_id", "channel_id"}
+    allowed = {"attacks", "defenses", "ping_role_id", "channel_id", "day_end_reminder"}
     fields = {k: v for k, v in fields.items() if k in allowed}
     if not fields:
         return
@@ -284,6 +359,28 @@ async def delete_subscription(db: Database, sub_id: int) -> None:
 
 async def subscriptions_for_player(db: Database, player_tag: str) -> list[Row]:
     return await db.fetchall("SELECT * FROM legend_subscriptions WHERE player_tag = ?", (player_tag,))
+
+
+async def reminder_subscriptions(db: Database) -> list[Row]:
+    """Subscriptions with the one-hour reminder on, with the player's stored name and league."""
+    return await db.fetchall(
+        "SELECT s.*, p.name, p.league FROM legend_subscriptions s "
+        "LEFT JOIN players p ON p.player_tag = s.player_tag WHERE s.day_end_reminder = 1 ORDER BY s.id"
+    )
+
+
+async def reminder_sent(db: Database, sub_id: int, period: str) -> bool:
+    return bool(
+        await db.fetchval(
+            "SELECT 1 FROM legend_reminders_sent WHERE sub_id = ? AND period = ?", (sub_id, period)
+        )
+    )
+
+
+async def mark_reminder_sent(db: Database, sub_id: int, period: str) -> None:
+    await db.execute(
+        "INSERT OR IGNORE INTO legend_reminders_sent (sub_id, period) VALUES (?, ?)", (sub_id, period)
+    )
 
 
 async def list_subscriptions(
@@ -421,6 +518,18 @@ async def day_stats(db: Database, player_tag: str, legend_day: str) -> DayStats:
 async def legend_day_row(db: Database, player_tag: str, legend_day: str) -> Row | None:
     return await db.fetchone(
         "SELECT * FROM legend_days WHERE player_tag = ? AND legend_day = ?", (player_tag, legend_day)
+    )
+
+
+async def has_day_data(db: Database, player_tag: str, legend_day: str) -> bool:
+    """Whether ClashHero recorded anything for the player on that legend day (a day row or a
+    battle), i.e. whether its stored data can draw the day."""
+    return bool(
+        await db.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM legend_days WHERE player_tag = ?1 AND legend_day = ?2) "
+            "OR EXISTS (SELECT 1 FROM legend_events WHERE player_tag = ?1 AND legend_day = ?2)",
+            (player_tag, legend_day),
+        )
     )
 
 

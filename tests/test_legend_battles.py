@@ -126,6 +126,10 @@ def test_alert_embed_inferred_battle_has_no_battle_details():
     assert (e.footer.text, e.footer.icon_url) == ("Aurora", "b")
 
 
+OPP = "#8QGVGYV80"
+PLAYER = "#82G0GPLRV"
+
+
 def _event(**kw):
     base = dict(
         player_tag="#A",
@@ -145,18 +149,24 @@ def _buttons(view):
 
 
 async def test_alert_view_buttons():
-    full = _event(event_id=7, opponent_tag="#OPP", stars=3, destruction=100, army_share_code=ARMY)
-    assert _buttons(cog.alert_view(full, 3)) == [
+    """View Army · Legend Day · Opponent Day · Copy Army; muting moved to /track edit."""
+    me = {"player_tag": PLAYER}
+    full = _event(**me, event_id=7, opponent_tag=OPP, stars=3, destruction=100, army_share_code=ARMY)
+    day, opp = f"lg:day:{PLAYER[1:]}:{DAY}", f"lg:opp:{OPP[1:]}:{DAY}"
+    assert _buttons(cog.alert_view(full)) == [
         ("lg:army:7", None),
+        (day, None),
+        (opp, None),
         (None, army_link(ARMY)),
-        ("lg:mute:3", None),
     ]
-    assert _buttons(cog.alert_view(full)) == [("lg:army:7", None), (None, army_link(ARMY))]
-    inferred = _event()
-    assert cog.alert_view(inferred) is None
-    assert _buttons(cog.alert_view(inferred, 3)) == [("lg:mute:3", None)]
-    no_army = _event(event_id=8, opponent_tag="#OPP", stars=1, destruction=50)
-    assert _buttons(cog.alert_view(no_army, 3)) == [("lg:mute:3", None)]
+    labels = [getattr(c, "item", c).label for c in cog.alert_view(full).children]
+    assert labels == ["View Army", "Legend Day", "Opponent Day", "Copy Army"]
+    # Inferred from a trophy change: no opponent and no army, but the day is still there.
+    assert _buttons(cog.alert_view(_event(**me))) == [(day, None)]
+    no_army = _event(**me, event_id=8, opponent_tag=OPP, stars=1, destruction=50)
+    assert _buttons(cog.alert_view(no_army)) == [(day, None), (opp, None)]
+    # A tag that can't be a button's custom_id gets no button instead of breaking the alert.
+    assert _buttons(cog.alert_view(_event(opponent_tag="#NOT-A-TAG"))) == []
 
 
 async def test_listener_sends_details_and_buttons(db, monkeypatch):
@@ -191,8 +201,10 @@ async def test_listener_sends_details_and_buttons(db, monkeypatch):
     (where1, clan_embed, clan_view), (where2, sub_embed, sub_view) = sent
     assert where1 == "clan" and where2 == 55
     assert "★★★" in clan_embed.description and "Opp" in sub_embed.description
-    assert [b[0] for b in _buttons(clan_view)] == [f"lg:army:{eid}", None]
-    assert [b[0] for b in _buttons(sub_view)] == [f"lg:army:{eid}", None, f"lg:mute:{sid}"]
+    row = [f"lg:army:{eid}", None]  # "#A" and "#OPP" aren't real tags, so no day buttons here
+    assert [b[0] for b in _buttons(clan_view)] == row
+    assert [b[0] for b in _buttons(sub_view)] == row
+    assert sid  # the subscription's alert has the same row as the clan log's
 
 
 # ------------------------------------------------------------------ View army lookup

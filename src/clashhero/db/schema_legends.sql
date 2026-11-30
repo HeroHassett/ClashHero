@@ -31,3 +31,12 @@ CREATE TABLE IF NOT EXISTS legend_daily_posted (
     legend_day TEXT NOT NULL,
     PRIMARY KEY (clan_tag, legend_day)
 );
+
+-- One-hour reminders already sent (/track ... reminder): one per subscription per legend day
+-- (Legend I) or ranked week (tiers below), so a restart inside the reminder window can't send
+-- the same reminder twice. Removed with the subscription; old rows are purged (services/privacy).
+CREATE TABLE IF NOT EXISTS legend_reminders_sent (
+    sub_id INTEGER NOT NULL REFERENCES legend_subscriptions (id) ON DELETE CASCADE,
+    period TEXT    NOT NULL,          -- the legend day or the ranked week's start (YYYY-MM-DD)
+    PRIMARY KEY (sub_id, period)
+);

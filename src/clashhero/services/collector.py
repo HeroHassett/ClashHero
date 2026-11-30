@@ -34,8 +34,8 @@ from clashhero.services.battlelog import (
     Battle,
     Cursor,
     battle_trophies,
+    fetch_battles,
     note_unknown_types,
-    parse_battles,
     take_new,
 )
 from clashhero.services.snapshots import (
@@ -477,14 +477,10 @@ class Collector:
         return last is None or now - last >= self.BATTLELOG_REFRESH
 
     async def _fetch_battlelog(self, tag: str) -> list[Battle] | None:
-        http = getattr(self.coc, "http", None)
-        if http is None:
+        if getattr(self.coc, "http", None) is None:
             return None
-        route = coc.http.Route("GET", http.base_url, f"/players/{quote(tag, safe='')}/battlelog")
-        data = await self._guarded(http.request(route))
-        if not isinstance(data, dict):
-            return None
-        return parse_battles(data.get("items") or [])
+        result = await self._guarded(fetch_battles(self.coc, tag))
+        return result[0] if result is not None else None
 
     async def _store_player(self, p: PlayerSnap, now: datetime) -> None:
         await self.db.execute(

@@ -34,7 +34,7 @@ from clashhero.repos import ranks
 from clashhero.services import cards, country_flags
 from clashhero.services import icons as unit_icons
 from clashhero.services.army import common_army, hero_usage, parse_army
-from clashhero.services.battlelog import army_link, estimate_legend_result
+from clashhero.services.battlelog import army_link, estimate_legend_result, fetch_battles, log_reaches
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_clan_log, send_dm, send_to_channel, update_live_message
 from clashhero.utils.checks import has_permission, manager
@@ -101,9 +101,18 @@ def alert_line(sub, where: str) -> str:
         f"{E.kind_icon('attack')} {'on' if sub['attacks'] else 'off'}",
         f"{E.kind_icon('defense')} {'on' if sub['defenses'] else 'off'}",
     ]
+    if _reminder_on(sub):
+        parts.append(f"{E.sym('ui_stopwatch', '⏱️')} 1h reminder")
     if sub["ping_role_id"]:
         parts.append(f"pings <@&{sub['ping_role_id']}>")
     return SEP.join(parts)
+
+
+def _reminder_on(sub) -> bool:
+    try:
+        return bool(sub["day_end_reminder"])
+    except (KeyError, IndexError):  # rows from before the column existed
+        return False
 
 
 def fit_lines(lines: Sequence[str], limit: int) -> str:
@@ -378,6 +387,47 @@ async def _day_start(db, tag: str, day: str, start: int | None) -> int | None:
     return prev["end_trophies"] if prev is not None and prev["end_trophies"] is not None else None
 
 
+async def _legend_day_file(
+    tag: str,
+    *,
+    name: str,
+    day: str,
+    today: bool,
+    trophies: int | None,
+    stats: repo.DayStats,
+    estimate: bool,
+    rank: int | None,
+    eod: int | None,
+    eod_rank: int | None,
+    flag: bytes | None,
+    bod: int | None = None,
+    bod_rank: int | None = None,
+) -> discord.File | None:
+    """The Legend I battle-log card as a file, or None (logged) if it can't be drawn."""
+    try:
+        png = await asyncio.to_thread(
+            cards.render_legend_day,
+            player_name=name,
+            day=day,
+            today=today,
+            trophies=trophies,
+            cap=stats.cap,
+            attacks=army_battles(stats.hits("attack"), armies=False, estimate=estimate),
+            defenses=army_battles(stats.hits("defense"), armies=False, estimate=estimate),
+            trophy_icon=await unit_icons.fetch_trophy_icon(),
+            rank=rank,
+            eod=eod,
+            eod_rank=eod_rank,
+            flag=flag,
+            bod=bod,
+            bod_rank=bod_rank,
+        )
+    except Exception:
+        log.exception("Couldn't draw the legend day card for %s on %s", tag, day)
+        return None
+    return discord.File(io.BytesIO(png), filename="legend-day.png")
+
+
 async def _day_reply(
     bot, tag: str, day: str, guild_id: int | None
 ) -> tuple[discord.Embed | None, discord.File | None]:
@@ -416,28 +466,21 @@ async def _day_reply(
             bod = await _day_start(bot.db, tag, day, start)
             prev_day = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
             bod_rank = await ranks.eod_rank(bot.db, tag, prev_day)
-        estimate = is_legend_one(league)
-        try:
-            png = await asyncio.to_thread(
-                cards.render_legend_day,
-                player_name=name,
-                day=day,
-                today=today,
-                trophies=trophies,
-                cap=stats.cap,
-                attacks=army_battles(stats.hits("attack"), armies=False, estimate=estimate),
-                defenses=army_battles(stats.hits("defense"), armies=False, estimate=estimate),
-                trophy_icon=await unit_icons.fetch_trophy_icon(),
-                rank=rank,
-                eod=eod,
-                eod_rank=eod_rank,
-                flag=flag,
-                bod=bod,
-                bod_rank=bod_rank,
-            )
-            file = discord.File(io.BytesIO(png), filename="legend-day.png")
-        except Exception:
-            log.exception("Couldn't draw the legend day card for %s on %s", tag, day)
+        file = await _legend_day_file(
+            tag,
+            name=name,
+            day=day,
+            today=today,
+            trophies=trophies,
+            stats=stats,
+            estimate=is_legend_one(league),
+            rank=rank,
+            eod=eod,
+            eod_rank=eod_rank,
+            flag=flag,
+            bod=bod,
+            bod_rank=bod_rank,
+        )
     if file is not None:
         return None, file
     color = await guild_color(bot, guild_id)
@@ -530,13 +573,18 @@ def parse_legend_view_id(custom_id: str) -> tuple[str, str, str, bool] | None:
     return (m["view"], f"#{m['tag']}", m["day"], bool(m["details"])) if m else None
 
 
-def _view_emoji(view: str) -> discord.PartialEmoji | str:
-    names, fallback = VIEW_EMOJIS[view]
+def _game_emoji(names: Sequence[str], fallback: str) -> discord.PartialEmoji | str:
+    """A button's icon: the first of ``names`` uploaded as a game-icon app emoji, else the
+    Unicode ``fallback``."""
     for name in names:
         emoji = discord.PartialEmoji.from_str(EMOJIS.get(name)) if EMOJIS.get(name) else None
         if emoji is not None and emoji.id:  # only a well-formed custom emoji
             return emoji
     return fallback
+
+
+def _view_emoji(view: str) -> discord.PartialEmoji | str:
+    return _game_emoji(*VIEW_EMOJIS[view])
 
 
 class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEND_VIEW_TEMPLATE):
@@ -713,6 +761,355 @@ async def _send_view(
     await interaction.followup.send(**reply)
 
 
+# ------------------------------------------------------------------ day cards and their buttons
+
+# Every day card ClashHero sends (an alert's Legend Day / Opponent Day, the one-hour reminder,
+# /legends day) carries a row: Yesterday ⇄ Today (Last Week ⇄ This Week on the weekly
+# tournament grid) and Legend Logs. Results only show to whoever clicked: a toggle on a private
+# reply switches that reply in place; anywhere else it answers with a new private reply, so a
+# shared message never changes under other people.
+BUTTON_EMOJIS = {
+    "army": (("ui_donate_troops",), "🪖"),
+    "day": (("lt_legend_i",), "🏅"),
+    "opponent": (("ui_sword",), "⚔️"),
+    "toggle": (("ui_stopwatch",), "⏱️"),
+    "logs": (("ui_clan_games",), "📈"),
+}
+_TAG_CHARS = r"[0289PYLQGRJCUV]{3,15}"
+_DAY_ID = r"\d{4}-\d{2}-\d{2}"
+_TAG_RE = re.compile(_TAG_CHARS)
+
+
+def _bare(tag: str) -> str:
+    """A tag without the ``#``, for custom_ids."""
+    return tag.lstrip("#").upper()
+
+
+def _routable(tag: str | None) -> bool:
+    """Whether a tag fits a day button's custom_id (any real Clash of Clans tag does); buttons
+    refuse to be built otherwise."""
+    return bool(tag) and _TAG_RE.fullmatch(_bare(tag)) is not None
+
+
+def _noon(day: str) -> datetime:
+    """Midday UTC on a legend day: safely inside it (days run 05:00 to 05:00 UTC)."""
+    return datetime.fromisoformat(f"{day}T12:00:00+00:00")
+
+
+def _is_weekly(league: str | None) -> bool:
+    """Tiers below Legend I play weekly tournaments: their card is the week's grid."""
+    return bool(league) and not is_legend_one(league)
+
+
+@dataclasses.dataclass
+class DayCard:
+    """A day card reply: the image (or a text embed when it can't be drawn) and an optional note
+    line above it. ``weekly``: the weekly tournament grid; ``live``: read from the API at click
+    time for a player ClashHero doesn't track (no season history, and the battle log only reaches
+    so far back)."""
+
+    embed: discord.Embed | None
+    file: discord.File | None
+    note: str | None = None
+    weekly: bool = False
+    live: bool = False
+
+
+async def stored_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
+    """A tracked player's day from ClashHero's records."""
+    embed, file = await _day_reply(bot, tag, day, guild_id)
+    return DayCard(embed, file, weekly=_is_weekly(await repo.player_league(bot.db, tag)))
+
+
+def _net(stats: repo.DayStats) -> int:
+    return sum(stats.attacks) + sum(stats.defenses)
+
+
+async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
+    """A day read straight from the API, for a player ClashHero doesn't track: their profile and
+    battle log at click time, with ranks and flags only from what's already stored. Nothing about
+    them is saved. Raises coc.py's errors (maintenance, not found)."""
+    player = await bot.coc.get_player(tag)
+    battles, items = await fetch_battles(bot.coc, player.tag)
+    tag, name, league = player.tag, player.name, league_name(player)
+    now = _now()
+    rank = await ranks.current_rank(bot.db, tag, now=now)
+    flag = await _country_flag(bot, tag)
+    if _is_weekly(league):
+        week = ranked_week(_noon(day))
+        days = [
+            repo.WeekDay(d, None, None, repo.live_day_stats(tag, battles, d, cap=None))
+            for d in ((week.start + timedelta(days=i)).date().isoformat() for i in range(7))
+        ]
+        file = await _week_image(tag, name, league, days, _week_trophies(week, days, None), rank, flag)
+        embed = None if file else fail_embed(f"Couldn't draw {discord.utils.escape_markdown(name)}'s week.")
+        partial = not log_reaches(battles, week.start, items)
+        return DayCard(
+            embed, file, _partial_note(name, "this week") if partial else None, weekly=True, live=True
+        )
+    stats = repo.live_day_stats(tag, battles, day, cap=daily_attack_cap(league) or repo.BATTLES_PER_DAY)
+    today_id = legend_day_id(now)
+    prev = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    trophies = player.trophies if isinstance(player.trophies, int) else None
+    bod = bod_rank = None
+    if day == today_id:  # EOD: the end of yesterday, i.e. what today started from
+        eod = await ranks.eod_trophies(bot.db, tag, prev)
+        if eod is None and trophies is not None:
+            eod = trophies - _net(stats)
+        eod_rank = await ranks.eod_rank(bot.db, tag, prev)
+    else:
+        eod = await ranks.eod_trophies(bot.db, tag, day)
+        if eod is None and trophies is not None and day == legend_day_id(now - timedelta(days=1)):
+            eod = trophies - _net(repo.live_day_stats(tag, battles, today_id))  # yesterday's end
+        trophies, eod_rank = eod, await ranks.eod_rank(bot.db, tag, day)
+        bod = await ranks.eod_trophies(bot.db, tag, prev)
+        if bod is None and eod is not None:
+            bod = eod - _net(stats)
+        bod_rank = await ranks.eod_rank(bot.db, tag, prev)
+    file = await _legend_day_file(
+        tag,
+        name=name,
+        day=day,
+        today=day == today_id,
+        trophies=trophies,
+        stats=stats,
+        estimate=False,  # every battle comes from the log
+        rank=rank,
+        eod=eod,
+        eod_rank=eod_rank,
+        flag=flag,
+        bod=bod,
+        bod_rank=bod_rank,
+    )
+    embed = None
+    if file is None:
+        color = await guild_color(bot, guild_id)
+        embed = E.day_embed(name=name, tag=tag, day=day, stats=stats, start=None, end=None, color=color)
+    partial = not log_reaches(battles, legend_day_bounds(_noon(day))[0], items)
+    return DayCard(embed, file, _partial_note(name, "this day") if partial else None, live=True)
+
+
+def _partial_note(name: str, what: str) -> str:
+    return f"ℹ️ Only part of {what} is still in **{discord.utils.escape_markdown(name)}**'s battle log."
+
+
+async def opponent_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
+    """An opponent's day: ClashHero's records when it has them for that day, else read live."""
+    if await repo.has_day_data(bot.db, tag, day):
+        return await stored_day_card(bot, tag, day, guild_id)
+    return await live_day_card(bot, tag, day, guild_id)
+
+
+def toggle_target(shown: str, today: str, *, weekly: bool) -> tuple[str, str]:
+    """(day to switch to, button label) for a card showing ``shown``: back one day (one week on
+    the weekly grid) from the current one, or back to today from an earlier one."""
+    if weekly:
+        if ranked_week(_noon(shown)).id == ranked_week(_noon(today)).id:
+            return (date.fromisoformat(today) - timedelta(days=7)).isoformat(), "Last Week"
+        return today, "This Week"
+    if shown == today:
+        return (date.fromisoformat(today) - timedelta(days=1)).isoformat(), "Yesterday"
+    return today, "Today"
+
+
+def day_card_items(tag: str, shown: str, card: DayCard, today: str | None = None) -> list[discord.ui.Item]:
+    """The buttons under a day card showing ``shown``."""
+    items: list[discord.ui.Item] = []
+    if not _routable(tag):
+        return items
+    if not (card.live and card.weekly):  # a live battle log can't reach last week
+        target, label = toggle_target(shown, today or legend_day_id(_now()), weekly=card.weekly)
+        items.append(DayCardToggle(tag, target, live=card.live, label=label))
+    if not card.live:  # season history only exists for players ClashHero tracks
+        items.append(LegendLogsButton(tag))
+    return items
+
+
+def day_card_view(tag: str, shown: str, card: DayCard, today: str | None = None) -> discord.ui.View | None:
+    view = discord.ui.View(timeout=None)
+    for item in day_card_items(tag, shown, card, today):
+        view.add_item(item)
+    return view if view.children else None
+
+
+def card_message(card: DayCard, view: discord.ui.View | None) -> dict[str, Any]:
+    """Keyword arguments sending a day card (with its buttons)."""
+    out: dict[str, Any] = {}
+    if card.note:
+        out["content"] = card.note
+    if card.embed is not None:
+        out["embed"] = card.embed
+    if card.file is not None:
+        out["file"] = card.file
+    if view is not None:
+        out["view"] = view
+    return out
+
+
+def _is_private(message: discord.Message | None) -> bool:
+    """Whether a button sits on a private ("Only you can see this") reply."""
+    return bool(message is not None and message.flags.ephemeral)
+
+
+async def _card_click(
+    interaction: discord.Interaction,
+    tag: str,
+    day: str,
+    make: Callable[[], Awaitable[DayCard]],
+    *,
+    in_place: bool,
+) -> None:
+    """Answer a day card button: switch the private reply it sits on in place, or send the card
+    as a new private reply."""
+    try:
+        if in_place:
+            await interaction.response.defer()
+        else:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        card = await make()
+        view = day_card_view(tag, day, card)
+        if in_place:
+            await interaction.edit_original_response(
+                content=card.note,
+                embed=card.embed,
+                attachments=[card.file] if card.file else [],
+                view=view,
+            )
+        else:
+            await interaction.followup.send(**card_message(card, view), ephemeral=True)
+    except Exception as e:  # buttons have no command error handler
+        await send_error(interaction, e)
+
+
+class LegendDayButton(
+    discord.ui.DynamicItem[discord.ui.Button], template=rf"lg:day:(?P<tag>{_TAG_CHARS}):(?P<day>{_DAY_ID})"
+):
+    """Under a battle alert: the player's day card for the battle's legend day."""
+
+    def __init__(self, tag: str, day: str) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label="Legend Day",
+                style=discord.ButtonStyle.primary,
+                emoji=_game_emoji(*BUTTON_EMOJIS["day"]),
+                custom_id=f"lg:day:{_bare(tag)}:{day}",
+            )
+        )
+        self.tag, self.day = f"#{_bare(tag)}", day
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match: re.Match[str]):
+        return cls(match["tag"], match["day"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot, gid = interaction.client, interaction.guild_id
+        await _card_click(
+            interaction,
+            self.tag,
+            self.day,
+            lambda: stored_day_card(bot, self.tag, self.day, gid),
+            in_place=False,
+        )
+
+
+class OpponentDayButton(
+    discord.ui.DynamicItem[discord.ui.Button], template=rf"lg:opp:(?P<tag>{_TAG_CHARS}):(?P<day>{_DAY_ID})"
+):
+    """Under a battle alert: the opponent's day card, read live when ClashHero doesn't track them."""
+
+    def __init__(self, tag: str, day: str) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label="Opponent Day",
+                style=discord.ButtonStyle.secondary,
+                emoji=_game_emoji(*BUTTON_EMOJIS["opponent"]),
+                custom_id=f"lg:opp:{_bare(tag)}:{day}",
+            )
+        )
+        self.tag, self.day = f"#{_bare(tag)}", day
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match: re.Match[str]):
+        return cls(match["tag"], match["day"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot, gid = interaction.client, interaction.guild_id
+        await _card_click(
+            interaction,
+            self.tag,
+            self.day,
+            lambda: opponent_day_card(bot, self.tag, self.day, gid),
+            in_place=False,
+        )
+
+
+class DayCardToggle(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=rf"lg:dc(?P<live>l?):(?P<tag>{_TAG_CHARS}):(?P<day>{_DAY_ID})",
+):
+    """Yesterday ⇄ Today (Last Week ⇄ This Week) under a day card; ``day`` is the day to show.
+    ``live`` cards are read from the API again."""
+
+    def __init__(self, tag: str, day: str, *, live: bool = False, label: str = "Today") -> None:
+        super().__init__(
+            discord.ui.Button(
+                label=label,
+                style=discord.ButtonStyle.secondary,
+                emoji=_game_emoji(*BUTTON_EMOJIS["toggle"]),
+                custom_id=f"lg:dc{'l' if live else ''}:{_bare(tag)}:{day}",
+            )
+        )
+        self.tag, self.day, self.live = f"#{_bare(tag)}", day, live
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match: re.Match[str]):
+        return cls(match["tag"], match["day"], live=bool(match["live"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot, gid = interaction.client, interaction.guild_id
+        make = live_day_card if self.live else stored_day_card
+        await _card_click(
+            interaction,
+            self.tag,
+            self.day,
+            lambda: make(bot, self.tag, self.day, gid),
+            in_place=_is_private(interaction.message),
+        )
+
+
+class LegendLogsButton(discord.ui.DynamicItem[discord.ui.Button], template=rf"lg:logs:(?P<tag>{_TAG_CHARS})"):
+    """Under a day card: the player's /legends logs view, as a private reply."""
+
+    def __init__(self, tag: str) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label="Legend Logs",
+                style=discord.ButtonStyle.primary,
+                emoji=_game_emoji(*BUTTON_EMOJIS["logs"]),
+                custom_id=f"lg:logs:{_bare(tag)}",
+            )
+        )
+        self.tag = f"#{_bare(tag)}"
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match: re.Match[str]):
+        return cls(match["tag"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            day = legend_day_id(_now())
+            embed, file = await render_legend_view(
+                interaction.client, interaction.guild_id, "day", self.tag, day
+            )
+            reply: dict[str, Any] = {"embed": embed, "view": legend_view_row("day", self.tag, day)}
+            if file is not None:
+                reply["file"] = file
+            await interaction.followup.send(**reply, ephemeral=True)
+        except Exception as e:  # buttons have no command error handler
+            await send_error(interaction, e)
+
+
 # ------------------------------------------------------------------ persistent components
 
 
@@ -785,9 +1182,9 @@ class ViewArmyButton(discord.ui.DynamicItem[discord.ui.Button], template=r"lg:ar
     def __init__(self, event_id: int) -> None:
         super().__init__(
             discord.ui.Button(
-                label="View army",
+                label="View Army",
                 style=discord.ButtonStyle.secondary,
-                emoji="🪖",
+                emoji=_game_emoji(*BUTTON_EMOJIS["army"]),
                 custom_id=f"lg:army:{event_id}",
             )
         )
@@ -814,22 +1211,26 @@ class ViewArmyButton(discord.ui.DynamicItem[discord.ui.Button], template=r"lg:ar
         view = discord.ui.View()
         url = _copy_army_url(battle["army_share_code"])
         if url:
-            view.add_item(discord.ui.Button(label="Copy army", style=discord.ButtonStyle.link, url=url))
+            view.add_item(discord.ui.Button(label="Copy Army", style=discord.ButtonStyle.link, url=url))
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
 
-def alert_view(event: LegendBattle, sub_id: int | None = None) -> discord.ui.View | None:
-    """Buttons under a battle alert: View army and Copy army (battle-log battles with an army) and
-    Mute attacks (subscription alerts)."""
+def alert_view(event: LegendBattle) -> discord.ui.View:
+    """Buttons under a battle alert: View Army (battle-log battles with an army), Legend Day (the
+    player's day), Opponent Day (battles read from the battle log, which name the opponent) and
+    Copy Army. Muting moved to /track edit; MuteAttacksButton stays registered so the button on
+    older alerts keeps working."""
     view = discord.ui.View(timeout=None)
     if event.event_id and event.army_share_code:
         view.add_item(ViewArmyButton(event.event_id))
+    if _routable(event.player_tag):
+        view.add_item(LegendDayButton(event.player_tag, event.legend_day))
+    if _routable(event.opponent_tag):
+        view.add_item(OpponentDayButton(event.opponent_tag, event.legend_day))
     url = _copy_army_url(event.army_share_code)
     if url:
-        view.add_item(discord.ui.Button(label="Copy army", style=discord.ButtonStyle.link, url=url))
-    if sub_id is not None:
-        view.add_item(MuteAttacksButton(sub_id))
-    return view if view.children else None
+        view.add_item(discord.ui.Button(label="Copy Army", style=discord.ButtonStyle.link, url=url))
+    return view
 
 
 class BoardSelect(discord.ui.DynamicItem[discord.ui.Select], template=r"lg:board:(?P<guild>\d+)"):
@@ -891,9 +1292,15 @@ class AltSelectView(OwnerView):
     """Switch a reply between the user's linked accounts. ``render(tag)`` gives (embed or None,
     image file or None); the message is edited to show exactly that."""
 
-    def __init__(self, owner_id: int, accounts: list[tuple[str, str]], render) -> None:
+    def __init__(
+        self,
+        owner_id: int,
+        accounts: list[tuple[str, str]],
+        render,
+        buttons: Callable[[str], Awaitable[list[discord.ui.Item]]] | None = None,
+    ) -> None:
         super().__init__(owner_id)
-        self.render = render
+        self.render, self.buttons = render, buttons
         select = discord.ui.Select(
             placeholder="Switch account",
             options=[discord.SelectOption(label=f"{n} ({t})"[:100], value=t) for t, n in accounts[:25]],
@@ -903,7 +1310,13 @@ class AltSelectView(OwnerView):
         self.add_item(select)
 
     async def _on_select(self, interaction: discord.Interaction) -> None:
-        embed, file = await self.render(self.select.values[0])
+        tag = self.select.values[0]
+        embed, file = await self.render(tag)
+        if self.buttons is not None:  # the account's own buttons (``buttons(tag)``) under the select
+            for item in [c for c in self.children if c is not self.select]:
+                self.remove_item(item)
+            for item in await self.buttons(tag):
+                self.add_item(item)
         await interaction.response.edit_message(embed=embed, attachments=[file] if file else [], view=self)
 
 
@@ -937,6 +1350,7 @@ DESTINATIONS = [
     app_commands.Choice(name="Direct message", value="dm"),
     app_commands.Choice(name="Channel", value="channel"),
 ]
+REMINDER_HELP = "Remind 1 hour before the legend day (or ranked week) ends, if attacks are left"
 SIDES = [
     app_commands.Choice(name="Defenses", value="defense"),
     app_commands.Choice(name="Attacks", value="attack"),
@@ -957,13 +1371,24 @@ class Legends(BaseCog):
 
     async def cog_load(self) -> None:
         self.collector.register_player_source(self._tracked_tags)
-        self.bot.add_dynamic_items(MuteAttacksButton, ViewArmyButton, BoardSelect, LegendViewButton)
+        self.bot.add_dynamic_items(
+            MuteAttacksButton,
+            ViewArmyButton,
+            BoardSelect,
+            LegendViewButton,
+            LegendDayButton,
+            OpponentDayButton,
+            DayCardToggle,
+            LegendLogsButton,
+        )
         self.board_loop.start()
         self.daily_loop.start()
+        self.reminder_loop.start()
 
     async def cog_unload(self) -> None:
         self.board_loop.cancel()
         self.daily_loop.cancel()
+        self.reminder_loop.cancel()
 
     async def _tracked_tags(self) -> set[str]:
         return await repo.all_tracked_tags(self.db)
@@ -1005,7 +1430,7 @@ class Legends(BaseCog):
 
     async def _deliver(self, sub, embed: discord.Embed, event: LegendBattle) -> None:
         kind = event.kind
-        view = alert_view(event, sub["id"])
+        view = alert_view(event)
         if sub["channel_id"] == 0:
             await send_dm(self.bot, sub["user_id"], embed=embed, view=view, what="legend alert")
             return
@@ -1060,8 +1485,64 @@ class Legends(BaseCog):
             await send_clan_log(self.bot, clan_tag, "legend_daily", embed)
             await repo.mark_daily_posted(self.db, clan_tag, prev_day)
 
+    @tasks.loop(minutes=1)
+    async def reminder_loop(self) -> None:
+        now = _now()
+        for sub in await repo.reminder_subscriptions(self.db):
+            try:
+                await self._remind(sub, now)
+            except Exception:
+                log.exception("Legend reminder failed for subscription %s", sub["id"])
+
+    async def _remind(self, sub, now: datetime) -> bool:
+        """Send ``sub``'s one-hour reminder if one is due and the player has attacks left; True
+        when it went out. Recorded before sending, so a crash or restart never sends it twice."""
+        window = repo.reminder_window(now, sub["league"])
+        if window is None or await repo.reminder_sent(self.db, sub["id"], window.period):
+            return False
+        tag = sub["player_tag"]
+        if window.weekly:
+            days = await repo.week_days(self.db, tag, ranked_week(now).start)
+            done, cap = sum(len(d.stats.attacks) for d in days), weekly_attack_cap(sub["league"])
+        else:
+            stats = await repo.day_stats(self.db, tag, window.period)
+            done, cap = len(stats.attacks), stats.cap
+        if not cap or done >= cap:
+            return False
+        await repo.mark_reminder_sent(self.db, sub["id"], window.period)
+        day = legend_day_id(now)
+        card = await stored_day_card(self.bot, tag, day, sub["guild_id"])
+        embed = E.reminder_embed(
+            name=sub["name"] or tag,
+            tag=tag,
+            left=cap - done,
+            cap=cap,
+            ends_at=window.ends_at,
+            weekly=window.weekly,
+            color=await guild_color(self.bot, sub["guild_id"]),
+        )
+        if card.file is not None:
+            embed.set_image(url=f"attachment://{card.file.filename}")
+        view = day_card_view(tag, day, card)
+        if sub["channel_id"] == 0:
+            await send_dm(
+                self.bot, sub["user_id"], embed=embed, view=view, file=card.file, what="legend reminder"
+            )
+        else:  # the player's linked Discord account, if any (not the subscriber or a ping role)
+            linked = (await self.db.links_for_tags([tag])).get(tag)
+            await send_to_channel(
+                self.bot,
+                sub["channel_id"],
+                content=f"<@{linked}>" if linked else None,
+                embed=embed,
+                file=card.file,
+                view=view,
+            )
+        return True
+
     @board_loop.before_loop
     @daily_loop.before_loop
+    @reminder_loop.before_loop
     async def _before(self) -> None:
         await self.bot.wait_until_ready()
 
@@ -1095,6 +1576,7 @@ class Legends(BaseCog):
         attacks="Alert on attacks",
         defenses="Alert on defenses",
         ping_role="Role pinged on defenses (channel alerts; managers)",
+        reminder=REMINDER_HELP,
     )
     @app_commands.choices(destination=DESTINATIONS)
     @app_commands.autocomplete(player=player_autocomplete)
@@ -1107,6 +1589,7 @@ class Legends(BaseCog):
         attacks: bool = True,
         defenses: bool = True,
         ping_role: discord.Role | None = None,
+        reminder: bool = False,
     ) -> None:
         tag = parse_tag(player)
         to_channel = (destination and destination.value == "channel") or channel is not None
@@ -1119,8 +1602,8 @@ class Legends(BaseCog):
             raise ResolveError("A ping role only applies to channel alerts.")
         if ping_role and not await has_permission(interaction):
             raise ResolveError("Only managers can set a ping role.")
-        if not (attacks or defenses):
-            raise ResolveError("Enable at least one of attacks or defenses.")
+        if not (attacks or defenses or reminder):
+            raise ResolveError("Turn on at least one of attacks, defenses or the reminder.")
         if interaction.guild_id is not None:
             existing = await repo.list_subscriptions(self.db, guild_id=interaction.guild_id)
             if len(existing) >= SUBS_PER_GUILD:
@@ -1136,10 +1619,16 @@ class Legends(BaseCog):
             attacks=attacks,
             defenses=defenses,
             ping_role_id=ping_role.id if ping_role else None,
+            reminder=reminder,
             created_by=interaction.user.id,
         )
         where = f"<#{channel_id}>" if channel_id else "your DMs"
-        what = " and ".join(x for x, on in (("attacks", attacks), ("defenses", defenses)) if on)
+        chosen = (
+            ("attacks", attacks),
+            ("defenses", defenses),
+            ("a reminder 1 hour before the reset", reminder),
+        )
+        what = ", ".join(x for x, on in chosen if on)
         note = ""
         if not is_tracked_ranked(league_name(p)):
             note = "\nℹ️ Alerts start once the player reaches Dragon League 28 or higher."
@@ -1179,7 +1668,7 @@ class Legends(BaseCog):
 
     @track.command(name="edit", description="Change alerts for a player")
     @app_commands.autocomplete(player=_sub_autocomplete)
-    @app_commands.describe(clear_ping="Remove the ping role")
+    @app_commands.describe(clear_ping="Remove the ping role", reminder=REMINDER_HELP)
     async def track_edit(
         self,
         interaction: discord.Interaction,
@@ -1189,6 +1678,7 @@ class Legends(BaseCog):
         channel: discord.TextChannel | None = None,
         ping_role: discord.Role | None = None,
         clear_ping: bool = False,
+        reminder: bool | None = None,
     ) -> None:
         tag = parse_tag(player)
         subs = await self._manageable_subs(interaction, tag)
@@ -1207,6 +1697,8 @@ class Legends(BaseCog):
             changes["ping_role_id"] = None
         if channel is not None:
             changes["channel_id"] = channel.id
+        if reminder is not None:
+            changes["day_end_reminder"] = int(reminder)
         if not changes:
             raise ResolveError("Nothing to change.")
         for s in subs:
@@ -1240,19 +1732,21 @@ class Legends(BaseCog):
         async def render(t: str) -> tuple[discord.Embed | None, discord.File | None]:
             return await _day_reply(self.bot, t, day, gid)
 
-        view = None
+        async def buttons(t: str) -> list[discord.ui.Item]:
+            weekly = _is_weekly(await repo.player_league(self.db, t))
+            return day_card_items(t, day, DayCard(None, None, weekly=weekly))
+
+        await interaction.response.defer()
+        card = await stored_day_card(self.bot, tag, day, gid)
+        view = day_card_view(tag, day, card)
         if not player:
             links = await self.db.get_links((user or interaction.user).id)
             if len(links) > 1:
-                view = AltSelectView(
-                    interaction.user.id, [(r["player_tag"], r["name"] or "?") for r in links], render
-                )
-        await interaction.response.defer()
-        embed, file = await render(tag)
-        reply: dict[str, Any] = {"file": file} if file is not None else {"embed": embed}
-        if view is not None:
-            reply["view"] = view
-        await interaction.followup.send(**reply)
+                accounts = [(r["player_tag"], r["name"] or "?") for r in links]
+                view = AltSelectView(interaction.user.id, accounts, render, buttons)
+                for item in day_card_items(tag, day, card):
+                    view.add_item(item)
+        await interaction.followup.send(**card_message(card, view))
 
     @legends.command(
         name="armies", description="The armies a player faced on defense (or used to attack) on a legend day"

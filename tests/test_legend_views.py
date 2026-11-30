@@ -344,11 +344,14 @@ async def test_armies_command_gets_the_row(day):
     assert [b.label for b in _buttons(msg["view"]) if b.disabled] == ["Attack Armies"]
 
 
-async def test_day_command_has_no_row(day):
+async def test_day_command_has_the_day_card_row(day):
+    """/legends day carries the day card buttons (Yesterday · Legend Logs), not the logs view row."""
     interaction = FakeInteraction(day)
     await cog.Legends.legends_day.callback(cog.Legends(NS(db=day)), interaction, TAG, None, 0)
     [msg] = interaction.followup.sent
-    assert set(msg) == {"file"} and msg["file"].filename == "legend-day.png"
+    assert set(msg) == {"file", "view"} and msg["file"].filename == "legend-day.png"
+    ids = [c.custom_id for c in msg["view"].children]
+    assert ids[0].startswith(f"lg:dc:{TAG[1:]}:") and ids[1] == f"lg:logs:{TAG[1:]}"
 
 
 async def test_the_buttons_are_registered():
@@ -360,5 +363,9 @@ async def test_the_buttons_are_registered():
     legends = cog.Legends(bot)
     legends.board_loop = NS(start=lambda: None)  # no background loops in a test
     legends.daily_loop = NS(start=lambda: None)
+    legends.reminder_loop = NS(start=lambda: None)
     await legends.cog_load()
     assert cog.LegendViewButton in registered
+    day_buttons = (cog.LegendDayButton, cog.OpponentDayButton, cog.DayCardToggle, cog.LegendLogsButton)
+    assert set(day_buttons) <= set(registered)
+    assert cog.MuteAttacksButton in registered  # still on older alerts

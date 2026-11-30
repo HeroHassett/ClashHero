@@ -160,6 +160,13 @@ async def test_legend_alert_dms_go_through_the_retrying_sender(monkeypatch):
 
     monkeypatch.setattr(legends_cog, "send_dm", fake_send_dm)
     cog = legends_cog.Legends(NS(db=None))
-    event = NS(kind="defense", event_id=None, opponent_tag=None, army_share_code=None)
+    event = NS(
+        kind="defense",
+        event_id=None,
+        opponent_tag=None,
+        army_share_code=None,
+        player_tag="#2PQ8VLYC0",
+        legend_day="2026-11-30",
+    )
     await cog._deliver({"id": 3, "user_id": 10, "channel_id": 0}, discord.Embed(), event)
     assert sent == [(10, "legend alert")]

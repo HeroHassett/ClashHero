@@ -127,13 +127,22 @@ async def send_dm(
     *,
     embed: discord.Embed,
     view: discord.ui.View | None = None,
+    file: discord.File | None = None,
     what: str = "message",
 ) -> bool:
     """DM a user, retried like a channel post while Discord rate-limits it. False (and logged)
     when it can't be delivered: DMs closed, unknown user, or still rate-limited after retrying."""
+
+    async def post() -> discord.Message:
+        kwargs: dict[str, Any] = {"embed": embed, "view": view}
+        if file is not None:
+            file.reset()  # a failed attempt may have read it already
+            kwargs["file"] = file
+        return await user.send(**kwargs)
+
     try:
         user = bot.get_user(user_id) or await bot.fetch_user(user_id)
-        await _one_at_a_time(("dm", user_id), f"user {user_id}", lambda: user.send(embed=embed, view=view))
+        await _one_at_a_time(("dm", user_id), f"user {user_id}", post)
     except (discord.Forbidden, discord.NotFound, discord.HTTPException) as e:
         log.info("Could not DM %s to %s: %s", what, user_id, e)
         return False

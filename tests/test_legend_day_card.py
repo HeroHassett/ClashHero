@@ -293,7 +293,9 @@ async def test_day_card_is_attached(day, spy):
     file = msg["file"]
     assert file.filename == "legend-day.png"
     assert open_png(file.fp.read()).size == (1000, cards.legend_day_height(8))
-    assert "view" not in msg  # a tag was given: no account switcher
+    view = msg["view"]  # a tag was given: the day card buttons, no account switcher
+    assert not isinstance(view, cog.AltSelectView)
+    assert [c.item.label for c in view.children] == ["Yesterday", "Legend Logs"]
 
     kw = spy["render"]
     assert (kw["player_name"], kw["day"], kw["today"], kw["cap"]) == ("Amy", DAY, True, 8)

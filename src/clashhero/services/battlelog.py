@@ -1,8 +1,8 @@
 """Player battle log (``GET /players/{tag}/battlelog``): parsing and bookkeeping.
 
-The endpoint returns a player's most recent battles (about 40), newest first, with opponent,
-stars, destruction, loot and the attacking army's share code. coc.py 4.0 doesn't wrap it, so the
-collector calls it directly.
+The endpoint returns a player's most recent battles (the last 50, every type), newest first, with
+opponent, stars, destruction, loot and the attacking army's share code. coc.py 4.0 doesn't wrap
+it, so :func:`fetch_battles` calls it directly.
 
 ``battleType`` values seen: ``legend`` (Legend I), ``ranked`` (other ranked tiers) and
 ``homeVillage`` (regular multiplayer). It does not include the trophy change per battle, so the
@@ -17,8 +17,13 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
+
+import coc
 
 log = logging.getLogger(__name__)
+
+BATTLE_LOG_SIZE = 50  # battles the API returns (checked 2026-11-30); a full log may be cut off
 
 RANKED_TYPES = frozenset({"legend", "ranked"})
 KNOWN_TYPES = RANKED_TYPES | {"homeVillage"}
@@ -101,6 +106,25 @@ def parse_battles(items: Iterable[dict[str, Any]]) -> list[Battle]:
             )
         )
     return out
+
+
+async def fetch_battles(client: coc.Client, tag: str) -> tuple[list[Battle], int]:
+    """A player's battle log and how many items the API returned (see :func:`log_reaches`).
+    Raises coc.py's errors (maintenance, not found, ...); the collector guards its own calls."""
+    http = client.http
+    data = await http.request(
+        coc.http.Route("GET", http.base_url, f"/players/{quote(tag, safe='')}/battlelog")
+    )
+    items = (data.get("items") or []) if isinstance(data, dict) else []
+    return parse_battles(items), len(items)
+
+
+def log_reaches(battles: Sequence[Battle], start: datetime, items: int) -> bool:
+    """Whether a battle log read with ``items`` entries still covers everything since ``start``:
+    the API returned fewer than it keeps (nothing was cut off), or its oldest battle is older."""
+    if items < BATTLE_LOG_SIZE:
+        return True
+    return bool(battles) and min(b.occurred_at for b in battles) < start
 
 
 @dataclass

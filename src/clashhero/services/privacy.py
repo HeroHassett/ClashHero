@@ -25,6 +25,7 @@ ACTIVITY_DAYS = 90
 HISTORY_DAYS = 400  # ~13 months of war, raid, legend, season and membership history
 STALE_PLAYER_DAYS = 180
 SNAPSHOT_DAYS = 30
+REMINDER_RECORD_DAYS = 30  # which one-hour legend reminders went out (only needed for a day or a week)
 DEPARTURE_GRACE_DAYS = 7
 
 
@@ -164,6 +165,11 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
         ("raid_seasons", "DELETE FROM raid_seasons WHERE start_time < ?", (hist,)),
         ("wars", "DELETE FROM wars WHERE preparation_start < ?", (hist,)),  # cascades to attacks
         ("snapshot_cache", "DELETE FROM snapshot_cache WHERE updated_at < ?", (iso(SNAPSHOT_DAYS),)),
+        (
+            "legend_reminders_sent",
+            "DELETE FROM legend_reminders_sent WHERE period < ?",
+            (iso(REMINDER_RECORD_DAYS)[:10],),
+        ),
         (
             "players",
             "DELETE FROM players WHERE updated_at < ? AND player_tag NOT IN "

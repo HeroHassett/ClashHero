@@ -251,6 +251,29 @@ def alert_embed(
     return e
 
 
+def reminder_embed(
+    *,
+    name: str,
+    tag: str,
+    left: int,
+    cap: int,
+    ends_at: datetime,
+    weekly: bool,
+    color: discord.Color | None = None,
+) -> discord.Embed:
+    """The one-hour reminder: "Name (#TAG)" linked as the title, then how long is left (the reset
+    as a relative Discord timestamp) and how many attacks are still to do, with game icons."""
+    period = "ranked week" if weekly else "legend day"
+    e = _player_embed(name, tag, color)
+    e.description = "\n".join(
+        (
+            f"{sym('ui_stopwatch', '⏱️')} **1 hour left** in the {period} · resets {ts(ends_at, 'R')}",
+            f"{kind_icon('attack')} **{left}** of **{cap}** attacks left",
+        )
+    )
+    return e
+
+
 def _trophies(n: int) -> str:
     """A day's trophies with a green up or red down arrow."""
     if not n:

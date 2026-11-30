@@ -1,0 +1,559 @@
+"""Legend alert buttons (Legend Day, Opponent Day), day card buttons, live opponent days and the
+one-hour reminder."""
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as NS
+
+import coc
+import discord
+import pytest
+
+from clashhero.cogs import legends as cog
+from clashhero.repos import legends as repo
+from clashhero.services import cards, privacy
+from clashhero.services import icons as unit_icons
+from clashhero.services.battlelog import BATTLE_LOG_SIZE, Battle, log_reaches
+
+
+def battle(when: str, *, attack=True, stars=3, pct=100, kind="legend", opp="#OPP", name="Opp") -> Battle:
+    """A battle at ``when`` (``2026-11-30T06:00``, UTC)."""
+    stamp = datetime.fromisoformat(when).strftime("%Y%m%dT%H%M%S.000Z")
+    return Battle(stamp, kind, attack, opp, name, 18, stars, pct, None)
+
+
+# ------------------------------------------------------------------ live battle log days
+
+
+def test_live_day_stats_filters_by_day_and_type():
+    battles = [
+        battle("2026-11-30T04:59", stars=2, pct=80),  # the day before (resets 05:00 UTC)
+        battle("2026-11-30T05:01", stars=2, pct=80),  # 16 + 30 // 3 = 26
+        battle("2026-11-30T09:00", attack=False, stars=1, pct=71),  # 5 + 70 // 9 = 12
+        battle("2026-11-30T10:00", kind="homeVillage"),  # not ranked
+        battle("2026-11-30T11:00", attack=False, stars=0, pct=40),  # 0 stars: unknown -> 0
+        battle("2026-12-01T04:30", name="Late"),
+    ]
+    stats = repo.live_day_stats("#ME", list(reversed(battles)), "2026-11-30")
+    assert stats.player_tag == "#ME" and stats.cap == 8
+    assert stats.attacks == [26, 40] and stats.defenses == [-12, 0]
+    first = stats.hits("attack")[0]
+    assert (first.stars, first.destruction, first.opponent_tag, first.opponent_th) == (2, 80, "#OPP", 18)
+    assert first.occurred_at.startswith("2026-11-30T05:01")
+    assert stats.hits("attack")[1].opponent_name == "Late"
+    assert repo.live_day_stats("#ME", battles, "2026-11-28").attacks == []
+
+
+def test_live_day_stats_lower_tiers():
+    """Below Legend I both sides gain (the defender keeps what's left of 40)."""
+    battles = [battle("2026-11-30T06:00", kind="ranked", stars=2, pct=80, attack=False)]
+    assert repo.live_day_stats("#ME", battles, "2026-11-30", cap=None).defenses == [40 - 26]
+
+
+def test_log_reaches():
+    start = datetime(2026, 11, 30, 5, tzinfo=UTC)
+    after = [battle("2026-11-30T06:00"), battle("2026-11-30T07:00")]
+    assert log_reaches(after, start, items=12)  # the API sent everything it had
+    assert not log_reaches(after, start, items=BATTLE_LOG_SIZE)  # full log starting after the day
+    assert log_reaches([battle("2026-11-30T04:00"), *after], start, items=BATTLE_LOG_SIZE)
+    assert not log_reaches([], start, items=BATTLE_LOG_SIZE)
+
+
+# ------------------------------------------------------------------ reminder window
+
+RESET = datetime(2026, 12, 1, 5, tzinfo=UTC)  # a Tuesday: legend day reset, not a week reset
+
+
+@pytest.mark.parametrize(
+    ("before", "due"),
+    [
+        (timedelta(minutes=61), False),
+        (timedelta(minutes=60), True),
+        (timedelta(minutes=50), True),
+        (timedelta(minutes=45), False),
+        (timedelta(minutes=10), False),
+    ],
+)
+def test_reminder_window_legend_one(before, due):
+    window = repo.reminder_window(RESET - before, "Legend League I")
+    assert (window is not None) == due
+    if window:
+        assert (window.period, window.ends_at, window.weekly) == ("2026-11-30", RESET, False)
+
+
+def test_reminder_window_weekly_tiers():
+    week_end = datetime(2026, 11, 30, 5, tzinfo=UTC)  # Monday 05:00 UTC
+    window = repo.reminder_window(week_end - timedelta(minutes=55), "Legend League II")
+    assert window == repo.ReminderWindow("2026-11-23", week_end, weekly=True)
+    assert repo.reminder_window(RESET - timedelta(minutes=55), "Legend League II") is None  # not week end
+    assert repo.reminder_window(week_end - timedelta(minutes=55), "Electro League 33") is not None
+    assert repo.reminder_window(RESET - timedelta(minutes=55), "Crystal League 12") is None  # untracked
+    assert repo.reminder_window(RESET - timedelta(minutes=55), None) is None
+
+
+# ------------------------------------------------------------------ reminder storage
+
+
+async def _sub(db, *, reminder=True, player="#P", user=1, channel=0) -> int:
+    return await repo.add_subscription(
+        db,
+        guild_id=None,
+        user_id=user,
+        player_tag=player,
+        channel_id=channel,
+        reminder=reminder,
+        created_by=user,
+    )
+
+
+async def test_reminder_storage_and_cascade(db):
+    on = await _sub(db)
+    await _sub(db, reminder=False, player="#Q")
+    assert [r["id"] for r in await repo.reminder_subscriptions(db)] == [on]
+    assert not await repo.reminder_sent(db, on, "2026-11-30")
+    await repo.mark_reminder_sent(db, on, "2026-11-30")
+    await repo.mark_reminder_sent(db, on, "2026-11-30")  # no duplicate error
+    assert await repo.reminder_sent(db, on, "2026-11-30")
+    await repo.update_subscription(db, on, day_end_reminder=0)
+    assert await repo.reminder_subscriptions(db) == []
+    await repo.delete_subscription(db, on)
+    assert await db.fetchval("SELECT COUNT(*) FROM legend_reminders_sent") == 0  # removed with the alert
+
+
+async def test_old_reminder_records_are_purged(db):
+    sub = await _sub(db)
+    for period in ("2026-10-01", "2026-11-29"):
+        await repo.mark_reminder_sent(db, sub, period)
+    await privacy.purge_old_data(db, datetime(2026, 11, 30, tzinfo=UTC))
+    rows = await db.fetchall("SELECT period FROM legend_reminders_sent")
+    assert [r["period"] for r in rows] == ["2026-11-29"]
+
+
+async def test_has_day_data(db):
+    assert not await repo.has_day_data(db, "#P", "2026-11-30")
+    await db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies) "
+        "VALUES ('#P', '2026-11-30', 's', 5000)"
+    )
+    assert await repo.has_day_data(db, "#P", "2026-11-30")
+    assert not await repo.has_day_data(db, "#P", "2026-11-29")
+
+
+# ------------------------------------------------------------------ day card buttons
+
+TAG, OPP = "#82G0GPLRV", "#8QGVGYV80"
+NOW = datetime(2026, 11, 30, 18, tzinfo=UTC)  # a Monday: a new ranked week started at 05:00
+TODAY, YESTERDAY = "2026-11-30", "2026-11-29"
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+
+
+@pytest.fixture
+def drawn(monkeypatch):
+    """Every Legend I card drawn (the renderer's keyword arguments); the real image is still made."""
+    seen = []
+
+    async def no_icon():
+        return None
+
+    real = cards.render_legend_day
+
+    def spy(**kw):
+        seen.append(kw)
+        return real(**kw)
+
+    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
+    monkeypatch.setattr(cards, "render_legend_day", spy)
+    return seen
+
+
+class Response:
+    def __init__(self):
+        self.deferred = None
+
+    async def defer(self, **kw):
+        self.deferred = kw
+
+    def is_done(self):
+        return self.deferred is not None
+
+
+class Followup:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, **kw):
+        self.sent.append(kw)
+
+
+def click(bot, *, private=False):
+    """An interaction on a button that sits on a private (ephemeral) message or a shared one."""
+    i = NS(
+        client=bot,
+        guild_id=None,
+        command=None,
+        response=Response(),
+        followup=Followup(),
+        message=NS(flags=NS(ephemeral=private)),
+        edits=[],
+    )
+
+    async def edit(**kw):
+        i.edits.append(kw)
+
+    i.edit_original_response = edit
+    return i
+
+
+def ids(view):
+    return [c.custom_id for c in view.children] if view else []
+
+
+async def add_player(db, tag=TAG, name="Hero", league="Legend League I", day=TODAY):
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, updated_at) "
+        "VALUES (?, ?, 18, 5000, ?, 'x')",
+        (tag, name, league),
+    )
+    await db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies) "
+        "VALUES (?, ?, 's', 4990)",
+        (tag, day),
+    )
+
+
+def test_toggle_target():
+    assert cog.toggle_target(TODAY, TODAY, weekly=False) == (YESTERDAY, "Yesterday")
+    assert cog.toggle_target(YESTERDAY, TODAY, weekly=False) == (TODAY, "Today")
+    assert cog.toggle_target("2026-11-20", TODAY, weekly=False) == (TODAY, "Today")
+    assert cog.toggle_target("2026-12-02", TODAY, weekly=True) == ("2026-11-23", "Last Week")
+    assert cog.toggle_target("2026-11-25", TODAY, weekly=True) == (TODAY, "This Week")
+
+
+def test_day_card_items():
+    def row(card, shown=TODAY, tag=TAG):
+        return [i.custom_id for i in cog.day_card_items(tag, shown, card, TODAY)]
+
+    assert row(cog.DayCard(None, None)) == [f"lg:dc:82G0GPLRV:{YESTERDAY}", "lg:logs:82G0GPLRV"]
+    assert row(cog.DayCard(None, None), shown=YESTERDAY)[0] == f"lg:dc:82G0GPLRV:{TODAY}"
+    assert row(cog.DayCard(None, None, weekly=True)) == ["lg:dc:82G0GPLRV:2026-11-23", "lg:logs:82G0GPLRV"]
+    assert row(cog.DayCard(None, None, live=True)) == [f"lg:dcl:82G0GPLRV:{YESTERDAY}"]  # no season history
+    assert row(cog.DayCard(None, None, live=True, weekly=True)) == []  # the log can't reach last week
+    assert row(cog.DayCard(None, None), tag="#A") == []  # not a real tag: no buttons rather than an error
+    assert cog.day_card_view(TAG, TODAY, cog.DayCard(None, None, live=True, weekly=True), TODAY) is None
+    labels = [i.item.label for i in cog.day_card_items(TAG, TODAY, cog.DayCard(None, None), TODAY)]
+    assert labels == ["Yesterday", "Legend Logs"]
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        cog.LegendDayButton(TAG, TODAY),
+        cog.OpponentDayButton(OPP, TODAY),
+        cog.DayCardToggle(TAG, TODAY),
+        cog.DayCardToggle(TAG, TODAY, live=True),
+        cog.LegendLogsButton(TAG),
+    ],
+)
+async def test_buttons_survive_a_restart(item):
+    """Rebuilt from the custom_id alone, as discord.py does for old messages after a restart."""
+    match = type(item).__discord_ui_compiled_template__.fullmatch(item.custom_id)
+    again = await type(item).from_custom_id(None, item.item, match)
+    assert again.custom_id == item.custom_id and len(item.custom_id) <= 100
+
+
+async def test_legend_day_button_replies_privately(db, clock, drawn):
+    await add_player(db)
+    inter = click(NS(db=db))
+    await cog.LegendDayButton(TAG, TODAY).callback(inter)
+    assert inter.response.deferred == {"ephemeral": True, "thinking": True}
+    [msg] = inter.followup.sent
+    assert msg["ephemeral"] and msg["file"].filename == "legend-day.png"
+    assert ids(msg["view"]) == [f"lg:dc:82G0GPLRV:{YESTERDAY}", "lg:logs:82G0GPLRV"]
+    assert (drawn[-1]["player_name"], drawn[-1]["today"]) == ("Hero", True)
+
+
+async def test_toggle_switches_a_private_reply_in_place(db, clock, drawn):
+    await add_player(db)
+    inter = click(NS(db=db), private=True)
+    await cog.DayCardToggle(TAG, YESTERDAY).callback(inter)
+    assert inter.response.deferred == {} and not inter.followup.sent
+    [edit] = inter.edits
+    assert edit["attachments"][0].filename == "legend-day.png"
+    assert edit["content"] is None and edit["embed"] is None
+    assert ids(edit["view"])[0] == f"lg:dc:82G0GPLRV:{TODAY}"  # and back to today
+    assert (drawn[-1]["day"], drawn[-1]["today"]) == (YESTERDAY, False)
+
+
+async def test_toggle_on_a_shared_message_answers_privately(db, clock, drawn):
+    """On a reminder or a public /legends day the message stays as everyone else sees it."""
+    await add_player(db)
+    inter = click(NS(db=db), private=False)
+    await cog.DayCardToggle(TAG, YESTERDAY).callback(inter)
+    assert not inter.edits
+    [msg] = inter.followup.sent
+    assert msg["ephemeral"] and msg["file"].filename == "legend-day.png"
+
+
+async def test_legend_logs_button(db, clock, monkeypatch):
+    async def fake_view(bot, guild_id, view, tag, day, *, details=False):
+        return discord.Embed(title=f"{view} {tag} {day}"), None
+
+    monkeypatch.setattr(cog, "render_legend_view", fake_view)
+    inter = click(NS(db=db))
+    await cog.LegendLogsButton(TAG).callback(inter)
+    [msg] = inter.followup.sent
+    assert msg["ephemeral"] and msg["embed"].title == f"day {TAG} {TODAY}"
+    assert ids(msg["view"])[0] == f"lg:v:day:82G0GPLRV:{TODAY}"
+
+
+# ------------------------------------------------------------------ Opponent Day
+
+
+class FakeHttp:
+    base_url = "https://api.test/v1"
+
+    def __init__(self, items):
+        self.items, self.calls = items, 0
+
+    async def request(self, route):
+        self.calls += 1
+        return {"items": self.items}
+
+
+def api_battle(when, *, attack=True, stars=3, pct=100, kind="legend"):
+    return {
+        "battleTimestamp": datetime.fromisoformat(when).strftime("%Y%m%dT%H%M%S.000Z"),
+        "battleType": kind,
+        "attack": attack,
+        "opponentPlayerTag": TAG,
+        "opponentName": "Hero",
+        "opponentTownHallLevel": 17,
+        "stars": stars,
+        "destructionPercentage": pct,
+    }
+
+
+def fake_coc(items, *, league="Legend League I", trophies=5035):
+    async def get_player(tag):
+        return NS(tag=tag, name="덴컨", trophies=trophies, _raw_data={"leagueTier": {"name": league}})
+
+    return NS(get_player=get_player, http=FakeHttp(items))
+
+
+async def test_opponent_day_reads_untracked_players_live(db, clock, drawn):
+    items = [
+        api_battle("2026-11-30T17:00", stars=1, pct=71),  # +12
+        api_battle("2026-11-30T09:00", kind="homeVillage"),
+        api_battle("2026-11-30T08:00", attack=False),  # -40
+        api_battle("2026-11-29T20:00", stars=2, pct=80),  # yesterday
+    ]
+    bot = NS(db=db, coc=fake_coc(items))
+    inter = click(bot)
+    await cog.OpponentDayButton(OPP, TODAY).callback(inter)
+    [msg] = inter.followup.sent
+    assert msg["ephemeral"] and msg["file"].filename == "legend-day.png"
+    assert "content" not in msg  # the log reaches back past the reset: nothing is missing
+    kw = drawn[-1]
+    assert (kw["player_name"], kw["today"], kw["trophies"]) == ("덴컨", True, 5035)
+    assert [b.trophies for b in kw["attacks"]] == [12] and [b.trophies for b in kw["defenses"]] == [-40]
+    assert kw["eod"] == 5035 - (12 - 40)  # what the day started from, worked out from its battles
+    assert ids(msg["view"]) == [f"lg:dcl:8QGVGYV80:{YESTERDAY}"]  # Yesterday, but no Legend Logs
+    for table in ("players", "legend_events", "legend_days"):
+        assert await db.fetchval(f"SELECT COUNT(*) FROM {table}") == 0  # nothing about them is stored
+
+
+async def test_live_yesterday(db, clock, drawn):
+    items = [api_battle("2026-11-30T17:00", stars=1, pct=71), api_battle("2026-11-29T20:00", stars=2, pct=80)]
+    inter = click(NS(db=db, coc=fake_coc(items)), private=True)
+    await cog.DayCardToggle(OPP, YESTERDAY, live=True).callback(inter)
+    kw = drawn[-1]
+    assert (kw["day"], kw["today"]) == (YESTERDAY, False)
+    assert [b.trophies for b in kw["attacks"]] == [26]
+    assert kw["eod"] == kw["trophies"] == 5035 - 12  # yesterday ended where today started
+    assert kw["bod"] == 5035 - 12 - 26
+    assert ids(inter.edits[0]["view"]) == [f"lg:dcl:8QGVGYV80:{TODAY}"]
+
+
+async def test_partial_battle_log_says_so(db, clock, drawn):
+    items = [api_battle("2026-11-30T12:00", kind="homeVillage")] * BATTLE_LOG_SIZE
+    inter = click(NS(db=db, coc=fake_coc(items)))
+    await cog.OpponentDayButton(OPP, TODAY).callback(inter)
+    [msg] = inter.followup.sent
+    assert msg["content"] == "ℹ️ Only part of this day is still in **덴컨**'s battle log."
+
+
+async def test_live_weekly_opponent(db, clock, monkeypatch):
+    async def no_icon():
+        return None
+
+    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
+    items = [api_battle("2026-11-30T17:00", kind="ranked", stars=2, pct=80)]
+    inter = click(NS(db=db, coc=fake_coc(items, league="Legend League II")))
+    await cog.OpponentDayButton(OPP, TODAY).callback(inter)
+    [msg] = inter.followup.sent
+    assert msg["file"].filename == "ranked-week.png" and "view" not in msg  # no toggle, no history
+
+
+async def test_opponent_day_uses_records_when_tracked(db, clock, drawn):
+    await add_player(db, tag=OPP, name="Tracked")
+    inter = click(NS(db=db, coc=None))  # any API call would fail
+    await cog.OpponentDayButton(OPP, TODAY).callback(inter)
+    [msg] = inter.followup.sent
+    assert drawn[-1]["player_name"] == "Tracked"
+    assert ids(msg["view"])[-1] == "lg:logs:8QGVGYV80"
+
+
+async def test_opponent_day_during_maintenance(db, clock):
+    async def down(tag):
+        raise coc.Maintenance()
+
+    inter = click(NS(db=db, coc=NS(get_player=down, http=None)))
+    await cog.OpponentDayButton(OPP, TODAY).callback(inter)
+    [msg] = inter.followup.sent
+    assert msg["ephemeral"] and "maintenance" in msg["embed"].description
+
+
+# ------------------------------------------------------------------ one-hour reminder
+
+DUE = datetime(2026, 12, 1, 4, 5, tzinfo=UTC)  # 55 minutes before Tuesday's reset
+DUE_DAY = "2026-11-30"
+
+
+async def attacks(db, n, tag=TAG, day=DUE_DAY):
+    for i in range(n):
+        await db.execute(
+            "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+            "occurred_at) VALUES (?, ?, 's', 'attack', 40, 5000, ?)",
+            (tag, day, f"{day}T{10 + i:02d}:00:00+00:00"),
+        )
+
+
+class Sent:
+    """Records DMs and channel posts instead of sending them."""
+
+    def __init__(self, monkeypatch):
+        self.dms, self.posts = [], []
+
+        async def dm(bot, user_id, *, embed, view=None, file=None, what="message"):
+            self.dms.append(NS(user_id=user_id, embed=embed, view=view, file=file, what=what))
+            return True
+
+        async def post(bot, channel_id, *, content=None, embed=None, view=None, file=None, **kw):
+            self.posts.append(NS(channel_id=channel_id, content=content, embed=embed, view=view, file=file))
+
+        monkeypatch.setattr(cog, "send_dm", dm)
+        monkeypatch.setattr(cog, "send_to_channel", post)
+
+
+@pytest.fixture
+def sent(monkeypatch, drawn):
+    return Sent(monkeypatch)
+
+
+async def reminders(db, now=DUE):
+    legends = cog.Legends(NS(db=db))
+    for sub in await repo.reminder_subscriptions(db):
+        await legends._remind(sub, now)
+
+
+async def test_reminder_dm_when_attacks_are_left(db, sent):
+    await add_player(db, day=DUE_DAY)
+    await attacks(db, 5)
+    await _sub(db, player=TAG, user=10)
+    await reminders(db)
+    [dm] = sent.dms
+    assert dm.user_id == 10 and dm.what == "legend reminder"
+    lines = dm.embed.description.split("\n")
+    reset = int(datetime(2026, 12, 1, 5, tzinfo=UTC).timestamp())
+    assert lines[0] == f"⏱️ **1 hour left** in the legend day · resets <t:{reset}:R>"
+    assert lines[1] == "⚔️ **3** of **8** attacks left"
+    assert dm.embed.title == f"Hero ({TAG})"
+    assert dm.file.filename == "legend-day.png" and dm.embed.image.url == "attachment://legend-day.png"
+    assert ids(dm.view) == [f"lg:dc:82G0GPLRV:{YESTERDAY}", "lg:logs:82G0GPLRV"]
+
+
+async def test_reminder_goes_out_once(db, sent):
+    await add_player(db, day=DUE_DAY)
+    await _sub(db, player=TAG)
+    await reminders(db)
+    await reminders(db, DUE + timedelta(minutes=5))  # the next minute, or after a restart
+    assert len(sent.dms) == 1
+
+
+async def test_no_reminder_when_done_or_off_or_not_due(db, sent):
+    await add_player(db, day=DUE_DAY)
+    await attacks(db, 8)
+    await _sub(db, player=TAG)  # all 8 attacks done
+    await _sub(db, player="#P", reminder=False)
+    await reminders(db)
+    await reminders(db, DUE - timedelta(hours=3))
+    assert sent.dms == [] and sent.posts == []
+
+
+async def test_reminder_in_a_channel_mentions_the_linked_account(db, sent):
+    await add_player(db, day=DUE_DAY)
+    await _sub(db, player=TAG, user=10, channel=55)
+    await reminders(db)
+    await db.execute("INSERT INTO player_links (player_tag, discord_user_id) VALUES (?, 77)", (TAG,))
+    await reminders(db, DUE.replace(day=2))  # the next day
+    first, second = sent.posts
+    assert (first.channel_id, first.content) == (55, None)  # nobody linked: no mention
+    assert second.content == "<@77>"  # not the subscriber (10)
+
+
+async def test_weekly_tier_reminder(db, sent, monkeypatch):
+    async def no_icon():
+        return None
+
+    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
+    await add_player(db, league="Legend League II", day="2026-11-29")
+    await attacks(db, 26, day="2026-11-27")
+    await _sub(db, player=TAG)
+    week_end = datetime(2026, 11, 30, 5, tzinfo=UTC)
+    await reminders(db, week_end - timedelta(minutes=50))
+    [dm] = sent.dms
+    assert "in the ranked week" in dm.embed.description
+    assert "**4** of **30** attacks left" in dm.embed.description
+    assert dm.file.filename == "ranked-week.png"
+
+
+async def test_reminder_only_subscription_gets_no_battle_alerts(db, monkeypatch):
+    await repo.add_subscription(
+        db,
+        guild_id=None,
+        user_id=1,
+        player_tag=TAG,
+        attacks=False,
+        defenses=False,
+        reminder=True,
+        created_by=1,
+    )
+    delivered = []
+
+    async def deliver(self, sub, embed, event):
+        delivered.append(sub["id"])
+
+    monkeypatch.setattr(cog.Legends, "_deliver", deliver)
+    event = NS(
+        player_tag=TAG,
+        name="Hero",
+        clan_tag=None,
+        kind="attack",
+        trophies=40,
+        trophies_after=5040,
+        occurred_at=NOW,
+        legend_day=TODAY,
+        event_id=None,
+        opponent_tag=None,
+        opponent_name=None,
+        opponent_th=None,
+        stars=None,
+        destruction=None,
+        battle_type="legend",
+        army_share_code=None,
+    )
+    await cog.Legends(NS(db=db)).on_clash_legend_battle(event)
+    assert delivered == []
