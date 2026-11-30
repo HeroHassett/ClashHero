@@ -1,4 +1,4 @@
-"""Roster auto-ping settings (``/roster autoping``), added to the existing ``rosters`` table."""
+"""Roster columns added after the tables first shipped (auto-ping, group rules, placements)."""
 
 COLUMNS = [
     # Ping unregistered clan members this many hours before start_time / end_time (NULL = off).
@@ -10,4 +10,8 @@ COLUMNS = [
     # roster's time re-arms the ping.
     ("rosters", "autoping_start_sent", "TEXT"),
     ("rosters", "autoping_end_sent", "TEXT"),
+    # Only roster managers can put players in this group (e.g. a CWL roster's Confirmed).
+    ("roster_groups", "managers_only", "INTEGER NOT NULL DEFAULT 0"),
+    # A roster manager chose this signup's group, so the player signing up again can't change it.
+    ("roster_members", "placed_by_manager", "INTEGER NOT NULL DEFAULT 0"),
 ]

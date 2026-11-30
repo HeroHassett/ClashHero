@@ -50,11 +50,11 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | Command | What it does |
 | --- | --- |
 | `/live clan [clan] [channel]` | Live clan showcase embed |
-| `/live clan-games [clan] [channel]` | Live Clan Games leaderboard |
+| `/live clan-games [clan] [channel] [cap]` | Live Clan Games leaderboard |
 | `/live cwl [clan] [channel]` | Live embed of the clan's current CWL round |
 | `/live last-seen [clan] [channel]` | Live last-seen / activity board |
 | `/live list` | List live embeds in this server |
-| `/live remove kind [clan]` | Stop a live embed |
+| `/live remove kind [clan]` | Stop a live embed and delete its message |
 | `/live war [clan] [channel]` | Live embed of the clan's current war |
 
 ## Reminders
@@ -199,19 +199,19 @@ settings need **Manage Server** or the matching manager role set with `/config r
 
 | Command | What it does |
 | --- | --- |
-| `/roster autoping off roster` | Stop automatic pings for a roster |
+| `/roster autoping off roster [which]` | Stop automatic pings for a roster |
 | `/roster autoping set roster [hours_before_end] [hours_before_start] [message] [channel]` | Ping unregistered clan members before a roster starts or closes |
-| `/roster clear roster` | Remove every signup from a roster |
+| `/roster clear roster` | Remove every signup from a roster (asks first) |
 | `/roster clone roster new_name` | Copy a roster's settings and groups (not members) |
-| `/roster close roster` | Lock a roster (no self signups) |
+| `/roster close roster` | Lock a roster (no self signups or opt-outs) |
 | `/roster create clan name [category] [max_members] [min_th] [max_th] [min_heroes] [max_accounts_per_user] [allow_unlinked] [allow_multi_signup] [allow_group_selection] [roster_role] [sort_by] [start_time] [end_time] [color] [import_members]` | Create a roster |
-| `/roster delete roster` | Delete a roster and its signups |
+| `/roster delete roster` | Delete a roster and its signups (asks first) |
 | `/roster edit roster [name] [clan] [category] [max_members] [min_th] [max_th] [min_heroes] [max_accounts_per_user] [allow_unlinked] [allow_multi_signup] [allow_group_selection] [roster_role] [remove_role] [sort_by] [start_time] [end_time] [color]` | Change a roster's settings |
 | `/roster export roster` | Download a roster as CSV |
-| `/roster groups create roster name` | Add a group to a roster |
+| `/roster groups create roster name [managers_only]` | Add a group to a roster |
 | `/roster groups delete roster group` | Delete a roster group (its members become ungrouped) |
+| `/roster groups edit roster group [new_name] [managers_only]` | Rename a roster group or change who can join it |
 | `/roster groups list roster` | List a roster's groups |
-| `/roster groups rename roster group new_name` | Rename a roster group |
 | `/roster list [clan] [category]` | List rosters in this server |
 | `/roster manage add roster [tags] [user] [group]` | Add players to a roster (tags in any format, or a user's accounts) |
 | `/roster manage move roster tags [to_roster] [group]` | Move players to another roster and/or group |
@@ -271,12 +271,12 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | --- | --- |
 | `/export attacks [clans] [season]` | Every war attack made by your clans in the season |
 | `/export capital [clans] [season]` | Capital raid participation (season) |
-| `/export clangames [clans] [season]` | Clan Games points (this month) |
+| `/export clangames [clans] [games]` | Clan Games points |
 | `/export cwl [clans] [season]` | CWL attacks in the season |
-| `/export members [clans] [season]` | Current members of your clans |
+| `/export members [clans]` | Current members of your clans |
 | `/export missed [clans] [season]` | Missed war attacks in the season |
 | `/export season [clans] [season]` | Seasonal member stats (donations, capital gold, activity) |
-| `/export users [clans] [season]` | Discord users and their linked accounts |
+| `/export users [clans]` | Discord users and their linked accounts |
 | `/export wars [clans] [season]` | Wars in the season with results |
 
 ## Privacy and about

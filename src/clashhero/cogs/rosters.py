@@ -1,11 +1,13 @@
 """Rosters: CWL / war / esports / trophy sign-up lists with persistent
 Signup / Opt-out / Refresh buttons, groups, eligibility rules, pings, CSV export, lineup
-suggestions from war history and automatic pings before a roster starts or closes."""
+suggestions from war history, automatic pings before a roster starts or closes, and a 5-minute
+loop that closes rosters at their deadline and keeps the posts up to date."""
 
 from __future__ import annotations
 
 import io
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 import discord
@@ -13,32 +15,39 @@ from discord import app_commands
 from discord.ext import tasks
 
 from clashhero.cogs import _roster_views as views
-from clashhero.cogs._base import BaseCog, send_error
+from clashhero.cogs._base import BaseCog, check_user_can_post, error_message, send_embeds
+from clashhero.cogs._roster_views import md_name
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import rosters as repo
 from clashhero.utils.checks import manager, require
-from clashhero.utils.fmt import make_embed
+from clashhero.utils.fmt import guild_color, make_embed, ts
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
-from clashhero.utils.style import SEP, chip, chip_width, fail_embed, ok_embed
+from clashhero.utils.style import SEP, chip, chip_width, fail_embed, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
-AUTOPING_INTERVAL_MINUTES = 5
+LOOP_MINUTES = 5
 DEFAULT_SUGGEST_SIZE = 15
+CLEAR_WORDS = frozenset({"none", "clear", "off", "-"})
 
 CATEGORY_CHOICES = [
     app_commands.Choice(name=c.upper() if c != "esports" else "E-Sports", value=c) for c in repo.CATEGORIES
 ]
 SORT_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.SORT_OPTIONS.items()]
 PING_CHOICES = [
-    app_commands.Choice(name="Unregistered (in clan, not signed up)", value="unregistered"),
+    app_commands.Choice(name="Unregistered (in clan, could sign up, hasn't)", value="unregistered"),
     app_commands.Choice(name="Missing (signed up, not in clan)", value="missing"),
     app_commands.Choice(name="Everyone signed up", value="everyone"),
+]
+AUTOPING_OFF_CHOICES = [
+    app_commands.Choice(name="Both", value="both"),
+    app_commands.Choice(name="Before signups close", value="end"),
+    app_commands.Choice(name="Before start", value="start"),
 ]
 
 
 def parse_time(raw: str | None) -> str | None:
-    """'YYYY-MM-DD HH:MM' (UTC) or a unix timestamp -> ISO string."""
+    """'YYYY-MM-DD HH:MM' (UTC unless it says otherwise) or a unix timestamp -> ISO string in UTC."""
     if not raw:
         return None
     raw = raw.strip()
@@ -50,16 +59,32 @@ def parse_time(raw: str | None) -> str | None:
         raise ResolveError(
             f"Couldn't read time `{raw}`. Use `YYYY-MM-DD HH:MM` (UTC) or a unix timestamp."
         ) from e
-    return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).isoformat()
+    return (dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)).isoformat()
 
 
 def parse_color(raw: str | None) -> int | None:
     if not raw:
         return None
     try:
-        return int(raw.strip().lstrip("#"), 16)
+        value = int(raw.strip().lstrip("#"), 16)
     except ValueError as e:
         raise ResolveError(f"`{raw}` isn't a hex color like `#ff8800`.") from e
+    if not 0 <= value <= 0xFFFFFF:
+        raise ResolveError(f"`{raw}` isn't a hex color like `#ff8800`.")
+    return value
+
+
+def is_clear(raw: str | None) -> bool:
+    return raw is not None and raw.strip().lower() in CLEAR_WORDS
+
+
+def check_deadline(end_time: str | None, now: datetime) -> None:
+    end = repo.as_dt(end_time)
+    if end is not None and end <= now:
+        raise ResolveError(
+            f"That signup deadline ({ts(end_time, 'f')}) has already passed. Use `/roster close` to "
+            "close signups now."
+        )
 
 
 def roster_count(r) -> str:
@@ -69,9 +94,9 @@ def roster_count(r) -> str:
 def roster_list_line(r, width: int | None = None) -> str:
     """One /roster list row: ``` `12/15` **CWL main** · 🏆 CWL · Clan · 🔔 · 🔒```."""
     parts = [
-        f"{chip(roster_count(r), width)} **{r['name']}**",
+        f"{chip(roster_count(r), width)} **{md_name(r['name'])}**",
         views.category_label(r["category"]),
-        r["clan_name"] or r["clan_tag"],
+        md_name(r["clan_name"]) if r["clan_name"] else r["clan_tag"],
     ]
     if repo.describe_autoping(r):
         parts.append("🔔")
@@ -93,21 +118,36 @@ async def roster_autocomplete(
     return out[:25]
 
 
-async def group_autocomplete(
-    interaction: discord.Interaction, current: str
-) -> list[app_commands.Choice[str]]:
-    raw = getattr(interaction.namespace, "roster", None) or getattr(interaction.namespace, "to_roster", None)
+async def _autocomplete_groups(interaction: discord.Interaction, current: str, *, self_only: bool):
+    ns = interaction.namespace
+    # /roster manage move: the group belongs to the destination roster
+    raw = getattr(ns, "to_roster", None) or getattr(ns, "roster", None)
     if not raw:
         return []
     roster = await _lookup_roster(interaction, str(raw))
     if roster is None:
         return []
-    groups = await repo.list_groups(interaction.client.db, roster["id"])
-    return [
-        app_commands.Choice(name=g["name"], value=g["name"])
-        for g in groups
-        if current.lower() in g["name"].lower()
-    ][:25]
+    out = []
+    for g in await repo.list_groups(interaction.client.db, roster["id"]):
+        if self_only and g["managers_only"]:
+            continue
+        if current.lower() in g["name"].lower():
+            label = g["name"] + (" (managers only)" if g["managers_only"] else "")
+            out.append(app_commands.Choice(name=label[:100], value=g["name"][:100]))
+    return out[:25]
+
+
+async def group_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    return await _autocomplete_groups(interaction, current, self_only=False)
+
+
+async def self_group_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """Groups a player may put themselves in (not the managers-only ones)."""
+    return await _autocomplete_groups(interaction, current, self_only=True)
 
 
 async def _lookup_roster(interaction: discord.Interaction, raw: str):
@@ -127,13 +167,17 @@ async def get_roster_or_fail(interaction: discord.Interaction, raw: str):
     return row
 
 
+async def group_or_fail(interaction: discord.Interaction, roster, name: str):
+    g = await repo.get_group_by_name(interaction.client.db, roster["id"], name)
+    if g is None:
+        raise ResolveError(f"Roster **{md_name(roster['name'])}** has no group `{name}`.")
+    return g
+
+
 async def group_id_or_fail(interaction: discord.Interaction, roster, name: str | None) -> int | None:
     if not name:
         return None
-    g = await repo.get_group_by_name(interaction.client.db, roster["id"], name)
-    if g is None:
-        raise ResolveError(f"Roster **{roster['name']}** has no group `{name}`.")
-    return g["id"]
+    return (await group_or_fail(interaction, roster, name))["id"]
 
 
 class Rosters(BaseCog):
@@ -154,22 +198,24 @@ class Rosters(BaseCog):
 
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(*views.DYNAMIC_ITEMS)
-        self.autoping_loop.start()
+        self.roster_loop.start()
 
     async def cog_unload(self) -> None:
-        self.autoping_loop.cancel()
+        self.roster_loop.cancel()
         self.bot.remove_dynamic_items(*views.DYNAMIC_ITEMS)
 
-    # ------------------------------------------------------------------ auto-ping loop
+    # ------------------------------------------------------------------ 5-minute loop
 
-    @tasks.loop(minutes=AUTOPING_INTERVAL_MINUTES)
-    async def autoping_loop(self) -> None:
-        try:
-            await self.run_autopings(datetime.now(UTC))
-        except Exception:
-            log.exception("Roster auto-ping cycle failed")
+    @tasks.loop(minutes=LOOP_MINUTES)
+    async def roster_loop(self) -> None:
+        now = datetime.now(UTC)
+        for step in (self.run_autopings, self.close_deadlines, self.refresh_posts):
+            try:
+                await step(now)
+            except Exception:
+                log.exception("Roster loop step %s failed", step.__name__)
 
-    @autoping_loop.before_loop
+    @roster_loop.before_loop
     async def _wait_ready(self) -> None:
         await self.bot.wait_until_ready()
 
@@ -186,17 +232,26 @@ class Rosters(BaseCog):
                     log.exception("Auto-ping (%s) failed for roster %s", kind, roster["id"])
         return pinged
 
+    async def close_deadlines(self, now: datetime) -> list[int]:
+        """Close rosters whose signup deadline has passed (their posts lose the buttons)."""
+        return await views.close_past_deadlines(self.bot, now)
+
+    async def refresh_posts(self, now: datetime) -> int:
+        """Re-render roster posts whose content changed (Town Halls, names, players leaving)."""
+        return await views.refresh_posts(self.bot, now)
+
     # ------------------------------------------------------------------ lifecycle
 
     @roster.command(name="create", description="Create a roster")
     @app_commands.describe(
         clan="Clan tag or alias",
-        max_members="Default 65 (use 15 or 30 for CWL)",
+        max_members="Most signups allowed (default 65)",
         min_heroes="Minimum combined hero levels",
         roster_role="Role given to people who sign up",
         start_time="'YYYY-MM-DD HH:MM' UTC or unix time",
-        end_time="Signup deadline: 'YYYY-MM-DD HH:MM' UTC or unix time",
+        end_time="Signup deadline: 'YYYY-MM-DD HH:MM' UTC or unix time (signups close then)",
         allow_multi_signup="Allow being on more than one roster of this category",
+        allow_group_selection="Let players pick a group (managers-only groups excepted)",
         import_members="Sign up the clan's current eligible members",
         color="Hex color, e.g. #ff8800",
     )
@@ -226,13 +281,19 @@ class Rosters(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan)
         if await repo.get_roster_by_name(self.db, interaction.guild_id, name):
-            raise ResolveError(f"A roster named **{name}** already exists.")
+            raise ResolveError(f"A roster named **{md_name(name)}** already exists.")
+        error = repo.th_limits_error(min_th, max_th)
+        if error:
+            raise ResolveError(error)
+        end = parse_time(end_time)
+        check_deadline(end, datetime.now(UTC))
+        cat = category.value if category else "cwl"
         rid = await repo.create_roster(
             self.db,
             interaction.guild_id,
             tag,
             name,
-            category=category.value if category else "cwl",
+            category=cat,
             max_members=max_members,
             min_th=min_th,
             max_th=max_th,
@@ -244,29 +305,46 @@ class Rosters(BaseCog):
             role_id=roster_role.id if roster_role else None,
             sort_by=sort_by.value if sort_by else "th_heroes",
             start_time=parse_time(start_time),
-            end_time=parse_time(end_time),
+            end_time=end,
             color=parse_color(color),
         )
-        msg = f"Created roster **{name}** `#{rid}`. Post it with `/roster post`."
+        lines = [f"Created roster **{md_name(name)}** `#{rid}`. Post it with `/roster post`."]
+        groups = await repo.list_groups(self.db, rid)
+        lines.append("Groups: " + SEP.join(group_label(g) for g in groups))
         if import_members:
             await interaction.response.defer(ephemeral=True, thinking=True)
             roster = await repo.get_roster(self.db, rid)
             tags = [r["player_tag"] for r in await self.db.clan_member_rows(tag)]
+            # Into the first group players may pick (on CWL: "Available all 7 days", not the
+            # managers' Confirmed), and not as a manager's placement, so players can still change
+            # their availability.
             res = await views.signup(
-                self.bot, interaction.guild, roster, tags, actor=interaction.user, as_manager=True
+                self.bot,
+                interaction.guild,
+                roster,
+                tags,
+                actor=interaction.user,
+                group_id=await repo.self_group_id(self.db, rid),
+                as_manager=True,
+                placed_by_manager=False,
             )
-            msg += f"\nImported **{len(res.added)}** member(s){SEP}skipped **{len(res.errors)}**."
-            await interaction.followup.send(embed=ok_embed(msg), ephemeral=True)
+            lines.append(f"Imported **{len(res.added)}** member(s){SEP}skipped **{len(res.errors)}**.")
+            await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
             return
-        await interaction.response.send_message(embed=ok_embed(msg), ephemeral=True)
+        await interaction.response.send_message(embed=ok_embed("\n".join(lines)), ephemeral=True)
 
     @roster.command(name="edit", description="Change a roster's settings")
     @app_commands.choices(category=CATEGORY_CHOICES, sort_by=SORT_CHOICES)
     @app_commands.autocomplete(roster=roster_autocomplete, clan=clan_autocomplete)
     @app_commands.describe(
         remove_role="Stop giving a roster role",
-        start_time="'YYYY-MM-DD HH:MM' UTC",
-        end_time="'YYYY-MM-DD HH:MM' UTC",
+        start_time="'YYYY-MM-DD HH:MM' UTC, unix time, or 'none' to clear",
+        end_time="Signup deadline: 'YYYY-MM-DD HH:MM' UTC, unix time, or 'none' to clear",
+        color="Hex color like #ff8800, or 'none' for the server's color",
+        min_th="0 clears it",
+        max_th="0 clears it",
+        min_heroes="0 clears it",
+        max_accounts_per_user="0 clears it",
     )
     @manager("roster")
     async def edit(
@@ -292,11 +370,12 @@ class Rosters(BaseCog):
         color: str | None = None,
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
+        now = datetime.now(UTC)
         fields: dict = {}
         if name:
             other = await repo.get_roster_by_name(self.db, interaction.guild_id, name)
             if other and other["id"] != row["id"]:
-                raise ResolveError(f"A roster named **{name}** already exists.")
+                raise ResolveError(f"A roster named **{md_name(name)}** already exists.")
             fields["name"] = name
         if clan:
             fields["clan_tag"] = await resolve_clan(interaction, clan)
@@ -312,6 +391,9 @@ class Rosters(BaseCog):
         ):
             if val is not None:
                 fields[key] = val or (65 if key == "max_members" else None)
+        error = repo.th_limits_error(fields.get("min_th", row["min_th"]), fields.get("max_th", row["max_th"]))
+        if error:
+            raise ResolveError(error)
         for key, val in (
             ("allow_unlinked", allow_unlinked),
             ("allow_multi_signup", allow_multi_signup),
@@ -326,19 +408,22 @@ class Rosters(BaseCog):
         if sort_by:
             fields["sort_by"] = sort_by.value
         if start_time:
-            fields["start_time"] = parse_time(start_time)
+            fields["start_time"] = None if is_clear(start_time) else parse_time(start_time)
         if end_time:
-            fields["end_time"] = parse_time(end_time)
+            fields["end_time"] = None if is_clear(end_time) else parse_time(end_time)
+            check_deadline(fields["end_time"], now)
         if color:
-            fields["color"] = parse_color(color)
+            fields["color"] = None if is_clear(color) else parse_color(color)
         if not fields:
             await interaction.response.send_message(embed=fail_embed("Nothing to change."), ephemeral=True)
             return
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await repo.update_roster(self.db, row["id"], **fields)
         await views.refresh_post(self.bot, row["id"])
-        await interaction.response.send_message(
-            embed=ok_embed(f"Updated roster **{fields.get('name', row['name'])}**."), ephemeral=True
-        )
+        lines = [f"Updated roster **{md_name(fields.get('name', row['name']))}**."]
+        if fields.get("end_time") and row["closed"]:
+            lines.append("🔒 It's still closed; use `/roster open` to take signups again.")
+        await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
 
     @roster.command(name="clone", description="Copy a roster's settings and groups (not members)")
     @app_commands.autocomplete(roster=roster_autocomplete)
@@ -348,21 +433,35 @@ class Rosters(BaseCog):
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
         if await repo.get_roster_by_name(self.db, interaction.guild_id, new_name):
-            raise ResolveError(f"A roster named **{new_name}** already exists.")
+            raise ResolveError(f"A roster named **{md_name(new_name)}** already exists.")
         rid = await repo.clone_roster(self.db, row["id"], new_name)
-        await interaction.response.send_message(
-            embed=ok_embed(f"Cloned **{row['name']}** → **{new_name}** `#{rid}`."), ephemeral=True
-        )
+        new = await repo.get_roster(self.db, rid)
+        lines = [f"Cloned **{md_name(row['name'])}** → **{md_name(new_name)}** `#{rid}`."]
+        dropped = [k for k in ("start_time", "end_time") if row[k] and not new[k]]
+        if dropped:
+            lines.append("-# Times that had already passed weren't copied; set new ones with `/roster edit`.")
+        await interaction.response.send_message(embed=ok_embed("\n".join(lines)), ephemeral=True)
 
-    @roster.command(name="delete", description="Delete a roster and its signups")
+    @roster.command(name="delete", description="Delete a roster and its signups (asks first)")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
     async def delete(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
-        await repo.delete_roster(self.db, row["id"])
-        await interaction.response.send_message(
-            embed=ok_embed(f"Deleted roster **{row['name']}** and its signups."), ephemeral=True
+        count = await repo.member_count(self.db, row["id"])
+        roster_id, name = row["id"], md_name(row["name"])
+
+        async def go(i: discord.Interaction) -> discord.Embed:
+            await require(i, "roster")
+            gone = await views.delete_roster(i.client, i.guild, roster_id)
+            if gone is None:
+                return fail_embed("That roster was already deleted.")
+            return ok_embed(f"Deleted roster **{name}** and its **{count}** signup(s).")
+
+        text = (
+            f"Delete **{name}** and its **{count}** signup(s)? This can't be undone. The roster role "
+            "is taken back and the post keeps its final lineup without buttons."
         )
+        await _ask(interaction, text, "Delete roster", go)
 
     # ------------------------------------------------------------------ viewing / posting
 
@@ -373,21 +472,21 @@ class Rosters(BaseCog):
         self, interaction: discord.Interaction, roster: str, channel: discord.TextChannel | None = None
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
+        if channel is not None:
+            check_user_can_post(channel, interaction.user)
         target = channel or interaction.channel
-        msg = await target.send(
-            embed=await views.build_roster_embed(self.bot, row),
-            view=views.roster_view(row["id"], closed=bool(row["closed"])),
-        )
-        await repo.update_roster(self.db, row["id"], channel_id=target.id, message_id=msg.id)
-        await interaction.response.send_message(
-            embed=ok_embed(f"Posted **{row['name']}** in {target.mention}."), ephemeral=True
-        )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await views.post_roster(self.bot, row, target)
+        text = f"Posted **{md_name(row['name'])}** in {target.mention}."
+        if row["message_id"]:
+            text += " The earlier post was removed."
+        await interaction.followup.send(embed=ok_embed(text), ephemeral=True)
 
     @roster.command(name="show", description="Show a roster")
     @app_commands.autocomplete(roster=roster_autocomplete)
     async def show(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
-        await interaction.response.send_message(embed=await views.build_roster_embed(self.bot, row))
+        await interaction.response.send_message(embed=await views.roster_embed(self.bot, row))
 
     @roster.command(name="list", description="List rosters in this server")
     @app_commands.choices(category=CATEGORY_CHOICES)
@@ -403,16 +502,16 @@ class Rosters(BaseCog):
             self.db, interaction.guild_id, tag, category.value if category else None
         )
         width = chip_width(roster_count(r) for r in rows)
-        lines = [roster_list_line(r, width) for r in rows]
-        embed = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title="Rosters",
-            description="\n".join(lines)[:4000] or "No rosters yet. Use `/roster create`.",
+        embeds = list_embeds(
+            "Rosters",
+            [roster_list_line(r, width) for r in rows],
+            color=await guild_color(self.bot, interaction.guild_id),
+            empty="No rosters yet. Use `/roster create`.",
         )
         if rows:
-            embed.set_footer(text="🔔 auto-ping on · 🔒 closed")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+            for e in embeds:
+                e.set_footer(text="🔔 auto-ping on · 🔒 closed")
+        await send_embeds(interaction, embeds, ephemeral=True)
 
     @roster.command(name="export", description="Download a roster as CSV")
     @app_commands.autocomplete(roster=roster_autocomplete)
@@ -420,9 +519,9 @@ class Rosters(BaseCog):
         row = await get_roster_or_fail(interaction, roster)
         members = repo.sort_members(await repo.list_members(self.db, row["id"]), row["sort_by"])
         data = repo.members_csv(members).encode()
-        file = discord.File(io.BytesIO(data), filename=f"roster-{row['name'].replace(' ', '_')}.csv")
+        file = discord.File(io.BytesIO(data), filename=f"roster-{row['id']}.csv")
         await interaction.response.send_message(
-            embed=ok_embed(f"Exported **{row['name']}**: **{len(members)}** member(s)."),
+            embed=ok_embed(f"Exported **{md_name(row['name'])}**: **{len(members)}** member(s)."),
             file=file,
             ephemeral=True,
         )
@@ -431,16 +530,27 @@ class Rosters(BaseCog):
 
     @roster.command(name="signup", description="Sign one of your linked accounts up for a roster")
     @app_commands.autocomplete(
-        roster=roster_autocomplete, group=group_autocomplete, account=player_autocomplete
+        roster=roster_autocomplete, group=self_group_autocomplete, account=player_autocomplete
     )
+    @app_commands.describe(group="A group you may pick (if the roster allows it)")
     async def signup_cmd(
         self, interaction: discord.Interaction, roster: str, account: str, group: str | None = None
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
-        gid = await group_id_or_fail(interaction, row, group) if row["allow_group_selection"] else None
+        gid = None
+        if group:
+            if not row["allow_group_selection"]:
+                raise ResolveError(
+                    f"**{md_name(row['name'])}** doesn't let players pick a group; leave `group` empty."
+                )
+            g = await group_or_fail(interaction, row, group)
+            if g["managers_only"]:
+                raise ResolveError(f"Only roster managers can put players in **{md_name(g['name'])}**.")
+            gid = g["id"]
+        tag = self.parse_tag(account)
         await interaction.response.defer(ephemeral=True, thinking=True)
         res = await views.signup(
-            self.bot, interaction.guild, row, [self.parse_tag(account)], actor=interaction.user, group_id=gid
+            self.bot, interaction.guild, row, [tag], actor=interaction.user, group_id=gid
         )
         await interaction.followup.send(embed=res.embed(), ephemeral=True)
 
@@ -449,24 +559,26 @@ class Rosters(BaseCog):
     async def optout_cmd(self, interaction: discord.Interaction, roster: str, account: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         tag = self.parse_tag(account)
-        member = await repo.get_member(self.db, row["id"], tag)
-        mine = tag in await self.db.get_linked_tags(interaction.user.id)
+        members = await repo.list_members(self.db, row["id"])
+        member = next((m for m in members if m["player_tag"] == tag), None)
         if member is None:
-            raise ResolveError(f"`{tag}` isn't on **{row['name']}**.")
-        if (
-            not mine
-            and member["user_id"] != interaction.user.id
-            and not await views.is_roster_manager(interaction)
-        ):
-            raise ResolveError("That account isn't yours.")
-        removed = await views.opt_out(self.bot, interaction.guild, row, [tag], actor=interaction.user)
-        await interaction.response.send_message(
-            embed=views.removed_embed(removed, row["name"]), ephemeral=True
+            raise ResolveError(f"`{tag}` isn't on **{md_name(row['name'])}**.")
+        is_manager = await views.is_roster_manager(interaction)
+        mine = (
+            tag in await self.db.get_linked_tags(interaction.user.id)
+            or member["user_id"] == interaction.user.id
         )
+        if not mine and not is_manager:
+            raise ResolveError("That account isn't yours.")
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        removed = await views.opt_out(
+            self.bot, interaction.guild, row, [tag], actor=interaction.user, as_manager=is_manager
+        )
+        await interaction.followup.send(embed=views.removed_embed(removed, row["name"]), ephemeral=True)
 
     # ------------------------------------------------------------------ manager actions
 
-    @roster.command(name="close", description="Lock a roster (no self signups)")
+    @roster.command(name="close", description="Lock a roster (no self signups or opt-outs)")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
     async def close(self, interaction: discord.Interaction, roster: str) -> None:
@@ -480,25 +592,45 @@ class Rosters(BaseCog):
 
     async def _set_closed(self, interaction: discord.Interaction, raw: str, closed: bool) -> None:
         row = await get_roster_or_fail(interaction, raw)
-        await repo.update_roster(self.db, row["id"], closed=int(closed))
+        now = datetime.now(UTC)
+        fields: dict = {"closed": int(closed)}
+        lines = []
+        if not closed and repo.deadline_passed(row, now):
+            fields["end_time"] = None
+            lines.append(
+                f"-# Its signup deadline ({ts(row['end_time'], 'f')}) had passed, so it was removed; "
+                "set a new one with `/roster edit end_time`."
+            )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await repo.update_roster(self.db, row["id"], **fields)
         await views.refresh_post(self.bot, row["id"])
-        state = "closed 🔒 (no self signups)" if closed else "open 🔓 for signups"
-        await interaction.response.send_message(
-            embed=ok_embed(f"**{row['name']}** is now {state}."), ephemeral=True
-        )
+        state = "closed 🔒 (no self signups or opt-outs)" if closed else "open 🔓 for signups"
+        lines.insert(0, f"**{md_name(row['name'])}** is now {state}.")
+        await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
 
-    @roster.command(name="clear", description="Remove every signup from a roster")
+    @roster.command(name="clear", description="Remove every signup from a roster (asks first)")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
     async def clear(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
-        members = await repo.list_members(self.db, row["id"])
-        removed = await views.opt_out(
-            self.bot, interaction.guild, row, [m["player_tag"] for m in members], actor=interaction.user
-        )
-        await interaction.response.send_message(
-            embed=ok_embed(f"Cleared **{len(removed)}** signup(s) from **{row['name']}**."), ephemeral=True
-        )
+        count = await repo.member_count(self.db, row["id"])
+        if not count:
+            await interaction.response.send_message(
+                embed=fail_embed(f"**{md_name(row['name'])}** has no signups."), ephemeral=True
+            )
+            return
+        roster_id, name = row["id"], md_name(row["name"])
+
+        async def go(i: discord.Interaction) -> discord.Embed:
+            await require(i, "roster")
+            current = await repo.get_roster(i.client.db, roster_id)
+            if current is None:
+                return fail_embed("That roster no longer exists.")
+            tags = [m["player_tag"] for m in await repo.list_members(i.client.db, roster_id)]
+            removed = await views.opt_out(i.client, i.guild, current, tags, actor=i.user)
+            return ok_embed(f"Cleared **{len(removed)}** signup(s) from **{name}**.")
+
+        await _ask(interaction, f"Remove all **{count}** signup(s) from **{name}**?", "Clear roster", go)
 
     @roster.command(name="ping", description="Ping roster members (asks for confirmation)")
     @app_commands.choices(ping_option=PING_CHOICES)
@@ -511,23 +643,32 @@ class Rosters(BaseCog):
         roster: str,
         ping_option: app_commands.Choice[str] | None = None,
         group: str | None = None,
-        message: str | None = None,
+        message: app_commands.Range[str, 1, 1500] | None = None,
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
         gid = await group_id_or_fail(interaction, row, group)
-        members = await repo.list_members(self.db, row["id"])
-        clan_tags = [r["player_tag"] for r in await self.db.clan_member_rows(row["clan_tag"])]
-        links = await self.db.links_for_tags(set(clan_tags) | {m["player_tag"] for m in members})
         option = ping_option.value if ping_option else "everyone"
-        users = repo.compute_ping_targets(option, members, clan_tags, links, gid)
+        if gid is None and option == "unregistered":
+            users = await views.unregistered_targets(self.db, row)
+        else:
+            members = await repo.list_members(self.db, row["id"])
+            clan_tags = [r["player_tag"] for r in await self.db.clan_member_rows(row["clan_tag"])]
+            links = await self.db.links_for_tags(set(clan_tags) | {m["player_tag"] for m in members})
+            users = repo.compute_ping_targets(option, members, clan_tags, links, gid)
         if not users:
             await interaction.response.send_message(embed=fail_embed("Nobody to ping."), ephemeral=True)
             return
-        label = f"group **{group}**" if gid else f"**{option}**"
+        label = f"group **{md_name(group)}**" if gid else f"**{option}**"
         view = _ConfirmPing(row["name"], users, message)
         await interaction.response.send_message(
-            f"Ping {len(users)} user(s) ({label}) for **{row['name']}**?", view=view, ephemeral=True
+            embed=discord.Embed(
+                description=f"Ping **{len(users)}** user(s) ({label}) for **{md_name(row['name'])}**?",
+                color=await guild_color(self.bot, interaction.guild_id),
+            ),
+            view=view,
+            ephemeral=True,
         )
+        view.origin = interaction
 
     # ------------------------------------------------------------------ suggestions
 
@@ -579,9 +720,9 @@ class Rosters(BaseCog):
             return
         confirmed, subs = scoring.pick(ranked, size, substitutes)
         new = sum(not s.candidate.signed_up for s in confirmed + subs)
-        free = row["max_members"] - await repo.member_count(self.db, row["id"])
+        free = row["max_members"] - await repo.signed_up_count(self.db, row["id"])
         text = (
-            f"Apply this lineup to **{row['name']}**? {len(confirmed)} → Confirmed, "
+            f"Apply this lineup to **{md_name(row['name'])}**? {len(confirmed)} → Confirmed, "
             f"{len(subs)} → Substitute; other signups in Confirmed move to Substitute (nobody is removed)."
         )
         if new > free:
@@ -593,6 +734,7 @@ class Rosters(BaseCog):
             row["id"], [s.candidate.tag for s in confirmed], [s.candidate.tag for s in subs]
         )
         await interaction.followup.send(text, embeds=embeds, view=view, ephemeral=True)
+        view.origin = interaction
 
     # ------------------------------------------------------------------ auto-ping
 
@@ -603,8 +745,8 @@ class Rosters(BaseCog):
     @app_commands.describe(
         hours_before_end="Ping this many hours before signups close (the roster's end time)",
         hours_before_start="Ping this many hours before the roster's start time",
-        message="Text to send with the ping",
-        channel="Where to ping (default: where the roster is posted, else here)",
+        message="Text to send with the ping (kept until you change it)",
+        channel="Where to ping (default: as before, else where the roster is posted, else here)",
     )
     @manager("roster")
     async def autoping_set(
@@ -619,18 +761,25 @@ class Rosters(BaseCog):
         row = await get_roster_or_fail(interaction, roster)
         if hours_before_end is None and hours_before_start is None:
             raise ResolveError("Give `hours_before_end` and/or `hours_before_start`.")
-        channel_id = channel.id if channel else (row["channel_id"] or interaction.channel_id)
-        await repo.set_autoping(
-            self.db,
-            row["id"],
-            start_hours=hours_before_start,
-            end_hours=hours_before_end,
-            message=message,
-            channel_id=channel_id,
+        if channel is not None:
+            check_user_can_post(channel, interaction.user)
+        channel_id = (
+            channel.id
+            if channel
+            else (row["autoping_channel_id"] or row["channel_id"] or interaction.channel_id)
         )
+        fields: dict = {"channel_id": channel_id}
+        if hours_before_start is not None:
+            fields["start_hours"] = hours_before_start
+        if hours_before_end is not None:
+            fields["end_hours"] = hours_before_end
+        if message is not None:
+            fields["message"] = message
+        await repo.set_autoping(self.db, row["id"], **fields)
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await views.refresh_post(self.bot, row["id"])
         updated = await repo.get_roster(self.db, row["id"])
-        lines = [f"**{row['name']}**: {repo.describe_autoping(updated)}, in <#{channel_id}>."]
+        lines = [f"**{md_name(row['name'])}**: {repo.describe_autoping(updated)}, in <#{channel_id}>."]
         if hours_before_end and not row["end_time"]:
             lines.append("⚠️ This roster has no end time yet; set one with `/roster edit end_time`.")
         if hours_before_start and not row["start_time"]:
@@ -639,23 +788,36 @@ class Rosters(BaseCog):
             lines.append("🔒 The roster is closed, so nothing is sent until it's opened again.")
         elif repo.autoping_due(updated, datetime.now(UTC)):
             lines.append(
-                f"🔔 That window is already open: the first ping goes out within "
-                f"{AUTOPING_INTERVAL_MINUTES} minutes."
+                f"🔔 That window is already open: the first ping goes out within {LOOP_MINUTES} minutes."
             )
-        await interaction.response.send_message(embed=ok_embed("\n".join(lines)), ephemeral=True)
+        await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
 
     @autoping.command(name="off", description="Stop automatic pings for a roster")
     @app_commands.autocomplete(roster=roster_autocomplete)
+    @app_commands.choices(which=AUTOPING_OFF_CHOICES)
+    @app_commands.describe(which="Which ping to stop (default both)")
     @manager("roster")
-    async def autoping_off(self, interaction: discord.Interaction, roster: str) -> None:
+    async def autoping_off(
+        self,
+        interaction: discord.Interaction,
+        roster: str,
+        which: app_commands.Choice[str] | None = None,
+    ) -> None:
         row = await get_roster_or_fail(interaction, roster)
-        await repo.set_autoping(
-            self.db, row["id"], start_hours=None, end_hours=None, message=None, channel_id=None
-        )
+        kind = which.value if which else "both"
+        if kind == "both":
+            await repo.set_autoping(
+                self.db, row["id"], start_hours=None, end_hours=None, message=None, channel_id=None
+            )
+        else:
+            await repo.set_autoping(self.db, row["id"], **{f"{kind}_hours": None})
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await views.refresh_post(self.bot, row["id"])
-        await interaction.response.send_message(
-            embed=ok_embed(f"Auto-ping is off for **{row['name']}**."), ephemeral=True
-        )
+        left = repo.describe_autoping(await repo.get_roster(self.db, row["id"]))
+        text = f"Auto-ping is off for **{md_name(row['name'])}**."
+        if left:
+            text = f"Updated **{md_name(row['name'])}**: {left}."
+        await interaction.followup.send(embed=ok_embed(text), ephemeral=True)
 
     @manage.command(
         name="add", description="Add players to a roster (tags in any format, or a user's accounts)"
@@ -702,18 +864,22 @@ class Rosters(BaseCog):
             found += [
                 m["player_tag"]
                 for m in await repo.list_members(self.db, row["id"])
-                if m["user_id"] == user.id
+                if m["user_id"] == user.id and m["player_tag"] not in found
             ]
+        if not found:
+            raise ResolveError("Give player tags or a user with accounts on the roster.")
+        await interaction.response.defer(ephemeral=True, thinking=True)
         removed = await views.opt_out(self.bot, interaction.guild, row, found, actor=interaction.user)
-        await interaction.response.send_message(
-            embed=views.removed_embed(removed, row["name"]), ephemeral=True
-        )
+        await interaction.followup.send(embed=views.removed_embed(removed, row["name"]), ephemeral=True)
 
     @manage.command(name="move", description="Move players to another roster and/or group")
     @app_commands.autocomplete(
         roster=roster_autocomplete, to_roster=roster_autocomplete, group=group_autocomplete
     )
-    @app_commands.describe(to_roster="Destination roster (default: same roster)", group="Destination group")
+    @app_commands.describe(
+        to_roster="Destination roster (default: same roster)",
+        group="Destination group (default: the destination's first group)",
+    )
     @manager("roster")
     async def manage_move(
         self,
@@ -725,56 +891,77 @@ class Rosters(BaseCog):
     ) -> None:
         src = await get_roster_or_fail(interaction, roster)
         dst = await get_roster_or_fail(interaction, to_roster) if to_roster else src
-        gid = await group_id_or_fail(interaction, dst, group) or await repo.default_group_id(
-            self.db, dst["id"]
+        gid = await group_id_or_fail(interaction, dst, group)
+        found = repo.parse_tags(tags)
+        if not found:
+            raise ResolveError("Give the player tags to move.")
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        res = await views.move_members(
+            self.bot, interaction.guild, src, dst, found, actor=interaction.user, group_id=gid
         )
-        moved, missing = [], []
-        for tag in repo.parse_tags(tags):
-            if dst["id"] != src["id"] and await repo.get_member(self.db, dst["id"], tag) is None:
-                if await repo.member_count(self.db, dst["id"]) >= dst["max_members"]:
-                    missing.append(f"{tag} (destination full)")
-                    continue
-            ok = await repo.move_member(self.db, src["id"], tag, to_roster_id=dst["id"], group_id=gid)
-            (moved if ok else missing).append(tag)
-        for rid in {src["id"], dst["id"]}:
-            await views.refresh_post(self.bot, rid)
-        if moved:
-            await views._log_change(self.bot, interaction.guild, dst, interaction.user, "moved", moved)
-        await interaction.response.send_message(embed=move_embed(moved, missing, dst["name"]), ephemeral=True)
+        group_name = group
+        if gid is None:
+            first = await repo.list_groups(self.db, dst["id"])
+            group_name = first[0]["name"] if first else None
+        await interaction.followup.send(embed=views.move_embed(res, dst["name"], group_name), ephemeral=True)
 
     # ------------------------------------------------------------------ groups
 
     @groups.command(name="create", description="Add a group to a roster")
     @app_commands.autocomplete(roster=roster_autocomplete)
+    @app_commands.describe(managers_only="Only roster managers can put players in it (default: no)")
     @manager("roster")
     async def group_create(
-        self, interaction: discord.Interaction, roster: str, name: app_commands.Range[str, 1, 50]
+        self,
+        interaction: discord.Interaction,
+        roster: str,
+        name: app_commands.Range[str, 1, 50],
+        managers_only: bool = False,
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
         if await repo.get_group_by_name(self.db, row["id"], name):
             raise ResolveError(f"Group `{name}` already exists.")
-        await repo.create_group(self.db, row["id"], name)
+        if len(await repo.list_groups(self.db, row["id"])) >= repo.MAX_GROUPS:
+            raise ResolveError(f"A roster can have at most {repo.MAX_GROUPS} groups.")
+        await repo.create_group(self.db, row["id"], name, managers_only=managers_only)
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await views.refresh_post(self.bot, row["id"])
-        await interaction.response.send_message(
-            embed=ok_embed(f"Added group **{name}** to **{row['name']}**."), ephemeral=True
+        note = " (managers only)" if managers_only else ""
+        await interaction.followup.send(
+            embed=ok_embed(f"Added group **{md_name(name)}**{note} to **{md_name(row['name'])}**."),
+            ephemeral=True,
         )
 
-    @groups.command(name="rename", description="Rename a roster group")
+    @groups.command(name="edit", description="Rename a roster group or change who can join it")
     @app_commands.autocomplete(roster=roster_autocomplete, group=group_autocomplete)
+    @app_commands.describe(new_name="New name", managers_only="Only roster managers can put players in it")
     @manager("roster")
-    async def group_rename(
+    async def group_edit(
         self,
         interaction: discord.Interaction,
         roster: str,
         group: str,
-        new_name: app_commands.Range[str, 1, 50],
+        new_name: app_commands.Range[str, 1, 50] | None = None,
+        managers_only: bool | None = None,
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
-        gid = await group_id_or_fail(interaction, row, group)
-        await repo.rename_group(self.db, gid, new_name)
+        g = await group_or_fail(interaction, row, group)
+        if new_name is None and managers_only is None:
+            raise ResolveError("Give `new_name` and/or `managers_only`.")
+        changes = []
+        if new_name is not None:
+            other = await repo.get_group_by_name(self.db, row["id"], new_name)
+            if other is not None and other["id"] != g["id"]:
+                raise ResolveError(f"Group `{new_name}` already exists.")
+            await repo.rename_group(self.db, g["id"], new_name)
+            changes.append(f"renamed to **{md_name(new_name)}**")
+        if managers_only is not None:
+            await repo.set_group_managers_only(self.db, g["id"], managers_only)
+            changes.append("managers only" if managers_only else "players can pick it")
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await views.refresh_post(self.bot, row["id"])
-        await interaction.response.send_message(
-            embed=ok_embed(f"Renamed group **{group}** → **{new_name}**."), ephemeral=True
+        await interaction.followup.send(
+            embed=ok_embed(f"Group **{md_name(g['name'])}**: " + SEP.join(changes) + "."), ephemeral=True
         )
 
     @groups.command(name="delete", description="Delete a roster group (its members become ungrouped)")
@@ -782,11 +969,15 @@ class Rosters(BaseCog):
     @manager("roster")
     async def group_delete(self, interaction: discord.Interaction, roster: str, group: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
-        gid = await group_id_or_fail(interaction, row, group)
-        await repo.delete_group(self.db, gid)
+        g = await group_or_fail(interaction, row, group)
+        await repo.delete_group(self.db, g["id"])
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await views.refresh_post(self.bot, row["id"])
-        await interaction.response.send_message(
-            embed=ok_embed(f"Deleted group **{group}**. Its members are now ungrouped."), ephemeral=True
+        await interaction.followup.send(
+            embed=ok_embed(
+                f"Deleted group **{md_name(g['name'])}**. Its members are now under **No group**."
+            ),
+            ephemeral=True,
         )
 
     @groups.command(name="list", description="List a roster's groups")
@@ -794,28 +985,73 @@ class Rosters(BaseCog):
     async def group_list(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         groups = await repo.list_groups(self.db, row["id"])
-        embed = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title=f"Groups · {row['name']}",
-            description=SEP.join(f"**{g['name']}**" for g in groups)[:4000]
-            or "No groups. Add one with `/roster groups create`.",
+        counts = await repo.group_counts(self.db, row["id"])
+        width = chip_width(counts.get(g["id"], 0) for g in groups)
+        lines = [f"{chip(counts.get(g['id'], 0), width)} {group_label(g)}" for g in groups]
+        if counts.get(None):
+            lines.append(f"{chip(counts[None], width)} *No group*")
+        embeds = list_embeds(
+            f"Groups · {views.safe_name(row['name'])}",
+            lines,
+            color=await guild_color(self.bot, interaction.guild_id),
+            empty="No groups. Add one with `/roster groups create`.",
         )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        if any(g["managers_only"] for g in groups):
+            for e in embeds:
+                e.set_footer(text="🔒 only roster managers can put players there")
+        await send_embeds(interaction, embeds, ephemeral=True)
 
 
-def move_embed(moved: list[str], missing: list[str], roster_name: str) -> discord.Embed:
-    """Result of /roster manage move: green if anyone moved, with a "Not moved" field."""
-    if not moved:
-        e = fail_embed(f"Nobody was moved to **{roster_name}**.")
-    else:
-        e = ok_embed(f"Moved **{len(moved)}** to **{roster_name}**.")
-    if missing:
-        e.add_field(name=f"Not moved ({len(missing)})", value=views.clip_lines(missing), inline=False)
-    return e
+def group_label(g) -> str:
+    return f"**{md_name(g['name'])}**" + (" 🔒" if g["managers_only"] else "")
 
 
-class _ConfirmPing(discord.ui.View):
+async def _ask(
+    interaction: discord.Interaction,
+    text: str,
+    label: str,
+    action: Callable[[discord.Interaction], Awaitable[discord.Embed]],
+) -> None:
+    view = _Confirm(label, action)
+    await interaction.response.send_message(
+        embed=discord.Embed(
+            description=text, color=await guild_color(interaction.client, interaction.guild_id)
+        ),
+        view=view,
+        ephemeral=True,
+    )
+    view.origin = interaction
+
+
+class _Confirm(views.EphemeralView):
+    """Confirm / Cancel for a destructive roster command (ephemeral: only the invoker sees it)."""
+
+    def __init__(self, label: str, action: Callable[[discord.Interaction], Awaitable[discord.Embed]]) -> None:
+        super().__init__(timeout=120)
+        self.action = action
+        self.confirm.label = label
+
+    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.edit_message(view=None)
+        try:
+            embed = await self.action(interaction)
+        except Exception as e:
+            text = error_message(e)
+            if text is None:
+                log.exception("Roster confirmation failed")
+                text = "Something went wrong. It's been logged; try again in a moment."
+            embed = fail_embed(text)
+        await interaction.edit_original_response(content=None, embed=embed, view=None)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.edit_message(content=None, embed=fail_embed("Cancelled."), view=None)
+
+
+class _ConfirmPing(views.EphemeralView):
     def __init__(self, roster_name: str, users: set[int], message: str | None) -> None:
         super().__init__(timeout=120)
         self.roster_name = roster_name
@@ -824,24 +1060,25 @@ class _ConfirmPing(discord.ui.View):
 
     @discord.ui.button(label="Send ping", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        header = f"**{self.roster_name}**" + (f": {self.message}" if self.message else "")
+        self.stop()
+        name = md_name(self.roster_name)
+        header = f"**{name}**" + (f": {self.message}" if self.message else "")
         chunks = views.ping_chunks(header, self.users)
         await interaction.response.edit_message(
             content=None,
-            embed=ok_embed(f"Pinging {len(self.users)} user(s) for **{self.roster_name}**."),
+            embed=ok_embed(f"Pinging **{len(self.users)}** user(s) for **{name}**."),
             view=None,
         )
         for chunk in chunks:
             await interaction.channel.send(chunk, allowed_mentions=discord.AllowedMentions(users=True))
-        self.stop()
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.edit_message(content="Cancelled.", view=None)
         self.stop()
+        await interaction.response.edit_message(content=None, embed=fail_embed("Cancelled."), view=None)
 
 
-class _ConfirmSuggest(discord.ui.View):
+class _ConfirmSuggest(views.EphemeralView):
     """Apply / Cancel for ``/roster suggest apply:True`` (ephemeral, so only the invoker sees it)."""
 
     def __init__(self, roster_id: int, confirmed: list[str], substitutes: list[str]) -> None:
@@ -849,9 +1086,6 @@ class _ConfirmSuggest(discord.ui.View):
         self.roster_id = roster_id
         self.confirmed = confirmed
         self.substitutes = substitutes
-
-    async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:
-        await send_error(interaction, error)
 
     @discord.ui.button(label="Apply lineup", style=discord.ButtonStyle.success)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -862,8 +1096,10 @@ class _ConfirmSuggest(discord.ui.View):
                 content=None, embed=fail_embed("That roster no longer exists."), view=None
             )
             return
-        await interaction.response.edit_message(content=f"Applying to **{roster['name']}**…", view=None)
         self.stop()
+        await interaction.response.edit_message(
+            content=f"Applying to **{md_name(roster['name'])}**…", view=None
+        )
         summary = await views.apply_suggestion(
             interaction.client,
             interaction.guild,
@@ -876,8 +1112,8 @@ class _ConfirmSuggest(discord.ui.View):
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.edit_message(content="Cancelled.", view=None)
         self.stop()
+        await interaction.response.edit_message(content=None, embed=fail_embed("Cancelled."), view=None)
 
 
 async def setup(bot) -> None:

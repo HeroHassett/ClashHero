@@ -1,0 +1,1183 @@
+"""Roster flows against a real (in-memory) database with fake Discord objects: the persistent
+buttons and their pickers, slash command callbacks, confirmations, concurrency, deadlines,
+moves, deletion and the post refresh loop."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as NS
+
+import coc
+import discord
+import pytest
+
+from clashhero.cogs import _roster_views as views
+from clashhero.cogs import rosters as cog_mod
+from clashhero.repos import rosters as repo
+from clashhero.services.emojis import EMOJIS
+from clashhero.utils.resolve import ResolveError
+
+FUTURE = (datetime.now(UTC) + timedelta(days=3)).replace(microsecond=0).isoformat()
+PAST = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0).isoformat()
+
+
+# ------------------------------------------------------------------ fakes
+
+
+class FakeMember:
+    def __init__(self, uid):
+        self.id = uid
+        self.mention = f"<@{uid}>"
+        self.roles = []
+
+    async def add_roles(self, role, reason=None):
+        self.roles.append(role)
+
+    async def remove_roles(self, role, reason=None):
+        self.roles.remove(role)
+
+
+class FakeGuild:
+    def __init__(self, gid=1, roles=()):
+        self.id = gid
+        self.roles = {rid: NS(id=rid) for rid in roles}
+        self.members = {}
+
+    def get_role(self, rid):
+        return self.roles.get(rid)
+
+    def get_member(self, uid):
+        return self.members.setdefault(uid, FakeMember(uid))
+
+    def has_role(self, uid, rid):
+        return any(r.id == rid for r in self.get_member(uid).roles)
+
+
+class FakeMessage:
+    def __init__(self, channel, mid, missing=False):
+        self.channel, self.id, self.missing = channel, mid, missing
+        self.edits = []
+        self.deleted = False
+
+    async def edit(self, **kw):
+        if self.missing or self.deleted:
+            raise discord.NotFound(NS(status=404, reason="Not Found"), "gone")
+        self.edits.append(kw)
+
+    async def delete(self):
+        self.deleted = True
+
+
+class FakeChannel:
+    def __init__(self, cid):
+        self.id = cid
+        self.mention = f"<#{cid}>"
+        self.messages = {}
+        self.sent = []
+
+    async def send(self, content=None, **kw):
+        msg = FakeMessage(self, 5000 + len(self.messages))
+        self.messages[msg.id] = msg
+        self.sent.append((content, kw))
+        return msg
+
+    def get_partial_message(self, mid):
+        return self.messages.get(mid) or FakeMessage(self, mid, missing=True)
+
+
+class FakeBot:
+    def __init__(self, db, channels=()):
+        self.db = db
+        self.channels = {c.id: c for c in channels}
+        self.coc = NS(get_player=self._get_player)
+
+    def get_channel(self, cid):
+        return self.channels.get(cid)
+
+    async def _get_player(self, tag):
+        raise coc.NotFound()
+
+
+class FakeResponse:
+    def __init__(self):
+        self.calls = []
+
+    def is_done(self):
+        return bool(self.calls)
+
+    async def send_message(self, content=None, **kw):
+        self.calls.append(("send", content, kw))
+
+    async def defer(self, **kw):
+        self.calls.append(("defer", None, kw))
+
+    async def edit_message(self, **kw):
+        self.calls.append(("edit", kw.get("content"), kw))
+
+    def last(self, kind=None):
+        calls = [c for c in self.calls if kind is None or c[0] == kind]
+        return calls[-1][2] if calls else None
+
+
+class FakeFollowup:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, content=None, **kw):
+        self.sent.append((content, kw))
+        return NS(id=1)
+
+
+class FakeInteraction:
+    def __init__(self, bot, user_id=7, *, guild=None, namespace=None, channel=None, message=None):
+        self.client = bot
+        self.user = FakeMember(user_id)
+        self.guild = guild or FakeGuild()
+        self.guild_id = self.guild.id
+        self.response = FakeResponse()
+        self.followup = FakeFollowup()
+        self.namespace = namespace or NS()
+        self.channel = channel
+        self.channel_id = channel.id if channel else 99
+        self.message = message
+        self.command = None
+        self.original_edits = []
+
+    async def edit_original_response(self, **kw):
+        self.original_edits.append(kw)
+
+
+def text_of(embed: discord.Embed) -> str:
+    return "\n".join([embed.description or ""] + [f"{f.name}\n{f.value}" for f in embed.fields])
+
+
+async def add_player(db, tag, *, th=16, heroes=300, clan="#C", link=None, trophies=5000, name=None):
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, heroes_total, clan_tag, trophies, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'x')",
+        (tag, name or tag[1:], th, heroes, clan, trophies),
+    )
+    if link:
+        await db.link_player(tag, link)
+
+
+async def make(db, name="CWL", **kw):
+    return await repo.create_roster(db, 1, "#C", name, **kw)
+
+
+async def group_ids(db, rid):
+    return {g["name"]: g["id"] for g in await repo.list_groups(db, rid)}
+
+
+def actor(uid=7):
+    return FakeMember(uid)
+
+
+async def press(button, it):
+    await button.callback(it)
+    return it
+
+
+# ------------------------------------------------------------------ Sign up button (R1, R20, R21)
+
+
+async def test_signup_button_offers_accounts_meeting_hero_minimum(db, monkeypatch):
+    monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:1316567890123456789>"})
+    await add_player(db, "#MAIN", th=16, heroes=400, link=7)
+    await add_player(db, "#WEAK", th=16, heroes=100, link=7)
+    await add_player(db, "#LOW", th=11, heroes=50, link=7)
+    rid = await make(db, min_th=14, min_heroes=200)
+    it = await press(views.SignupButton(rid), FakeInteraction(FakeBot(db)))
+    kw = it.response.last("send")
+    assert kw["ephemeral"] is True
+    picker = kw["view"]
+    accounts = picker.children[-1]
+    assert [o.value for o in accounts.options] == ["#MAIN"]  # R1: hero levels are checked, not None
+    option = accounts.options[0]
+    assert option.emoji.id == 1316567890123456789 and option.description == "#MAIN"  # TH icon, not "TH16"
+    notes = kw["embed"].fields[0].value
+    assert "**WEAK**: needs 200+ combined hero levels (has 100)." in notes
+    assert "**LOW**: needs TH14+ (is TH11)." in notes
+    assert picker.origin is it
+
+
+async def test_signup_button_refusals(db):
+    rid = await make(db)
+    bot = FakeBot(db)
+    it = await press(views.SignupButton(rid), FakeInteraction(bot))
+    assert "no linked accounts" in it.response.last("send")["embed"].description
+    await add_player(db, "#A", th=10, link=7)
+    await repo.update_roster(db, rid, min_th=14)
+    it = await press(views.SignupButton(rid), FakeInteraction(bot))
+    kw = it.response.last("send")
+    assert kw["ephemeral"] and "can sign up" in kw["embed"].description and "view" not in kw
+    await repo.update_roster(db, rid, closed=1)
+    it = await press(views.SignupButton(rid), FakeInteraction(bot))
+    assert "is closed" in it.response.last("send")["embed"].description
+    # R21: the buttons only work in the roster's own server
+    it = await press(views.SignupButton(rid), FakeInteraction(bot, guild=FakeGuild(gid=2)))
+    assert "another server" in it.response.last("send")["embed"].description
+    await repo.delete_roster(db, rid)
+    it = await press(views.OptOutButton(rid), FakeInteraction(bot))
+    assert "no longer exists" in it.response.last("send")["embed"].description
+
+
+async def test_signup_button_after_deadline(db):
+    await add_player(db, "#A", link=7)
+    rid = await make(db, end_time=PAST)
+    it = await press(views.SignupButton(rid), FakeInteraction(FakeBot(db)))
+    assert "Signups for **CWL** closed <t:" in it.response.last("send")["embed"].description
+    res = await views.signup(FakeBot(db), FakeGuild(), await repo.get_roster(db, rid), ["#A"], actor=actor())
+    assert res.added == [] and "closed" in res.errors[0]  # R4
+    res = await views.signup(
+        FakeBot(db), FakeGuild(), await repo.get_roster(db, rid), ["#A"], actor=actor(), as_manager=True
+    )
+    assert res.added == ["A"]  # managers aren't held to the deadline
+
+
+async def test_signup_picker_cwl_groups_and_marks_signed_accounts(db):
+    await add_player(db, "#A", link=7)
+    await add_player(db, "#B", link=7)
+    await add_player(db, "#OTHER", link=7)
+    rid = await make(db, max_accounts_per_user=2)
+    other = await make(db, "Other CWL")
+    g = await group_ids(db, rid)
+    await repo.add_member(
+        db, other, "#OTHER", user_id=7, group_id=None, name="OTHER", town_hall=16, heroes_total=1
+    )
+    bot = FakeBot(db)
+    await views.signup(bot, FakeGuild(), await repo.get_roster(db, rid), ["#A"], actor=actor())
+    assert (await repo.get_member(db, rid, "#A"))["group_id"] == g["Available all 7 days"]  # R20 default
+    it = await press(views.SignupButton(rid), FakeInteraction(bot))
+    kw = it.response.last("send")
+    picker = kw["view"]
+    group_select, account_select = picker.children
+    # players only see the groups they may pick (R20)
+    assert [o.label for o in group_select.options] == [
+        "Available all 7 days",
+        "Available to sub",
+        "Not participating",
+    ]
+    assert [o.value for o in account_select.options] == ["#A", "#B"]
+    assert account_select.options[0].description == "#A · signed up (Available all 7 days)"  # R21
+    assert account_select.max_values == 2
+    assert "**OTHER** is already on **Other CWL**." in kw["embed"].fields[0].value
+
+    # choose a group, then accounts: #A switches group, #B signs up there; the result replaces the picker
+    pick = FakeInteraction(bot)
+    group_select._values = [str(g["Available to sub"])]
+    await group_select.callback(pick)
+    assert picker.group_id == g["Available to sub"]
+    choose = FakeInteraction(bot)
+    account_select._values = ["#A", "#B"]
+    await account_select.callback(choose)
+    result = choose.original_edits[-1]
+    assert result["view"] is None
+    assert "Signed up **B**." in result["embed"].description
+    assert "Moved **A** to **Available to sub**." in result["embed"].description
+    groups = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
+    assert groups == {"#A": "Available to sub", "#B": "Available to sub"}
+
+
+async def test_picker_with_a_deleted_group_and_deleted_roster(db):
+    await add_player(db, "#A", link=7)
+    rid = await make(db)
+    bot = FakeBot(db)
+    it = await press(views.SignupButton(rid), FakeInteraction(bot))
+    picker = it.response.last("send")["view"]
+    group_select, account_select = picker.children
+    gid = int(group_select.options[1].value)
+    group_select._values = [str(gid)]
+    await group_select.callback(FakeInteraction(bot))
+    await repo.delete_group(db, gid)  # R14: deleted while the picker was open
+    choose = FakeInteraction(bot)
+    account_select._values = ["#A"]
+    await account_select.callback(choose)
+    assert "That group no longer exists" in choose.original_edits[-1]["embed"].description
+    assert await repo.member_count(db, rid) == 0
+    await repo.delete_roster(db, rid)
+    choose = FakeInteraction(bot)
+    await account_select.callback(choose)
+    assert "no longer exists" in choose.original_edits[-1]["embed"].description
+
+
+async def test_ephemeral_views_answer_errors_and_grey_out_on_timeout(db):
+    await add_player(db, "#A", link=7)
+    rid = await make(db)
+    bot = FakeBot(db)
+    it = await press(views.SignupButton(rid), FakeInteraction(bot))
+    picker = it.response.last("send")["view"]
+    failing = FakeInteraction(bot)
+    await picker.on_error(failing, RuntimeError("boom"), picker.children[0])  # R14: no hang
+    assert "Something went wrong" in failing.response.last("send")["embed"].description
+    await picker.on_timeout()  # R21
+    assert all(item.disabled for item in picker.children)
+    assert it.original_edits[-1]["view"] is picker
+
+
+# ------------------------------------------------------------ re-signup never undoes a manager (R2, R15)
+
+
+async def test_self_resignup_keeps_manager_placement(db, monkeypatch):
+    logs = []
+
+    async def fake_log(bot, guild, roster, who, verb, names):
+        logs.append((verb, list(names)))
+
+    monkeypatch.setattr(views, "_log_change", fake_log)
+    await add_player(db, "#A", link=7)
+    rid = await make(db, category="war", allow_group_selection=0)
+    g = await group_ids(db, rid)
+    bot, guild = FakeBot(db), FakeGuild()
+    await views.signup(bot, guild, await repo.get_roster(db, rid), ["#A"], actor=actor())
+    assert logs == [("joined", ["A"])]
+    mgr = FakeMember(1)
+    roster = await repo.get_roster(db, rid)
+    res = await views.signup(bot, guild, roster, ["#A"], actor=mgr, group_id=g["Substitute"], as_manager=True)
+    assert res.moved == [("A", "Substitute")]
+    again = await views.signup(bot, guild, roster, ["#A"], actor=actor())
+    assert again.unchanged == [("A", "Substitute")] and not again.changed  # R15: not "updated"
+    assert (await repo.get_member(db, rid, "#A"))["group_id"] == g["Substitute"]  # R2
+    assert again.embed().description == "✅ Already signed up: **A** (Substitute)."
+    assert logs == [("joined", ["A"]), ("moved to Substitute", ["A"])]  # nothing logged for a no-op
+    # even with group picking on, a player can't move out of a manager's placement
+    await repo.update_roster(db, rid, allow_group_selection=1)
+    roster = await repo.get_roster(db, rid)
+    res = await views.signup(bot, guild, roster, ["#A"], actor=actor(), group_id=g["Confirmed"])
+    assert "by a roster manager" in res.errors[0]
+    # a manager's add without a group leaves the group alone too
+    res = await views.signup(bot, guild, roster, ["#A"], actor=mgr, as_manager=True)
+    assert res.unchanged == [("A", "Substitute")]
+
+
+async def test_players_cant_pick_manager_groups(db):
+    await add_player(db, "#A", link=7)
+    rid = await make(db)
+    g = await group_ids(db, rid)
+    roster = await repo.get_roster(db, rid)
+    res = await views.signup(FakeBot(db), FakeGuild(), roster, ["#A"], actor=actor(), group_id=g["Confirmed"])
+    assert res.errors == ["Only roster managers can put players in **Confirmed**."]
+    await repo.update_roster(db, rid, allow_group_selection=0)
+    roster = await repo.get_roster(db, rid)
+    res = await views.signup(
+        FakeBot(db), FakeGuild(), roster, ["#A"], actor=actor(), group_id=g["Available to sub"]
+    )
+    assert res.errors == ["This roster doesn't let players pick a group."]
+    # every group managers-only: a player's own signup lands under "No group"
+    for gid in g.values():
+        await repo.set_group_managers_only(db, gid, True)
+    res = await views.signup(FakeBot(db), FakeGuild(), roster, ["#A"], actor=actor())
+    assert res.added == ["A"] and (await repo.get_member(db, rid, "#A"))["group_id"] is None
+
+
+async def test_signup_command_group_rules(db):
+    await add_player(db, "#PQL", link=7)
+    rid = await make(db, allow_group_selection=0)
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    with pytest.raises(ResolveError, match="doesn't let players pick a group"):
+        await cog.signup_cmd.callback(cog, it, str(rid), "#PQL", "Available to sub")
+    await repo.update_roster(db, rid, allow_group_selection=1)
+    with pytest.raises(ResolveError, match="Only roster managers"):
+        await cog.signup_cmd.callback(cog, it, str(rid), "#PQL", "confirmed")
+    await cog.signup_cmd.callback(cog, it, str(rid), "#PQL", "available to sub")
+    assert "Signed up **PQL**" in it.followup.sent[-1][1]["embed"].description
+    assert (await repo.list_members(db, rid))[0]["group_name"] == "Available to sub"
+
+
+# ------------------------------------------------------------------ concurrency (R3)
+
+
+async def test_concurrent_signups_respect_limits(db):
+    for i in range(6):
+        await add_player(db, f"#P{i}", link=100 + i)
+    bot, guild = FakeBot(db), FakeGuild()
+    rid = await make(db, max_members=3)
+    roster = await repo.get_roster(db, rid)
+    await asyncio.gather(
+        *(views.signup(bot, guild, roster, [f"#P{i}"], actor=FakeMember(100 + i)) for i in range(6))
+    )
+    assert await repo.member_count(db, rid) == 3
+
+    await add_player(db, "#Z", link=55)
+    a, b = await make(db, "CWL B", max_members=10), await make(db, "CWL C", max_members=10)
+    ra, rb = await repo.get_roster(db, a), await repo.get_roster(db, b)
+    await asyncio.gather(
+        views.signup(bot, guild, ra, ["#Z"], actor=FakeMember(55)),
+        views.signup(bot, guild, rb, ["#Z"], actor=FakeMember(55)),
+    )
+    assert [await repo.get_member(db, r, "#Z") is not None for r in (a, b)].count(True) == 1
+
+    for t in ("#U1", "#U2", "#U3"):
+        await add_player(db, t, link=77)
+    d = await make(db, "CWL D", max_members=10, max_accounts_per_user=1)
+    rd = await repo.get_roster(db, d)
+    await asyncio.gather(
+        *(views.signup(bot, guild, rd, [t], actor=FakeMember(77)) for t in ("#U1", "#U2", "#U3"))
+    )
+    assert await repo.count_user_accounts(db, d, 77) == 1
+
+
+async def test_concurrent_refreshes_dont_race(db):
+    rid = await make(db)
+    channel = FakeChannel(77)
+    bot = FakeBot(db, [channel])
+    await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    active = 0
+    peak = 0
+    msg = next(iter(channel.messages.values()))
+    original = msg.edit
+
+    async def slow_edit(**kw):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        await original(**kw)
+
+    msg.edit = slow_edit
+    await asyncio.gather(*(views.refresh_post(bot, rid) for _ in range(5)))
+    assert peak == 1 and len(msg.edits) == 5  # R19: one at a time
+
+
+# ------------------------------------------------------------------ opt-out (R17, R21)
+
+
+async def test_opt_out_button_and_picker(db):
+    await add_player(db, "#A", link=7)
+    await add_player(db, "#B", link=7)
+    rid = await make(db, role_id=500)
+    bot, guild = FakeBot(db), FakeGuild(roles=[500])
+    await views.signup(bot, guild, await repo.get_roster(db, rid), ["#A", "#B"], actor=actor())
+    assert guild.has_role(7, 500)
+    it = await press(views.OptOutButton(rid), FakeInteraction(bot, guild=guild))
+    picker = it.response.last("send")["view"]
+    select = picker.children[0]
+    assert [o.value for o in select.options] == ["#A", "#B"]
+    assert select.options[0].description == "#A · signed up (Available all 7 days)"
+    choose = FakeInteraction(bot, guild=guild)
+    select._values = ["#A"]
+    await select.callback(choose)
+    assert choose.original_edits[-1]["embed"].description == "✅ Removed **A** from **CWL**."
+    assert guild.has_role(7, 500)  # still has #B on the roster
+    await repo.update_roster(db, rid, closed=1)
+    it = await press(views.OptOutButton(rid), FakeInteraction(bot, guild=guild))
+    assert "is closed" in it.response.last("send")["embed"].description  # R21: locked lineup
+    choose = FakeInteraction(bot, guild=guild)
+    select._values = ["#B"]
+    await select.callback(choose)  # a picker opened before it closed
+    assert "is closed" in choose.original_edits[-1]["embed"].description
+    assert await repo.member_count(db, rid) == 1
+    await repo.update_roster(db, rid, closed=0)
+    await select.callback(choose)
+    assert not guild.has_role(7, 500)  # last account gone: role taken back
+
+
+async def test_optout_command(db):
+    await add_player(db, "#PQL", link=7)
+    await add_player(db, "#YRG", link=8)
+    rid = await make(db)
+    bot = FakeBot(db)
+    await views.signup(
+        bot, FakeGuild(), await repo.get_roster(db, rid), ["#PQL", "#YRG"], actor=actor(), as_manager=True
+    )
+    cog = cog_mod.Rosters(bot)
+    it = FakeInteraction(bot)
+    with pytest.raises(ResolveError, match="isn't yours"):
+        await cog.optout_cmd.callback(cog, it, str(rid), "#YRG")
+    await repo.update_roster(db, rid, closed=1)
+    with pytest.raises(views.RosterError, match="is closed"):
+        await cog.optout_cmd.callback(cog, FakeInteraction(bot), str(rid), "#PQL")
+    await repo.update_roster(db, rid, closed=0)
+    it = FakeInteraction(bot)
+    await cog.optout_cmd.callback(cog, it, str(rid), "#PQL")
+    assert it.response.calls[0][0] == "defer"  # R17: role calls happen after deferring
+    assert "Removed **PQL**" in it.followup.sent[-1][1]["embed"].description
+
+
+# ------------------------------------------------------------------ manage move (R9, R16)
+
+
+async def test_group_autocomplete_uses_destination_roster(db):
+    a = await make(db, "A", category="war")
+    b = await make(db, "B", category="war")
+    await repo.create_group(db, b, "Day 1-3")
+    await repo.create_group(db, b, "Leaders", managers_only=True)
+    it = FakeInteraction(FakeBot(db), namespace=NS(roster=str(a), to_roster=str(b)))
+    names = [c.name for c in await cog_mod.group_autocomplete(it, "")]
+    assert names == ["Confirmed", "Substitute", "Day 1-3", "Leaders (managers only)"]
+    it = FakeInteraction(FakeBot(db), namespace=NS(roster=str(b)))
+    assert [c.value for c in await cog_mod.self_group_autocomplete(it, "")] == [
+        "Confirmed",
+        "Substitute",
+        "Day 1-3",
+    ]
+    assert await cog_mod.group_autocomplete(FakeInteraction(FakeBot(db)), "") == []
+    other_guild = FakeInteraction(FakeBot(db), guild=FakeGuild(gid=2), namespace=NS(roster=str(a)))
+    assert await cog_mod.group_autocomplete(other_guild, "") == []
+
+
+async def test_move_applies_destination_rules_and_swaps_roles(db):
+    await add_player(db, "#LOW", th=10, link=7)
+    await add_player(db, "#OK", th=16, link=8)
+    await add_player(db, "#NL", th=16)
+    feeder = await make(db, "Feeder", role_id=111, allow_unlinked=1)
+    main = await make(db, "Main", min_th=16, role_id=222, max_members=2)
+    bot, guild = FakeBot(db), FakeGuild(roles=[111, 222])
+    src = await repo.get_roster(db, feeder)
+    await views.signup(bot, guild, src, ["#LOW", "#OK", "#NL"], actor=FakeMember(1), as_manager=True)
+    assert guild.has_role(8, 111)
+    dst = await repo.get_roster(db, main)
+    g = await group_ids(db, main)
+    res = await views.move_members(
+        bot, guild, src, dst, ["#LOW", "#OK", "#NL", "#GONE"], actor=FakeMember(1), group_id=g["Confirmed"]
+    )
+    assert res.moved == ["OK"]
+    assert any("needs TH16+" in e for e in res.errors)
+    assert any("not linked" in e for e in res.errors)
+    assert any("isn't on **Feeder**" in e for e in res.errors)
+    assert (await repo.get_member(db, main, "#OK"))["group_id"] == g["Confirmed"]
+    assert await repo.get_member(db, feeder, "#OK") is None
+    assert guild.has_role(8, 222) and not guild.has_role(8, 111)  # roles swapped
+    # same category, multi-signup off: leaving the source roster doesn't count against the move
+    await add_player(db, "#X", th=16, link=9)
+    await views.signup(bot, guild, src, ["#X"], actor=FakeMember(1), as_manager=True)
+    res = await views.move_members(bot, guild, src, dst, ["#X"], actor=FakeMember(1), group_id=None)
+    assert res.moved == ["X"]
+    # destination full
+    await add_player(db, "#Y", th=16, link=10)
+    await views.signup(bot, guild, src, ["#Y"], actor=FakeMember(1), as_manager=True)
+    res = await views.move_members(bot, guild, src, dst, ["#Y"], actor=FakeMember(1), group_id=None)
+    assert res.moved == [] and "Main is full (2)" in res.errors[0]
+    # within one roster: a group change; already there is reported as such
+    res = await views.move_members(
+        bot, guild, dst, dst, ["#X"], actor=FakeMember(1), group_id=g["Substitutes"]
+    )
+    assert res.moved == ["X"] and (await repo.get_member(db, main, "#X"))["group_id"] == g["Substitutes"]
+    res = await views.move_members(
+        bot, guild, dst, dst, ["#OK", "#X"], actor=FakeMember(1), group_id=g["Confirmed"]
+    )
+    assert res.moved == ["X"] and res.unchanged == ["OK"]
+
+
+async def test_manage_move_command(db):
+    await add_player(db, "#PQL", link=7)
+    a = await make(db, "A", category="war")
+    b = await make(db, "B", category="war")
+    bot = FakeBot(db)
+    await views.signup(
+        bot, FakeGuild(), await repo.get_roster(db, a), ["#PQL"], actor=actor(), as_manager=True
+    )
+    cog = cog_mod.Rosters(bot)
+    it = FakeInteraction(bot)
+    await cog.manage_move.callback(cog, it, str(a), "#PQL", str(b), "Substitute")
+    assert it.followup.sent[-1][1]["embed"].description == "✅ Moved **PQL** to **B** · **Substitute**."
+    with pytest.raises(ResolveError, match="no group"):
+        await cog.manage_move.callback(cog, FakeInteraction(bot), str(b), "#PQL", str(a), "Nope")
+
+
+# ------------------------------------------------------------------ deadline, loop and posts (R4, R19, R21)
+
+
+async def test_loop_closes_past_deadlines_and_refreshes_changed_posts(db):
+    now = datetime.now(UTC)
+    await add_player(db, "#A", link=7)
+    rid = await make(db, end_time=(now + timedelta(minutes=10)).isoformat())
+    channel = FakeChannel(77)
+    bot = FakeBot(db, [channel])
+    roster = await repo.get_roster(db, rid)
+    await views.signup(bot, FakeGuild(), roster, ["#A"], actor=actor())
+    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    cog = cog_mod.Rosters(bot)
+    assert await cog.refresh_posts(now) == 0  # nothing changed since it was posted
+    await db.execute("UPDATE players SET town_hall = 17, name = 'A2' WHERE player_tag = '#A'")
+    assert await cog.refresh_posts(now) == 1  # R19: a Town Hall upgrade / rename shows up
+    assert "`#A` A2" in msg.edits[-1]["embed"].description
+    assert await cog.refresh_posts(now) == 0
+    later = now + timedelta(minutes=11)
+    assert await cog.close_deadlines(later) == [rid]  # R4
+    assert (await repo.get_roster(db, rid))["closed"] == 1
+    edit = msg.edits[-1]
+    assert edit["view"].children[0].item.disabled  # Sign up greyed out
+    assert "🔒 **Closed**" in edit["embed"].description
+    assert await cog.close_deadlines(later) == []
+
+
+async def test_stale_and_missing_posts(db):
+    old = (datetime.now(UTC) - timedelta(days=8)).isoformat()
+    rid = await make(db, start_time=old)
+    channel = FakeChannel(77)
+    bot = FakeBot(db, [channel])
+    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    await db.execute("UPDATE rosters SET name = 'Renamed' WHERE id = ?", (rid,))
+    assert await views.refresh_posts(bot, datetime.now(UTC)) == 0  # started over a week ago: left alone
+    msg.deleted = True
+    assert not await views.refresh_post(bot, rid)
+    assert (await repo.get_roster(db, rid))["message_id"] is None  # deleted post forgotten
+
+
+async def test_repost_removes_the_old_post(db):
+    rid = await make(db)
+    channel = FakeChannel(77)
+    bot = FakeBot(db, [channel])
+    cog = cog_mod.Rosters(bot)
+    it = FakeInteraction(bot, channel=channel)
+    await cog.post.callback(cog, it, str(rid))
+    first = next(iter(channel.messages.values()))
+    it = FakeInteraction(bot, channel=channel)
+    await cog.post.callback(cog, it, str(rid))
+    assert first.deleted  # R21: only one set of live buttons
+    assert "The earlier post was removed." in it.followup.sent[-1][1]["embed"].description
+    row = await repo.get_roster(db, rid)
+    assert row["message_id"] != first.id and not channel.messages[row["message_id"]].deleted
+
+
+async def test_refresh_button_edits_the_post(db):
+    rid = await make(db)
+    channel = FakeChannel(77)
+    bot = FakeBot(db, [channel])
+    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    it = await press(views.RefreshButton(rid), FakeInteraction(bot, message=msg))
+    assert [c[0] for c in it.response.calls] == ["defer"]  # answered first
+    kw = it.original_edits[-1]
+    assert kw["embed"].title == "CWL" and "-# Updated <t:" in kw["embed"].description
+    assert [c.custom_id for c in kw["view"].children] == [
+        f"roster:{a}:{rid}" for a in ("signup", "optout", "refresh")
+    ]
+
+
+async def test_refresh_button_answers_while_the_post_is_busy(db):
+    """During a signup rush the post lock can be held for a while: the button still answers
+    within Discord's 3 seconds, then edits the post once the lock is free."""
+    rid = await make(db)
+    channel = FakeChannel(77)
+    bot = FakeBot(db, [channel])
+    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    it = FakeInteraction(bot, message=msg)
+    async with views.post_lock(rid):
+        task = asyncio.create_task(views.RefreshButton(rid).callback(it))
+        await asyncio.sleep(0.01)
+        assert [c[0] for c in it.response.calls] == ["defer"] and it.original_edits == []
+    await task
+    assert len(it.original_edits) == 1 and "-# Updated <t:" in it.original_edits[0]["embed"].description
+
+
+async def test_open_clears_a_passed_deadline(db):
+    rid = await make(db, end_time=PAST, closed=1)
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    await cog.open_.callback(cog, it, str(rid))
+    row = await repo.get_roster(db, rid)
+    assert row["closed"] == 0 and row["end_time"] is None
+    assert "had passed, so it was removed" in it.followup.sent[-1][1]["embed"].description
+
+
+# ------------------------------------------------------------------ settings (R13, R20, R21)
+
+
+async def test_create_and_edit_validation(db, monkeypatch):
+    async def fake_resolve(interaction, raw, **kw):
+        return "#C"
+
+    monkeypatch.setattr(cog_mod, "resolve_clan", fake_resolve)
+    cog = cog_mod.Rosters(FakeBot(db))
+    with pytest.raises(ResolveError, match="minimum Town Hall"):
+        await cog.create.callback(cog, FakeInteraction(cog.bot), "#C", "X", min_th=16, max_th=14)
+    with pytest.raises(ResolveError, match="already passed"):
+        await cog.create.callback(cog, FakeInteraction(cog.bot), "#C", "X", end_time=PAST)
+    it = FakeInteraction(cog.bot)
+    await cog.create.callback(cog, it, "#C", "X", start_time=FUTURE, end_time=FUTURE, color="#ff8800")
+    assert "Groups: **Confirmed** 🔒 · **Substitutes** 🔒 · **Available all 7 days**" in (
+        it.response.last("send")["embed"].description
+    )
+    rid = (await repo.get_roster_by_name(db, 1, "X"))["id"]
+    with pytest.raises(ResolveError, match="minimum Town Hall"):
+        await cog.edit.callback(cog, FakeInteraction(cog.bot), str(rid), min_th=18, max_th=17)
+    await cog.edit.callback(
+        cog, FakeInteraction(cog.bot), str(rid), start_time="none", end_time="clear", color="none"
+    )
+    row = await repo.get_roster(db, rid)
+    assert (row["start_time"], row["end_time"], row["color"]) == (None, None, None)  # R21: can clear
+    assert cog_mod.parse_time("2026-12-01T10:00+02:00") == "2026-12-01T08:00:00+00:00"
+
+
+async def test_groups_create_edit_and_list(db):
+    rid = await make(db, category="war")
+    cog = cog_mod.Rosters(FakeBot(db))
+    await cog.group_create.callback(cog, FakeInteraction(cog.bot), str(rid), "Leads", True)
+    g = await repo.get_group_by_name(db, rid, "leads")
+    assert g["managers_only"] == 1
+    with pytest.raises(ResolveError, match="already exists"):  # R13: no IntegrityError
+        await cog.group_edit.callback(
+            cog, FakeInteraction(cog.bot), str(rid), "Substitute", new_name="confirmed"
+        )
+    await cog.group_edit.callback(
+        cog, FakeInteraction(cog.bot), str(rid), "Substitute", new_name="SUBSTITUTE"
+    )
+    await cog.group_edit.callback(cog, FakeInteraction(cog.bot), str(rid), "Leads", managers_only=False)
+    assert (await repo.get_group(db, g["id"]))["managers_only"] == 0
+    with pytest.raises(ResolveError, match="Give"):
+        await cog.group_edit.callback(cog, FakeInteraction(cog.bot), str(rid), "Leads")
+    for i in range(repo.MAX_GROUPS - 3):
+        await repo.create_group(db, rid, f"G{i}")
+    with pytest.raises(ResolveError, match="at most"):
+        await cog.group_create.callback(cog, FakeInteraction(cog.bot), str(rid), "One too many")
+    it = FakeInteraction(cog.bot)
+    await cog.group_list.callback(cog, it, str(rid))
+    lines = it.response.last("send")["embeds"][0].description.split("\n")
+    assert lines[:3] == ["`0` **Confirmed**", "`0` **SUBSTITUTE**", "`0` **Leads**"]
+
+
+async def test_roster_list_pages_instead_of_cutting(db):
+    for i in range(80):
+        await make(db, f"Roster {i:02} " + "x" * 40)
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    await cog.list_.callback(cog, it)
+    embeds = it.response.last("send")["embeds"] + [e for _, kw in it.followup.sent for e in kw["embeds"]]
+    text = "\n".join(e.description for e in embeds)
+    assert all(f"Roster {i:02}" in text for i in range(80))
+    assert all(len(e.description) <= 4096 for e in embeds)
+
+
+# ------------------------------------------------------------------ autoping (R7, R11)
+
+
+async def test_autoping_set_keeps_the_other_ping_and_message(db):
+    rid = await make(db, start_time=FUTURE, end_time=FUTURE)
+    cog = cog_mod.Rosters(FakeBot(db))
+    await cog.autoping_set.callback(
+        cog, FakeInteraction(cog.bot), str(rid), hours_before_start=24, message="go"
+    )
+    await cog.autoping_set.callback(cog, FakeInteraction(cog.bot), str(rid), hours_before_end=2)
+    row = await repo.get_roster(db, rid)
+    assert (row["autoping_start_hours"], row["autoping_end_hours"], row["autoping_message"]) == (24, 2, "go")
+    assert row["autoping_channel_id"] == 99
+    it = FakeInteraction(cog.bot)
+    await cog.autoping_off.callback(cog, it, str(rid), NS(value="start"))
+    row = await repo.get_roster(db, rid)
+    assert row["autoping_start_hours"] is None and row["autoping_end_hours"] == 2
+    assert "2h before signups close" in it.followup.sent[-1][1]["embed"].description
+    await cog.autoping_off.callback(cog, FakeInteraction(cog.bot), str(rid))
+    assert repo.describe_autoping(await repo.get_roster(db, rid)) is None
+
+
+async def test_unregistered_ping_follows_signup_rules(db):
+    await add_player(db, "#MAIN", th=16, link=1)
+    await add_player(db, "#ALT", th=9, link=1)  # user 1's other account is below the minimum
+    await add_player(db, "#LOW", th=9, link=2)  # user 2 can't sign up at all
+    await add_player(db, "#ELSE", th=16, link=3)  # user 3 is on another CWL roster
+    await add_player(db, "#FREE", th=16, link=4)
+    await add_player(db, "#FREE2", th=16, link=5)
+    await add_player(db, "#FULL", th=16, link=5)  # user 5 already has the most accounts allowed
+    rid = await make(db, min_th=14, max_accounts_per_user=1)
+    other = await make(db, "Other")
+    bot = FakeBot(db)
+    await views.signup(bot, FakeGuild(), await repo.get_roster(db, rid), ["#MAIN"], actor=FakeMember(1))
+    await views.signup(bot, FakeGuild(), await repo.get_roster(db, rid), ["#FULL"], actor=FakeMember(5))
+    await views.signup(bot, FakeGuild(), await repo.get_roster(db, other), ["#ELSE"], actor=FakeMember(3))
+    roster = await repo.get_roster(db, rid)
+    assert await views.unregistered_targets(db, roster) == {4}  # R11
+    cog = cog_mod.Rosters(bot)
+    it = FakeInteraction(bot)
+    await cog.ping.callback(cog, it, str(rid), NS(value="unregistered"))
+    view = it.response.last("send")["view"]
+    assert view.users == [4] and "**1** user(s)" in it.response.last("send")["embed"].description
+    assert cog_mod.Rosters.ping._params["message"].max_value == 1500  # R10
+
+
+async def test_confirm_ping_sends_chunks_and_answers_errors(db):
+    channel = FakeChannel(5)
+    bot = FakeBot(db)
+    view = cog_mod._ConfirmPing("CWL*", set(range(10**17, 10**17 + 150)), "x" * 1500)
+    it = FakeInteraction(bot, channel=channel)
+    await view.confirm.callback(it)
+    assert it.response.last("edit")["view"] is None
+    assert len(channel.sent) >= 3 and all(len(c) <= 2000 for c, _ in channel.sent)
+    assert channel.sent[0][0].startswith(r"**CWL\***: x")
+    assert sum(c.count("<@") for c, _ in channel.sent) == 150
+    assert all(kw["allowed_mentions"].users is True for _, kw in channel.sent)
+    failing = FakeInteraction(bot)
+    await view.on_error(failing, discord.Forbidden(NS(status=403, reason="Forbidden"), "no"), view.confirm)
+    assert "missing Discord permissions" in failing.response.last("send")["embed"].description
+    cancel = cog_mod._ConfirmPing("CWL", {1}, None)
+    it = FakeInteraction(bot, channel=channel)
+    await cancel.cancel.callback(it)
+    assert it.response.last("edit")["embed"].description == "❌ Cancelled."
+
+
+# ------------------------------------------------------------------ clear and delete (R17, R18)
+
+
+async def test_clear_asks_first_then_clears(db, monkeypatch):
+    async def allowed(interaction, scope="bot"):
+        return None
+
+    monkeypatch.setattr(cog_mod, "require", allowed)
+    await add_player(db, "#A", link=7)
+    rid = await make(db, role_id=500)
+    guild = FakeGuild(roles=[500])
+    bot = FakeBot(db)
+    await views.signup(bot, guild, await repo.get_roster(db, rid), ["#A"], actor=actor())
+    cog = cog_mod.Rosters(bot)
+    it = FakeInteraction(bot, guild=guild)
+    await cog.clear.callback(cog, it, str(rid))
+    kw = it.response.last("send")
+    assert kw["ephemeral"] and "Remove all **1** signup(s) from **CWL**?" in kw["embed"].description
+    assert await repo.member_count(db, rid) == 1  # nothing happens until confirmed
+    view = kw["view"]
+    assert view.confirm.label == "Clear roster"
+    click = FakeInteraction(bot, guild=guild)
+    await view.confirm.callback(click)
+    assert click.original_edits[-1]["embed"].description == "✅ Cleared **1** signup(s) from **CWL**."
+    assert await repo.member_count(db, rid) == 0 and not guild.has_role(7, 500)
+    it = FakeInteraction(bot, guild=guild)
+    await cog.clear.callback(cog, it, str(rid))
+    assert "has no signups" in it.response.last("send")["embed"].description
+
+
+async def test_delete_asks_first_takes_roles_back_and_retires_the_post(db, monkeypatch):
+    async def allowed(interaction, scope="bot"):
+        return None
+
+    monkeypatch.setattr(cog_mod, "require", allowed)
+    await add_player(db, "#A", link=7)
+    await add_player(db, "#B", link=8)
+    rid = await make(db, role_id=500)
+    keep = await make(db, "Also gives the role", role_id=500, allow_multi_signup=1)
+    channel = FakeChannel(77)
+    guild = FakeGuild(roles=[500])
+    bot = FakeBot(db, [channel])
+    await views.signup(
+        bot, guild, await repo.get_roster(db, rid), ["#A", "#B"], actor=FakeMember(1), as_manager=True
+    )
+    await views.signup(
+        bot, guild, await repo.get_roster(db, keep), ["#B"], actor=FakeMember(1), as_manager=True
+    )
+    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    cog = cog_mod.Rosters(bot)
+    it = FakeInteraction(bot, guild=guild)
+    await cog.delete.callback(cog, it, str(rid))
+    view = it.response.last("send")["view"]
+    cancel = FakeInteraction(bot, guild=guild)
+    await view.cancel.callback(cancel)
+    assert await repo.get_roster(db, rid) is not None
+    it = FakeInteraction(bot, guild=guild)
+    await cog.delete.callback(cog, it, str(rid))
+    click = FakeInteraction(bot, guild=guild)
+    await it.response.last("send")["view"].confirm.callback(click)
+    assert (
+        click.original_edits[-1]["embed"].description == "✅ Deleted roster **CWL** and its **2** signup(s)."
+    )
+    assert await repo.get_roster(db, rid) is None
+    assert not guild.has_role(7, 500) and guild.has_role(8, 500)  # #B is still on another roster with it
+    final = msg.edits[-1]
+    assert final["view"] is None and "🗑️ **Deleted**" in final["embed"].description
+    assert "`#A` A" in final["embed"].description  # the final lineup stays readable
+    # confirming again after it's gone
+    click = FakeInteraction(bot, guild=guild)
+    await it.response.last("send")["view"].confirm.callback(click)
+    assert "already deleted" in click.original_edits[-1]["embed"].description
+
+
+async def test_confirm_reports_errors_in_place(db):
+    async def boom(interaction):
+        raise views.RosterError("This roster no longer exists.")
+
+    view = cog_mod._Confirm("Go", boom)
+    click = FakeInteraction(FakeBot(db))
+    await view.confirm.callback(click)
+    assert click.original_edits[-1]["embed"].description == "❌ This roster no longer exists."
+
+
+async def test_manage_remove_defers(db):
+    await add_player(db, "#PQL", link=7)
+    rid = await make(db)
+    bot = FakeBot(db)
+    await views.signup(bot, FakeGuild(), await repo.get_roster(db, rid), ["#PQL"], actor=actor())
+    cog = cog_mod.Rosters(bot)
+    it = FakeInteraction(bot)
+    await cog.manage_remove.callback(cog, it, str(rid), None, FakeMember(7))
+    assert it.response.calls[0][0] == "defer"
+    assert "Removed **PQL**" in it.followup.sent[-1][1]["embed"].description
+    with pytest.raises(ResolveError):
+        await cog.manage_remove.callback(cog, FakeInteraction(bot), str(rid))
+
+
+# ------------------------------------------------------------------ suggestions (R20)
+
+
+async def test_not_participating_is_left_out_of_suggestions(db):
+    from clashhero.repos import roster_scoring as scoring
+
+    await add_player(db, "#IN", link=1)
+    await add_player(db, "#OUT", link=2)
+    rid = await make(db)
+    g = await group_ids(db, rid)
+    roster = await repo.get_roster(db, rid)
+    await views.signup(
+        FakeBot(db), FakeGuild(), roster, ["#OUT"], actor=FakeMember(2), group_id=g["Not participating"]
+    )
+    cands = [scoring.Candidate.from_row(r) for r in await repo.suggestion_candidate_rows(db, roster)]
+    ok, excluded = scoring.split_eligible(roster, cands, linked=["#IN", "#OUT"], other_rosters={})
+    assert [c.tag for c in ok] == ["#IN"]
+    assert [(c.tag, why) for c, why in excluded] == [("#OUT", "signed up as not participating")]
+
+
+# ------------------------------------------------------------------ picker default group
+
+
+async def test_picker_starts_on_the_ticked_group(db):
+    """The group menu ticks the first group players may pick and uses it until another is
+    chosen, so picking an account already signed up elsewhere moves it there."""
+    await add_player(db, "#A", link=7)
+    rid = await make(db)
+    g = await group_ids(db, rid)
+    bot = FakeBot(db)
+    roster = await repo.get_roster(db, rid)
+    await views.signup(bot, FakeGuild(), roster, ["#A"], actor=actor(), group_id=g["Available to sub"])
+    it = await press(views.SignupButton(rid), FakeInteraction(bot))
+    picker = it.response.last("send")["view"]
+    group_select, account_select = picker.children
+    assert [o.label for o in group_select.options if o.default] == ["Available all 7 days"]
+    assert picker.group_id == g["Available all 7 days"]
+    choose = FakeInteraction(bot)
+    account_select._values = ["#A"]
+    await account_select.callback(choose)
+    assert "Moved **A** to **Available all 7 days**." in choose.original_edits[-1]["embed"].description
+    assert (await repo.get_member(db, rid, "#A"))["group_id"] == g["Available all 7 days"]
+    # handed every group, the picker leaves out (and never ticks) the managers' ones
+    accounts = await repo.user_accounts(db, 7)
+    picker = views.SignupPicker(roster, accounts, {}, await repo.list_groups(db, rid))
+    group_select = picker.children[0]
+    assert [o.label for o in group_select.options] == [
+        "Available all 7 days",
+        "Available to sub",
+        "Not participating",
+    ]
+    assert group_select.options[0].default and picker.group_id == g["Available all 7 days"]
+
+
+# ------------------------------------------------------------------ "Not participating"
+
+
+async def test_not_participating_takes_no_slot_and_no_role(db, monkeypatch):
+    logged = []
+
+    async def fake_server_log(bot, guild_id, kind, embed):
+        logged.append(embed)
+
+    monkeypatch.setattr(views, "send_server_log", fake_server_log)
+    for tag, uid in (("#A", 7), ("#A2", 7), ("#B", 8), ("#C", 9)):
+        await add_player(db, tag, link=uid)
+    rid = await make(db, role_id=500, max_members=1, max_accounts_per_user=1)
+    g = await group_ids(db, rid)
+    out, sub = g["Not participating"], g["Available to sub"]
+    channel = FakeChannel(77)
+    bot, guild = FakeBot(db, [channel]), FakeGuild(roles=[500])
+    roster = await repo.get_roster(db, rid)
+    msg = await views.post_roster(bot, roster, channel)
+    # A sits out: no role and no slot
+    res = await views.signup(bot, guild, roster, ["#A"], actor=actor(7), group_id=out)
+    assert res.added == ["A"] and not guild.has_role(7, 500)
+    assert (await repo.signed_up_count(db, rid), await repo.member_count(db, rid)) == (0, 1)
+    assert logged[-1].footer.text.endswith("0/1 signed up")
+    # so B can take the one slot, and C can still say they're out on a full roster
+    res = await views.signup(bot, guild, roster, ["#B"], actor=actor(8))
+    assert res.added == ["B"] and guild.has_role(8, 500)
+    res = await views.signup(bot, guild, roster, ["#C"], actor=actor(9), group_id=out)
+    assert res.added == ["C"] and not guild.has_role(9, 500)
+    assert "`1/1` signed up" in msg.edits[-1]["embed"].description
+    assert logged[-1].footer.text.endswith("1/1 signed up")
+    assert (await repo.list_rosters(db, 1))[0]["member_count"] == 1  # /roster list
+    # the per-player limit (1) counts A2 only once it takes part
+    res = await views.signup(bot, guild, roster, ["#A2"], actor=actor(7), group_id=out)
+    assert res.added == ["A2"]
+    # coming back in needs a free slot
+    res = await views.signup(bot, guild, roster, ["#A"], actor=actor(7), group_id=sub)
+    assert "the roster is full (1)" in res.errors[0]
+    # B sits out: the slot frees up and B loses the role
+    res = await views.signup(bot, guild, roster, ["#B"], actor=actor(8), group_id=out)
+    assert res.moved == [("B", "Not participating")] and not guild.has_role(8, 500)
+    # A comes back in and gets the role; A2 then can't, even with room (the limit is 1)
+    res = await views.signup(bot, guild, roster, ["#A"], actor=actor(7), group_id=sub)
+    assert res.moved == [("A", "Available to sub")] and guild.has_role(7, 500)
+    await repo.update_roster(db, rid, max_members=2)
+    roster = await repo.get_roster(db, rid)
+    res = await views.signup(bot, guild, roster, ["#A2"], actor=actor(7), group_id=sub)
+    assert res.errors == ["A2: you can sign up at most 1 account(s)."]
+    # signing up again where it already is doesn't hand the role out
+    await views.signup(bot, guild, roster, ["#C"], actor=actor(9))
+    assert not guild.has_role(9, 500)
+
+
+async def test_not_participating_and_pings(db):
+    for tag, uid in (("#A", 7), ("#B", 8), ("#C", 9), ("#D", 10)):
+        await add_player(db, tag, link=uid)
+    await add_player(db, "#GONE", link=11, clan="#ELSEWHERE")
+    rid = await make(db)
+    g = await group_ids(db, rid)
+    out = g["Not participating"]
+    bot, guild = FakeBot(db), FakeGuild()
+    roster = await repo.get_roster(db, rid)
+    await views.signup(bot, guild, roster, ["#A"], actor=actor(7))
+    await views.signup(bot, guild, roster, ["#B", "#GONE"], actor=actor(1), group_id=out, as_manager=True)
+    members = await repo.list_members(db, rid)
+    clan = [r["player_tag"] for r in await db.clan_member_rows("#C")]
+    links = await db.links_for_tags(clan + ["#GONE"])
+    assert repo.compute_ping_targets("everyone", members, clan, links) == {7}
+    assert repo.compute_ping_targets("missing", members, clan, links) == set()  # #GONE sits out
+    assert repo.compute_ping_targets("everyone", members, clan, links, group_id=out) == {8, 11}
+    # B has answered: only the clan members who haven't (C and D) are "unregistered"
+    assert await views.unregistered_targets(db, roster) == {9, 10}
+    cog = cog_mod.Rosters(bot)
+    it = FakeInteraction(bot)
+    await cog.ping.callback(cog, it, str(rid), NS(value="everyone"))
+    assert it.response.last("send")["view"].users == [7]
+
+
+async def test_not_participating_keeps_the_role_from_another_roster(db):
+    await add_player(db, "#B", link=8)
+    await add_player(db, "#B2", link=8)
+    x = await make(db, "X", role_id=500)
+    y = await make(db, "Y", role_id=500, allow_multi_signup=1)
+    gx, gy = await group_ids(db, x), await group_ids(db, y)
+    bot, guild = FakeBot(db), FakeGuild(roles=[500])
+    rx, ry = await repo.get_roster(db, x), await repo.get_roster(db, y)
+    await views.signup(bot, guild, rx, ["#B"], actor=actor(8))
+    await views.signup(bot, guild, ry, ["#B2"], actor=actor(8))
+    await views.signup(bot, guild, rx, ["#B"], actor=actor(8), group_id=gx["Not participating"])
+    assert guild.has_role(8, 500)  # B2 still takes part on Y, which gives the same role
+    assert await repo.user_keeps_role(db, 1, 500, 8)
+    await views.signup(bot, guild, ry, ["#B2"], actor=actor(8), group_id=gy["Not participating"])
+    assert not guild.has_role(8, 500) and not await repo.user_keeps_role(db, 1, 500, 8)
+    # opting out of a roster where the user's only other account sits out takes the role too
+    await views.signup(bot, guild, ry, ["#B2"], actor=actor(8), group_id=gy["Available to sub"])
+    assert guild.has_role(8, 500)
+    await views.opt_out(bot, guild, ry, ["#B2"], actor=actor(8), as_manager=False)
+    assert not guild.has_role(8, 500)
+
+
+async def test_manager_moves_into_and_out_of_not_participating(db):
+    await add_player(db, "#A", link=7)
+    await add_player(db, "#B", link=8)
+    rid = await make(db, role_id=500, max_members=1)
+    g = await group_ids(db, rid)
+    bot, guild = FakeBot(db), FakeGuild(roles=[500])
+    roster = await repo.get_roster(db, rid)
+    await views.signup(bot, guild, roster, ["#A"], actor=actor(7))
+    await views.signup(bot, guild, roster, ["#B"], actor=actor(8), group_id=g["Not participating"])
+    mgr = FakeMember(1)
+    res = await views.move_members(bot, guild, roster, roster, ["#B"], actor=mgr, group_id=g["Confirmed"])
+    assert res.moved == [] and "CWL is full (1)" in res.errors[0]
+    res = await views.move_members(
+        bot, guild, roster, roster, ["#A"], actor=mgr, group_id=g["Not participating"]
+    )
+    assert res.moved == ["A"] and not guild.has_role(7, 500)
+    res = await views.move_members(bot, guild, roster, roster, ["#B"], actor=mgr, group_id=g["Confirmed"])
+    assert res.moved == ["B"] and guild.has_role(8, 500)
+    # to another roster: sitting out there needs no free slot and gives no role
+    full = await make(db, "Full", role_id=600, max_members=1, allow_multi_signup=1)
+    await add_player(db, "#F", link=9)
+    await views.signup(bot, guild, await repo.get_roster(db, full), ["#F"], actor=actor(9))
+    guild.roles[600] = NS(id=600)
+    dst = await repo.get_roster(db, full)
+    dg = await group_ids(db, full)
+    res = await views.move_members(bot, guild, roster, dst, ["#B"], actor=mgr, group_id=dg["Confirmed"])
+    assert res.moved == [] and "Full is full (1)" in res.errors[0]
+    res = await views.move_members(
+        bot, guild, roster, dst, ["#B"], actor=mgr, group_id=dg["Not participating"]
+    )
+    assert res.moved == ["B"] and not guild.has_role(8, 500) and not guild.has_role(8, 600)
+
+
+async def test_picker_limit_ignores_accounts_sitting_out(db):
+    for tag in ("#A", "#B", "#C"):
+        await add_player(db, tag, link=7)
+    rid = await make(db, max_accounts_per_user=1)
+    g = await group_ids(db, rid)
+    bot = FakeBot(db)
+    roster = await repo.get_roster(db, rid)
+    await views.signup(bot, FakeGuild(), roster, ["#A"], actor=actor(), group_id=g["Not participating"])
+    it = await press(views.SignupButton(rid), FakeInteraction(bot))
+    kw = it.response.last("send")
+    account_select = kw["view"].children[-1]
+    assert [o.value for o in account_select.options] == ["#A", "#B", "#C"]  # A sitting out uses no slot
+    assert account_select.max_values == 2  # one new account, plus A to switch
+
+
+# ------------------------------------------------------------------ import, channels
+
+
+async def test_import_members_lets_players_pick_their_availability(db, monkeypatch):
+    async def fake_resolve(interaction, raw, **kw):
+        return "#C"
+
+    monkeypatch.setattr(cog_mod, "resolve_clan", fake_resolve)
+    await add_player(db, "#A", link=7)
+    await add_player(db, "#B", link=8)
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    await cog.create.callback(cog, it, "#C", "CWL Dec", import_members=True)
+    assert "Imported **2** member(s)" in it.followup.sent[-1][1]["embed"].description
+    rid = (await repo.get_roster_by_name(db, 1, "CWL Dec"))["id"]
+    rows = {
+        m["player_tag"]: (m["group_name"], m["placed_by_manager"]) for m in await repo.list_members(db, rid)
+    }
+    assert rows == {"#A": ("Available all 7 days", 0), "#B": ("Available all 7 days", 0)}
+    # not locked: a player can still say they're sitting this one out
+    g = await group_ids(db, rid)
+    roster = await repo.get_roster(db, rid)
+    res = await views.signup(
+        cog.bot, FakeGuild(), roster, ["#A"], actor=actor(7), group_id=g["Not participating"]
+    )
+    assert res.moved == [("A", "Not participating")]
+    # a war roster's first group is open to players too
+    it = FakeInteraction(cog.bot)
+    await cog.create.callback(cog, it, "#C", "War", category=NS(value="war"), import_members=True)
+    war = (await repo.get_roster_by_name(db, 1, "War"))["id"]
+    assert {m["group_name"] for m in await repo.list_members(db, war)} == {"Confirmed"}
+
+
+class Perms:
+    def __init__(self, view=True, send=True):
+        self.view_channel, self.send_messages = view, send
+
+
+class GuardedChannel(FakeChannel):
+    """A channel the given users can't post in."""
+
+    def __init__(self, cid, blocked=()):
+        super().__init__(cid)
+        self.blocked = set(blocked)
+
+    def permissions_for(self, member):
+        return Perms(send=member.id not in self.blocked)
+
+
+async def test_post_and_autoping_channels_must_be_ones_you_can_post_in(db):
+    rid = await make(db, start_time=FUTURE, end_time=FUTURE)
+    hidden = GuardedChannel(80, blocked=[7])
+    bot = FakeBot(db, [hidden])
+    cog = cog_mod.Rosters(bot)
+
+    def member_interaction():
+        it = FakeInteraction(bot)
+        it.user.guild = it.guild  # a server member, so the channel check applies
+        return it
+
+    with pytest.raises(discord.app_commands.AppCommandError, match="can't post in <#80>"):
+        await cog.post.callback(cog, member_interaction(), str(rid), hidden)
+    with pytest.raises(discord.app_commands.AppCommandError, match="can't post in <#80>"):
+        await cog.autoping_set.callback(
+            cog, member_interaction(), str(rid), hours_before_end=2, channel=hidden
+        )
+    assert not hidden.sent and (await repo.get_roster(db, rid))["autoping_channel_id"] is None
+    open_channel = GuardedChannel(81)
+    bot.channels[81] = open_channel
+    await cog.post.callback(cog, member_interaction(), str(rid), open_channel)
+    assert len(open_channel.sent) == 1
+    await cog.autoping_set.callback(
+        cog, member_interaction(), str(rid), hours_before_end=2, channel=open_channel
+    )
+    assert (await repo.get_roster(db, rid))["autoping_channel_id"] == 81

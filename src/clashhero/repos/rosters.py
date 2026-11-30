@@ -1,5 +1,5 @@
 """Roster queries and pure roster logic (eligibility, tag parsing, ping targets, sorting,
-auto-ping windows)."""
+signup deadlines, auto-ping windows)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,28 @@ from clashhero.db.database import Database, Row
 from clashhero.utils.tags import is_valid_tag, normalize_tag
 
 CATEGORIES = ("cwl", "war", "esports", "trophy")
-DEFAULT_GROUPS = ("Confirmed", "Substitute")
+# (name, managers only) for a new roster's groups. Self signups go to the first group players
+# may pick; a CWL roster asks players for their availability and leaves the lineup (Confirmed,
+# Substitutes) to roster managers.
+DEFAULT_GROUPS: tuple[tuple[str, bool], ...] = (("Confirmed", False), ("Substitute", False))
+CWL_GROUPS: tuple[tuple[str, bool], ...] = (
+    ("Confirmed", True),
+    ("Substitutes", True),
+    ("Available all 7 days", False),
+    ("Available to sub", False),
+    ("Not participating", False),
+)
+MAX_GROUPS = 20
+SUBSTITUTE_NAMES = ("substitute", "substitutes", "subs", "sub")
+# A group by this name (any case) holds players who said they're sitting this one out: they
+# don't get the roster role, don't take a slot (max_members, the per-player limit, "N signed
+# up"), and aren't pinged as "everyone" or "missing"; an explicit ping of the group reaches them.
+NOT_PARTICIPATING = "not participating"
+# SQL: the signup ``m`` (a roster_members row) isn't in a "Not participating" group.
+PARTICIPATING_SQL = (
+    "NOT EXISTS (SELECT 1 FROM roster_groups np WHERE np.id = m.group_id "
+    f"AND LOWER(TRIM(np.name)) = '{NOT_PARTICIPATING}')"
+)
 SORT_OPTIONS = {
     "th_heroes": "Town Hall + heroes",
     "th": "Town Hall",
@@ -24,6 +45,8 @@ SORT_OPTIONS = {
     "signup_time": "Signup time",
 }
 PING_OPTIONS = ("unregistered", "missing", "everyone")
+# A posted roster whose start is this long ago is history: the 5-minute refresh leaves it alone.
+POST_REFRESH_DAYS = 7
 
 _EDITABLE = frozenset(
     {
@@ -54,10 +77,23 @@ _EDITABLE = frozenset(
         "autoping_end_sent",
     }
 )
-_CLONE_COLUMNS = sorted(
-    _EDITABLE - {"name", "channel_id", "message_id", "closed", "autoping_start_sent", "autoping_end_sent"}
-)
+# A clone keeps the auto-ping "sent" markers, so it doesn't ping the same window a second time.
+_CLONE_COLUMNS = sorted(_EDITABLE - {"name", "channel_id", "message_id", "closed"})
 AUTOPING_KINDS = ("start", "end")
+
+
+def default_groups(category: str) -> tuple[tuple[str, bool], ...]:
+    return CWL_GROUPS if category == "cwl" else DEFAULT_GROUPS
+
+
+def is_not_participating(group_name: str | None) -> bool:
+    """The group is the "Not participating" one (see ``NOT_PARTICIPATING``)."""
+    return (group_name or "").strip().lower() == NOT_PARTICIPATING
+
+
+def participates(member: Mapping[str, Any]) -> bool:
+    """A signup row (with ``group_name``) that takes part: not in "Not participating"."""
+    return not is_not_participating(_get(member, "group_name"))
 
 
 # ------------------------------------------------------------------ pure helpers
@@ -98,9 +134,13 @@ def compute_ping_targets(
     """Discord user ids to ping.
 
     - ``group_id`` given: everyone signed up in that group (overrides ``option``)
-    - unregistered: linked members of the clan who aren't signed up
+    - unregistered: linked members of the clan who aren't signed up (pass only the clan members
+      who could sign up; see ``_roster_views.unregistered_targets``). A "Not participating"
+      signup has answered, so it isn't pinged here.
     - missing: signed-up accounts that aren't currently in the clan
     - everyone: everyone signed up
+    "missing" and "everyone" leave out "Not participating" signups (``members`` rows carry
+    ``group_name``).
     """
     clan_tags = set(clan_member_tags)
     signed = {m["player_tag"] for m in members}
@@ -112,10 +152,11 @@ def compute_ping_targets(
         return {u for m in members if m["group_id"] == group_id and (u := uid(m))}
     if option == "unregistered":
         return {links[t] for t in clan_tags - signed if t in links}
+    taking_part = [m for m in members if participates(m)]
     if option == "missing":
-        return {u for m in members if m["player_tag"] not in clan_tags and (u := uid(m))}
+        return {u for m in taking_part if m["player_tag"] not in clan_tags and (u := uid(m))}
     if option == "everyone":
-        return {u for m in members if (u := uid(m))}
+        return {u for m in taking_part if (u := uid(m))}
     raise ValueError(f"Unknown ping option {option!r}")
 
 
@@ -141,6 +182,20 @@ def sort_members(members: Sequence[Mapping[str, Any]], sort_by: str) -> list[Map
     return sorted(members, key=keys.get(sort_by, keys["th_heroes"]))
 
 
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_cell(value: Any) -> Any:
+    """``value`` for a CSV cell: None as empty, and text a spreadsheet would run as a formula
+    (a player or group name starting with =, +, -, @, tab or CR) quoted with a leading '.
+    Numbers are left alone."""
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.startswith(_FORMULA_START):
+        return "'" + value
+    return value
+
+
 def members_csv(members: Sequence[Mapping[str, Any]]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -150,23 +205,43 @@ def members_csv(members: Sequence[Mapping[str, Any]]) -> str:
     for m in members:
         w.writerow(
             [
-                m["player_tag"],
-                m["name"] or "",
-                m["town_hall"] or "",
-                m["heroes_total"] or "",
-                m["group_name"] or "",
-                m["user_id"] or "",
-                m["signed_up_at"],
+                csv_cell(c)
+                for c in (
+                    m["player_tag"],
+                    m["name"] or "",
+                    m["town_hall"] or "",
+                    m["heroes_total"] or "",
+                    m["group_name"] or "",
+                    m["user_id"] or "",
+                    m["signed_up_at"],
+                )
             ]
         )
     return buf.getvalue()
 
 
-def _as_dt(value: str | datetime | None) -> datetime | None:
+def as_dt(value: str | datetime | None) -> datetime | None:
     if not value:
         return None
     dt = value if isinstance(value, datetime) else datetime.fromisoformat(value)
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def deadline_passed(roster: Mapping[str, Any], now: datetime) -> bool:
+    """The roster's signup deadline (end_time) is set and has passed."""
+    end = as_dt(_get(roster, "end_time"))
+    return end is not None and now >= end
+
+
+def signups_open(roster: Mapping[str, Any], now: datetime) -> bool:
+    """Players can sign up or opt out themselves: not closed and before the deadline."""
+    return not _get(roster, "closed") and not deadline_passed(roster, now)
+
+
+def post_is_live(roster: Mapping[str, Any], now: datetime) -> bool:
+    """A posted roster still worth keeping up to date (it didn't start over a week ago)."""
+    start = as_dt(_get(roster, "start_time"))
+    return start is None or now - start < timedelta(days=POST_REFRESH_DAYS)
 
 
 def format_hours(hours: float) -> str:
@@ -185,7 +260,7 @@ def autoping_due(roster: Mapping[str, Any], now: datetime) -> list[tuple[str, st
     due = []
     for kind in AUTOPING_KINDS:
         hours, when = _get(roster, f"autoping_{kind}_hours"), _get(roster, f"{kind}_time")
-        at = _as_dt(when)
+        at = as_dt(when)
         if not hours or at is None or _get(roster, f"autoping_{kind}_sent") == when:
             continue
         if at - timedelta(hours=hours) <= now < at:
@@ -205,6 +280,12 @@ def describe_autoping(roster: Mapping[str, Any]) -> str | None:
     return "Auto-ping unregistered members " + " and ".join(parts)
 
 
+def th_limits_error(min_th: int | None, max_th: int | None) -> str | None:
+    if min_th and max_th and min_th > max_th:
+        return f"The minimum Town Hall ({min_th}) is above the maximum ({max_th})."
+    return None
+
+
 # ------------------------------------------------------------------ rosters
 
 
@@ -218,9 +299,10 @@ async def create_roster(db: Database, guild_id: int, clan_tag: str, name: str, *
             f"INSERT INTO rosters ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
             cols.values(),
         )
-        for i, g in enumerate(DEFAULT_GROUPS):
+        for i, (g, managers_only) in enumerate(default_groups(opts.get("category", "cwl"))):
             await db.execute(
-                "INSERT INTO roster_groups (roster_id, name, position) VALUES (?, ?, ?)", (rid, g, i)
+                "INSERT INTO roster_groups (roster_id, name, position, managers_only) VALUES (?, ?, ?, ?)",
+                (rid, g, i, int(managers_only)),
             )
     return rid
 
@@ -238,8 +320,11 @@ async def get_roster_by_name(db: Database, guild_id: int, name: str) -> Row | No
 async def list_rosters(
     db: Database, guild_id: int, clan_tag: str | None = None, category: str | None = None
 ) -> list[Row]:
+    """The server's rosters; ``member_count`` is the signups that take a slot (see
+    ``signed_up_count``)."""
     sql = (
-        "SELECT r.*, (SELECT COUNT(*) FROM roster_members m WHERE m.roster_id = r.id) AS member_count, "
+        "SELECT r.*, (SELECT COUNT(*) FROM roster_members m WHERE m.roster_id = r.id "
+        f"AND {PARTICIPATING_SQL}) AS member_count, "
         "c.name AS clan_name FROM rosters r LEFT JOIN clans c ON c.clan_tag = r.clan_tag "
         "WHERE r.guild_id = ?"
     )
@@ -250,7 +335,7 @@ async def list_rosters(
     if category:
         sql += " AND r.category = ?"
         params.append(category)
-    return await db.fetchall(sql + " ORDER BY r.created_at", params)
+    return await db.fetchall(sql + " ORDER BY r.created_at, r.id", params)
 
 
 async def update_roster(db: Database, roster_id: int, **fields: Any) -> None:
@@ -263,11 +348,13 @@ async def update_roster(db: Database, roster_id: int, **fields: Any) -> None:
     await db.execute(f"UPDATE rosters SET {sets} WHERE id = ?", (*fields.values(), roster_id))
 
 
-async def clone_roster(db: Database, roster_id: int, new_name: str) -> int:
-    """Copy settings and groups (not members) into a new roster."""
+async def clone_roster(db: Database, roster_id: int, new_name: str, *, now: datetime | None = None) -> int:
+    """Copy settings and groups (not members) into a new roster. Start / end times that have
+    already passed aren't copied (the clone would close at once)."""
     src = await get_roster(db, roster_id)
     if src is None:
         raise ValueError("Roster not found")
+    now = now or datetime.now(UTC)
     cols = ", ".join(_CLONE_COLUMNS)
     async with db.batch():
         new_id = await db.execute(
@@ -276,15 +363,28 @@ async def clone_roster(db: Database, roster_id: int, new_name: str) -> int:
             (new_name, roster_id),
         )
         await db.execute(
-            "INSERT INTO roster_groups (roster_id, name, position) "
-            "SELECT ?, name, position FROM roster_groups WHERE roster_id = ?",
+            "INSERT INTO roster_groups (roster_id, name, position, managers_only) "
+            "SELECT ?, name, position, managers_only FROM roster_groups WHERE roster_id = ?",
             (new_id, roster_id),
         )
+        stale = {f"{k}_time": None for k in AUTOPING_KINDS if (t := as_dt(src[f"{k}_time"])) and t <= now}
+        await update_roster(db, new_id, **stale)
     return new_id
 
 
 async def delete_roster(db: Database, roster_id: int) -> None:
     await db.execute("DELETE FROM rosters WHERE id = ?", (roster_id,))
+
+
+async def posted_rosters(db: Database) -> list[Row]:
+    """Every roster with a live post (for the periodic refresh)."""
+    return await db.fetchall("SELECT * FROM rosters WHERE message_id IS NOT NULL AND channel_id IS NOT NULL")
+
+
+async def rosters_past_deadline(db: Database, now: datetime) -> list[Row]:
+    """Open rosters whose signup deadline has passed (to close them)."""
+    rows = await db.fetchall("SELECT * FROM rosters WHERE closed = 0 AND end_time IS NOT NULL")
+    return [r for r in rows if deadline_passed(r, now)]
 
 
 # ------------------------------------------------------------------ groups
@@ -296,6 +396,10 @@ async def list_groups(db: Database, roster_id: int) -> list[Row]:
     )
 
 
+async def get_group(db: Database, group_id: int) -> Row | None:
+    return await db.fetchone("SELECT * FROM roster_groups WHERE id = ?", (group_id,))
+
+
 async def get_group_by_name(db: Database, roster_id: int, name: str) -> Row | None:
     return await db.fetchone(
         "SELECT * FROM roster_groups WHERE roster_id = ? AND name = ? COLLATE NOCASE", (roster_id, name)
@@ -303,17 +407,29 @@ async def get_group_by_name(db: Database, roster_id: int, name: str) -> Row | No
 
 
 async def default_group_id(db: Database, roster_id: int) -> int | None:
+    """Where a roster manager's add goes without a group: the first group."""
     return await db.fetchval(
         "SELECT id FROM roster_groups WHERE roster_id = ? ORDER BY position, id LIMIT 1", (roster_id,)
     )
 
 
-async def create_group(db: Database, roster_id: int, name: str) -> int:
+async def self_group_id(db: Database, roster_id: int) -> int | None:
+    """Where a player's own signup goes without a group: the first group players may pick (None
+    when every group is for managers only, so the signup is shown ungrouped)."""
+    return await db.fetchval(
+        "SELECT id FROM roster_groups WHERE roster_id = ? AND managers_only = 0 "
+        "ORDER BY position, id LIMIT 1",
+        (roster_id,),
+    )
+
+
+async def create_group(db: Database, roster_id: int, name: str, *, managers_only: bool = False) -> int:
     pos = await db.fetchval(
         "SELECT COALESCE(MAX(position), -1) + 1 FROM roster_groups WHERE roster_id = ?", (roster_id,), 0
     )
     return await db.execute(
-        "INSERT INTO roster_groups (roster_id, name, position) VALUES (?, ?, ?)", (roster_id, name, pos)
+        "INSERT INTO roster_groups (roster_id, name, position, managers_only) VALUES (?, ?, ?, ?)",
+        (roster_id, name, pos, int(managers_only)),
     )
 
 
@@ -321,9 +437,23 @@ async def rename_group(db: Database, group_id: int, name: str) -> None:
     await db.execute("UPDATE roster_groups SET name = ? WHERE id = ?", (name, group_id))
 
 
+async def set_group_managers_only(db: Database, group_id: int, managers_only: bool) -> None:
+    await db.execute(
+        "UPDATE roster_groups SET managers_only = ? WHERE id = ?", (int(managers_only), group_id)
+    )
+
+
 async def delete_group(db: Database, group_id: int) -> None:
     """Members of a deleted group fall back to no group (shown as ungrouped)."""
     await db.execute("DELETE FROM roster_groups WHERE id = ?", (group_id,))
+
+
+async def group_counts(db: Database, roster_id: int) -> dict[int | None, int]:
+    rows = await db.fetchall(
+        "SELECT group_id, COUNT(*) AS n FROM roster_members WHERE roster_id = ? GROUP BY group_id",
+        (roster_id,),
+    )
+    return {r["group_id"]: r["n"] for r in rows}
 
 
 # ------------------------------------------------------------------ members
@@ -339,21 +469,39 @@ async def add_member(
     name: str | None,
     town_hall: int | None,
     heroes_total: int | None,
+    placed_by_manager: bool = False,
 ) -> bool:
-    """Insert or update a signup. Returns True if newly added."""
+    """Sign an account up. Returns True if newly added. Signing up an account that's already on
+    the roster only refreshes its details: its group stays (see ``set_member_group``)."""
     existed = await db.fetchval(
         "SELECT 1 FROM roster_members WHERE roster_id = ? AND player_tag = ?", (roster_id, player_tag)
     )
     await db.execute(
         "INSERT INTO roster_members (roster_id, player_tag, user_id, group_id, name, town_hall, "
-        "heroes_total) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (roster_id, player_tag) DO UPDATE SET "
-        "user_id = COALESCE(excluded.user_id, roster_members.user_id), group_id = excluded.group_id, "
+        "heroes_total, placed_by_manager) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (roster_id, player_tag) DO UPDATE SET "
+        "user_id = COALESCE(excluded.user_id, roster_members.user_id), "
         "name = COALESCE(excluded.name, roster_members.name), "
         "town_hall = COALESCE(excluded.town_hall, roster_members.town_hall), "
         "heroes_total = COALESCE(excluded.heroes_total, roster_members.heroes_total)",
-        (roster_id, player_tag, user_id, group_id, name, town_hall, heroes_total),
+        (roster_id, player_tag, user_id, group_id, name, town_hall, heroes_total, int(placed_by_manager)),
     )
     return not existed
+
+
+async def set_member_group(
+    db: Database, roster_id: int, player_tag: str, group_id: int | None, *, by_manager: bool
+) -> bool:
+    """Put a signup in another group. A manager's choice is remembered so the player can't undo
+    it by signing up again."""
+    return (
+        await db.execute_rowcount(
+            "UPDATE roster_members SET group_id = ?, placed_by_manager = ? "
+            "WHERE roster_id = ? AND player_tag = ?",
+            (group_id, int(by_manager), roster_id, player_tag),
+        )
+        > 0
+    )
 
 
 async def remove_member(db: Database, roster_id: int, player_tag: str) -> bool:
@@ -374,13 +522,16 @@ async def get_member(db: Database, roster_id: int, player_tag: str) -> Row | Non
 async def move_member(
     db: Database, roster_id: int, player_tag: str, *, to_roster_id: int, group_id: int | None
 ) -> bool:
-    """Move a signup to another roster and/or group. Returns False if it isn't on ``roster_id``."""
+    """Move a signup to another roster and/or group (a manager's placement). Returns False if it
+    isn't on ``roster_id``."""
     row = await get_member(db, roster_id, player_tag)
     if row is None:
         return False
+    if to_roster_id == roster_id:
+        return await set_member_group(db, roster_id, player_tag, group_id, by_manager=True)
     async with db.batch():
-        if to_roster_id != roster_id:
-            await remove_member(db, roster_id, player_tag)
+        await remove_member(db, roster_id, player_tag)
+        await remove_member(db, to_roster_id, player_tag)
         await add_member(
             db,
             to_roster_id,
@@ -390,21 +541,30 @@ async def move_member(
             name=row["name"],
             town_hall=row["town_hall"],
             heroes_total=row["heroes_total"],
+            placed_by_manager=True,
         )
     return True
 
 
 async def list_members(db: Database, roster_id: int) -> list[Row]:
-    """Signups joined with live player data (falls back to signup snapshot) and group names."""
+    """Signups joined with live player data (falling back to the signup snapshot), group names
+    and whether each account is in the roster's clan: ``in_clan`` is 1 / 0, or None when it
+    isn't known (the clan or player isn't tracked); ``left_clan`` is 1 when it was seen leaving."""
     return await db.fetchall(
-        "SELECT m.roster_id, m.player_tag, m.group_id, m.signed_up_at, "
+        "SELECT m.roster_id, m.player_tag, m.group_id, m.signed_up_at, m.placed_by_manager, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id, "
         "COALESCE(p.name, m.name) AS name, COALESCE(p.town_hall, m.town_hall) AS town_hall, "
         "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.trophies, p.clan_tag, "
-        "g.name AS group_name, g.position AS group_position "
-        "FROM roster_members m LEFT JOIN players p ON p.player_tag = m.player_tag "
+        "g.name AS group_name, g.position AS group_position, g.managers_only, "
+        "CASE WHEN c.clan_tag IS NULL OR p.player_tag IS NULL THEN NULL "
+        "     WHEN p.clan_tag = r.clan_tag THEN 1 ELSE 0 END AS in_clan, "
+        "EXISTS (SELECT 1 FROM clan_membership_events e WHERE e.player_tag = m.player_tag "
+        "        AND e.clan_tag = r.clan_tag AND e.kind = 'leave') AS left_clan "
+        "FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
+        "LEFT JOIN players p ON p.player_tag = m.player_tag "
         "LEFT JOIN player_links l ON l.player_tag = m.player_tag "
-        "LEFT JOIN roster_groups g ON g.id = m.group_id WHERE m.roster_id = ?",
+        "LEFT JOIN roster_groups g ON g.id = m.group_id "
+        "LEFT JOIN clans c ON c.clan_tag = r.clan_tag WHERE m.roster_id = ?",
         (roster_id,),
     )
 
@@ -414,8 +574,13 @@ async def clear_members(db: Database, roster_id: int) -> int:
 
 
 async def count_user_accounts(db: Database, roster_id: int, user_id: int) -> int:
+    """The user's accounts on the roster that count toward the per-player limit (not the "Not
+    participating" ones)."""
     return await db.fetchval(
-        "SELECT COUNT(*) FROM roster_members WHERE roster_id = ? AND user_id = ?", (roster_id, user_id), 0
+        "SELECT COUNT(*) FROM roster_members m LEFT JOIN player_links l ON l.player_tag = m.player_tag "
+        f"WHERE m.roster_id = ? AND COALESCE(m.user_id, l.discord_user_id) = ? AND {PARTICIPATING_SQL}",
+        (roster_id, user_id),
+        0,
     )
 
 
@@ -423,19 +588,61 @@ async def user_has_accounts(db: Database, roster_id: int, user_id: int) -> bool:
     return await count_user_accounts(db, roster_id, user_id) > 0
 
 
+async def user_keeps_role(db: Database, guild_id: int, role_id: int, user_id: int) -> bool:
+    """The user still has an account taking part (not "Not participating") on some roster of the
+    server that gives ``role_id`` (two rosters can share a role)."""
+    return bool(
+        await db.fetchval(
+            "SELECT 1 FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
+            "LEFT JOIN player_links l ON l.player_tag = m.player_tag "
+            "WHERE r.guild_id = ? AND r.role_id = ? AND COALESCE(m.user_id, l.discord_user_id) = ? "
+            f"AND {PARTICIPATING_SQL} LIMIT 1",
+            (guild_id, role_id, user_id),
+        )
+    )
+
+
+async def user_accounts(db: Database, user_id: int) -> list[Row]:
+    """A user's linked accounts (default first) with the cached player data a signup checks:
+    Town Hall, combined hero levels, trophies and clan."""
+    return await db.fetchall(
+        "SELECT l.player_tag, l.is_default, p.name, p.town_hall, p.heroes_total, p.trophies, p.clan_tag "
+        "FROM player_links l LEFT JOIN players p ON p.player_tag = l.player_tag "
+        "WHERE l.discord_user_id = ? ORDER BY l.is_default DESC, l.linked_at",
+        (user_id,),
+    )
+
+
 async def other_roster_in_category(
-    db: Database, guild_id: int, category: str, player_tag: str, exclude_roster_id: int
+    db: Database,
+    guild_id: int,
+    category: str,
+    player_tag: str,
+    exclude_roster_id: int,
+    also_exclude: int | None = None,
 ) -> Row | None:
-    """Another roster of the same category this player is already on (for the multi-signup rule)."""
+    """Another roster of the same category this player is already on (for the multi-signup rule).
+    ``also_exclude``: a roster the player is leaving (a move)."""
     return await db.fetchone(
         "SELECT r.* FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
-        "WHERE r.guild_id = ? AND r.category = ? AND m.player_tag = ? AND r.id != ? LIMIT 1",
-        (guild_id, category, player_tag, exclude_roster_id),
+        "WHERE r.guild_id = ? AND r.category = ? AND m.player_tag = ? AND r.id != ? AND r.id != ? LIMIT 1",
+        (guild_id, category, player_tag, exclude_roster_id, also_exclude or exclude_roster_id),
     )
 
 
 async def member_count(db: Database, roster_id: int) -> int:
+    """Every signup on the roster, "Not participating" ones included."""
     return await db.fetchval("SELECT COUNT(*) FROM roster_members WHERE roster_id = ?", (roster_id,), 0)
+
+
+async def signed_up_count(db: Database, roster_id: int) -> int:
+    """The signups that take a slot (``max_members``, "N signed up"): not the "Not
+    participating" ones."""
+    return await db.fetchval(
+        f"SELECT COUNT(*) FROM roster_members m WHERE m.roster_id = ? AND {PARTICIPATING_SQL}",
+        (roster_id,),
+        0,
+    )
 
 
 # ------------------------------------------------------------------ suggestions
@@ -467,7 +674,7 @@ async def tags_on_other_rosters(
     """player_tag -> roster name for signups on other rosters of the same category."""
     rows = await db.fetchall(
         "SELECT m.player_tag, r.name FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
-        "WHERE r.guild_id = ? AND r.category = ? AND r.id != ? ORDER BY r.created_at",
+        "WHERE r.guild_id = ? AND r.category = ? AND r.id != ? ORDER BY r.created_at, r.id",
         (guild_id, category, exclude_roster_id),
     )
     out: dict[str, str] = {}
@@ -476,43 +683,48 @@ async def tags_on_other_rosters(
     return out
 
 
-async def suggestion_groups(db: Database, roster_id: int) -> tuple[int, int]:
-    """(confirmed, substitute) group ids: the groups with those names, else the first and second
-    groups by position; creates whichever is missing."""
+async def suggestion_groups(db: Database, roster_id: int, *, managers_only: bool = False) -> tuple[int, int]:
+    """(confirmed, substitute) group ids: the groups with those names ("Substitutes" counts), else
+    the first and second groups by position; creates whichever is missing (``managers_only``
+    for the new group)."""
     groups = await list_groups(db, roster_id)
     by_name = {g["name"].lower(): g["id"] for g in groups}
     confirmed = by_name.get("confirmed") or (groups[0]["id"] if groups else None)
     if confirmed is None:
-        confirmed = await create_group(db, roster_id, DEFAULT_GROUPS[0])
-    sub = by_name.get("substitute")
+        confirmed = await create_group(db, roster_id, "Confirmed", managers_only=managers_only)
+    sub = next((by_name[n] for n in SUBSTITUTE_NAMES if n in by_name), None)
     if sub is None:
         rest = [g["id"] for g in groups if g["id"] != confirmed]
-        sub = rest[0] if rest else await create_group(db, roster_id, DEFAULT_GROUPS[1])
+        sub = (
+            rest[0] if rest else await create_group(db, roster_id, "Substitute", managers_only=managers_only)
+        )
     return confirmed, sub
 
 
 # ------------------------------------------------------------------ auto-ping
+
+_KEEP: Any = object()
 
 
 async def set_autoping(
     db: Database,
     roster_id: int,
     *,
-    start_hours: float | None,
-    end_hours: float | None,
-    message: str | None,
-    channel_id: int | None,
+    start_hours: float | None = _KEEP,
+    end_hours: float | None = _KEEP,
+    message: str | None = _KEEP,
+    channel_id: int | None = _KEEP,
 ) -> None:
-    """Configure (or with all None, turn off) the auto-ping. Sent markers are kept, so turning it
-    off and on again inside a window that already pinged doesn't ping twice."""
-    await update_roster(
-        db,
-        roster_id,
-        autoping_start_hours=start_hours,
-        autoping_end_hours=end_hours,
-        autoping_message=message,
-        autoping_channel_id=channel_id,
-    )
+    """Configure the auto-ping; only the settings passed change (None turns one off). Sent
+    markers are kept, so turning it off and on again inside a window that already pinged
+    doesn't ping twice."""
+    fields = {
+        "autoping_start_hours": start_hours,
+        "autoping_end_hours": end_hours,
+        "autoping_message": message,
+        "autoping_channel_id": channel_id,
+    }
+    await update_roster(db, roster_id, **{k: v for k, v in fields.items() if v is not _KEEP})
 
 
 async def autoping_rosters(db: Database) -> list[Row]:

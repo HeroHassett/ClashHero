@@ -1,42 +1,72 @@
-"""Roster actions shared by slash commands, the persistent roster buttons and the auto-ping loop.
+"""Roster actions shared by slash commands, the persistent roster buttons and the 5-minute loop.
 
-Signup / opt-out / refresh live here so the Signup button, ``/roster manage add`` and applying a
-``/roster suggest`` lineup apply the same rules (closed lock, capacity, eligibility, linking,
-per-user and per-category limits) with the same role and log side effects.
+Signup / opt-out / move / refresh live here so the Signup button, ``/roster manage add`` and
+applying a ``/roster suggest`` lineup apply the same rules (closed lock and deadline, capacity,
+eligibility, linking, per-user and per-category limits, manager-only groups) with the same role
+and log side effects. Changes to a server's rosters run one at a time (``guild_lock``), so two
+people pressing Sign up together can't push a roster past its size or its per-player limit.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
-from collections.abc import Iterable, Sequence
+import re
+import weakref
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 import coc
 import discord
+from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import send_error
+from clashhero.cogs._accounts_ui import account_options
+from clashhero.cogs._base import ExpiringView, UpdatedReply, send_error
 from clashhero.cogs._log_embeds import arrow, clan_author
+from clashhero.cogs.info import war_league_icon
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import rosters as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_server_log, send_to_channel
 from clashhero.services.snapshots import home_units
 from clashhero.utils.checks import has_permission
-from clashhero.utils.fmt import chunk_lines, display_width, make_embed, pad, ts
+from clashhero.utils.fmt import (
+    MISSING,
+    cell_text,
+    chunk_lines,
+    clan_link,
+    clip,
+    display_width,
+    guild_color,
+    pad,
+    ts,
+)
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, ok_embed
 
 log = logging.getLogger(__name__)
 
 FIELD_LIMIT = 1024
-# Discord allows 6000 characters over a whole embed; a roster post with icons that would go over
-# falls back to plain text (app emoji markup is ~30 characters each).
+DESCRIPTION_LIMIT = 4096
+MAX_FIELDS = 25
+# Discord allows 6000 characters over a whole embed (app emoji markup is ~30 characters each).
 EMBED_LIMIT = 5900
+NAME_WIDTH = 20  # columns of a player name in a roster row (game names are at most 15 characters)
 
 CATEGORY_LABELS = {"cwl": "CWL", "war": "War", "esports": "E-Sports", "trophy": "Trophy"}
 CATEGORY_ICONS = {"cwl": "cwl", "war": "war", "trophy": "trophy", "esports": "🎮"}  # ICONS keys or emoji
+# Persistent button icons: (app emoji, Unicode fallback until it's uploaded).
+BUTTON_EMOJIS = {"signup": ("ui_arrow_up", "➕"), "optout": ("ui_arrow_down", "➖"), "refresh": ("", "🔄")}
+
+_BIDI = re.compile("[؜‎‏‪-‮⁦-⁩]")
+
+
+class RosterError(app_commands.AppCommandError):
+    """A roster action that can't go ahead; the message is shown to the user."""
 
 
 def category_label(category: str) -> str:
@@ -45,21 +75,29 @@ def category_label(category: str) -> str:
     return f"{ICONS.get(key, key)} {CATEGORY_LABELS.get(category, category.title())}".strip()
 
 
-def icon_stat(icon: str, value: object, fallback: str) -> str:
-    """``{icon}**16**``, or ``TH **16**`` when the icon isn't uploaded."""
-    return f"{icon}**{value}**" if icon else f"{fallback} **{value}**"
-
-
 def th_range(low: int | None, high: int | None) -> str:
-    """A Town Hall requirement with the Town Hall icons: ``<th14>**14+**``, ``TH **14–16**``."""
+    """A Town Hall requirement with the Town Hall icons: ``Min <th14>**14**``,
+    ``<th14>**14**–<th16>**16**``, or ``Min **TH14**`` until the icons are uploaded."""
     lo_icon, hi_icon = EMOJIS.town_hall(low), EMOJIS.town_hall(high)
     if low and high:
         if lo_icon and hi_icon:
-            return f"{lo_icon}**{low}** – {hi_icon}**{high}**"
-        return f"TH **{low}–{high}**"
+            return f"{lo_icon}**{low}**–{hi_icon}**{high}**"
+        return f"**TH{low}–{high}**"
     if low:
-        return icon_stat(lo_icon, f"{low}+", "TH")
-    return f"up to {icon_stat(hi_icon, high, 'TH')}" if high else ""
+        return f"Min {lo_icon}**{low}**" if lo_icon else f"Min **TH{low}**"
+    if high:
+        return f"Max {hi_icon}**{high}**" if hi_icon else f"Max **TH{high}**"
+    return ""
+
+
+def safe_name(name: str | None, fallback: str = MISSING) -> str:
+    """A player or group name without direction controls (they reverse the rest of the line)."""
+    return _BIDI.sub("", name or "").strip() or fallback
+
+
+def md_name(name: str | None, fallback: str = MISSING) -> str:
+    """``safe_name`` escaped for Markdown, so ``*``, ``_`` or ``|`` in a name can't restyle the line."""
+    return escape_markdown(safe_name(name, fallback))
 
 
 def clip_lines(lines: Sequence[str], limit: int = FIELD_LIMIT) -> str:
@@ -79,12 +117,13 @@ def clip_lines(lines: Sequence[str], limit: int = FIELD_LIMIT) -> str:
     return "\n".join(out)
 
 
-def names_text(names: Sequence[str], limit: int = 1500) -> str:
-    """Bold, comma-separated names, cut short with "… N more" past ``limit`` characters."""
+def names_text(names: Sequence[str], limit: int = 1500, *, bold: bool = True) -> str:
+    """Comma-separated names (bold and Markdown-escaped), cut short with "… N more" past
+    ``limit`` characters. ``bold=False`` joins items that are already formatted."""
     out: list[str] = []
     used = 0
     for i, name in enumerate(names):
-        item = f"**{name}**"
+        item = f"**{md_name(name)}**" if bold else name
         if out and used + len(item) + 2 > limit:
             out.append(f"… {len(names) - i} more")
             break
@@ -93,30 +132,52 @@ def names_text(names: Sequence[str], limit: int = 1500) -> str:
     return ", ".join(out)
 
 
+def _val(row: Mapping[str, Any], key: str) -> Any:
+    return row[key] if key in row.keys() else None
+
+
 @dataclass
 class SignupResult:
-    added: list[str] = field(default_factory=list)
-    updated: list[str] = field(default_factory=list)
+    added: list[str] = field(default_factory=list)  # names (raw: escaped when shown)
+    moved: list[tuple[str, str]] = field(default_factory=list)  # (name, new group)
+    unchanged: list[tuple[str, str | None]] = field(default_factory=list)  # (name, current group)
     errors: list[str] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.added or self.moved)
+
+    def _moved_lines(self) -> list[str]:
+        by_group: dict[str, list[str]] = {}
+        for name, group in self.moved:
+            by_group.setdefault(group, []).append(name)
+        return [f"Moved {names_text(names)} to **{md_name(g)}**." for g, names in by_group.items()]
+
+    def _unchanged_text(self) -> str:
+        items = [f"**{md_name(n)}**" + (f" ({md_name(g)})" if g else "") for n, g in self.unchanged]
+        return f"Already signed up: {names_text(items, bold=False)}."
 
     def summary(self) -> str:
         lines = []
         if self.added:
-            lines.append("Signed up: " + ", ".join(self.added))
-        if self.updated:
-            lines.append("Updated group: " + ", ".join(self.updated))
+            lines.append("Signed up: " + ", ".join(md_name(n) for n in self.added))
+        lines += self._moved_lines()
+        if self.unchanged:
+            lines.append(self._unchanged_text())
         lines += [f"❌ {e}" for e in self.errors]
         return "\n".join(lines) or "Nothing changed."
 
     def embed(self) -> discord.Embed:
-        """Green with what changed (and a "Skipped" field for errors), or red when nothing did."""
-        if self.added or self.updated:
-            parts = []
-            if self.added:
-                parts.append(f"Signed up {names_text(self.added)}.")
-            if self.updated:
-                parts.append(f"Updated the group for {names_text(self.updated)}.")
-            e = ok_embed("\n".join(parts))
+        """Green with what changed or was already done (and a "Skipped" field for errors), or
+        red when nothing was."""
+        parts = []
+        if self.added:
+            parts.append(f"Signed up {names_text(self.added)}.")
+        parts += self._moved_lines()
+        if self.unchanged:
+            parts.append(self._unchanged_text())
+        if parts:
+            e = ok_embed(clip_lines(parts, 3900))
             if self.errors:
                 e.add_field(
                     name=f"Skipped ({len(self.errors)})",
@@ -133,18 +194,85 @@ class SignupResult:
         return e
 
 
+@dataclass
+class MoveResult:
+    moved: list[str] = field(default_factory=list)
+    unchanged: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
 def removed_embed(removed: Sequence[str], roster_name: str) -> discord.Embed:
     """Result of an opt-out / removal."""
     if not removed:
-        return fail_embed(f"None of those were on **{roster_name}**.")
-    return ok_embed(f"Removed {names_text(removed)} from **{roster_name}**.")
+        return fail_embed(f"None of those were on **{md_name(roster_name)}**.")
+    return ok_embed(f"Removed {names_text(removed)} from **{md_name(roster_name)}**.")
+
+
+def move_embed(res: MoveResult, roster_name: str, group: str | None) -> discord.Embed:
+    """Result of /roster manage move: green if anyone moved, with a "Not moved" field."""
+    where = f"**{md_name(roster_name)}**" + (f" · **{md_name(group)}**" if group else "")
+    lines = []
+    if res.moved:
+        lines.append(f"Moved {names_text(res.moved)} to {where}.")
+    if res.unchanged:
+        lines.append(f"Already there: {names_text(res.unchanged)}.")
+    e = ok_embed("\n".join(lines)) if lines else fail_embed(f"Nobody was moved to {where}.")
+    if res.errors:
+        e.add_field(name=f"Not moved ({len(res.errors)})", value=clip_lines(res.errors), inline=False)
+    return e
 
 
 def apply_embed(roster_name: str, summary: str) -> discord.Embed:
     """Result of applying a suggested lineup (``summary`` from ``apply_suggestion``)."""
-    e = ok_embed(f"Lineup applied to **{roster_name}**.")
-    e.description += "\n\n" + summary[:3800]
+    e = ok_embed(f"Lineup applied to **{md_name(roster_name)}**.")
+    e.description += "\n\n" + clip_lines(summary.split("\n"), 3800)
     return e
+
+
+def closed_text(roster: Mapping[str, Any], now: datetime) -> str:
+    """Why players can't sign up or opt out themselves right now."""
+    name = md_name(roster["name"])
+    if repo.deadline_passed(roster, now) and not roster["closed"]:
+        return f"Signups for **{name}** closed {ts(roster['end_time'], 'R')}. Ask a roster manager."
+    return f"**{name}** is closed: signups are locked. Ask a roster manager."
+
+
+# ------------------------------------------------------------------ locks and post state
+
+
+class _LoopState:
+    def __init__(self) -> None:
+        self.locks: dict[str, asyncio.Lock] = {}
+        self.signatures: dict[int, str] = {}  # roster id -> what its post shows (see refresh_post)
+
+
+_STATES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopState] = weakref.WeakKeyDictionary()
+
+
+def _state() -> _LoopState:
+    loop = asyncio.get_running_loop()
+    state = _STATES.get(loop)
+    if state is None:
+        state = _STATES[loop] = _LoopState()
+    return state
+
+
+def _lock(key: str) -> asyncio.Lock:
+    locks = _state().locks
+    lock = locks.get(key)
+    if lock is None:
+        lock = locks[key] = asyncio.Lock()
+    return lock
+
+
+def guild_lock(guild_id: int) -> asyncio.Lock:
+    """Held while a server's roster signups change (checks and writes together)."""
+    return _lock(f"guild:{guild_id}")
+
+
+def post_lock(roster_id: int) -> asyncio.Lock:
+    """Held while a roster's post is re-rendered, so two refreshes can't race."""
+    return _lock(f"post:{roster_id}")
 
 
 # ------------------------------------------------------------------ player info
@@ -169,6 +297,25 @@ async def player_info(bot, tag: str) -> dict[str, Any] | None:
 # ------------------------------------------------------------------ actions
 
 
+@dataclass
+class RoleChanges:
+    """Roster role updates to make once signups are written: ``give`` to users with an account
+    taking part; ``check`` users whose account just went to "Not participating" (they lose the
+    role unless another account keeps it, see ``_drop_roles``)."""
+
+    give: set[int] = field(default_factory=set)
+    check: set[int] = field(default_factory=set)
+
+    def update(self, other: RoleChanges) -> None:
+        self.give |= other.give
+        self.check |= other.check
+
+
+def sitting_out_ids(groups: Iterable[Mapping[str, Any]]) -> set[int]:
+    """Ids of the "Not participating" groups (see ``repo.NOT_PARTICIPATING``)."""
+    return {g["id"] for g in groups if repo.is_not_participating(g["name"])}
+
+
 async def signup(
     bot,
     guild: discord.Guild,
@@ -178,93 +325,428 @@ async def signup(
     actor: discord.abc.User,
     group_id: int | None = None,
     as_manager: bool = False,
+    placed_by_manager: bool | None = None,
+    now: datetime | None = None,
 ) -> SignupResult:
-    """Sign accounts up. Self-signups need the accounts to be linked to ``actor``; manager
-    adds bypass the closed lock and per-user limit but still respect eligibility."""
+    """Sign accounts up. Self-signups need the accounts to be linked to ``actor``, an open
+    roster before its deadline, and a group players may pick; manager adds bypass the lock and
+    per-user limit but still respect eligibility. Signing up an account that's already on the
+    roster never moves it unless a group is chosen, and never undoes a manager's placement.
+    ``placed_by_manager`` (default: ``as_manager``) locks the placement so the player can't
+    change it; an import passes False to leave players free to pick their group.
+    "Not participating" signups take no slot and don't get the roster role."""
     db = bot.db
-    res = SignupResult()
-    if roster["closed"] and not as_manager:
-        res.errors.append("This roster is closed.")
-        return res
-    if group_id is None:
-        group_id = await repo.default_group_id(db, roster["id"])
+    now = now or datetime.now(UTC)
+    tags = list(dict.fromkeys(tags))
     links = await db.links_for_tags(tags)
+    infos = {  # before taking the lock: this may ask the API
+        t: await player_info(bot, t) for t in tags if as_manager or links.get(t) == actor.id
+    }
+    async with guild_lock(roster["guild_id"]):
+        roster_now = await repo.get_roster(db, roster["id"])
+        res, roles = await _signup_locked(
+            db,
+            roster_now,
+            tags,
+            infos,
+            actor=actor,
+            group_id=group_id,
+            as_manager=as_manager,
+            placed_by_manager=as_manager if placed_by_manager is None else placed_by_manager,
+            now=now,
+        )
+    if roster_now is not None:
+        await _after_signup(bot, guild, roster_now, res, roles, actor)
+    return res
+
+
+async def _signup_locked(
+    db,
+    roster,
+    tags: Sequence[str],
+    infos: Mapping[str, dict | None],
+    *,
+    actor,
+    group_id: int | None,
+    as_manager: bool,
+    placed_by_manager: bool,
+    now: datetime,
+) -> tuple[SignupResult, RoleChanges]:
+    res = SignupResult()
+    roles = RoleChanges()
+    if roster is None:
+        res.errors.append("This roster no longer exists.")
+        return res, roles
+    if not as_manager and not repo.signups_open(roster, now):
+        res.errors.append(closed_text(roster, now))
+        return res, roles
+    groups = {g["id"]: g for g in await repo.list_groups(db, roster["id"])}
+    chosen = group_id is not None
+    if chosen:
+        group = groups.get(group_id)
+        if group is None:
+            res.errors.append("That group no longer exists. Pick another one.")
+            return res, roles
+        if not as_manager and not roster["allow_group_selection"]:
+            res.errors.append("This roster doesn't let players pick a group.")
+            return res, roles
+        if not as_manager and group["managers_only"]:
+            res.errors.append(f"Only roster managers can put players in **{md_name(group['name'])}**.")
+            return res, roles
+        target = group_id
+    elif as_manager:
+        target = await repo.default_group_id(db, roster["id"])
+    else:
+        target = await repo.self_group_id(db, roster["id"])
+    out = sitting_out_ids(groups.values())
+    target_out = target in out
+    links = await db.links_for_tags(tags)
+    count = await repo.signed_up_count(db, roster["id"])
+    limit = roster["max_accounts_per_user"]
+
+    async def over_limit(owner: int | None) -> bool:
+        return bool(
+            limit
+            and owner is not None
+            and not as_manager
+            and await repo.count_user_accounts(db, roster["id"], owner) >= limit
+        )
+
     for tag in tags:
-        existing = await repo.get_member(db, roster["id"], tag)
-        if existing is None and await repo.member_count(db, roster["id"]) >= roster["max_members"]:
-            res.errors.append(f"`{tag}`: roster is full ({roster['max_members']}).")
-            continue
         owner = links.get(tag)
         if not as_manager and owner != actor.id:
             res.errors.append(f"`{tag}` isn't linked to you. Use `/link create` first.")
             continue
-        if owner is None and not roster["allow_unlinked"]:
-            res.errors.append(f"`{tag}` isn't linked to a Discord user (roster requires linked accounts).")
+        existing = await repo.get_member(db, roster["id"], tag)
+        info = infos.get(tag)
+        name = safe_name((info or {}).get("name") or (existing["name"] if existing else None), tag)
+        if existing is not None:
+            current = groups.get(existing["group_id"])
+            was_out = existing["group_id"] in out
+            if not chosen or existing["group_id"] == target:
+                res.unchanged.append((name, current["name"] if current else None))
+                if owner is not None and not was_out:
+                    roles.give.add(owner)
+                continue
+            if not as_manager and existing["placed_by_manager"]:
+                where = f"**{md_name(current['name'])}**" if current else "its place"
+                res.errors.append(
+                    f"{md_name(name)} was put in {where} by a roster manager; ask one to move it."
+                )
+                continue
+            if was_out and not target_out:  # back in: it takes a slot again
+                if count >= roster["max_members"]:
+                    res.errors.append(f"{md_name(name)}: the roster is full ({roster['max_members']}).")
+                    continue
+                if await over_limit(owner):
+                    res.errors.append(f"{md_name(name)}: you can sign up at most {limit} account(s).")
+                    continue
+            await repo.set_member_group(db, roster["id"], tag, target, by_manager=placed_by_manager)
+            res.moved.append((name, groups[target]["name"]))
+            count += int(was_out and not target_out) - int(target_out and not was_out)
+            if owner is not None:
+                (roles.check if target_out else roles.give).add(owner)
             continue
-        info = await player_info(bot, tag)
+        if not target_out and count >= roster["max_members"]:
+            res.errors.append(f"`{tag}`: the roster is full ({roster['max_members']}).")
+            continue
+        if owner is None and not roster["allow_unlinked"]:
+            res.errors.append(f"`{tag}` isn't linked to a Discord user (this roster needs linked accounts).")
+            continue
         if info is None:
             res.errors.append(f"`{tag}`: player not found.")
             continue
         reason = repo.check_eligibility(roster, info["town_hall"], info["heroes_total"])
         if reason:
-            res.errors.append(f"{info['name']} `{tag}`: {reason}.")
+            res.errors.append(f"{md_name(name)} `{tag}`: {reason}.")
             continue
         if not roster["allow_multi_signup"]:
             other = await repo.other_roster_in_category(
                 db, roster["guild_id"], roster["category"], tag, roster["id"]
             )
             if other is not None:
-                res.errors.append(f"{info['name']} is already on **{other['name']}** ({roster['category']}).")
+                res.errors.append(
+                    f"{md_name(name)} is already on **{md_name(other['name'])}** "
+                    f"({CATEGORY_LABELS.get(roster['category'], roster['category'])})."
+                )
                 continue
-        if (
-            existing is None
-            and owner is not None
-            and roster["max_accounts_per_user"]
-            and not as_manager
-            and await repo.count_user_accounts(db, roster["id"], owner) >= roster["max_accounts_per_user"]
-        ):
-            res.errors.append(f"You can sign up at most {roster['max_accounts_per_user']} account(s).")
+        if not target_out and await over_limit(owner):
+            res.errors.append(f"{md_name(name)}: you can sign up at most {limit} account(s).")
             continue
-        added = await repo.add_member(
+        await repo.add_member(
             db,
             roster["id"],
             tag,
             user_id=owner,
-            group_id=group_id,
+            group_id=target,
             name=info["name"],
             town_hall=info["town_hall"],
             heroes_total=info["heroes_total"],
+            placed_by_manager=placed_by_manager,
         )
-        (res.added if added else res.updated).append(info["name"])
-        if owner is not None and roster["role_id"]:
-            await _set_role(guild, owner, roster["role_id"], add=True)
-    if res.added or res.updated:
-        await _log_change(
-            bot, guild, roster, actor, "joined" if res.added else "moved", res.added + res.updated
-        )
+        if not target_out:
+            count += 1
+        res.added.append(name)
+        if owner is not None and not target_out:
+            roles.give.add(owner)
+    return res, roles
+
+
+async def _after_signup(bot, guild, roster, res: SignupResult, roles: RoleChanges, actor) -> None:
+    if roster["role_id"]:
+        for uid in roles.give:
+            await _set_role(guild, uid, roster["role_id"], add=True)
+        await _drop_roles(bot, guild, roster, roles.check)
+    if res.added:
+        await _log_change(bot, guild, roster, actor, "joined", res.added)
+    by_group: dict[str, list[str]] = {}
+    for name, group in res.moved:
+        by_group.setdefault(group, []).append(name)
+    for group, names in by_group.items():
+        await _log_change(bot, guild, roster, actor, f"moved to {group}", names)
+    if res.changed:
         await refresh_post(bot, roster["id"])
-    return res
 
 
 async def opt_out(
-    bot, guild: discord.Guild, roster, tags: Sequence[str], *, actor: discord.abc.User
+    bot,
+    guild: discord.Guild,
+    roster,
+    tags: Sequence[str],
+    *,
+    actor: discord.abc.User,
+    as_manager: bool = True,
+    now: datetime | None = None,
 ) -> list[str]:
-    """Remove accounts; drops the roster role from users with no accounts left. Returns names removed."""
+    """Remove accounts (players themselves only while the roster is open); drops the roster role
+    from users with no accounts left on a roster giving it. Returns the names removed."""
     db = bot.db
-    removed = []
-    for tag in tags:
-        row = await repo.get_member(db, roster["id"], tag)
-        if row is None:
-            continue
-        await repo.remove_member(db, roster["id"], tag)
-        removed.append(row["name"] or tag)
-        uid = row["user_id"]
-        if uid and roster["role_id"] and not await repo.user_has_accounts(db, roster["id"], uid):
-            await _set_role(guild, uid, roster["role_id"], add=False)
+    now = now or datetime.now(UTC)
+    removed: list[str] = []
+    users: set[int] = set()
+    async with guild_lock(roster["guild_id"]):
+        current = await repo.get_roster(db, roster["id"])
+        if current is None:
+            raise RosterError("This roster no longer exists.")
+        if not as_manager and not repo.signups_open(current, now):
+            raise RosterError(closed_text(current, now))
+        members = {m["player_tag"]: m for m in await repo.list_members(db, current["id"])}
+        for tag in dict.fromkeys(tags):
+            m = members.get(tag)
+            if m is None or not await repo.remove_member(db, current["id"], tag):
+                continue
+            removed.append(safe_name(m["name"], tag))
+            if m["user_id"]:
+                users.add(m["user_id"])
     if removed:
-        await _log_change(bot, guild, roster, actor, "left", removed)
-        await refresh_post(bot, roster["id"])
+        await _drop_roles(bot, guild, current, users)
+        await _log_change(bot, guild, current, actor, "left", removed)
+        await refresh_post(bot, current["id"])
     return removed
+
+
+async def move_members(
+    bot,
+    guild: discord.Guild,
+    src,
+    dst,
+    tags: Sequence[str],
+    *,
+    actor: discord.abc.User,
+    group_id: int | None,
+) -> MoveResult:
+    """A roster manager moves signups to another group and/or roster. Moving to another roster
+    applies that roster's rules (size, Town Hall / heroes, linking, one roster per category) and
+    swaps the roster roles; moving into or out of "Not participating" frees or takes a slot and
+    takes the roster role back or gives it."""
+    db = bot.db
+    res = MoveResult()
+    left_src: set[int] = set()
+    roles = RoleChanges()
+    async with guild_lock(src["guild_id"]):
+        src_now, dst_now = await repo.get_roster(db, src["id"]), await repo.get_roster(db, dst["id"])
+        if src_now is None or dst_now is None:
+            raise RosterError("That roster no longer exists.")
+        groups = {g["id"]: g for g in await repo.list_groups(db, dst_now["id"])}
+        if group_id is not None and group_id not in groups:
+            raise RosterError("That group no longer exists.")
+        target = group_id if group_id is not None else await repo.default_group_id(db, dst_now["id"])
+        target_out = target in sitting_out_ids(groups.values())
+        same = src_now["id"] == dst_now["id"]
+        members = {m["player_tag"]: m for m in await repo.list_members(db, src_now["id"])}
+        count = await repo.signed_up_count(db, dst_now["id"])
+        for tag in dict.fromkeys(tags):
+            m = members.get(tag)
+            if m is None:
+                res.errors.append(f"`{tag}` isn't on **{md_name(src_now['name'])}**.")
+                continue
+            name = safe_name(m["name"], tag)
+            was_out = not repo.participates(m)
+            if same:
+                if m["group_id"] == target:
+                    res.unchanged.append(name)
+                    continue
+                if was_out and not target_out and count >= dst_now["max_members"]:
+                    res.errors.append(
+                        f"{md_name(name)} `{tag}`: {safe_name(dst_now['name'])} is full "
+                        f"({dst_now['max_members']})."
+                    )
+                    continue
+                await repo.set_member_group(db, src_now["id"], tag, target, by_manager=True)
+                count += int(was_out and not target_out) - int(target_out and not was_out)
+            else:
+                reason = await _move_blocker(db, src_now, dst_now, m, count, takes_slot=not target_out)
+                if reason:
+                    res.errors.append(f"{md_name(name)} `{tag}`: {reason}.")
+                    continue
+                await repo.move_member(db, src_now["id"], tag, to_roster_id=dst_now["id"], group_id=target)
+                if not target_out:
+                    count += 1
+                if m["user_id"]:
+                    left_src.add(m["user_id"])
+            res.moved.append(name)
+            if m["user_id"]:
+                (roles.check if target_out else roles.give).add(m["user_id"])
+    if res.moved:
+        if not same:
+            await _drop_roles(bot, guild, src_now, left_src)
+        if dst_now["role_id"]:
+            for uid in roles.give:
+                await _set_role(guild, uid, dst_now["role_id"], add=True)
+            await _drop_roles(bot, guild, dst_now, roles.check)
+        group = groups.get(target)
+        verb = f"moved to {group['name']}" if group else "moved"
+        if not same:
+            verb += f" from {src_now['name']}"
+        await _log_change(bot, guild, dst_now, actor, verb, res.moved)
+        for rid in dict.fromkeys((src_now["id"], dst_now["id"])):
+            await refresh_post(bot, rid)
+    return res
+
+
+async def _move_blocker(db, src, dst, member, count: int, *, takes_slot: bool = True) -> str | None:
+    """Why a signup can't move from ``src`` to ``dst`` (a roster manager's move), or None.
+    ``count``: the destination's signups taking a slot; ``takes_slot``: the move needs one (not
+    into "Not participating")."""
+    if await repo.get_member(db, dst["id"], member["player_tag"]) is not None:
+        return f"already on {safe_name(dst['name'])}"
+    if takes_slot and count >= dst["max_members"]:
+        return f"{safe_name(dst['name'])} is full ({dst['max_members']})"
+    if not member["user_id"] and not dst["allow_unlinked"]:
+        return "not linked to a Discord user"
+    reason = repo.check_eligibility(dst, member["town_hall"], member["heroes_total"])
+    if reason:
+        return reason
+    if not dst["allow_multi_signup"]:
+        other = await repo.other_roster_in_category(
+            db, dst["guild_id"], dst["category"], member["player_tag"], dst["id"], src["id"]
+        )
+        if other is not None:
+            return f"already on {safe_name(other['name'])}"
+    return None
+
+
+async def apply_suggestion(
+    bot,
+    guild: discord.Guild,
+    roster,
+    confirmed: Sequence[str],
+    substitutes: Sequence[str],
+    *,
+    actor: discord.abc.User,
+    now: datetime | None = None,
+) -> str:
+    """Make the Confirmed group exactly ``confirmed`` and put ``substitutes`` in Substitute(s), as
+    a roster manager's placement (rules, roles and logs apply). Other signups in Confirmed move
+    to Substitute; nobody is removed. Returns a summary."""
+    db = bot.db
+    now = now or datetime.now(UTC)
+    on_roster = {m["player_tag"] for m in await repo.list_members(db, roster["id"])}
+    infos = {  # before taking the lock: this may ask the API
+        t: await player_info(bot, t) for t in dict.fromkeys([*confirmed, *substitutes]) if t not in on_roster
+    }
+    lines: list[str] = []
+    results: list[SignupResult] = []
+    demoted: list[str] = []
+    roles = RoleChanges()
+    async with guild_lock(roster["guild_id"]):
+        current_roster = await repo.get_roster(db, roster["id"])
+        if current_roster is None:
+            raise RosterError("This roster no longer exists.")
+        conf_gid, sub_gid = await repo.suggestion_groups(
+            db, roster["id"], managers_only=current_roster["category"] == "cwl"
+        )
+        current = {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])}
+        picked = set(confirmed) | set(substitutes)
+        for tag, m in current.items():
+            if m["group_id"] == conf_gid and tag not in picked:
+                await repo.set_member_group(db, roster["id"], tag, sub_gid, by_manager=True)
+                demoted.append(safe_name(m["name"], tag))
+        for label, tags, gid in (("Confirmed", confirmed, conf_gid), ("Substitute", substitutes, sub_gid)):
+            todo = [t for t in tags if t not in current or current[t]["group_id"] != gid]
+            if not todo:
+                continue
+            res, changes = await _signup_locked(
+                db,
+                current_roster,
+                todo,
+                infos,
+                actor=actor,
+                group_id=gid,
+                as_manager=True,
+                placed_by_manager=True,
+                now=now,
+            )
+            results.append(res)
+            roles.update(changes)
+            lines.append(f"**{label}**\n{res.summary()}")
+    merged = SignupResult(
+        added=[n for r in results for n in r.added], moved=[x for r in results for x in r.moved]
+    )
+    await _after_signup(bot, guild, current_roster, merged, roles, actor)
+    if demoted:
+        await _log_change(bot, guild, current_roster, actor, "moved to Substitute", demoted)
+        await refresh_post(bot, roster["id"])
+        lines.append("**Moved out of Confirmed**: " + ", ".join(md_name(n) for n in demoted))
+    return "\n".join(lines) or "Roster already matches the suggestion."
+
+
+async def delete_roster(
+    bot, guild: discord.Guild, roster_id: int, *, now: datetime | None = None
+) -> str | None:
+    """Delete a roster: its signups go, the roster role is taken back from anyone with no other
+    roster giving it, and the post keeps its final lineup with the buttons removed. Returns the
+    roster's name, or None if it was already gone."""
+    db = bot.db
+    now = now or datetime.now(UTC)
+    async with guild_lock(guild.id):
+        roster = await repo.get_roster(db, roster_id)
+        if roster is None:
+            return None
+        members = await repo.list_members(db, roster_id)
+        final = await roster_embed(bot, roster, now=now, deleted_at=now)
+        await repo.delete_roster(db, roster_id)
+    await _drop_roles(bot, guild, roster, {m["user_id"] for m in members if m["user_id"]})
+    if roster["channel_id"] and roster["message_id"]:
+        async with post_lock(roster_id):
+            channel = bot.get_channel(roster["channel_id"])
+            if channel is not None:
+                try:
+                    await channel.get_partial_message(roster["message_id"]).edit(embed=final, view=None)
+                except discord.HTTPException as e:
+                    log.info("Couldn't update the deleted roster's post: %s", e)
+            _state().signatures.pop(roster_id, None)
+    return roster["name"]
+
+
+async def _drop_roles(bot, guild: discord.Guild, roster, users: Iterable[int]) -> None:
+    """Take the roster role back from users who no longer have an account on a roster giving it."""
+    role_id = roster["role_id"]
+    if not role_id:
+        return
+    for uid in set(users):
+        if not await repo.user_keeps_role(bot.db, roster["guild_id"], role_id, uid):
+            await _set_role(guild, uid, role_id, add=False)
 
 
 async def _set_role(guild: discord.Guild, user_id: int, role_id: int, *, add: bool) -> None:
@@ -301,8 +783,8 @@ def change_embed(
     """A roster change for the server log: the clan (badge) as the author, the roster as the
     title, who signed up (green ▲), left (red ▼) or moved, and who did it."""
     direction, color, wording = CHANGE_STYLES.get(verb, ("", discord.Color.blue(), verb))
-    who = names_text([escape_markdown(n) for n in names])
-    line = " ".join(x for x in (arrow(direction) if direction else "", who, wording) if x)
+    who = names_text(names)
+    line = " ".join(x for x in (arrow(direction) if direction else "", who, escape_markdown(wording)) if x)
     e = discord.Embed(title=roster["name"], description=f"{line}\nby {actor_mention}", color=color)
     clan_author(e, clan_name or roster["clan_tag"], roster["clan_tag"], badge_url)
     footer = f"Roster #{roster['id']}"
@@ -320,7 +802,7 @@ async def _log_change(bot, guild: discord.Guild, roster, actor, verb: str, names
         verb,
         names,
         actor.mention,
-        signed_up=await repo.member_count(bot.db, roster["id"]),
+        signed_up=await repo.signed_up_count(bot.db, roster["id"]),
         clan_name=clan["name"] if clan else None,
         badge_url=clan["badge_url"] if clan else None,
         at=datetime.now(UTC),
@@ -328,47 +810,22 @@ async def _log_change(bot, guild: discord.Guild, roster, actor, verb: str, names
     await send_server_log(bot, guild.id, "roster_change", embed)
 
 
-async def apply_suggestion(
-    bot,
-    guild: discord.Guild,
-    roster,
-    confirmed: Sequence[str],
-    substitutes: Sequence[str],
-    *,
-    actor: discord.abc.User,
-) -> str:
-    """Make the Confirmed group exactly ``confirmed`` and put ``substitutes`` in Substitute, via the
-    normal manager signup (rules, roles and logs apply). Other signups in Confirmed move to
-    Substitute; nobody is removed. Returns a summary."""
-    db = bot.db
-    conf_gid, sub_gid = await repo.suggestion_groups(db, roster["id"])
-    current = {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])}
-    picked = set(confirmed) | set(substitutes)
-    demoted = []
-    for tag, m in current.items():
-        if m["group_id"] == conf_gid and tag not in picked:
-            await repo.move_member(db, roster["id"], tag, to_roster_id=roster["id"], group_id=sub_gid)
-            demoted.append(m["name"] or tag)
-    lines = []
-    for label, tags, gid in (("Confirmed", confirmed, conf_gid), ("Substitute", substitutes, sub_gid)):
-        todo = [t for t in tags if t not in current or current[t]["group_id"] != gid]
-        if not todo:
-            continue
-        res = await signup(bot, guild, roster, todo, actor=actor, group_id=gid, as_manager=True)
-        lines.append(f"**{label}**\n{res.summary()}")
-    if demoted:
-        await _log_change(bot, guild, roster, actor, "moved to Substitute", demoted)
-        await refresh_post(bot, roster["id"])
-        lines.append("**Moved out of Confirmed**: " + ", ".join(demoted))
-    return "\n".join(lines) or "Roster already matches the suggestion."
-
-
-# ------------------------------------------------------------------ auto-ping
+# ------------------------------------------------------------------ pings
 
 
 def ping_chunks(header: str, users: Iterable[int], limit: int = 1900) -> list[str]:
-    """Header followed by user mentions, split into messages under ``limit`` characters."""
-    chunks, cur = [], header + "\n"
+    """Header followed by user mentions, split into messages under ``limit`` characters (a header
+    longer than that is split too)."""
+    chunks: list[str] = []
+    while len(header) > limit:
+        cut = header.rfind("\n", 0, limit)
+        if cut < limit // 2:
+            cut = header.rfind(" ", 0, limit)
+        if cut < limit // 2:
+            cut = limit
+        chunks.append(header[:cut].rstrip())
+        header = header[cut:].lstrip()
+    cur = header + "\n"
     for uid in sorted(users):
         mention = f"<@{uid}> "
         if len(cur) + len(mention) > limit:
@@ -379,30 +836,52 @@ def ping_chunks(header: str, users: Iterable[int], limit: int = 1900) -> list[st
     return chunks
 
 
-def autoping_header(roster, kind: str, when: str) -> str:
-    if kind == "end":
-        text = f"{ICONS['time']} Signups for **{roster['name']}** close {ts(when, 'R')}."
-    else:
-        text = f"{ICONS['time']} **{roster['name']}** starts {ts(when, 'R')}."
-    text += " " + (roster["autoping_message"] or "You're in the clan but haven't signed up yet.")
+def post_link(roster) -> str | None:
     if roster["channel_id"] and roster["message_id"]:
-        text += (
-            f"\nSign up here: https://discord.com/channels/"
-            f"{roster['guild_id']}/{roster['channel_id']}/{roster['message_id']}"
+        return (
+            f"https://discord.com/channels/{roster['guild_id']}/{roster['channel_id']}/{roster['message_id']}"
         )
+    return None
+
+
+def autoping_header(roster, kind: str, when: str) -> str:
+    name = md_name(roster["name"])
+    if kind == "end":
+        text = f"{ICONS['time']} Signups for **{name}** close {ts(when, 'R')}."
+    else:
+        text = f"{ICONS['time']} **{name}** starts {ts(when, 'R')}."
+    text += " " + (roster["autoping_message"] or "You're in the clan but haven't signed up yet.")
+    link = post_link(roster)
+    if link:
+        text += f"\nSign up here: {link}"
     return text
 
 
-async def autoping_targets(db, roster) -> set[int]:
-    """Discord users with an eligible account in the roster's clan that isn't signed up."""
+async def unregistered_targets(db, roster) -> set[int]:
+    """Discord users with an account in the roster's clan that could sign up but hasn't: it meets
+    the Town Hall / hero rules, isn't on another roster of the category (unless allowed), and
+    its owner hasn't reached the per-player limit. Used by /roster ping and the auto-ping."""
     members = await repo.list_members(db, roster["id"])
+    signed = {m["player_tag"] for m in members}
+    others = (
+        {}
+        if roster["allow_multi_signup"]
+        else await repo.tags_on_other_rosters(db, roster["guild_id"], roster["category"], roster["id"])
+    )
     clan_tags = [
         r["player_tag"]
         for r in await db.clan_member_rows(roster["clan_tag"])
-        if repo.check_eligibility(roster, r["town_hall"], r["heroes_total"]) is None
+        if r["player_tag"] not in signed
+        and r["player_tag"] not in others
+        and repo.check_eligibility(roster, r["town_hall"], r["heroes_total"]) is None
     ]
-    links = await db.links_for_tags(set(clan_tags) | {m["player_tag"] for m in members})
-    return repo.compute_ping_targets("unregistered", members, clan_tags, links)
+    links = await db.links_for_tags(set(clan_tags) | signed)
+    users = repo.compute_ping_targets("unregistered", members, clan_tags, links)
+    limit = roster["max_accounts_per_user"]
+    if limit:
+        counts = Counter(m["user_id"] for m in members if m["user_id"] and repo.participates(m))
+        users = {u for u in users if counts[u] < limit}
+    return users
 
 
 async def send_autoping(bot, roster, kind: str, when: str) -> int:
@@ -410,7 +889,9 @@ async def send_autoping(bot, roster, kind: str, when: str) -> int:
     channel_id = roster["autoping_channel_id"] or roster["channel_id"]
     if not channel_id:
         return 0
-    users = await autoping_targets(bot.db, roster)
+    if await repo.signed_up_count(bot.db, roster["id"]) >= roster["max_members"]:
+        return 0  # full: nobody else can sign up
+    users = await unregistered_targets(bot.db, roster)
     if not users:
         return 0
     for chunk in ping_chunks(autoping_header(roster, kind, when), users):
@@ -418,48 +899,259 @@ async def send_autoping(bot, roster, kind: str, when: str) -> int:
     return len(users)
 
 
-# ------------------------------------------------------------------ rendering
+# ------------------------------------------------------------------ roster post
 
 
-def render_member_line(i: int, m, *, icons: bool = True) -> str:
-    """One signup: number, Town Hall (its game icon, else ``TH16``), name, combined hero levels,
-    tag and Discord user. Without ``icons`` it's plain text, for big rosters."""
+@dataclass(frozen=True)
+class Detail:
+    """What each roster row shows. Big rosters step down one level at a time until the post fits:
+    no mentions, no hero levels, the Town Hall as a ``TH19`` chip, then the small standard
+    trophy instead of the game's (app emoji markup is ~30 characters a row)."""
+
+    mentions: bool = True
+    heroes: bool = True
+    th_icon: bool = True
+    game_trophy: bool = True
+
+
+DETAIL_LEVELS = (
+    Detail(),
+    Detail(mentions=False),
+    Detail(mentions=False, heroes=False),
+    Detail(mentions=False, heroes=False, th_icon=False),
+    Detail(mentions=False, heroes=False, th_icon=False, game_trophy=False),
+)
+PLAIN_TROPHY = "🏆"
+
+
+@dataclass(frozen=True)
+class _Widths:
+    num: int
+    th: int
+    trophies: int
+    heroes: int
+    tag: int
+
+
+def _num(value: object) -> str:
+    return MISSING if value is None else str(value)
+
+
+def _th_text(th: int | None) -> str:
+    return f"TH{th}" if th else MISSING
+
+
+def clan_status(m: Mapping[str, Any]) -> str | None:
+    """ "left" (seen leaving the roster's clan), "out" (not in it), or None (in it, or unknown)."""
+    if _val(m, "in_clan") == 0:
+        return "left" if _val(m, "left_clan") else "out"
+    return None
+
+
+def _widths(sections: Sequence[tuple[str, Sequence[Mapping[str, Any]]]]) -> _Widths:
+    rows = [m for _, ms in sections for m in ms]
+    return _Widths(
+        num=max((len(str(len(ms))) for _, ms in sections), default=1),
+        th=max((display_width(_th_text(m["town_hall"])) for m in rows), default=1),
+        trophies=max((display_width(_num(_val(m, "trophies"))) for m in rows), default=1),
+        heroes=max((display_width(_num(m["heroes_total"])) for m in rows), default=1),
+        tag=max((len(m["player_tag"]) for m in rows), default=1),
+    )
+
+
+def member_row(n: int, m: Mapping[str, Any], w: _Widths, detail: Detail = DETAIL_LEVELS[0]) -> str:
+    """`` ` 1` <TH> 🏆`5233` 👑` 480` `#9PQ8GCCUP` NAME <@user>``: numbers in fixed-width chips and
+    the name last, so wide or emoji names can't push the columns out of line."""
     th = m["town_hall"]
-    th_txt = (EMOJIS.town_hall(th) if icons and th else "") or chip(f"TH{th or '?'}")
-    heroes = m["heroes_total"]
-    if not heroes:
-        hero_txt = ""
-    else:
-        hero_txt = f" {ICONS['heroes']}**{heroes}**" if icons else f" · {heroes}h"
-    mention = f" <@{m['user_id']}>" if m["user_id"] else ""
-    name = escape_markdown(m["name"] or "?")
-    return f"`{i:>2}.` {th_txt} {name}{hero_txt} `{m['player_tag']}`{mention}"
-
-
-def roster_info(roster, signed_up: int) -> list[str]:
-    """The roster post's description: category and signups, requirements, times, auto-ping and
-    whether it's closed."""
-    info = [
-        f"{category_label(roster['category'])} roster{SEP}**{signed_up}/{roster['max_members']}** signed up"
+    th_txt = (EMOJIS.town_hall(th) if detail.th_icon and th else "") or chip(_th_text(th), w.th)
+    parts = [
+        chip(n, w.num),
+        th_txt,
+        (ICONS["trophy"] if detail.game_trophy else PLAIN_TROPHY)
+        + chip(_num(_val(m, "trophies")), w.trophies),
     ]
+    if detail.heroes:
+        parts.append(ICONS["heroes"] + chip(_num(m["heroes_total"]), w.heroes))
+    parts.append(chip(m["player_tag"], w.tag, right=False))
+    parts.append(escape_markdown(cell_text(m["name"], NAME_WIDTH)))
+    status = clan_status(m)
+    if status == "left":
+        parts.append(f"{arrow('down')} left clan")
+    elif status == "out":
+        parts.append("*not in clan*")
+    if detail.mentions and m["user_id"]:
+        parts.append(f"<@{m['user_id']}>")
+    return " ".join(parts)
+
+
+def section_header(name: str, rows: Sequence[Mapping[str, Any]]) -> str:
+    """``**Confirmed** · 17 · ▼ 2 left clan``."""
+    statuses = Counter(clan_status(m) for m in rows)
+    parts = [f"**{md_name(name)}**", str(len(rows))]
+    if statuses["left"]:
+        parts.append(f"{arrow('down')} {statuses['left']} left clan")
+    if statuses["out"]:
+        parts.append(f"{statuses['out']} not in clan")
+    return SEP.join(parts)
+
+
+def roster_info(
+    roster,
+    signed_up: int,
+    *,
+    war_league: str | None = None,
+    now: datetime | None = None,
+    updated_at: datetime | None = None,
+    deleted_at: datetime | None = None,
+) -> list[str]:
+    """The lines at the top of a roster post: league (CWL) or category, signups and role;
+    requirements; times; closed / auto-ping; when it was last updated."""
+    now = now or datetime.now(UTC)
+    if roster["category"] == "cwl" and war_league:
+        kind = " ".join(x for x in (war_league_icon(war_league), f"**{war_league}**") if x)
+    else:
+        kind = category_label(roster["category"])
+    count = f"{signed_up}/{roster['max_members']}"
+    head = [kind, f"{chip(count)} signed up"]
+    if _val(roster, "role_id"):
+        head.append(f"Role <@&{roster['role_id']}>")
+    info = [SEP.join(head)]
     reqs = [th_range(roster["min_th"], roster["max_th"])]
     if roster["min_heroes"]:
         reqs.append(f"{ICONS['heroes']} **{roster['min_heroes']}+** hero levels")
+    if _val(roster, "max_accounts_per_user"):
+        reqs.append(f"Max **{roster['max_accounts_per_user']}** per player")
     if any(reqs):
-        info.append("Requirements: " + SEP.join(x for x in reqs if x))
+        info.append(SEP.join(x for x in reqs if x))
     times = []
     if roster["start_time"]:
         times.append(f"Starts {ts(roster['start_time'], 'f')}")
     if roster["end_time"]:
-        times.append(f"{'signups' if times else 'Signups'} close {ts(roster['end_time'], 'R')}")
+        verb = "closed" if repo.deadline_passed(roster, now) else "close"
+        times.append(f"{'signups' if times else 'Signups'} {verb} {ts(roster['end_time'], 'R')}")
     if times:
         info.append(f"{ICONS['time']} " + SEP.join(times))
-    autoping = repo.describe_autoping(roster)
-    if autoping:
-        info.append(f"🔔 {autoping}")
-    if roster["closed"]:
-        info.append("🔒 **Closed**: no self signups")
+    if deleted_at is not None:
+        info.append(f"🗑️ **Deleted** {ts(deleted_at, 'R')}")
+    elif roster["closed"]:
+        info.append("🔒 **Closed**: the lineup is locked")
+    else:
+        autoping = repo.describe_autoping(roster)
+        if autoping:
+            info.append(f"🔔 {autoping}")
+    if updated_at is not None:
+        info.append(f"-# Updated {ts(updated_at, 'R')}")
     return info
+
+
+def _sections(groups, members, sort_by: str) -> list[tuple[str, list]]:
+    ordered = repo.sort_members(members, sort_by)
+    sections: list[tuple[str, list]] = [
+        (g["name"], [m for m in ordered if m["group_id"] == g["id"]]) for g in groups
+    ]
+    known = {g["id"] for g in groups}
+    ungrouped = [m for m in ordered if m["group_id"] not in known]
+    if ungrouped:
+        sections.append(("No group", ungrouped))
+    return sections
+
+
+EMPTY_GROUPS_LABEL = "-# No one yet: "
+
+
+def empty_groups_line(names: Sequence[str], limit: int = 1000) -> str | None:
+    """``-# No one yet: Available to sub · Not participating``: the groups nobody is in, on one
+    line at the end of the post (cut short with "N more" past ``limit`` characters). None when
+    every group has someone."""
+    if not names:
+        return None
+    out: list[str] = []
+    used = len(EMPTY_GROUPS_LABEL)
+    for i, name in enumerate(names):
+        item = md_name(name)
+        more = f"{SEP}{len(names) - i} more"
+        if out and used + len(SEP) + len(item) + len(more) > limit:
+            out.append(f"{len(names) - i} more")
+            break
+        out.append(item)
+        used += len(SEP) + len(item)
+    return EMPTY_GROUPS_LABEL + SEP.join(out)
+
+
+def _body(sections, w: _Widths, detail: Detail, hidden: Sequence[int]) -> list[list[str]]:
+    out = []
+    for (name, rows), cut in zip(sections, hidden, strict=True):
+        shown = rows[: len(rows) - cut]
+        lines = [section_header(name, rows)] + [member_row(n, m, w, detail) for n, m in enumerate(shown, 1)]
+        if cut:
+            lines.append(f"-# … {cut} more")
+        out.append(lines)
+    return out
+
+
+def _size(lines: Sequence[str]) -> int:
+    return sum(len(x) for x in lines) + max(len(lines) - 1, 0)
+
+
+def pack_sections(first_limit: int, sections: Sequence[Sequence[str]]) -> list[list[str]] | None:
+    """Lay sections (a header line, then rows) out into the embed description (``first_limit``
+    characters) and then fields of 1024: whole sections where they fit, else split by lines,
+    never leaving a header alone at the end of a block. None if a line can't fit anywhere."""
+    chunks: list[list[str]] = [[]]
+    limits = [first_limit]
+    for sec in sections:
+        cur = chunks[-1]
+        sep = [""] if cur else []
+        if _size(cur + sep + list(sec)) <= limits[-1]:
+            cur.extend(sep + list(sec))
+            continue
+        if cur and _size(sec) <= FIELD_LIMIT:
+            chunks.append(list(sec))
+            limits.append(FIELD_LIMIT)
+            continue
+        pending = sep + list(sec)
+        header_at = len(sep)
+        header_chunk = -1
+        for j, line in enumerate(pending):
+            cur = chunks[-1]
+            if _size(cur + [line]) <= limits[-1]:
+                cur.append(line)
+                if j == header_at:
+                    header_chunk = len(chunks) - 1
+                continue
+            if len(line) > FIELD_LIMIT:
+                return None
+            carry = []
+            if j == header_at + 1 and header_chunk == len(chunks) - 1 and cur:
+                carry = [cur.pop()]
+                while cur and cur[-1] == "":
+                    cur.pop()
+            chunks.append(carry)
+            limits.append(FIELD_LIMIT)
+            if line:
+                chunks[-1].append(line)
+            if j == header_at:
+                header_chunk = len(chunks) - 1
+    out = []
+    for c in chunks:
+        while c and c[0] == "":
+            c.pop(0)
+        while c and c[-1] == "":
+            c.pop()
+        out.append(c)
+    return [out[0]] + [c for c in out[1:] if c]
+
+
+def _assemble(base: discord.Embed, info: str, body: list[list[str]]) -> discord.Embed | None:
+    room = DESCRIPTION_LIMIT - len(info) - 2
+    chunks = pack_sections(room, body) if room > 0 else None
+    if chunks is None or len(chunks) - 1 > MAX_FIELDS:
+        return None
+    e = base.copy()
+    e.description = info + ("\n\n" + "\n".join(chunks[0]) if chunks[0] else "")
+    for c in chunks[1:]:
+        e.add_field(name="​", value="\n".join(c), inline=False)
+    return e if len(e) <= EMBED_LIMIT else None
 
 
 def render_roster_embed(
@@ -470,110 +1162,234 @@ def render_roster_embed(
     color: discord.Color,
     *,
     badge_url: str | None = None,
+    war_league: str | None = None,
+    now: datetime | None = None,
+    updated_at: datetime | None = None,
+    deleted_at: datetime | None = None,
 ) -> discord.Embed:
-    """Pure: build the roster embed from rows. The clan (with its badge) is the author, the roster
-    name the title; each group is a field listing its signups. Big rosters drop the icons so the
-    post stays within Discord's size limit."""
-    embed = _render_roster_embed(roster, groups, members, clan_name, color, badge_url, icons=True)
-    if len(embed) > EMBED_LIMIT:
-        embed = _render_roster_embed(roster, groups, members, clan_name, color, badge_url, icons=False)
-    return embed
-
-
-def _render_roster_embed(
-    roster,
-    groups,
-    members,
-    clan_name: str | None,
-    color: discord.Color,
-    badge_url: str | None,
-    *,
-    icons: bool,
-) -> discord.Embed:
+    """Pure: build the roster post from rows. The clan (badge, name and tag) is the author, the
+    roster name the title; then the info lines and each group with someone in it as a bold
+    header with its count and numbered rows; the empty groups share one line at the end. Rows
+    lose detail step by step (mentions, hero levels, the trophy icon, the Town Hall icon) until
+    the post fits Discord's limits; only then are the last rows of the biggest groups cut, with
+    "… N more" so nobody disappears silently. "Not participating" signups are listed but not
+    counted as signed up."""
     if roster["color"] is not None:
         color = discord.Color(roster["color"])
-    embed = discord.Embed(
-        title=roster["name"], description="\n".join(roster_info(roster, len(members))), color=color
-    )
-    clan_author(embed, clan_name or roster["clan_tag"], roster["clan_tag"], badge_url)
-    ordered = repo.sort_members(members, roster["sort_by"])
-    sections: list[tuple[str, list]] = [
-        (g["name"], [m for m in ordered if m["group_id"] == g["id"]]) for g in groups
-    ]
-    known = {g["id"] for g in groups}
-    ungrouped = [m for m in ordered if m["group_id"] not in known]
-    if ungrouped:
-        sections.append(("Ungrouped", ungrouped))
-    n = 0
-    for name, rows in sections:
-        lines = []
-        for m in rows:
-            n += 1
-            lines.append(render_member_line(n, m, icons=icons))
-        chunks = chunk_lines(lines, FIELD_LIMIT - 10) if lines else ["—"]
-        for i, chunk in enumerate(chunks):
-            label = f"{name} ({len(rows)})" if i == 0 else f"{name} (cont.)"
-            if len(embed.fields) < 25:
-                embed.add_field(name=label, value=chunk.strip() or "—", inline=False)
-    embed.set_footer(
-        text=f"Roster #{roster['id']} · sorted by "
+    tag = roster["clan_tag"]
+    base = discord.Embed(title=clip(safe_name(roster["name"]), 256), url=clan_link(tag), color=color)
+    clan_author(base, clip(f"{safe_name(clan_name)} ({tag})", 256) if clan_name else tag, tag, badge_url)
+    base.set_footer(
+        text=f"Roster #{roster['id']}{SEP}sorted by "
         + repo.SORT_OPTIONS.get(roster["sort_by"], roster["sort_by"])
     )
-    return embed
+    sitting_out = sitting_out_ids(groups)
+    info = "\n".join(
+        roster_info(
+            roster,
+            sum(m["group_id"] not in sitting_out for m in members),
+            war_league=war_league,
+            now=now,
+            updated_at=updated_at,
+            deleted_at=deleted_at,
+        )
+    )
+    every = _sections(groups, members, roster["sort_by"])
+    sections = [(name, rows) for name, rows in every if rows]
+    if not sections:
+        e = base.copy()
+        e.description = info + "\n\nNobody has signed up yet."
+        return e
+    empty = empty_groups_line([name for name, rows in every if not rows])
+    tail = [[empty]] if empty else []
+    w = _widths(sections)
+    hidden = [0] * len(sections)
+    for detail in DETAIL_LEVELS:
+        e = _assemble(base, info, _body(sections, w, detail, hidden) + tail)
+        if e is not None:
+            return e
+    detail = DETAIL_LEVELS[-1]
+    while True:
+        shown = [len(rows) - cut for (_, rows), cut in zip(sections, hidden, strict=True)]
+        if not any(shown):
+            break
+        i = max(range(len(shown)), key=lambda k: (shown[k], k))
+        hidden[i] += 1
+        e = _assemble(base, info, _body(sections, w, detail, hidden) + tail)
+        if e is not None:
+            return e
+    e = base.copy()
+    e.description = clip(info, DESCRIPTION_LIMIT - 60) + "\n\n-# Too many groups to show here."
+    return e
 
 
-async def build_roster_embed(bot, roster) -> discord.Embed:
-    groups = await repo.list_groups(bot.db, roster["id"])
-    members = await repo.list_members(bot.db, roster["id"])
+async def _post_inputs(bot, roster) -> dict[str, Any]:
     clan = await bot.db.get_clan_row(roster["clan_tag"])
-    color = (await make_embed(bot, roster["guild_id"])).color
+    return {
+        "groups": await repo.list_groups(bot.db, roster["id"]),
+        "members": await repo.list_members(bot.db, roster["id"]),
+        "clan_name": clan["name"] if clan else None,
+        "color": await guild_color(bot, roster["guild_id"]),
+        "badge_url": clan["badge_url"] if clan else None,
+        "war_league": clan["war_league"] if clan else None,
+    }
+
+
+async def roster_embed(
+    bot,
+    roster,
+    *,
+    now: datetime | None = None,
+    updated: bool = True,
+    deleted_at: datetime | None = None,
+) -> discord.Embed:
+    """The roster's post from the database (``updated``: with an "Updated <time>" line)."""
+    now = now or datetime.now(UTC)
+    data = await _post_inputs(bot, roster)
     return render_roster_embed(
-        roster,
-        groups,
-        members,
-        clan["name"] if clan else None,
-        color,
-        badge_url=clan["badge_url"] if clan else None,
+        roster, **data, now=now, updated_at=now if updated else None, deleted_at=deleted_at
     )
 
+
+def _signature(embed: discord.Embed, open_: bool) -> str:
+    return json.dumps([embed.to_dict(), open_], sort_keys=True, default=str)
+
+
+async def _render_post(bot, roster, now: datetime) -> tuple[discord.Embed, discord.ui.View, str]:
+    """(embed, buttons, signature of what it shows apart from the "Updated" time)."""
+    data = await _post_inputs(bot, roster)
+    open_ = repo.signups_open(roster, now)
+    plain = render_roster_embed(roster, **data, now=now)
+    embed = render_roster_embed(roster, **data, now=now, updated_at=now)
+    return embed, roster_view(roster["id"], closed=not open_), _signature(plain, open_)
+
+
+def roster_view(roster_id: int, *, closed: bool = False) -> discord.ui.View:
+    """The post's persistent buttons; Sign up and Opt out are greyed out while it's closed."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(SignupButton(roster_id, disabled=closed))
+    view.add_item(OptOutButton(roster_id, disabled=closed))
+    view.add_item(RefreshButton(roster_id))
+    return view
+
+
+async def post_roster(bot, roster, channel, *, now: datetime | None = None) -> discord.Message:
+    """Post the roster in ``channel`` and make it the live post; an earlier post is deleted so
+    only one set of buttons stays live."""
+    now = now or datetime.now(UTC)
+    async with post_lock(roster["id"]):
+        embed, view, sig = await _render_post(bot, roster, now)
+        msg = await channel.send(embed=embed, view=view)
+        await repo.update_roster(bot.db, roster["id"], channel_id=channel.id, message_id=msg.id)
+        _state().signatures[roster["id"]] = sig
+    old_channel, old_id = roster["channel_id"], roster["message_id"]
+    if old_channel and old_id and old_id != msg.id:
+        old = bot.get_channel(old_channel)
+        if old is not None:
+            try:
+                await old.get_partial_message(old_id).delete()
+            except discord.HTTPException as e:
+                log.info("Couldn't delete the old roster post: %s", e)
+    return msg
+
+
+async def refresh_post(
+    bot, roster_id: int, *, only_if_changed: bool = False, now: datetime | None = None
+) -> bool:
+    """Re-render the posted roster message, if any (``only_if_changed``: skip it when nothing it
+    shows has changed since the last edit). Returns whether the post was edited."""
+    now = now or datetime.now(UTC)
+    async with post_lock(roster_id):
+        roster = await repo.get_roster(bot.db, roster_id)
+        if roster is None or not roster["channel_id"] or not roster["message_id"]:
+            return False
+        channel = bot.get_channel(roster["channel_id"])
+        if channel is None:
+            return False
+        embed, view, sig = await _render_post(bot, roster, now)
+        signatures = _state().signatures
+        if only_if_changed and signatures.get(roster_id) == sig:
+            return False
+        try:
+            await channel.get_partial_message(roster["message_id"]).edit(embed=embed, view=view)
+        except discord.NotFound:
+            await repo.update_roster(bot.db, roster_id, channel_id=None, message_id=None)
+            signatures.pop(roster_id, None)
+            return False
+        except (discord.Forbidden, discord.HTTPException) as e:
+            log.warning("Roster post refresh failed: %s", e)
+            return False
+        signatures[roster_id] = sig
+        return True
+
+
+async def refresh_posts(bot, now: datetime) -> int:
+    """The 5-minute refresh: re-render every live roster post whose content changed (new Town
+    Halls, names, trophies, players leaving the clan). Returns how many were edited."""
+    edited = 0
+    for roster in await repo.posted_rosters(bot.db):
+        if repo.post_is_live(roster, now):
+            try:
+                edited += await refresh_post(bot, roster["id"], only_if_changed=True, now=now)
+            except Exception:
+                log.exception("Roster post refresh failed for roster %s", roster["id"])
+    return edited
+
+
+async def close_past_deadlines(bot, now: datetime) -> list[int]:
+    """Close every open roster whose signup deadline has passed and refresh its post. Returns
+    the roster ids closed."""
+    closed = []
+    for roster in await repo.rosters_past_deadline(bot.db, now):
+        await repo.update_roster(bot.db, roster["id"], closed=1)
+        closed.append(roster["id"])
+        try:
+            await refresh_post(bot, roster["id"], now=now)
+        except Exception:
+            log.exception("Roster post refresh failed for roster %s", roster["id"])
+    return closed
+
+
+# ------------------------------------------------------------------ suggestions
 
 SUGGEST_MAX_ROWS = 50
 SUGGEST_CHUNK = 3500
-SUGGEST_HEADERS = ("#", "Player", "TH", "Hero", "CWL3*", "War3*", "Avg*", "Used", "Seen", "Score")
+SUGGEST_NAME_WIDTH = 14
+SUGGEST_HEADERS = ("#", "TH", "Hero", "CWL3*", "War3*", "Avg*", "Used", "Seen", "Score", "Player")
 
 
 def _ratio(num: int, den: int) -> str:
-    return f"{num}/{den}" if den else "-"
+    return f"{num}/{den}" if den else MISSING
 
 
 def suggestion_row(rank: int, s: scoring.Scored) -> list[str]:
     c, h = s.candidate, s.history
-    name = c.name.replace("`", "'")[:12] + ("*" if c.signed_up else "")
     return [
         str(rank),
-        name,
-        str(c.town_hall or "?"),
-        str(c.heroes or "-"),
+        _num(c.town_hall),
+        _num(c.heroes),
         _ratio(h.cwl_triples, h.cwl_hits),
         _ratio(h.war_triples, h.war_hits),
-        f"{h.avg_stars:.1f}" if h.avg_stars is not None else "-",
+        f"{h.avg_stars:.1f}" if h.avg_stars is not None else MISSING,
         _ratio(h.used, h.available),
-        f"{int(s.seen_days)}d" if s.seen_days is not None else "?",
+        f"{int(s.seen_days)}d" if s.seen_days is not None else MISSING,
         f"{s.score:.0f}",
+        cell_text(c.name, SUGGEST_NAME_WIDTH) + ("*" if c.signed_up else ""),
     ]
 
 
 def suggestion_table_lines(scored: Sequence[scoring.Scored], size: int, substitutes: int) -> list[str]:
-    """Monospace table lines (no code fences) with section markers for the picks."""
+    """Monospace table lines (no code fences) with section markers for the picks; the name is
+    the last column so wide names can't shift the numbers."""
     shown = list(scored[:SUGGEST_MAX_ROWS])
     rows = [suggestion_row(i, s) for i, s in enumerate(shown, 1)]
     widths = [
         max(display_width(r[i]) for r in [list(SUGGEST_HEADERS), *rows]) for i in range(len(SUGGEST_HEADERS))
     ]
-    right = {0, 2, 3, 4, 5, 6, 7, 8, 9}
+    last = len(SUGGEST_HEADERS) - 1
 
     def fmt(cells: Sequence[str]) -> str:
-        return " ".join(pad(c, widths[i], right=i in right) for i, c in enumerate(cells)).rstrip()
+        return " ".join(c if i == last else pad(c, widths[i], right=True) for i, c in enumerate(cells))
 
     lines = [fmt(SUGGEST_HEADERS)]
     for i, row in enumerate(rows):
@@ -611,7 +1427,7 @@ def render_suggestion_embeds(
     )
     embeds = [
         discord.Embed(
-            title=f"Suggested lineup · {roster['name']}",
+            title=f"Suggested lineup · {safe_name(roster['name'])}",
             description=head + ("\n```\n" + blocks[0] + "```" if blocks else "\n\nNobody eligible."),
             color=color,
         )
@@ -632,135 +1448,227 @@ def render_suggestion_embeds(
         inline=False,
     )
     if excluded:
-        text = "\n".join(f"{c.name} `{c.tag}`: {reason}" for c, reason in excluded)
-        if len(text) > 1000:
-            text = text[:1000].rsplit("\n", 1)[0] + "\n…"
-        last.add_field(name=f"Not eligible ({len(excluded)})", value=text, inline=False)
+        lines = [f"{md_name(c.name, c.tag)} `{c.tag}`: {reason}" for c, reason in excluded]
+        last.add_field(name=f"Not eligible ({len(excluded)})", value=clip_lines(lines, 1000), inline=False)
     return embeds
-
-
-def roster_view(roster_id: int, *, closed: bool = False) -> discord.ui.View:
-    view = discord.ui.View(timeout=None)
-    view.add_item(SignupButton(roster_id, disabled=closed))
-    view.add_item(OptOutButton(roster_id))
-    view.add_item(RefreshButton(roster_id))
-    return view
-
-
-async def refresh_post(bot, roster_id: int) -> None:
-    """Re-render the posted roster message, if any."""
-    roster = await repo.get_roster(bot.db, roster_id)
-    if roster is None or not roster["channel_id"] or not roster["message_id"]:
-        return
-    channel = bot.get_channel(roster["channel_id"])
-    if channel is None:
-        return
-    try:
-        msg = channel.get_partial_message(roster["message_id"])
-        await msg.edit(
-            embed=await build_roster_embed(bot, roster),
-            view=roster_view(roster_id, closed=bool(roster["closed"])),
-        )
-    except discord.NotFound:
-        await repo.update_roster(bot.db, roster_id, channel_id=None, message_id=None)
-    except (discord.Forbidden, discord.HTTPException) as e:
-        log.warning("Roster post refresh failed: %s", e)
 
 
 # ------------------------------------------------------------------ ephemeral pickers
 
 
-class _SignupPicker(discord.ui.View):
-    def __init__(self, roster, accounts: list, groups: list) -> None:
+class EphemeralView(ExpiringView):
+    """A private view: errors are answered, and its controls grey out when it times out (see
+    ExpiringView: every click keeps the newest token that can still edit it). Set ``origin`` to
+    the interaction whose response carries it."""
+
+    _origin: discord.Interaction | None = None
+
+    @property
+    def origin(self) -> discord.Interaction | None:
+        return self._origin
+
+    @origin.setter
+    def origin(self, interaction: discord.Interaction | None) -> None:
+        self._origin = interaction
+        if interaction is not None:
+            self.message = UpdatedReply(interaction)
+            self.message_expires = getattr(interaction, "expires_at", None)
+            self._schedule_cutoff()
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:
+        await send_error(interaction, error)
+
+
+def signup_choices(
+    roster,
+    accounts: Sequence[Mapping[str, Any]],
+    members: Mapping[str, Mapping[str, Any]],
+    others: Mapping[str, str],
+    *,
+    can_pick_group: bool,
+) -> tuple[list[Mapping[str, Any]], list[str]]:
+    """(accounts to offer in the Sign up picker, notes about the rest). Accounts already on the
+    roster are offered only when the player can pick a group (to switch); ones that don't meet
+    the requirements, are on another roster of the category or go past the per-player limit are
+    listed with the reason. Accounts the bot hasn't seen yet are offered (the signup checks them).
+    "Not participating" signups don't use up the per-player limit."""
+    offer: list[Mapping[str, Any]] = []
+    notes: list[str] = []
+    limit = roster["max_accounts_per_user"]
+    slots = limit - _taking_part(accounts, members) if limit else None
+    for a in accounts:
+        tag, name = a["player_tag"], md_name(a["name"], a["player_tag"])
+        if tag in members:
+            if can_pick_group:
+                offer.append(a)
+            else:
+                group = members[tag]["group_name"]
+                notes.append(f"**{name}** is signed up" + (f" ({md_name(group)})" if group else "") + ".")
+            continue
+        if a["town_hall"]:
+            reason = repo.check_eligibility(roster, a["town_hall"], _val(a, "heroes_total"))
+            if reason:
+                notes.append(f"**{name}**: {reason}.")
+                continue
+        if tag in others:
+            notes.append(f"**{name}** is already on **{md_name(others[tag])}**.")
+            continue
+        if slots is not None and slots <= 0:
+            notes.append(f"**{name}**: you already have the most accounts allowed ({limit}).")
+            continue
+        offer.append(a)
+    return offer, notes
+
+
+def _taking_part(accounts: Iterable[Mapping[str, Any]], members: Mapping[str, Mapping[str, Any]]) -> int:
+    """How many of ``accounts`` are on the roster and count toward the per-player limit."""
+    return sum(a["player_tag"] in members and repo.participates(members[a["player_tag"]]) for a in accounts)
+
+
+def picker_max_values(
+    roster,
+    offer: Sequence[Mapping[str, Any]],
+    members: Mapping[str, Any],
+    accounts: Sequence[Mapping[str, Any]] | None = None,
+) -> int:
+    """How many accounts the Sign up picker lets the player choose: every offered account, or
+    with a per-player limit the slots left plus the accounts already signed up (to switch).
+    ``accounts``: all the player's accounts (default: the offered ones), for the slots used."""
+    count = min(len(offer), 25)
+    limit = roster["max_accounts_per_user"]
+    if not limit:
+        return max(1, count)
+    used = _taking_part(offer if accounts is None else accounts, members)
+    signed = sum(a["player_tag"] in members for a in offer)
+    return max(1, min(count, max(0, limit - used) + signed))
+
+
+def _picker_options(
+    accounts: Sequence[Mapping[str, Any]], members: Mapping[str, Any]
+) -> list[discord.SelectOption]:
+    """The accounts with their Town Hall icons; ones already on the roster say so (and where)."""
+    options = account_options(accounts, None)
+    for opt in options:
+        m = members.get(opt.value)
+        if m is not None:
+            where = f" ({safe_name(m['group_name'])})" if m["group_name"] else ""
+            opt.description = clip(f"{opt.value}{SEP}signed up{where}", 100)
+    return options
+
+
+class SignupPicker(EphemeralView):
+    """Group (optional) and accounts to sign up; the result replaces the picker. The group menu
+    offers the groups players may pick, with the first one ticked and used until another is
+    chosen (so an account already signed up elsewhere moves there)."""
+
+    def __init__(
+        self,
+        roster,
+        accounts: Sequence[Mapping[str, Any]],
+        members: Mapping[str, Any],
+        groups,
+        most: int = 25,
+    ) -> None:
         super().__init__(timeout=180)
-        self.roster = roster
-        self.group_id: int | None = None
-        if roster["allow_group_selection"] and len(groups) > 1:
-            gsel = discord.ui.Select(
-                placeholder="Group (optional)",
+        self.roster_id = roster["id"]
+        groups = [g for g in groups if not _val(g, "managers_only")]
+        self.group_id: int | None = groups[0]["id"] if groups else None
+        if groups:
+            default = self.group_id
+            gsel: discord.ui.Select = discord.ui.Select(
+                placeholder="Group",
                 options=[
-                    discord.SelectOption(label=g["name"][:100], value=str(g["id"])) for g in groups[:25]
+                    discord.SelectOption(
+                        label=clip(safe_name(g["name"]), 100), value=str(g["id"]), default=g["id"] == default
+                    )
+                    for g in groups[:25]
                 ],
                 row=0,
             )
 
             async def on_group(interaction: discord.Interaction) -> None:
                 self.group_id = int(gsel.values[0])
-                await interaction.response.defer()
+                for opt in gsel.options:
+                    opt.default = opt.value == gsel.values[0]
+                await interaction.response.edit_message(view=self)
 
             gsel.callback = on_group
             self.add_item(gsel)
-        options = [
-            discord.SelectOption(
-                label=f"{a['name'] or a['player_tag']}"[:100],
-                description=f"TH{a['town_hall'] or '?'} · {a['player_tag']}",
-                value=a["player_tag"],
-            )
-            for a in accounts[:25]
-        ]
-        limit = roster["max_accounts_per_user"] or len(options)
-        asel = discord.ui.Select(
-            placeholder="Choose account(s) to sign up",
+        options = _picker_options(accounts[:25], members)
+        asel: discord.ui.Select = discord.ui.Select(
+            placeholder="Choose account(s)",
             options=options,
             min_values=1,
-            max_values=max(1, min(len(options), limit)),
+            max_values=max(1, min(most, len(options))),
             row=1,
         )
 
         async def on_accounts(interaction: discord.Interaction) -> None:
-            await interaction.response.defer(ephemeral=True, thinking=True)
-            roster_now = await repo.get_roster(interaction.client.db, self.roster["id"])
+            await interaction.response.defer()
+            roster_now = await repo.get_roster(interaction.client.db, self.roster_id)
             if roster_now is None:
-                await interaction.followup.send(
-                    embed=fail_embed("That roster no longer exists."), ephemeral=True
+                embed = fail_embed("This roster no longer exists.")
+            else:
+                res = await signup(
+                    interaction.client,
+                    interaction.guild,
+                    roster_now,
+                    list(asel.values),
+                    actor=interaction.user,
+                    group_id=self.group_id,
                 )
-                return
-            res = await signup(
-                interaction.client,
-                interaction.guild,
-                roster_now,
-                asel.values,
-                actor=interaction.user,
-                group_id=self.group_id,
-            )
-            await interaction.followup.send(embed=res.embed(), ephemeral=True)
+                embed = res.embed()
+            self.stop()
+            await interaction.edit_original_response(content=None, embed=embed, view=None)
 
         asel.callback = on_accounts
         self.add_item(asel)
 
 
-class _OptOutPicker(discord.ui.View):
-    def __init__(self, roster, members: list) -> None:
+class OptOutPicker(EphemeralView):
+    """Accounts to take off the roster; the result replaces the picker."""
+
+    def __init__(self, roster, members: Sequence[Mapping[str, Any]]) -> None:
         super().__init__(timeout=180)
-        sel = discord.ui.Select(
-            placeholder="Choose account(s) to remove",
-            options=[
-                discord.SelectOption(label=(m["name"] or m["player_tag"])[:100], value=m["player_tag"])
-                for m in members[:25]
-            ],
-            min_values=1,
-            max_values=min(25, len(members)),
+        self.roster_id = roster["id"]
+        options = _picker_options(members[:25], {m["player_tag"]: m for m in members})
+        sel: discord.ui.Select = discord.ui.Select(
+            placeholder="Choose account(s) to remove", options=options, min_values=1, max_values=len(options)
         )
 
         async def on_pick(interaction: discord.Interaction) -> None:
-            roster_now = await repo.get_roster(interaction.client.db, roster["id"])
-            if roster_now is None:
-                await interaction.response.send_message(
-                    embed=fail_embed("That roster no longer exists."), ephemeral=True
+            await interaction.response.defer()
+            roster_now = await repo.get_roster(interaction.client.db, self.roster_id)
+            try:
+                if roster_now is None:
+                    raise RosterError("This roster no longer exists.")
+                removed = await opt_out(
+                    interaction.client,
+                    interaction.guild,
+                    roster_now,
+                    list(sel.values),
+                    actor=interaction.user,
+                    as_manager=False,
                 )
-                return
-            removed = await opt_out(
-                interaction.client, interaction.guild, roster_now, sel.values, actor=interaction.user
-            )
-            await interaction.response.send_message(
-                embed=removed_embed(removed, roster_now["name"]), ephemeral=True
-            )
+                embed = removed_embed(removed, roster_now["name"])
+            except RosterError as e:
+                embed = fail_embed(str(e))
+            self.stop()
+            await interaction.edit_original_response(content=None, embed=embed, view=None)
 
         sel.callback = on_pick
         self.add_item(sel)
 
 
 # ------------------------------------------------------------------ persistent buttons
+
+
+def button_emoji(key: str) -> discord.PartialEmoji | str:
+    """A post button's icon: its game-icon app emoji once uploaded, else a Unicode stand-in."""
+    name, fallback = BUTTON_EMOJIS[key]
+    raw = EMOJIS.get(name) if name else ""
+    emoji = discord.PartialEmoji.from_str(raw) if raw else None
+    return emoji if emoji is not None and emoji.id else fallback
 
 
 class _RosterButton:
@@ -773,7 +1681,11 @@ class _RosterButton:
     ) -> None:
         super().__init__(
             discord.ui.Button(
-                label=label, style=style, custom_id=f"roster:{self.action}:{roster_id}", disabled=disabled
+                label=label,
+                style=style,
+                emoji=button_emoji(self.action),
+                custom_id=f"roster:{self.action}:{roster_id}",
+                disabled=disabled,
             )
         )
         self.roster_id = roster_id
@@ -790,12 +1702,24 @@ class _RosterButton:
                     embed=fail_embed("This roster no longer exists."), ephemeral=True
                 )
                 return
+            if roster["guild_id"] != interaction.guild_id:
+                await interaction.response.send_message(
+                    embed=fail_embed("This roster belongs to another server."), ephemeral=True
+                )
+                return
             await self.run(interaction, roster)
         except Exception as e:  # buttons have no command error handler
             await send_error(interaction, e)
 
     async def run(self, interaction: discord.Interaction, roster) -> None:
         raise NotImplementedError
+
+
+async def _private(interaction: discord.Interaction, embed: discord.Embed, view=None) -> None:
+    kwargs: dict[str, Any] = {"embed": embed, "ephemeral": True}
+    if view is not None:
+        kwargs["view"] = view
+    await interaction.response.send_message(**kwargs)
 
 
 class SignupButton(
@@ -807,32 +1731,49 @@ class SignupButton(
         super().__init__(roster_id, label="Sign up", style=discord.ButtonStyle.success, disabled=disabled)
 
     async def run(self, interaction: discord.Interaction, roster) -> None:
-        if roster["closed"]:
-            await interaction.response.send_message(
-                embed=fail_embed("This roster is closed."), ephemeral=True
-            )
-            return
         db = interaction.client.db
-        links = await db.get_links(interaction.user.id)
-        if not links:
-            await interaction.response.send_message(
-                embed=fail_embed("You have no linked accounts. Use `/link create` first."), ephemeral=True
-            )
+        now = datetime.now(UTC)
+        if not repo.signups_open(roster, now):
+            await _private(interaction, fail_embed(closed_text(roster, now)))
             return
-        eligible = [
-            a
-            for a in links
-            if a["town_hall"] is None or repo.check_eligibility(roster, a["town_hall"], None) is None
-        ]
-        if not eligible:
-            await interaction.response.send_message(
-                embed=fail_embed("None of your linked accounts meet the requirements."), ephemeral=True
-            )
+        accounts = await repo.user_accounts(db, interaction.user.id)
+        if not accounts:
+            await _private(interaction, fail_embed("You have no linked accounts. Use `/link create` first."))
             return
-        groups = await repo.list_groups(db, roster["id"])
-        await interaction.response.send_message(
-            f"Sign up for **{roster['name']}**:", view=_SignupPicker(roster, eligible, groups), ephemeral=True
+        members = {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])}
+        others = (
+            {}
+            if roster["allow_multi_signup"]
+            else await repo.tags_on_other_rosters(db, roster["guild_id"], roster["category"], roster["id"])
         )
+        groups = (
+            [g for g in await repo.list_groups(db, roster["id"]) if not g["managers_only"]]
+            if roster["allow_group_selection"]
+            else []
+        )
+        groups = groups if len(groups) > 1 else []
+        offer, notes = signup_choices(roster, accounts, members, others, can_pick_group=bool(groups))
+        if not offer:
+            text = "None of your linked accounts can sign up for **" + md_name(roster["name"]) + "**."
+            e = fail_embed(text)
+            if notes:
+                e.add_field(name="Your accounts", value=clip_lines(notes), inline=False)
+            await _private(interaction, e)
+            return
+        lines = [f"Choose the accounts to sign up for **{md_name(roster['name'])}**."]
+        if groups:
+            lines.append(
+                f"Pick a group first if you like (default **{md_name(groups[0]['name'])}**). "
+                "Choosing an account that's already signed up moves it to that group."
+            )
+        color = await guild_color(interaction.client, interaction.guild_id)
+        embed = discord.Embed(description="\n".join(lines), color=color)
+        if notes:
+            embed.add_field(name="Not offered", value=clip_lines(notes), inline=False)
+        most = picker_max_values(roster, offer, members, accounts)
+        view = SignupPicker(roster, offer, members, groups, most)
+        await _private(interaction, embed, view)
+        view.origin = interaction
 
 
 class OptOutButton(
@@ -840,11 +1781,15 @@ class OptOutButton(
 ):
     action = "optout"
 
-    def __init__(self, roster_id: int) -> None:
-        super().__init__(roster_id, label="Opt out", style=discord.ButtonStyle.danger)
+    def __init__(self, roster_id: int, disabled: bool = False) -> None:
+        super().__init__(roster_id, label="Opt out", style=discord.ButtonStyle.danger, disabled=disabled)
 
     async def run(self, interaction: discord.Interaction, roster) -> None:
         db = interaction.client.db
+        now = datetime.now(UTC)
+        if not repo.signups_open(roster, now):
+            await _private(interaction, fail_embed(closed_text(roster, now)))
+            return
         mine = set(await db.get_linked_tags(interaction.user.id))
         members = [
             m
@@ -852,13 +1797,15 @@ class OptOutButton(
             if m["player_tag"] in mine or m["user_id"] == interaction.user.id
         ]
         if not members:
-            await interaction.response.send_message(
-                embed=fail_embed("None of your accounts are on this roster."), ephemeral=True
-            )
+            await _private(interaction, fail_embed("None of your accounts are on this roster."))
             return
-        await interaction.response.send_message(
-            f"Opt out of **{roster['name']}**:", view=_OptOutPicker(roster, members), ephemeral=True
+        embed = discord.Embed(
+            description=f"Choose the accounts to take off **{md_name(roster['name'])}**.",
+            color=await guild_color(interaction.client, interaction.guild_id),
         )
+        view = OptOutPicker(roster, members)
+        await _private(interaction, embed, view)
+        view.origin = interaction
 
 
 class RefreshButton(
@@ -870,10 +1817,14 @@ class RefreshButton(
         super().__init__(roster_id, label="Refresh", style=discord.ButtonStyle.secondary)
 
     async def run(self, interaction: discord.Interaction, roster) -> None:
-        await interaction.response.edit_message(
-            embed=await build_roster_embed(interaction.client, roster),
-            view=roster_view(roster["id"], closed=bool(roster["closed"])),
-        )
+        # Answer within Discord's 3 seconds first: the post lock can be busy during a signup rush.
+        await interaction.response.defer()
+        async with post_lock(roster["id"]):
+            fresh = await repo.get_roster(interaction.client.db, roster["id"]) or roster
+            embed, view, sig = await _render_post(interaction.client, fresh, datetime.now(UTC))
+            await interaction.edit_original_response(embed=embed, view=view)
+            if fresh["message_id"] == getattr(interaction.message, "id", None):
+                _state().signatures[roster["id"]] = sig
 
 
 DYNAMIC_ITEMS = (SignupButton, OptOutButton, RefreshButton)
