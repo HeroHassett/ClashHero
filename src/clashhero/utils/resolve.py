@@ -89,9 +89,33 @@ async def clan_autocomplete(interaction: discord.Interaction, current: str) -> l
     cur = current.lower()
     out = []
     for r in rows:
-        label = f"{r['name'] or '?'} ({r['clan_tag']})" + (f" [{r['alias']}]" if r["alias"] else "")
+        label = f"{r['name'] or r['clan_tag']} ({r['clan_tag']})" + (f" [{r['alias']}]" if r["alias"] else "")
         if cur in label.lower():
             out.append(app_commands.Choice(name=label[:100], value=r["alias"] or r["clan_tag"]))
+    return out[:25]
+
+
+async def clans_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """For options taking several clans ("AH1 AH2" or "#TAG, #TAG"): completes the last word,
+    keeping what's already typed and leaving out clans already in the list."""
+    rows = await interaction.client.db.get_guild_clan_rows(interaction.guild_id)
+    words = current.replace(",", " ").split()
+    typed = "" if current.endswith((" ", ",")) or not words else words[-1]
+    done = words[:-1] if typed else words
+    used = {w.lower() for w in done}
+    prefix = " ".join(done)
+    out = []
+    for r in rows:
+        key = r["alias"] or r["clan_tag"]
+        if key.lower() in used or r["clan_tag"].lower() in used:
+            continue
+        label = f"{r['name'] or r['clan_tag']} ({r['clan_tag']})" + (f" [{r['alias']}]" if r["alias"] else "")
+        if typed.lower() in label.lower():
+            value = f"{prefix} {key}" if prefix else key
+            name = f"{prefix} + {label}" if prefix else label
+            out.append(app_commands.Choice(name=name[:100], value=value[:100]))
     return out[:25]
 
 

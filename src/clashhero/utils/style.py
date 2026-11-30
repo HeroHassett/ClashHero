@@ -131,6 +131,52 @@ def grid(cells: Sequence[str], per_row: int = 3) -> list[str]:
     return [" ".join(cells[i : i + per_row]) for i in range(0, len(cells), per_row)]
 
 
+MAX_MESSAGE_EMBEDS = 10
+MAX_MESSAGE_CHARS = 5800  # Discord allows 6000 characters over all of a message's embeds
+LIST_CHUNK = 4000  # an embed description holds 4096
+
+
+def embed_pages(embeds: Sequence[discord.Embed]) -> list[list[discord.Embed]]:
+    """Embeds split into messages within Discord's limits (10 embeds, 6000 characters)."""
+    pages: list[list[discord.Embed]] = [[]]
+    size = 0
+    for e in embeds:
+        if pages[-1] and (len(pages[-1]) == MAX_MESSAGE_EMBEDS or size + len(e) > MAX_MESSAGE_CHARS):
+            pages.append([])
+            size = 0
+        pages[-1].append(e)
+        size += len(e)
+    return pages
+
+
+def list_embeds(
+    title: str,
+    lines: Sequence[str],
+    *,
+    color: discord.Color | None = None,
+    empty: str = "Nothing here yet.",
+    limit: int = LIST_CHUNK,
+) -> list[discord.Embed]:
+    """A list as embeds of whole lines, never cut mid-line or silently shortened: one embed when
+    it fits, else "Title (1/3)", "Title (2/3)", ... Send them with ``_base.send_embeds``."""
+    if not lines:
+        return [discord.Embed(title=title, description=empty, color=color)]
+    chunks, cur = [], ""
+    for line in lines:
+        line = line if len(line) <= limit else line[: limit - 1] + "…"
+        if cur and len(cur) + len(line) + 1 > limit:
+            chunks.append(cur)
+            cur = ""
+        cur += ("\n" if cur else "") + line
+    chunks.append(cur)
+    if len(chunks) == 1:
+        return [discord.Embed(title=title, description=chunks[0], color=color)]
+    n = len(chunks)
+    return [
+        discord.Embed(title=f"{title} ({i}/{n})", description=c, color=color) for i, c in enumerate(chunks, 1)
+    ]
+
+
 def ok_embed(text: str, *, title: str | None = None) -> discord.Embed:
     return discord.Embed(title=title, description=f"✅ {text}", color=SUCCESS)
 

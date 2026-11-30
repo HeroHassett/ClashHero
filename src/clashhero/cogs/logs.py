@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -29,7 +29,7 @@ from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clan_link, guild_color
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.seasons import game_season
-from clashhero.utils.style import ok_embed
+from clashhero.utils.style import embed_pages, ok_embed  # noqa: F401  (embed_pages: also used by setup)
 
 log = logging.getLogger(__name__)
 
@@ -100,8 +100,6 @@ LOG_FIELD_NAMES = {
     "welcome": "Account linked",
 }
 MAX_EMBED_FIELDS = 25
-MAX_MESSAGE_EMBEDS = 10
-MAX_MESSAGE_CHARS = 5800  # Discord allows 6000 characters over all of a message's embeds
 
 
 @dataclass(frozen=True)
@@ -157,19 +155,6 @@ def log_list_embeds(
         )
     embeds.append(e)
     return embeds
-
-
-def embed_pages(embeds: Sequence[discord.Embed]) -> list[list[discord.Embed]]:
-    """Embeds split into messages within Discord's limits (10 embeds, 6000 characters)."""
-    pages: list[list[discord.Embed]] = [[]]
-    size = 0
-    for e in embeds:
-        if pages[-1] and (len(pages[-1]) == MAX_MESSAGE_EMBEDS or size + len(e) > MAX_MESSAGE_CHARS):
-            pages.append([])
-            size = 0
-        pages[-1].append(e)
-        size += len(e)
-    return pages
 
 
 def merge_unit_changes(

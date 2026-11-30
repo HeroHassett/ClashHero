@@ -13,7 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from clashhero.utils.resolve import parse_tag
-from clashhero.utils.style import fail_embed
+from clashhero.utils.style import embed_pages, fail_embed
 
 if TYPE_CHECKING:
     from clashhero.bot import ClashHeroBot
@@ -79,3 +79,16 @@ async def send_error(interaction: discord.Interaction, error: BaseException) -> 
             await interaction.response.send_message(embed=embed, ephemeral=True)
     except discord.HTTPException:
         pass
+
+
+async def send_embeds(
+    interaction: discord.Interaction, embeds: list[discord.Embed], *, ephemeral: bool = False
+) -> None:
+    """Send embeds (e.g. from ``style.list_embeds``) in as many messages as Discord's limits need:
+    the first as the reply (or a follow-up when the command already deferred), the rest as
+    follow-ups."""
+    for i, page in enumerate(embed_pages(embeds)):
+        if i == 0 and not interaction.response.is_done():
+            await interaction.response.send_message(embeds=page, ephemeral=ephemeral)
+        else:
+            await interaction.followup.send(embeds=page, ephemeral=ephemeral)
