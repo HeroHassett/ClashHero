@@ -70,6 +70,67 @@ async def test_rejoin_cancels_departure(db):
     assert await privacy.purge_departed_guilds(db, NOW + timedelta(days=30)) == []
 
 
+async def _alert(db, guild_id, channel_id, user_id=42, tag="#P"):
+    await db.execute(
+        "INSERT INTO legend_subscriptions (guild_id, user_id, player_tag, channel_id, created_by) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (guild_id, user_id, tag, channel_id, user_id),
+    )
+
+
+async def test_purge_guild_keeps_dm_alerts(db):
+    """An alert sent to someone's DMs is theirs, not the server's: it outlives the server (detached
+    from it); alerts posted in the server's channels go with it."""
+    await _alert(db, 1, 0)  # DM, set up in server 1
+    await _alert(db, 1, 55, tag="#Q")  # posted in a channel of server 1
+    await _alert(db, 2, 0, tag="#R")
+    await privacy.purge_guild(db, 1)
+    rows = await db.fetchall(
+        "SELECT guild_id, player_tag, channel_id FROM legend_subscriptions ORDER BY player_tag"
+    )
+    assert [tuple(r) for r in rows] == [(None, "#P", 0), (2, "#R", 0)]
+
+
+async def test_alerts_set_up_in_dms_are_not_a_server(db):
+    await seed_guild(db, 1)
+    await _alert(db, None, 0)  # set up in DMs: no server
+    assert await privacy.known_guild_ids(db) == {1}
+    assert await privacy.note_departures(db, {1}, NOW) == set()
+    assert await db.fetchval("SELECT COUNT(*) FROM guild_departures") == 0
+
+
+async def test_removal_while_offline_is_cleared_at_startup(db):
+    """Kicked while the bot was off: noticed at the next start and deleted then, as a live kick is,
+    keeping the DM alerts."""
+    await seed_guild(db, 1)
+    await seed_guild(db, 2)
+    await _alert(db, 1, 0)
+    assert await privacy.settle_departures(db, {2}, NOW) == ([1], set())
+    assert await db.get_guild_clans(1) == [] and await db.get_guild_clans(2) == ["#C"]
+    assert await db.fetchval("SELECT COUNT(*) FROM guild_departures") == 0
+    assert await db.fetchval("SELECT guild_id FROM legend_subscriptions") is None  # the DM alert stays
+    assert await privacy.settle_departures(db, {2}, NOW) == ([], set())  # nothing left to do
+
+
+async def test_noticed_earlier_is_cleared_at_the_next_start(db):
+    """A server already waiting out the old grace period is cleared at the next start too."""
+    await seed_guild(db, 1)
+    await seed_guild(db, 2)
+    await privacy.note_departures(db, {2}, NOW - timedelta(days=2))
+    assert await privacy.settle_departures(db, {2}, NOW) == ([1], set())
+
+
+async def test_most_servers_gone_at_once_waits(db):
+    """Missing from most of its servers at once is more likely a wrong token or a Discord problem
+    than real removals: nothing is deleted until the grace period ends."""
+    for gid in (1, 2, 3):
+        await seed_guild(db, gid)
+    assert await privacy.settle_departures(db, {3}, NOW) == ([], {1, 2})
+    assert await db.get_guild_clans(1) == ["#C"]
+    assert await privacy.purge_departed_guilds(db, NOW + timedelta(days=8)) == [1, 2]
+    assert await privacy.settle_departures(db, set(), NOW) == ([], {3})  # in no server at all
+
+
 async def test_retention(db):
     old = (NOW - timedelta(days=500)).isoformat()
     recent = (NOW - timedelta(days=5)).isoformat()

@@ -4,7 +4,7 @@ title: ClashHero Privacy Policy
 
 # ClashHero Privacy Policy
 
-**Effective date:** November 7, 2026
+**Effective date:** November 30, 2026
 
 ClashHero ("the bot", "we", "us") is a Discord bot that helps people run Clash of Clans clans. It is
 operated by the ClashHero Team (Alex Hassett). This policy explains what data the bot collects, why, how long it is
@@ -16,7 +16,8 @@ kept, and how you can see or delete it. Questions or requests: **[clashherobot@g
 - We never sell or rent data, never use it for advertising, and never share it except as described
   below.
 - You can see your data with `/privacy mydata` and delete it with `/privacy delete` at any time.
-- When ClashHero is removed from a server, that server's data is deleted.
+- When ClashHero is removed from a server, that server's data is deleted. Alerts sent to your own
+  DMs are yours, so they stay until you remove them.
 - ClashHero only uses the official Clash of Clans API. It never signs in to anyone's game account.
 
 ## 1. Data we collect
@@ -83,14 +84,18 @@ We never sell, rent or trade data.
 
 | Data | Kept for |
 | --- | --- |
-| Linked accounts, alerts, roster signups | Until you delete them, delete your data, or the server removes the bot |
+| Linked accounts and alerts sent to your DMs | Until you delete them or delete your data |
+| Alerts posted in a server's channels, roster signups | Until you delete them, delete your data, or the server removes the bot |
 | Server settings and server-created content (rosters, flags, reminders, bases) | Until the server's managers delete it or the bot is removed from the server |
 | Activity estimates (last seen, hourly activity) | 90 days |
 | War, raid, legend, Clan Games, season and membership history | About 13 months |
 | Cached data on players who are not linked and no longer tracked | 180 days after they were last seen |
 
 When ClashHero is removed from a server, that server's data is deleted right away. If the bot was
-offline when it was removed, the data is deleted within 7 days of the bot noticing.
+offline when it was removed, the data is deleted as soon as it starts again. The one exception: if
+the bot finds itself missing from most of its servers at once, which points to a technical problem
+rather than real removals, it waits up to 7 days before deleting. Alerts sent to your DMs are kept
+either way; `/track remove` stops them.
 
 ## 5. Your choices and rights
 

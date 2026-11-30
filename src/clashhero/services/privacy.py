@@ -99,10 +99,16 @@ async def purge_user(db: Database, user_id: int) -> PurgeReport:
 async def purge_guild(db: Database, guild_id: int) -> PurgeReport:
     """Delete all configuration and server-scoped data for a server.
 
-    Child rows (base usages, roster members, reminder sends, ...) go via ON DELETE CASCADE.
+    Child rows (base usages, roster members, reminder sends, ...) go via ON DELETE CASCADE. Legend
+    alerts sent to someone's DMs belong to that person, not the server they were set up in: they
+    are kept, no longer tied to the server.
     """
     report = PurgeReport()
     async with db.batch():
+        await db.execute(
+            "UPDATE legend_subscriptions SET guild_id = NULL WHERE guild_id = ? AND channel_id = 0",
+            (guild_id,),
+        )
         for table in await _tables_with_column(db, "guild_id"):
             n = await db.execute_rowcount(f"DELETE FROM {table} WHERE guild_id = ?", (guild_id,))
             report.add(table, n)
@@ -114,7 +120,8 @@ async def known_guild_ids(db: Database) -> set[int]:
     for table in await _tables_with_column(db, "guild_id"):
         if table == "guild_departures":
             continue
-        ids.update(r[0] for r in await db.fetchall(f"SELECT DISTINCT guild_id FROM {table}"))
+        rows = await db.fetchall(f"SELECT DISTINCT guild_id FROM {table} WHERE guild_id IS NOT NULL")
+        ids.update(r[0] for r in rows)  # NULL: set up in DMs, not in a server
     return ids
 
 
@@ -130,6 +137,25 @@ async def note_departures(db: Database, current_guild_ids: set[int], now: dateti
         for gid in current_guild_ids:
             await db.execute("DELETE FROM guild_departures WHERE guild_id = ?", (gid,))
     return missing
+
+
+async def settle_departures(
+    db: Database, current_guild_ids: set[int], now: datetime
+) -> tuple[list[int], set[int]]:
+    """At startup: servers the bot has data for but is no longer in were removed while it was
+    offline. Their data is deleted right away, as when the bot sees a removal live. If most of the
+    servers it has data for seem gone at once, that's more likely a wrong token or a Discord
+    problem than real removals, so they wait out the grace period instead (a later
+    :func:`purge_departed_guilds` deletes them unless the bot is back in them by then).
+    Returns (servers deleted now, servers waiting)."""
+    known = await known_guild_ids(db)
+    missing = await note_departures(db, current_guild_ids, now)
+    if not missing or 2 * len(missing) > len(known):
+        return [], missing
+    for gid in sorted(missing):
+        await purge_guild(db, gid)
+        await db.execute("DELETE FROM guild_departures WHERE guild_id = ?", (gid,))
+    return sorted(missing), set()
 
 
 async def purge_departed_guilds(db: Database, now: datetime) -> list[int]:

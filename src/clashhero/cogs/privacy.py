@@ -157,11 +157,16 @@ class Privacy(BaseCog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        missing = await privacy.note_departures(self.db, {g.id for g in self.bot.guilds}, datetime.now(UTC))
-        if missing:
-            log.info(
-                "No longer in %d server(s) the bot has data for; purging after %d days unless re-added",
-                len(missing),
+        purged, waiting = await privacy.settle_departures(
+            self.db, {g.id for g in self.bot.guilds}, datetime.now(UTC)
+        )
+        if purged:
+            log.info("Removed from %d server(s) while offline; deleted their data: %s", len(purged), purged)
+        if waiting:
+            log.warning(
+                "No longer in %d of the servers the bot has data for. That's most of them, so nothing is "
+                "deleted yet: if the bot isn't back in them within %d days, their data is deleted then.",
+                len(waiting),
                 privacy.DEPARTURE_GRACE_DAYS,
             )
 
