@@ -88,8 +88,8 @@ async def _drop_public_placeholder(interaction: discord.Interaction) -> None:
 async def send_error(interaction: discord.Interaction, error: BaseException) -> None:
     """The friendly error reply, always private (only whoever ran the command or clicked sees it)."""
     msg = error_message(error)
+    name = getattr(interaction.command, "qualified_name", "?")
     if msg is None:
-        name = getattr(interaction.command, "qualified_name", "?")
         log.error("Unhandled error in /%s", name, exc_info=error)
         msg = "Something went wrong running that command. It's been logged; try again in a moment."
     embed = fail_embed(msg)
@@ -99,8 +99,14 @@ async def send_error(interaction: discord.Interaction, error: BaseException) -> 
             await interaction.followup.send(embed=embed, ephemeral=True)
         else:
             await interaction.response.send_message(embed=embed, ephemeral=True)
-    except discord.HTTPException:
-        pass
+    except discord.HTTPException as e:
+        # The user then sees "The application did not respond" (Discord waits 3 seconds for the
+        # first reply), so say what they should have seen and how long after it was used.
+        created = getattr(interaction, "created_at", None)
+        age = f"{(discord.utils.utcnow() - created).total_seconds():.1f} s" if created else "?"
+        log.warning(
+            "Couldn't send the error reply for /%s (%s after it was used): %s. It said: %s", name, age, e, msg
+        )
 
 
 async def send_embeds(
