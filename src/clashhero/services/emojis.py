@@ -12,6 +12,8 @@ emoji isn't uploaded, so missing icons never break a message.
 
 Naming (2-32 chars, lowercase letters, digits, underscores):
 - league tier ``Legend I`` -> ``lt_legend_i``; label ``Clan Wars`` -> ``lbl_clan_wars``
+- clan leagues (game art): war league ``Titan League I`` -> ``cwl_titan_i``, ``Legend League`` ->
+  ``cwl_legend``; capital league ``Gold League II`` -> ``capital_gold_ii``
 - units: slug of the in-game name (``barbarian_king``, ``rage_spell``, ``l_a_s_s_i``)
 - town halls: ``th1`` ... ``th20``
 - drawn by the bot itself: coloured arrows (``ui_arrow_up``, ``ui_arrow_down``,
@@ -55,6 +57,30 @@ def unit_key(name: str) -> str:
 
 def town_hall_key(level: int | str) -> str:
     return f"th{int(level)}"
+
+
+# Clan War League and Clan Capital leagues have the same names ("Bronze League III" up to
+# "Titan League I", then "Legend League") but different badges, so each has its own prefix.
+WAR_LEAGUE_PREFIX = "cwl_"
+CAPITAL_LEAGUE_PREFIX = "capital_"
+_LEAGUE_WORD = re.compile(r"(?i)\bleague\b")
+
+
+def clan_league_key(prefix: str, name: str | None) -> str | None:
+    """Emoji name of a war or capital league's badge: ``prefix`` + the name without "League"
+    ("Titan League I" -> ``cwl_titan_i``, "Legend League" -> ``cwl_legend``). None for no
+    league ("Unranked" or nothing)."""
+    if not name or name.strip().lower() in ("", "unranked"):
+        return None
+    return (prefix + slug(_LEAGUE_WORD.sub(" ", name)))[:32]
+
+
+def war_league_key(name: str | None) -> str | None:
+    return clan_league_key(WAR_LEAGUE_PREFIX, name)
+
+
+def capital_league_key(name: str | None) -> str | None:
+    return clan_league_key(CAPITAL_LEAGUE_PREFIX, name)
 
 
 def file_key(path: Path) -> str:
@@ -103,6 +129,16 @@ class EmojiRegistry:
 
     def town_hall(self, level: int | None, fallback: str = "") -> str:
         return self.get(town_hall_key(level), fallback) if level else fallback
+
+    def war_league(self, name: str | None, fallback: str = "") -> str:
+        """The Clan War League badge ("Titan League I" -> ``cwl_titan_i``), or ``fallback``."""
+        key = war_league_key(name)
+        return self.get(key, fallback) if key else fallback
+
+    def capital_league(self, name: str | None, fallback: str = "") -> str:
+        """The Clan Capital league badge ("Titan League I" -> ``capital_titan_i``), or ``fallback``."""
+        key = capital_league_key(name)
+        return self.get(key, fallback) if key else fallback
 
 
 EMOJIS = EmojiRegistry()

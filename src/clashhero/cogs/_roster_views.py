@@ -29,7 +29,6 @@ from clashhero.cogs._accounts_ui import account_options
 from clashhero.cogs._base import ExpiringView, UpdatedReply, send_error
 from clashhero.cogs._info_embeds import progress_bar
 from clashhero.cogs._log_embeds import arrow, clan_author
-from clashhero.cogs.info import war_league_icon
 from clashhero.repos import cwl_stars
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights_mod
@@ -1076,7 +1075,7 @@ def roster_info(
     requirements; times; closed / auto-ping; when it was last updated."""
     now = now or datetime.now(UTC)
     if roster["category"] == "cwl" and war_league:
-        kind = " ".join(x for x in (war_league_icon(war_league), f"**{war_league}**") if x)
+        kind = " ".join(x for x in (EMOJIS.war_league(war_league), f"**{war_league}**") if x)
     else:
         kind = category_label(roster["category"])
     count = f"{signed_up}/{roster['max_members']}"

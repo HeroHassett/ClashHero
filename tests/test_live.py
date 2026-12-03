@@ -174,10 +174,18 @@ def test_clan_showcase(monkeypatch):
     assert e.fields[-1].value == "TH16×2"
     assert e.fields[2].value == "Gold League I"
     assert L.clan_showcase_embed(None, [], None).title
-    monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:1>", "cwl_gold_i": "<:cwl_gold_i:2>"})
+    assert e.fields[3].value == "—"  # no capital league yet
+    icons = {
+        "th16": "<:th16:1>",
+        "cwl_gold_i": "<:cwl_gold_i:2>",
+        "capital_titan_ii": "<:capital_titan_ii:3>",
+    }
+    monkeypatch.setattr(EMOJIS, "_by_name", icons)
+    clan["capital_league"] = "Titan League II"
     e = L.clan_showcase_embed(clan, [{"town_hall": 16}, {"town_hall": 16}], "desc")
     assert e.fields[-1].value == "<:th16:1>×2"
     assert e.fields[2].value == "<:cwl_gold_i:2> Gold League I"
+    assert e.fields[3].value == "<:capital_titan_ii:3> Titan League II"
 
 
 def test_clan_header_keeps_the_maintenance_notice():

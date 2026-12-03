@@ -201,6 +201,32 @@ async def test_stats_attaches_the_card(db, monkeypatch):
     assert [(r.rank, r.tag, r.movement) for r in kw["rows"]][:2] == [(1, C, "up"), (2, A, "down")]
 
 
+async def test_stats_card_shows_the_league_badge(db, monkeypatch, tmp_path):
+    from clashhero.services import icons
+
+    badge = io.BytesIO()
+    Image.new("RGBA", (64, 64), (200, 120, 40, 255)).save(badge, "PNG")
+    (tmp_path / "cwl_crystal_i.png").write_bytes(badge.getvalue())
+    monkeypatch.setenv(icons.ICON_DIR_ENV, str(tmp_path))
+    monkeypatch.setattr(icons, "icon_cache", icons.IconCache())
+    seen = {}
+    real_render = cards.render_cwl_standings
+
+    def render(**kwargs):
+        seen.update(kwargs)
+        return real_render(**kwargs)
+
+    async def no_badges(urls):
+        return dict.fromkeys(urls)
+
+    monkeypatch.setattr(cards, "fetch_badges", no_badges)
+    monkeypatch.setattr(cards, "render_cwl_standings", render)
+    msg = await run_stats(db)
+
+    assert msg["file"].filename == "cwl.png"
+    assert (seen["league"], seen["league_icon"]) == ("Crystal League I", badge.getvalue())
+
+
 async def test_stats_falls_back_to_text_when_the_card_fails(db, monkeypatch, caplog):
     async def no_badges(urls):
         return dict.fromkeys(urls)

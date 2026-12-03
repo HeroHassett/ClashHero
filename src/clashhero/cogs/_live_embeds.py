@@ -57,13 +57,6 @@ def icon_text(*parts: str) -> str:
     return " ".join(p for p in parts if p)
 
 
-def war_league_icon(name: str | None) -> str:
-    """The CWL league's icon ("Gold League I" -> ``cwl_gold_i``), empty when not uploaded."""
-    if not name:
-        return ""
-    return EMOJIS.get(f"cwl_{name.lower().replace(' league', '').replace(' ', '_')}")
-
-
 def clan_header(e: discord.Embed, name: str | None, tag: str | None, badge_url: str | None) -> discord.Embed:
     """Show the clan on a command's embed: its badge beside its linked name as the author. When
     the author line already carries the API maintenance notice, the badge goes in the thumbnail
@@ -353,8 +346,9 @@ def clan_showcase_embed(
     e.add_field(name="Level", value=f"**{clan['level'] or MISSING}**")
     e.add_field(name="Members", value=f"**{clan['member_count'] or len(members)}**/50")
     league = clan["war_league"]
-    e.add_field(name="War League", value=icon_text(war_league_icon(league), league or "—"))
-    e.add_field(name="Capital League", value=clan["capital_league"] or "—")
+    capital = clan["capital_league"]
+    e.add_field(name="War League", value=icon_text(EMOJIS.war_league(league), league or "—"))
+    e.add_field(name="Capital League", value=icon_text(EMOJIS.capital_league(capital), capital or "—"))
     e.add_field(name="Town Halls", value=th_breakdown(members)[:1024], inline=False)
     e.timestamp = datetime.now(UTC)
     return e

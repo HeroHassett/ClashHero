@@ -6,7 +6,7 @@
 
 For every home-village troop, spell, hero, pet, equipment piece, siege machine and super troop
 (names from the official API plus coc.py's game data), plus Town Halls, a few resources and the
-CWL league badges, it finds one icon:
+Clan War League and Clan Capital league badges, it finds one icon:
 
 1. the Clash of Clans wiki's square in-game icon (``Avatar <Name>.png``), or its item image for
    equipment, Town Halls and resources;
@@ -76,6 +76,19 @@ FANKIT_EXTRAS = {
 }
 CWL_LEAGUES = ["Bronze", "Silver", "Gold", "Crystal", "Master", "Champion"]
 ROMAN = {1: "i", 2: "ii", 3: "iii"}
+# League badges from the wiki: the Clan War League ones the Fan Kit lacks (Titan, Legend), and the
+# Clan Capital leagues, which share the war leagues' names but not their art ("Gold2.png" is Gold
+# League II). Emoji names as in services.emojis: cwl_titan_i, capital_gold_ii, capital_legend.
+EXTRAS.update({f"cwl_titan_{ROMAN[n]}": [f"WarTitan{ROMAN[n].upper()}.png"] for n in ROMAN})
+EXTRAS["cwl_legend"] = ["WarLegendL.png"]
+EXTRAS.update(
+    {
+        f"capital_{league.lower()}_{ROMAN[n]}": [f"{league}{n}.png"]
+        for league in [*CWL_LEAGUES, "Titan"]
+        for n in ROMAN
+    }
+)
+EXTRAS["capital_legend"] = ["Legend.png"]
 
 
 @dataclass

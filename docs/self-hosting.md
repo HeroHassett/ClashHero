@@ -158,7 +158,8 @@ ClashHero shows game icons as Discord app emojis, with plain-text fallbacks when
 
 - **Official icons** from the API (league tiers, clan and player labels) are uploaded automatically
   the first time the bot starts.
-- **Game art** (troops, heroes, pets, spells, equipment, Town Halls, resources) isn't in the API.
+- **Game art** (troops, heroes, pets, spells, equipment, Town Halls, resources, and the Clan War
+  League and Clan Capital league badges) isn't in the API.
   `scripts/game_icons.py` finds an icon for every home-village unit (the Clash of Clans wiki's
   in-game icons first, then Supercell's Fan Kit) and saves them, resized, in the git-ignored
   `game-assets/icons/` folder. Then upload them:
@@ -171,7 +172,8 @@ ClashHero shows game icons as Discord app emojis, with plain-text fallbacks when
 
   You can also add your own PNGs to that folder, named after the emoji (`barbarian_king.png`,
   `rage_spell.png`, `th18.png`). Docker mounts `game-assets/` read-only so image cards can draw the
-  icons straight from disk.
+  icons straight from disk. The bot reads its emoji list when it starts, so restart it after
+  uploading new icons.
 
 Supercell's art is used under its [Fan Content Policy](https://supercell.com/en/fan-content-policy/)
 and isn't republished in the repository.
