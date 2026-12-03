@@ -112,6 +112,27 @@ async def test_errors_leave_a_reply_already_sent_alone():
     assert fresh.response.sent[0]["ephemeral"]
 
 
+async def test_an_error_reply_that_cant_be_sent_is_logged(caplog):
+    """Discord only waits 3 seconds for a reply: when even the error reply is too late (or fails
+    otherwise) the user sees "The application did not respond", so the log must say why."""
+
+    class Late(Response):
+        async def send_message(self, **kw):
+            raise discord.NotFound(
+                NS(status=404, reason="Not Found"), {"code": 10062, "message": "Unknown interaction"}
+            )
+
+    i = interaction(response=Late())
+    i.command = NS(qualified_name="bases add")
+    i.created_at = discord.utils.utcnow() - timedelta(seconds=3.5)
+    with caplog.at_level("WARNING", logger="clashhero.cogs._base"):
+        await _base.send_error(i, ResolveError("Nope."))
+    [record] = [r for r in caplog.records if r.name == "clashhero.cogs._base"]
+    text = record.getMessage()
+    assert record.levelname == "WARNING" and "/bases add" in text and "Unknown interaction" in text
+    assert "Nope." in text and "3.5 s" in text
+
+
 # ------------------------------------------------------------------ menus that time out
 
 
