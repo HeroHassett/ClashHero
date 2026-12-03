@@ -5,7 +5,8 @@ by future features are covered automatically:
 
 - ``guild_id``                              -> row belongs to a server (purged when the bot leaves)
 - ``discord_user_id`` / ``user_id``         -> row is about a Discord user (purged on request)
-- ``created_by`` / ``added_by`` / ``assigned_by`` -> who configured it (anonymised to 0 on request)
+- ``created_by`` / ``added_by`` / ``assigned_by`` / ``updated_by``
+                                            -> who configured it (anonymised to 0 on request)
 
 Retention windows here must match the published Privacy Policy (docs/privacy-policy.md).
 """
@@ -18,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from clashhero.db import Database
 
 USER_COLUMNS = ("discord_user_id", "user_id")
-CREATOR_COLUMNS = ("created_by", "added_by", "assigned_by")
+CREATOR_COLUMNS = ("created_by", "added_by", "assigned_by", "updated_by")
 
 # Retention windows (keep in sync with docs/privacy-policy.md).
 ACTIVITY_DAYS = 90
@@ -191,6 +192,12 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
         ("raid_members", "DELETE FROM raid_members WHERE start_time < ?", (hist,)),
         ("raid_seasons", "DELETE FROM raid_seasons WHERE start_time < ?", (hist,)),
         ("wars", "DELETE FROM wars WHERE preparation_start < ?", (hist,)),  # cascades to attacks
+        (
+            "cwl_base_rounds",  # cascades to the round's assignments
+            "DELETE FROM cwl_base_rounds WHERE COALESCE(locks_at, prepared_at) < ?",
+            (hist,),
+        ),
+        ("base_usages", "DELETE FROM base_usages WHERE used_at < ?", (hist,)),
         ("snapshot_cache", "DELETE FROM snapshot_cache WHERE updated_at < ?", (iso(SNAPSHOT_DAYS),)),
         (
             "legend_reminders_sent",

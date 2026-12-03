@@ -199,6 +199,11 @@ class Database:
             await self.execute(
                 "DELETE FROM live_messages WHERE guild_id = ? AND scope = ?", (guild_id, clan_tag)
             )
+            # CWL base layouts stop for it here; the settings stay for if it's linked again.
+            await self.execute(
+                "UPDATE cwl_base_settings SET enabled = 0 WHERE guild_id = ? AND clan_tag = ?",
+                (guild_id, clan_tag),
+            )
 
     async def get_guild_clan_rows(self, guild_id: int) -> list[Row]:
         """Guild clans joined with cached clan info, in display order."""

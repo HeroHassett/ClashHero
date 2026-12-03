@@ -31,7 +31,7 @@ import coc
 from discord.ext import tasks
 
 from clashhero import events as ev
-from clashhero.repos import cwl_stars, ranks
+from clashhero.repos import cwl_bases, cwl_stars, ranks
 from clashhero.services.battlelog import (
     PENDING_TIMEOUT,
     Battle,
@@ -169,6 +169,7 @@ class Collector:
         self._clans: dict[str, ClanSnap] = {}
         self._players: dict[str, PlayerSnap] = {}
         self._cwl_lineups: dict[str, set[str]] = {}
+        self._cwl_rounds_checked: dict[str, tuple[str, int]] = {}  # clan -> (season, round) answered
         self._battle_cursors: dict[str, Cursor] = {}
         self._battlelog_fetched: dict[str, datetime] = {}
         self._player_seen: dict[str, datetime] = {}  # when each player's snapshot was taken
@@ -1141,6 +1142,13 @@ class Collector:
         await run_workers(
             tags, lambda t: self._isolated(self._poll_war(t, now), "war", t), workers=self._workers
         )
+        enabled = await cwl_bases.enabled_clan_tags(self.db)
+        opted_in = [t for t in tags if t in enabled]
+        await run_workers(
+            opted_in,
+            lambda t: self._isolated(self._poll_cwl_preparation(t), "cwl preparation", t),
+            workers=self._workers,
+        )
         self._cycle_done("wars", now)
         self._finish_cycle("wars", started, errors, self.bot.config.war_poll_seconds, reads=len(tags))
 
@@ -1306,6 +1314,69 @@ class Collector:
                 ev.CWLLineupChanged(clan_tag, cwl_season_id(), sorted(lineup - prev), sorted(prev - lineup))
             )
         return group
+
+    async def fetch_cwl_preparation(self, clan_tag: str) -> ev.CWLRoundPrepared | None:
+        """The CWL round now in preparation as an event, or None. No dedupe, no dispatch, nothing stored."""
+        round_no = await self._cwl_round_count(clan_tag)
+        return (await self._prepared_round(clan_tag, round_no))[0] if round_no else None
+
+    async def _cwl_round_count(self, clan_tag: str) -> int:
+        """Rounds with war tags in the clan's league group; 0 when there is no usable group."""
+        group = await self._guarded(self.coc.get_league_group(clan_tag))
+        if group is None or str(getattr(group, "state", None)) not in ("preparation", "inWar"):
+            return 0
+        return len(group.rounds or [])
+
+    async def _prepared_round(self, clan_tag: str, round_no: int) -> tuple[ev.CWLRoundPrepared | None, bool]:
+        """(event, settled): settled is False when the lookup failed (an API error, or no war found
+        for a group that's in a round) or the war isn't complete yet, so the caller retries instead
+        of remembering "nothing to dispatch"."""
+        errors = self.api_errors
+        war = await self._guarded(
+            self.coc.get_current_war(clan_tag, cwl_round=coc.WarRound.current_preparation)
+        )
+        if self.api_errors != errors or self.in_maintenance:
+            return None, False
+        if war is None:
+            # The group is in a round, so there is a war: coc.py answers "none" when its own league
+            # group call failed (NotFound, or a gateway error after its retries). Look again.
+            return None, False
+        if not getattr(war, "is_cwl", False):
+            return None, True
+        if str(getattr(war.state, "value", war.state)) != "preparation":
+            return None, True
+        locks_at, prep = _ts(war.start_time), _ts(war.preparation_start_time)
+        if locks_at is None or prep is None:
+            return None, False
+        ours, _ = _sides(war, clan_tag)
+        members = sorted(ours.members, key=lambda m: m.map_position)
+        event = ev.CWLRoundPrepared(
+            clan_tag=clan_tag,
+            season=cwl_season_id(prep),
+            round_no=round_no,
+            war_tag=war.war_tag,
+            locks_at=locks_at,
+            lineup=tuple((m.tag, m.name, m.town_hall) for m in members),
+        )
+        return event, True
+
+    async def _poll_cwl_preparation(self, clan_tag: str) -> None:
+        """Dispatch each round's lineup once when its preparation starts (opted-in clans only)."""
+        if clan_tag not in await cwl_bases.enabled_clan_tags(self.db):
+            return
+        round_no = await self._cwl_round_count(clan_tag)
+        key = (cwl_season_id(), round_no)
+        if not round_no or self._cwl_rounds_checked.get(clan_tag) == key:
+            return
+        event, settled = await self._prepared_round(clan_tag, round_no)
+        if not settled:
+            return  # an API error or an incomplete war: look again next cycle
+        # Remember a negative answer too: the war lookup costs several calls, so it only
+        # runs again when the round count or season changes.
+        self._cwl_rounds_checked[clan_tag] = key
+        if event is None:
+            return
+        self.dispatch(event)
 
     # ------------------------------------------------------------------ rankings
 

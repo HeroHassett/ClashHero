@@ -1,0 +1,131 @@
+"""CWL base drafting rules: which library base each lineup player gets for a round. Pure, no I/O."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+UNKNOWN = None  # a player's current base is unknown (clan turned on mid-season)
+
+
+@dataclass(frozen=True)
+class LineupPlayer:
+    tag: str
+    name: str
+    town_hall: int
+
+
+@dataclass(frozen=True)
+class LibraryBase:
+    id: int
+    town_hall: int
+    name: str
+    added_at: str  # ISO-8601, sorts chronologically as a string
+
+
+@dataclass(frozen=True)
+class Pick:
+    player_tag: str
+    base_id: int | None
+    reason: str  # initial | schedule | three_star | kept | unknown | paused (a swap with nothing fresh)
+    reused: bool = False
+
+
+@dataclass(frozen=True)
+class Draft:
+    picks: tuple[Pick, ...]
+    out_of_fresh: frozenset[int]  # Town Halls that ran out of fresh bases
+
+
+def is_swap_round(round_no: int, swap_every: int) -> bool:
+    if round_no <= 1 or swap_every <= 0:
+        return False
+    return (round_no - 1) % swap_every == 0
+
+
+def pick_fresh(
+    town_hall: int,
+    library: Sequence[LibraryBase],
+    *,
+    taken: set[int],
+    used: set[int],
+    past_uses: Mapping[int, int],
+    last_used: Mapping[int, str],
+    reuse_when_out: bool,
+) -> tuple[int | None, bool]:
+    """Best base for a Town Hall as (base id, reused); (None, False) when nothing is left."""
+    same_th = [b for b in library if b.town_hall == town_hall and b.id not in taken]
+    fresh = [b for b in same_th if b.id not in used]
+    if fresh:
+        best = min(
+            fresh,
+            key=lambda b: (past_uses.get(b.id, 0) != 0, past_uses.get(b.id, 0), b.added_at, b.id),
+        )
+        return best.id, False
+    if reuse_when_out:
+        reusable = [b for b in same_th if b.id in used]
+        if reusable:
+            return min(reusable, key=lambda b: (last_used.get(b.id, ""), b.id)).id, True
+    return None, False
+
+
+def draft_round(
+    lineup: Sequence[LineupPlayer],
+    *,
+    round_no: int,
+    previous: Mapping[str, int | None],
+    previous_th: Mapping[int, int],
+    library: Sequence[LibraryBase],
+    used: set[int],
+    past_uses: Mapping[int, int],
+    last_used: Mapping[int, str],
+    swap_every: int,
+    only_three_starred: bool,
+    three_starred: set[str],
+    reuse_when_out: bool,
+    mid_season_start: bool = False,
+) -> Draft:
+    # Every base a lineup player holds now is off limits: their own (no no-op swaps) and clanmates'.
+    taken: set[int] = {previous[p.tag] for p in lineup if previous.get(p.tag) is not None}
+    picks: list[Pick] = []
+    out_of_fresh: set[int] = set()
+    swap_due = is_swap_round(round_no, swap_every)
+
+    for player in lineup:
+        is_new = player.tag not in previous
+        prev_id = None if is_new else previous[player.tag]
+
+        reason: str | None
+        if mid_season_start:
+            reason = None  # first round the feature runs mid-season: nobody is swapped
+        elif is_new:
+            reason = "initial"
+        elif prev_id is not None and previous_th.get(prev_id, player.town_hall) != player.town_hall:
+            reason = "schedule"
+        elif swap_due and (not only_three_starred or player.tag in three_starred):
+            reason = "three_star" if only_three_starred else "schedule"
+        else:
+            reason = None
+
+        if reason is not None:
+            base_id, reused = pick_fresh(
+                player.town_hall,
+                library,
+                taken=taken,
+                used=used,
+                past_uses=past_uses,
+                last_used=last_used,
+                reuse_when_out=reuse_when_out,
+            )
+            if base_id is not None:
+                taken.add(base_id)
+                picks.append(Pick(player.tag, base_id, reason, reused))
+                continue
+            out_of_fresh.add(player.town_hall)
+            # A new player gets no base; a swap is paused: they keep their base until one is fresh.
+            picks.append(Pick(player.tag, None, "initial") if is_new else Pick(player.tag, prev_id, "paused"))
+            continue
+
+        picks.append(Pick(player.tag, prev_id, "kept" if prev_id is not None else "unknown"))
+
+    return Draft(tuple(picks), frozenset(out_of_fresh))

@@ -1,6 +1,11 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+from clashhero.repos import cwl_bases
 from clashhero.services import privacy
+
+POLICY = Path(__file__).resolve().parents[1] / "docs" / "privacy-policy.md"
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 
@@ -175,3 +180,88 @@ def test_account_line(monkeypatch):
     assert account_line({**row, "name": None, "town_hall": None}).startswith(f"[#P]({player_link('#P')}) ·")
     fitted = fit_lines([f"line {i:03}" for i in range(300)], 100)
     assert len(fitted) <= 100 and fitted.endswith("more") and fitted.startswith("line 000\n")
+
+
+async def seed_cwl_bases(db, guild_id, *, locks_at, clan="#C", round_no=1, tag="#P1"):
+    base = await db.execute(
+        "INSERT INTO war_bases (guild_id, name, town_hall, added_by) VALUES (?, ?, 16, 7)",
+        (guild_id, f"Ring{guild_id}{round_no}"),
+    )
+    rid = await db.execute(
+        "INSERT INTO cwl_base_rounds (guild_id, clan_tag, season_id, round_no, locks_at, prepared_at) "
+        "VALUES (?, ?, '2026-11', ?, ?, ?)",
+        (guild_id, clan, round_no, locks_at, locks_at),
+    )
+    await db.execute(
+        "INSERT INTO cwl_base_assignments (round_id, player_tag, base_id, status) VALUES (?, ?, ?, 'sent')",
+        (rid, tag, base),
+    )
+    return rid, base
+
+
+async def test_retention_deletes_old_base_rounds(db):
+    assert await db.fetchval("PRAGMA foreign_keys") == 1  # the cascade below is real
+    old = (NOW - timedelta(days=500)).isoformat()
+    recent = (NOW - timedelta(days=5)).isoformat()
+    old_round, old_base = await seed_cwl_bases(db, 1, locks_at=old, round_no=1)
+    recent_round, recent_base = await seed_cwl_bases(db, 1, locks_at=recent, round_no=2, tag="#P2")
+    await db.execute(  # no lock time yet: judged by when it was prepared
+        "INSERT INTO cwl_base_rounds (guild_id, clan_tag, season_id, round_no, prepared_at) "
+        "VALUES (1, '#C', '2026-10', 3, ?)",
+        (old,),
+    )
+    await db.execute(
+        "INSERT INTO base_usages (base_id, season_id, war_round, player_tag, clan_tag, used_at) "
+        "VALUES (?, '2025-06', 1, '#P1', '#C', ?), (?, '2026-11', 2, '#P2', '#C', ?)",
+        (old_base, old, recent_base, recent),
+    )
+    report = await privacy.purge_old_data(db, NOW)
+    assert report.rows["cwl_base_rounds"] == 2 and report.rows["base_usages"] == 1
+    assert [r["id"] for r in await db.fetchall("SELECT id FROM cwl_base_rounds")] == [recent_round]
+    assert [r["round_id"] for r in await db.fetchall("SELECT round_id FROM cwl_base_assignments")] == [
+        recent_round
+    ]
+    assert await db.fetchval("SELECT COUNT(*) FROM base_usages") == 1
+    assert await db.fetchval("SELECT COUNT(*) FROM war_bases") == 2  # the library itself stays
+
+
+async def test_purge_guild_removes_cwl_base_data(db):
+    for guild in (1, 2):
+        await seed_cwl_bases(db, guild, locks_at=NOW.isoformat())
+        await db.execute("INSERT INTO cwl_base_settings (guild_id, clan_tag) VALUES (?, '#C')", (guild,))
+    await privacy.purge_guild(db, 1)
+    for table in ("cwl_base_settings", "cwl_base_rounds"):
+        assert await db.fetchval(f"SELECT COUNT(*) FROM {table} WHERE guild_id = 1") == 0
+        assert await db.fetchval(f"SELECT COUNT(*) FROM {table} WHERE guild_id = 2") == 1
+    assert await db.fetchval("SELECT COUNT(*) FROM cwl_base_assignments") == 1
+
+
+async def test_purge_user_anonymises_cwl_base_settings_updated_by(db):
+    await db.execute("INSERT INTO cwl_base_settings (guild_id, clan_tag, updated_by) VALUES (1, '#C', 42)")
+    await db.execute("INSERT INTO cwl_base_settings (guild_id, clan_tag, updated_by) VALUES (1, '#D', 7)")
+    assert (await privacy.user_data_summary(db, 42))["cwl_base_settings (created by you)"] == 1
+    report = await privacy.purge_user(db, 42)
+    assert report.rows["cwl_base_settings (anonymised)"] == 1
+    rows = {r["clan_tag"]: r["updated_by"] for r in await db.fetchall("SELECT * FROM cwl_base_settings")}
+    assert rows == {"#C": 0, "#D": 7}  # the settings stay, no longer attributed to them
+    assert await privacy.user_data_summary(db, 42) == {}
+
+
+async def test_policy_says_how_long_cwl_base_settings_are_kept(db):
+    """Managers can only turn CWL base layouts off for a clan, which keeps its settings (removing
+    the clan from the server keeps them too); they go when the bot leaves the server. The policy
+    says that, and promises no way for managers to delete them."""
+    on = cwl_bases.CwlBaseSettings(enabled=True, channel_id=5)
+    await cwl_bases.save_settings(db, 1, "#C", on, by=7)
+    await cwl_bases.save_settings(db, 1, "#C", replace(on, enabled=False), by=7)
+    await db.add_guild_clan(1, "#C")
+    await db.remove_guild_clan(1, "#C")
+    assert await db.fetchval("SELECT COUNT(*) FROM cwl_base_settings") == 1
+    await privacy.purge_guild(db, 1)
+    assert await db.fetchval("SELECT COUNT(*) FROM cwl_base_settings") == 0
+    (row,) = [
+        line for line in POLICY.read_text().splitlines() if line.startswith("| CWL base layout settings")
+    ]
+    kept = row.split("|")[2]
+    assert "delete" not in kept and "Until the bot is removed from the server" in kept
+    assert "turning the feature off keeps them" in kept

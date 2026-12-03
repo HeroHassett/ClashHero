@@ -257,6 +257,20 @@ class WarUpdated(ClashEvent):
 
 
 @dataclass(frozen=True)
+class CWLRoundPrepared(ClashEvent):
+    """A CWL round entered preparation. ``lineup`` is (tag, name, Town Hall) in map order; the round
+    is not stored as a war until it starts."""
+
+    event_name: ClassVar[str] = "clash_cwl_round_prepared"
+    clan_tag: str
+    season: str
+    round_no: int
+    war_tag: str
+    locks_at: datetime
+    lineup: tuple[tuple[str, str, int], ...]
+
+
+@dataclass(frozen=True)
 class CWLLineupChanged(ClashEvent):
     event_name: ClassVar[str] = "clash_cwl_lineup_change"
     clan_tag: str

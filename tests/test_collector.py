@@ -2,11 +2,14 @@
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
+import coc as coc_lib
 import pytest
 
+from clashhero.repos import cwl_bases
 from clashhero.services.collector import Collector
 from clashhero.services.pace import CycleStats
 
@@ -91,6 +94,8 @@ class FakeCoc:
         self.players = {}
         self.calls = []
         self.war = None
+        self.prep_war = None
+        self.league_group = None
 
     async def get_clan(self, tag):
         return self.clan
@@ -99,8 +104,11 @@ class FakeCoc:
         self.calls.append(tag)
         return self.players.get(tag, self.player)
 
-    async def get_current_war(self, tag):
-        return self.war
+    async def get_current_war(self, tag, cwl_round=None):
+        return self.prep_war if cwl_round is coc_lib.WarRound.current_preparation else self.war
+
+    async def get_league_group(self, tag):
+        return self.league_group
 
 
 @pytest.fixture
@@ -244,6 +252,177 @@ async def test_cwl_round_from_league_group(setup):
     await col._poll_war("#C", NOW)
     row = await bot.db.fetchone("SELECT * FROM wars")
     assert (row["war_type"], row["cwl_round"], row["cwl_season"]) == ("cwl", 2, "2026-11")
+
+
+# ------------------------------------------------------------------ CWL round in preparation
+
+
+def group_obj(rounds, state="inWar"):
+    return NS(state=state, clans=[NS(tag="#C", members=[NS(tag="#P1")])], rounds=rounds)
+
+
+def prep_war_obj(state="preparation"):
+    war = war_obj(state, [])
+    war.is_cwl = True
+    war.war_tag = "#W2"
+    war.clan = NS(
+        tag="#C",
+        name="Clan",
+        members=[war_member("#P2", "Ring", 2, th=15), war_member("#P1", "Alpha", 1, th=16)],
+    )
+    war.opponent = NS(tag="#O", name="Opp", members=[])
+    war.preparation_start_time = NS(time=datetime(2026, 11, 7, 8, tzinfo=UTC))
+    war.start_time = NS(time=datetime(2026, 11, 8, 8, tzinfo=UTC))
+    return war
+
+
+async def enable_bases(db, clan="#C"):
+    settings = await cwl_bases.get_settings(db, 1, clan)
+    await cwl_bases.save_settings(db, 1, clan, replace(settings, enabled=True), by=1)
+
+
+def prepared(bot):
+    return [e for n, e in bot.events if n == "clash_cwl_round_prepared"]
+
+
+async def test_prepared_round_dispatched_once_for_opted_in_clans(setup):
+    bot, coc, col = setup
+    await enable_bases(bot.db)
+    coc.league_group = group_obj([["#W1"], ["#W2"]])
+    coc.prep_war = prep_war_obj()
+    await col._poll_cwl_preparation("#C")
+    await col._poll_cwl_preparation("#C")
+    [event] = prepared(bot)
+    assert event.round_no == 2 and event.season == "2026-11" and event.war_tag == "#W2"
+    assert event.locks_at == coc.prep_war.start_time.time
+    assert event.lineup == (("#P1", "Alpha", 16), ("#P2", "Ring", 15))
+
+
+async def test_prepared_round_not_stored_as_a_war(setup):
+    bot, coc, col = setup
+    await enable_bases(bot.db)
+    coc.league_group = group_obj([["#W1"], ["#W2"]])
+    coc.prep_war = prep_war_obj()
+    await col._poll_wars()
+    assert len(prepared(bot)) == 1
+    assert await bot.db.fetchall("SELECT * FROM wars WHERE war_tag = '#W2'") == []
+    assert not [n for n, _ in bot.events if n == "clash_war_state"]
+
+
+async def test_clans_without_the_feature_are_not_fetched(setup):
+    bot, coc, col = setup
+    calls = []
+
+    async def get_league_group(tag):
+        calls.append(tag)
+
+    coc.get_league_group = get_league_group
+    coc.prep_war = prep_war_obj()
+    await col._poll_cwl_preparation("#C")
+    await col._poll_wars()
+    assert calls == [] and prepared(bot) == []
+
+
+async def test_new_round_dispatches_again(setup):
+    bot, coc, col = setup
+    await enable_bases(bot.db)
+    coc.prep_war = prep_war_obj()
+    for rounds in ([["#W1"], ["#W2"]], [["#W1"], ["#W2"], ["#W3"]]):
+        coc.league_group = group_obj(rounds)
+        await col._poll_cwl_preparation("#C")
+    assert [e.round_no for e in prepared(bot)] == [2, 3]
+
+
+async def test_round_not_in_preparation_is_not_dispatched(setup):
+    bot, coc, col = setup
+    await enable_bases(bot.db)
+    coc.league_group = group_obj([["#W1"]])
+    coc.prep_war = prep_war_obj(state="inWar")
+    await col._poll_cwl_preparation("#C")
+    assert prepared(bot) == []
+    assert await col.fetch_cwl_preparation("#C") is None
+
+
+async def test_negative_lookup_is_not_repeated_until_rounds_change(setup):
+    bot, coc, col = setup
+    await enable_bases(bot.db)
+    coc.league_group = group_obj([["#W1"]])
+    coc.prep_war = prep_war_obj(state="inWar")
+    lookups = []
+    orig = coc.get_current_war
+
+    async def counting(tag, cwl_round=None):
+        lookups.append(tag)
+        return await orig(tag, cwl_round=cwl_round)
+
+    coc.get_current_war = counting
+    await col._poll_cwl_preparation("#C")
+    await col._poll_cwl_preparation("#C")
+    assert len(lookups) == 1
+    coc.league_group = group_obj([["#W1"], ["#W2"]])
+    coc.prep_war = prep_war_obj()
+    await col._poll_cwl_preparation("#C")
+    assert len(lookups) == 2 and len(prepared(bot)) == 1
+
+
+async def test_failed_lookup_is_retried_next_cycle(setup):
+    bot, coc, col = setup
+    await enable_bases(bot.db)
+    coc.league_group = group_obj([["#W1"], ["#W2"]])
+    coc.prep_war = prep_war_obj()
+    orig, fail = coc.get_current_war, [True]
+
+    async def flaky(tag, cwl_round=None):
+        if fail.pop() if fail else False:
+            raise coc_lib.HTTPException(NS(status=500, reason="x"), {})
+        return await orig(tag, cwl_round=cwl_round)
+
+    coc.get_current_war = flaky
+    await col._poll_cwl_preparation("#C")
+    assert prepared(bot) == [] and col._cwl_rounds_checked == {}
+    await col._poll_cwl_preparation("#C")
+    assert len(prepared(bot)) == 1
+
+
+async def test_no_war_for_a_valid_group_is_retried_next_cycle(setup):
+    """The league group is in a round, yet the war lookup found nothing (coc.py turns a failed
+    inner group call into "no war"): looked up again next cycle, not remembered as settled."""
+    bot, coc, col = setup
+    await enable_bases(bot.db)
+    coc.league_group = group_obj([["#W1"], ["#W2"]])
+    coc.prep_war = None
+    await col._poll_cwl_preparation("#C")
+    assert prepared(bot) == [] and col._cwl_rounds_checked == {}
+    coc.prep_war = prep_war_obj()
+    await col._poll_cwl_preparation("#C")
+    [event] = prepared(bot)
+    assert event.round_no == 2
+
+
+async def test_incomplete_war_is_not_remembered(setup):
+    bot, coc, col = setup
+    await enable_bases(bot.db)
+    coc.league_group = group_obj([["#W1"], ["#W2"]])
+    coc.prep_war = prep_war_obj()
+    coc.prep_war.start_time = None
+    await col._poll_cwl_preparation("#C")
+    assert prepared(bot) == [] and col._cwl_rounds_checked == {}
+    coc.prep_war = prep_war_obj()
+    await col._poll_cwl_preparation("#C")
+    assert len(prepared(bot)) == 1
+
+
+async def test_fetch_ignores_empty_rounds_and_regular_wars(setup):
+    bot, coc, col = setup
+    coc.league_group = group_obj([], state="preparation")
+    coc.prep_war = prep_war_obj()
+    assert await col.fetch_cwl_preparation("#C") is None
+    coc.league_group = group_obj([["#W1"]])
+    regular = war_obj("preparation", [])
+    regular.clan = NS(tag="#C", name="Clan", members=[])
+    coc.prep_war = regular
+    assert await col.fetch_cwl_preparation("#C") is None
+    assert prepared(bot) == []
 
 
 # ------------------------------------------------------------------ battle log, units, settings

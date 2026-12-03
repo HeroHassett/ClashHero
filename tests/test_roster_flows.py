@@ -656,7 +656,10 @@ async def test_refresh_button_answers_while_the_post_is_busy(db):
     it = FakeInteraction(bot, message=msg)
     async with views.post_lock(rid):
         task = asyncio.create_task(views.RefreshButton(rid).callback(it))
-        await asyncio.sleep(0.01)
+        for _ in range(100):  # up to a second (not a fixed 10 ms a garbage collection can outlast)
+            if it.response.calls:
+                break
+            await asyncio.sleep(0.01)
         assert [c[0] for c in it.response.calls] == ["defer"] and it.original_edits == []
     await task
     assert len(it.original_edits) == 1 and "-# Updated <t:" in it.original_edits[0]["embed"].description
