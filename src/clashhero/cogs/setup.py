@@ -12,6 +12,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs.logs import embed_pages, log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
+from clashhero.repos import cwl_bases
 from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import clan_link, guild_color, make_embed
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_tag, resolve_clan
@@ -195,11 +196,20 @@ class Setup(BaseCog):
     async def setup_remove(self, interaction: discord.Interaction, clan: str) -> None:
         tag = await resolve_clan(interaction, clan)
         row = await self.db.get_clan_row(tag)
-        await self.db.remove_guild_clan(interaction.guild_id, tag)
+        bases_on = (await cwl_bases.get_settings(self.db, interaction.guild_id, tag)).enabled
+        await self.db.remove_guild_clan(interaction.guild_id, tag)  # turns those off too
         label = f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
-        await interaction.response.send_message(
-            embed=ok_embed(f"Unlinked {label} and removed its logs and live messages."), ephemeral=True
-        )
+        text = f"Unlinked {label} and removed its logs and live messages."
+        if bases_on:
+            text = (
+                f"Unlinked {label}, removed its logs and live messages, and turned off its CWL base layouts."
+            )
+        await interaction.response.send_message(embed=ok_embed(text), ephemeral=True)
+        if bases_on:
+            # Imported here: that module pulls in the bases cog and its views.
+            from clashhero.cogs._cwl_base_rounds import refresh_clan_panels
+
+            await refresh_clan_panels(self.bot, interaction.guild_id, tag)  # "won't send by itself"
 
     @setup_group.command(name="channel", description="Set or clear a channel's default clan")
     @app_commands.describe(clan="Leave empty to clear", channel="Defaults to this channel")

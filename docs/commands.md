@@ -231,14 +231,15 @@ settings need **Manage Server** or the matching manager role set with `/config r
 
 | Command | What it does |
 | --- | --- |
-| `/bases add name town_hall [type] [link] [image] [notes]` | Register a base layout |
+| `/bases add name town_hall [type] [link] [image] [notes] [cc_troops]` | Register a base layout |
 | `/bases delete name` | Delete a base layout and its usage history |
-| `/bases edit name [new_name] [town_hall] [type] [link] [image] [notes]` | Edit a base layout |
-| `/bases list [town_hall] [type] [unused_only]` | List bases and how often each was used this CWL |
+| `/bases edit name [new_name] [town_hall] [type] [link] [image] [notes] [cc_troops]` | Edit a base layout |
+| `/bases list [town_hall] [type] [unused_only] [clan]` | List bases and how often each was used this CWL |
+| `/bases panel [clan]` | Add, browse, edit and post bases from buttons (private) |
 | `/bases post name [channel]` | Post a base card with a copy-link button |
-| `/bases unuse name [war_round]` | Undo the latest usage of a base this CWL |
-| `/bases usage` | Which bases were used in which CWL rounds, and by whom |
-| `/bases use name [war_round] [player]` | Mark a base as used in this month's CWL |
+| `/bases unuse name [war_round] [clan]` | Undo the latest usage of a base this CWL |
+| `/bases usage [clan]` | Which bases were used in which CWL rounds, and by whom |
+| `/bases use name [war_round] [player] [clan]` | Mark a base as used in this month's CWL |
 | `/bases voting enabled` | Turn vote reactions on base posts on or off |
 
 ## Bans and strikes

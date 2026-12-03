@@ -1,0 +1,1397 @@
+"""CWL base rounds end to end against a real (in-memory) database with fake Discord objects:
+drafting a round when its preparation starts, the round panel, sending each player their base
+(DM, channel or both, with fallbacks), 3-star swaps, recording use at battle start, sending by
+itself and reminding once a minute, the cog that wires it to the collector's events, and turning
+the feature on for a clan."""
+
+import asyncio
+import re
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as NS
+
+import discord
+import pytest
+from test_roster_flows import FakeBot, FakeChannel
+
+from clashhero import events as ev
+from clashhero.cogs import _base_views as views
+from clashhero.cogs import _cwl_base_rounds as rounds
+from clashhero.cogs import cwl_bases as cwl_cog
+from clashhero.events import CWLRoundPrepared
+from clashhero.repos import bases, cwl_bases
+from clashhero.services.emojis import EMOJIS
+from clashhero.utils.fmt import ts
+from clashhero.utils.resolve import ResolveError
+
+NOW = datetime.now(UTC).replace(microsecond=0)
+LOCKS = NOW + timedelta(hours=20)
+SEASON = "2026-12"
+CHANNEL = 50
+LINK = "https://link.clashofclans.com/en?action=OpenLayout&id=TH16%3AWB%3AAAAA"
+LINEUP = (("#P1", "Alpha", 16), ("#P2", "Bravo", 16))
+
+
+# ------------------------------------------------------------------ fakes
+
+
+class Bot(FakeBot):
+    """The roster flows' fake bot, plus the collector's preparation lookup."""
+
+    def __init__(self, db, channels=(), prepared=None):
+        super().__init__(db, channels)
+        self.prepared = prepared
+        self.fetched = []
+        self.collector = NS(fetch_cwl_preparation=self._fetch)
+
+    async def _fetch(self, clan_tag):
+        self.fetched.append(clan_tag)
+        return self.prepared
+
+    async def fetch_channel(self, cid):
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "gone")
+
+
+class NoFilesChannel(FakeChannel):
+    """A channel where the bot lacks Attach Files: posts with a file are refused."""
+
+    async def send(self, content=None, **kw):
+        if kw.get("file") is not None:
+            raise discord.Forbidden(NS(status=403, reason="Forbidden"), "Missing Permissions")
+        return await super().send(content, **kw)
+
+
+class FakeDMs:
+    """Stands in for ``outbox.send_dm``: records each DM; users in ``closed`` can't be reached."""
+
+    def __init__(self, closed=()):
+        self.calls = []
+        self.closed = set(closed)
+
+    async def __call__(self, bot, user_id, *, embed, view=None, file=None, what="message"):
+        self.calls.append(NS(user_id=user_id, embed=embed, view=view, file=file))
+        return user_id not in self.closed
+
+    def to(self, user_id):
+        return [c for c in self.calls if c.user_id == user_id]
+
+
+async def world(db, monkeypatch, *, guild=1, clan="#C", closed=(), prepared=None, channel=None, **settings):
+    """A server with the clan turned on, its channel, and DMs faked."""
+    channel = channel or FakeChannel(CHANNEL)
+    bot = Bot(db, [channel], prepared)
+    dms = FakeDMs(closed)
+    monkeypatch.setattr(rounds, "send_dm", dms)
+    s = replace(cwl_bases.CwlBaseSettings(), enabled=True, channel_id=CHANNEL, **settings)
+    for linked in {1, guild}:  # linked in this server (and in the one running it)
+        await db.add_guild_clan(linked, clan)
+    await cwl_bases.save_settings(db, guild, clan, s, by=7)
+    return NS(bot=bot, channel=channel, dms=dms)
+
+
+def event(round_no=1, lineup=LINEUP, *, clan="#C", season=SEASON, locks_at=LOCKS):
+    return CWLRoundPrepared(
+        clan_tag=clan,
+        season=season,
+        round_no=round_no,
+        war_tag=f"#W{round_no}",
+        locks_at=locks_at,
+        lineup=tuple(lineup),
+    )
+
+
+async def add_bases(db, *names, th=16, guild=1):
+    return [await bases.add_base(db, guild, n, th, added_by=7, link=LINK) for n in names]
+
+
+async def add_image(db, base_id):
+    await db.execute(
+        "INSERT INTO base_images (base_id, filename, data) VALUES (?, 'base.png', ?)", (base_id, b"png")
+    )
+
+
+async def rows_by_tag(db, round_id):
+    return {r["player_tag"]: r for r in await cwl_bases.assignments(db, round_id)}
+
+
+def war(round_no, *, clan="#C", war_type="cwl", state="inWar", season=SEASON):
+    """A ``wars`` row as the collector dispatches it."""
+    return {
+        "clan_tag": clan,
+        "war_type": war_type,
+        "cwl_season": season,
+        "cwl_round": round_no,
+        "state": state,
+        "start_time": NOW.isoformat(),
+    }
+
+
+def attack(defender, *, stars=3, attacker="#E1"):
+    """A ``war_attacks`` row as the collector dispatches it."""
+    return {"attacker_tag": attacker, "defender_tag": defender, "stars": stars, "is_opponent": 1}
+
+
+def plain(rows):
+    return {tag: dict(r) for tag, r in rows.items()}
+
+
+def embeds_sent(channel):
+    return [kw["embed"] for _, kw in channel.sent if kw.get("embed") is not None]
+
+
+def notices(channel):
+    return [e.description for e in embeds_sent(channel) if "No fresh" in (e.description or "")]
+
+
+def item_ids(view):
+    return [getattr(i, "custom_id", None) for i in view.children]
+
+
+def labels(view):
+    """Button labels, looking inside DynamicItems."""
+    return [getattr(i, "item", i).label for i in view.children]
+
+
+# ------------------------------------------------------------------ drafting
+
+
+async def test_round_one_drafted_and_panel_posted(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    ids = set(await add_bases(db, "Ring", "Moat", "Spiral"))
+    rid = await rounds.prepare_round(w.bot, event())
+    rows = await rows_by_tag(db, rid)
+    assert set(rows) == {"#P1", "#P2"}
+    assert {(r["status"], r["reason"]) for r in rows.values()} == {("draft", "initial")}
+    picked = {r["base_id"] for r in rows.values()}
+    assert len(picked) == 2 and picked <= ids  # distinct bases from the library
+    assert (rows["#P1"]["player_name"], rows["#P1"]["town_hall"]) == ("Alpha", 16)
+    rnd = await cwl_bases.get_round(db, rid)
+    assert (rnd["round_no"], rnd["season_id"], rnd["war_tag"]) == (1, SEASON, "#W1")
+    assert datetime.fromisoformat(rnd["locks_at"]) == LOCKS
+    assert rnd["prepared_at"] is not None and rnd["sent_at"] is None
+    # The panel went to the clan's channel and its ids are stored; nobody was messaged yet.
+    assert len(w.channel.sent) == 1
+    panel = w.channel.sent[0][1]["embed"]
+    assert "Alpha" in panel.description and "Bravo" in panel.description
+    assert (rnd["panel_channel_id"], rnd["panel_message_id"]) == (CHANNEL, 5000)
+    assert w.dms.calls == []
+
+
+async def test_prepare_round_ignores_clans_nobody_turned_on(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring")
+    assert await rounds.prepare_round(w.bot, event(clan="#OFF")) is None
+    assert w.channel.sent == []
+
+
+async def test_prepare_round_twice_drafts_once(db, monkeypatch):
+    """The same round can be announced again: after a restart, or on the poll after the clan was
+    turned on. The draft and the panel stay as they were."""
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    rid = await rounds.prepare_round(w.bot, event())
+    (newer,) = await add_bases(db, "Newer")
+    alpha = (await rows_by_tag(db, rid))["#P1"]
+    await cwl_bases.update_assignment(db, alpha["id"], base_id=newer, reason="leader")  # a leader's change
+    assert await rounds.prepare_round(w.bot, event()) == rid
+    alpha = (await rows_by_tag(db, rid))["#P1"]
+    assert (alpha["base_id"], alpha["reason"]) == (newer, "leader")  # not redrafted
+    assert len(w.channel.sent) == 1  # no second panel
+
+
+async def test_failed_panel_post_is_retried_on_the_next_announcement(db, monkeypatch):
+    """The panel and the out-of-fresh notice couldn't be posted when the round was drafted: the
+    next announcement (after a restart) posts them, once."""
+    w = await world(db, monkeypatch)
+    lineup = (("#P1", "Alpha", 16), ("#P2", "Bravo", 16))
+    await add_bases(db, "Ring")  # one TH16 base for two players
+    w.bot.channels.clear()  # the channel can't be reached at first
+    rid = await rounds.prepare_round(w.bot, event(1, lineup))
+    rnd = await cwl_bases.get_round(db, rid)
+    assert rnd["prepared_at"] is not None and rnd["panel_message_id"] is None
+    assert w.channel.sent == []
+    w.bot.channels[CHANNEL] = w.channel
+    assert await rounds.prepare_round(w.bot, event(1, lineup)) == rid
+    panels = [e for e in embeds_sent(w.channel) if e.title and e.title.startswith("Round 1 bases")]
+    assert len(panels) == 1 and len(notices(w.channel)) == 1
+    assert "1 TH16 player got no base" in notices(w.channel)[0]
+    assert (await cwl_bases.get_round(db, rid))["panel_message_id"] == 5000
+    assert await rounds.prepare_round(w.bot, event(1, lineup)) == rid  # and again: nothing new
+    assert len(w.channel.sent) == 2
+
+
+async def test_kept_rows_are_never_sent(db, monkeypatch):
+    w = await world(db, monkeypatch, swap_every=2)  # round 2 isn't a swap round
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    first = {t: r["base_id"] for t, r in (await rows_by_tag(db, r1)).items()}
+    w.dms.calls.clear()
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    rows = await rows_by_tag(db, r2)
+    assert {t: (r["status"], r["reason"], r["base_id"]) for t, r in rows.items()} == {
+        t: ("kept", "kept", base_id) for t, base_id in first.items()
+    }
+    report = await rounds.send_round(w.bot, r2, by=7)
+    assert (report.sent, w.dms.calls) == (0, [])
+    assert {r["status"] for r in (await rows_by_tag(db, r2)).values()} == {"kept"}
+
+
+async def test_three_starred_since_last_pick_swaps_at_draft(db, monkeypatch):
+    """With "only if 3-starred", a player is swapped when the base they hold conceded 3 stars,
+    even on an earlier round; a 3-star on a base they've since swapped away from doesn't count."""
+    w = await world(db, monkeypatch, only_three_starred=True)
+    lineup = (("#P1", "Alpha", 16), ("#P2", "Bravo", 16), ("#P3", "Charlie", 16))
+    a, b, c, d, e, f = await add_bases(db, "A", "B", "C", "D", "E", "F")
+    r1 = (await cwl_bases.get_or_create_round(db, 1, "#C", SEASON, 1, "#W1", LOCKS.isoformat()))["id"]
+    r2 = (await cwl_bases.get_or_create_round(db, 1, "#C", SEASON, 2, "#W2", LOCKS.isoformat()))["id"]
+    # #P1: sent A in round 1, 3-starred in round 1, kept A in round 2 -> swapped in round 3.
+    await cwl_bases.save_assignment(
+        db, r1, "#P1", base_id=a, reason="initial", status="sent", three_starred=1
+    )
+    await cwl_bases.save_assignment(db, r2, "#P1", base_id=a, reason="kept", status="kept")
+    # #P2: 3-starred on B in round 1, then swapped to D in round 2 -> keeps D.
+    await cwl_bases.save_assignment(
+        db, r1, "#P2", base_id=b, reason="initial", status="sent", three_starred=1
+    )
+    await cwl_bases.save_assignment(db, r2, "#P2", base_id=d, reason="three_star", status="set")
+    # #P3: no 3-star -> keeps C.
+    await cwl_bases.save_assignment(db, r1, "#P3", base_id=c, reason="initial", status="sent")
+    await cwl_bases.save_assignment(db, r2, "#P3", base_id=c, reason="kept", status="kept")
+    for base_id, rnd in ((a, 1), (b, 1), (c, 1), (d, 2)):
+        await bases.record_usage(db, base_id, SEASON, rnd, None, clan_tag="#C")
+    rows = await rows_by_tag(db, await rounds.prepare_round(w.bot, event(3, lineup)))
+    assert (rows["#P1"]["reason"], rows["#P1"]["status"]) == ("three_star", "draft")
+    assert rows["#P1"]["base_id"] in {e, f}
+    assert (rows["#P2"]["reason"], rows["#P2"]["base_id"]) == ("kept", d)
+    assert (rows["#P3"]["reason"], rows["#P3"]["base_id"]) == ("kept", c)
+
+
+async def test_out_of_fresh_notice_posted_once_per_town_hall(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    lineup = [
+        ("#P1", "Alpha", 16),
+        ("#P2", "Bravo", 16),
+        ("#P3", "Charlie", 16),
+        ("#P4", "Delta", 15),
+        ("#P5", "Echo", 15),
+        ("#P6", "Foxtrot", 14),
+    ]
+    await add_bases(db, "Ring")  # one TH16 base for three TH16 players
+    await add_bases(db, "Moat", th=15)  # one TH15 base for two TH15 players
+    await add_bases(db, "Spiral", "Box", th=14)
+    rid = await rounds.prepare_round(w.bot, event(1, lineup))
+    rows = await rows_by_tag(db, rid)
+    assert sum(r["base_id"] is None for r in rows.values()) == 3  # never the same base twice
+    texts = notices(w.channel)
+    assert len(texts) == 2
+    assert any(
+        "No fresh TH16 bases left; TH16 swaps are paused." in t and "2 TH16 players" in t for t in texts
+    )
+    assert any(
+        "No fresh TH15 bases left; TH15 swaps are paused." in t and "1 TH15 player " in t for t in texts
+    )
+    assert not any("TH14" in t for t in texts)
+    await rounds.prepare_round(w.bot, event(1, lineup))  # seen again: nothing posted twice
+    assert len(notices(w.channel)) == 2
+
+
+async def test_draft_picks_only_war_and_cwl_layouts(db, monkeypatch):
+    """Farming, legend, hybrid and fun layouts stay in the library but are never handed out in CWL,
+    even when they'd come first: three TH16 players, and only one war and one CWL base for them."""
+    w = await world(db, monkeypatch)
+    for name, kind in (("Farm", "farming"), ("Trophy", "legend"), ("Mix", "hybrid"), ("Joke", "fun")):
+        await bases.add_base(db, 1, name, 16, added_by=7, type=kind, link=LINK)
+    ring = await bases.add_base(db, 1, "Ring", 16, added_by=7, type="cwl", link=LINK)
+    moat = await bases.add_base(db, 1, "Moat", 16, added_by=7, type="war", link=LINK)
+    rid = await rounds.prepare_round(w.bot, event(1, (*LINEUP, ("#P3", "Charlie", 16))))
+    picked = [r["base_id"] for r in (await rows_by_tag(db, rid)).values()]
+    assert sorted(picked, key=lambda b: b or 0) == [None, ring, moat]
+    (text,) = notices(w.channel)  # only other kinds left: out of fresh
+    assert "1 TH16 player got no base" in text and "Add TH16 war or CWL bases" in text
+
+
+async def test_reused_pick_shown_in_panel_without_notice(db, monkeypatch):
+    w = await world(db, monkeypatch, reuse_when_out=True)
+    a, b, c, d = await add_bases(db, "A", "B", "C", "D")
+    r1 = (await cwl_bases.get_or_create_round(db, 1, "#C", SEASON, 1, "#W1", LOCKS.isoformat()))["id"]
+    for tag, base_id in (("#P1", a), ("#P2", b), ("#P3", d)):
+        await cwl_bases.save_assignment(db, r1, tag, player_name=tag, base_id=base_id, status="sent")
+        await bases.record_usage(db, base_id, SEASON, 1, tag, clan_tag="#C")
+    rid = await rounds.prepare_round(w.bot, event(2))  # a swap round; only C is fresh
+    rows = await rows_by_tag(db, rid)
+    assert (rows["#P1"]["base_id"], rows["#P1"]["reused"]) == (c, 0)
+    assert (rows["#P2"]["base_id"], rows["#P2"]["reused"]) == (d, 1)  # #P3's old base, not in the lineup
+    panel = w.channel.sent[0][1]["embed"].description
+    bravo = next(line for line in panel.splitlines() if line.endswith("Bravo"))
+    assert "reused" in bravo
+    assert notices(w.channel) == []
+
+
+async def test_base_held_last_round_is_not_fresh_before_its_usage_is_recorded(db, monkeypatch):
+    """Round 2's preparation is announced as round 1's battle starts, possibly before round 1's
+    usage is recorded: a base sent in round 1 is still not fresh, even for a player who left."""
+    w = await world(db, monkeypatch)
+    a, x = await add_bases(db, "A", "X")
+    r1 = (await cwl_bases.get_or_create_round(db, 1, "#C", SEASON, 1, "#W1", LOCKS.isoformat()))["id"]
+    await cwl_bases.save_assignment(db, r1, "#P1", base_id=a, reason="initial", status="sent")
+    await cwl_bases.save_assignment(
+        db, r1, "#P3", base_id=x, reason="initial", status="sent"
+    )  # not in round 2
+    assert await bases.used_this_season(db, 1, "#C", SEASON) == set()  # nothing recorded yet
+    rid = await rounds.prepare_round(w.bot, event(2))  # a swap round; #P2 is new
+    rows = await rows_by_tag(db, rid)
+    assert x not in {r["base_id"] for r in rows.values()}
+    assert (rows["#P1"]["status"], rows["#P1"]["reason"], rows["#P1"]["base_id"]) == ("kept", "paused", a)
+    assert (rows["#P2"]["status"], rows["#P2"]["reason"], rows["#P2"]["base_id"]) == (
+        "draft",
+        "initial",
+        None,
+    )
+    texts = notices(w.channel)
+    assert len(texts) == 1 and "No fresh TH16 bases left; TH16 swaps are paused." in texts[0]
+
+
+async def test_reuse_takes_recorded_bases_before_ones_not_recorded_yet(db, monkeypatch):
+    """Out of fresh bases with reuse on: a base handed out last round whose usage isn't recorded
+    yet is the most recently used, not the least."""
+    w = await world(db, monkeypatch, reuse_when_out=True)
+    a, x, y = await add_bases(db, "A", "X", "Y")
+    r1 = (await cwl_bases.get_or_create_round(db, 1, "#C", SEASON, 1, "#W1", LOCKS.isoformat()))["id"]
+    r2 = (await cwl_bases.get_or_create_round(db, 1, "#C", SEASON, 2, "#W2", LOCKS.isoformat()))["id"]
+    await cwl_bases.save_assignment(db, r1, "#P3", base_id=y, status="sent")
+    await bases.record_usage(db, y, SEASON, 1, "#P3", clan_tag="#C")
+    await cwl_bases.save_assignment(db, r2, "#P1", base_id=a, status="sent")
+    await cwl_bases.save_assignment(db, r2, "#P4", base_id=x, status="sent")  # round 2 not recorded yet
+    rid = await rounds.prepare_round(w.bot, event(3, [("#P1", "Alpha", 16)]))
+    alpha = (await rows_by_tag(db, rid))["#P1"]
+    assert (alpha["base_id"], alpha["reused"]) == (y, 1)
+
+
+# ------------------------------------------------------------------ sending
+
+
+async def test_send_round_dms_each_draft_once_and_marks_sent(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    rows = await rows_by_tag(db, rid)
+    report = await rounds.send_round(w.bot, rid, by=7)
+    assert (report.sent, report.dm_failed, report.unlinked) == (2, [], [])
+    assert len(w.dms.to(101)) == 1 and len(w.dms.to(102)) == 1
+    dm = w.dms.to(101)[0]
+    base = await bases.get_base(db, rows["#P1"]["base_id"])
+    assert dm.embed.title == base["name"]
+    assert f"<t:{int(LOCKS.timestamp())}:f>" in dm.embed.description
+    buttons = dm.view.children
+    assert labels(dm.view) == ["Copy base", "Base set ✅"]
+    assert buttons[0].url == LINK
+    assert buttons[1].custom_id == f"cwlbase:set:{rows['#P1']['id']}:{rows['#P1']['base_id']}"
+    after = await rows_by_tag(db, rid)
+    for r in after.values():
+        assert (r["status"], r["delivered_via"]) == ("sent", "dm")
+        assert r["sent_at"] is not None
+    assert (await cwl_bases.get_round(db, rid))["sent_at"] is not None
+    # The panel shows them as sent, and a summary went to the channel.
+    panel = w.channel.messages[5000]
+    assert "📨" in panel.edits[-1]["embed"].description
+    assert "sent to 2 players" in embeds_sent(w.channel)[-1].description
+    # Sending again sends nothing new.
+    again = await rounds.send_round(w.bot, rid, by=7)
+    assert again.sent == 0 and len(w.dms.calls) == 2
+
+
+async def test_closed_dm_falls_back_to_channel(db, monkeypatch):
+    w = await world(db, monkeypatch, closed={101})
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    report = await rounds.send_round(w.bot, rid, by=7)
+    assert (report.sent, report.dm_failed, report.unlinked) == (2, ["Alpha"], [])
+    pings = [(content, kw) for content, kw in w.channel.sent if content and "<@101>" in content]
+    assert len(pings) == 1
+    content, kw = pings[0]
+    assert "couldn't DM" in content
+    alpha = (await rows_by_tag(db, rid))["#P1"]
+    assert f"cwlbase:set:{alpha['id']}:{alpha['base_id']}" in item_ids(kw["view"])
+    assert not any(content and "<@102>" in content for content, _ in w.channel.sent)  # DM went through
+    rows = await rows_by_tag(db, rid)
+    assert (rows["#P1"]["status"], rows["#P1"]["delivered_via"]) == ("sent", "channel")
+    assert rows["#P2"]["delivered_via"] == "dm"
+    assert report.undelivered == []
+    summary = embeds_sent(w.channel)[-1].description
+    assert "Alpha" in summary and "pinged here instead" in summary
+
+
+async def test_unlinked_player_listed_in_summary(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)  # #P2 (Bravo) isn't linked
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    report = await rounds.send_round(w.bot, rid, by=7)
+    assert (report.sent, report.dm_failed, report.unlinked) == (2, [], ["Bravo"])
+    assert [c.user_id for c in w.dms.calls] == [101]
+    # Bravo's base is posted in the channel by name, and the summary lists them.
+    assert any(content and "Bravo" in content for content, _ in w.channel.sent)
+    summary = embeds_sent(w.channel)[-1].description
+    assert "Not linked" in summary and "Bravo" in summary
+    rows = await rows_by_tag(db, rid)
+    assert (rows["#P2"]["status"], rows["#P2"]["delivered_via"]) == ("sent", "channel")
+
+
+async def test_undelivered_base_stays_draft_when_nothing_reaches_the_player(db, monkeypatch):
+    """A closed DM and no channel to fall back on: the base reached nobody, so it isn't sent,
+    isn't the player's base for later rounds, and is reported."""
+    w = await world(db, monkeypatch, closed={101})
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    w.bot.channels.clear()  # the channel can't be reached any more
+    report = await rounds.send_round(w.bot, rid, by=None)
+    assert (report.sent, report.dm_failed, report.unlinked, report.undelivered) == (1, [], [], ["Alpha"])
+    rows = await rows_by_tag(db, rid)
+    alpha = rows["#P1"]
+    assert (alpha["status"], alpha["sent_at"], alpha["delivered_via"]) == ("draft", None, None)
+    assert (rows["#P2"]["status"], rows["#P2"]["delivered_via"]) == ("sent", "dm")
+    held = await cwl_bases.assigned_this_season(db, 1, "#C", SEASON, before_round=2)
+    assert held == {rows["#P2"]["base_id"]}
+
+
+async def test_summary_names_players_whose_channel_post_failed(db, monkeypatch):
+    """The bot can post in the channel but not attach files: the fallback posts fail, so the
+    summary says who is still to send instead of claiming they were pinged."""
+    w = await world(db, monkeypatch, closed={101}, channel=NoFilesChannel(CHANNEL))
+    await db.link_player("#P1", 101)  # DMs closed
+    await db.link_player("#P3", 103)  # Bravo (#P2) isn't linked
+    for base_id in await add_bases(db, "Ring", "Moat", "Spiral"):
+        await add_image(db, base_id)
+    lineup = (("#P1", "Alpha", 16), ("#P2", "Bravo", 16), ("#P3", "Charlie", 16))
+    rid = await rounds.prepare_round(w.bot, event(1, lineup))
+    report = await rounds.send_round(w.bot, rid, by=7)
+    assert (report.sent, report.dm_failed, report.unlinked) == (1, [], ["Bravo"])
+    assert report.undelivered == ["Alpha", "Bravo"]
+    rows = await rows_by_tag(db, rid)
+    assert [rows[t]["status"] for t in ("#P1", "#P2", "#P3")] == ["draft", "draft", "sent"]
+    summary = embeds_sent(w.channel)[-1].description
+    assert "pinged here instead" not in summary
+    still = next(line for line in summary.splitlines() if "Still to send" in line)
+    assert "Alpha" in still and "Bravo" in still
+
+
+@pytest.mark.parametrize(("delivery", "dm_count", "via"), [("channel", 0, "channel"), ("both", 2, "both")])
+async def test_delivery_channel_and_both(db, monkeypatch, delivery, dm_count, via):
+    w = await world(db, monkeypatch, delivery=delivery)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    report = await rounds.send_round(w.bot, rid, by=None)
+    assert (report.sent, report.dm_failed, report.unlinked) == (2, [], [])
+    assert len(w.dms.calls) == dm_count
+    for uid in (101, 102):
+        posts = [kw for content, kw in w.channel.sent if content and f"<@{uid}>" in content]
+        assert len(posts) == 1
+        assert "Base set ✅" in labels(posts[0]["view"])
+    assert {r["delivered_via"] for r in (await rows_by_tag(db, rid)).values()} == {via}
+    assert "automatically" in embeds_sent(w.channel)[-1].description
+
+
+async def test_send_round_attaches_the_stored_screenshot(db, monkeypatch):
+    w = await world(db, monkeypatch, delivery="both")
+    await db.link_player("#P1", 101)
+    (ring,) = await add_bases(db, "Ring")
+    await db.execute(
+        "INSERT INTO base_images (base_id, filename, data) VALUES (?, 'base.png', ?)", (ring, b"png")
+    )
+    rid = await rounds.prepare_round(w.bot, event(1, [("#P1", "Alpha", 16)]))
+    await rounds.send_round(w.bot, rid, by=7)
+    dm = w.dms.calls[0]
+    assert dm.file.filename == "base.png" and dm.embed.image.url == "attachment://base.png"
+    post = next(kw for content, kw in w.channel.sent if content and "<@101>" in content)
+    assert post["file"] is not dm.file  # each message gets its own copy of the file
+
+
+# ------------------------------------------------------------------ 3-star swaps
+
+
+async def test_three_star_swaps_next_round_immediately(db, monkeypatch):
+    """Round 2 is drafted (a swap round, gated on 3-stars) when Alpha's round-1 base is 3-starred:
+    their round-2 row gets a fresh base in place and it's DMed at once, warning that under 30
+    minutes are left. Another 3-star on the same base swaps nothing more."""
+    w = await world(db, monkeypatch, only_three_starred=True)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    ring, moat, spiral, box, wall, _ = await add_bases(db, "Ring", "Moat", "Spiral", "Box", "Wall", "Tower")
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    # Round 1's battle starts and round 2's preparation is seen.
+    await rounds.record_round_usage(w.bot, war(1))
+    r2 = await rounds.prepare_round(w.bot, event(2, (*LINEUP, ("#P3", "Charlie", 16))))
+    before = await rows_by_tag(db, r2)
+    assert {t: (r["status"], r["base_id"]) for t, r in before.items()} == {
+        "#P1": ("kept", ring),
+        "#P2": ("kept", moat),
+        "#P3": ("draft", spiral),
+    }
+    await bases.record_usage(db, box, SEASON, 1, "#P9", clan_tag="#C")  # used this season
+    w.dms.calls.clear()
+    now = LOCKS - timedelta(minutes=10)
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), now) is True
+    assert (await rows_by_tag(db, r1))["#P1"]["three_starred"] == 1
+    after = await rows_by_tag(db, r2)
+    alpha = after["#P1"]
+    assert alpha["id"] == before["#P1"]["id"]  # the same row, updated in place
+    # Not their own base, nor one held or drafted in round 2, nor one used this season.
+    assert (alpha["base_id"], alpha["reason"], alpha["status"], alpha["delivered_via"]) == (
+        wall,
+        "three_star",
+        "sent",
+        "dm",
+    )
+    assert alpha["sent_at"] is not None
+    assert plain(after) | {"#P1": None} == plain(before) | {"#P1": None}  # nobody else changed
+    (dm,) = w.dms.calls
+    assert dm.user_id == 101 and dm.embed.title == "Wall"
+    assert "CWL round 2" in dm.embed.description and "3-starred" in dm.embed.description
+    assert "Under 30 minutes left" in dm.embed.description
+    assert labels(dm.view) == ["Copy base", "Base set ✅"]
+    panel = w.channel.messages[(await cwl_bases.get_round(db, r2))["panel_message_id"]]
+    assert "Wall" in panel.edits[-1]["embed"].description
+    # A second 3-star on the same round-1 base: Alpha already has a fresh base for round 2 (Tower
+    # is still fresh, but isn't taken).
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1", attacker="#E2"), now) is False
+    assert len(w.dms.calls) == 1 and (await rows_by_tag(db, r2))["#P1"]["base_id"] == wall
+
+
+async def test_three_star_only_marks_when_next_round_not_swap_round(db, monkeypatch):
+    """Round 2 isn't a swap round: the 3-star is only remembered, and round 3 (the next swap
+    round) swaps the player at drafting."""
+    w = await world(db, monkeypatch, only_three_starred=True, swap_every=2)  # swap rounds 3, 5, 7
+    await db.link_player("#P1", 101)
+    ring, moat, spiral = await add_bases(db, "Ring", "Moat", "Spiral")
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    before = plain(await rows_by_tag(db, r2))
+    w.dms.calls.clear()
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW) is False
+    assert (await rows_by_tag(db, r1))["#P1"]["three_starred"] == 1
+    assert plain(await rows_by_tag(db, r2)) == before
+    assert {r["status"] for r in before.values()} == {"kept"}
+    assert w.dms.calls == []
+    rows = await rows_by_tag(db, await rounds.prepare_round(w.bot, event(3)))
+    assert (rows["#P1"]["reason"], rows["#P1"]["status"], rows["#P1"]["base_id"]) == (
+        "three_star",
+        "draft",
+        spiral,
+    )
+    assert (rows["#P2"]["reason"], rows["#P2"]["base_id"]) == ("kept", moat)
+
+
+async def test_three_star_after_lock_sends_nothing(db, monkeypatch):
+    """Round 2 has locked: nothing is sent and its rows stay as they are; the 3-star is still
+    remembered for a later swap round."""
+    w = await world(db, monkeypatch, only_three_starred=True)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    before = plain(await rows_by_tag(db, r2))
+    w.dms.calls.clear()
+    posts = len(w.channel.sent)
+    for now in (LOCKS, LOCKS + timedelta(hours=1)):
+        assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), now) is False
+    assert (await rows_by_tag(db, r1))["#P1"]["three_starred"] == 1
+    assert plain(await rows_by_tag(db, r2)) == before
+    assert w.dms.calls == [] and len(w.channel.sent) == posts
+
+
+async def test_three_star_before_next_round_seen_applies_at_draft(db, monkeypatch):
+    """Round 2's preparation hasn't been seen yet: the 3-star is remembered and round 2's
+    drafting swaps the player."""
+    w = await world(db, monkeypatch, only_three_starred=True)
+    await db.link_player("#P1", 101)
+    ring, moat, spiral = await add_bases(db, "Ring", "Moat", "Spiral")
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    w.dms.calls.clear()
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW) is False
+    assert (await rows_by_tag(db, r1))["#P1"]["three_starred"] == 1
+    assert await cwl_bases.round_for(db, 1, "#C", SEASON, 2) is None
+    assert w.dms.calls == []
+    rows = await rows_by_tag(db, await rounds.prepare_round(w.bot, event(2)))
+    assert (rows["#P1"]["reason"], rows["#P1"]["status"], rows["#P1"]["base_id"]) == (
+        "three_star",
+        "draft",
+        spiral,
+    )
+    assert (rows["#P2"]["reason"], rows["#P2"]["status"], rows["#P2"]["base_id"]) == ("kept", "kept", moat)
+
+
+async def test_three_star_ignored_when_gate_off(db, monkeypatch):
+    w = await world(db, monkeypatch)  # "only if 3-starred" is off: round 2 swaps by schedule
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat", "Spiral", "Box")
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    before = plain(await rows_by_tag(db, r2))
+    w.dms.calls.clear()
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW) is False
+    assert (await rows_by_tag(db, r1))["#P1"]["three_starred"] == 0
+    assert plain(await rows_by_tag(db, r2)) == before
+    assert w.dms.calls == []
+
+
+@pytest.mark.parametrize(
+    ("war_kw", "attack_kw"),
+    [
+        ({}, {"stars": 2}),  # not a 3-star
+        ({}, {"defender": "#E1", "attacker": "#P2"}),  # our player attacked: the defender isn't ours
+        ({"war_type": "random"}, {}),  # not a CWL war
+        ({"clan": "#OFF"}, {}),  # a clan nobody turned on
+    ],
+)
+async def test_three_star_ignores_other_attacks(db, monkeypatch, war_kw, attack_kw):
+    w = await world(db, monkeypatch, only_three_starred=True)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    before = plain(await rows_by_tag(db, r2))
+    w.dms.calls.clear()
+    a = attack(attack_kw.pop("defender", "#P1"), **attack_kw)
+    assert await rounds.on_three_star(w.bot, war(1, **war_kw), a, NOW) is False
+    assert {r["three_starred"] for r in (await rows_by_tag(db, r1)).values()} == {0}
+    assert plain(await rows_by_tag(db, r2)) == before
+    assert w.dms.calls == []
+
+
+async def test_three_star_swap_that_reaches_nobody_stays_draft(db, monkeypatch):
+    """The swap's DM fails and its channel post can't attach the screenshot: the new base stays
+    a draft for leaders to send again, and the channel is told."""
+    w = await world(db, monkeypatch, only_three_starred=True, channel=NoFilesChannel(CHANNEL))
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    ring, moat, spiral = await add_bases(db, "Ring", "Moat", "Spiral")
+    for base_id in (ring, moat, spiral):
+        await add_image(db, base_id)
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    w.dms.closed.add(101)  # Alpha has closed their DMs since
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW) is True
+    alpha = (await rows_by_tag(db, r2))["#P1"]
+    assert (alpha["base_id"], alpha["reason"], alpha["status"]) == (spiral, "three_star", "draft")
+    assert (alpha["sent_at"], alpha["delivered_via"]) == (None, None)
+    still = next(
+        line for line in embeds_sent(w.channel)[-1].description.splitlines() if "Still to send" in line
+    )
+    assert "Alpha" in still
+    assert await cwl_bases.assigned_this_season(db, 1, "#C", SEASON, before_round=3) == {ring, moat}
+
+
+async def test_three_star_swap_checks_the_clock_after_waiting_for_its_turn(db, monkeypatch):
+    """The 3-star's time was before the lock, but by the time the swap gets its turn (after other
+    sends for the round) round 2 has locked: nothing is sent and the row stays kept."""
+    w = await world(db, monkeypatch, only_three_starred=True)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    before = plain(await rows_by_tag(db, r2))
+    w.dms.calls.clear()
+    posts = len(w.channel.sent)
+    monkeypatch.setattr(rounds, "_now", lambda: LOCKS + timedelta(seconds=1))
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), LOCKS - timedelta(minutes=5)) is False
+    assert (await rows_by_tag(db, r1))["#P1"]["three_starred"] == 1
+    assert plain(await rows_by_tag(db, r2)) == before
+    assert before["#P1"]["status"] == "kept"
+    assert w.dms.calls == [] and len(w.channel.sent) == posts
+
+
+async def test_three_star_with_no_fresh_base_left_says_so_once(db, monkeypatch):
+    """The 3-star swap finds no fresh base: it's paused (Alpha keeps their base) and the channel
+    is told once; once a base is added, Re-pick gives it to them as their 3-star swap."""
+    w = await world(db, monkeypatch, only_three_starred=True)
+    await db.link_player("#P1", 101)
+    ring, _ = await add_bases(db, "Ring", "Moat")  # nothing spare for TH16
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    before = plain(await rows_by_tag(db, r2))
+    w.dms.calls.clear()
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW) is False
+    after = plain(await rows_by_tag(db, r2))
+    assert after["#P1"] == {**before["#P1"], "reason": "paused"}  # still kept, with their base
+    assert (after["#P1"]["status"], after["#P1"]["base_id"]) == ("kept", ring)
+    assert after["#P2"] == before["#P2"] and w.dms.calls == []
+    (line,) = notices(w.channel)
+    expected = (
+        "No fresh TH16 base left for **Alpha**'s round 2 swap; they keep their base. Add TH16 war or "
+        "CWL bases to the library, then press **Re-pick** on the round panel."
+    )
+    assert line == f"{rounds.ICONS['warning']} {expected}"
+    # Another 3-star on the same base: not said twice.
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1", attacker="#E2"), NOW) is False
+    assert len(notices(w.channel)) == 1
+    (spiral,) = await add_bases(db, "Spiral")
+    report = await rounds.repick_round(w.bot, r2)
+    assert [(c.player, c.new) for c in report.changes] == [("Alpha", "Spiral")]
+    alpha = (await rows_by_tag(db, r2))["#P1"]
+    assert (alpha["base_id"], alpha["status"], alpha["reason"]) == (spiral, "draft", "three_star")
+
+
+async def test_three_star_swap_never_hands_out_other_kinds_of_layout(db, monkeypatch):
+    w = await world(db, monkeypatch, only_three_starred=True)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    await bases.add_base(db, 1, "Farm", 16, added_by=7, type="farming", link=LINK)  # the only spare
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    assert "Farm" not in {r["base_id"] for r in (await rows_by_tag(db, r1)).values()}
+    await rounds.send_round(w.bot, r1, by=7)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    before = plain(await rows_by_tag(db, r2))
+    w.dms.calls.clear()
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW) is False
+    after = plain(await rows_by_tag(db, r2))
+    assert after == before | {"#P1": {**before["#P1"], "reason": "paused"}} and w.dms.calls == []
+    (line,) = notices(w.channel)
+    assert "No fresh TH16 base left for **Alpha**'s round 2 swap" in line
+
+
+# ------------------------------------------------------------------ recording use
+
+
+async def test_usage_recorded_after_the_clan_is_turned_off(db, monkeypatch):
+    """Turned off between sending and battle start: the bases were still handed out, so the
+    round's usage is recorded in the server that drafted it."""
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    ring, moat = await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, rid, by=7)
+    settings = await cwl_bases.get_settings(db, 1, "#C")
+    await cwl_bases.save_settings(db, 1, "#C", replace(settings, enabled=False), by=7)
+    assert await cwl_bases.enabled_guild_for(db, "#C") is None
+    assert await rounds.record_round_usage(w.bot, war(1)) == 2
+    rows = await db.fetchall("SELECT base_id, player_tag, clan_tag FROM base_usages ORDER BY player_tag")
+    assert [tuple(r) for r in rows] == [(ring, "#P1", "#C"), (moat, "#P2", "#C")]
+    assert await rounds.record_round_usage(w.bot, war(1)) == 0
+
+
+async def test_usage_waits_for_a_swap_in_progress(db, monkeypatch):
+    """Round 2's battle starts while a 3-star swap's DM is going out: its usage is recorded once
+    the swap is done, with the new base, rather than skipping the player half-way through."""
+    w = await world(db, monkeypatch, only_three_starred=True)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    ring, moat, spiral = await add_bases(db, "Ring", "Moat", "Spiral")
+    r1 = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, r1, by=7)
+    await rounds.record_round_usage(w.bot, war(1))
+    await rounds.prepare_round(w.bot, event(2))
+    started, go = asyncio.Event(), asyncio.Event()
+
+    async def slow_dm(bot, user_id, **kw):
+        started.set()
+        await go.wait()
+        return await w.dms(bot, user_id, **kw)
+
+    monkeypatch.setattr(rounds, "send_dm", slow_dm)
+    swap = asyncio.create_task(rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW))
+    await started.wait()
+    record = asyncio.create_task(rounds.record_round_usage(w.bot, war(2)))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not record.done()
+    go.set()
+    assert await swap is True
+    assert await record == 2
+    rows = await db.fetchall("SELECT player_tag, base_id FROM base_usages WHERE war_round = 2")
+    assert {r["player_tag"]: r["base_id"] for r in rows} == {"#P1": spiral, "#P2": moat}
+
+
+async def test_usage_recorded_once_at_battle_start_including_kept(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    a, b, c, d, e = await add_bases(db, "A", "B", "C", "D", "E")
+    rid = (await cwl_bases.get_or_create_round(db, 1, "#C", SEASON, 2, "#W2", LOCKS.isoformat()))["id"]
+    for tag, base_id, status in (
+        ("#P1", a, "sent"),
+        ("#P2", b, "set"),
+        ("#P3", c, "kept"),
+        ("#P4", d, "draft"),  # never reached the player
+        ("#P5", e, "withdrawn"),
+    ):
+        await cwl_bases.save_assignment(db, rid, tag, base_id=base_id, reason="schedule", status=status)
+    assert await rounds.record_round_usage(w.bot, war(2, state="preparation")) == 0  # not started yet
+    assert await rounds.record_round_usage(w.bot, war(2)) == 3
+    rows = await db.fetchall(
+        "SELECT base_id, season_id, war_round, player_tag, clan_tag FROM base_usages ORDER BY player_tag"
+    )
+    assert [tuple(r) for r in rows] == [
+        (a, SEASON, 2, "#P1", "#C"),
+        (b, SEASON, 2, "#P2", "#C"),
+        (c, SEASON, 2, "#P3", "#C"),
+    ]
+    assert (await cwl_bases.get_round(db, rid))["recorded_at"] is not None
+    # Seen again (the next poll, or after a restart): nothing is recorded twice.
+    assert await rounds.record_round_usage(w.bot, war(2)) == 0
+    assert await db.fetchval("SELECT COUNT(*) FROM base_usages") == 3
+    assert await bases.used_this_season(db, 1, "#C", SEASON) == {a, b, c}
+
+
+async def test_battle_start_locks_the_round_and_greys_out_its_panel(db, monkeypatch):
+    """Recording a round's use at its battle start redraws its panel with only Settings working,
+    and a recorded round counts as locked even before the clock reaches its stored lock time."""
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())  # locks in 20 hours
+    assert not rounds.is_locked(await cwl_bases.get_round(db, rid))
+    await rounds.record_round_usage(w.bot, war(1))
+    rnd = await cwl_bases.get_round(db, rid)
+    assert rnd["recorded_at"] is not None and rounds.is_locked(rnd)
+    (edit,) = w.channel.messages[rnd["panel_message_id"]].edits
+    disabled = {i.action: i.item.disabled for i in edit["view"].children if isinstance(i, views.RoundButton)}
+    assert disabled == {"change": True, "repick": True, "send": True, "settings": False}
+    with pytest.raises(ResolveError, match="Round 1's bases locked"):
+        await rounds.repick_round(w.bot, rid)
+    assert (await rounds.send_round(w.bot, rid, by=7)).locked
+    await rounds.record_round_usage(w.bot, war(1))  # seen again: recorded once, redrawn once
+    assert len(w.channel.messages[rnd["panel_message_id"]].edits) == 1
+
+
+async def test_unknown_rows_record_nothing(db, monkeypatch):
+    """Turned on mid-season: everyone's base is unknown, so there's nothing to record. Neither is
+    there for a round the feature never drafted, or a clan it never ran for."""
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(3))
+    assert {r["reason"] for r in (await rows_by_tag(db, rid)).values()} == {"unknown"}
+    assert await rounds.record_round_usage(w.bot, war(3)) == 0
+    assert (await cwl_bases.get_round(db, rid))["recorded_at"] is not None
+    assert await rounds.record_round_usage(w.bot, war(4)) == 0
+    assert await rounds.record_round_usage(w.bot, war(3, clan="#OFF")) == 0
+    assert await db.fetchval("SELECT COUNT(*) FROM base_usages") == 0
+
+
+# ------------------------------------------------------------------ auto-send and reminders
+
+
+async def due_time(db, round_id, minutes=180):
+    """When the round sends by itself: its stored preparation time plus the delay."""
+    rnd = await cwl_bases.get_round(db, round_id)
+    return views.parse_time(rnd["prepared_at"]) + timedelta(minutes=minutes)
+
+
+def summaries(channel):
+    """The round summaries posted (sent, or couldn't be sent)."""
+    texts = [e.description or "" for e in embeds_sent(channel)]
+    return [t for t in texts if " bases sent to " in t or " bases couldn't be sent" in t]
+
+
+async def test_auto_send_after_delay(db, monkeypatch):
+    w = await world(db, monkeypatch, auto_send_after_minutes=120)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    due = await due_time(db, rid, 120)
+    await rounds.tick(w.bot, due - timedelta(minutes=1))
+    assert w.dms.calls == [] and (await cwl_bases.get_round(db, rid))["sent_at"] is None
+    await rounds.tick(w.bot, due)
+    assert sorted(c.user_id for c in w.dms.calls) == [101, 102]
+    assert {r["status"] for r in (await rows_by_tag(db, rid)).values()} == {"sent"}
+    assert (await cwl_bases.get_round(db, rid))["sent_at"] is not None
+    (summary,) = summaries(w.channel)
+    assert "automatically" in summary
+    await rounds.tick(w.bot, due + timedelta(minutes=1))  # the next minute: nothing again
+    assert len(w.dms.calls) == 2 and len(summaries(w.channel)) == 1
+
+
+async def test_auto_send_comes_before_the_lock_when_drafted_late(db, monkeypatch):
+    """Drafted 2 hours before the lock (turned on late in preparation, or its start was missed),
+    with the default 3-hour delay: it sends by itself an hour before the lock, not never, and the
+    panel says so."""
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    locks = NOW + timedelta(hours=2)
+    rid = await rounds.prepare_round(w.bot, event(locks_at=locks))
+    due = locks - timedelta(hours=1)
+    assert f"Sends by itself {ts(due, 'R')}" in w.channel.sent[0][1]["embed"].description
+    await rounds.tick(w.bot, due - timedelta(minutes=1))
+    assert w.dms.calls == [] and (await cwl_bases.get_round(db, rid))["sent_at"] is None
+    await rounds.tick(w.bot, due)
+    assert sorted(c.user_id for c in w.dms.calls) == [101, 102]
+    assert (await cwl_bases.get_round(db, rid))["sent_at"] is not None
+    assert "automatically" in summaries(w.channel)[0]
+
+
+async def test_auto_send_on_the_next_tick_when_drafted_under_an_hour_before_the_lock(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    locks = NOW + timedelta(minutes=30)
+    rid = await rounds.prepare_round(w.bot, event(locks_at=locks))
+    prepared = views.parse_time((await cwl_bases.get_round(db, rid))["prepared_at"])
+    assert f"Sends by itself {ts(prepared, 'R')}" in w.channel.sent[0][1]["embed"].description
+    await rounds.tick(w.bot, prepared + timedelta(minutes=1))
+    assert [c.user_id for c in w.dms.calls] == [101]
+    assert (await cwl_bases.get_round(db, rid))["sent_at"] is not None
+
+
+async def test_panel_says_a_turned_off_clan_wont_send_by_itself(db, monkeypatch):
+    """Turned off, the round panel no longer promises to send by itself; turned on again, it does."""
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    settings = await cwl_bases.get_settings(db, 1, "#C")
+    await cwl_bases.save_settings(db, 1, "#C", replace(settings, enabled=False), by=7)
+    await rounds.refresh_clan_panels(w.bot, 1, "#C")  # as the settings view does after a change
+    panel = w.channel.messages[(await cwl_bases.get_round(db, rid))["panel_message_id"]]
+    text = panel.edits[-1]["embed"].description
+    assert "Turned off: won't send by itself" in text and "Sends by itself" not in text
+    assert await rounds.enable_clan(w.bot, 1, "#C", by=7) is None
+    assert "Sends by itself" in panel.edits[-1]["embed"].description
+
+
+async def test_auto_send_off_waits_for_leader(db, monkeypatch):
+    w = await world(db, monkeypatch, auto_send=False)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    for now in (await due_time(db, rid), LOCKS - timedelta(minutes=1)):
+        await rounds.tick(w.bot, now)
+    assert w.dms.calls == [] and (await cwl_bases.get_round(db, rid))["sent_at"] is None
+    assert {r["status"] for r in (await rows_by_tag(db, rid)).values()} == {"draft"}
+    report = await rounds.send_round(w.bot, rid, by=7)  # a leader sends it
+    assert report.sent == 2 and len(w.dms.calls) == 2
+
+
+async def test_auto_send_after_restart_sends_once(db, monkeypatch):
+    """Drafted, then the bot restarted before the auto-send time: a fresh bot, with nothing in
+    memory, sends from the stored times, once."""
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    due = await due_time(db, rid)
+    rounds._locks.clear()  # a new process: no locks or state from before
+    restarted = Bot(db, [w.channel])
+    await rounds.tick(restarted, due + timedelta(hours=2))  # it was down past the auto-send time
+    assert sorted(c.user_id for c in w.dms.calls) == [101, 102]
+    await rounds.tick(restarted, due + timedelta(hours=2, minutes=1))
+    await rounds.tick(Bot(db, [w.channel]), due + timedelta(hours=2, minutes=2))  # and restarted again
+    assert len(w.dms.calls) == 2 and len(summaries(w.channel)) == 1
+
+
+async def test_auto_send_and_a_leader_at_once_send_once(db, monkeypatch):
+    """A leader presses Send as the auto-send time comes: the round goes out once, and the base
+    that reached nobody (closed DMs, and the channel refuses its screenshot) isn't tried again by
+    the auto-send waiting behind the leader's send."""
+    w = await world(db, monkeypatch, closed={102}, channel=NoFilesChannel(CHANNEL))
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    for base_id in await add_bases(db, "Ring", "Moat"):
+        await add_image(db, base_id)
+    rid = await rounds.prepare_round(w.bot, event())
+    await asyncio.gather(rounds.send_round(w.bot, rid, by=7), rounds.tick(w.bot, await due_time(db, rid)))
+    assert sorted(c.user_id for c in w.dms.calls) == [101, 102]
+    (summary,) = summaries(w.channel)
+    assert "by <@7>" in summary and "Still to send" in summary
+    assert (await rows_by_tag(db, rid))["#P2"]["status"] == "draft"
+
+
+async def test_auto_send_skips_a_round_with_nothing_to_send(db, monkeypatch):
+    """Everyone keeps their base (turned on mid-season): the round isn't marked sent, so its panel
+    keeps saying there's nothing to send."""
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(3))
+    await rounds.tick(w.bot, await due_time(db, rid))
+    assert (await cwl_bases.get_round(db, rid))["sent_at"] is None
+    assert len(w.channel.sent) == 1 and w.channel.messages[5000].edits == []
+
+
+async def test_no_auto_send_after_lock(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    posts = len(w.channel.sent)
+    for now in (LOCKS, LOCKS + timedelta(hours=1)):
+        await rounds.tick(w.bot, now)
+    # Due before the lock, but the lock passed before its turn to send came.
+    monkeypatch.setattr(rounds, "_now", lambda: LOCKS + timedelta(seconds=1))
+    await rounds.tick(w.bot, LOCKS - timedelta(minutes=1))
+    assert w.dms.calls == [] and len(w.channel.sent) == posts
+    assert (await cwl_bases.get_round(db, rid))["sent_at"] is None
+    assert {r["status"] for r in (await rows_by_tag(db, rid)).values()} == {"draft"}
+
+
+async def test_no_reminder_after_lock(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    await rounds.send_round(w.bot, rid, by=7)
+    w.dms.calls.clear()
+    posts = len(w.channel.sent)
+    for now in (LOCKS, LOCKS + timedelta(hours=1)):
+        await rounds.tick(w.bot, now)
+    # Due before the lock, but the lock passed before its turn to send came.
+    monkeypatch.setattr(rounds, "_now", lambda: LOCKS + timedelta(seconds=1))
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=1))
+    assert w.dms.calls == [] and len(w.channel.sent) == posts
+    assert {r["reminded_at"] for r in (await rows_by_tag(db, rid)).values()} == {None}
+
+
+async def test_reminder_once_four_hours_before_lock(db, monkeypatch):
+    w = await world(db, monkeypatch, closed={102})
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)  # DMs closed: reminded in the channel, like their base
+    await db.link_player("#P3", 103)  # has pressed Base set already
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    rid = await rounds.prepare_round(w.bot, event(1, (*LINEUP, ("#P3", "Charlie", 16))))
+    await rounds.send_round(w.bot, rid, by=7)
+    rows = await rows_by_tag(db, rid)
+    await cwl_bases.update_assignment(db, rows["#P3"]["id"], status="set", set_at=NOW.isoformat())
+    w.dms.calls.clear()
+    posts = len(w.channel.sent)
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=4, minutes=1))
+    assert w.dms.calls == [] and len(w.channel.sent) == posts
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=4))
+    assert sorted(c.user_id for c in w.dms.calls) == [101, 102]  # Bravo's DM was tried and failed
+    dm = w.dms.to(101)[0]
+    assert (
+        "Reminder" in dm.embed.description
+        and dm.embed.title == (await bases.get_base(db, rows["#P1"]["base_id"]))["name"]
+    )
+    assert f"<t:{int(LOCKS.timestamp())}:f>" in dm.embed.description
+    alpha = rows["#P1"]
+    assert f"cwlbase:set:{alpha['id']}:{alpha['base_id']}" in item_ids(dm.view)
+    (content, kw) = w.channel.sent[posts]
+    assert content == "<@102> I couldn't DM you, so here's a reminder to set your base for CWL round 1."
+    assert "Reminder" in kw["embed"].description and "Base set ✅" in labels(kw["view"])
+    after = await rows_by_tag(db, rid)
+    assert after["#P1"]["reminded_at"] and after["#P2"]["reminded_at"]
+    assert after["#P3"]["reminded_at"] is None
+    assert {after[t]["status"] for t in ("#P1", "#P2")} == {"sent"}
+    # At most one reminder per base.
+    for now in (LOCKS - timedelta(hours=1), LOCKS - timedelta(minutes=1)):
+        await rounds.tick(w.bot, now)
+    assert len(w.dms.calls) == 2 and len(w.channel.sent) == posts + 1
+
+
+async def test_no_reminder_right_after_a_late_swap(db, monkeypatch):
+    """A 3-star swap sent 2 hours before the lock was just sent: no reminder on top of it."""
+    w = await world(db, monkeypatch, only_three_starred=True)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    r1 = await rounds.prepare_round(w.bot, event(1, locks_at=NOW + timedelta(hours=1)))
+    await rounds.send_round(w.bot, r1, by=7)
+    await rounds.record_round_usage(w.bot, war(1))  # round 1's battle started
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), LOCKS - timedelta(hours=2)) is True
+    alpha = (await rows_by_tag(db, r2))["#P1"]
+    assert alpha["status"] == "sent"
+    w.dms.calls.clear()
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=1))
+    assert w.dms.calls == []
+    assert (await rows_by_tag(db, r2))["#P1"]["reminded_at"] is None
+
+
+async def test_no_reminders_when_off(db, monkeypatch):
+    w = await world(db, monkeypatch, reminders=False)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    await rounds.send_round(w.bot, rid, by=7)
+    w.dms.calls.clear()
+    posts = len(w.channel.sent)
+    for now in (LOCKS - timedelta(hours=4), LOCKS - timedelta(hours=1)):
+        await rounds.tick(w.bot, now)
+    assert w.dms.calls == [] and len(w.channel.sent) == posts
+    assert {r["reminded_at"] for r in (await rows_by_tag(db, rid)).values()} == {None}
+
+
+async def test_nothing_goes_out_by_itself_for_a_clan_turned_off(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat", "Spiral", "Box")
+    sent = await rounds.prepare_round(w.bot, event(1, [("#P1", "Alpha", 16)]))
+    await rounds.send_round(w.bot, sent, by=7)
+    on = replace(cwl_bases.CwlBaseSettings(), enabled=True, channel_id=CHANNEL)
+    await cwl_bases.save_settings(db, 1, "#D", on, by=7)
+    drafted = await rounds.prepare_round(w.bot, event(1, [("#P2", "Bravo", 16)], clan="#D"))
+    for clan in ("#C", "#D"):  # both turned off since
+        await cwl_bases.save_settings(db, 1, clan, replace(on, enabled=False), by=7)
+    w.dms.calls.clear()
+    for now in (await due_time(db, drafted), LOCKS - timedelta(hours=3)):
+        await rounds.tick(w.bot, now)
+    assert w.dms.calls == []
+    assert (await cwl_bases.get_round(db, drafted))["sent_at"] is None
+
+
+# ------------------------------------------------------------------ the cog
+
+
+async def test_cog_registers_the_button_and_handles_clash_events(db, monkeypatch):
+    w = await world(db, monkeypatch, only_three_starred=True)
+    registered = []
+    w.bot.add_dynamic_items = lambda *items: registered.extend(items)
+    cog = cwl_cog.CwlBases(w.bot)
+    cog.tick_loop = NS(start=lambda: None)  # no background loop in a test
+    await cog.cog_load()
+    assert views.BaseSetButton in registered
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    await cog.on_clash_cwl_round_prepared(event(1))
+    r1 = await cwl_bases.round_for(db, 1, "#C", SEASON, 1)
+    assert len(await cwl_bases.assignments(db, r1["id"])) == 2
+    await rounds.send_round(w.bot, r1["id"], by=7)
+    for state in ("preparation", "inWar"):
+        await cog.on_clash_war_state(ev.WarStateChanged("#C", war(1, state=state), None, state))
+        recorded = (await cwl_bases.get_round(db, r1["id"]))["recorded_at"]
+        assert (recorded is not None) is (state == "inWar")
+    await cog.on_clash_war_attack(ev.WarAttackMade("#C", war(1), attack("#P1"), "Enemy", "Alpha"))
+    assert (await rows_by_tag(db, r1["id"]))["#P1"]["three_starred"] == 1
+
+
+async def test_cog_logs_errors_and_carries_on(db, monkeypatch, caplog):
+    w = await world(db, monkeypatch)
+    cog = cwl_cog.CwlBases(w.bot)
+
+    async def boom(*args, **kw):
+        raise RuntimeError("boom")
+
+    for name in ("prepare_round", "on_three_star", "record_round_usage", "tick"):
+        monkeypatch.setattr(rounds, name, boom)
+    await cog.on_clash_cwl_round_prepared(event(1))
+    await cog.on_clash_war_attack(ev.WarAttackMade("#C", war(1), attack("#P1"), "Enemy", "Alpha"))
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war(1), "preparation", "inWar"))
+    await cwl_cog.CwlBases.tick_loop.coro(cog)
+    assert [r.levelname for r in caplog.records].count("ERROR") == 4
+
+
+async def test_tick_carries_on_after_a_failed_send(db, monkeypatch, caplog):
+    """One round's auto-send fails: the other clan's reminders still go out."""
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    sent = await rounds.prepare_round(w.bot, event(1, [("#P1", "Alpha", 16)]))
+    await rounds.send_round(w.bot, sent, by=7)
+    s = replace(cwl_bases.CwlBaseSettings(), enabled=True, channel_id=CHANNEL)
+    await cwl_bases.save_settings(db, 1, "#D", s, by=7)
+    await rounds.prepare_round(w.bot, event(1, [("#P2", "Bravo", 16)], clan="#D"))
+    w.dms.calls.clear()
+
+    async def failing_send(*args, **kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(rounds, "send_round", failing_send)
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=3))  # #D is due to send, #C to remind
+    assert [c.user_id for c in w.dms.calls] == [101]
+    assert any("boom" in str(r.exc_info[1]) for r in caplog.records if r.exc_info)
+
+
+# ------------------------------------------------------------------ turning it on
+
+
+async def test_enable_refused_when_another_server_manages_the_clan(db, monkeypatch):
+    w = await world(db, monkeypatch, guild=2)
+    text = await rounds.enable_clan(w.bot, 1, "#C", by=7)
+    assert text == "Already managed in another server."
+    assert not (await cwl_bases.get_settings(db, 1, "#C")).enabled
+    assert w.bot.fetched == []
+    assert await rounds.enable_clan(w.bot, 2, "#C", by=7) is None  # its own server may
+
+
+async def test_enable_mid_season_drafts_current_round_without_messages(db, monkeypatch):
+    lineup = (("#P1", "Alpha", 16), ("#P2", "Bravo", 15))
+    w = await world(db, monkeypatch, prepared=event(3, lineup))
+    await cwl_bases.save_settings(db, 1, "#C", cwl_bases.CwlBaseSettings(channel_id=CHANNEL), by=7)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    await add_bases(db, "Spiral", th=15)
+    assert await rounds.enable_clan(w.bot, 1, "#C", by=7) is None
+    assert (await cwl_bases.get_settings(db, 1, "#C")).enabled
+    assert w.bot.fetched == ["#C"]
+    rnd = await cwl_bases.round_for(db, 1, "#C", SEASON, 3)
+    rows = await rows_by_tag(db, rnd["id"])
+    assert {t: (r["status"], r["reason"], r["base_id"]) for t, r in rows.items()} == {
+        "#P1": ("kept", "unknown", None),
+        "#P2": ("kept", "unknown", None),
+    }
+    assert len(w.channel.sent) == 1 and notices(w.channel) == []  # the panel, nothing else
+    report = await rounds.send_round(w.bot, rnd["id"], by=None)
+    assert (report.sent, w.dms.calls) == (0, [])
+    # The collector's next poll announces the same round: still one panel and no messages.
+    assert await rounds.prepare_round(w.bot, event(3, lineup)) == rnd["id"]
+    assert len(w.channel.sent) == 1 and w.dms.calls == []
+
+
+async def test_enable_refused_for_a_clan_the_server_no_longer_links(db, monkeypatch):
+    w = await world(db, monkeypatch, prepared=event(1))
+    await db.remove_guild_clan(1, "#C")  # which turns it off
+    assert not (await cwl_bases.get_settings(db, 1, "#C")).enabled
+    text = await rounds.enable_clan(w.bot, 1, "#C", by=7)  # e.g. from a settings view left open
+    assert text == "This clan isn't linked to this server any more. Link it again with `/setup clan`."
+    assert not (await cwl_bases.get_settings(db, 1, "#C")).enabled
+    assert w.bot.fetched == [] and w.channel.sent == []
+
+
+async def test_enable_requires_a_channel(db, monkeypatch):
+    w = await world(db, monkeypatch, guild=1, prepared=event(1))
+    await cwl_bases.save_settings(db, 1, "#C", cwl_bases.CwlBaseSettings(), by=7)  # off, no channel
+    assert await rounds.enable_clan(w.bot, 1, "#C", by=9) == "Pick a channel for base messages first."
+    assert not (await cwl_bases.get_settings(db, 1, "#C")).enabled
+    assert w.bot.fetched == [] and w.channel.sent == []
+
+
+async def test_enable_with_no_round_in_preparation_only_saves(db, monkeypatch):
+    w = await world(db, monkeypatch, guild=1)
+    await cwl_bases.save_settings(db, 1, "#C", cwl_bases.CwlBaseSettings(channel_id=CHANNEL), by=7)
+    assert await rounds.enable_clan(w.bot, 1, "#C", by=9) is None
+    assert (await cwl_bases.get_settings(db, 1, "#C")).enabled
+    assert w.channel.sent == []
+
+
+# ------------------------------------------------------------------ messages
+
+
+def test_round_panel_table_names_last(monkeypatch):
+    monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:1316567890123456789>"})
+    rnd = {
+        "id": 1,
+        "guild_id": 1,
+        "clan_tag": "#C",
+        "season_id": SEASON,
+        "round_no": 2,
+        "locks_at": LOCKS.isoformat(),
+        "prepared_at": NOW.isoformat(),
+        "sent_at": None,
+    }
+
+    def row(i, name, th, base_id, status, reason="schedule", reused=0):
+        return {
+            "id": i,
+            "player_tag": f"#P{i}",
+            "player_name": name,
+            "town_hall": th,
+            "base_id": base_id,
+            "reason": reason,
+            "status": status,
+            "reused": reused,
+        }
+
+    rows = [
+        row(1, "Alpha", 16, 10, "draft"),
+        row(2, "abc`*def", 16, 11, "kept", "kept"),
+        row(3, "Charlie", 15, None, "kept", "unknown"),
+        row(4, "Delta", 15, 12, "sent", reused=1),
+        row(5, "Echo", 15, 13, "set"),
+        row(6, "Gone", 15, 14, "withdrawn"),
+        row(7, "Foxtrot", 15, None, "draft", "initial"),
+        row(8, "Golf", 15, 15, "kept", "paused"),
+    ]
+    library = {
+        10: {"id": 10, "name": "Ring", "town_hall": 16},
+        11: {"id": 11, "name": "Moat", "town_hall": 16},
+        12: {"id": 12, "name": "A very long base name indeed", "town_hall": 15},
+        13: {"id": 13, "name": "Box", "town_hall": 15},
+        14: {"id": 14, "name": "Old", "town_hall": 15},
+        15: {"id": 15, "name": "Wall", "town_hall": 15},
+    }
+    embed, view = views.round_panel_message(
+        rnd, rows, library, cwl_bases.CwlBaseSettings(), clan_name="Ring*"
+    )
+    assert isinstance(view, discord.ui.View)
+    text = embed.description
+    assert f"<t:{int(LOCKS.timestamp())}:f>" in text  # the lock time
+    lines = text.splitlines()
+    expected = {
+        "Alpha": ("📝", "Ring"),
+        "abc'\\*def": ("📌", "Moat"),
+        "Charlie": ("❔", "—"),
+        "Delta": ("📨", "reused"),
+        "Echo": ("✅", "Box"),
+        "Foxtrot": ("⚠️", "—"),
+        "Golf": ("⏸️", "Wall"),  # a swap paused for lack of fresh bases
+    }
+    for name, (icon, base) in expected.items():
+        line = next(line for line in lines if line.endswith(f" {name}"))
+        head = line[: -len(name)]
+        assert icon in head and base in head  # Town Hall, status icon, base, then the name last
+        assert head.index(icon) < head.index(base)
+    assert not any("Gone" in line for line in lines)  # withdrawn rows aren't shown
+    alpha = next(line for line in lines if line.endswith(" Alpha"))
+    assert alpha.startswith("<:th16:1316567890123456789> ")
+    delta = next(line for line in lines if line.endswith(" Delta"))
+    assert delta.startswith("`TH15` ")
+    chips = [re.findall(r"`[^`]*`", line)[-1] for line in lines if line.endswith((" Alpha", " Echo"))]
+    assert len({len(c) for c in chips}) == 1  # base names padded to one width
+    assert "Ring\\*" in embed.title
+
+
+def test_assignment_message_deadline_reason_and_buttons(monkeypatch):
+    base = {
+        "id": 3,
+        "name": "Ring",
+        "town_hall": 16,
+        "type": "war",
+        "link": LINK,
+        "notes": None,
+        "image_url": None,
+        "added_by": 7,
+    }
+    rnd = {"id": 1, "round_no": 4, "locks_at": LOCKS.isoformat()}
+    a = {"id": 9, "player_tag": "#P1", "player_name": "Alpha", "reason": "schedule", "reused": 0}
+    embed, view, file = rounds.assignment_message(base, a, rnd, reason_text="Time to swap.", now=NOW)
+    assert file is None
+    assert embed.title == "Ring"
+    assert "Time to swap." in embed.description and "Alpha" in embed.description
+    assert f"<t:{int(LOCKS.timestamp())}:f>" in embed.description
+    assert "30 minutes" not in embed.description
+    assert labels(view) == ["Copy base", "Base set ✅"]
+    button = view.children[1]
+    assert isinstance(button, views.BaseSetButton) and (button.assignment_id, button.base_id) == (9, 3)
+    assert button.custom_id == "cwlbase:set:9:3"  # the base too: a base swapped in place gets a new button
+    assert re.fullmatch(views.BaseSetButton.__discord_ui_compiled_template__, "cwlbase:set:9:3")
+    assert not button.item.disabled
+    soon, _, _ = rounds.assignment_message(
+        base, a, rnd, reason_text="x", now=LOCKS - timedelta(minutes=10), image=("base.png", b"png")
+    )
+    assert "30 minutes" in soon.description and soon.image.url == "attachment://base.png"
+    late, _, _ = rounds.assignment_message(base, a, rnd, reason_text="x", now=LOCKS + timedelta(minutes=1))
+    assert "Too late" in late.description
+    done, view, _ = rounds.assignment_message(base, a, rnd, reason_text="x", now=NOW, set_at=NOW)
+    assert f"**Set ✅** <t:{int(NOW.timestamp())}:f>" in done.description
+    assert "Set it before" not in done.description
+    assert labels(view) == ["Copy base", "Base set ✅"] and view.children[1].item.disabled
+    no_link, view, _ = rounds.assignment_message({**base, "link": None}, a, rnd, reason_text="x", now=NOW)
+    assert labels(view) == ["Base set ✅"]
+
+
+def test_reason_texts():
+    assert "3-starred" in rounds.reason_text({"reason": "three_star", "reused": 0})
+    assert "used earlier this season" in rounds.reason_text({"reason": "schedule", "reused": 1})
+    assert rounds.reason_text({"reason": "initial", "reused": 0})

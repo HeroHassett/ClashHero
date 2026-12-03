@@ -30,7 +30,7 @@ kept, and how you can see or delete it. Questions or requests: **[clashherobot@g
 | Server (guild), channel and role IDs | To store each server's settings: tracked clans, log channels, reminders, autoroles and similar |
 | Server member list and members' roles | Only for servers that turn on autoroles or nickname management, to give and remove roles and set nicknames. This is read when needed and not stored, apart from roles waiting to be removed |
 | What you type into commands | To carry out the command, e.g. player tags, roster names, base names and links, reminder text, target-call notes and flag reasons |
-| Images you attach to `/bases add` | We store the Discord link to the image to show it on the base card |
+| Images you attach to `/bases add` or upload in the base library panel's form | We store the image file itself (and its file name), not only the Discord link, so the bot can show it on the base card and attach it again when the base is posted or sent |
 
 We do **not** collect message content, voice data, or your email address, and we do not store
 Discord usernames or avatars.
@@ -55,6 +55,21 @@ From this public data the bot also **works out** some information, for example:
 - war, raid and season statistics.
 
 These are estimates and may be inaccurate.
+
+### CWL base layouts
+
+For servers that turn on CWL base layouts for a clan, the bot stores:
+
+| Data | Why |
+| --- | --- |
+| For each round, the lineup players' tags and names, the base each one was given and why, and its status (sent, set or kept) | To hand out each player a layout they have not used, and to swap it after a 3-star |
+| When each base was sent, set and reminded about, and how it was delivered (DM or channel) | To send reminders once, show who has set their base, and fall back to the channel when a DM fails |
+| Each clan's settings (delivery, channel, swap and reminder options) and the Discord user ID of whoever last changed them, with the time | To run the feature the way the server's managers set it up, and to show who changed it last |
+| Usage history: which player used which base in which round, for which clan | To avoid repeating layouts within a CWL season |
+| Stars conceded on each used base | Not stored separately: it is read from the public war attacks the bot already keeps (see above) and shown in `/bases usage` |
+
+Players are identified by their Clash of Clans tags, not by Discord account. The bot may send a base to
+a linked player in a Discord DM.
 
 ### Account verification
 
@@ -90,6 +105,9 @@ We never sell, rent or trade data.
 | Linked accounts and alerts sent to your DMs | Until you delete them or delete your data |
 | Alerts posted in a server's channels, roster signups | Until you delete them, delete your data, or the server removes the bot |
 | Server settings and server-created content (rosters, flags, reminders, bases) | Until the server's managers delete it or the bot is removed from the server |
+| CWL base layout settings for a clan | Until the bot is removed from the server (turning the feature off keeps them, so it can be turned back on as it was) |
+| CWL base layouts handed out each round, and base usage history | About 13 months, or until the bot is removed from the server |
+| Base images | Until the base is deleted or the bot is removed from the server |
 | Activity estimates (last seen, hourly activity) | 90 days |
 | War, raid, legend, Clan Games, season, CWL star and membership history | About 13 months |
 | Cached data on players who are not linked and no longer tracked | 180 days after they were last seen |
@@ -105,7 +123,9 @@ either way; `/track remove` stops them.
 - **See your data:** `/privacy mydata`.
 - **Delete your data:** `/privacy delete` removes everything linked to your Discord account in every
   server. Server settings you created (such as reminders) belong to that server, so they are kept
-  but no longer attributed to you.
+  but no longer attributed to you (this includes the "last changed by" on CWL base layout settings).
+  CWL base layouts handed out to players are tied to Clash of Clans tags rather than your Discord
+  account, so they are not removed this way; they expire as described above.
 - **Remove specific things:** `/link delete` unlinks an account; `/track remove` stops alerts;
   roster sign-ups can be withdrawn with the Opt-out button.
 - **Other requests**, such as correcting data or removing game history about a player tag you own:
