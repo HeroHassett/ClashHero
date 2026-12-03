@@ -32,6 +32,7 @@ class Database:
         self.path = path if str(path) == ":memory:" else Path(path)
         self._conn: aiosqlite.Connection | None = None
         self._batch_depth = 0
+        self.rollbacks = 0  # transactions rolled back so far
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -112,6 +113,7 @@ class Database:
             self._batch_depth -= 1
             if self._batch_depth == 0:
                 await self.conn.rollback()
+                self.rollbacks += 1  # lets caches of what was written notice the loss
             raise
         else:
             self._batch_depth -= 1
@@ -513,9 +515,20 @@ class Database:
         )
         return {r["key"]: r["updated_at"] for r in rows}
 
-    async def save_snapshot(self, key: str, data: dict, now_iso: str) -> None:
+    async def save_snapshot(self, key: str, data: dict | str, now_iso: str) -> None:
+        """Store a snapshot; ``data`` is a dict, or JSON text that's stored as it is."""
         await self.execute(
             "INSERT INTO snapshot_cache (key, data, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT (key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
-            (key, json.dumps(data), now_iso),
+            (key, data if isinstance(data, str) else json.dumps(data), now_iso),
+        )
+
+    async def touch_snapshot(self, key: str, now_iso: str) -> bool:
+        """Mark an unchanged snapshot as read again, without rewriting its data. False when there's
+        no such snapshot (the cleanup removed it)."""
+        return (
+            await self.execute_rowcount(
+                "UPDATE snapshot_cache SET updated_at = ? WHERE key = ?", (now_iso, key)
+            )
+            > 0
         )

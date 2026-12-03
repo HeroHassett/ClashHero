@@ -16,7 +16,10 @@ Loops:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
+from collections import ChainMap
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -37,6 +40,14 @@ from clashhero.services.battlelog import (
     fetch_battles,
     note_unknown_types,
     take_new,
+)
+from clashhero.services.pace import CycleStats, PaceMonitor
+from clashhero.services.scheduling import (
+    CycleOutcome,
+    looks_active,
+    plan_player_reads,
+    read_time,
+    run_workers,
 )
 from clashhero.services.snapshots import (
     MAX_PLAUSIBLE_DELTA,
@@ -77,12 +88,21 @@ MAX_SEASON_PAGES = 200  # 1000 players a page; a season had about 12k
 LEGEND_RANK_TIME = dtime(4, 44, tzinfo=UTC)  # ~12k players took about 9 minutes
 LEGEND_RANK_CONCURRENCY = 10  # its own limit, so regular polling keeps going meanwhile
 LEGEND_RANK_STOP_BEFORE_RESET = timedelta(seconds=30)  # never read post-reset trophies
+# Share of each player cycle spent on due and quiet reads; followed and Legend I players are always
+# read in full first.
+QUIET_BUDGET_SHARE = 0.75
 
 PlayerSource = Callable[[], Awaitable[Iterable[str]]]
 
 
 def _iso(dt: datetime | None) -> str | None:
     return dt.astimezone(UTC).isoformat() if dt else None
+
+
+def _digest(data: dict) -> bytes:
+    """A short fingerprint of a snapshot. Keys are sorted, so a clan whose members only changed
+    rank order counts as unchanged."""
+    return hashlib.blake2b(json.dumps(data, sort_keys=True).encode(), digest_size=16).digest()
 
 
 def _ts(t: Any) -> datetime | None:
@@ -153,10 +173,25 @@ class Collector:
         self._battlelog_fetched: dict[str, datetime] = {}
         self._player_seen: dict[str, datetime] = {}  # when each player's snapshot was taken
         self._player_sources: dict[str, PlayerSource] = {}
+        self._saved: dict[str, bytes] = {}  # digest of each snapshot as last written
+        self._member_league: dict[str, tuple[str | None, datetime]] = {}  # league in the latest clan read
+        self._clan_seen: dict[str, datetime] = {}  # when each clan was last read
+        self._active: set[str] = set()  # members a clan read saw playing, read in the next cycle
+        self.ranking_running = False  # the daily Legend I ranking is reading players
+        self._last_player_cycle: CycleOutcome | None = None
+        self._busy = False  # the last full player cycle didn't reach everyone
+        self._rollbacks_seen = 0  # database rollbacks already accounted for in _saved
+        # When each player's read was last attempted, found or not: a deleted account never reads
+        # successfully but must still take its turn like everyone else.
+        self._player_tried: dict[str, datetime] = {}
+        self.pace = PaceMonitor(cfg.quiet_warn_seconds)
+        self.api_errors = 0  # API errors and failed requests so far, for the per-cycle numbers
         self.in_maintenance = False
         self.maintenance_since: datetime | None = None
         self.last_success: dict[str, datetime] = {}  # loop name -> end of last successful cycle
-        self._sem = asyncio.Semaphore(10)
+        # Requests kept in flight: the workers each cycle runs, and the cap across all loops.
+        self._workers: int = cfg.api_concurrency
+        self._sem = asyncio.Semaphore(self._workers)
 
         self.clan_loop = tasks.loop(seconds=cfg.clan_poll_seconds)(self._poll_clans)
         self.player_loop = tasks.loop(seconds=cfg.player_poll_seconds)(self._poll_players)
@@ -194,17 +229,21 @@ class Collector:
     async def start(self) -> None:
         for key, data in (await self.db.load_snapshots("clan:")).items():
             self._clans[key[5:]] = ClanSnap.from_json(data)
+            self._saved[key] = _digest(data)
         for key, data in (await self.db.load_snapshots("player:")).items():
             self._players[key[7:]] = PlayerSnap.from_json(data)
+            self._saved[key] = _digest(data)
         for key, seen in (await self.db.load_snapshot_times("player:")).items():
             self._player_seen[key[7:]] = datetime.fromisoformat(seen)
         for key, data in (await self.db.load_snapshots("battles:")).items():
             self._battle_cursors[key[8:]] = Cursor.from_json(data)
+            self._saved[key] = _digest(data)
         log.info(
             "Collector restored %d clan and %d player snapshots",
             len(self._clans),
             len(self._players),
         )
+        self.pace.hold(datetime.now(UTC))  # catching up after a restart isn't falling behind
         for loop in self._loops:
             loop.start()
 
@@ -262,13 +301,16 @@ class Collector:
             except (coc.NotFound, coc.PrivateWarLog, coc.Forbidden):
                 return None
             except coc.HTTPException as e:
+                self.api_errors += 1
                 log.warning("API error: %s", e)
                 return None
             except Exception:
+                self.api_errors += 1
                 log.exception("Collector task failed")
                 return None
         if self.in_maintenance:
             since, self.in_maintenance, self.maintenance_since = self.maintenance_since, False, None
+            self.pace.hold(datetime.now(UTC))  # catching up after maintenance isn't falling behind
             self.dispatch(ev.MaintenanceChanged(started=False, at=datetime.now(UTC), since=since))
         return result
 
@@ -315,13 +357,31 @@ class Collector:
             (game_season(now).id, player_tag, clan_tag or "", *cols.values()),
         )
 
+    async def _save_snapshot(self, key: str, data: dict, now: datetime) -> None:
+        """Write a snapshot only when it changed; otherwise just record the read time. The time
+        matters: a restart takes a player's as their last read, and the privacy cleanup deletes
+        snapshots that haven't been read for a while."""
+        rollbacks = getattr(self.db, "rollbacks", 0)
+        if rollbacks != self._rollbacks_seen:  # a rollback may have undone writes we remember
+            self._saved.clear()
+            self._rollbacks_seen = rollbacks
+        digest = _digest(data)
+        if self._saved.get(key) == digest and await self.db.touch_snapshot(key, _iso(now)):
+            return
+        await self.db.save_snapshot(key, data, _iso(now))
+        self._saved[key] = digest
+
     # ------------------------------------------------------------------ clans
 
     async def _poll_clans(self) -> None:
         now = datetime.now(UTC)
+        started, errors = asyncio.get_running_loop().time(), self.api_errors
         tags = await self.db.all_clan_tags()
-        await asyncio.gather(*(self._isolated(self._poll_clan(t, now), "clan", t) for t in tags))
+        await run_workers(
+            tags, lambda t: self._isolated(self._poll_clan(t, now), "clan", t), workers=self._workers
+        )
         self._cycle_done("clans", now)
+        self._finish_cycle("clans", started, errors, self.bot.config.clan_poll_seconds, reads=len(tags))
 
     async def _poll_clan(self, tag: str, now: datetime) -> None:
         clan = await self._guarded(self.coc.get_clan(tag))
@@ -334,7 +394,20 @@ class Collector:
             if old is not None:
                 await self._apply_clan_diff(old, new, now)
             self._clans[tag] = new
-            await self.db.save_snapshot(f"clan:{tag}", new.to_json(), _iso(now))
+            await self._save_snapshot(f"clan:{tag}", new.to_json(), now)
+        self._note_members(tag, old, new, now)
+
+    def _note_members(self, tag: str, old: ClanSnap | None, new: ClanSnap, now: datetime) -> None:
+        """Remember each member's league as of this read, and flag the members whose entry shows
+        they played since the last one, so the next player cycle reads them."""
+        prev = self._clan_seen.get(tag)
+        across_reset = prev is None or crossing_between(prev, now).day
+        for member_tag, member in new.members.items():
+            before = old.members.get(member_tag) if old is not None else None
+            if before is not None and looks_active(before, member, across_reset=across_reset):
+                self._active.add(member_tag)
+            self._member_league[member_tag] = (member.league, now)
+        self._clan_seen[tag] = now
 
     async def _store_clan(self, clan: Any, snap: ClanSnap, now: datetime) -> None:
         badge = getattr(getattr(clan, "badge", None), "url", None)
@@ -418,12 +491,9 @@ class Collector:
 
     # ------------------------------------------------------------------ players
 
-    async def player_tags_to_poll(self) -> set[str]:
-        rows = await self.db.fetchall(
-            "SELECT player_tag FROM players WHERE clan_tag IN (SELECT clan_tag FROM guild_clans)"
-        )
-        tags = {r["player_tag"] for r in rows}
-        tags.update(await self.db.all_linked_tags())
+    async def followed_tags(self) -> set[str]:
+        """Tags from the registered player sources (e.g. legend follows)."""
+        tags: set[str] = set()
         for source in self._player_sources.values():
             try:
                 tags.update(await source())
@@ -431,13 +501,106 @@ class Collector:
                 log.exception("Player source failed")
         return tags
 
+    async def player_tags_to_poll(self) -> set[str]:
+        rows = await self.db.fetchall(
+            "SELECT player_tag FROM players WHERE clan_tag IN (SELECT clan_tag FROM guild_clans)"
+        )
+        tags = {r["player_tag"] for r in rows}
+        tags.update(await self.db.all_linked_tags())
+        tags.update(await self.followed_tags())
+        return tags
+
+    def _league_of(self, tag: str) -> str | None:
+        """The player's league from whichever is newer: their last read, or the latest clan read
+        listing them (so a weekly promotion into Legend I counts straight away)."""
+        player, seen = self._players.get(tag), self._player_seen.get(tag)
+        member = self._member_league.get(tag)
+        if member is not None and (player is None or seen is None or member[1] > seen):
+            return member[0]
+        return player.league if player is not None else None
+
     async def _poll_players(self) -> None:
+        """Read followed and Legend I players every cycle, then due and quiet players while the
+        cycle's time budget lasts. Players not reached keep their place for the next cycle."""
         now = datetime.now(UTC)
+        loop = asyncio.get_running_loop()
+        started, errors = loop.time(), self.api_errors
+        interval = self.bot.config.player_poll_seconds
+        deadline = started + QUIET_BUDGET_SHARE * interval
         tags = await self.player_tags_to_poll()
         if not tags:
             return
-        await asyncio.gather(*(self._isolated(self._poll_player(t, now), "player", t) for t in tags))
+        last_read = ChainMap(self._player_tried, self._player_seen)  # last attempt, else last read
+        # Quiet reads wait for the daily ranking only when the bot is too busy to read everyone; that
+        # pause isn't falling behind.
+        paused = self.ranking_running and self._busy
+        plan = plan_player_reads(
+            tags,
+            followed=await self.followed_tags(),
+            league_of=self._league_of,
+            last_read=last_read,
+            flagged=self._active,
+            now=now,
+            refresh=self.BATTLELOG_REFRESH,
+            include_quiet=not paused,
+            battlelog_read=ChainMap(self._battlelog_fetched, self._player_seen),
+        )
+
+        def read(tag: str) -> Awaitable[None]:
+            at = read_time(now, datetime.now(UTC))  # the cycle's time, unless the reset passed since
+            self._player_tried[tag] = at
+            return self._isolated(self._poll_player(tag, at), "player", tag)
+
+        read_always = await run_workers(plan.always, read, workers=self._workers)
+        budgeted = plan.due + plan.quiet
+        read_budgeted = await run_workers(
+            budgeted, read, workers=self._workers, keep_going=lambda: loop.time() < deadline
+        )
+        self._last_player_cycle = outcome = CycleOutcome(
+            read_always, read_budgeted, len(budgeted) - read_budgeted
+        )
+        if not paused:
+            self._busy = outcome.not_reached > 0
         self._cycle_done("players", now)
+        end = datetime.now(UTC)
+        seen = [last_read[t] for t in tags if t in last_read]
+        self._finish_cycle(
+            "players",
+            started,
+            errors,
+            interval,
+            reads=outcome.read_always + outcome.read_budgeted,
+            not_reached=outcome.not_reached,
+            oldest_read_age=(end - min(seen)).total_seconds() if seen and not paused else None,
+        )
+
+    def _finish_cycle(
+        self, name: str, started: float, errors_before: int, interval: float, **numbers
+    ) -> None:
+        """Report a finished cycle (``started``: the loop clock at its start) to the pace monitor."""
+        seconds = asyncio.get_running_loop().time() - started
+        stats = CycleStats(name, seconds, interval, errors=self.api_errors - errors_before, **numbers)
+        self._record_cycle(stats, datetime.now(UTC))
+
+    def _record_cycle(self, stats: CycleStats, now: datetime) -> None:
+        """Log once when collection starts falling behind, and once when it has caught up."""
+        change = self.pace.record(stats, now)
+        if change == "behind":
+            players = self.pace.last.get("players")
+            oldest = players.oldest_read_age if players and players.oldest_read_age is not None else 0
+            cycles = ", ".join(
+                f"{s.name} {s.seconds:.0f}s of {s.interval:.0f}s" for s in self.pace.last.values()
+            )
+            log.warning(
+                "Collection is falling behind (last cycles: %s; oldest player read %d min ago; %d API "
+                "errors last cycle). To keep up, add API keys (COC_KEY_COUNT, or more COC_API_TOKENS) or "
+                "move to a bigger server.",
+                cycles,
+                oldest // 60,
+                stats.errors,
+            )
+        elif change == "recovered":
+            log.info("Collection has caught up")
 
     async def _poll_player(self, tag: str, now: datetime) -> None:
         player = await self._guarded(self.coc.get_player(tag))
@@ -478,9 +641,10 @@ class Collector:
             await self._update_legend_day(new, now)
             self._players[tag] = new
             self._player_seen[tag] = now
-            await self.db.save_snapshot(f"player:{tag}", new.to_json(), _iso(now))
+            self._active.discard(tag)
+            await self._save_snapshot(f"player:{tag}", new.to_json(), now)
             if tag in self._battle_cursors:
-                await self.db.save_snapshot(f"battles:{tag}", self._battle_cursors[tag].to_json(), _iso(now))
+                await self._save_snapshot(f"battles:{tag}", self._battle_cursors[tag].to_json(), now)
 
     BATTLELOG_REFRESH = timedelta(minutes=10)
 
@@ -972,9 +1136,13 @@ class Collector:
 
     async def _poll_wars(self) -> None:
         now = datetime.now(UTC)
+        started, errors = asyncio.get_running_loop().time(), self.api_errors
         tags = await self.db.all_clan_tags()
-        await asyncio.gather(*(self._isolated(self._poll_war(t, now), "war", t) for t in tags))
+        await run_workers(
+            tags, lambda t: self._isolated(self._poll_war(t, now), "war", t), workers=self._workers
+        )
         self._cycle_done("wars", now)
+        self._finish_cycle("wars", started, errors, self.bot.config.war_poll_seconds, reads=len(tags))
 
     async def _poll_war(self, clan_tag: str, now: datetime) -> None:
         war = await self._guarded(self.coc.get_current_war(clan_tag))
@@ -1207,7 +1375,12 @@ class Collector:
         it as that legend day's end-of-day ranking (the API's daily ranking stops at 200)."""
         now = datetime.now(UTC)
         day = legend_day_id(now)
-        ranked = await self.build_legend_ranking(now)
+        self.ranking_running = True  # quiet player reads pause, leaving the API to the ranking
+        try:
+            ranked = await self.build_legend_ranking(now)
+        finally:
+            self.ranking_running = False
+            self.pace.hold(datetime.now(UTC))  # catching up after the pause isn't falling behind
         if ranked:
             stored = await ranks.store_full_ranking(self.db, day, ranked)
             log.info("Ranked %d Legend I players for legend day %s", stored, day)
@@ -1256,9 +1429,13 @@ class Collector:
     # ------------------------------------------------------------------ capital raids
 
     async def _poll_raids(self) -> None:
+        started, errors = asyncio.get_running_loop().time(), self.api_errors
         tags = await self.db.all_clan_tags()
-        await asyncio.gather(*(self._isolated(self._poll_raid(t), "raid", t) for t in tags))
+        await run_workers(
+            tags, lambda t: self._isolated(self._poll_raid(t), "raid", t), workers=self._workers
+        )
         self._cycle_done("raids", datetime.now(UTC))
+        self._finish_cycle("raids", started, errors, self.bot.config.raid_poll_seconds, reads=len(tags))
 
     async def _poll_raid(self, clan_tag: str) -> None:
         log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=1))

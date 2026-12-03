@@ -8,6 +8,7 @@ from test_collector import NOW, setup  # noqa: F401
 
 from clashhero.cogs._log_embeds import maintenance_embed
 from clashhero.cogs.status import presence_for, status_fields, tracking_text
+from clashhero.services.pace import CycleStats, PaceMonitor
 from clashhero.utils.fmt import duration, maintenance_notice, make_embed
 
 
@@ -80,7 +81,23 @@ async def test_collector_tracks_maintenance_window(setup):  # noqa: F811
     events = [e for n, e in bot.events if n == "clash_maintenance"]
     assert [e.started for e in events] == [True, False]
     assert events[1].since is not None and not col.in_maintenance
+    stats = CycleStats("players", 5, 60, oldest_read_age=9999, not_reached=3)
+    assert col.pace.record(stats, datetime.now(UTC)) is None  # the catch-up after maintenance is held
 
 
 def test_tracking_text():
     assert tracking_text(12, 3400) == "🏰 **12** clans · **3,400** players"
+
+
+def test_status_shows_stretching_and_falling_behind():
+    now = datetime(2026, 11, 8, 12, tzinfo=UTC)
+    pace = PaceMonitor(600)
+    plain = dict(
+        status_fields(in_maintenance=False, maintenance_since=None, last_success={}, now=now, pace=pace)
+    )
+    assert len(plain["Last updated"].split("\n")) == 4
+    pace.record(CycleStats("players", 10, 60, oldest_read_age=660), now)
+    lines = dict(
+        status_fields(in_maintenance=False, maintenance_since=None, last_success={}, now=now, pace=pace)
+    )["Last updated"].split("\n")
+    assert lines[4:] == ["⏱️ Quiet players every ~11 min", "⚠️ Falling behind: add API keys or a bigger server"]

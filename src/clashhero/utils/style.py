@@ -49,6 +49,7 @@ _ICON_FALLBACKS = {
     "trophy": "🏆",
     "clan": "🏰",
     "rushed": "⚠️",
+    "warning": "⚠️",
     "done": "✅",
     "lock": "🔒",
 }

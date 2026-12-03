@@ -1,11 +1,14 @@
 """Collector tests with fake coc.py objects (no network)."""
 
+import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
 
 from clashhero.services.collector import Collector
+from clashhero.services.pace import CycleStats
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 
@@ -15,7 +18,12 @@ class FakeBot:
         self.db = db
         self.coc = coc
         self.config = NS(
-            clan_poll_seconds=60, player_poll_seconds=60, war_poll_seconds=120, raid_poll_seconds=600
+            clan_poll_seconds=60,
+            player_poll_seconds=60,
+            war_poll_seconds=120,
+            raid_poll_seconds=600,
+            api_concurrency=10,
+            quiet_warn_seconds=600,
         )
         self.events = []
 
@@ -80,13 +88,16 @@ class FakeCoc:
     def __init__(self):
         self.clan = None
         self.player = None
+        self.players = {}
+        self.calls = []
         self.war = None
 
     async def get_clan(self, tag):
         return self.clan
 
     async def get_player(self, tag):
-        return self.player
+        self.calls.append(tag)
+        return self.players.get(tag, self.player)
 
     async def get_current_war(self, tag):
         return self.war
@@ -344,3 +355,262 @@ async def test_clan_settings_changes(setup):
     await col._poll_clan("#C", NOW)
     (e,) = [e for n, e in bot.events if n == "clash_clan_settings"]
     assert e.changes == (("description", "old", "new"),)
+
+
+async def test_cycles_keep_at_most_api_concurrency_in_flight(db):
+    coc = FakeCoc()
+    bot = FakeBot(db, coc)
+    bot.config.api_concurrency = 3
+    for i in range(10):
+        await db.add_guild_clan(1, f"#C{i}")
+    running = peak = 0
+
+    async def slow_clan(tag):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+
+    coc.get_clan = slow_clan
+    await Collector(bot)._poll_clans()
+    assert peak == 3
+
+
+def spy_writes(db):
+    writes, orig = [], db.save_snapshot
+
+    async def spy(key, data, now_iso):
+        writes.append(key)
+        await orig(key, data, now_iso)
+
+    db.save_snapshot = spy
+    return writes
+
+
+async def test_unchanged_player_snapshot_only_updates_its_time(setup):
+    bot, coc, col = setup
+    coc.player = player_obj()
+    await col._poll_player("#A", NOW)
+    writes = spy_writes(bot.db)
+    await col._poll_player("#A", NOW + timedelta(minutes=1))
+    assert "player:#A" not in writes
+    times = await bot.db.load_snapshot_times("player:")
+    assert times["player:#A"] == (NOW + timedelta(minutes=1)).isoformat()
+    coc.player = player_obj(trophies=5030, attack_wins=11)
+    await col._poll_player("#A", NOW + timedelta(minutes=2))
+    assert writes.count("player:#A") == 1
+    saved = await bot.db.load_snapshots("player:")
+    assert saved["player:#A"]["trophies"] == 5030
+
+
+async def test_unchanged_clan_snapshot_isnt_rewritten_even_when_members_reorder(setup):
+    bot, coc, col = setup
+    coc.clan = clan_obj([m("#A", "Alice"), m("#B", "Bob")])
+    await col._poll_clan("#C", NOW)
+    writes = spy_writes(bot.db)
+    coc.clan = clan_obj([m("#B", "Bob"), m("#A", "Alice")])
+    await col._poll_clan("#C", NOW + timedelta(minutes=1))
+    assert "clan:#C" not in writes
+
+
+async def test_restart_doesnt_rewrite_unchanged_snapshots(setup):
+    bot, coc, col = setup
+    coc.player = player_obj()
+    await col._poll_player("#A", NOW)
+    col2 = Collector(bot)
+    for loop in col2._loops:
+        loop.start = lambda *a, **k: None
+    await col2.start()
+    writes = spy_writes(bot.db)
+    await col2._poll_player("#A", NOW + timedelta(minutes=1))
+    assert "player:#A" not in writes
+
+
+async def test_unchanged_clan_snapshot_still_counts_as_read_for_the_cleanup(setup):
+    # The privacy cleanup deletes snapshots not read for 30 days; a clan that's still tracked but
+    # hasn't changed must keep a fresh time, or its baseline would be deleted while in use.
+    bot, coc, col = setup
+    coc.clan = clan_obj([m("#A", "Alice")])
+    await col._poll_clan("#C", NOW)
+    await col._poll_clan("#C", NOW + timedelta(days=40))
+    times = await bot.db.load_snapshot_times("clan:")
+    assert times["clan:#C"] == (NOW + timedelta(days=40)).isoformat()
+
+
+async def clan_with(col, coc, members, when=NOW):
+    coc.clan = clan_obj(members)
+    await col._poll_clan("#C", when)
+
+
+async def test_clan_read_flags_active_members_and_a_read_clears_it(setup):
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#A", "A"), m("#B", "B"), m("#D", "D")])
+    await clan_with(
+        col,
+        coc,
+        [m("#A", "A", donations=3), m("#B", "B", received=40), m("#D", "D", trophies=4980)],
+        NOW + timedelta(minutes=1),
+    )
+    assert col._active == {"#A"}
+    coc.player = player_obj(tag="#A")
+    await col._poll_player("#A", NOW + timedelta(minutes=2))
+    assert col._active == set()
+
+
+async def test_trophy_rise_across_reset_doesnt_flag(setup):
+    bot, coc, col = setup
+    before, after = NOW.replace(hour=4, minute=59), NOW.replace(hour=5, minute=1)
+    await clan_with(col, coc, [m("#A", "A"), m("#B", "B")], before)
+    await clan_with(col, coc, [m("#A", "A", trophies=5100), m("#B", "B", donations=2)], after)
+    assert col._active == {"#B"}
+
+
+async def test_promotion_seen_in_clan_read_makes_player_live(setup):
+    bot, coc, col = setup
+    coc.player = player_obj(league=NS(name="Legend II"))
+    await col._poll_player("#A", NOW)
+    await clan_with(col, coc, [m("#A", "Alice", league=NS(name="Legend I"))], NOW + timedelta(minutes=1))
+    assert col._league_of("#A") == "Legend I"
+
+
+async def test_live_players_read_even_with_no_budget_left(setup, monkeypatch):
+    bot, coc, col = setup
+    monkeypatch.setattr("clashhero.services.collector.QUIET_BUDGET_SHARE", 0)
+    await clan_with(
+        col, coc, [m("#L", "L", league=NS(name="Legend I")), m("#Q", "Q", league=NS(name="Gold"))]
+    )
+    col._player_seen["#Q"] = NOW - timedelta(minutes=30)
+
+    async def follows():
+        return {"#F"}
+
+    col.register_player_source(follows)
+    await col._poll_players()
+    assert coc.calls == ["#F", "#L"]
+    assert col._last_player_cycle.not_reached == 1
+
+
+async def test_everyone_is_read_every_cycle_when_there_is_room(setup):
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#A", "A", league=NS(name="Gold")), m("#B", "B", league=NS(name="Gold"))])
+    await col._poll_players()
+    await col._poll_players()
+    assert sorted(coc.calls) == ["#A", "#A", "#B", "#B"]
+
+
+async def test_quiet_reads_pause_during_the_daily_ranking(setup):
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#A", "A", league=NS(name="Gold"))])
+    col._player_seen["#A"] = NOW - timedelta(minutes=5)
+    col.ranking_running = True
+    col._busy = True  # the last cycle didn't reach everyone
+    await col._poll_players()
+    assert coc.calls == []
+
+
+async def test_falling_behind_is_logged_once(setup, caplog):
+    bot, coc, col = setup
+    with caplog.at_level(logging.INFO):
+        for i in range(7):
+            col._record_cycle(CycleStats("clans", 75.0, 60.0), NOW + timedelta(minutes=i))
+        col._record_cycle(CycleStats("clans", 5.0, 60.0), NOW + timedelta(minutes=8))
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "API keys" in r.message]
+    assert len(warnings) == 1
+    assert any(r.levelno == logging.INFO and "caught up" in r.message for r in caplog.records)
+
+
+async def test_restart_holds_the_warning(setup):
+    bot, coc, col = setup
+    for loop in col._loops:
+        loop.start = lambda *a, **k: None
+    await col.start()
+    assert col.pace.record(CycleStats("players", 5, 60, oldest_read_age=9999, not_reached=3), NOW) is None
+
+
+async def test_a_player_the_api_cant_find_doesnt_count_as_falling_behind(setup):
+    # A deleted or banned linked account never reads successfully; its age must count from the
+    # last attempt, or the bot would report falling behind forever.
+    bot, coc, col = setup
+    col.player_tags_to_poll = lambda: _tags({"#GONE"})
+    col._player_seen["#GONE"] = NOW - timedelta(days=3)
+    await col._poll_players()  # coc.player is None: the read finds nothing
+    assert col.pace.last["players"].oldest_read_age < 60
+
+
+async def _tags(v):
+    return v
+
+
+async def test_the_nightly_ranking_pause_isnt_falling_behind(setup, monkeypatch):
+    # Quiet reads pause while the daily Legend I ranking runs (up to ~15 minutes): that pause, and
+    # the catch-up right after it, must not be reported as falling behind.
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#A", "A", league=NS(name="Gold"))])
+    col._player_seen["#A"] = datetime.now(UTC) - timedelta(minutes=20)
+    col._busy = True  # big enough that quiet reads pause for the ranking
+
+    async def ranking(now):
+        await col._poll_players()  # a player cycle while the ranking runs
+        return []
+
+    monkeypatch.setattr(col, "build_legend_ranking", ranking)
+    await col._rank_legend_one()
+    assert not col.pace.behind
+    after = CycleStats("players", 5, 60, oldest_read_age=1200, not_reached=1)
+    assert col.pace.record(after, datetime.now(UTC)) is None  # the catch-up after it is held
+
+
+async def test_quiet_reads_keep_going_during_the_ranking_while_there_is_room(setup):
+    # At today's size every cycle reaches everyone, so the nightly ranking slows nobody down.
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#A", "A", league=NS(name="Gold"))])
+    col._player_seen["#A"] = NOW - timedelta(minutes=5)
+    await col._poll_players()  # reaches everyone
+    col.ranking_running = True
+    coc.calls.clear()
+    await col._poll_players()
+    assert coc.calls == ["#A"]
+
+
+async def test_battle_log_refresh_counts_from_the_last_battle_log_read(setup, monkeypatch):
+    import clashhero.services.collector as collector_mod
+
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#D", "D", league=NS(name="Dragon League 28"))])
+    now = datetime.now(UTC)
+    col._player_seen["#D"] = now - timedelta(minutes=2)  # read as a quiet player 2 minutes ago
+    col._battlelog_fetched["#D"] = now - timedelta(minutes=11)
+    plans = []
+    real_plan = collector_mod.plan_player_reads
+
+    def spy(*a, **k):
+        plans.append(real_plan(*a, **k))
+        return plans[-1]
+
+    monkeypatch.setattr(collector_mod, "plan_player_reads", spy)
+    await col._poll_players()
+    assert "#D" in plans[0].due
+
+
+async def test_a_rolled_back_snapshot_is_written_again(setup):
+    bot, coc, col = setup
+    coc.player = player_obj()
+    await col._poll_player("#A", NOW)
+    coc.player = player_obj(trophies=5030, attack_wins=11)
+    with pytest.raises(RuntimeError):
+        async with bot.db.batch():  # something else in the same transaction fails: all of it rolls back
+            await col._poll_player("#A", NOW + timedelta(minutes=1))
+            raise RuntimeError("boom")
+    await col._poll_player("#A", NOW + timedelta(minutes=2))
+    saved = await bot.db.load_snapshots("player:")
+    assert saved["player:#A"]["trophies"] == 5030
+
+
+async def test_a_snapshot_deleted_by_the_cleanup_is_written_again(setup):
+    bot, coc, col = setup
+    coc.player = player_obj()
+    await col._poll_player("#A", NOW)
+    await bot.db.execute("DELETE FROM snapshot_cache WHERE key = 'player:#A'")
+    await col._poll_player("#A", NOW + timedelta(minutes=1))
+    assert "player:#A" in await bot.db.load_snapshots("player:")

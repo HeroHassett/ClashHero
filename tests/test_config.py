@@ -2,7 +2,17 @@ import pytest
 
 from clashhero.config import Config, ConfigError, parse_tokens
 
-ENV_KEYS = ("DISCORD_TOKEN", "COC_EMAIL", "COC_PASSWORD", "COC_API_TOKENS", "COC_API_TOKEN", "DEV_GUILD_ID")
+ENV_KEYS = (
+    "DISCORD_TOKEN",
+    "COC_EMAIL",
+    "COC_PASSWORD",
+    "COC_API_TOKENS",
+    "COC_API_TOKEN",
+    "DEV_GUILD_ID",
+    "COC_KEY_COUNT",
+    "API_CONCURRENCY",
+    "QUIET_WARN_SECONDS",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -48,9 +58,55 @@ async def test_bot_never_pings_everyone():
     from pathlib import Path
 
     import discord
+    from discord.ext import commands
 
     from clashhero.bot import ClashHeroBot
 
-    bot = ClashHeroBot(Config("t", "e", "p", "k", Path(":memory:"), None, 60, 60, 120, 600, "INFO"))
+    cfg = Config("t", "e", "p", "k", Path(":memory:"), None, 60, 60, 120, 600, "INFO", coc_key_count=3)
+    bot = ClashHeroBot(cfg)
     merged = bot.allowed_mentions.merge(discord.AllowedMentions(users=True)).to_dict()
     assert "everyone" not in merged["parse"]
+    assert isinstance(bot, commands.AutoShardedBot)
+    assert bot.coc.correct_key_count == 3  # coc.py's name for the clamped key count
+
+
+def login(monkeypatch):
+    monkeypatch.setenv("COC_EMAIL", "me@example.com")
+    monkeypatch.setenv("COC_PASSWORD", "pw")
+
+
+def test_growth_settings_default_to_todays_behaviour(monkeypatch):
+    login(monkeypatch)
+    cfg = Config.from_env()
+    assert (cfg.coc_key_count, cfg.key_count, cfg.api_concurrency, cfg.quiet_warn_seconds) == (1, 1, 10, 600)
+
+
+def test_requests_in_flight_follow_the_key_count(monkeypatch):
+    login(monkeypatch)
+    monkeypatch.setenv("COC_KEY_COUNT", "4")
+    assert (Config.from_env().key_count, Config.from_env().api_concurrency) == (4, 40)
+    monkeypatch.setenv("COC_KEY_COUNT", "10")
+    assert Config.from_env().api_concurrency == 100
+    monkeypatch.setenv("API_CONCURRENCY", "25")
+    assert Config.from_env().api_concurrency == 25
+    monkeypatch.delenv("API_CONCURRENCY")
+    monkeypatch.setenv("COC_API_TOKENS", "t1,t2,t3")  # tokens decide the key count
+    assert (Config.from_env().key_count, Config.from_env().api_concurrency) == (3, 30)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("COC_KEY_COUNT", "0"),
+        ("COC_KEY_COUNT", "11"),
+        ("COC_KEY_COUNT", "abc"),
+        ("API_CONCURRENCY", "0"),
+        ("API_CONCURRENCY", "101"),
+        ("QUIET_WARN_SECONDS", "59"),
+    ],
+)
+def test_growth_settings_out_of_range_are_rejected(monkeypatch, name, value):
+    login(monkeypatch)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigError, match=name):
+        Config.from_env()

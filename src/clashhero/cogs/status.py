@@ -18,6 +18,7 @@ from discord.ext import commands, tasks
 from clashhero import __version__
 from clashhero.cogs._base import BaseCog
 from clashhero.events import MaintenanceChanged
+from clashhero.services.pace import PaceMonitor
 from clashhero.utils.fmt import duration, make_embed, ts
 from clashhero.utils.style import ICONS, SEP
 
@@ -54,8 +55,11 @@ def status_fields(
     maintenance_since: datetime | None,
     last_success: dict[str, datetime],
     now: datetime,
+    pace: PaceMonitor | None = None,
 ) -> list[tuple[str, str]]:
-    """(name, value) embed fields describing API state and data freshness."""
+    """(name, value) embed fields describing API state and data freshness. ``pace`` adds a line
+    when quiet players are read less often than every cycle, and one when collection is falling
+    behind."""
     if in_maintenance:
         since = (
             f" since {ts(maintenance_since)} ({duration((now - maintenance_since).total_seconds())})"
@@ -70,6 +74,10 @@ def status_fields(
         + (ts(last_success[key]) if key in last_success else "waiting for first update")
         for key, label, icon in LOOP_LABELS
     )
+    if pace is not None and (minutes := pace.quiet_minutes()):
+        fresh += f"\n{ICONS['time']} Quiet players every ~{minutes} min"
+    if pace is not None and pace.behind:
+        fresh += f"\n{ICONS['warning']} Falling behind: add API keys or a bigger server"
     return [("Clash of Clans API", api), ("Last updated", fresh)]
 
 
@@ -138,6 +146,7 @@ class Status(BaseCog):
             maintenance_since=c.maintenance_since,
             last_success=c.last_success,
             now=now,
+            pace=c.pace,
         ):
             e.add_field(name=name, value=value, inline=False)
         players = await self.db.fetchval("SELECT COUNT(*) FROM players", (), 0)
