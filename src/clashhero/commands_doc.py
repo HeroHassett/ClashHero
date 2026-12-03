@@ -60,7 +60,7 @@ This page is generated from the bot's code, so it always matches what the bot ca
 def _usage(cmd: app_commands.Command) -> str:
     parts = [f"/{cmd.qualified_name}"]
     for p in cmd.parameters:
-        parts.append(p.name if p.required else f"[{p.name}]")
+        parts.append(p.display_name if p.required else f"[{p.display_name}]")
     return " ".join(parts)
 
 

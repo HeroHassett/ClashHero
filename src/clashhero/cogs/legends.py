@@ -1695,7 +1695,7 @@ class Legends(BaseCog):
         )
         if card.file is not None:
             embed.set_image(url=f"attachment://{card.file.filename}")
-        view = day_card_view(tag, day, card)
+        view = day_card_view(tag, day, card, today=day)  # the reminder's day, not the clock's
         if sub["channel_id"] == 0:
             await send_dm(
                 self.bot, sub["user_id"], embed=embed, view=view, file=card.file, what="legend reminder"

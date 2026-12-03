@@ -1181,3 +1181,337 @@ async def test_post_and_autoping_channels_must_be_ones_you_can_post_in(db):
         cog, member_interaction(), str(rid), hours_before_end=2, channel=open_channel
     )
     assert (await repo.get_roster(db, rid))["autoping_channel_id"] == 81
+
+
+# ------------------------------------------------------------------ roster scoring
+
+
+def api_player(tag="#NEW", th=16, name="Newbie"):
+    data = {
+        "tag": tag,
+        "name": name,
+        "townHallLevel": th,
+        "heroes": [{"name": "Barbarian King", "level": 80, "maxLevel": 100, "village": "home"}],
+        "achievements": [{"name": "War League Legend", "value": 40, "village": "home"}],
+    }
+    client = coc.Client(raw_attribute=True)  # makes it inside the running event loop
+    client._load_static()
+    return coc.Player(data=data, client=client)
+
+
+async def test_player_info_does_not_cache_players_nobody_follows(db):
+    bot = FakeBot(db)
+
+    async def get_player(tag):
+        return api_player(tag)
+
+    bot.coc = NS(get_player=get_player)
+    info = await views.player_info(bot, "#NEW")
+    assert info["name"] == "Newbie" and info["town_hall"] == 16
+    assert await db.get_player_row("#NEW") is None  # a cached row would never be refreshed
+
+
+async def test_candidate_rows_carry_scoring_inputs(db):
+    rid = await make(db)
+    roster = await repo.get_roster(db, rid)
+    await db.store_player_row(
+        "#A", {"name": "A", "town_hall": 16, "clan_tag": roster["clan_tag"], "trophies": 5100,
+               "league": "Legend League I", "hero_pct": 0.8, "rushed_pct": 0.1}, "x",
+    )  # fmt: skip
+    gid = (await repo.list_groups(db, rid))[0]["id"]
+    await repo.add_member(db, rid, "#A", user_id=1, group_id=gid, name="A", town_hall=16, heroes_total=1)
+    await repo.set_locked(db, rid, "#A", True)
+    (row,) = await repo.suggestion_candidate_rows(db, roster)
+    c = views.scoring.Candidate.from_row(row)
+    assert (c.trophies, c.league, c.hero_pct, c.rushed_pct, c.locked, c.group_id) == (
+        5100, "Legend League I", 0.8, 0.1, True, gid,
+    )  # fmt: skip
+
+
+async def test_fill_missing_strength_reads_unread_players(db):
+    bot = FakeBot(db)
+    calls = []
+
+    async def get_player(tag):
+        calls.append(tag)
+        return api_player(tag, name=tag[1:])
+
+    bot.coc = NS(get_player=get_player)
+    S = views.scoring
+    known = S.Candidate("#KNOWN", "Known", 16, hero_pct=0.5, rushed_pct=0.0)
+    unread = [S.Candidate(f"#U{i}", f"U{i}", 16) for i in range(3)]
+    assert await views.fill_missing_strength(bot, [known, *unread], limit=2) == 2
+    assert calls == ["#U0", "#U1"]  # at most `limit` lookups, players already read are skipped
+    assert 0 < unread[0].hero_pct <= 1 and unread[0].rushed_pct is not None
+    assert unread[2].hero_pct is None
+    assert await db.get_player_row("#U0") is None  # not followed: nothing cached that would go stale
+
+
+async def test_fill_missing_strength_gives_up_on_a_slow_api(db):
+    bot = FakeBot(db)
+
+    async def get_player(tag):
+        await asyncio.sleep(30)  # coc.py retrying a failing API inside its own semaphore
+
+    bot.coc = NS(get_player=get_player)
+    c = views.scoring.Candidate("#U", "U", 15)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    assert await views.fill_missing_strength(bot, [c], timeout=0.05) == 0
+    assert loop.time() - start < 1 and c.hero_pct is None
+    assert views.STRENGTH_LOOKUP_SECONDS <= 10
+
+
+async def test_fill_missing_strength_survives_api_errors(db):  # Review Focus 5
+    bot = FakeBot(db)
+
+    async def get_player(tag):
+        raise coc.HTTPException()
+
+    bot.coc = NS(get_player=get_player)
+    S = views.scoring
+    c = S.Candidate("#U", "U", 15)
+    assert await views.fill_missing_strength(bot, [c]) == 0
+    assert c.hero_pct is None and c.rushed_pct is None
+    now = datetime(2026, 11, 7, tzinfo=UTC)
+    weights = {f: (100 if f == "strength" else 0) for f in S.FACTORS}
+    pool = [c, S.Candidate("#T", "T", 17, hero_pct=1.0, rushed_pct=0.0)]
+    s = next(x for x in S.score_candidates(pool, {}, now, weights, roster_clan_tag="#C", clan_tracked=False)
+             if x.candidate.tag == "#U")  # fmt: skip
+    assert s.parts["strength"] == pytest.approx(0.4 * 0 + 0.4 * 0.5 + 0.2 * 0.5)  # TH part, neutral rest
+
+
+async def test_suggest_with_a_scoring_choice_does_not_save_it(db, monkeypatch):
+    from clashhero.repos.roster_weights import PRESETS, ScoringSetting, encode, set_factor
+
+    for tag in ("#A", "#B"):
+        await add_player(db, tag, link=7)
+    rid = await make(db, max_members=10)
+    custom = ScoringSetting("cwl_first", set_factor(PRESETS["cwl_first"][1], "cwl", 50))
+    await repo.set_scoring(db, rid, custom)
+    before = (await repo.get_roster(db, rid))["scoring_weights"]
+    cog = cog_mod.Rosters(FakeBot(db))
+    monkeypatch.setattr(cog_mod, "has_permission", manager_permission)
+    it = FakeInteraction(cog.bot)
+    choice = discord.app_commands.Choice(name="Legends", value="legends")
+    await cog.suggest.callback(cog, it, str(rid), preset=choice)
+    (content, kw) = it.followup.sent[-1]
+    how = kw["embeds"][-1].fields[0].value
+    assert "Legends" in how and "Custom" not in how
+    assert (await repo.get_roster(db, rid))["scoring_weights"] == before == encode(custom.weights)
+    await cog.suggest.callback(cog, it, str(rid))
+    assert "Custom (from CWL first)" in it.followup.sent[-1][1]["embeds"][-1].fields[0].value
+
+
+async def manager_permission(interaction, scope="bot"):
+    return True
+
+
+async def test_suggest_hides_the_scoring_from_members(db):
+    from clashhero.repos.roster_weights import describe, preset_setting
+
+    for tag in ("#A", "#B"):
+        await add_player(db, tag, link=7)
+    rid = await make(db, max_members=10)
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)  # not a roster manager
+    await cog.suggest.callback(cog, it, str(rid))
+    kw = it.followup.sent[-1][1]
+    how = kw["embeds"][-1].fields[0].value
+    assert "CWL first" not in how and describe(preset_setting("cwl_first").weights) not in how
+    assert "roster managers" in how
+    assert kw.get("view") is None  # no Why? breakdowns either
+
+
+async def test_suggest_why_menu_answers_privately(db, monkeypatch):
+    for tag in ("#A", "#B"):
+        await add_player(db, tag, link=7)
+    rid = await make(db, max_members=10)
+    monkeypatch.setattr(cog_mod, "has_permission", manager_permission)
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    await cog.suggest.callback(cog, it, str(rid))
+    view = it.followup.sent[-1][1]["view"]
+    (why,) = [c for c in view.children if isinstance(c, discord.ui.Select)]
+    assert [o.value for o in why.options] == ["#A", "#B"] and why.placeholder == "Why? Pick a player"
+    pick = FakeInteraction(cog.bot)
+    why._values = ["#B"]
+    await why.callback(pick)
+    kw = pick.response.last("send")
+    assert kw["ephemeral"] is True and "B" in kw["embed"].title and "Strength" in kw["embed"].description
+    assert it.original_edits == []  # the suggestion itself isn't edited
+
+    async def allowed(interaction, scope="bot"):
+        return None
+
+    monkeypatch.setattr(cog_mod, "require", allowed)  # a roster manager
+    applying = FakeInteraction(cog.bot)
+    await cog.suggest.callback(cog, applying, str(rid), apply=True)
+    confirm = applying.followup.sent[-1][1]["view"]
+    labels = [getattr(c, "label", None) for c in confirm.children]
+    assert "Apply lineup" in labels and "Cancel" in labels
+    assert any(isinstance(c, discord.ui.Select) for c in confirm.children)
+
+
+async def test_create_and_edit_take_a_scoring_preset(db):
+    from clashhero.repos.roster_weights import scoring_setting
+
+    await db.add_guild_clan(1, "#2PP")
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    legends = discord.app_commands.Choice(name="Legends", value="legends")
+    await cog.create.callback(cog, it, "#2PP", "Top", preset=legends)
+    assert "Scoring · Legends" in it.response.last("send")["embed"].description
+    top = await repo.get_roster_by_name(db, 1, "Top")
+    assert scoring_setting(top).preset == "legends"
+    it = FakeInteraction(cog.bot)
+    await cog.create.callback(cog, it, "#2PP", "Main")
+    assert "Scoring · CWL first" in it.response.last("send")["embed"].description
+
+    it = FakeInteraction(cog.bot)
+    strength = discord.app_commands.Choice(name="Strength first", value="strength_first")
+    await cog.edit.callback(cog, it, str(top["id"]), preset=strength)
+    assert "Scoring · Strength first" in it.followup.sent[-1][1]["embed"].description
+    assert scoring_setting(await repo.get_roster(db, top["id"])).label == "Strength first"
+
+
+async def test_scoring_panel_saves_each_change_and_logs_it(db, monkeypatch):
+    from clashhero.repos.roster_weights import scoring_setting
+
+    logs, active = [], []
+
+    async def fake_log(bot, guild, roster, actor, verb, names):
+        answered = [kind for kind, *_ in active[-1].response.calls] if active else []
+        assert "edit" in answered  # the panel is updated before the (maybe slow) server log
+        logs.append((verb, list(names)))
+
+    async def allowed(interaction, scope="bot"):
+        return None
+
+    monkeypatch.setattr(views, "_log_change", fake_log)
+    monkeypatch.setattr(views, "require", allowed)
+    rid = await make(db, category="cwl")
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    await cog.scoring_panel.callback(cog, it, str(rid))
+    kw = it.response.last("send")
+    assert kw["ephemeral"] is True and kw["embed"].description.startswith("CWL first")
+    panel = kw["view"]
+    (preset,) = [c for c in panel.children if isinstance(c, discord.ui.Select)]  # factors are buttons
+
+    def labels():
+        return [c.label for c in panel.children if isinstance(c, discord.ui.Button)]
+
+    assert labels() == [
+        "CWL · 35%",
+        "War · 25%",
+        "Strength · 20%",
+        "Reliability · 10%",
+        "Legend · 5%",
+        "Home clan · 5%",
+        "Activity · off",
+        "Reset to preset",
+        "Done",
+    ]
+
+    pick = FakeInteraction(cog.bot)
+    active.append(pick)
+    preset._values = ["legends"]
+    await preset.callback(pick)
+    assert scoring_setting(await repo.get_roster(db, rid)).label == "Legends"
+    assert pick.response.last("edit")["embed"].description.startswith("Legends")
+    assert logs[-1][0] == "scoring changed" and logs[-1][1][0].startswith("Legends · CWL 25%")
+    assert "Legend · 30%" in labels() and "Activity · off" in labels()  # refreshed in place
+
+    opened = []
+
+    async def send_modal(modal):
+        opened.append(modal)
+
+    legend = next(c for c in panel.children if getattr(c, "label", "").startswith("Legend ·"))
+    for _ in range(2):  # opens every time, even after the pop-up was closed without saving
+        opener = FakeInteraction(cog.bot)
+        opener.response.send_modal = send_modal
+        await legend.callback(opener)
+    assert len(opened) == 2
+    modal = opened[-1]
+    assert modal.value.default == "30"
+    modal.value._value = "50"
+    submit = FakeInteraction(cog.bot)
+    active.append(submit)
+    await modal.on_submit(submit)
+    stored = scoring_setting(await repo.get_roster(db, rid))
+    assert stored.weights["legend"] == 50 and stored.label == "Custom (from Legends)"
+    assert submit.response.last("edit")["embed"].description.startswith("Custom (from Legends)")
+    assert "Legend · 50%" in labels()
+
+    reset = next(c for c in panel.children if getattr(c, "label", None) == "Reset to preset")
+    again = FakeInteraction(cog.bot)
+    active.append(again)
+    await reset.callback(again)
+    assert scoring_setting(await repo.get_roster(db, rid)).label == "Legends"
+    assert len(logs) == 3
+
+    done = next(c for c in panel.children if getattr(c, "label", None) == "Done")
+    end = FakeInteraction(cog.bot)
+    await done.callback(end)
+    assert all(c.disabled for c in panel.children)
+
+
+async def test_manage_lock_and_unlock(db, monkeypatch):
+    logs, active = [], []
+
+    async def fake_log(bot, guild, roster, actor, verb, names):
+        assert active[-1].response.last("defer") is not None  # answered before the server log
+        logs.append((verb, list(names)))
+
+    monkeypatch.setattr(views, "_log_change", fake_log)
+    await add_player(db, "#2PP", link=7, name="Ace")
+    await add_player(db, "#2QQ", link=8)
+    rid = await make(db, max_members=10)
+    g = await group_ids(db, rid)
+    await repo.add_member(
+        db, rid, "#2PP", user_id=7, group_id=g["Confirmed"], name="Ace", town_hall=16, heroes_total=1
+    )
+    cog = cog_mod.Rosters(FakeBot(db))
+
+    it = FakeInteraction(cog.bot)
+    active.append(it)
+    await cog.manage_lock.callback(cog, it, str(rid), "2pp")  # tags in any format
+    assert it.response.last("defer")["ephemeral"] is True
+    kw = it.followup.sent[-1][1]
+    assert kw["ephemeral"] is True
+    assert (
+        "🔒 Locked **Ace** in **Confirmed**: suggestions and Apply won't move them."
+        in kw["embed"].description
+    )
+    assert (await repo.get_member(db, rid, "#2PP"))["locked"] == 1
+
+    roster = await repo.get_roster(db, rid)
+    await views.apply_suggestion(cog.bot, FakeGuild(), roster, ["#2QQ"], [], actor=actor())
+    assert (await repo.get_member(db, rid, "#2PP"))["group_id"] == g["Confirmed"]  # Apply left them
+
+    it = FakeInteraction(cog.bot)
+    active.append(it)
+    await cog.manage_unlock.callback(cog, it, str(rid), "#2PP")
+    assert "Unlocked **Ace**." in it.followup.sent[-1][1]["embed"].description
+    assert (await repo.get_member(db, rid, "#2PP"))["locked"] == 0
+    assert [v for v, _ in logs if v in ("locked", "unlocked")] == ["locked", "unlocked"]
+    assert ("locked", ["Ace"]) in logs
+
+    with pytest.raises(ResolveError, match=r"\*\*#2YY\*\* isn't signed up for this roster\."):
+        active.append(FakeInteraction(cog.bot))
+        await cog.manage_lock.callback(cog, active[-1], str(rid), "#2YY")
+
+
+async def test_signup_autocomplete_lists_the_rosters_signups(db):
+    await add_player(db, "#A", link=7, name="Ace")
+    rid = await make(db, max_members=10)
+    g = await group_ids(db, rid)
+    await repo.add_member(
+        db, rid, "#A", user_id=7, group_id=g["Confirmed"], name="Ace", town_hall=16, heroes_total=1
+    )
+    it = FakeInteraction(FakeBot(db), namespace=NS(roster=str(rid)))
+    choices = await cog_mod.signup_autocomplete(it, "ac")
+    assert [(c.name, c.value) for c in choices] == [("Ace (#A) · Confirmed", "#A")]
+    assert await cog_mod.signup_autocomplete(it, "zzz") == []

@@ -18,8 +18,9 @@ from clashhero.cogs import _roster_views as views
 from clashhero.cogs._base import BaseCog, check_user_can_post, error_message, send_embeds
 from clashhero.cogs._roster_views import md_name
 from clashhero.repos import roster_scoring as scoring
+from clashhero.repos import roster_weights as weights
 from clashhero.repos import rosters as repo
-from clashhero.utils.checks import manager, require
+from clashhero.utils.checks import has_permission, manager, require
 from clashhero.utils.fmt import guild_color, make_embed, ts
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.style import SEP, chip, chip_width, fail_embed, list_embeds, ok_embed
@@ -33,6 +34,14 @@ CLEAR_WORDS = frozenset({"none", "clear", "off", "-"})
 CATEGORY_CHOICES = [
     app_commands.Choice(name=c.upper() if c != "esports" else "E-Sports", value=c) for c in repo.CATEGORIES
 ]
+SCORING_CHOICES = [app_commands.Choice(name=label, value=key) for key, (label, _) in weights.PRESETS.items()]
+
+
+def scoring_line(roster) -> str:
+    """The roster's scoring for manager-only replies (never on the public post)."""
+    return f"Scoring{SEP}{weights.scoring_setting(roster).label}{SEP}change it with `/roster scoring`"
+
+
 SORT_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.SORT_OPTIONS.items()]
 PING_CHOICES = [
     app_commands.Choice(name="Unregistered (in clan, could sign up, hasn't)", value="unregistered"),
@@ -115,6 +124,24 @@ async def roster_autocomplete(
         label = f"{r['name']} · {r['clan_name'] or r['clan_tag']} ({r['member_count']}/{r['max_members']})"
         if cur in label.lower():
             out.append(app_commands.Choice(name=label[:100], value=str(r["id"])))
+    return out[:25]
+
+
+async def signup_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """The roster's signups: "Name (#TAG) · Group"."""
+    raw = getattr(interaction.namespace, "roster", None)
+    roster = await _lookup_roster(interaction, str(raw)) if raw else None
+    if roster is None:
+        return []
+    out = []
+    for m in await repo.list_members(interaction.client.db, roster["id"]):
+        label = f"{views.safe_name(m['name'], m['player_tag'])} ({m['player_tag']})"
+        if m["group_name"]:
+            label += f"{SEP}{views.safe_name(m['group_name'])}"
+        if current.lower() in label.lower():
+            out.append(app_commands.Choice(name=label[:100], value=m["player_tag"]))
     return out[:25]
 
 
@@ -254,8 +281,10 @@ class Rosters(BaseCog):
         allow_group_selection="Let players pick a group (managers-only groups excepted)",
         import_members="Sign up the clan's current eligible members",
         color="Hex color, e.g. #ff8800",
+        preset="How /roster suggest ranks players (default: by category; fine-tune with /roster scoring)",
     )
-    @app_commands.choices(category=CATEGORY_CHOICES, sort_by=SORT_CHOICES)
+    @app_commands.rename(preset="scoring")
+    @app_commands.choices(category=CATEGORY_CHOICES, sort_by=SORT_CHOICES, preset=SCORING_CHOICES)
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("roster")
     async def create(
@@ -278,6 +307,7 @@ class Rosters(BaseCog):
         end_time: str | None = None,
         color: str | None = None,
         import_members: bool = False,
+        preset: app_commands.Choice[str] | None = None,
     ) -> None:
         tag = await resolve_clan(interaction, clan)
         if await repo.get_roster_by_name(self.db, interaction.guild_id, name):
@@ -307,10 +337,12 @@ class Rosters(BaseCog):
             start_time=parse_time(start_time),
             end_time=end,
             color=parse_color(color),
+            scoring_preset=preset.value if preset else None,
         )
         lines = [f"Created roster **{md_name(name)}** `#{rid}`. Post it with `/roster post`."]
         groups = await repo.list_groups(self.db, rid)
         lines.append("Groups: " + SEP.join(group_label(g) for g in groups))
+        lines.append(scoring_line(await repo.get_roster(self.db, rid)))
         if import_members:
             await interaction.response.defer(ephemeral=True, thinking=True)
             roster = await repo.get_roster(self.db, rid)
@@ -345,7 +377,10 @@ class Rosters(BaseCog):
         max_th="0 clears it",
         min_heroes="0 clears it",
         max_accounts_per_user="0 clears it",
+        preset="Use a scoring preset for /roster suggest (fine-tune with /roster scoring)",
     )
+    @app_commands.rename(preset="scoring")
+    @app_commands.choices(preset=SCORING_CHOICES)
     @manager("roster")
     async def edit(
         self,
@@ -368,6 +403,7 @@ class Rosters(BaseCog):
         start_time: str | None = None,
         end_time: str | None = None,
         color: str | None = None,
+        preset: app_commands.Choice[str] | None = None,
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
         now = datetime.now(UTC)
@@ -414,6 +450,8 @@ class Rosters(BaseCog):
             check_deadline(fields["end_time"], now)
         if color:
             fields["color"] = None if is_clear(color) else parse_color(color)
+        if preset:
+            fields["scoring_preset"], fields["scoring_weights"] = preset.value, None
         if not fields:
             await interaction.response.send_message(embed=fail_embed("Nothing to change."), ephemeral=True)
             return
@@ -421,6 +459,8 @@ class Rosters(BaseCog):
         await repo.update_roster(self.db, row["id"], **fields)
         await views.refresh_post(self.bot, row["id"])
         lines = [f"Updated roster **{md_name(fields.get('name', row['name']))}**."]
+        if preset:
+            lines.append(scoring_line(await repo.get_roster(self.db, row["id"])))
         if fields.get("end_time") and row["closed"]:
             lines.append("🔒 It's still closed; use `/roster open` to take signups again.")
         await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
@@ -673,15 +713,28 @@ class Rosters(BaseCog):
     # ------------------------------------------------------------------ suggestions
 
     @roster.command(
-        name="suggest", description="Rank eligible players by war history, activity and TH/heroes"
+        name="scoring", description="Choose how /roster suggest weighs CWL, war, strength and more"
     )
+    @app_commands.autocomplete(roster=roster_autocomplete)
+    @manager("roster")
+    async def scoring_panel(self, interaction: discord.Interaction, roster: str) -> None:
+        row = await get_roster_or_fail(interaction, roster)
+        color = (await make_embed(self.bot, interaction.guild_id)).color
+        view = views.ScoringPanel(row, weights.scoring_setting(row), color=color)
+        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
+        view.origin = interaction
+
+    @roster.command(name="suggest", description="Rank eligible players by war history, strength and more")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @app_commands.describe(
         size=f"How many to confirm (default {DEFAULT_SUGGEST_SIZE}, capped at the roster size)",
         substitutes="How many substitutes after the top picks (default 5)",
         cwl_seasons="How many recent CWL seasons of history to use (default 3)",
+        preset="Try a preset for this run only (default: the roster's scoring, see /roster scoring)",
         apply="Put the picks into Confirmed / Substitute (roster managers; asks first)",
     )
+    @app_commands.rename(preset="scoring")
+    @app_commands.choices(preset=SCORING_CHOICES)
     async def suggest(
         self,
         interaction: discord.Interaction,
@@ -689,50 +742,63 @@ class Rosters(BaseCog):
         size: app_commands.Range[int, 1, 65] | None = None,
         substitutes: app_commands.Range[int, 0, 20] = 5,
         cwl_seasons: app_commands.Range[int, 1, 12] = scoring.DEFAULT_CWL_SEASONS,
+        preset: app_commands.Choice[str] | None = None,
         apply: bool = False,
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
         if apply:
             await require(interaction, "roster")
         await interaction.response.defer(ephemeral=True, thinking=True)
-        now = datetime.now(UTC)
-        rows = await repo.suggestion_candidate_rows(self.db, row)
-        candidates = [scoring.Candidate.from_row(r) for r in rows]
-        links = await self.db.links_for_tags([c.tag for c in candidates])
-        others = (
-            {}
-            if row["allow_multi_signup"]
-            else await repo.tags_on_other_rosters(self.db, row["guild_id"], row["category"], row["id"])
-        )
-        eligible, excluded = scoring.split_eligible(row, candidates, linked=links, other_rosters=others)
-        histories, seasons = await scoring.load_histories(
-            self.db, [c.tag for c in eligible], cwl_seasons=cwl_seasons, now=now
-        )
-        ranked = scoring.score_candidates(eligible, histories, now)
+        is_manager = await has_permission(interaction, "roster")  # only managers see the weights
         size = min(size or DEFAULT_SUGGEST_SIZE, row["max_members"])
         substitutes = max(0, min(substitutes, row["max_members"] - size))
+        setting = weights.preset_setting(preset.value) if preset else weights.scoring_setting(row)
+        result = await views.build_suggestion(
+            self.bot,
+            row,
+            size=size,
+            substitutes=substitutes,
+            cwl_seasons=cwl_seasons,
+            setting=setting,
+            now=datetime.now(UTC),
+        )
         color = (await make_embed(self.bot, interaction.guild_id)).color
         embeds = views.render_suggestion_embeds(
-            row, ranked, excluded, size=size, substitutes=substitutes, seasons=seasons, color=color
+            row,
+            result.ranked,
+            result.excluded,
+            size=size,
+            substitutes=substitutes,
+            setting=setting,
+            counts=result.counts,
+            seasons=result.seasons,
+            locked_confirmed=result.locked_confirmed,
+            color=color,
+            picked=(result.confirmed, result.substitutes),
+            show_scoring=is_manager,
         )
-        if not apply or not ranked:
+        if not result.ranked or not (apply or is_manager):
             await interaction.followup.send(embeds=embeds, ephemeral=True)
             return
-        confirmed, subs = scoring.pick(ranked, size, substitutes)
+        if not apply:
+            view = views.SuggestView(result, color=color)
+            await interaction.followup.send(embeds=embeds, view=view, ephemeral=True)
+            view.origin = interaction
+            return
+        confirmed, subs = result.confirmed, result.substitutes
         new = sum(not s.candidate.signed_up for s in confirmed + subs)
         free = row["max_members"] - await repo.signed_up_count(self.db, row["id"])
         text = (
             f"Apply this lineup to **{md_name(row['name'])}**? {len(confirmed)} → Confirmed, "
-            f"{len(subs)} → Substitute; other signups in Confirmed move to Substitute (nobody is removed)."
+            f"{len(subs)} → Substitute; other signups in Confirmed move to Substitute (nobody is removed, "
+            "locked players stay)."
         )
         if new > free:
             text += (
                 f"\n⚠️ {new} pick(s) aren't signed up but only {max(free, 0)} slot(s) are free; the rest "
                 "will fail as full. Remove signups or raise max_members first."
             )
-        view = _ConfirmSuggest(
-            row["id"], [s.candidate.tag for s in confirmed], [s.candidate.tag for s in subs]
-        )
+        view = _ConfirmSuggest(row["id"], result, color=color)
         await interaction.followup.send(text, embeds=embeds, view=view, ephemeral=True)
         view.origin = interaction
 
@@ -871,6 +937,32 @@ class Rosters(BaseCog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         removed = await views.opt_out(self.bot, interaction.guild, row, found, actor=interaction.user)
         await interaction.followup.send(embed=views.removed_embed(removed, row["name"]), ephemeral=True)
+
+    @manage.command(
+        name="lock", description="Keep a signup in its group: suggestions and Apply won't move it"
+    )
+    @app_commands.autocomplete(roster=roster_autocomplete, player=signup_autocomplete)
+    @app_commands.describe(player="A signed-up player (tag in any format)")
+    @manager("roster")
+    async def manage_lock(self, interaction: discord.Interaction, roster: str, player: str) -> None:
+        row = await get_roster_or_fail(interaction, roster)
+        await interaction.response.defer(ephemeral=True)  # the server log can take a moment
+        text = await views.set_lock(
+            self.bot, interaction.guild, row, player, locked=True, actor=interaction.user
+        )
+        await interaction.followup.send(embed=ok_embed(text), ephemeral=True)
+
+    @manage.command(name="unlock", description="Let suggestions and Apply move a locked signup again")
+    @app_commands.autocomplete(roster=roster_autocomplete, player=signup_autocomplete)
+    @app_commands.describe(player="A locked player (tag in any format)")
+    @manager("roster")
+    async def manage_unlock(self, interaction: discord.Interaction, roster: str, player: str) -> None:
+        row = await get_roster_or_fail(interaction, roster)
+        await interaction.response.defer(ephemeral=True)  # the server log can take a moment
+        text = await views.set_lock(
+            self.bot, interaction.guild, row, player, locked=False, actor=interaction.user
+        )
+        await interaction.followup.send(embed=ok_embed(text), ephemeral=True)
 
     @manage.command(name="move", description="Move players to another roster and/or group")
     @app_commands.autocomplete(
@@ -1078,16 +1170,17 @@ class _ConfirmPing(views.EphemeralView):
         await interaction.response.edit_message(content=None, embed=fail_embed("Cancelled."), view=None)
 
 
-class _ConfirmSuggest(views.EphemeralView):
-    """Apply / Cancel for ``/roster suggest apply:True`` (ephemeral, so only the invoker sees it)."""
+class _ConfirmSuggest(views.SuggestView):
+    """Apply / Cancel (and the "Why?" menus) for ``/roster suggest apply:True`` (ephemeral, so
+    only the invoker sees it)."""
 
-    def __init__(self, roster_id: int, confirmed: list[str], substitutes: list[str]) -> None:
-        super().__init__(timeout=300)
+    def __init__(self, roster_id: int, suggestion: views.Suggestion, *, color: discord.Color | None) -> None:
+        super().__init__(suggestion, color=color, timeout=300)
         self.roster_id = roster_id
-        self.confirmed = confirmed
-        self.substitutes = substitutes
+        self.confirmed = [s.candidate.tag for s in suggestion.confirmed]
+        self.substitutes = [s.candidate.tag for s in suggestion.substitutes]
 
-    @discord.ui.button(label="Apply lineup", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="Apply lineup", style=discord.ButtonStyle.success, row=2)  # under the menus
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await require(interaction, "roster")
         roster = await repo.get_roster(interaction.client.db, self.roster_id)
@@ -1110,7 +1203,7 @@ class _ConfirmSuggest(views.EphemeralView):
         )
         await interaction.followup.send(embed=views.apply_embed(roster["name"], summary), ephemeral=True)
 
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=2)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         self.stop()
         await interaction.response.edit_message(content=None, embed=fail_embed("Cancelled."), view=None)

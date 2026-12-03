@@ -10,6 +10,8 @@ import math
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from clashhero.services.units import is_squad, strength_shares
+from clashhero.services.units import unit_levels as levels_against_max
 from clashhero.utils.ranked import is_legend_one, is_tracked_ranked, league_name
 
 try:  # unit categories from coc.py's static game data
@@ -18,6 +20,7 @@ except ImportError:  # pragma: no cover
     PETS_ORDER, SIEGE_MACHINE_ORDER, SUPER_TROOP_ORDER = [], [], []
 
 GAMES_CHAMPION = "Games Champion"
+WAR_LEAGUE_LEGEND = "War League Legend"  # lifetime CWL stars, in any clan
 MAX_TROPHIES_PER_BATTLE = 40
 # A single poll gap can't plausibly explain more than this; larger jumps are resets.
 MAX_PLAUSIBLE_DELTA = 8 * MAX_TROPHIES_PER_BATTLE
@@ -126,25 +129,29 @@ class PlayerSnap:
     clan_name: str | None = None
     units: dict[str, int] = field(default_factory=dict)  # "Kind:Name" -> level, see unit_levels()
     super_troops: tuple[str, ...] = ()  # currently boosted
+    cwl_stars: int = 0  # lifetime "War League Legend" achievement value
+    hero_pct: float | None = None  # hero levels / their max at this Town Hall (0..1)
+    rushed_pct: float | None = None  # levels missing below the previous Town Hall's max (0..1)
 
     @classmethod
     def from_coc(cls, p: Any) -> PlayerSnap:
         raw = getattr(p, "_raw_data", None)
         if isinstance(raw, dict):  # raw payload: unaffected by units coc.py doesn't know yet
-            games = next(
-                (a.get("value", 0) for a in raw.get("achievements") or [] if a.get("name") == GAMES_CHAMPION),
-                0,
-            )
+            achieved = {a.get("name"): a.get("value", 0) for a in raw.get("achievements") or []}
+            games, cwl_stars = achieved.get(GAMES_CHAMPION, 0), achieved.get(WAR_LEAGUE_LEGEND, 0)
             heroes = sum(
                 h.get("level", 0) for h in raw.get("heroes") or [] if h.get("village", "home") == "home"
             )
         else:
-            games = next(
-                (a.value for a in getattr(p, "achievements", None) or [] if a.name == GAMES_CHAMPION), 0
-            )
+            achieved = {a.name: a.value for a in getattr(p, "achievements", None) or []}
+            games, cwl_stars = achieved.get(GAMES_CHAMPION, 0), achieved.get(WAR_LEAGUE_LEGEND, 0)
             heroes = sum(
                 h.level for h in getattr(p, "heroes", None) or [] if getattr(h, "is_home_base", True)
             )
+        try:
+            hero_pct, rushed_pct = strength_shares(levels_against_max(p))
+        except Exception:  # an odd payload never stops a poll
+            hero_pct = rushed_pct = None
         clan = getattr(p, "clan", None)
         return cls(
             tag=p.tag,
@@ -171,7 +178,34 @@ class PlayerSnap:
             clan_name=getattr(clan, "name", None),
             units=unit_levels(getattr(p, "_raw_data", None)),
             super_troops=active_super_troops(getattr(p, "_raw_data", None)),
+            cwl_stars=int(cwl_stars or 0),
+            hero_pct=hero_pct,
+            rushed_pct=rushed_pct,
         )
+
+    def row_values(self) -> dict[str, Any]:
+        """``players`` columns for this player (see Database.store_player_row)."""
+        return {
+            "name": self.name,
+            "town_hall": self.town_hall or None,
+            "exp_level": self.exp_level,
+            "trophies": self.trophies,
+            "best_trophies": self.best_trophies,
+            "league": self.league,
+            "war_stars": self.war_stars,
+            "attack_wins": self.attack_wins,
+            "defense_wins": self.defense_wins,
+            "war_opted_in": None if self.war_opted_in is None else int(self.war_opted_in),
+            "clan_tag": self.clan_tag,
+            "clan_role": self.clan_role,
+            "heroes_total": self.heroes_total,
+            "builder_hall": self.builder_hall or None,
+            "builder_trophies": self.builder_trophies,
+            "builder_league": self.builder_league,
+            "hero_pct": self.hero_pct,
+            "rushed_pct": self.rushed_pct,
+            "cwl_stars_total": self.cwl_stars,
+        }
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -300,11 +334,6 @@ def has_activity(old: PlayerSnap, new: PlayerSnap) -> bool:
 
 
 # ------------------------------------------------------------------ units and clan settings
-
-
-def is_squad(name: str) -> bool:
-    """Squads (Town Hall 19 update) come in the API's troop list: "Barch Squad", "Dragons Squad"."""
-    return name.endswith(" Squad")
 
 
 def unit_levels(raw: dict | None) -> dict[str, int]:
