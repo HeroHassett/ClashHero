@@ -53,6 +53,7 @@ Fill in `.env`. The main settings:
 | `COC_API_TOKENS` | API key token(s), comma-separated; takes priority over the login |
 | `DEV_GUILD_ID` | A test server's ID, so slash commands appear there instantly instead of syncing globally (up to an hour) |
 | `CLAN_POLL_SECONDS`, `PLAYER_POLL_SECONDS`, `WAR_POLL_SECONDS`, `RAID_POLL_SECONDS` | How often the API is checked. Keep players at about 60 seconds to separate legend battles |
+| `COC_KEY_COUNT`, `API_CONCURRENCY`, `QUIET_WARN_SECONDS` | Only needed once the bot tracks thousands of accounts; see [Growing](#growing) |
 | `TERMS_URL`, `PRIVACY_URL`, `SUPPORT_URL` | Links shown by `/about` |
 | `SEASON_ANCHOR` | Any known season start, only needed if Supercell shifts the season cycle |
 
@@ -83,6 +84,73 @@ Then in Discord, run `/setup clan` with your clan tag. `/help` lists everything 
 The database is a single SQLite file. With Docker it lives in the `clashhero-data` volume at
 `/app/data/clashhero.db`; copy it out of the container to back it up. Without Docker it's at
 `DATABASE_PATH` (default `data/clashhero.db`).
+
+## Growing
+
+ClashHero reads every tracked account from the Clash of Clans API: each member of a tracked clan,
+each linked account and each followed legend player. The API allows about 30 requests a second
+per key, and one developer account can have up to 10 keys, so keys are what a bigger bot needs
+first.
+
+| Tracked accounts | API keys | How often accounts are read |
+| --- | --- | --- |
+| Up to about 1,000 | 1 | Everyone every minute |
+| 10,000 | 3 | Legend I and followed players every minute, everyone else about every 5 minutes |
+| 10,000 | 6 | Everyone else about every 2 minutes |
+| 10,000 | 10 | Everyone about every minute |
+| 50,000 | 10 | Legend I and followed players every minute, everyone else about every 10 minutes |
+
+50,000 accounts is about the most one developer account's 10 keys can carry.
+
+To add keys:
+
+- **Developer login:** set `COC_KEY_COUNT` (up to 10). The bot creates the keys for the machine's IP.
+- **Your own keys:** create more keys for the machine's IP and list all their tokens in
+  `COC_API_TOKENS`, separated by commas.
+
+`API_CONCURRENCY` follows the number of keys (10 requests in flight per key), so it rarely needs
+setting.
+
+**Who is read first.** Followed players and Legend I players are read every minute, whatever
+happens: their legend battles are tracked minute by minute. Battle-tracked players below Legend I
+(Dragon League 28 to Legend II) are read every 10 minutes, which is how often their battle log is
+checked anyway. Then come members whose clan entry shows they just played (donations, trophies up,
+experience, Town Hall), then everyone else, oldest read first, for as long as each minute allows.
+While the bot is small, that's everyone, every minute.
+
+**Server size.** Measured with a simulated API that takes 150 ms per request, with the bot's clan,
+player and war loops running together, 3% of accounts in Legend I and 15% in Dragon League 28 to
+Legend II. In the test every Legend I player battled every minute; real players battle less, which
+leaves more requests for everyone else.
+
+- **10,000 accounts:** about 200 MB of memory and at most a third of one CPU core. Two CPU cores
+  and 4 GB of memory is plenty.
+- **50,000 accounts:** under half of one CPU core, and up to about 1 GB of memory once every account
+  has been read. Large Discord servers add a few hundred MB more, because the bot keeps their
+  member lists. Two dedicated cores with 4 to 8 GB of memory is enough.
+
+The bot's main work runs on one CPU core, so a fast core helps more than many cores.
+
+**When to grow.** `/status` shows "Quiet players every ~N min" when the bot can't read everyone
+every minute, and "Falling behind: add API keys or a bigger server" when a cycle keeps running
+past its interval, or some player hasn't been read for longer than `QUIET_WARN_SECONDS` (10
+minutes by default). The logs say the same, once when it starts and once when it's over. The
+catch-up after a restart, after Clash maintenance or after the nightly Legend I ranking doesn't
+count.
+
+With all 10 keys already in use, the warning means the bot has reached what one developer account
+can carry. If quiet players being read every 10 to 15 minutes is fine for your servers, raise
+`QUIET_WARN_SECONDS` (for example to 900) so the warning only shows when it gets worse than that.
+
+**Test copies.** Run test copies with a separate developer account. With the developer login, a
+copy that signs in from another IP replaces the live bot's keys with keys for its own IP, and the
+two keep taking the keys from each other.
+
+**Discord.** Discord requires verification for bots in more than 100 servers, and you can apply from
+75 servers on, in the Developer Portal. Verified bots also need approval to keep the Server Members
+intent: ClashHero uses it for autoroles (clan role, Town Hall, league and war roles from linked
+accounts), nicknames and roster roles. Sharding is automatic: the bot opens as many shards as
+Discord recommends, about one per 1,000 servers.
 
 ## Game icons
 

@@ -53,7 +53,7 @@ async def test_close_stops_loops_before_closing_the_database(monkeypatch):
     async def db_close():
         order.append("database")
 
-    monkeypatch.setattr(commands.Bot, "close", discord_close)
+    monkeypatch.setattr(commands.AutoShardedBot, "close", discord_close)
     monkeypatch.setattr(bot.db, "close", db_close)
     await bot.close()
     assert order == ["collector", "cogs and Discord", "database"]

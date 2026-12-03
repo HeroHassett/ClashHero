@@ -30,7 +30,7 @@ def discover_extensions() -> list[str]:
     )
 
 
-class ClashHeroBot(commands.Bot):
+class ClashHeroBot(commands.AutoShardedBot):
     def __init__(self, config: Config) -> None:
         intents = discord.Intents.default()
         intents.members = True  # autoroles / nicknames need member lists (privileged intent)
@@ -44,7 +44,9 @@ class ClashHeroBot(commands.Bot):
         self.db = Database(config.database_path)
         # raw_attribute keeps the raw payload so we can read fields coc.py doesn't model yet
         # (e.g. leagueTier, see utils/ranked.py).
-        self.coc = coc.Client(key_names=config.coc_key_name, key_count=1, raw_attribute=True)
+        self.coc = coc.Client(
+            key_names=config.coc_key_name, key_count=config.coc_key_count, raw_attribute=True
+        )
         self.collector = Collector(self)
         self.tree.on_error = send_error
 

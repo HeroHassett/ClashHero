@@ -20,6 +20,21 @@ def _required(name: str) -> str:
     return value
 
 
+def _int_setting(name: str, default: int, low: int, high: int | None = None) -> int:
+    """A whole-number setting from the environment, checked against its allowed range."""
+    raw = os.getenv(name, "").strip()
+    rule = f"from {low} to {high}" if high is not None else f"{low} or more"
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ConfigError(f"{name} must be a whole number {rule} (got {raw!r})") from None
+    if value < low or (high is not None and value > high):
+        raise ConfigError(f"{name} must be a whole number {rule} (got {value})")
+    return value
+
+
 def parse_tokens(raw: str) -> tuple[str, ...]:
     """Comma/whitespace separated API tokens -> tuple, ignoring blanks."""
     return tuple(t for t in raw.replace(",", " ").split() if t)
@@ -42,10 +57,18 @@ class Config:
     terms_url: str = ""
     privacy_url: str = ""
     support_url: str = ""
+    coc_key_count: int = 1  # keys the developer login creates (ignored with COC_API_TOKENS)
+    api_concurrency: int = 10  # Clash API requests the collector keeps in flight
+    quiet_warn_seconds: int = 600  # oldest player read before "falling behind"
 
     @property
     def uses_api_tokens(self) -> bool:
         return bool(self.coc_api_tokens)
+
+    @property
+    def key_count(self) -> int:
+        """API keys in use: the pasted tokens, or the keys the developer login creates."""
+        return len(self.coc_api_tokens) or self.coc_key_count
 
     @classmethod
     def from_env(cls) -> Config:
@@ -60,6 +83,9 @@ class Config:
                 "COC_EMAIL and COC_PASSWORD for your developer.clashofclans.com account. "
                 "See .env.example."
             )
+        key_count = len(tokens) or _int_setting("COC_KEY_COUNT", 1, 1, 10)
+        if tokens:
+            _int_setting("COC_KEY_COUNT", 1, 1, 10)  # still checked, though tokens decide the count
         return cls(
             discord_token=_required("DISCORD_TOKEN"),
             coc_email=email,
@@ -76,4 +102,7 @@ class Config:
             terms_url=os.getenv("TERMS_URL", "").strip(),
             privacy_url=os.getenv("PRIVACY_URL", "").strip(),
             support_url=os.getenv("SUPPORT_URL", "").strip(),
+            coc_key_count=_int_setting("COC_KEY_COUNT", 1, 1, 10),
+            api_concurrency=_int_setting("API_CONCURRENCY", min(10 * key_count, 100), 1, 100),
+            quiet_warn_seconds=_int_setting("QUIET_WARN_SECONDS", 600, 60),
         )
