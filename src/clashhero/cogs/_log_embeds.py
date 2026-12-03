@@ -204,16 +204,24 @@ def profile_view(tag: str) -> discord.ui.View:
 # ------------------------------------------------------------------ clan / members
 
 
-# War leagues lowest first, for telling a promotion from a drop.
-WAR_LEAGUES = tuple(
-    f"{metal} League {n}"
-    for metal in ("Bronze", "Silver", "Gold", "Crystal", "Master", "Champion")
-    for n in ("III", "II", "I")
+# War and capital leagues (they share names) lowest first, for telling a promotion from a drop.
+CLAN_LEAGUES = (
+    "Unranked",
+    *(
+        f"{metal} League {n}"
+        for metal in ("Bronze", "Silver", "Gold", "Crystal", "Master", "Champion", "Titan")
+        for n in ("III", "II", "I")
+    ),
+    "Legend League",
 )
+LEAGUE_ATTRIBUTES = ("war_league", "capital_league")
 
 
-def _war_league_icon(name: Any) -> str:
-    return EMOJIS.get(f"cwl_{str(name).lower().replace(' league', '').replace(' ', '_')}") if name else ""
+def _league_icon(attribute: str, name: Any) -> str:
+    """The badge of a war or capital league ("" for other attributes or when not uploaded)."""
+    if not name or attribute not in LEAGUE_ATTRIBUTES:
+        return ""
+    return EMOJIS.war_league(str(name)) if attribute == "war_league" else EMOJIS.capital_league(str(name))
 
 
 def clan_attribute_embed(
@@ -231,13 +239,12 @@ def clan_attribute_embed(
     label = ATTRIBUTE_LABELS.get(attribute, attribute)
     if isinstance(old, int) and isinstance(new, int):
         up = new > old
-    elif attribute == "war_league" and old in WAR_LEAGUES and new in WAR_LEAGUES:
-        up = WAR_LEAGUES.index(new) > WAR_LEAGUES.index(old)
+    elif attribute in LEAGUE_ATTRIBUTES and old in CLAN_LEAGUES and new in CLAN_LEAGUES:
+        up = CLAN_LEAGUES.index(new) > CLAN_LEAGUES.index(old)
     else:
         up = None
     arrow = "" if up is None else _arrow("up" if up else "down")
-    icon_new = _war_league_icon(new) if attribute == "war_league" else ""
-    icon_old = _war_league_icon(old) if attribute == "war_league" else ""
+    icon_new, icon_old = _league_icon(attribute, new), _league_icon(attribute, old)
     value_new = f"{new:,}" if isinstance(new, int) else str(new or MISSING)
     lines = [" ".join(x for x in (arrow, f"{label}:", icon_new, f"**{value_new}**") if x)]
     if old not in (None, ""):  # a first value (nothing stored before) has nothing to compare

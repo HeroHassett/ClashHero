@@ -45,6 +45,61 @@ def test_registry_lookups():
     assert r.league("Electro League 32") == "" and r.unit(None, "?") == "?"
 
 
+# Every war and capital league (the two share names), lowest first, with its badge's emoji suffix.
+CLAN_LEAGUES = [
+    *(
+        (f"{metal} League {n}", f"{metal.lower()}_{n.lower()}")
+        for metal in ("Bronze", "Silver", "Gold", "Crystal", "Master", "Champion", "Titan")
+        for n in ("III", "II", "I")
+    ),
+    ("Legend League", "legend"),
+]
+
+
+@pytest.mark.parametrize(("name", "suffix"), CLAN_LEAGUES)
+def test_clan_league_badges(name, suffix):
+    assert emojis.war_league_key(name) == f"cwl_{suffix}"
+    assert emojis.capital_league_key(name) == f"capital_{suffix}"
+    r = EmojiRegistry()
+    r.load([E(f"cwl_{suffix}", 1), E(f"capital_{suffix}", 2)])
+    assert r.war_league(name) == f"<:cwl_{suffix}:1>"
+    assert r.capital_league(name) == f"<:capital_{suffix}:2>"
+    # Not uploaded yet: the caller's text fallback (nothing by default).
+    assert EmojiRegistry().war_league(name) == "" and EmojiRegistry().capital_league(name, "?") == "?"
+
+
+def test_clan_league_badges_fall_back_to_text_for_unknown_names():
+    r = EmojiRegistry()
+    r.load([E(f"cwl_{s}") for _, s in CLAN_LEAGUES] + [E(f"capital_{s}") for _, s in CLAN_LEAGUES])
+    for name in (None, "", "  ", "Unranked", "Mystery League IV", "Electro League 32", "Gold League"):
+        assert r.war_league(name) == "" and r.war_league(name, "—") == "—"
+        assert r.capital_league(name) == "" and r.capital_league(name, "—") == "—"
+    assert emojis.war_league_key("Unranked") is None and emojis.capital_league_key(None) is None
+    only_war = EmojiRegistry()
+    only_war.load([E("cwl_titan_i")])
+    assert only_war.capital_league("Titan League I") == ""  # the two badges never stand in for each other
+
+
+def test_icon_script_names_league_badges_like_the_bot(monkeypatch):
+    """scripts/game_icons.py saves the league badges under the emoji names the bot looks up."""
+    import importlib.util
+    import sys
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "game_icons.py"
+    spec = importlib.util.spec_from_file_location("game_icons_script", path)
+    script = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, script)  # its dataclass looks itself up there
+    monkeypatch.setattr(sys, "path", list(sys.path))  # it adds src/ to the path
+    spec.loader.exec_module(script)
+    have = set(script.EXTRAS) | {f"cwl_{s}" for _, s in CLAN_LEAGUES[:18]}  # Bronze-Champion: Fan Kit
+    for name, _ in CLAN_LEAGUES:
+        assert emojis.war_league_key(name) in have
+        assert emojis.capital_league_key(name) in script.EXTRAS
+    assert script.EXTRAS["capital_gold_ii"] == ["Gold2.png"] and script.EXTRAS["cwl_titan_iii"] == [
+        "WarTitanIII.png"
+    ]
+
+
 def test_emoji_image_is_square_png():
     src = io.BytesIO()
     Image.new("RGB", (300, 120), (200, 30, 30)).save(src, "PNG")

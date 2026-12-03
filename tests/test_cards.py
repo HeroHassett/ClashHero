@@ -57,6 +57,18 @@ def test_render_without_rows():
     assert im.size == (1000, cards.card_height(0))
 
 
+def test_league_badge_goes_before_the_league_name():
+    base = {"season": "November 2026", "round_label": "2/7", "league": "Titan League I", "rows": ROWS[:2]}
+    plain = open_png(cards.render_cwl_standings(**base))
+    badged = open_png(cards.render_cwl_standings(**base, league_icon=badge_png((200, 120, 40))))
+    broken = open_png(cards.render_cwl_standings(**base, league_icon=b"not an image"))
+    header = (0, 0, cards.WIDTH, cards.ROWS_TOP - 40)
+    assert plain.crop(header).tobytes() != badged.crop(header).tobytes()
+    assert plain.tobytes() == broken.tobytes()  # an unreadable badge: just the name, as before
+    rows = (0, cards.ROWS_TOP, cards.WIDTH, plain.height)
+    assert plain.crop(rows).tobytes() == badged.crop(rows).tobytes()
+
+
 def test_highlight_row_is_drawn_differently():
     base = {"season": "November 2026", "round_label": "2/7", "league": "Gold League I", "rows": ROWS[:2]}
     plain = open_png(cards.render_cwl_standings(**base))

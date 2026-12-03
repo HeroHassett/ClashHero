@@ -43,7 +43,7 @@ from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABEL
 from clashhero.repos import ranks, stats
 from clashhero.services import cards
 from clashhero.services.country_flags import flag_emoji
-from clashhero.services.emojis import EMOJIS, slug
+from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, make_embed, player_link, role_name, table
 from clashhero.utils.ranked import league_name
 from clashhero.utils.resolve import (
@@ -106,9 +106,8 @@ def badge_of(clan: Any) -> str | None:
     return getattr(getattr(clan, "badge", None), "url", None)
 
 
-def war_league_icon(name: str | None) -> str:
-    """The CWL league's game icon (``cwl_gold_i`` for "Gold League I"), or "" until uploaded."""
-    return EMOJIS.get("cwl_" + slug(name.replace(" League", ""))) if name else ""
+def _icon_text(icon: str, value: str) -> str:
+    return f"{icon} {value}" if icon else value
 
 
 def _bold_icon(icon: str, value: str) -> str:
@@ -120,6 +119,7 @@ def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
     their game icons, the war record with green ▲ wins and red ▼ losses, one fact per line."""
     trophy = EMOJIS.get("res_trophy", "🏆")
     war_league = getattr(getattr(c, "war_league", None), "name", None)
+    capital_league = getattr(getattr(c, "capital_league", None), "name", None)
     loc = getattr(c, "location", None)
     location = " ".join(
         x for x in (flag_emoji(getattr(loc, "country_code", None)), getattr(loc, "name", None)) if x
@@ -136,8 +136,8 @@ def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
         ("Level", f"**{c.level}**", True),
         ("Members", f"**{c.member_count}**/50", True),
         ("Type", CLAN_TYPE_LABELS.get(_enum(c.type), _enum(c.type) or MISSING), True),
-        ("War League", " ".join(x for x in (war_league_icon(war_league), war_league or "—") if x), True),
-        ("Capital League", getattr(getattr(c, "capital_league", None), "name", None) or "—", True),
+        ("War League", _icon_text(EMOJIS.war_league(war_league), war_league or "—"), True),
+        ("Capital League", _icon_text(EMOJIS.capital_league(capital_league), capital_league or "—"), True),
         ("Location", location or "—", True),
         ("War Record", "\n".join(record), True),
         (

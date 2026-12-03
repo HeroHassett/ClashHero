@@ -9,7 +9,8 @@ Rendering is pure and synchronous: no network, no database. Call it through
 ``asyncio.to_thread`` from a command, with any images already downloaded. ``fetch_badges``
 downloads clan badges from the official Clash of Clans asset host; unit icons come from
 ``services.icons``. Both cache in memory and give up quickly, so a slow or missing image only
-means a placeholder on the card. Leagues are shown as text.
+means a placeholder on the card. A war league's badge (``cwl_titan_i``, also from
+``services.icons``) goes before its name when there is one; otherwise the name stands alone.
 """
 
 from __future__ import annotations
@@ -415,29 +416,36 @@ def render_cwl_standings(
     league: str | None,
     rows: Sequence[CardRow | tuple],
     highlight: str | None = None,
+    league_icon: bytes | None = None,
 ) -> bytes:
     """PNG of a CWL group's standings.
 
     ``season``: "November 2026"; ``round_label``: "4/7"; ``league``: "Master League II" or None;
     ``rows``: ``CardRow`` (or tuples in its field order) in rank order; ``highlight``: the tag
-    (or name) of the server's clan, drawn with a crimson to gold border."""
+    (or name) of the server's clan, drawn with a crimson to gold border; ``league_icon``: the
+    league's badge (PNG bytes), drawn before its name."""
     items = [r if isinstance(r, CardRow) else CardRow(*r) for r in rows]
     with _RENDER_LOCK:
-        image = _render_standings(season, round_label, league, items, highlight)
+        image = _render_standings(season, round_label, league, items, highlight, league_icon)
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return buf.getvalue()
 
 
 def _render_standings(
-    season: str, round_label: str, league: str | None, rows: list[CardRow], highlight: str | None
+    season: str,
+    round_label: str,
+    league: str | None,
+    rows: list[CardRow],
+    highlight: str | None,
+    league_icon: bytes | None = None,
 ) -> Image.Image:
     height = card_height(len(rows))
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
     draw = ImageDraw.Draw(canvas, "RGBA")
 
     _backdrop(canvas)
-    _header(canvas, draw, season, round_label, league)
+    _header(canvas, draw, season, round_label, league, league_icon)
 
     left = PAD
     labels = _inter(12, 600)
@@ -499,7 +507,9 @@ def _title(canvas: Image.Image, x: int, baseline: int, title: str, max_w: int, s
     canvas.paste(_gradient(mask.size, TITLE_GRADIENT, vertical=True), (x + x0, baseline + y0), mask)
 
 
-def _header(canvas, draw, season: str, round_label: str, league: str | None) -> None:
+def _header(
+    canvas, draw, season: str, round_label: str, league: str | None, league_icon: bytes | None = None
+) -> None:
     _draw_logo(canvas, draw)
     x = _px(PAD + LOGO_SIZE + 24)
     max_w = _px(WIDTH - PAD) - x
@@ -509,6 +519,10 @@ def _header(canvas, draw, season: str, round_label: str, league: str | None) -> 
     fonts = _text_fonts(18, 500)
     sx, sb = x, _px(HEADER_TOP + 88)
     if league:
+        icon = _contained_image(league_icon, _px(26))
+        if icon is not None:  # the league's badge before its name, centred on the text
+            canvas.paste(icon, (sx, sb - _px(6) - icon.height // 2), icon)
+            sx += icon.width + _px(8)
         runs = fit_runs(league, fonts, max_w // 2)
         _draw_runs(draw, sx, sb, runs, TEXT)
         sx += _runs_width(runs) + _px(10)

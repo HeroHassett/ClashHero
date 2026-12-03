@@ -37,7 +37,8 @@ from clashhero.cogs._war_embeds import (
     with_notice,
 )
 from clashhero.repos import war as war_repo
-from clashhero.services import cards
+from clashhero.services import cards, icons
+from clashhero.services.emojis import war_league_key
 from clashhero.utils.fmt import MISSING, guild_color, maintenance_notice, make_embed, player_link
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.seasons import cwl_season_id
@@ -277,6 +278,8 @@ class CWL(BaseCog):
                 badge = getattr(c, "badge", None)
                 badge_urls[c.tag] = getattr(badge, "medium", None) or getattr(badge, "url", None)
             badges = await cards.fetch_badges(badge_urls.values())
+            key = war_league_key(league)
+            league_icon = (await icons.fetch_icons([key])).get(key) if key else None
             card_rows = [
                 cards.CardRow(
                     rank=i + 1,
@@ -296,6 +299,7 @@ class CWL(BaseCog):
                 league=league,
                 rows=card_rows,
                 highlight=clan_tag,
+                league_icon=league_icon,
             )
         except Exception:
             log.exception("Couldn't draw the CWL standings card for %s", clan_tag)

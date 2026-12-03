@@ -169,10 +169,22 @@ def sample_clan(**extra):
 def test_clan_info_fields(monkeypatch):
     from clashhero.cogs.info import clan_info_fields
 
-    icons(monkeypatch, "cwl_gold_i", "res_trophy", "th13", "ui_arrow_up", "ui_arrow_down", "lbl_clan_wars")
+    icons(
+        monkeypatch,
+        *(
+            "cwl_gold_i",
+            "capital_gold_ii",
+            "res_trophy",
+            "th13",
+            "ui_arrow_up",
+            "ui_arrow_down",
+            "lbl_clan_wars",
+        ),
+    )
     fields = {name: (value, inline) for name, value, inline in clan_info_fields(sample_clan())}
     assert fields["Members"] == ("**48**/50", True)
     assert fields["War League"][0] == "<:cwl_gold_i:1> Gold League I"
+    assert fields["Capital League"][0] == "<:capital_gold_ii:1> Gold League II"
     assert fields["Location"][0] == "🇺🇸 United States"
     assert fields["War Record"][0].splitlines() == [
         "<:ui_arrow_up:1> **120** won",  # green ▲ wins, red ▼ losses
@@ -195,6 +207,26 @@ def test_clan_info_fields_private_log_and_no_icons():
     assert fields["War Record"].splitlines() == ["▲ **120** won", "**3** win streak"]  # losses unknown
     assert fields["Requirements"] == "🏆 **2,000**"
     assert fields["War League"] == "—" and fields["Location"] == "—"
+    assert fields["Capital League"] == "Gold League II"  # no badge uploaded: just the name
+
+
+def test_clan_info_league_badges_for_the_top_leagues(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from clashhero.cogs.info import clan_info_fields
+
+    icons(monkeypatch, "cwl_titan_i", "capital_titan_iii", "cwl_legend", "capital_legend")
+    titan = sample_clan(war_league=NS(name="Titan League I"), capital_league=NS(name="Titan League III"))
+    fields = {name: value for name, value, _ in clan_info_fields(titan)}
+    assert fields["War League"] == "<:cwl_titan_i:1> Titan League I"
+    assert fields["Capital League"] == "<:capital_titan_iii:1> Titan League III"
+    legend = sample_clan(war_league=NS(name="Legend League"), capital_league=NS(name="Legend League"))
+    fields = {name: value for name, value, _ in clan_info_fields(legend)}
+    assert fields["War League"] == "<:cwl_legend:1> Legend League"
+    assert fields["Capital League"] == "<:capital_legend:1> Legend League"
+    unranked = sample_clan(war_league=NS(name="Unranked"), capital_league=NS(name="Unranked"))
+    fields = {name: value for name, value, _ in clan_info_fields(unranked)}
+    assert fields["War League"] == fields["Capital League"] == "Unranked"
 
 
 def test_clan_heading_with_badge_and_maintenance():

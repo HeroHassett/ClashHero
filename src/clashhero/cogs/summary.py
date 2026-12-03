@@ -17,9 +17,10 @@ from clashhero.cogs._info_embeds import fit, sym, with_icon
 from clashhero.cogs._live_embeds import games_cap
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
 from clashhero.cogs._war_embeds import cwl_season_label, fit_body, rank_table
-from clashhero.cogs.info import SEASON_CHOICES, donation_totals, season_window, war_league_icon
+from clashhero.cogs.info import SEASON_CHOICES, donation_totals, season_window
 from clashhero.repos import stats
 from clashhero.repos.capital import GAMES_TIERS
+from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, clan_link, clip, make_embed, ts
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import Window, clan_games, cwl_season_id, season_label
@@ -98,7 +99,7 @@ def war_block(name: str, war: Mapping[str, Any] | None) -> list[str]:
 
 def cwl_block(name: str, league: str, status: str) -> list[str]:
     """/summary cwl-status, one clan: its war league with the league's icon, then the status."""
-    head = " ".join(x for x in (war_league_icon(league), f"**{escape_markdown(name)}** · {league}") if x)
+    head = " ".join(x for x in (EMOJIS.war_league(league), f"**{escape_markdown(name)}** · {league}") if x)
     return [head, status]
 
 

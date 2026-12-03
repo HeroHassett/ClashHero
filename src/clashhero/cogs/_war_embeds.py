@@ -122,13 +122,6 @@ def th_text(level: int | None) -> str:
     return th_icon(level) or MISSING
 
 
-def war_league_icon(name: str | None) -> str:
-    """The war league's icon (``Crystal League I`` -> ``cwl_crystal_i``), empty if not uploaded."""
-    if not name:
-        return ""
-    return EMOJIS.get("cwl_" + str(name).lower().replace(" league", "").replace(" ", "_"))
-
-
 def result_arrow(result: str | None) -> str:
     """Green up for a win, red down for a loss, nothing for a tie."""
     return arrow("up") if result == "win" else arrow("down") if result == "lose" else ""
@@ -783,7 +776,7 @@ def standings_description(
     head = SEP.join(
         x
         for x in (
-            _join(war_league_icon(league), f"**{league}**") if league else "",
+            _join(EMOJIS.war_league(league), f"**{league}**") if league else "",
             f"Round **{round_no}**/{rounds}",
         )
         if x

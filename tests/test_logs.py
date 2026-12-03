@@ -486,6 +486,10 @@ def test_clan_posts(monkeypatch):
         "ui_arrow_down": "<:down:2>",
         "cwl_crystal_iii": "<:c3:3>",
         "cwl_gold_i": "<:g1:4>",
+        "cwl_champion_i": "<:ch1:9>",
+        "cwl_titan_iii": "<:t3:10>",
+        "capital_titan_i": "<:ct1:11>",
+        "capital_legend": "<:cl:12>",
         "ui_clan_games": "<:cg:5>",
         "th16": "<:th16:6>",
         "res_capital_gold": "<:gold:7>",
@@ -501,6 +505,21 @@ def test_clan_posts(monkeypatch):
         == "<:down:2> War League: <:g1:4> **Gold League I**\nwas <:c3:3> Crystal League III"
     )
     assert league.color == E.RED
+    titan = E.clan_attribute_embed("Aurora", "#C", "war_league", "Champion League I", "Titan League III")
+    assert (
+        titan.description
+        == "<:up:1> War League: <:t3:10> **Titan League III**\nwas <:ch1:9> Champion League I"
+    )
+    assert titan.color == E.GREEN
+    capital = E.clan_attribute_embed("Aurora", "#C", "capital_league", "Titan League I", "Legend League")
+    assert (
+        capital.description
+        == "<:up:1> Capital League: <:cl:12> **Legend League**\nwas <:ct1:11> Titan League I"
+    )
+    no_badge = E.clan_attribute_embed("Aurora", "#C", "capital_league", "Gold League I", "Gold League II")
+    assert no_badge.description == "<:down:2> Capital League: **Gold League II**\nwas Gold League I"
+    first = E.clan_attribute_embed("Aurora", "#C", "war_league", "Unranked", "Bronze League III")
+    assert first.description.startswith("<:up:1> War League: **Bronze League III**")
 
     games = E.clan_games_progress_embed(
         "Aurora",
