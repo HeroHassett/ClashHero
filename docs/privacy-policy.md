@@ -4,7 +4,7 @@ title: ClashHero Privacy Policy
 
 # ClashHero Privacy Policy
 
-**Effective date:** November 30, 2026
+**Effective date:** December 1, 2026
 
 ClashHero ("the bot", "we", "us") is a Discord bot that helps people run Clash of Clans clans. It is
 operated by the ClashHero Team (Alex Hassett). This policy explains what data the bot collects, why, how long it is
@@ -41,14 +41,17 @@ ClashHero reads **public** game data from Supercell's official Clash of Clans AP
 servers add and the players linked to or tracked by the bot. This includes player tags and names,
 Town Hall and hero levels, trophies and league, donations, war and Clan War League attacks, Clan
 Capital raids, Clan Games progress, clan membership and clan settings, troop, spell, hero and
-equipment levels, and recent ranked battles from players' public battle logs (opponent name and
-tag, stars, destruction and the army used).
+equipment levels, achievement progress, and recent ranked battles from players' public battle logs
+(opponent name and tag, stars, destruction and the army used).
 
 From this public data the bot also **works out** some information, for example:
 
 - estimated "last seen" times and activity counts, based on changes between checks;
 - trophies won or lost per ranked battle, based on trophy changes between checks;
 - player name history and clan join/leave history;
+- Clan War League stars won each season, from the change in the "War League Legend" achievement;
+- how close a player's heroes are to their max level, and how rushed an account is;
+- roster suggestion scores, worked out when someone asks for a suggested lineup and not stored;
 - war, raid and season statistics.
 
 These are estimates and may be inaccurate.
@@ -88,7 +91,7 @@ We never sell, rent or trade data.
 | Alerts posted in a server's channels, roster signups | Until you delete them, delete your data, or the server removes the bot |
 | Server settings and server-created content (rosters, flags, reminders, bases) | Until the server's managers delete it or the bot is removed from the server |
 | Activity estimates (last seen, hourly activity) | 90 days |
-| War, raid, legend, Clan Games, season and membership history | About 13 months |
+| War, raid, legend, Clan Games, season, CWL star and membership history | About 13 months |
 | Cached data on players who are not linked and no longer tracked | 180 days after they were last seen |
 
 When ClashHero is removed from a server, that server's data is deleted right away. If the bot was

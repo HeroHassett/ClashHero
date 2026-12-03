@@ -1,9 +1,13 @@
+from datetime import UTC, datetime
+
 import discord
 import pytest
 
 from clashhero.cogs._roster_views import render_roster_embed
 from clashhero.repos import rosters as repo
 from clashhero.utils.fmt import clan_link
+
+NOW_SUGGEST = datetime(2026, 11, 7, tzinfo=UTC)
 
 
 def roster_row(**kw):
@@ -342,34 +346,103 @@ async def test_apply_suggestion_end_to_end(db):
     assert again == "Roster already matches the suggestion."
 
 
+async def test_apply_suggestion_never_moves_locked_players(db):
+    from types import SimpleNamespace as NS
+
+    from clashhero.cogs import _roster_views as views
+
+    for i, tag in enumerate(("#A", "#KEEP", "#SUB", "#OUT")):
+        await add_player(db, tag, th=16, link=10 + i)
+    rid = await make(db, max_members=10)
+    conf, sub = await repo.suggestion_groups(db, rid)
+    for tag, gid in (("#KEEP", conf), ("#SUB", sub), ("#A", sub)):
+        await repo.add_member(
+            db, rid, tag, user_id=1, group_id=gid, name=tag[1:], town_hall=16, heroes_total=1
+        )
+    await repo.set_locked(db, rid, "#KEEP", True)
+    await repo.set_locked(db, rid, "#SUB", True)
+    roster = await repo.get_roster(db, rid)
+    text = await views.apply_suggestion(
+        fake_bot(db), fake_guild(), roster, ["#A", "#SUB"], ["#OUT"], actor=NS(id=1, mention="<@1>")
+    )
+    groups = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
+    assert groups == {"#KEEP": "Confirmed", "#SUB": "Substitutes", "#A": "Confirmed", "#OUT": "Substitutes"}
+    assert "Moved out of Confirmed" not in text
+
+
 def test_render_suggestion_embeds():
     from datetime import UTC, datetime
 
     from clashhero.cogs._roster_views import render_suggestion_embeds
     from clashhero.repos import roster_scoring as S
+    from clashhero.repos.roster_weights import ScoringSetting, describe, preset_setting, set_factor
 
     now = datetime(2026, 11, 7, tzinfo=UTC)
     cands = [S.Candidate(f"#P{i}", f"Player`{i}", 17 - i % 3, 400, now.isoformat()) for i in range(8)]
     cands[0].signed_up = True
-    hist = {"#P0": S.History(cwl_hits=4, cwl_triples=3, attacks=4, stars=11, used=4, available=4)}
-    ranked = S.score_candidates(cands, hist, now)
+    hist = {
+        "#P0": S.History(
+            cwl_attacks=4, cwl_value=3.5, cwl_triples=3, cwl_stars=11, cwl_used=4, cwl_available=4
+        )
+    }
+    setting = ScoringSetting("cwl_first", set_factor(preset_setting("cwl_first").weights, "cwl", 50))
+    ranked = S.score_candidates(cands, hist, now, setting.weights, roster_clan_tag="#C", clan_tracked=True)
+    conf, subs = S.pick(ranked, 5, 2, confirmed_gid=1, substitute_gid=2)
     roster = {"name": "CWL", "clan_tag": "#C"}
     excluded = [(S.Candidate("#LOW", "Low", 12), "needs TH14+ (is TH12)")]
-    embeds = render_suggestion_embeds(
-        roster, ranked, excluded, size=5, substitutes=2, seasons=["2026-10"], color=discord.Color.blue()
-    )
+
+    def render(**kw):
+        args = dict(size=5, substitutes=2, setting=setting, counts=(4, 1), seasons=["2026-10"],
+                    locked_confirmed=0, color=discord.Color.blue())  # fmt: skip
+        return render_suggestion_embeds(roster, ranked, excluded, **{**args, **kw})
+
+    embeds = render()
     assert len(embeds) == 1
     e = embeds[0]
     assert e.title == "Suggested lineup · CWL"
-    assert "-- Confirmed (top 5)" in e.description and "-- Substitutes" in e.description
-    assert "-- Not picked" in e.description and "3/4" in e.description and "Player'0*" in e.description
+    assert "History on record: 4 CWL rounds · 1 war" in e.description
+    assert "**5** → Confirmed · **2** → Substitute" in e.description  # the picks, counted
+    short = render(size=10, substitutes=0)[0].description  # 8 eligible for 10 places
+    assert "**8** of 10 → Confirmed" in short and "→ Substitute" not in short
+    assert "-- Confirmed (5)" in e.description and "-- Substitutes" in e.description
+    assert "-- Not picked" in e.description and "Player'0*" in e.description
     assert "`" not in e.description.split("```")[1]  # names can't break the code block
+    assert "locked players are already" not in e.description
     assert [f.name for f in e.fields] == ["How the score works", "Not eligible (1)"]
-    assert "2026-10" in e.fields[0].value and "Low `#LOW`: needs TH14+" in e.fields[1].value
+    how = e.fields[0].value
+    assert setting.label in how and describe(setting.weights) in how and "2026-10" in how
+    assert "Low `#LOW`: needs TH14+" in e.fields[1].value
+    assert "History on record: none yet" in render(counts=(0, 0))[0].description
+    assert "History on record: 1 CWL round · 2 wars" in render(counts=(1, 2))[0].description
+    over = render(size=3, locked_confirmed=4)[0].description
+    assert "-# 4 locked players are already in Confirmed (size 3)" in over
+    assert "locked players are already" not in render(size=3, locked_confirmed=3)[0].description
     empty = render_suggestion_embeds(
-        roster, [], [], size=5, substitutes=0, seasons=[], color=discord.Color.blue()
-    )
+        roster, [], [], size=5, substitutes=0, setting=setting, counts=(0, 0), seasons=[],
+        locked_confirmed=0, color=discord.Color.blue(),
+    )  # fmt: skip
     assert "Nobody eligible" in empty[0].description
+
+
+def test_suggestion_footer_keeps_the_weights_for_managers():
+    from clashhero.cogs._roster_views import render_suggestion_embeds
+    from clashhero.repos import roster_scoring as S
+    from clashhero.repos.roster_weights import describe, preset_setting
+
+    setting = preset_setting("legends")
+    ranked = S.score_candidates([S.Candidate("#A", "A", 16)], {}, NOW_SUGGEST, setting.weights,
+                                roster_clan_tag="#C", clan_tracked=True)  # fmt: skip
+
+    def how(show):
+        e = render_suggestion_embeds(
+            {"name": "CWL", "clan_tag": "#C"}, ranked, [], size=1, substitutes=0, setting=setting,
+            counts=(0, 0), seasons=[], locked_confirmed=0, color=None, show_scoring=show,
+        )  # fmt: skip
+        return e[-1].fields[0].value
+
+    assert "Legends" in how(True) and describe(setting.weights) in how(True)
+    assert "Legends" not in how(False) and describe(setting.weights) not in how(False)
+    assert "roster managers" in how(False)
 
 
 # ------------------------------------------------------------------ auto-ping
@@ -648,3 +721,47 @@ def test_roster_change_embed():
     assert left.author.name == "#C" and left.footer.text == "Roster #4"
     moved = change_embed(ROSTER, "moved to Substitute", ["A"], "<@7>")
     assert moved.description.startswith("**A** moved to Substitute") and moved.color == discord.Color.blue()
+
+
+# ------------------------------------------------------------------ roster scoring storage
+
+
+async def test_scoring_is_stored_and_cloned(db):
+    from clashhero.repos.roster_weights import PRESETS, ScoringSetting, scoring_setting, set_factor
+
+    rid = await make(db, category="cwl")
+    assert scoring_setting(await repo.get_roster(db, rid)).label == "CWL first"
+    custom = ScoringSetting("cwl_first", set_factor(PRESETS["cwl_first"][1], "cwl", 50))
+    await repo.set_scoring(db, rid, custom)
+    stored = scoring_setting(await repo.get_roster(db, rid))
+    assert stored == custom and stored.label == "Custom (from CWL first)"
+    clone = await repo.get_roster(db, await repo.clone_roster(db, rid, "CWL 2"))
+    assert scoring_setting(clone) == custom
+    await repo.update_roster(db, rid, scoring_preset="legends", scoring_weights=None)
+    assert scoring_setting(await repo.get_roster(db, rid)).label == "Legends"
+
+
+async def test_set_locked(db):
+    rid = await make(db, category="cwl")
+    gid = (await repo.list_groups(db, rid))[0]["id"]
+    await repo.add_member(db, rid, "#A", user_id=1, group_id=gid, name="A", town_hall=15, heroes_total=1)
+    assert (await repo.get_member(db, rid, "#A"))["locked"] == 0
+    assert await repo.set_locked(db, rid, "#A", True) is True
+    assert (await repo.get_member(db, rid, "#A"))["locked"] == 1
+    assert await repo.set_locked(db, rid, "#A", False) is True
+    assert (await repo.get_member(db, rid, "#A"))["locked"] == 0
+    assert await repo.set_locked(db, rid, "#NOPE", True) is False
+
+
+async def test_find_suggestion_groups_creates_nothing(db):
+    rid = await make(db, category="cwl")
+    groups = {g["name"]: g["id"] for g in await repo.list_groups(db, rid)}
+    assert await repo.find_suggestion_groups(db, rid) == (groups["Confirmed"], groups["Substitutes"])
+    assert len(await repo.list_groups(db, rid)) == 5
+    bare = await make(db, "Bare", category="war")
+    for g in await repo.list_groups(db, bare):
+        await repo.delete_group(db, g["id"])
+    assert await repo.find_suggestion_groups(db, bare) == (None, None)
+    assert await repo.list_groups(db, bare) == []
+    conf, sub = await repo.suggestion_groups(db, bare)  # this one still creates them
+    assert conf and sub and len(await repo.list_groups(db, bare)) == 2

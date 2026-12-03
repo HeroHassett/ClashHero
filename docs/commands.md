@@ -79,7 +79,7 @@ settings need **Manage Server** or the matching manager role set with `/config r
 
 | Command | What it does |
 | --- | --- |
-| `/autoboard create board schedule [channel] [clans] [at] [weekday] [interval]` | Post a board on a schedule or keep it live (Bot Manager) |
+| `/autoboard create board schedule [channel] [clans] [time] [weekday] [interval]` | Post a board on a schedule or keep it live (Bot Manager) |
 | `/autoboard delete board_id` | Stop and remove a board (Bot Manager) |
 | `/autoboard list` | Scheduled and live boards in this server |
 | `/autoboard post-now board_id` | Post (or refresh, if live) a board right now (Bot Manager) |
@@ -204,9 +204,9 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | `/roster clear roster` | Remove every signup from a roster (asks first) |
 | `/roster clone roster new_name` | Copy a roster's settings and groups (not members) |
 | `/roster close roster` | Lock a roster (no self signups or opt-outs) |
-| `/roster create clan name [category] [max_members] [min_th] [max_th] [min_heroes] [max_accounts_per_user] [allow_unlinked] [allow_multi_signup] [allow_group_selection] [roster_role] [sort_by] [start_time] [end_time] [color] [import_members]` | Create a roster |
+| `/roster create clan name [category] [max_members] [min_th] [max_th] [min_heroes] [max_accounts_per_user] [allow_unlinked] [allow_multi_signup] [allow_group_selection] [roster_role] [sort_by] [start_time] [end_time] [color] [import_members] [scoring]` | Create a roster |
 | `/roster delete roster` | Delete a roster and its signups (asks first) |
-| `/roster edit roster [name] [clan] [category] [max_members] [min_th] [max_th] [min_heroes] [max_accounts_per_user] [allow_unlinked] [allow_multi_signup] [allow_group_selection] [roster_role] [remove_role] [sort_by] [start_time] [end_time] [color]` | Change a roster's settings |
+| `/roster edit roster [name] [clan] [category] [max_members] [min_th] [max_th] [min_heroes] [max_accounts_per_user] [allow_unlinked] [allow_multi_signup] [allow_group_selection] [roster_role] [remove_role] [sort_by] [start_time] [end_time] [color] [scoring]` | Change a roster's settings |
 | `/roster export roster` | Download a roster as CSV |
 | `/roster groups create roster name [managers_only]` | Add a group to a roster |
 | `/roster groups delete roster group` | Delete a roster group (its members become ungrouped) |
@@ -214,15 +214,18 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | `/roster groups list roster` | List a roster's groups |
 | `/roster list [clan] [category]` | List rosters in this server |
 | `/roster manage add roster [tags] [user] [group]` | Add players to a roster (tags in any format, or a user's accounts) |
+| `/roster manage lock roster player` | Keep a signup in its group: suggestions and Apply won't move it |
 | `/roster manage move roster tags [to_roster] [group]` | Move players to another roster and/or group |
 | `/roster manage remove roster [tags] [user]` | Remove players from a roster |
+| `/roster manage unlock roster player` | Let suggestions and Apply move a locked signup again |
 | `/roster open roster` | Unlock a roster |
 | `/roster optout roster account` | Remove one of your accounts from a roster |
 | `/roster ping roster [ping_option] [group] [message]` | Ping roster members (asks for confirmation) |
 | `/roster post roster [channel]` | Post a roster with Signup / Opt-out buttons (kept up to date) |
+| `/roster scoring roster` | Choose how /roster suggest weighs CWL, war, strength and more |
 | `/roster show roster` | Show a roster |
 | `/roster signup roster account [group]` | Sign one of your linked accounts up for a roster |
-| `/roster suggest roster [size] [substitutes] [cwl_seasons] [apply]` | Rank eligible players by war history, activity and TH/heroes |
+| `/roster suggest roster [size] [substitutes] [cwl_seasons] [scoring] [apply]` | Rank eligible players by war history, strength and more |
 
 ## Bases
 

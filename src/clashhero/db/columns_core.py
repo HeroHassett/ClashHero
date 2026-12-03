@@ -14,4 +14,8 @@ COLUMNS = [
     ("wars", "clan_name", "TEXT"),
     ("wars", "clan_badge_url", "TEXT"),
     ("wars", "opponent_badge_url", "TEXT"),
+    # Roster scoring: account strength and lifetime CWL stars, refreshed on every player poll.
+    ("players", "hero_pct", "REAL"),  # hero levels / their max at this Town Hall (0..1)
+    ("players", "rushed_pct", "REAL"),  # levels missing below the previous Town Hall's max (0..1)
+    ("players", "cwl_stars_total", "INTEGER"),  # "War League Legend" achievement value
 ]

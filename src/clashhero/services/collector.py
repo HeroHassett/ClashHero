@@ -28,7 +28,7 @@ import coc
 from discord.ext import tasks
 
 from clashhero import events as ev
-from clashhero.repos import ranks
+from clashhero.repos import cwl_stars, ranks
 from clashhero.services.battlelog import (
     PENDING_TIMEOUT,
     Battle,
@@ -504,8 +504,9 @@ class Collector:
         await self.db.execute(
             "INSERT INTO players (player_tag, name, town_hall, exp_level, trophies, best_trophies, "
             "league, war_stars, attack_wins, defense_wins, war_opted_in, clan_tag, clan_role, "
-            "heroes_total, builder_hall, builder_trophies, builder_league, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (player_tag) DO UPDATE SET "
+            "heroes_total, builder_hall, builder_trophies, builder_league, hero_pct, rushed_pct, "
+            "cwl_stars_total, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (player_tag) DO UPDATE SET "
             "name = excluded.name, town_hall = excluded.town_hall, "
             "exp_level = excluded.exp_level, trophies = excluded.trophies, "
             "best_trophies = excluded.best_trophies, league = excluded.league, "
@@ -514,7 +515,9 @@ class Collector:
             "clan_tag = excluded.clan_tag, clan_role = excluded.clan_role, "
             "heroes_total = excluded.heroes_total, builder_hall = excluded.builder_hall, "
             "builder_trophies = excluded.builder_trophies, "
-            "builder_league = excluded.builder_league, updated_at = excluded.updated_at",
+            "builder_league = excluded.builder_league, hero_pct = excluded.hero_pct, "
+            "rushed_pct = excluded.rushed_pct, cwl_stars_total = excluded.cwl_stars_total, "
+            "updated_at = excluded.updated_at",
             (
                 p.tag,
                 p.name,
@@ -533,9 +536,14 @@ class Collector:
                 p.builder_hall,
                 p.builder_trophies,
                 p.builder_league,
+                p.hero_pct,
+                p.rushed_pct,
+                p.cwl_stars,
                 _iso(now),
             ),
         )
+        if p.cwl_stars > 0:  # 0 also means "not in the payload": a mark of 0 would fake a season
+            await cwl_stars.record(self.db, p.tag, p.cwl_stars, now)
 
     async def _ensure_name(self, p: PlayerSnap, now: datetime) -> None:
         await self.db.execute(

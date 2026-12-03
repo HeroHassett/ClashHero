@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from clashhero.db.database import Database, Row
+from clashhero.repos.roster_weights import ScoringSetting, encode
 from clashhero.utils.tags import is_valid_tag, normalize_tag
 
 CATEGORIES = ("cwl", "war", "esports", "trophy")
@@ -75,6 +76,8 @@ _EDITABLE = frozenset(
         "autoping_channel_id",
         "autoping_start_sent",
         "autoping_end_sent",
+        "scoring_preset",
+        "scoring_weights",
     }
 )
 # A clone keeps the auto-ping "sent" markers, so it doesn't ping the same window a second time.
@@ -551,7 +554,7 @@ async def list_members(db: Database, roster_id: int) -> list[Row]:
     and whether each account is in the roster's clan: ``in_clan`` is 1 / 0, or None when it
     isn't known (the clan or player isn't tracked); ``left_clan`` is 1 when it was seen leaving."""
     return await db.fetchall(
-        "SELECT m.roster_id, m.player_tag, m.group_id, m.signed_up_at, m.placed_by_manager, "
+        "SELECT m.roster_id, m.player_tag, m.group_id, m.signed_up_at, m.placed_by_manager, m.locked, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id, "
         "COALESCE(p.name, m.name) AS name, COALESCE(p.town_hall, m.town_hall) AS town_hall, "
         "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.trophies, p.clan_tag, "
@@ -651,11 +654,13 @@ async def signed_up_count(db: Database, roster_id: int) -> int:
 async def suggestion_candidate_rows(db: Database, roster: Mapping[str, Any]) -> list[Row]:
     """Everyone a roster suggestion considers: the roster clan's current members plus anyone
     already signed up, with live player data (falling back to the signup snapshot), last_seen,
-    the Discord link and the current group."""
+    the scoring inputs (trophies, league, hero and rushed shares), the Discord link, the current
+    group and its lock."""
     return await db.fetchall(
         "SELECT t.player_tag, COALESCE(p.name, m.name, t.player_tag) AS name, "
         "COALESCE(p.town_hall, m.town_hall) AS town_hall, "
         "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.last_seen, p.clan_tag, "
+        "p.trophies, p.league, p.hero_pct, p.rushed_pct, COALESCE(m.locked, 0) AS locked, "
         "m.group_id, g.name AS group_name, m.player_tag IS NOT NULL AS signed_up, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id "
         "FROM (SELECT player_tag FROM players WHERE clan_tag = ? "
@@ -683,22 +688,42 @@ async def tags_on_other_rosters(
     return out
 
 
-async def suggestion_groups(db: Database, roster_id: int, *, managers_only: bool = False) -> tuple[int, int]:
+async def find_suggestion_groups(db: Database, roster_id: int) -> tuple[int | None, int | None]:
     """(confirmed, substitute) group ids: the groups with those names ("Substitutes" counts), else
-    the first and second groups by position; creates whichever is missing (``managers_only``
-    for the new group)."""
+    the first and second groups by position; None for one that isn't there. Creates nothing."""
     groups = await list_groups(db, roster_id)
     by_name = {g["name"].lower(): g["id"] for g in groups}
     confirmed = by_name.get("confirmed") or (groups[0]["id"] if groups else None)
-    if confirmed is None:
-        confirmed = await create_group(db, roster_id, "Confirmed", managers_only=managers_only)
     sub = next((by_name[n] for n in SUBSTITUTE_NAMES if n in by_name), None)
     if sub is None:
-        rest = [g["id"] for g in groups if g["id"] != confirmed]
-        sub = (
-            rest[0] if rest else await create_group(db, roster_id, "Substitute", managers_only=managers_only)
-        )
+        sub = next((g["id"] for g in groups if g["id"] != confirmed), None)
     return confirmed, sub
+
+
+async def suggestion_groups(db: Database, roster_id: int, *, managers_only: bool = False) -> tuple[int, int]:
+    """``find_suggestion_groups``, creating whichever is missing (``managers_only`` for the new
+    group)."""
+    confirmed, sub = await find_suggestion_groups(db, roster_id)
+    if confirmed is None:
+        confirmed = await create_group(db, roster_id, "Confirmed", managers_only=managers_only)
+    if sub is None:
+        sub = await create_group(db, roster_id, "Substitute", managers_only=managers_only)
+    return confirmed, sub
+
+
+async def set_scoring(db: Database, roster_id: int, setting: ScoringSetting) -> None:
+    await update_roster(db, roster_id, scoring_preset=setting.preset, scoring_weights=encode(setting.weights))
+
+
+async def set_locked(db: Database, roster_id: int, player_tag: str, locked: bool) -> bool:
+    """Lock (or unlock) a signup in its group. False when the player isn't signed up."""
+    return (
+        await db.execute_rowcount(
+            "UPDATE roster_members SET locked = ? WHERE roster_id = ? AND player_tag = ?",
+            (int(locked), roster_id, player_tag),
+        )
+        > 0
+    )
 
 
 # ------------------------------------------------------------------ auto-ping

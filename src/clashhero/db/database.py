@@ -455,6 +455,9 @@ class Database:
             "builder_hall",
             "builder_trophies",
             "builder_league",
+            "hero_pct",
+            "rushed_pct",
+            "cwl_stars_total",
         }
     )
 

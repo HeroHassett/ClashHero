@@ -118,6 +118,16 @@ CREATE TABLE IF NOT EXISTS players (
 );
 CREATE INDEX IF NOT EXISTS idx_players_clan ON players (clan_tag);
 
+-- The "War League Legend" achievement (lifetime CWL stars, in any clan) as last read in each UTC
+-- month. A CWL season's stars = that month's mark - the previous month's (repos/cwl_stars.py).
+CREATE TABLE IF NOT EXISTS cwl_star_marks (
+    player_tag TEXT NOT NULL,
+    month      TEXT NOT NULL,           -- YYYY-MM (UTC)
+    value      INTEGER NOT NULL,
+    read_at    TEXT NOT NULL,
+    PRIMARY KEY (player_tag, month)
+);
+
 CREATE TABLE IF NOT EXISTS player_names (
     player_tag TEXT NOT NULL,
     name       TEXT NOT NULL,

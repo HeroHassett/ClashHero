@@ -17,7 +17,7 @@ import weakref
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import coc
@@ -27,14 +27,17 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import account_options
 from clashhero.cogs._base import ExpiringView, UpdatedReply, send_error
+from clashhero.cogs._info_embeds import progress_bar
 from clashhero.cogs._log_embeds import arrow, clan_author
 from clashhero.cogs.info import war_league_icon
+from clashhero.repos import cwl_stars
 from clashhero.repos import roster_scoring as scoring
+from clashhero.repos import roster_weights as weights_mod
 from clashhero.repos import rosters as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_server_log, send_to_channel
-from clashhero.services.snapshots import home_units
-from clashhero.utils.checks import has_permission
+from clashhero.services.snapshots import PlayerSnap
+from clashhero.utils.checks import has_permission, require
 from clashhero.utils.fmt import (
     MISSING,
     cell_text,
@@ -46,6 +49,7 @@ from clashhero.utils.fmt import (
     pad,
     ts,
 )
+from clashhero.utils.resolve import ResolveError
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, ok_embed
 
 log = logging.getLogger(__name__)
@@ -290,8 +294,43 @@ async def player_info(bot, tag: str) -> dict[str, Any] | None:
     except coc.HTTPException as e:
         log.warning("Player lookup failed for %s: %s", tag, e)
         return None
-    heroes = sum(level for _, level in home_units(p, "heroes"))
-    return {"name": p.name, "town_hall": p.town_hall, "heroes_total": heroes}
+    # Not saved: nothing would refresh a row for a player the collector doesn't follow.
+    snap = PlayerSnap.from_coc(p)
+    return {"name": snap.name, "town_hall": snap.town_hall, "heroes_total": snap.heroes_total}
+
+
+STRENGTH_LOOKUP_SECONDS = 8.0  # /roster suggest never waits longer than this on the API
+
+
+async def fill_missing_strength(
+    bot, candidates: list[scoring.Candidate], *, limit: int = 30, timeout: float = STRENGTH_LOOKUP_SECONDS
+) -> int:
+    """Read hero and rushed shares for up to ``limit`` candidates the collector hasn't read
+    (players it doesn't follow) and set them on the candidates, giving up after ``timeout``
+    seconds. They aren't saved: nothing would keep such a row fresh. A failed or slow lookup
+    leaves them unknown (neutral in the score). Returns how many were filled."""
+    todo = [c for c in candidates if c.hero_pct is None][: max(0, limit)]
+
+    async def fill(c: scoring.Candidate) -> bool:
+        try:
+            p = await bot.coc.get_player(c.tag)
+        except (coc.NotFound, coc.HTTPException) as e:
+            log.info("Strength lookup failed for %s: %s", c.tag, e)
+            return False
+        snap = PlayerSnap.from_coc(p)
+        c.hero_pct, c.rushed_pct = snap.hero_pct, snap.rushed_pct
+        c.town_hall = snap.town_hall or c.town_hall
+        return snap.hero_pct is not None
+
+    if not todo:
+        return 0
+    tasks = [asyncio.create_task(fill(c)) for c in todo]
+    done, pending = await asyncio.wait(tasks, timeout=timeout)
+    for task in pending:
+        task.cancel()
+    if pending:
+        log.info("Strength lookups: %d still waiting on the API after %.0fs, skipped", len(pending), timeout)
+    return sum(1 for task in done if not task.cancelled() and task.exception() is None and task.result())
 
 
 # ------------------------------------------------------------------ actions
@@ -658,7 +697,7 @@ async def apply_suggestion(
 ) -> str:
     """Make the Confirmed group exactly ``confirmed`` and put ``substitutes`` in Substitute(s), as
     a roster manager's placement (rules, roles and logs apply). Other signups in Confirmed move
-    to Substitute; nobody is removed. Returns a summary."""
+    to Substitute; nobody is removed, and locked signups stay where they are. Returns a summary."""
     db = bot.db
     now = now or datetime.now(UTC)
     on_roster = {m["player_tag"] for m in await repo.list_members(db, roster["id"])}
@@ -678,12 +717,15 @@ async def apply_suggestion(
         )
         current = {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])}
         picked = set(confirmed) | set(substitutes)
+        locked = {tag for tag, m in current.items() if m["locked"]}  # a manager's lock: never moved
         for tag, m in current.items():
-            if m["group_id"] == conf_gid and tag not in picked:
+            if m["group_id"] == conf_gid and tag not in picked and tag not in locked:
                 await repo.set_member_group(db, roster["id"], tag, sub_gid, by_manager=True)
                 demoted.append(safe_name(m["name"], tag))
         for label, tags, gid in (("Confirmed", confirmed, conf_gid), ("Substitute", substitutes, sub_gid)):
-            todo = [t for t in tags if t not in current or current[t]["group_id"] != gid]
+            todo = [
+                t for t in tags if t not in locked and (t not in current or current[t]["group_id"] != gid)
+            ]
             if not todo:
                 continue
             res, changes = await _signup_locked(
@@ -709,6 +751,29 @@ async def apply_suggestion(
         await refresh_post(bot, roster["id"])
         lines.append("**Moved out of Confirmed**: " + ", ".join(md_name(n) for n in demoted))
     return "\n".join(lines) or "Roster already matches the suggestion."
+
+
+async def set_lock(bot, guild: discord.Guild, roster, raw: str, *, locked: bool, actor) -> str:
+    """Lock (or unlock) a signup in its group, so suggestions and Apply leave it where it is.
+    Returns the reply; raises ResolveError for a player who isn't signed up."""
+    tags = repo.parse_tags(raw)
+    if not tags:
+        raise ResolveError("Give a player tag.")
+    tag = tags[0]
+    async with guild_lock(roster["guild_id"]):
+        member = next(
+            (m for m in await repo.list_members(bot.db, roster["id"]) if m["player_tag"] == tag), None
+        )
+        if member is None or not await repo.set_locked(bot.db, roster["id"], tag, locked):
+            raise ResolveError(f"**{tag}** isn't signed up for this roster.")
+    name = safe_name(member["name"], tag)
+    await _log_change(bot, guild, roster, actor, "locked" if locked else "unlocked", [name])
+    if not locked:
+        return f"Unlocked **{md_name(name)}**."
+    group = md_name(member["group_name"], "no group")
+    return (
+        f"{ICONS['lock']} Locked **{md_name(name)}** in **{group}**: suggestions and Apply won't move them."
+    )
 
 
 async def delete_roster(
@@ -766,6 +831,9 @@ async def _set_role(guild: discord.Guild, user_id: int, role_id: int, *, add: bo
 CHANGE_STYLES = {  # verb -> (arrow, colour, wording)
     "joined": ("up", discord.Color.green(), "signed up"),
     "left": ("down", discord.Color.red(), "left"),
+    "scoring changed": ("", discord.Color.blue(), "is now the suggestion scoring"),
+    "locked": ("", discord.Color.blue(), "locked in their group"),
+    "unlocked": ("", discord.Color.blue(), "unlocked"),
 }
 
 
@@ -1355,54 +1423,191 @@ async def close_past_deadlines(bot, now: datetime) -> list[int]:
 SUGGEST_MAX_ROWS = 50
 SUGGEST_CHUNK = 3500
 SUGGEST_NAME_WIDTH = 14
-SUGGEST_HEADERS = ("#", "TH", "Hero", "CWL3*", "War3*", "Avg*", "Used", "Seen", "Score", "Player")
+SUGGEST_FACTOR_COLUMNS = 3
+LOCK = "🔒"  # in monospace tables (an app emoji can't show inside a code block)
+FACTOR_SHORT = {
+    "cwl": "CWL",
+    "war": "War",
+    "strength": "Str",
+    "reliability": "Rel",
+    "legend": "Lgd",
+    "home": "Home",
+    "activity": "Act",
+}
+FACTOR_ICONS = {  # utils.style.ICONS keys
+    "cwl": "cwl",
+    "war": "war",
+    "strength": "heroes",
+    "reliability": "done",
+    "legend": "legend",
+    "home": "clan",
+    "activity": "time",
+}
 
 
-def _ratio(num: int, den: int) -> str:
-    return f"{num}/{den}" if den else MISSING
+def table_factors(weights: Mapping[str, int]) -> list[str]:
+    """The factors a suggestion table shows: the highest-weighted ones above 0 (ties in factor
+    order), at most ``SUGGEST_FACTOR_COLUMNS``."""
+    used = [f for f in weights_mod.FACTORS if weights.get(f, 0) > 0]
+    used.sort(key=lambda f: (-weights[f], weights_mod.FACTORS.index(f)))
+    return used[:SUGGEST_FACTOR_COLUMNS]
 
 
-def suggestion_row(rank: int, s: scoring.Scored) -> list[str]:
-    c, h = s.candidate, s.history
+def factor_cell(s: scoring.Scored, factor: str) -> str:
+    """A factor as 0-100, or MISSING when it's the pool's typical value for lack of data."""
+    return MISSING if factor in s.no_data else str(round(100 * s.parts[factor]))
+
+
+def suggestion_row(rank: int, s: scoring.Scored, factors: Sequence[str]) -> list[str]:
+    c = s.candidate
+    lock = f"{LOCK} " if c.locked else ""
+    name = cell_text(c.name, SUGGEST_NAME_WIDTH - display_width(lock))
     return [
         str(rank),
         _num(c.town_hall),
-        _num(c.heroes),
-        _ratio(h.cwl_triples, h.cwl_hits),
-        _ratio(h.war_triples, h.war_hits),
-        f"{h.avg_stars:.1f}" if h.avg_stars is not None else MISSING,
-        _ratio(h.used, h.available),
-        f"{int(s.seen_days)}d" if s.seen_days is not None else MISSING,
+        *(factor_cell(s, f) for f in factors),
         f"{s.score:.0f}",
-        cell_text(c.name, SUGGEST_NAME_WIDTH) + ("*" if c.signed_up else ""),
+        lock + name + ("*" if c.signed_up else ""),
     ]
 
 
-def suggestion_table_lines(scored: Sequence[scoring.Scored], size: int, substitutes: int) -> list[str]:
-    """Monospace table lines (no code fences) with section markers for the picks; the name is
-    the last column so wide names can't shift the numbers."""
-    shown = list(scored[:SUGGEST_MAX_ROWS])
-    rows = [suggestion_row(i, s) for i, s in enumerate(shown, 1)]
-    widths = [
-        max(display_width(r[i]) for r in [list(SUGGEST_HEADERS), *rows]) for i in range(len(SUGGEST_HEADERS))
-    ]
-    last = len(SUGGEST_HEADERS) - 1
+def suggestion_order(
+    scored: Sequence[scoring.Scored], confirmed: Sequence[scoring.Scored], subs: Sequence[scoring.Scored]
+) -> list[scoring.Scored]:
+    """Picks first (Confirmed, then Substitutes, as picked), then everyone else by score."""
+    picked = {id(s) for s in (*confirmed, *subs)}
+    return [*confirmed, *subs, *(s for s in scored if id(s) not in picked)]
+
+
+def suggestion_table_lines(
+    scored: Sequence[scoring.Scored],
+    confirmed: Sequence[scoring.Scored],
+    subs: Sequence[scoring.Scored],
+    weights: Mapping[str, int],
+) -> list[str]:
+    """Monospace table lines (no code fences): the picks under section markers, then the rest.
+    ``#`` is the score rank; the factor columns are the three highest-weighted factors (0-100,
+    ``—`` = no data); the name is the last column so wide names can't shift the numbers."""
+    factors = table_factors(weights)
+    headers = ["#", "TH", *(FACTOR_SHORT[f] for f in factors), "Score", "Player"]
+    rank = {id(s): i for i, s in enumerate(scored, 1)}
+    order = suggestion_order(scored, confirmed, subs)
+    shown = order[:SUGGEST_MAX_ROWS]
+    rows = [suggestion_row(rank[id(s)], s, factors) for s in shown]
+    widths = [max(display_width(r[i]) for r in [headers, *rows]) for i in range(len(headers))]
+    last = len(headers) - 1
 
     def fmt(cells: Sequence[str]) -> str:
         return " ".join(c if i == last else pad(c, widths[i], right=True) for i, c in enumerate(cells))
 
-    lines = [fmt(SUGGEST_HEADERS)]
+    locked = sum(s.candidate.locked for s in confirmed)
+    marks = {0: f"-- Confirmed ({len(confirmed)}" + (f", {locked} locked)" if locked else ")")}
+    if subs:
+        marks[len(confirmed)] = "-- Substitutes"
+    if len(order) > len(confirmed) + len(subs):
+        marks[len(confirmed) + len(subs)] = "-- Not picked"
+    lines = [fmt(headers)]
     for i, row in enumerate(rows):
-        if i == 0:
-            lines.append(f"-- Confirmed (top {min(size, len(scored))})")
-        elif i == size and substitutes:
-            lines.append("-- Substitutes")
-        elif i == size + substitutes:
-            lines.append("-- Not picked")
+        if i in marks:
+            lines.append(marks[i])
         lines.append(fmt(row))
-    if len(scored) > len(shown):
-        lines.append(f"... {len(scored) - len(shown)} more not shown")
+    if len(order) > len(shown):
+        lines.append(f"... {len(order) - len(shown)} more not shown")
     return lines
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def history_line(counts: tuple[int, int]) -> str:
+    cwl, wars = counts
+    on_record = f"{_count(cwl, 'CWL round')}{SEP}{_count(wars, 'war')}" if cwl or wars else "none yet"
+    return f"History on record: {on_record}"
+
+
+@dataclass
+class Suggestion:
+    """Everything ``/roster suggest`` shows: the ranked pool, the picks and what they rest on."""
+
+    ranked: list[scoring.Scored]
+    excluded: list[tuple[scoring.Candidate, str]]
+    confirmed: list[scoring.Scored]
+    substitutes: list[scoring.Scored]
+    setting: weights_mod.ScoringSetting
+    seasons: list[str]
+    counts: tuple[int, int]  # (CWL wars, regular wars) on record for the pool
+    elsewhere: dict[str, list[tuple[str, int]]] = field(default_factory=dict)  # tag -> CWL stars by month
+
+    @property
+    def locked_confirmed(self) -> int:
+        return sum(s.candidate.locked for s in self.confirmed)
+
+
+async def build_suggestion(
+    bot,
+    roster,
+    *,
+    size: int,
+    substitutes: int,
+    cwl_seasons: int,
+    setting: weights_mod.ScoringSetting,
+    now: datetime,
+) -> Suggestion:
+    """Gather the pool, score it with ``setting``'s weights and pick the lineup (locked signups
+    stay where they are). Reads stored data; live lookups only fill missing strength (capped)."""
+    db = bot.db
+    rows = await repo.suggestion_candidate_rows(db, roster)
+    candidates = [scoring.Candidate.from_row(r) for r in rows]
+    links = await db.links_for_tags([c.tag for c in candidates])
+    others = (
+        {}
+        if roster["allow_multi_signup"]
+        else await repo.tags_on_other_rosters(db, roster["guild_id"], roster["category"], roster["id"])
+    )
+    eligible, excluded = scoring.split_eligible(roster, candidates, linked=links, other_rosters=others)
+    await fill_missing_strength(bot, eligible)
+    tags = [c.tag for c in eligible]
+    joins = await scoring.clan_joins(db, roster["clan_tag"], tags)
+    finishes = await scoring.legend_finishes(db, tags)
+    for c in eligible:
+        c.joined_at, c.legend_finish = joins.get(c.tag), finishes.get(c.tag)
+    histories, seasons = await scoring.load_histories(db, tags, cwl_seasons=cwl_seasons, now=now)
+    since = now - timedelta(days=scoring.WAR_LOOKBACK_DAYS)
+    counts = await scoring.history_counts(db, tags, seasons, since)
+    tracked = roster["clan_tag"] in await db.get_guild_clans(roster["guild_id"])
+    ranked = scoring.score_candidates(
+        eligible, histories, now, setting.weights, roster_clan_tag=roster["clan_tag"], clan_tracked=tracked
+    )
+    conf_gid, sub_gid = await repo.find_suggestion_groups(db, roster["id"])
+    confirmed, subs = scoring.pick(ranked, size, substitutes, confirmed_gid=conf_gid, substitute_gid=sub_gid)
+    shown = suggestion_order(ranked, confirmed, subs)[:SUGGEST_MAX_ROWS]
+    months = recent_months(now, cwl_seasons)
+    elsewhere = await cwl_stars.season_stars(db, [s.candidate.tag for s in shown], months)
+    return Suggestion(ranked, excluded, confirmed, subs, setting, seasons, counts, elsewhere)
+
+
+def recent_months(now: datetime, count: int) -> list[str]:
+    """The ``count`` most recent calendar months (UTC) as "YYYY-MM", newest first."""
+    year, month, out = now.year, now.month, []
+    for _ in range(max(0, count)):
+        out.append(f"{year}-{month:02d}")
+        year, month = (year - 1, 12) if month == 1 else (year, month - 1)
+    return out
+
+
+def picks_line(
+    confirmed: Sequence[scoring.Scored], subs: Sequence[scoring.Scored], *, size: int, substitutes: int
+) -> str:
+    """ "**15** → Confirmed (2 locked) · **5** → Substitute": the picks as made, which locks can
+    move away from the top scores. "of N" when fewer than the lineup size were picked."""
+    locked = sum(1 for s in confirmed if s.candidate.locked)
+    line = f"**{len(confirmed)}**{f' of {size}' if len(confirmed) < size else ''} → Confirmed"
+    if locked:
+        line += f" ({locked} locked)"
+    if substitutes or subs:
+        line += f"{SEP}**{len(subs)}** → Substitute"
+    return line
 
 
 def render_suggestion_embeds(
@@ -1412,23 +1617,35 @@ def render_suggestion_embeds(
     *,
     size: int,
     substitutes: int,
+    setting: weights_mod.ScoringSetting,
+    counts: tuple[int, int],
     seasons: Sequence[str],
-    color: discord.Color,
+    locked_confirmed: int,
+    color: discord.Color | None,
+    picked: tuple[Sequence[scoring.Scored], Sequence[scoring.Scored]] | None = None,
+    show_scoring: bool = True,
 ) -> list[discord.Embed]:
-    """Pure: the ranked suggestion table plus how the score works and who was left out."""
-    lines = suggestion_table_lines(scored, size, substitutes)
+    """Pure: the ranked suggestion table plus how the score works and who was left out.
+    ``picked``: (Confirmed, Substitutes) from ``scoring.pick``; by score when not given.
+    ``locked_confirmed``: locked players already in Confirmed (a note when more than ``size``).
+    ``show_scoring``: name the preset and weights (roster managers only, so a clan's priorities
+    aren't shown to members)."""
+    confirmed, subs = picked or (scored[:size], scored[size : size + substitutes])
+    lines = suggestion_table_lines(scored, confirmed, subs, setting.weights)
     blocks = chunk_lines(lines, SUGGEST_CHUNK) if scored else []
-    head = "\n".join(
-        (
-            f"**{len(scored)}** eligible from `{roster['clan_tag']}` and current signups",
-            f"Top **{size}** → Confirmed{SEP}next **{substitutes}** → Substitute",
-            "-# `*` after a name: already signed up",
-        )
-    )
+    head = [
+        f"**{len(scored)}** eligible from `{roster['clan_tag']}` and current signups",
+        picks_line(confirmed, subs, size=size, substitutes=substitutes),
+        history_line(counts),
+        f"-# `*` after a name: already signed up{SEP}{LOCK} locked by a roster manager",
+    ]
+    if locked_confirmed > size:
+        head.append(f"-# {locked_confirmed} locked players are already in Confirmed (size {size})")
     embeds = [
         discord.Embed(
             title=f"Suggested lineup · {safe_name(roster['name'])}",
-            description=head + ("\n```\n" + blocks[0] + "```" if blocks else "\n\nNobody eligible."),
+            description="\n".join(head)
+            + ("\n```\n" + blocks[0] + "```" if blocks else "\n\nNobody eligible."),
             color=color,
         )
     ]
@@ -1439,11 +1656,16 @@ def render_suggestion_embeds(
     last.add_field(
         name="How the score works",
         value=(
-            f"0-100 = {scoring.describe_weights()}.\n"
-            f"3* = triples / attacks on an equal or higher TH (CWL seasons: {season_txt}; "
-            f"war: last {scoring.WAR_LOOKBACK_DAYS} days, no friendlies). Rates use a Wilson lower "
-            "bound and lean toward the pool median when there are few attacks; no history = pool "
-            "median. Used = attacks used / available in ended wars. Seen = days since last active."
+            (
+                f"**{setting.label}**: {weights_mod.describe(setting.weights)}\n"
+                if show_scoring
+                else "The weights and each player's breakdown are shown to roster managers.\n"
+            )
+            + "Score = each factor's 0-100 times its weight. CWL and War = attack quality (stars, "
+            f"destruction, hitting up) in CWL seasons {season_txt} and regular wars of the last "
+            f"{scoring.WAR_LOOKBACK_DAYS} days, no friendlies; few attacks lean toward the pool's "
+            f"typical value. `{MISSING}` = no data yet (the pool's typical value is used). "
+            "Change the weights with `/roster scoring`."
         )[:1024],
         inline=False,
     )
@@ -1477,6 +1699,343 @@ class EphemeralView(ExpiringView):
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:
         await send_error(interaction, error)
+
+
+# ------------------------------------------------------------------ "Why?" breakdown
+
+WHY_CHUNK = 25  # options per select menu
+
+
+def _attacks_detail(attacks: int, triples: int, avg: float | None) -> str:
+    return SEP.join(
+        (
+            _count(attacks, "attack"),
+            _count(triples, "triple"),
+            f"{avg:.1f}★ avg" if avg is not None else MISSING,
+        )
+    )
+
+
+def _factor_detail(factor: str, s: scoring.Scored) -> str:
+    """The numbers behind one factor of a breakdown."""
+    c, h = s.candidate, s.history
+    if factor == "cwl":
+        return _attacks_detail(h.cwl_attacks, h.cwl_triples, h.cwl_avg_stars)
+    if factor == "war":
+        return _attacks_detail(h.war_attacks, h.war_triples, h.war_avg_stars)
+    if factor == "strength":
+        heroes = f"heroes {c.hero_pct:.0%} of max" if c.hero_pct is not None else "heroes not read yet"
+        rushed = f"{c.rushed_pct:.0%} rushed" if c.rushed_pct is not None else "rushed not read yet"
+        return SEP.join((f"TH{c.town_hall}" if c.town_hall else "TH unknown", heroes, rushed))
+    if factor == "reliability":
+        parts = [f"{used}/{avail} {kind}" for kind, used, avail in (
+            ("war", h.war_used, h.war_available), ("CWL", h.cwl_used, h.cwl_available)) if avail]  # fmt: skip
+        return SEP.join(parts) + " attacks used"
+    if factor == "legend":
+        bits = [safe_name(c.league)] if c.league else []
+        if c.trophies is not None and c.league:
+            bits.append(f"{c.trophies:,} trophies")
+        if c.legend_finish is not None:
+            bits.append(f"last season {c.legend_finish:,}")
+        return SEP.join(bits) or "not in a legend tier"
+    if factor == "home":
+        if s.parts["home"] <= 0:
+            return "not in the roster's clan"
+        days = scoring.days_since(c.joined_at, datetime.now(UTC)) if c.joined_at else None
+        return f"in the clan {int(days)}d" if days is not None else "in the clan"
+    if factor == "activity":
+        return f"seen {int(s.seen_days)}d ago" if s.seen_days is not None else "not seen yet"
+    return ""
+
+
+def breakdown_lines(s: scoring.Scored) -> list[str]:
+    """One line per factor that counts (weight > 0), then the factors that are off."""
+    lines, off = [], []
+    for f in weights_mod.FACTORS:
+        w = s.weights.get(f, 0)
+        label = weights_mod.LABELS[f]
+        if not w:
+            off.append(label)
+            continue
+        head = f"{ICONS[FACTOR_ICONS[f]]} {label}{SEP}{w}%"
+        if f in s.no_data:
+            lines.append(f"{head}{SEP}no data{SEP}pool typical")
+        else:
+            lines.append(f"{head}{SEP}{round(100 * s.parts[f])}/100{SEP}{_factor_detail(f, s)}")
+    if off:
+        lines.append(f"-# Off: {', '.join(off)}")
+    return lines
+
+
+def breakdown_embed(
+    s: scoring.Scored,
+    *,
+    rank: int,
+    setting: weights_mod.ScoringSetting,
+    elsewhere: Sequence[tuple[str, int]],
+    seasons: Sequence[str],
+    color: discord.Color | None,
+) -> discord.Embed:
+    """Why a player ranked where they did: each factor's weight, its 0-100 part and the numbers
+    behind it ("no data" where the pool's typical value stood in), plus CWL stars from the in-game
+    achievement, which are shown but not scored."""
+    c = s.candidate
+    lock = f" {ICONS['lock']}" if c.locked else ""
+    lines = [
+        f"`{c.tag}`{SEP}score **{s.score:.0f}**/100{SEP}{setting.label}",
+        "",
+        *breakdown_lines(s),
+    ]
+    if elsewhere:
+        lines.append("")
+        lines += [
+            f"{ICONS['cwl']} CWL stars, any clan{SEP}{month}{SEP}{stars}★" for month, stars in elsewhere
+        ]
+        lines.append("-# From the in-game War League Legend achievement: shown, not scored.")
+    window = ", ".join(sorted(seasons)) if seasons else "none recorded"
+    lines.append(f"-# CWL seasons: {window}{SEP}regular wars: last {scoring.WAR_LOOKBACK_DAYS} days")
+    return discord.Embed(
+        title=f"Why #{rank} · {safe_name(c.name)}{lock}",
+        description=clip_lines(lines, DESCRIPTION_LIMIT),
+        color=color,
+    )
+
+
+def why_options(
+    shown: Sequence[scoring.Scored], ranks: Mapping[str, int] | None = None
+) -> list[list[discord.SelectOption]]:
+    """Options for the "Why?" menus, ``WHY_CHUNK`` per menu: "12. Name" (the score rank) with the
+    tag and score. ``ranks``: tag -> rank (default: position in ``shown``)."""
+    options = []
+    for i, s in enumerate(shown, 1):
+        c = s.candidate
+        rank = ranks.get(c.tag, i) if ranks else i
+        options.append(
+            discord.SelectOption(
+                label=clip(f"{rank}. {safe_name(c.name, c.tag)}", 100),
+                value=c.tag,
+                description=f"{c.tag}{SEP}score {s.score:.0f}",
+            )
+        )
+    return [options[i : i + WHY_CHUNK] for i in range(0, len(options), WHY_CHUNK)]
+
+
+WHY_TITLE_NAME = 60  # characters of each name in a "Why?" menu title (Discord allows 150 in all)
+
+
+def why_placeholders(shown: Sequence[scoring.Scored]) -> list[str]:
+    """Titles for the "Why?" menus, one per ``WHY_CHUNK`` players. One menu: "Why? Pick a
+    player". More: each names its first and last player in table order, not numbers (the options
+    carry score ranks, and the table lists the picks first, so ranks don't run in order)."""
+    chunks = [shown[i : i + WHY_CHUNK] for i in range(0, len(shown), WHY_CHUNK)]
+    if len(chunks) <= 1:
+        return ["Why? Pick a player"] * len(chunks)
+    out = []
+    for chunk in chunks:
+        first, last = (
+            clip(safe_name(s.candidate.name, s.candidate.tag), WHY_TITLE_NAME) for s in (chunk[0], chunk[-1])
+        )
+        out.append(f"Why? {first} … {last}" if len(chunk) > 1 else f"Why? {first}")
+    return out
+
+
+class _WhySelect(discord.ui.Select):
+    def __init__(self, options: list[discord.SelectOption], placeholder: str) -> None:
+        super().__init__(placeholder=placeholder, options=options)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: SuggestView = self.view  # type: ignore[assignment]
+        await interaction.response.send_message(embed=view.breakdown(self.values[0]), ephemeral=True)
+
+
+class SuggestView(EphemeralView):
+    """The "Why?" menus under a suggestion: picking a player answers privately with their
+    breakdown (the suggestion itself isn't edited)."""
+
+    def __init__(self, suggestion: Suggestion, *, color: discord.Color | None, timeout: float = 600) -> None:
+        super().__init__(timeout=timeout)
+        self.suggestion = suggestion
+        self.color = color
+        shown = suggestion_order(suggestion.ranked, suggestion.confirmed, suggestion.substitutes)
+        self.shown = shown[:SUGGEST_MAX_ROWS]
+        self.ranks = {s.candidate.tag: i for i, s in enumerate(suggestion.ranked, 1)}
+        for options, title in zip(
+            why_options(self.shown, self.ranks), why_placeholders(self.shown), strict=True
+        ):
+            self.add_item(_WhySelect(options, title))
+
+    def breakdown(self, tag: str) -> discord.Embed:
+        s = next((x for x in self.shown if x.candidate.tag == tag), None)
+        if s is None:
+            return fail_embed("That player isn't in this suggestion any more.")
+        return breakdown_embed(
+            s,
+            rank=self.ranks[tag],
+            setting=self.suggestion.setting,
+            elsewhere=self.suggestion.elsewhere.get(tag, []),
+            seasons=self.suggestion.seasons,
+            color=self.color,
+        )
+
+
+# ------------------------------------------------------------------ scoring panel
+
+WEIGHT_ERROR = "Enter a whole number from 0 to 100."
+
+
+def scoring_panel_embed(
+    roster, setting: weights_mod.ScoringSetting, color: discord.Color | None
+) -> discord.Embed:
+    """The ``/roster scoring`` panel: the preset (or custom weights) and one line per factor."""
+    lines = [f"{setting.label}{SEP}how `/roster suggest` ranks players for this roster", ""]
+    for f in weights_mod.FACTORS:
+        w = setting.weights[f]
+        head = f"{ICONS[FACTOR_ICONS[f]]} {weights_mod.LABELS[f]}"
+        lines.append(f"{head}{SEP}{progress_bar(w, 100, width=10)}{SEP}{w}%" if w else f"{head}{SEP}off")
+        lines.append(f"-# {weights_mod.EXPLAIN[f]}")
+    lines += [
+        "",
+        "-# Pick a preset, or change one factor: the others rescale so the total stays 100. "
+        "Each change is saved at once. Only roster managers see this.",
+    ]
+    return discord.Embed(
+        title=f"Scoring · {safe_name(roster['name'])}",
+        description=clip_lines(lines, DESCRIPTION_LIMIT),
+        color=color,
+    )
+
+
+def parse_weight(text: str) -> int:
+    """A factor's weight as typed: "35", " 7 " or "35%"."""
+    raw = (text or "").strip().removesuffix("%").strip()
+    if not re.fullmatch(r"[0-9]{1,3}", raw) or int(raw) > 100:  # not isdigit: "²" passes that
+        raise ResolveError(WEIGHT_ERROR)
+    return int(raw)
+
+
+async def save_scoring(bot, roster_id: int, setting: weights_mod.ScoringSetting) -> Any:
+    """Store a roster's scoring; returns the updated roster."""
+    if await repo.get_roster(bot.db, roster_id) is None:
+        raise RosterError("This roster no longer exists.")
+    await repo.set_scoring(bot.db, roster_id, setting)
+    return await repo.get_roster(bot.db, roster_id)
+
+
+async def log_scoring(bot, guild: discord.Guild, roster, setting: weights_mod.ScoringSetting, actor) -> None:
+    label = setting.label + SEP + weights_mod.describe(setting.weights)
+    await _log_change(bot, guild, roster, actor, "scoring changed", [label])
+
+
+class _PresetSelect(discord.ui.Select):
+    def __init__(self, setting: weights_mod.ScoringSetting) -> None:
+        super().__init__(placeholder="Preset")
+        self.refresh(setting)
+
+    def refresh(self, setting: weights_mod.ScoringSetting) -> None:
+        self.options = [
+            discord.SelectOption(
+                label=label,
+                value=key,
+                description=clip(weights_mod.describe(w), 100),
+                default=key == setting.preset and not setting.custom,
+            )
+            for key, (label, w) in weights_mod.PRESETS.items()
+        ]
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        panel: ScoringPanel = self.view  # type: ignore[assignment]
+        await panel.apply(interaction, weights_mod.preset_setting(self.values[0]))
+
+
+FACTOR_BUTTONS_PER_ROW = 5
+
+
+class _FactorButton(discord.ui.Button):
+    """One factor and its weight; opens the weight pop-up. A button rather than a menu: Discord
+    sends nothing when a menu's current pick is picked again (after closing the pop-up unsaved)."""
+
+    def __init__(self, factor: str, weight: int, index: int) -> None:
+        super().__init__(
+            style=discord.ButtonStyle.secondary,
+            emoji=discord.PartialEmoji.from_str(ICONS[FACTOR_ICONS[factor]]),
+            row=1 + index // FACTOR_BUTTONS_PER_ROW,
+        )
+        self.factor = factor
+        self.refresh(weight)
+
+    def refresh(self, weight: int) -> None:
+        self.label = f"{weights_mod.LABELS[self.factor]}{SEP}{f'{weight}%' if weight else 'off'}"
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        panel: ScoringPanel = self.view  # type: ignore[assignment]
+        await require(interaction, "roster")
+        await interaction.response.send_modal(FactorModal(panel, self.factor))
+
+
+class FactorModal(discord.ui.Modal):
+    """One number for one factor; the other factors rescale to keep the total at 100."""
+
+    def __init__(self, panel: ScoringPanel, factor: str) -> None:
+        super().__init__(title=clip(f"{weights_mod.LABELS[factor]} weight", 45))
+        self.panel, self.factor = panel, factor
+        self.value = discord.ui.TextInput(
+            label="Percent (0-100)",
+            default=str(panel.setting.weights[factor]),
+            max_length=4,
+        )
+        self.add_item(self.value)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        weight = parse_weight(self.value.value)
+        current = self.panel.setting
+        setting = weights_mod.ScoringSetting(
+            current.preset, weights_mod.set_factor(current.weights, self.factor, weight)
+        )
+        await self.panel.apply(interaction, setting)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await send_error(interaction, error)
+
+
+class ScoringPanel(EphemeralView):
+    """``/roster scoring``: a preset menu, a button per factor (a number in a modal), Reset and
+    Done. Every change is saved at once and written to the roster log."""
+
+    def __init__(self, roster, setting: weights_mod.ScoringSetting, *, color: discord.Color | None) -> None:
+        super().__init__(timeout=600)
+        self.roster_id, self.roster, self.setting, self.color = roster["id"], roster, setting, color
+        self.presets = _PresetSelect(setting)
+        self.factors = [_FactorButton(f, setting.weights[f], i) for i, f in enumerate(weights_mod.FACTORS)]
+        # Added before the decorated Reset and Done buttons so the factors read first.
+        children = [self.presets, *self.factors, *self.children]
+        self.clear_items()
+        for item in children:
+            self.add_item(item)
+
+    def embed(self) -> discord.Embed:
+        return scoring_panel_embed(self.roster, self.setting, self.color)
+
+    async def apply(self, interaction: discord.Interaction, setting: weights_mod.ScoringSetting) -> None:
+        await require(interaction, "roster")
+        self.roster = await save_scoring(interaction.client, self.roster_id, setting)
+        self.setting = setting
+        self.presets.refresh(setting)
+        for button in self.factors:
+            button.refresh(setting.weights[button.factor])
+        await interaction.response.edit_message(embed=self.embed(), view=self)  # first: the log can wait
+        await log_scoring(interaction.client, interaction.guild, self.roster, setting, interaction.user)
+
+    @discord.ui.button(label="Reset to preset", style=discord.ButtonStyle.secondary, row=3)
+    async def reset(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.apply(interaction, weights_mod.preset_setting(self.setting.preset))
+
+    @discord.ui.button(label="Done", style=discord.ButtonStyle.primary, row=3)
+    async def done(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        for item in self.children:
+            if hasattr(item, "disabled"):
+                item.disabled = True
+        self.stop()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
 
 
 def signup_choices(

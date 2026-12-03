@@ -111,3 +111,36 @@ def test_activity():
     assert has_activity(old, replace(old, donations=5))
     assert has_activity(old, replace(old, trophies=5030))
     assert not has_activity(old, replace(old, trophies=4970))
+
+
+# ------------------------------------------------------------------ roster scoring inputs
+
+
+async def test_from_coc_reads_cwl_stars_and_strength():
+    import coc
+
+    c = coc.Client(raw_attribute=True)
+    c._load_static()
+    data = {
+        "tag": "#2PP",
+        "name": "Al",
+        "townHallLevel": 16,
+        "heroes": [{"name": "Barbarian King", "level": 90, "maxLevel": 100, "village": "home"}],
+        "troops": [{"name": "Barbarian", "level": 1, "maxLevel": 12, "village": "home"}],
+        "achievements": [{"name": "War League Legend", "value": 412, "village": "home"}],
+    }
+    snap = PlayerSnap.from_coc(coc.Player(data=data, client=c))
+    assert snap.cwl_stars == 412
+    assert 0 < snap.hero_pct <= 1 and 0 < snap.rushed_pct <= 1
+    values = snap.row_values()
+    assert values["cwl_stars_total"] == 412
+    assert (values["hero_pct"], values["rushed_pct"]) == (snap.hero_pct, snap.rushed_pct)
+
+
+def test_old_snapshot_json_loads_with_defaults():
+    d = player().to_json()
+    for key in ("cwl_stars", "hero_pct", "rushed_pct"):
+        d.pop(key, None)
+    snap = PlayerSnap.from_json(d)
+    assert (snap.cwl_stars, snap.hero_pct, snap.rushed_pct) == (0, None, None)
+    assert snap.row_values()["name"] == "Alice"

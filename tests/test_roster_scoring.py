@@ -3,27 +3,17 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from clashhero.repos import roster_scoring as S
+from clashhero.repos.roster_weights import FACTORS, PRESETS
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
+CWL_FIRST = PRESETS["cwl_first"][1]
+ONLY_STRENGTH = {f: (100 if f == "strength" else 0) for f in FACTORS}
 
 
 # ------------------------------------------------------------------ math
 
 
-def test_wilson_lower_bound():
-    assert S.wilson_lower_bound(0, 0) == 0.0
-    assert S.wilson_lower_bound(0, 5) == 0.0
-    assert S.wilson_lower_bound(5, 10, z=0) == pytest.approx(0.5)
-    # a perfect tiny sample ranks below a strong large one
-    assert S.wilson_lower_bound(3, 3) < S.wilson_lower_bound(40, 50)
-    assert S.wilson_lower_bound(1, 1) < 0.5
-    for s, n in ((1, 2), (7, 10), (30, 40), (50, 50)):
-        assert 0 <= S.wilson_lower_bound(s, n) <= s / n
-    # more evidence at the same rate -> tighter (higher) bound
-    assert S.wilson_lower_bound(8, 10) < S.wilson_lower_bound(80, 100)
-
-
-def test_shrink_and_activity_and_strength():
+def test_shrink_and_activity():
     assert S.shrink(None, 0, 0.4) == 0.4
     assert S.shrink(0.9, 0, 0.4) == 0.4
     assert S.shrink(1.0, 4, 0.5, k=4) == pytest.approx(0.75)
@@ -36,10 +26,32 @@ def test_shrink_and_activity_and_strength():
     assert S.days_since("2026-11-06T12:00:00+00:00", NOW) == pytest.approx(1.0)
     assert S.days_since(None, NOW) is None
 
-    assert S.strength_score(17, 400, (15, 17), 400) == 1.0
-    assert S.strength_score(15, 200, (15, 17), 400) == pytest.approx(0.25)
-    assert S.strength_score(16, 0, (16, 16), 0) == 1.0  # one TH, no hero data in the pool
-    assert S.strength_score(None, None, (15, 17), 400) == 0.0
+
+def test_attack_value_properties():
+    av = S.attack_value
+    assert av(3, 100, 15, 16) > av(3, 100, 15, 15) > av(3, 100, 15, 14)  # hitting up counts most
+    assert av(2, 95, 15, 15) > av(2, 55, 15, 15)  # destruction counts at equal stars
+    assert av(0, 40, 15, 15) == 0 and av(3, 100, 16, 18) <= 1.0
+    assert av(3, 100, 16, 18) == pytest.approx(1.0)  # the best possible attack
+    assert av(3, 100, None, None) == av(3, 100, 15, 15)  # unknown TH counts as equal
+    assert av(1, 100, 15, 15) < av(2, 50, 15, 15) < av(3, 100, 15, 15)
+    assert all(0 <= av(s, d, 15, t) <= 1 for s in range(4) for d in (0, 50, 100) for t in range(10, 19))
+
+
+def test_history_rates():
+    h = S.History(war_used=2, war_available=2, cwl_used=0, cwl_available=1)
+    assert h.reliability == 0.5  # a missed CWL attack counts as two misses
+    assert S.History().reliability is None and S.History().cwl_quality is None
+    h = S.History(cwl_attacks=4, cwl_value=3.0, cwl_stars=10, war_attacks=2, war_value=1.0)
+    assert (h.cwl_quality, h.war_quality, h.cwl_avg_stars) == (0.75, 0.5, 2.5)
+    assert S.History().empty and not h.empty
+
+
+def test_strength_score():
+    assert S.strength_score(16, 0.9, 0.1, (14, 16)) == pytest.approx(0.94)
+    assert S.strength_score(14, None, None, (14, 16)) == pytest.approx(0.3)  # unknown: 0.5 sub-parts
+    assert S.strength_score(16, 1.0, 0.0, (16, 16)) == 1.0  # one TH in the pool
+    assert S.strength_score(None, 0.9, 0.1, (14, 16)) is None  # Town Hall unknown: not measured
 
 
 # ------------------------------------------------------------------ history from seeded wars
@@ -65,30 +77,31 @@ class Seeder:
             (war_id, tag, tag[1:], th, opponent),
         )
 
-    async def attack(self, war_id, tag, stars, a_th=16, d_th=16, opponent=0):
+    async def attack(self, war_id, tag, stars, a_th=16, d_th=16, opponent=0, destruction=None):
         self.order += 1
+        destruction = destruction if destruction is not None else (100 if stars == 3 else 60)
         await self.db.execute(
             "INSERT INTO war_attacks (war_id, attack_order, attacker_tag, defender_tag, stars, "
             "destruction, is_fresh, attacker_th, defender_th, is_opponent, seen_at) "
-            "VALUES (?, ?, ?, '#D', ?, 90, 1, ?, ?, ?, 'x')",
-            (war_id, self.order, tag, stars, a_th, d_th, opponent),
+            "VALUES (?, ?, ?, '#D', ?, ?, 1, ?, ?, ?, 'x')",
+            (war_id, self.order, tag, stars, destruction, a_th, d_th, opponent),
         )
 
 
 async def seed(db):
     s = Seeder(db)
-    # CWL: 2026-07 is outside the last 3 seasons but inside the war lookback
+    # CWL: 2026-07 is outside the last 3 seasons (and CWL never counts as a regular war)
     for season, stars in (("2026-07", 0), ("2026-09", 2), ("2026-10", 3)):
         w = await s.war("cwl", season, prep=f"{season}-02")
         await s.member(w, "#ACE")
         await s.attack(w, "#ACE", stars)
     dip = await s.war("cwl", "2026-10", prep="2026-10-03")
     await s.member(dip, "#ACE")
-    await s.attack(dip, "#ACE", 3, a_th=16, d_th=15)  # hit down: avg stars only
+    await s.attack(dip, "#ACE", 3, a_th=16, d_th=15)  # a dip counts, for less
     await s.member(dip, "#MISS")  # in the lineup, never attacked
     live = await s.war("cwl", "2026-11", prep="2026-11-02", state="inWar")
     await s.member(live, "#ACE")
-    await s.attack(live, "#ACE", 3)  # counts for rates; availability only once ended
+    await s.attack(live, "#ACE", 3)  # counts for quality; availability only once ended
 
     regular = await s.war("random", prep="2026-10-20")
     for tag in ("#ACE", "#MISS"):
@@ -117,26 +130,29 @@ async def seed(db):
 
 
 async def test_load_histories_from_seeded_wars(db):
+    av = S.attack_value
     await seed(db)
     assert await S.recent_cwl_seasons(db, 3) == ["2026-11", "2026-10", "2026-09"]
     hist, seasons = await S.load_histories(db, ["#ACE", "#MISS", "#NOBODY"], cwl_seasons=3, now=NOW)
     assert seasons == ["2026-11", "2026-10", "2026-09"]
-    assert hist["#ACE"] == S.History(
-        cwl_hits=3,  # 09, 10, 11 (not 07: too old; not the dip)
-        cwl_triples=2,
-        war_hits=6,  # every CWL + regular fair hit in the last 180 days
-        war_triples=4,
-        attacks=7,  # + the dip, no friendlies, nothing older than the lookback
-        stars=17,
-        used=6,  # CWL 07, 09, 10, 10 (1 each) + regular (2); live CWL war excluded
-        available=6,
-    )
-    assert hist["#MISS"] == S.History(war_hits=1, war_triples=0, attacks=1, stars=1, used=1, available=3)
+    ace = hist["#ACE"]
+    # CWL: 09, 10, the dip and the live war (not 07: too old); no friendlies
+    assert (ace.cwl_attacks, ace.cwl_triples, ace.cwl_stars) == (4, 3, 11)
+    assert ace.cwl_value == pytest.approx(av(2, 60, 16, 16) + 2 * av(3, 100, 16, 16) + av(3, 100, 16, 15))
+    assert (ace.cwl_used, ace.cwl_available) == (3, 3)  # ended CWL wars only
+    # regular wars: only the random war in the window (no CWL, friendly, old or opponent attacks)
+    assert (ace.war_attacks, ace.war_triples, ace.war_stars) == (2, 2, 6)
+    assert ace.war_value == pytest.approx(2 * av(3, 100, 16, 16))
+    assert (ace.war_used, ace.war_available) == (2, 2)
+    miss = hist["#MISS"]
+    assert (miss.cwl_attacks, miss.cwl_used, miss.cwl_available) == (0, 0, 1)
+    assert (miss.war_attacks, miss.war_stars, miss.war_used, miss.war_available) == (1, 1, 1, 2)
+    assert miss.reliability == pytest.approx(1 / 4)
     assert "#NOBODY" not in hist and "#OPP" not in hist
 
     hist1, seasons1 = await S.load_histories(db, ["#ACE"], cwl_seasons=1, now=NOW)
     assert seasons1 == ["2026-11"]
-    assert (hist1["#ACE"].cwl_hits, hist1["#ACE"].cwl_triples) == (1, 1)
+    assert (hist1["#ACE"].cwl_attacks, hist1["#ACE"].cwl_available) == (1, 0)
 
 
 async def test_load_histories_empty_db(db):
@@ -151,66 +167,173 @@ def cand(tag, th=16, heroes=300, seen=NOW, **kw):
     return S.Candidate(tag, tag[1:], th, heroes, seen.isoformat() if seen else None, **kw)
 
 
-def H(cwl=(0, 0), war=(0, 0), stars=(0, 0), used=(0, 0)):
-    return S.History(
-        cwl_triples=cwl[0],
-        cwl_hits=cwl[1],
-        war_triples=war[0],
-        war_hits=war[1],
-        stars=stars[0],
-        attacks=stars[1],
-        used=used[0],
-        available=used[1],
-    )
+def score(cands, hist=None, weights=CWL_FIRST, clan="#CLAN", tracked=True):
+    return S.score_candidates(cands, hist or {}, NOW, weights, roster_clan_tag=clan, clan_tracked=tracked)
 
 
-def test_score_ranks_proven_over_unknown_over_poor():
+def by_tag(scored, factor):
+    return {s.candidate.tag: s.parts[factor] for s in scored}
+
+
+def test_empty_history_pool_is_neutral_and_flagged():  # Review Focus 1
+    out = score([cand("#A", th=16), cand("#B", th=15)])
+    for s in out:
+        assert all(s.parts[f] == 0.5 for f in ("cwl", "war", "reliability"))
+        assert {"cwl", "war", "reliability"} <= s.no_data
+    assert [s.candidate.tag for s in out] == ["#A", "#B"]
+
+
+def test_history_factors_rank_proven_over_unknown_over_poor():
     hist = {
-        "#VET": H(cwl=(12, 15), war=(30, 40), stars=(110, 40), used=(40, 40)),
-        "#BAD": H(cwl=(3, 15), war=(10, 40), stars=(70, 40), used=(30, 40)),
-        "#LUCKY": H(cwl=(1, 1), war=(1, 1), stars=(3, 1), used=(1, 1)),
-    }
-    cands = [cand("#BAD"), cand("#NEW"), cand("#LUCKY"), cand("#VET")]
-    ranked = S.score_candidates(cands, hist, NOW)
+        "#VET": S.History(cwl_attacks=14, cwl_value=13.0, war_attacks=40, war_value=34.0,
+                          cwl_used=14, cwl_available=14, war_used=40, war_available=40),
+        "#BAD": S.History(cwl_attacks=14, cwl_value=6.0, war_attacks=40, war_value=20.0,
+                          cwl_used=10, cwl_available=14, war_used=30, war_available=40),
+        "#LUCKY": S.History(cwl_attacks=1, cwl_value=1.0, war_attacks=1, war_value=1.0,
+                            cwl_used=1, cwl_available=1, war_used=1, war_available=1),
+    }  # fmt: skip
+    ranked = score([cand("#BAD"), cand("#NEW"), cand("#LUCKY"), cand("#VET")], hist)
     order = [s.candidate.tag for s in ranked]
-    assert order[0] == "#VET" and order[-1] == "#BAD"
-    assert order.index("#LUCKY") > order.index("#VET")
+    assert order[0] == "#VET" and order[-1] == "#BAD" and order.index("#LUCKY") > order.index("#VET")
     new = next(s for s in ranked if s.candidate.tag == "#NEW")
-    assert new.history.empty
-    # no history = the pool's typical value on every history part
-    for part in S.HISTORY_PARTS:
-        values = sorted(s.parts[part] for s in ranked if s.candidate.tag != "#NEW")
-        assert values[0] <= new.parts[part] <= values[-1]
+    assert new.history.empty and {"cwl", "war", "reliability"} <= new.no_data
+    assert not ({"cwl", "war", "reliability"} & ranked[0].no_data)
+    for f in ("cwl", "war", "reliability"):  # no history = the pool's typical value
+        values = sorted(s.parts[f] for s in ranked if s.candidate.tag != "#NEW")
+        assert values[0] <= new.parts[f] <= values[-1]
     assert all(0 <= v <= 1 for s in ranked for v in s.parts.values())
     assert all(0 <= s.score <= 100 for s in ranked)
 
 
-def test_score_without_history_uses_strength_and_activity():
-    cands = [
-        cand("#LOW", th=15, heroes=250),
-        cand("#IDLE", th=17, heroes=450, seen=NOW - timedelta(days=20)),
-        cand("#TOP", th=17, heroes=450),
-        cand("#UNSEEN", th=17, heroes=450, seen=None),
+def test_legend_tier_first_then_trophies():
+    pool = [
+        cand("#F", league="Electro League 33", legend_finish=5600),
+        cand("#A", league="Legend League I", trophies=5300),
+        cand("#B", league="Legend I", trophies=5100),
+        cand("#C", league="Legend League II"),
+        cand("#D", league="Legend League III"),
+        cand("#E", league="Titan League 27"),
     ]
-    ranked = S.score_candidates(cands, {}, NOW)
-    assert [s.candidate.tag for s in ranked] == ["#TOP", "#UNSEEN", "#IDLE", "#LOW"]
-    top = ranked[0]
-    assert top.parts["activity"] == 1.0 and top.parts["strength"] == 1.0
-    assert top.seen_days == 0 and ranked[1].seen_days is None
-    # with no history anywhere, history parts are the neutral constant
-    assert {top.parts[p] for p in S.HISTORY_PARTS} == {S.NEUTRAL}
+    parts = by_tag(score(pool, weights=PRESETS["legends"][1]), "legend")
+    assert parts == pytest.approx({"#F": 1.0, "#A": 0.8, "#B": 0.6, "#C": 0.4, "#D": 0.2, "#E": 0.0})
 
 
-def test_score_weights_sum_to_one_and_ties_break_on_strength():
-    assert sum(S.WEIGHTS.values()) == pytest.approx(1.0)
-    assert set(S.WEIGHTS) == set(S.PART_LABELS)
-    a, b = cand("#A", th=16, heroes=300), cand("#B", th=16, heroes=300)
-    ranked = S.score_candidates([b, a], {}, NOW)
-    assert [s.candidate.tag for s in ranked] == ["#A", "#B"]  # equal: by name
-    assert "CWL 3★ 30%" in S.describe_weights()
+def test_legend_one_best_of_trophies_and_finish_and_ties():
+    pool = [
+        cand("#UP", league="Legend League I", trophies=5000, legend_finish=5500),
+        cand("#TIE", league="Legend League I", trophies=5500),
+        cand("#LOW", league="Legend League I", trophies=4000),
+        cand("#ONLY2", league="Legend League II", trophies=4900),
+    ]
+    parts = by_tag(score(pool), "legend")
+    assert parts == pytest.approx({"#UP": 1.0, "#TIE": 1.0, "#LOW": 0.6, "#ONLY2": 0.4})
+    one = by_tag(score([cand("#SOLO", league="Legend League I", trophies=5000)]), "legend")
+    assert one == {"#SOLO": 1.0}
 
 
-def test_split_eligible_and_pick():
+def test_legend_neutral_when_nobody_plays_legends():
+    out = score([cand("#A", league="Titan League 27"), cand("#B", league=None)])
+    assert all(s.parts["legend"] == 0.5 and "legend" in s.no_data for s in out)
+
+
+def test_home_clan_credit():
+    pool = [
+        cand("#J15", clan_tag="#CLAN", joined_at=(NOW - timedelta(days=15)).isoformat()),
+        cand("#J40", clan_tag="#CLAN", joined_at=(NOW - timedelta(days=40)).isoformat()),
+        cand("#OLD", clan_tag="#CLAN"),
+        cand("#OUT", clan_tag="#ELSE", joined_at=(NOW - timedelta(days=99)).isoformat()),
+        cand("#NONE"),
+    ]
+    assert by_tag(score(pool), "home") == pytest.approx(
+        {"#J15": 0.75, "#J40": 1.0, "#OLD": 1.0, "#OUT": 0.0, "#NONE": 0.0}
+    )
+    untracked = score(pool, tracked=False)
+    assert all(s.parts["home"] == 0.5 and "home" in s.no_data for s in untracked)
+
+
+def test_strength_mix():
+    pool = [
+        cand("#T16", th=16, hero_pct=0.9, rushed_pct=0.1),
+        cand("#T14", th=14),
+        cand("#T15", th=15, hero_pct=1.0, rushed_pct=0.0),
+    ]
+    assert by_tag(score(pool), "strength") == pytest.approx({"#T16": 0.94, "#T14": 0.3, "#T15": 0.8})
+
+
+def test_unknown_town_hall_gets_the_pool_typical_strength():
+    pool = [
+        cand("#T16", th=16, hero_pct=0.9, rushed_pct=0.1),
+        cand("#T14", th=14),
+        cand("#T15", th=15, hero_pct=1.0, rushed_pct=0.0),
+        cand("#NOTH", th=None),
+    ]
+    out = {s.candidate.tag: s for s in score(pool)}
+    assert out["#NOTH"].parts["strength"] == pytest.approx(0.8)  # median of 0.94, 0.3 and 0.8
+    assert "strength" in out["#NOTH"].no_data and "strength" not in out["#T14"].no_data
+    (alone,) = score([cand("#NOTH", th=None)])
+    assert alone.parts["strength"] == S.NEUTRAL and "strength" in alone.no_data
+
+
+def test_activity_unknown_is_flagged():
+    out = {s.candidate.tag: s for s in score([cand("#SEEN"), cand("#NEVER", seen=None)])}
+    assert out["#SEEN"].parts["activity"] == 1.0 and "activity" not in out["#SEEN"].no_data
+    assert out["#NEVER"].parts["activity"] == S.NEUTRAL and "activity" in out["#NEVER"].no_data
+
+
+def test_weights_drive_the_score():
+    s = score([cand("#A", hero_pct=0.7, rushed_pct=0.2)], weights=ONLY_STRENGTH)[0]
+    assert s.score == pytest.approx(100 * s.parts["strength"])
+    assert s.weights == ONLY_STRENGTH
+
+
+def test_ties_break_on_town_hall_heroes_then_name():
+    pool = [cand("#B"), cand("#A"), cand("#H", heroes=400), cand("#T", th=17)]
+    ranked = score(pool, weights={**ONLY_STRENGTH, "strength": 0, "activity": 100})
+    assert [s.candidate.tag for s in ranked] == ["#T", "#H", "#A", "#B"]
+
+
+# ------------------------------------------------------------------ picking
+
+
+def test_pick_by_score():
+    ranked = score([cand(f"#P{i}", th=10 + i) for i in range(6)], weights=ONLY_STRENGTH)
+    top, subs = S.pick(ranked, 3, 2, confirmed_gid=1, substitute_gid=2)
+    assert [s.candidate.tag for s in top] == ["#P5", "#P4", "#P3"]
+    assert [s.candidate.tag for s in subs] == ["#P2", "#P1"]
+
+
+def test_pick_keeps_locked_players_where_they_are():
+    pool = [cand(f"#P{i}", th=10 + i) for i in range(2, 6)] + [
+        cand("#X", th=9, locked=True, group_id=1),  # locked in Confirmed, lowest score
+        cand("#Y", th=17, locked=True, group_id=3),  # locked elsewhere, best score
+        cand("#Z", th=8, locked=True, group_id=2),  # locked in Substitutes
+    ]
+    ranked = score(pool, weights=ONLY_STRENGTH)
+    conf, subs = S.pick(ranked, 3, 1, confirmed_gid=1, substitute_gid=2)
+    assert [s.candidate.tag for s in conf] == ["#X", "#P5", "#P4"]
+    assert [s.candidate.tag for s in subs] == ["#Z"]
+    conf, subs = S.pick(ranked, 3, 2, confirmed_gid=1, substitute_gid=2)
+    assert [s.candidate.tag for s in subs] == ["#Z", "#P3"]
+
+
+def test_pick_more_locked_than_size_keeps_all():  # Review Focus 3
+    locked = [cand(f"#L{i}", th=10, locked=True, group_id=1) for i in range(4)]
+    ranked = score(locked + [cand("#FREE", th=17)], weights=ONLY_STRENGTH)
+    conf, subs = S.pick(ranked, 3, 1, confirmed_gid=1, substitute_gid=2)
+    assert len(conf) == 4 and all(s.candidate.locked for s in conf)
+    assert [s.candidate.tag for s in subs] == ["#FREE"]
+
+
+def test_pick_without_groups_places_no_locked_player():
+    ranked = score([cand("#L", th=17, locked=True, group_id=1), cand("#F")], weights=ONLY_STRENGTH)
+    conf, subs = S.pick(ranked, 1, 1, confirmed_gid=None, substitute_gid=None)
+    assert [s.candidate.tag for s in conf] == ["#F"] and subs == []
+
+
+# ------------------------------------------------------------------ eligibility and rows
+
+
+def test_split_eligible():
     roster = {"min_th": 14, "max_th": None, "min_heroes": None, "allow_unlinked": 0, "allow_multi_signup": 0}
     cands = [cand("#LOWTH", th=13), cand("#NOLINK"), cand("#ELSEWHERE"), cand("#OK")]
     ok, excluded = S.split_eligible(
@@ -225,11 +348,6 @@ def test_split_eligible_and_pick():
     relaxed = {**roster, "allow_unlinked": 1, "allow_multi_signup": 1}
     ok, excluded = S.split_eligible(relaxed, cands, linked=set(), other_rosters={"#ELSEWHERE": "x"})
     assert len(ok) == 3 and [c.tag for c, _ in excluded] == ["#LOWTH"]
-
-    ranked = S.score_candidates([cand(f"#P{i}", th=10 + i) for i in range(6)], {}, NOW)
-    top, subs = S.pick(ranked, 3, 2)
-    assert [s.candidate.tag for s in top] == ["#P5", "#P4", "#P3"]
-    assert [s.candidate.tag for s in subs] == ["#P2", "#P1"]
 
 
 def test_candidate_from_row():
@@ -252,3 +370,63 @@ def test_candidate_from_row():
         "Confirmed",
         True,
     )
+    assert (c.locked, c.group_id, c.hero_pct, c.league) == (False, None, None, None)
+    full = S.Candidate.from_row(
+        {**row, "group_id": 3, "locked": 1, "clan_tag": "#C", "trophies": 5100, "league": "Legend League I",
+         "hero_pct": 0.8, "rushed_pct": 0.05}
+    )  # fmt: skip
+    assert (full.group_id, full.locked, full.clan_tag, full.trophies) == (3, True, "#C", 5100)
+    assert (full.league, full.hero_pct, full.rushed_pct) == ("Legend League I", 0.8, 0.05)
+
+
+# ------------------------------------------------------------------ pool loaders
+
+
+async def test_legend_finishes_reads_only_the_latest_season(db):
+    rows = [
+        ("v2-2026-09-28T05:00:00Z", "#A", 1, 5900),
+        ("v2-2026-10-26T05:00:00Z", "#A", 3, 5400),
+        ("v2-2026-10-26T05:00:00Z", "#B", 9, 5100),
+        ("v2-2026-09-28T05:00:00Z", "#OLD", 2, 5800),  # only in an older season
+    ]
+    for r in rows:
+        await db.execute(
+            "INSERT INTO season_finishes (season_id, player_tag, rank, trophies) VALUES (?,?,?,?)", r
+        )
+    assert await S.legend_finishes(db, ["#A", "#B", "#OLD", "#NONE"]) == {"#A": 5400, "#B": 5100}
+    assert await S.legend_finishes(db, []) == {}
+
+
+async def test_clan_joins_latest_join_to_that_clan(db):
+    events = [
+        ("#CLAN", "#A", "join", "2026-09-01T00:00:00+00:00"),
+        ("#CLAN", "#A", "leave", "2026-09-10T00:00:00+00:00"),
+        ("#CLAN", "#A", "join", "2026-10-01T00:00:00+00:00"),
+        ("#OTHER", "#A", "join", "2026-11-01T00:00:00+00:00"),  # another clan
+        ("#OTHER", "#B", "join", "2026-11-01T00:00:00+00:00"),
+    ]
+    for e in events:
+        await db.execute(
+            "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES (?,?,?,?)", e
+        )
+    assert await S.clan_joins(db, "#CLAN", ["#A", "#B"]) == {"#A": "2026-10-01T00:00:00+00:00"}
+
+
+async def test_history_counts(db):
+    await seed(db)
+    seasons = await S.recent_cwl_seasons(db, 3)
+    since = NOW - timedelta(days=S.WAR_LOOKBACK_DAYS)
+    # CWL: 09, 10, the dip, the live 11 war; regular: the random war and the ongoing one (#MISS)
+    assert await S.history_counts(db, ["#ACE", "#MISS"], seasons, since) == (4, 2)
+    assert await S.history_counts(db, ["#ACE"], seasons, since) == (4, 1)  # not the opponent war
+    assert await S.history_counts(db, ["#NOBODY"], seasons, since) == (0, 0)
+    assert await S.history_counts(db, [], seasons, since) == (0, 0)
+
+
+def test_locked_signups_stay_eligible():
+    roster = {"min_th": 14, "max_th": None, "min_heroes": None, "allow_unlinked": 0, "allow_multi_signup": 0}
+    pinned = cand("#PIN", th=12, signed_up=True, locked=True, group_id=1, group="Confirmed")
+    sitting = cand("#SIT", signed_up=True, locked=True, group_id=5, group="Not participating")
+    ok, excluded = S.split_eligible(roster, [pinned, sitting], linked=set(), other_rosters={})
+    assert [c.tag for c in ok] == ["#PIN"]  # a manager's lock beats the rules
+    assert [c.tag for c, _ in excluded] == ["#SIT"]  # sitting out stays out

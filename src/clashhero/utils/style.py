@@ -50,6 +50,7 @@ _ICON_FALLBACKS = {
     "clan": "🏰",
     "rushed": "⚠️",
     "done": "✅",
+    "lock": "🔒",
 }
 _GAME_ICONS = {
     "elixir": "res_elixir",

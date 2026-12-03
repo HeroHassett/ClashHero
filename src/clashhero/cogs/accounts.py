@@ -166,25 +166,7 @@ def whois_player(player: Any) -> dict[str, Any]:
 
 def player_row_values(player: Any) -> dict[str, Any]:
     """``players`` columns for a player just fetched from the API (see Database.store_player_row)."""
-    snap = PlayerSnap.from_coc(player)
-    return {
-        "name": snap.name,
-        "town_hall": snap.town_hall or None,
-        "exp_level": snap.exp_level,
-        "trophies": snap.trophies,
-        "best_trophies": snap.best_trophies,
-        "league": snap.league,
-        "war_stars": snap.war_stars,
-        "attack_wins": snap.attack_wins,
-        "defense_wins": snap.defense_wins,
-        "war_opted_in": None if snap.war_opted_in is None else int(snap.war_opted_in),
-        "clan_tag": snap.clan_tag,
-        "clan_role": snap.clan_role,
-        "heroes_total": snap.heroes_total,
-        "builder_hall": snap.builder_hall or None,
-        "builder_trophies": snap.builder_trophies,
-        "builder_league": snap.builder_league,
-    }
+    return PlayerSnap.from_coc(player).row_values()
 
 
 def takeover_error(tag: str, owner_id: int, *, verified: bool = False) -> ResolveError:

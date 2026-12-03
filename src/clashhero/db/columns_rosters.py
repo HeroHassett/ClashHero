@@ -14,4 +14,9 @@ COLUMNS = [
     ("roster_groups", "managers_only", "INTEGER NOT NULL DEFAULT 0"),
     # A roster manager chose this signup's group, so the player signing up again can't change it.
     ("roster_members", "placed_by_manager", "INTEGER NOT NULL DEFAULT 0"),
+    # How /roster suggest weighs its factors (repos/roster_weights.py); NULL = the category default.
+    ("rosters", "scoring_preset", "TEXT"),
+    ("rosters", "scoring_weights", "TEXT"),  # JSON {factor: percent}, adds up to 100
+    # A roster manager locked this signup: suggestions and Apply never move it.
+    ("roster_members", "locked", "INTEGER NOT NULL DEFAULT 0"),
 ]
