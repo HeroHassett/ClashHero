@@ -256,7 +256,7 @@ async def world(db, posts):
         await col._poll_war(CLAN, at)
         await bot.settle()
 
-    return NS(now=now, db=db, api=api, bot=bot, poll=poll, posts=posts)
+    return NS(now=now, db=db, api=api, bot=bot, col=col, poll=poll, posts=posts)
 
 
 def regular_war(end: datetime) -> War:
@@ -444,6 +444,35 @@ async def test_maintenance_while_finishing_leaves_the_war_for_later(world):
     world.api.maintenance = set()
     await world.poll(world.now + timedelta(minutes=2))
     assert (await world.db.fetchone("SELECT result FROM wars"))["result"] == "win"
+
+
+async def test_overdue_wars_of_clans_no_server_tracks_are_closed_quietly(world):
+    # A clan removed from every server is never polled again, so the API can't finish its wars.
+    gone = "#GONE"
+    stored = [
+        ("inWar", world.now - timedelta(days=24)),
+        ("preparation", world.now - timedelta(days=2)),
+        ("inWar", world.now + timedelta(hours=3)),  # still running: left alone
+    ]
+    for i, (state, end) in enumerate(stored):
+        await world.db.execute(
+            "INSERT INTO wars (clan_tag, preparation_start, opponent_tag, war_type, state, end_time, "
+            "clan_stars) VALUES (?, ?, ?, 'random', ?, ?, 5)",
+            (gone, (end - timedelta(hours=47)).isoformat(), f"#O{i}", state, end.isoformat()),
+        )
+    world.api.war = None
+    await world.col._poll_wars()
+    await world.bot.settle()
+
+    rows = await world.db.fetchall("SELECT * FROM wars WHERE clan_tag = ? ORDER BY id", (gone,))
+    assert [(r["state"], r["result"], r["clan_stars"]) for r in rows] == [
+        ("warEnded", None, 5),  # the result was never seen, so it stays unknown
+        ("warEnded", None, 5),
+        ("inWar", None, 5),
+    ]
+    # Nothing is announced or changed for a clan no server follows, and its wars cost no API calls.
+    assert [e for _, e in world.bot.events if e.clan_tag == gone] == []
+    assert world.posts == [] and world.api.calls["warlog"] == 0
 
 
 async def test_war_in_progress_is_not_touched(world):

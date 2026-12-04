@@ -1166,6 +1166,7 @@ class Collector:
         await run_workers(
             tags, lambda t: self._isolated(self._poll_war(t, now), "war", t), workers=self._workers
         )
+        await self._close_untracked_wars(tags, now)
         enabled = await cwl_bases.enabled_clan_tags(self.db)
         opted_in = [t for t in tags if t in enabled]
         await run_workers(
@@ -1175,6 +1176,17 @@ class Collector:
         )
         self._cycle_done("wars", now)
         self._finish_cycle("wars", started, errors, self.bot.config.war_poll_seconds, reads=len(tags))
+
+    async def _close_untracked_wars(self, tracked: list[str], now: datetime) -> None:
+        """End the overdue wars of clans no server tracks any more: they're never polled again, so
+        nothing else could finish them. Their result was never seen, so it stays unknown, and it's
+        done quietly (no events): nobody follows the clan, and its old wars are no news."""
+        marks = ", ".join("?" * len(tracked))
+        untracked = f" AND clan_tag NOT IN ({marks})" if tracked else ""
+        await self.db.execute(
+            f"UPDATE wars SET state = 'warEnded' WHERE state != 'warEnded' AND end_time <= ?{untracked}",
+            (_iso(now - WAR_OVERDUE_AFTER), *tracked),
+        )
 
     async def _poll_war(self, clan_tag: str, now: datetime) -> None:
         errors = self.api_errors
