@@ -133,7 +133,8 @@ def test_cjk_and_long_names():
     if not any(cards._has_glyph(f, "龍") for f in fonts):
         pytest.skip("no CJK font on this host")
     runs, _ = cards._fit_game("龍の騎士", 20, 14, cards._px(400))
-    assert "".join(s for s, _ in runs) == "龍の騎士" and runs[0][1] not in fonts[:2]
+    # Drawn with a CJK fallback, not the game font or Inter (the game font isn't on every host).
+    assert "".join(s for s, _ in runs) == "龍の騎士" and runs[0][1] in cards._fallback_fonts(20)
 
 
 def test_renders_without_the_game_font(monkeypatch, tmp_path):
@@ -419,7 +420,8 @@ def test_undrawable_symbols_keep_the_word_break():
         pytest.skip("this host has a font that draws the emoji")
     assert cards._spaced("KT🔥ISHRAK🔥(L)", 14) == "KT ISHRAK (L)"
     assert cards._spaced("🔥🔥", 14) == ""
-    assert cards._spaced("戦Eren  Yeager", 14) == "戦Eren Yeager"
+    cjk = any(cards._has_glyph(f, "戦") for f in fonts)  # without a CJK font, 戦 is a symbol too
+    assert cards._spaced("戦Eren  Yeager", 14) == ("戦Eren Yeager" if cjk else "Eren Yeager")
 
 
 async def test_past_day_shows_bod(db, monkeypatch):
