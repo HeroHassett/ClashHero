@@ -1,3 +1,9 @@
+import asyncio
+import sqlite3
+
+import pytest
+
+
 async def test_guild_clans_alias_and_channel(db):
     await db.add_guild_clan(1, "#AAA")
     await db.set_clan_alias(1, "#AAA", "main")
@@ -38,6 +44,126 @@ async def test_batch_rolls_back(db):
     except RuntimeError:
         pass
     assert await db.get_guild_clans(1) == []
+
+
+async def failing_batch(db, opened: asyncio.Event) -> None:
+    """A batch that writes, waits (as a poll waits on the database) and then fails."""
+    async with db.batch():
+        await db.add_guild_clan(1, "#FAILS")
+        opened.set()
+        await asyncio.sleep(0.05)
+        raise RuntimeError("bad data")
+
+
+async def test_a_failing_batch_doesnt_undo_another_tasks_batch(db):
+    opened = asyncio.Event()
+
+    async def other_batch():
+        await opened.wait()  # starts while the failing batch is open, and finishes first
+        async with db.batch():
+            await db.add_guild_clan(1, "#KEPT")
+            await db.set_clan_alias(1, "#KEPT", "kept")
+
+    results = await asyncio.gather(failing_batch(db, opened), other_batch(), return_exceptions=True)
+    assert isinstance(results[0], RuntimeError) and results[1] is None
+    assert await db.get_guild_clans(1) == ["#KEPT"]
+    assert await db.clan_by_alias(1, "kept") == "#KEPT"
+
+
+async def test_a_failing_batch_doesnt_undo_a_write_made_meanwhile(db):
+    opened = asyncio.Event()
+
+    async def command_write():  # e.g. a /caller claim while a war poll's batch is open
+        await opened.wait()
+        await db.set_guild_setting(1, "embed_color", 0x00FF00)
+
+    await asyncio.gather(failing_batch(db, opened), command_write(), return_exceptions=True)
+    assert (await db.get_guild_settings(1))["embed_color"] == 0x00FF00
+    assert await db.get_guild_clans(1) == []
+
+
+async def test_a_failed_write_leaves_nothing_for_the_next_transaction(db):
+    with pytest.raises(sqlite3.IntegrityError):  # the second row fails after the first went in
+        await db.executemany(
+            "INSERT INTO guild_clans (guild_id, clan_tag) VALUES (?, ?)", [(1, "#HALF"), (1, "#HALF")]
+        )
+    async with db.batch():
+        await db.add_guild_clan(2, "#NEXT")
+    assert await db.get_guild_clans(1) == []
+
+
+async def test_a_failed_commit_leaves_nothing_for_the_next_transaction(db, monkeypatch):
+    commit = db.conn.commit
+
+    async def disk_error():
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(db.conn, "commit", disk_error)
+    with pytest.raises(sqlite3.OperationalError):
+        async with db.batch():
+            await db.add_guild_clan(1, "#BATCH")
+    with pytest.raises(sqlite3.OperationalError):
+        await db.add_guild_clan(1, "#SINGLE")
+    monkeypatch.setattr(db.conn, "commit", commit)
+    await asyncio.wait_for(db.add_guild_clan(2, "#NEXT"), 1)  # the lock was let go
+    assert await db.get_guild_clans(1) == []
+
+
+async def test_cancelling_a_batch_rolls_it_back_and_lets_go_of_the_lock(db):
+    opened = asyncio.Event()
+
+    async def stuck_batch():
+        async with db.batch():
+            await db.add_guild_clan(1, "#CANCELLED")
+            opened.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(stuck_batch())
+    await opened.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait_for(db.add_guild_clan(2, "#NEXT"), 1)
+    assert await db.get_guild_clans(1) == [] and await db.get_guild_clans(2) == ["#NEXT"]
+
+
+async def test_reading_existing_settings_doesnt_wait_for_writes(db):
+    await db.set_guild_setting(1, "embed_color", 0x123456)
+    opened, release = asyncio.Event(), asyncio.Event()
+
+    async def long_batch():
+        async with db.batch():
+            await db.add_guild_clan(1, "#SLOW")
+            opened.set()
+            await release.wait()
+
+    task = asyncio.create_task(long_batch())
+    await opened.wait()
+    try:
+        settings = await asyncio.wait_for(db.get_guild_settings(1), 0.2)  # most commands read these
+    finally:
+        release.set()
+        await task
+    assert settings["embed_color"] == 0x123456
+    assert (await db.get_guild_settings(2))["embed_color"] is None  # a new server's row is still made
+    assert await db.fetchval("SELECT COUNT(*) FROM guild_settings WHERE guild_id = 2") == 1
+
+
+async def test_nested_batches_in_one_task_commit_or_roll_back_together(db):
+    async with db.batch():
+        await db.add_guild_clan(1, "#OUTER")
+        async with db.batch():
+            await db.add_guild_clan(1, "#INNER")
+        await db.set_clan_alias(1, "#INNER", "inner")
+    assert sorted(await db.get_guild_clans(1)) == ["#INNER", "#OUTER"]
+    with pytest.raises(RuntimeError):
+        async with db.batch():
+            await db.add_guild_clan(2, "#OUTER")
+            async with db.batch():
+                await db.add_guild_clan(2, "#INNER")
+                raise RuntimeError
+    assert await db.get_guild_clans(2) == []
+    assert db.rollbacks == 1
 
 
 async def test_live_messages(db):

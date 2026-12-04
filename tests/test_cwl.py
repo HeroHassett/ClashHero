@@ -265,8 +265,8 @@ async def add_cwl_season(db):
     for rnd in (1, 2):
         w = await db.execute(
             "INSERT INTO wars (clan_tag, opponent_tag, opponent_name, war_type, cwl_season, cwl_round, "
-            "state, team_size, attacks_per_member, preparation_start) "
-            "VALUES (?, ?, 'Opp', 'cwl', '2026-11', ?, 'warEnded', 1, 1, ?)",
+            "state, team_size, attacks_per_member, preparation_start, result) "
+            "VALUES (?, ?, 'Opp', 'cwl', '2026-11', ?, 'warEnded', 1, 1, ?, 'win')",
             (A, B, rnd, f"2026-11-0{rnd}T00:00:00+00:00"),
         )
         await db.execute(

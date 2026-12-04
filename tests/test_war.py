@@ -22,10 +22,11 @@ async def add_war(
     db, clan="#C", *, war_type="random", state="warEnded", days_ago=1, per=2, season=None, rnd=None, opp="Opp"
 ):
     prep = (NOW - timedelta(days=days_ago)).isoformat()
+    result = "win" if state == "warEnded" else None  # an ended war seen to the end has its result
     return await db.execute(
         "INSERT INTO wars (clan_tag, opponent_tag, opponent_name, war_type, cwl_season, cwl_round, "
-        "state, team_size, attacks_per_member, preparation_start) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (clan, "#O" + opp, opp, war_type, season, rnd, state, 2, per, prep),
+        "state, team_size, attacks_per_member, preparation_start, result) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (clan, "#O" + opp, opp, war_type, season, rnd, state, 2, per, prep, result),
     )
 
 
@@ -566,3 +567,69 @@ async def test_calls_show_the_clan_from_the_clan_row_for_old_wars(db, seeded):
     assert e.title == "War calls vs Opp"
     assert e.description == "**2.** TH16 Yan ★★☆ → **Alice** <@5>"  # Alice took 2★ on Yan
     assert e.footer.text == "1 of 2 bases claimed"
+
+
+async def test_history_for_last_season_leaves_out_this_season(db):
+    from clashhero.cogs.war import War
+    from clashhero.utils.seasons import game_season, previous_game_season
+
+    async def war_starting(prep: datetime, opp: str) -> int:
+        war_id = await db.execute(
+            "INSERT INTO wars (clan_tag, opponent_tag, opponent_name, war_type, state, team_size, "
+            "attacks_per_member, preparation_start, result) "
+            "VALUES ('#C', ?, ?, 'random', 'warEnded', 2, 2, ?, 'win')",
+            ("#O" + opp, opp, prep.isoformat()),
+        )
+        await add_member(db, war_id, "#A", "Alice", 16, 1)
+        await add_member(db, war_id, "#X", "Xeno", 16, 1, opp=True)
+        return war_id
+
+    last = await war_starting(previous_game_season().start + timedelta(days=3), "Last")
+    await add_attack(db, last, 1, "#A", "#X", 3, 100.0, 16, 16)
+    await add_attack(db, last, 2, "#A", "#X", 3, 100.0, 16, 16, fresh=False, new_stars=0)
+    this = await war_starting(game_season().start + timedelta(minutes=1), "This")
+    await add_attack(db, this, 1, "#A", "#X", 1, 40.0, 16, 16)  # and one attack missed
+    await add_attack(db, this, 2, "#X", "#A", 3, 100.0, 16, 16, opp=True)
+    await db.link_player("#A", 5)
+
+    cog, interaction, sent = interaction_for(db)
+    await War.history.callback(cog, interaction, None, None, NS(value="last_season"), None)
+    e = sent[0]["embed"]
+    assert e.description == "⚔️ **War history** · last season · **1** war"
+    offense, defense = e.fields[0].value, e.fields[1].value
+    assert offense.split("\n")[0] == "⚔️ **2** attacks" and "missed" not in offense
+    assert defense.split("\n")[0] == "🛡️ **0** times attacked"
+    assert "vs This" not in e.fields[3].value
+
+
+async def test_misses_only_count_in_wars_whose_attacks_were_all_seen(db):
+    """A war finished from the war log may lack its last attacks (the log counts more than were
+    stored) or its result: nobody's misses are counted there. Bob misses in every war."""
+    from clashhero.repos import roster_scoring, stats
+
+    async def ended_war(rnd, opp, *, result="win", clan_attacks=1):
+        war_id = await add_war(
+            db, war_type="cwl", season="2026-11", rnd=rnd, per=1, days_ago=4 - rnd, opp=opp
+        )
+        await db.execute(
+            "UPDATE wars SET result = ?, clan_attacks = ? WHERE id = ?", (result, clan_attacks, war_id)
+        )
+        await add_member(db, war_id, "#A", "Alice", 16, 1)
+        await add_member(db, war_id, "#B", "Bob", 15, 2)
+        await add_attack(db, war_id, 1, "#A", "#X", 3, 100.0, 16, 16)
+        return war_id
+
+    seen = await ended_war(1, "Seen")
+    unseen = await ended_war(2, "Unseen", clan_attacks=2)  # Bob's attack wasn't seen
+    await ended_war(3, "NoResult", result=None)  # its end was missed and the war log lacked it
+
+    assert await wr._missed_counts(db, clan_tags=["#C"]) == {"#A": 0, "#B": 1}
+    assert (await wr.player_war_history(db, ["#B"])).offense.missed == 1
+    assert dict(await wr.attack_leaderboard(db, ["#C"]))["#B"].missed == 1
+    assert {s.tag: s.missed for s in await wr.cwl_member_stats(db, "#C", "2026-11")} == {"#A": 0, "#B": 1}
+    assert [(m["player_tag"], m["used"]) for m in await wr.missed_attacks(db, seen)] == [("#B", 0)]
+    assert await wr.missed_attacks(db, unseen) == []
+    rows = await stats.missed_attacks(db, ["#C"], NOW - timedelta(days=30), NOW + timedelta(days=1))
+    assert [(r["player_tag"], r["opponent_name"]) for r in rows] == [("#B", "Seen")]
+    hist, _ = await roster_scoring.load_histories(db, ["#A", "#B"], now=NOW)
+    assert (hist["#B"].cwl_used, hist["#B"].cwl_available) == (0, 1)

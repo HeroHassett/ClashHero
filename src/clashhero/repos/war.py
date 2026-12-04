@@ -206,6 +206,15 @@ def remaining_attacks(
 # ------------------------------------------------------------------ war queries
 
 
+# Ended wars whose every attack the bot saw, for every count of missed attacks. A war it found
+# already over and finished from the war log may lack its last attacks (the log counts more of ours
+# than were stored) or its result: counting misses there would blame players who did attack.
+ALL_ATTACKS_SEEN = (
+    "(w.result IS NOT NULL AND COALESCE(w.clan_attacks, 0) <= "
+    "(SELECT COUNT(*) FROM war_attacks seen WHERE seen.war_id = w.id AND seen.is_opponent = 0))"
+)
+
+
 def _type_clause(war_type: str | None) -> tuple[str, list]:
     if not war_type or war_type == "all":
         return "", []
@@ -234,8 +243,11 @@ async def war_attacks(db: Database, war_id: int) -> list[dict]:
 
 
 async def missed_attacks(db: Database, war_id: int) -> list[dict]:
-    """Our members with unused attacks in a war: dicts with player_tag, name, used, allowed."""
-    war = await db.fetchone("SELECT attacks_per_member FROM wars WHERE id = ?", (war_id,))
+    """Our members with unused attacks in a war: dicts with player_tag, name, used, allowed. None
+    when the bot didn't see all of the war's attacks."""
+    war = await db.fetchone(
+        f"SELECT attacks_per_member FROM wars w WHERE w.id = ? AND {ALL_ATTACKS_SEEN}", (war_id,)
+    )
     if war is None:
         return []
     allowed = war["attacks_per_member"] or 2
@@ -307,7 +319,7 @@ async def _missed_counts(
         "(SELECT COUNT(*) FROM war_attacks a WHERE a.war_id = w.id "
         " AND a.attacker_tag = m.player_tag) AS used "
         "FROM war_members m JOIN wars w ON w.id = m.war_id "
-        "WHERE m.is_opponent = 0 AND w.state = 'warEnded'"
+        f"WHERE m.is_opponent = 0 AND w.state = 'warEnded' AND {ALL_ATTACKS_SEEN}"
     )
     params: list[Any] = []
     for col, values in (("w.clan_tag", clan_tags), ("m.player_tag", player_tags)):
@@ -443,16 +455,17 @@ async def player_war_history(
     player_tags: Sequence[str],
     *,
     since: datetime | None = None,
+    until: datetime | None = None,
     war_type: str | None = None,
     recent_limit: int = 10,
 ) -> PlayerWarHistory:
     attacks = await _attack_rows(
-        db, attacker_tags=player_tags, opponent=False, since=since, war_type=war_type
+        db, attacker_tags=player_tags, opponent=False, since=since, until=until, war_type=war_type
     )
     defenses = await _attack_rows(
-        db, defender_tags=player_tags, opponent=True, since=since, war_type=war_type
+        db, defender_tags=player_tags, opponent=True, since=since, until=until, war_type=war_type
     )
-    missed = await _missed_counts(db, player_tags=player_tags, since=since, war_type=war_type)
+    missed = await _missed_counts(db, player_tags=player_tags, since=since, until=until, war_type=war_type)
     sql = (
         "SELECT COUNT(DISTINCT m.war_id) FROM war_members m JOIN wars w ON w.id = m.war_id "
         f"WHERE m.is_opponent = 0 AND m.player_tag IN ({','.join('?' * len(player_tags))})"
@@ -461,6 +474,9 @@ async def player_war_history(
     if since:
         sql += " AND w.preparation_start >= ?"
         params.append(since.isoformat())
+    if until:
+        sql += " AND w.preparation_start < ?"
+        params.append(until.isoformat())
     clause, extra = _type_clause(war_type)
     wars = await db.fetchval(sql + clause, params + extra, 0) if player_tags else 0
     return PlayerWarHistory(
@@ -506,6 +522,13 @@ class CWLMemberStats:
 async def cwl_member_stats(db: Database, clan_tag: str, season: str) -> list[CWLMemberStats]:
     """Season stats per member across the clan's CWL wars, by stars then destruction."""
     wars = [w for w in await cwl_wars(db, clan_tag, season) if w["state"] != "preparation"]
+    all_seen = {
+        r["id"]
+        for r in await db.fetchall(
+            f"SELECT w.id FROM wars w WHERE w.clan_tag = ? AND w.cwl_season = ? AND {ALL_ATTACKS_SEEN}",
+            (clan_tag, season),
+        )
+    }
     stats: dict[str, CWLMemberStats] = {}
     for w in wars:
         members = await war_members(db, w["id"], opponent=False)
@@ -521,7 +544,7 @@ async def cwl_member_stats(db: Database, clan_tag: str, season: str) -> list[CWL
                 s.new_stars += a["new_stars"]
                 s.destruction += a["destruction"]
                 s.triples += a["stars"] == 3
-            if w["state"] == "warEnded" and not made:
+            if w["state"] == "warEnded" and w["id"] in all_seen and not made:
                 s.missed += 1
             for a in attacks:
                 if a["is_opponent"] and a["defender_tag"] == m["player_tag"]:

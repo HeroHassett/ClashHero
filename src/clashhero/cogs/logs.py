@@ -697,6 +697,9 @@ class Logs(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_war_attack(self, e: ev.WarAttackMade) -> None:
+        # Attacks only found once the war was over (the bot missed its end) are news while its end is.
+        if e.war.get("state") == "warEnded" and not E.state_is_news(e.war, "warEnded", datetime.now(UTC)):
+            return
         log_type = "cwl_attacks" if e.war.get("war_type") == "cwl" else "war_attacks"
         if not await self.db.clan_log_targets(e.clan_tag, log_type):
             return
@@ -708,15 +711,26 @@ class Logs(BaseCog):
     async def on_clash_war_state(self, e: ev.WarStateChanged) -> None:
         now = datetime.now(UTC)
         war = await self._war_with_clan(e.clan_tag, e.war)
-        # A preparation or battle day the bot only noticed late (it was down) isn't news any more.
-        if E.state_is_news(war, e.new_state, now):
-            await send_clan_log(
-                self.bot, e.clan_tag, "war_state", E.war_state_embed(war, e.new_state, at=now)
-            )
+        # A preparation or battle day the bot only noticed late (it was down) isn't news any more, nor
+        # an end found hours late or with no known result: then neither result nor missed attacks post.
+        if not E.state_is_news(war, e.new_state, now):
+            return
+        await send_clan_log(self.bot, e.clan_tag, "war_state", E.war_state_embed(war, e.new_state, at=now))
         if e.new_state != "warEnded" or e.old_state is None:
             return
-        members = await self.db.fetchall("SELECT * FROM war_members WHERE war_id = ?", (e.war["id"],))
-        attacks = await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (e.war["id"],))
+        # As dicts: the missed-attacks post reads optional columns with .get, which rows don't have.
+        members = [
+            dict(r)
+            for r in await self.db.fetchall("SELECT * FROM war_members WHERE war_id = ?", (e.war["id"],))
+        ]
+        attacks = [
+            dict(r)
+            for r in await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (e.war["id"],))
+        ]
+        # The bot missed the end and the war log counts attacks it never saw: a post would name
+        # players whose last attacks weren't seen.
+        if sum(not a["is_opponent"] for a in attacks) < (e.war.get("clan_attacks") or 0):
+            return
         per = e.war.get("attacks_per_member") or (1 if e.war.get("war_type") == "cwl" else 2)
         missed = E.missed_attacks(members, attacks, per)
         log_type = "cwl_missed" if e.war.get("war_type") == "cwl" else "war_missed"

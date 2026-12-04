@@ -319,6 +319,14 @@ class Autoroles(BaseCog):
         rows = await repo.guilds_with_war_role(self.db, event.clan_tag)
         if not rows:
             return
+        # Only the clan's latest war decides: an earlier war's end found late (the bot missed it) must
+        # not take the role from the lineup of the war on now.
+        latest = await self.db.fetchval(
+            "SELECT id FROM wars WHERE clan_tag = ? ORDER BY preparation_start DESC LIMIT 1",
+            (event.clan_tag,),
+        )
+        if latest is not None and latest != event.war["id"]:
+            return
         in_war = event.new_state in ("preparation", "inWar")
         lineup_users: set[int] = set()
         if in_war:

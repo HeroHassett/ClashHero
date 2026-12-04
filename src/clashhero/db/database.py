@@ -7,16 +7,18 @@ as plain async functions taking a :class:`Database`; feature tables go in
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import aiosqlite
 
 Row = aiosqlite.Row
+T = TypeVar("T")
 
 # Data fixes that must run exactly once per database, in order. ``PRAGMA user_version`` counts how
 # many have run; a fresh database runs them on empty tables. Append, never edit or reorder.
@@ -31,7 +33,8 @@ class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = path if str(path) == ":memory:" else Path(path)
         self._conn: aiosqlite.Connection | None = None
-        self._batch_depth = 0
+        self._write_lock = asyncio.Lock()  # held by the open transaction, or a write committing at once
+        self._batch_owner: asyncio.Task | None = None  # the task whose batch() holds the lock
         self.rollbacks = 0  # transactions rolled back so far
 
     # ------------------------------------------------------------------ lifecycle
@@ -103,41 +106,60 @@ class Database:
 
     # ------------------------------------------------------------------ generic helpers
 
+    def _in_own_batch(self) -> bool:
+        return self._batch_owner is not None and self._batch_owner is asyncio.current_task()
+
     @asynccontextmanager
     async def batch(self) -> AsyncIterator[None]:
-        """Group many writes into one commit (rolls back on error)."""
-        self._batch_depth += 1
-        try:
+        """Group many writes into one commit (rolls back on error).
+
+        All tasks share one connection, so one transaction is open at a time: the task whose
+        outermost batch holds the lock owns it. Other tasks' writes wait for it, so a batch that
+        rolls back undoes only its own writes. A batch inside the owner's batch just joins it.
+        """
+        if self._in_own_batch():
             yield
-        except BaseException:
-            self._batch_depth -= 1
-            if self._batch_depth == 0:
+            return
+        async with self._write_lock:
+            self._batch_owner = asyncio.current_task()
+            try:
+                yield
+                await self.conn.commit()
+            except BaseException:  # the body failed, or the commit: either way none of it stays open
                 await self.conn.rollback()
                 self.rollbacks += 1  # lets caches of what was written notice the loss
-            raise
-        else:
-            self._batch_depth -= 1
-            if self._batch_depth == 0:
-                await self.conn.commit()
+                raise
+            finally:
+                self._batch_owner = None
 
-    async def _maybe_commit(self) -> None:
-        if self._batch_depth == 0:
-            await self.conn.commit()
+    async def _write(self, run: Callable[[], Awaitable[T]]) -> T:
+        """Run a write: as part of this task's own batch, or committed at once, never inside
+        another task's open transaction (its rollback would undo this write too)."""
+        if self._in_own_batch():
+            return await run()
+        async with self._write_lock:
+            try:
+                result = await run()
+                await self.conn.commit()
+            except BaseException:
+                await self.conn.rollback()  # nothing it did half-way is left for the next transaction
+                raise
+            return result
 
     async def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
         """Run a write statement. Returns lastrowid. Commits unless inside ``batch()``."""
-        cur = await self.conn.execute(sql, tuple(params))
-        await self._maybe_commit()
+        args = tuple(params)
+        cur = await self._write(lambda: self.conn.execute(sql, args))
         return cur.lastrowid or 0
 
     async def execute_rowcount(self, sql: str, params: Iterable[Any] = ()) -> int:
-        cur = await self.conn.execute(sql, tuple(params))
-        await self._maybe_commit()
+        args = tuple(params)
+        cur = await self._write(lambda: self.conn.execute(sql, args))
         return cur.rowcount
 
     async def executemany(self, sql: str, rows: Iterable[Iterable[Any]]) -> None:
-        await self.conn.executemany(sql, [tuple(r) for r in rows])
-        await self._maybe_commit()
+        args = [tuple(r) for r in rows]
+        await self._write(lambda: self.conn.executemany(sql, args))
 
     async def fetchone(self, sql: str, params: Iterable[Any] = ()) -> Row | None:
         async with self.conn.execute(sql, tuple(params)) as cur:
@@ -154,8 +176,12 @@ class Database:
     # ------------------------------------------------------------------ guild settings
 
     async def get_guild_settings(self, guild_id: int) -> Row:
-        await self.execute("INSERT OR IGNORE INTO guild_settings (guild_id) VALUES (?)", (guild_id,))
+        # Read first: most commands read these before replying, and a write would queue them
+        # behind whatever transaction is open. Only a server's first read creates its row.
         row = await self.fetchone("SELECT * FROM guild_settings WHERE guild_id = ?", (guild_id,))
+        if row is None:
+            await self.execute("INSERT OR IGNORE INTO guild_settings (guild_id) VALUES (?)", (guild_id,))
+            row = await self.fetchone("SELECT * FROM guild_settings WHERE guild_id = ?", (guild_id,))
         assert row is not None
         return row
 
