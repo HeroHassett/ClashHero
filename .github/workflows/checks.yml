@@ -1,0 +1,66 @@
+name: Checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Tests and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
+      UV_PYTHON_DOWNLOADS: never
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The same fonts as the Docker image, so the image card tests draw names in any script the
+      # way the live bot does.
+      - name: Install fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core libfribidi0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # Dependencies come from uv.lock, as in the Docker image, so the checks use the same
+      # package versions as the bot and the ruff version the lockfile pins. uv's download cache
+      # is kept between runs and refreshed when uv.lock changes.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.11.16"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        id: install
+        run: |
+          uv sync --frozen
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      # The three checks run even when an earlier one fails, so one run reports all of them.
+      - name: Tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: env PYTHONPATH=src python -m pytest -q -p no:cacheprovider
+
+      - name: Ruff lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: ruff check src tests
+
+      - name: Ruff format
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: ruff format --check src tests
