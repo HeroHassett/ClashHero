@@ -66,8 +66,16 @@ class Seeder:
         apm = 1 if type_ == "cwl" else 2
         return await self.db.execute(
             "INSERT INTO wars (clan_tag, war_type, cwl_season, state, preparation_start, "
-            "attacks_per_member) VALUES (?, ?, ?, ?, ?, ?)",
-            (clan, type_, season, state, f"{prep}T00:00:00+00:00", apm),
+            "attacks_per_member, result) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                clan,
+                type_,
+                season,
+                state,
+                f"{prep}T00:00:00+00:00",
+                apm,
+                "win" if state == "warEnded" else None,
+            ),
         )
 
     async def member(self, war_id, tag, th=16, opponent=0):

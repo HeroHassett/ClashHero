@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from clashhero.db.database import Database, Row
+from clashhero.repos.war import ALL_ATTACKS_SEEN
 
 
 def _in(values: Sequence[str]) -> str:
@@ -152,13 +153,14 @@ async def current_wars(db: Database, clan_tags: Sequence[str]) -> list[Row]:
 
 
 async def war_results(db: Database, clan_tags: Sequence[str], start: datetime, end: datetime) -> list[Row]:
-    """Win/lose/tie counts per clan for wars that started in the window."""
+    """Win/lose/tie counts per clan for wars that started in the window. Wars with no known result
+    (the bot missed the end and the war log didn't have it) aren't counted."""
     return await db.fetchall(
         f"SELECT w.clan_tag, c.name AS clan_name, "
         f"SUM(w.result = 'win') AS wins, SUM(w.result = 'lose') AS losses, "
         f"SUM(w.result = 'tie') AS ties, COUNT(*) AS total "
         f"FROM wars w LEFT JOIN clans c ON c.clan_tag = w.clan_tag "
-        f"WHERE w.state = 'warEnded' AND w.clan_tag IN ({_in(clan_tags)}) "
+        f"WHERE w.state = 'warEnded' AND w.result IS NOT NULL AND w.clan_tag IN ({_in(clan_tags)}) "
         f"AND w.preparation_start >= ? AND w.preparation_start < ? "
         f"GROUP BY w.clan_tag ORDER BY wins DESC",
         (*clan_tags, _iso(start), _iso(end)),
@@ -173,7 +175,7 @@ async def missed_attacks(db: Database, clan_tags: Sequence[str], start: datetime
         f"w.attacks_per_member - COUNT(a.attack_order) AS missed "
         f"FROM wars w JOIN war_members wm ON wm.war_id = w.id AND wm.is_opponent = 0 "
         f"LEFT JOIN war_attacks a ON a.war_id = w.id AND a.attacker_tag = wm.player_tag "
-        f"WHERE w.state = 'warEnded' AND w.clan_tag IN ({_in(clan_tags)}) "
+        f"WHERE w.state = 'warEnded' AND {ALL_ATTACKS_SEEN} AND w.clan_tag IN ({_in(clan_tags)}) "
         f"AND w.preparation_start >= ? AND w.preparation_start < ? "
         f"GROUP BY w.id, wm.player_tag HAVING missed > 0 ORDER BY w.end_time DESC",
         (*clan_tags, _iso(start), _iso(end)),

@@ -118,6 +118,58 @@ async def test_storage(db):
     assert (await repo.get_settings(db, 1))["removal_delay_hours"] == 5
 
 
+class WarRole:
+    def __init__(self):
+        self.members = []
+
+    def __ge__(self, other):  # below the bot's top role
+        return False
+
+
+class Member:
+    def __init__(self, user_id, role):
+        self.id, self.roles, self.changes = user_id, [role], []
+        role.members.append(self)
+
+    async def add_roles(self, role, reason=None):
+        self.changes.append("add")
+
+    async def remove_roles(self, role, reason=None):
+        self.changes.append("remove")
+
+
+async def test_war_role_follows_only_the_latest_war(db):
+    from types import SimpleNamespace as NS
+
+    from clashhero.cogs.autoroles import Autoroles
+    from clashhero.events import WarStateChanged
+
+    async def war(prep, state):
+        war_id = await db.execute(
+            "INSERT INTO wars (clan_tag, preparation_start, war_type, state) VALUES ('#C', ?, 'random', ?)",
+            (prep, state),
+        )
+        await db.execute(
+            "INSERT INTO war_members (war_id, player_tag, name, is_opponent) VALUES (?, '#A', 'Alice', 0)",
+            (war_id,),
+        )
+        return dict(await db.fetchone("SELECT * FROM wars WHERE id = ?", (war_id,)))
+
+    await repo.set_mapping(db, 1, "war", "#C", "war", 99)
+    await db.link_player("#A", 10)
+    role = WarRole()
+    alice = Member(10, role)
+    guild = NS(get_role=lambda rid: role, get_member=lambda uid: alice, me=NS(top_role=None))
+    cog = Autoroles(NS(db=db, get_guild=lambda gid: guild))
+    old = await war("2026-11-28T10:00:00+00:00", "warEnded")
+    current = await war("2026-12-03T10:00:00+00:00", "inWar")
+    # The earlier war's end, found late (the bot missed it), after the current war began.
+    await cog.on_clash_war_state(WarStateChanged("#C", old, "inWar", "warEnded"))
+    assert alice.changes == []  # Alice is in the current war's lineup: she keeps the role
+    await cog.on_clash_war_state(WarStateChanged("#C", {**current, "state": "warEnded"}, "inWar", "warEnded"))
+    assert alice.changes == ["remove"]
+
+
 async def test_pending_removals(db):
     await repo.schedule_removal(db, 1, 10, 5, "2026-01-02T00:00:00")
     assert await repo.due_removals(db, 1, 10, "2026-01-01T00:00:00") == set()

@@ -153,8 +153,15 @@ def test_only_fresh_war_days_are_announced():
     assert E.state_is_news(war, "inWar", started + timedelta(minutes=5))
     assert not E.state_is_news(war, "inWar", started + timedelta(hours=22))  # noticed after a restart
     assert not E.state_is_news(war, "preparation", started + timedelta(hours=2))
-    assert E.state_is_news(war, "warEnded", started + timedelta(days=3))  # a result is always news
     assert E.state_is_news({**CWL_WAR, "start_time": None}, "inWar", started)
+
+
+def test_war_ends_are_news_for_six_hours_if_the_result_is_known():
+    ended = datetime(2026, 11, 10, 8, 0, tzinfo=UTC)
+    war = {**CWL_WAR, "end_time": ended.isoformat()}
+    assert E.state_is_news(war, "warEnded", ended + timedelta(hours=5, minutes=59))
+    assert not E.state_is_news(war, "warEnded", ended + timedelta(days=2))  # found ended long after
+    assert not E.state_is_news({**war, "result": None}, "warEnded", ended)  # its end was missed
 
 
 def test_lineup_post():
@@ -674,6 +681,59 @@ async def test_upgrades_and_boosts_are_batched_per_clan(cog, sent):
     sent.clear()
     await cog.flush_now()
     assert sent == []
+
+
+async def stored_war(db, *, ended_ago: timedelta, war_type: str = "random") -> dict:
+    """A war in the database the way the collector stores it: Alice used both attacks, Bob one,
+    Cara none; the opponent attacked once."""
+    end = datetime.now(UTC) - ended_ago
+    war_id = await db.execute(
+        "INSERT INTO wars (clan_tag, preparation_start, opponent_tag, opponent_name, war_type, state, "
+        "team_size, attacks_per_member, start_time, end_time, clan_stars, opponent_stars, "
+        "clan_destruction, opponent_destruction, result) "
+        "VALUES ('#C', ?, '#O', 'Opp', ?, 'warEnded', 3, 2, ?, ?, 7, 3, 80.0, 40.0, 'win')",
+        (
+            (end - timedelta(hours=47)).isoformat(),
+            war_type,
+            (end - timedelta(hours=24)).isoformat(),
+            end.isoformat(),
+        ),
+    )
+    await db.executemany(
+        "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (war_id, "#A", "Alice", 16, 1, 0),
+            (war_id, "#B", "Bob", 15, 2, 0),
+            (war_id, "#K", "Cara", 14, 3, 0),
+            (war_id, "#X", "Xeno", 16, 1, 1),
+        ],
+    )
+    await db.executemany(
+        "INSERT INTO war_attacks (war_id, attack_order, attacker_tag, defender_tag, stars, destruction, "
+        "is_fresh, new_stars, is_opponent, seen_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'x')",
+        [
+            (war_id, 1, "#A", "#X", 2, 80.0, 2, 0),
+            (war_id, 2, "#A", "#X", 3, 100.0, 1, 0),
+            (war_id, 3, "#B", "#X", 1, 50.0, 0, 0),
+            (war_id, 4, "#X", "#A", 3, 100.0, 3, 1),
+        ],
+    )
+    return dict(await db.fetchone("SELECT * FROM wars WHERE id = ?", (war_id,)))
+
+
+async def test_missed_attacks_post_from_stored_rows(cog, sent, db):
+    # The listener reads the members and attacks from the database: rows, not dicts.
+    war = await stored_war(db, ended_ago=timedelta(minutes=2))
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
+    posts = {c[2]: c[3] for c in sent}
+    assert set(posts) == {"war_state", "war_missed"}
+    missed = posts["war_missed"]
+    assert missed.title == "Missed attacks"
+    fields = {f.name: f.value for f in missed.fields}
+    assert list(fields) == ["▼ 2 attacks missed", "▼ 1 attack missed"]
+    assert "Cara" in fields["▼ 2 attacks missed"] and "Bob" in fields["▼ 1 attack missed"]
+    assert "Alice" not in "".join(fields.values())
 
 
 async def test_clan_settings_log(cog, sent, db):

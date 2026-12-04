@@ -105,6 +105,17 @@ async def test_stats_wars(db):
     assert [(r["attacker_name"], r["defender_name"]) for r in attacks] == [("Ann", "Xeno")]
 
 
+async def test_war_results_leave_out_wars_with_no_known_result(db):
+    await seed_wars(db)
+    await db.execute(  # its end was missed and the war log didn't have it
+        "INSERT INTO wars (id, clan_tag, opponent_name, war_type, state, preparation_start, result) "
+        "VALUES (3, '#C', 'Opp3', 'random', 'warEnded', '2026-11-08T00:00:00+00:00', NULL)"
+    )
+    start, end = datetime(2026, 11, 2, 5, tzinfo=UTC), datetime(2026, 11, 30, 5, tzinfo=UTC)
+    [row] = await stats.war_results(db, ["#C"], start, end)
+    assert (row["wins"], row["losses"], row["ties"], row["total"]) == (1, 0, 0, 1)
+
+
 async def test_stats_season_and_activity(db):
     await db.executemany(
         "INSERT INTO players (player_tag, name, town_hall, trophies, clan_tag, last_seen, updated_at) "

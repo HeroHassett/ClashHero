@@ -32,6 +32,7 @@ from discord.ext import tasks
 
 from clashhero import events as ev
 from clashhero.repos import cwl_bases, cwl_stars, ranks
+from clashhero.repos.war import war_result
 from clashhero.services.battlelog import (
     PENDING_TIMEOUT,
     Battle,
@@ -91,6 +92,15 @@ LEGEND_RANK_STOP_BEFORE_RESET = timedelta(seconds=30)  # never read post-reset t
 # Share of each player cycle spent on due and quiet reads; followed and Legend I players are always
 # read in full first.
 QUIET_BUDGET_SHARE = 0.75
+# A war still stored as running this long after its end time had its end missed (the clan searched
+# again within a poll, or the bot was down): it's finished from the API on the next war poll.
+WAR_OVERDUE_AFTER = timedelta(minutes=1)
+# The war log (cached by the API and by coc.py) can list a war a while after it ends: until then a
+# war missing from it is looked for again each cycle, and only then ended with no result.
+WAR_LOG_GRACE = timedelta(minutes=60)
+# A war log entry's end time may differ a little from the war's own: the closest within this matches.
+WAR_LOG_END_SLACK = timedelta(minutes=10)
+WAR_LOG_LIMIT = 50  # the latest wars: enough for any war still waiting to be finished
 
 PlayerSource = Callable[[], Awaitable[Iterable[str]]]
 
@@ -146,6 +156,20 @@ def _sides(war: Any, clan_tag: str) -> tuple[Any, Any]:
     if getattr(war.clan, "tag", None) == clan_tag:
         return war.clan, war.opponent
     return war.opponent, war.clan
+
+
+def _log_entry_for(war_log: Iterable[Any], row: Any) -> Any:
+    """The war log entry of this stored war: the same opponent, and the end time closest to the
+    war's, within WAR_LOG_END_SLACK. CWL entries (a season's totals) have no opponent."""
+    end = datetime.fromisoformat(row["end_time"])
+    best, best_gap = None, WAR_LOG_END_SLACK
+    for entry in war_log:
+        opponent, at = getattr(entry, "opponent", None), _ts(getattr(entry, "end_time", None))
+        if opponent is None or opponent.tag != row["opponent_tag"] or at is None:
+            continue
+        if abs(at - end) <= best_gap:
+            best, best_gap = entry, abs(at - end)
+    return best
 
 
 def games_gain_is_this_event(seen: datetime | None, games: Window) -> bool:
@@ -1153,15 +1177,24 @@ class Collector:
         self._finish_cycle("wars", started, errors, self.bot.config.war_poll_seconds, reads=len(tags))
 
     async def _poll_war(self, clan_tag: str, now: datetime) -> None:
+        errors = self.api_errors
         war = await self._guarded(self.coc.get_current_war(clan_tag))
-        if war is None or getattr(war, "state", None) in (None, "notInWar"):
-            return
-        group = None
-        if getattr(war, "is_cwl", False):
-            group = await self._check_cwl_lineup(clan_tag)
+        current = None
+        if war is not None and getattr(war, "state", None) not in (None, "notInWar"):
+            group = None
+            if getattr(war, "is_cwl", False):
+                group = await self._check_cwl_lineup(clan_tag)
+            current = await self._store_war(clan_tag, war, now, group)
+        elif war is None and (self.api_errors != errors or self.in_maintenance):
+            return  # no answer from the API: overdue wars wait for the next cycle too
+        await self._finish_overdue_wars(clan_tag, now, current)
+
+    async def _store_war(self, clan_tag: str, war: Any, now: datetime, group: Any = None) -> int | None:
+        """Store a war as the API shows it, then dispatch its new attacks and state change. Returns
+        its row id (None when the war has no preparation start)."""
         prep = _ts(war.preparation_start_time)
         if prep is None:
-            return
+            return None
         async with self.db.batch():
             war_row, old_state, is_new = await self._upsert_war(clan_tag, war, prep, group)
             await self._store_war_members(war_row["id"], war, clan_tag)
@@ -1172,19 +1205,78 @@ class Collector:
         if old_state != war_row["state"]:
             self.dispatch(ev.WarStateChanged(clan_tag, war_row, old_state, war_row["state"]))
         self.dispatch(ev.WarUpdated(clan_tag, war_row))
+        return war_row["id"]
+
+    async def _finish_overdue_wars(self, clan_tag: str, now: datetime, current: int | None) -> None:
+        """Finish the clan's wars still stored as running well after their end time, other than
+        ``current`` (the war just polled). A CWL round is fetched again by its war tag: coc.py's
+        current war moves on to the next round the moment one ends. Other wars, and rounds that
+        can't be fetched, take their final score from the war log (read at most once a cycle),
+        friendly wars excepted: they never reach it. A war that can't be settled now (an API error,
+        or the war log doesn't list it yet) is tried again next cycle; only overdue wars cost these
+        extra calls."""
+        rows = await self.db.fetchall(
+            "SELECT * FROM wars WHERE clan_tag = ? AND state != 'warEnded' AND end_time <= ?",
+            (clan_tag, _iso(now - WAR_OVERDUE_AFTER)),
+        )
+        war_log = None  # read once, for every war that needs it
+        for row in rows:
+            if row["id"] == current:
+                continue
+            if row["war_type"] == "cwl" and row["war_tag"]:
+                errors = self.api_errors
+                war = await self._guarded(self.coc.get_league_war(row["war_tag"]))
+                if war is None and (self.api_errors != errors or self.in_maintenance):
+                    continue
+                # A different war under that tag would be stored as a new one, leaving this one overdue.
+                if war is not None and _iso(_ts(war.preparation_start_time)) == row["preparation_start"]:
+                    await self._store_war(clan_tag, war, now)
+                    continue
+            if row["war_type"] == "friendly":
+                await self._close_war(row, None)
+                continue
+            if war_log is None:
+                errors = self.api_errors
+                war_log = await self._guarded(self.coc.get_war_log(clan_tag, limit=WAR_LOG_LIMIT))
+                if war_log is None and (self.api_errors != errors or self.in_maintenance):
+                    return
+                war_log = list(war_log or [])  # None without an error: a private war log
+            entry = _log_entry_for(war_log, row)
+            if entry is None and now - datetime.fromisoformat(row["end_time"]) < WAR_LOG_GRACE:
+                continue
+            await self._close_war(row, entry)
+
+    async def _close_war(self, row: Any, entry: Any) -> None:
+        """Mark a war whose end the bot missed as ended, with the final score from its war log
+        ``entry``. Without one the stored score stays and the result is unknown: it's never guessed
+        from a war the bot didn't see finish."""
+        values: dict[str, Any] = {"state": "warEnded", "result": None}
+        if entry is not None:
+            ours, theirs = entry.clan, entry.opponent
+            values |= dict(
+                clan_stars=ours.stars,
+                clan_destruction=ours.destruction,
+                clan_attacks=ours.attacks_used or row["clan_attacks"],
+                opponent_stars=theirs.stars,
+                opponent_destruction=theirs.destruction,
+                result=getattr(entry.result, "value", None)
+                or war_result(ours.stars, theirs.stars, ours.destruction, theirs.destruction),
+            )
+        sets = ", ".join(f"{k} = ?" for k in values)
+        await self.db.execute(f"UPDATE wars SET {sets} WHERE id = ?", (*values.values(), row["id"]))
+        war_row = dict(await self.db.fetchone("SELECT * FROM wars WHERE id = ?", (row["id"],)))
+        self.dispatch(ev.WarStateChanged(row["clan_tag"], war_row, row["state"], "warEnded"))
+        self.dispatch(ev.WarUpdated(row["clan_tag"], war_row))
 
     async def _upsert_war(self, clan_tag: str, war: Any, prep: datetime, group: Any = None):
         clan, opp = _sides(war, clan_tag)
         state = str(getattr(war.state, "value", war.state))
         war_type = "cwl" if war.is_cwl else str(getattr(war.type, "value", war.type) or "random")
-        result = None
-        if state == "warEnded":
-            if clan.stars != opp.stars:
-                result = "win" if clan.stars > opp.stars else "lose"
-            elif clan.destruction != opp.destruction:
-                result = "win" if clan.destruction > opp.destruction else "lose"
-            else:
-                result = "tie"
+        result = (
+            war_result(clan.stars, opp.stars, clan.destruction, opp.destruction)
+            if state == "warEnded"
+            else None
+        )
         existing = await self.db.fetchone(
             "SELECT * FROM wars WHERE clan_tag = ? AND preparation_start = ?",
             (clan_tag, _iso(prep)),
@@ -1195,6 +1287,8 @@ class Collector:
             for i, rnd in enumerate(getattr(group, "rounds", None) or []):
                 if war.war_tag in rnd:
                     cwl_round = i + 1
+        if cwl_round is None and existing is not None:
+            cwl_round = existing["cwl_round"]  # a round fetched again by its war tag comes without its group
         values = dict(
             clan_name=getattr(clan, "name", None),
             clan_badge_url=_badge_url(clan),

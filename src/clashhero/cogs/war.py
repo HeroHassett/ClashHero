@@ -149,9 +149,9 @@ class War(BaseCog):
         war_type: app_commands.Choice[str] | None = None,
     ) -> None:
         tags = await resolve_player_tags(interaction, player, user)
-        since, _, label = period_bounds(period.value if period else "90d")
+        since, until, label = period_bounds(period.value if period else "90d")
         h = await war_repo.player_war_history(
-            self.db, tags, since=since, war_type=war_type.value if war_type else None
+            self.db, tags, since=since, until=until, war_type=war_type.value if war_type else None
         )
         names = await war_repo.player_names(self.db, tags)
         name = (

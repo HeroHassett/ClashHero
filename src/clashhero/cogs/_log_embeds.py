@@ -916,17 +916,23 @@ def war_state_embed(war: Mapping[str, Any], new_state: str, *, at: datetime | No
 # How long after a war changes state its announcement still counts as news. A change the bot only
 # notices later (it was down) isn't announced as if it had just happened.
 STATE_NEWS_WINDOW = timedelta(minutes=30)
+# A war's end stays news longer: its result, missed attacks and any attacks only found once it was
+# over. A war found ended long ago (the bot was down, or missed the end) is updated without posts.
+RESULT_NEWS_WINDOW = timedelta(hours=6)
 
 
 def state_is_news(war: Mapping[str, Any], new_state: str, now: datetime) -> bool:
-    """Whether a preparation or battle day start is recent enough to announce; results always are."""
-    key = {"preparation": "preparation_start", "inWar": "start_time"}.get(new_state)
+    """Whether a preparation or battle day start is recent enough to announce, or a war's end. An
+    end whose result isn't known (the bot missed it and the war log doesn't have it) isn't."""
+    if new_state == "warEnded" and not war.get("result"):
+        return False
+    key = {"preparation": "preparation_start", "inWar": "start_time", "warEnded": "end_time"}.get(new_state)
     if key is None or not war.get(key):
         return True
-    started = datetime.fromisoformat(war[key])
-    if started.tzinfo is None:
-        started = started.replace(tzinfo=UTC)
-    return now - started <= STATE_NEWS_WINDOW
+    at = datetime.fromisoformat(war[key])
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    return now - at <= (RESULT_NEWS_WINDOW if new_state == "warEnded" else STATE_NEWS_WINDOW)
 
 
 def missed_attacks(

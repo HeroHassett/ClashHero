@@ -254,6 +254,58 @@ async def test_cwl_round_from_league_group(setup):
     assert (row["war_type"], row["cwl_round"], row["cwl_season"]) == ("cwl", 2, "2026-11")
 
 
+def attack(order, stars, attacker="#A", defender="#X", fresh=False):
+    return NS(
+        order=order,
+        attacker_tag=attacker,
+        defender_tag=defender,
+        stars=stars,
+        destruction=100.0 if stars == 3 else 60.0,
+        duration=120,
+        is_fresh_attack=fresh,
+    )
+
+
+async def test_another_clans_failed_poll_doesnt_repeat_this_clans_events(setup):
+    """War polls run side by side: one clan's poll failing must not undo another's writes after
+    that clan's events went out (they'd all be posted again on the next poll)."""
+    bot, coc, col = setup
+    await bot.db.add_guild_clan(1, "#B")
+    wars = {"#C": war_obj("inWar", [attack(1, 2, fresh=True)])}
+
+    async def current_war(tag, cwl_round=None):
+        return wars.get(tag)
+
+    coc.get_current_war = current_war
+    await col._poll_wars()  # #C's baseline
+    wars["#C"] = war_obj("warEnded", [attack(1, 2, fresh=True), attack(2, 3)])
+    wars["#B"] = war_obj("inWar", [])
+    wars["#B"].clan.tag = "#B"
+    store_members = col._store_war_members
+
+    async def fails_for_b(war_id, war, clan_tag):
+        await store_members(war_id, war, clan_tag)
+        if clan_tag == "#B":  # unexpected data, found while its batch is open
+            await asyncio.sleep(0.05)
+            raise RuntimeError("bad war data")
+
+    col._store_war_members = fails_for_b
+    bot.events.clear()
+    await col._poll_wars()
+    first = [(n, getattr(e, "new_state", None)) for n, e in bot.events if e.clan_tag == "#C"]
+    assert first == [
+        ("clash_war_attack", None),
+        ("clash_war_state", "warEnded"),
+        ("clash_war_update", None),
+    ]
+    bot.events.clear()
+    await col._poll_wars()
+    again = [n for n, e in bot.events if e.clan_tag == "#C" and n != "clash_war_update"]
+    assert again == []  # nothing is posted twice
+    row = await bot.db.fetchone("SELECT state, result FROM wars WHERE clan_tag = '#C'")
+    assert (row["state"], row["result"]) == ("warEnded", "win")
+
+
 # ------------------------------------------------------------------ CWL round in preparation
 
 

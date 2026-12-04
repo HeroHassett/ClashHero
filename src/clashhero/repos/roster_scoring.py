@@ -32,6 +32,7 @@ from typing import Any
 from clashhero.db import Database
 from clashhero.repos.roster_weights import FACTORS
 from clashhero.repos.rosters import check_eligibility, is_not_participating
+from clashhero.repos.war import ALL_ATTACKS_SEEN
 from clashhero.utils.ranked import is_legend_one, tier_key
 
 HISTORY_FACTORS = ("cwl", "war", "reliability")
@@ -529,7 +530,8 @@ async def load_histories(
             "w.attacks_per_member, (SELECT COUNT(*) FROM war_attacks a WHERE a.war_id = w.id "
             " AND a.attacker_tag = m.player_tag AND a.is_opponent = 0) AS used "
             "FROM war_members m JOIN wars w ON w.id = m.war_id "
-            f"WHERE m.is_opponent = 0 AND w.state = 'warEnded' AND m.player_tag IN ({marks}) AND {window}",
+            f"WHERE m.is_opponent = 0 AND w.state = 'warEnded' AND {ALL_ATTACKS_SEEN} "
+            f"AND m.player_tag IN ({marks}) AND {window}",
             params,
         )
     histories = build_histories(attacks, participations, cwl_seasons=seasons, since=since)
