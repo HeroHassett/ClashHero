@@ -1,0 +1,561 @@
+"""The live war and CWL views: hero levels and stars in the lineups, the matchup table, the
+Overview · Lineup · Matchup · ↻ buttons, the CWL round menu (and which round each view opens on),
+and ↻ under /war remaining."""
+
+import asyncio
+import re
+from collections import Counter
+from datetime import UTC, datetime
+from types import SimpleNamespace as NS
+
+import coc as coc_lib
+import discord
+import pytest
+
+from clashhero.cogs import _war_views as V
+from clashhero.cogs._war_embeds import lineup_embed, matchup_embed
+from clashhero.services.snapshots import home_hero_total
+from clashhero.utils.resolve import ResolveError
+
+NOW = NS(time=datetime(2026, 12, 5, 9, tzinfo=UTC))
+COLOR = discord.Color.blue()
+
+
+def code_blocks(text: str) -> list[list[str]]:
+    assert text.count("```") % 2 == 0, text
+    return [b.strip("\n").split("\n") for b in text.split("```")[1::2]]
+
+
+def side(tag, name, members, stars=0, destruction=0.0, used=0):
+    return NS(
+        tag=tag,
+        name=name,
+        badge=None,
+        stars=stars,
+        destruction=destruction,
+        attacks_used=used,
+        members=[NS(tag=t, name=n, town_hall=th, map_position=i) for i, (t, n, th) in enumerate(members, 1)],
+    )
+
+
+def make_war(
+    state="inWar", attacks=(), *, ours="#2QQ", theirs="#THEM", war_tag=None, stars=(0, 0), us_first=False
+):
+    us = side(ours, "Us", [("#A", "Alice", 19), ("#B", "Bob", 18)], stars=stars[0])
+    them = side(theirs, f"Them{war_tag or ''}", [("#X", "Xeno", 19), ("#Y", "Yan", 19)], stars=stars[1])
+    return NS(
+        state=state,
+        clan=us if us_first else them,  # the API may list either clan first
+        opponent=them if us_first else us,
+        team_size=2,
+        attacks_per_member=1,
+        is_cwl=True,
+        war_tag=war_tag,
+        start_time=NOW,
+        end_time=NOW,
+        attacks=[NS(attacker_tag=a, defender_tag=d, stars=s) for a, d, s in attacks],
+    )
+
+
+HEROES = {"#A": 510, "#B": 488, "#X": 502, "#Y": 496}
+
+
+# ------------------------------------------------------------------ hero totals
+
+
+def test_home_hero_total_leaves_out_the_builder_base():
+    heroes = [{"level": 100, "village": "home"}, {"level": 95}, {"level": 35, "village": "builderBase"}]
+    raw = {"heroes": heroes}
+    assert home_hero_total(NS(_raw_data=raw)) == 195
+    heroes = [NS(level=90, is_home_base=True), NS(level=30, is_home_base=False)]
+    assert home_hero_total(NS(_raw_data=None, heroes=heroes)) == 90
+
+
+class Players:
+    """coc.get_player: the players it knows; NotFound for the rest (or ``errors[tag]``)."""
+
+    def __init__(self, levels, errors=None):
+        self.levels = levels
+        self.errors = errors or {}
+        self.asked: list[str] = []
+        self.gate: asyncio.Event | None = None  # set: hold every fetch until it's opened
+
+    async def get_player(self, tag):
+        self.asked.append(tag)
+        if self.gate is not None:
+            await self.gate.wait()
+        if tag in self.errors:
+            raise self.errors[tag]
+        if tag not in self.levels:
+            raise coc_lib.NotFound(404, "notFound")
+        return NS(tag=tag, _raw_data={"heroes": [{"level": self.levels[tag], "village": "home"}]})
+
+
+async def test_hero_totals_are_fetched_once_and_kept(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(V.time, "monotonic", lambda: clock[0])
+    coc = Players({"#A": 510, "#B": 488})
+    cache = V.HeroTotals(ttl=600)
+    assert await cache.get(coc, ["#A", "#B", "#GONE"]) == {"#A": 510, "#B": 488}
+    assert await cache.get(coc, ["#A", "#B"]) == {"#A": 510, "#B": 488}
+    assert coc.asked == ["#A", "#B", "#GONE"]  # the second view cost no calls
+    clock[0] += 601
+    coc.levels["#A"] = 515
+    assert (await cache.get(coc, ["#A"]))["#A"] == 515
+
+
+async def test_one_failed_player_does_not_lose_the_others():
+    coc = Players({"#A": 510, "#B": 488}, errors={"#B": coc_lib.GatewayError(503, "down")})
+    cache = V.HeroTotals()
+    assert await cache.get(coc, ["#A", "#B"]) == {"#A": 510}
+    coc.asked.clear()
+    del coc.errors["#B"]
+    assert await cache.get(coc, ["#A", "#B"]) == {"#A": 510, "#B": 488}
+    assert coc.asked == ["#B"]  # only the one that failed is asked again
+
+
+async def test_clicks_at_the_same_time_share_one_fetch():
+    coc = Players(HEROES)
+    coc.gate = asyncio.Event()
+    cache = V.HeroTotals()
+    first = asyncio.create_task(cache.get(coc, ["#A", "#B"]))
+    second = asyncio.create_task(cache.get(coc, ["#B", "#X"]))
+    await asyncio.sleep(0)
+    coc.gate.set()
+    assert await first == {"#A": 510, "#B": 488}
+    assert await second == {"#B": 488, "#X": 502}
+    assert sorted(coc.asked) == ["#A", "#B", "#X"]  # #B fetched once for both
+
+
+async def test_slow_players_are_left_out_after_the_timeout(monkeypatch):
+    monkeypatch.setattr(V, "HERO_FETCH_TIMEOUT", 0.01)
+    coc = Players(HEROES)
+    coc.gate = asyncio.Event()  # never opened
+    cache = V.HeroTotals()
+    assert await cache.get(coc, ["#A"]) == {}
+    assert cache._pending == {}  # nothing left waiting forever
+
+
+# ------------------------------------------------------------------ lineup and matchup tables
+
+
+def test_lineup_has_hero_levels_and_the_best_attack_on_every_base():
+    # They took 2 stars on our #1; we hit their #2 for 0 stars and left their #1 alone.
+    war = make_war(attacks=[("#X", "#A", 2), ("#A", "#Y", 0)])
+    e = lineup_embed(war, "#2QQ", COLOR, label="CWL round 2", heroes=HEROES)
+    ours, theirs = code_blocks(e.description)
+    assert ours[0] == "#  TH  HERO  ★    NAME"
+    assert ours[1:] == ["1  19   510  ★★☆  Alice", "2  18   488       Bob"]
+    assert theirs[1:] == ["1  19   502       Xeno", "2  19   496  ☆☆☆  Yan"]  # a 0-star hit isn't blank
+    heads = [line for line in e.description.split("\n") if "**" in line]
+    assert heads[0].endswith("**Us** · 2 players · 👑 **998**")
+    assert heads[1].endswith("**Them** · 2 players · 👑 **998**")
+    assert e.footer.text == "★ best attack on each base · HERO = hero levels added up"
+    assert e.title == "CWL round 2 lineup vs Them"
+
+
+def test_lineup_in_preparation_has_no_star_column():
+    e = lineup_embed(make_war("preparation"), "#2QQ", COLOR, heroes=HEROES)
+    assert [b[0] for b in code_blocks(e.description)] == ["#  TH  HERO  NAME"] * 2
+    assert e.footer.text == "HERO = hero levels added up"
+
+
+def test_lineup_with_unknown_heroes_shows_a_dash_and_no_total():
+    e = lineup_embed(make_war("preparation"), "#2QQ", COLOR, heroes={"#A": 510})
+    ours = code_blocks(e.description)[0]
+    assert ours[2] == "2  18     —  Bob"
+    assert "👑" not in e.description  # a total missing players would mislead
+
+
+def test_lineup_without_heroes_keeps_the_old_columns():
+    e = lineup_embed(make_war(), "#2QQ", COLOR)
+    assert [b[0] for b in code_blocks(e.description)] == ["#  TH  ★  NAME"] * 2
+    assert e.footer.text == "★ best attack on each base"
+
+
+def test_matchup_lines_up_each_position_with_the_hero_gap():
+    e = matchup_embed(make_war("preparation"), "#2QQ", COLOR, label="CWL round 3", heroes=HEROES)
+    [table] = code_blocks(e.description)
+    assert table == [
+        "#  TH  HERO      TH  HERO  GAP",
+        "1  19   510  vs  19   502   +8",
+        "2  18   488  vs  19   496   -8",
+    ]
+    assert e.title == "CWL round 3 matchup vs Them"
+    lines = e.description.split("\n")
+    assert lines[0].endswith("**Us** · 👑 **998**") and lines[1].endswith("**Them** · 👑 **998**")
+    assert lines[2] == "Even on hero levels"
+    assert e.footer.text == "Us on the left · GAP = our hero levels minus theirs"
+
+
+def test_matchup_says_who_is_ahead_and_marks_unknowns():
+    e = matchup_embed(make_war(), "#2QQ", COLOR, heroes={**HEROES, "#X": 400})
+    assert "**102** hero levels ahead" in e.description
+    e = matchup_embed(make_war(), "#2QQ", COLOR, heroes={"#A": 510, "#X": 502})
+    [table] = code_blocks(e.description)
+    assert table[2] == "2  18     —  vs  19     —    —"
+    assert "ahead" not in e.description and "Even" not in e.description
+
+
+def test_matchup_fits_fifty_a_side():
+    war = make_war()
+    for s, prefix in ((war.opponent, "#O"), (war.clan, "#T")):
+        s.members = [NS(tag=f"{prefix}{i}", name="x", town_hall=19, map_position=i) for i in range(1, 51)]
+    heroes = {f"{p}{i}": 500 for p in ("#O", "#T") for i in range(1, 51)}
+    e = matchup_embed(war, "#2QQ", COLOR, heroes=heroes)
+    assert len(code_blocks(e.description)[0]) == 51 and len(e) <= 6000
+
+
+# ------------------------------------------------------------------ buttons and the round menu
+
+
+def ids(view):
+    return [c.custom_id for c in view.children]
+
+
+def test_war_buttons_round_trip():
+    view = V.war_page_view("lineup", "#2PP")
+    assert ids(view) == ["wv:overview:2PP", "wv:lineup:2PP", "wv:matchup:2PP", "wv:lineup:2PP:r"]
+    labels = [(c.item.label, c.item.disabled) for c in view.children]
+    assert labels == [("Overview", False), ("Lineup", True), ("Matchup", False), ("↻", False)]
+    cases = (("wv:matchup:2PP", "matchup", False), ("wv:overview:2PP:r", "overview", True))
+    for custom_id, page, refresh in cases:
+        m = re.fullmatch(V.WAR_PAGE_TEMPLATE, custom_id)
+        assert (m["page"], m["tag"], bool(m["refresh"])) == (page, "2PP", refresh)
+
+
+def test_remaining_refresh_round_trip():
+    [button] = V.remaining_view("#2PP", mention=True).children
+    m = re.fullmatch(V.REMAINING_TEMPLATE, button.custom_id)
+    assert (button.item.label, m["tag"], bool(m["mention"])) == ("↻", "2PP", True)
+    assert not re.fullmatch(V.WAR_PAGE_TEMPLATE, button.custom_id)
+
+
+def season_wars():
+    return [
+        (1, make_war("warEnded", war_tag="#W1", stars=(30, 25))),
+        (2, make_war("inWar", war_tag="#W3", stars=(17, 20))),
+        (3, make_war("preparation", war_tag="#W5")),
+    ]
+
+
+def test_round_menu_describes_every_round():
+    options = V.round_options(season_wars(), "#2QQ", shown=3)
+    assert [(o.label, o.value, o.default) for o in options] == [
+        ("Round 1", "1", False),
+        ("Round 2", "2", False),
+        ("Round 3", "3", True),
+    ]
+    assert [o.description for o in options] == [
+        "Victory · vs Them#W1 · 30–25",
+        "Battle day · Losing · vs Them#W3 · 17–20",
+        "Preparation · vs Them#W5",
+    ]
+
+
+def test_cwl_view_has_the_pages_and_the_round_menu():
+    options = V.round_options(season_wars(), "#2QQ", shown=3)
+    view = V.cwl_page_view("matchup", "#2PP", "2026-12", 3, options)
+    assert ids(view) == [
+        "cv:overview:2PP:2612:3",
+        "cv:lineup:2PP:2612:3",
+        "cv:matchup:2PP:2612:3",
+        "cv:matchup:2PP:2612:3:r",
+        "cv:round:matchup:2PP:2612",
+    ]
+    m = re.fullmatch(V.CWL_PAGE_TEMPLATE, "cv:lineup:2PP:2612:3:r")
+    assert (m["page"], m["tag"], m["season"], m["round"], bool(m["refresh"])) == (
+        "lineup",
+        "2PP",
+        "2612",
+        "3",
+        True,
+    )
+    assert not re.fullmatch(V.CWL_PAGE_TEMPLATE, "cv:round:matchup:2PP:2612")
+    assert V.season_from_id("2612") == "2026-12"
+    one_round = V.cwl_page_view(
+        "overview", "#2PP", "2026-12", 1, V.round_options(season_wars()[:1], "#2QQ", shown=1)
+    )
+    assert len(one_round.children) == 4  # no menu with a single round to pick
+
+
+# ------------------------------------------------------------------ the CWL cog
+
+
+class LeagueCoc(Players):
+    """A CWL group of four clans, three rounds in: ours ended, on battle day, in preparation."""
+
+    def __init__(self):
+        super().__init__(HEROES)
+        self.calls = Counter()
+        self.wars = {}
+        for _, w in season_wars():
+            self.wars[w.war_tag] = w
+        for other, state in (("#W2", "warEnded"), ("#W4", "inWar"), ("#W6", "preparation")):
+            self.wars[other] = make_war(state, ours="#C3", theirs="#C4", war_tag=other)
+        self.group = NS(
+            season="2026-12",
+            rounds=[["#W1", "#W2"], ["#W3", "#W4"], ["#W5", "#W6"], ["#0", "#0"]],
+            clans=[],
+            number_of_rounds=7,
+        )
+
+        self.war_errors: dict[str, Exception] = {}
+        self.group_error: Exception | None = None
+
+    async def get_league_group(self, tag):
+        if self.group_error:
+            raise self.group_error
+        return self.group
+
+    async def get_league_wars(self, tags):
+        for t in tags:
+            self.calls[t] += 1
+            if t in self.war_errors:
+                raise self.war_errors[t]
+            yield self.wars[t]
+
+    async def get_league_war(self, tag):
+        self.calls[tag] += 1
+        if tag in self.war_errors:
+            raise self.war_errors[tag]
+        return self.wars[tag]
+
+
+@pytest.fixture
+def cwl_cog(db, monkeypatch):
+    from clashhero.cogs.cwl import CWL
+
+    monkeypatch.setattr(V, "HEROES", V.HeroTotals())
+    coc = LeagueCoc()
+    return CWL(NS(db=db, coc=coc)), coc
+
+
+async def test_overview_opens_on_battle_day_and_the_lineup_on_preparation(cwl_cog):
+    cog, _ = cwl_cog
+    e, view = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title == "CWL round 2 vs Them#W3"
+    assert view.children[-1].item.options[1].default  # round 2 ticked in the menu
+    e, view = await cog.render_page(1, "#2QQ", "lineup")
+    assert e.title == "CWL round 3 lineup vs Them#W5"
+    assert "HERO" in e.description and ids(view)[1] == "cv:lineup:2QQ:2612:3"
+    assert e.timestamp is not None  # when the page was read: ↻ shows it changing
+    e, _ = await cog.render_page(1, "#2QQ", "matchup", 1)
+    assert e.title == "CWL round 1 matchup vs Them#W1"
+
+
+async def test_a_round_that_has_not_started_says_which_have(cwl_cog):
+    cog, _ = cwl_cog
+    with pytest.raises(ResolveError, match="Round 5 hasn't started yet. Rounds so far: 1–3."):
+        await cog.render_page(1, "#2QQ", "overview", 5)
+
+
+async def test_ended_rounds_and_our_war_tags_are_remembered(cwl_cog):
+    cog, coc = cwl_cog
+    await cog.render_page(1, "#2QQ", "overview")
+    assert coc.calls == Counter({t: 1 for t in ("#W1", "#W2", "#W3", "#W4", "#W5", "#W6")})
+    coc.calls.clear()
+    await cog.render_page(1, "#2QQ", "overview")
+    assert coc.calls == Counter({"#W3": 1, "#W5": 1})  # only our rounds that can still change
+
+
+async def test_a_round_that_fails_to_load_does_not_break_the_others(cwl_cog):
+    cog, coc = cwl_cog
+    coc.war_errors["#W1"] = coc_lib.GatewayError(503, "down")
+    e, view = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title == "CWL round 2 vs Them#W3"
+    assert [o.value for o in view.children[-1].item.options] == ["2", "3"]  # round 1 left out
+    with pytest.raises(ResolveError, match="Couldn't load round 1"):
+        await cog.render_page(1, "#2QQ", "overview", 1)  # not "hasn't started"
+
+
+async def test_a_round_that_ends_between_views_shows_its_result(cwl_cog):
+    cog, coc = cwl_cog
+    await cog.render_page(1, "#2QQ", "overview", 2)
+    coc.wars["#W3"].state = "warEnded"
+    e, _ = await cog.render_page(1, "#2QQ", "overview", 2)
+    assert "**Defeat**" in e.description  # refetched, not an old copy
+    coc.calls.clear()
+    await cog.render_page(1, "#2QQ", "overview", 2)
+    assert coc.calls["#W3"] == 0  # finished now, so remembered
+
+
+async def test_our_clan_listed_first_by_the_api(cwl_cog):
+    cog, coc = cwl_cog
+    coc.wars["#W3"] = make_war("inWar", war_tag="#W3", stars=(17, 20), us_first=True)
+    e, view = await cog.render_page(1, "#2QQ", "matchup", 2)
+    assert e.author.name == "Us" and e.title == "CWL round 2 matchup vs Them#W3"
+    assert "Battle day · Losing · vs Them#W3 · 17–20" in [
+        o.description for o in view.children[-1].item.options
+    ]
+
+
+async def test_an_old_season_message_says_the_season_is_over(cwl_cog):
+    cog, coc = cwl_cog
+    with pytest.raises(ResolveError, match="from the November 2026 CWL season, which is over"):
+        await cog.render_page(1, "#2QQ", "overview", 2, season="2026-11")
+    coc.group_error = coc_lib.NotFound(404, "notFound")  # the group is gone after the season
+    with pytest.raises(ResolveError, match="from the November 2026 CWL season, which is over"):
+        await cog.render_page(1, "#2QQ", "overview", 2, season="2026-11")
+    with pytest.raises(ResolveError, match="isn't in a CWL group right now"):
+        await cog.render_page(1, "#2QQ", "overview")
+
+
+async def test_without_hero_levels_the_lineup_drops_the_column(cwl_cog):
+    cog, coc = cwl_cog
+    coc.levels = {}
+    e, _ = await cog.render_page(1, "#2QQ", "lineup")
+    assert "HERO" not in e.description and "HERO" not in (e.footer.text or "")
+    e, _ = await cog.render_page(1, "#2QQ", "matchup")
+    assert "Hero levels couldn't be read right now" in e.description
+
+
+async def test_buttons_and_the_menu_show_the_round_they_name(cwl_cog):
+    cog, _ = cwl_cog
+    shown = []
+
+    async def render_page(guild_id, tag, page, round_no=None, season=None):
+        shown.append((tag, page, round_no, season))
+        return discord.Embed(title=page), discord.ui.View()
+
+    cog.render_page = render_page
+    bot = NS(get_cog=lambda name: cog if name == "CWL" else None)
+    interaction, edited, _, _ = click(5, runner=5)
+    interaction.client, interaction.guild_id, interaction.data = bot, 1, {"values": ["1"]}
+
+    match = re.fullmatch(V.CWL_PAGE_TEMPLATE, "cv:matchup:2QQ:2612:3:r")
+    button = await V.CwlPageButton.from_custom_id(interaction, None, match)
+    await button.callback(interaction)
+    item = discord.ui.Select(custom_id="cv:round:lineup:2QQ:2612", options=[discord.SelectOption(label="1")])
+    menu = await V.CwlRoundSelect.from_custom_id(
+        interaction, item, re.fullmatch(V.CWL_ROUND_TEMPLATE, item.custom_id)
+    )
+    await menu.callback(interaction)
+    assert shown == [("#2QQ", "matchup", 3, "2026-12"), ("#2QQ", "lineup", 1, "2026-12")]
+    assert [e["embed"].title for e in edited] == ["matchup", "lineup"]
+
+
+async def test_cwl_lineup_command_sends_the_view(cwl_cog):
+    from clashhero.cogs.cwl import CWL
+
+    cog, _ = cwl_cog
+    sent = []
+
+    async def send(**kwargs):
+        sent.append(kwargs)
+
+    async def defer(**kwargs):
+        pass
+
+    interaction = NS(
+        client=cog.bot,
+        guild_id=1,
+        channel_id=10,
+        user=NS(id=5),
+        response=NS(defer=defer),
+        followup=NS(send=send),
+    )
+    await CWL.lineup.callback(cog, interaction, "#2QQ", None)
+    [msg] = sent
+    assert msg["embed"].title == "CWL round 3 lineup vs Them#W5"
+    assert isinstance(msg["view"], discord.ui.View)
+
+
+# ------------------------------------------------------------------ clicks
+
+
+def click(user, runner):
+    edited, sent, deferred = [], [], {}
+
+    async def defer(**kwargs):
+        deferred.update(kwargs)
+
+    async def edit(**kwargs):
+        edited.append(kwargs)
+
+    async def send(**kwargs):
+        sent.append(kwargs)
+
+    message = NS(flags=NS(ephemeral=False), interaction_metadata=NS(user=NS(id=runner)))
+    interaction = NS(
+        user=NS(id=user),
+        message=message,
+        response=NS(defer=defer, is_done=lambda: True),
+        edit_original_response=edit,
+        followup=NS(send=send),
+    )
+    return interaction, edited, sent, deferred
+
+
+async def test_the_runner_changes_the_message_and_old_pings_are_cleared():
+    interaction, edited, sent, _ = click(1, runner=1)
+    e = discord.Embed(title="x")
+
+    async def render():
+        return e, discord.ui.View()
+
+    await V.answer_click(interaction, render)
+    assert sent == [] and edited[0]["embed"] is e
+    assert edited[0]["content"] is None  # a refreshed /war remaining doesn't keep the old pings
+    assert edited[0]["allowed_mentions"].users is False
+
+
+async def test_others_get_a_private_copy():
+    interaction, edited, sent, deferred = click(2, runner=1)
+
+    async def render():
+        return discord.Embed(title="x"), discord.ui.View()
+
+    await V.answer_click(interaction, render)
+    assert edited == [] and sent[0]["ephemeral"] is True
+    assert deferred == {"ephemeral": True, "thinking": True}
+
+
+# ------------------------------------------------------------------ the war cog
+
+
+class WarCoc(Players):
+    def __init__(self, war):
+        super().__init__(HEROES)
+        self.war = war
+
+    async def get_current_war(self, tag):
+        return self.war
+
+
+def regular_war():
+    w = make_war(attacks=[("#A", "#X", 3)])
+    w.is_cwl, w.attacks_per_member = False, 2
+    w.opponent.attacks = [NS(attacker_tag="#A")]  # Alice has 1 attack left, Bob 2
+    return w
+
+
+async def test_war_pages_carry_the_buttons(db, monkeypatch):
+    from clashhero.cogs.war import War
+
+    monkeypatch.setattr(V, "HEROES", V.HeroTotals())
+    cog = War(NS(db=db, coc=WarCoc(regular_war())))
+    e, view = await cog.render_page(1, "#2QQ", "matchup")
+    assert e.title == "War matchup vs Them" and "+8" in e.description
+    assert ids(view) == ["wv:overview:2QQ", "wv:lineup:2QQ", "wv:matchup:2QQ", "wv:matchup:2QQ:r"]
+    e, _ = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title == "War vs Them"
+
+
+async def test_remaining_refresh_shows_who_is_left_without_pinging_again(db):
+    from clashhero.cogs.war import War
+
+    await db.link_player("#B", 77)
+    cog = War(NS(db=db, coc=WarCoc(regular_war())))
+    pings, e, view = await cog.render_remaining(1, "#2QQ", mention=True)
+    assert pings == ["<@77>"] and "Bob <@77>" in e.description
+    assert ids(view) == ["wv:left:2QQ:m"]
+    interaction, edited, _, _ = click(5, runner=5)
+    interaction.client = cog.bot
+    interaction.guild_id = 1
+    button = V.RemainingRefreshButton("#2QQ", mention=True)
+    cog.bot.get_cog = lambda name: cog
+    await button.callback(interaction)
+    [edit] = edited
+    assert edit["content"] is None and "Bob <@77>" in edit["embed"].description
+    assert edit["allowed_mentions"].users is False

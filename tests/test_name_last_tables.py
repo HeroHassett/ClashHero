@@ -94,8 +94,8 @@ def _war(names: list[str], size: int) -> NS:
 def test_war_lineup_one_table_per_clan_names_last():
     e = W.lineup_embed(_war(FANCY, len(FANCY)), "#US", discord.Color.red(), label="CWL round 2")
     ours, theirs = code_blocks(e.description)
-    assert ours[0] == "#  TH  NAME" and theirs[0] == "#  TH  ★    NAME"
-    assert ours[1] == "1  17  Xc✨Hassan" and ours[5] == "5  17  Reversed"
+    assert ours[0] == "#  TH  ★  NAME" and theirs[0] == "#  TH  ★    NAME"  # nobody hit us yet
+    assert ours[1] == "1  17     Xc✨Hassan" and ours[5] == "5  17     Reversed"
     assert theirs[2] == "2  16  ★★☆  👨‍👩‍👧‍👦Family"  # our best attack on their #2
     assert assert_names_last(e.description, "NAME") == 2 * len(FANCY)
     assert e.title == "CWL round 2 lineup vs Them"
@@ -107,9 +107,18 @@ def test_war_lineup_map_positions_right_aligned():
     assert ours[1].startswith(" 1  17  ") and ours[12].startswith("12  17  ")
 
 
-def test_war_lineup_fits_with_fifty_long_names():
+def test_war_lineup_with_hero_levels_keeps_names_last():
+    heroes = {f"#P{i}": 400 + i for i in range(200)}
+    e = W.lineup_embed(_war(FANCY, len(FANCY)), "#US", discord.Color.red(), heroes=heroes)
+    ours, theirs = code_blocks(e.description)
+    assert ours[0] == "#  TH  HERO  ★  NAME" and theirs[2].startswith("2  16   501  ★★☆  ")
+    assert assert_names_last(e.description, "NAME") == 2 * len(FANCY)
+
+
+@pytest.mark.parametrize("heroes", [None, {f"#P{i}": 500 for i in range(200)}])
+def test_war_lineup_fits_with_fifty_long_names(heroes):
     long = ["é" * 30, "江" * 25, "👨‍👩‍👧‍👦" * 12, "x" * 40]  # many characters per column
-    e = W.lineup_embed(_war(long, 50), "#US", discord.Color.red())
+    e = W.lineup_embed(_war(long, 50), "#US", discord.Color.red(), heroes=heroes)
     assert len(e.description) <= 4096 and len(e) <= 6000
     shown = sum(len(b) - 1 for b in code_blocks(e.description))
     more = sum(int(n) for n in re.findall(r"… and (\d+) more", e.description))

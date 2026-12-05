@@ -18,6 +18,7 @@ import coc
 import discord
 from discord import app_commands
 
+from clashhero.cogs import _war_views as war_views
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._war_embeds import (
     add_fields,
@@ -28,6 +29,7 @@ from clashhero.cogs._war_embeds import (
     escape,
     fill_cwl_history,
     lineup_embed,
+    matchup_embed,
     resolve_player_tags,
     set_clan,
     side_badge,
@@ -36,6 +38,7 @@ from clashhero.cogs._war_embeds import (
     war_overview_embed,
     with_notice,
 )
+from clashhero.cogs._war_views import CWL_ITEMS, cwl_page_view, round_options
 from clashhero.repos import war as war_repo
 from clashhero.services import cards, icons
 from clashhero.services.emojis import war_league_key
@@ -115,13 +118,48 @@ def cwl_movement(rounds: Sequence[Sequence[dict]]) -> dict[str, str]:
     return out
 
 
+def pick_round(
+    rounds: Sequence[tuple[int, Any | None]], round_no: int | None, *, prefer_prep: bool
+) -> tuple[int, Any]:
+    """(round, our war) to show. ``rounds``: (round number, our war, or None when it couldn't be
+    loaded) for every round that has started, oldest first. ``round_no`` when given; else the
+    newest round when ``prefer_prep`` (the one in preparation while there is one: what a lineup
+    is for), else the newest round whose battle has started."""
+    if round_no:
+        for r, w in rounds:
+            if r == round_no:
+                if w is None:
+                    raise ResolveError(
+                        f"Couldn't load round {r} from Clash of Clans right now. Try again soon."
+                    )
+                return r, w
+        if not rounds:
+            raise ResolveError("No CWL round has started yet.")
+        so_far = f"{rounds[0][0]}–{rounds[-1][0]}" if len(rounds) > 1 else str(rounds[0][0])
+        raise ResolveError(f"Round {round_no} hasn't started yet. Rounds so far: {so_far}.")
+    wars = [(r, w) for r, w in rounds if w is not None]
+    if not wars:
+        if rounds:
+            raise ResolveError(
+                "Couldn't load this clan's CWL rounds from Clash of Clans right now. Try again soon."
+            )
+        raise ResolveError("No CWL round has started yet.")
+    if prefer_prep:
+        return wars[-1]
+    started = [(r, w) for r, w in wars if state_value(w) != "preparation"]
+    return started[-1] if started else wars[-1]
+
+
 class CWL(BaseCog):
     cwl = app_commands.Group(name="cwl", description="Clan War League rounds, standings and stats")
 
     # ------------------------------------------------------------------ API helpers
 
     async def _group(self, clan_tag: str):
-        group = await self.coc.get_league_group(clan_tag)
+        try:
+            group = await self.coc.get_league_group(clan_tag)
+        except coc.NotFound:  # the API's answer outside CWL, not a bad tag
+            group = None
         if group is None:
             raise ResolveError("That clan isn't in a CWL group right now.")
         return group
@@ -146,27 +184,115 @@ class CWL(BaseCog):
         clan = next((c for c in group.clans if c.tag == clan_tag), None)
         return getattr(clan, "name", None), side_badge(clan)
 
-    async def _our_war(self, clan_tag: str, group: Any, round_no: int | None) -> tuple[int, Any]:
-        """(round number, our war). Default round: latest one that has started."""
-        rounds = self._round_tags(group)
-        candidates = [round_no] if round_no else list(range(len(rounds), 0, -1))
-        fallback = None
-        for r in candidates:
-            if r < 1 or r > len(rounds):
-                raise ResolveError(f"Round must be between 1 and {len(rounds)}.")
-            for w in await self._round_wars(clan_tag, rounds[r - 1]):
-                if clan_tag in (w.clan.tag, w.opponent.tag):
-                    if round_no or state_value(w) != "preparation":
-                        return r, w
-                    fallback = fallback or (r, w)
-        if fallback:
-            return fallback
-        raise ResolveError("No CWL war found for that round yet.")
+    CACHE_SIZE = 2000  # remembered war tags and finished wars, before starting afresh
+
+    def __init__(self, bot) -> None:
+        super().__init__(bot)
+        self._our_tags: dict[tuple[str, str, int], str] = {}  # (clan, season, round) -> our war's tag
+        self._ended: dict[str, Any] = {}  # war tag -> a finished war (it never changes again)
+        self._cache_season = ""  # the season both are from; a new one starts them afresh
+
+    async def cog_load(self) -> None:
+        self.bot.add_dynamic_items(*CWL_ITEMS)
+
+    async def cog_unload(self) -> None:
+        self.bot.remove_dynamic_items(*CWL_ITEMS)
+
+    async def _round_war(self, clan_tag: str, season: str, round_no: int, tags: list[str]) -> Any | None:
+        """Our war in one round. Which war tag is ours, and finished wars, are remembered, so
+        after the first look only the rounds still in play are fetched again."""
+        key = (clan_tag, season, round_no)
+        war_tag = self._our_tags.get(key)
+        try:
+            if war_tag:
+                if war_tag in self._ended:
+                    return self._ended[war_tag]
+                war = await self.coc.get_league_war(war_tag)
+            else:
+                war = next(
+                    (
+                        w
+                        for w in await self._round_wars(clan_tag, tags)
+                        if clan_tag in (w.clan.tag, w.opponent.tag)
+                    ),
+                    None,
+                )
+        except coc.ClashOfClansException as e:  # this round is left out; the others still show
+            log.warning("Couldn't load CWL round %d of %s: %s", round_no, clan_tag, e)
+            return None
+        if war is None:
+            return None
+        war_tag = getattr(war, "war_tag", None) or war_tag
+        if war_tag:
+            if len(self._our_tags) > self.CACHE_SIZE:
+                self._our_tags.clear()
+            self._our_tags[key] = war_tag
+            if state_value(war) == "warEnded":
+                if len(self._ended) > self.CACHE_SIZE:
+                    self._ended.clear()
+                self._ended[war_tag] = war
+        return war
+
+    async def _season_wars(self, clan_tag: str, group: Any) -> list[tuple[int, Any | None]]:
+        """(round number, our war or None when it couldn't be loaded) for every round that has
+        started, oldest first."""
+        season = str(getattr(group, "season", "") or "")
+        if season != self._cache_season:  # last season's wars are never asked for again
+            self._our_tags.clear()
+            self._ended.clear()
+            self._cache_season = season
+        rounds = [(r, tags) for r, tags in enumerate(self._round_tags(group), 1) if tags]
+        wars = await asyncio.gather(*(self._round_war(clan_tag, season, r, tags) for r, tags in rounds))
+        return [(r, w) for (r, _), w in zip(rounds, wars, strict=True)]
+
+    async def render_page(
+        self,
+        guild_id: int | None,
+        clan_tag: str,
+        page: str,
+        round_no: int | None = None,
+        *,
+        season: str | None = None,
+    ) -> tuple[discord.Embed, discord.ui.View]:
+        """One CWL round as the Overview, Lineup or Matchup page, with the page buttons and the
+        round menu. Default round: the one in preparation for the lineup and matchup, else the
+        newest round whose battle has started. ``season`` (from a button): the season the
+        message was about, so a click after it ended says so instead of showing another war."""
+        over = ResolveError(
+            f"That message is from the {season_title(season)} CWL season, which is over. "
+            "Run `/cwl round` for this season's rounds."
+        )
+        try:
+            group = await self._group(clan_tag)
+        except ResolveError:
+            if season:
+                raise over from None
+            raise
+        group_season = str(getattr(group, "season", "") or "")
+        if season and group_season and season != group_season:
+            raise over
+        rounds = await self._season_wars(clan_tag, group)
+        r, war = pick_round(rounds, round_no, prefer_prep=page != "overview")
+        wars = [(n, w) for n, w in rounds if w is not None]
+        color = await guild_color(self.bot, guild_id)
+        label = f"CWL round {r}"
+        if page == "overview":
+            e = war_overview_embed(war, clan_tag, color, label=label)
+        else:
+            tags = [m.tag for side in (war.clan, war.opponent) for m in side.members]
+            heroes = await war_views.HEROES.get(self.coc, tags)
+            if page == "lineup":
+                e = lineup_embed(war, clan_tag, color, label=label, heroes=heroes or None)
+            else:
+                e = matchup_embed(war, clan_tag, color, label=label, heroes=heroes)
+        e.timestamp = discord.utils.utcnow()  # when it was read: ↻ visibly updates it
+        view = cwl_page_view(page, clan_tag, group_season or None, r, round_options(wars, clan_tag, r))
+        return with_notice(e, maintenance_notice(self.bot)), view
 
     # ------------------------------------------------------------------ live views
 
     @cwl.command(name="round", description="Score and timers for a CWL round")
-    @app_commands.describe(round="Round 1-7 (default: the latest started round)")
+    @app_commands.describe(round="Round 1-7 (default: the latest round whose battle has started)")
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def round_(
         self,
@@ -176,14 +302,11 @@ class CWL(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
-        group = await self._group(tag)
-        r, w = await self._our_war(tag, group, round)
-        color = await guild_color(self.bot, interaction.guild_id)
-        e = war_overview_embed(w, tag, color, label=f"CWL round {r}")
-        await interaction.followup.send(embed=with_notice(e, maintenance_notice(self.bot)))
+        e, view = await self.render_page(interaction.guild_id, tag, "overview", round)
+        await interaction.followup.send(embed=e, view=view)
 
-    @cwl.command(name="lineup", description="Both lineups for a CWL round")
-    @app_commands.describe(round="Round 1-7 (default: the latest started round)")
+    @cwl.command(name="lineup", description="Both lineups for a CWL round, with hero levels")
+    @app_commands.describe(round="Round 1-7 (default: the round in preparation)")
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def lineup(
         self,
@@ -193,11 +316,8 @@ class CWL(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
-        group = await self._group(tag)
-        r, w = await self._our_war(tag, group, round)
-        color = await guild_color(self.bot, interaction.guild_id)
-        e = lineup_embed(w, tag, color, label=f"CWL round {r}")
-        await interaction.followup.send(embed=with_notice(e, maintenance_notice(self.bot)))
+        e, view = await self.render_page(interaction.guild_id, tag, "lineup", round)
+        await interaction.followup.send(embed=e, view=view)
 
     @cwl.command(name="stats", description="Group standings (stars incl. +10 per win, destruction)")
     @app_commands.autocomplete(clan=clan_autocomplete)

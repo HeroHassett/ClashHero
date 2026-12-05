@@ -221,6 +221,18 @@ def _bot_can_edit(interaction: Any, message: Any) -> bool:
     )
 
 
+def owns_message(interaction: discord.Interaction) -> bool:
+    """Whether a click may change the message it was made on: a private reply (only the clicker
+    sees it), or the reply to a command the clicker ran. Anyone else gets their own
+    private copy instead of changing a message everyone sees."""
+    message = getattr(interaction, "message", None)
+    if message is None or message.flags.ephemeral:
+        return True
+    meta = getattr(message, "interaction_metadata", None)
+    runner = getattr(meta, "user", None)
+    return runner is not None and runner.id == interaction.user.id
+
+
 class ExpiringView(discord.ui.View):
     """A view whose buttons and menus are greyed out when it times out, instead of failing with
     "This interaction failed". ``remember`` keeps the message it's on, and every click refreshes
