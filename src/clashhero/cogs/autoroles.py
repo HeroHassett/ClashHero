@@ -2,8 +2,9 @@
 
 Desired roles are computed from linked accounts + collected player data by pure functions in
 ``repos.autoroles``; this cog applies the diff to Discord members. A DB-only loop re-syncs every
-10 minutes for servers with auto-update on, and a member is synced immediately when they link.
-War roles follow war state events instead of the loop.
+10 minutes for servers with auto-update on, and a member is synced immediately when they link, or
+when the clan read sees their account join or leave a clan or change rank there. War roles follow
+war state events instead of the loop.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._base import BaseCog, section_embeds, send_embeds
 from clashhero.cogs._log_embeds import arrow
 from clashhero.constants import ROLE_RANK
-from clashhero.events import WarStateChanged
+from clashhero.events import MemberJoined, MemberLeft, RoleChanged, WarStateChanged
 from clashhero.repos import autoroles as repo
 from clashhero.repos.autoroles import Account, Mapping
 from clashhero.services.emojis import EMOJIS
@@ -313,6 +314,39 @@ class Autoroles(BaseCog):
         ctx = await self.context(guild_id)
         accounts = (await repo.accounts_by_user(self.db, [user_id])).get(user_id, [])
         await self.sync_member(member, ctx, accounts)
+
+    async def sync_player(self, player_tag: str) -> None:
+        """Re-apply roles and nicknames now for whoever linked ``player_tag``, in every server that
+        keeps them up to date, instead of at the next 10-minute sync. The clan read stores the
+        player's new clan and rank before it announces the change, so the roles follow it."""
+        user_ids = await repo.linked_users(self.db, player_tag)
+        if not user_ids:
+            return
+        accounts = await repo.accounts_by_user(self.db, user_ids)
+        for guild in self.bot.guilds:
+            members = [m for uid in user_ids if (m := guild.get_member(uid)) is not None]
+            if not members:
+                continue
+            try:
+                ctx = await self.context(guild.id)
+                if not ctx.settings["auto_update"] or (not ctx.mappings and not ctx.settings["nick_enabled"]):
+                    continue
+                for member in members:
+                    await self.sync_member(member, ctx, accounts.get(member.id, []))
+            except Exception:  # one server's trouble mustn't stop the others
+                log.exception("Autorole update for %s failed in guild %s", player_tag, guild.id)
+
+    @commands.Cog.listener()
+    async def on_clash_member_join(self, event: MemberJoined) -> None:
+        await self.sync_player(event.member.tag)
+
+    @commands.Cog.listener()
+    async def on_clash_member_leave(self, event: MemberLeft) -> None:
+        await self.sync_player(event.member.tag)
+
+    @commands.Cog.listener()
+    async def on_clash_role_change(self, event: RoleChanged) -> None:
+        await self.sync_player(event.player_tag)
 
     @commands.Cog.listener()
     async def on_clash_war_state(self, event: WarStateChanged) -> None:

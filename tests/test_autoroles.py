@@ -1,3 +1,5 @@
+from types import SimpleNamespace as NS
+
 from clashhero.repos import autoroles as repo
 from clashhero.repos.autoroles import Account, Mapping
 
@@ -247,3 +249,104 @@ def test_autorole_list_lines(monkeypatch):
     assert mapping_line(Mapping("builder_hall", "", "10", 7), names) == "BH **10** → <@&7>"
     assert mapping_line(Mapping("family", "", "linked", 8), names) == "**Account linked** → <@&8>"
     assert mapping_line(Mapping("war", "#C", "war", 9), names) == "⚔️ **Alpha** → <@&9>"
+
+
+# ------------------------------------------------------------------ instant updates on clan changes
+
+
+class Role:
+    def __init__(self, rid):
+        self.id, self.managed = rid, False
+
+    def __lt__(self, other):  # every role is below the bot's top role
+        return True
+
+
+class GuildMember:
+    def __init__(self, user_id, guild):
+        self.id, self.guild, self.bot = user_id, guild, False
+        self.roles, self.nick, self.name, self.global_name = [], None, "alex", None
+        self.top_role = Role(0)
+
+    async def add_roles(self, *roles, reason=None):
+        self.roles += [r for r in roles if r not in self.roles]
+
+    async def remove_roles(self, *roles, reason=None):
+        self.roles = [r for r in self.roles if r not in roles]
+
+
+class Guild:
+    def __init__(self, gid, user_ids):
+        self.id, self.owner_id = gid, 1
+        self.roles = {rid: Role(rid) for rid in (50, 51)}
+        self.me = NS(top_role=Role(999))
+        self.members = [GuildMember(uid, self) for uid in user_ids]
+
+    def get_role(self, rid):
+        return self.roles.get(rid)
+
+    def get_member(self, uid):
+        return next((m for m in self.members if m.id == uid), None)
+
+
+async def clan_world(db, *, auto_update=True):
+    """A server tracking #C, giving role 50 to every member and 51 to its leader; Alex (user 10)
+    linked #A. The clan read stores a member's clan and rank before announcing the change."""
+    from clashhero.cogs.autoroles import Autoroles
+
+    await db.add_guild_clan(1, "#C")
+    await repo.set_mapping(db, 1, "clan_role", "#C", "everyone", 50)
+    await repo.set_mapping(db, 1, "clan_role", "#C", "leader", 51)
+    await repo.update_settings(db, 1, auto_update=int(auto_update))
+    await db.link_player("#A", 10)
+    guild = Guild(1, [10, 20])
+    cog = Autoroles(NS(db=db, guilds=[guild], get_guild=lambda gid: guild if gid == 1 else None))
+    return cog, guild.get_member(10)
+
+
+async def store_player(db, clan=None, role=None):
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, clan_tag, clan_role, updated_at) "
+        "VALUES ('#A', 'Alex', 16, ?, ?, 'x') ON CONFLICT (player_tag) DO UPDATE SET "
+        "clan_tag = excluded.clan_tag, clan_role = excluded.clan_role",
+        (clan, role),
+    )
+
+
+def snap(tag="#A", role="member"):
+    from clashhero.services.snapshots import MemberSnap
+
+    return MemberSnap(tag, "Alex", role, 16, 5000, None, 0, 0)
+
+
+def role_ids(member):
+    return sorted(r.id for r in member.roles)
+
+
+async def test_joining_leaving_and_promotion_update_roles_at_once(db):
+    from clashhero.events import MemberJoined, MemberLeft, RoleChanged
+
+    cog, alex = await clan_world(db)
+    await store_player(db, "#C", "member")
+    await cog.on_clash_member_join(MemberJoined("#C", "Clan", snap(), 30))
+    assert role_ids(alex) == [50]  # not ten minutes later at the next full sync
+    await store_player(db, "#C", "leader")
+    await cog.on_clash_role_change(RoleChanged("#C", "Clan", "#A", "Alex", "member", "leader"))
+    assert role_ids(alex) == [50, 51]
+    await store_player(db, None, None)
+    await cog.on_clash_member_leave(MemberLeft("#C", "Clan", snap(role="leader"), 29))
+    assert role_ids(alex) == []
+
+
+async def test_clan_changes_leave_others_alone(db):
+    from clashhero.events import MemberJoined
+
+    # Auto-update off: only the full sync or /autorole refresh change roles.
+    cog, alex = await clan_world(db, auto_update=False)
+    await store_player(db, "#C", "member")
+    await cog.on_clash_member_join(MemberJoined("#C", "Clan", snap(), 30))
+    assert role_ids(alex) == []
+    # A player nobody linked: nothing to do, and no error.
+    cog, alex = await clan_world(db)
+    await cog.on_clash_member_join(MemberJoined("#C", "Clan", snap(tag="#UNLINKED"), 31))
+    assert role_ids(alex) == []

@@ -163,6 +163,12 @@ class Account:
         )
 
 
+async def linked_users(db: Database, player_tag: str) -> list[int]:
+    """The Discord users who linked ``player_tag`` (one, unless links ever overlap)."""
+    rows = await db.fetchall("SELECT discord_user_id FROM player_links WHERE player_tag = ?", (player_tag,))
+    return [r["discord_user_id"] for r in rows]
+
+
 async def accounts_by_user(db: Database, user_ids: Iterable[int] | None = None) -> dict[int, list[Account]]:
     sql = (
         "SELECT l.player_tag, l.discord_user_id, l.verified, l.is_default, p.name, p.clan_tag, "
