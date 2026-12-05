@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from itertools import zip_longest
 from typing import Any
 
 import discord
@@ -409,25 +410,72 @@ def war_overview_embed(
     return e
 
 
-def lineup_embed(war: Any, clan_tag: str, color: discord.Color, *, label: str | None = None) -> discord.Embed:
-    """Both lineups by map position, a table per clan (position, Town Hall, name last; on theirs
-    also the stars our best attack took on each base). Two names can't share a line and stay
-    aligned, so the clans come one under the other. Our clan as the author, the opponent's badge
-    as the thumbnail."""
+def _hero_cell(heroes: Mapping[str, int], tag: str) -> str:
+    level = heroes.get(tag)
+    return MISSING if level is None else str(level)
+
+
+def hero_total(heroes: Mapping[str, int] | None, members: Iterable[Any]) -> int | None:
+    """The side's hero levels added up, or None unless every player's are known (a total
+    missing players would read as a weaker lineup)."""
+    if heroes is None:
+        return None
+    levels = [heroes.get(m.tag) for m in members]
+    return sum(levels) if levels and None not in levels else None  # type: ignore[arg-type]
+
+
+def _side_head(icon: str, side: Any, *parts: str, total: int | None) -> str:
+    head = [_join(icon, f"**{escape(side.name)}**"), *parts]
+    if total is not None:
+        head.append(_join(ICONS["heroes"], f"**{total:,}**"))
+    return SEP.join(head)
+
+
+def _by_position(side: Any) -> list[Any]:
+    return sorted(side.members, key=lambda m: m.map_position)
+
+
+def lineup_embed(
+    war: Any,
+    clan_tag: str,
+    color: discord.Color,
+    *,
+    label: str | None = None,
+    heroes: Mapping[str, int] | None = None,
+) -> discord.Embed:
+    """Both lineups by map position, a table per clan: position, Town Hall, hero levels added up
+    (when ``heroes`` is given, by player tag) and, once the battle starts, the best attack on
+    each base (☆☆☆ for a 0-star hit, blank for a base nobody attacked), name last. Two names
+    can't share a line and stay aligned, so the clans come one under the other. Our clan as the
+    author, the opponent's badge as the thumbnail."""
     ours, theirs = war_sides(war, clan_tag)
-    our_members = sorted(ours.members, key=lambda m: m.map_position)
-    their_members = sorted(theirs.members, key=lambda m: m.map_position)
-    our_rows = [(i, _th(m.town_hall), m.name) for i, m in enumerate(our_members, 1)]
-    their_rows = [(i, _th(m.town_hall), _stars_on(war, m), m.name) for i, m in enumerate(their_members, 1)]
+    battle = state_value(war) != "preparation"
+    headers = ["#", "TH", *(["HERO"] if heroes is not None else []), *(["★"] if battle else []), "NAME"]
+
+    def rows(side: Any) -> list[list[object]]:
+        out: list[list[object]] = []
+        for i, m in enumerate(_by_position(side), 1):
+            row: list[object] = [i, _th(m.town_hall)]
+            if heroes is not None:
+                row.append(_hero_cell(heroes, m.tag))
+            if battle:
+                row.append(_stars_on(war, m))
+            out.append([*row, m.name])
+        return out
+
+    our_rows, their_rows = rows(ours), rows(theirs)
     heads = (
-        f"{ICONS['clan']} **{escape(ours.name)}** · {plural(len(our_rows), 'player')}",
-        f"{ICONS['war']} **{escape(theirs.name)}** · {plural(len(their_rows), 'player')}",
+        _side_head(
+            ICONS["clan"], ours, plural(len(our_rows), "player"), total=hero_total(heroes, ours.members)
+        ),
+        _side_head(
+            ICONS["war"], theirs, plural(len(their_rows), "player"), total=hero_total(heroes, theirs.members)
+        ),
     )
     room = (DESCRIPTION_LIMIT - sum(len(h) for h in heads) - 8) // 2
-    blocks = (
-        rank_table(our_rows, ("#", "TH", "NAME"), limit=room, name_width=20),
-        rank_table(their_rows, ("#", "TH", "★", "NAME"), limit=room, name_width=20, left=(2,)),
-    )
+    width = 16 if heroes is not None else 20
+    left = (len(headers) - 2,) if battle else ()
+    blocks = [rank_table(r, headers, limit=room, name_width=width, left=left) for r in (our_rows, their_rows)]
     label = label or ("CWL" if getattr(war, "is_cwl", False) else "War")
     e = discord.Embed(
         title=_cut(f"{label} lineup vs {escape(theirs.name)}", 256),
@@ -438,16 +486,76 @@ def lineup_embed(war: Any, clan_tag: str, color: discord.Color, *, label: str | 
     clan_author(e, ours.name, ours.tag, side_badge(ours))
     if badge := side_badge(theirs):
         e.set_thumbnail(url=badge)
-    e.set_footer(text="★ = our best attack on each of their bases")
+    notes = [
+        *(["★ best attack on each base"] if battle else []),
+        *(["HERO = hero levels added up"] if heroes is not None else []),
+    ]
+    if notes:
+        e.set_footer(text=SEP.join(notes))
     return e
 
 
 def _stars_on(war: Any, defender: Any) -> str:
-    best = 0
+    """The best attack on ``defender``'s base as text stars (☆☆☆ for a 0-star hit), blank when
+    nobody has attacked it."""
+    best: int | None = None
     for a in getattr(war, "attacks", None) or []:
         if a.defender_tag == defender.tag:
-            best = max(best, a.stars)
-    return text_stars(best) if best else ""
+            best = max(best or 0, a.stars)
+    return "" if best is None else text_stars(best)
+
+
+def matchup_embed(
+    war: Any, clan_tag: str, color: discord.Color, *, label: str | None = None, heroes: Mapping[str, int]
+) -> discord.Embed:
+    """Each map position, ours against theirs: Town Hall and hero levels added up on both sides
+    and the gap between them, so mismatches stand out. Above the table, each side's hero total
+    and how far ahead or behind we are (when every player's levels are known)."""
+    ours, theirs = war_sides(war, clan_tag)
+    rows: list[tuple[object, ...]] = []
+    for i, (a, b) in enumerate(zip_longest(_by_position(ours), _by_position(theirs)), 1):
+        ha = heroes.get(a.tag) if a else None
+        hb = heroes.get(b.tag) if b else None
+        gap = MISSING if ha is None or hb is None else f"{ha - hb:+d}" if ha != hb else "0"
+        rows.append(
+            (
+                i,
+                _th(a.town_hall) if a else MISSING,
+                MISSING if ha is None else ha,
+                "vs",
+                _th(b.town_hall) if b else MISSING,
+                MISSING if hb is None else hb,
+                gap,
+            )
+        )
+    ta, tb = hero_total(heroes, ours.members), hero_total(heroes, theirs.members)
+    lines = [
+        _side_head(ICONS["clan"], ours, total=ta),
+        _side_head(ICONS["war"], theirs, total=tb),
+    ]
+    if not heroes:
+        lines.append("Hero levels couldn't be read right now. Try ↻ in a moment.")
+    elif ta is not None and tb is not None:
+        if ta == tb:
+            lines.append("Even on hero levels")
+        else:
+            way = "ahead" if ta > tb else "behind"
+            lines.append(_join(arrow("up" if ta > tb else "down"), f"**{abs(ta - tb):,}** hero levels {way}"))
+    table = rank_table(
+        rows, ("#", "TH", "HERO", "", "TH", "HERO", "GAP"), named=False, limit=DESCRIPTION_LIMIT - 400
+    )
+    label = label or ("CWL" if getattr(war, "is_cwl", False) else "War")
+    e = discord.Embed(
+        title=_cut(f"{label} matchup vs {escape(theirs.name)}", 256),
+        url=clan_link(theirs.tag) if getattr(theirs, "tag", None) else None,
+        description="\n".join([*lines, table]),
+        color=color,
+    )
+    clan_author(e, ours.name, ours.tag, side_badge(ours))
+    if badge := side_badge(theirs):
+        e.set_thumbnail(url=badge)
+    e.set_footer(text=_cut(f"{ours.name or MISSING} on the left · GAP = our hero levels minus theirs", 2048))
+    return e
 
 
 def remaining_embed(

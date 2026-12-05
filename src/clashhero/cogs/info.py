@@ -14,7 +14,7 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import account_options
-from clashhero.cogs._base import BaseCog, send_error
+from clashhero.cogs._base import BaseCog, owns_message, send_error
 from clashhero.cogs._info_embeds import (
     PAGE_LABELS,
     PLAYER_ACCOUNT_TEMPLATE,
@@ -573,18 +573,6 @@ def player_page_view(page: str, tag: str, accounts: Sequence[Any] = ()) -> disco
     if len(accounts) > 1:
         view.add_item(PlayerAccountSelect(page, account_options(accounts, tag), row=2))
     return view
-
-
-def owns_message(interaction: discord.Interaction) -> bool:
-    """Whether a click may change the message it was made on: a private reply (only the clicker
-    sees it), or the reply to a /player command the clicker ran. Anyone else gets their own
-    private copy instead of changing a message everyone sees."""
-    message = getattr(interaction, "message", None)
-    if message is None or message.flags.ephemeral:
-        return True
-    meta = getattr(message, "interaction_metadata", None)
-    runner = getattr(meta, "user", None)
-    return runner is not None and runner.id == interaction.user.id
 
 
 async def show_player_page(interaction: discord.Interaction, tag: str, page: str) -> None:

@@ -35,6 +35,15 @@ def _role(obj: Any) -> str | None:
     return getattr(role, "value", role) if role is not None else None
 
 
+def home_hero_total(p: Any) -> int:
+    """A player's hero levels added up, home village only (not the Battle Machine or Battle
+    Copter). Reads the raw payload when there is one, so heroes coc.py doesn't know yet count."""
+    raw = getattr(p, "_raw_data", None)
+    if isinstance(raw, dict):
+        return sum(h.get("level", 0) for h in raw.get("heroes") or [] if h.get("village", "home") == "home")
+    return sum(h.level for h in getattr(p, "heroes", None) or [] if getattr(h, "is_home_base", True))
+
+
 @dataclass(frozen=True)
 class MemberSnap:
     tag: str
@@ -139,15 +148,10 @@ class PlayerSnap:
         if isinstance(raw, dict):  # raw payload: unaffected by units coc.py doesn't know yet
             achieved = {a.get("name"): a.get("value", 0) for a in raw.get("achievements") or []}
             games, cwl_stars = achieved.get(GAMES_CHAMPION, 0), achieved.get(WAR_LEAGUE_LEGEND, 0)
-            heroes = sum(
-                h.get("level", 0) for h in raw.get("heroes") or [] if h.get("village", "home") == "home"
-            )
         else:
             achieved = {a.name: a.value for a in getattr(p, "achievements", None) or []}
             games, cwl_stars = achieved.get(GAMES_CHAMPION, 0), achieved.get(WAR_LEAGUE_LEGEND, 0)
-            heroes = sum(
-                h.level for h in getattr(p, "heroes", None) or [] if getattr(h, "is_home_base", True)
-            )
+        heroes = home_hero_total(p)
         try:
             hero_pct, rushed_pct = strength_shares(levels_against_max(p))
         except Exception:  # an odd payload never stops a poll

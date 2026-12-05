@@ -8,6 +8,7 @@ from __future__ import annotations
 import discord
 from discord import app_commands
 
+from clashhero.cogs import _war_views as war_views
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._war_embeds import (
     PERIOD_CHOICES,
@@ -20,6 +21,7 @@ from clashhero.cogs._war_embeds import (
     defense_totals,
     history_embed,
     lineup_embed,
+    matchup_embed,
     period_bounds,
     plural,
     remaining_embed,
@@ -33,6 +35,7 @@ from clashhero.cogs._war_embeds import (
     war_sides,
     with_notice,
 )
+from clashhero.cogs._war_views import WAR_ITEMS, remaining_view, war_page_view
 from clashhero.repos import war as war_repo
 from clashhero.utils.checks import has_permission, require
 from clashhero.utils.fmt import chunk_lines, guild_color, maintenance_notice, make_embed
@@ -62,6 +65,50 @@ class War(BaseCog):
             raise ResolveError(f"`{clan_tag}` isn't in a war right now.")
         return w
 
+    async def cog_load(self) -> None:
+        self.bot.add_dynamic_items(*WAR_ITEMS)
+
+    async def cog_unload(self) -> None:
+        self.bot.remove_dynamic_items(*WAR_ITEMS)
+
+    async def render_page(
+        self, guild_id: int | None, clan_tag: str, page: str
+    ) -> tuple[discord.Embed, discord.ui.View]:
+        """The clan's current war as the Overview, Lineup or Matchup page, with the page buttons."""
+        w = await self._live_war(clan_tag)
+        color = await guild_color(self.bot, guild_id)
+        if page == "overview":
+            e = war_overview_embed(w, clan_tag, color)
+        else:
+            tags = [m.tag for side in (w.clan, w.opponent) for m in side.members]
+            heroes = await war_views.HEROES.get(self.coc, tags)
+            if page == "lineup":
+                e = lineup_embed(w, clan_tag, color, heroes=heroes or None)
+            else:
+                e = matchup_embed(w, clan_tag, color, heroes=heroes)
+        e.timestamp = discord.utils.utcnow()  # when it was read: ↻ visibly updates it
+        return with_notice(e, maintenance_notice(self.bot)), war_page_view(page, clan_tag)
+
+    async def render_remaining(
+        self, guild_id: int | None, clan_tag: str, mention: bool
+    ) -> tuple[list[str], discord.Embed, discord.ui.View]:
+        """(pings, embed, ↻ view) for who still has attacks. With ``mention``, each player's linked
+        Discord user is named in the embed (that never notifies) and returned in ``pings``."""
+        w = await self._live_war(clan_tag)
+        ours, _ = war_sides(w, clan_tag)
+        per = getattr(w, "attacks_per_member", None) or (1 if w.is_cwl else 2)
+        members = [
+            {"tag": m.tag, "name": m.name, "map_position": m.map_position, "town_hall": m.town_hall}
+            for m in ours.members
+        ]
+        attacks = [{"attacker_tag": a.attacker_tag} for a in (ours.attacks or [])]
+        left = war_repo.remaining_attacks(members, attacks, per)
+        links = await self.db.links_for_tags([m["tag"] for m, _ in left]) if mention else {}
+        e = await make_embed(self.bot, guild_id, title="Remaining attacks")
+        remaining_embed(e, w, clan_tag, left, links)
+        pings = list(dict.fromkeys(f"<@{links[m['tag']]}>" for m, _ in left if m["tag"] in links))
+        return pings, e, remaining_view(clan_tag, mention)
+
     # ------------------------------------------------------------------ /war
 
     @war.command(name="current", description="Score, timers and TH matchup of the current war")
@@ -69,20 +116,16 @@ class War(BaseCog):
     async def current(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
-        w = await self._live_war(tag)
-        color = await guild_color(self.bot, interaction.guild_id)
-        e = war_overview_embed(w, tag, color)
-        await interaction.followup.send(embed=with_notice(e, maintenance_notice(self.bot)))
+        e, view = await self.render_page(interaction.guild_id, tag, "overview")
+        await interaction.followup.send(embed=e, view=view)
 
-    @war.command(name="lineup", description="Both lineups by map position with stars on each base")
+    @war.command(name="lineup", description="Both lineups with hero levels and the best attack on each base")
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def lineup(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
-        w = await self._live_war(tag)
-        color = await guild_color(self.bot, interaction.guild_id)
-        e = lineup_embed(w, tag, color)
-        await interaction.followup.send(embed=with_notice(e, maintenance_notice(self.bot)))
+        e, view = await self.render_page(interaction.guild_id, tag, "lineup")
+        await interaction.followup.send(embed=e, view=view)
 
     @war.command(name="remaining", description="Members who still have war attacks left")
     @app_commands.describe(mention="Ping the linked Discord users (Bot Manager)")
@@ -94,24 +137,14 @@ class War(BaseCog):
             await require(interaction, "bot")  # pings up to 50 people
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
-        w = await self._live_war(tag)
-        ours, _ = war_sides(w, tag)
-        per = getattr(w, "attacks_per_member", None) or (1 if w.is_cwl else 2)
-        members = [
-            {"tag": m.tag, "name": m.name, "map_position": m.map_position, "town_hall": m.town_hall}
-            for m in ours.members
-        ]
-        attacks = [{"attacker_tag": a.attacker_tag} for a in (ours.attacks or [])]
-        left = war_repo.remaining_attacks(members, attacks, per)
-        links = await self.db.links_for_tags([m["tag"] for m, _ in left]) if mention else {}
-        e = await make_embed(self.bot, interaction.guild_id, title="Remaining attacks")
-        remaining_embed(e, w, tag, left, links)
+        pings, e, view = await self.render_remaining(interaction.guild_id, tag, mention)
         # Mentions inside an embed never notify anyone, so the pings go in the message itself
         # (whole mentions per message: one cut in half would show as raw text).
-        pings = list(dict.fromkeys(f"<@{links[m['tag']]}>" for m, _ in left if m["tag"] in links))
         chunks = [c.replace("\n", " ").strip() for c in chunk_lines(pings, 1990)] if pings else [""]
         allowed = discord.AllowedMentions(everyone=False, roles=False, users=mention)
-        await interaction.followup.send(content=chunks[0] or None, embed=e, allowed_mentions=allowed)
+        await interaction.followup.send(
+            content=chunks[0] or None, embed=e, view=view, allowed_mentions=allowed
+        )
         for text in chunks[1:]:
             await interaction.followup.send(content=text, allowed_mentions=allowed)
 
