@@ -5,6 +5,9 @@
 - ``/cwl round`` and ``/cwl lineup``: the same buttons for one CWL round, and a menu of the
   season's rounds (each with its state, opponent and score).
 - ``/war remaining``: ↻.
+- ``/cwl stars`` and ``/cwl attacks``: ↻, a menu of stats to rank the clan's season by (stars,
+  triples, destruction, defense, attacks) and, with more than one clan, a menu of the server's
+  clans. ``/cwl stats``: ↻ and the clan menu.
 
 All persistent (``DynamicItem``), so they keep working on old messages after a restart. Whoever
 ran the command changes the message itself; anyone else gets a private copy (``owns_message``).
@@ -30,6 +33,8 @@ from clashhero.cogs._war_embeds import LIVE_WORDS, RESULT_WORDS, state_value, wa
 from clashhero.repos.war import war_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_hero_total
+from clashhero.utils.resolve import resolve_clan, tag_or_none
+from clashhero.utils.seasons import cwl_season_id, cwl_season_key
 from clashhero.utils.style import SEP
 
 log = logging.getLogger(__name__)
@@ -47,6 +52,21 @@ CWL_PAGE_TEMPLATE = (
 )
 CWL_ROUND_TEMPLATE = rf"cv:round:(?P<page>{_PAGE}):(?P<tag>{_TAG}):(?P<season>\d{{4}})"
 REMAINING_TEMPLATE = rf"wv:left:(?P<tag>{_TAG})(?P<mention>:m)?"
+# cs:r:triples:2PP:2611 (↻ on a /cwl stars page; stats is /cwl stats), cs:stat:2PP:2611 (the stat
+# menu; the stats are its options), cs:clan:triples:2611 (the clan menu; the clans are its options)
+STAT_PAGES = ("stars", "triples", "destruction", "defense", "attacks")
+_SEASON_PAGE = "|".join(("stats", *STAT_PAGES))
+SEASON_REFRESH_TEMPLATE = rf"cs:r:(?P<page>{_SEASON_PAGE}):(?P<tag>{_TAG}):(?P<season>\d{{4}})"
+STAT_TEMPLATE = rf"cs:stat:(?P<tag>{_TAG}):(?P<season>\d{{4}})"
+CLAN_TEMPLATE = rf"cs:clan:(?P<page>{_SEASON_PAGE}):(?P<season>\d{{4}})"
+# label, description, the game's icon (an app emoji), the emoji used until it's uploaded
+STAT_OPTIONS = {
+    "stars": ("Stars", "Most stars, then destruction", "ui_war_star", "⭐"),
+    "triples": ("Triples", "Most three-star attacks, then the rate", "ui_star_new", "🌟"),
+    "destruction": ("Destruction", "Highest average destruction per attack", None, "💥"),
+    "defense": ("Defense", "Fewest stars against per defense", "ui_shield", "🛡️"),
+    "attacks": ("Attacks", "Attacks used and missed", "ui_sword", "⚔️"),
+}
 
 NO_PINGS = discord.AllowedMentions.none()
 HERO_TTL = 15 * 60  # hero levels change a few times a day at most
@@ -62,10 +82,10 @@ def _tag(bare: str) -> str:
 
 
 def season_id(season: str | None) -> str:
-    """``2026-12`` -> ``2612`` for a custom_id (``0000`` when the season isn't known)."""
-    if season and len(season) == 7 and season[4] == "-" and (season[2:4] + season[5:]).isdigit():
-        return season[2:4] + season[5:]
-    return "0000"
+    """``2026-12`` (or the API's ``2026-12-03``) -> ``2612`` for a custom_id (``0000`` when the
+    season isn't known)."""
+    key = cwl_season_key(season)
+    return key[2:4] + key[5:] if key else "0000"
 
 
 def season_from_id(bare: str) -> str | None:
@@ -159,25 +179,31 @@ HEROES = HeroTotals()
 
 # ------------------------------------------------------------------ answering a click
 
-Render = Callable[[], Awaitable[tuple[discord.Embed, discord.ui.View]]]
+Page = tuple[discord.Embed, discord.ui.View] | tuple[discord.Embed, discord.ui.View, Sequence[discord.File]]
+Render = Callable[[], Awaitable[Page]]
 
 
 async def answer_click(interaction: discord.Interaction, render: Render) -> None:
     """Show what ``render`` builds: in place for whoever ran the command (clearing any pings
-    the message had), else as a private copy."""
+    the message had), else as a private copy. A page that comes with files (an image) replaces
+    the message's old ones."""
     try:
         in_place = owns_message(interaction)
         if in_place:
             await interaction.response.defer()
         else:
             await interaction.response.defer(ephemeral=True, thinking=True)
-        embed, view = await render()
+        page = await render()
+        embed, view = page[0], page[1]
+        files = list(page[2]) if len(page) > 2 else None
         if in_place:
+            extra: dict[str, Any] = {} if files is None else {"attachments": files}
             await interaction.edit_original_response(
-                content=None, embed=embed, view=view, allowed_mentions=NO_PINGS
+                content=None, embed=embed, view=view, allowed_mentions=NO_PINGS, **extra
             )
         else:
-            await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+            extra = {"files": files} if files else {}
+            await interaction.followup.send(embed=embed, view=view, ephemeral=True, **extra)
     except Exception as e:  # buttons and menus have no command error handler
         await send_error(interaction, e)
 
@@ -338,8 +364,147 @@ class RemainingRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template
         await answer_click(interaction, render)
 
 
+# ------------------------------------------------------------------ CWL season pages
+
+
+def season_refresh_id(page: str, tag: str, season: str | None) -> str:
+    return f"cs:r:{page}:{_bare(tag)}:{season_id(season)}"
+
+
+def stat_menu_id(tag: str, season: str | None) -> str:
+    return f"cs:stat:{_bare(tag)}:{season_id(season)}"
+
+
+def clan_menu_id(page: str, season: str | None) -> str:
+    return f"cs:clan:{page}:{season_id(season)}"
+
+
+def _picked(item: discord.ui.Select, interaction: discord.Interaction) -> str | None:
+    values = item.values or (interaction.data or {}).get("values") or []
+    return values[0] if values else None
+
+
+async def _season_page(interaction: discord.Interaction, page: str, tag: str, season: str | None) -> Page:
+    """A /cwl stats or /cwl stars page. Season stats only for a clan still linked to the server,
+    as /cwl stars itself (the standings come from the game, for any clan)."""
+    cog = _cog(interaction, "CWL")
+    if page == "stats":
+        return await cog.render_standings(interaction.guild_id, tag, season=season)
+    await resolve_clan(interaction, tag)  # says so if the server dropped the clan
+    return await cog.render_season_page(interaction.guild_id, tag, page, season or cwl_season_id())
+
+
+class SeasonRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=SEASON_REFRESH_TEMPLATE):
+    """↻ under /cwl stats and the /cwl stars pages: the same page, read again."""
+
+    def __init__(self, page: str, tag: str, season: str | None, *, row: int | None = None) -> None:
+        button = discord.ui.Button(
+            label="↻", style=discord.ButtonStyle.secondary, custom_id=season_refresh_id(page, tag, season)
+        )
+        super().__init__(button, row=row)
+        self.page, self.tag, self.season = page, _tag(tag), season
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["page"], match["tag"], season_from_id(match["season"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await answer_click(interaction, lambda: _season_page(interaction, self.page, self.tag, self.season))
+
+
+def _stat_emoji(icon: str | None, fallback: str) -> discord.PartialEmoji:
+    return (_option_emoji(icon) if icon else None) or discord.PartialEmoji.from_str(fallback)
+
+
+def stat_options(current: str | None = None) -> list[discord.SelectOption]:
+    return [
+        discord.SelectOption(
+            label=label,
+            value=stat,
+            description=description,
+            emoji=_stat_emoji(icon, fallback),
+            default=stat == current,
+        )
+        for stat, (label, description, icon, fallback) in STAT_OPTIONS.items()
+    ]
+
+
+class CwlStatSelect(discord.ui.DynamicItem[discord.ui.Select], template=STAT_TEMPLATE):
+    """The stats a clan's CWL season can be ranked by: picking one shows that page."""
+
+    def __init__(self, tag: str, season: str | None, current: str | None = None, *, row: int | None = None):
+        super().__init__(
+            discord.ui.Select(
+                custom_id=stat_menu_id(tag, season), placeholder="Pick a stat", options=stat_options(current)
+            ),
+            row=row,
+        )
+        self.tag, self.season = _tag(tag), season
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Select, match):
+        return cls(match["tag"], season_from_id(match["season"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        stat = _picked(self.item, interaction)
+        if stat not in STAT_PAGES:
+            await interaction.response.defer()
+            return
+        await answer_click(interaction, lambda: _season_page(interaction, stat, self.tag, self.season))
+
+
+def clan_options(clans: Sequence[tuple[str, str | None]], current: str) -> list[discord.SelectOption]:
+    """A menu option per clan (tag, name), the shown one ticked; at most 25 (Discord's limit),
+    always keeping the shown one."""
+    shown = list(clans[:25])
+    if all(tag != current for tag, _ in shown):
+        shown[24:] = [c for c in clans if c[0] == current][:1] or shown[24:]
+    return [
+        discord.SelectOption(label=(name or tag)[:100], value=tag, description=tag, default=tag == current)
+        for tag, name in shown
+    ]
+
+
+class CwlClanSelect(discord.ui.DynamicItem[discord.ui.Select], template=CLAN_TEMPLATE):
+    """The server's clans: picking one shows the same page for it (the standings: its group as
+    it is now, whichever season the message was from)."""
+
+    def __init__(
+        self,
+        page: str,
+        season: str | None,
+        options: Sequence[discord.SelectOption] = (),
+        *,
+        row: int | None = None,
+    ) -> None:
+        super().__init__(
+            discord.ui.Select(
+                custom_id=clan_menu_id(page, season),
+                placeholder="Pick a clan",
+                options=list(options) or [discord.SelectOption(label="—", value="0")],
+            ),
+            row=row,
+        )
+        self.page, self.season = page, season
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Select, match):
+        season = season_from_id(match["season"])
+        return cls(match["page"], season, getattr(item, "options", None) or ())
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        picked = _picked(self.item, interaction)
+        tag = tag_or_none(picked) if picked and picked != "0" else None
+        if tag is None:
+            await interaction.response.defer()
+            return
+
+        season = None if self.page == "stats" else self.season  # "season over" is for ↻ alone
+        await answer_click(interaction, lambda: _season_page(interaction, self.page, tag, season))
+
+
 WAR_ITEMS = (WarPageButton, RemainingRefreshButton)  # registered by the War cog
-CWL_ITEMS = (CwlPageButton, CwlRoundSelect)  # and by the CWL cog
+CWL_ITEMS = (CwlPageButton, CwlRoundSelect, SeasonRefreshButton, CwlStatSelect, CwlClanSelect)  # CWL cog
 
 
 # ------------------------------------------------------------------ views
@@ -364,6 +529,39 @@ def cwl_page_view(
     view.add_item(CwlPageButton(page, tag, season, round_no, refresh=True, row=0))
     if len(options) > 1:
         view.add_item(CwlRoundSelect(page, tag, season, options, row=1))
+    return view
+
+
+def _add_clan_menu(
+    view: discord.ui.View,
+    page: str,
+    tag: str,
+    season: str | None,
+    clans: Sequence[discord.SelectOption],
+    row: int,
+) -> None:
+    if any(o.value != tag for o in clans):  # only when there's another clan to switch to
+        view.add_item(CwlClanSelect(page, season, clans, row=row))
+
+
+def cwl_stat_view(
+    stat: str, tag: str, season: str | None, clans: Sequence[discord.SelectOption]
+) -> discord.ui.View:
+    """↻, the stat menu and the clan menu under a /cwl stars page."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(SeasonRefreshButton(stat, tag, season, row=0))
+    view.add_item(CwlStatSelect(tag, season, stat, row=1))
+    _add_clan_menu(view, stat, tag, season, clans, row=2)
+    return view
+
+
+def cwl_standings_view(
+    tag: str, season: str | None, clans: Sequence[discord.SelectOption]
+) -> discord.ui.View:
+    """↻ and the clan menu under /cwl stats."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(SeasonRefreshButton("stats", tag, season, row=0))
+    _add_clan_menu(view, "stats", tag, season, clans, row=1)
     return view
 
 

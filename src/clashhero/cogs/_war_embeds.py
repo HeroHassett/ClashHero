@@ -860,6 +860,122 @@ def cwl_stars_summary(rows: Sequence[CWLMemberStats]) -> str:
     )
 
 
+CWL_STAT_TITLES = {
+    "stars": "CWL stars",
+    "triples": "CWL triples",
+    "destruction": "CWL destruction",
+    "defense": "CWL defense",
+    "attacks": "CWL attacks",
+}
+HIT_KEY = "HIT = attacks / rounds in the lineup"
+
+
+def _hits(m: CWLMemberStats) -> str:
+    return f"{m.attacks}/{m.rounds}"
+
+
+def _rows(ranked: Sequence[CWLMemberStats], *cells: Any) -> list[list[object]]:
+    """Table rows: the rank, each of ``cells`` (a function of the member), Town Hall, name."""
+    return [[i, *(c(m) for c in cells), _th(m.town_hall), m.name] for i, m in enumerate(ranked, 1)]
+
+
+def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str) -> tuple[str, str]:
+    """(description, footer) of one /cwl stars page: a summary line over the members' table,
+    best first. ``stars``: stars, then destruction (``rows``' own order). ``triples``: triples,
+    then triples per attack. ``destruction``: average per attack. ``defense``: fewest stars
+    given up per defense. ``attacks``: attacks used and missed. Members without an attack (or,
+    on defense, never attacked) go last."""
+    if stat == "triples":
+        ranked = sorted(
+            rows,
+            key=lambda m: (-m.triples, -m.triples / m.attacks if m.attacks else 1, -m.stars, -m.destruction),
+        )
+        data = _rows(
+            ranked,
+            lambda m: m.triples,
+            lambda m: f"{m.triples / m.attacks:.0%}" if m.attacks else MISSING,
+            _hits,
+        )
+        table = rank_table(data, ["#", "3★", "RATE", "HIT", "TH", "NAME"])
+        return f"{cwl_stars_summary(rows)}\n{table}", SEP.join(
+            ("3★ = triples", "RATE = triples per attack", HIT_KEY)
+        )
+    if stat == "destruction":
+        ranked = sorted(rows, key=lambda m: (not m.attacks, -m.avg_destruction, -m.attacks))
+        data = _rows(
+            ranked,
+            lambda m: f"{m.avg_destruction:.0f}%" if m.attacks else MISSING,
+            lambda m: f"{m.destruction:.0f}%",
+            _hits,
+        )
+        attacks = sum(m.attacks for m in rows)
+        total = sum(m.destruction for m in rows)
+        summary = _join(
+            ICONS["war"],
+            f"{bold_count(attacks, 'attack')} · **{total:,.0f}%** destruction",
+            f"· **{total / attacks:.0f}%** on average" if attacks else "",
+        )
+        table = rank_table(data, ["#", "AVG", "DEST", "HIT", "TH", "NAME"])
+        return f"{summary}\n{table}", SEP.join(("AVG = average destruction per attack", HIT_KEY))
+    if stat == "defense":
+        ranked = sorted(
+            rows, key=lambda m: (not m.defenses, m.stars_allowed / max(m.defenses, 1), -m.defenses)
+        )
+        data = _rows(
+            ranked,
+            lambda m: m.defenses,
+            lambda m: m.stars_allowed,
+            lambda m: f"{m.stars_allowed / m.defenses:.2f}" if m.defenses else MISSING,
+        )
+        defenses = sum(m.defenses for m in rows)
+        allowed = sum(m.stars_allowed for m in rows)
+        summary = _join(
+            ICONS["defense"],
+            f"{bold_count(defenses, 'defense')} ·",
+            star_icon(),
+            f"**{allowed:,}** stars against",
+            f"· **{allowed / defenses:.2f}** per defense" if defenses else "",
+        )
+        table = rank_table(data, ["#", "DEF", "★", "AVG", "TH", "NAME"])
+        return f"{summary}\n{table}", SEP.join(
+            ("DEF = times attacked", "★ = stars those attacks scored", "AVG = stars per defense")
+        )
+    if stat == "attacks":
+        table = cwl_member_table(rows, missed=True)
+        return f"{cwl_attacks_summary(rows)}\n{table}", SEP.join((HIT_KEY, "MISS = rounds without an attack"))
+    return f"{cwl_stars_summary(rows)}\n{cwl_member_table(rows)}", HIT_KEY
+
+
+def cwl_round_results(rounds: Sequence[Sequence[Mapping[str, Any]]], clan_tag: str) -> list[str]:
+    """Our war in each round (``rounds``: each round's wars, as cwl standings rows). Two lines a
+    round: a green or red arrow for a round won or lost (or being won or lost on its battle day),
+    the result and the opponent; then stars, attacks and destruction, ours first and bold. A
+    round still in preparation is one line."""
+    lines = []
+    for n, wars in enumerate(rounds, 1):
+        w = next((w for w in wars if clan_tag in (w.get("clan_tag"), w.get("opp_tag"))), None)
+        if w is None:
+            continue
+        us, them = ("clan", "opp") if w.get("clan_tag") == clan_tag else ("opp", "clan")
+        opponent = f"vs **{escape(w.get(f'{them}_name'))}**"
+        state = w.get("state")
+        if state not in ("inWar", "warEnded"):
+            lines.append(_join(ICONS["time"], f"**Round {n}** · Preparation {opponent}"))
+            continue
+        stars = [w.get(f"{side}_stars") or 0 for side in (us, them)]
+        dest = [w.get(f"{side}_destruction") or 0.0 for side in (us, them)]
+        attacks = [w.get(f"{side}_attacks") or 0 for side in (us, them)]
+        result = war_result(stars[0], stars[1], dest[0], dest[1])
+        word = f"Battle day · {LIVE_WORDS[result]}" if state == "inWar" else RESULT_WORDS[result]
+        lines.append(_join(result_arrow(result), f"**Round {n}** · {word} {opponent}"))
+        lines.append(
+            f"{star_icon()} **{stars[0]}**–{stars[1]}"
+            f" · {ICONS['war']} **{attacks[0]}**–{attacks[1]} of {w.get('team_size') or 0} attacks"
+            f" · **{dest[0]:.2f}%**–{dest[1]:.2f}%"
+        )
+    return lines
+
+
 def standings_table(rows: Sequence[Standing]) -> str:
     """The group's clans by standing: stars (with the win bonus), destruction, wins-losses-ties,
     the clan's name last."""

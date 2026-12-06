@@ -287,8 +287,8 @@ async def test_season_tables_show_the_clan_and_a_summary(db):
     await add_cwl_season(db)
     interaction = fake_interaction(db)
     cog = CWL(interaction.client)
-    await CWL.attacks.callback(cog, interaction, A, "2026-11")
-    await CWL.stars_.callback(cog, interaction, A, "2026-11")
+    await CWL.attacks.callback(cog, interaction, A, season="2026-11")
+    await CWL.stars_.callback(cog, interaction, A, season="2026-11")
     attacks, stars = (m["embed"] for m in interaction.response.sent)
     assert attacks.title == "CWL attacks · November 2026" and stars.title == "CWL stars · November 2026"
     for e in (attacks, stars):

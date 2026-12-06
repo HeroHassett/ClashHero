@@ -1,0 +1,537 @@
+"""CWL season pages: the API's dated season, the season picker, the ``user`` option, the stat
+menu, clan menu and ↻ under /cwl stars and /cwl attacks, and our rounds and ↻ on /cwl stats."""
+
+import io
+import re
+from types import SimpleNamespace as NS
+
+import discord
+import pytest
+from test_cwl import A, B, C, D, add_cwl_season, fake_interaction, run_stats
+from test_war_buttons import LeagueCoc, click, code_blocks
+
+import clashhero.cogs.cwl as cwl_mod
+from clashhero.cogs import _war_views as V
+from clashhero.cogs._war_embeds import cwl_round_results, cwl_stat_page
+from clashhero.cogs.cwl import CWL, _season, season_title
+from clashhero.repos import war as war_repo
+from clashhero.repos.war import CWLMemberStats as M
+from clashhero.services import cards
+from clashhero.utils.resolve import ResolveError, resolve_clan_for
+from clashhero.utils.seasons import cwl_season_key
+
+# ------------------------------------------------------------------ the API's dated season
+
+
+@pytest.mark.parametrize(
+    ("raw", "key"),
+    [
+        ("2026-12", "2026-12"),
+        ("2026-12-03", "2026-12"),  # the league group's season since December 2026
+        ("December 2026", "2026-12"),
+        ("dec 2026", "2026-12"),
+        (" 2026-11 ", "2026-11"),
+        ("2026-13", None),
+        ("soon", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_cwl_season_key(raw, key):
+    assert cwl_season_key(raw) == key
+
+
+def test_a_dated_season_still_reads_as_the_month():
+    assert season_title("2026-12-03") == "December 2026"
+    assert V.season_id("2026-12-03") == "2612"
+    assert V.season_from_id(V.season_id("2026-12-03")) == "2026-12"
+
+
+def test_season_option_takes_a_month_name():
+    assert _season("November 2026") == "2026-11"
+    assert _season("2026-11") == "2026-11"
+    with pytest.raises(ResolveError, match="`2026-11` or `November 2026`"):
+        _season("last month")
+
+
+async def test_round_buttons_know_the_season_when_the_api_dates_it(db, monkeypatch):
+    monkeypatch.setattr(V, "HEROES", V.HeroTotals())
+    coc = LeagueCoc()
+    coc.group.season = "2026-12-03"
+    cog = CWL(NS(db=db, coc=coc))
+    _, view = await cog.render_page(1, "#2QQ", "overview")
+    assert view.children[0].item.custom_id == "cv:overview:2QQ:2612:2"  # not 0000
+    await cog.render_page(1, "#2QQ", "overview", season="2026-12")  # same season: no complaint
+    with pytest.raises(ResolveError, match="November 2026 CWL season, which is over"):
+        await cog.render_page(1, "#2QQ", "overview", season="2026-11")
+    assert cog._cache_season == "2026-12"  # remembered wars are kept by month, not by the API's date
+
+
+# ------------------------------------------------------------------ the season picker
+
+
+async def test_recorded_seasons_newest_first(db):
+    await add_cwl_season(db)  # November 2026 for clan A
+    await db.execute(
+        "INSERT INTO wars (clan_tag, opponent_tag, war_type, cwl_season, state, team_size, "
+        "attacks_per_member, preparation_start) "
+        "VALUES ('#2YY', '#2LL', 'cwl', '2026-10', 'warEnded', 1, 1, 'x')"
+    )
+    assert await war_repo.cwl_seasons(db, [A]) == ["2026-11"]
+    assert await war_repo.cwl_seasons(db) == ["2026-11", "2026-10"]
+
+
+def season_interaction(db, clan=None, **namespace):
+    interaction = fake_interaction(db)
+    interaction.namespace = NS(clan=clan, **namespace)
+    return interaction
+
+
+async def test_season_picker_offers_this_season_and_recorded_ones(db, monkeypatch):
+    monkeypatch.setattr(cwl_mod, "cwl_season_id", lambda: "2026-12")
+    await add_cwl_season(db)
+    choices = await cwl_mod.cwl_season_autocomplete(season_interaction(db), "")
+    assert [(c.name, c.value) for c in choices] == [
+        ("December 2026", "2026-12"),
+        ("November 2026", "2026-11"),
+    ]
+    typed = await cwl_mod.cwl_season_autocomplete(season_interaction(db), "nov")
+    assert [c.value for c in typed] == ["2026-11"]
+    by_id = await cwl_mod.cwl_season_autocomplete(season_interaction(db), "2026-11")
+    assert [c.value for c in by_id] == ["2026-11"]
+
+
+async def test_season_picker_follows_the_clan_picked(db, monkeypatch):
+    monkeypatch.setattr(cwl_mod, "cwl_season_id", lambda: "2026-12")
+    await add_cwl_season(db)
+    await db.add_guild_clan(1, "#2YY")
+    choices = await cwl_mod.cwl_season_autocomplete(season_interaction(db, clan="#2YY"), "")
+    assert [c.value for c in choices] == ["2026-12"]  # nothing recorded for that clan yet
+
+
+async def test_season_typed_as_a_month_name_works_in_the_command(db):
+    await add_cwl_season(db)
+    interaction = fake_interaction(db)
+    await CWL.stars_.callback(CWL(interaction.client), interaction, A, season="November 2026")
+    assert interaction.response.sent[0]["embed"].title == "CWL stars · November 2026"
+
+
+# ------------------------------------------------------------------ the user option
+
+
+async def link(db, user_id, tag, clan_tag, *, default=False):
+    await db.store_player_row(tag, {"name": f"P{tag}", "clan_tag": clan_tag}, "x")
+    await db.link_player(tag, user_id)
+    if default:
+        await db.execute(
+            "UPDATE player_links SET is_default = (player_tag = ?) WHERE discord_user_id = ?", (tag, user_id)
+        )
+
+
+USER = NS(id=5, mention="<@5>", display_name="Bo")
+
+
+async def test_user_option_picks_the_clan_their_account_is_in(db):
+    await db.add_guild_clan(1, A)
+    await link(db, 5, "#2PQ", "#2ZZ", default=True)  # main account in a clan this server doesn't have
+    await link(db, 5, "#2PR", A)
+    interaction = fake_interaction(db)
+    assert await resolve_clan_for(interaction, None, USER) == A  # this server's clan wins
+    assert await resolve_clan_for(interaction, None, USER, must_be_tracked=False) == A
+
+
+async def test_user_option_falls_back_to_their_main_accounts_clan_for_live_views(db):
+    await link(db, 5, "#2PQ", "#2ZZ")
+    interaction = fake_interaction(db)
+    assert await resolve_clan_for(interaction, None, USER, must_be_tracked=False) == "#2ZZ"
+    with pytest.raises(
+        ResolveError, match="None of <@5>'s linked accounts are in a clan linked to this server"
+    ):
+        await resolve_clan_for(interaction, None, USER)
+
+
+async def test_user_option_asks_the_game_when_the_clan_is_unknown(db):
+    await db.link_player("#2PQ", 5)
+    interaction = fake_interaction(db)
+
+    async def get_player(tag):
+        return NS(tag=tag, clan=NS(tag="#2ZZ"))
+
+    interaction.client.coc.get_player = get_player
+    assert await resolve_clan_for(interaction, None, USER, must_be_tracked=False) == "#2ZZ"
+
+
+async def test_user_option_gives_up_on_a_slow_game_lookup(db, monkeypatch):
+    import asyncio
+
+    import clashhero.utils.resolve as resolve_mod
+
+    monkeypatch.setattr(resolve_mod, "PLAYER_CLAN_TIMEOUT", 0.01)
+    await db.link_player("#2PQ", 5)
+    interaction = fake_interaction(db)
+
+    async def slow(tag):
+        await asyncio.sleep(1)
+
+    interaction.client.coc.get_player = slow
+    with pytest.raises(ResolveError, match="<@5>'s linked accounts aren't in a clan"):
+        await resolve_clan_for(interaction, None, USER, must_be_tracked=False)
+
+
+async def test_user_option_errors(db):
+    interaction = fake_interaction(db)
+    with pytest.raises(ResolveError, match="<@5> has no linked accounts"):
+        await resolve_clan_for(interaction, None, USER)
+    await link(db, 5, "#2PQ", None)
+
+    async def clanless(tag):
+        return NS(tag=tag, clan=None)
+
+    interaction.client.coc.get_player = clanless
+    with pytest.raises(ResolveError, match="<@5>'s linked accounts aren't in a clan"):
+        await resolve_clan_for(interaction, None, USER, must_be_tracked=False)
+    with pytest.raises(ResolveError, match="Pick a clan or a user, not both"):
+        await resolve_clan_for(interaction, A, USER)
+    assert await resolve_clan_for(interaction, A, None, must_be_tracked=False) == A
+
+
+async def test_every_cwl_command_with_a_clan_takes_a_user():
+    for command in CWL.cwl.commands:
+        names = [p.name for p in command.parameters]
+        if "clan" in names:
+            assert names[: names.index("clan") + 2][-1] == "user", command.name
+
+
+# ------------------------------------------------------------------ the stat pages
+
+ROWS = [  # in the repo's order: stars, then destruction
+    M(
+        "#2A",
+        "Ann",
+        17,
+        rounds=3,
+        attacks=3,
+        stars=8,
+        destruction=290.0,
+        triples=2,
+        defenses=3,
+        stars_allowed=6,
+    ),
+    M(
+        "#2B",
+        "Bea",
+        17,
+        rounds=3,
+        attacks=2,
+        stars=6,
+        destruction=200.0,
+        triples=2,
+        missed=1,
+        defenses=1,
+        stars_allowed=1,
+    ),  # fmt: skip
+    M("#2C", "Cy", 16, rounds=2, attacks=1, stars=1, destruction=99.0, missed=1),
+    M("#2D", "Di", 16, rounds=1, missed=1, defenses=2, stars_allowed=2),
+]
+
+
+def table(description):
+    return code_blocks(description)[0]
+
+
+def names(description):
+    return [line.split()[-1] for line in table(description)[1:]]
+
+
+def test_stars_page_keeps_the_season_table():
+    description, footer = cwl_stat_page(ROWS, "stars")
+    assert description.startswith("★ **15** stars · ★★★ **4** triples · **589%** destruction\n```")
+    assert table(description)[0] == "#  ★  DEST  HIT  TH  NAME"
+    assert names(description) == ["Ann", "Bea", "Cy", "Di"]
+    assert "HIT = attacks / rounds in the lineup" in footer
+
+
+def test_triples_page_ranks_by_triples_then_rate():
+    description, footer = cwl_stat_page(ROWS, "triples")
+    rows = table(description)
+    assert rows[0].split() == ["#", "3★", "RATE", "HIT", "TH", "NAME"]
+    assert [r.split() for r in rows[1:]] == [
+        ["1", "2", "100%", "2/3", "17", "Bea"],
+        ["2", "2", "67%", "3/3", "17", "Ann"],
+        ["3", "0", "0%", "1/2", "16", "Cy"],
+        ["4", "0", "—", "0/1", "16", "Di"],  # no attack: last
+    ]
+    assert "RATE = triples per attack" in footer
+
+
+def test_destruction_page_ranks_by_average():
+    description, _ = cwl_stat_page(ROWS, "destruction")
+    assert description.startswith("⚔️ **6** attacks · **589%** destruction · **98%** on average\n")
+    assert table(description)[0].split() == ["#", "AVG", "DEST", "HIT", "TH", "NAME"]
+    assert [r.split()[1] for r in table(description)[1:]] == ["100%", "99%", "97%", "—"]
+    assert names(description) == ["Bea", "Cy", "Ann", "Di"]
+
+
+def test_defense_page_ranks_fewest_stars_against_first():
+    description, footer = cwl_stat_page(ROWS, "defense")
+    assert description.startswith("🛡️ **6** defenses · ★ **9** stars against · **1.50** per defense\n")
+    rows = table(description)
+    assert rows[0].split() == ["#", "DEF", "★", "AVG", "TH", "NAME"]
+    assert [r.split()[1:] for r in rows[1:]] == [
+        ["2", "2", "1.00", "16", "Di"],  # same average as Bea, attacked more often
+        ["1", "1", "1.00", "17", "Bea"],
+        ["3", "6", "2.00", "17", "Ann"],
+        ["0", "0", "—", "16", "Cy"],  # never attacked: last
+    ]
+    assert footer == "DEF = times attacked · ★ = stars those attacks scored · AVG = stars per defense"
+
+
+def test_attacks_page_has_the_missed_column():
+    description, footer = cwl_stat_page(ROWS, "attacks")
+    assert description.startswith("⚔️ **6**/9 attacks used · ▼ **3** missed\n")
+    assert table(description)[0] == "#  ★  DEST  HIT  MISS  TH  NAME"
+    assert "MISS = rounds without an attack" in footer
+
+
+# ------------------------------------------------------------------ the menus and ↻
+
+
+def ids(view):
+    return [c.custom_id for c in view.children]
+
+
+CLANS = [(A, "Heroes"), ("#2YY", "Other")]
+
+
+def test_stat_view_has_refresh_the_stat_menu_and_the_clan_menu():
+    view = V.cwl_stat_view("triples", A, "2026-11", V.clan_options(CLANS, A))
+    assert ids(view) == ["cs:r:triples:2PP:2611", "cs:stat:2PP:2611", "cs:clan:triples:2611"]
+    refresh, stats, clans = (c.item for c in view.children)
+    assert refresh.label == "↻"
+    assert [(o.label, o.value, o.default) for o in stats.options] == [
+        ("Stars", "stars", False),
+        ("Triples", "triples", True),
+        ("Destruction", "destruction", False),
+        ("Defense", "defense", False),
+        ("Attacks", "attacks", False),
+    ]
+    assert [(o.value, o.default) for o in clans.options] == [(A, True), ("#2YY", False)]
+
+
+def test_the_stat_menu_picks_a_page():
+    view = V.cwl_stat_view("attacks", A, "2026-11", [])
+    assert view.children[1].item.placeholder == "Pick a stat"  # the attacks page isn't a ranking
+
+
+def test_the_shown_clan_stays_in_a_full_clan_menu():
+    clans = [(f"#2{'P' * n}", f"C{n}") for n in range(1, 31)]
+    options = V.clan_options(clans, "#2" + "P" * 28)
+    assert len(options) == 25
+    assert [o.label for o in options if o.default] == ["C28"]
+    assert [o.label for o in options[:24]] == [f"C{n}" for n in range(1, 25)]
+
+
+def test_one_clan_servers_get_no_clan_menu():
+    only = V.clan_options(CLANS[:1], A)
+    assert ids(V.cwl_stat_view("stars", A, "2026-11", only)) == ["cs:r:stars:2PP:2611", "cs:stat:2PP:2611"]
+    assert ids(V.cwl_standings_view(A, "2026-11", only)) == ["cs:r:stats:2PP:2611"]
+    other = V.clan_options(CLANS[:1], "#2YY")  # looking at a clan this server doesn't have
+    assert ids(V.cwl_standings_view("#2YY", None, other)) == ["cs:r:stats:2YY:0000", "cs:clan:stats:0000"]
+
+
+def test_season_ids_round_trip():
+    m = re.fullmatch(V.SEASON_REFRESH_TEMPLATE, "cs:r:defense:2PP:2611")
+    assert (m["page"], m["tag"], m["season"]) == ("defense", "2PP", "2611")
+    assert re.fullmatch(V.SEASON_REFRESH_TEMPLATE, "cs:r:stats:2PP:0000")
+    assert re.fullmatch(V.STAT_TEMPLATE, "cs:stat:2PP:2611")
+    assert re.fullmatch(V.CLAN_TEMPLATE, "cs:clan:stats:2611")
+    assert not re.fullmatch(V.CWL_PAGE_TEMPLATE, "cs:r:stars:2PP:2611")
+
+
+def clicker(cog, values=None):
+    interaction, edited, sent, _ = click(5, runner=5)
+    interaction.client = NS(get_cog=lambda name: cog if name == "CWL" else None, db=cog.db)
+    interaction.guild_id, interaction.data = 1, {"values": values or []}
+    return interaction, edited, sent
+
+
+class Pages:
+    def __init__(self, db):
+        self.db, self.shown = db, []
+
+    async def render_season_page(self, guild_id, tag, stat, season):
+        self.shown.append((tag, stat, season))
+        return discord.Embed(title=stat), discord.ui.View()
+
+    async def render_standings(self, guild_id, tag, *, season=None):
+        self.shown.append((tag, "stats", season))
+        return discord.Embed(title="stats"), discord.ui.View(), [discord.File(io.BytesIO(b"png"), "cwl.png")]
+
+
+def errors_to(monkeypatch):
+    errors = []
+
+    async def send_error(interaction, e):
+        errors.append(str(e))
+
+    monkeypatch.setattr(V, "send_error", send_error)
+    return errors
+
+
+async def test_the_stat_menu_and_refresh_show_what_they_name(db):
+    await db.add_guild_clan(1, A)
+    pages = Pages(db)
+    interaction, edited, _ = clicker(pages, ["defense"])
+    menu = await V.CwlStatSelect.from_custom_id(
+        interaction, discord.ui.Select(), re.fullmatch(V.STAT_TEMPLATE, "cs:stat:2PP:2611")
+    )
+    await menu.callback(interaction)
+    button = await V.SeasonRefreshButton.from_custom_id(
+        interaction, None, re.fullmatch(V.SEASON_REFRESH_TEMPLATE, "cs:r:attacks:2PP:2611")
+    )
+    await button.callback(interaction)
+    assert pages.shown == [(A, "defense", "2026-11"), (A, "attacks", "2026-11")]
+    assert [e["embed"].title for e in edited] == ["defense", "attacks"]
+
+
+async def test_standings_refresh_replaces_the_card(db):
+    pages = Pages(db)
+    interaction, edited, sent = clicker(pages)
+    button = await V.SeasonRefreshButton.from_custom_id(
+        interaction, None, re.fullmatch(V.SEASON_REFRESH_TEMPLATE, "cs:r:stats:2PP:2612")
+    )
+    await button.callback(interaction)
+    assert pages.shown == [(A, "stats", "2026-12")]
+    assert [f.filename for f in edited[0]["attachments"]] == ["cwl.png"]  # the old image goes
+    other, _, sent = clicker(pages)
+    other.user = NS(id=6)  # someone else: a private copy, with its own image
+    await button.callback(other)
+    assert sent[0]["ephemeral"] is True and [f.filename for f in sent[0]["files"]] == ["cwl.png"]
+
+
+async def test_a_refresh_without_a_card_removes_the_old_image():
+    interaction, edited, _, _ = click(5, runner=5)
+
+    async def render():
+        return discord.Embed(title="stats"), discord.ui.View(), []
+
+    await V.answer_click(interaction, render)
+    assert edited[0]["attachments"] == []
+
+
+async def test_the_clan_menu_shows_the_same_page_for_another_clan(db):
+    await db.add_guild_clan(1, A)
+    await db.add_guild_clan(1, "#2YY")
+    pages = Pages(db)
+    interaction, _, _ = clicker(pages, ["#2YY"])
+    item = discord.ui.Select(options=V.clan_options(CLANS, A))
+    menu = await V.CwlClanSelect.from_custom_id(
+        interaction, item, re.fullmatch(V.CLAN_TEMPLATE, "cs:clan:triples:2611")
+    )
+    await menu.callback(interaction)
+    assert pages.shown == [("#2YY", "triples", "2026-11")]
+
+
+async def test_old_buttons_wont_show_season_stats_of_a_clan_the_server_dropped(db, monkeypatch):
+    errors = errors_to(monkeypatch)
+    pages = Pages(db)
+    interaction, _, _ = clicker(pages, ["defense"])
+    for custom_id, item in (
+        ("cs:r:stars:2PP:2611", V.SeasonRefreshButton),
+        ("cs:stat:2PP:2611", V.CwlStatSelect),
+    ):
+        template = V.SEASON_REFRESH_TEMPLATE if item is V.SeasonRefreshButton else V.STAT_TEMPLATE
+        found = await item.from_custom_id(interaction, discord.ui.Select(), re.fullmatch(template, custom_id))
+        await found.callback(interaction)
+    assert pages.shown == [] and errors == ["`#2PP` isn't linked to this server. Use `/setup clan`."] * 2
+
+
+async def test_the_clan_menu_on_the_standings_shows_that_clans_group_now(db):
+    pages = Pages(db)  # live standings: any clan, and its group as it is now
+    interaction, _, _ = clicker(pages, ["#2YY"])
+    menu = await V.CwlClanSelect.from_custom_id(
+        interaction,
+        discord.ui.Select(options=V.clan_options(CLANS, A)),
+        re.fullmatch(V.CLAN_TEMPLATE, "cs:clan:stats:2611"),
+    )
+    await menu.callback(interaction)
+    assert pages.shown == [("#2YY", "stats", None)]  # not "the season is over" for a clan not in CWL
+
+
+async def test_the_clan_menu_wont_show_season_stats_of_a_clan_the_server_dropped(db, monkeypatch):
+    errors = errors_to(monkeypatch)
+    pages = Pages(db)
+    interaction, _, _ = clicker(pages, ["#2YY"])
+    menu = await V.CwlClanSelect.from_custom_id(
+        interaction,
+        discord.ui.Select(options=V.clan_options(CLANS, A)),
+        re.fullmatch(V.CLAN_TEMPLATE, "cs:clan:stars:2611"),
+    )
+    await menu.callback(interaction)
+    assert pages.shown == [] and errors == ["`#2YY` isn't linked to this server. Use `/setup clan`."]
+
+
+# ------------------------------------------------------------------ the commands
+
+
+async def test_stars_and_attacks_send_the_stat_view(db):
+    await add_cwl_season(db)
+    interaction = fake_interaction(db)
+    cog = CWL(interaction.client)
+    await CWL.stars_.callback(cog, interaction, A, season="2026-11")
+    await CWL.attacks.callback(cog, interaction, A, season="2026-11")
+    stars, attacks = interaction.response.sent
+    assert ids(stars["view"]) == ["cs:r:stars:2PP:2611", "cs:stat:2PP:2611"]
+    assert ids(attacks["view"]) == ["cs:r:attacks:2PP:2611", "cs:stat:2PP:2611"]
+    assert stars["embed"].timestamp is not None
+    e, _ = await cog.render_season_page(1, A, "defense", "2026-11")
+    assert e.title == "CWL defense · November 2026"
+    assert (e.author.name, e.author.icon_url) == ("Heroes", "https://b/h.png")
+    e, _ = await cog.render_season_page(1, A, "stars", "2026-10")
+    assert e.description == "No CWL data recorded for this season." and e.footer.text is None
+
+
+async def test_stars_for_a_user_uses_their_clan(db):
+    await add_cwl_season(db)
+    await link(db, 5, "#2PR", A)
+    interaction = fake_interaction(db)
+    await CWL.stars_.callback(CWL(interaction.client), interaction, None, USER, "2026-11")
+    assert interaction.response.sent[0]["embed"].author.name == "Heroes"
+
+
+# ------------------------------------------------------------------ /cwl stats: our rounds and ↻
+
+
+async def test_stats_lists_our_rounds_and_has_refresh(db, monkeypatch):
+    async def no_badges(urls):
+        return dict.fromkeys(urls)
+
+    monkeypatch.setattr(cards, "fetch_badges", no_badges)
+    msg = await run_stats(db)
+    e = msg["embed"]
+    rounds = e.description.split("\n\n")[-1].split("\n")
+    assert rounds == [
+        f"⚔️ **Clan {A} by round**",
+        f"▲ **Round 1** · Victory vs **Clan {B}**",
+        "★ **3**–1 · ⚔️ **5**–5 of 5 attacks · **90.00%**–40.00%",
+        f"▼ **Round 2** · Defeat vs **Clan {C}**",
+        "★ **1**–3 · ⚔️ **5**–5 of 5 attacks · **30.00%**–100.00%",
+        f"▲ **Round 3** · Battle day · Winning vs **Clan {D}**",
+        "★ **3**–0 · ⚔️ **5**–5 of 5 attacks · **100.00%**–0.00%",
+    ]
+    assert ids(msg["view"]) == ["cs:r:stats:2PP:2611"]
+    assert e.timestamp is not None
+
+
+async def test_stats_refresh_from_an_old_season_says_it_is_over(db):
+    interaction = fake_interaction(db)
+    cog = CWL(interaction.client)
+    with pytest.raises(ResolveError, match="from the October 2026 CWL season, which is over"):
+        await cog.render_standings(1, A, season="2026-10")
+
+
+def test_our_rounds_in_preparation():
+    rows = [
+        [{"clan_tag": "#2EE", "opp_tag": A, "clan_name": "Enemy", "opp_name": "Us", "state": "preparation"}]
+    ]
+    assert cwl_round_results(rows, A) == ["⏱️ **Round 1** · Preparation vs **Enemy**"]

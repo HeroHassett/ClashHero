@@ -499,6 +499,19 @@ async def cwl_wars(db: Database, clan_tag: str, season: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+async def cwl_seasons(db: Database, clan_tags: Sequence[str] | None = None) -> list[str]:
+    """Seasons ("YYYY-MM") with a stored CWL war, newest first: of these clans, else of any."""
+    sql = "SELECT DISTINCT cwl_season FROM wars WHERE war_type = 'cwl' AND cwl_season IS NOT NULL"
+    params: list[str] = []
+    if clan_tags is not None:
+        if not clan_tags:
+            return []
+        sql += f" AND clan_tag IN ({', '.join('?' * len(clan_tags))})"
+        params = list(clan_tags)
+    rows = await db.fetchall(sql + " ORDER BY cwl_season DESC", params)
+    return [r["cwl_season"] for r in rows]
+
+
 @dataclass
 class CWLMemberStats:
     tag: str
