@@ -7,7 +7,8 @@ Assumptions (adjust here if Supercell changes them):
   the ``SEASON_ANCHOR`` env var (ISO-8601) if the cycle ever shifts.
 - Ranked tiers below Legend I run weekly tournaments, Monday 05:00 UTC to Monday 05:00 UTC.
 - A legend/ranked "day" resets at 05:00 UTC (8 attacks + 8 defenses per day in Legend I).
-- CWL runs in the first ~10 days of each calendar month; its season id is "YYYY-MM".
+- CWL runs in the first ~10 days of each calendar month; its season id is "YYYY-MM" (the API
+  now dates a league group's season, "2026-12-03": ``cwl_season_key`` reads either).
 - Raid Weekend runs Friday 07:00 UTC to Monday 07:00 UTC.
 - Clan Games run from the 22nd 08:00 UTC to the 28th 08:00 UTC.
 """
@@ -112,6 +113,21 @@ def legend_day_id(now: datetime | None = None) -> str:
 def cwl_season_id(now: datetime | None = None) -> str:
     now = now or utcnow()
     return f"{now.year:04d}-{now.month:02d}"
+
+
+_CWL_SEASON_FORMATS = ("%Y-%m", "%Y-%m-%d", "%B %Y", "%b %Y")
+
+
+def cwl_season_key(raw: object) -> str | None:
+    """A CWL season as "YYYY-MM", from "2026-12", the API's dated "2026-12-03" (league groups
+    carry the day since December 2026), "December 2026" or "Dec 2026"; None if it isn't one."""
+    text = str(raw).strip() if raw else ""
+    for fmt in _CWL_SEASON_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m")
+        except ValueError:
+            continue
+    return None
 
 
 def raid_weekend(now: datetime | None = None) -> Window:

@@ -1,21 +1,26 @@
 """Turn user input into clan/player tags, plus autocomplete helpers.
 
 Clan input accepts a tag, an alias, or nothing (falls back to the channel's default clan, then
-to the server's only clan). Player input accepts a tag, a player's name, an @mention (that
+to the server's only clan); with a ``user`` instead, the clan their linked accounts are in.
+Player input accepts a tag, a player's name, an @mention (that
 user's default account), or nothing (the caller's default linked account); commands also have a
 separate ``user`` option.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
+import coc
 import discord
 from discord import app_commands
 
 from clashhero.utils.fmt import clip
 from clashhero.utils.tags import is_valid_tag, normalize_tag
+
+PLAYER_CLAN_TIMEOUT = 2.0  # a command must answer within 3 seconds
 
 
 class ResolveError(app_commands.AppCommandError):
@@ -70,6 +75,54 @@ async def resolve_clan(
         if len(clans) == 1:
             return clans[0]
     raise ResolveError("Pick a clan (tag or alias). Tip: `/setup clan` can set a channel default.")
+
+
+async def resolve_clan_for(
+    interaction: discord.Interaction,
+    raw: str | None,
+    user: discord.abc.User | None = None,
+    *,
+    must_be_tracked: bool = True,
+) -> str:
+    """A command's clan from its ``clan`` option (as :func:`resolve_clan`) or its ``user``
+    option: the clan that user's linked accounts are in, one linked to this server first (their
+    main account's when it's there); for live views (``must_be_tracked=False``) any clan, so
+    else the first clan one of their accounts is in, main account first."""
+    if user is None:
+        return await resolve_clan(interaction, raw, must_be_tracked=must_be_tracked)
+    if raw:
+        raise ResolveError("Pick a clan or a user, not both.")
+    client = interaction.client
+    links = await client.db.get_links(user.id)
+    yours = user.id == interaction.user.id
+    if not links:
+        who = "You have" if yours else f"{user.mention} has"
+        raise ResolveError(f"{who} no linked accounts. Pick a clan, or use `/link create`.")
+    clans = [r["clan_tag"] for r in links if r["clan_tag"]]
+    if not clans:  # their accounts haven't been looked at yet: ask the game about the main one
+        clan = await _player_clan(client, links[0]["player_tag"])
+        clans = [clan] if clan else []
+    gid = interaction.guild_id
+    here = set(await client.db.get_guild_clans(gid)) if gid is not None else set()
+    linked = [c for c in clans if c in here]
+    if linked:
+        return linked[0]
+    whose = "your" if yours else f"{user.mention}'s"
+    if must_be_tracked:
+        raise ResolveError(f"None of {whose} linked accounts are in a clan linked to this server.")
+    if clans:
+        return clans[0]
+    raise ResolveError(f"{'Your' if yours else whose} linked accounts aren't in a clan.")
+
+
+async def _player_clan(client: Any, player_tag: str) -> str | None:
+    """The player's clan from the game, or None (not in one, an API error, too slow to answer
+    before the command must)."""
+    try:
+        player = await asyncio.wait_for(client.coc.get_player(player_tag), PLAYER_CLAN_TIMEOUT)
+    except (coc.ClashOfClansException, TimeoutError):
+        return None
+    return getattr(getattr(player, "clan", None), "tag", None)
 
 
 async def resolve_clans(interaction: discord.Interaction, raw: str | None) -> list[str]:

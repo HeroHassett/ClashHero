@@ -129,13 +129,13 @@ settings need **Manage Server** or the matching manager role set with `/config r
 
 | Command | What it does |
 | --- | --- |
-| `/cwl attacks [clan] [season]` | Season participation: attacks used and missed per member |
+| `/cwl attacks [clan] [user] [season]` | Season participation: attacks used and missed per member |
 | `/cwl history [player] [user] [season]` | A player's round-by-round CWL attacks and defenses |
-| `/cwl lineup [clan] [round]` | Both lineups for a CWL round, with hero levels |
-| `/cwl members [clan]` | Town Hall spread of every clan in the CWL group |
-| `/cwl round [clan] [round]` | Score and timers for a CWL round |
-| `/cwl stars [clan] [season]` | Season star leaderboard for the clan's CWL |
-| `/cwl stats [clan]` | Group standings (stars incl. +10 per win, destruction) |
+| `/cwl lineup [clan] [user] [round]` | Both lineups for a CWL round, with hero levels |
+| `/cwl members [clan] [user]` | Town Hall spread of every clan in the CWL group |
+| `/cwl round [clan] [user] [round]` | Score and timers for a CWL round |
+| `/cwl stars [clan] [user] [season]` | The clan's CWL season ranked by stars, triples, destruction or defense |
+| `/cwl stats [clan] [user]` | Group standings (stars incl. +10 per win, destruction) and our rounds |
 
 ## Clan Capital
 

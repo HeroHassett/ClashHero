@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-import re
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -21,11 +20,11 @@ from discord import app_commands
 from clashhero.cogs import _war_views as war_views
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._war_embeds import (
+    CWL_STAT_TITLES,
     add_fields,
-    cwl_attacks_summary,
     cwl_group_fields,
-    cwl_member_table,
-    cwl_stars_summary,
+    cwl_round_results,
+    cwl_stat_page,
     escape,
     fill_cwl_history,
     lineup_embed,
@@ -43,22 +42,30 @@ from clashhero.repos import war as war_repo
 from clashhero.services import cards, icons
 from clashhero.services.emojis import war_league_key
 from clashhero.utils.fmt import MISSING, guild_color, maintenance_notice, make_embed, player_link
-from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
-from clashhero.utils.seasons import cwl_season_id
-from clashhero.utils.style import ICONS
+from clashhero.utils.resolve import (
+    ResolveError,
+    clan_autocomplete,
+    player_autocomplete,
+    resolve_clan_for,
+    tag_or_none,
+)
+from clashhero.utils.seasons import cwl_season_id, cwl_season_key
+from clashhero.utils.style import ICONS, header
 
 log = logging.getLogger(__name__)
 
-SEASON_RE = re.compile(r"^\d{4}-\d{2}$")
 NOT_STARTED = ("preparation", "notInWar", "None")
+USER_OPTION = "Show the clan this user's linked accounts are in"
+SEASON_OPTION = "A CWL season, like November 2026 (default: this season)"
 
 
 def _season(raw: str | None) -> str:
     if not raw:
         return cwl_season_id()
-    if not SEASON_RE.match(raw.strip()):
-        raise ResolveError("Season must look like `2026-11`.")
-    return raw.strip()
+    key = cwl_season_key(raw)
+    if key is None:
+        raise ResolveError("Season must look like `2026-11` or `November 2026`.")
+    return key
 
 
 def war_to_standing_row(war: Any) -> dict:
@@ -80,11 +87,33 @@ def war_to_standing_row(war: Any) -> dict:
 
 
 def season_title(season: str | None) -> str:
-    """``2026-11`` -> ``November 2026``."""
-    try:
-        return datetime.strptime(season or "", "%Y-%m").strftime("%B %Y")
-    except ValueError:
-        return season or MISSING
+    """``2026-11`` (or the API's ``2026-11-03``) -> ``November 2026``."""
+    key = cwl_season_key(season)
+    return datetime.strptime(key, "%Y-%m").strftime("%B %Y") if key else season or MISSING
+
+
+async def cwl_season_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """This season, then the seasons recorded for the clan picked in the command (else for the
+    server's clans), newest first, by name ("November 2026"), matching what's typed."""
+    db = interaction.client.db
+    gid = interaction.guild_id
+    raw = getattr(getattr(interaction, "namespace", None), "clan", None)
+    clans: list[str] | None = None
+    if raw:
+        tag = (await db.clan_by_alias(gid, raw) if gid is not None else None) or tag_or_none(raw)
+        clans = [tag] if tag else None
+    if clans is None and gid is not None:
+        clans = await db.get_guild_clans(gid)
+    seasons = dict.fromkeys([cwl_season_id(), *await war_repo.cwl_seasons(db, clans)])
+    typed = current.strip().lower()
+    choices = [
+        app_commands.Choice(name=season_title(s), value=s)
+        for s in seasons
+        if typed in season_title(s).lower() or typed in s
+    ]
+    return choices[:25]
 
 
 def current_round(rounds: Sequence[Sequence[dict]]) -> int:
@@ -236,7 +265,7 @@ class CWL(BaseCog):
     async def _season_wars(self, clan_tag: str, group: Any) -> list[tuple[int, Any | None]]:
         """(round number, our war or None when it couldn't be loaded) for every round that has
         started, oldest first."""
-        season = str(getattr(group, "season", "") or "")
+        season = cwl_season_key(getattr(group, "season", None)) or str(getattr(group, "season", "") or "")
         if season != self._cache_season:  # last season's wars are never asked for again
             self._our_tags.clear()
             self._ended.clear()
@@ -244,6 +273,31 @@ class CWL(BaseCog):
         rounds = [(r, tags) for r, tags in enumerate(self._round_tags(group), 1) if tags]
         wars = await asyncio.gather(*(self._round_war(clan_tag, season, r, tags) for r, tags in rounds))
         return [(r, w) for (r, _), w in zip(rounds, wars, strict=True)]
+
+    async def _current_group(self, clan_tag: str, season: str | None, run: str) -> tuple[Any, str | None]:
+        """The clan's league group and its season ("YYYY-MM"). ``season`` (from a button): the
+        season the message was about; once it's over, says so (``run``: how to see this
+        season's) instead of showing another season."""
+        over = ResolveError(
+            f"That message is from the {season_title(season)} CWL season, which is over. {run}"
+        )
+        try:
+            group = await self._group(clan_tag)
+        except ResolveError:
+            if season:
+                raise over from None
+            raise
+        group_season = cwl_season_key(getattr(group, "season", None))
+        if season and group_season and season != group_season:
+            raise over
+        return group, group_season
+
+    async def _clan_options(self, guild_id: int | None, clan_tag: str) -> list[discord.SelectOption]:
+        """The server's clans for the clan menu (the shown one ticked)."""
+        if guild_id is None:
+            return []
+        rows = await self.db.get_guild_clan_rows(guild_id)
+        return war_views.clan_options([(r["clan_tag"], r["name"]) for r in rows], clan_tag)
 
     async def render_page(
         self,
@@ -258,19 +312,9 @@ class CWL(BaseCog):
         round menu. Default round: the one in preparation for the lineup and matchup, else the
         newest round whose battle has started. ``season`` (from a button): the season the
         message was about, so a click after it ended says so instead of showing another war."""
-        over = ResolveError(
-            f"That message is from the {season_title(season)} CWL season, which is over. "
-            "Run `/cwl round` for this season's rounds."
+        group, group_season = await self._current_group(
+            clan_tag, season, "Run `/cwl round` for this season's rounds."
         )
-        try:
-            group = await self._group(clan_tag)
-        except ResolveError:
-            if season:
-                raise over from None
-            raise
-        group_season = str(getattr(group, "season", "") or "")
-        if season and group_season and season != group_season:
-            raise over
         rounds = await self._season_wars(clan_tag, group)
         r, war = pick_round(rounds, round_no, prefer_prep=page != "overview")
         wars = [(n, w) for n, w in rounds if w is not None]
@@ -286,50 +330,70 @@ class CWL(BaseCog):
             else:
                 e = matchup_embed(war, clan_tag, color, label=label, heroes=heroes)
         e.timestamp = discord.utils.utcnow()  # when it was read: ↻ visibly updates it
-        view = cwl_page_view(page, clan_tag, group_season or None, r, round_options(wars, clan_tag, r))
+        view = cwl_page_view(page, clan_tag, group_season, r, round_options(wars, clan_tag, r))
         return with_notice(e, maintenance_notice(self.bot)), view
 
     # ------------------------------------------------------------------ live views
 
     @cwl.command(name="round", description="Score and timers for a CWL round")
-    @app_commands.describe(round="Round 1-7 (default: the latest round whose battle has started)")
+    @app_commands.describe(
+        round="Round 1-7 (default: the latest round whose battle has started)",
+        user=USER_OPTION,
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def round_(
         self,
         interaction: discord.Interaction,
         clan: str | None = None,
+        user: discord.User | None = None,
         round: app_commands.Range[int, 1, 7] | None = None,
     ) -> None:
-        tag = await resolve_clan(interaction, clan, must_be_tracked=False)
+        tag = await resolve_clan_for(interaction, clan, user, must_be_tracked=False)
         await interaction.response.defer()
         e, view = await self.render_page(interaction.guild_id, tag, "overview", round)
         await interaction.followup.send(embed=e, view=view)
 
     @cwl.command(name="lineup", description="Both lineups for a CWL round, with hero levels")
-    @app_commands.describe(round="Round 1-7 (default: the round in preparation)")
+    @app_commands.describe(round="Round 1-7 (default: the round in preparation)", user=USER_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def lineup(
         self,
         interaction: discord.Interaction,
         clan: str | None = None,
+        user: discord.User | None = None,
         round: app_commands.Range[int, 1, 7] | None = None,
     ) -> None:
-        tag = await resolve_clan(interaction, clan, must_be_tracked=False)
+        tag = await resolve_clan_for(interaction, clan, user, must_be_tracked=False)
         await interaction.response.defer()
         e, view = await self.render_page(interaction.guild_id, tag, "lineup", round)
         await interaction.followup.send(embed=e, view=view)
 
-    @cwl.command(name="stats", description="Group standings (stars incl. +10 per win, destruction)")
+    @cwl.command(
+        name="stats", description="Group standings (stars incl. +10 per win, destruction) and our rounds"
+    )
+    @app_commands.describe(user=USER_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
-    async def stats(self, interaction: discord.Interaction, clan: str | None = None) -> None:
-        tag = await resolve_clan(interaction, clan, must_be_tracked=False)
+    async def stats(
+        self, interaction: discord.Interaction, clan: str | None = None, user: discord.User | None = None
+    ) -> None:
+        tag = await resolve_clan_for(interaction, clan, user, must_be_tracked=False)
         await interaction.response.defer()
-        group = await self._group(tag)
+        e, view, files = await self.render_standings(interaction.guild_id, tag)
+        await interaction.followup.send(embed=e, view=view, **({"file": files[0]} if files else {}))
+
+    async def render_standings(
+        self, guild_id: int | None, clan_tag: str, *, season: str | None = None
+    ) -> tuple[discord.Embed, discord.ui.View, list[discord.File]]:
+        """The group's standings (with our rounds under them), ↻ and the clan menu, and the
+        standings card when it can be drawn. ``season``: as for :meth:`render_page`."""
+        group, group_season = await self._current_group(
+            clan_tag, season, "Run `/cwl stats` for this season's standings."
+        )
         round_tags = self._round_tags(group)
         round_of = {t: i for i, rnd in enumerate(round_tags) for t in rnd}
         by_round: list[list[dict]] = [[] for _ in round_tags]
         wars = []
-        for w in await self._round_wars(tag, [t for rnd in round_tags for t in rnd]):
+        for w in await self._round_wars(clan_tag, [t for rnd in round_tags for t in rnd]):
             row = war_to_standing_row(w)
             wars.append(row)
             if (i := round_of.get(getattr(w, "war_tag", None))) is not None:
@@ -349,26 +413,31 @@ class CWL(BaseCog):
         round_label = f"{round_no}/{rounds}"
         movement = cwl_movement(by_round)
         try:
-            league = await self._war_league(tag)
+            league = await self._war_league(clan_tag)
         except Exception:  # the standings still go out without the league
-            log.exception("Couldn't look up the war league of %s", tag)
+            log.exception("Couldn't look up the war league of %s", clan_tag)
             league = None
-        e = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title=f"CWL standings · {season_title(group.season)}",
-            description=standings_description(
-                rows, tag, round_no=round_no, rounds=rounds, league=league, movement=movement
-            ),
+        description = standings_description(
+            rows, clan_tag, round_no=round_no, rounds=rounds, league=league, movement=movement
         )
-        name, badge = self._group_badge(group, tag)
-        set_clan(e, name, tag, badge)
-        card = await self._standings_card(group, tag, rows, movement, round_label, league)
+        name, badge = self._group_badge(group, clan_tag)
+        ours = cwl_round_results(by_round, clan_tag)
+        if ours:
+            title = f"{escape(name or clan_tag)} by round"
+            description += "\n\n" + "\n".join([header(title, "war"), *ours])
+        e = await make_embed(
+            self.bot, guild_id, title=f"CWL standings · {season_title(group.season)}", description=description
+        )
+        e.timestamp = discord.utils.utcnow()  # when it was read: ↻ visibly updates it
+        set_clan(e, name, clan_tag, badge)
+        view = war_views.cwl_standings_view(
+            clan_tag, group_season, await self._clan_options(guild_id, clan_tag)
+        )
+        card = await self._standings_card(group, clan_tag, rows, movement, round_label, league)
         if card is None:
-            await interaction.followup.send(embed=e)
-            return
+            return e, view, []
         e.set_image(url="attachment://cwl.png")
-        await interaction.followup.send(embed=e, file=discord.File(io.BytesIO(card), filename="cwl.png"))
+        return e, view, [discord.File(io.BytesIO(card), filename="cwl.png")]
 
     async def _war_league(self, clan_tag: str) -> str | None:
         """The clan's war league name, from the collector's copy or else the API."""
@@ -426,9 +495,12 @@ class CWL(BaseCog):
             return None
 
     @cwl.command(name="members", description="Town Hall spread of every clan in the CWL group")
+    @app_commands.describe(user=USER_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
-    async def members(self, interaction: discord.Interaction, clan: str | None = None) -> None:
-        tag = await resolve_clan(interaction, clan, must_be_tracked=False)
+    async def members(
+        self, interaction: discord.Interaction, clan: str | None = None, user: discord.User | None = None
+    ) -> None:
+        tag = await resolve_clan_for(interaction, clan, user, must_be_tracked=False)
         await interaction.response.defer()
         group = await self._group(tag)
         e = await make_embed(
@@ -441,51 +513,57 @@ class CWL(BaseCog):
 
     # ------------------------------------------------------------------ season stats (DB)
 
-    @cwl.command(name="attacks", description="Season participation: attacks used and missed per member")
-    @app_commands.describe(season="CWL season like 2026-11 (default: current)")
-    @app_commands.autocomplete(clan=clan_autocomplete)
-    async def attacks(
-        self, interaction: discord.Interaction, clan: str | None = None, season: str | None = None
-    ) -> None:
-        tag = await resolve_clan(interaction, clan)
-        s = _season(season)
-        rows = await war_repo.cwl_member_stats(self.db, tag, s)
-        e = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title=f"CWL attacks · {season_title(s)}",
-            description=(
-                cwl_attacks_summary(rows) + "\n" + cwl_member_table(rows, missed=True)
-                if rows
-                else "No CWL data recorded for this season."
-            ),
-        )
-        await interaction.response.send_message(embed=await self._with_clan(e, tag))
+    async def render_season_page(
+        self, guild_id: int | None, clan_tag: str, stat: str, season: str
+    ) -> tuple[discord.Embed, discord.ui.View]:
+        """The clan's CWL season ranked by ``stat`` (a /cwl stars page), with ↻, the stat menu
+        and the clan menu."""
+        rows = await war_repo.cwl_member_stats(self.db, clan_tag, season)
+        title = f"{CWL_STAT_TITLES.get(stat, CWL_STAT_TITLES['stars'])} · {season_title(season)}"
+        if rows:
+            description, footer = cwl_stat_page(rows, stat)
+        else:
+            description, footer = "No CWL data recorded for this season.", None
+        e = await make_embed(self.bot, guild_id, title=title, description=description)
+        if footer:
+            e.set_footer(text=footer)
+        e.timestamp = discord.utils.utcnow()
+        view = war_views.cwl_stat_view(stat, clan_tag, season, await self._clan_options(guild_id, clan_tag))
+        return await self._with_clan(e, clan_tag), view
 
-    @cwl.command(name="stars", description="Season star leaderboard for the clan's CWL")
-    @app_commands.describe(season="CWL season like 2026-11 (default: current)")
-    @app_commands.autocomplete(clan=clan_autocomplete)
-    async def stars_(
-        self, interaction: discord.Interaction, clan: str | None = None, season: str | None = None
+    @cwl.command(name="attacks", description="Season participation: attacks used and missed per member")
+    @app_commands.describe(season=SEASON_OPTION, user=USER_OPTION)
+    @app_commands.autocomplete(clan=clan_autocomplete, season=cwl_season_autocomplete)
+    async def attacks(
+        self,
+        interaction: discord.Interaction,
+        clan: str | None = None,
+        user: discord.User | None = None,
+        season: str | None = None,
     ) -> None:
-        tag = await resolve_clan(interaction, clan)
-        s = _season(season)
-        rows = await war_repo.cwl_member_stats(self.db, tag, s)
-        e = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title=f"CWL stars · {season_title(s)}",
-            description=(
-                cwl_stars_summary(rows) + "\n" + cwl_member_table(rows)
-                if rows
-                else "No CWL data recorded for this season."
-            ),
-        )
-        await interaction.response.send_message(embed=await self._with_clan(e, tag))
+        tag = await resolve_clan_for(interaction, clan, user)
+        e, view = await self.render_season_page(interaction.guild_id, tag, "attacks", _season(season))
+        await interaction.response.send_message(embed=e, view=view)
+
+    @cwl.command(
+        name="stars", description="The clan's CWL season ranked by stars, triples, destruction or defense"
+    )
+    @app_commands.describe(season=SEASON_OPTION, user=USER_OPTION)
+    @app_commands.autocomplete(clan=clan_autocomplete, season=cwl_season_autocomplete)
+    async def stars_(
+        self,
+        interaction: discord.Interaction,
+        clan: str | None = None,
+        user: discord.User | None = None,
+        season: str | None = None,
+    ) -> None:
+        tag = await resolve_clan_for(interaction, clan, user)
+        e, view = await self.render_season_page(interaction.guild_id, tag, "stars", _season(season))
+        await interaction.response.send_message(embed=e, view=view)
 
     @cwl.command(name="history", description="A player's round-by-round CWL attacks and defenses")
-    @app_commands.describe(season="CWL season like 2026-11 (default: all recorded)")
-    @app_commands.autocomplete(player=player_autocomplete)
+    @app_commands.describe(season="A CWL season, like November 2026 (default: every recorded season)")
+    @app_commands.autocomplete(player=player_autocomplete, season=cwl_season_autocomplete)
     async def history(
         self,
         interaction: discord.Interaction,
