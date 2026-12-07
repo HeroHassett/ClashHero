@@ -66,6 +66,37 @@ def test_angry_and_heroic_spells():
     assert [(u.name, u.count) for u in cc.cc_spells] == [("Angry Spell", 2), ("Revive Spell", 1)]
 
 
+def test_frost_yeti_and_the_newer_units_housing():
+    from clashhero.services.army import housing_space
+
+    # Real TH19 attack (Dec 2026): the event's 30 Frost Yetis and the Sky Wagon take no army camp
+    # space; the rest fills the 352.
+    a = parse_army(
+        "h1p9e48_17-2m1p16e5_4-6p17e49_43-7p4e53_59u30x208-16x199-1x76-3x63-1x188-3x1-4x10s3x10-1x120-1x5"
+    )
+    assert (a.troops[0].name, a.troops[0].count) == ("Frost Yeti", 30)
+    assert not a.unknown()
+    assert sum(u.count * housing_space("troop", u.id) for u in a.troops) == 352
+    assert housing_space("spell", 123) == 1  # Angry Spell
+    assert housing_space("spell", 153) == 2  # Heroic Spell
+
+
+def test_siege_machines_take_no_army_space():
+    from types import SimpleNamespace
+
+    from clashhero.cogs._info_embeds import summarize_army
+    from clashhero.services.army import housing_space
+
+    # Real Legend League attack (Dec 2026): a full TH19 army with a Siege Barracks.
+    code = (
+        "h0p8e14_8-1p9e48_39-2p7e24_19-7p4e60_59i2x26-1x64d2x5-2x109"
+        "u1x75-1x58-7x147-1x97-3x123-1x82-2x28-2x1s5x98-1x9"
+    )
+    s = summarize_army(SimpleNamespace(link=code))
+    assert (s.troop_space, s.spell_space) == (352, 11)
+    assert housing_space("troop", 75) == housing_space("troop", 51) == 0
+
+
 def test_full_link_and_bad_input():
     link = "https://link.clashofclans.com/en?action=CopyArmy&army=u10x0-2x3s1x9-3x2"
     a = parse_army(link)

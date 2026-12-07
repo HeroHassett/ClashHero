@@ -40,6 +40,9 @@ NEWER_IDS: dict[tuple[str, int], str] = {
     ("pet", 17): "Greedy Raven",
     ("troop", 109): "Ruin Witch",  # also matches its 26 housing space in full armies
     ("troop", 188): "Sky Wagon",
+    # Not confirmed: in Dec 2026 nearly every player brings 30 of it, and no player's API troop list
+    # has it, as with event troops; the Fan Kit added the Frost Yeti as an event troop that month.
+    ("troop", 208): "Frost Yeti",
     ("equipment", 16): "Monolith Arrow",
     ("equipment", 52): "Fire Heart",
     ("equipment", 53): "Rocket Backpack",
@@ -76,8 +79,15 @@ SQUADS: tuple[tuple[str, int], ...] = (
 FIRST_SQUAD_ID = 195
 NEWER_IDS.update({("troop", FIRST_SQUAD_ID + i): name for i, (name, _) in enumerate(SQUADS)})
 
+# Army camp space, from full armies (352 troop and 11 spell space at TH19, Dec 2026): with 30 Frost
+# Yetis or a Sky Wagon the rest still adds up to 352; a top player's Legend League armies hold 9
+# spell space beside one Heroic Spell, and another player's armies 10 beside one Angry Spell.
 NEWER_HOUSING: dict[tuple[str, int], int] = {
     ("troop", 109): 26,
+    ("troop", 188): 0,
+    ("troop", 208): 0,
+    ("spell", 123): 1,
+    ("spell", 153): 2,
     **{("troop", FIRST_SQUAD_ID + i): space for i, (_, space) in enumerate(SQUADS)},
 }
 
@@ -118,7 +128,9 @@ def _game_data() -> tuple[dict[tuple[str, int], str], dict[tuple[str, int], int]
                 if isinstance(item.get("_id"), int) and item.get("name"):
                     names.setdefault((kind, item["_id"] - base), item["name"])
                     if isinstance(item.get("housing_space"), int):
-                        housing.setdefault((kind, item["_id"] - base), item["housing_space"])
+                        # siege machines fill the Workshop, not the army camps
+                        siege = item.get("production_building") == "Workshop"
+                        housing.setdefault((kind, item["_id"] - base), 0 if siege else item["housing_space"])
     except Exception:
         log.warning("Couldn't read coc.py's game data; army codes will show IDs", exc_info=True)
     names.update(NEWER_IDS)
@@ -131,7 +143,7 @@ def _names() -> dict[tuple[str, int], str]:
 
 
 def housing_space(kind: str, unit_id: int) -> int:
-    """Housing space of a troop or spell, or 0 when unknown."""
+    """Army camp space of a troop or spell (none for siege machines), or 0 when unknown."""
     return _game_data()[1].get((kind, unit_id), 0)
 
 
