@@ -33,7 +33,7 @@ BASE_IDS = {
     "equipment": 90_000_000,
 }
 
-# Units newer than coc.py's game data (checked Nov 2026). Worked out from the official API, which
+# Units newer than coc.py's game data (checked Dec 2026). Worked out from the official API, which
 # lists units in ID order, and by matching top players' equipped gear to their attack codes.
 NEWER_IDS: dict[tuple[str, int], str] = {
     ("hero", 7): "Dragon Duke",
@@ -48,6 +48,11 @@ NEWER_IDS: dict[tuple[str, int], str] = {
     ("equipment", 59): "Electro Fangs",
     ("equipment", 60): "Revenge Deck",
     ("equipment", 61): "Portal Pendant",
+    # The API lists spells in ID order and puts these two after the Totem Spell (120), Angry
+    # first. In TH19 attack codes (Dec 2026) the only spell IDs past 120 were 123 and 153, and
+    # the one player with 153 in their own army has the Heroic Spell.
+    ("spell", 123): "Angry Spell",
+    ("spell", 153): "Heroic Spell",
 }
 
 # Squads (Town Hall 19 update): troop IDs 195-206 in unlock order, which is also the order the API

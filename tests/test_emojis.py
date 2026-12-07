@@ -80,8 +80,9 @@ def test_clan_league_badges_fall_back_to_text_for_unknown_names():
     assert only_war.capital_league("Titan League I") == ""  # the two badges never stand in for each other
 
 
-def test_icon_script_names_league_badges_like_the_bot(monkeypatch):
-    """scripts/game_icons.py saves the league badges under the emoji names the bot looks up."""
+@pytest.fixture
+def icon_script(monkeypatch):
+    """scripts/game_icons.py, loaded as a module."""
     import importlib.util
     import sys
 
@@ -91,6 +92,12 @@ def test_icon_script_names_league_badges_like_the_bot(monkeypatch):
     monkeypatch.setitem(sys.modules, spec.name, script)  # its dataclass looks itself up there
     monkeypatch.setattr(sys, "path", list(sys.path))  # it adds src/ to the path
     spec.loader.exec_module(script)
+    return script
+
+
+def test_icon_script_names_league_badges_like_the_bot(icon_script):
+    """scripts/game_icons.py saves the league badges under the emoji names the bot looks up."""
+    script = icon_script
     have = set(script.EXTRAS) | {f"cwl_{s}" for _, s in CLAN_LEAGUES[:18]}  # Bronze-Champion: Fan Kit
     for name, _ in CLAN_LEAGUES:
         assert emojis.war_league_key(name) in have
@@ -98,6 +105,25 @@ def test_icon_script_names_league_badges_like_the_bot(monkeypatch):
     assert script.EXTRAS["capital_gold_ii"] == ["Gold2.png"] and script.EXTRAS["cwl_titan_iii"] == [
         "WarTitanIII.png"
     ]
+
+
+def test_icon_script_asks_for_town_hall_19(icon_script):
+    titles = icon_script.town_hall_titles()
+    assert titles["th19"][0] == "Town Hall19.png"
+    assert icon_script.fankit_town_hall("th19_building_ingame") == 19
+    assert icon_script.fankit_town_hall("Building_HV_Town_Hall_level_12") == 12
+    assert icon_script.fankit_town_hall("th19_building_ingame_wizard") is None
+    assert icon_script.fankit_town_hall("TH19_Wizard_Render_Top") is None
+
+
+def test_icon_script_finds_the_newest_spells(icon_script):
+    units = icon_script.unit_names(live=False)
+    assert units["Heroic Spell"] == units["Angry Spell"] == "spell"
+    assets = [  # as the Fan Kit titles them, trailing space included
+        {"title": "Heroic_Spell_HD ", "width": 1992},
+        {"title": "Heroic_Spell ", "width": 166},
+    ]
+    assert icon_script.fankit_pick(assets, "Heroic Spell")["width"] == 166
 
 
 def test_emoji_image_is_square_png():

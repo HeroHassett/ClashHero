@@ -55,6 +55,17 @@ def test_ruin_witch():
     assert housing_space("troop", 109) == 26
 
 
+def test_angry_and_heroic_spells():
+    # Real TH19 attacks (Dec 2026): a Heroic Spell in the army, Angry Spells from the clan castle.
+    own = parse_army("h1p8e48_20-2p16e4_24-4p10e12_40-7p4e52_56u5x147-3x7-1x58-1x97-2x150s1x153-4x35")
+    assert [(u.name, u.count) for u in own.spells] == [("Heroic Spell", 1), ("Invisibility Spell", 4)]
+    cc = parse_army(
+        "h1p9e39_48-2p16e19_24-4p4e13_40-7p11e60_52i1x26-1x64-1x147d2x123-1x98"
+        "u2x197-7x147-3x5-3x10-5x7-1x135s3x109-4x98"
+    )
+    assert [(u.name, u.count) for u in cc.cc_spells] == [("Angry Spell", 2), ("Revive Spell", 1)]
+
+
 def test_full_link_and_bad_input():
     link = "https://link.clashofclans.com/en?action=CopyArmy&army=u10x0-2x3s1x9-3x2"
     a = parse_army(link)
