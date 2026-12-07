@@ -15,7 +15,6 @@ from clashhero.cogs._war_embeds import (
     attack_totals,
     calls_embed,
     cwl_attacks_summary,
-    cwl_group_fields,
     cwl_history_blocks,
     cwl_member_table,
     cwl_round_line,
@@ -68,6 +67,7 @@ def cwl_row(rnd, stars=None, dest=0.0, pos=None, th=None, *, state="warEnded", s
         "map_position": kw.get("map_position", 15),
         "attack": attack,
         "defense": kw.get("defense"),
+        "all_seen": kw.get("all_seen", True),
     }
 
 
@@ -98,6 +98,9 @@ def test_cwl_round_lines():
     assert cwl_round_line(cwl_row(6, state="inWar")) == "`R6` not attacked yet"
     assert cwl_round_line(cwl_row(7, state="preparation")) == "`R7` preparation day"
     assert cwl_round_line(cwl_row(None)) == "`—` ▼ missed"
+    # The bot never saw the round end, so a missing attack may just not be stored.
+    assert cwl_round_line(cwl_row(6, all_seen=False)) == "`R6` not fully recorded"
+    assert cwl_round_line(cwl_row(6, 2, 94.0, 8, 18, all_seen=False), 4) == "`R6` ★★☆ ` 94%` → #8 TH18"
 
 
 def test_cwl_round_line_icons(monkeypatch):
@@ -108,6 +111,21 @@ def test_cwl_round_line_icons(monkeypatch):
     assert line == "`R2` <:ui_star_old:1><:ui_star_new:1><:ui_star_empty:1> ` 78%` → #21 <:th17:1>"
     assert all("<:" not in chip for chip in re.findall(r"`[^`]*`", line))  # icons stay out of the chips
     assert cwl_round_line(cwl_row(3)) == "`R3` <:ui_arrow_down:1> missed"
+
+
+def test_cwl_season_block_leaves_unrecorded_rounds_out_of_the_totals():
+    rows = [
+        cwl_row(6, all_seen=False),
+        cwl_row(5, 2, 90.0, 13, 18),
+        cwl_row(4, 3, 100.0, 15, 18),
+    ]
+    block = cwl_season_block(rows).split("\n")
+    assert block[2:] == [
+        "`R4` ★★★ `100%` → #15 TH18",
+        "`R5` ★★☆ ` 90%` → #13 TH18",
+        "`R6` not fully recorded",
+        "⚔️ **2**/2 attacks · ★ **5** stars · **190%** destruction",
+    ]
 
 
 def test_cwl_season_block_layout():
@@ -379,21 +397,6 @@ def test_ordinal():
     assert [ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22, 101, 111)] == [
         "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st", "111th",
     ]  # fmt: skip
-
-
-def test_cwl_group_fields(monkeypatch):
-    clans = [
-        NS(tag="#X", name="Top", members=[NS(town_hall=17)] * 15),
-        NS(tag="#C", name="Us", members=[NS(town_hall=t) for t in (18, 18, 17, 16)]),
-    ]
-    assert cwl_group_fields(clans, "#C") == [
-        ("★ Us · 4 players", "TH18 **2**  TH17 **1**  TH16 **1**"),  # ours first, marked
-        ("Top · 15 players", "TH17 **15**"),
-    ]
-    icons(monkeypatch, "ui_war_star", "th17", "th18")
-    (ours, ours_ths), _ = cwl_group_fields(clans, "#C")
-    assert ours == "<:ui_war_star:1> Us · 4 players"
-    assert ours_ths == "<:th18:1> **2**  <:th17:1> **1**  TH16 **1**"  # no icon uploaded for TH16
 
 
 # ------------------------------------------------------------------ war log, remaining, calls

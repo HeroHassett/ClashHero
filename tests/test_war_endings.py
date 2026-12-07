@@ -591,3 +591,154 @@ async def test_refetch_still_in_war_leaves_the_round_open(world, db):
     del world.api.as_of["#W2"]
     await world.poll(world.now + timedelta(minutes=2))
     assert (await db.fetchone("SELECT state FROM wars WHERE war_tag = '#W2'"))["state"] == "warEnded"
+
+
+# ------------------------------------------------------------------ rounds read again by war tag
+
+
+async def store_round_one(world) -> War:
+    """Round 1 of a past CWL season, stored by a poll on its battle day; Bob attacks after that
+    poll, in the round's last minutes."""
+    rounds = cwl_season(world.now - timedelta(days=9))  # every round over by now
+    world.api.rounds = rounds
+    one = rounds[0]
+    await world.poll(one.start + timedelta(hours=3))
+    one.attack(one.end - timedelta(minutes=10), "#A2", "#Z2", 3)
+    world.api.now = world.now  # the API answers as of now, when _poll_wars runs
+    return one
+
+
+async def round_one(world):
+    row = await world.db.fetchone("SELECT * FROM wars WHERE war_tag = '#W1'")
+    ours = await world.db.fetchall(
+        "SELECT attacker_tag FROM war_attacks WHERE war_id = ? AND is_opponent = 0", (row["id"],)
+    )
+    return row, sorted(r["attacker_tag"] for r in ours)
+
+
+async def test_untracked_clans_cwl_round_is_read_again_by_its_war_tag_before_closing(world):
+    """A clan dropped by every server mid-round still gets the round's last attacks: it's read
+    once more by its war tag, quietly, instead of being closed with what the bot had."""
+    await store_round_one(world)
+    await world.db.remove_guild_clan(1, CLAN)
+    world.bot.events.clear()
+    await world.col._poll_wars()
+    await world.bot.settle()
+    row, attackers = await round_one(world)
+    assert (row["state"], row["result"]) == ("warEnded", "win")
+    assert attackers == ["#A1", "#A2"]
+    assert world.bot.events == [] and world.posts == []
+
+
+async def test_untracked_round_the_game_no_longer_serves_is_closed_as_it_is(world):
+    await store_round_one(world)
+    await world.db.remove_guild_clan(1, CLAN)
+    world.api.rounds = []  # its war tag no longer answers
+    await world.col._poll_wars()
+    row, attackers = await round_one(world)
+    assert (row["state"], row["result"], attackers) == ("warEnded", None, ["#A1"])
+
+
+async def test_untracked_round_waits_out_an_api_error(world):
+    await store_round_one(world)
+    await world.db.remove_guild_clan(1, CLAN)
+    world.api.failing = {"#W1"}
+    await world.col._poll_wars()
+    assert (await round_one(world))[0]["state"] == "inWar"  # tried again next cycle
+    world.api.failing = set()
+    await world.col._poll_wars()
+    row, attackers = await round_one(world)
+    assert (row["state"], row["result"], attackers) == ("warEnded", "win", ["#A1", "#A2"])
+
+
+async def test_rounds_closed_without_their_end_are_read_again_once_a_run(world):
+    """Rounds already closed with only the attacks seen by then (their result unknown) are read
+    again by war tag, once a run: one the game still serves gets its real attacks and result,
+    quietly; one it no longer serves stays as it is."""
+    await store_round_one(world)
+    await world.db.remove_guild_clan(1, CLAN)
+    await world.db.execute("UPDATE wars SET state = 'warEnded', result = NULL WHERE war_tag = '#W1'")
+    await world.db.execute(
+        "INSERT INTO wars (clan_tag, preparation_start, opponent_tag, war_type, war_tag, state, "
+        "end_time) VALUES (?, ?, '#O9', 'cwl', '#W9', 'warEnded', ?)",
+        (CLAN, (world.now - timedelta(days=40)).isoformat(), (world.now - timedelta(days=38)).isoformat()),
+    )
+    world.bot.events.clear()
+    before = Counter(world.api.calls)
+    for _ in range(2):
+        await world.col._poll_wars()
+    await world.bot.settle()
+    row, attackers = await round_one(world)
+    assert (row["result"], attackers) == ("win", ["#A1", "#A2"])
+    gone = await world.db.fetchone("SELECT state, result FROM wars WHERE war_tag = '#W9'")
+    assert (gone["state"], gone["result"]) == ("warEnded", None)
+    tries = world.api.calls - before
+    assert (tries["#W1"], tries["#W9"]) == (1, 1)
+    assert world.bot.events == [] and world.posts == []
+
+
+async def test_round_closed_without_its_end_is_tried_again_after_an_api_error(world):
+    await store_round_one(world)
+    await world.db.remove_guild_clan(1, CLAN)
+    await world.db.execute("UPDATE wars SET state = 'warEnded', result = NULL WHERE war_tag = '#W1'")
+    world.api.failing = {"#W1"}
+    await world.col._poll_wars()
+    world.api.failing = set()
+    await world.col._poll_wars()
+    assert (await round_one(world))[1] == ["#A1", "#A2"]
+
+
+async def test_a_round_that_fails_to_store_does_not_stop_the_war_cycle(world, monkeypatch, caplog):
+    await store_round_one(world)
+    await world.db.remove_guild_clan(1, CLAN)
+    real = world.col._store_war
+
+    async def broken(clan_tag, war, now, group=None, *, quiet=False):
+        if quiet:
+            raise ValueError("odd data after a game update")
+        return await real(clan_tag, war, now, group)
+
+    monkeypatch.setattr(world.col, "_store_war", broken)
+    done = []
+    monkeypatch.setattr(world.col, "_cycle_done", lambda name, now: done.append(name))
+    await world.col._poll_wars()  # doesn't raise
+    row, attackers = await round_one(world)
+    assert (row["state"], row["result"], attackers) == ("warEnded", None, ["#A1"])  # closed as it is
+    assert done == ["wars"] and "Couldn't read CWL round #W1 again" in caplog.text
+    await world.col._poll_wars()
+    assert world.api.calls["#W1"] == 2  # the poll that stored it, and the one failed read
+
+
+async def test_a_round_closed_blind_this_cycle_is_not_read_twice(world):
+    await store_round_one(world)
+    await world.db.remove_guild_clan(1, CLAN)
+    world.api.rounds = []  # its war tag no longer answers
+    before = world.api.calls["#W1"]
+    await world.col._poll_wars()
+    await world.col._poll_wars()
+    assert world.api.calls["#W1"] - before == 1
+
+
+async def test_only_recent_rounds_are_read_again_and_an_api_error_waits(world):
+    await store_round_one(world)
+    await world.db.remove_guild_clan(1, CLAN)
+    await world.db.execute("UPDATE wars SET state = 'warEnded', result = NULL WHERE war_tag = '#W1'")
+    for tag, days in (("#W8", 20), ("#W9", 70)):  # one recent, one from long ago
+        await world.db.execute(
+            "INSERT INTO wars (clan_tag, preparation_start, opponent_tag, war_type, war_tag, state, "
+            "end_time) VALUES (?, ?, '#O9', 'cwl', ?, 'warEnded', ?)",
+            (
+                CLAN,
+                (world.now - timedelta(days=days + 2)).isoformat(),
+                tag,
+                (world.now - timedelta(days=days)).isoformat(),
+            ),
+        )
+    world.api.failing = {"#W1"}
+    before = Counter(world.api.calls)
+    await world.col._poll_wars()
+    assert (world.api.calls - before)["#W8"] == 0  # after an API error the rest wait
+    world.api.failing = set()
+    await world.col._poll_wars()
+    tries = world.api.calls - before
+    assert (tries["#W1"], tries["#W8"], tries["#W9"]) == (2, 1, 0)

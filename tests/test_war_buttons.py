@@ -1,6 +1,6 @@
 """The live war and CWL views: hero levels and stars in the lineups, the matchup table, the
-Overview · Lineup · Matchup · ↻ buttons, the CWL round menu (and which round each view opens on),
-and ↻ under /war remaining."""
+Overview · Lineup · Matchup · Attacks · 🔄 buttons, the CWL round menu (and which round each view opens on),
+and 🔄 under /war remaining."""
 
 import asyncio
 import re
@@ -215,9 +215,21 @@ def ids(view):
 
 def test_war_buttons_round_trip():
     view = V.war_page_view("lineup", "#2PP")
-    assert ids(view) == ["wv:overview:2PP", "wv:lineup:2PP", "wv:matchup:2PP", "wv:lineup:2PP:r"]
-    labels = [(c.item.label, c.item.disabled) for c in view.children]
-    assert labels == [("Overview", False), ("Lineup", True), ("Matchup", False), ("↻", False)]
+    assert ids(view) == [
+        "wv:overview:2PP",
+        "wv:lineup:2PP",
+        "wv:matchup:2PP",
+        "wv:attacks:2PP",
+        "wv:lineup:2PP:r",
+    ]
+    labels = [(c.item.label or str(c.item.emoji), c.item.disabled) for c in view.children]
+    assert labels == [
+        ("Overview", False),
+        ("Lineup", True),
+        ("Matchup", False),
+        ("Attacks", False),
+        ("🔄", False),
+    ]
     cases = (("wv:matchup:2PP", "matchup", False), ("wv:overview:2PP:r", "overview", True))
     for custom_id, page, refresh in cases:
         m = re.fullmatch(V.WAR_PAGE_TEMPLATE, custom_id)
@@ -227,7 +239,12 @@ def test_war_buttons_round_trip():
 def test_remaining_refresh_round_trip():
     [button] = V.remaining_view("#2PP", mention=True).children
     m = re.fullmatch(V.REMAINING_TEMPLATE, button.custom_id)
-    assert (button.item.label, m["tag"], bool(m["mention"])) == ("↻", "2PP", True)
+    assert (button.item.label, str(button.item.emoji), m["tag"], bool(m["mention"])) == (
+        None,
+        "🔄",
+        "2PP",
+        True,
+    )
     assert not re.fullmatch(V.WAR_PAGE_TEMPLATE, button.custom_id)
 
 
@@ -260,6 +277,7 @@ def test_cwl_view_has_the_pages_and_the_round_menu():
         "cv:overview:2PP:2612:3",
         "cv:lineup:2PP:2612:3",
         "cv:matchup:2PP:2612:3",
+        "cv:attacks:2PP:2612:3",
         "cv:matchup:2PP:2612:3:r",
         "cv:round:matchup:2PP:2612",
     ]
@@ -276,7 +294,7 @@ def test_cwl_view_has_the_pages_and_the_round_menu():
     one_round = V.cwl_page_view(
         "overview", "#2PP", "2026-12", 1, V.round_options(season_wars()[:1], "#2QQ", shown=1)
     )
-    assert len(one_round.children) == 4  # no menu with a single round to pick
+    assert len(one_round.children) == 5  # no menu with a single round to pick
 
 
 # ------------------------------------------------------------------ the CWL cog
@@ -339,7 +357,7 @@ async def test_overview_opens_on_battle_day_and_the_lineup_on_preparation(cwl_co
     e, view = await cog.render_page(1, "#2QQ", "lineup")
     assert e.title == "CWL round 3 lineup vs Them#W5"
     assert "HERO" in e.description and ids(view)[1] == "cv:lineup:2QQ:2612:3"
-    assert e.timestamp is not None  # when the page was read: ↻ shows it changing
+    assert e.timestamp is not None  # when the page was read: 🔄 shows it changing
     e, _ = await cog.render_page(1, "#2QQ", "matchup", 1)
     assert e.title == "CWL round 1 matchup vs Them#W1"
 
@@ -537,9 +555,61 @@ async def test_war_pages_carry_the_buttons(db, monkeypatch):
     cog = War(NS(db=db, coc=WarCoc(regular_war())))
     e, view = await cog.render_page(1, "#2QQ", "matchup")
     assert e.title == "War matchup vs Them" and "+8" in e.description
-    assert ids(view) == ["wv:overview:2QQ", "wv:lineup:2QQ", "wv:matchup:2QQ", "wv:matchup:2QQ:r"]
+    assert ids(view) == [
+        "wv:overview:2QQ",
+        "wv:lineup:2QQ",
+        "wv:matchup:2QQ",
+        "wv:attacks:2QQ",
+        "wv:matchup:2QQ:r",
+    ]
     e, _ = await cog.render_page(1, "#2QQ", "overview")
     assert e.title == "War vs Them"
+
+
+async def test_war_pages_during_cwl_are_the_round_pages(db, monkeypatch):
+    """/war current and /war lineup during CWL show the round's own pages: its number, the round
+    menu, and the lineup of the round in preparation (the next opponent)."""
+    from clashhero.cogs.cwl import CWL
+    from clashhero.cogs.war import War
+
+    monkeypatch.setattr(V, "HEROES", V.HeroTotals())
+    coc = LeagueCoc()
+    coc.get_current_war = lambda tag: asyncio.sleep(0, coc.wars["#W3"])  # the round on battle day
+    bot = NS(db=db, coc=coc)
+    cogs = {"CWL": CWL(bot)}
+    bot.get_cog = cogs.get
+    cog = War(bot)
+    e, view = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title == "CWL round 2 vs Them#W3"
+    assert ids(view)[:5] == [
+        "cv:overview:2QQ:2612:2",
+        "cv:lineup:2QQ:2612:2",
+        "cv:matchup:2QQ:2612:2",
+        "cv:attacks:2QQ:2612:2",
+        "cv:overview:2QQ:2612:2:r",
+    ]
+    assert view.children[-1].item.options[1].default  # the round menu, round 2 ticked
+    e, view = await cog.render_page(1, "#2QQ", "lineup")
+    assert e.title == "CWL round 3 lineup vs Them#W5"
+    assert ids(view)[3] == "cv:attacks:2QQ:2612:2"  # its attacks: the round on battle day
+
+
+async def test_war_lineup_on_round_one_preparation_day_shows_the_cwl_round(db, monkeypatch):
+    """coc.py has no current war while round 1 is in preparation: the CWL pages still show it."""
+    from clashhero.cogs.cwl import CWL
+    from clashhero.cogs.war import War
+
+    monkeypatch.setattr(V, "HEROES", V.HeroTotals())
+    coc = LeagueCoc()
+    coc.get_current_war = lambda tag: asyncio.sleep(0, None)
+    coc.group.rounds = [["#W5", "#W6"], ["#0", "#0"]]  # round 1 in preparation
+    bot = NS(db=db, coc=coc)
+    bot.get_cog = {"CWL": CWL(bot)}.get
+    e, _ = await War(bot).render_page(1, "#2QQ", "lineup")
+    assert e.title == "CWL round 1 lineup vs Them#W5"
+    coc.group_error = coc_lib.NotFound(404, "notFound")  # not in CWL either: the war error stands
+    with pytest.raises(ResolveError, match="isn't in a war right now"):
+        await War(bot).render_page(1, "#2QQ", "lineup")
 
 
 async def test_remaining_refresh_shows_who_is_left_without_pinging_again(db):

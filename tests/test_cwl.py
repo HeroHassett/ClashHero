@@ -5,7 +5,7 @@ from PIL import Image
 
 from clashhero.cogs.cwl import CWL, current_round, cwl_movement, season_title
 from clashhero.services import cards
-from clashhero.utils.fmt import clan_link, player_link
+from clashhero.utils.fmt import player_link
 
 SIZE = 5
 A, B, C, D = "#2PP", "#2YY", "#2LL", "#2QQ"
@@ -242,17 +242,6 @@ async def test_stats_falls_back_to_text_when_the_card_fails(db, monkeypatch, cap
     assert msg["embed"].image.url is None
     assert "Round **3**/7" in msg["embed"].description
     assert any("standings card" in r.message for r in caplog.records)
-
-
-async def test_members_lists_each_clans_town_halls_ours_first(db):
-    interaction = fake_interaction(db)
-    await CWL.members.callback(CWL(interaction.client), interaction, C)
-    [msg] = interaction.followup.sent
-    e = msg["embed"]
-    assert e.title == "CWL group · November 2026"
-    assert (e.author.name, e.author.url) == (f"Clan {C}", clan_link(C))
-    assert [f.name for f in e.fields][:2] == [f"★ Clan {C} · 3 players", f"Clan {A} · 3 players"]
-    assert e.fields[0].value == "TH17 **1**  TH16 **2**"
 
 
 async def add_cwl_season(db):

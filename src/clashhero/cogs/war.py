@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import coc
 import discord
 from discord import app_commands
 
@@ -16,6 +17,7 @@ from clashhero.cogs._war_embeds import (
     WAR_TYPE_CHOICES,
     attack_rank_table,
     attack_totals,
+    attacks_embed,
     calls_embed,
     defense_rank_table,
     defense_totals,
@@ -74,11 +76,28 @@ class War(BaseCog):
     async def render_page(
         self, guild_id: int | None, clan_tag: str, page: str
     ) -> tuple[discord.Embed, discord.ui.View]:
-        """The clan's current war as the Overview, Lineup or Matchup page, with the page buttons."""
-        w = await self._live_war(clan_tag)
+        """The clan's current war as the Overview, Lineup, Matchup or Attacks page, with the page
+        buttons. During CWL it's the round's own page (/cwl round, /cwl lineup): the round number,
+        the round menu, and the lineup and matchup of the round in preparation. That includes
+        round 1's preparation day, when coc.py shows no current war yet."""
+        try:
+            w = await self._live_war(clan_tag)
+        except ResolveError as not_in_war:
+            cwl = self.bot.get_cog("CWL")
+            if cwl is None:
+                raise
+            try:
+                return await cwl.render_page(guild_id, clan_tag, page)
+            except (ResolveError, coc.ClashOfClansException):
+                raise not_in_war from None
+        cwl = self.bot.get_cog("CWL") if getattr(w, "is_cwl", False) else None
+        if cwl is not None:
+            return await cwl.render_page(guild_id, clan_tag, page)
         color = await guild_color(self.bot, guild_id)
         if page == "overview":
             e = war_overview_embed(w, clan_tag, color)
+        elif page == "attacks":
+            e = attacks_embed(w, clan_tag, color)
         else:
             tags = [m.tag for side in (w.clan, w.opponent) for m in side.members]
             heroes = await war_views.HEROES.get(self.coc, tags)
@@ -86,13 +105,13 @@ class War(BaseCog):
                 e = lineup_embed(w, clan_tag, color, heroes=heroes or None)
             else:
                 e = matchup_embed(w, clan_tag, color, heroes=heroes)
-        e.timestamp = discord.utils.utcnow()  # when it was read: ↻ visibly updates it
+        e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         return with_notice(e, maintenance_notice(self.bot)), war_page_view(page, clan_tag)
 
     async def render_remaining(
         self, guild_id: int | None, clan_tag: str, mention: bool
     ) -> tuple[list[str], discord.Embed, discord.ui.View]:
-        """(pings, embed, ↻ view) for who still has attacks. With ``mention``, each player's linked
+        """(pings, embed, 🔄 view) for who still has attacks. With ``mention``, each player's linked
         Discord user is named in the embed (that never notifies) and returned in ``pings``."""
         w = await self._live_war(clan_tag)
         ours, _ = war_sides(w, clan_tag)
@@ -119,7 +138,10 @@ class War(BaseCog):
         e, view = await self.render_page(interaction.guild_id, tag, "overview")
         await interaction.followup.send(embed=e, view=view)
 
-    @war.command(name="lineup", description="Both lineups with hero levels and the best attack on each base")
+    @war.command(
+        name="lineup",
+        description="Both lineups with hero levels and the best attack on each base (CWL: the next round)",
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def lineup(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
