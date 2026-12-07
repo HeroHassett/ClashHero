@@ -70,7 +70,14 @@ async def test_button_rebuilt_from_custom_id():
 async def test_page_buttons_highlight_current():
     view = player_page_view("units", "#2PP0JCCL")
     buttons = [child.item for child in view.children]
-    assert [b.label for b in buttons] == ["Profile", "Units", "Upgrades", "Rushed", "↻", "Clan History"]
+    assert [b.label or str(b.emoji) for b in buttons] == [
+        "Profile",
+        "Units",
+        "Upgrades",
+        "Rushed",
+        "🔄",  # an emoji: a "↻" label is drawn tiny
+        "Clan History",
+    ]
     assert [child.row for child in view.children] == [0, 0, 0, 0, 0, 1]  # 5 a row at most
     assert len({b.custom_id for b in buttons}) == 6  # unique within the message
     current = buttons[1]

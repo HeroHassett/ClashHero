@@ -264,6 +264,29 @@ async def test_cwl_history_clan_name_and_stored_position(db):
     assert (h["clan_name"], h["map_position"], h["attack"]["target_pos"]) == ("Heroes", 3, 7)
 
 
+async def test_cwl_history_marks_rounds_whose_attacks_were_not_all_seen(db):
+    """A round the bot never saw end (no result) may lack attacks that were made: the history
+    says so instead of showing a miss."""
+
+    async def round_(rnd, *, result="win", clan_attacks=1):
+        w = await add_war(
+            db, war_type="cwl", season="2026-11", rnd=rnd, per=1, days_ago=4 - rnd, opp=f"R{rnd}"
+        )
+        await db.execute(
+            "UPDATE wars SET result = ?, clan_attacks = ? WHERE id = ?", (result, clan_attacks, w)
+        )
+        await add_member(db, w, "#A", "Alice", 16, 1)
+        await add_member(db, w, "#B", "Bob", 16, 2)
+        await add_attack(db, w, 1, "#B", "#E", 3, 100.0, 16, 16)
+        return w
+
+    await round_(1)
+    await round_(2, result=None)  # its end was missed: Alice's attack may just not be stored
+    await round_(3, clan_attacks=2)  # the war counts an attack of ours that wasn't stored
+    hist = {h["cwl_round"]: h for h in await wr.player_cwl_history(db, ["#A"])}
+    assert {r: bool(h["all_seen"]) for r, h in hist.items()} == {1: True, 2: False, 3: False}
+
+
 async def test_callers(db, seeded):
     await wr.set_caller(db, 1, seeded, 1, player_tag="#A", user_id=5, note="hit me", assigned_by=5)
     await wr.set_caller(db, 1, seeded, 1, player_tag="#B", user_id=6, note=None, assigned_by=6)

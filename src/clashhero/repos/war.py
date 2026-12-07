@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from clashhero.db import Database
@@ -499,6 +499,52 @@ async def cwl_wars(db: Database, clan_tag: str, season: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+@dataclass
+class RoundInBattle:
+    """The clan's CWL round on its battle day: its number, when it ends (ISO, or None) and our
+    members with an attack left (as :func:`remaining_attacks`)."""
+
+    round_no: int
+    end_time: str | None
+    left: list[tuple[dict, int]]
+
+
+async def cwl_round_in_battle(
+    db: Database, clan_tag: str, season: str, now: datetime | None = None
+) -> RoundInBattle | None:
+    """The clan's round on its battle day in this CWL season, as the collector last saw it: the
+    newest one stored as on that hasn't passed its end. None when there's none, or no lineup
+    was stored for it (it would read as everyone having attacked). Players are numbered by
+    their place in the lineup (1, 2, 3…), as the war pages number them."""
+    now = now or datetime.now(UTC)
+    rows = await db.fetchall(
+        "SELECT * FROM wars WHERE clan_tag = ? AND war_type = 'cwl' AND cwl_season = ? AND state = 'inWar' "
+        "ORDER BY preparation_start DESC",
+        (clan_tag, season),
+    )
+    for w in rows:
+        end = w["end_time"]
+        if end:
+            when = datetime.fromisoformat(end)
+            if (when if when.tzinfo else when.replace(tzinfo=UTC)) <= now:
+                continue  # stored as on, but over: the collector hasn't caught its end yet
+        lineup = await war_members(db, w["id"], opponent=False)
+        if not lineup:
+            return None
+        members = [
+            {"tag": m["player_tag"], "name": m["name"], "map_position": i, "town_hall": m["town_hall"]}
+            for i, m in enumerate(lineup, 1)
+        ]
+        attacks = [
+            {"attacker_tag": a["attacker_tag"]}
+            for a in await war_attacks(db, w["id"])
+            if not a["is_opponent"]
+        ]
+        left = remaining_attacks(members, attacks, w["attacks_per_member"] or 1)
+        return RoundInBattle(w["cwl_round"] or 0, end, left)
+    return None
+
+
 async def cwl_seasons(db: Database, clan_tags: Sequence[str] | None = None) -> list[str]:
     """Seasons ("YYYY-MM") with a stored CWL war, newest first: of these clans, else of any."""
     sql = "SELECT DISTINCT cwl_season FROM wars WHERE war_type = 'cwl' AND cwl_season IS NOT NULL"
@@ -570,12 +616,14 @@ async def player_cwl_history(
     db: Database, player_tags: Sequence[str], season: str | None = None
 ) -> list[dict]:
     """One row per CWL war the player was in, newest first: season, round, clan name, opponent,
-    the attack (with ``target_pos``, the enemy base's map position) and the best defense."""
+    the attack (with ``target_pos``, the enemy base's map position), the best defense, and
+    ``all_seen`` (1 when the bot saw every attack of ours, so a missing one was really missed)."""
     if not player_tags:
         return []
     q = ",".join("?" * len(player_tags))
     sql = (
         "SELECT w.id AS war_id, w.cwl_season, w.cwl_round, w.opponent_name, w.state, w.clan_tag, "
+        f"CASE WHEN {ALL_ATTACKS_SEEN} THEN 1 ELSE 0 END AS all_seen, "
         "c.name AS clan_name, m.player_tag, m.name, m.town_hall, m.map_position FROM war_members m "
         "JOIN wars w ON w.id = m.war_id LEFT JOIN clans c ON c.clan_tag = w.clan_tag "
         f"WHERE w.war_type = 'cwl' AND m.is_opponent = 0 AND m.player_tag IN ({q})"

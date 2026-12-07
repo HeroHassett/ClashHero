@@ -98,6 +98,10 @@ WAR_OVERDUE_AFTER = timedelta(minutes=1)
 # The war log (cached by the API and by coc.py) can list a war a while after it ends: until then a
 # war missing from it is looked for again each cycle, and only then ended with no result.
 WAR_LOG_GRACE = timedelta(minutes=60)
+# CWL rounds closed without the bot seeing them end are read again by war tag if they ended within
+# this long (the game stops serving old rounds), at most this many a cycle.
+REREAD_WITHIN = timedelta(days=40)
+REREADS_PER_CYCLE = 10
 # A war log entry's end time may differ a little from the war's own: the closest within this matches.
 WAR_LOG_END_SLACK = timedelta(minutes=10)
 WAR_LOG_LIMIT = 50  # the latest wars: enough for any war still waiting to be finished
@@ -194,6 +198,7 @@ class Collector:
         self._players: dict[str, PlayerSnap] = {}
         self._cwl_lineups: dict[str, set[str]] = {}
         self._cwl_rounds_checked: dict[str, tuple[str, int]] = {}  # clan -> (season, round) answered
+        self._reread_rounds: set[int] = set()  # rounds closed blind, read again by war tag this run
         self._battle_cursors: dict[str, Cursor] = {}
         self._battlelog_fetched: dict[str, datetime] = {}
         self._player_seen: dict[str, datetime] = {}  # when each player's snapshot was taken
@@ -1167,6 +1172,7 @@ class Collector:
             tags, lambda t: self._isolated(self._poll_war(t, now), "war", t), workers=self._workers
         )
         await self._close_untracked_wars(tags, now)
+        await self._reread_rounds_closed_blind(now)
         enabled = await cwl_bases.enabled_clan_tags(self.db)
         opted_in = [t for t in tags if t in enabled]
         await run_workers(
@@ -1179,14 +1185,64 @@ class Collector:
 
     async def _close_untracked_wars(self, tracked: list[str], now: datetime) -> None:
         """End the overdue wars of clans no server tracks any more: they're never polled again, so
-        nothing else could finish them. Their result was never seen, so it stays unknown, and it's
-        done quietly (no events): nobody follows the clan, and its old wars are no news."""
+        nothing else could finish them. A CWL round is read once more by its war tag first, for
+        the attacks made after the clan's last poll (on an API error it waits for the next cycle).
+        Otherwise the result was never seen, so it stays unknown. Done quietly (no events): nobody
+        follows the clan, and its old wars are no news."""
         marks = ", ".join("?" * len(tracked))
         untracked = f" AND clan_tag NOT IN ({marks})" if tracked else ""
-        await self.db.execute(
-            f"UPDATE wars SET state = 'warEnded' WHERE state != 'warEnded' AND end_time <= ?{untracked}",
+        rows = await self.db.fetchall(
+            f"SELECT * FROM wars WHERE state != 'warEnded' AND end_time <= ?{untracked}",
             (_iso(now - WAR_OVERDUE_AFTER), *tracked),
         )
+        for row in rows:
+            if row["war_type"] == "cwl" and row["war_tag"]:
+                read = await self._reread_safely(row, now)
+                if read is None or read:
+                    continue
+            await self.db.execute("UPDATE wars SET state = 'warEnded' WHERE id = ?", (row["id"],))
+
+    async def _reread_rounds_closed_blind(self, now: datetime) -> None:
+        """Read again, once a run, the CWL rounds closed without the bot seeing them end (their
+        result unknown) in the last ``REREAD_WITHIN``: stored with only the attacks seen by then,
+        they'd show the rest as missed. The game may still serve a round by its war tag; one it no
+        longer serves stays as it is. Quietly: an old round's attacks and end are no news. At most
+        ``REREADS_PER_CYCLE`` a cycle; an API error leaves the rest for the next cycle."""
+        rows = await self.db.fetchall(
+            "SELECT * FROM wars WHERE war_type = 'cwl' AND state = 'warEnded' AND result IS NULL "
+            "AND war_tag IS NOT NULL AND end_time >= ? ORDER BY id",
+            (_iso(now - REREAD_WITHIN),),
+        )
+        todo = [r for r in rows if r["id"] not in self._reread_rounds][:REREADS_PER_CYCLE]
+        for row in todo:
+            if await self._reread_safely(row, now) is None:
+                return
+            self._reread_rounds.add(row["id"])
+
+    async def _reread_safely(self, row: Any, now: datetime) -> bool | None:
+        """:meth:`_reread_round`, quietly, for a war no poll will read again: a round that can't be
+        stored (odd data after a game update) is logged and counts as not served, so it can't stop
+        the cycle."""
+        try:
+            return await self._reread_round(row, now, quiet=True)
+        except Exception:
+            log.exception("Couldn't read CWL round %s again", row["war_tag"])
+            self._reread_rounds.add(row["id"])
+            return False
+
+    async def _reread_round(self, row: Any, now: datetime, *, quiet: bool = False) -> bool | None:
+        """Read a stored CWL round again by its war tag and store it. True when stored; False when
+        the game no longer serves it, or serves another war under that tag (which would be stored
+        as a new one); None on an API error or during maintenance, to try again later."""
+        errors = self.api_errors
+        war = await self._guarded(self.coc.get_league_war(row["war_tag"]))
+        if war is None and (self.api_errors != errors or self.in_maintenance):
+            return None
+        if war is None or _iso(_ts(war.preparation_start_time)) != row["preparation_start"]:
+            self._reread_rounds.add(row["id"])  # closed without it: not worth asking again this run
+            return False
+        await self._store_war(row["clan_tag"], war, now, quiet=quiet)
+        return True
 
     async def _poll_war(self, clan_tag: str, now: datetime) -> None:
         errors = self.api_errors
@@ -1201,9 +1257,11 @@ class Collector:
             return  # no answer from the API: overdue wars wait for the next cycle too
         await self._finish_overdue_wars(clan_tag, now, current)
 
-    async def _store_war(self, clan_tag: str, war: Any, now: datetime, group: Any = None) -> int | None:
-        """Store a war as the API shows it, then dispatch its new attacks and state change. Returns
-        its row id (None when the war has no preparation start)."""
+    async def _store_war(
+        self, clan_tag: str, war: Any, now: datetime, group: Any = None, *, quiet: bool = False
+    ) -> int | None:
+        """Store a war as the API shows it, then dispatch its new attacks and state change (unless
+        ``quiet``). Returns its row id (None when the war has no preparation start)."""
         prep = _ts(war.preparation_start_time)
         if prep is None:
             return None
@@ -1212,6 +1270,8 @@ class Collector:
             await self._store_war_members(war_row["id"], war, clan_tag)
             new_attacks = await self._store_war_attacks(war_row, war, now, silent=is_new)
             war_row = dict(await self.db.fetchone("SELECT * FROM wars WHERE id = ?", (war_row["id"],)))
+        if quiet:
+            return war_row["id"]
         for attack, att_name, def_name in new_attacks:
             self.dispatch(ev.WarAttackMade(clan_tag, war_row, attack, att_name, def_name))
         if old_state != war_row["state"]:
@@ -1236,14 +1296,9 @@ class Collector:
             if row["id"] == current:
                 continue
             if row["war_type"] == "cwl" and row["war_tag"]:
-                errors = self.api_errors
-                war = await self._guarded(self.coc.get_league_war(row["war_tag"]))
-                if war is None and (self.api_errors != errors or self.in_maintenance):
-                    continue
-                # A different war under that tag would be stored as a new one, leaving this one overdue.
-                if war is not None and _iso(_ts(war.preparation_start_time)) == row["preparation_start"]:
-                    await self._store_war(clan_tag, war, now)
-                    continue
+                read = await self._reread_round(row, now)
+                if read is None or read:
+                    continue  # stored, or an API error: tried again next cycle
             if row["war_type"] == "friendly":
                 await self._close_war(row, None)
                 continue

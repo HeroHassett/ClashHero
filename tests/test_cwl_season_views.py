@@ -1,5 +1,5 @@
 """CWL season pages: the API's dated season, the season picker, the ``user`` option, the stat
-menu, clan menu and ↻ under /cwl stars and /cwl attacks, and our rounds and ↻ on /cwl stats."""
+menu, clan menu and 🔄 under /cwl stars and /cwl attacks, and our rounds and 🔄 on /cwl stats."""
 
 import io
 import re
@@ -293,7 +293,7 @@ def test_attacks_page_has_the_missed_column():
     assert "MISS = rounds without an attack" in footer
 
 
-# ------------------------------------------------------------------ the menus and ↻
+# ------------------------------------------------------------------ the menus and 🔄
 
 
 def ids(view):
@@ -307,7 +307,7 @@ def test_stat_view_has_refresh_the_stat_menu_and_the_clan_menu():
     view = V.cwl_stat_view("triples", A, "2026-11", V.clan_options(CLANS, A))
     assert ids(view) == ["cs:r:triples:2PP:2611", "cs:stat:2PP:2611", "cs:clan:triples:2611"]
     refresh, stats, clans = (c.item for c in view.children)
-    assert refresh.label == "↻"
+    assert (refresh.label, str(refresh.emoji)) == (None, "🔄")
     assert [(o.label, o.value, o.default) for o in stats.options] == [
         ("Stars", "stars", False),
         ("Triples", "triples", True),
@@ -499,7 +499,7 @@ async def test_stars_for_a_user_uses_their_clan(db):
     assert interaction.response.sent[0]["embed"].author.name == "Heroes"
 
 
-# ------------------------------------------------------------------ /cwl stats: our rounds and ↻
+# ------------------------------------------------------------------ /cwl stats: our rounds and 🔄
 
 
 async def test_stats_lists_our_rounds_and_has_refresh(db, monkeypatch):

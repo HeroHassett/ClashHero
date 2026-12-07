@@ -1,13 +1,17 @@
 """Buttons and menus under the live war and CWL views.
 
-- ``/war current`` and ``/war lineup``: Overview · Lineup · Matchup · ↻ (the shown page
-  highlighted), on the clan's current war.
+- ``/war current`` and ``/war lineup``: Overview · Lineup · Matchup · Attacks · 🔄 (the shown
+  page highlighted), on the clan's current war.
 - ``/cwl round`` and ``/cwl lineup``: the same buttons for one CWL round, and a menu of the
   season's rounds (each with its state, opponent and score).
-- ``/war remaining``: ↻.
-- ``/cwl stars`` and ``/cwl attacks``: ↻, a menu of stats to rank the clan's season by (stars,
+- ``/war remaining``: 🔄.
+- ``/cwl stars`` and ``/cwl attacks``: 🔄 (on /cwl attacks during a battle day, also a button to
+  that round's Attacks page), a menu of stats to rank the clan's season by (stars,
   triples, destruction, defense, attacks) and, with more than one clan, a menu of the server's
-  clans. ``/cwl stats``: ↻ and the clan menu.
+  clans. ``/cwl stats``: 🔄 and the clan menu.
+- ``/cwl members``: 🔄, a button to the next round's lineup and a menu of the group's clans,
+  each opening that clan's CWL roster (which has "All clans" to go back).
+- During CWL, ``/war current`` and ``/war lineup`` show the round's own pages (the CWL cog's).
 
 All persistent (``DynamicItem``), so they keep working on old messages after a restart. Whoever
 ran the command changes the message itself; anyone else gets a private copy (``owns_message``).
@@ -28,7 +32,7 @@ from typing import Any
 import coc
 import discord
 
-from clashhero.cogs._base import owns_message, send_error
+from clashhero.cogs._base import owns_message, refresh_button, send_error
 from clashhero.cogs._war_embeds import LIVE_WORDS, RESULT_WORDS, state_value, war_sides
 from clashhero.repos.war import war_result
 from clashhero.services.emojis import EMOJIS
@@ -39,8 +43,8 @@ from clashhero.utils.style import SEP
 
 log = logging.getLogger(__name__)
 
-PAGES = ("overview", "lineup", "matchup")
-PAGE_LABELS = {"overview": "Overview", "lineup": "Lineup", "matchup": "Matchup"}
+PAGES = ("overview", "lineup", "matchup", "attacks")
+PAGE_LABELS = {"overview": "Overview", "lineup": "Lineup", "matchup": "Matchup", "attacks": "Attacks"}
 _PAGE = "|".join(PAGES)
 _TAG = r"[0289PYLQGRJCUV]{1,15}"
 # custom_ids: wv:lineup:2PP (wv:lineup:2PP:r refreshes); cv:lineup:2PP:2612:3 (round 3 of the
@@ -52,9 +56,15 @@ CWL_PAGE_TEMPLATE = (
 )
 CWL_ROUND_TEMPLATE = rf"cv:round:(?P<page>{_PAGE}):(?P<tag>{_TAG}):(?P<season>\d{{4}})"
 REMAINING_TEMPLATE = rf"wv:left:(?P<tag>{_TAG})(?P<mention>:m)?"
-# cs:r:triples:2PP:2611 (↻ on a /cwl stars page; stats is /cwl stats), cs:stat:2PP:2611 (the stat
+# cs:r:triples:2PP:2611 (🔄 on a /cwl stars page; stats is /cwl stats), cs:stat:2PP:2611 (the stat
 # menu; the stats are its options), cs:clan:triples:2611 (the clan menu; the clans are its options)
 STAT_PAGES = ("stars", "triples", "destruction", "defense", "attacks")
+# cs:round:2PP:2611:3 (on /cwl attacks: round 3's Attacks page, as a private copy)
+ROUND_ATTACKS_TEMPLATE = rf"cs:round:(?P<tag>{_TAG}):(?P<season>\d{{4}}):(?P<round>[1-7])"
+# cm:group:2PP:2611 (/cwl members: 🔄, or "All clans" under a roster), cm:roster:2PP:2611 (the roster
+# menu; the group's clans are its options)
+MEMBERS_TEMPLATE = rf"cm:group:(?P<tag>{_TAG}):(?P<season>\d{{4}})"
+ROSTER_TEMPLATE = rf"cm:roster:(?P<tag>{_TAG}):(?P<season>\d{{4}})"
 _SEASON_PAGE = "|".join(("stats", *STAT_PAGES))
 SEASON_REFRESH_TEMPLATE = rf"cs:r:(?P<page>{_SEASON_PAGE}):(?P<tag>{_TAG}):(?P<season>\d{{4}})"
 STAT_TEMPLATE = rf"cs:stat:(?P<tag>{_TAG}):(?P<season>\d{{4}})"
@@ -183,12 +193,12 @@ Page = tuple[discord.Embed, discord.ui.View] | tuple[discord.Embed, discord.ui.V
 Render = Callable[[], Awaitable[Page]]
 
 
-async def answer_click(interaction: discord.Interaction, render: Render) -> None:
+async def answer_click(interaction: discord.Interaction, render: Render, *, private: bool = False) -> None:
     """Show what ``render`` builds: in place for whoever ran the command (clearing any pings
-    the message had), else as a private copy. A page that comes with files (an image) replaces
-    the message's old ones."""
+    the message had), else (or always, with ``private``) as a private copy. A page that comes
+    with files (an image) replaces the message's old ones."""
     try:
-        in_place = owns_message(interaction)
+        in_place = not private and owns_message(interaction)
         if in_place:
             await interaction.response.defer()
         else:
@@ -220,7 +230,7 @@ def _cog(interaction: discord.Interaction, name: str) -> Any:
 
 def _page_button(page: str, custom_id: str, *, current: bool, refresh: bool) -> discord.ui.Button:
     if refresh:
-        return discord.ui.Button(label="↻", style=discord.ButtonStyle.secondary, custom_id=custom_id)
+        return refresh_button(custom_id)
     return discord.ui.Button(
         label=PAGE_LABELS[page],
         style=discord.ButtonStyle.primary if current else discord.ButtonStyle.secondary,
@@ -341,13 +351,10 @@ class CwlRoundSelect(discord.ui.DynamicItem[discord.ui.Select], template=CWL_ROU
 
 
 class RemainingRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=REMAINING_TEMPLATE):
-    """↻ under /war remaining: who still has attacks now. Never pings again."""
+    """🔄 under /war remaining: who still has attacks now. Never pings again."""
 
     def __init__(self, tag: str, *, mention: bool = False, row: int | None = None) -> None:
-        button = discord.ui.Button(
-            label="↻", style=discord.ButtonStyle.secondary, custom_id=remaining_id(tag, mention)
-        )
-        super().__init__(button, row=row)
+        super().__init__(refresh_button(remaining_id(tag, mention)), row=row)
         self.tag, self.mention = _tag(tag), mention
 
     @classmethod
@@ -395,13 +402,10 @@ async def _season_page(interaction: discord.Interaction, page: str, tag: str, se
 
 
 class SeasonRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=SEASON_REFRESH_TEMPLATE):
-    """↻ under /cwl stats and the /cwl stars pages: the same page, read again."""
+    """🔄 under /cwl stats and the /cwl stars pages: the same page, read again."""
 
     def __init__(self, page: str, tag: str, season: str | None, *, row: int | None = None) -> None:
-        button = discord.ui.Button(
-            label="↻", style=discord.ButtonStyle.secondary, custom_id=season_refresh_id(page, tag, season)
-        )
-        super().__init__(button, row=row)
+        super().__init__(refresh_button(season_refresh_id(page, tag, season)), row=row)
         self.page, self.tag, self.season = page, _tag(tag), season
 
     @classmethod
@@ -410,6 +414,33 @@ class SeasonRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=SE
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await answer_click(interaction, lambda: _season_page(interaction, self.page, self.tag, self.season))
+
+
+class RoundAttacksButton(discord.ui.DynamicItem[discord.ui.Button], template=ROUND_ATTACKS_TEMPLATE):
+    """ "Round N attacks" on /cwl attacks during a battle day: that round's Attacks page, always
+    as a private copy, so the season table stays where it is."""
+
+    def __init__(self, tag: str, season: str | None, round_no: int, *, row: int | None = None) -> None:
+        button = discord.ui.Button(
+            label=f"Round {round_no} attacks",
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"cs:round:{_bare(tag)}:{season_id(season)}:{round_no}",
+        )
+        super().__init__(button, row=row)
+        self.tag, self.season, self.round_no = _tag(tag), season, round_no
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["tag"], season_from_id(match["season"]), int(match["round"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await answer_click(
+            interaction,
+            lambda: _cog(interaction, "CWL").render_page(
+                interaction.guild_id, self.tag, "attacks", self.round_no, season=self.season
+            ),
+            private=True,
+        )
 
 
 def _stat_emoji(icon: str | None, fallback: str) -> discord.PartialEmoji:
@@ -499,19 +530,97 @@ class CwlClanSelect(discord.ui.DynamicItem[discord.ui.Select], template=CLAN_TEM
             await interaction.response.defer()
             return
 
-        season = None if self.page == "stats" else self.season  # "season over" is for ↻ alone
+        season = None if self.page == "stats" else self.season  # "season over" is for 🔄 alone
         await answer_click(interaction, lambda: _season_page(interaction, self.page, tag, season))
 
 
+class CwlGroupButton(discord.ui.DynamicItem[discord.ui.Button], template=MEMBERS_TEMPLATE):
+    """🔄 under /cwl members (the group read again), or "All clans" under a clan's roster (back
+    to the group)."""
+
+    def __init__(self, tag: str, season: str | None, *, refresh: bool = True, row: int | None = None) -> None:
+        custom_id = f"cm:group:{_bare(tag)}:{season_id(season)}"
+        button = (
+            refresh_button(custom_id)
+            if refresh
+            else discord.ui.Button(
+                label="All clans", style=discord.ButtonStyle.secondary, custom_id=custom_id
+            )
+        )
+        super().__init__(button, row=row)
+        self.tag, self.season = _tag(tag), season
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["tag"], season_from_id(match["season"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await answer_click(
+            interaction,
+            lambda: _cog(interaction, "CWL").render_members(
+                interaction.guild_id, self.tag, season=self.season
+            ),
+        )
+
+
+class CwlRosterSelect(discord.ui.DynamicItem[discord.ui.Select], template=ROSTER_TEMPLATE):
+    """The CWL group's clans under /cwl members: picking one shows its CWL roster."""
+
+    def __init__(
+        self,
+        tag: str,
+        season: str | None,
+        options: Sequence[discord.SelectOption] = (),
+        *,
+        row: int | None = None,
+    ) -> None:
+        super().__init__(
+            discord.ui.Select(
+                custom_id=f"cm:roster:{_bare(tag)}:{season_id(season)}",
+                placeholder="Pick a clan's roster",
+                options=list(options) or [discord.SelectOption(label="—", value="0")],
+            ),
+            row=row,
+        )
+        self.tag, self.season = _tag(tag), season
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Select, match):
+        options = getattr(item, "options", None) or ()
+        return cls(match["tag"], season_from_id(match["season"]), options)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        picked = _picked(self.item, interaction)
+        clan = tag_or_none(picked) if picked and picked != "0" else None
+        if clan is None:
+            await interaction.response.defer()
+            return
+        await answer_click(
+            interaction,
+            lambda: _cog(interaction, "CWL").render_roster(
+                interaction.guild_id, self.tag, clan, season=self.season
+            ),
+        )
+
+
 WAR_ITEMS = (WarPageButton, RemainingRefreshButton)  # registered by the War cog
-CWL_ITEMS = (CwlPageButton, CwlRoundSelect, SeasonRefreshButton, CwlStatSelect, CwlClanSelect)  # CWL cog
+CWL_ITEMS = (  # registered by the CWL cog
+    CwlPageButton,
+    CwlRoundSelect,
+    SeasonRefreshButton,
+    CwlStatSelect,
+    CwlClanSelect,
+    RoundAttacksButton,
+    CwlGroupButton,
+    CwlRosterSelect,
+)
 
 
 # ------------------------------------------------------------------ views
 
 
 def war_page_view(page: str, tag: str) -> discord.ui.View:
-    """Overview · Lineup · Matchup · ↻ under a /war view (the shown page highlighted)."""
+    """Overview · Lineup · Matchup · Attacks · 🔄 under a /war view (the shown page highlighted)."""
     view = discord.ui.View(timeout=None)
     for name in PAGES:
         view.add_item(WarPageButton(name, tag, current=name == page, row=0))
@@ -520,12 +629,20 @@ def war_page_view(page: str, tag: str) -> discord.ui.View:
 
 
 def cwl_page_view(
-    page: str, tag: str, season: str | None, round_no: int, options: Sequence[discord.SelectOption]
+    page: str,
+    tag: str,
+    season: str | None,
+    round_no: int,
+    options: Sequence[discord.SelectOption],
+    attacks_round: int | None = None,
 ) -> discord.ui.View:
-    """The page buttons for one CWL round, and the round menu once there's more than one."""
+    """The page buttons for one CWL round, and the round menu once there's more than one.
+    ``attacks_round``: the round the Attacks button opens, when not this one (a round still in
+    preparation has none yet: the one on its battle day has)."""
     view = discord.ui.View(timeout=None)
     for name in PAGES:
-        view.add_item(CwlPageButton(name, tag, season, round_no, current=name == page, row=0))
+        r = (attacks_round or round_no) if name == "attacks" else round_no
+        view.add_item(CwlPageButton(name, tag, season, r, current=name == page, row=0))
     view.add_item(CwlPageButton(page, tag, season, round_no, refresh=True, row=0))
     if len(options) > 1:
         view.add_item(CwlRoundSelect(page, tag, season, options, row=1))
@@ -545,11 +662,18 @@ def _add_clan_menu(
 
 
 def cwl_stat_view(
-    stat: str, tag: str, season: str | None, clans: Sequence[discord.SelectOption]
+    stat: str,
+    tag: str,
+    season: str | None,
+    clans: Sequence[discord.SelectOption],
+    battle_round: int | None = None,
 ) -> discord.ui.View:
-    """↻, the stat menu and the clan menu under a /cwl stars page."""
+    """🔄 (and, with ``battle_round``, a button to that round's Attacks page), the stat menu and
+    the clan menu under a /cwl stars page."""
     view = discord.ui.View(timeout=None)
     view.add_item(SeasonRefreshButton(stat, tag, season, row=0))
+    if battle_round:
+        view.add_item(RoundAttacksButton(tag, season, battle_round, row=0))
     view.add_item(CwlStatSelect(tag, season, stat, row=1))
     _add_clan_menu(view, stat, tag, season, clans, row=2)
     return view
@@ -558,10 +682,54 @@ def cwl_stat_view(
 def cwl_standings_view(
     tag: str, season: str | None, clans: Sequence[discord.SelectOption]
 ) -> discord.ui.View:
-    """↻ and the clan menu under /cwl stats."""
+    """🔄 and the clan menu under /cwl stats."""
     view = discord.ui.View(timeout=None)
     view.add_item(SeasonRefreshButton("stats", tag, season, row=0))
     _add_clan_menu(view, "stats", tag, season, clans, row=1)
+    return view
+
+
+def roster_options(clans: Sequence[Any], shown: str | None = None) -> list[discord.SelectOption]:
+    """A menu option per clan in the CWL group (at most 25): its name, roster size and how many
+    play at its highest Town Hall (with that Town Hall's icon once uploaded); ``shown`` ticked."""
+    options = []
+    for c in clans[:25]:
+        ths = [m.town_hall for m in c.members if m.town_hall]
+        size = f"{len(c.members)} player{'' if len(c.members) == 1 else 's'}"
+        top = f" · {ths.count(max(ths))} at TH{max(ths)}" if ths else ""
+        options.append(
+            discord.SelectOption(
+                label=(c.name or c.tag)[:100],
+                value=c.tag,
+                description=f"{size}{top}",
+                emoji=_option_emoji(f"th{max(ths)}") if ths else None,
+                default=c.tag == shown,
+            )
+        )
+    return options
+
+
+def cwl_members_view(
+    tag: str, season: str | None, rosters: Sequence[discord.SelectOption], lineup_round: int | None
+) -> discord.ui.View:
+    """🔄, a button to the lineup of ``lineup_round`` (the next round) when there is one, and the
+    roster menu under /cwl members."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(CwlGroupButton(tag, season, row=0))
+    if lineup_round:
+        lineup = CwlPageButton("lineup", tag, season, lineup_round, row=0)
+        lineup.item.label = f"Round {lineup_round} lineup"
+        view.add_item(lineup)
+    if rosters:
+        view.add_item(CwlRosterSelect(tag, season, rosters, row=1))
+    return view
+
+
+def cwl_roster_view(tag: str, season: str | None, rosters: Sequence[discord.SelectOption]) -> discord.ui.View:
+    """ "All clans" (back to /cwl members) and the roster menu under one clan's CWL roster."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(CwlGroupButton(tag, season, refresh=False, row=0))
+    view.add_item(CwlRosterSelect(tag, season, rosters, row=1))
     return view
 
 

@@ -26,6 +26,7 @@ from clashhero.repos.war import (
     DefenseSummary,
     PlayerWarHistory,
     Standing,
+    remaining_attacks,
     th_spread,
     war_result,
 )
@@ -185,7 +186,7 @@ def with_notice(e: discord.Embed, notice: str | None) -> discord.Embed:
 def _when(t: Any) -> datetime | None:
     if t is None:
         return None
-    raw = getattr(t, "time", t)
+    raw = t if isinstance(t, datetime) else getattr(t, "time", t)  # coc.py's Timestamp, or a datetime
     return raw if raw.tzinfo else raw.replace(tzinfo=UTC)
 
 
@@ -534,7 +535,7 @@ def matchup_embed(
         _side_head(ICONS["war"], theirs, total=tb),
     ]
     if not heroes:
-        lines.append("Hero levels couldn't be read right now. Try ↻ in a moment.")
+        lines.append("Hero levels couldn't be read right now. Try 🔄 in a moment.")
     elif ta is not None and tb is not None:
         if ta == tb:
             lines.append("Even on hero levels")
@@ -556,6 +557,98 @@ def matchup_embed(
         e.set_thumbnail(url=badge)
     e.set_footer(text=_cut(f"{ours.name or MISSING} on the left · GAP = our hero levels minus theirs", 2048))
     return e
+
+
+def attacks_embed(
+    war: Any, clan_tag: str, color: discord.Color, *, label: str | None = None
+) -> discord.Embed:
+    """Our attacks in a war, by map position: the stars (as text), destruction and the enemy base
+    hit, name last. Above them the timer, attacks used and how many took three, two, one and no
+    stars; under them who's still to attack (on battle day) or missed (once it's over). Our clan
+    as the author, the opponent's badge as the thumbnail."""
+    ours, theirs = war_sides(war, clan_tag)
+    state = state_value(war)
+    is_cwl = bool(getattr(war, "is_cwl", False))
+    per = getattr(war, "attacks_per_member", None) or (1 if is_cwl else 2)
+    label = label or ("CWL" if is_cwl else "War")
+    e = discord.Embed(
+        title=_cut(f"{label} attacks vs {escape(theirs.name)}", 256),
+        url=clan_link(theirs.tag) if getattr(theirs, "tag", None) else None,
+        color=color,
+    )
+    clan_author(e, ours.name, ours.tag, side_badge(ours))
+    if badge := side_badge(theirs):
+        e.set_thumbnail(url=badge)
+    if state == "preparation":
+        e.description = (
+            f"**Preparation day** · battle day starts {ts(_when(war.start_time))}\nNo attacks yet."
+        )
+        return e
+    our_pos = {m.tag: i for i, m in enumerate(_by_position(ours), 1)}
+    their_pos = {m.tag: i for i, m in enumerate(_by_position(theirs), 1)}
+    names = {m.tag: m.name for m in ours.members}
+    made = sorted(
+        (a for a in getattr(war, "attacks", None) or [] if a.attacker_tag in our_pos),
+        key=lambda a: (our_pos[a.attacker_tag], getattr(a, "order", None) or 0),
+    )
+    battle = state == "inWar"
+    counts = Counter(a.stars for a in made)
+    used = f"{ICONS['war']} **{len(made)}**/{war.team_size * per} attacks used"
+    head = [
+        f"**Battle day** · ends {ts(_when(war.end_time))}"
+        if battle
+        else f"**Ended** {ts(_when(war.end_time))}",
+        SEP.join([used, *(f"{war_stars(n)} **{counts[n]}**" for n in (3, 2, 1, 0) if counts[n])]),
+    ]
+    members = [
+        {"tag": m.tag, "name": m.name, "map_position": our_pos[m.tag], "town_hall": m.town_hall}
+        for m in ours.members
+    ]
+    left = remaining_attacks(members, [{"attacker_tag": a.attacker_tag} for a in made], per)
+    if not left:
+        head.append(f"{ICONS['done']} {'Everyone has attacked.' if battle else 'No missed attacks.'}")
+    text = "\n".join(head)
+    if made:
+        rows = [
+            [
+                our_pos[a.attacker_tag],
+                text_stars(a.stars),
+                f"{a.destruction:.0f}%",
+                their_pos.get(a.defender_tag, MISSING),
+                names[a.attacker_tag],
+            ]
+            for a in made
+        ]
+        table = rank_table(
+            rows, ["#", "★", "DEST", "BASE", "NAME"], limit=DESCRIPTION_LIMIT - len(text) - 8, left=(1,)
+        )
+        text += "\n" + table
+        e.set_footer(text="BASE = the enemy base attacked (its map position)")
+    e.description = text
+    if left:
+        word = "left" if battle else "missed"
+        lines = [
+            _join(f"**{m['map_position']}.**", th_icon(m.get("town_hall")), escape(m["name"]))
+            + (f" · {n} {word}" if per > 1 else "")
+            for m, n in left
+        ]
+        name = "Still to attack" if battle else "Missed"
+        e.add_field(name=f"{name} ({len(left)})", value=fit_more(lines), inline=False)
+    return e
+
+
+def still_to_attack_line(
+    round_no: int, end_time: str | None, left: Sequence[tuple[Mapping[str, Any], int]]
+) -> str:
+    """``⏱️ **Round 3** ends in 2 hours · still to attack: **6.** Sam`` (the first ten, then how
+    many more), or ``· everyone has attacked``."""
+    ends = f" ends {ts(end_time)}" if end_time else ""
+    head = _join(ICONS["time"], f"**Round {round_no}**{ends}" if round_no else f"This round{ends}")
+    if not left:
+        return f"{head} · everyone has attacked"
+    names = ", ".join(f"**{m['map_position']}.** {escape(m['name'])}" for m, _ in left[:10])
+    more = f" and {len(left) - 10} more" if len(left) > 10 else ""
+    return f"{head} · still to attack: {names}{more}"
 
 
 def remaining_embed(
@@ -824,9 +917,12 @@ def cwl_season_label(season: str | None) -> str:
         return season or MISSING
 
 
-def cwl_member_table(rows: Sequence[CWLMemberStats], *, missed: bool = False) -> str:
+def cwl_member_table(
+    rows: Sequence[CWLMemberStats], *, missed: bool = False, limit: int = DESCRIPTION_LIMIT - 200
+) -> str:
     """Season table in the order given (stars, then destruction): total stars, total destruction,
-    attacks / rounds in the lineup, Town Hall, name. ``missed`` adds a MISS column."""
+    attacks / rounds in the lineup, Town Hall, name. ``missed`` adds a MISS column. Rows past
+    ``limit`` characters are counted under it instead."""
     headers = ["#", "★", "DEST", "HIT", "TH", "NAME"]
     if missed:
         headers.insert(4, "MISS")
@@ -836,7 +932,7 @@ def cwl_member_table(rows: Sequence[CWLMemberStats], *, missed: bool = False) ->
         if missed:
             row.append(m.missed or "")
         data.append([*row, _th(m.town_hall), m.name])
-    return rank_table(data, headers)
+    return rank_table(data, headers, limit=limit)
 
 
 def cwl_attacks_summary(rows: Sequence[CWLMemberStats]) -> str:
@@ -879,12 +975,14 @@ def _rows(ranked: Sequence[CWLMemberStats], *cells: Any) -> list[list[object]]:
     return [[i, *(c(m) for c in cells), _th(m.town_hall), m.name] for i, m in enumerate(ranked, 1)]
 
 
-def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str) -> tuple[str, str]:
+def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") -> tuple[str, str]:
     """(description, footer) of one /cwl stars page: a summary line over the members' table,
     best first. ``stars``: stars, then destruction (``rows``' own order). ``triples``: triples,
     then triples per attack. ``destruction``: average per attack. ``defense``: fewest stars
-    given up per defense. ``attacks``: attacks used and missed. Members without an attack (or,
-    on defense, never attacked) go last."""
+    against per defense (every attack on a member counts, so a base hit for 2 and then 3 stars
+    has 5 against). ``attacks``: attacks used and missed, with ``note`` (who's still to attack
+    this round) under its summary. Members without an attack (or, on defense, never attacked)
+    go last."""
     if stat == "triples":
         ranked = sorted(
             rows,
@@ -941,8 +1039,9 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str) -> tuple[str, str]:
             ("DEF = times attacked", "★ = stars those attacks scored", "AVG = stars per defense")
         )
     if stat == "attacks":
-        table = cwl_member_table(rows, missed=True)
-        return f"{cwl_attacks_summary(rows)}\n{table}", SEP.join((HIT_KEY, "MISS = rounds without an attack"))
+        summary = "\n".join(x for x in (cwl_attacks_summary(rows), note) if x)
+        table = cwl_member_table(rows, missed=True, limit=DESCRIPTION_LIMIT - len(summary) - 10)
+        return f"{summary}\n{table}", SEP.join((HIT_KEY, "MISS = rounds without an attack"))
     return f"{cwl_stars_summary(rows)}\n{cwl_member_table(rows)}", HIT_KEY
 
 
@@ -1026,17 +1125,106 @@ def th_spread_line(town_halls: Iterable[int]) -> str:
     return "  ".join(f"{th_text(th)} **{n}**" for th, n in th_spread(town_halls).items()) or "—"
 
 
-def cwl_group_fields(clans: Sequence[Any], clan_tag: str) -> list[tuple[str, str]]:
-    """A field per clan in a CWL group, ours first (marked with a war star): its name and roster
-    size, then its Town Halls."""
-    fields = []
-    for c in sorted(clans, key=lambda c: c.tag != clan_tag):
-        ths = [m.town_hall for m in c.members]
-        name = _join(
-            star_icon() if c.tag == clan_tag else "", f"{escape(c.name)} · {plural(len(ths), 'player')}"
+TH_COLUMNS = 5  # Town Hall levels with a column of their own in the /cwl members table
+PHONE_WIDTH = 40  # columns a phone shows in a code block before wrapping
+
+
+def cwl_th_table(clans: Sequence[Any], clan_tag: str) -> str:
+    """The CWL group's clans in one table, strongest first (most players at the highest Town
+    Hall, then the next): how many each has at the five highest Town Halls in the group (no
+    lower than the group's lowest), or, when anyone is below those, at the four highest and
+    below them (``≤15``), so names still fit a phone; our clan marked with », name last."""
+    counts = {c.tag: Counter(m.town_hall for m in c.members if m.town_hall) for c in clans}
+    every = [th for cnt in counts.values() for th in cnt]
+    if not every:
+        return "No Town Halls known yet."
+    top, bottom = max(every), min(every)
+    lump = bottom <= top - TH_COLUMNS
+    levels = list(range(top, top - (TH_COLUMNS - 1 if lump else TH_COLUMNS), -1))
+    levels = [th for th in levels if th >= bottom]
+
+    def strength(c: Any) -> tuple:
+        return (*(-counts[c.tag][th] for th in range(top, 0, -1)), c.name.lower())
+
+    def cell(n: int) -> object:
+        return n or "·"
+
+    rows = []
+    for c in sorted(clans, key=strength):
+        cnt = counts[c.tag]
+        below = sum(n for th, n in cnt.items() if th < levels[-1])
+        rows.append(
+            [
+                "»" if c.tag == clan_tag else "",
+                *(cell(cnt[th]) for th in levels),
+                *([cell(below)] if lump else []),
+                c.name,
+            ]
         )
-        fields.append((name, th_spread_line(ths)))
-    return fields
+    headers = ["", *map(str, levels), *([f"≤{levels[-1] - 1}"] if lump else []), "CLAN"]
+    numbers = sum(2 + max(len(h), 2) for h in headers[1:-1])  # each column and the gap before it
+    return rank_table(rows, headers, name_width=max(10, min(NAME_WIDTH, PHONE_WIDTH - 1 - numbers - 2)))
+
+
+def cwl_place_line(rows: Sequence[Standing], clan_tag: str, movement: Mapping[str, str] | None = None) -> str:
+    """Our place in the group (with a green up / red down arrow when it moved in the last
+    round), stars with the win bonus and destruction: ``🏆 3rd of 8 · ★ 129 stars · 4,005%
+    destruction``; empty when the clan isn't in the standings."""
+    place = next((i for i, s in enumerate(rows) if s.tag == clan_tag), None)
+    if place is None:
+        return ""
+    s, move = rows[place], (movement or {}).get(clan_tag)
+    return SEP.join(
+        (
+            _join(
+                ICONS["cwl"],
+                arrow(move) if move in ("up", "down") else "",
+                f"**{ordinal(place + 1)}** of {len(rows)}",
+            ),
+            _join(star_icon(), bold_count(s.total_stars, "star")),
+            f"**{s.destruction:,.0f}%** destruction",
+        )
+    )
+
+
+def cwl_next_round_line(round_no: int, war: Any, clan_tag: str) -> str:
+    """Our war in a round: the opponent, when its battle day starts (or, on battle day, ends) and
+    both lineups' Town Halls: ``⚔️ Round 4 vs noah clan · battle day in 9 hours · <th19> 15 vs
+    <th19> 15``."""
+    ours, theirs = war_sides(war, clan_tag)
+    if state_value(war) == "preparation":
+        when = f"battle day {ts(_when(getattr(war, 'start_time', None)))}"
+    else:
+        when = f"ends {ts(_when(getattr(war, 'end_time', None)))}"
+    spread = " vs ".join(
+        th_spread_line(m.town_hall for m in getattr(side, "members", None) or ()) for side in (ours, theirs)
+    )
+    return SEP.join((_join(ICONS["war"], f"**Round {round_no}** vs {escape(theirs.name)}"), when, spread))
+
+
+def cwl_roster_text(members: Sequence[Any], heroes: Mapping[str, int] | None) -> str:
+    """One clan's CWL roster: how many players and their Town Halls, then a table by Town Hall
+    and then hero levels added up (when ``heroes`` is given, by player tag), name last."""
+
+    def order(m: Any) -> tuple:
+        level = (heroes or {}).get(m.tag)
+        return (-(m.town_hall or 0), -(level if level is not None else -1), (m.name or "").lower())
+
+    headers = ["#", "TH", *(["HERO"] if heroes is not None else []), "NAME"]
+    rows = [
+        [i, _th(m.town_hall), *([_hero_cell(heroes, m.tag)] if heroes is not None else []), m.name]
+        for i, m in enumerate(sorted(members, key=order), 1)
+    ]
+    head = SEP.join(
+        (
+            _join(ICONS["clan"], bold_count(len(members), "player")),
+            th_spread_line(m.town_hall for m in members),
+        )
+    )
+    table = rank_table(
+        rows, headers, limit=DESCRIPTION_LIMIT - len(head) - 8, name_width=16 if heroes is not None else 20
+    )
+    return f"{head}\n{table}"
 
 
 # ------------------------------------------------------------------ /cwl history
@@ -1044,7 +1232,9 @@ def cwl_group_fields(clans: Sequence[Any], clan_tag: str) -> list[tuple[str, str
 
 def cwl_round_line(r: Mapping[str, Any], dest_width: int | None = None) -> str:
     """Round chip, stars (silver = already taken, gold = new), destruction chip, the enemy base's
-    map position and Town Hall (``R2 ★★☆ 78% → #21 <th17>``), or missed / not played yet."""
+    map position and Town Hall (``R2 ★★☆ 78% → #21 <th17>``), or missed / not played yet. A round
+    the bot never saw end (``all_seen`` false) isn't called missed: the attack may just not be
+    stored."""
     rnd = chip(f"R{r['cwl_round']}" if r.get("cwl_round") else MISSING)
     a = r.get("attack")
     if a:
@@ -1054,6 +1244,8 @@ def cwl_round_line(r: Mapping[str, Any], dest_width: int | None = None) -> str:
             rnd, war_stars(a["stars"], a.get("new_stars")), dest, "→", target, th_icon(a.get("defender_th"))
         )
     state = r.get("state")
+    if state == "warEnded" and not r.get("all_seen", True):
+        return f"{rnd} not fully recorded"
     if state == "warEnded":
         return f"{rnd} {arrow('down')} missed"
     if state == "preparation":
@@ -1084,7 +1276,9 @@ def cwl_season_block(rows: Sequence[Mapping[str, Any]], *, with_name: bool = Fal
     w = chip_width(f"{a['destruction']:.0f}%" for a in attacks) or None
     lines += [cwl_round_line(r, w) for r in rows]
 
-    decided = len(attacks) + sum(1 for r in rows if not r.get("attack") and r.get("state") == "warEnded")
+    decided = len(attacks) + sum(
+        1 for r in rows if not r.get("attack") and r.get("state") == "warEnded" and r.get("all_seen", True)
+    )
     if decided:
         lines.append(
             f"{ICONS['war']} **{len(attacks)}**/{decided} attacks"

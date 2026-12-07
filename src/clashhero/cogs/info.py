@@ -14,7 +14,7 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import account_options
-from clashhero.cogs._base import BaseCog, owns_message, send_error
+from clashhero.cogs._base import BaseCog, owns_message, refresh_button, send_error
 from clashhero.cogs._info_embeds import (
     PAGE_LABELS,
     PLAYER_ACCOUNT_TEMPLATE,
@@ -562,7 +562,7 @@ async def render_player_page(
 
 
 def player_page_view(page: str, tag: str, accounts: Sequence[Any] = ()) -> discord.ui.View:
-    """Profile · Units · Upgrades · Rushed · ↻ on the first row, Clan History on the second (the
+    """Profile · Units · Upgrades · Rushed · 🔄 on the first row, Clan History on the second (the
     current page's button highlighted and disabled), and a menu of the owner's linked accounts
     (when the player is linked and the owner has more than one)."""
     view = discord.ui.View(timeout=None)
@@ -602,11 +602,7 @@ class PlayerPageButton(discord.ui.DynamicItem[discord.ui.Button], template=PLAYE
         self, page: str, tag: str, *, current: bool = False, refresh: bool = False, row: int | None = None
     ) -> None:
         if refresh:
-            button = discord.ui.Button(
-                label="↻",
-                style=discord.ButtonStyle.secondary,
-                custom_id=player_page_id(page, tag, refresh=True),
-            )
+            button = refresh_button(player_page_id(page, tag, refresh=True))
         else:
             button = discord.ui.Button(
                 label=PAGE_LABELS[page],

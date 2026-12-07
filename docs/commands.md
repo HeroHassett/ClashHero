@@ -121,7 +121,7 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | `/stats defense [clans] [period] [war_type] [town_hall]` | War defense hold rates per player |
 | `/war current [clan]` | Score, timers and TH matchup of the current war |
 | `/war history [player] [user] [period] [war_type]` | A player's war performance (hit rate, 3★%, defense) |
-| `/war lineup [clan]` | Both lineups with hero levels and the best attack on each base |
+| `/war lineup [clan]` | Both lineups with hero levels and the best attack on each base (CWL: the next round) |
 | `/war log [clan] [count]` | Recent war results from the in-game war log |
 | `/war remaining [clan] [mention]` | Members who still have war attacks left |
 
@@ -129,10 +129,10 @@ settings need **Manage Server** or the matching manager role set with `/config r
 
 | Command | What it does |
 | --- | --- |
-| `/cwl attacks [clan] [user] [season]` | Season participation: attacks used and missed per member |
+| `/cwl attacks [clan] [user] [season]` | Season participation: attacks used and missed, and who's still to attack this round |
 | `/cwl history [player] [user] [season]` | A player's round-by-round CWL attacks and defenses |
 | `/cwl lineup [clan] [user] [round]` | Both lineups for a CWL round, with hero levels |
-| `/cwl members [clan] [user]` | Town Hall spread of every clan in the CWL group |
+| `/cwl members [clan] [user]` | Every clan's Town Halls in the CWL group, our place, the next round, rosters |
 | `/cwl round [clan] [user] [round]` | Score and timers for a CWL round |
 | `/cwl stars [clan] [user] [season]` | The clan's CWL season ranked by stars, triples, destruction or defense |
 | `/cwl stats [clan] [user]` | Group standings (stars incl. +10 per win, destruction) and our rounds |

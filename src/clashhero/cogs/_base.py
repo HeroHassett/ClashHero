@@ -46,6 +46,14 @@ class BaseCog(commands.Cog):
     parse_tag = staticmethod(parse_tag)
 
 
+REFRESH_EMOJI = "🔄"
+
+
+def refresh_button(custom_id: str) -> discord.ui.Button:
+    """The button that reads a view again: the 🔄 emoji (a "↻" label is drawn tiny)."""
+    return discord.ui.Button(emoji=REFRESH_EMOJI, style=discord.ButtonStyle.secondary, custom_id=custom_id)
+
+
 def error_message(error: BaseException) -> str | None:
     """User-facing text for an error, or None if it's unexpected (a bug)."""
     original = getattr(error, "original", error)
