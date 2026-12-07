@@ -81,6 +81,17 @@ def test_frost_yeti_and_the_newer_units_housing():
     assert housing_space("spell", 153) == 2  # Heroic Spell
 
 
+def test_momma_from_the_mass_troop_event():
+    from clashhero.services.army import housing_space
+
+    # Real TH16 attack from the M.O.M.M.A Mass Troop Event (Nov 9 2026): the 25 free M.O.M.M.As
+    # sit beside 12 Dragons and 16 Balloons, which fill the 320 on their own.
+    a = parse_army("h1p3e48_20i1x62u25x90-12x8-16x5s4x2-1x5")
+    assert (a.troops[0].name, a.troops[0].count) == ("M.O.M.M.A", 25)
+    assert not a.unknown()
+    assert sum(u.count * housing_space("troop", u.id) for u in a.troops) == 320
+
+
 def test_siege_machines_take_no_army_space():
     from types import SimpleNamespace
 

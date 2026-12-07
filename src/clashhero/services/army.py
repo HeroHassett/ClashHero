@@ -38,6 +38,9 @@ BASE_IDS = {
 NEWER_IDS: dict[tuple[str, int], str] = {
     ("hero", 7): "Dragon Duke",
     ("pet", 17): "Greedy Raven",
+    # The M.O.M.M.A Mass Troop Event (Nov 9 2026) gave 25 free M.O.M.M.As at TH10 and above; troop
+    # 90 appears only in attacks from that day, up to 25 at a time, at TH10-17 and on top of full armies.
+    ("troop", 90): "M.O.M.M.A",
     ("troop", 109): "Ruin Witch",  # also matches its 26 housing space in full armies
     ("troop", 188): "Sky Wagon",
     # Not confirmed: in Dec 2026 nearly every player brings 30 of it, and no player's API troop list
@@ -83,6 +86,7 @@ NEWER_IDS.update({("troop", FIRST_SQUAD_ID + i): name for i, (name, _) in enumer
 # Yetis or a Sky Wagon the rest still adds up to 352; a top player's Legend League armies hold 9
 # spell space beside one Heroic Spell, and another player's armies 10 beside one Angry Spell.
 NEWER_HOUSING: dict[tuple[str, int], int] = {
+    ("troop", 90): 0,
     ("troop", 109): 26,
     ("troop", 188): 0,
     ("troop", 208): 0,
