@@ -40,7 +40,9 @@ FANKIT_CATEGORIES = [
     "Characters", "Spells", "Hero Pets", "Hero Equipment", "Siege Machines", "Super Troops",
     "Town Hall/Builder Hall/Capital Hall", "Resources", "Icons",
 ]  # fmt: skip
-MAX_TOWN_HALL = 18
+# One past the newest Town Hall: titles the wiki doesn't have yet are skipped, so the next one is
+# picked up as soon as it's there.
+MAX_TOWN_HALL = 20
 # Units whose wiki image isn't their in-game icon (e.g. "Fireball.png" is the spell effect, not
 # the Grand Warden's equipment); the Fan Kit's icon is used instead.
 PREFER_FANKIT = {"Fireball"}
@@ -278,15 +280,25 @@ def fankit_url(a: dict) -> str:
 # ------------------------------------------------------------------ plan + download
 
 
+def town_hall_titles() -> dict[str, list[str]]:
+    """Emoji name -> wiki file names for every Town Hall. TH12-17 also come in weapon levels
+    ("Town Hall17-5.png"); the top one is the fallback."""
+    return {f"th{n}": [f"Town Hall{n}.png", f"Town Hall{n}-5.png"] for n in range(1, MAX_TOWN_HALL + 1)}
+
+
+def fankit_town_hall(title: str) -> int | None:
+    """The level of a Fan Kit Town Hall picture in its plain in-game look ("th19_building_ingame",
+    "Building_HV_Town_Hall_level_12"), or None for anything else (renders, weapon variants)."""
+    m = re.fullmatch(r"(?i)building_hv_town_hall_level_(\d+)|th(\d+)_building_ingame", title.strip())
+    return int(m.group(1) or m.group(2)) if m else None
+
+
 def plan(live: bool) -> tuple[list[Pick], list[str]]:
     units = unit_names(live)
     picks: dict[str, Pick] = {}
 
     wanted: dict[str, list[str]] = {slug(n): wiki_candidates(n, k) for n, k in units.items()}
-    # TH12-17 also come in weapon levels ("Town Hall17-5.png"); use the top one when needed
-    wanted.update(
-        {f"th{n}": [f"Town Hall{n}.png", f"Town Hall{n}-5.png"] for n in range(1, MAX_TOWN_HALL + 1)}
-    )
+    wanted.update(town_hall_titles())
     wanted.update(EXTRAS)
     wiki = wiki_lookup(sorted({t for ts in wanted.values() for t in ts}))
     for key, titles in wanted.items():
@@ -306,8 +318,8 @@ def plan(live: bool) -> tuple[list[Pick], list[str]]:
         for key, title in FANKIT_EXTRAS.items():
             if t == title:
                 picks.setdefault(key, Pick(key, "fankit", t, fankit_url(a), a.get("width")))
-        if m := re.fullmatch(r"(?i)building_hv_town_hall_level_(\d+)", t):
-            key = f"th{int(m.group(1))}"
+        if level := fankit_town_hall(t):
+            key = f"th{level}"
             if key not in picks:
                 picks[key] = Pick(key, "fankit", t, fankit_url(a), a.get("width"))
         if m := re.fullmatch(r"(?i)icon_hv_cwl_([a-z]+)_\d*(\d)", t):
