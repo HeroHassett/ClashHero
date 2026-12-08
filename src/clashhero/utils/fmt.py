@@ -194,13 +194,34 @@ async def guild_color(client, guild_id: int | None) -> discord.Color:
 
 
 def maintenance_notice(client) -> str | None:
-    """One-line notice while the Clash API is down for maintenance, else None."""
+    """One-line notice while the Clash API is down (maintenance, or not responding), else None."""
     collector = getattr(client, "collector", None)
     if not getattr(collector, "in_maintenance", False):
         return None
     since = collector.maintenance_since
     when = f" since {since:%H:%M} UTC" if since else ""
+    if getattr(collector, "outage", False):
+        return f"⚠️ Clash of Clans API isn't responding{when}: data is paused and may be out of date"
     return f"🛠️ Clash of Clans API maintenance{when}: data is paused and may be out of date"
+
+
+STORED_NOTICE = "⚠️ The Clash of Clans API didn't answer: shown from the bot's records"
+
+
+def data_fresh(client, *loops: str) -> bool:
+    """Whether the bot's stored data from these collector loops is current (see
+    ``Collector.fresh_for``): summaries and reminders wait for it after the API was down."""
+    collector = getattr(client, "collector", None)
+    fresh_for = getattr(collector, "fresh_for", None)
+    if fresh_for is not None:
+        return bool(fresh_for(*loops))
+    return bool(getattr(collector, "fresh", True))
+
+
+def stored_notice(client, stored: bool) -> str | None:
+    """The notice for a page: the API's maintenance or outage, else, for a page shown from the
+    bot's records because a read just failed, :data:`STORED_NOTICE`."""
+    return maintenance_notice(client) or (STORED_NOTICE if stored else None)
 
 
 async def make_embed(client, guild_id: int | None, **kwargs) -> discord.Embed:

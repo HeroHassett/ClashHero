@@ -352,9 +352,10 @@ async def test_logs_attach_the_season_card(season_db, monkeypatch):
     assert embed.image.url == "attachment://legend-season.png" and file.filename == "legend-season.png"
     card = seen["card"]
     assert open_png(file.fp.read()).size == (1000, cards.season_height(card))
-    assert embed.author.name == "LEGEND I · TODAY"  # the day at a glance, with the season card
-    assert "ATTACK" in embed.description and "**Attacks 2/8** · ▲ **+72**" in embed.description
-    assert [b.item.label for b in msg["view"].children][0] == "Refresh"
+    assert "Legend Season Logs" in embed.description  # the season's history, with the season card
+    labels = [b.item.label for b in msg["view"].children]
+    current = [b.item.label for b in msg["view"].children if b.item.style.name == "primary"]
+    assert labels[0] == "Today" and current == ["Season history"]
 
     assert (card.player_name, card.today, card.trophies, card.league) == ("Amy", 1, 5104, "Legend I")
     assert [p.end for p in card.days[:3]] == [5052, 5104, None]
@@ -371,7 +372,7 @@ async def test_logs_fall_back_to_the_text_embed(season_db, monkeypatch, caplog):
     with caplog.at_level(logging.ERROR):
         msg = await run_logs(season_db)
     assert "file" not in msg
-    assert msg["embed"].image.url is None and "ATTACK" in msg["embed"].description  # text alone
+    assert msg["embed"].image.url is None and "Legend Season Logs" in msg["embed"].description  # text alone
     assert any("legend season card" in r.getMessage() for r in caplog.records)
 
 
@@ -384,10 +385,12 @@ async def test_logs_for_a_past_season_by_date(season_db):
     )
     assert msg["file"].filename == "legend-season.png"  # an empty season still gets its card
     current = [b.item for b in msg["view"].children if b.item.style.name == "primary"]
-    assert [b.label for b in current] == ["View Historical Data"]
+    assert [b.label for b in current] == ["Season history"]
     assert current[0].custom_id == f"lg:v:season:{TAG[1:]}:2026-11-01"  # the season's last day
 
 
-async def test_logs_for_the_current_season_open_on_today(season_db):
+async def test_logs_for_the_current_season_open_on_its_history_with_today_a_click_away(season_db):
     msg = await run_logs(season_db, season="2026-11-05")
-    assert msg["embed"].author.name == "LEGEND I · TODAY"
+    assert "Legend Season Logs" in msg["embed"].description
+    today = msg["view"].children[0].item
+    assert today.label == "Today" and today.custom_id.startswith("lg:v:day:")

@@ -37,12 +37,13 @@ def _plural(n: int, word: str) -> str:
 
 
 def presence_for(
-    in_maintenance: bool, clans: int, servers: int = 1, phase: int = 0
+    in_maintenance: bool, clans: int, servers: int = 1, phase: int = 0, outage: bool = False
 ) -> tuple[discord.Status, discord.BaseActivity]:
     """What the member list shows under the bot's name. Rotates between a help hint and what's
-    being watched; maintenance always wins."""
+    being watched; the API being down (maintenance, or with ``outage`` not responding) always wins."""
     if in_maintenance:
-        return discord.Status.idle, discord.CustomActivity(name="🛠️ Clash API maintenance")
+        name = "⚠️ Clash API not responding" if outage else "🛠️ Clash API maintenance"
+        return discord.Status.idle, discord.CustomActivity(name=name)
     if phase % 2 == 0:
         return discord.Status.online, discord.CustomActivity(name="/help for commands")
     label = f"{_plural(clans, 'clan')} in {_plural(servers, 'server')}"
@@ -56,6 +57,7 @@ def status_fields(
     last_success: dict[str, datetime],
     now: datetime,
     pace: PaceMonitor | None = None,
+    outage: bool = False,
 ) -> list[tuple[str, str]]:
     """(name, value) embed fields describing API state and data freshness. ``pace`` adds a line
     when quiet players are read less often than every cycle, and one when collection is falling
@@ -66,7 +68,8 @@ def status_fields(
             if maintenance_since
             else ""
         )
-        api = f"🛠️ **Down for maintenance**{since}. ClashHero resumes automatically when it's back."
+        down = "⚠️ **Not responding**" if outage else "🛠️ **Down for maintenance**"
+        api = f"{down}{since}. ClashHero resumes automatically when it's back."
     else:
         api = "✅ Online"
     fresh = "\n".join(
@@ -110,6 +113,7 @@ class Status(BaseCog):
             await self._clan_count(),
             len(self.bot.guilds),
             self._phase % 2,
+            getattr(self.collector, "outage", False),
         )
         if state == self._shown and not force:
             return
@@ -143,6 +147,7 @@ class Status(BaseCog):
         e = await make_embed(self.bot, interaction.guild_id, title="ClashHero status")
         for name, value in status_fields(
             in_maintenance=c.in_maintenance,
+            outage=getattr(c, "outage", False),
             maintenance_since=c.maintenance_since,
             last_success=c.last_success,
             now=now,

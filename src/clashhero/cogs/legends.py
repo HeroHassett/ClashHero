@@ -47,7 +47,7 @@ from clashhero.services.battlelog import Battle, army_link, estimate_legend_resu
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_clan_log, send_dm, send_to_channel, update_live_message
 from clashhero.utils.checks import has_permission, manager
-from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, guild_color, signed, ts
+from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, data_fresh, guild_color, signed, ts
 from clashhero.utils.ranked import (
     daily_attack_cap,
     is_legend_one,
@@ -621,18 +621,18 @@ async def _armies_card(
 # ------------------------------------------------------------------ /legends logs views and buttons
 
 # One row under /legends logs and /legends armies switches the message between four views of a
-# player's day: "day" (the day at a glance; the button refreshes it), "season" (the season's day
-# by day history), "def" and "att" (the armies card for that day). custom_id:
-# lg:v:<view>:<tag without #>:<YYYY-MM-DD>.
+# player's day: "day" (the day at a glance), "season" (the season's day by day history, where
+# /legends logs opens), "def" and "att" (the armies card for that day). The shown day or season
+# button refreshes it. custom_id: lg:v:<view>:<tag without #>:<YYYY-MM-DD>.
 LEGEND_VIEWS = ("day", "season", "def", "att")
 VIEW_LABELS = {
-    "day": "Refresh",
-    "season": "View Historical Data",
+    "day": "Today",  # a day before today is named by its date
+    "season": "Season history",
     "def": "Defense Armies",
     "att": "Attack Armies",
 }
 VIEW_EMOJIS = {
-    "day": (("ui_war_star", "res_trophy"), "🔄"),
+    "day": (("ui_stopwatch",), "⏱️"),
     "season": (("ui_clan_games",), "📈"),
     "def": (("ui_shield",), "🛡️"),
     "att": (("ui_sword",), "⚔️"),
@@ -690,11 +690,14 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
         details: bool = False,
         levels: bool = False,
     ) -> None:
+        label = VIEW_LABELS[view]
+        if view == "day" and day != legend_day_id(_now()):
+            label = _day_label(day)
         super().__init__(
             discord.ui.Button(
-                label=VIEW_LABELS[view],
+                label=label,
                 style=discord.ButtonStyle.primary if current else discord.ButtonStyle.secondary,
-                disabled=current and view != "day",  # Refresh always works
+                disabled=current and view in ("def", "att"),  # the shown day or season refreshes
                 emoji=_view_emoji(view),
                 custom_id=legend_view_id(view, tag, day, details=details, levels=levels),
             )
@@ -741,7 +744,7 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
 def legend_view_row(
     current: str, tag: str, day: str, *, details: bool = False, levels: bool = False
 ) -> discord.ui.View:
-    """Refresh · View Historical Data · Defense Armies · Attack Armies; ``current`` highlighted.
+    """Today · Season history · Defense Armies · Attack Armies; ``current`` highlighted.
     ``details``/``levels``: the buttons keep the detailed season card, and its levels."""
     view = discord.ui.View(timeout=None)
     for name in LEGEND_VIEWS:
@@ -1247,11 +1250,11 @@ class LegendLogsButton(discord.ui.DynamicItem[discord.ui.Button], template=rf"lg
     async def callback(self, interaction: discord.Interaction) -> None:
         try:
             await interaction.response.defer(ephemeral=True, thinking=True)
-            day = legend_day_id(_now())
+            day = legend_day_id(_now())  # opens where /legends logs does: the season's history
             embed, file = await render_legend_view(
-                interaction.client, interaction.guild_id, "day", self.tag, day
+                interaction.client, interaction.guild_id, "season", self.tag, day
             )
-            reply: dict[str, Any] = {"embed": embed, "view": legend_view_row("day", self.tag, day)}
+            reply: dict[str, Any] = {"embed": embed, "view": legend_view_row("season", self.tag, day)}
             if file is not None:
                 reply["file"] = file
             await interaction.followup.send(**reply, ephemeral=True)
@@ -1710,11 +1713,16 @@ class Legends(BaseCog):
 
     @tasks.loop(minutes=1)
     async def daily_loop(self) -> None:
+        if not data_fresh(self.bot, "players"):  # the day's last battles may not be in: next minute
+            return
         now = _now()
         start, _ = legend_day_bounds(now)
         since_reset = now - start
-        # Wait for the final polls of the day to land; don't backfill old days after downtime.
-        if since_reset < timedelta(minutes=3) or since_reset > timedelta(hours=3):
+        # Wait for the final polls of the day to land; don't backfill old days after downtime. If
+        # the API was down over the reset, the post waits for it, then has an hour from its return.
+        back = getattr(getattr(self.bot, "collector", None), "back_at", None)
+        held = isinstance(back, datetime) and back > start and now - back < timedelta(hours=1)
+        if since_reset < timedelta(minutes=3) or (since_reset > timedelta(hours=3) and not held):
             return
         prev_day = (start - timedelta(days=1)).date().isoformat()
         for clan_tag in await repo.clans_with_daily_log(self.db):
@@ -1735,6 +1743,8 @@ class Legends(BaseCog):
 
     @tasks.loop(minutes=1)
     async def reminder_loop(self) -> None:
+        if not data_fresh(self.bot, "players"):  # stored attacks may be behind: nobody is reminded on them
+            return
         now = _now()
         for sub in await repo.reminder_subscriptions(self.db):
             try:
@@ -2107,15 +2117,15 @@ class Legends(BaseCog):
         levels: bool = False,
     ) -> None:
         tag = await self._resolve_player(interaction, player, user)
-        target, day = "day", legend_day_id(_now())
+        day = legend_day_id(_now())  # opens on the season's day-by-day history; Today is a click away
         if season:
             window = season_for_date(season)
             if window is None:
                 raise ResolveError("Pick a season from the list, or type a date like 2026-11-02.")
-            if not window.contains(_now()):  # another season: open on its day-by-day history
-                target, day = "season", legend_day_id(min(window.end, _now()) - timedelta(seconds=1))
+            if not window.contains(_now()):  # another season: up to its last day
+                day = legend_day_id(min(window.end, _now()) - timedelta(seconds=1))
         await interaction.response.defer()
-        await _send_view(interaction, target, tag, day, details=details or levels, levels=levels)
+        await _send_view(interaction, "season", tag, day, details=details or levels, levels=levels)
 
     @legends.command(name="history", description="A player's legend results across seasons")
     @app_commands.autocomplete(player=player_autocomplete)

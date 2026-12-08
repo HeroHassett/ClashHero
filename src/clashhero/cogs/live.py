@@ -162,6 +162,13 @@ class Live(BaseCog):
                 if row["scope"] == e.clan_tag:
                     await self.refresh_row(row)
 
+    @commands.Cog.listener()
+    async def on_clash_maintenance(self, e: ev.MaintenanceChanged) -> None:
+        """The API went down or came back: every live embed shows (or drops) the notice now,
+        not at its next refresh (a war update, or up to 30 minutes)."""
+        for kind in ("war_embed", "cwl_embed", "clan_games", "last_seen", "clan_embed"):
+            await self.refresh_kind(kind)
+
     @tasks.loop(minutes=10)
     async def games_loop(self) -> None:
         await self.refresh_kind("clan_games")

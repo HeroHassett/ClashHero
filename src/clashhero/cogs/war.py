@@ -47,8 +47,16 @@ from clashhero.cogs._war_embeds import (
 )
 from clashhero.cogs._war_views import WAR_ITEMS, accounts_view, remaining_view, war_page_view
 from clashhero.repos import war as war_repo
+from clashhero.services.collector import api_down
 from clashhero.utils.checks import has_permission, require
-from clashhero.utils.fmt import chunk_lines, guild_color, maintenance_notice, make_embed
+from clashhero.utils.fmt import (
+    STORED_NOTICE,
+    chunk_lines,
+    guild_color,
+    maintenance_notice,
+    make_embed,
+    stored_notice,
+)
 from clashhero.utils.resolve import (
     ResolveError,
     clan_autocomplete,
@@ -99,6 +107,21 @@ class War(BaseCog):
             raise ResolveError(f"`{clan_tag}` isn't in a war right now.")
         return w
 
+    async def _war_or_stored(self, clan_tag: str) -> tuple[Any, bool]:
+        """(the clan's current war, whether it's the bot's stored copy). While the API is down
+        (maintenance, or it didn't answer), the latest war the bot stored, if it has one."""
+        try:
+            return await self._live_war(clan_tag), False
+        except ResolveError:
+            raise
+        except Exception as e:
+            if not api_down(e):
+                raise
+            row = await war_repo.latest_stored_war(self.db, clan_tag)
+            if row is None or row["state"] == "notInWar" or not war_repo.recent_war(row):
+                raise  # nothing current to show: a war that ended long ago isn't "the current war"
+            return await war_repo.stored_war_object(self.db, row), True
+
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(*WAR_ITEMS)
 
@@ -113,7 +136,7 @@ class War(BaseCog):
         the round menu, and the lineup and matchup of the round in preparation. That includes
         round 1's preparation day, when coc.py shows no current war yet."""
         try:
-            w = await self._live_war(clan_tag)
+            w, stored = await self._war_or_stored(clan_tag)
         except ResolveError as not_in_war:
             cwl = self.bot.get_cog("CWL")
             if cwl is None:
@@ -132,13 +155,13 @@ class War(BaseCog):
             e = attacks_embed(w, clan_tag, color)
         else:
             tags = [m.tag for side in (w.clan, w.opponent) for m in side.members]
-            heroes = await war_views.HEROES.get(self.coc, tags)
+            heroes = {} if stored else await war_views.HEROES.get(self.coc, tags)  # no API to ask
             if page == "lineup":
                 e = lineup_embed(w, clan_tag, color, heroes=heroes or None)
             else:
                 e = matchup_embed(w, clan_tag, color, heroes=heroes)
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
-        return with_notice(e, maintenance_notice(self.bot)), war_page_view(page, clan_tag)
+        return with_notice(e, stored_notice(self.bot, stored)), war_page_view(page, clan_tag)
 
     async def render_remaining(
         self,
@@ -153,9 +176,9 @@ class War(BaseCog):
         has ended). During CWL: the round on battle day, or ``round_no`` from the round menu, with
         the menu. With ``mention`` on battle day, each player's linked Discord user is named in the
         embed (that never notifies) and returned in ``pings``."""
-        w, label, r, group_season, rounds = None, None, None, None, []
+        w, label, r, group_season, rounds, stored = None, None, None, None, [], False
         if round_no is None:
-            w = await self._live_war(clan_tag)
+            w, stored = await self._war_or_stored(clan_tag)
         if round_no is not None or getattr(w, "is_cwl", False):
             cwl = self.bot.get_cog("CWL")
             if cwl is None:
@@ -176,12 +199,16 @@ class War(BaseCog):
             if a.attacker_tag in pos
         ]
         left = war_repo.remaining_attacks(members, attacks, per)
-        # Pings only while there's something to do: not before battle day, not once it's over.
-        mention = mention and state == "inWar"
+        # Pings only while there's something to do: not before battle day, not once it's over, and
+        # not from the bot's stored copy while the API is down (its attacks may be behind).
+        stored = stored or bool(getattr(w, "stored", False))
+        mention = mention and state == "inWar" and not stored
         links = await self.db.links_for_tags([m["tag"] for m, _ in left]) if mention else {}
         title = "Missed attacks" if state == "warEnded" else "Remaining attacks"
         e = await make_embed(self.bot, guild_id, title=title)
         remaining_embed(e, w, clan_tag, left, links, label=label)
+        if stored and maintenance_notice(self.bot) is None:  # make_embed shows an outage itself
+            with_notice(e, STORED_NOTICE)
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         pings = list(dict.fromkeys(f"<@{links[m['tag']]}>" for m, _ in left if m["tag"] in links))
         server = guild_id is not None and clan_tag in await self.db.get_guild_clans(guild_id)

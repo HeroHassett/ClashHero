@@ -157,32 +157,42 @@ def _buttons(view: discord.ui.View) -> list[discord.ui.Button]:
 
 
 @pytest.mark.parametrize("current", cog.LEGEND_VIEWS)
-def test_the_current_view_is_highlighted(current):
+def test_the_current_view_is_highlighted(current, monkeypatch):
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 11, 7, 18, tzinfo=UTC))  # DAY is today
     buttons = _buttons(cog.legend_view_row(current, TAG, DAY))
     assert [b.label for b in buttons] == [
-        "Refresh",
-        "View Historical Data",
+        "Today",
+        "Season history",
         "Defense Armies",
         "Attack Armies",
     ]
     for b, view in zip(buttons, cog.LEGEND_VIEWS, strict=True):
         is_current = view == current
         assert (b.style is discord.ButtonStyle.primary) == is_current
-        assert b.disabled == (is_current and view != "day")  # Refresh always works
+        assert b.disabled == (is_current and view in ("def", "att"))  # the day and season refresh
         assert b.custom_id == cog.legend_view_id(view, TAG, DAY)
+
+
+def test_a_past_days_button_names_the_day(monkeypatch):
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 9, 18, tzinfo=UTC))
+    assert _buttons(cog.legend_view_row("season", TAG, DAY))[0].label == "Nov 07"
 
 
 def test_button_emojis(monkeypatch):
     plain = _buttons(cog.legend_view_row("day", TAG, DAY))
-    assert [str(b.emoji) for b in plain] == ["🔄", "📈", "🛡️", "⚔️"]
-    trophy, shield = 1234567890123456789, 1234567890123456780
+    assert [str(b.emoji) for b in plain] == ["⏱️", "📈", "🛡️", "⚔️"]
+    watch, shield = 1234567890123456789, 1234567890123456780
     monkeypatch.setattr(
         EMOJIS,
         "_by_name",
-        {"res_trophy": f"<:res_trophy:{trophy}>", "ui_shield": f"<:ui_shield:{shield}>", "ui_sword": "bad"},
+        {
+            "ui_stopwatch": f"<:ui_stopwatch:{watch}>",
+            "ui_shield": f"<:ui_shield:{shield}>",
+            "ui_sword": "bad",
+        },
     )
     game = _buttons(cog.legend_view_row("day", TAG, DAY))
-    assert (game[0].emoji.name, game[0].emoji.id) == ("res_trophy", trophy)
+    assert (game[0].emoji.name, game[0].emoji.id) == ("ui_stopwatch", watch)
     assert (game[2].emoji.name, game[2].emoji.id) == ("ui_shield", shield)
     assert str(game[3].emoji) == "⚔️"  # a malformed registry entry falls back
 
@@ -277,7 +287,7 @@ async def test_refresh_shows_the_day(day):
     assert "**Attacks 2/8** · ▲ **+60**" in e.description and "TROPHIES   5200 → 5240" in e.description
     [file] = edit["attachments"]
     assert file.filename == "legend-season.png" and e.image.url == "attachment://legend-season.png"
-    assert _current(edit) == ["Refresh"]
+    assert _current(edit) == ["Today"]
 
 
 async def test_historical_data(day):
@@ -286,7 +296,7 @@ async def test_historical_data(day):
     assert e.title == f"Amy ({TAG})" and "Legend Season Logs (2 Nov – 30 Nov 2026)" in e.description
     assert "DAY" in e.description and "+60²" in e.description  # the day-by-day table
     assert [f.filename for f in edit["attachments"]] == ["legend-season.png"]
-    assert _current(edit) == ["View Historical Data"]
+    assert _current(edit) == ["Season history"]
 
 
 @pytest.mark.parametrize(("view", "head"), [("def", "🛡️ **Defense armies**"), ("att", "⚔️ **Attack armies**")])

@@ -304,3 +304,4 @@ class MaintenanceChanged(ClashEvent):
     started: bool
     at: datetime
     since: datetime | None = None  # on the "ended" event: when the outage started
+    outage: bool = False  # not maintenance: the API stopped responding

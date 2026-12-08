@@ -19,14 +19,16 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections import ChainMap
+from collections import ChainMap, Counter
 from collections.abc import Awaitable, Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+import aiohttp
 import coc
 from discord.ext import tasks
 
@@ -204,6 +206,44 @@ def games_gain_is_this_event(seen: datetime | None, games: Window) -> bool:
     return seen >= previous.end
 
 
+# The API counts as down (as in maintenance) after this many reads in a row couldn't reach it
+# (server errors, timeouts, no connection) over at least this many seconds, and up again after
+# this many answers in a row: a flaky connection doesn't post "down" and "back" over and over.
+OUTAGE_AFTER = 5
+OUTAGE_AFTER_SECONDS = 60
+LEGEND_RANK_RETRY_SECONDS = 20  # the Legend I ranking keeps this long to read failed players again
+OUTAGE_CLEAR_ANSWERS = 3
+
+# The collector loop a read belongs to, for telling whether that loop's cycle got any answers.
+_LOOP: ContextVar[str | None] = ContextVar("collector_loop", default=None)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class ClashNotSignedIn(aiohttp.ClientConnectionError):
+    """Any API request made before the bot has managed to sign in to the Clash API."""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*(args or ("not signed in to the Clash of Clans API yet",)))
+
+
+def unreachable(error: BaseException) -> bool:
+    """Whether an error means the API couldn't be reached (a server error, a timeout, no
+    connection) rather than an answer, such as not found, a private war log or maintenance."""
+    if isinstance(error, coc.Maintenance):
+        return False
+    if isinstance(error, coc.HTTPException):
+        return isinstance(error, coc.GatewayError) or (getattr(error, "status", 0) or 0) >= 500
+    return isinstance(error, (aiohttp.ClientError, asyncio.TimeoutError, OSError))
+
+
+def api_down(error: BaseException) -> bool:
+    """Whether an error means the API is down: maintenance, or it couldn't be reached."""
+    return isinstance(error, coc.Maintenance) or unreachable(error)
+
+
 class Collector:
     def __init__(self, bot: ClashHeroBot) -> None:
         self.bot = bot
@@ -232,8 +272,19 @@ class Collector:
         self._player_tried: dict[str, datetime] = {}
         self.pace = PaceMonitor(cfg.quiet_warn_seconds)
         self.api_errors = 0  # API errors and failed requests so far, for the per-cycle numbers
+        # The API is down: for maintenance, or (``outage``) not responding at all. Everything that
+        # pauses for maintenance pauses for an outage too.
         self.in_maintenance = False
+        self.outage = False
         self.maintenance_since: datetime | None = None
+        self._failed_in_a_row = 0  # reads that couldn't reach the API, since the last answer
+        self._failing_since: datetime | None = None  # when that run of failures began
+        self._answers_in_a_row = 0  # answers since the last read that couldn't reach the API
+        self._tried: Counter[str | None] = Counter()  # loop name -> reads attempted
+        self._answered: Counter[str | None] = Counter()  # loop name -> reads the API answered
+        self._at_cycle: dict[str, tuple[int, int]] = {}  # loop name -> (tried, answered) last cycle
+        self._started = False
+        self.back_at: datetime | None = None  # when the API last came back after being down
         self.last_success: dict[str, datetime] = {}  # loop name -> end of last successful cycle
         # Requests kept in flight: the workers each cycle runs, and the cap across all loops.
         self._workers: int = cfg.api_concurrency
@@ -273,6 +324,9 @@ class Collector:
         self._player_sources[key] = source
 
     async def start(self) -> None:
+        if self._started:  # on_ready and a late Clash sign-in can both ask
+            return
+        self._started = True
         for key, data in (await self.db.load_snapshots("clan:")).items():
             self._clans[key[5:]] = ClanSnap.from_json(data)
             self._saved[key] = _digest(data)
@@ -297,17 +351,62 @@ class Collector:
         for loop in self._loops:
             loop.cancel()
 
-    def note_maintenance(self, now: datetime, *, announce: bool = True) -> None:
-        """Mark the Clash API as down for maintenance (idempotent)."""
+    def note_maintenance(self, now: datetime, *, announce: bool = True, outage: bool = False) -> None:
+        """Mark the Clash API as down (idempotent): for maintenance, or with ``outage`` not
+        responding. Maintenance found during an outage turns it into maintenance (no new post)."""
         if self.in_maintenance:
+            if self.outage and not outage:  # it's maintenance after all: say so (same stretch)
+                self.outage = False
+                self.dispatch(ev.MaintenanceChanged(started=True, at=now, since=self.maintenance_since))
             return
-        self.in_maintenance, self.maintenance_since = True, now
+        self.in_maintenance, self.maintenance_since, self.outage = True, now, outage
         if announce:
-            self.dispatch(ev.MaintenanceChanged(started=True, at=now))
+            self.dispatch(ev.MaintenanceChanged(started=True, at=now, outage=outage))
+
+    def _note_unreachable(self) -> None:
+        """A read that couldn't reach the API (server error, timeout, no connection): enough of
+        them in a row, over long enough with no answer in between, mean it's down."""
+        now = _utcnow()
+        self._answers_in_a_row = 0
+        self._failed_in_a_row += 1
+        self._failing_since = self._failing_since or now
+        if self._failed_in_a_row >= OUTAGE_AFTER and now - self._failing_since >= timedelta(
+            seconds=OUTAGE_AFTER_SECONDS
+        ):
+            self.note_maintenance(now, outage=True)
+
+    FRESH_LOOPS = ("clans", "players", "wars")
+
+    def fresh_for(self, *loops: str) -> bool:
+        """Whether the data from these loops (default: clans, players, wars) is current: the API
+        isn't down, and each has finished a cycle since it came back. What runs on stored data
+        (summaries, reminders) waits for its loops, so it doesn't go out on numbers from before
+        the outage."""
+        if self.in_maintenance:
+            return False
+        if self.back_at is None:
+            return True
+        return all(
+            (self.last_success.get(n) or self.back_at) > self.back_at for n in loops or self.FRESH_LOOPS
+        )
+
+    @property
+    def fresh(self) -> bool:
+        return self.fresh_for()
+
+    def _note_answer(self, loop: str | None) -> None:
+        self._failed_in_a_row, self._failing_since = 0, None
+        self._answers_in_a_row += 1
+        self._answered[loop] += 1
 
     def _cycle_done(self, name: str, now: datetime) -> None:
-        if not self.in_maintenance:
+        """A loop finished a cycle: its data counts as fresh unless the API is down or every read
+        this loop tried since its last cycle failed (a cycle with nothing to read is fresh)."""
+        tried, answered = self._tried[name], self._answered[name]
+        last_tried, last_answered = self._at_cycle.get(name, (0, 0))
+        if not self.in_maintenance and (answered > last_answered or tried == last_tried):
             self.last_success[name] = now
+        self._at_cycle[name] = (tried, answered)
 
     def dispatch(self, event: ev.ClashEvent) -> None:
         self.bot.dispatch(event.event_name, event)
@@ -338,26 +437,42 @@ class Collector:
     async def _guarded(self, coro: Awaitable[Any]) -> Any:
         """Run one API-touching unit of work, tracking maintenance and swallowing per-item
         errors so one bad tag doesn't stop the cycle."""
+        loop = _LOOP.get()
         async with self._sem:
+            self._tried[loop] += 1
             try:
                 result = await coro
             except coc.Maintenance:
-                self.note_maintenance(datetime.now(UTC))
+                self._failed_in_a_row, self._failing_since, self._answers_in_a_row = 0, None, 0
+                self.note_maintenance(_utcnow())
                 return None
             except (coc.NotFound, coc.PrivateWarLog, coc.Forbidden):
+                self._note_answer(loop)  # an answer: the API is up
                 return None
             except coc.HTTPException as e:
                 self.api_errors += 1
                 log.warning("API error: %s", e)
+                if unreachable(e):
+                    self._note_unreachable()
+                return None
+            except (TimeoutError, aiohttp.ClientError, OSError) as e:
+                self.api_errors += 1
+                log.warning("Couldn't reach the Clash API: %r", e)  # no traceback for every request
+                self._note_unreachable()
                 return None
             except Exception:
                 self.api_errors += 1
                 log.exception("Collector task failed")
                 return None
-        if self.in_maintenance:
-            since, self.in_maintenance, self.maintenance_since = self.maintenance_since, False, None
+        self._note_answer(loop)
+        if self.in_maintenance and (not self.outage or self._answers_in_a_row >= OUTAGE_CLEAR_ANSWERS):
+            since, outage = self.maintenance_since, self.outage
+            self.in_maintenance, self.outage, self.maintenance_since = False, False, None
+            self.back_at = _utcnow()
             self.pace.hold(datetime.now(UTC))  # catching up after maintenance isn't falling behind
-            self.dispatch(ev.MaintenanceChanged(started=False, at=datetime.now(UTC), since=since))
+            self.dispatch(
+                ev.MaintenanceChanged(started=False, at=datetime.now(UTC), since=since, outage=outage)
+            )
         return result
 
     _failure_logged: set[tuple[str, str]] = set()
@@ -420,6 +535,7 @@ class Collector:
     # ------------------------------------------------------------------ clans
 
     async def _poll_clans(self) -> None:
+        _LOOP.set("clans")
         now = datetime.now(UTC)
         started, errors = asyncio.get_running_loop().time(), self.api_errors
         tags = await self.db.all_clan_tags()
@@ -568,13 +684,15 @@ class Collector:
     async def _poll_players(self) -> None:
         """Read followed and Legend I players every cycle, then due and quiet players while the
         cycle's time budget lasts. Players not reached keep their place for the next cycle."""
+        _LOOP.set("players")
         now = datetime.now(UTC)
         loop = asyncio.get_running_loop()
         started, errors = loop.time(), self.api_errors
         interval = self.bot.config.player_poll_seconds
         deadline = started + QUIET_BUDGET_SHARE * interval
         tags = await self.player_tags_to_poll()
-        if not tags:
+        if not tags:  # nobody to read: up to date
+            self._cycle_done("players", datetime.now(UTC))
             return
         last_read = ChainMap(self._player_tried, self._player_seen)  # last attempt, else last read
         # Quiet reads wait for the daily ranking only when the bot is too busy to read everyone; that
@@ -629,7 +747,10 @@ class Collector:
         self._record_cycle(stats, datetime.now(UTC))
 
     def _record_cycle(self, stats: CycleStats, now: datetime) -> None:
-        """Log once when collection starts falling behind, and once when it has caught up."""
+        """Log once when collection starts falling behind, and once when it has caught up. Not
+        while the API is down: reads that fail slowly aren't a sign the bot needs more keys."""
+        if self.in_maintenance:
+            return
         change = self.pace.record(stats, now)
         if change == "behind":
             players = self.pace.last.get("players")
@@ -1194,6 +1315,7 @@ class Collector:
     # ------------------------------------------------------------------ wars
 
     async def _poll_wars(self) -> None:
+        _LOOP.set("wars")
         now = datetime.now(UTC)
         started, errors = asyncio.get_running_loop().time(), self.api_errors
         tags = await self.db.all_clan_tags()
@@ -1608,6 +1730,7 @@ class Collector:
     async def _poll_season_finishes(self) -> None:
         """Final global rankings of finished Legend I seasons (ranked era, ids "v2-..."): each
         season is fetched once, all pages (about 12k players, 1000 per page)."""
+        _LOOP.set("season_finishes")
         base = self.coc.http.base_url
         data = await self._guarded(
             self.coc.http.request(coc.http.Route("GET", base, f"/leagues/{LEGEND_LEAGUE_ID}/seasons"))
@@ -1639,6 +1762,9 @@ class Collector:
         it as that legend day's end-of-day ranking (the API's daily ranking stops at 200)."""
         now = datetime.now(UTC)
         day = legend_day_id(now)
+        if self.in_maintenance:  # the reads would fail: no ranking beats a wrong one
+            log.warning("Legend I ranking skipped: the Clash API is down")
+            return
         self.ranking_running = True  # quiet player reads pause, leaving the API to the ranking
         try:
             ranked = await self.build_legend_ranking(now)
@@ -1660,14 +1786,17 @@ class Collector:
         sem = asyncio.Semaphore(LEGEND_RANK_CONCURRENCY)
         found: dict[str, int] = {}
         read: set[str] = set()
+        failed: set[str] = set()  # reads that got no answer: tried once more
         aborted = False
 
-        async def one(tag: str) -> None:
+        first_stop = stop_at - timedelta(seconds=LEGEND_RANK_RETRY_SECONDS)  # time left to retry
+
+        async def one(tag: str, until: datetime = first_stop) -> None:
             nonlocal aborted
-            if aborted or datetime.now(UTC) >= stop_at:
+            if aborted or datetime.now(UTC) >= until:
                 return
             async with sem:
-                if aborted or datetime.now(UTC) >= stop_at:
+                if aborted or datetime.now(UTC) >= until:
                     return
                 read.add(tag)
                 try:
@@ -1675,14 +1804,28 @@ class Collector:
                 except coc.Maintenance:
                     aborted = True
                     return
-                except (coc.NotFound, coc.HTTPException):
+                except coc.NotFound:
                     return
+                except Exception as e:
+                    if isinstance(e, coc.HTTPException) or unreachable(e):
+                        failed.add(tag)
+                        return
+                    raise
+            failed.discard(tag)
             if is_legend_one(((data or {}).get("leagueTier") or {}).get("name")):
                 found[tag] = int(data.get("trophies") or 0)
 
         await asyncio.gather(*(one(t) for t in sorted(candidates)), return_exceptions=True)
+        if failed and not aborted:
+            await asyncio.gather(*(one(t, stop_at) for t in sorted(failed)), return_exceptions=True)
         if aborted:
             log.warning("Legend I ranking skipped: the API is in maintenance")
+            return []
+        # A player left out moves everyone below them up a place: past a few, store nothing.
+        if len(failed) > max(2, len(candidates) // 100):
+            log.warning(
+                "Legend I ranking skipped: %d of %d players couldn't be read", len(failed), len(candidates)
+            )
             return []
         if missed := len(candidates) - len(read):
             log.warning(
@@ -1693,6 +1836,7 @@ class Collector:
     # ------------------------------------------------------------------ capital raids
 
     async def _poll_raids(self) -> None:
+        _LOOP.set("raids")
         started, errors = asyncio.get_running_loop().time(), self.api_errors
         tags = await self.db.all_clan_tags()
         await run_workers(

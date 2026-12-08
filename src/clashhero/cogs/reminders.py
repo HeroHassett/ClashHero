@@ -16,12 +16,21 @@ from clashhero.cogs._log_embeds import games_cap
 from clashhero.repos import reminders as R
 from clashhero.services.outbox import send_to_channel
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import clip, guild_color
+from clashhero.utils.fmt import clip, data_fresh, guild_color
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import clan_games
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
+
+# The collector loops each reminder type reads its data from: after the API was down, a reminder
+# waits until they've caught up (still before its deadline).
+REMINDER_LOOPS: dict[str, tuple[str, ...]] = {
+    "war": ("wars",),
+    "cwl": ("wars",),
+    "raid": ("raids",),
+    "games": ("players",),
+}
 
 TYPE_CHOICES = [
     app_commands.Choice(name="Clan War", value="war"),
@@ -243,8 +252,12 @@ class Reminders(BaseCog):
 
     @tasks.loop(minutes=1)
     async def reminder_loop(self) -> None:
+        if getattr(getattr(self.bot, "collector", None), "in_maintenance", False):
+            return  # the API is down: stored attacks may be behind; a reminder waits (before the end)
         now = datetime.now(UTC)
         for rem in await R.all_reminders(self.db):
+            if not data_fresh(self.bot, *REMINDER_LOOPS.get(rem["type"], ())):
+                continue  # this reminder's data isn't caught up yet: next minute
             filters = R.Filters.from_row(rem)
             for clan_tag in rem["clans"].split():
                 try:

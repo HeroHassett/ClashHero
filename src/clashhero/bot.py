@@ -17,10 +17,32 @@ from clashhero.cogs._base import send_error
 from clashhero.config import Config, ConfigError
 from clashhero.db import Database
 from clashhero.services import emojis
-from clashhero.services.collector import Collector
+from clashhero.services.collector import ClashNotSignedIn, Collector, unreachable
 from clashhero.utils import ranked
 
 log = logging.getLogger(__name__)
+
+LOGIN_RETRY_SECONDS = 60  # signing in to the Clash API again while it can't be reached
+
+
+class _NotSignedIn:
+    """Stands in for coc.py's HTTP client until the bot has signed in: every request fails as an
+    unreachable API (so commands say it isn't responding and war pages use stored wars) instead
+    of with coc.py's own errors about missing keys."""
+
+    base_url = "https://api.clashofclans.com/v1"
+
+    async def request(self, *args, **kwargs):
+        raise ClashNotSignedIn()
+
+    async def close(self) -> None:
+        pass
+
+    def __getattr__(self, name: str):
+        async def not_signed_in(*args, **kwargs):
+            raise ClashNotSignedIn()
+
+        return not_signed_in
 
 
 def discover_extensions() -> list[str]:
@@ -69,19 +91,77 @@ class ClashHeroBot(commands.AutoShardedBot):
             synced = await self.tree.sync()
             log.info("Synced %d global commands", len(synced))
 
+    clash_ready = False  # signed in to the Clash API: the collector may start
+    _login_task: asyncio.Task | None = None
+    fatal_error: BaseException | None = None  # why the bot stopped itself (raised again by run())
+
     async def connect_clash_api(self) -> None:
         """Authenticate with the official Clash of Clans API.
 
         Only the public developer API is used. The bot never signs in to a game account.
         With API tokens nothing is signed in to at all; with email/password coc.py signs in to
         the developer portal (developer.clashofclans.com) to create IP-whitelisted keys.
-        """
+
+        The bot starts even when the API can't be reached (instead of crashing and being
+        restarted over and over): it counts as not responding, and signing in is tried again
+        every minute until it works."""
+        try:
+            mode = await self._clash_login()
+        except Exception as e:
+            if not unreachable(e):
+                raise
+            log.warning("Couldn't sign in to the Clash of Clans API (%r); trying again every minute", e)
+            self.collector.note_maintenance(datetime.now(UTC), announce=False, outage=True)
+            await self._drop_clash_session()
+            self._login_task = asyncio.create_task(self._retry_clash_login())
+            return
+        await self._check_clash_api(mode)
+
+    async def _drop_clash_session(self) -> None:
+        """After a failed sign-in: close the half-made session (it isn't reused) and stand in
+        :class:`_NotSignedIn` until the next try works."""
+        old = getattr(self.coc, "http", None)
+        if old is not None and not isinstance(old, _NotSignedIn):
+            try:
+                await old.close()
+            except Exception:
+                log.debug("Closing the failed Clash API session failed", exc_info=True)
+        self.coc.http = _NotSignedIn()
+
+    async def _clash_login(self) -> str:
         if self.config.uses_api_tokens:
             await self.coc.login_with_tokens(*self.config.coc_api_tokens)
-            mode = f"{len(self.config.coc_api_tokens)} API token(s)"
-        else:
-            await self.coc.login(self.config.coc_email, self.config.coc_password)
-            mode = "developer-portal credentials"
+            return f"{len(self.config.coc_api_tokens)} API token(s)"
+        await self.coc.login(self.config.coc_email, self.config.coc_password)
+        return "developer-portal credentials"
+
+    async def _retry_clash_login(self) -> None:
+        """Sign in again every minute until it works, then start collecting. An error that trying
+        again can't fix (wrong credentials, a key for another IP) stops the bot with that error,
+        rather than leaving it up with everything paused for good."""
+        try:
+            while True:
+                await asyncio.sleep(LOGIN_RETRY_SECONDS)
+                try:
+                    mode = await self._clash_login()
+                except Exception as e:
+                    if not unreachable(e):
+                        raise
+                    await self._drop_clash_session()
+                    continue
+                break
+            await self._check_clash_api(mode)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error("Signing in to the Clash of Clans API failed for good: %r", e)
+            self.fatal_error = e
+            await self.close()
+            return
+        if self.is_ready():
+            await self.collector.start()
+
+    async def _check_clash_api(self, mode: str) -> None:
         try:
             await self.coc.search_locations(limit=1)  # one cheap request to validate access
         except coc.Maintenance:
@@ -93,6 +173,14 @@ class ClashHeroBot(commands.AutoShardedBot):
                 "addresses listed on the key at developer.clashofclans.com; add this machine's "
                 f"public IP to the key (or create a new key) and restart. API said: {e}"
             ) from e
+        except Exception as e:
+            if not unreachable(e):
+                raise
+            log.warning(
+                "Clash of Clans API isn't responding (%r); data collection resumes when it answers", e
+            )
+            self.collector.note_maintenance(datetime.now(UTC), announce=False, outage=True)
+        self.clash_ready = True
         log.info("Connected to the Clash of Clans API using %s", mode)
         await self._refresh_league_tiers()
 
@@ -118,14 +206,16 @@ class ClashHeroBot(commands.AutoShardedBot):
 
     async def on_ready(self) -> None:
         log.info("Ready as %s (id=%s)", self.user, getattr(self.user, "id", "?"))
-        if not self.collector.clan_loop.is_running():
-            await self.collector.start()
+        if self.clash_ready:
+            await self.collector.start()  # else once signing in to the Clash API works
 
     async def close(self) -> None:
         # Stop what polls and posts before closing what it uses: the collector, then the cogs'
         # loops and the Discord connection (super().close() unloads the cogs), then the
         # Clash API client and the database.
         self.collector.stop()
+        if self._login_task is not None and self._login_task is not asyncio.current_task():
+            self._login_task.cancel()
         await super().close()
         if self.coc.http is not None:  # only set once login() succeeded
             await self.coc.close()
