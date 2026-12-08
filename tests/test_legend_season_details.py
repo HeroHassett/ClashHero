@@ -372,3 +372,18 @@ async def test_render_legend_view_draws_the_details(db, monkeypatch):
 class _Bot:
     def __init__(self, db):
         self.db = db
+
+
+def test_the_gear_label_has_no_attack_count(monkeypatch):
+    """The heroes panel's corner label says what the gear is; each hero's share already says how
+    often it was brought."""
+    labels = []
+    real = cards._panel_rate
+
+    def spy(draw, top, value, label):
+        labels.append(label)
+        real(draw, top, value, label)
+
+    monkeypatch.setattr(cards, "_panel_rate", spy)
+    cards.render_legend_season(card(True))
+    assert labels == ["most-used gear"]

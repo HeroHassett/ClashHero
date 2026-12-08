@@ -17,7 +17,9 @@ from clashhero.utils.fmt import (
     cell_text,
     chunk_lines,
     clip,
+    defense_change,
     display_width,
+    net_change,
     pad,
     player_link,
     signed,
@@ -113,11 +115,16 @@ def _profile_line(town_hall: int | None, league: str | None, trophies: int | Non
     return SEP.join(parts)
 
 
+def _change(h: Hit) -> str:
+    """A battle's trophies: ``+40`` for an attack, ``-16`` for a defense (``-0`` when none lost)."""
+    return defense_change(h.trophies) if h.kind == "defense" else signed(h.trophies)
+
+
 def hit_line(h: Hit) -> str:
     """One battle: trophies, then stars, destruction and opponent with their Town Hall when read
     from the battle log (`` `+40` ★★★ 100% vs Name TH17``, as icons); inferred battles show only
     the trophies. The trophies stay a fixed-width chip so a list of battles lines up."""
-    base = f"`{signed(h.trophies):>4}`"
+    base = f"`{_change(h):>4}`"
     if h.autofill:
         return f"{base} auto-filled by the game (defense not received)"
     if not h.detailed:
@@ -194,8 +201,8 @@ def week_embed(
                 _cell(d.start),
                 _cell(d.end),
                 f"{len(s.attacks)} ({signed(s.offense)})",
-                f"{len(s.defenses)} ({signed(s.defense)})",
-                signed(s.net),
+                f"{len(s.defenses)} ({defense_change(s.defense)})",
+                net_change(s.net),
             ]
         )
     e = _player_embed(name, tag, color)
@@ -323,7 +330,7 @@ def _trophies(n: int) -> str:
 
 def _arrowed(n: int) -> str:
     """Trophies with a green up or red down arrow, not bold (for field names)."""
-    return f"{L.arrow('up' if n > 0 else 'down')} {signed(n)}" if n else signed(n)
+    return f"{L.arrow('up' if n > 0 else 'down')} {signed(n)}" if n else net_change(n)
 
 
 def army_embed(
@@ -448,7 +455,7 @@ def season_rows(summary: SeasonSummary) -> list[list[Any]]:
                 _cell(d.start),
                 _cell(d.end),
                 signed(s.offense),
-                signed(s.defense),
+                defense_change(s.defense),
                 f"{len(s.attacks)}/{len(s.defenses)}",
             ]
         )
@@ -547,7 +554,7 @@ def board_lines(entries: Sequence[BoardEntry]) -> list[list[Any]]:
             i,
             _cell(e.town_hall or None),
             _cell(e.trophies),
-            signed(e.stats.net),
+            net_change(e.stats.net),
             count(e.stats.attacks, e.stats.cap),
             count(e.stats.defenses, e.stats.cap),
         ]
@@ -630,8 +637,8 @@ def clan_day_embed(
             _cell(r["start"]),
             _cell(r["end"]),
             signed(r["offense"]),
-            signed(r["defense"]),
-            signed(r["net"]),
+            defense_change(r["defense"]),
+            net_change(r["net"]),
         ]
         if with_stars:
             line.append(_cell(r.get("triples")))
@@ -705,10 +712,10 @@ def battle_lines(hits: Sequence[Hit], *, estimate: bool = False) -> list[str]:
     """One monospace line per battle: ``+28  ★★☆   86%  name``, columns aligned. Battles inferred
     from trophy changes say so; with ``estimate`` (Legend I, where the trophies fix the stars)
     they show the likely stars and ``~90%``. Auto-filled defenses say so instead of stars and %."""
-    width = max([3, *(len(signed(h.trophies)) for h in hits)])
+    width = max([3, *(len(_change(h)) for h in hits)])
     rows: list[tuple[str, str, str | None, str]] = []
     for h in hits:
-        t = signed(h.trophies).rjust(width)
+        t = _change(h).rjust(width)
         if h.autofill:
             rows.append((t, "···", None, "auto-filled (no defense received)"))
         elif not h.detailed:
@@ -732,8 +739,8 @@ def summary_block(
     d = [h.trophies for h in defenses]
     rows = [
         ("ATTACK", signed(sum(a)), count(a, cap)),
-        ("DEFENSE", signed(sum(d)), count(d, cap)),
-        ("NET", signed(sum(a) + sum(d)), ""),
+        ("DEFENSE", defense_change(sum(d)), count(d, cap)),
+        ("NET", net_change(sum(a) + sum(d)), ""),
     ]
     if start is not None:
         rows.append(("TROPHIES", str(start), f"→ {end if end is not None else start}"))
@@ -809,7 +816,7 @@ def legends_today_embed(
     e.description = text
     hits = [*attacks, *defenses]
     note = f" · {source_note(hits)}" if hits and not all(h.detailed or h.autofill for h in hits) else ""
-    e.set_footer(text=f"{footer} · Net {signed(sum(a_values) + sum(d_values))}{note}")
+    e.set_footer(text=f"{footer} · Net {net_change(sum(a_values) + sum(d_values))}{note}")
     e.timestamp = now or datetime.now().astimezone()
     return e
 
@@ -832,6 +839,20 @@ def _table_date(day: str) -> str:
     return f"{d.month:02d}/{d.day:02d}"
 
 
+NBSP = "\xa0"  # pads a table box: a plain space can be collapsed or broken at
+RESET_MARK = "↺"  # a day that began at 5000 after the weekly reset
+
+
+def weekly_resets(summary: SeasonSummary) -> set[str]:
+    """The days that began at 5000 though the day before ended lower: the weekly reset of Legend I
+    players under 5000 (the season's first day isn't one: everyone starts there)."""
+    return {
+        d.day
+        for before, d in zip(summary.days, summary.days[1:], strict=False)
+        if d.start == LEGEND_RESET_TROPHIES and before.end is not None and before.end < LEGEND_RESET_TROPHIES
+    }
+
+
 def season_table(
     summary: SeasonSummary,
     window: Window,
@@ -840,11 +861,15 @@ def season_table(
     today: str | None = None,
     rank_now: int | None = None,
 ) -> list[str]:
-    """``DATE ATK DEF +/- FINAL RANK`` lines, right-aligned and narrow enough for a phone: one
-    per tracked day, the attack and defense totals with their battle count as superscript digits
-    (``+268⁸``), the trophies at the end of the day and its end-of-day global rank (``ranks`` by
-    legend day; ``today``'s row, ``rank_now``)."""
+    """``DATE ATK DEF +/- FINAL RANK`` rows, each value in its own inline-code box so the table
+    reads in rows and columns: one per tracked day, the attack and defense totals with their
+    battle count as superscript digits (``+268⁸``, ``-0⁰``), the net (``0`` when none), the
+    trophies at the end of the day and its end-of-day global rank (``ranks`` by legend day;
+    ``today``'s row, ``rank_now``). A column's boxes are padded to one width and the values
+    right-aligned; a day after a weekly reset has ↺ just before its FINAL value, in the padding,
+    so the column stays as wide."""
     ranks = ranks or {}
+    resets = weekly_resets(summary)
     rows = [["DATE", "ATK", "DEF", "+/-", "FINAL", "RANK"]]
     for d in summary.days:
         s = d.stats
@@ -853,24 +878,23 @@ def season_table(
             [
                 _table_date(d.day),
                 signed(s.offense) + str(len(s.attacks)).translate(SUPERSCRIPT),
-                signed(s.defense) + str(len(s.defenses)).translate(SUPERSCRIPT),
-                signed(s.net),
+                defense_change(s.defense) + str(len(s.defenses)).translate(SUPERSCRIPT),
+                net_change(s.net),
                 _cell(d.end if d.end is not None else d.start),
                 f"#{rank}" if rank else MISSING,
             ]
         )
     widths = [max(display_width(r[i]) for r in rows) for i in range(len(rows[0]))]
-    return ["  ".join(pad(c, widths[i], right=True) for i, c in enumerate(r)) for r in rows]
-
-
-def season_resets(summary: SeasonSummary) -> list[str]:
-    """A note per day that began at 5000 though the day before ended lower: the weekly reset of
-    Legend I players under 5000 (the table has no start column, to stay narrow)."""
+    marked = [False, *(d.day in resets for d in summary.days)]
     out = []
-    for before, d in zip(summary.days, summary.days[1:], strict=False):
-        if d.start == LEGEND_RESET_TROPHIES and before.end is not None and before.end < LEGEND_RESET_TROPHIES:
-            began = f"↺ {_table_date(d.day)} began at {LEGEND_RESET_TROPHIES}"
-            out.append(f"{began}: the weekly reset (from {before.end})")
+    for row, mark in zip(rows, marked, strict=True):
+        boxes = []
+        for i, c in enumerate(row):
+            fill = NBSP * (1 + widths[i] - display_width(c))
+            if mark and i == 4:
+                fill = fill[:-1] + RESET_MARK
+            boxes.append(f"`{fill}{c}{NBSP}`")
+        out.append(" ".join(boxes))
     return out
 
 
@@ -909,18 +933,22 @@ def season_logs_embed(
     head += [f"**Legend Season Logs ({span})**", won]
     today_day = (window.start.date() + timedelta(days=today)).isoformat() if today is not None else None
     rows = season_table(summary, window, ranks, today=today_day, rank_now=rank_now)
-    notes = season_resets(summary)
+    marked = False
     if len(rows) == 1:
         e.description = "\n".join([*head, "No legend days recorded for this season."])
     else:
         body, dropped = rows[1:], 0
         while True:
-            text = "\n".join([*head, "```", rows[0], *body[dropped:], "```", *notes])
+            text = "\n".join([*head, rows[0], *body[dropped:]])
             if len(text) <= limit or len(body) - dropped <= 1:
                 break
             dropped += 1
         e.description = text
+        marked = any(RESET_MARK in row for row in body[dropped:])
     days = (window.end.date() - window.start.date()).days
-    e.set_footer(text=f"Day {today + 1 if today is not None else days}/{days} ({span})")
+    footer = f"Day {today + 1 if today is not None else days}/{days} ({span})"
+    if marked:
+        footer += f"{SEP}{RESET_MARK} weekly reset to {LEGEND_RESET_TROPHIES}"
+    e.set_footer(text=footer)
     e.timestamp = now or datetime.now().astimezone()
     return e

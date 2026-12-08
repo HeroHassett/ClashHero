@@ -316,7 +316,7 @@ def test_day_embed_without_a_start_and_zero_totals():
     e = E.day_embed(name="#A", tag="#A", day=DAY, stats=stats, start=None, end=None)
     assert e.title == "#A"  # no stored name: just the tag
     assert e.description.split("\n") == ["**Legend day · Nov 7**", "Net **0**"]
-    assert [f.name for f in e.fields][:2] == ["⚔️ Attacks 0/8 · +0", "🛡️ Defenses 1/8 · +0"]
+    assert [f.name for f in e.fields][:2] == ["⚔️ Attacks 0/8 · 0", "🛡️ Defenses 1/8 · 0"]
 
 
 def test_day_embed_battle_log_only_and_long_lists():

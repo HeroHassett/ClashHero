@@ -338,6 +338,19 @@ def history(**kw):
     return E.season_logs_embed(**{**args, **kw})
 
 
+NBSP = "\xa0"
+
+
+def table_cells(e) -> list[list[str]]:
+    """The season table: a line per row, each cell its own inline-code box (padded)."""
+    lines = [line for line in e.description.split("\n") if line.startswith("`")]
+    return [re.findall(r"`([^`]*)`", line) for line in lines]
+
+
+def table_rows(e) -> list[list[str]]:
+    return [[c.strip(NBSP) for c in row] for row in table_cells(e)]
+
+
 def test_history_view_layout():
     e = history()
     assert e.title == f"K!NG ALVARO ({TAG})" and e.url.endswith("2PQ8VLYC0")
@@ -345,33 +358,71 @@ def test_history_view_layout():
     assert lines[0] == "Town Hall 18 · **4,949** trophies"  # plain text until the emojis are uploaded
     assert lines[1] == "**Legend Season Logs (2 Nov – 30 Nov 2026)**"
     assert lines[2] == "⚔️ **7** attacks won · 🛡️ **1** defense won"
-    table = re.search(r"```\n(.*?)\n```", e.description, re.S).group(1).split("\n")
-    assert table[0].split() == ["DATE", "ATK", "DEF", "+/-", "FINAL", "RANK"]
-    assert table[1].split() == ["11/02", "+258⁸", "-120⁴", "+138", "5018", "—"]
-    assert table[2].split() == ["11/03", "+31¹", "-74¹", "-43", "4975", "—"]
-    assert len({display_width(line) for line in table}) == 1  # aligned columns
-    assert max(display_width(line) for line in table) <= 40  # fits a phone without wrapping
+    assert "```" not in e.description  # boxed cells, not a code block
+    rows = table_rows(e)
+    assert rows[0] == ["DATE", "ATK", "DEF", "+/-", "FINAL", "RANK"]
+    assert rows[1] == ["11/02", "+258⁸", "-120⁴", "+138", "5018", "—"]
+    assert rows[2] == ["11/03", "+31¹", "-74¹", "-43", "4975", "—"]
+    assert lines[3:] == [" ".join(f"`{c}`" for c in row) for row in table_cells(e)]
+    cells = table_cells(e)
+    for column in zip(*cells, strict=True):  # each column's boxes as wide as each other
+        assert len({display_width(c) for c in column}) == 1
+    assert all(c[0] == c[-1] == NBSP for row in cells for c in row)  # a space inside each box
+    assert cells[2][1] == f"{NBSP * 2}+31¹{NBSP}"  # numbers right-aligned
+    width = max(sum(display_width(c) for c in row) + len(row) - 1 for row in cells)
+    assert width <= 46  # fits a phone without wrapping
     assert e.footer.text == "Day 6/28 (2 Nov – 30 Nov 2026)" and e.timestamp == NOW
+
+
+def test_history_view_days_without_battles():
+    """No defenses lost reads -0⁰ (a defense never gains), no change 0."""
+    days = [{"player_tag": TAG, "legend_day": "2026-11-02", "start_trophies": 4971, "end_trophies": 4971}]
+    e = history(summary=repo.build_season(days, []))
+    assert table_rows(e)[1] == ["11/02", "+0⁰", "-0⁰", "0", "4971", "—"]
 
 
 def test_history_view_ranks_each_day():
     """The end-of-day global rank where the bot has one; today's row, the live rank."""
     e = history(ranks={"2026-11-02": 7503}, rank_now=3270, today=1)
-    table = re.search(r"```\n(.*?)\n```", e.description, re.S).group(1).split("\n")
-    assert table[1].split()[-1] == "#7503" and table[2].split()[-1] == "#3270"
+    rows = table_rows(e)
+    assert rows[1][-1] == "#7503" and rows[2][-1] == "#3270"
 
 
-def test_history_view_notes_the_weekly_reset():
-    """A day that began at 5000 though the day before ended lower: the weekly reset, under the
-    table (its own column would make the table too wide for a phone)."""
+def test_history_view_marks_the_weekly_reset():
+    """A day that began at 5000 though the day before ended lower: the weekly reset, marked ↺ in
+    that day's FINAL box (in its padding, so the column stays as wide) and explained in the
+    footer; no note under the table."""
     days = [
         {"player_tag": TAG, "legend_day": "2026-11-02", "start_trophies": 5000, "end_trophies": 4969},
         {"player_tag": TAG, "legend_day": "2026-11-03", "start_trophies": 5000, "end_trophies": 5070},
         {"player_tag": TAG, "legend_day": "2026-11-04", "start_trophies": 5070, "end_trophies": 5070},
     ]
     e = history(summary=repo.build_season(days, []))
-    after = e.description.split("```")[-1].strip()
-    assert after == "↺ 11/03 began at 5000: the weekly reset (from 4969)"
+    cells = table_cells(e)
+    finals = [row[4] for row in cells[1:]]
+    assert finals == [f"{NBSP * 2}4969{NBSP}", f"{NBSP}↺5070{NBSP}", f"{NBSP * 2}5070{NBSP}"]
+    assert len({display_width(row[4]) for row in cells}) == 1
+    assert e.description.split("\n")[-1].startswith("`")  # the table is the last thing
+    assert e.footer.text == "Day 6/28 (2 Nov – 30 Nov 2026) · ↺ weekly reset to 5000"
+
+
+def test_history_view_reset_key_only_for_a_shown_reset():
+    """The footer's key only when a marked day is in the table (the oldest days may be left off)."""
+    days = [
+        {
+            "player_tag": TAG,
+            "legend_day": f"2026-11-{2 + i:02d}",
+            "start_trophies": 5001,
+            "end_trophies": 5001,
+        }
+        for i in range(28)
+    ]
+    days[0]["end_trophies"], days[1]["start_trophies"] = 4990, 5000  # 11/03: a weekly reset
+    e = history(summary=repo.build_season(days, []), limit=700)
+    assert "11/03" not in [row[0] for row in table_rows(e)]
+    assert "↺" not in e.description and "↺" not in e.footer.text
+    e = history(summary=repo.build_season(days[:3], []))
+    assert "↺" in e.description and "↺" in e.footer.text
 
 
 def test_history_view_symbols_and_a_finished_season(monkeypatch):
@@ -394,9 +445,9 @@ def test_history_view_keeps_the_newest_days():
     summary = repo.build_season(days, [])
     e = history(summary=summary, limit=700)
     assert len(e.description) <= 700
-    table = re.search(r"```\n(.*?)\n```", e.description, re.S).group(1).split("\n")
-    assert table[0].split()[0] == "DATE" and table[-1].split()[0] == "11/29"  # the newest kept
-    assert len(table) < 29
+    rows = table_rows(e)
+    assert rows[0][0] == "DATE" and rows[-1][0] == "11/29"  # the newest kept
+    assert len(rows) < 29
 
 
 def test_history_view_without_days():

@@ -102,7 +102,7 @@ def test_empty_day():
     e = today_embed(attacks=[], defenses=[], trophies=None, town_hall=None)
     blocks = code_blocks(e.description)
     assert blocks[1] == ["No attacks yet"] and blocks[2] == ["No defenses yet"]
-    assert e.footer.text == "Nov 07 · Net +0"
+    assert e.footer.text == "Nov 07 · Net 0"
 
 
 def test_long_weeks_keep_the_newest_battles():
@@ -311,7 +311,7 @@ async def test_armies(day, view, head):
 async def test_a_past_day(day):
     edit = await press(day, "day", day="2026-11-05")
     assert edit["embed"].author.name == "LEGEND I · NOV 05"
-    assert edit["embed"].footer.text.startswith("Nov 05 · Net +0")
+    assert edit["embed"].footer.text.startswith("Nov 05 · Net 0")
 
 
 async def test_weekly_tiers_list_the_week(day):
