@@ -22,7 +22,7 @@ import logging
 from collections import ChainMap
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -61,7 +61,13 @@ from clashhero.services.snapshots import (
     has_activity,
     infer_battles,
 )
-from clashhero.utils.ranked import daily_attack_cap, defenses_gain, is_legend_one, is_tracked_ranked
+from clashhero.utils.ranked import (
+    auto_defense_trophies,
+    daily_attack_cap,
+    defenses_gain,
+    is_legend_one,
+    is_tracked_ranked,
+)
 from clashhero.utils.seasons import (
     Window,
     clan_games,
@@ -137,6 +143,16 @@ class Crossing:
 
 
 NO_CROSSING = Crossing()
+
+
+def reset_hides_change(old: PlayerSnap | None, new: PlayerSnap, crossing: Crossing) -> bool:
+    """Whether Monday's reset changed the count by more than the day's auto defenses: below Legend I
+    (the weekly tournament restarts), and when it set a Legend I count to 5000 (the weekly floor, or
+    the season reset). A Legend I count the floor left alone moved only by the fill, as any day."""
+    if not crossing.week:
+        return False
+    legend = old is not None and is_legend_one(old.league) and is_legend_one(new.league)
+    return not legend or new.trophies == RESET_TROPHIES
 
 
 def crossing_between(prev: datetime | None, now: datetime) -> Crossing:
@@ -884,7 +900,11 @@ class Collector:
 
         delta = new.trophies - old.trophies if old is not None else 0
         plausible = old is not None and old.league == new.league and abs(delta) <= MAX_PLAUSIBLE_DELTA
-        if crossing.week:  # weekly floor / season reset: the raw change isn't battles
+        hidden = reset_hides_change(old, new, crossing)
+        if hidden or (
+            # A season reset the API shows late: too big a change to carry until it times out.
+            not plausible and old is not None and await self._late_reset(old, new, now)
+        ):  # the weekly floor / season reset: the raw change isn't battles
             cursor.pending_delta, cursor.pending_since = 0, None
             total = 0
         else:
@@ -918,9 +938,9 @@ class Collector:
             residual = 0
 
         if crossing.day and old is not None:
-            await self._record_autofill(old, crossing, residual)
+            await self._record_autofill(old, crossing.prev_day, residual, estimate=hidden)
             cursor.pending_delta, cursor.pending_since = 0, None
-        elif residual and not crossing.week:
+        elif residual:
             # Trophies moved but the battle isn't in the log yet: carry the change.
             cursor.pending_delta = residual
             cursor.pending_since = cursor.pending_since or _iso(now)
@@ -930,7 +950,7 @@ class Collector:
                 # No matching battle ever appeared (e.g. a battle type this version doesn't know
                 # yet): record the change the old, inferred way.
                 cursor.pending_delta, cursor.pending_since = 0, None
-                if await self._late_reset(new, now):
+                if await self._late_reset(old, new, now):
                     pass  # the weekly floor / season reset reached the API late: not a battle
                 elif not await self._record_late_autofill(new, residual, now):
                     await self._record_inferred(replace(new, trophies=new.trophies - residual), new, now)
@@ -1010,14 +1030,16 @@ class Collector:
         if now - reset > LATE_AUTOFILL_WINDOW:
             return False
         prev_day = legend_day_id(reset - timedelta(seconds=1))
-        if not await self._record_autofill(p, Crossing(day=True, week=False, prev_day=prev_day), residual):
+        if not await self._record_autofill(p, prev_day, residual):
             return False
         await self._restart_day(p.tag, legend_day_id(now), p.trophies)  # today began after the fill
         return True
 
-    async def _late_reset(self, p: PlayerSnap, now: datetime) -> bool:
+    async def _late_reset(self, old: PlayerSnap, p: PlayerSnap, now: datetime) -> bool:
         """Legend I's weekly floor and season reset set trophies to 5000 at Monday's 05:00 UTC reset.
-        When the API shows that change late, it isn't a battle: today simply began at 5000."""
+        When the API shows that change late, it isn't a battle: today simply began at 5000. The day
+        that just ended keeps its end from before the reset, after its auto defenses (the game fills
+        them first): the reset hides their cost, so it's the game's formula."""
         if not is_legend_one(p.league):
             return False
         reset = legend_day_bounds(now)[0]
@@ -1031,6 +1053,8 @@ class Collector:
         )
         if p.trophies - net != RESET_TROPHIES:
             return False
+        prev_day = legend_day_id(reset - timedelta(seconds=1))
+        await self._record_autofill(old, prev_day, 0, estimate=True)
         await self._restart_day(p.tag, day, p.trophies)
         return True
 
@@ -1046,16 +1070,18 @@ class Collector:
             (trophies - net, tag, day),
         )
 
-    async def _record_autofill(self, old: PlayerSnap, crossing: Crossing, residual: int) -> bool:
-        """Record the defenses the game auto-filled for the legend day that just ended.
+    async def _record_autofill(
+        self, old: PlayerSnap, day: str | None, residual: int, *, estimate: bool = False
+    ) -> bool:
+        """Record the defenses the game auto-filled for ``day``, the legend day that just ended.
 
-        Legend I: missing = daily cap (8, or 7 on a promotion day) minus real defenses; each is
-        worth the season's average defense loss. On a normal day the unexplained trophy drop is the
-        exact total; at a weekly/season reset that change is mixed with the reset itself, so the
-        expected amount is used instead. Below Legend I nothing is recorded: the API's trophy count
-        doesn't follow tournament battles there, so ``residual`` is always 0 (see _sync_battles).
+        Legend I: missing = daily cap (8, or 7 on a promotion day) minus real defenses. Usually the
+        unexplained trophy drop (``residual``) is their exact total. With ``estimate`` (a weekly
+        floor or season reset to 5000, which hides it) each costs what the game charges: the
+        average of the day's and the previous day's defenses (utils.ranked.auto_defense_trophies).
+        Below Legend I nothing is recorded: the API's trophy count doesn't follow tournament battles
+        there, so ``residual`` is always 0 (see _sync_battles).
         """
-        day = crossing.prev_day
         if day is None or not is_tracked_ranked(old.league):
             return False
         tag = old.tag
@@ -1073,23 +1099,25 @@ class Collector:
             count = (daily_attack_cap(old.league, first_day=bool(first_day)) or 0) - real_defenses
             if count <= 0:
                 return False
-            if crossing.week:
+            if estimate:
                 if not rows:  # no battles that day: shielded or not tracked; nothing to estimate
                     return False
-                avg = await self.db.fetchval(
-                    "SELECT AVG(trophies) FROM legend_events WHERE player_tag = ? AND kind = 'defense' "
-                    "AND season_id = ? AND (battle_type IS NULL OR battle_type != 'autofill')",
-                    (tag, game_season(day_start).id),
+                prev_day = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+                defenses = await self.db.fetchall(
+                    "SELECT trophies FROM legend_events WHERE player_tag = ? AND kind = 'defense' "
+                    "AND legend_day IN (?, ?) AND (battle_type IS NULL OR battle_type != 'autofill')",
+                    (tag, prev_day, day),
                 )
-                if avg is None:
+                each = auto_defense_trophies([r["trophies"] for r in defenses])
+                if each is None:
                     return False
-                total = round(avg * count)
+                total = each * count
             else:
                 if residual >= 0:  # no unexplained loss: shielded day, or nothing was filled
                     return False
                 total = residual
         else:
-            if crossing.week or residual <= 0:
+            if estimate or residual <= 0:
                 return False
             avg = await self.db.fetchval(
                 "SELECT AVG(trophies) FROM legend_events WHERE player_tag = ? AND kind = 'defense' "
@@ -1127,13 +1155,14 @@ class Collector:
         )
         if not rows:
             return
-        start = rows[0]["trophies_after"] - rows[0]["trophies"]
+        start, end = rows[0]["trophies_after"] - rows[0]["trophies"], rows[-1]["trophies_after"]
         await self.db.execute(
             "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT (player_tag, legend_day) DO UPDATE SET "
             "start_trophies = excluded.start_trophies, end_trophies = excluded.end_trophies",
-            (player_tag, day, rows[0]["season_id"], start, rows[-1]["trophies_after"]),
+            (player_tag, day, rows[0]["season_id"], start, end),
         )
+        await ranks.follow_day_end(self.db, player_tag, day, end)
 
     async def _update_legend_day(self, p: PlayerSnap, now: datetime) -> None:
         if not is_tracked_ranked(p.league):

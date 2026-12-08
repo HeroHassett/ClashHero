@@ -1,8 +1,10 @@
 """/legends logs details: hero, equipment and army usage over a season, the day strip, the taller
 season card, and the view buttons keeping it."""
 
+import dataclasses
 import io
 from datetime import UTC, datetime
+from types import SimpleNamespace as NS
 
 import discord
 import pytest
@@ -202,8 +204,8 @@ def test_unknown_units_and_long_names_still_draw():
 def test_view_ids_carry_details():
     cid = cog.legend_view_id("season", TAG, DAY, details=True)
     assert cid == "lg:v:season:2PQ8VLYC0:2026-11-07:d"
-    assert cog.parse_legend_view_id(cid) == ("season", TAG, DAY, True)
-    assert cog.parse_legend_view_id(cid[:-2]) == ("season", TAG, DAY, False)  # buttons sent before
+    assert cog.parse_legend_view_id(cid) == ("season", TAG, DAY, True, False)
+    assert cog.parse_legend_view_id(cid[:-2]) == ("season", TAG, DAY, False, False)  # buttons sent before
     assert cog.LegendViewButton.__discord_ui_compiled_template__.fullmatch(cid)
     assert cog.parse_legend_view_id(cid + "x") is None
 
@@ -213,6 +215,116 @@ def test_every_button_keeps_details():
     ids = [child.item.custom_id for child in row.children]
     assert all(i.endswith(":d") for i in ids) and len(ids) == 4
     assert all(child.details for child in row.children)
+
+
+def test_view_ids_carry_levels():
+    """Levels are drawn on the detailed card, so they bring the details along."""
+    cid = cog.legend_view_id("season", TAG, DAY, details=True, levels=True)
+    assert cid == "lg:v:season:2PQ8VLYC0:2026-11-07:dl"
+    assert cog.parse_legend_view_id(cid) == ("season", TAG, DAY, True, True)
+    assert cog.LegendViewButton.__discord_ui_compiled_template__.fullmatch(cid)
+    assert cog.legend_view_id("season", TAG, DAY, levels=True) == cid
+    row = cog.legend_view_row("day", TAG, DAY, levels=True)
+    assert all(c.item.custom_id.endswith(":dl") and c.details and c.levels for c in row.children)
+
+
+def _shown_units(details):
+    return {u.name for h in details.heroes for u in (h.hero, *h.equipment, *([h.pet] if h.pet else []))}
+
+
+def test_levels_badge_the_heroes_gear_and_pets():
+    """With levels, each hero, equipment and pet tile gets its level; nothing else changes."""
+    details = card(True).details
+    plain = cards.render_legend_season(card(details))
+    unrelated = dataclasses.replace(details, levels={"Barbarian": 12})  # not on the panel
+    assert cards.render_legend_season(card(unrelated)) == plain
+    levelled = dataclasses.replace(details, levels={n: 27 for n in _shown_units(details)})
+    badged = open_png(cards.render_legend_season(card(levelled))).convert("RGB")
+    before = open_png(plain).convert("RGB")
+    assert badged.size == before.size
+    heroes_top = cards.stars_top(card()) + cards.STARS_H + cards.DETAILS_GAP
+    heroes = (0, heroes_top, cards.WIDTH, heroes_top + cards.HEROES_H)
+    assert badged.crop(heroes).tobytes() != before.crop(heroes).tobytes()
+    rest = (0, heroes[3], cards.WIDTH, badged.height)  # the army panel keeps its tiles as they were
+    assert badged.crop(rest).tobytes() == before.crop(rest).tobytes()
+
+
+async def test_levels_come_from_the_players_stored_profile(db, monkeypatch):
+    await _detail_rows(db)
+    details = cog.season_details(season(day(DAY, [40], codes=[MAIN])))
+    gear = {u.name for h in details.heroes for u in h.equipment}
+    pets = {h.pet.name for h in details.heroes if h.pet}
+    units = {"Hero:Archer Queen": 105, "Troop:Barbarian": 12}
+    units |= {f"Equipment:{n}": 27 for n in gear} | {f"Pet:{n}": 10 for n in pets}
+    await db.save_snapshot(f"player:{TAG}", {"tag": TAG, "units": units}, NOW.isoformat())
+    seen = _spy_season(monkeypatch)
+    await cog.render_legend_view(_Bot(db), None, "season", TAG, DAY, levels=True)
+    levels = seen["card"].details.levels
+    assert levels == {"Archer Queen": 105} | dict.fromkeys(gear, 27) | dict.fromkeys(pets, 10)
+    await cog.render_legend_view(_Bot(db), None, "season", TAG, DAY, details=True)
+    assert seen["card"].details.levels is None  # off unless asked for
+
+
+async def test_pets_newer_than_coc_py_still_get_their_level(db):
+    """coc.py 4.0 doesn't know the Greedy Raven as a pet, so the stored profile files it under
+    troops: its level is still the pet's."""
+    units = {"Troop:Greedy Raven": 10, "Troop:Barbarian": 12, "Pet:Unicorn": 15, "Spell:Rage Spell": 6}
+    await db.save_snapshot(f"player:{TAG}", {"tag": TAG, "units": units}, NOW.isoformat())
+    assert await cog._unit_levels(db, TAG) == {"Greedy Raven": 10, "Unicorn": 15}
+    assert await cog._unit_levels(db, "#NOBODY") == {}
+
+
+async def test_the_logs_option_turns_levels_on(db, monkeypatch):
+    sent = {}
+
+    async def send_view(interaction, view, tag, day, **kw):
+        sent.update(kw)
+
+    async def resolve(self, interaction, player, user):
+        return TAG
+
+    monkeypatch.setattr(cog, "_send_view", send_view)
+    monkeypatch.setattr(cog.Legends, "_resolve_player", resolve)
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+
+    class Response:
+        async def defer(self, **kw):
+            pass
+
+    interaction = NS(response=Response())
+    await cog.Legends.legends_logs.callback(cog.Legends(NS(db=db)), interaction, TAG, None, None, False, True)
+    assert sent == {"details": True, "levels": True}
+
+
+async def _detail_rows(db):
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) "
+        "VALUES (?, 'JoNico', 17, 5100, 'Legend I', NULL, 'x')",
+        (TAG,),
+    )
+    await db.execute(
+        "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+        "occurred_at, stars, destruction, army_share_code, battle_type) "
+        "VALUES (?, ?, ?, 'attack', 40, 5100, ?, 3, 100, ?, 'legend')",
+        (TAG, DAY, SEASON, f"{DAY}T09:00:00+00:00", MAIN),
+    )
+
+
+def _spy_season(monkeypatch):
+    async def icons(names):
+        return {}
+
+    seen = {}
+    real = cards.render_legend_season
+
+    def render(c):
+        seen["card"] = c
+        return real(c)
+
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    monkeypatch.setattr(unit_icons, "fetch_icons", icons)
+    monkeypatch.setattr(cards, "render_legend_season", render)
+    return seen
 
 
 async def test_render_legend_view_draws_the_details(db, monkeypatch):

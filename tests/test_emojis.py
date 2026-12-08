@@ -126,6 +126,29 @@ def test_icon_script_finds_the_newest_spells(icon_script):
     assert icon_script.fankit_pick(assets, "Heroic Spell")["width"] == 166
 
 
+def test_icon_script_never_takes_old_fan_kit_art(icon_script):
+    """The Fan Kit keeps a spell's previous picture as "_old" (Lightning, Freeze): never used."""
+    old = {"title": "Icon_HV_Spell_Lightning_old", "width": 120}
+    new = {"title": "Icon_HV_Spell_Lightning_new", "width": 166}
+    assert icon_script.fankit_pick([old, new], "Lightning Spell") is new
+    assert icon_script.fankit_pick([old], "Lightning Spell") is None
+    assert icon_script.fankit_marked("Icon_HV_Spell_Freeze_old", "old")
+    assert not icon_script.fankit_marked("Icon_HV_Spell_Freeze_new", "old")
+    assert not icon_script.fankit_marked("Icon_Golden_Bold", "old")  # a word, not any "old" in it
+
+
+def test_icon_script_takes_the_fan_kits_new_art(icon_script):
+    """A Fan Kit picture marked "_new" is the game's current art: it replaces the wiki's, which
+    can still be the old one (the wiki's Lightning and Freeze avatars are from 2017)."""
+    new = {"title": "Icon_HV_Spell_Lightning_new", "width": 166}
+    plain = {"title": "Heroic_Spell ", "width": 166}
+    assert icon_script.takes_fankit("Lightning Spell", have_wiki=True, asset=new)
+    assert not icon_script.takes_fankit("Heroic Spell", have_wiki=True, asset=plain)  # the wiki's stays
+    assert icon_script.takes_fankit("Heroic Spell", have_wiki=False, asset=plain)  # nothing else
+    assert icon_script.takes_fankit("Fireball", have_wiki=True, asset=plain)  # the wiki's isn't its icon
+    assert not icon_script.takes_fankit("Lightning Spell", have_wiki=False, asset=None)
+
+
 def test_emoji_image_is_square_png():
     src = io.BytesIO()
     Image.new("RGB", (300, 120), (200, 30, 30)).save(src, "PNG")

@@ -215,6 +215,59 @@ async def test_a_past_day_shows_its_own_end(db, monkeypatch, spy):
     assert (kw["today"], kw["eod"], kw["eod_rank"], kw["rank"]) == (False, 5062, 2451, 7418)
 
 
+async def _reset_week(db, monkeypatch, now):
+    """HeroHassett's week end (Dec 2026): Sunday Dec 6 began at 4969 and ended at 4992 after its two
+    auto defenses; Monday's weekly floor lifted that to 5000, where Dec 7 began; 5070 now."""
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) "
+        "VALUES (?, 'HeroHassett', 17, 5070, 'Legend League I', NULL, 'x')",
+        (TAG,),
+    )
+    for day, start, end in (("2026-12-06", 4969, 4992), ("2026-12-07", 5000, 5070)):
+        await db.execute(
+            "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+            "VALUES (?, ?, '2026-11-30', ?, ?)",
+            (TAG, day, start, end),
+        )
+    await ranks.store_full_ranking(db, "2026-12-05", [(TAG, 8336, 4969)])
+    await ranks.store_full_ranking(db, "2026-12-06", [(TAG, 6148, 4992)])
+    monkeypatch.setattr(cog, "_now", lambda: now)
+
+    async def no_trophy():
+        return None
+
+    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_trophy)
+
+
+async def test_today_after_a_reset_shows_yesterdays_end_before_it(db, monkeypatch, spy):
+    """EOD on today's card is yesterday's end, as yesterday's card shows it: before Monday's
+    floor (4992), not where today began after it (5000)."""
+    await _reset_week(db, monkeypatch, datetime(2026, 12, 8, 4, tzinfo=UTC))
+    await cog._day_reply(NS(db=db), TAG, "2026-12-07", None)
+    kw = spy["day"]
+    assert (kw["today"], kw["eod"], kw["eod_rank"], kw["trophies"]) == (True, 4992, 6148, 5070)
+
+
+async def test_days_around_a_reset_show_its_both_sides(db, monkeypatch, spy):
+    await _reset_week(db, monkeypatch, datetime(2026, 12, 8, 6, tzinfo=UTC))
+    await cog._day_reply(NS(db=db), TAG, "2026-12-06", None)
+    kw = spy["day"]
+    assert (kw["eod"], kw["eod_rank"], kw["bod"], kw["bod_rank"]) == (4992, 6148, 4969, 8336)
+    await cog._day_reply(NS(db=db), TAG, "2026-12-07", None)
+    kw = spy["day"]  # began at the floor, ranked where the day before ended
+    assert (kw["eod"], kw["bod"], kw["bod_rank"]) == (5070, 5000, 6148)
+
+
+async def test_promotion_day_shows_where_it_began(db, monkeypatch, spy):
+    """The day before a promotion to Legend I counted a lower tier's tournament: today's EOD is
+    where today began instead."""
+    await _setup(db, monkeypatch)
+    await db.execute("UPDATE legend_days SET end_trophies = 1003 WHERE legend_day = ?", (PREV,))
+    await db.execute("INSERT INTO legend_promotions (player_tag, legend_day) VALUES (?, ?)", (TAG, DAY))
+    await cog._day_reply(NS(db=db), TAG, DAY, None)
+    assert spy["day"]["eod"] == 5062
+
+
 async def test_no_ranks_outside_the_top_200(db, monkeypatch, spy):
     await _setup(db, monkeypatch)
     await db.execute("DELETE FROM player_ranks")

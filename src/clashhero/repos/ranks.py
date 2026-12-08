@@ -240,6 +240,30 @@ async def legend_one_candidates(db: Database, since_day: str) -> set[str]:
     return tags
 
 
+async def place(db: Database, legend_day: str, trophies: int, tag: str) -> int | None:
+    """Where ``trophies`` rank in ClashHero's ranking of ``legend_day`` among everyone but ``tag``,
+    or None when that day has no ranking."""
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS n, SUM(player_tag != ?3 AND trophies > ?2) AS above "
+        "FROM legend_day_full_ranks WHERE legend_day = ?1",
+        (legend_day, trophies, tag),
+    )
+    return 1 + (row["above"] or 0) if row and row["n"] else None
+
+
+async def follow_day_end(db: Database, tag: str, legend_day: str, trophies: int) -> None:
+    """Move the player's entry in ClashHero's ranking of ``legend_day`` to ``trophies``, the day's
+    recorded end. The ranking reads trophies before the reset, so it misses what changes them after
+    (the day's auto defenses, a battle in the last minutes); the entry takes its place among the
+    others, whose ranks stay as read."""
+    await db.execute(
+        "UPDATE legend_day_full_ranks SET trophies = ?1, rank = 1 + (SELECT COUNT(*) FROM "
+        "legend_day_full_ranks o WHERE o.legend_day = ?2 AND o.player_tag != ?3 AND o.trophies > ?1) "
+        "WHERE player_tag = ?3 AND legend_day = ?2 AND trophies != ?1",
+        (trophies, legend_day, tag),
+    )
+
+
 async def store_full_ranking(db: Database, legend_day: str, ranked: Iterable[tuple[str, int, int]]) -> int:
     """Store one legend day's full Legend I ranking ((tag, rank, trophies)) and drop old days."""
     rows = [(tag, legend_day, rank, trophies) for tag, rank, trophies in ranked]

@@ -558,6 +558,10 @@ class Database:
         rows = await self.fetchall("SELECT key, data FROM snapshot_cache WHERE key LIKE ?", (prefix + "%",))
         return {r["key"]: json.loads(r["data"]) for r in rows}
 
+    async def load_snapshot(self, key: str) -> dict | None:
+        data = await self.fetchval("SELECT data FROM snapshot_cache WHERE key = ?", (key,))
+        return json.loads(data) if data else None
+
     async def load_snapshot_times(self, prefix: str) -> dict[str, str]:
         rows = await self.fetchall(
             "SELECT key, updated_at FROM snapshot_cache WHERE key LIKE ?", (prefix + "%",)

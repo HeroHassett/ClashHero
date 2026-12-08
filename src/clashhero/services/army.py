@@ -146,6 +146,11 @@ def _names() -> dict[tuple[str, int], str]:
     return _game_data()[0]
 
 
+def kind_names(kind: str) -> frozenset[str]:
+    """Every known unit name of ``kind`` ("pet", "equipment", ...), coc.py's and NEWER_IDS'."""
+    return frozenset(name for (k, _), name in _names().items() if k == kind)
+
+
 def housing_space(kind: str, unit_id: int) -> int:
     """Army camp space of a troop or spell (none for siege machines), or 0 when unknown."""
     return _game_data()[1].get((kind, unit_id), 0)
