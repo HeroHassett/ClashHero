@@ -840,17 +840,25 @@ def _table_date(day: str) -> str:
 
 
 NBSP = "\xa0"  # pads a table box: a plain space can be collapsed or broken at
-RESET_MARK = "↺"  # a day that began at 5000 after the weekly reset
+RESET_MARK = "↺"  # a day that began at 5000 after a reset
+RESET_KEY = (
+    f"{RESET_MARK} reset to {LEGEND_RESET_TROPHIES}: "
+    f"a new season, or a week that ended under {LEGEND_RESET_TROPHIES}"
+)
 
 
-def weekly_resets(summary: SeasonSummary) -> set[str]:
-    """The days that began at 5000 though the day before ended lower: the weekly reset of Legend I
-    players under 5000 (the season's first day isn't one: everyone starts there)."""
-    return {
-        d.day
-        for before, d in zip(summary.days, summary.days[1:], strict=False)
-        if d.start == LEGEND_RESET_TROPHIES and before.end is not None and before.end < LEGEND_RESET_TROPHIES
-    }
+def reset_days(summary: SeasonSummary, window: Window) -> set[str]:
+    """The days a reset set to 5000: the season's first day (everyone in Legend I starts a season
+    at 5000, from above or below), and a Monday that began at 5000 after a week that ended under
+    it (the weekly reset lifts only those; a week that ended at 5000 or more carries on)."""
+    first = window.start.date().isoformat()
+    out = {d.day for d in summary.days[:1] if d.day == first and d.start == LEGEND_RESET_TROPHIES}
+    for before, d in zip(summary.days, summary.days[1:], strict=False):
+        monday = date.fromisoformat(d.day).weekday() == 0
+        lifted = before.end is not None and before.end < LEGEND_RESET_TROPHIES
+        if monday and lifted and d.start == LEGEND_RESET_TROPHIES:
+            out.add(d.day)
+    return out
 
 
 def season_table(
@@ -866,10 +874,10 @@ def season_table(
     battle count as superscript digits (``+268⁸``, ``-0⁰``), the net (``0`` when none), the
     trophies at the end of the day and its end-of-day global rank (``ranks`` by legend day;
     ``today``'s row, ``rank_now``). A column's boxes are padded to one width and the values
-    right-aligned; a day after a weekly reset has ↺ just before its FINAL value, in the padding,
-    so the column stays as wide."""
+    right-aligned; a day a reset set to 5000 (:func:`reset_days`) has ↺ just before its FINAL
+    value, in the padding, so the column stays as wide."""
     ranks = ranks or {}
-    resets = weekly_resets(summary)
+    resets = reset_days(summary, window)
     rows = [["DATE", "ATK", "DEF", "+/-", "FINAL", "RANK"]]
     for d in summary.days:
         s = d.stats
@@ -915,8 +923,8 @@ def season_logs_embed(
     rank_now: int | None = None,
 ) -> discord.Embed:
     """The /legends logs history view: the player's line, the attacks and defenses won, and a
-    day-by-day table (the newest days kept when it's too long), with a note under it for each
-    weekly reset. ``today``: the day's index in the season while it runs, None once it's over;
+    day-by-day table (the newest days kept when it's too long), and the ↺ key in the footer when a
+    reset day is shown. ``today``: the day's index in the season while it runs, None once it's over;
     ``ranks``: end-of-day global ranks by legend day; ``rank_now``: today's live rank."""
     e = _player_embed(name, tag, color)
     line = _profile_line(town_hall, league, trophies)
@@ -948,7 +956,7 @@ def season_logs_embed(
     days = (window.end.date() - window.start.date()).days
     footer = f"Day {today + 1 if today is not None else days}/{days} ({span})"
     if marked:
-        footer += f"{SEP}{RESET_MARK} weekly reset to {LEGEND_RESET_TROPHIES}"
+        footer += f"{SEP}{RESET_KEY}"
     e.set_footer(text=footer)
     e.timestamp = now or datetime.now().astimezone()
     return e
