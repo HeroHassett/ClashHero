@@ -53,7 +53,7 @@ def test_build_season_and_metrics():
     assert s.avg_offense == 35
     assert s.avg_defense_per_day == -20
     rows = E.season_rows(s)
-    assert rows[0] == ["Nov 6", "5000", "5040", "+40", "+0", "1/0"]
+    assert rows[0] == ["Nov 6", "5000", "5040", "+40", "-0", "1/0"]
 
 
 def test_sort_board():

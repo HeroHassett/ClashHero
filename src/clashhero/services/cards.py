@@ -3029,8 +3029,7 @@ def _details_heroes(
     if not details.heroes:
         _centered_message(draw, top, height, "No attack armies recorded this season yet")
         return
-    noun = "attack" if details.attacks == 1 else "attacks"
-    _panel_rate(draw, top, "", f"most-used gear · {details.attacks} {noun} with an army")
+    _panel_rate(draw, top, "", "most-used gear")
     cell_w = (WIDTH - 2 * PAD - 44 - (MAX_DETAIL_HEROES - 1) * HERO_GAP) / MAX_DETAIL_HEROES
     cy0, cy1 = top + 48, top + height - 18
     for i, usage in enumerate(details.heroes[:MAX_DETAIL_HEROES]):

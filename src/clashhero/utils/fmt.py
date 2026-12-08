@@ -24,6 +24,16 @@ def signed(n: int) -> str:
     return f"{n:+d}"
 
 
+def net_change(n: int) -> str:
+    """A change that can go either way: ``+70``, ``-15``, and ``0`` when nothing changed."""
+    return signed(n) if n else "0"
+
+
+def defense_change(n: int) -> str:
+    """Trophies lost on defense: ``-175``, and ``-0`` when none were (a defense never gains)."""
+    return signed(n) if n else "-0"
+
+
 def ts(dt: datetime | str | None, style: str = "R") -> str:
     """Discord timestamp markup (renders in each viewer's timezone)."""
     if dt is None:

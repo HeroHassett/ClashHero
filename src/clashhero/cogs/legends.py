@@ -47,7 +47,16 @@ from clashhero.services.battlelog import Battle, army_link, estimate_legend_resu
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_clan_log, send_dm, send_to_channel, update_live_message
 from clashhero.utils.checks import has_permission, manager
-from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, data_fresh, guild_color, signed, ts
+from clashhero.utils.fmt import (
+    MISSING,
+    cell_text,
+    clan_link,
+    clip,
+    data_fresh,
+    guild_color,
+    net_change,
+    ts,
+)
 from clashhero.utils.ranked import (
     daily_attack_cap,
     is_legend_one,
@@ -124,7 +133,7 @@ def top_today_table(rows: Sequence[Any]) -> str:
         [
             i,
             r["trophies"] if r["trophies"] is not None else MISSING,
-            signed(r["total"]),
+            net_change(r["total"]),
             r["battles"],
             cell_text(r["name"] or r["player_tag"], E.NAME_WIDTH),
         ]
@@ -1434,7 +1443,7 @@ def board_option(rank: int, e: repo.BoardEntry) -> discord.SelectOption:
     facts = [
         f"#{rank}",
         f"{e.trophies:,} trophies" if e.trophies is not None else "",
-        f"today {signed(e.stats.net)}",
+        f"today {net_change(e.stats.net)}",
     ]
     if emoji is None and e.town_hall:
         facts.insert(1, f"TH{e.town_hall}")
