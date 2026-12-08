@@ -51,6 +51,7 @@ _ICON_FALLBACKS = {
     "rushed": "⚠️",
     "warning": "⚠️",
     "done": "✅",
+    "not_done": "❌",
     "lock": "🔒",
 }
 _GAME_ICONS = {

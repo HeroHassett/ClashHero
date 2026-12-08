@@ -319,6 +319,35 @@ class CWL(BaseCog):
         rows = await self.db.get_guild_clan_rows(guild_id)
         return war_views.clan_options([(r["clan_tag"], r["name"]) for r in rows], clan_tag)
 
+    async def round_war(
+        self,
+        clan_tag: str,
+        round_no: int | None = None,
+        *,
+        season: str | None = None,
+        live: Any = None,
+    ) -> tuple[int, Any, str | None, list[discord.SelectOption]]:
+        """(round, our war in it, the season, the round menu's options) for /war remaining:
+        ``round_no``, else ``live`` (the clan's current war: its round found by its war tag), else
+        the newest round whose battle has started. ``season`` (from a button): the season the
+        message was about."""
+        group, group_season = await self._current_group(
+            clan_tag, season, "Run `/war remaining` for this season's rounds."
+        )
+        rounds = await self._season_wars(clan_tag, group)
+        live_tag = getattr(live, "war_tag", None)
+        live_round = next(
+            (i for i, tags in enumerate(self._round_tags(group), 1) if live_tag and live_tag in tags), None
+        )
+        if round_no is None and live_round is not None:
+            # The live war as read just now: its round's league war may not have loaded.
+            rounds = [(n, live if n == live_round else w) for n, w in rounds]
+            r, war = live_round, live
+        else:
+            r, war = pick_round(rounds, round_no, prefer_prep=False)
+        wars = [(n, w) for n, w in rounds if w is not None]
+        return r, war, group_season, round_options(wars, clan_tag, r)
+
     async def render_page(
         self,
         guild_id: int | None,

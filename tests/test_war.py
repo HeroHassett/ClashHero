@@ -517,7 +517,8 @@ async def test_remaining_pings_in_the_message_when_asked(db, monkeypatch):
 
     monkeypatch.setattr(checks, "has_permission", manager)
     w = fake_war()
-    w.opponent.attacks = [NS(attacker_tag="#A")]  # Alice has 1 left, Bob 2
+    # Alice has 1 attack left, Bob 2
+    w.opponent.attacks = w.attacks = [NS(attacker_tag="#A", defender_tag="#X", stars=3)]
     await db.link_player("#B", 77)
     await db.add_guild_clan(1, "#C")  # the server's only clan, so the command picks it
 
@@ -526,13 +527,13 @@ async def test_remaining_pings_in_the_message_when_asked(db, monkeypatch):
             return w
 
     cog, interaction, sent = interaction_for(db, Coc())
-    await War.remaining.callback(cog, interaction, None, True)
+    await War.remaining.callback(cog, interaction, None, mention=True)
     [msg] = sent
     assert msg["content"] == "<@77>"  # mentions inside an embed never notify
     assert msg["allowed_mentions"].users is True
     assert "**2.** TH15 Bob <@77>" in msg["embed"].description
     assert msg["embed"].author.name == "Us"
-    await War.remaining.callback(cog, interaction, None, False)
+    await War.remaining.callback(cog, interaction, None, mention=False)
     assert sent[1]["content"] is None and "<@" not in sent[1]["embed"].description
 
 
@@ -542,7 +543,7 @@ async def test_remaining_pings_need_a_manager(db):
 
     cog, interaction, sent = interaction_for(db)  # a plain member
     with pytest.raises(MissingManagerRole):
-        await War.remaining.callback(cog, interaction, None, True)
+        await War.remaining.callback(cog, interaction, None, mention=True)
     assert sent == []  # nobody was pinged, nothing was looked up
 
 

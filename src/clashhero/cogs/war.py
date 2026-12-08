@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Sequence
+from typing import Any
+
 import coc
 import discord
 from discord import app_commands
@@ -15,6 +19,8 @@ from clashhero.cogs._war_embeds import (
     PERIOD_CHOICES,
     TOP_PLAYERS,
     WAR_TYPE_CHOICES,
+    AccountWar,
+    accounts_remaining_embed,
     attack_rank_table,
     attack_totals,
     attacks_embed,
@@ -32,12 +38,14 @@ from clashhero.cogs._war_embeds import (
     side_badge,
     state_value,
     stats_footer,
+    stored_remaining_embed,
+    war_choice_name,
     war_log_embed,
     war_overview_embed,
     war_sides,
     with_notice,
 )
-from clashhero.cogs._war_views import WAR_ITEMS, remaining_view, war_page_view
+from clashhero.cogs._war_views import WAR_ITEMS, accounts_view, remaining_view, war_page_view
 from clashhero.repos import war as war_repo
 from clashhero.utils.checks import has_permission, require
 from clashhero.utils.fmt import chunk_lines, guild_color, maintenance_notice, make_embed
@@ -49,7 +57,31 @@ from clashhero.utils.resolve import (
     resolve_clan,
     resolve_clans,
     resolve_player,
+    tag_or_none,
 )
+
+REMAINING_TYPES = [
+    app_commands.Choice(name="Still to attack", value="left"),
+    app_commands.Choice(name="Missed in the last war", value="missed"),
+]
+
+
+async def war_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    """The stored wars of the clan picked in the command (else of the server's clans), newest
+    first, by name ("CWL round 3 vs Rivals · ended Dec 6"), matching what's typed."""
+    db = interaction.client.db
+    gid = interaction.guild_id
+    raw = getattr(getattr(interaction, "namespace", None), "clan", None)
+    clans: list[str] = []
+    if raw:
+        tag = (await db.clan_by_alias(gid, raw) if gid is not None else None) or tag_or_none(raw)
+        clans = [tag] if tag else []
+    if not clans and gid is not None:
+        clans = await db.get_guild_clans(gid)
+    rows = await war_repo.recent_wars(db, clans, limit=50)
+    typed = current.strip().lower()
+    names = [(war_choice_name(r, with_clan=len(clans) > 1), r["id"]) for r in rows]
+    return [app_commands.Choice(name=n, value=str(i)) for n, i in names if typed in n.lower()][:25]
 
 
 class War(BaseCog):
@@ -109,24 +141,164 @@ class War(BaseCog):
         return with_notice(e, maintenance_notice(self.bot)), war_page_view(page, clan_tag)
 
     async def render_remaining(
-        self, guild_id: int | None, clan_tag: str, mention: bool
+        self,
+        guild_id: int | None,
+        clan_tag: str,
+        mention: bool,
+        *,
+        round_no: int | None = None,
+        season: str | None = None,
     ) -> tuple[list[str], discord.Embed, discord.ui.View]:
-        """(pings, embed, 🔄 view) for who still has attacks. With ``mention``, each player's linked
-        Discord user is named in the embed (that never notifies) and returned in ``pings``."""
-        w = await self._live_war(clan_tag)
+        """(pings, embed, view) for who still has attacks in the clan's war (who missed, once it
+        has ended). During CWL: the round on battle day, or ``round_no`` from the round menu, with
+        the menu. With ``mention`` on battle day, each player's linked Discord user is named in the
+        embed (that never notifies) and returned in ``pings``."""
+        w, label, r, group_season, rounds = None, None, None, None, []
+        if round_no is None:
+            w = await self._live_war(clan_tag)
+        if round_no is not None or getattr(w, "is_cwl", False):
+            cwl = self.bot.get_cog("CWL")
+            if cwl is None:
+                raise ResolveError("CWL rounds can't be read right now. Try again soon.")
+            r, w, group_season, rounds = await cwl.round_war(clan_tag, round_no, season=season, live=w)
+            label = f"CWL round {r}"
         ours, _ = war_sides(w, clan_tag)
+        state = state_value(w)
         per = getattr(w, "attacks_per_member", None) or (1 if w.is_cwl else 2)
+        pos = war_repo.war_ranks(ours.members)
         members = [
-            {"tag": m.tag, "name": m.name, "map_position": m.map_position, "town_hall": m.town_hall}
+            {"tag": m.tag, "name": m.name, "map_position": pos[m.tag], "town_hall": m.town_hall}
             for m in ours.members
         ]
-        attacks = [{"attacker_tag": a.attacker_tag} for a in (ours.attacks or [])]
+        attacks = [
+            {"attacker_tag": a.attacker_tag}
+            for a in getattr(w, "attacks", None) or []
+            if a.attacker_tag in pos
+        ]
         left = war_repo.remaining_attacks(members, attacks, per)
+        # Pings only while there's something to do: not before battle day, not once it's over.
+        mention = mention and state == "inWar"
         links = await self.db.links_for_tags([m["tag"] for m, _ in left]) if mention else {}
-        e = await make_embed(self.bot, guild_id, title="Remaining attacks")
-        remaining_embed(e, w, clan_tag, left, links)
+        title = "Missed attacks" if state == "warEnded" else "Remaining attacks"
+        e = await make_embed(self.bot, guild_id, title=title)
+        remaining_embed(e, w, clan_tag, left, links, label=label)
+        e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         pings = list(dict.fromkeys(f"<@{links[m['tag']]}>" for m, _ in left if m["tag"] in links))
-        return pings, e, remaining_view(clan_tag, mention)
+        server = guild_id is not None and clan_tag in await self.db.get_guild_clans(guild_id)
+        view = remaining_view(
+            clan_tag,
+            mention,
+            season=group_season,
+            picked_round=r if round_no is not None else None,
+            cwl_round=r,
+            attacks=state != "preparation",
+            season_missed=server,
+            rounds=rounds,
+        )
+        return pings, e, view  # make_embed already shows any maintenance notice
+
+    async def _account_wars(self, tags: Sequence[str]) -> list[AccountWar]:
+        """Where each account is at war right now (its clan's current war: during CWL, the round
+        on battle day) and how many attacks it has left. One read per account and per clan."""
+
+        async def player(tag: str) -> Any:
+            try:
+                return await self.coc.get_player(tag)
+            except coc.NotFound:
+                return None
+            except coc.ClashOfClansException:
+                return False
+
+        players = await asyncio.gather(*(player(t) for t in tags))
+        clans = list(dict.fromkeys(p.clan.tag for p in players if p and p.clan))
+
+        async def current(clan: str) -> Any:
+            try:
+                return await self.coc.get_current_war(clan)
+            except coc.PrivateWarLog:
+                return "war log is private"
+            except coc.ClashOfClansException:
+                return "its war couldn't be read right now"
+
+        wars = dict(zip(clans, await asyncio.gather(*(current(c) for c in clans)), strict=True))
+        out = []
+        for tag, p in zip(tags, players, strict=True):
+            if not p:
+                why = "couldn't be found" if p is None else "couldn't be read right now"
+                out.append(AccountWar(tag, tag, why=why))
+                continue
+            a = AccountWar(tag, p.name, getattr(p, "town_hall", None))
+            out.append(a)
+            if not p.clan:
+                a.why = "not in a clan"
+                continue
+            a.clan = p.clan.name
+            w = wars[p.clan.tag]
+            if isinstance(w, str):
+                a.why = w
+                continue
+            if w is None or state_value(w) == "notInWar":
+                a.why = "not in a war"
+                continue
+            ours, theirs = war_sides(w, p.clan.tag)
+            ranks = war_repo.war_ranks(ours.members)
+            if tag not in ranks:
+                a.why = "not in this war's lineup"
+                continue
+            is_cwl = bool(getattr(w, "is_cwl", False))
+            per = getattr(w, "attacks_per_member", None) or (1 if is_cwl else 2)
+            used = sum(1 for x in getattr(w, "attacks", None) or [] if x.attacker_tag == tag)
+            a.left, a.position = max(per - used, 0), ranks[tag]
+            a.label, a.opponent = ("CWL" if is_cwl else "War"), theirs.name
+            state = state_value(w)
+            if state == "preparation":
+                a.state, a.when = "prep", w.start_time
+            elif state == "inWar":
+                a.state, a.when = ("left" if a.left else "done"), w.end_time
+            else:
+                a.state, a.when = "over", w.end_time
+        return out
+
+    async def render_accounts(
+        self, guild_id: int | None, tags: Sequence[str], *, user_id: int | None = None
+    ) -> tuple[discord.Embed, discord.ui.View]:
+        """/war remaining player/user: the accounts' attacks left wherever they're at war, with 🔄."""
+        e = await make_embed(self.bot, guild_id, title="Remaining attacks")
+        accounts_remaining_embed(e, await self._account_wars(tags), user_id)
+        e.timestamp = discord.utils.utcnow()
+        return e, accounts_view(user_id, None if user_id else tags[0])
+
+    async def render_stored(self, guild_id: int | None, war_id: int) -> tuple[discord.Embed, discord.ui.View]:
+        """/war remaining for a stored war: who missed once it has ended (or who's left), from what
+        the bot recorded."""
+        w = await war_repo.stored_war(self.db, war_id)
+        if w is None:
+            raise ResolveError("That war isn't stored. Pick one from the list.")
+        if guild_id is None or w["clan_tag"] not in await self.db.get_guild_clans(guild_id):
+            raise ResolveError("That war isn't one of this server's clans'. Pick one from the list.")
+        lineup = await war_repo.war_members(self.db, war_id, opponent=False)
+        members = [
+            {"tag": m["player_tag"], "name": m["name"], "map_position": i, "town_hall": m["town_hall"]}
+            for i, m in enumerate(lineup, 1)
+        ]
+        made = [a for a in await war_repo.war_attacks(self.db, war_id) if not a["is_opponent"]]
+        per = w.get("attacks_per_member") or (1 if w.get("war_type") == "cwl" else 2)
+        left = war_repo.remaining_attacks(members, [{"attacker_tag": a["attacker_tag"]} for a in made], per)
+        title = "Missed attacks" if w["state"] == "warEnded" else "Remaining attacks"
+        e = await make_embed(self.bot, guild_id, title=title)
+        stored_remaining_embed(e, w, left, [a["stars"] for a in made])
+        view = discord.ui.View(timeout=None)
+        view.add_item(war_views.SeasonMissedButton(w["clan_tag"], cwl=w.get("war_type") == "cwl"))
+        return e, view
+
+    async def render_last_missed(
+        self, guild_id: int | None, clan_tag: str
+    ) -> tuple[discord.Embed, discord.ui.View]:
+        """Who missed attacks in the clan's latest ended war."""
+        w = await war_repo.last_ended_war(self.db, clan_tag)
+        if w is None:
+            raise ResolveError(f"No ended war of `{clan_tag}` is stored yet.")
+        return await self.render_stored(guild_id, w["id"])
 
     # ------------------------------------------------------------------ /war
 
@@ -149,21 +321,57 @@ class War(BaseCog):
         e, view = await self.render_page(interaction.guild_id, tag, "lineup")
         await interaction.followup.send(embed=e, view=view)
 
-    @war.command(name="remaining", description="Members who still have war attacks left")
-    @app_commands.describe(mention="Ping the linked Discord users (Bot Manager)")
-    @app_commands.autocomplete(clan=clan_autocomplete)
+    @war.command(name="remaining", description="Who still has war attacks left, or who missed them")
+    @app_commands.describe(
+        kind="Still to attack (default), or who missed in the clan's last war",
+        war_id="A recent war of the clan: who missed (who's left while it's on)",
+        player="One account's attacks left, wherever it's at war",
+        user="A Discord user's linked accounts and their attacks left",
+        mention="Ping the linked Discord users on battle day (Bot Manager)",
+    )
+    @app_commands.rename(kind="type", war_id="war")
+    @app_commands.choices(kind=REMAINING_TYPES)
+    @app_commands.autocomplete(clan=clan_autocomplete, war_id=war_autocomplete, player=player_autocomplete)
     async def remaining(
-        self, interaction: discord.Interaction, clan: str | None = None, mention: bool = False
+        self,
+        interaction: discord.Interaction,
+        clan: str | None = None,
+        kind: app_commands.Choice[str] | None = None,
+        war_id: str | None = None,
+        player: str | None = None,
+        user: discord.User | None = None,
+        mention: bool = False,
     ) -> None:
         if mention:
             await require(interaction, "bot")  # pings up to 50 people
+        if player or user:  # accounts, wherever they're at war (never pings)
+            tags = await resolve_player_tags(interaction, player, user)
+            await interaction.response.defer()
+            user_id = None if player else (user or interaction.user).id
+            e, view = await self.render_accounts(interaction.guild_id, tags, user_id=user_id)
+            await interaction.followup.send(
+                embed=e, view=view, allowed_mentions=discord.AllowedMentions.none()
+            )
+            return
+        if war_id:  # a stored war picked from the list
+            if not war_id.isdigit():
+                raise ResolveError("Pick a war from the list.")
+            await interaction.response.defer()
+            e, view = await self.render_stored(interaction.guild_id, int(war_id))
+            await interaction.followup.send(embed=e, view=view)
+            return
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
+        if kind and kind.value == "missed":
+            await interaction.response.defer()
+            e, view = await self.render_last_missed(interaction.guild_id, tag)
+            await interaction.followup.send(embed=e, view=view)
+            return
         await interaction.response.defer()
         pings, e, view = await self.render_remaining(interaction.guild_id, tag, mention)
         # Mentions inside an embed never notify anyone, so the pings go in the message itself
         # (whole mentions per message: one cut in half would show as raw text).
         chunks = [c.replace("\n", " ").strip() for c in chunk_lines(pings, 1990)] if pings else [""]
-        allowed = discord.AllowedMentions(everyone=False, roles=False, users=mention)
+        allowed = discord.AllowedMentions(everyone=False, roles=False, users=bool(pings))
         await interaction.followup.send(
             content=chunks[0] or None, embed=e, view=view, allowed_mentions=allowed
         )

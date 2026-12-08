@@ -619,7 +619,7 @@ async def test_remaining_refresh_shows_who_is_left_without_pinging_again(db):
     cog = War(NS(db=db, coc=WarCoc(regular_war())))
     pings, e, view = await cog.render_remaining(1, "#2QQ", mention=True)
     assert pings == ["<@77>"] and "Bob <@77>" in e.description
-    assert ids(view) == ["wv:left:2QQ:m"]
+    assert ids(view) == ["wv:left:2QQ:m", "wv:atk:2QQ"]
     interaction, edited, _, _ = click(5, runner=5)
     interaction.client = cog.bot
     interaction.guild_id = 1

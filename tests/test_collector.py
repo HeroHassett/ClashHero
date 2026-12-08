@@ -845,3 +845,32 @@ async def test_a_snapshot_deleted_by_the_cleanup_is_written_again(setup):
     await bot.db.execute("DELETE FROM snapshot_cache WHERE key = 'player:#A'")
     await col._poll_player("#A", NOW + timedelta(minutes=1))
     assert "player:#A" in await bot.db.load_snapshots("player:")
+
+
+async def test_cwl_positions_are_stored_one_to_n(setup):
+    """The API numbers a CWL lineup with gaps (1, 2, 3, 5, ... 22): members and attacks are stored
+    1-N on each side, as the game shows them."""
+    bot, coc, col = setup
+    hit = NS(
+        order=1,
+        attacker_tag="#B",
+        defender_tag="#Y",
+        stars=3,
+        destruction=100.0,
+        duration=90,
+        is_fresh_attack=True,
+    )
+    war = war_obj("inWar", [hit])
+    war.opponent.members = [war_member("#A", "Alice", 1), war_member("#B", "Bob", 17)]
+    war.clan.members = [war_member("#X", "Xeno", 3), war_member("#Y", "Yan", 22)]
+    coc.war = war
+    await col._poll_war("#C", NOW)
+    rows = await bot.db.fetchall("SELECT player_tag, map_position FROM war_members ORDER BY player_tag")
+    assert [(r["player_tag"], r["map_position"]) for r in rows] == [
+        ("#A", 1),
+        ("#B", 2),
+        ("#X", 1),
+        ("#Y", 2),
+    ]
+    a = await bot.db.fetchone("SELECT attacker_pos, defender_pos FROM war_attacks")
+    assert (a["attacker_pos"], a["defender_pos"]) == (2, 2)
