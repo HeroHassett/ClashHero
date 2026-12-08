@@ -26,6 +26,24 @@ T = TypeVar("T")
 ONE_TIME_FIXES = (
     # Battles stored the battle log's zero-based opponent Town Hall (18 read as 17); raise them.
     "UPDATE legend_events SET opponent_th = opponent_th + 1 WHERE opponent_th > 0",
+    # CWL lineups came from the API with gaps in their map positions (1, 2, 3, 5, ... 22): number
+    # each side of each war 1-N, as the game shows them (the collector stores them so since), then
+    # the attacks' positions from the members. The ranks go through a table first: an UPDATE that
+    # counts over the rows it is changing would see some of them already renumbered; its index keeps
+    # the lookups quick (without it, a big database took hours, before the bot could start).
+    "CREATE TEMP TABLE war_rank_fix AS SELECT war_id, player_tag, ROW_NUMBER() OVER "
+    "(PARTITION BY war_id, is_opponent ORDER BY map_position) AS pos "
+    "FROM war_members WHERE map_position IS NOT NULL",
+    "CREATE UNIQUE INDEX temp.war_rank_fix_key ON war_rank_fix (war_id, player_tag)",
+    "UPDATE war_members SET map_position = (SELECT f.pos FROM war_rank_fix f "
+    "WHERE f.war_id = war_members.war_id AND f.player_tag = war_members.player_tag) "
+    "WHERE map_position IS NOT NULL",
+    "UPDATE war_attacks SET "
+    "attacker_pos = COALESCE((SELECT m.map_position FROM war_members m WHERE m.war_id = "
+    "war_attacks.war_id AND m.player_tag = war_attacks.attacker_tag), attacker_pos), "
+    "defender_pos = COALESCE((SELECT m.map_position FROM war_members m WHERE m.war_id = "
+    "war_attacks.war_id AND m.player_tag = war_attacks.defender_tag), defender_pos)",
+    "DROP TABLE war_rank_fix",
 )
 
 

@@ -1,0 +1,165 @@
+"""/summary: 🔄 under every page (the same clans and season, read again) and /summary cwl-status
+grouped by war league, with each clan's live round."""
+
+import re
+from types import SimpleNamespace as NS
+
+import coc as coc_lib
+import discord
+from test_war_buttons import click
+
+from clashhero.cogs import summary as S
+from clashhero.utils.fmt import ts
+from clashhero.utils.seasons import cwl_season_id
+
+END = "2099-12-08T08:07:42+00:00"  # a battle day still on, whenever the tests run
+SEASON = cwl_season_id()
+
+
+def group(state="inWar", announced=5, total=7):
+    rounds = [["#W1", "#W2"]] * announced + [["#0", "#0"]] * (total - announced)
+    return NS(state=state, rounds=rounds, number_of_rounds=total, season=SEASON)
+
+
+def rnd(n, state="warEnded", result="win", end=END):
+    return {"cwl_round": n, "state": state, "result": result, "end_time": end}
+
+
+def test_cwl_status_says_which_round_is_on_battle_day():
+    stored = [rnd(1), rnd(2), rnd(3, result="lose"), rnd(4, "inWar", None)]
+    spun, text = S.cwl_status_text(group(), stored)
+    assert spun is True
+    assert text == f"Round 4 battle day · ends {ts(END)} · round 5 in prep · 2 won, 1 lost"
+
+
+def test_cwl_status_other_states():
+    assert S.cwl_status_text(None, []) == (False, "Not in CWL this season")
+    assert S.cwl_status_text(group("groupNotFound", 0), []) == (False, "Not in CWL this season")
+    assert S.cwl_status_text(group("preparation", 1), []) == (True, "Round 1 in preparation")
+    over = [rnd(n, result="lose" if n in (2, 5) else "win") for n in range(1, 8)]
+    assert S.cwl_status_text(group("ended", 7), over) == (True, "Season over · 5 won, 2 lost")
+    last = [rnd(n) for n in range(1, 7)] + [rnd(7, "inWar", None)]
+    assert S.cwl_status_text(group("inWar", 7), last)[1].startswith("Round 7 battle day · ends")
+    assert S.cwl_status_text("private", []) == (None, "War log private")
+    assert S.cwl_status_text("error", []) == (None, "Couldn't be read right now")
+    # The stored rounds lag behind the game: what the group says still shows.
+    assert S.cwl_status_text(group("inWar", 3), []) == (True, "3 of 7 rounds announced")
+
+
+def test_cwl_status_groups_clans_by_league_best_first():
+    body = S.cwl_status_body(
+        [
+            ("Acadia", "Crystal League II", True, "Round 7 of 7"),
+            ("Esports", "Unranked", False, "Not in CWL this season"),
+            ("Pineapple", "Titan League I", True, "Round 4 battle day"),
+            ("Chaos", "Champion League III", True, "Season over"),
+            ("Titans", "Champion League III", None, "War log private"),
+            ("Voodoo", "Master League I", True, "Round 7 battle day"),
+        ]
+    )
+    headers = [line for line in body.split("\n") if line.startswith("**")]
+    assert headers == [
+        "**Titan League I**",
+        "**Champion League III**",
+        "**Master League I**",
+        "**Crystal League II**",
+        "**Unranked**",
+    ]
+    assert "✅ **Pineapple** · Round 4 battle day" in body
+    assert "❌ **Esports** · Not in CWL this season" in body
+    assert "⚠️ **Titans** · War log private" in body
+    assert body.index("Chaos") < body.index("Titans")  # by name within a league
+
+
+def test_summary_refresh_ids_round_trip():
+    assert S.summary_id("cwl-status", None, None) == "sm:cwl:-:*"
+    assert S.summary_id("donations", "previous", ["#2PP", "#9QQ"]) == "sm:don:p:2PP.9QQ"
+    assert S.summary_id("wars", None, ["#2PPPPPPPP"] * 12) is None  # too many clans: no 🔄
+    for custom_id in ("sm:cwl:-:*", "sm:don:p:2PP.9QQ", "sm:best:c:*"):
+        assert re.fullmatch(S.SUMMARY_TEMPLATE, custom_id)
+    assert S.PAGE_CODES.keys() == S.PAGES.keys()
+
+
+class Groups:
+    def __init__(self, groups):
+        self.groups = groups
+
+    async def get_league_group(self, tag):
+        g = self.groups[tag]
+        if isinstance(g, Exception):
+            raise g
+        return g
+
+
+async def summary_cog(db, groups):
+    bot = NS(db=db, coc=Groups(groups))
+    cog = S.Summary(bot)
+    bot.get_cog = {"Summary": cog}.get
+    return cog
+
+
+def guild_interaction(db, cog, user=5, runner=5):
+    interaction, edited, sent, deferred = click(user, runner)
+    interaction.client, interaction.guild_id = cog.bot, 1
+    return interaction, edited, sent
+
+
+async def test_cwl_status_one_clan_failing_doesnt_sink_the_rest(db):
+    for tag in ("#2PP", "#2QQ", "#2RR"):
+        await db.add_guild_clan(1, tag)
+    await db.execute(
+        "INSERT OR IGNORE INTO clans (clan_tag, name, war_league) VALUES ('#2PP', 'Pine', 'Titan League I')"
+    )
+    await db.execute(
+        "INSERT INTO wars (clan_tag, war_type, cwl_season, cwl_round, state, preparation_start, end_time) "
+        "VALUES ('#2PP', 'cwl', ?, 4, 'inWar', 'p', ?)",
+        (SEASON, END),
+    )
+    cog = await summary_cog(
+        db,
+        {"#2PP": group(), "#2QQ": coc_lib.GatewayError(504, "gateway"), "#2RR": coc_lib.NotFound(404, "nf")},
+    )
+    interaction, _, _ = guild_interaction(db, cog)
+    e, view = await cog.render_page(interaction, "cwl-status", None, None)
+    assert "Round 4 battle day" in e.description and "round 5 in prep" in e.description
+    assert "Couldn't be read right now" in e.description and "Not in CWL this season" in e.description
+    assert [c.custom_id for c in view.children] == ["sm:cwl:-:*"]
+
+
+async def test_summary_refresh_reads_the_page_again(db):
+    await db.add_guild_clan(1, "#2PP")
+    cog = await summary_cog(db, {})
+    interaction, edited, _ = guild_interaction(db, cog)
+    button = S.SummaryRefreshButton("wars", None, None)
+    await button.callback(interaction)
+    [edit] = edited
+    assert isinstance(edit["embed"], discord.Embed) and "not in war" in edit["embed"].description
+    assert [c.custom_id for c in edit["view"].children] == ["sm:war:-:*"]
+
+
+def test_last_seasons_group_isnt_this_seasons_cwl():
+    """Until a clan searches again, the API still gives last month's ended group."""
+    old = group("ended", 7)
+    old.season = "2026-11"
+    over = [rnd(n) for n in range(1, 8)]
+    assert S.cwl_status_text(old, over, "2026-12") == (False, "Not spun yet · last season over")
+    this = group("ended", 7)
+    this.season = "2026-12"
+    assert S.cwl_status_text(this, over, "2026-12")[0] is True
+
+
+def test_stale_or_missing_stored_rounds():
+    """A stored round still marked on after its end isn't on; with no stored round on battle day the
+    status says how far the group is, not which round is on."""
+    stale = [rnd(1), rnd(2, "inWar", None, end="2026-12-01T08:00:00+00:00")]
+    assert S.cwl_status_text(group("inWar", 3), stale)[1] == "3 of 7 rounds announced · 1 won"
+
+
+def test_a_refresh_id_must_match_its_template():
+    for n in range(80, 101):
+        clans = ["#" + "2" * 9] * 20
+        custom_id = S.summary_id("clan-games", None, [c[: max(2, n - 80)] for c in clans[:9]])
+        if custom_id is not None:
+            assert re.fullmatch(S.SUMMARY_TEMPLATE, custom_id), custom_id
+    nine = ["#" + "2" * 9] * 9  # "sm:cg:-:" + 9*9 + 8 dots = 97 characters
+    assert S.summary_id("clan-games", None, nine) is not None

@@ -191,6 +191,13 @@ def th_spread(town_halls: Iterable[int]) -> dict[int, int]:
     return dict(sorted(out.items(), reverse=True))
 
 
+def war_ranks(members: Iterable[Any]) -> dict[str, int]:
+    """Each member's place in the lineup, 1-N by map position (``.tag``/``.map_position``). The
+    API numbers a CWL lineup with gaps (1, 2, 3, 5, ... 22); the game shows 1-N."""
+    ordered = sorted(members, key=lambda m: (m.map_position is None, m.map_position or 0))
+    return {m.tag: i for i, m in enumerate(ordered, 1)}
+
+
 def remaining_attacks(
     members: Sequence[dict], attacks: Sequence[dict], attacks_per_member: int
 ) -> list[tuple[dict, int]]:
@@ -240,6 +247,54 @@ async def war_members(db: Database, war_id: int, *, opponent: bool) -> list[dict
 async def war_attacks(db: Database, war_id: int) -> list[dict]:
     rows = await db.fetchall("SELECT * FROM war_attacks WHERE war_id = ? ORDER BY attack_order", (war_id,))
     return [dict(r) for r in rows]
+
+
+async def stored_war(db: Database, war_id: int) -> dict | None:
+    """A stored war with ``all_seen`` (1 when the bot saw every attack of ours, so an unused one
+    was really missed)."""
+    row = await db.fetchone(
+        f"SELECT w.*, CASE WHEN {ALL_ATTACKS_SEEN} THEN 1 ELSE 0 END AS all_seen FROM wars w WHERE w.id = ?",
+        (war_id,),
+    )
+    return dict(row) if row else None
+
+
+async def last_ended_war(db: Database, clan_tag: str) -> dict | None:
+    """The clan's latest stored war that has ended (any type)."""
+    row = await db.fetchone(
+        "SELECT * FROM wars WHERE clan_tag = ? AND state = 'warEnded' "
+        "ORDER BY preparation_start DESC LIMIT 1",
+        (clan_tag,),
+    )
+    return dict(row) if row else None
+
+
+async def recent_wars(db: Database, clan_tags: Sequence[str], limit: int = 25) -> list[dict]:
+    """The clans' stored wars, newest first (any state)."""
+    if not clan_tags:
+        return []
+    q = ",".join("?" * len(clan_tags))
+    rows = await db.fetchall(
+        f"SELECT * FROM wars WHERE clan_tag IN ({q}) ORDER BY preparation_start DESC LIMIT ?",
+        (*clan_tags, limit),
+    )
+    return [dict(r) for r in rows]
+
+
+async def cwl_season_rounds(db: Database, clan_tags: Sequence[str], season: str) -> dict[str, list[dict]]:
+    """The clans' stored rounds of a CWL season ("YYYY-MM"): round number, state, result and end."""
+    if not clan_tags:
+        return {}
+    q = ",".join("?" * len(clan_tags))
+    rows = await db.fetchall(
+        "SELECT clan_tag, cwl_round, state, result, end_time FROM wars "
+        f"WHERE war_type = 'cwl' AND cwl_season = ? AND clan_tag IN ({q}) ORDER BY cwl_round",
+        (season, *clan_tags),
+    )
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        out.setdefault(r["clan_tag"], []).append(dict(r))
+    return out
 
 
 async def missed_attacks(db: Database, war_id: int) -> list[dict]:

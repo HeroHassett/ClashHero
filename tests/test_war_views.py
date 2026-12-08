@@ -13,6 +13,7 @@ from clashhero.cogs._war_embeds import (
     add_fields,
     attack_rank_table,
     attack_totals,
+    attacks_used_line,
     calls_embed,
     cwl_attacks_summary,
     cwl_history_blocks,
@@ -444,10 +445,25 @@ def test_war_log_embed_fits_and_says_what_it_left_off(monkeypatch):
 
 
 def live_war(state="inWar", cwl=False):
-    us = NS(tag="#C", name="Us", badge=NS(url="https://badge/us.png"))
+    lineup = [NS(tag=t) for t in ("#A", "#B", "#D", "#E")]
+    us = NS(tag="#C", name="Us", badge=NS(url="https://badge/us.png"), members=lineup)
     them = NS(tag="#O", name="Them")
     t = NS(time=NOW)
-    return NS(state=state, clan=them, opponent=us, is_cwl=cwl, start_time=t, end_time=t)
+    return NS(
+        state=state,
+        clan=them,
+        opponent=us,
+        is_cwl=cwl,
+        start_time=t,
+        end_time=t,
+        team_size=4,
+        attacks_per_member=1 if cwl else 2,
+        attacks=[
+            NS(attacker_tag="#A", stars=3),
+            NS(attacker_tag="#E", stars=2),
+            NS(attacker_tag="#X", stars=1),
+        ],
+    )
 
 
 def test_remaining_embed_groups_by_attacks_left():
@@ -460,7 +476,8 @@ def test_remaining_embed_groups_by_attacks_left():
     assert (e.author.name, e.author.icon_url) == ("Us", "https://badge/us.png")
     assert e.description.split("\n") == [
         f"War vs **Them** · ends <t:{int(NOW.timestamp())}:R>",
-        "⚔️ **5** attacks left · **3** players",
+        attacks_used_line([3, 2], 8),  # the opponent's attack (#X) isn't ours
+        "⏱️ **5** attacks left · **3** players",
         "",
         "**2 attacks left**",
         "**2.** TH15 B\\_b <@42>",
@@ -470,12 +487,22 @@ def test_remaining_embed_groups_by_attacks_left():
         "**1.** TH16 Alice",
     ]
     prep = remaining_embed(discord.Embed(), live_war("preparation", cwl=True), "#C", left[:1])
-    assert prep.description.startswith("CWL vs **Them** · battle day starts <t:")
+    assert prep.description.split("\n") == [
+        f"CWL vs **Them** · battle day starts <t:{int(NOW.timestamp())}:R>",
+        "Nobody can attack until battle day starts.",
+    ]
+    over = remaining_embed(discord.Embed(), live_war("warEnded"), "#C", left[:1]).description.split("\n")
+    assert over[0].startswith("War vs **Them** · ended <t:") and over[2:] == [
+        "▼ **1** attack missed · **1** player",
+        "",
+        "**1 attack missed**",
+        "**1.** TH16 Alice",
+    ]
 
 
 def test_remaining_embed_everyone_done_and_long_lists(monkeypatch):
     done = remaining_embed(discord.Embed(), live_war(), "#C", [])
-    assert done.description.split("\n")[1] == "▲ Everyone has used all their attacks."
+    assert done.description.split("\n")[2] == "▲ Everyone has used all their attacks."
     many = [({"tag": f"#{i}", "name": "N" * 40, "map_position": i, "town_hall": 18}, 2) for i in range(1, 51)]
     monkeypatch.setattr(EMOJIS, "_by_name", {"th18": "<:th18:1234567890123456789>"})
     e = remaining_embed(discord.Embed(), live_war(), "#C", many, {f"#{i}": 10**18 + i for i in range(1, 51)})

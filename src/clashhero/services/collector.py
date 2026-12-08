@@ -32,7 +32,7 @@ from discord.ext import tasks
 
 from clashhero import events as ev
 from clashhero.repos import cwl_bases, cwl_stars, ranks
-from clashhero.repos.war import war_result
+from clashhero.repos.war import war_ranks, war_result
 from clashhero.services.battlelog import (
     PENDING_TIMEOUT,
     Battle,
@@ -1398,8 +1398,9 @@ class Collector:
     async def _store_war_members(self, war_id: int, war: Any, clan_tag: str) -> None:
         ours, theirs = _sides(war, clan_tag)
         rows = [
-            (war_id, m.tag, m.name, m.town_hall, m.map_position, is_opp)
+            (war_id, m.tag, m.name, m.town_hall, ranks[m.tag], is_opp)
             for side, is_opp in ((ours, 0), (theirs, 1))
+            for ranks in [war_ranks(side.members or [])]
             for m in side.members or []
         ]
         await self.db.executemany(
@@ -1420,7 +1421,9 @@ class Collector:
             )
         }
         members = {}
+        positions: dict[str, int] = {}  # 1-N on each side, as stored for the members
         for side in (war.clan, war.opponent):
+            positions.update(war_ranks(side.members or []))
             for m in side.members or []:
                 members[m.tag] = m
         our_tags = {m.tag for m in (_sides(war, clan_tag)[0].members or [])}
@@ -1445,8 +1448,8 @@ class Collector:
                 new_stars=max(0, a.stars - prev_best),
                 attacker_th=getattr(att, "town_hall", None),
                 defender_th=getattr(dfn, "town_hall", None),
-                attacker_pos=getattr(att, "map_position", None),
-                defender_pos=getattr(dfn, "map_position", None),
+                attacker_pos=positions.get(a.attacker_tag),
+                defender_pos=positions.get(a.defender_tag),
                 is_opponent=is_opp,
                 seen_at=_iso(now),
             )

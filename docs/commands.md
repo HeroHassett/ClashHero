@@ -123,7 +123,7 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | `/war history [player] [user] [period] [war_type]` | A player's war performance (hit rate, 3★%, defense) |
 | `/war lineup [clan]` | Both lineups with hero levels and the best attack on each base (CWL: the next round) |
 | `/war log [clan] [count]` | Recent war results from the in-game war log |
-| `/war remaining [clan] [mention]` | Members who still have war attacks left |
+| `/war remaining [clan] [type] [war] [player] [user] [mention]` | Who still has war attacks left, or who missed them |
 
 ## Clan War League
 

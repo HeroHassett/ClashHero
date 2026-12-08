@@ -37,7 +37,7 @@ from clashhero.cogs._war_embeds import LIVE_WORDS, RESULT_WORDS, state_value, wa
 from clashhero.repos.war import war_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_hero_total
-from clashhero.utils.resolve import resolve_clan, tag_or_none
+from clashhero.utils.resolve import ResolveError, resolve_clan, tag_or_none
 from clashhero.utils.seasons import cwl_season_id, cwl_season_key
 from clashhero.utils.style import SEP
 
@@ -55,7 +55,15 @@ CWL_PAGE_TEMPLATE = (
     rf"cv:(?P<page>{_PAGE}):(?P<tag>{_TAG}):(?P<season>\d{{4}}):(?P<round>[1-7])(?P<refresh>:r)?"
 )
 CWL_ROUND_TEMPLATE = rf"cv:round:(?P<page>{_PAGE}):(?P<tag>{_TAG}):(?P<season>\d{{4}})"
-REMAINING_TEMPLATE = rf"wv:left:(?P<tag>{_TAG})(?P<mention>:m)?"
+REMAINING_TEMPLATE = rf"wv:left:(?P<tag>{_TAG})(?P<mention>:m)?(?::(?P<season>\d{{4}}):(?P<round>[1-7]))?"
+# under /war remaining: wv:lr:2PP:2612 (the CWL round menu), wv:atk:2PP (the war's Attacks page),
+# wv:miss:2PP (this season's missed attacks; :c during CWL, the clan's CWL season)
+REMAINING_ROUND_TEMPLATE = rf"wv:lr:(?P<tag>{_TAG}):(?P<season>\d{{4}})"
+WAR_ATTACKS_TEMPLATE = rf"wv:atk:(?P<tag>{_TAG})"
+MISSED_TEMPLATE = rf"wv:miss:(?P<tag>{_TAG})(?P<cwl>:c)?"
+# wv:acct:u:1234 (a Discord user's accounts), wv:acct:p:2PP (one account): 🔄 under /war remaining
+# player/user
+ACCOUNTS_TEMPLATE = rf"wv:acct:(?:u:(?P<user>\d{{1,20}})|p:(?P<tag>{_TAG}))"
 # cs:r:triples:2PP:2611 (🔄 on a /cwl stars page; stats is /cwl stats), cs:stat:2PP:2611 (the stat
 # menu; the stats are its options), cs:clan:triples:2611 (the clan menu; the clans are its options)
 STAT_PAGES = ("stars", "triples", "destruction", "defense", "attacks")
@@ -251,8 +259,9 @@ def cwl_round_id(page: str, tag: str, season: str | None) -> str:
     return f"cv:round:{page}:{_bare(tag)}:{season_id(season)}"
 
 
-def remaining_id(tag: str, mention: bool) -> str:
-    return f"wv:left:{_bare(tag)}" + (":m" if mention else "")
+def remaining_id(tag: str, mention: bool, season: str | None = None, round_no: int | None = None) -> str:
+    picked = f":{season_id(season)}:{round_no}" if round_no else ""
+    return f"wv:left:{_bare(tag)}" + (":m" if mention else "") + picked
 
 
 class WarPageButton(discord.ui.DynamicItem[discord.ui.Button], template=WAR_PAGE_TEMPLATE):
@@ -351,24 +360,164 @@ class CwlRoundSelect(discord.ui.DynamicItem[discord.ui.Select], template=CWL_ROU
 
 
 class RemainingRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=REMAINING_TEMPLATE):
-    """🔄 under /war remaining: who still has attacks now. Never pings again."""
+    """🔄 under /war remaining: who still has attacks now (in the CWL round picked from the menu,
+    when one was). Never pings again."""
 
-    def __init__(self, tag: str, *, mention: bool = False, row: int | None = None) -> None:
-        super().__init__(refresh_button(remaining_id(tag, mention)), row=row)
-        self.tag, self.mention = _tag(tag), mention
+    def __init__(
+        self,
+        tag: str,
+        *,
+        mention: bool = False,
+        season: str | None = None,
+        round_no: int | None = None,
+        row: int | None = None,
+    ) -> None:
+        super().__init__(refresh_button(remaining_id(tag, mention, season, round_no)), row=row)
+        self.tag, self.mention, self.season, self.round_no = _tag(tag), mention, season, round_no
 
     @classmethod
     async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
-        return cls(match["tag"], mention=bool(match["mention"]))
+        season = season_from_id(match["season"]) if match["season"] else None
+        round_no = int(match["round"]) if match["round"] else None
+        return cls(match["tag"], mention=bool(match["mention"]), season=season, round_no=round_no)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         async def render() -> tuple[discord.Embed, discord.ui.View]:
             _, embed, view = await _cog(interaction, "War").render_remaining(
-                interaction.guild_id, self.tag, self.mention
+                interaction.guild_id, self.tag, self.mention, round_no=self.round_no, season=self.season
             )
             return embed, view
 
         await answer_click(interaction, render)
+
+
+class RemainingRoundSelect(discord.ui.DynamicItem[discord.ui.Select], template=REMAINING_ROUND_TEMPLATE):
+    """The CWL season's rounds under /war remaining: picking one shows who's left in it (who
+    missed, once it's over)."""
+
+    def __init__(
+        self,
+        tag: str,
+        season: str | None,
+        options: Sequence[discord.SelectOption] = (),
+        *,
+        row: int | None = None,
+    ) -> None:
+        super().__init__(
+            discord.ui.Select(
+                custom_id=f"wv:lr:{_bare(tag)}:{season_id(season)}",
+                placeholder="Pick a round",
+                options=list(options) or [discord.SelectOption(label="—", value="0")],
+            ),
+            row=row,
+        )
+        self.tag, self.season = _tag(tag), season
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Select, match):
+        return cls(match["tag"], season_from_id(match["season"]), getattr(item, "options", None) or ())
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        picked = _picked(self.item, interaction)
+        if not picked or not picked.isdigit() or picked == "0":
+            await interaction.response.defer()
+            return
+
+        async def render() -> tuple[discord.Embed, discord.ui.View]:
+            _, embed, view = await _cog(interaction, "War").render_remaining(
+                interaction.guild_id, self.tag, False, round_no=int(picked), season=self.season
+            )
+            return embed, view
+
+        await answer_click(interaction, render)
+
+
+class WarAttacksButton(discord.ui.DynamicItem[discord.ui.Button], template=WAR_ATTACKS_TEMPLATE):
+    """ "Attacks" under /war remaining: the war's Attacks page (every attack), as a private copy."""
+
+    def __init__(self, tag: str, *, row: int | None = None) -> None:
+        button = discord.ui.Button(
+            label="Attacks", style=discord.ButtonStyle.secondary, custom_id=f"wv:atk:{_bare(tag)}"
+        )
+        super().__init__(button, row=row)
+        self.tag = _tag(tag)
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["tag"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await answer_click(
+            interaction,
+            lambda: _cog(interaction, "War").render_page(interaction.guild_id, self.tag, "attacks"),
+            private=True,
+        )
+
+
+class SeasonMissedButton(discord.ui.DynamicItem[discord.ui.Button], template=MISSED_TEMPLATE):
+    """ "Missed this season" under /war remaining, as a private copy: during CWL the clan's CWL
+    season (attacks used and missed per player), else the season's missed war attacks."""
+
+    def __init__(self, tag: str, *, cwl: bool = False, row: int | None = None) -> None:
+        button = discord.ui.Button(
+            label="Missed this season",
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"wv:miss:{_bare(tag)}" + (":c" if cwl else ""),
+        )
+        super().__init__(button, row=row)
+        self.tag, self.cwl = _tag(tag), cwl
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["tag"], cwl=bool(match["cwl"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        async def render() -> Page:
+            if self.cwl:
+                return await _season_page(interaction, "attacks", self.tag, None)
+            await resolve_clan(interaction, self.tag)  # says so if the server dropped the clan
+            return await _cog(interaction, "Summary").render_page(
+                interaction, "missed-wars", "current", [self.tag]
+            )
+
+        await answer_click(interaction, render, private=True)
+
+
+def accounts_id(user_id: int | None, tag: str | None) -> str:
+    return f"wv:acct:u:{user_id}" if user_id else f"wv:acct:p:{_bare(tag or '')}"
+
+
+class AccountsRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=ACCOUNTS_TEMPLATE):
+    """🔄 under /war remaining player/user: the accounts' attacks left, read again (a user's
+    accounts as they're linked now)."""
+
+    def __init__(self, user_id: int | None = None, tag: str | None = None, *, row: int | None = None) -> None:
+        super().__init__(refresh_button(accounts_id(user_id, tag)), row=row)
+        self.user_id, self.tag = user_id, _tag(tag) if tag else None
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(int(match["user"]) if match["user"] else None, match["tag"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        async def render() -> tuple[discord.Embed, discord.ui.View]:
+            if self.user_id:
+                tags = await interaction.client.db.get_linked_tags(self.user_id)
+                if not tags:
+                    raise ResolveError(f"<@{self.user_id}> has no linked accounts any more.")
+            else:
+                tags = [self.tag]
+            return await _cog(interaction, "War").render_accounts(
+                interaction.guild_id, tags, user_id=self.user_id
+            )
+
+        await answer_click(interaction, render)
+
+
+def accounts_view(user_id: int | None, tag: str | None) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(AccountsRefreshButton(user_id, tag))
+    return view
 
 
 # ------------------------------------------------------------------ CWL season pages
@@ -603,7 +752,14 @@ class CwlRosterSelect(discord.ui.DynamicItem[discord.ui.Select], template=ROSTER
         )
 
 
-WAR_ITEMS = (WarPageButton, RemainingRefreshButton)  # registered by the War cog
+WAR_ITEMS = (  # registered by the War cog
+    WarPageButton,
+    RemainingRefreshButton,
+    RemainingRoundSelect,
+    WarAttacksButton,
+    SeasonMissedButton,
+    AccountsRefreshButton,
+)
 CWL_ITEMS = (  # registered by the CWL cog
     CwlPageButton,
     CwlRoundSelect,
@@ -733,9 +889,34 @@ def cwl_roster_view(tag: str, season: str | None, rosters: Sequence[discord.Sele
     return view
 
 
-def remaining_view(tag: str, mention: bool) -> discord.ui.View:
+def remaining_view(
+    tag: str,
+    mention: bool,
+    *,
+    season: str | None = None,
+    picked_round: int | None = None,
+    cwl_round: int | None = None,
+    attacks: bool = False,
+    season_missed: bool = False,
+    rounds: Sequence[discord.SelectOption] = (),
+) -> discord.ui.View:
+    """🔄 under /war remaining (for ``picked_round`` when it came from the round menu), then the
+    war's Attacks page (``cwl_round``'s during CWL) when there are ``attacks``, "Missed this
+    season" for a server clan, and during CWL the round menu."""
     view = discord.ui.View(timeout=None)
-    view.add_item(RemainingRefreshButton(tag, mention=mention))
+    view.add_item(
+        RemainingRefreshButton(
+            tag, mention=mention, season=season if picked_round else None, round_no=picked_round, row=0
+        )
+    )
+    if attacks:
+        view.add_item(
+            RoundAttacksButton(tag, season, cwl_round, row=0) if cwl_round else WarAttacksButton(tag, row=0)
+        )
+    if season_missed:
+        view.add_item(SeasonMissedButton(tag, cwl=cwl_round is not None, row=0))
+    if len(rounds) > 1:
+        view.add_item(RemainingRoundSelect(tag, season, rounds, row=1))
     return view
 
 
