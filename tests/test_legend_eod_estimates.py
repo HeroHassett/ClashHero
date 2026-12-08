@@ -346,11 +346,32 @@ def test_history_view_layout():
     assert lines[1] == "**Legend Season Logs (2 Nov – 30 Nov 2026)**"
     assert lines[2] == "⚔️ **7** attacks won · 🛡️ **1** defense won"
     table = re.search(r"```\n(.*?)\n```", e.description, re.S).group(1).split("\n")
-    assert table[0].split() == ["DAY", "ATK", "DEF", "+/-", "INIT", "FINAL"]
-    assert table[1].split() == ["1", "+258⁸", "-120⁴", "+138", "5000", "5018"]
-    assert table[2].split() == ["2", "+31¹", "-74¹", "-43", "5018", "4975"]
+    assert table[0].split() == ["DATE", "ATK", "DEF", "+/-", "FINAL", "RANK"]
+    assert table[1].split() == ["11/02", "+258⁸", "-120⁴", "+138", "5018", "—"]
+    assert table[2].split() == ["11/03", "+31¹", "-74¹", "-43", "4975", "—"]
     assert len({display_width(line) for line in table}) == 1  # aligned columns
+    assert max(display_width(line) for line in table) <= 40  # fits a phone without wrapping
     assert e.footer.text == "Day 6/28 (2 Nov – 30 Nov 2026)" and e.timestamp == NOW
+
+
+def test_history_view_ranks_each_day():
+    """The end-of-day global rank where the bot has one; today's row, the live rank."""
+    e = history(ranks={"2026-11-02": 7503}, rank_now=3270, today=1)
+    table = re.search(r"```\n(.*?)\n```", e.description, re.S).group(1).split("\n")
+    assert table[1].split()[-1] == "#7503" and table[2].split()[-1] == "#3270"
+
+
+def test_history_view_notes_the_weekly_reset():
+    """A day that began at 5000 though the day before ended lower: the weekly reset, under the
+    table (its own column would make the table too wide for a phone)."""
+    days = [
+        {"player_tag": TAG, "legend_day": "2026-11-02", "start_trophies": 5000, "end_trophies": 4969},
+        {"player_tag": TAG, "legend_day": "2026-11-03", "start_trophies": 5000, "end_trophies": 5070},
+        {"player_tag": TAG, "legend_day": "2026-11-04", "start_trophies": 5070, "end_trophies": 5070},
+    ]
+    e = history(summary=repo.build_season(days, []))
+    after = e.description.split("```")[-1].strip()
+    assert after == "↺ 11/03 began at 5000: the weekly reset (from 4969)"
 
 
 def test_history_view_symbols_and_a_finished_season(monkeypatch):
@@ -374,7 +395,7 @@ def test_history_view_keeps_the_newest_days():
     e = history(summary=summary, limit=700)
     assert len(e.description) <= 700
     table = re.search(r"```\n(.*?)\n```", e.description, re.S).group(1).split("\n")
-    assert table[0].split()[0] == "DAY" and table[-1].split()[0] == "28"  # the newest kept
+    assert table[0].split()[0] == "DATE" and table[-1].split()[0] == "11/29"  # the newest kept
     assert len(table) < 29
 
 

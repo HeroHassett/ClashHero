@@ -64,6 +64,7 @@ from clashhero.services.snapshots import (
     infer_battles,
 )
 from clashhero.utils.ranked import (
+    LEGEND_RESET_TROPHIES,
     auto_defense_trophies,
     daily_attack_cap,
     defenses_gain,
@@ -89,7 +90,7 @@ RANK_POLL_SECONDS = 30 * 60  # global top-200 ranking (current and end-of-day ra
 COUNTRY_RANK_POLL_SECONDS = 3 * 60 * 60  # every country's top 200 (flags and local ranks)
 # Auto defenses can reach the API's trophy count a while after the 05:00 UTC reset.
 LATE_AUTOFILL_WINDOW = timedelta(hours=2)
-RESET_TROPHIES = 5000  # Legend I's season reset and weekly floor
+RESET_TROPHIES = LEGEND_RESET_TROPHIES  # Legend I's season reset and weekly floor
 SEASON_FINISH_POLL_SECONDS = 6 * 60 * 60  # look for newly finished Legend I seasons
 LEGEND_LEAGUE_ID = 29000022  # the API's Legend League, whose seasons hold final rankings
 MAX_SEASON_PAGES = 200  # 1000 players a page; a season had about 12k
