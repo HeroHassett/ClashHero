@@ -4,11 +4,14 @@ and the 7-hit first day after promotion to Legend I."""
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
+import pytest
 from test_collector import FakeHttp, battle, player_obj, setup  # noqa: F401
 
+from clashhero.repos import ranks
 from clashhero.repos.legends import day_stats
 from clashhero.services.battlelog import assign_trophies, parse_battles
 from clashhero.services.collector import crossing_between
+from clashhero.utils.ranked import auto_defense_trophies
 
 
 def at(day, hour, minute=0):
@@ -44,6 +47,26 @@ def test_defenses_gain_below_legend_one():
     )
     assert assign_trophies(b, 50, defenses_gain=True) == [25, 25]
     assert assign_trophies(b, 50) == [50, 0]  # Legend I: gains only go to attacks
+
+
+@pytest.mark.parametrize(
+    "defenses, each",
+    [
+        # HeroHassett's Dec 5 (8 defenses) and Dec 6 (6): the game filled Dec 6's 2 at -26 each.
+        ([-24, -22, -31, -26, -23, -29, -28, -40, -29, -26, -11, -25, -28, -25], -26),
+        # Auto defenses ClashHero measured from the trophy count: truncated, not rounded.
+        ([-30, -40, -28, -14, -29, -26, -40, -24, -26, -31, -27, -22, -30, -10, -26], -26),  # -26.87
+        ([-31, -28, -40, -31, -40, -29, -29, -25, -29, -40, -32, -13, -40, -28, -40], -31),  # -31.67
+        ([-19, -40, -40, -28, -40, -12, -13, -40, -19, -40, -25, -32, -28, -27, -26], -28),  # -28.6
+        ([-40, -13, -32, -40, -30, -31, -25, -32, -40, -31, -15, -40, -31, -27, -40], -31),  # -31.13
+        ([-25] * 6, -25),
+        ([], None),  # nothing to average
+    ],
+)
+def test_an_auto_defense_costs_the_two_day_average(defenses, each):
+    """Each defense missing at the daily reset costs the average of that day's and the previous
+    day's defenses, truncated toward zero."""
+    assert auto_defense_trophies(defenses) == each
 
 
 async def test_autofill_at_daily_reset(setup):  # noqa: F811
@@ -82,25 +105,132 @@ async def test_shielded_day_gets_no_autofill(setup):  # noqa: F811
     assert await bot.db.fetchval("SELECT COUNT(*) FROM legend_events WHERE battle_type = 'autofill'") == 0
 
 
+def week_end_log(*, sunday_attacks=8):
+    """A battle log for the week ending at Monday Nov 9's reset: Friday 8 defenses at -40 (3★),
+    Saturday 8 at -26 (2★ 81%), Sunday ``sunday_attacks`` attacks at +40 and 6 defenses at -25
+    (2★ 79%): Sunday ends 2 defenses short. Newest first, as the API lists it."""
+    log = [battle(f"20261106T{6 + i:02d}0000.000Z", attack=False, opp=f"#F{i}") for i in range(8)]
+    log += [
+        battle(f"20261107T{6 + i:02d}0000.000Z", attack=False, opp=f"#S{i}", stars=2, pct=81)
+        for i in range(8)
+    ]
+    log += [battle(f"20261108T{6 + i:02d}0000.000Z", opp=f"#A{i}") for i in range(sunday_attacks)]
+    log += [
+        battle(f"20261108T{14 + i:02d}0000.000Z", attack=False, opp=f"#D{i}", stars=2, pct=79)
+        for i in range(6)
+    ]
+    return list(reversed(log))
+
+
+async def autofills(bot, day="2026-11-08"):
+    rows = await bot.db.fetchall(
+        "SELECT trophies FROM legend_events WHERE battle_type = 'autofill' AND legend_day = ? "
+        "ORDER BY occurred_at, id",
+        (day,),
+    )
+    return [r["trophies"] for r in rows]
+
+
+async def _end(bot, day):
+    row = await bot.db.fetchone("SELECT end_trophies FROM legend_days WHERE legend_day = ?", (day,))
+    return row["end_trophies"] if row else None
+
+
 async def test_weekly_reset_is_not_a_battle(setup):  # noqa: F811
     bot, coc, col = setup
     coc.http = FakeHttp()
-    # Sunday Nov 8: 8 attacks, 6 defenses at -25; the player ends the week under 5000.
-    log = [battle(f"20261108T{10 + i:02d}0000.000Z", opp=f"#A{i}", stars=2, pct=50) for i in range(8)]
-    log += [
-        battle(f"20261108T{18 + i:02d}0000.000Z", attack=False, opp=f"#D{i}", stars=2, pct=79)
-        for i in range(6)
-    ]
-    coc.http.items = list(reversed(log))
+    coc.http.items = week_end_log()
     coc.player = ranked_player(4980)
     await col._poll_player("#A", at(8, 23, 59))
-    # Monday 05:00: autofill (2 x -25) and then the floor back up to 5000.
+    # Monday 05:00: autofill and then the floor back up to 5000. The floor hides the fill's amount,
+    # so it's the game's: Saturday's and Sunday's 14 defenses average -25.57, so -25 each (the
+    # season's average, -30.8 with Friday's, would say -31).
     coc.player = ranked_player(5000)
     await col._poll_player("#A", at(9, 5, 1))
-    autofill = await bot.db.fetchall("SELECT trophies FROM legend_events WHERE battle_type = 'autofill'")
-    assert [r["trophies"] for r in autofill] == [-25, -25]  # expected amount, from the season average
+    assert await autofills(bot) == [-25, -25]
+    assert await _end(bot, "2026-11-08") == 4930  # Sunday's end, before the floor
+    assert await _start(bot, "2026-11-09") == 5000
     assert await bot.db.fetchval("SELECT COUNT(*) FROM legend_events WHERE legend_day = '2026-11-09'") == 0
     assert not events(bot)
+
+
+async def test_late_weekly_floor_keeps_the_days_auto_defenses(setup):  # noqa: F811
+    """HeroHassett's Dec 6: the API showed Monday's reset (the fill, then the floor) only after
+    the reset poll, which hadn't read the battle log (it had just been read). The drop isn't a
+    battle, but Sunday still lost its auto defenses before the floor lifted it to 5000."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    coc.http.items = week_end_log()
+    coc.player = ranked_player(5030)
+    await col._poll_player("#A", at(9, 4, 55))  # Sunday's legend day, just before the reset
+    await col._poll_player("#A", at(9, 5, 1))  # the reset: the API still shows Sunday's count
+    coc.player = ranked_player(5000)  # 5030 - 2 x 25 = 4980, lifted to 5000
+    await col._poll_player("#A", at(9, 5, 15))  # fill and floor show up: carried while we wait
+    await col._poll_player("#A", at(9, 5, 46))  # no battle ever appears
+    assert await autofills(bot) == [-25, -25]
+    assert await _end(bot, "2026-11-08") == 4980  # EOD: before the floor
+    assert await _start(bot, "2026-11-09") == 5000  # BOD: after it
+    inferred = "SELECT COUNT(*) FROM legend_events WHERE battle_time IS NULL AND battle_type IS NULL"
+    assert await bot.db.fetchval(inferred) == 0
+    assert not events(bot)
+
+
+async def test_weekly_reset_above_the_floor_takes_the_exact_fill(setup):  # noqa: F811
+    """A player still over 5000 after the fill isn't lifted by the floor, so the count shows the
+    fill's exact cost, which wins over the formula."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    coc.http.items = week_end_log()
+    coc.player = ranked_player(5200)
+    await col._poll_player("#A", at(8, 23, 59))
+    coc.player = ranked_player(5200 - 53)
+    await col._poll_player("#A", at(9, 5, 1))
+    assert await autofills(bot) == [-27, -26]
+    assert await _end(bot, "2026-11-08") == 5147
+    assert await _start(bot, "2026-11-09") == 5147
+
+
+async def test_late_season_reset_keeps_the_days_auto_defenses(setup):  # noqa: F811
+    """The season reset (Monday Nov 30) sets everyone to 5000. The day before still ends with its
+    auto defenses, before the reset; the new season begins at 5000."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    log = [
+        battle(f"20261128T{6 + i:02d}0000.000Z", attack=False, opp=f"#S{i}", stars=2, pct=81)
+        for i in range(8)
+    ]
+    log += [battle(f"20261129T{6 + i:02d}0000.000Z", opp=f"#A{i}") for i in range(8)]
+    log += [
+        battle(f"20261129T{14 + i:02d}0000.000Z", attack=False, opp=f"#D{i}", stars=2, pct=81)
+        for i in range(5)
+    ]  # 3 short; 13 defenses at -26
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(5400)
+    await col._poll_player("#A", at(30, 4, 55))
+    await col._poll_player("#A", at(30, 5, 1))
+    coc.player = ranked_player(5000)
+    await col._poll_player("#A", at(30, 5, 15))
+    await col._poll_player("#A", at(30, 5, 46))
+    assert await autofills(bot, "2026-11-29") == [-26, -26, -26]
+    assert await _end(bot, "2026-11-29") == 5400 - 78
+    assert await _start(bot, "2026-11-30") == 5000
+
+
+async def test_the_days_ranking_follows_its_auto_defenses(setup):  # noqa: F811
+    """ClashHero's own ranking reads trophies before the reset, so it misses the day's auto
+    defenses: once they're recorded, the player's entry takes the day's end and its place."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    coc.http.items = week_end_log()
+    coc.player = ranked_player(5030)
+    await col._poll_player("#A", at(9, 4, 40))
+    ranked = [("#X", 1, 5100), ("#A", 2, 5030), ("#Y", 3, 5000), ("#Z", 4, 4990), ("#W", 5, 4970)]
+    await ranks.store_full_ranking(bot.db, "2026-11-08", ranked)
+    coc.player = ranked_player(5000)
+    await col._poll_player("#A", at(9, 5, 1))
+    assert await ranks.eod_trophies(bot.db, "#A", "2026-11-08") == 4980
+    assert await ranks.eod_rank(bot.db, "#A", "2026-11-08") == 4  # behind #Y and #Z now
+    assert await ranks.eod_rank(bot.db, "#Z", "2026-11-08") == 4  # the others keep theirs
 
 
 async def test_season_reset_without_battle_log_is_not_inferred(setup):  # noqa: F811

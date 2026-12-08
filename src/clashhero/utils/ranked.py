@@ -12,8 +12,11 @@ Tournament rules (adjust here if Supercell changes them):
   7 + 7 on a player's first Legend I day after promotion. Defenses lose trophies. Trophies reset
   to 5000 at season end, and anyone under 5000 is set back to 5000 at each weekly reset.
 - In every tier below Legend I, defenses *gain* trophies (+0 to +40).
-- Defenses a player didn't receive by the daily reset are auto-filled by the game with their
-  average defense (season average in Legend I, tournament average elsewhere).
+- Defenses a player didn't receive by the daily reset are auto-filled by the game ("Auto Defense"
+  in the battle log; the API's battle log doesn't list them). In Legend I each costs the average of
+  that day's and the previous day's defenses, truncated (Dec 2026: -26.87 -> -26, -31.67 -> -31);
+  elsewhere the tournament average. A day without attacks gets none. The fill comes first, then a
+  Monday reset's floor or season reset, so the day ends below 5000 and the next begins at 5000.
 - Every other tier runs weekly tournaments (Monday 05:00 UTC to Monday 05:00 UTC).
 - Battles per weekly tournament: tiers 1-6: 6, 7-12: 8, 13-18: 10, 19-27: 12, Dragon 28-30: 14,
   Electro 31-33: 18, Legend III: 24, Legend II: 30 (Legend I: 8 per day instead).
@@ -111,6 +114,17 @@ def daily_attack_cap(name: str | None, first_day: bool = False) -> int | None:
     """Attacks (and defenses) allowed per legend day, or None when the tier has no daily cap."""
     cap = DAILY_ATTACK_CAP.get(_key(name)) if name else None
     return FIRST_DAY_CAP if cap is not None and first_day else cap
+
+
+def auto_defense_trophies(defenses: Sequence[int]) -> int | None:
+    """What each Legend I auto defense costs: the average of ``defenses`` (the trophies of the
+    day's and the previous day's real defenses), truncated toward zero as the game does. None when
+    there's nothing to average."""
+    if not defenses:
+        return None
+    total = sum(defenses)
+    each = abs(total) // len(defenses)
+    return -each if total < 0 else each
 
 
 def defenses_gain(name: str | None) -> bool:

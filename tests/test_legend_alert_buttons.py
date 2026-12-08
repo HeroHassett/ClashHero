@@ -10,6 +10,7 @@ import pytest
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
+from clashhero.repos import ranks
 from clashhero.services import cards, privacy
 from clashhero.services import icons as unit_icons
 from clashhero.services.battlelog import BATTLE_LOG_SIZE, Battle, log_reaches
@@ -47,6 +48,29 @@ def test_live_day_stats_lower_tiers():
     """Below Legend I both sides gain (the defender keeps what's left of 40)."""
     battles = [battle("2026-11-30T06:00", kind="ranked", stars=2, pct=80, attack=False)]
     assert repo.live_day_stats("#ME", battles, "2026-11-30", cap=None).defenses == [40 - 26]
+
+
+def short_day(day="2026-11-30", before="2026-11-29") -> list[Battle]:
+    """``before``: 8 defenses at -26 (2★ 80%). ``day``: 2 attacks and 6 defenses at -12 (1★ 71%),
+    2 short. Newest first, as the API lists them."""
+    log = [battle(f"{before}T{6 + i:02d}:00", attack=False, stars=2, pct=80) for i in range(8)]
+    log += [battle(f"{day}T06:00"), battle(f"{day}T07:00")]
+    log += [battle(f"{day}T{8 + i:02d}:00", attack=False, stars=1, pct=71) for i in range(6)]
+    return list(reversed(log))
+
+
+def test_live_day_stats_fill_an_ended_days_missing_defenses():
+    """The battle log doesn't list the game's auto defenses: an ended day that ran short gets them
+    at what the game charges, the average of its and the day before's defenses (-280 / 14)."""
+    stats = repo.live_day_stats("#ME", short_day(), "2026-11-30", ended=True)
+    assert stats.defenses == [-12] * 6 + [-20, -20]
+    assert [h.autofill for h in stats.hits("defense")] == [False] * 6 + [True, True]
+    assert stats.hits("defense")[-1].occurred_at.startswith("2026-12-01T04:59:59")
+    assert repo.live_day_stats("#ME", short_day(), "2026-11-30").defenses == [-12] * 6  # not over yet
+    idle = [b for b in short_day() if b.kind == "defense"]  # no attacks: not in that day's tournament
+    assert repo.live_day_stats("#ME", idle, "2026-11-30", ended=True).defenses == [-12] * 6
+    weekly = repo.live_day_stats("#ME", short_day(), "2026-11-30", cap=None, ended=True)
+    assert len(weekly.defenses) == 6
 
 
 def test_log_reaches():
@@ -375,6 +399,32 @@ async def test_live_yesterday(db, clock, drawn):
     assert kw["eod"] == kw["trophies"] == 5035 - 12  # yesterday ended where today started
     assert kw["bod"] == 5035 - 12 - 26
     assert ids(inter.edits[0]["view"]) == [f"lg:dcl:8QGVGYV80:{TODAY}"]
+
+
+def short_day_items(day=YESTERDAY, before="2026-11-28"):
+    """short_day() as the API sends it."""
+    log = [api_battle(f"{before}T{6 + i:02d}:00", attack=False, stars=2, pct=80) for i in range(8)]
+    log += [api_battle(f"{day}T06:00"), api_battle(f"{day}T07:00")]
+    log += [api_battle(f"{day}T{8 + i:02d}:00", attack=False, stars=1, pct=71) for i in range(6)]
+    return list(reversed(log))
+
+
+async def test_live_past_day_shows_its_auto_defenses(db, clock, drawn):
+    """Sunday ran 2 defenses short: its card shows the game's two Auto Defense rows. ClashHero's
+    ranking read its count before the reset, so its end loses them and takes its place again, on
+    Sunday's card and as EOD on today's."""
+    await ranks.store_full_ranking(db, YESTERDAY, [(OPP, 2, 4990), ("#X", 1, 5100), ("#Y", 3, 4970)])
+    await ranks.store_full_ranking(db, "2026-11-28", [(OPP, 7, 4800)])
+    inter = click(NS(db=db, coc=fake_coc(short_day_items())), private=True)
+    await cog.DayCardToggle(OPP, YESTERDAY, live=True).callback(inter)
+    kw = drawn[-1]
+    assert [(b.trophies, b.autofill) for b in kw["defenses"]] == [(-12, False)] * 6 + [(-20, True)] * 2
+    assert (kw["eod"], kw["eod_rank"]) == (4950, 3)  # 4990 - 40: behind #Y now
+    assert (kw["bod"], kw["bod_rank"]) == (4800, 7)
+
+    inter = click(NS(db=db, coc=fake_coc(short_day_items())))
+    await cog.OpponentDayButton(OPP, TODAY).callback(inter)
+    assert (drawn[-1]["eod"], drawn[-1]["eod_rank"]) == (4950, 3)  # today: yesterday's end
 
 
 async def test_partial_battle_log_says_so(db, clock, drawn):

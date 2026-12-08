@@ -10,7 +10,9 @@ Clan War League and Clan Capital league badges, it finds one icon:
 
 1. the Clash of Clans wiki's square in-game icon (``Avatar <Name>.png``), or its item image for
    equipment, Town Halls and resources;
-2. otherwise Supercell's official Fan Kit (https://fankit.supercell.com).
+2. otherwise Supercell's official Fan Kit (https://fankit.supercell.com). The Fan Kit wins when its
+   picture is marked "_new" (the game redrew it; the wiki can still have the old art), and its
+   pictures marked "_old" are never used.
 
 Both are Supercell artwork, used under Supercell's Fan Content Policy. Files are resized to at
 most 256px by the source's own CDN and named after the emoji they become (``barbarian_king.png``,
@@ -264,13 +266,28 @@ FANKIT_ALIASES = {
 }
 
 
+def fankit_marked(title: str, mark: str) -> bool:
+    """Whether a Fan Kit title carries ``mark`` ("old", "new") as a word: "Icon_HV_Spell_Lightning_new"."""
+    return re.search(rf"(?i)(?:^|[_\s-]){mark}(?:[_\s-]|$)", title.strip()) is not None
+
+
 def fankit_pick(assets: list[dict], name: str) -> dict | None:
+    """The Fan Kit's icon for ``name``, never one marked "_old" (a picture the game replaced)."""
     want = FANKIT_ALIASES.get(name) or _compact(name.replace(" Spell", ""))
-    cands = [a for a in assets if fankit_key(a["title"]) == want]
+    cands = [a for a in assets if fankit_key(a["title"]) == want and not fankit_marked(a["title"], "old")]
     if not cands:
         return None
     # prefer actual icons, then the smallest file (icon-sized)
     return sorted(cands, key=lambda a: (not a["title"].lower().startswith("icon"), a.get("width") or 9999))[0]
+
+
+def takes_fankit(name: str, *, have_wiki: bool, asset: dict | None) -> bool:
+    """Whether the Fan Kit's ``asset`` is used for ``name``: when the wiki had no picture, when the
+    wiki's isn't its icon (PREFER_FANKIT), and when the Fan Kit marks it "_new": the game's current
+    art, which the wiki may not have yet (its Lightning and Freeze avatars are the 2017 ones)."""
+    if asset is None:
+        return False
+    return not have_wiki or name in PREFER_FANKIT or fankit_marked(asset["title"], "new")
 
 
 def fankit_url(a: dict) -> str:
@@ -311,7 +328,8 @@ def plan(live: bool) -> tuple[list[Pick], list[str]]:
     assets = fankit_assets()
     for n in units:
         key = slug(n)
-        if (key not in picks or n in PREFER_FANKIT) and (a := fankit_pick(assets, n)):
+        a = fankit_pick(assets, n)
+        if takes_fankit(n, have_wiki=key in picks, asset=a):
             picks[key] = Pick(key, "fankit", a["title"], fankit_url(a), a.get("width"))
     for a in assets:  # Town Halls the wiki lacked, CWL league badges, UI symbols
         t = a["title"].strip()

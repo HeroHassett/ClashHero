@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from clashhero.db.database import Database, Row
 from clashhero.services.battlelog import Battle, rule_trophies
-from clashhero.utils.ranked import daily_attack_cap, is_legend_one, is_tracked_ranked, weekly_attack_cap
+from clashhero.utils.ranked import (
+    auto_defense_trophies,
+    daily_attack_cap,
+    is_legend_one,
+    is_tracked_ranked,
+    weekly_attack_cap,
+)
 from clashhero.utils.seasons import legend_day_bounds, legend_day_id, ranked_week
 
 BATTLES_PER_DAY = 8
@@ -139,11 +145,19 @@ def aggregate_day(rows: Iterable[Any]) -> dict[str, DayStats]:
 
 
 def live_day_stats(
-    player_tag: str, battles: Iterable[Battle], day: str, cap: int | None = BATTLES_PER_DAY
+    player_tag: str,
+    battles: Iterable[Battle],
+    day: str,
+    cap: int | None = BATTLES_PER_DAY,
+    *,
+    ended: bool = False,
 ) -> DayStats:
     """A legend day read straight from a battle log, for a player ClashHero doesn't track: the
     ranked battles of ``day``, oldest first, with their trophies from the stars/destruction rule
-    (0 where the rule can't tell, e.g. a 0-star Legend I battle). Nothing is stored."""
+    (0 where the rule can't tell, e.g. a 0-star Legend I battle). Nothing is stored. With
+    ``ended`` (the day is over) and a daily ``cap`` (Legend I), the defenses the game auto-filled
+    at the reset follow: the log doesn't list them."""
+    battles = list(battles)
     stats = DayStats(player_tag, cap=cap)
     for b in sorted(
         (b for b in battles if b.ranked and legend_day_id(b.occurred_at) == day), key=lambda b: b.timestamp
@@ -165,7 +179,30 @@ def live_day_stats(
         else:
             stats.defenses.append(hit.trophies)
             stats.defense_hits.append(hit)
+    if ended and cap and stats.attacks and len(stats.defenses) < cap:
+        _fill_defenses(stats, battles, day, cap)
     return stats
+
+
+def _fill_defenses(stats: DayStats, battles: Sequence[Battle], day: str, cap: int) -> None:
+    """Add the auto defenses the game filled at ``day``'s reset, each at what it charges: the
+    average of the day's and the day before's defenses (those the rule can score)."""
+    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    scored = [
+        t
+        for b in battles
+        if b.ranked
+        and b.kind == "defense"
+        and legend_day_id(b.occurred_at) in (before, day)
+        and (t := rule_trophies(b)) is not None
+    ]
+    each = auto_defense_trophies(scored)
+    if each is None:
+        return
+    at = legend_day_bounds(datetime.fromisoformat(f"{day}T12:00:00+00:00"))[1] - timedelta(seconds=1)
+    for _ in range(cap - len(stats.defenses)):
+        stats.defenses.append(each)
+        stats.defense_hits.append(Hit("defense", each, occurred_at=at.isoformat(), autofill=True))
 
 
 # ------------------------------------------------------------------ one-hour reminders

@@ -42,8 +42,8 @@ from clashhero.repos import legends as repo
 from clashhero.repos import ranks
 from clashhero.services import cards, country_flags
 from clashhero.services import icons as unit_icons
-from clashhero.services.army import common_army, hero_usage, parse_army
-from clashhero.services.battlelog import army_link, estimate_legend_result, fetch_battles, log_reaches
+from clashhero.services.army import common_army, hero_usage, kind_names, parse_army
+from clashhero.services.battlelog import Battle, army_link, estimate_legend_result, fetch_battles, log_reaches
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_clan_log, send_dm, send_to_channel, update_live_message
 from clashhero.utils.checks import has_permission, manager
@@ -342,11 +342,35 @@ async def _player_clan(bot, player) -> tuple[str | None, bytes | None]:
     return name or None, badge if name else None
 
 
+LEVEL_KINDS = ("Hero", "Equipment", "Pet")  # the units on the season card's heroes panel
+
+
+async def _unit_levels(db, tag: str) -> dict[str, int]:
+    """The player's hero, equipment and pet levels now, by name, from their stored profile (empty
+    when ClashHero has none). Pets newer than coc.py's list (the Greedy Raven) are stored as troops."""
+    units = (await db.load_snapshot(f"player:{tag}") or {}).get("units") or {}
+    pets = kind_names("pet")
+    out = {}
+    for key, level in units.items():
+        kind, _, name = key.partition(":")
+        if (kind in LEVEL_KINDS or (kind == "Troop" and name in pets)) and name and isinstance(level, int):
+            out[name] = level
+    return out
+
+
 async def _season_image(
-    bot, tag: str, name: str, season_id: str, summary: repo.SeasonSummary, *, details: bool = False
+    bot,
+    tag: str,
+    name: str,
+    season_id: str,
+    summary: repo.SeasonSummary,
+    *,
+    details: bool = False,
+    levels: bool = False,
 ) -> discord.File | None:
     """The season card for /legends logs (with ``details``, the taller one with heroes and the
-    most-used army), or None (logged) if it can't be drawn."""
+    most-used army; with ``levels`` too, the heroes', equipment's and pets' levels now), or None
+    (logged) if it can't be drawn."""
     try:
         player = await bot.db.get_player_row(tag)
         now = _now()
@@ -368,7 +392,11 @@ async def _season_image(
             card = dataclasses.replace(card, clan_name=clan_name, clan_badge=clan_badge)
         if details:
             extra = season_details(summary)
-            extra = dataclasses.replace(extra, icons=await unit_icons.fetch_icons(extra.icon_names()))
+            extra = dataclasses.replace(
+                extra,
+                icons=await unit_icons.fetch_icons(extra.icon_names()),
+                levels=await _unit_levels(bot.db, tag) if levels else None,
+            )
             card = dataclasses.replace(card, details=extra)
         png = await asyncio.to_thread(cards.render_legend_season, card)
     except Exception:
@@ -431,6 +459,17 @@ async def _day_start(db, tag: str, day: str, start: int | None) -> int | None:
         return start
     prev = await repo.legend_day_row(db, tag, (date.fromisoformat(day) - timedelta(days=1)).isoformat())
     return prev["end_trophies"] if prev is not None and prev["end_trophies"] is not None else None
+
+
+async def _previous_end(db, tag: str, day: str, start: int | None) -> int | None:
+    """EOD on today's card: the day before's recorded end, as that day's card shows it. After a
+    Monday reset it isn't where today began: the day ends (auto defenses included) before the
+    weekly floor or season reset sets 5000. Today's start when there's no such end, or on a
+    promotion day (the day before counted a lower tier's tournament)."""
+    prev = await repo.legend_day_row(db, tag, (date.fromisoformat(day) - timedelta(days=1)).isoformat())
+    if prev is None or prev["end_trophies"] is None or await repo.first_legend_days(db, day, [tag]):
+        return start
+    return prev["end_trophies"]
 
 
 async def _legend_day_file(
@@ -499,8 +538,8 @@ async def _day_reply(
         today = day == legend_day_id(now)
         trophies = end if end is not None else start
         bod = bod_rank = None
-        if today:  # EOD: the end of the previous day (today's start), with its rank
-            eod = start
+        if today:  # EOD: the end of the previous day, with its rank
+            eod = await _previous_end(bot.db, tag, day, start)
             eod_rank = await ranks.eod_rank(
                 bot.db, tag, (date.fromisoformat(day) - timedelta(days=1)).isoformat()
             )
@@ -600,23 +639,25 @@ VIEW_EMOJIS = {
 }
 LEGEND_VIEW_TEMPLATE = (
     r"lg:v:(?P<view>day|season|def|att):(?P<tag>[0289PYLQGRJCUV]{3,15}):(?P<day>\d{4}-\d{2}-\d{2})"
-    r"(?::(?P<details>d))?"
+    r"(?::(?P<details>d)(?P<levels>l)?)?"
 )
 _LEGEND_VIEW_RE = re.compile(LEGEND_VIEW_TEMPLATE)
 
 
-def legend_view_id(view: str, tag: str, day: str, *, details: bool = False) -> str:
+def legend_view_id(view: str, tag: str, day: str, *, details: bool = False, levels: bool = False) -> str:
     """custom_id of a view button: ``lg:v:season:2PQ8VLYC0:2026-11-07``, plus ``:d`` when the
-    message shows the detailed season card (so every button keeps it)."""
+    message shows the detailed season card, ``:dl`` with levels too (so every button keeps them).
+    Levels are drawn on the detailed card, so they bring the details along."""
     if view not in LEGEND_VIEWS:
         raise ValueError(f"unknown legend view {view!r}")
-    return f"lg:v:{view}:{tag.lstrip('#').upper()}:{day}" + (":d" if details else "")
+    flags = ":dl" if levels else ":d" if details else ""
+    return f"lg:v:{view}:{tag.lstrip('#').upper()}:{day}{flags}"
 
 
-def parse_legend_view_id(custom_id: str) -> tuple[str, str, str, bool] | None:
-    """(view, "#TAG", "YYYY-MM-DD", details) from a view button's custom_id, or None."""
+def parse_legend_view_id(custom_id: str) -> tuple[str, str, str, bool, bool] | None:
+    """(view, "#TAG", "YYYY-MM-DD", details, levels) from a view button's custom_id, or None."""
     m = _LEGEND_VIEW_RE.fullmatch(custom_id)
-    return (m["view"], f"#{m['tag']}", m["day"], bool(m["details"])) if m else None
+    return (m["view"], f"#{m['tag']}", m["day"], bool(m["details"]), bool(m["levels"])) if m else None
 
 
 def _game_emoji(names: Sequence[str], fallback: str) -> discord.PartialEmoji | str:
@@ -640,7 +681,14 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
     people. Persistent: works on old messages after a restart."""
 
     def __init__(
-        self, view: str, tag: str, day: str, *, current: bool = False, details: bool = False
+        self,
+        view: str,
+        tag: str,
+        day: str,
+        *,
+        current: bool = False,
+        details: bool = False,
+        levels: bool = False,
     ) -> None:
         super().__init__(
             discord.ui.Button(
@@ -648,14 +696,16 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
                 style=discord.ButtonStyle.primary if current else discord.ButtonStyle.secondary,
                 disabled=current and view != "day",  # Refresh always works
                 emoji=_view_emoji(view),
-                custom_id=legend_view_id(view, tag, day, details=details),
+                custom_id=legend_view_id(view, tag, day, details=details, levels=levels),
             )
         )
-        self.target, self.tag, self.day, self.details = view, f"#{tag.lstrip('#')}", day, details
+        self.target, self.tag, self.day = view, f"#{tag.lstrip('#')}", day
+        self.details, self.levels = details or levels, levels
 
     @classmethod
     async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
-        return cls(match["view"], match["tag"], match["day"], details=bool(match["details"]))
+        details, levels = bool(match["details"]), bool(match["levels"])
+        return cls(match["view"], match["tag"], match["day"], details=details, levels=levels)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         in_place = _owns_message(interaction)
@@ -671,9 +721,10 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
                 self.tag,
                 self.day,
                 details=self.details,
+                levels=self.levels,
             )
             add_maintenance_notice(interaction.client, embed)
-            view = legend_view_row(self.target, self.tag, self.day, details=self.details)
+            view = legend_view_row(self.target, self.tag, self.day, details=self.details, levels=self.levels)
             if in_place:
                 await interaction.edit_original_response(
                     embed=embed, attachments=[file] if file else [], view=view
@@ -687,12 +738,15 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
             await send_error(interaction, e)
 
 
-def legend_view_row(current: str, tag: str, day: str, *, details: bool = False) -> discord.ui.View:
+def legend_view_row(
+    current: str, tag: str, day: str, *, details: bool = False, levels: bool = False
+) -> discord.ui.View:
     """Refresh · View Historical Data · Defense Armies · Attack Armies; ``current`` highlighted.
-    ``details``: the buttons keep the detailed season card."""
+    ``details``/``levels``: the buttons keep the detailed season card, and its levels."""
     view = discord.ui.View(timeout=None)
     for name in LEGEND_VIEWS:
-        view.add_item(LegendViewButton(name, tag, day, current=name == current, details=details))
+        button = LegendViewButton(name, tag, day, current=name == current, details=details, levels=levels)
+        view.add_item(button)
     return view
 
 
@@ -783,10 +837,11 @@ async def _logs_season_view(
 
 
 async def render_legend_view(
-    bot, guild_id: int | None, view: str, tag: str, day: str, *, details: bool = False
+    bot, guild_id: int | None, view: str, tag: str, day: str, *, details: bool = False, levels: bool = False
 ) -> tuple[discord.Embed, discord.File | None]:
     """(embed, image file or None) for one of the four views of a player's day. ``details``:
-    the day and season views get the detailed season card."""
+    the day and season views get the detailed season card; ``levels``: with the heroes', equipment's
+    and pets' levels on it (details included)."""
     if view in ("def", "att"):
         embed, card = await _armies_card(bot, tag, day, "defense" if view == "def" else "attack", guild_id)
         if card is None:
@@ -800,21 +855,28 @@ async def render_legend_view(
         embed = await _logs_day_view(bot, tag, day, guild_id)
     else:
         embed = await _logs_season_view(bot, tag, name, season_id, summary, guild_id)
-    file = await _season_image(bot, tag, name, season_id, summary, details=details)
+    file = await _season_image(bot, tag, name, season_id, summary, details=details or levels, levels=levels)
     if file is not None:
         embed.set_image(url="attachment://legend-season.png")
     return embed, file
 
 
 async def _send_view(
-    interaction: discord.Interaction, view: str, tag: str, day: str, *, details: bool = False
+    interaction: discord.Interaction,
+    view: str,
+    tag: str,
+    day: str,
+    *,
+    details: bool = False,
+    levels: bool = False,
 ) -> None:
     """Send a view (after the command deferred) with the row of view buttons under it."""
     embed, file = await render_legend_view(
-        interaction.client, interaction.guild_id, view, tag, day, details=details
+        interaction.client, interaction.guild_id, view, tag, day, details=details, levels=levels
     )
     add_maintenance_notice(interaction.client, embed)
-    reply: dict[str, Any] = {"embed": embed, "view": legend_view_row(view, tag, day, details=details)}
+    row = legend_view_row(view, tag, day, details=details, levels=levels)
+    reply: dict[str, Any] = {"embed": embed, "view": row}
     if file is not None:
         reply["file"] = file
     await interaction.followup.send(**reply)
@@ -906,25 +968,24 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
         return DayCard(
             embed, file, _partial_note(name, "this week") if partial else None, weekly=True, live=True
         )
-    stats = repo.live_day_stats(tag, battles, day, cap=daily_attack_cap(league) or repo.BATTLES_PER_DAY)
+    cap = daily_attack_cap(league) or repo.BATTLES_PER_DAY
     today_id = legend_day_id(now)
+    stats = repo.live_day_stats(tag, battles, day, cap=cap, ended=day != today_id)
     prev = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
     trophies = player.trophies if isinstance(player.trophies, int) else None
     bod = bod_rank = None
-    if day == today_id:  # EOD: the end of yesterday, i.e. what today started from
-        eod = await ranks.eod_trophies(bot.db, tag, prev)
+    if day == today_id:  # EOD: the end of yesterday
+        eod, eod_rank = await _live_day_end(bot, tag, prev, battles, cap)
         if eod is None and trophies is not None:
-            eod = trophies - _net(stats)
-        eod_rank = await ranks.eod_rank(bot.db, tag, prev)
+            eod = trophies - _net(stats)  # where today started
     else:
-        eod = await ranks.eod_trophies(bot.db, tag, day)
+        eod, eod_rank = await _live_day_end(bot, tag, day, battles, cap)
         if eod is None and trophies is not None and day == legend_day_id(now - timedelta(days=1)):
             eod = trophies - _net(repo.live_day_stats(tag, battles, today_id))  # yesterday's end
-        trophies, eod_rank = eod, await ranks.eod_rank(bot.db, tag, day)
-        bod = await ranks.eod_trophies(bot.db, tag, prev)
+        trophies = eod
+        bod, bod_rank = await _live_day_end(bot, tag, prev, battles, cap)
         if bod is None and eod is not None:
             bod = eod - _net(stats)
-        bod_rank = await ranks.eod_rank(bot.db, tag, prev)
     file = await _legend_day_file(
         tag,
         name=name,
@@ -946,6 +1007,21 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
         embed = E.day_embed(name=name, tag=tag, day=day, stats=stats, start=None, end=None, color=color)
     partial = not log_reaches(battles, legend_day_bounds(_noon(day))[0], items)
     return DayCard(embed, file, _partial_note(name, "this day") if partial else None, live=True)
+
+
+async def _live_day_end(
+    bot, tag: str, day: str, battles: Sequence[Battle], cap: int
+) -> tuple[int | None, int | None]:
+    """An ended day's end and rank for a player ClashHero doesn't track, from its own ranking
+    (None, None without it). That ranking reads trophies before the reset, so it misses the auto
+    defenses the game fills then: they come off, and the end takes its place among the others."""
+    eod = await ranks.eod_trophies(bot.db, tag, day)
+    rank = await ranks.eod_rank(bot.db, tag, day)
+    filled = repo.live_day_stats(tag, battles, day, cap=cap, ended=True).hits("defense")
+    fill = sum(h.trophies for h in filled if h.autofill)
+    if eod is None or not fill:
+        return eod, rank
+    return eod + fill, await ranks.place(bot.db, day, eod + fill, tag)
 
 
 def _partial_note(name: str, what: str) -> str:
@@ -2019,6 +2095,7 @@ class Legends(BaseCog):
     @app_commands.describe(
         season="Pick a season, or type any date in it (YYYY-MM-DD); default: current",
         details="Add heroes and equipment, and the most-used army, to the season card",
+        levels="Also show hero, equipment and pet levels on the season card (adds the details)",
     )
     async def legends_logs(
         self,
@@ -2027,6 +2104,7 @@ class Legends(BaseCog):
         user: discord.User | None = None,
         season: str | None = None,
         details: bool = False,
+        levels: bool = False,
     ) -> None:
         tag = await self._resolve_player(interaction, player, user)
         target, day = "day", legend_day_id(_now())
@@ -2037,7 +2115,7 @@ class Legends(BaseCog):
             if not window.contains(_now()):  # another season: open on its day-by-day history
                 target, day = "season", legend_day_id(min(window.end, _now()) - timedelta(seconds=1))
         await interaction.response.defer()
-        await _send_view(interaction, target, tag, day, details=details)
+        await _send_view(interaction, target, tag, day, details=details or levels, levels=levels)
 
     @legends.command(name="history", description="A player's legend results across seasons")
     @app_commands.autocomplete(player=player_autocomplete)

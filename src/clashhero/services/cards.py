@@ -729,6 +729,7 @@ class _Tile:
     unit: Unit
     size: int
     count: bool = False  # draw the ×count badge
+    level: int | None = None  # draw a "Lv 27" badge
 
 
 @dataclass
@@ -1229,6 +1230,29 @@ def _draw_tile(
         draw.text((x + s / 2, _baseline(font, cy)), text, font=font, fill=color, anchor="ms")
     if tile.count:
         _count_badge(draw, x + s, y + s, unit.count)
+    if tile.level:
+        _level_badge(draw, x, y + s, tile.level)
+
+
+def _level_badge(draw: ImageDraw.ImageDraw, left: int, bottom: int, level: int) -> None:
+    """``Lv 27`` in a dark pill over a tile's bottom-left corner, as the game marks levels."""
+    font, small = _inter(12, 700), _inter(9, 700)
+    h, pad, gap = _px(16), _px(4), _px(2)
+    x0, y1 = left + _px(2), bottom - _px(2)
+    w = small.getlength("Lv") + gap + font.getlength(str(level))
+    x1, y0 = x0 + w + 2 * pad, y1 - h
+    draw.rounded_rectangle(
+        (x0, y0, x1, y1), radius=h / 2, fill=(10, 10, 13, 232), outline=(255, 255, 255, 34), width=_px(1)
+    )
+    cy = (y0 + y1) / 2
+    draw.text((x0 + pad, _baseline(font, cy)), "Lv", font=small, fill=MUTED, anchor="ls")
+    draw.text(
+        (x0 + pad + small.getlength("Lv") + gap, _baseline(font, cy)),
+        str(level),
+        font=font,
+        fill=CREAM,
+        anchor="ls",
+    )
 
 
 def _count_badge(draw: ImageDraw.ImageDraw, right: int, bottom: int, n: int) -> None:
@@ -2172,6 +2196,10 @@ class SeasonDetails:
     heroes: tuple[HeroUsage, ...] = ()
     army: ArmyUsage | None = None
     icons: Mapping[str, bytes] = field(default_factory=dict)
+    levels: Mapping[str, int] | None = None  # unit name -> level: badges on the heroes' tiles
+
+    def level(self, unit: Unit) -> int | None:
+        return self.levels.get(unit.name) if self.levels and unit.name else None
 
     def icon_names(self) -> set[str]:
         """Units drawn on the card, for fetching their icons."""
@@ -3015,7 +3043,8 @@ def _details_heroes(
             GROUP_BORDER,
             _px(1),
         )
-        _draw_tile(canvas, draw, _px(cx0 + 12), _px(cy0 + 12), _Tile(usage.hero, TILE), images)
+        hero_tile = _Tile(usage.hero, TILE, level=details.level(usage.hero))
+        _draw_tile(canvas, draw, _px(cx0 + 12), _px(cy0 + 12), hero_tile, images)
         tx = cx0 + 12 + TILE + 12
         room = _px(cx0 + cell_w - 12 - tx)
         _draw_runs(draw, _px(tx), _px(cy0 + 32), fit_runs(usage.hero.label, _text_fonts(15, 700), room), TEXT)
@@ -3033,11 +3062,14 @@ def _details_heroes(
         ey = cy0 + 12 + TILE + 12
         ex = cx0 + 12
         for unit in usage.equipment:
-            _draw_tile(canvas, draw, _px(ex), _px(ey), _Tile(unit, SMALL_TILE), images)
+            _draw_tile(
+                canvas, draw, _px(ex), _px(ey), _Tile(unit, SMALL_TILE, level=details.level(unit)), images
+            )
             ex += SMALL_TILE + 6
         if usage.pet is not None:
             ex += 8 if usage.equipment else 0
-            _draw_tile(canvas, draw, _px(ex), _px(ey), _Tile(usage.pet, SMALL_TILE), images)
+            pet_tile = _Tile(usage.pet, SMALL_TILE, level=details.level(usage.pet))
+            _draw_tile(canvas, draw, _px(ex), _px(ey), pet_tile, images)
         parts = []
         if usage.equipment:
             parts.append(f"Gear {usage.equipment_uses}/{usage.uses}")
