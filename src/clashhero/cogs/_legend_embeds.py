@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -25,7 +25,7 @@ from clashhero.utils.fmt import (
     ts,
 )
 from clashhero.utils.fmt import stars as text_stars
-from clashhero.utils.ranked import LEGEND_ONE
+from clashhero.utils.ranked import LEGEND_ONE, LEGEND_RESET_TROPHIES
 from clashhero.utils.seasons import Window, season_by_id, season_for_date, season_label
 from clashhero.utils.style import SEP
 
@@ -826,25 +826,52 @@ def season_span(window: Window) -> str:
     return f"{first} – {e.day} {e:%b %Y}"
 
 
-def season_table(summary: SeasonSummary, window: Window) -> list[str]:
-    """``DAY ATK DEF +/- INIT FINAL`` lines, right-aligned: one per tracked day, the attack and
-    defense totals with their battle count as superscript digits (``+268⁸``)."""
-    first = window.start.date()
-    rows = [["DAY", "ATK", "DEF", "+/-", "INIT", "FINAL"]]
+def _table_date(day: str) -> str:
+    """``2026-12-06`` -> ``12/06``."""
+    d = date.fromisoformat(day)
+    return f"{d.month:02d}/{d.day:02d}"
+
+
+def season_table(
+    summary: SeasonSummary,
+    window: Window,
+    ranks: Mapping[str, int] | None = None,
+    *,
+    today: str | None = None,
+    rank_now: int | None = None,
+) -> list[str]:
+    """``DATE ATK DEF +/- FINAL RANK`` lines, right-aligned and narrow enough for a phone: one
+    per tracked day, the attack and defense totals with their battle count as superscript digits
+    (``+268⁸``), the trophies at the end of the day and its end-of-day global rank (``ranks`` by
+    legend day; ``today``'s row, ``rank_now``)."""
+    ranks = ranks or {}
+    rows = [["DATE", "ATK", "DEF", "+/-", "FINAL", "RANK"]]
     for d in summary.days:
         s = d.stats
+        rank = rank_now if d.day == today and rank_now is not None else ranks.get(d.day)
         rows.append(
             [
-                str((date.fromisoformat(d.day) - first).days + 1),
+                _table_date(d.day),
                 signed(s.offense) + str(len(s.attacks)).translate(SUPERSCRIPT),
                 signed(s.defense) + str(len(s.defenses)).translate(SUPERSCRIPT),
                 signed(s.net),
-                _cell(d.start),
-                _cell(d.end),
+                _cell(d.end if d.end is not None else d.start),
+                f"#{rank}" if rank else MISSING,
             ]
         )
     widths = [max(display_width(r[i]) for r in rows) for i in range(len(rows[0]))]
     return ["  ".join(pad(c, widths[i], right=True) for i, c in enumerate(r)) for r in rows]
+
+
+def season_resets(summary: SeasonSummary) -> list[str]:
+    """A note per day that began at 5000 though the day before ended lower: the weekly reset of
+    Legend I players under 5000 (the table has no start column, to stay narrow)."""
+    out = []
+    for before, d in zip(summary.days, summary.days[1:], strict=False):
+        if d.start == LEGEND_RESET_TROPHIES and before.end is not None and before.end < LEGEND_RESET_TROPHIES:
+            began = f"↺ {_table_date(d.day)} began at {LEGEND_RESET_TROPHIES}"
+            out.append(f"{began}: the weekly reset (from {before.end})")
+    return out
 
 
 def season_logs_embed(
@@ -860,10 +887,13 @@ def season_logs_embed(
     now: datetime | None = None,
     color: discord.Color | None = None,
     limit: int = LOGS_DESC_LIMIT,
+    ranks: Mapping[str, int] | None = None,
+    rank_now: int | None = None,
 ) -> discord.Embed:
     """The /legends logs history view: the player's line, the attacks and defenses won, and a
-    day-by-day table (the newest days kept when it's too long). ``today``: the day's index in
-    the season while it runs, None once it's over."""
+    day-by-day table (the newest days kept when it's too long), with a note under it for each
+    weekly reset. ``today``: the day's index in the season while it runs, None once it's over;
+    ``ranks``: end-of-day global ranks by legend day; ``rank_now``: today's live rank."""
     e = _player_embed(name, tag, color)
     line = _profile_line(town_hall, league, trophies)
     span = season_span(window)
@@ -877,13 +907,15 @@ def season_logs_embed(
     )
     head = [line] if line else []
     head += [f"**Legend Season Logs ({span})**", won]
-    rows = season_table(summary, window)
+    today_day = (window.start.date() + timedelta(days=today)).isoformat() if today is not None else None
+    rows = season_table(summary, window, ranks, today=today_day, rank_now=rank_now)
+    notes = season_resets(summary)
     if len(rows) == 1:
         e.description = "\n".join([*head, "No legend days recorded for this season."])
     else:
         body, dropped = rows[1:], 0
         while True:
-            text = "\n".join([*head, "```", rows[0], *body[dropped:], "```"])
+            text = "\n".join([*head, "```", rows[0], *body[dropped:], "```", *notes])
             if len(text) <= limit or len(body) - dropped <= 1:
                 break
             dropped += 1

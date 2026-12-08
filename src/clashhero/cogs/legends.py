@@ -825,6 +825,7 @@ async def _logs_season_view(
     if trophies is None:
         ends = [d.end if d.end is not None else d.start for d in summary.days]
         trophies = next((t for t in reversed(ends) if t is not None), None)
+    first, last = window.start.date(), window.end.date() - timedelta(days=1)
     return E.season_logs_embed(
         name=name,
         tag=tag,
@@ -836,6 +837,8 @@ async def _logs_season_view(
         today=today,
         now=now,
         color=await guild_color(bot, guild_id),
+        ranks=await ranks.eod_ranks(bot.db, tag, first.isoformat(), last.isoformat()),
+        rank_now=await ranks.current_rank(bot.db, tag, now) if today is not None else None,
     )
 
 
