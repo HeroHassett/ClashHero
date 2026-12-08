@@ -361,7 +361,7 @@ def test_history_view_layout():
     assert "```" not in e.description  # boxed cells, not a code block
     rows = table_rows(e)
     assert rows[0] == ["DATE", "ATK", "DEF", "+/-", "FINAL", "RANK"]
-    assert rows[1] == ["11/02", "+258⁸", "-120⁴", "+138", "↺5018", "—"]  # the season began at 5000
+    assert rows[1] == ["11/02", "+258⁸", "-120⁴", "+138", "5018", "—"]
     assert rows[2] == ["11/03", "+31¹", "-74¹", "-43", "4975", "—"]
     assert lines[3:] == [" ".join(f"`{c}`" for c in row) for row in table_cells(e)]
     cells = table_cells(e)
@@ -371,7 +371,7 @@ def test_history_view_layout():
     assert cells[2][1] == f"{NBSP * 2}+31¹{NBSP}"  # numbers right-aligned
     width = max(sum(display_width(c) for c in row) + len(row) - 1 for row in cells)
     assert width <= 46  # fits a phone without wrapping
-    assert e.footer.text == f"Day 6/28 (2 Nov – 30 Nov 2026) · {RESET_KEY}" and e.timestamp == NOW
+    assert e.footer.text == "Day 6/28 (2 Nov – 30 Nov 2026)" and e.timestamp == NOW
 
 
 def test_history_view_days_without_battles():
@@ -388,7 +388,7 @@ def test_history_view_ranks_each_day():
     assert rows[1][-1] == "#7503" and rows[2][-1] == "#3270"
 
 
-RESET_KEY = "↺ reset to 5000: a new season, or a week that ended under 5000"
+RESET_KEY = "↺ beginning of day trophies reset to 5000"
 
 
 def _days(*spans: tuple[str, int, int]) -> list[dict]:
@@ -435,23 +435,13 @@ def test_history_view_weekly_reset_only_on_a_monday():
     assert "↺" not in e.footer.text
 
 
-def test_history_view_marks_the_season_start():
-    """Everyone in Legend I starts a season at 5000 (from above or below): the season's first day
-    is marked ↺ too."""
+def test_history_view_no_mark_on_the_season_start():
+    """A page is one season, and everyone starts it at 5000: the season reset comes before the
+    first row, never between two, so the first day isn't marked."""
     days = _days(("2026-11-02", 5000, 5040), ("2026-11-03", 5040, 5012))
     e = history(summary=repo.build_season(days, []))
-    assert finals(e) == ["↺5040", "5012"]
-    assert e.footer.text == f"Day 6/28 (2 Nov – 30 Nov 2026) · {RESET_KEY}"
-
-
-def test_history_view_no_season_start_mark_without_a_reset():
-    """No mark on a first day that didn't begin at 5000, or on a first tracked day after the
-    season's (a player promoted into Legend I mid-season)."""
-    e = history(summary=repo.build_season(_days(("2026-11-02", 5072, 5100)), []))
-    assert finals(e) == ["5100"]
-    e = history(summary=repo.build_season(_days(("2026-11-04", 5000, 5040)), []))
-    assert finals(e) == ["5040"]
-    assert "↺" not in e.footer.text
+    assert finals(e) == ["5040", "5012"]
+    assert e.footer.text == "Day 6/28 (2 Nov – 30 Nov 2026)"
 
 
 def test_history_view_reset_key_only_for_a_shown_reset():
@@ -477,7 +467,7 @@ def test_history_view_symbols_and_a_finished_season(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"th18": "<:th18:1>", "lt_legend_i": "<:lt_legend_i:2>"})
     e = history(today=None)
     assert e.description.split("\n")[0] == "<:th18:1> Town Hall 18 · <:lt_legend_i:2> **4,949** trophies"
-    assert e.footer.text == f"Day 28/28 (2 Nov – 30 Nov 2026) · {RESET_KEY}"
+    assert e.footer.text == "Day 28/28 (2 Nov – 30 Nov 2026)"
 
 
 def test_history_view_keeps_the_newest_days():
