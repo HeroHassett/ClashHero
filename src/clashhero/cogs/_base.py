@@ -15,6 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from clashhero.services.collector import ClashNotSignedIn, unreachable
 from clashhero.utils.fmt import MISSING, chunk_lines, maintenance_notice
 from clashhero.utils.resolve import parse_tag
 from clashhero.utils.style import SEP, embed_pages, fail_embed
@@ -66,8 +67,15 @@ def error_message(error: BaseException) -> str | None:
             "🛠️ The Clash of Clans API is down for maintenance (usually during a game update). "
             "ClashHero picks up automatically when it's back; check `/status`."
         )
-    if isinstance(original, coc.GatewayError):
-        return "The Clash of Clans API isn't responding right now. Try again in a minute."
+    # The Clash API's own server errors and timeouts, or not signed in to it yet. Other network
+    # errors and timeouts stay unexpected (logged), since they may not be the Clash API's.
+    if isinstance(original, ClashNotSignedIn) or (
+        isinstance(original, coc.HTTPException) and unreachable(original)
+    ):
+        return (
+            "The Clash of Clans API isn't responding right now. Try again in a minute; "
+            "`/status` shows when it's back."
+        )
     if isinstance(original, discord.Forbidden):
         return "I'm missing Discord permissions to do that here."
     if isinstance(error, app_commands.CheckFailure):

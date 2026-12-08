@@ -23,6 +23,8 @@ async def run(config: Config) -> None:
     try:
         async with ClashHeroBot(config) as bot:
             await bot.start(config.discord_token)
+        if bot.fatal_error is not None:  # it stopped itself: exit with that error
+            raise bot.fatal_error
     except asyncio.CancelledError:
         if not stopping.is_set():
             raise

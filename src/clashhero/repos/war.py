@@ -7,9 +7,10 @@ they can be unit tested without a database.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from clashhero.db import Database
@@ -247,6 +248,104 @@ async def war_members(db: Database, war_id: int, *, opponent: bool) -> list[dict
 async def war_attacks(db: Database, war_id: int) -> list[dict]:
     rows = await db.fetchall("SELECT * FROM war_attacks WHERE war_id = ? ORDER BY attack_order", (war_id,))
     return [dict(r) for r in rows]
+
+
+async def latest_stored_war(db: Database, clan_tag: str) -> dict | None:
+    """The clan's latest stored war, whatever its state."""
+    row = await db.fetchone(
+        "SELECT * FROM wars WHERE clan_tag = ? ORDER BY preparation_start DESC LIMIT 1", (clan_tag,)
+    )
+    return dict(row) if row else None
+
+
+async def stored_cwl_rounds(db: Database, clan_tag: str, season: str) -> list[dict]:
+    """The clan's stored rounds of a CWL season ("YYYY-MM"), round by round."""
+    rows = await db.fetchall(
+        "SELECT * FROM wars WHERE clan_tag = ? AND war_type = 'cwl' AND cwl_season = ? ORDER BY cwl_round",
+        (clan_tag, season),
+    )
+    return [dict(r) for r in rows if r["cwl_round"]]
+
+
+STORED_WAR_RECENT = timedelta(days=1)
+
+
+def recent_war(war: Mapping[str, Any], now: datetime | None = None) -> bool:
+    """Whether a stored war is still on, or ended within a day: what a page may show as the
+    clan's current war while the API is down."""
+    end = _stored_time(war.get("end_time"))
+    return end is None or end > (now or datetime.now(UTC)) - STORED_WAR_RECENT
+
+
+def _stored_time(raw: str | None) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(raw) if raw else None
+    except ValueError:
+        return None
+    return when if when is None or when.tzinfo else when.replace(tzinfo=UTC)
+
+
+async def stored_war_object(db: Database, war: Mapping[str, Any]) -> SimpleNamespace:
+    """A stored war shaped like coc.py's ClanWar, as the war pages read it: both clans with their
+    lineups, the attacks, the state and timers. For showing the war while the API is down."""
+    members = await db.fetchall(
+        "SELECT * FROM war_members WHERE war_id = ? ORDER BY map_position", (war["id"],)
+    )
+    made = await db.fetchall("SELECT * FROM war_attacks WHERE war_id = ? ORDER BY attack_order", (war["id"],))
+    attacks = [
+        SimpleNamespace(
+            attacker_tag=a["attacker_tag"],
+            defender_tag=a["defender_tag"],
+            stars=a["stars"],
+            destruction=a["destruction"],
+            order=a["attack_order"],
+            duration=a["duration"],
+            is_fresh_attack=bool(a["is_fresh"]),
+            is_opponent=bool(a["is_opponent"]),
+        )
+        for a in made
+    ]
+
+    def side(opponent: bool) -> SimpleNamespace:
+        prefix = "opponent" if opponent else "clan"
+        badge = war.get(f"{prefix}_badge_url")
+        tag = war.get("opponent_tag") if opponent else war["clan_tag"]
+        return SimpleNamespace(
+            tag=tag,
+            name=war.get(f"{prefix}_name") or tag or "?",
+            badge=SimpleNamespace(url=badge) if badge else None,
+            stars=war.get(f"{prefix}_stars") or 0,
+            destruction=war.get(f"{prefix}_destruction") or 0.0,
+            attacks_used=sum(1 for a in attacks if a.is_opponent == opponent),
+            attacks=[a for a in attacks if a.is_opponent == opponent],
+            members=[
+                SimpleNamespace(
+                    tag=m["player_tag"],
+                    name=m["name"],
+                    town_hall=m["town_hall"],
+                    map_position=m["map_position"],
+                )
+                for m in members
+                if bool(m["is_opponent"]) == opponent
+            ],
+        )
+
+    ours = side(False)
+    return SimpleNamespace(
+        state=war["state"],
+        clan=ours,
+        opponent=side(True),
+        team_size=war.get("team_size") or len(ours.members),
+        attacks_per_member=war.get("attacks_per_member"),
+        is_cwl=war.get("war_type") == "cwl",
+        type=war.get("war_type"),
+        war_tag=war.get("war_tag"),
+        preparation_start_time=_stored_time(war.get("preparation_start")),
+        start_time=_stored_time(war.get("start_time")),
+        end_time=_stored_time(war.get("end_time")),
+        attacks=attacks,
+        stored=True,
+    )
 
 
 async def stored_war(db: Database, war_id: int) -> dict | None:

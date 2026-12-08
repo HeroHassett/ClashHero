@@ -1145,17 +1145,31 @@ def raid_summary_embed(
     return _fitted(build, [[(name, raiders(True))], [(name, raiders(False))]])
 
 
-def maintenance_embed(started: bool, at: datetime, since: datetime | None = None) -> discord.Embed:
+def maintenance_embed(
+    started: bool, at: datetime, since: datetime | None = None, *, outage: bool = False
+) -> discord.Embed:
+    """The "maintenance" log post when the API goes down and when it's back. ``outage``: it
+    stopped responding, rather than maintenance."""
     if started:
+        if outage:
+            return discord.Embed(
+                title="⚠️ Clash of Clans API isn't responding",
+                description=f"Since {ts(at)}. Logs, alerts and stats pause until it answers again; "
+                "ClashHero resumes automatically.",
+                color=RED,
+            )
         return discord.Embed(
             title="🛠️ Clash of Clans API maintenance started",
             description=f"Started {ts(at)}. Logs, alerts and stats pause until it ends; "
             "ClashHero resumes automatically.",
             color=RED,
         )
-    took = f" after {duration((at - since).total_seconds())}" if since else ""
-    return discord.Embed(
-        title="✅ Clash of Clans API is back",
-        description=f"Maintenance ended {ts(at)}{took}. Data collection has resumed.",
-        color=GREEN,
-    )
+    took = duration((at - since).total_seconds()) if since else None
+    if outage:
+        how_long = f"Not responding for {took}" if took else "It's answering again"
+        description = f"{how_long}, back {ts(at)}. Data collection has resumed."
+    else:
+        description = (
+            f"Maintenance ended {ts(at)}{f' after {took}' if took else ''}. Data collection has resumed."
+        )
+    return discord.Embed(title="✅ Clash of Clans API is back", description=description, color=GREEN)

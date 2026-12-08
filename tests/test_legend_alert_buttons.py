@@ -329,8 +329,9 @@ async def test_legend_logs_button(db, clock, monkeypatch):
     inter = click(NS(db=db))
     await cog.LegendLogsButton(TAG).callback(inter)
     [msg] = inter.followup.sent
-    assert msg["ephemeral"] and msg["embed"].title == f"day {TAG} {TODAY}"
-    assert ids(msg["view"])[0] == f"lg:v:day:82G0GPLRV:{TODAY}"
+    # Opens where /legends logs does: the season's history, with today a click away.
+    assert msg["ephemeral"] and msg["embed"].title == f"season {TAG} {TODAY}"
+    assert ids(msg["view"])[:2] == [f"lg:v:day:82G0GPLRV:{TODAY}", f"lg:v:season:82G0GPLRV:{TODAY}"]
 
 
 # ------------------------------------------------------------------ Opponent Day
