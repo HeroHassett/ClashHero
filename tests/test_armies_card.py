@@ -215,3 +215,49 @@ def test_small_helpers():
     assert cards._ago("2026-11-05T00:00:00+00:00", NOW) == "3d 4h ago"
     assert cards._ago("2026-11-08T04:30:30+00:00", NOW) == "just now"
     assert cards._ago(None, NOW) is None and cards._ago("bad", NOW) is None
+
+
+def tall_avatar(size=(110, 160), clear_top=12) -> bytes:
+    """A hero avatar taller than wide, as the Minion Prince's and Dragon Duke's are: clear rows
+    above the art, a yellow crown band at the art's top, blue below."""
+    im = Image.new("RGBA", size, (0, 0, 0, 0))
+    im.paste((30, 160, 220, 255), (0, clear_top, size[0], size[1]))
+    im.paste((250, 220, 40, 255), (0, clear_top, size[0], clear_top + 14))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _hero_tile_box(code: str) -> tuple[int, int, int, int]:
+    """The first hero portrait of a one-battle card whose army is only heroes (1x pixels)."""
+    [[(x, block)]] = cards.army_lines(parse_army(code))[:1]
+    left = cards.CONTENT_L + round(x) + cards.GROUP_PAD
+    top = cards.ARMY_TOP + cards.BODY_TOP + (cards.LINE_H - cards.TILE) // 2
+    return left, top, left + cards.TILE, top + cards.TILE
+
+
+@pytest.mark.parametrize("hero", ["Dragon Duke", "Minion Prince"])
+def test_tall_hero_avatars_fill_their_tile(hero):
+    code = "h7" if hero == "Dragon Duke" else "h6"
+    assert parse_army(code).heroes[0].hero.name == hero
+    im = open_png(render([battle(code)], icons={hero: tall_avatar()})).convert("RGB")
+    x0, y0, x1, y1 = _hero_tile_box(code)
+    cy = (y0 + y1) // 2
+    # The art reaches both sides of the box, as the square portraits (King, Queen, ...) do...
+    for x in (x0 + 4, x1 - 5):
+        r, g, b = im.getpixel((x, cy))
+        assert b > 170 and r < 90, (x, (r, g, b))
+    # ...cropped from the top of the art, so the crown isn't cut off.
+    r, g, b = im.getpixel(((x0 + x1) // 2, y0 + 5))
+    assert r > 200 and g > 170 and b < 110, (r, g, b)
+
+
+def test_tall_icons_other_than_heroes_still_fit_whole():
+    """Troops, spells and gear keep their whole icon: only hero portraits are cropped."""
+    b = [battle("u3x999-2x0", opponent="Test")]  # the army _tile_box lays out
+    im = open_png(render(b, icons={"Barbarian": tall_avatar()})).convert("RGB")
+    left, top, right, bottom = _tile_box(0, 1)  # inset 4 px: inside the tile's border
+    r, g, b_ = im.getpixel((left, (top + bottom) // 2))
+    assert not (b_ > 170 and r < 90)  # tile background beside the narrower icon
+    r, g, b_ = im.getpixel(((left + right) // 2, (top + bottom) // 2))
+    assert b_ > 170 and r < 90  # the icon itself, in the middle

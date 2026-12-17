@@ -1,7 +1,7 @@
 """The player's country flag at the top left of the battle-log cards, as the game shows it."""
 
 import io
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
@@ -130,6 +130,22 @@ async def test_the_day_card_gets_the_flag_of_the_players_country(db, monkeypatch
     assert embed is None and file.filename == "legend-day.png"
     assert spy["fetched"] == ["US"] and spy["day"]["flag"] == flag_png()
     assert spy["day"]["rank"] is None  # the bar's rank stays global; 57 is the country rank
+
+
+@pytest.mark.parametrize("day", [DAY, "2026-11-05"])  # today, and two days back
+async def test_the_flag_stays_after_the_player_leaves_their_countrys_top_200(db, monkeypatch, spy, day):
+    """The API reveals a country only through its top 200; once seen, the flag stays, on every
+    day's card."""
+    await _setup(db, monkeypatch)
+    await ranks.store_country_rankings(
+        db, US, [{"tag": TAG, "rank": 199, "trophies": 5100}], NOW - timedelta(days=9)
+    )
+    await ranks.store_country_rankings(db, US, [{"tag": "#2YJCU9PCV", "rank": 1, "trophies": 6100}], NOW)
+    assert await ranks.country_rank(db, TAG, NOW) is None  # out of the top 200 now
+    embed, file = await cog._day_reply(NS(db=db), TAG, day, None)
+    assert embed is None and file.filename == "legend-day.png"
+    assert spy["fetched"] == ["US"] and spy["day"]["flag"] == flag_png()
+    assert spy["day"]["today"] is (day == DAY)
 
 
 async def test_no_country_rank_means_no_flag(db, monkeypatch, spy):

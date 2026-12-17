@@ -110,11 +110,20 @@ class CountryRank:
     country_name: str
 
 
+@dataclass(frozen=True)
+class Country:
+    """A player's country, as last seen in a country's top 200 (kept after they drop out)."""
+
+    country_code: str  # ISO 3166-1 alpha-2, e.g. "US"
+    country_name: str
+
+
 async def store_country_rankings(
     db: Database, location: Mapping[str, Any], items: Iterable[Mapping[str, Any]], now: datetime
 ) -> int:
-    """Replace one country's top 200 (``/locations/{id}/rankings/players``). ``location`` is its
-    entry from ``/locations`` (id, name, countryCode). Returns how many players were stored."""
+    """Replace one country's top 200 (``/locations/{id}/rankings/players``), and remember each
+    player's country (player_country) for when they drop out of it. ``location`` is its entry from
+    ``/locations`` (id, name, countryCode). Returns how many players were stored."""
     code, name, loc_id = location.get("countryCode"), location.get("name"), location.get("id")
     if not code or not name or not isinstance(loc_id, int):
         return 0
@@ -145,6 +154,13 @@ async def store_country_rankings(
             "league = excluded.league",
             rows,
         )
+        await db.executemany(
+            "INSERT INTO player_countries (player_tag, country_code, country_name, seen_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT (player_tag) DO UPDATE SET "
+            "country_code = excluded.country_code, country_name = excluded.country_name, "
+            "seen_at = excluded.seen_at",
+            [(r[0], code, name, r[6]) for r in rows],
+        )
     return len(rows)
 
 
@@ -159,6 +175,15 @@ async def country_rank(db: Database, tag: str, now: datetime | None = None) -> C
     if now is not None and now - datetime.fromisoformat(row["fetched_at"]) > MAX_COUNTRY_RANK_AGE:
         return None
     return CountryRank(row["rank"], row["country_code"], row["country_name"])
+
+
+async def player_country(db: Database, tag: str) -> Country | None:
+    """The player's country, if they've ever been seen in a country's top 200 (the only way the
+    API tells), however long ago: the latest one seen, if they've changed it."""
+    row = await db.fetchone(
+        "SELECT country_code, country_name FROM player_countries WHERE player_tag = ?", (tag,)
+    )
+    return Country(row["country_code"], row["country_name"]) if row else None
 
 
 # ------------------------------------------------------------------ season finishes

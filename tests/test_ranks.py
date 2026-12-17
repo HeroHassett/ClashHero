@@ -175,3 +175,37 @@ async def test_end_of_day_ranks_over_a_season(db):
     await ranks.store_full_ranking(db, "2026-12-01", [("#A", 1, 6000)])  # outside the range
     assert await ranks.eod_ranks(db, "#A", "2026-11-02", "2026-11-29") == {"2026-11-03": 3, "2026-11-05": 4}
     assert await ranks.eod_ranks(db, "#Z", "2026-11-02", "2026-11-29") == {}
+
+
+JP = {"id": 32000122, "name": "Japan", "countryCode": "JP"}
+
+
+async def test_countries_are_remembered_after_players_drop_out(db):
+    """The API reveals a player's country only through its top 200: once seen, it's kept (for
+    the flag), while the rank goes with the ranking."""
+    await ranks.store_country_rankings(db, US, items(("#A", 57), ("#B", 3)), NOW)
+    later = NOW + timedelta(days=30)
+    await ranks.store_country_rankings(db, US, items(("#A", 50)), later)  # #B dropped out
+    assert await ranks.country_rank(db, "#B") is None
+    assert await ranks.player_country(db, "#B") == ranks.Country("US", "United States")
+    assert await ranks.player_country(db, "#A") == ranks.Country("US", "United States")
+    # Seen in another country's top 200 (changed in-game): the latest one counts.
+    await ranks.store_country_rankings(db, JP, items(("#B", 9)), later + timedelta(hours=3))
+    assert await ranks.player_country(db, "#B") == ranks.Country("JP", "Japan")
+    assert await ranks.player_country(db, "#Z") is None  # never in a top 200
+
+
+async def test_countries_already_ranked_are_remembered_once(db):
+    """Rankings stored before countries were remembered seed them, once."""
+    from clashhero.db.database import ONE_TIME_FIXES
+
+    await db.execute(
+        "INSERT INTO player_country_ranks (player_tag, location_id, country_code, country_name, rank, "
+        "trophies, fetched_at) VALUES ('#OLD', 32000122, 'JP', 'Japan', 4, 5600, ?)",
+        (NOW.isoformat(),),
+    )
+    assert await ranks.player_country(db, "#OLD") is None
+    start = next(i for i, sql in enumerate(ONE_TIME_FIXES) if "player_countries" in sql)
+    await db.execute(f"PRAGMA user_version = {start}")
+    await db._run_one_time_fixes()
+    assert await ranks.player_country(db, "#OLD") == ranks.Country("JP", "Japan")
