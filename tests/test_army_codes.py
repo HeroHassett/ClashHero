@@ -47,6 +47,22 @@ def test_newer_equipment_and_super_troops():
     assert "Troop Launcher" in d.names() and "Dragon Duke" in d.names()
 
 
+def test_blizzard_axe():
+    # Real TH19 attacks (Dec 10 2026, the day the Craft Event brought the Barbarian King's
+    # Legendary Blizzard Axe): equipment 63, only ever on the King, in either slot.
+    first = parse_army(
+        "h0p9e32_63-1p11e16_48-2p8e4_19-7p4e59_56i1x135-1x57-2x109d1x53-2x120"
+        "u2x58-1x203-1x12-3x5-3x28-2x6-4x204-3x1-1x82-1x23-1x10s1x9-3x2-3x35-1x5"
+    )
+    king = first.heroes[0]
+    assert king.hero.name == "Barbarian King" and king.equipment[1].name == "Blizzard Axe"
+    assert not first.unknown()
+    second = parse_army(
+        "h0p8e63_8-1p16e48_16-2p7e19_4-7p4e59_60i4x58d2x98u8x7-5x80-1x135-1x97-1x28-2x109s2x98-3x2-1x5"
+    )
+    assert second.heroes[0].equipment[0].name == "Blizzard Axe"
+
+
 def test_ruin_witch():
     from clashhero.services.army import housing_space
 
