@@ -54,6 +54,9 @@ NEWER_IDS: dict[tuple[str, int], str] = {
     ("equipment", 59): "Electro Fangs",
     ("equipment", 60): "Revenge Deck",
     ("equipment", 61): "Portal Pendant",
+    # The Barbarian King's Legendary equipment from the Craft Event (Dec 10 2026): first seen in
+    # attack codes that morning, only ever on the King, and in thousands of attacks within a week.
+    ("equipment", 63): "Blizzard Axe",
     # The API lists spells in ID order and puts these two after the Totem Spell (120), Angry
     # first. In TH19 attack codes (Dec 2026) the only spell IDs past 120 were 123 and 153, and
     # the one player with 153 in their own army has the Heroic Spell.
