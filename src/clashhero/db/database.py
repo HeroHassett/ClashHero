@@ -44,6 +44,10 @@ ONE_TIME_FIXES = (
     "defender_pos = COALESCE((SELECT m.map_position FROM war_members m WHERE m.war_id = "
     "war_attacks.war_id AND m.player_tag = war_attacks.defender_tag), defender_pos)",
     "DROP TABLE war_rank_fix",
+    # Countries are remembered once seen in a country's top 200 (player_countries): start from the
+    # rankings already stored.
+    "INSERT OR IGNORE INTO player_countries (player_tag, country_code, country_name, seen_at) "
+    "SELECT player_tag, country_code, country_name, fetched_at FROM player_country_ranks",
 )
 
 

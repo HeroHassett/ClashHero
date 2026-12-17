@@ -238,3 +238,18 @@ async def test_long_history_stays_within_discord_limits(db):
     assert len(embeds) <= 10 and sum(len(e) for e in embeds) <= 6000
     assert all(len(e.description) <= 4096 for e in embeds)
     assert embeds[-1].description.endswith("(too long for one Discord message)")  # says what's left out
+
+
+async def test_profile_keeps_the_country_of_a_player_out_of_its_top_200(db):
+    """/player shows the country (flag and name) once seen in its top 200, even after they drop out."""
+    from datetime import UTC, datetime, timedelta
+
+    from clashhero.repos import ranks
+
+    us = {"id": 32000249, "name": "United States", "countryCode": "US"}
+    then = datetime.now(UTC) - timedelta(days=9)
+    await ranks.store_country_rankings(db, us, [{"tag": TAGS[0], "rank": 150, "trophies": 5100}], then)
+    await ranks.store_country_rankings(db, us, [{"tag": TAGS[1], "rank": 1, "trophies": 6100}], then)
+    players = {t: card_player(t) for t in TAGS}
+    embeds, _ = await render_player_page(client(db, players), None, TAGS[0], "profile")
+    assert embeds[0].description.splitlines()[1].endswith("🇺🇸 United States")

@@ -338,16 +338,30 @@ def _movement(draw: ImageDraw.ImageDraw, cx: float, cy: float, movement: str) ->
         )
 
 
-def _contained_image(data: bytes | None, size: int) -> Image.Image | None:
+def _contained_image(data: bytes | None, size: int, fill: bool = False) -> Image.Image | None:
+    """The image scaled to fit a ``size`` square whole, or None if there's none or it's unreadable.
+    ``fill``: crop it to a square first, so it covers the whole square (hero portraits): a tall one
+    (the Minion Prince's and Dragon Duke's avatars) keeps its top, from where the art starts, so
+    the crown stays whole as in the square portraits; a wide one keeps its middle."""
     if not data:
         return None
     try:
         with Image.open(io.BytesIO(data)) as im:
             if im.width * im.height > 2048 * 2048:
                 return None
-            return ImageOps.contain(im.convert("RGBA"), (size, size), Image.Resampling.LANCZOS)
+            rgba = im.convert("RGBA")
     except Exception:  # any undecodable image just means "no badge"
         return None
+    if fill and rgba.width != rgba.height:
+        w, h = rgba.size
+        if h > w:
+            art = rgba.getchannel("A").getbbox()
+            top = min(art[1] if art else 0, h - w)
+            rgba = rgba.crop((0, top, w, top + w))
+        else:
+            left = (w - h) // 2
+            rgba = rgba.crop((left, 0, left + h, h))
+    return ImageOps.contain(rgba, (size, size), Image.Resampling.LANCZOS)
 
 
 def _placeholder_badge(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], name: str) -> None:
@@ -888,16 +902,17 @@ def render_legend_armies(
 
 
 class _IconImages:
-    """Decoded icons for one render, by (name, size)."""
+    """Decoded icons for one render, by (name, size, fill)."""
 
     def __init__(self, icons: Mapping[str, bytes]) -> None:
         self.icons = icons
-        self._cache: dict[tuple[str, int], Image.Image | None] = {}
+        self._cache: dict[tuple[str, int, bool], Image.Image | None] = {}
 
-    def get(self, name: str, size: int) -> Image.Image | None:
-        key = (name, size)
+    def get(self, name: str, size: int, fill: bool = False) -> Image.Image | None:
+        """``fill``: cropped to cover the whole square (see _contained_image)."""
+        key = (name, size, fill)
         if key not in self._cache:
-            self._cache[key] = _contained_image(self.icons.get(name), size)
+            self._cache[key] = _contained_image(self.icons.get(name), size, fill)
         return self._cache[key]
 
 
@@ -1207,7 +1222,8 @@ def _draw_tile(
     canvas: Image.Image, draw: ImageDraw.ImageDraw, x: int, y: int, tile: _Tile, images: _IconImages
 ) -> None:
     """A unit tile at (x, y) (drawing scale): its icon, else a tinted tile with its initials
-    ("?" for a unit the bot doesn't know), plus the ×count badge for troops and spells."""
+    ("?" for a unit the bot doesn't know), plus the ×count badge for troops and spells. A hero's
+    portrait covers the whole tile, even a tall one."""
     unit = tile.unit
     s = _px(tile.size)
     radius = _px(10 if tile.size >= TILE else 8)
@@ -1216,7 +1232,7 @@ def _draw_tile(
     _panel(canvas, (x, y, x + s, y + s), radius, _tile_fill(s, tint), border, _px(1))
     b = _px(1)
     inner = s - 2 * b
-    icon = images.get(unit.name, inner) if unit.name else None
+    icon = images.get(unit.name, inner, fill=unit.kind == "hero") if unit.name else None
     if icon is not None:
         layer = Image.new("RGBA", (inner, inner), (0, 0, 0, 0))
         layer.alpha_composite(icon, ((inner - icon.width) // 2, (inner - icon.height) // 2))

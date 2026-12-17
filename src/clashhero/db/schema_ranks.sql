@@ -32,6 +32,15 @@ CREATE TABLE IF NOT EXISTS player_country_ranks (
 );
 CREATE INDEX IF NOT EXISTS idx_country_ranks_location ON player_country_ranks (location_id);
 
+-- Each player's country, as last seen in a country's top 200 (the only way the API tells it),
+-- kept after they drop out of it: for their flag on the cards and /player.
+CREATE TABLE IF NOT EXISTS player_countries (
+    player_tag   TEXT PRIMARY KEY,
+    country_code TEXT NOT NULL,
+    country_name TEXT NOT NULL,
+    seen_at      TEXT NOT NULL
+);
+
 -- Final global rankings of finished Legend I seasons (GET /leagues/{legend}/seasons/{id}): every
 -- ranked player's finishing rank and trophies. Fetched once per season, after it ends.
 CREATE TABLE IF NOT EXISTS season_finishes (

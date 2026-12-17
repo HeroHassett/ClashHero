@@ -652,7 +652,7 @@ def profile_text(
 
     ``p`` is a coc.py Player; the rest comes from the database (linked Discord user, last seen,
     ``season``: donations given/received tracked this season, earlier names, ``country``: a
-    ``repos.ranks.CountryRank`` when the player is in their country's top 200; ``best_finish``:
+    ``repos.ranks.Country`` once the player has been seen in their country's top 200; ``best_finish``:
     a ``repos.ranks.Finish``, the best season-end global rank in Legend I)."""
     # _log_embeds imports this module, so its helpers are imported where they're used.
     from clashhero.cogs._log_embeds import arrow

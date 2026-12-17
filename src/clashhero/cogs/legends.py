@@ -421,10 +421,10 @@ def _week_trophies(week: Window, days: Sequence[repo.WeekDay], player) -> int | 
 
 
 async def _country_flag(bot, tag: str) -> bytes | None:
-    """The flag of the player's country (when they're in its top 200, the only way the API tells
-    us their country), or None. Never raises: the image is drawn without it."""
+    """The flag of the player's country (once seen in its top 200, the only way the API tells us
+    their country; kept after they drop out), or None. Never raises: the image is drawn without it."""
     try:
-        country = await ranks.country_rank(bot.db, tag, now=_now())
+        country = await ranks.player_country(bot.db, tag)
         return await country_flags.fetch_flag(country.country_code) if country else None
     except Exception:
         log.debug("Couldn't get the country flag of %s", tag, exc_info=True)

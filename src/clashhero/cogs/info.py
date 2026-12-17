@@ -532,7 +532,7 @@ async def render_player_page(
             last_seen=row["last_seen"] if row else None,
             season=tracked,
             names=names,
-            country=await ranks.country_rank(db, p.tag, now=datetime.now(UTC)),
+            country=await ranks.player_country(db, p.tag),
             best_finish=await ranks.best_finish(db, p.tag),
         )
         embed = await make_embed(client, guild_id, title=title, url=url, description=description)
