@@ -383,7 +383,7 @@ def test_standings_description_names_our_place(monkeypatch):
     table_text += "\n```"
     assert under.split("\n") == ["▲ top 2 promoted · ▼ bottom 2 demoted", "🏅 Up to **269** medals for 2nd"]
     assert head == "**Crystal League I** · Round **3**/7"
-    assert ours == "▲ **Us\\_** · **2nd** of 2 · ★ **45** stars"
+    assert ours == "▲ **Us\\_** · **2nd** of 2 · ▲ promotion spot · ★ **45** stars"
     assert code_lines(table_text) == [
         "#  ★   DEST  W-L-T  CLAN",
         "1  60    0%  3-0-0  Top",
@@ -443,6 +443,21 @@ def test_cwl_place_line_marks_promotion_and_demotion_spots():
     for league in (None, "Mystery League"):
         line = cwl_place_line(rows, "#1", league=league)
         assert "spot" not in line and "**1st** of 8" in line
+
+
+def test_place_lines_separate_the_zone_with_a_dot():
+    rows = eight_clans()
+    up = cwl_place_line(rows, "#2", league="Crystal League I")
+    assert "**2nd** of 8 · " in up and "promotion spot" in up
+    down = cwl_place_line(rows, "#7", league="Crystal League I")
+    assert "**7th** of 8 · " in down and "demotion spot" in down
+    text = standings_description(rows, "#2", round_no=3, rounds=7, league="Crystal League I")
+    assert "**2nd** of 8 · " in text.split("\n")[1] and "promotion spot" in text.split("\n")[1]
+    text = standings_description(rows, "#7", round_no=3, rounds=7, league="Crystal League I")
+    assert "demotion spot" in text.split("\n")[1]
+    mid = standings_description(rows, "#4", round_no=3, rounds=7, league="Crystal League I")
+    assert "spot" not in mid.split("\n")[1]
+    assert "spot" not in standings_description(rows, "#2", round_no=3, rounds=7).split("\n")[1]
 
 
 def test_ordinal():

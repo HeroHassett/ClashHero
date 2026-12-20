@@ -416,8 +416,45 @@ async def record_league(db, league="Gold League I"):
     await record_season_league(db, "#C", cwl_season_id(), league)
 
 
+async def store_regular_war(db, state="inWar", war_type="random"):
+    await db.execute(
+        "INSERT INTO wars (clan_tag, preparation_start, war_type, state) VALUES ('#C', 'p', ?, ?)",
+        (war_type, state),
+    )
+
+
+async def test_round_one_preparation_fires_with_no_league_and_no_base_layouts(setup):
+    """In round 1's preparation coc.py's current-war lookup answers nothing, so no league was
+    recorded yet: the clan is polled (no regular war) and the group records the season's league."""
+    bot, coc, col = setup
+    await set_war_league(bot.db, "Crystal League I")
+    coc.war = None
+    coc.league_group = group_obj([["#W1"]], state="preparation")
+    coc.league_group.season = "2026-12-03"
+    coc.prep_war = prep_war_obj()
+    await col._poll_wars()
+    [event] = prepared(bot)
+    assert event.round_no == 1
+    assert await season_league(bot.db, "#C", "2026-12") == "Crystal League I"
+
+
+async def test_clan_in_a_regular_war_is_not_looked_up_by_the_preparation_path(setup):
+    bot, coc, col = setup
+    await store_regular_war(bot.db)
+    calls = []
+
+    async def get_league_group(tag):
+        calls.append(tag)
+
+    coc.get_league_group = get_league_group
+    coc.prep_war = prep_war_obj()
+    await col._poll_cwl_preparation("#C")
+    assert calls == [] and prepared(bot) == []
+
+
 async def test_clan_with_neither_league_nor_base_layouts_is_not_looked_up(setup):
     bot, coc, col = setup
+    await store_regular_war(bot.db, "preparation", "friendly")
     calls = []
 
     async def get_league_group(tag):

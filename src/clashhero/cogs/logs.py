@@ -741,22 +741,28 @@ class Logs(BaseCog):
             removed = [E.LineupPlayer(n, t, th) for t, n, th in previous if t not in now]
         name, badge = await self._clan_name(e.clan_tag), await self._badge(e.clan_tag)
         at = datetime.now(UTC)
-        if await self.db.clan_log_targets(e.clan_tag, "war_state") and await mark_round_post(
-            self.db, e.clan_tag, e.season, e.round_no, "prep"
-        ):
-            embed = E.cwl_prep_embed(
-                e, clan_name=name, clan_badge_url=badge, added=added, removed=removed, at=at
-            )
-            await send_clan_log(self.bot, e.clan_tag, "war_state", embed)
-        if (
-            (added or removed)
-            and await self.db.clan_log_targets(e.clan_tag, "cwl_lineup_change")
-            and await mark_round_post(self.db, e.clan_tag, e.season, e.round_no, "lineup")
-        ):
-            embed = E.cwl_lineup_embed(
-                e.round_no, added, removed, clan_name=name, clan_tag=e.clan_tag, badge_url=badge, at=at
-            )
-            await send_clan_log(self.bot, e.clan_tag, "cwl_lineup_change", embed)
+        try:
+            if await self.db.clan_log_targets(e.clan_tag, "war_state") and await mark_round_post(
+                self.db, e.clan_tag, e.season, e.round_no, "prep"
+            ):
+                embed = E.cwl_prep_embed(
+                    e, clan_name=name, clan_badge_url=badge, added=added, removed=removed, at=at
+                )
+                await send_clan_log(self.bot, e.clan_tag, "war_state", embed)
+        except Exception:
+            log.exception("Couldn't post the CWL preparation of %s round %s", e.clan_tag, e.round_no)
+        try:
+            if (
+                (added or removed)
+                and await self.db.clan_log_targets(e.clan_tag, "cwl_lineup_change")
+                and await mark_round_post(self.db, e.clan_tag, e.season, e.round_no, "lineup")
+            ):
+                embed = E.cwl_lineup_embed(
+                    e.round_no, added, removed, clan_name=name, clan_tag=e.clan_tag, badge_url=badge, at=at
+                )
+                await send_clan_log(self.bot, e.clan_tag, "cwl_lineup_change", embed)
+        except Exception:
+            log.exception("Couldn't post the CWL lineup of %s round %s", e.clan_tag, e.round_no)
 
     @commands.Cog.listener()
     async def on_clash_war_state(self, e: ev.WarStateChanged) -> None:
