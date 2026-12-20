@@ -27,6 +27,7 @@ from clashhero.repos.war import (
     DefenseSummary,
     PlayerWarHistory,
     Standing,
+    attacks_per,
     remaining_attacks,
     th_spread,
     war_ranks,
@@ -61,6 +62,12 @@ TYPE_NAMES = {c.value: c.name for c in WAR_TYPE_CHOICES}
 # What /stats and /war history count when no war type is picked.
 DEFAULT_TYPE_LABEL = "Regular wars and CWL"
 DEFAULT_TYPE_HELP = "Which wars to count (default: regular wars and CWL)"
+
+
+def type_label(choice: app_commands.Choice[str] | None) -> str:
+    """What a stats command counts: the picked war type's name, else its default."""
+    return choice.name if choice else DEFAULT_TYPE_LABEL
+
 
 RESULT_WORDS = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}
 LIVE_WORDS = {"win": "Winning", "lose": "Losing", "tie": "Tied"}  # on battle day
@@ -748,7 +755,7 @@ def stored_remaining_embed(
     else:
         when = f"ended {ts(war.get('end_time'))}"
     head = [f"{war_label(war)} vs **{escape(war.get('opponent_name'))}** · {when}"]
-    per = war.get("attacks_per_member") or (1 if war.get("war_type") == "cwl" else 2)
+    per = attacks_per(war)
     if state != "preparation":
         head.append(attacks_used_line(stars, (war.get("team_size") or 0) * per))
     if state == "warEnded" and not war.get("all_seen"):
@@ -1064,10 +1071,10 @@ def stats_footer(
     war_type: str | None, period: str, wars: int, town_hall: int | None = None, players: int = 0
 ) -> str:
     """``Regular wars · TH16 · last 30 days · 12 wars`` (``· top 40 of 57 players`` when the
-    table can't show them all)."""
+    table can't show them all); no ``war_type``: the stats commands' default, regular wars and CWL."""
     top = f"top {TOP_PLAYERS} of {players} players" if players > TOP_PLAYERS else None
     parts = (
-        war_type or "All wars",
+        war_type or DEFAULT_TYPE_LABEL,
         f"TH{town_hall}" if town_hall else None,
         period,
         plural(wars, "war"),

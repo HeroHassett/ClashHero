@@ -267,7 +267,7 @@ SUMMARY_TEMPLATE = (
 
 def type_footer(war_type: str, footer: str) -> str:
     """``Regular wars · Season …``: a war page's footer says which wars it counts."""
-    return f"{TYPE_NAMES.get(war_type, 'Regular wars')} · {footer}"
+    return f"{TYPE_NAMES.get(war_type, TYPE_NAMES['random'])} · {footer}"
 
 
 def _window(season: str | None) -> Window:

@@ -256,3 +256,9 @@ async def test_render_reads_database_rows(db):
     assert "Alice" in seen.description and seen.author.name == "Main"
     clan = await live.render("clan_embed", "#C", {"description": "Hi"})
     assert clan.fields[-1].value == "TH16×1 TH15×1" and clan.thumbnail.url == "https://badge/c.png"
+
+
+def test_war_board_without_an_attack_count_uses_the_game_rule():
+    regular = {**WAR, "war_type": "random", "cwl_round": None, "attacks_per_member": None}
+    e = L.war_embed(regular, "Clan", MEMBERS, ATTACKS, NAMES)
+    assert "**1**/4 attacks" in e.fields[0].value  # 2 members x 2 attacks

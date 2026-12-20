@@ -267,3 +267,19 @@ async def test_todo_command(db, monkeypatch):
     assert summary == "**1** of 2 accounts with something left to do."
     assert alice.startswith("TH16 **[Alice](") and "war attacks left in **Main**" in alice
     assert eve.startswith("TH10 **[Eve](") and eve.endswith("· ✅ All done")
+
+
+async def test_a_war_without_its_attack_count_uses_the_game_rule(db):
+    for kind, prep in (("random", "2026-11-06T00:00:00+00:00"), ("cwl", "2026-11-06T01:00:00+00:00")):
+        war_id = await db.execute(
+            "INSERT INTO wars (clan_tag, war_type, state, preparation_start, end_time) "
+            "VALUES ('#C', ?, 'inWar', ?, ?)",
+            (kind, prep, WAR_END),
+        )
+        await db.execute(
+            "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+            "VALUES (?, '#B', 'Bob', 16, 1, 0)",
+            (war_id,),
+        )
+    items = (await T.war_items(db, ["#B"], NOW))["#B"]
+    assert sorted((i.kind, i.total) for i in items) == [("cwl", 1), ("war", 2)]

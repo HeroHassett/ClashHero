@@ -245,3 +245,17 @@ def test_reminder_block():
     assert filtered.splitlines()[0].startswith("`#3` 🏰 **Capital Raid Weekend**")
     assert filtered.splitlines()[1] == "<#55>"
     assert filtered.splitlines()[-1] == "> Only: TH14+"
+
+
+async def test_war_pending_without_an_attack_count_uses_the_game_rule(db):
+    war_id = await db.execute(
+        "INSERT INTO wars (clan_tag, war_type, state, preparation_start, end_time) "
+        "VALUES ('#C', 'random', 'inWar', '2026-11-06', '2026-11-08T00:00:00+00:00')"
+    )
+    await db.execute(
+        "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+        "VALUES (?, '#B', 'Bob', 16, 1, 0)",
+        (war_id,),
+    )
+    war = await R.active_war(db, "#C", cwl=False)
+    assert [(p.player_tag, p.detail) for p in await R.war_pending(db, war)] == [("#B", "0/2")]

@@ -17,7 +17,6 @@ from clashhero.cogs import _war_views as war_views
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._war_embeds import (
     DEFAULT_TYPE_HELP,
-    DEFAULT_TYPE_LABEL,
     PERIOD_CHOICES,
     TOP_PLAYERS,
     WAR_TYPE_CHOICES,
@@ -41,6 +40,7 @@ from clashhero.cogs._war_embeds import (
     state_value,
     stats_footer,
     stored_remaining_embed,
+    type_label,
     war_choice_name,
     war_log_embed,
     war_overview_embed,
@@ -311,7 +311,7 @@ class War(BaseCog):
             for i, m in enumerate(lineup, 1)
         ]
         made = [a for a in await war_repo.war_attacks(self.db, war_id) if not a["is_opponent"]]
-        per = w.get("attacks_per_member") or (1 if w.get("war_type") == "cwl" else 2)
+        per = war_repo.attacks_per(w)
         left = war_repo.remaining_attacks(members, [{"attacker_tag": a["attacker_tag"]} for a in made], per)
         title = "Missed attacks" if w["state"] == "warEnded" else "Remaining attacks"
         e = await make_embed(self.bot, guild_id, title=title)
@@ -459,9 +459,7 @@ class War(BaseCog):
         )
         color = await guild_color(self.bot, interaction.guild_id)
         tag = tags[0] if len(tags) == 1 else None
-        e = history_embed(
-            name, label, h, color, tag=tag, kind_label=war_type.name if war_type else DEFAULT_TYPE_LABEL
-        )
+        e = history_embed(name, label, h, color, tag=tag, kind_label=type_label(war_type))
         await interaction.response.send_message(embed=with_notice(e, maintenance_notice(self.bot)))
 
     # ------------------------------------------------------------------ /caller
@@ -607,11 +605,7 @@ class War(BaseCog):
                 else "No war attacks recorded for these filters."
             ),
         )
-        e.set_footer(
-            text=stats_footer(
-                war_type.name if war_type else DEFAULT_TYPE_LABEL, label, wars, town_hall, len(rows)
-            )
-        )
+        e.set_footer(text=stats_footer(type_label(war_type), label, wars, town_hall, len(rows)))
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 
     @stats.command(name="defense", description="War defense hold rates per player")
@@ -649,11 +643,7 @@ class War(BaseCog):
                 else "No war defenses recorded for these filters."
             ),
         )
-        e.set_footer(
-            text=stats_footer(
-                war_type.name if war_type else DEFAULT_TYPE_LABEL, label, wars, town_hall, len(rows)
-            )
-        )
+        e.set_footer(text=stats_footer(type_label(war_type), label, wars, town_hall, len(rows)))
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 
 

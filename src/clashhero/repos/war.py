@@ -118,6 +118,14 @@ def attacks_per(war: Mapping[str, Any]) -> int:
     return war.get("attacks_per_member") or (1 if war.get("war_type") == "cwl" else 2)
 
 
+# attacks_per() in SQL, for queries that call the wars table "w".
+ATTACKS_PER_SQL = "COALESCE(w.attacks_per_member, CASE w.war_type WHEN 'cwl' THEN 1 ELSE 2 END)"
+
+
+def _triples(attacks: Iterable[Mapping[str, Any]]) -> int:
+    return sum(a["stars"] == 3 for a in attacks)
+
+
 def summarize_war(
     war: Mapping[str, Any], members: Sequence[Mapping[str, Any]], attacks: Sequence[Mapping[str, Any]]
 ) -> WarSummary:
@@ -158,7 +166,7 @@ def summarize_war(
                     stars=sum(h["stars"] for h in hits),
                     new_stars=sum(h["new_stars"] or 0 for h in hits),
                     destruction=sum(h["destruction"] for h in hits),
-                    triples=sum(h["stars"] == 3 for h in hits),
+                    triples=_triples(hits),
                 )
             )
         rows.sort(key=lambda t: (-t.new_stars, -t.stars, -t.destruction, t.map_position or 99, t.name))
@@ -170,8 +178,8 @@ def summarize_war(
         missed=max(possible - used, 0),
         opp_used=max(len(opp), opp_attacks),
         opp_possible=opp_possible,
-        triples=sum(a["stars"] == 3 for a in mine) if complete else None,
-        opp_triples=sum(a["stars"] == 3 for a in opp) if opp_complete else None,
+        triples=_triples(mine) if complete else None,
+        opp_triples=_triples(opp) if opp_complete else None,
         top=top,
     )
 
@@ -496,11 +504,11 @@ async def missed_attacks(db: Database, war_id: int) -> list[dict]:
     """Our members with unused attacks in a war: dicts with player_tag, name, used, allowed. None
     when the bot didn't see all of the war's attacks."""
     war = await db.fetchone(
-        f"SELECT attacks_per_member FROM wars w WHERE w.id = ? AND {ALL_ATTACKS_SEEN}", (war_id,)
+        f"SELECT attacks_per_member, war_type FROM wars w WHERE w.id = ? AND {ALL_ATTACKS_SEEN}", (war_id,)
     )
     if war is None:
         return []
-    allowed = war["attacks_per_member"] or 2
+    allowed = attacks_per(dict(war))
     rows = await db.fetchall(
         "SELECT m.player_tag, m.name, m.map_position, m.town_hall, "
         "(SELECT COUNT(*) FROM war_attacks a WHERE a.war_id = m.war_id "
@@ -565,7 +573,7 @@ async def _missed_counts(
 ) -> dict[str, int]:
     """player_tag -> missed attacks across ended wars."""
     sql = (
-        "SELECT m.player_tag, w.attacks_per_member AS allowed, "
+        f"SELECT m.player_tag, {ATTACKS_PER_SQL} AS allowed, "
         "(SELECT COUNT(*) FROM war_attacks a WHERE a.war_id = w.id "
         " AND a.attacker_tag = m.player_tag) AS used "
         "FROM war_members m JOIN wars w ON w.id = m.war_id "
@@ -589,7 +597,7 @@ async def _missed_counts(
     params += extra
     out: dict[str, int] = defaultdict(int)
     for r in await db.fetchall(sql, params):
-        out[r["player_tag"]] += max(0, (r["allowed"] or 2) - r["used"])
+        out[r["player_tag"]] += max(0, r["allowed"] - r["used"])
     return dict(out)
 
 

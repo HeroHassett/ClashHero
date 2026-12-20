@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from clashhero.db.database import Database, Row
+from clashhero.repos.war import attacks_per
 from clashhero.utils.ranked import daily_attack_cap, is_tracked_ranked, weekly_attack_cap
 from clashhero.utils.seasons import clan_games, legend_day_bounds, legend_day_id, ranked_week
 
@@ -128,7 +129,7 @@ async def war_items(db: Database, tags: Sequence[str], now: datetime) -> dict[st
         if (r["player_tag"], cwl) in seen:
             continue  # keep the latest war of each kind
         seen.add((r["player_tag"], cwl))
-        item = TodoItem("cwl" if cwl else "war", r["clan_name"], r["used"], r["attacks_per_member"] or 1, end)
+        item = TodoItem("cwl" if cwl else "war", r["clan_name"], r["used"], attacks_per(dict(r)), end)
         if item.pending:
             out.setdefault(r["player_tag"], []).append(item)
     return out
