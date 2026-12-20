@@ -268,6 +268,11 @@ class CWLRoundPrepared(ClashEvent):
     war_tag: str
     locks_at: datetime
     lineup: tuple[tuple[str, str, int], ...]
+    opponent_tag: str | None = None
+    opponent_name: str | None = None
+    opponent_badge_url: str | None = None
+    opponent_lineup: tuple[tuple[str, str, int], ...] = ()
+    team_size: int | None = None
 
 
 @dataclass(frozen=True)

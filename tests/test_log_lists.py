@@ -59,8 +59,8 @@ def test_missed_attacks_without_a_map_position(icons):
 def test_cwl_lineup_lists_everyone(icons):
     added = [E.LineupPlayer(name(i), tag(i), 17) for i in range(50)]
     removed = [E.LineupPlayer(name(i), tag(i), 16) for i in range(50)]
-    e = E.cwl_lineup_embed("2026-11", added, removed)
-    assert within_limits(e) and e.title == "CWL lineup changed · November 2026"
+    e = E.cwl_lineup_embed(2, added, removed)
+    assert within_limits(e) and e.title == "CWL round 2 lineup"
     text = listed(e)
     assert text.count(f"<:th17:{ID}>") == 50 and text.count(f"<:th16:{ID}>") == 50 and "more" not in text
 

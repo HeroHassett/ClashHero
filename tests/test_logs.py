@@ -168,13 +168,14 @@ def test_war_ends_are_news_for_six_hours_if_the_result_is_known():
 
 def test_lineup_post():
     e = E.cwl_lineup_embed(
-        "2026-11",
+        2,
         [E.LineupPlayer("Alice", "#A", 16)],
         [E.LineupPlayer("Bob", "#B")],
         clan_name="Aurora",
         clan_tag="#C",
         badge_url="https://badge",
     )
+    assert e.title == "CWL round 2 lineup"
     assert e.author.name == "Aurora" and e.author.icon_url == "https://badge"
     assert [(f.name, f.value) for f in e.fields] == [
         ("▲ Added", f"TH16 [Alice]({player_link('#A')})"),
@@ -214,7 +215,7 @@ def test_embed_builders_smoke():
         E.war_state_embed(WAR, "preparation"),
         E.war_state_embed(WAR, "inWar"),
         E.war_state_embed(WAR, "warEnded"),
-        E.cwl_lineup_embed("2026-11", [E.LineupPlayer("Alice", "#A", 16)], []),
+        E.cwl_lineup_embed(2, [E.LineupPlayer("Alice", "#A", 16)], []),
         E.capital_contribution_embed("Alice", "#A", 5000),
         E.raid_attack_embed("Alice", 2, 4000, 4, 6),
         E.raid_summary_embed(
@@ -1164,3 +1165,122 @@ def test_check_can_post_refuses_a_channel_the_bot_cant_post_in():
     logs_mod.check_can_post(Channel(discord.Permissions.none()), None)  # no member info: allowed
     with pytest.raises(ResolveError, match="View Channel, Send Messages, Embed Links"):
         logs_mod.check_can_post(Channel(discord.Permissions.none()), object())
+
+
+# ------------------------------------------------------------------ CWL round preparation and lineup log
+
+
+async def store_cwl_round(db, round_no, members, season="2026-12"):
+    war_id = await db.execute(
+        "INSERT INTO wars (clan_tag, preparation_start, opponent_tag, opponent_name, war_type, cwl_season, "
+        "cwl_round, state, team_size) VALUES ('#C', ?, '#O', 'Opp', 'cwl', ?, ?, 'warEnded', ?)",
+        (f"2026-12-{round_no:02d}T08:00:00+00:00", season, round_no, len(members)),
+    )
+    await db.executemany(
+        "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+        "VALUES (?, ?, ?, ?, ?, 0)",
+        [(war_id, tag, name, th, i + 1) for i, (tag, name, th) in enumerate(members)],
+    )
+
+
+A, B, C3, D = ("#A", "Alice", 16), ("#B", "Bob", 15), ("#C3", "Cara", 14), ("#D", "Dan", 16)
+
+
+def prepared_event(round_no, lineup):
+    return ev.CWLRoundPrepared(
+        "#C",
+        "2026-12",
+        round_no,
+        f"#W{round_no}",
+        datetime(2026, 12, 8, 8, tzinfo=UTC),
+        tuple(lineup),
+        opponent_tag="#O",
+        opponent_name="Opp",
+        opponent_badge_url="https://opp",
+        opponent_lineup=(("#X", "Xeno", 16), ("#Y", "Yan", 15), ("#Z", "Zed", 15)),
+        team_size=len(lineup),
+    )
+
+
+async def cwl_targets(db):
+    await db.set_clan_log(1, "#C", "war_state", 100)
+    await db.set_clan_log(1, "#C", "cwl_lineup_change", 101)
+
+
+def by_type(sent):
+    return {c[2]: c[3] for c in sent}
+
+
+async def test_round_prep_posts_and_lineup_changes(cog, sent, db):
+    await cwl_targets(db)
+    await store_cwl_round(db, 1, [A, B, C3])
+    await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, D]))
+    posts = by_type(sent)
+    prep = posts["war_state"]
+    assert prep.title == "CWL round 2 vs Opp"
+    assert prep.description.startswith("**Preparation day** · 3 vs 3")
+    assert "Battle day starts" in prep.description
+    assert prep.thumbnail.url == "https://opp"
+    fields = {f.name: f.value for f in prep.fields}
+    assert {"Our lineup", "Their lineup"} <= set(fields)
+    changes = next(v for k, v in fields.items() if k.startswith("Lineup changes from round 1"))
+    assert "Dan" in changes and "Cara" in changes
+    lineup = posts["cwl_lineup_change"]
+    assert lineup.title == "CWL round 2 lineup"
+    names = {f.name: f.value for f in lineup.fields}
+    assert "Dan" in next(v for k, v in names.items() if "Added" in k)
+    assert "Cara" in next(v for k, v in names.items() if "Removed" in k)
+
+
+async def test_round_posts_once_across_restarts(cog, sent, db):
+    await cwl_targets(db)
+    await store_cwl_round(db, 1, [A, B, C3])
+    event = prepared_event(2, [A, B, D])
+    await cog.on_clash_cwl_round_prepared(event)
+    count = len(sent)
+    assert count == 2
+    await cog.on_clash_cwl_round_prepared(event)
+    assert len(sent) == count
+
+
+async def test_round_one_posts_prep_without_changes(cog, sent, db):
+    await cwl_targets(db)
+    await cog.on_clash_cwl_round_prepared(prepared_event(1, [A, B, C3]))
+    posts = by_type(sent)
+    assert set(posts) == {"war_state"}
+    assert not [f for f in posts["war_state"].fields if f.name.startswith("Lineup changes")]
+
+
+async def test_unstored_previous_round_posts_no_changes(cog, sent, db):
+    await cwl_targets(db)
+    await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, D]))
+    posts = by_type(sent)
+    assert set(posts) == {"war_state"}
+    assert not [f for f in posts["war_state"].fields if f.name.startswith("Lineup changes")]
+
+
+async def test_unchanged_lineup_posts_no_lineup_log(cog, sent, db):
+    await cwl_targets(db)
+    await store_cwl_round(db, 1, [A, B, C3])
+    await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, C3]))
+    assert set(by_type(sent)) == {"war_state"}
+
+
+async def test_posts_only_to_their_own_targets(cog, sent, db):
+    await db.set_clan_log(1, "#C", "cwl_lineup_change", 101)
+    await store_cwl_round(db, 1, [A, B, C3])
+    await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, D]))
+    assert set(by_type(sent)) == {"cwl_lineup_change"}
+
+
+async def test_lineup_changes_of_thirty_players_fit_discord_limits():
+    old = [(f"#O{i}", f"Old player number {i}", 16) for i in range(30)]
+    new = [(f"#N{i}", f"New player number {i}", 15) for i in range(30)]
+    event = prepared_event(2, new)
+    to_p = [E.LineupPlayer(n, t, th) for t, n, th in new]
+    from_p = [E.LineupPlayer(n, t, th) for t, n, th in old]
+    prep = E.cwl_prep_embed(event, clan_name="C", clan_badge_url=None, added=to_p, removed=from_p, at=None)
+    lineup = E.cwl_lineup_embed(2, to_p, from_p, clan_name="C", clan_tag="#C")
+    for e in (prep, lineup):
+        assert all(len(f.value) <= 1024 for f in e.fields)
+        assert len(e) <= 6000

@@ -22,7 +22,7 @@ CLAN_LOG_TYPES: dict[str, str] = {
     "war_missed": "War missed attacks",
     "cwl_missed": "CWL missed attacks",
     "war_state": "War start / end announcements",
-    "cwl_lineup_change": "CWL lineup changes",
+    "cwl_lineup_change": "CWL lineup changes (each round)",
     # capital
     "capital_contributions": "Capital gold contributions",
     "capital_raids": "Capital raid attacks",

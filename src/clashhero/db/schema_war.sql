@@ -35,6 +35,16 @@ JOIN guild_clans g ON g.clan_tag = w.clan_tag
 WHERE (SELECT COUNT(*) FROM guild_clans g2 WHERE g2.clan_tag = w.clan_tag) = 1;
 DELETE FROM war_callers;
 
+-- Which posts a CWL round's preparation has had (prep, lineup), so a restart posts nothing twice.
+CREATE TABLE IF NOT EXISTS cwl_round_posts (
+    clan_tag  TEXT    NOT NULL,
+    season    TEXT    NOT NULL,
+    round_no  INTEGER NOT NULL,
+    kind      TEXT    NOT NULL,
+    posted_at TEXT    NOT NULL,
+    PRIMARY KEY (clan_tag, season, round_no, kind)
+);
+
 -- The war league each clan played a CWL season in (first one recorded wins), so a promotion
 -- after the season doesn't change that season's zones, medals and bonuses.
 CREATE TABLE IF NOT EXISTS cwl_season_leagues (
