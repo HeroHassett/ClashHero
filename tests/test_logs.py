@@ -1232,6 +1232,30 @@ async def test_round_prep_posts_and_lineup_changes(cog, sent, db):
     assert "Cara" in next(v for k, v in names.items() if "Removed" in k)
 
 
+async def test_failing_prep_post_does_not_skip_the_lineup_post(cog, sent, db, monkeypatch):
+    await cwl_targets(db)
+    await store_cwl_round(db, 1, [A, B, C3])
+
+    def boom(*a, **k):
+        raise RuntimeError("embed failed")
+
+    monkeypatch.setattr(E, "cwl_prep_embed", boom)
+    await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, D]))
+    assert list(by_type(sent)) == ["cwl_lineup_change"]
+
+
+async def test_failing_lineup_post_does_not_skip_the_prep_post(cog, sent, db, monkeypatch):
+    await cwl_targets(db)
+    await store_cwl_round(db, 1, [A, B, C3])
+
+    def boom(*a, **k):
+        raise RuntimeError("embed failed")
+
+    monkeypatch.setattr(E, "cwl_lineup_embed", boom)
+    await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, D]))
+    assert list(by_type(sent)) == ["war_state"]
+
+
 async def test_round_posts_once_across_restarts(cog, sent, db):
     await cwl_targets(db)
     await store_cwl_round(db, 1, [A, B, C3])

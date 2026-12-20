@@ -1617,13 +1617,18 @@ class Collector:
         group = await self._guarded(self.coc.get_league_group(clan_tag))
         if group is None:
             return None
-        if str(getattr(group, "state", None)) in ("preparation", "inWar"):
-            season = cwl_season_key(getattr(group, "season", None))
-            row = await self.db.get_clan_row(clan_tag)
-            league = row["war_league"] if row else None
-            if season and league:
-                await record_season_league(self.db, clan_tag, season, league)
+        await self._record_group_league(clan_tag, group)
         return group
+
+    async def _record_group_league(self, clan_tag: str, group: Any) -> None:
+        """While the group runs (preparation or in war), remember the clan's war league for its season."""
+        if str(getattr(group, "state", None)) not in ("preparation", "inWar"):
+            return
+        season = cwl_season_key(getattr(group, "season", None))
+        row = await self.db.get_clan_row(clan_tag)
+        league = row["war_league"] if row else None
+        if season and league:
+            await record_season_league(self.db, clan_tag, season, league)
 
     async def fetch_cwl_preparation(self, clan_tag: str) -> ev.CWLRoundPrepared | None:
         """The CWL round now in preparation as an event, or None. No dedupe, no dispatch, nothing stored."""
@@ -1635,6 +1640,7 @@ class Collector:
         group = await self._guarded(self.coc.get_league_group(clan_tag))
         if group is None or str(getattr(group, "state", None)) not in ("preparation", "inWar"):
             return 0
+        await self._record_group_league(clan_tag, group)
         return len(group.rounds or [])
 
     async def _prepared_round(self, clan_tag: str, round_no: int) -> tuple[ev.CWLRoundPrepared | None, bool]:
@@ -1678,10 +1684,17 @@ class Collector:
         return event, True
 
     async def _poll_cwl_preparation(self, clan_tag: str) -> None:
-        """Dispatch each round's preparation once when it starts. Only clans with a league recorded
-        for this CWL season, or with base layouts on, are looked up: no league-group call for the rest."""
-        if await season_league(self.db, clan_tag, cwl_season_id()) is None and clan_tag not in (
-            await cwl_bases.enabled_clan_tags(self.db)
+        """Dispatch each round's preparation once when it starts. Looked up: clans with base layouts
+        on, with a league recorded for this CWL season, or not in a regular war (clans in CWL never
+        are; round 1's preparation has no recorded league yet). No league-group call for the rest."""
+        if (
+            await season_league(self.db, clan_tag, cwl_season_id()) is None
+            and clan_tag not in await cwl_bases.enabled_clan_tags(self.db)
+            and await self.db.fetchone(
+                "SELECT 1 FROM wars WHERE clan_tag = ? AND war_type IN ('random', 'friendly') "
+                "AND state IN ('preparation', 'inWar') LIMIT 1",
+                (clan_tag,),
+            )
         ):
             return
         round_no = await self._cwl_round_count(clan_tag)

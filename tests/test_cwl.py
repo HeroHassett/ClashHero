@@ -190,7 +190,8 @@ async def test_stats_attaches_the_card(db, monkeypatch):
     )
     head, ours = e.description.split("\n")[:2]
     assert head == "**Crystal League I** · Round **3**/7"  # round 3 is on its battle day
-    assert ours == f"▼ **Clan {A}** · **2nd** of 4 · ★ **17** stars"  # dropped from 1st after round 2
+    # dropped from 1st after round 2
+    assert ours == f"▼ **Clan {A}** · **2nd** of 4 · ▲ promotion spot · ★ **17** stars"
     assert seen["urls"] == [f"https://api-assets.clashofclans.com/b/{t[1:]}.png" for t in (A, B, C, D)]
 
     kw = seen["render"]
@@ -425,3 +426,28 @@ async def test_standings_use_the_league_the_season_was_played_in(db):
     assert "**Crystal League I**" in text and "Master League" not in text
     assert "**Final standings**" in text
     assert "top 2 promoted" in text and "bottom 2 demoted" in text
+
+
+async def test_season_league_falls_back_to_the_current_league_only_while_running(db):
+    await db.execute(
+        "INSERT INTO clans (clan_tag, name, war_league, updated_at) VALUES (?, ?, ?, 'x')",
+        (A, "Clan A", "Master League III"),
+    )
+    cog = CWL(fake_interaction(db).client)
+    assert await cog._season_league(A, "2026-11", running=True) == "Master League III"
+    assert await cog._season_league(A, "2026-11", running=False) is None
+    await war_repo.record_season_league(db, A, "2026-11", "Crystal League I")
+    assert await cog._season_league(A, "2026-11", running=False) == "Crystal League I"
+
+
+async def test_ended_season_with_nothing_recorded_shows_no_zones_or_medals(db):
+    await db.execute(
+        "INSERT INTO clans (clan_tag, name, war_league, updated_at) VALUES (?, ?, ?, 'x')",
+        (A, "Clan A", "Master League III"),
+    )
+    interaction = fake_interaction(db)
+    interaction.client.coc.group.state = "ended"
+    await CWL.stats.callback(CWL(interaction.client), interaction, A)
+    [msg] = interaction.followup.sent
+    text = msg["embed"].description
+    assert "promoted" not in text and "demoted" not in text and "medals" not in text and "Master" not in text

@@ -1292,10 +1292,12 @@ def standings_description(
     if place is not None:
         s = rows[place]
         move = (movement or {}).get(clan_tag)
+        spot = zone_spot(league, place + 1, len(rows))
         lines.append(
             _join(
                 arrow(move) if move in ("up", "down") else "",
                 f"**{escape(s.name)}** · **{ordinal(place + 1)}** of {len(rows)} ·",
+                f"{spot} ·" if spot else "",
                 star_icon(),
                 bold_count(s.total_stars, "star"),
             )
@@ -1383,6 +1385,14 @@ def cwl_th_table(clans: Sequence[Any], clan_tag: str) -> str:
     return rank_table(rows, headers, name_width=max(10, min(NAME_WIDTH, PHONE_WIDTH - 1 - numbers - 2)))
 
 
+def zone_spot(league: str | None, place: int, clans: int) -> str:
+    """``▲ promotion spot`` / ``▼ demotion spot`` for a place in the league's zones; else empty."""
+    kind = zone(league, place, clans)
+    return {"up": f"{arrow('up')} promotion spot", "down": f"{arrow('down')} demotion spot"}.get(
+        kind or "", ""
+    )
+
+
 def cwl_place_line(
     rows: Sequence[Standing],
     clan_tag: str,
@@ -1399,13 +1409,17 @@ def cwl_place_line(
     s, move = rows[place], (movement or {}).get(clan_tag)
     return SEP.join(
         (
-            _join(
-                ICONS["cwl"],
-                arrow(move) if move in ("up", "down") else "",
-                f"**{ordinal(place + 1)}** of {len(rows)}",
-                {"up": f"{arrow('up')} promotion spot", "down": f"{arrow('down')} demotion spot"}.get(
-                    zone(league, place + 1, len(rows)) or "", ""
-                ),
+            SEP.join(
+                x
+                for x in (
+                    _join(
+                        ICONS["cwl"],
+                        arrow(move) if move in ("up", "down") else "",
+                        f"**{ordinal(place + 1)}** of {len(rows)}",
+                    ),
+                    zone_spot(league, place + 1, len(rows)),
+                )
+                if x
             ),
             _join(star_icon(), bold_count(s.total_stars, "star")),
             f"**{s.destruction:,.0f}%** destruction",
