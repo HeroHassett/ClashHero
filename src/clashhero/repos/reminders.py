@@ -12,6 +12,7 @@ from clashhero.constants import ROLE_NAMES, ROLE_RANK
 from clashhero.db import Database
 from clashhero.db.database import Row
 from clashhero.repos.capital import GAMES_PLAYER_CAP
+from clashhero.repos.war import attacks_per
 
 REMINDER_TYPES = ("war", "cwl", "raid", "games")
 MIN_DURATION = timedelta(minutes=15)
@@ -332,7 +333,7 @@ async def active_war(db: Database, clan_tag: str, cwl: bool, war_type: str | Non
 
 
 async def war_pending(db: Database, war: Row) -> list[Pending]:
-    per = war["attacks_per_member"] or 1
+    per = attacks_per(dict(war))
     rows = await db.fetchall(
         "SELECT m.player_tag, m.name, m.map_position, COALESCE(m.town_hall, p.town_hall) AS th, "
         "CASE WHEN p.clan_tag = ? THEN p.clan_role END AS role, "

@@ -336,7 +336,9 @@ def test_totals_icons(monkeypatch):
 
 
 def test_stats_footer():
-    assert stats_footer(None, "last 30 days", 12) == "All wars · last 30 days · 12 wars"
+    # No type given: the commands' default, regular wars and CWL.
+    assert stats_footer(None, "last 30 days", 12) == "Regular wars and CWL · last 30 days · 12 wars"
+    assert stats_footer("All wars", "last 30 days", 12) == "All wars · last 30 days · 12 wars"
     assert stats_footer("CWL", "this season", 1, 16) == "CWL · TH16 · this season · 1 war"
 
 

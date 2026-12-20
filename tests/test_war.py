@@ -735,3 +735,20 @@ def test_war_type_options_state_the_default():
         assert (
             str(cmd._params["war_type"].description) == "Which wars to count (default: regular wars and CWL)"
         )
+
+
+async def test_a_war_without_its_attack_count_uses_the_game_rule(db):
+    """Wars are stored with their attacks per member; one without it counts one attack each in
+    CWL and two otherwise, in every missed-attack count."""
+    from clashhero.repos import stats
+
+    cwl = await add_war(db, war_type="cwl", per=None, season="2026-11", rnd=1)
+    await add_member(db, cwl, "#A", "Alice", 16, 1)
+    await add_attack(db, cwl, 1, "#A", "#X", 3, 100.0, 16, 16)
+    regular = await add_war(db, per=None, days_ago=2, opp="Other")
+    await add_member(db, regular, "#B", "Bob", 15, 1)
+    assert await wr._missed_counts(db, clan_tags=["#C"]) == {"#A": 0, "#B": 2}
+    assert await wr.missed_attacks(db, cwl) == []
+    assert [(m["player_tag"], m["allowed"]) for m in await wr.missed_attacks(db, regular)] == [("#B", 2)]
+    rows = await stats.missed_attacks(db, ["#C"], NOW - timedelta(days=30), NOW)
+    assert [(r["player_tag"], r["missed"]) for r in rows] == [("#B", 2)]

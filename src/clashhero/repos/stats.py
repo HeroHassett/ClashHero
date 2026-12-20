@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from clashhero.db.database import Database, Row
-from clashhero.repos.war import ALL_ATTACKS_SEEN, COMPETITIVE, type_clause
+from clashhero.repos.war import ALL_ATTACKS_SEEN, ATTACKS_PER_SQL, COMPETITIVE, type_clause
 
 
 def _in(values: Sequence[str]) -> str:
@@ -180,7 +180,7 @@ async def missed_attacks(
     return await db.fetchall(
         f"SELECT w.id AS war_id, w.clan_tag, w.war_type, w.opponent_name, w.end_time, "
         f"wm.player_tag, wm.name, wm.town_hall, "
-        f"w.attacks_per_member - COUNT(a.attack_order) AS missed "
+        f"{ATTACKS_PER_SQL} - COUNT(a.attack_order) AS missed "
         f"FROM wars w JOIN war_members wm ON wm.war_id = w.id AND wm.is_opponent = 0 "
         f"LEFT JOIN war_attacks a ON a.war_id = w.id AND a.attacker_tag = wm.player_tag "
         f"WHERE w.state = 'warEnded' AND {ALL_ATTACKS_SEEN} AND w.clan_tag IN ({_in(clan_tags)}) "

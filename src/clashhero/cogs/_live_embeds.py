@@ -22,6 +22,7 @@ from clashhero.cogs._log_embeds import (
 )
 from clashhero.cogs._war_embeds import rank_table
 from clashhero.repos.capital import GAMES_PLAYER_CAP, GAMES_TIERS
+from clashhero.repos.war import attacks_per
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, ts
 from clashhero.utils.style import bar
@@ -182,7 +183,7 @@ def war_embed(
         return e
     war = dict(war)
     size = war.get("team_size") or 0
-    per = war.get("attacks_per_member") or 1
+    per = attacks_per(war)
     opponent = war.get("opponent_name") or MISSING
     ours = war.get("clan_name") or clan_name
     status, color = _war_status(war, size)
