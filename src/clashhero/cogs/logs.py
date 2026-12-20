@@ -24,6 +24,7 @@ from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs._base import BaseCog
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
+from clashhero.repos.war import summarize_war
 from clashhero.services import emojis
 from clashhero.services.outbox import send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
@@ -715,18 +716,24 @@ class Logs(BaseCog):
         # an end found hours late or with no known result: then neither result nor missed attacks post.
         if not E.state_is_news(war, e.new_state, now):
             return
-        await send_clan_log(self.bot, e.clan_tag, "war_state", E.war_state_embed(war, e.new_state, at=now))
+        members: list[dict[str, Any]] = []
+        attacks: list[dict[str, Any]] = []
+        summary = None
+        if e.new_state == "warEnded":
+            # As dicts: the missed-attacks post reads optional columns with .get, which rows don't have.
+            members = [
+                dict(r)
+                for r in await self.db.fetchall("SELECT * FROM war_members WHERE war_id = ?", (e.war["id"],))
+            ]
+            attacks = [
+                dict(r)
+                for r in await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (e.war["id"],))
+            ]
+            summary = summarize_war(e.war, members, attacks)
+        embed = E.war_state_embed(war, e.new_state, at=now, summary=summary)
+        await send_clan_log(self.bot, e.clan_tag, "war_state", embed)
         if e.new_state != "warEnded" or e.old_state is None:
             return
-        # As dicts: the missed-attacks post reads optional columns with .get, which rows don't have.
-        members = [
-            dict(r)
-            for r in await self.db.fetchall("SELECT * FROM war_members WHERE war_id = ?", (e.war["id"],))
-        ]
-        attacks = [
-            dict(r)
-            for r in await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (e.war["id"],))
-        ]
         # The bot missed the end and the war log counts attacks it never saw: a post would name
         # players whose last attacks weren't seen.
         if sum(not a["is_opponent"] for a in attacks) < (e.war.get("clan_attacks") or 0):

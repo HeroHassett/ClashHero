@@ -142,9 +142,9 @@ def test_war_state_posts():
     battle = E.war_state_embed(CWL_WAR, "inWar")
     assert battle.description.startswith("**Battle day**") and len(battle.fields) == 2
     won = E.war_state_embed(CWL_WAR, "warEnded")
-    assert "**Victory**" in won.description and won.color == E.GREEN
+    assert "**Round 7 won**" in won.description and won.color == E.GREEN
     lost = E.war_state_embed({**CWL_WAR, "result": "lose"}, "warEnded")
-    assert "**Defeat**" in lost.description and lost.color == E.RED
+    assert "**Round 7 lost**" in lost.description and lost.color == E.RED
 
 
 def test_only_fresh_war_days_are_announced():
@@ -728,12 +728,54 @@ async def test_missed_attacks_post_from_stored_rows(cog, sent, db):
     await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
     posts = {c[2]: c[3] for c in sent}
     assert set(posts) == {"war_state", "war_missed"}
+    attacks = {f.name: f.value for f in posts["war_state"].fields}["Attacks"]
+    assert "**3**/6 used" in attacks
     missed = posts["war_missed"]
     assert missed.title == "Missed attacks"
     fields = {f.name: f.value for f in missed.fields}
     assert list(fields) == ["▼ 2 attacks missed", "▼ 1 attack missed"]
     assert "Cara" in fields["▼ 2 attacks missed"] and "Bob" in fields["▼ 1 attack missed"]
     assert "Alice" not in "".join(fields.values())
+
+
+async def test_result_post_summary_regular(db):
+    from clashhero.repos.war import summarize_war
+
+    war = await stored_war(db, ended_ago=timedelta(minutes=2))
+    members = [dict(r) for r in await db.fetchall("SELECT * FROM war_members WHERE war_id = ?", (war["id"],))]
+    attacks = [dict(r) for r in await db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war["id"],))]
+    summary = summarize_war(war, members, attacks)
+    embed = E.war_state_embed(war, "warEnded", summary=summary)
+    assert [f.name for f in embed.fields][2:] == ["Attacks", "Triples", "Top attackers"]
+    assert len(embed.fields) == 5
+    fields = {f.name: f.value for f in embed.fields}
+    assert "**3**/6 used" in fields["Attacks"] and "**3** missed" in fields["Attacks"]
+    top = fields["Top attackers"].splitlines()
+    assert top[0].startswith("1. ") and "Alice" in top[0]
+    assert top[1].startswith("2. ") and "Bob" in top[1]
+    assert "**Victory**" in embed.description
+
+
+def test_result_post_cwl_round_won_with_bonus_and_place():
+    from clashhero.repos.war import TopAttacker, WarSummary
+
+    top = (TopAttacker("#A", "Alice", 16, 1, 1, 3, 3, 100.0, 1),)
+    summary = WarSummary(14, 15, 1, 15, 15, 5, None, top)
+    place = "🏆 **2nd** of 8 · 12 stars"
+    won = E.war_state_embed(CWL_WAR, "warEnded", summary=summary, place=place)
+    assert "**Round 7 won**" in won.description
+    assert "+ 10 bonus" in won.fields[0].value and "+ 10 bonus" not in won.fields[1].value
+    fields = {f.name: f.value for f in won.fields}
+    assert fields["Standing"] == place
+    assert "theirs" not in fields["Triples"]
+    assert "**100%**" in fields["Top attackers"]  # one attack each: destruction, not triples
+    lost = E.war_state_embed({**CWL_WAR, "result": "lose"}, "warEnded", summary=summary)
+    assert "+ 10 bonus" not in lost.fields[0].value and "**Round 7 lost**" in lost.description
+
+
+def test_result_post_without_summary_is_unchanged():
+    embed = E.war_state_embed(WAR, "warEnded")
+    assert len(embed.fields) == 2
 
 
 async def test_clan_settings_log(cog, sent, db):

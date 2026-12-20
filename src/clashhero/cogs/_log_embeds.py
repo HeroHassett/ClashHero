@@ -15,6 +15,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._info_embeds import rush_report, unit_levels
 from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
 from clashhero.repos.capital import GAMES_PLAYER_CAP
+from clashhero.repos.war import WarSummary
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, chunk_lines, clan_link, duration, player_link, role_name, ts
 from clashhero.utils.ranked import league_name, tier_number
@@ -821,15 +822,18 @@ def war_label(war: Mapping[str, Any]) -> str:
     return "Friendly war" if war.get("war_type") == "friendly" else "War"
 
 
-def _war_scores(e: discord.Embed, war: Mapping[str, Any]) -> None:
-    """Both clans' stars and destruction, side by side, ours first."""
+def _war_scores(e: discord.Embed, war: Mapping[str, Any], *, bonus: int = 0) -> None:
+    """Both clans' stars and destruction, side by side, ours first. ``bonus``: the CWL win bonus
+    stars, shown beside our stars."""
     star = star_icon()
     for side, prefix in (("clan", "clan"), ("opponent", "opponent")):
         name = war.get(f"{side}_name") or ("Us" if side == "clan" else "Opponent")
         stars = war.get(f"{prefix}_stars") or 0
         destruction = war.get(f"{prefix}_destruction") or 0
+        extra = f" + {bonus} bonus" if bonus and side == "clan" else ""
         e.add_field(
-            name=_truncate(escape_markdown(name), 256), value=f"{star} **{stars}** · {destruction:.2f}%"
+            name=_truncate(escape_markdown(name), 256),
+            value=f"{star} **{stars}**{extra} · {destruction:.2f}%",
         )
 
 
@@ -875,9 +879,60 @@ def war_attack_embed(
     return _war_footer(e, war, " · ".join(x for x in (war_label(war), attacks) if x), at)
 
 
-def war_state_embed(war: Mapping[str, Any], new_state: str, *, at: datetime | None = None) -> discord.Embed:
+CWL_WIN_BONUS = 10  # bonus stars a CWL round win adds to the clan's league tally
+
+
+def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSummary, place: str) -> None:
+    """The result post's extras, each only when there's something to show: attacks used and
+    missed, triples, the top attackers and the clan's place."""
+    sword = EMOJIS.get("ui_sword", "⚔️")
+    if summary.possible:
+        used = f"{sword} **{summary.used}**/{summary.possible} used"
+        gone = (
+            f"{_arrow('down')} **{summary.missed}** missed"
+            if summary.missed
+            else f"{_arrow('up')} none missed"
+        )
+        lines = [f"{used} · {gone}"]
+        if summary.opp_possible:
+            lines.append(f"Theirs **{summary.opp_used}**/{summary.opp_possible}")
+        e.add_field(name="Attacks", value="\n".join(lines), inline=False)
+    if summary.triples is not None:
+        text = f"**{summary.triples}**"
+        if summary.used:
+            text += f" ({summary.triples / summary.used:.0%} of hits)"
+        if summary.opp_triples is not None:
+            text += f" · theirs **{summary.opp_triples}**"
+        e.add_field(name="Triples", value=text, inline=False)
+    if summary.top:
+        per = war.get("attacks_per_member") or (1 if war.get("war_type") == "cwl" else 2)
+        star = star_icon()
+        lines = []
+        for n, t in enumerate(summary.top, 1):
+            tail = (
+                f"**{t.destruction:.0f}%**"
+                if per == 1
+                else f"{t.triples} {'triple' if t.triples == 1 else 'triples'}"
+            )
+            who = " ".join(x for x in (player_ref(t.name, t.tag), th_icon(t.town_hall)) if x)
+            lines.append(f"{n}. {who} · {star} **{t.stars}** · {tail}")
+        e.add_field(name="Top attackers", value=_truncate("\n".join(lines), FIELD_CHARS), inline=False)
+    if place:
+        e.add_field(name="Standing", value=_truncate(place, FIELD_CHARS), inline=False)
+
+
+def war_state_embed(
+    war: Mapping[str, Any],
+    new_state: str,
+    *,
+    at: datetime | None = None,
+    summary: WarSummary | None = None,
+    place: str = "",
+) -> discord.Embed:
     """A war's preparation day, battle day or result: our clan as the author, the opponent
-    (linked, its badge as the thumbnail) in the title, the times, and the score once it's on."""
+    (linked, its badge as the thumbnail) in the title, the times, and the score once it's on.
+    A result with its ``summary`` also lists attacks, triples and top attackers, and a CWL round
+    adds the win bonus and the clan's ``place``."""
     opp = war.get("opponent_name")
     size = war.get("team_size")
     label = war_label(war)
@@ -893,7 +948,11 @@ def war_state_embed(war: Mapping[str, Any], new_state: str, *, at: datetime | No
         color = GOLD
     else:
         result = war.get("result")
-        word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
+        if war.get("war_type") == "cwl":
+            rnd = f"Round {war['cwl_round']}" if war.get("cwl_round") else "Round"
+            word = {"win": f"{rnd} won", "lose": f"{rnd} lost", "tie": f"{rnd} tied"}.get(result, "War ended")
+        else:
+            word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
         arrow = _arrow("up") if result == "win" else _arrow("down") if result == "lose" else ""
         desc = " ".join(x for x in (arrow, f"**{word}**", f"· {sizes}" if sizes else "") if x)
         color = {"win": GREEN, "lose": RED}.get(result, GREY)
@@ -907,7 +966,10 @@ def war_state_embed(war: Mapping[str, Any], new_state: str, *, at: datetime | No
     if war.get("opponent_badge_url"):
         e.set_thumbnail(url=war["opponent_badge_url"])
     if new_state != "preparation":
-        _war_scores(e, war)
+        cwl_win = new_state == "warEnded" and war.get("war_type") == "cwl" and war.get("result") == "win"
+        _war_scores(e, war, bonus=CWL_WIN_BONUS if cwl_win else 0)
+        if new_state == "warEnded" and summary is not None:
+            _war_summary_fields(e, war, summary, place)
     e.set_footer(text=label)
     e.timestamp = at
     return e
