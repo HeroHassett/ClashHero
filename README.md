@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://discord.com/oauth2/authorize?client_id=1568779035805356042&scope=bot+applications.commands&permissions=403164224"><b>Add to Discord</b></a>
+  <a href="https://discord.com/oauth2/authorize?client_id=1568779035805356042&scope=bot+applications.commands&permissions=402902080"><b>Add to Discord</b></a>
   &nbsp;·&nbsp;
   <a href="https://herohassett.github.io/ClashHero/">Website</a>
   &nbsp;·&nbsp;
@@ -60,7 +60,7 @@ every member, and CSV exports of members, wars, CWL, capital and more.
 
 ## Getting started
 
-1. **[Add ClashHero](https://discord.com/oauth2/authorize?client_id=1568779035805356042&scope=bot+applications.commands&permissions=403164224)**
+1. **[Add ClashHero](https://discord.com/oauth2/authorize?client_id=1568779035805356042&scope=bot+applications.commands&permissions=402902080)**
    to your server.
 2. **Connect your clan** with `/setup clan` and your clan tag. Tracking starts right away.
 3. **Turn on what you want**, for example `/logs clan` for a log channel, `/live` for

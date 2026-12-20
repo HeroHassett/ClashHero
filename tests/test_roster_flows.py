@@ -809,6 +809,18 @@ async def test_confirm_ping_sends_chunks_and_answers_errors(db):
     assert it.response.last("edit")["embed"].description == "❌ Cancelled."
 
 
+async def test_roster_ping_pings_only_the_signed_up_players(db):
+    """A role or @everyone typed into the ping's message is shown but never pings: only the
+    roster's players are mentioned (the bot can ping roles nobody else can)."""
+    channel = FakeChannel(5)
+    view = cog_mod._ConfirmPing("CWL", {11}, "@everyone <@&42> war starts soon")
+    await view.confirm.callback(FakeInteraction(FakeBot(db), channel=channel))
+    [(content, kw)] = channel.sent
+    mentions = kw["allowed_mentions"]
+    assert (mentions.everyone, mentions.roles, mentions.users) == (False, False, True)
+    assert "<@11>" in content
+
+
 # ------------------------------------------------------------------ clear and delete (R17, R18)
 
 

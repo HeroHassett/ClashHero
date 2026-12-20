@@ -1143,6 +1143,9 @@ class _Confirm(views.EphemeralView):
         await interaction.response.edit_message(content=None, embed=fail_embed("Cancelled."), view=None)
 
 
+ROSTER_PING_MENTIONS = discord.AllowedMentions(everyone=False, roles=False, users=True)
+
+
 class _ConfirmPing(views.EphemeralView):
     def __init__(self, roster_name: str, users: set[int], message: str | None) -> None:
         super().__init__(timeout=120)
@@ -1162,7 +1165,8 @@ class _ConfirmPing(views.EphemeralView):
             view=None,
         )
         for chunk in chunks:
-            await interaction.channel.send(chunk, allowed_mentions=discord.AllowedMentions(users=True))
+            # Only the roster's players: never a role or @everyone typed into the message.
+            await interaction.channel.send(chunk, allowed_mentions=ROSTER_PING_MENTIONS)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
