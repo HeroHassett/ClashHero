@@ -141,7 +141,7 @@ async def _legends(db: Database, tags: Sequence[str], names: dict[str, str], ref
 
 async def _war_stats(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     w = game_season(ref)
-    board = await war.attack_leaderboard(db, tags, since=w.start, until=w.end)
+    board = await war.attack_leaderboard(db, tags, since=w.start, until=w.end, war_type=war.COMPETITIVE)
     attackers = [(t, s) for t, s in board if s.attacks]
     attacks = sum(s.attacks for _, s in board)
     triples = sum(s.triples for _, s in board)

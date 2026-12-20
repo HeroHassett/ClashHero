@@ -447,7 +447,7 @@ async def test_history_embed(db, seeded):
     h = await wr.player_war_history(db, ["#A"])
     e = history_embed("Alice", "all time", h, discord.Color.blue(), tag="#A")
     assert (e.title, e.url) == ("Alice (#A)", player_link("#A"))
-    assert e.description == "⚔️ **War history** · all time · **1** war"
+    assert e.description == "⚔️ **War history** · Regular wars and CWL · all time · **1** war"
     offense, defense, rates, recent = (f.value for f in e.fields)
     assert [f.name for f in e.fields] == ["Offense", "Defense", "Three-star rate", "Recent attacks"]
     assert offense.split("\n") == ["⚔️ **2** attacks", "★ **2.50** avg stars", "**90.0%** avg destruction"]
@@ -619,7 +619,7 @@ async def test_history_for_last_season_leaves_out_this_season(db):
     cog, interaction, sent = interaction_for(db)
     await War.history.callback(cog, interaction, None, None, NS(value="last_season"), None)
     e = sent[0]["embed"]
-    assert e.description == "⚔️ **War history** · last season · **1** war"
+    assert e.description == "⚔️ **War history** · Regular wars and CWL · last season · **1** war"
     offense, defense = e.fields[0].value, e.fields[1].value
     assert offense.split("\n")[0] == "⚔️ **2** attacks" and "missed" not in offense
     assert defense.split("\n")[0] == "🛡️ **0** times attacked"
@@ -657,3 +657,72 @@ async def test_misses_only_count_in_wars_whose_attacks_were_all_seen(db):
     assert [(r["player_tag"], r["opponent_name"]) for r in rows] == [("#B", "Seen")]
     hist, _ = await roster_scoring.load_histories(db, ["#A", "#B"], now=NOW)
     assert (hist["#B"].cwl_used, hist["#B"].cwl_available) == (0, 1)
+
+
+async def _three_types(db):
+    """One regular, one CWL and one friendly war, each with a hit by Alice."""
+    for i, kind in enumerate(("random", "cwl", "friendly")):
+        w = await add_war(db, war_type=kind, days_ago=i + 1, opp=f"O{i}")
+        await add_member(db, w, "#A", "Alice", 16, 1)
+        await add_member(db, w, "#X", "Xeno", 17, 1, opp=True)
+        await add_attack(db, w, 1, "#A", "#X", 3, 100.0, 16, 17)
+        await add_attack(db, w, 2, "#X", "#A", 1, 50.0, 17, 16, opp=True)
+
+
+async def test_war_type_filters_competitive_all_and_single(db):
+    await _three_types(db)
+    count = {
+        kind: (await wr.player_war_history(db, ["#A"], war_type=kind)).wars
+        for kind in (wr.COMPETITIVE, None, "all", "friendly")
+    }
+    assert count == {wr.COMPETITIVE: 2, None: 3, "all": 3, "friendly": 1}
+    assert await wr.count_wars(db, ["#C"], war_type=wr.COMPETITIVE) == 2
+    board = dict(await wr.attack_leaderboard(db, ["#C"], war_type=wr.COMPETITIVE))
+    assert board["#A"].attacks == 2
+    assert dict(await wr.attack_leaderboard(db, ["#C"]))["#A"].attacks == 3
+    defense = dict(await wr.defense_leaderboard(db, ["#C"], war_type=wr.COMPETITIVE))
+    assert defense["#A"].defenses == 2
+
+
+def test_type_clause():
+    assert wr.type_clause(None) == ("", [])
+    assert wr.type_clause("all") == ("", [])
+    assert wr.type_clause(wr.COMPETITIVE) == (" AND w.war_type IN ('random', 'cwl')", [])
+    assert wr.type_clause("cwl") == (" AND w.war_type = ?", ["cwl"])
+
+
+async def _run_command(db, name, **kw):
+    from clashhero.cogs.war import War
+
+    await db.add_guild_clan(1, "#C")
+    await db.link_player("#A", 5)
+    cog, it, sent = interaction_for(db)
+    await getattr(War, name).callback(cog, it, **kw)
+    return sent[0]["embed"]
+
+
+async def test_stats_commands_default_to_regular_wars_and_cwl(db):
+    await _three_types(db)
+    for name in ("stats_attacks", "stats_defense"):
+        e = await _run_command(db, name, period=NS(value="all"))
+        assert e.footer.text.startswith("Regular wars and CWL · "), name
+        assert "2 wars" in e.footer.text, name
+        picked = await _run_command(
+            db, name, period=NS(value="all"), war_type=NS(name="Friendly wars", value="friendly")
+        )
+        assert picked.footer.text.startswith("Friendly wars · ") and "1 war" in picked.footer.text, name
+    e = await _run_command(db, "history", period=NS(value="all"))
+    assert "Regular wars and CWL" in e.description and "**2** wars" in e.description
+    e = await _run_command(db, "history", period=NS(value="all"), war_type=NS(name="All wars", value="all"))
+    assert "All wars" in e.description and "**3** wars" in e.description
+
+
+def test_history_embed_label_defaults_to_regular_wars_and_cwl():
+    from clashhero.cogs._war_embeds import DEFAULT_TYPE_LABEL
+
+    h = wr.PlayerWarHistory(
+        wars=12, offense=wr.summarize_attacks([]), defense=wr.summarize_defenses([]), recent=[]
+    )
+    e = history_embed("Ann", "last 90 days", h, discord.Color.blue())
+    assert DEFAULT_TYPE_LABEL == "Regular wars and CWL"
+    assert "War history** · Regular wars and CWL · last 90 days · **12** wars" in e.description

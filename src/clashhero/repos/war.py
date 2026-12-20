@@ -306,9 +306,17 @@ ALL_ATTACKS_SEEN = (
 )
 
 
-def _type_clause(war_type: str | None) -> tuple[str, list]:
+# A pseudo war type for the commands' default: regular wars and CWL, no friendlies.
+COMPETITIVE = "competitive"
+
+
+def type_clause(war_type: str | None) -> tuple[str, list]:
+    """The war-type filter for a query on ``wars w``: None/"all" every type, ``COMPETITIVE`` regular
+    wars and CWL, anything else that one type."""
     if not war_type or war_type == "all":
         return "", []
+    if war_type == COMPETITIVE:
+        return " AND w.war_type IN ('random', 'cwl')", []
     return " AND w.war_type = ?", [war_type]
 
 
@@ -532,7 +540,7 @@ async def _attack_rows(
     if until:
         sql += " AND w.preparation_start < ?"
         params.append(until.isoformat())
-    clause, extra = _type_clause(war_type)
+    clause, extra = type_clause(war_type)
     sql += clause
     params += extra
     if town_hall:
@@ -571,7 +579,7 @@ async def _missed_counts(
     if until:
         sql += " AND w.preparation_start < ?"
         params.append(until.isoformat())
-    clause, extra = _type_clause(war_type)
+    clause, extra = type_clause(war_type)
     sql += clause
     params += extra
     out: dict[str, int] = defaultdict(int)
@@ -621,7 +629,7 @@ async def count_wars(
     if until:
         sql += " AND w.preparation_start < ?"
         params.append(until.isoformat())
-    clause, extra = _type_clause(war_type)
+    clause, extra = type_clause(war_type)
     return await db.fetchval(sql + clause, params + extra, 0)
 
 
@@ -714,7 +722,7 @@ async def player_war_history(
     if until:
         sql += " AND w.preparation_start < ?"
         params.append(until.isoformat())
-    clause, extra = _type_clause(war_type)
+    clause, extra = type_clause(war_type)
     wars = await db.fetchval(sql + clause, params + extra, 0) if player_tags else 0
     return PlayerWarHistory(
         wars=wars,
