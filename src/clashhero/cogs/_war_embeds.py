@@ -34,6 +34,7 @@ from clashhero.repos.war import (
     war_result,
 )
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils.cwl_leagues import bonuses, league_rules, place_medals, zone
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, display_width, pad, player_link, ts
 from clashhero.utils.resolve import resolve_player
 from clashhero.utils.seasons import game_season, previous_game_season
@@ -1270,14 +1271,19 @@ def standings_description(
     rounds: int,
     league: str | None = None,
     movement: Mapping[str, str] | None = None,
+    final: bool = False,
+    war_size: int | None = None,
+    wins: int | None = None,
 ) -> str:
-    """The war league (icon and name) and round; our clan's place (with a green up / red down
-    arrow when it moved in the last round) and stars; then the standings table."""
+    """The war league (icon and name) and round (``Final standings`` once the season is over); our
+    clan's place (with a green up / red down arrow when it moved in the last round) and stars; then
+    the standings table, the league's promotion and demotion zones and our place's medals and
+    bonuses (each only when the league, and for bonuses the war size, is known)."""
     head = SEP.join(
         x
         for x in (
             _join(EMOJIS.war_league(league), f"**{league}**") if league else "",
-            f"Round **{round_no}**/{rounds}",
+            "**Final standings**" if final else f"Round **{round_no}**/{rounds}",
         )
         if x
     )
@@ -1294,7 +1300,41 @@ def standings_description(
                 bold_count(s.total_stars, "star"),
             )
         )
-    return "\n".join(lines) + "\n" + standings_table(rows)
+    text = "\n".join(lines) + "\n" + standings_table(rows)
+    extra = [zones_line(league, len(rows))]
+    if place is not None:
+        extra.append(medals_line(league, place + 1, final=final, war_size=war_size, wins=wins or 0))
+    return text + "".join("\n" + x for x in extra if x)
+
+
+def zones_line(league: str | None, clans: int) -> str:
+    """How many places the league promotes and demotes: ``▲ top 2 promoted · ▼ bottom 2 demoted``
+    (only the non-zero parts); empty when the league is unknown."""
+    rules = league_rules(league)
+    if rules is None:
+        return ""
+    parts = []
+    if rules.promoted:
+        parts.append(_join(arrow("up"), f"top {rules.promoted} promoted"))
+    if rules.demoted:
+        parts.append(_join(arrow("down"), f"bottom {min(rules.demoted, clans)} demoted"))
+    return SEP.join(parts)
+
+
+def medals_line(league: str | None, place: int, *, final: bool, war_size: int | None, wins: int) -> str:
+    """The medals for our place and the bonuses to hand out: ``🏅 Up to **490** medals for 1st ·
+    **10** bonuses to hand out (5 guaranteed + 5 wins)``; empty when the league is unknown."""
+    medals = place_medals(league, place)
+    if medals is None:
+        return ""
+    parts = [_join("🏅", f"{'' if final else 'Up to '}**{medals:,}** medals for {ordinal(place)}")]
+    if (b := bonuses(league, war_size, wins)) is not None:
+        guaranteed, total = b
+        parts.append(
+            f"**{total}** {'bonus' if total == 1 else 'bonuses'} to hand out"
+            f" ({guaranteed} guaranteed + {wins} {'win' if wins == 1 else 'wins'})"
+        )
+    return SEP.join(parts)
 
 
 def th_spread_line(town_halls: Iterable[int]) -> str:
@@ -1343,10 +1383,16 @@ def cwl_th_table(clans: Sequence[Any], clan_tag: str) -> str:
     return rank_table(rows, headers, name_width=max(10, min(NAME_WIDTH, PHONE_WIDTH - 1 - numbers - 2)))
 
 
-def cwl_place_line(rows: Sequence[Standing], clan_tag: str, movement: Mapping[str, str] | None = None) -> str:
+def cwl_place_line(
+    rows: Sequence[Standing],
+    clan_tag: str,
+    movement: Mapping[str, str] | None = None,
+    league: str | None = None,
+) -> str:
     """Our place in the group (with a green up / red down arrow when it moved in the last
-    round), stars with the win bonus and destruction: ``🏆 3rd of 8 · ★ 129 stars · 4,005%
-    destruction``; empty when the clan isn't in the standings."""
+    round, and a promotion or demotion spot of ``league``), stars with the win bonus and
+    destruction: ``🏆 3rd of 8 · ★ 129 stars · 4,005% destruction``; empty when the clan isn't in
+    the standings."""
     place = next((i for i, s in enumerate(rows) if s.tag == clan_tag), None)
     if place is None:
         return ""
@@ -1357,6 +1403,9 @@ def cwl_place_line(rows: Sequence[Standing], clan_tag: str, movement: Mapping[st
                 ICONS["cwl"],
                 arrow(move) if move in ("up", "down") else "",
                 f"**{ordinal(place + 1)}** of {len(rows)}",
+                {"up": f"{arrow('up')} promotion spot", "down": f"{arrow('down')} demotion spot"}.get(
+                    zone(league, place + 1, len(rows)) or "", ""
+                ),
             ),
             _join(star_icon(), bold_count(s.total_stars, "star")),
             f"**{s.destruction:,.0f}%** destruction",
