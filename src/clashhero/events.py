@@ -12,7 +12,7 @@ Events describe what changed; consumers decide which guilds/channels care
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import ClassVar
 
@@ -268,15 +268,6 @@ class CWLRoundPrepared(ClashEvent):
     war_tag: str
     locks_at: datetime
     lineup: tuple[tuple[str, str, int], ...]
-
-
-@dataclass(frozen=True)
-class CWLLineupChanged(ClashEvent):
-    event_name: ClassVar[str] = "clash_cwl_lineup_change"
-    clan_tag: str
-    season: str
-    added: list[str] = field(default_factory=list)  # player tags
-    removed: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

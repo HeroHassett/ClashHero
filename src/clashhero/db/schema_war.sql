@@ -34,3 +34,13 @@ JOIN wars w ON w.id = c.war_id
 JOIN guild_clans g ON g.clan_tag = w.clan_tag
 WHERE (SELECT COUNT(*) FROM guild_clans g2 WHERE g2.clan_tag = w.clan_tag) = 1;
 DELETE FROM war_callers;
+
+-- The war league each clan played a CWL season in (first one recorded wins), so a promotion
+-- after the season doesn't change that season's zones, medals and bonuses.
+CREATE TABLE IF NOT EXISTS cwl_season_leagues (
+    clan_tag    TEXT NOT NULL,
+    season      TEXT NOT NULL,
+    league      TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (clan_tag, season)
+);
