@@ -537,7 +537,7 @@ async def test_cwl_round_is_finished_after_current_moves_on(world, db):
         by_type.setdefault(log_type, []).append(e)
     assert len(by_type["cwl_attacks"]) == 2  # the attacks made in its last minutes
     [result] = [e for e in by_type["war_state"] if e.title.startswith("CWL round 2")]
-    assert "**Victory**" in result.description
+    assert "**Round 2 won**" in result.description
     [missed] = by_type["cwl_missed"]
     assert "Cid" in missed.fields[0].value and "Bob" not in missed.fields[0].value
 
