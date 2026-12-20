@@ -40,11 +40,11 @@ from clashhero.cogs._war_embeds import (
     state_value,
     stats_footer,
     stored_remaining_embed,
-    type_label,
     war_choice_name,
     war_log_embed,
     war_overview_embed,
     war_sides,
+    war_type_label,
     with_notice,
 )
 from clashhero.cogs._war_views import WAR_ITEMS, accounts_view, remaining_view, war_page_view
@@ -459,7 +459,7 @@ class War(BaseCog):
         )
         color = await guild_color(self.bot, interaction.guild_id)
         tag = tags[0] if len(tags) == 1 else None
-        e = history_embed(name, label, h, color, tag=tag, kind_label=type_label(war_type))
+        e = history_embed(name, label, h, color, tag=tag, kind_label=war_type_label(war_type))
         await interaction.response.send_message(embed=with_notice(e, maintenance_notice(self.bot)))
 
     # ------------------------------------------------------------------ /caller
@@ -605,7 +605,7 @@ class War(BaseCog):
                 else "No war attacks recorded for these filters."
             ),
         )
-        e.set_footer(text=stats_footer(type_label(war_type), label, wars, town_hall, len(rows)))
+        e.set_footer(text=stats_footer(war_type_label(war_type), label, wars, town_hall, len(rows)))
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 
     @stats.command(name="defense", description="War defense hold rates per player")
@@ -643,7 +643,7 @@ class War(BaseCog):
                 else "No war defenses recorded for these filters."
             ),
         )
-        e.set_footer(text=stats_footer(type_label(war_type), label, wars, town_hall, len(rows)))
+        e.set_footer(text=stats_footer(war_type_label(war_type), label, wars, town_hall, len(rows)))
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 
 

@@ -64,7 +64,7 @@ DEFAULT_TYPE_LABEL = "Regular wars and CWL"
 DEFAULT_TYPE_HELP = "Which wars to count (default: regular wars and CWL)"
 
 
-def type_label(choice: app_commands.Choice[str] | None) -> str:
+def war_type_label(choice: app_commands.Choice[str] | None) -> str:
     """What a stats command counts: the picked war type's name, else its default."""
     return choice.name if choice else DEFAULT_TYPE_LABEL
 

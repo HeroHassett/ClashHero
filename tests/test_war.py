@@ -747,8 +747,10 @@ async def test_a_war_without_its_attack_count_uses_the_game_rule(db):
     await add_attack(db, cwl, 1, "#A", "#X", 3, 100.0, 16, 16)
     regular = await add_war(db, per=None, days_ago=2, opp="Other")
     await add_member(db, regular, "#B", "Bob", 15, 1)
-    assert await wr._missed_counts(db, clan_tags=["#C"]) == {"#A": 0, "#B": 2}
+    zero = await add_war(db, per=0, days_ago=3, opp="Zero")  # 0 is as unknown as NULL
+    await add_member(db, zero, "#Z", "Zoe", 15, 1)
+    assert await wr._missed_counts(db, clan_tags=["#C"]) == {"#A": 0, "#B": 2, "#Z": 2}
     assert await wr.missed_attacks(db, cwl) == []
     assert [(m["player_tag"], m["allowed"]) for m in await wr.missed_attacks(db, regular)] == [("#B", 2)]
     rows = await stats.missed_attacks(db, ["#C"], NOW - timedelta(days=30), NOW)
-    assert [(r["player_tag"], r["missed"]) for r in rows] == [("#B", 2)]
+    assert [(r["player_tag"], r["missed"]) for r in rows] == [("#B", 2), ("#Z", 2)]

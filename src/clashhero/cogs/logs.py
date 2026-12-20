@@ -711,7 +711,7 @@ class Logs(BaseCog):
 
     async def _cwl_place(self, war: dict[str, Any]) -> str:
         """The clan's place in its CWL group after the round, or "" (not CWL, no CWL cog, too slow,
-        or any error): the result post never waits on it."""
+        or any error): the result post waits at most PLACE_TIMEOUT seconds for it."""
         if war.get("war_type") != "cwl" or not war.get("cwl_round"):
             return ""
         try:
