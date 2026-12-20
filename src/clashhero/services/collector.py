@@ -33,8 +33,8 @@ import coc
 from discord.ext import tasks
 
 from clashhero import events as ev
-from clashhero.repos import cwl_stars, ranks
-from clashhero.repos.war import record_season_league, war_ranks, war_result
+from clashhero.repos import cwl_bases, cwl_stars, ranks
+from clashhero.repos.war import record_season_league, season_league, war_ranks, war_result
 from clashhero.services.battlelog import (
     PENDING_TIMEOUT,
     Battle,
@@ -1678,7 +1678,12 @@ class Collector:
         return event, True
 
     async def _poll_cwl_preparation(self, clan_tag: str) -> None:
-        """Dispatch each round's preparation once when it starts, for every tracked clan."""
+        """Dispatch each round's preparation once when it starts. Only clans with a league recorded
+        for this CWL season, or with base layouts on, are looked up: no league-group call for the rest."""
+        if await season_league(self.db, clan_tag, cwl_season_id()) is None and clan_tag not in (
+            await cwl_bases.enabled_clan_tags(self.db)
+        ):
+            return
         round_no = await self._cwl_round_count(clan_tag)
         key = (cwl_season_id(), round_no)
         if not round_no or self._cwl_rounds_checked.get(clan_tag) == key:

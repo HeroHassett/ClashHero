@@ -401,16 +401,16 @@ async def mark_round_post(db: Database, clan_tag: str, season: str, round_no: in
 async def round_lineup(
     db: Database, clan_tag: str, season: str, round_no: int
 ) -> list[tuple[str, str, int | None]] | None:
-    """Our members of a stored CWL round (tag, name, Town Hall) in map order; None when it isn't stored."""
+    """Our members of a stored CWL round (tag, name, Town Hall) in map order; None when the round
+    isn't stored or has no members."""
     war = await db.fetchone(
         "SELECT id FROM wars WHERE clan_tag = ? AND war_type = 'cwl' AND cwl_season = ? AND cwl_round = ?",
         (clan_tag, season, round_no),
     )
     if war is None:
         return None
-    return [
-        (m["player_tag"], m["name"], m["town_hall"]) for m in await war_members(db, war["id"], opponent=False)
-    ]
+    members = await war_members(db, war["id"], opponent=False)
+    return [(m["player_tag"], m["name"], m["town_hall"]) for m in members] or None
 
 
 STORED_WAR_RECENT = timedelta(days=1)

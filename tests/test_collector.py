@@ -10,9 +10,10 @@ import coc as coc_lib
 import pytest
 
 from clashhero.repos import cwl_bases
-from clashhero.repos.war import season_league
+from clashhero.repos.war import record_season_league, season_league
 from clashhero.services.collector import Collector
 from clashhero.services.pace import CycleStats
+from clashhero.utils.seasons import cwl_season_id
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 
@@ -411,8 +412,36 @@ async def test_prepared_round_not_stored_as_a_war(setup):
     assert not [n for n, _ in bot.events if n == "clash_war_state"]
 
 
-async def test_clan_without_base_layouts_gets_the_prepared_round_with_opponent_details(setup):
+async def record_league(db, league="Gold League I"):
+    await record_season_league(db, "#C", cwl_season_id(), league)
+
+
+async def test_clan_with_neither_league_nor_base_layouts_is_not_looked_up(setup):
     bot, coc, col = setup
+    calls = []
+
+    async def get_league_group(tag):
+        calls.append(tag)
+
+    coc.get_league_group = get_league_group
+    coc.prep_war = prep_war_obj()
+    await col._poll_cwl_preparation("#C")
+    await col._poll_wars()
+    assert calls == [] and prepared(bot) == []
+
+
+async def test_clan_with_base_layouts_is_still_polled(setup):
+    bot, coc, col = setup
+    await enable_bases(bot.db)
+    coc.league_group = group_obj([["#W1"], ["#W2"]])
+    coc.prep_war = prep_war_obj()
+    await col._poll_cwl_preparation("#C")
+    assert len(prepared(bot)) == 1
+
+
+async def test_clan_with_a_league_recorded_this_season_gets_the_prepared_round_with_opponent_details(setup):
+    bot, coc, col = setup
+    await record_league(bot.db)
     coc.league_group = group_obj([["#W1"], ["#W2"]])
     war = prep_war_obj()
     war.opponent = NS(
