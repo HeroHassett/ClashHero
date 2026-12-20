@@ -34,7 +34,7 @@ from discord.ext import tasks
 
 from clashhero import events as ev
 from clashhero.repos import cwl_bases, cwl_stars, ranks
-from clashhero.repos.war import war_ranks, war_result
+from clashhero.repos.war import record_season_league, war_ranks, war_result
 from clashhero.services.battlelog import (
     PENDING_TIMEOUT,
     Battle,
@@ -75,6 +75,7 @@ from clashhero.utils.seasons import (
     Window,
     clan_games,
     cwl_season_id,
+    cwl_season_key,
     game_season,
     legend_day_bounds,
     legend_day_id,
@@ -253,7 +254,6 @@ class Collector:
         cfg = bot.config
         self._clans: dict[str, ClanSnap] = {}
         self._players: dict[str, PlayerSnap] = {}
-        self._cwl_lineups: dict[str, set[str]] = {}
         self._cwl_rounds_checked: dict[str, tuple[str, int]] = {}  # clan -> (season, round) answered
         self._reread_rounds: set[int] = set()  # rounds closed blind, read again by war tag this run
         self._battle_cursors: dict[str, Cursor] = {}
@@ -1403,7 +1403,7 @@ class Collector:
         if war is not None and getattr(war, "state", None) not in (None, "notInWar"):
             group = None
             if getattr(war, "is_cwl", False):
-                group = await self._check_cwl_lineup(clan_tag)
+                group = await self._cwl_group(clan_tag)
             current = await self._store_war(clan_tag, war, now, group)
         elif war is None and (self.api_errors != errors or self.in_maintenance):
             return  # no answer from the API: overdue wars wait for the next cycle too
@@ -1614,21 +1614,17 @@ class Collector:
                 new_attacks.append((row, getattr(att, "name", "?"), getattr(dfn, "name", "?")))
         return new_attacks
 
-    async def _check_cwl_lineup(self, clan_tag: str) -> Any:
-        """Fetch the CWL group, dispatch lineup changes, and return the group."""
+    async def _cwl_group(self, clan_tag: str) -> Any:
+        """Fetch the CWL group; while it runs, remember the clan's war league for its season."""
         group = await self._guarded(self.coc.get_league_group(clan_tag))
         if group is None:
             return None
-        ours = next((c for c in group.clans if c.tag == clan_tag), None)
-        if ours is None:
-            return group
-        lineup = {m.tag for m in ours.members}
-        prev = self._cwl_lineups.get(clan_tag)
-        self._cwl_lineups[clan_tag] = lineup
-        if prev is not None and prev != lineup:
-            self.dispatch(
-                ev.CWLLineupChanged(clan_tag, cwl_season_id(), sorted(lineup - prev), sorted(prev - lineup))
-            )
+        if str(getattr(group, "state", None)) in ("preparation", "inWar"):
+            season = cwl_season_key(getattr(group, "season", None))
+            row = await self.db.get_clan_row(clan_tag)
+            league = row["war_league"] if row else None
+            if season and league:
+                await record_season_league(self.db, clan_tag, season, league)
         return group
 
     async def fetch_cwl_preparation(self, clan_tag: str) -> ev.CWLRoundPrepared | None:

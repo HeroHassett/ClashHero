@@ -371,6 +371,23 @@ async def stored_cwl_rounds(db: Database, clan_tag: str, season: str) -> list[di
     return [dict(r) for r in rows if r["cwl_round"]]
 
 
+async def record_season_league(db: Database, clan_tag: str, season: str, league: str) -> None:
+    """Remember the league a clan plays a CWL season ("YYYY-MM") in; the first one recorded wins."""
+    await db.execute(
+        "INSERT OR IGNORE INTO cwl_season_leagues (clan_tag, season, league, recorded_at) "
+        "VALUES (?, ?, ?, ?)",
+        (clan_tag, season, league, datetime.now(UTC).isoformat()),
+    )
+
+
+async def season_league(db: Database, clan_tag: str, season: str) -> str | None:
+    """The league recorded for the clan's CWL season, or None."""
+    row = await db.fetchone(
+        "SELECT league FROM cwl_season_leagues WHERE clan_tag = ? AND season = ?", (clan_tag, season)
+    )
+    return row["league"] if row else None
+
+
 STORED_WAR_RECENT = timedelta(days=1)
 
 

@@ -10,6 +10,7 @@ import coc as coc_lib
 import pytest
 
 from clashhero.repos import cwl_bases
+from clashhero.repos.war import season_league
 from clashhero.services.collector import Collector
 from clashhero.services.pace import CycleStats
 
@@ -304,6 +305,55 @@ async def test_another_clans_failed_poll_doesnt_repeat_this_clans_events(setup):
     assert again == []  # nothing is posted twice
     row = await bot.db.fetchone("SELECT state, result FROM wars WHERE clan_tag = '#C'")
     assert (row["state"], row["result"]) == ("warEnded", "win")
+
+
+# ------------------------------------------------------------------ the league a CWL season is played in
+
+
+async def set_war_league(db, name):
+    await db.execute(
+        "INSERT INTO clans (clan_tag, name, war_league, updated_at) VALUES ('#C', 'Clan', ?, 'x') "
+        "ON CONFLICT(clan_tag) DO UPDATE SET war_league = excluded.war_league",
+        (name,),
+    )
+
+
+def running_cwl(coc, state="inWar"):
+    war = war_obj("inWar", [])
+    war.is_cwl = True
+    war.war_tag = "#W1"
+    coc.war = war
+    coc.league_group = NS(
+        state=state, season="2026-12-03", clans=[NS(tag="#C", members=[NS(tag="#A")])], rounds=[["#W1"]]
+    )
+
+
+async def test_cwl_season_league_is_recorded_once_and_first_wins(setup):
+    bot, coc, col = setup
+    running_cwl(coc)
+    await set_war_league(bot.db, "Crystal League I")
+    await col._poll_war("#C", NOW)
+    assert await season_league(bot.db, "#C", "2026-12") == "Crystal League I"
+    await set_war_league(bot.db, "Master League III")  # promoted after the season
+    await col._poll_war("#C", NOW)
+    assert await season_league(bot.db, "#C", "2026-12") == "Crystal League I"
+    assert await season_league(bot.db, "#C", "2027-01") is None
+    assert not [n for n, _ in bot.events if n == "clash_cwl_lineup_change"]
+
+
+async def test_ended_cwl_group_records_no_league(setup):
+    bot, coc, col = setup
+    running_cwl(coc, state="ended")
+    await set_war_league(bot.db, "Crystal League I")
+    await col._poll_war("#C", NOW)
+    assert await season_league(bot.db, "#C", "2026-12") is None
+
+
+async def test_cwl_group_without_a_stored_league_records_nothing(setup):
+    bot, coc, col = setup
+    running_cwl(coc)
+    await col._poll_war("#C", NOW)
+    assert await season_league(bot.db, "#C", "2026-12") is None
 
 
 # ------------------------------------------------------------------ CWL round in preparation

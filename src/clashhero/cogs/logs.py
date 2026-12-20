@@ -776,29 +776,6 @@ class Logs(BaseCog):
         log_type = "cwl_missed" if e.war.get("war_type") == "cwl" else "war_missed"
         await send_clan_log(self.bot, e.clan_tag, log_type, E.missed_attacks_embed(war, missed, per, at=now))
 
-    @commands.Cog.listener()
-    async def on_clash_cwl_lineup_change(self, e: ev.CWLLineupChanged) -> None:
-        if not await self.db.clan_log_targets(e.clan_tag, "cwl_lineup_change"):
-            return
-
-        async def players(tags: list[str]) -> list[E.LineupPlayer]:
-            out = []
-            for t in tags:
-                row = await self.db.get_player_row(t)
-                out.append(E.LineupPlayer(row["name"] if row else t, t, row["town_hall"] if row else None))
-            return out
-
-        embed = E.cwl_lineup_embed(
-            e.season,
-            await players(e.added),
-            await players(e.removed),
-            clan_name=await self._clan_name(e.clan_tag),
-            clan_tag=e.clan_tag,
-            badge_url=await self._badge(e.clan_tag),
-            at=datetime.now(UTC),
-        )
-        await send_clan_log(self.bot, e.clan_tag, "cwl_lineup_change", embed)
-
     # ------------------------------------------------------------------ capital listeners
 
     @commands.Cog.listener()
