@@ -202,7 +202,9 @@ async def test_members_shows_the_table_our_place_and_the_next_round(db):
     assert e.title == "CWL group · November 2026"
     assert (e.author.name, e.author.url) == (f"Clan {A}", clan_link(A))
     place, matchup, blank, *_ = e.description.split("\n")
-    assert place == "🏆 ▼ **2nd** of 4 · ★ **17** stars · **1,100%** destruction"  # dropped after round 2
+    assert (
+        place == "🏆 ▼ **2nd** of 4 ▲ promotion spot · ★ **17** stars · **1,100%** destruction"
+    )  # dropped after round 2
     assert matchup.startswith(f"⚔️ **Round 4** vs Clan {B} · battle day <t:")
     assert matchup.endswith("TH17 **1**  TH16 **3**  TH15 **1** vs TH17 **2**  TH16 **3**")
     assert blank == ""

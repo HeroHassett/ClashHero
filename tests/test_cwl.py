@@ -3,7 +3,8 @@ from types import SimpleNamespace as NS
 
 from PIL import Image
 
-from clashhero.cogs.cwl import CWL, current_round, cwl_movement, season_title
+from clashhero.cogs.cwl import CWL, current_round, cwl_movement, projected_wins, season_title
+from clashhero.repos import war as war_repo
 from clashhero.services import cards
 from clashhero.utils.fmt import player_link
 
@@ -387,3 +388,36 @@ async def test_place_after_round_never_raises():
     api2 = CountingCoc()
     api2.get_league_wars = broken
     assert await place_cog(api2).place_after_round(A, 1) == ""
+
+
+# ------------------------------------------------------------------ zones, medals, final standings
+
+
+def test_projected_wins_counts_ended_wins_and_a_lead_in_the_current_round():
+    won = [[war(A, B, 3, 1, 90, 40)], [war(C, A, 0, 2, 0, 50)], [war(A, D, 3, 0, 100, 0)]]
+    lost = [[war(A, B, 0, 3, 0, 90)]]
+    assert projected_wins([*won, *lost], A) == 3  # round 2: A is the opponent and won
+    ahead = [*won, [war(A, B, 2, 1, 60, 50, state="inWar")]]
+    assert projected_wins(ahead, A) == 4
+    assert projected_wins(ahead, B) == 0
+    behind = [*won, [war(A, B, 1, 2, 60, 50, state="inWar")]]
+    assert projected_wins(behind, A) == 3
+    tied = [*won, [war(A, B, 2, 2, 50, 50, state="inWar")]]
+    assert projected_wins(tied, A) == 3
+    assert projected_wins([[war(A, B, 3, 0, 90, 0, state="preparation")]], A) == 0
+
+
+async def test_standings_use_the_league_the_season_was_played_in(db):
+    await db.execute(
+        "INSERT INTO clans (clan_tag, name, war_league, updated_at) VALUES (?, ?, ?, 'x')",
+        (A, "Clan A", "Master League III"),
+    )
+    await war_repo.record_season_league(db, A, "2026-11", "Crystal League I")
+    interaction = fake_interaction(db)
+    interaction.client.coc.group.state = "ended"
+    await CWL.stats.callback(CWL(interaction.client), interaction, A)
+    [msg] = interaction.followup.sent
+    text = msg["embed"].description
+    assert "**Crystal League I**" in text and "Master League" not in text
+    assert "**Final standings**" in text
+    assert "top 2 promoted" in text and "bottom 2 demoted" in text

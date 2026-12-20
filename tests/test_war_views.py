@@ -18,6 +18,7 @@ from clashhero.cogs._war_embeds import (
     cwl_attacks_summary,
     cwl_history_blocks,
     cwl_member_table,
+    cwl_place_line,
     cwl_round_line,
     cwl_season_block,
     cwl_season_label,
@@ -378,6 +379,9 @@ def test_standings_description_names_our_place(monkeypatch):
         rows, "#C", round_no=3, rounds=7, league="Crystal League I", movement={"#C": "up"}
     )
     head, ours, table_text = text.split("\n", 2)
+    table_text, _, under = table_text.partition("\n```\n")
+    table_text += "\n```"
+    assert under.split("\n") == ["▲ top 2 promoted · ▼ bottom 2 demoted", "🏅 Up to **269** medals for 2nd"]
     assert head == "**Crystal League I** · Round **3**/7"
     assert ours == "▲ **Us\\_** · **2nd** of 2 · ★ **45** stars"
     assert code_lines(table_text) == [
@@ -394,6 +398,51 @@ def test_standings_description_names_our_place(monkeypatch):
     ).split("\n", 2)
     assert head == "<:cwl_crystal_i:1> **Crystal League I** · Round **3**/7"
     assert ours.startswith("<:ui_arrow_down:1> **Us\\_**") and "<:ui_war_star:1> **45** stars" in ours
+
+
+def eight_clans():
+    return [Standing(f"#{i}", f"Clan{i}", stars=40 - i, wins=7 - i) for i in range(1, 9)]
+
+
+def test_standings_description_final_with_zones_and_medals():
+    rows = eight_clans()
+    text = standings_description(
+        rows, "#2", round_no=7, rounds=7, league="Crystal League I", final=True, war_size=15, wins=5
+    )
+    assert "**Final standings**" in text and "Round" not in text
+    assert "top 2 promoted" in text and "bottom 2 demoted" in text
+    assert "🏅 **269** medals for 2nd" in text
+    assert "**7** bonuses to hand out (2 guaranteed + 5 wins)" in text
+
+
+def test_standings_description_midseason_medals_are_a_ceiling():
+    text = standings_description(
+        eight_clans(), "#1", round_no=3, rounds=7, league="Titan League I", war_size=15, wins=2
+    )
+    assert "Round **3**/7" in text and "Final" not in text
+    assert "🏅 Up to **490** medals for 1st · **7** bonuses to hand out (5 guaranteed + 2 wins)" in text
+    assert "top 1 promoted" in text and "bottom 2 demoted" in text
+
+
+def test_standings_description_unknown_league_or_size_shows_less():
+    rows = eight_clans()
+    text = standings_description(rows, "#1", round_no=7, rounds=7, league="Mystery League", final=True)
+    assert "promoted" not in text and "demoted" not in text and "🏅" not in text
+    text = standings_description(rows, "#1", round_no=7, rounds=7, league="Crystal League I", war_size=20)
+    assert "🏅 Up to **274** medals for 1st" in text and "bonus" not in text
+    legend = standings_description(rows, "#1", round_no=7, rounds=7, league="Legend League")
+    assert "bottom 2 demoted" in legend and "promoted" not in legend
+
+
+def test_cwl_place_line_marks_promotion_and_demotion_spots():
+    rows = eight_clans()
+    assert "promotion spot" in cwl_place_line(rows, "#1", league="Crystal League I")
+    assert "demotion spot" in cwl_place_line(rows, "#8", league="Crystal League I")
+    mid = cwl_place_line(rows, "#4", league="Crystal League I")
+    assert "spot" not in mid
+    for league in (None, "Mystery League"):
+        line = cwl_place_line(rows, "#1", league=league)
+        assert "spot" not in line and "**1st** of 8" in line
 
 
 def test_ordinal():
