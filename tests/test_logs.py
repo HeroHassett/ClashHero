@@ -610,6 +610,10 @@ def test_clan_move_embed_and_profile_view():
 class FakeBot:
     def __init__(self, db):
         self.db = db
+        self.cogs = {}
+
+    def get_cog(self, name):
+        return self.cogs.get(name)
 
 
 class FakeMessage:
@@ -736,6 +740,45 @@ async def test_missed_attacks_post_from_stored_rows(cog, sent, db):
     assert list(fields) == ["▼ 2 attacks missed", "▼ 1 attack missed"]
     assert "Cara" in fields["▼ 2 attacks missed"] and "Bob" in fields["▼ 1 attack missed"]
     assert "Alice" not in "".join(fields.values())
+
+
+async def test_result_post_survives_a_failing_summary(cog, sent, db, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("bad rows")
+
+    monkeypatch.setattr(logs_mod, "summarize_war", boom)
+    war = await stored_war(db, ended_ago=timedelta(minutes=2))
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
+    posts = {c[2]: c[3] for c in sent}
+    assert set(posts) == {"war_state", "war_missed"}
+    assert len(posts["war_state"].fields) == 2  # the two sides' lines only: no Attacks/Triples/Top
+    assert "Attacks" not in [f.name for f in posts["war_state"].fields]
+
+
+class StubCWL:
+    def __init__(self, place=None, error=None):
+        self.place, self.error, self.calls = place, error, []
+
+    async def place_after_round(self, clan_tag, round_no):
+        self.calls.append((clan_tag, round_no))
+        if self.error:
+            raise self.error
+        return self.place
+
+
+async def test_cwl_result_post_gets_the_place(cog, sent, db):
+    war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
+    stub = cog.bot.cogs["CWL"] = StubCWL("🏆 **2nd** of 8")
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
+    embed = next(c[3] for c in sent if c[2] == "war_state")
+    assert {f.name: f.value for f in embed.fields}["Standing"] == "🏆 **2nd** of 8"
+    assert stub.calls == [("#C", 3)]
+    sent.clear()
+    cog.bot.cogs["CWL"] = StubCWL(error=RuntimeError("api down"))
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
+    embed = next(c[3] for c in sent if c[2] == "war_state")
+    assert "Standing" not in [f.name for f in embed.fields]
+    assert "Attacks" in [f.name for f in embed.fields]
 
 
 async def test_result_post_summary_regular(db):

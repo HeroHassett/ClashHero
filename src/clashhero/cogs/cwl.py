@@ -289,14 +289,20 @@ class CWL(BaseCog):
                 self._ended[war_tag] = war
         return war
 
-    async def _season_wars(self, clan_tag: str, group: Any) -> list[tuple[int, Any | None]]:
-        """(round number, our war or None when it couldn't be loaded) for every round that has
-        started, oldest first."""
+    def _sync_season(self, group: Any) -> str:
+        """The group's season; a new one starts the remembered wars afresh (last season's are
+        never asked for again)."""
         season = cwl_season_key(getattr(group, "season", None)) or str(getattr(group, "season", "") or "")
-        if season != self._cache_season:  # last season's wars are never asked for again
+        if season != self._cache_season:
             self._our_tags.clear()
             self._ended.clear()
             self._cache_season = season
+        return season
+
+    async def _season_wars(self, clan_tag: str, group: Any) -> list[tuple[int, Any | None]]:
+        """(round number, our war or None when it couldn't be loaded) for every round that has
+        started, oldest first."""
+        season = self._sync_season(group)
         rounds = [(r, tags) for r, tags in enumerate(self._round_tags(group), 1) if tags]
         wars = await asyncio.gather(*(self._round_war(clan_tag, season, r, tags) for r, tags in rounds))
         return [(r, w) for (r, _), w in zip(rounds, wars, strict=True)]
@@ -516,17 +522,52 @@ class CWL(BaseCog):
             if (i := round_of.get(getattr(w, "war_tag", None))) is not None:
                 by_round[i].append(row)
                 wars_by_round[i].append(w)
-        for c in group.clans:  # make sure every clan shows even before its first war
-            wars.append(
-                {
-                    "clan_tag": c.tag,
-                    "clan_name": c.name,
-                    "opp_tag": c.tag,
-                    "opp_name": c.name,
-                    "state": "preparation",
-                }
-            )
-        return war_repo.cwl_standings(wars), by_round, wars_by_round
+        return war_repo.cwl_standings(self._with_every_clan(wars, group)), by_round, wars_by_round
+
+    @staticmethod
+    def _with_every_clan(wars: list[dict], group: Any) -> list[dict]:
+        """``wars`` plus a placeholder per group clan, so every clan shows even before its first war."""
+        return wars + [
+            {
+                "clan_tag": c.tag,
+                "clan_name": c.name,
+                "opp_tag": c.tag,
+                "opp_name": c.name,
+                "state": "preparation",
+            }
+            for c in group.clans
+        ]
+
+    async def place_after_round(self, clan_tag: str, round_no: int) -> str:
+        """The clan's place in the group after rounds 1..``round_no`` (``cwl_place_line``), or ""
+        when the group can't be read, the round is out of range or any war of those rounds hasn't
+        ended. Finished wars are remembered; never raises."""
+        try:
+            group = await self._group(clan_tag)
+            self._sync_season(group)
+            round_tags = self._round_tags(group)[:round_no]
+            if round_no < 1 or len(round_tags) < round_no or not all(round_tags):
+                return ""
+            missing = [t for rnd in round_tags for t in rnd if t not in self._ended]
+            fetched = {w.war_tag: w for w in await self._round_wars(clan_tag, missing)}
+            by_round: list[list[dict]] = []
+            for rnd in round_tags:
+                rows = []
+                for t in rnd:
+                    w = self._ended.get(t) or fetched.get(t)
+                    if w is None or state_value(w) != "warEnded":
+                        return ""
+                    if t not in self._ended:
+                        if len(self._ended) > self.CACHE_SIZE:
+                            self._ended.clear()
+                        self._ended[t] = w
+                    rows.append(war_to_standing_row(w))
+                by_round.append(rows)
+            wars = self._with_every_clan([r for rnd in by_round for r in rnd], group)
+            return cwl_place_line(war_repo.cwl_standings(wars), clan_tag, cwl_movement(by_round))
+        except Exception as e:
+            log.debug("No CWL place for %s after round %s: %r", clan_tag, round_no, e)
+            return ""
 
     async def _war_league(self, clan_tag: str) -> str | None:
         """The clan's war league name, from the collector's copy or else the API."""
