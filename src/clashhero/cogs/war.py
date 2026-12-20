@@ -16,6 +16,7 @@ from discord import app_commands
 from clashhero.cogs import _war_views as war_views
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._war_embeds import (
+    DEFAULT_TYPE_LABEL,
     PERIOD_CHOICES,
     TOP_PLAYERS,
     WAR_TYPE_CHOICES,
@@ -441,7 +442,11 @@ class War(BaseCog):
         tags = await resolve_player_tags(interaction, player, user)
         since, until, label = period_bounds(period.value if period else "90d")
         h = await war_repo.player_war_history(
-            self.db, tags, since=since, until=until, war_type=war_type.value if war_type else None
+            self.db,
+            tags,
+            since=since,
+            until=until,
+            war_type=war_type.value if war_type else war_repo.COMPETITIVE,
         )
         names = await war_repo.player_names(self.db, tags)
         name = (
@@ -451,7 +456,9 @@ class War(BaseCog):
         )
         color = await guild_color(self.bot, interaction.guild_id)
         tag = tags[0] if len(tags) == 1 else None
-        e = history_embed(name, label, h, color, tag=tag)
+        e = history_embed(
+            name, label, h, color, tag=tag, kind_label=war_type.name if war_type else DEFAULT_TYPE_LABEL
+        )
         await interaction.response.send_message(embed=with_notice(e, maintenance_notice(self.bot)))
 
     # ------------------------------------------------------------------ /caller
@@ -577,7 +584,7 @@ class War(BaseCog):
     ) -> None:
         tags = await resolve_clans(interaction, clans)
         since, until, label = period_bounds(period.value if period else None)
-        kind = war_type.value if war_type else None
+        kind = war_type.value if war_type else war_repo.COMPETITIVE
         rows = await war_repo.attack_leaderboard(
             self.db, tags, since=since, until=until, war_type=kind, town_hall=town_hall
         )
@@ -596,7 +603,9 @@ class War(BaseCog):
             ),
         )
         e.set_footer(
-            text=stats_footer(war_type.name if war_type else None, label, wars, town_hall, len(rows))
+            text=stats_footer(
+                war_type.name if war_type else DEFAULT_TYPE_LABEL, label, wars, town_hall, len(rows)
+            )
         )
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 
@@ -616,7 +625,7 @@ class War(BaseCog):
     ) -> None:
         tags = await resolve_clans(interaction, clans)
         since, until, label = period_bounds(period.value if period else None)
-        kind = war_type.value if war_type else None
+        kind = war_type.value if war_type else war_repo.COMPETITIVE
         rows = await war_repo.defense_leaderboard(
             self.db, tags, since=since, until=until, war_type=kind, town_hall=town_hall
         )
@@ -634,7 +643,9 @@ class War(BaseCog):
             ),
         )
         e.set_footer(
-            text=stats_footer(war_type.name if war_type else None, label, wars, town_hall, len(rows))
+            text=stats_footer(
+                war_type.name if war_type else DEFAULT_TYPE_LABEL, label, wars, town_hall, len(rows)
+            )
         )
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 

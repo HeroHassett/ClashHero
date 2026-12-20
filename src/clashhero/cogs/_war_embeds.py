@@ -56,6 +56,9 @@ WAR_TYPE_CHOICES = [
     app_commands.Choice(name="Friendly wars", value="friendly"),
 ]
 
+# What /stats and /war history count when no war type is picked.
+DEFAULT_TYPE_LABEL = "Regular wars and CWL"
+
 RESULT_WORDS = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}
 LIVE_WORDS = {"win": "Winning", "lose": "Losing", "tie": "Tied"}  # on battle day
 
@@ -914,7 +917,13 @@ def calls_embed(
 
 
 def history_embed(
-    name: str, label: str, h: PlayerWarHistory, color: discord.Color, *, tag: str | None = None
+    name: str,
+    label: str,
+    h: PlayerWarHistory,
+    color: discord.Color,
+    *,
+    tag: str | None = None,
+    kind_label: str = DEFAULT_TYPE_LABEL,
 ) -> discord.Embed:
     """A player's (or a user's accounts') war record: "Name (#TAG)" linked to the profile as the
     title (one account), offense and defense side by side, the three-star rate overall, on first
@@ -923,7 +932,7 @@ def history_embed(
     e = discord.Embed(
         title=_cut(f"{escape(name)} ({tag})" if tag else escape(name), 256),
         url=player_link(tag) if tag else None,
-        description=f"{ICONS['war']} **War history** · {label} · {bold_count(h.wars, 'war')}",
+        description=f"{ICONS['war']} **War history** · {kind_label} · {label} · {bold_count(h.wars, 'war')}",
         color=color,
     )
     offense = [f"{ICONS['war']} {bold_count(o.attacks, 'attack')}"]

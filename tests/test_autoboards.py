@@ -344,3 +344,28 @@ async def test_removed_clans_are_skipped(db):
     await db.remove_guild_clan(1, "#C2")
     assert await boards.run_board(await repo.get_board(db, 1, bid), at(7)) == "failed"
     assert ch.sent == []
+
+
+async def test_war_stats_board_skips_friendly_wars_but_counts_cwl_and_regular(db):
+    now = datetime.now(UTC)
+    season = game_season(now)
+    await _seed(db, season.id)
+    start = (season.start + timedelta(hours=1)).isoformat()
+    for kind, prep in (("random", start), ("cwl", start + "1"), ("friendly", start + "2")):
+        war_id = await db.execute(
+            "INSERT INTO wars (clan_tag, opponent_name, war_type, state, team_size, attacks_per_member, "
+            "preparation_start, result) VALUES ('#C1', 'Rivals', ?, 'warEnded', 1, 1, ?, 'win')",
+            (kind, prep),
+        )
+        await db.execute(
+            "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+            "VALUES (?, '#P1', 'Ann', 16, 1, 0)",
+            (war_id,),
+        )
+        await db.execute(
+            "INSERT INTO war_attacks (war_id, attack_order, attacker_tag, defender_tag, stars, "
+            "destruction, is_fresh, is_opponent, seen_at) VALUES (?, 1, '#P1', '#X1', 3, 100.0, 1, 0, 'x')",
+            (war_id,),
+        )
+    body = await cog.render_body(db, "war_stats", ["#C1"], {"#C1": "Alpha"}, now)
+    assert "**2/2** triples" in body  # the friendly war's third hit isn't counted
