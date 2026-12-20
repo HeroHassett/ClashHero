@@ -2,6 +2,7 @@
 grouped by war league, with each clan's live round."""
 
 import re
+from datetime import timedelta
 from types import SimpleNamespace as NS
 
 import coc as coc_lib
@@ -10,7 +11,7 @@ from test_war_buttons import click
 
 from clashhero.cogs import summary as S
 from clashhero.utils.fmt import ts
-from clashhero.utils.seasons import cwl_season_id
+from clashhero.utils.seasons import cwl_season_id, game_season
 
 END = "2099-12-08T08:07:42+00:00"  # a battle day still on, whenever the tests run
 SEASON = cwl_season_id()
@@ -157,6 +158,52 @@ async def test_an_old_war_results_button_shows_regular_wars(db):
     assert e.footer.text.startswith("Regular wars · Season")
     e, _ = await cog.render_page(interaction, "donations", "current", None)
     assert "Regular wars" not in (e.footer.text or "")
+
+
+async def ended_war(db, kind, result, minute, missers):
+    """An ended war of ``kind`` this season (``minute`` after it starts) in which each of
+    ``missers`` used none of their attacks."""
+    start = game_season().start + timedelta(minutes=minute)
+    war_id = await db.execute(
+        "INSERT INTO wars (clan_tag, preparation_start, opponent_tag, opponent_name, war_type, state, "
+        "team_size, attacks_per_member, clan_attacks, result) "
+        "VALUES ('#2PP', ?, '#OPP', 'Opp', ?, 'warEnded', 1, ?, 0, ?)",
+        (start.isoformat(), kind, 1 if kind == "cwl" else 2, result),
+    )
+    for pos, name in enumerate(missers, 1):
+        await db.execute(
+            "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+            "VALUES (?, ?, ?, 16, ?, 0)",
+            (war_id, f"#{name.upper()}", name, pos),
+        )
+
+
+def table_rows(e, n):
+    """The rows (split on spaces, header left out) of the ``n``-th table on a page."""
+    block = e.description.split("```")[1::2][n]
+    return [row.split() for row in block.strip().splitlines()[1:]]
+
+
+async def test_war_pages_count_only_the_war_type_picked(db):
+    await db.add_guild_clan(1, "#2PP")
+    cog = await summary_cog(db, {})
+    interaction, _, _ = guild_interaction(db, cog)
+    await ended_war(db, "random", "win", 1, ["Rex"])
+    await ended_war(db, "cwl", "lose", 2, ["Cleo"])
+    await ended_war(db, "friendly", "tie", 3, ["Fay"])
+    results = {
+        None: ["1", "0", "0"],
+        "cwl": ["0", "1", "0"],
+        "friendly": ["0", "0", "1"],
+        "all": ["1", "1", "1"],
+    }
+    for kind, wins_losses_ties in results.items():
+        e, _ = await cog.render_page(interaction, "war-results", "current", None, kind)
+        assert table_rows(e, 0)[0][:3] == wins_losses_ties, kind
+    missers = {None: ["Rex"], "cwl": ["Cleo"], "friendly": ["Fay"], "all": ["Fay", "Rex", "Cleo"]}
+    for kind, names in missers.items():
+        e, _ = await cog.render_page(interaction, "missed-wars", "current", None, kind)
+        assert [row[-1] for row in table_rows(e, 1)] == names, kind
 
 
 async def test_summary_refresh_reads_the_page_again(db):

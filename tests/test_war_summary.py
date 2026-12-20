@@ -85,3 +85,31 @@ def test_ties_sorted_by_map_position():
     attacks = [attack(1, "#A", 3), attack(2, "#B", 3)]
     s = summarize_war(war(clan_attacks=2), members, attacks)
     assert [t.name for t in s.top] == ["Bob", "Alice"]
+
+
+def test_only_the_top_three_attackers():
+    names = (("#A", "Alice"), ("#B", "Bob"), ("#C", "Cara"), ("#D", "Dan"))
+    members = [member(tag, name, pos) for pos, (tag, name) in enumerate(names, 1)]
+    # Dan's 3★ was a cleanup on a base already tripled: no new stars, so he ranks last.
+    attacks = [attack(1, "#A", 3), attack(2, "#B", 2), attack(3, "#C", 1), attack(4, "#D", 3, new=0)]
+    s = summarize_war(war(team_size=4, clan_attacks=4), members, attacks)
+    assert [t.name for t in s.top] == ["Alice", "Bob", "Cara"]
+
+
+def test_an_attacker_missing_from_the_members_shows_their_tag():
+    s = summarize_war(war(clan_attacks=1), [member("#A", "Alice", 1)], [attack(1, "#GONE", 3)])
+    [t] = s.top
+    assert (t.tag, t.name, t.town_hall, t.map_position) == ("#GONE", "#GONE", None, None)
+
+
+def test_equal_results_at_the_same_position_go_by_name():
+    members = [member("#A", "Zed", None), member("#B", "Mia", None)]  # tag order is the reverse
+    s = summarize_war(war(clan_attacks=2), members, [attack(1, "#A", 3), attack(2, "#B", 3)])
+    assert [t.name for t in s.top] == ["Mia", "Zed"]
+
+
+def test_an_incomplete_opponent_record_leaves_out_their_triples():
+    attacks = [attack(1, "#A", 3), attack(2, "#X", 3, opp=True)]
+    s = summarize_war(war(clan_attacks=1, opponent_attacks=4), [member("#A", "Alice", 1)], attacks)
+    assert (s.opp_used, s.opp_triples) == (4, None)
+    assert s.triples == 1  # our side is complete

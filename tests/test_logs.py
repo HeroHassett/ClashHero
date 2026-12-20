@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import discord
@@ -7,6 +8,7 @@ from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs import logs as logs_mod
 from clashhero.cogs.logs import Logs, merge_unit_changes, parse_color
+from clashhero.repos.war import TopAttacker, WarSummary, summarize_war
 from clashhero.services.snapshots import MemberSnap
 from clashhero.utils.fmt import player_link
 from clashhero.utils.resolve import ResolveError
@@ -770,11 +772,12 @@ async def test_no_missed_attacks_post_when_the_reads_failed(cog, sent, db, monke
 
 
 class StubCWL:
-    def __init__(self, place=None, error=None):
-        self.place, self.error, self.calls = place, error, []
+    def __init__(self, place=None, error=None, delay=0.0):
+        self.place, self.error, self.delay, self.calls = place, error, delay, []
 
     async def place_after_round(self, clan_tag, round_no):
         self.calls.append((clan_tag, round_no))
+        await asyncio.sleep(self.delay)
         if self.error:
             raise self.error
         return self.place
@@ -796,6 +799,16 @@ async def test_cwl_result_post_gets_the_place(cog, sent, db):
     assert "Attacks" in [f.name for f in embed.fields]
 
 
+async def test_a_slow_cwl_place_doesnt_hold_up_the_post(cog, sent, db, monkeypatch):
+    monkeypatch.setattr(logs_mod, "PLACE_TIMEOUT", 0.05)
+    await db.set_clan_log(1, "#C", "war_state", 100)
+    war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
+    cog.bot.cogs["CWL"] = StubCWL("🏆 **2nd** of 8", delay=5)
+    await asyncio.wait_for(cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded")), 2)
+    names = [f.name for f in next(c[3] for c in sent if c[2] == "war_state").fields]
+    assert "Attacks" in names and "Standing" not in names
+
+
 async def test_no_place_lookup_without_a_war_state_log(cog, sent, db):
     war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
     stub = cog.bot.cogs["CWL"] = StubCWL("🏆 **2nd** of 8")
@@ -803,9 +816,21 @@ async def test_no_place_lookup_without_a_war_state_log(cog, sent, db):
     assert stub.calls == []
 
 
-async def test_result_post_summary_regular(db):
-    from clashhero.repos.war import summarize_war
+def top_attacker(tag="#A", name="Alice", **kw) -> TopAttacker:
+    """A top attacker for the result post tests: one 3★ hit unless told otherwise."""
+    fields = dict(town_hall=16, map_position=1, attacks=1, stars=3, new_stars=3, destruction=100.0, triples=1)
+    return TopAttacker(tag=tag, name=name, **(fields | kw))
 
+
+def war_summary(**kw) -> WarSummary:
+    """A war summary for the result post tests: 4 of 4 attacks used, no triples, no top list."""
+    fields = dict(
+        used=4, possible=4, missed=0, opp_used=0, opp_possible=0, triples=0, opp_triples=None, top=()
+    )
+    return WarSummary(**(fields | kw))
+
+
+async def test_result_post_summary_regular(db):
     war = await stored_war(db, ended_ago=timedelta(minutes=2))
     members = [dict(r) for r in await db.fetchall("SELECT * FROM war_members WHERE war_id = ?", (war["id"],))]
     attacks = [dict(r) for r in await db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war["id"],))]
@@ -822,10 +847,9 @@ async def test_result_post_summary_regular(db):
 
 
 def test_result_post_cwl_round_won_with_bonus_and_place():
-    from clashhero.repos.war import TopAttacker, WarSummary
-
-    top = (TopAttacker("#A", "Alice", 16, 1, 1, 3, 3, 100.0, 1),)
-    summary = WarSummary(14, 15, 1, 15, 15, 5, None, top)
+    summary = war_summary(
+        used=14, possible=15, missed=1, opp_used=15, opp_possible=15, triples=5, top=(top_attacker(),)
+    )
     place = "🏆 **2nd** of 8 · 12 stars"
     won = E.war_state_embed(CWL_WAR, "warEnded", summary=summary, place=place)
     assert "**Round 7 won**" in won.description
@@ -839,17 +863,25 @@ def test_result_post_cwl_round_won_with_bonus_and_place():
 
 
 def test_top_attackers_show_the_number_they_are_ranked_by():
-    from clashhero.repos.war import TopAttacker, WarSummary
-
-    alice = TopAttacker("#A", "Alice", 16, 1, 2, 5, 5, 200.0, 0)
-    bob = TopAttacker("#B", "Bob", 15, 2, 2, 6, 4, 200.0, 2)
-    summary = WarSummary(4, 4, 0, 0, 0, 2, None, (bob, alice))
+    alice = top_attacker(attacks=2, stars=5, new_stars=5, destruction=200.0, triples=0)
+    bob = top_attacker(
+        "#B",
+        "Bob",
+        town_hall=15,
+        map_position=2,
+        attacks=2,
+        stars=6,
+        new_stars=4,
+        destruction=200.0,
+        triples=2,
+    )
+    summary = war_summary(triples=2, top=(bob, alice))
     embed = E.war_state_embed(WAR, "warEnded", summary=summary)
     lines = {f.name: f.value for f in embed.fields}["Top attackers"].splitlines()
     assert "**4** new (6 total)" in lines[0] and "2 triples" in lines[0]
     assert "**5**" in lines[1] and "new" not in lines[1] and "triple" not in lines[1]
-    one = TopAttacker("#C", "Cy", 16, 1, 1, 3, 2, 91.0, 0)
-    cwl = E.war_state_embed(CWL_WAR, "warEnded", summary=WarSummary(1, 1, 0, 0, 0, 0, None, (one,)))
+    one = top_attacker("#C", "Cy", stars=3, new_stars=2, destruction=91.0, triples=0)
+    cwl = E.war_state_embed(CWL_WAR, "warEnded", summary=war_summary(used=1, possible=1, top=(one,)))
     assert "**2** new (3 total)" in cwl.fields[-1].value and "**91%**" in cwl.fields[-1].value
 
 
@@ -863,6 +895,24 @@ def test_cwl_war_without_a_round_reads_victory():
     base = {**CWL_WAR, "cwl_round": None}
     for result, word in (("win", "Victory"), ("lose", "Defeat"), ("tie", "Tie")):
         assert f"**{word}**" in E.war_state_embed({**base, "result": result}, "warEnded").description
+
+
+def test_result_post_with_an_incomplete_record_shows_only_attacks():
+    # The bot missed some of our attacks: summarize_war leaves triples and top attackers out.
+    embed = E.war_state_embed(WAR, "warEnded", summary=war_summary(used=10, possible=10, triples=None))
+    assert [f.name for f in embed.fields][2:] == ["Attacks"]
+
+
+def test_result_post_when_nobody_missed():
+    embed = E.war_state_embed(WAR, "warEnded", summary=war_summary(used=4, possible=4, missed=0))
+    attacks = {f.name: f.value for f in embed.fields}["Attacks"]
+    assert "none missed" in attacks and "missed" not in attacks.replace("none missed", "")
+
+
+def test_one_triple_is_singular():
+    alice = top_attacker(attacks=2, stars=5, new_stars=5, triples=1)
+    embed = E.war_state_embed(WAR, "warEnded", summary=war_summary(triples=1, top=(alice,)))
+    assert {f.name: f.value for f in embed.fields}["Top attackers"].endswith(" · 1 triple")
 
 
 def test_result_post_without_summary_is_unchanged():
