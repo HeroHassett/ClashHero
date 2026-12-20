@@ -326,11 +326,11 @@ def _star(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float, fill: RGB) 
     draw.polygon(points, fill=fill)
 
 
-def _movement(draw: ImageDraw.ImageDraw, cx: float, cy: float, movement: str) -> None:
+def _zone_mark(draw: ImageDraw.ImageDraw, cx: float, cy: float, zone: str | None) -> None:
     w, h = _px(14), _px(10)
-    if movement == "up":
+    if zone == "up":
         draw.polygon([(cx, cy - h / 2), (cx + w / 2, cy + h / 2), (cx - w / 2, cy + h / 2)], fill=UP)
-    elif movement == "down":
+    elif zone == "down":
         draw.polygon([(cx - w / 2, cy - h / 2), (cx + w / 2, cy - h / 2), (cx, cy + h / 2)], fill=DOWN)
     else:
         draw.rounded_rectangle(
@@ -383,11 +383,11 @@ def _placeholder_badge(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int]
 
 @dataclass(frozen=True)
 class CardRow:
-    """One clan in the standings. ``movement``: 'up', 'down' or 'same'; ``destruction``: the
-    group's tiebreak total (sum of destruction % over every base attacked)."""
+    """One clan in the standings. ``zone``: 'up' (promotion place), 'down' (demotion place) or None;
+    ``destruction``: the group's tiebreak total (sum of destruction % over every base attacked)."""
 
     rank: int
-    movement: str
+    zone: str | None
     name: str
     badge: bytes | None
     stars: int
@@ -431,16 +431,19 @@ def render_cwl_standings(
     rows: Sequence[CardRow | tuple],
     highlight: str | None = None,
     league_icon: bytes | None = None,
+    final: bool = False,
+    medals: str | None = None,
 ) -> bytes:
     """PNG of a CWL group's standings.
 
     ``season``: "November 2026"; ``round_label``: "4/7"; ``league``: "Master League II" or None;
     ``rows``: ``CardRow`` (or tuples in its field order) in rank order; ``highlight``: the tag
     (or name) of the server's clan, drawn with a crimson to gold border; ``league_icon``: the
-    league's badge (PNG bytes), drawn before its name."""
+    league's badge (PNG bytes), drawn before its name; ``final``: the season is over, so the header
+    says "Final standings" in place of the round; ``medals``: e.g. "Medals: 490", drawn in the header."""
     items = [r if isinstance(r, CardRow) else CardRow(*r) for r in rows]
     with _RENDER_LOCK:
-        image = _render_standings(season, round_label, league, items, highlight, league_icon)
+        image = _render_standings(season, round_label, league, items, highlight, league_icon, final, medals)
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return buf.getvalue()
@@ -453,13 +456,15 @@ def _render_standings(
     rows: list[CardRow],
     highlight: str | None,
     league_icon: bytes | None = None,
+    final: bool = False,
+    medals: str | None = None,
 ) -> Image.Image:
     height = card_height(len(rows))
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
     draw = ImageDraw.Draw(canvas, "RGBA")
 
     _backdrop(canvas)
-    _header(canvas, draw, season, round_label, league, league_icon)
+    _header(canvas, draw, season, round_label, league, league_icon, final, medals)
 
     left = PAD
     labels = _inter(12, 600)
@@ -522,7 +527,14 @@ def _title(canvas: Image.Image, x: int, baseline: int, title: str, max_w: int, s
 
 
 def _header(
-    canvas, draw, season: str, round_label: str, league: str | None, league_icon: bytes | None = None
+    canvas,
+    draw,
+    season: str,
+    round_label: str,
+    league: str | None,
+    league_icon: bytes | None = None,
+    final: bool = False,
+    medals: str | None = None,
 ) -> None:
     _draw_logo(canvas, draw)
     x = _px(PAD + LOGO_SIZE + 24)
@@ -532,6 +544,11 @@ def _header(
 
     fonts = _text_fonts(18, 500)
     sx, sb = x, _px(HEADER_TOP + 88)
+    if medals:  # right-aligned on the league line; the league and round text yield to it
+        medal_runs = fit_runs(medals, fonts, max_w // 3)
+        mw = _runs_width(medal_runs)
+        _draw_runs(draw, x + max_w - mw, sb, medal_runs, GOLD_LIGHT)
+        max_w -= mw + _px(16)
     if league:
         icon = _contained_image(league_icon, _px(26))
         if icon is not None:  # the league's badge before its name, centred on the text
@@ -542,7 +559,13 @@ def _header(
         sx += _runs_width(runs) + _px(10)
         draw.text((sx, sb), "·", font=fonts[0], fill=DIM, anchor="ls")
         sx += fonts[0].getlength("·") + _px(10)
-    _draw_runs(draw, sx, sb, fit_runs(f"Round {round_label}", fonts, max_w - (sx - x)), MUTED)
+    _draw_runs(
+        draw,
+        sx,
+        sb,
+        fit_runs("Final standings" if final else f"Round {round_label}", fonts, max_w - (sx - x)),
+        MUTED,
+    )
 
 
 @lru_cache(maxsize=4)
@@ -573,14 +596,14 @@ def _row(canvas: Image.Image, draw: ImageDraw.ImageDraw, top: int, row: CardRow,
         _panel(canvas, box, _px(RADIUS), _row_fill(w, h), BORDER, _px(1))
     cy = _px(top + ROW_H / 2)
 
-    _movement(draw, _px(left + COL_ARROW), cy, row.movement)
+    _zone_mark(draw, _px(left + COL_ARROW), cy, row.zone)
 
     rank_font = _inter(24, 700)
     draw.text(
         (_px(left + COL_RANK), _baseline(rank_font, cy)),
         str(row.rank),
         font=rank_font,
-        fill=GOLD_LIGHT if highlighted else TEXT,
+        fill=UP if row.zone == "up" else DOWN if row.zone == "down" else GOLD_LIGHT if highlighted else TEXT,
         anchor="ms",
     )
 

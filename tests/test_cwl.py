@@ -6,6 +6,7 @@ from PIL import Image
 from clashhero.cogs.cwl import CWL, current_round, cwl_movement, projected_wins, season_title
 from clashhero.repos import war as war_repo
 from clashhero.services import cards
+from clashhero.utils.cwl_leagues import place_medals
 from clashhero.utils.fmt import player_link
 
 SIZE = 5
@@ -199,7 +200,10 @@ async def test_stats_attaches_the_card(db, monkeypatch):
         "Crystal League I",
         A,
     )
-    assert [(r.rank, r.tag, r.movement) for r in kw["rows"]][:2] == [(1, C, "up"), (2, A, "down")]
+    assert [(r.rank, r.tag, r.zone) for r in kw["rows"]][:2] == [(1, C, "up"), (2, A, "up")]
+    assert [r.zone for r in kw["rows"]][2:] == ["down", "down"]  # a group of four: the bottom two go down
+    assert kw["final"] is False
+    assert kw["medals"] == f"Medals projected: {place_medals('Crystal League I', 2):,}"
 
 
 async def test_stats_card_shows_the_league_badge(db, monkeypatch, tmp_path):
