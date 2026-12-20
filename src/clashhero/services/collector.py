@@ -33,7 +33,7 @@ import coc
 from discord.ext import tasks
 
 from clashhero import events as ev
-from clashhero.repos import cwl_bases, cwl_stars, ranks
+from clashhero.repos import cwl_stars, ranks
 from clashhero.repos.war import record_season_league, war_ranks, war_result
 from clashhero.services.battlelog import (
     PENDING_TIMEOUT,
@@ -1325,10 +1325,8 @@ class Collector:
         )
         await self._close_untracked_wars(tags, now)
         await self._reread_rounds_closed_blind(now)
-        enabled = await cwl_bases.enabled_clan_tags(self.db)
-        opted_in = [t for t in tags if t in enabled]
         await run_workers(
-            opted_in,
+            tags,
             lambda t: self._isolated(self._poll_cwl_preparation(t), "cwl preparation", t),
             workers=self._workers,
         )
@@ -1660,8 +1658,10 @@ class Collector:
         locks_at, prep = _ts(war.start_time), _ts(war.preparation_start_time)
         if locks_at is None or prep is None:
             return None, False
-        ours, _ = _sides(war, clan_tag)
+        ours, theirs = _sides(war, clan_tag)
         members = sorted(ours.members, key=lambda m: m.map_position)
+        opponents = sorted(theirs.members, key=lambda m: m.map_position)
+        badge = getattr(theirs, "badge", None)
         event = ev.CWLRoundPrepared(
             clan_tag=clan_tag,
             season=cwl_season_id(prep),
@@ -1669,13 +1669,16 @@ class Collector:
             war_tag=war.war_tag,
             locks_at=locks_at,
             lineup=tuple((m.tag, m.name, m.town_hall) for m in members),
+            opponent_tag=getattr(theirs, "tag", None),
+            opponent_name=getattr(theirs, "name", None),
+            opponent_badge_url=getattr(badge, "url", None) or getattr(badge, "medium", None),
+            opponent_lineup=tuple((m.tag, m.name, m.town_hall) for m in opponents),
+            team_size=getattr(war, "team_size", None),
         )
         return event, True
 
     async def _poll_cwl_preparation(self, clan_tag: str) -> None:
-        """Dispatch each round's lineup once when its preparation starts (opted-in clans only)."""
-        if clan_tag not in await cwl_bases.enabled_clan_tags(self.db):
-            return
+        """Dispatch each round's preparation once when it starts, for every tracked clan."""
         round_no = await self._cwl_round_count(clan_tag)
         key = (cwl_season_id(), round_no)
         if not round_no or self._cwl_rounds_checked.get(clan_tag) == key:

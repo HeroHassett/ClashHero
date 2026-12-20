@@ -411,18 +411,24 @@ async def test_prepared_round_not_stored_as_a_war(setup):
     assert not [n for n, _ in bot.events if n == "clash_war_state"]
 
 
-async def test_clans_without_the_feature_are_not_fetched(setup):
+async def test_clan_without_base_layouts_gets_the_prepared_round_with_opponent_details(setup):
     bot, coc, col = setup
-    calls = []
-
-    async def get_league_group(tag):
-        calls.append(tag)
-
-    coc.get_league_group = get_league_group
-    coc.prep_war = prep_war_obj()
+    coc.league_group = group_obj([["#W1"], ["#W2"]])
+    war = prep_war_obj()
+    war.opponent = NS(
+        tag="#O",
+        name="Opp",
+        badge=NS(url="https://opp/badge"),
+        members=[war_member("#X2", "Zed", 2, th=14), war_member("#X1", "Xeno", 1, th=15)],
+    )
+    war.team_size = 2
+    coc.prep_war = war
     await col._poll_cwl_preparation("#C")
-    await col._poll_wars()
-    assert calls == [] and prepared(bot) == []
+    [event] = prepared(bot)
+    assert event.opponent_tag == "#O" and event.opponent_name == "Opp"
+    assert event.opponent_badge_url == "https://opp/badge"
+    assert event.opponent_lineup == (("#X1", "Xeno", 15), ("#X2", "Zed", 14))
+    assert event.team_size == 2
 
 
 async def test_new_round_dispatches_again(setup):

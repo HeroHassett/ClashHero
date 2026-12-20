@@ -1072,7 +1072,7 @@ class LineupPlayer:
 
 
 def cwl_lineup_embed(
-    season: str,
+    round_no: int,
     added: Sequence[LineupPlayer],
     removed: Sequence[LineupPlayer],
     *,
@@ -1081,11 +1081,11 @@ def cwl_lineup_embed(
     badge_url: str | None = None,
     at: datetime | None = None,
 ) -> discord.Embed:
-    """Players added to and removed from the clan's CWL roster: Town Hall icon and linked name,
-    everyone listed (names lose their links when that's what it takes to fit)."""
+    """Players added to and removed from the clan's CWL lineup since the round before: Town Hall icon
+    and linked name, everyone listed (names lose their links when that's what it takes to fit)."""
 
     def build() -> discord.Embed:
-        e = discord.Embed(title=f"CWL lineup changed · {month_label(season)}", color=BLUE)
+        e = discord.Embed(title=f"CWL round {round_no} lineup", color=BLUE)
         clan_author(e, clan_name, clan_tag, badge_url)
         e.timestamp = at
         return e
@@ -1242,3 +1242,49 @@ def maintenance_embed(
             f"Maintenance ended {ts(at)}{f' after {took}' if took else ''}. Data collection has resumed."
         )
     return discord.Embed(title="✅ Clash of Clans API is back", description=description, color=GREEN)
+
+
+def cwl_prep_embed(
+    event: Any,
+    *,
+    clan_name: str | None,
+    clan_badge_url: str | None,
+    added: Sequence[LineupPlayer],
+    removed: Sequence[LineupPlayer],
+    at: datetime | None = None,
+) -> discord.Embed:
+    """A CWL round's preparation day: the matchup, both Town Hall spreads and, from the second
+    round on, who joined and who left the lineup since the round before."""
+    from clashhero.cogs._war_embeds import th_spread_line  # _war_embeds imports this module
+
+    opp = event.opponent_name
+    title = f"CWL round {event.round_no}" + (f" vs {escape_markdown(opp)}" if opp else "")
+    size = event.team_size or len(event.lineup)
+    sizes = f"{size} vs {size}" if size else ""
+    lines = [" · ".join(x for x in ("**Preparation day**", sizes) if x)]
+    lines.append(f"Battle day starts {ts(event.locks_at, 'F')}")
+
+    def build() -> discord.Embed:
+        e = discord.Embed(
+            title=_truncate(title, 256),
+            url=clan_link(event.opponent_tag) if event.opponent_tag else None,
+            description="\n".join(lines),
+            color=BLUE,
+        )
+        clan_author(e, clan_name, event.clan_tag, clan_badge_url)
+        if event.opponent_badge_url:
+            e.set_thumbnail(url=event.opponent_badge_url)
+        e.add_field(name="Our lineup", value=th_spread_line(th for _, _, th in event.lineup if th))
+        e.add_field(name="Their lineup", value=th_spread_line(th for _, _, th in event.opponent_lineup if th))
+        e.timestamp = at
+        return e
+
+    def sections(linked: bool) -> list[Section]:
+        rows = []
+        for arrow_name, players in (("up", added), ("down", removed)):
+            for p in players:
+                who = player_ref(p.name, p.tag) if linked else escape_markdown(p.name)
+                rows.append(" ".join(x for x in (_arrow(arrow_name), th_icon(p.town_hall), who) if x))
+        return [(f"Lineup changes from round {event.round_no - 1}", rows)] if rows else []
+
+    return _fitted(build, [sections(True), sections(False)])
