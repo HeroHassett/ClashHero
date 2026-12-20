@@ -1259,6 +1259,15 @@ async def test_unstored_previous_round_posts_no_changes(cog, sent, db):
     assert not [f for f in posts["war_state"].fields if f.name.startswith("Lineup changes")]
 
 
+async def test_previous_round_without_members_posts_no_changes(cog, sent, db):
+    await cwl_targets(db)
+    await store_cwl_round(db, 1, [])
+    await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, D]))
+    posts = by_type(sent)
+    assert set(posts) == {"war_state"}
+    assert not [f for f in posts["war_state"].fields if f.name.startswith("Lineup changes")]
+
+
 async def test_unchanged_lineup_posts_no_lineup_log(cog, sent, db):
     await cwl_targets(db)
     await store_cwl_round(db, 1, [A, B, C3])
