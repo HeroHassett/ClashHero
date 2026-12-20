@@ -726,3 +726,12 @@ def test_history_embed_label_defaults_to_regular_wars_and_cwl():
     e = history_embed("Ann", "last 90 days", h, discord.Color.blue())
     assert DEFAULT_TYPE_LABEL == "Regular wars and CWL"
     assert "War history** · Regular wars and CWL · last 90 days · **12** wars" in e.description
+
+
+def test_war_type_options_state_the_default():
+    from clashhero.cogs.war import War
+
+    for cmd in (War.stats_attacks, War.stats_defense, War.history):
+        assert (
+            str(cmd._params["war_type"].description) == "Which wars to count (default: regular wars and CWL)"
+        )

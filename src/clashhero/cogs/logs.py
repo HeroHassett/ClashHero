@@ -24,7 +24,7 @@ from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs._base import BaseCog
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
-from clashhero.repos.war import summarize_war
+from clashhero.repos.war import attacks_per, summarize_war
 from clashhero.services import emojis
 from clashhero.services.outbox import send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
@@ -736,6 +736,7 @@ class Logs(BaseCog):
         attacks: list[dict[str, Any]] = []
         summary = None
         place = ""
+        reads_failed = False
         if e.new_state == "warEnded":
             try:
                 # As dicts: the missed-attacks post reads optional columns with .get, which rows don't have.
@@ -751,19 +752,25 @@ class Logs(BaseCog):
                         "SELECT * FROM war_attacks WHERE war_id = ?", (e.war["id"],)
                     )
                 ]
-                summary = summarize_war(e.war, members, attacks)
-            except Exception:  # the result post goes out without the extras
-                log.exception("Couldn't summarise the war of %s", e.clan_tag)
-            place = await self._cwl_place(e.war)
+            except Exception:  # the result post goes out without the extras, and no missed-attacks post
+                log.exception("Couldn't read the war of %s", e.clan_tag)
+                reads_failed = True
+            else:
+                try:
+                    summary = summarize_war(e.war, members, attacks)
+                except Exception:  # the result post goes out without the extras
+                    log.exception("Couldn't summarise the war of %s", e.clan_tag)
+            if await self.db.clan_log_targets(e.clan_tag, "war_state"):
+                place = await self._cwl_place(e.war)
         embed = E.war_state_embed(war, e.new_state, at=now, summary=summary, place=place)
         await send_clan_log(self.bot, e.clan_tag, "war_state", embed)
-        if e.new_state != "warEnded" or e.old_state is None:
+        if e.new_state != "warEnded" or e.old_state is None or reads_failed:
             return
         # The bot missed the end and the war log counts attacks it never saw: a post would name
         # players whose last attacks weren't seen.
         if sum(not a["is_opponent"] for a in attacks) < (e.war.get("clan_attacks") or 0):
             return
-        per = e.war.get("attacks_per_member") or (1 if e.war.get("war_type") == "cwl" else 2)
+        per = attacks_per(e.war)
         missed = E.missed_attacks(members, attacks, per)
         log_type = "cwl_missed" if e.war.get("war_type") == "cwl" else "war_missed"
         await send_clan_log(self.bot, e.clan_tag, log_type, E.missed_attacks_embed(war, missed, per, at=now))

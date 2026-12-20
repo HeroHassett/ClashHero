@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from collections import OrderedDict
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -241,12 +242,14 @@ class CWL(BaseCog):
         return getattr(clan, "name", None), side_badge(clan)
 
     CACHE_SIZE = 2000  # remembered war tags and finished wars, before starting afresh
+    PLACE_CACHE_SIZE = 20_000  # finished group wars' standing rows kept for place lookups (oldest go first)
 
     def __init__(self, bot) -> None:
         super().__init__(bot)
         self._our_tags: dict[tuple[str, str, int], str] = {}  # (clan, season, round) -> our war's tag
         self._ended: dict[str, Any] = {}  # war tag -> a finished war (it never changes again)
-        self._cache_season = ""  # the season both are from; a new one starts them afresh
+        self._place_rows: OrderedDict[str, dict] = OrderedDict()  # war tag -> a finished war's standing row
+        self._cache_season = ""  # the season they are from; a new one starts them afresh
 
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(*CWL_ITEMS)
@@ -296,6 +299,7 @@ class CWL(BaseCog):
         if season != self._cache_season:
             self._our_tags.clear()
             self._ended.clear()
+            self._place_rows.clear()
             self._cache_season = season
         return season
 
@@ -541,28 +545,31 @@ class CWL(BaseCog):
     async def place_after_round(self, clan_tag: str, round_no: int) -> str:
         """The clan's place in the group after rounds 1..``round_no`` (``cwl_place_line``), or ""
         when the group can't be read, the round is out of range or any war of those rounds hasn't
-        ended. Finished wars are remembered; never raises."""
+        ended. Finished wars' rows are remembered (their own cache); never raises."""
         try:
             group = await self._group(clan_tag)
             self._sync_season(group)
             round_tags = self._round_tags(group)[:round_no]
             if round_no < 1 or len(round_tags) < round_no or not all(round_tags):
                 return ""
-            missing = [t for rnd in round_tags for t in rnd if t not in self._ended]
-            fetched = {w.war_tag: w for w in await self._round_wars(clan_tag, missing)}
+            needed = [t for rnd in round_tags for t in rnd]
+            rows_by_tag = {t: self._place_rows[t] for t in needed if t in self._place_rows}
+            for t in rows_by_tag:
+                self._place_rows.move_to_end(t)
+            missing = [t for t in needed if t not in rows_by_tag]
+            for w in await self._round_wars(clan_tag, missing):
+                tag = getattr(w, "war_tag", None)
+                if tag in missing and state_value(w) == "warEnded":
+                    rows_by_tag[tag] = war_to_standing_row(w)
             by_round: list[list[dict]] = []
             for rnd in round_tags:
-                rows = []
-                for t in rnd:
-                    w = self._ended.get(t) or fetched.get(t)
-                    if w is None or state_value(w) != "warEnded":
-                        return ""
-                    if t not in self._ended:
-                        if len(self._ended) > self.CACHE_SIZE:
-                            self._ended.clear()
-                        self._ended[t] = w
-                    rows.append(war_to_standing_row(w))
-                by_round.append(rows)
+                if any(t not in rows_by_tag for t in rnd):
+                    return ""
+                by_round.append([rows_by_tag[t] for t in rnd])
+            for t in missing:  # remembered only once the whole call has what it needs
+                self._place_rows[t] = rows_by_tag[t]
+            while len(self._place_rows) > self.PLACE_CACHE_SIZE:
+                self._place_rows.popitem(last=False)
             wars = self._with_every_clan([r for rnd in by_round for r in rnd], group)
             return cwl_place_line(war_repo.cwl_standings(wars), clan_tag, cwl_movement(by_round))
         except Exception as e:

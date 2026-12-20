@@ -15,7 +15,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._info_embeds import rush_report, unit_levels
 from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
 from clashhero.repos.capital import GAMES_PLAYER_CAP
-from clashhero.repos.war import WarSummary
+from clashhero.repos.war import WarSummary, attacks_per
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, chunk_lines, clan_link, duration, player_link, role_name, ts
 from clashhero.utils.ranked import league_name, tier_number
@@ -882,9 +882,9 @@ def war_attack_embed(
 CWL_WIN_BONUS = 10  # bonus stars a CWL round win adds to the clan's league tally
 
 
-def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSummary, place: str) -> None:
+def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSummary) -> None:
     """The result post's extras, each only when there's something to show: attacks used and
-    missed, triples, the top attackers and the clan's place."""
+    missed, triples and the top attackers."""
     sword = EMOJIS.get("ui_sword", "⚔️")
     if summary.possible:
         used = f"{sword} **{summary.used}**/{summary.possible} used"
@@ -905,20 +905,19 @@ def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSu
             text += f" · theirs **{summary.opp_triples}**"
         e.add_field(name="Triples", value=text, inline=False)
     if summary.top:
-        per = war.get("attacks_per_member") or (1 if war.get("war_type") == "cwl" else 2)
+        single = attacks_per(war) == 1
         star = star_icon()
         lines = []
         for n, t in enumerate(summary.top, 1):
-            tail = (
-                f"**{t.destruction:.0f}%**"
-                if per == 1
-                else f"{t.triples} {'triple' if t.triples == 1 else 'triples'}"
-            )
             who = " ".join(x for x in (player_ref(t.name, t.tag), th_icon(t.town_hall)) if x)
-            lines.append(f"{n}. {who} · {star} **{t.stars}** · {tail}")
+            stars = f"**{t.new_stars}** new ({t.stars} total)" if t.new_stars != t.stars else f"**{t.stars}**"
+            parts = [f"{n}. {who}", f"{star} {stars}"]
+            if single:
+                parts.append(f"**{t.destruction:.0f}%**")
+            elif t.triples:
+                parts.append(f"{t.triples} {'triple' if t.triples == 1 else 'triples'}")
+            lines.append(" · ".join(parts))
         e.add_field(name="Top attackers", value=_truncate("\n".join(lines), FIELD_CHARS), inline=False)
-    if place:
-        e.add_field(name="Standing", value=_truncate(place, FIELD_CHARS), inline=False)
 
 
 def war_state_embed(
@@ -949,8 +948,13 @@ def war_state_embed(
     else:
         result = war.get("result")
         if war.get("war_type") == "cwl":
-            rnd = f"Round {war['cwl_round']}" if war.get("cwl_round") else "Round"
-            word = {"win": f"{rnd} won", "lose": f"{rnd} lost", "tie": f"{rnd} tied"}.get(result, "War ended")
+            if war.get("cwl_round"):
+                rnd = f"Round {war['cwl_round']}"
+                word = {"win": f"{rnd} won", "lose": f"{rnd} lost", "tie": f"{rnd} tied"}.get(
+                    result, "War ended"
+                )
+            else:
+                word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
         else:
             word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
         arrow = _arrow("up") if result == "win" else _arrow("down") if result == "lose" else ""
@@ -968,8 +972,11 @@ def war_state_embed(
     if new_state != "preparation":
         cwl_win = new_state == "warEnded" and war.get("war_type") == "cwl" and war.get("result") == "win"
         _war_scores(e, war, bonus=CWL_WIN_BONUS if cwl_win else 0)
-        if new_state == "warEnded" and summary is not None:
-            _war_summary_fields(e, war, summary, place)
+        if new_state == "warEnded":
+            if summary is not None:
+                _war_summary_fields(e, war, summary)
+            if place:
+                e.add_field(name="Standing", value=_truncate(place, FIELD_CHARS), inline=False)
     e.set_footer(text=label)
     e.timestamp = at
     return e

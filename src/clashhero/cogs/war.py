@@ -16,6 +16,7 @@ from discord import app_commands
 from clashhero.cogs import _war_views as war_views
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._war_embeds import (
+    DEFAULT_TYPE_HELP,
     DEFAULT_TYPE_LABEL,
     PERIOD_CHOICES,
     TOP_PLAYERS,
@@ -427,7 +428,9 @@ class War(BaseCog):
 
     @war.command(name="history", description="A player's war performance (hit rate, 3★%, defense)")
     @app_commands.describe(
-        player="Player tag (default: your linked accounts)", user="A Discord user's accounts"
+        player="Player tag (default: your linked accounts)",
+        user="A Discord user's accounts",
+        war_type=DEFAULT_TYPE_HELP,
     )
     @app_commands.choices(period=PERIOD_CHOICES, war_type=WAR_TYPE_CHOICES)
     @app_commands.autocomplete(player=player_autocomplete)
@@ -569,7 +572,9 @@ class War(BaseCog):
 
     @stats.command(name="attacks", description="War 3★ hit rates per player")
     @app_commands.describe(
-        clans="Clan tags/aliases separated by spaces (default: all)", town_hall="Only attackers of this TH"
+        clans="Clan tags/aliases separated by spaces (default: all)",
+        town_hall="Only attackers of this TH",
+        war_type=DEFAULT_TYPE_HELP,
     )
     @app_commands.choices(period=PERIOD_CHOICES, war_type=WAR_TYPE_CHOICES)
     @app_commands.autocomplete(clans=clans_autocomplete)
@@ -611,7 +616,9 @@ class War(BaseCog):
 
     @stats.command(name="defense", description="War defense hold rates per player")
     @app_commands.describe(
-        clans="Clan tags/aliases separated by spaces (default: all)", town_hall="Only defenders of this TH"
+        clans="Clan tags/aliases separated by spaces (default: all)",
+        town_hall="Only defenders of this TH",
+        war_type=DEFAULT_TYPE_HELP,
     )
     @app_commands.choices(period=PERIOD_CHOICES, war_type=WAR_TYPE_CHOICES)
     @app_commands.autocomplete(clans=clans_autocomplete)
