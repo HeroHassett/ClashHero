@@ -708,6 +708,22 @@ class Logs(BaseCog):
         embed = E.war_attack_embed(war, e.attack, e.attacker_name, e.defender_name, at=datetime.now(UTC))
         await send_clan_log(self.bot, e.clan_tag, log_type, embed)
 
+    async def _cwl_place(self, war: dict[str, Any]) -> str:
+        """The clan's place in its CWL group after the round, or "" (not CWL, no CWL cog, too slow,
+        or any error): the result post never waits on it."""
+        if war.get("war_type") != "cwl" or not war.get("cwl_round"):
+            return ""
+        try:
+            cog = self.bot.get_cog("CWL")
+            if cog is None:
+                return ""
+            return await asyncio.wait_for(
+                cog.place_after_round(war["clan_tag"], war["cwl_round"]), timeout=20
+            )
+        except Exception as err:
+            log.debug("No CWL place for %s: %r", war.get("clan_tag"), err)
+            return ""
+
     @commands.Cog.listener()
     async def on_clash_war_state(self, e: ev.WarStateChanged) -> None:
         now = datetime.now(UTC)
@@ -719,18 +735,27 @@ class Logs(BaseCog):
         members: list[dict[str, Any]] = []
         attacks: list[dict[str, Any]] = []
         summary = None
+        place = ""
         if e.new_state == "warEnded":
-            # As dicts: the missed-attacks post reads optional columns with .get, which rows don't have.
-            members = [
-                dict(r)
-                for r in await self.db.fetchall("SELECT * FROM war_members WHERE war_id = ?", (e.war["id"],))
-            ]
-            attacks = [
-                dict(r)
-                for r in await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (e.war["id"],))
-            ]
-            summary = summarize_war(e.war, members, attacks)
-        embed = E.war_state_embed(war, e.new_state, at=now, summary=summary)
+            try:
+                # As dicts: the missed-attacks post reads optional columns with .get, which rows don't have.
+                members = [
+                    dict(r)
+                    for r in await self.db.fetchall(
+                        "SELECT * FROM war_members WHERE war_id = ?", (e.war["id"],)
+                    )
+                ]
+                attacks = [
+                    dict(r)
+                    for r in await self.db.fetchall(
+                        "SELECT * FROM war_attacks WHERE war_id = ?", (e.war["id"],)
+                    )
+                ]
+                summary = summarize_war(e.war, members, attacks)
+            except Exception:  # the result post goes out without the extras
+                log.exception("Couldn't summarise the war of %s", e.clan_tag)
+            place = await self._cwl_place(e.war)
+        embed = E.war_state_embed(war, e.new_state, at=now, summary=summary, place=place)
         await send_clan_log(self.bot, e.clan_tag, "war_state", embed)
         if e.new_state != "warEnded" or e.old_state is None:
             return

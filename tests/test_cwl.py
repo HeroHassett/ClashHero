@@ -295,3 +295,82 @@ async def test_history_titles_the_player(db):
     assert (e.title, e.url) == ("Pat (#2PQ)", player_link("#2PQ"))
     assert e.description == "🏆 **CWL history** · November 2026"
     assert e.fields[0].value.split("\n")[:2] == ["🏆 **Nov 2026**", "Heroes · TH17 · map position **1**"]
+
+
+# ------------------------------------------------------------------ place after a round
+
+
+class CountingCoc(FakeCoc):
+    def __init__(self, rounds=None):
+        super().__init__()
+        self.fetched = []
+        if rounds is not None:
+            self.wars = {
+                f"#W{r}{i}": coc_war(w, f"#W{r}{i}")
+                for r, rnd in enumerate(rounds)
+                for i, w in enumerate(rnd)
+            }
+            self.group.rounds = [[f"#W{r}{i}" for i in range(len(rnd))] for r, rnd in enumerate(rounds)]
+
+    async def get_league_wars(self, tags):
+        self.fetched += list(tags)
+        async for w in super().get_league_wars(tags):
+            yield w
+
+
+def place_cog(coc_api):
+    return CWL(NS(db=None, coc=coc_api))
+
+
+async def test_place_after_round_counts_only_finished_rounds():
+    # Round 3 ended, round 4 is under way with stars that must not count.
+    r3 = [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0)]
+    r4 = [war(A, B, 3, 3, 100, 100, state="inWar"), war(C, D, 3, 0, 100, 0, state="inWar")]
+    cog = place_cog(CountingCoc([ROUND_1, ROUND_2, r3, r4]))
+    line = await cog.place_after_round(A, 3)
+    # A: 3+1+3 = 7 stars and wins in rounds 1 and 3 (+20) = 27; round 4's 3 stars aren't counted.
+    assert "**1st** of 4" in line and "**27** stars" in line
+    assert "**1st** of 4" in await cog.place_after_round(A, 3)
+    # Round 4 isn't over: no place for it.
+    assert await cog.place_after_round(A, 4) == ""
+
+
+async def test_place_after_round_waits_for_every_war_of_the_round():
+    r3 = [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0, state="inWar")]
+    cog = place_cog(CountingCoc([ROUND_1, ROUND_2, r3]))
+    assert await cog.place_after_round(A, 3) == ""
+    assert await cog.place_after_round(A, 2) != ""
+    assert await cog.place_after_round(A, 0) == ""
+    assert await cog.place_after_round(A, 9) == ""
+
+
+async def test_place_after_round_reuses_finished_wars():
+    api = CountingCoc([ROUND_1, ROUND_2, [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0, state="inWar")]])
+    cog = place_cog(api)
+    assert await cog.place_after_round(A, 2) != ""
+    assert sorted(api.fetched) == ["#W00", "#W01", "#W10", "#W11"]
+    api.fetched.clear()
+    assert await cog.place_after_round(A, 2) != ""
+    assert api.fetched == []  # everything was remembered
+    assert await cog.place_after_round(A, 3) == ""
+    assert sorted(api.fetched) == ["#W20", "#W21"]  # only the new round
+
+
+async def test_place_after_round_never_raises():
+    import coc
+
+    api = CountingCoc()
+
+    async def not_found(tag):
+        raise coc.NotFound(type("R", (), {"status": 404, "reason": "x"})(), "x")
+
+    api.get_league_group = not_found
+    assert await place_cog(api).place_after_round(A, 1) == ""
+
+    async def broken(tags):
+        raise RuntimeError("boom")
+        yield
+
+    api2 = CountingCoc()
+    api2.get_league_wars = broken
+    assert await place_cog(api2).place_after_round(A, 1) == ""
