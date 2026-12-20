@@ -38,6 +38,7 @@ log = logging.getLogger(__name__)
 # How long after a leave we keep polling the player (through the collector) to see where they went.
 MOVE_WINDOW = timedelta(minutes=15)
 PLAYER_FETCH_TIMEOUT = 10  # seconds, for the full profile a join post shows
+PLACE_TIMEOUT = 20  # seconds a CWL round's result post waits for the clan's place
 
 
 @dataclass
@@ -718,7 +719,7 @@ class Logs(BaseCog):
             if cog is None:
                 return ""
             return await asyncio.wait_for(
-                cog.place_after_round(war["clan_tag"], war["cwl_round"]), timeout=20
+                cog.place_after_round(war["clan_tag"], war["cwl_round"]), timeout=PLACE_TIMEOUT
             )
         except Exception as err:
             log.debug("No CWL place for %s: %r", war.get("clan_tag"), err)
