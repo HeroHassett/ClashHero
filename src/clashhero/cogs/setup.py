@@ -34,6 +34,7 @@ CHANNEL_PERMS = (
     ("attach_files", "Attach Files", "image cards"),
     ("read_message_history", "Read Message History", "base voting"),
     ("add_reactions", "Add Reactions", "base voting"),
+    ("use_external_emojis", "Use External Emojis", "other servers' emojis in reminder and roster messages"),
     ("mention_everyone", "Mention Everyone", "reminders pinging roles that aren't mentionable"),
 )
 GUILD_PERMS = (

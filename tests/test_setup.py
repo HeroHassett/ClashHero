@@ -84,6 +84,7 @@ async def test_debug_names_what_is_missing_and_what_it_is_for(db):
         embed_links=True,
         read_message_history=True,
         add_reactions=True,
+        use_external_emojis=True,
         mention_everyone=True,
     )
     me = NS(guild_permissions=discord.Permissions(manage_roles=True), top_role=NS(mention="<@&1>"))
