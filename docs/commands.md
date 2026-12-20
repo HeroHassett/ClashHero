@@ -177,9 +177,9 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | `/summary clan-games [clans]` | Clan Games points per clan and top scorers |
 | `/summary cwl-status [clans]` | CWL league and current status for every clan |
 | `/summary donations [season] [clans]` | Season donations per clan and top donors |
-| `/summary missed-wars [season] [clans]` | Missed war attacks this season, per clan and player |
+| `/summary missed-wars [season] [clans] [war_type]` | Missed war attacks this season, per clan and player |
 | `/summary trophies [clans]` | Trophy totals per clan and top players |
-| `/summary war-results [season] [clans]` | Season war wins/losses per clan |
+| `/summary war-results [season] [clans] [war_type]` | Season war wins/losses per clan |
 | `/summary wars [clans]` | Current war status for every clan |
 
 ## Super troop boosts

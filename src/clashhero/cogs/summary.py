@@ -19,7 +19,7 @@ from clashhero.cogs._base import BaseCog, refresh_button
 from clashhero.cogs._info_embeds import fit, sym, with_icon
 from clashhero.cogs._live_embeds import games_cap
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
-from clashhero.cogs._war_embeds import cwl_season_label, fit_body, rank_table
+from clashhero.cogs._war_embeds import WAR_TYPE_CHOICES, cwl_season_label, fit_body, rank_table
 from clashhero.cogs._war_views import answer_click
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals
 from clashhero.repos import stats
@@ -254,21 +254,36 @@ PAGE_CODES = {
     )
 }
 SEASON_CODES = {"current": "c", "previous": "p"}
+TYPE_CODES = {"random": "r", "cwl": "c", "friendly": "f", "all": "a"}
+WAR_PAGES = ("war-results", "missed-wars")  # the pages that take a war type (regular wars by default)
+TYPE_NAMES = {c.value: c.name for c in WAR_TYPE_CHOICES}
+TYPE_HELP = "Which wars to count (default: regular wars)"
 _TAG_CHARS = "0289PYLQGRJCUV"
 # sm:cwl:-:* (every clan in the server), sm:don:p:2PP.9QQ (two clans, the previous season)
 SUMMARY_TEMPLATE = (
     rf"sm:(?P<page>{'|'.join(PAGE_CODES.values())}):(?P<season>[cp-]):(?P<clans>\*|[{_TAG_CHARS}.]{{1,92}})"
+    rf"(?::(?P<kind>[{''.join(TYPE_CODES.values())}]))?"
 )
+
+
+def type_footer(war_type: str, footer: str) -> str:
+    """``Regular wars · Season …``: a war page's footer says which wars it counts."""
+    return f"{TYPE_NAMES.get(war_type, 'Regular wars')} · {footer}"
 
 
 def _window(season: str | None) -> Window:
     return previous_game_season() if season == "previous" else game_season()
 
 
-def summary_id(page: str, season: str | None, clans: Sequence[str] | None) -> str | None:
-    """The 🔄 custom_id for a /summary page, or None when the clans don't fit in one (100 chars)."""
+def summary_id(
+    page: str, season: str | None, clans: Sequence[str] | None, war_type: str | None = None
+) -> str | None:
+    """The 🔄 custom_id for a /summary page, or None when the clans don't fit in one (100 chars).
+    The war pages add their war type; an id without one (older messages) means regular wars."""
     picked = "*" if not clans else ".".join(t.lstrip("#").upper() for t in clans)
     custom_id = f"sm:{PAGE_CODES[page]}:{SEASON_CODES.get(season or '', '-')}:{picked}"
+    if page in WAR_PAGES and war_type in TYPE_CODES:
+        custom_id += f":{TYPE_CODES[war_type]}"
     fits = len(custom_id) <= 100 and re.fullmatch(SUMMARY_TEMPLATE, custom_id)
     return custom_id if fits else None
 
@@ -276,24 +291,29 @@ def summary_id(page: str, season: str | None, clans: Sequence[str] | None) -> st
 class SummaryRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=SUMMARY_TEMPLATE):
     """🔄 under a /summary page: the same page, clans and season, read again."""
 
-    def __init__(self, page: str, season: str | None, clans: Sequence[str] | None) -> None:
-        custom_id = summary_id(page, season, clans)
+    def __init__(
+        self, page: str, season: str | None, clans: Sequence[str] | None, war_type: str | None = None
+    ) -> None:
+        custom_id = summary_id(page, season, clans, war_type)
         if custom_id is None:
             raise ValueError("too many clans for a refresh button")
         super().__init__(refresh_button(custom_id))
         self.page, self.season, self.clans = page, season, list(clans) if clans else None
+        self.war_type = war_type if page in WAR_PAGES else None
 
     @classmethod
     async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
         page = next(p for p, code in PAGE_CODES.items() if code == match["page"])
         season = next((s for s, code in SEASON_CODES.items() if code == match["season"]), None)
         clans = None if match["clans"] == "*" else [f"#{t}" for t in match["clans"].split(".") if t]
-        return cls(page, season, clans)
+        war_type = next((t for t, code in TYPE_CODES.items() if code == match["kind"]), None)
+        return cls(page, season, clans, war_type)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         cog = interaction.client.get_cog("Summary")
         await answer_click(
-            interaction, lambda: cog.render_page(interaction, self.page, self.season, self.clans)
+            interaction,
+            lambda: cog.render_page(interaction, self.page, self.season, self.clans, self.war_type),
         )
 
 
@@ -324,16 +344,22 @@ class Summary(BaseCog):
         page: str,
         season: str | None = None,
         clans: Sequence[str] | None = None,
+        war_type: str | None = None,
     ) -> tuple[discord.Embed, discord.ui.View]:
         """One /summary page for ``clans`` (None: every clan in the server, as it is when read),
-        ``season`` "current"/"previous" where the page has one, with 🔄 when its id fits."""
+        ``season`` "current"/"previous" where the page has one, ``war_type`` for the two war pages
+        (None: regular wars), with 🔄 when its id fits."""
         tags = list(clans) if clans else await resolve_clans(interaction, None)
         names = clan_names(await self.db.get_guild_clan_rows(interaction.guild_id))
-        e = await getattr(self, PAGES[page])(interaction.guild_id, tags, names, season)
+        build = getattr(self, PAGES[page])
+        if page in WAR_PAGES:
+            e = await build(interaction.guild_id, tags, names, season, war_type or "random")
+        else:
+            e = await build(interaction.guild_id, tags, names, season)
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         view = discord.ui.View(timeout=None)
-        if summary_id(page, season, clans) is not None:
-            view.add_item(SummaryRefreshButton(page, season, clans))
+        if summary_id(page, season, clans, war_type) is not None:
+            view.add_item(SummaryRefreshButton(page, season, clans, war_type))
         return e, view
 
     async def _show(
@@ -342,11 +368,16 @@ class Summary(BaseCog):
         page: str,
         season: app_commands.Choice[str] | None,
         clans: str | None,
+        war_type: app_commands.Choice[str] | None = None,
     ) -> None:
         tags = await resolve_clans(interaction, clans)  # says so before deferring when one is unknown
         await interaction.response.defer()
         e, view = await self.render_page(
-            interaction, page, season.value if season else None, tags if clans else None
+            interaction,
+            page,
+            season.value if season else None,
+            tags if clans else None,
+            war_type.value if war_type else None,
         )
         await interaction.followup.send(embed=e, view=view)
 
@@ -375,28 +406,30 @@ class Summary(BaseCog):
         await self._show(interaction, "wars", None, clans)
 
     @summary.command(name="war-results", description="Season war wins/losses per clan")
-    @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.choices(season=SEASON_CHOICES, war_type=WAR_TYPE_CHOICES)
+    @app_commands.describe(clans=CLANS_HELP, war_type=TYPE_HELP)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def war_results(
         self,
         interaction: discord.Interaction,
         season: app_commands.Choice[str] | None = None,
         clans: str | None = None,
+        war_type: app_commands.Choice[str] | None = None,
     ) -> None:
-        await self._show(interaction, "war-results", season, clans)
+        await self._show(interaction, "war-results", season, clans, war_type)
 
     @summary.command(name="missed-wars", description="Missed war attacks this season, per clan and player")
-    @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.choices(season=SEASON_CHOICES, war_type=WAR_TYPE_CHOICES)
+    @app_commands.describe(clans=CLANS_HELP, war_type=TYPE_HELP)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def missed_wars(
         self,
         interaction: discord.Interaction,
         season: app_commands.Choice[str] | None = None,
         clans: str | None = None,
+        war_type: app_commands.Choice[str] | None = None,
     ) -> None:
-        await self._show(interaction, "missed-wars", season, clans)
+        await self._show(interaction, "missed-wars", season, clans, war_type)
 
     @summary.command(name="cwl-status", description="CWL league and current status for every clan")
     @app_commands.describe(clans=CLANS_HELP)
@@ -495,10 +528,15 @@ class Summary(BaseCog):
         return await self._embed(guild_id, with_icon(sym("ui_sword"), "Current wars"), body)
 
     async def _page_war_results(
-        self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
+        self,
+        guild_id: int | None,
+        tags: Sequence[str],
+        names: Mapping[str, str],
+        season: str | None,
+        war_type: str = "random",
     ) -> discord.Embed:
         w = _window(season)
-        rows = await stats.war_results(self.db, tags, w.start, w.end)
+        rows = await stats.war_results(self.db, tags, w.start, w.end, war_type=war_type)
         body = clan_table(
             [
                 (
@@ -513,13 +551,20 @@ class Summary(BaseCog):
             ["W", "L", "T", "WIN%"],
         )
         title = with_icon(sym("ui_sword"), "War results")
-        return await self._embed(guild_id, title, body, season_footer(w, "Wars started in the season"))
+        return await self._embed(
+            guild_id, title, body, type_footer(war_type, season_footer(w, "Wars started in the season"))
+        )
 
     async def _page_missed_wars(
-        self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
+        self,
+        guild_id: int | None,
+        tags: Sequence[str],
+        names: Mapping[str, str],
+        season: str | None,
+        war_type: str = "random",
     ) -> discord.Embed:
         w = _window(season)
-        rows = await stats.missed_attacks(self.db, tags, w.start, w.end)
+        rows = await stats.missed_attacks(self.db, tags, w.start, w.end, war_type=war_type)
         per_clan = missed_by_clan(rows)
         body = clan_table(
             [
@@ -531,7 +576,9 @@ class Summary(BaseCog):
         body += section("Players") + player_table(
             [(m, wars, n) for n, _, m, wars in missed_by_player(rows)], ["MISSED", "WARS"]
         )
-        return await self._embed(guild_id, f"{arrow('down')} Missed attacks", body, season_footer(w))
+        return await self._embed(
+            guild_id, f"{arrow('down')} Missed attacks", body, type_footer(war_type, season_footer(w))
+        )
 
     async def _page_cwl_status(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
