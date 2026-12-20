@@ -1,9 +1,11 @@
+import re
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import discord
 
-from clashhero.cogs.setup import Setup, setup_list_embeds
+from clashhero.cogs.setup import CHANNEL_PERMS, GUILD_PERMS, Setup, setup_list_embeds
 from clashhero.repos import cwl_bases
 from clashhero.utils.fmt import clan_link
 
@@ -66,3 +68,39 @@ async def test_removing_a_clan_turns_its_cwl_base_layouts_off(db):
     await db.add_guild_clan(1, "#2QQ")
     await cog.setup_remove.callback(cog, interaction, "#2QQ")
     assert "CWL base layouts" not in sent[1]["embed"].description
+
+
+async def test_debug_names_what_is_missing_and_what_it_is_for(db):
+    """The bot is missing Attach Files in the channel and Manage Nicknames in the server: /debug says
+    so by their names in Discord, with what needs them, and asks for nothing the bot doesn't use."""
+    sent = []
+
+    async def send_message(**kwargs):
+        sent.append(kwargs)
+
+    in_channel = discord.Permissions(
+        view_channel=True,
+        send_messages=True,
+        embed_links=True,
+        read_message_history=True,
+        add_reactions=True,
+        mention_everyone=True,
+    )
+    me = NS(guild_permissions=discord.Permissions(manage_roles=True), top_role=NS(mention="<@&1>"))
+    channel = NS(name="logs", permissions_for=lambda member: in_channel)
+    cog = Setup(NS(db=db))
+    interaction = NS(guild=NS(id=1, me=me), channel=channel, response=NS(send_message=send_message))
+    await cog.debug.callback(cog, interaction)
+    fields = {f.name: f.value for f in sent[0]["embed"].fields}
+    assert fields["In #logs"] == "**Attach Files** (image cards)"
+    assert fields["Server-wide"] == "**Manage Nicknames** (nicknames)"
+
+
+def test_the_invite_asks_for_exactly_what_debug_checks():
+    """The Add to Discord links (README and website) ask for the permissions /debug checks: no more,
+    no fewer."""
+    root = Path(__file__).resolve().parents[1]
+    texts = [(root / "README.md").read_text(), (root / "docs" / "_config.yml").read_text()]
+    asked = {int(v) for text in texts for v in re.findall(r"permissions=(\d+)", text)}
+    checked = discord.Permissions(**{attr: True for attr, *_ in (*CHANNEL_PERMS, *GUILD_PERMS)})
+    assert asked == {checked.value}

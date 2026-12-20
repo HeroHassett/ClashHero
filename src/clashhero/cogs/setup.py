@@ -25,17 +25,29 @@ ROLE_OPTIONS = {
     "flags_manager": "flags_manager_role",
 }
 
+# What /debug checks: (permission, its name in Discord, what needs it; None: every post). The Add to
+# Discord links (README, website) ask for exactly these; a test keeps them in step.
 CHANNEL_PERMS = (
-    "view_channel",
-    "send_messages",
-    "embed_links",
-    "attach_files",
-    "read_message_history",
-    "add_reactions",
-    "use_external_emojis",
-    "mention_everyone",
+    ("view_channel", "View Channel", None),
+    ("send_messages", "Send Messages", None),
+    ("embed_links", "Embed Links", None),
+    ("attach_files", "Attach Files", "image cards"),
+    ("read_message_history", "Read Message History", "base voting"),
+    ("add_reactions", "Add Reactions", "base voting"),
+    ("mention_everyone", "Mention Everyone", "reminders pinging roles that aren't mentionable"),
 )
-GUILD_PERMS = ("manage_roles", "manage_nicknames", "create_events", "manage_events")
+GUILD_PERMS = (
+    ("manage_roles", "Manage Roles", "autoroles and roster roles"),
+    ("manage_nicknames", "Manage Nicknames", "nicknames"),
+)
+
+
+def missing_permissions(perms: discord.Permissions, wanted: Sequence[tuple[str, str, str | None]]) -> str:
+    """``**Attach Files** (image cards), ...`` for each of ``wanted`` the bot lacks, or all good."""
+    missing = [
+        f"**{name}**" + (f" ({use})" if use else "") for attr, name, use in wanted if not getattr(perms, attr)
+    ]
+    return ", ".join(missing) if missing else "All good ✅"
 
 
 def parse_hex_color(raw: str) -> int:
@@ -390,19 +402,14 @@ class Setup(BaseCog):
         guild = interaction.guild
         me = guild.me
         channel = interaction.channel
-        chan_perms = channel.permissions_for(me)
-        missing_chan = [p for p in CHANNEL_PERMS if not getattr(chan_perms, p)]
-        missing_guild = [p for p in GUILD_PERMS if not getattr(me.guild_permissions, p)]
         embed = await make_embed(self.bot, guild.id, title="Permission check")
         embed.add_field(
             name=f"In #{channel.name}" if getattr(channel, "name", None) else "In this channel",
-            value=", ".join(missing_chan) if missing_chan else "All good ✅",
+            value=missing_permissions(channel.permissions_for(me), CHANNEL_PERMS),
             inline=False,
         )
         embed.add_field(
-            name="Server-wide (autoroles, nicknames, events)",
-            value=", ".join(missing_guild) if missing_guild else "All good ✅",
-            inline=False,
+            name="Server-wide", value=missing_permissions(me.guild_permissions, GUILD_PERMS), inline=False
         )
         embed.add_field(name="Top role", value=me.top_role.mention, inline=False)
         embed.set_footer(text="The bot can only manage roles below its own top role.")
