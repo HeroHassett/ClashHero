@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+from clashhero.utils.cwl_leagues import RULES, bonuses, league_rules, place_medals, zone
+
+LEAGUES = (
+    [
+        f"{tier} League {n}"
+        for tier in ("Bronze", "Silver", "Gold", "Crystal", "Master")
+        for n in ("III", "II", "I")
+    ]
+    + [f"{tier} League {n}" for tier in ("Champion", "Titan") for n in ("III", "II", "I")]
+    + ["Legend League"]
+)
+
+
+def test_every_league_is_there():
+    assert len(LEAGUES) == 22
+    assert set(RULES) == set(LEAGUES)
+    assert len(RULES) == 22
+    assert league_rules("Legend League") is RULES["Legend League"]
+    assert league_rules("Mystery League") is None
+    assert league_rules(None) is None
+
+
+def test_medal_rows_are_the_wikis():
+    for name, rules in RULES.items():
+        assert len(rules.medals) == 8, name
+        steps = {a - b for a, b in zip(rules.medals, rules.medals[1:], strict=False)}
+        assert len(steps) == 1 and steps.pop() > 0, name
+    assert RULES["Titan League I"].medals[0] == 490
+    assert RULES["Crystal League I"].medals == (274, 269, 264, 259, 254, 249, 244, 239)
+    assert RULES["Legend League"].medals_per_bonus == 105
+    assert RULES["Bronze League III"].medals == (46, 44, 42, 40, 38, 36, 34, 32)
+
+
+def test_zones():
+    assert zone("Crystal League I", 2) == "up"
+    assert zone("Crystal League I", 3) is None
+    assert zone("Crystal League I", 7) == "down"
+    assert zone("Legend League", 1) is None
+    assert zone("Legend League", 7) == "down"
+    assert zone("Bronze League III", 8) is None
+    assert zone("Silver League III", 7) is None
+    assert zone("Silver League III", 8) == "down"
+    assert zone("Titan League II", 1) == "up"
+    assert zone("Mystery League", 1) is None
+    assert zone(None, 1) is None
+
+
+def test_a_smaller_group_demotes_from_its_bottom():
+    assert zone("Crystal League I", 5, clans=6) == "down"
+    assert zone("Crystal League I", 4, clans=6) is None
+
+
+def test_medals_and_bonuses():
+    assert place_medals("Titan League I", 1) == 490
+    assert place_medals("Titan League I", 9) is None
+    assert place_medals("Titan League I", 0) is None
+    assert place_medals("Mystery League", 1) is None
+    assert bonuses("Titan League I", 15, wins=5) == (5, 10)
+    assert bonuses("Master League I", 5, wins=2) == (1, 3)
+    assert bonuses("Champion League I", 30, wins=0) is None
+    assert bonuses(None, 15, wins=1) is None
+    assert bonuses("Gold League I", None, wins=1) is None
+    assert bonuses("Bronze League III", 5, wins=1) == (0, 1)
+    assert bonuses("Legend League", 15, wins=0) == (6, 6)
+
+
+def test_guaranteed_bonuses_by_league_band():
+    expected = {
+        "Bronze League III": {5: 0, 15: 1, 30: 2},
+        "Silver League I": {5: 0, 15: 1, 30: 2},
+        "Gold League III": {5: 0, 15: 2, 30: 4},
+        "Crystal League I": {5: 0, 15: 2, 30: 4},
+        "Master League III": {5: 1, 15: 3, 30: 6},
+        "Master League I": {5: 1, 15: 3, 30: 6},
+        "Champion League II": {15: 4},
+        "Titan League III": {15: 5},
+        "Legend League": {15: 6},
+    }
+    for name, sizes in expected.items():
+        assert dict(RULES[name].guaranteed) == sizes, name
+
+
+def test_eighth_place_and_promotion_rows_match_the_table():
+    eighth = {
+        "Bronze League III": 32, "Bronze League II": 44, "Bronze League I": 56,
+        "Silver League III": 67, "Silver League II": 85, "Silver League I": 103,
+        "Gold League III": 120, "Gold League II": 144, "Gold League I": 168,
+        "Crystal League III": 192, "Crystal League II": 216, "Crystal League I": 239,
+        "Master League III": 269, "Master League II": 299, "Master League I": 329,
+        "Champion League III": 360, "Champion League II": 384, "Champion League I": 408,
+        "Titan League III": 433, "Titan League II": 451, "Titan League I": 469,
+        "Legend League": 487,
+    }  # fmt: skip
+    for name, last in eighth.items():
+        assert RULES[name].medals[7] == last, name
+    assert [(r.promoted, r.demoted) for r in (RULES["Bronze League III"], RULES["Bronze League I"])] == [
+        (3, 0),
+        (3, 1),
+    ]
+    assert (RULES["Master League II"].promoted, RULES["Master League I"].promoted) == (2, 1)
+    assert (RULES["Legend League"].promoted, RULES["Legend League"].demoted) == (0, 2)
