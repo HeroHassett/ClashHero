@@ -369,3 +369,15 @@ async def test_war_stats_board_skips_friendly_wars_but_counts_cwl_and_regular(db
         )
     body = await cog.render_body(db, "war_stats", ["#C1"], {"#C1": "Alpha"}, now)
     assert "**2/2** triples" in body  # the friendly war's third hit isn't counted
+
+
+async def test_the_war_boards_say_which_wars_they_count(db):
+    now = datetime.now(UTC)
+    await _seed(db, game_season(now).id)
+    names = {"#C1": "Alpha"}
+    results = await cog.render_body(db, "war_results", ["#C1"], names, now)
+    assert results.splitlines()[1] == "Regular wars"
+    war_stats = await cog.render_body(db, "war_stats", ["#C1"], names, now)
+    assert war_stats.splitlines()[1] == "Regular wars and CWL"
+    trophies = await cog.render_body(db, "trophies", ["#C1"], names, now)
+    assert "Regular wars" not in trophies

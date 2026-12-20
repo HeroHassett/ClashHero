@@ -105,6 +105,37 @@ async def test_stats_wars(db):
     assert [(r["attacker_name"], r["defender_name"]) for r in attacks] == [("Ann", "Xeno")]
 
 
+async def seed_typed_wars(db):
+    rows = [
+        (11, "random", "win", "2026-11-03T00:00:00+00:00"),
+        (12, "cwl", "win", "2026-11-04T00:00:00+00:00"),
+        (13, "friendly", "lose", "2026-11-05T00:00:00+00:00"),
+    ]
+    for war_id, kind, result, prep in rows:
+        await db.execute(
+            "INSERT INTO wars (id, clan_tag, opponent_name, war_type, state, team_size, attacks_per_member, "
+            "preparation_start, end_time, result) VALUES (?, '#T', 'Opp', ?, 'warEnded', 1, 1, ?, ?, ?)",
+            (war_id, kind, prep, prep, result),
+        )
+        await db.execute(
+            "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+            "VALUES (?, '#M', 'Mia', 16, 1, 0)",
+            (war_id,),
+        )
+
+
+async def test_war_results_and_missed_attacks_take_a_war_type(db):
+    await seed_typed_wars(db)
+    start, end = datetime(2026, 11, 2, 5, tzinfo=UTC), datetime(2026, 11, 30, 5, tzinfo=UTC)
+    [regular] = await stats.war_results(db, ["#T"], start, end, war_type="random")
+    assert (regular["wins"], regular["losses"]) == (1, 0)
+    [every] = await stats.war_results(db, ["#T"], start, end)
+    assert (every["wins"], every["losses"], every["total"]) == (2, 1, 3)
+    missed = await stats.missed_attacks(db, ["#T"], start, end, war_type="cwl")
+    assert [r["war_type"] for r in missed] == ["cwl"]
+    assert len(await stats.missed_attacks(db, ["#T"], start, end)) == 3
+
+
 async def test_war_results_leave_out_wars_with_no_known_result(db):
     await seed_wars(db)
     await db.execute(  # its end was missed and the war log didn't have it

@@ -126,6 +126,39 @@ async def test_cwl_status_one_clan_failing_doesnt_sink_the_rest(db):
     assert [c.custom_id for c in view.children] == ["sm:cwl:-:*"]
 
 
+def test_war_pages_carry_the_war_type_in_their_refresh_id():
+    assert S.summary_id("war-results", "current", None, "cwl") == "sm:res:c:*:c"
+    assert S.summary_id("missed-wars", "previous", ["#2PP"], "all") == "sm:mis:p:2PP:a"
+    assert S.summary_id("war-results", "current", None) == "sm:res:c:*"
+    assert S.summary_id("donations", "current", None, "cwl") == "sm:don:c:*"  # other pages have no type
+    assert S.summary_id("war-results", None, ["#2PPPPPPPP"] * 12, "cwl") is None
+
+
+async def test_an_old_war_results_button_shows_regular_wars(db):
+    await db.add_guild_clan(1, "#2PP")
+    cog = await summary_cog(db, {})
+    interaction, _, _ = guild_interaction(db, cog)
+    for custom_id, war_type in (
+        ("sm:res:c:*", None),
+        ("sm:res:c:*:c", "cwl"),
+        ("sm:mis:c:2PP:f", "friendly"),
+    ):
+        button = await S.SummaryRefreshButton.from_custom_id(
+            interaction, discord.ui.Button(custom_id=custom_id), re.fullmatch(S.SUMMARY_TEMPLATE, custom_id)
+        )
+        assert button.war_type == war_type
+    e, view = await cog.render_page(interaction, "war-results", "current", None)
+    assert e.footer.text.startswith("Regular wars · Wars started in the season")
+    assert [c.custom_id for c in view.children] == ["sm:res:c:*"]
+    e, view = await cog.render_page(interaction, "war-results", "current", None, "cwl")
+    assert e.footer.text.startswith("CWL · ")
+    assert [c.custom_id for c in view.children] == ["sm:res:c:*:c"]
+    e, _ = await cog.render_page(interaction, "missed-wars", "current", None)
+    assert e.footer.text.startswith("Regular wars · Season")
+    e, _ = await cog.render_page(interaction, "donations", "current", None)
+    assert "Regular wars" not in (e.footer.text or "")
+
+
 async def test_summary_refresh_reads_the_page_again(db):
     await db.add_guild_clan(1, "#2PP")
     cog = await summary_cog(db, {})

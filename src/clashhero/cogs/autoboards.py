@@ -18,7 +18,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._live_embeds import games_cap
 from clashhero.cogs._log_embeds import arrow, clan_author, star_icon
-from clashhero.cogs._war_embeds import fit_body, rank_table
+from clashhero.cogs._war_embeds import DEFAULT_TYPE_LABEL, fit_body, rank_table
 from clashhero.cogs.bases import check_can_post
 from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
@@ -50,8 +50,9 @@ def _pct(x: float) -> str:
     return f"{x * 100:.0f}%"
 
 
-def _season_line(w: Window) -> str:
-    return f"Season {ts(w.start, 'D')} → {ts(w.end, 'D')}\n"
+def _season_line(w: Window, wars: str | None = None) -> str:
+    """The season dates, then (war boards) which wars the numbers count."""
+    return f"Season {ts(w.start, 'D')} → {ts(w.end, 'D')}\n" + (f"{wars}\n" if wars else "")
 
 
 def _heading(icon: str, text: str) -> str:
@@ -146,7 +147,7 @@ async def _war_stats(db: Database, tags: Sequence[str], names: dict[str, str], r
     attacks = sum(s.attacks for _, s in board)
     triples = sum(s.triples for _, s in board)
     missed = sum(s.missed for _, s in board)
-    body = _season_line(w)
+    body = _season_line(w, DEFAULT_TYPE_LABEL)
     if not attacks and not missed:
         return body + "No war attacks recorded this season."
     parts = [f"Hit rate **{_pct(triples / attacks if attacks else 0)}**", f"**{triples}/{attacks}** triples"]
@@ -187,8 +188,8 @@ def recent_war_line(r, clan: str) -> str:
 
 async def _war_results(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     w = game_season(ref)
-    rows = await stats.war_results(db, tags, w.start, w.end)
-    body = _season_line(w) + clan_table(
+    rows = await stats.war_results(db, tags, w.start, w.end, war_type="random")
+    body = _season_line(w, "Regular wars") + clan_table(
         [
             (
                 r["wins"],
