@@ -118,8 +118,8 @@ def attacks_per(war: Mapping[str, Any]) -> int:
     return war.get("attacks_per_member") or (1 if war.get("war_type") == "cwl" else 2)
 
 
-# attacks_per() in SQL, for queries that call the wars table "w".
-ATTACKS_PER_SQL = "COALESCE(w.attacks_per_member, CASE w.war_type WHEN 'cwl' THEN 1 ELSE 2 END)"
+# attacks_per() in SQL, for queries that call the wars table "w" (0, like NULL, means unknown).
+ATTACKS_PER_SQL = "COALESCE(NULLIF(w.attacks_per_member, 0), CASE w.war_type WHEN 'cwl' THEN 1 ELSE 2 END)"
 
 
 def _triples(attacks: Iterable[Mapping[str, Any]]) -> int:
@@ -501,7 +501,7 @@ async def cwl_season_rounds(db: Database, clan_tags: Sequence[str], season: str)
 
 
 async def missed_attacks(db: Database, war_id: int) -> list[dict]:
-    """Our members with unused attacks in a war: dicts with player_tag, name, used, allowed. None
+    """Our members with unused attacks in a war: dicts with player_tag, name, used, allowed. Empty
     when the bot didn't see all of the war's attacks."""
     war = await db.fetchone(
         f"SELECT attacks_per_member, war_type FROM wars w WHERE w.id = ? AND {ALL_ATTACKS_SEEN}", (war_id,)

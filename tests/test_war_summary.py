@@ -91,7 +91,7 @@ def test_only_the_top_three_attackers():
     names = (("#A", "Alice"), ("#B", "Bob"), ("#C", "Cara"), ("#D", "Dan"))
     members = [member(tag, name, pos) for pos, (tag, name) in enumerate(names, 1)]
     # Dan's 3★ was a cleanup on a base already tripled: no new stars, so he ranks last.
-    attacks = [attack(1, "#A", 3), attack(2, "#B", 2), attack(3, "#C", 1), attack(4, "#D", 3, new=0)]
+    attacks = [attack(1, "#D", 3, new=0), attack(2, "#A", 3), attack(3, "#B", 2), attack(4, "#C", 1)]
     s = summarize_war(war(team_size=4, clan_attacks=4), members, attacks)
     assert [t.name for t in s.top] == ["Alice", "Bob", "Cara"]
 
