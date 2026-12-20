@@ -88,6 +88,89 @@ def summarize_attacks(rows: Iterable[Any], missed: int = 0) -> AttackSummary:
     return s
 
 
+@dataclass(frozen=True)
+class TopAttacker:
+    tag: str
+    name: str
+    town_hall: int | None
+    map_position: int | None
+    attacks: int
+    stars: int
+    new_stars: int
+    destruction: float
+    triples: int
+
+
+@dataclass(frozen=True)
+class WarSummary:
+    used: int
+    possible: int
+    missed: int
+    opp_used: int
+    opp_possible: int
+    triples: int | None  # None when our attack record is incomplete
+    opp_triples: int | None  # None when theirs is incomplete
+    top: tuple[TopAttacker, ...]  # up to 3; empty when ours is incomplete
+
+
+def summarize_war(
+    war: Mapping[str, Any], members: Sequence[Mapping[str, Any]], attacks: Sequence[Mapping[str, Any]]
+) -> WarSummary:
+    """A finished war from its stored rows (``wars`` row, ``war_members``, ``war_attacks``).
+    Without members the possible attacks come from the team size; when fewer of our attacks were
+    stored than the war row counts, 'used' comes from the row and triples/top are left out."""
+    per = war.get("attacks_per_member") or (1 if war.get("war_type") == "cwl" else 2)
+    team = war.get("team_size") or 0
+    ours = [m for m in members if not m["is_opponent"]]
+    theirs = [m for m in members if m["is_opponent"]]
+    possible = (len(ours) or team) * per
+    opp_possible = (len(theirs) or team) * per
+
+    mine = [a for a in attacks if not a["is_opponent"]]
+    opp = [a for a in attacks if a["is_opponent"]]
+    clan_attacks = war.get("clan_attacks") or 0
+    opp_attacks = war.get("opponent_attacks") or 0
+    complete = len(mine) >= clan_attacks
+    opp_complete = len(opp) >= opp_attacks
+    used = len(mine) if complete else clan_attacks
+
+    top: tuple[TopAttacker, ...] = ()
+    if complete:
+        info = {m["player_tag"]: m for m in ours}
+        by_tag: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for a in mine:
+            by_tag[a["attacker_tag"]].append(a)
+        rows = []
+        for tag, hits in by_tag.items():
+            m = info.get(tag, {})
+            rows.append(
+                TopAttacker(
+                    tag=tag,
+                    name=m.get("name") or tag,
+                    town_hall=m.get("town_hall"),
+                    map_position=m.get("map_position"),
+                    attacks=len(hits),
+                    stars=sum(h["stars"] for h in hits),
+                    new_stars=sum(h["new_stars"] or 0 for h in hits),
+                    destruction=sum(h["destruction"] for h in hits),
+                    triples=sum(h["stars"] == 3 for h in hits),
+                )
+            )
+        rows.sort(key=lambda t: (-t.new_stars, -t.stars, -t.destruction, t.map_position or 99, t.name))
+        top = tuple(rows[:3])
+
+    return WarSummary(
+        used=used,
+        possible=possible,
+        missed=max(possible - used, 0),
+        opp_used=max(len(opp), opp_attacks),
+        opp_possible=opp_possible,
+        triples=sum(a["stars"] == 3 for a in mine) if complete else None,
+        opp_triples=sum(a["stars"] == 3 for a in opp) if opp_complete else None,
+        top=top,
+    )
+
+
 @dataclass
 class DefenseSummary:
     defenses: int = 0

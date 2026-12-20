@@ -1,0 +1,87 @@
+"""summarize_war: attacks used and missed, triples and the top attackers from stored rows."""
+
+from clashhero.repos.war import summarize_war
+
+
+def member(tag, name, pos, th=15, opp=False):
+    return {"player_tag": tag, "name": name, "town_hall": th, "map_position": pos, "is_opponent": int(opp)}
+
+
+def attack(order, att, stars, new=None, dest=None, opp=False):
+    return {
+        "attack_order": order,
+        "attacker_tag": att,
+        "defender_tag": "#D",
+        "stars": stars,
+        "destruction": 100.0 if dest is None and stars == 3 else (dest or 0.0),
+        "is_fresh": 1,
+        "new_stars": stars if new is None else new,
+        "is_opponent": int(opp),
+    }
+
+
+def war(**kw):
+    base = {
+        "team_size": 3,
+        "attacks_per_member": 2,
+        "war_type": "random",
+        "clan_attacks": 3,
+        "opponent_attacks": 2,
+    }
+    return base | kw
+
+
+def test_regular_war_counts_and_top_three():
+    members = [
+        member("#A", "Alice", 1),
+        member("#B", "Bob", 2),
+        member("#C", "Cara", 3),
+        member("#X", "Xavier", 1, opp=True),
+    ]
+    attacks = [
+        attack(1, "#A", 3, new=3, dest=100.0),
+        attack(2, "#A", 2, new=0, dest=70.0),
+        attack(3, "#B", 3, new=2, dest=100.0),
+        attack(4, "#X", 3, opp=True),
+        attack(5, "#X", 1, dest=40.0, opp=True),
+    ]
+    s = summarize_war(war(), members, attacks)
+    assert (s.used, s.possible, s.missed) == (3, 6, 3)
+    assert s.triples == 2
+    assert (s.opp_used, s.opp_triples) == (2, 1)
+    assert [t.name for t in s.top] == ["Alice", "Bob"]
+    assert s.top[0].stars == 5 and s.top[0].triples == 1
+
+
+def test_cwl_one_attack_each():
+    members = [member("#A", "Alice", 1), member("#B", "Bob", 2)]
+    s = summarize_war(
+        war(war_type="cwl", attacks_per_member=None, clan_attacks=1, opponent_attacks=0),
+        members,
+        [attack(1, "#A", 2)],
+    )
+    assert (s.used, s.possible, s.missed) == (1, 2, 1)
+
+
+def test_incomplete_record_omits_triples_and_top():
+    members = [member("#A", "Alice", 1), member("#B", "Bob", 2), member("#C", "Cara", 3)]
+    attacks = [attack(1, "#A", 3), attack(2, "#B", 3), attack(3, "#C", 1)]
+    s = summarize_war(war(clan_attacks=5), members, attacks)
+    assert s.used == 5
+    assert s.triples is None
+    assert s.top == ()
+
+
+def test_no_members_falls_back_to_team_size():
+    s = summarize_war(war(war_type="cwl", attacks_per_member=None, team_size=15), [], [])
+    assert s.possible == 15
+    assert s.opp_possible == 15
+    s = summarize_war(war(team_size=None, clan_attacks=0, opponent_attacks=0), [], [])
+    assert (s.possible, s.missed) == (0, 0)
+
+
+def test_ties_sorted_by_map_position():
+    members = [member("#A", "Alice", 4), member("#B", "Bob", 2)]
+    attacks = [attack(1, "#A", 3), attack(2, "#B", 3)]
+    s = summarize_war(war(clan_attacks=2), members, attacks)
+    assert [t.name for t in s.top] == ["Bob", "Alice"]
