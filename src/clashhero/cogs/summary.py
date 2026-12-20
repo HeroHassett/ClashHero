@@ -19,7 +19,7 @@ from clashhero.cogs._base import BaseCog, refresh_button
 from clashhero.cogs._info_embeds import fit, sym, with_icon
 from clashhero.cogs._live_embeds import games_cap
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
-from clashhero.cogs._war_embeds import WAR_TYPE_CHOICES, cwl_season_label, fit_body, rank_table
+from clashhero.cogs._war_embeds import TYPE_NAMES, WAR_TYPE_CHOICES, cwl_season_label, fit_body, rank_table
 from clashhero.cogs._war_views import answer_click
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals
 from clashhero.repos import stats
@@ -256,7 +256,6 @@ PAGE_CODES = {
 SEASON_CODES = {"current": "c", "previous": "p"}
 TYPE_CODES = {"random": "r", "cwl": "c", "friendly": "f", "all": "a"}
 WAR_PAGES = ("war-results", "missed-wars")  # the pages that take a war type (regular wars by default)
-TYPE_NAMES = {c.value: c.name for c in WAR_TYPE_CHOICES}
 TYPE_HELP = "Which wars to count (default: regular wars)"
 _TAG_CHARS = "0289PYLQGRJCUV"
 # sm:cwl:-:* (every clan in the server), sm:don:p:2PP.9QQ (two clans, the previous season)

@@ -56,8 +56,11 @@ WAR_TYPE_CHOICES = [
     app_commands.Choice(name="Friendly wars", value="friendly"),
 ]
 
+TYPE_NAMES = {c.value: c.name for c in WAR_TYPE_CHOICES}
+
 # What /stats and /war history count when no war type is picked.
 DEFAULT_TYPE_LABEL = "Regular wars and CWL"
+DEFAULT_TYPE_HELP = "Which wars to count (default: regular wars and CWL)"
 
 RESULT_WORDS = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}
 LIVE_WORDS = {"win": "Winning", "lose": "Losing", "tie": "Tied"}  # on battle day

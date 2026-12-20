@@ -18,7 +18,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._live_embeds import games_cap
 from clashhero.cogs._log_embeds import arrow, clan_author, star_icon
-from clashhero.cogs._war_embeds import DEFAULT_TYPE_LABEL, fit_body, rank_table
+from clashhero.cogs._war_embeds import DEFAULT_TYPE_LABEL, TYPE_NAMES, fit_body, rank_table
 from clashhero.cogs.bases import check_can_post
 from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
@@ -189,7 +189,7 @@ def recent_war_line(r, clan: str) -> str:
 async def _war_results(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     w = game_season(ref)
     rows = await stats.war_results(db, tags, w.start, w.end, war_type="random")
-    body = _season_line(w, "Regular wars") + clan_table(
+    body = _season_line(w, TYPE_NAMES["random"]) + clan_table(
         [
             (
                 r["wins"],

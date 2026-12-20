@@ -113,13 +113,18 @@ class WarSummary:
     top: tuple[TopAttacker, ...]  # up to 3; empty when ours is incomplete
 
 
+def attacks_per(war: Mapping[str, Any]) -> int:
+    """Attacks each member gets in a stored war: the row's count, else one in CWL and two otherwise."""
+    return war.get("attacks_per_member") or (1 if war.get("war_type") == "cwl" else 2)
+
+
 def summarize_war(
     war: Mapping[str, Any], members: Sequence[Mapping[str, Any]], attacks: Sequence[Mapping[str, Any]]
 ) -> WarSummary:
     """A finished war from its stored rows (``wars`` row, ``war_members``, ``war_attacks``).
     Without members the possible attacks come from the team size; when fewer of our attacks were
     stored than the war row counts, 'used' comes from the row and triples/top are left out."""
-    per = war.get("attacks_per_member") or (1 if war.get("war_type") == "cwl" else 2)
+    per = attacks_per(war)
     team = war.get("team_size") or 0
     ours = [m for m in members if not m["is_opponent"]]
     theirs = [m for m in members if m["is_opponent"]]

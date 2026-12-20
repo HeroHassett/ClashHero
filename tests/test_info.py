@@ -136,6 +136,19 @@ async def test_war_results_and_missed_attacks_take_a_war_type(db):
     assert len(await stats.missed_attacks(db, ["#T"], start, end)) == 3
 
 
+async def test_war_star_leaders_leave_out_friendly_wars(db):
+    await seed_typed_wars(db)
+    for war_id, tag, new in ((11, "#M", 0), (12, "#M", 2), (13, "#M", 3)):
+        await db.execute(
+            "INSERT INTO war_attacks (war_id, attack_order, attacker_tag, defender_tag, stars, destruction, "
+            "is_fresh, new_stars, is_opponent, seen_at) VALUES (?, 1, ?, '#X', 3, 90, 1, ?, 0, 'x')",
+            (war_id, tag, new),
+        )
+    start, end = datetime(2026, 11, 2, 5, tzinfo=UTC), datetime(2026, 11, 30, 5, tzinfo=UTC)
+    [row] = await stats.war_star_leaders(db, ["#T"], start, end)
+    assert row["value"] == 2  # the CWL war counts, the friendly war's 3 don't
+
+
 async def test_war_results_leave_out_wars_with_no_known_result(db):
     await seed_wars(db)
     await db.execute(  # its end was missed and the war log didn't have it

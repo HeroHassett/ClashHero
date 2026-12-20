@@ -354,6 +354,19 @@ async def test_place_after_round_reuses_finished_wars():
     assert api.fetched == []  # everything was remembered
     assert await cog.place_after_round(A, 3) == ""
     assert sorted(api.fetched) == ["#W20", "#W21"]  # only the new round
+    assert cog._ended == {}  # the /cwl pages' cache isn't filled by group wars
+
+
+async def test_place_after_round_cache_is_an_lru_cleared_by_season():
+    api = CountingCoc([ROUND_1, ROUND_2])
+    cog = place_cog(api)
+    cog.PLACE_CACHE_SIZE = 3
+    assert await cog.place_after_round(A, 2) != ""  # four wars needed, more than the cap
+    assert len(cog._place_rows) == 3  # oldest evicted one by one, no wholesale clear
+    assert list(cog._place_rows) == ["#W01", "#W10", "#W11"]
+    api.group.season = "2027-01"
+    cog._sync_season(api.group)
+    assert len(cog._place_rows) == 0
 
 
 async def test_place_after_round_never_raises():

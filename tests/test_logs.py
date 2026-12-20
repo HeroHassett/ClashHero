@@ -755,6 +755,20 @@ async def test_result_post_survives_a_failing_summary(cog, sent, db, monkeypatch
     assert "Attacks" not in [f.name for f in posts["war_state"].fields]
 
 
+async def test_no_missed_attacks_post_when_the_reads_failed(cog, sent, db, monkeypatch):
+    war = await stored_war(db, ended_ago=timedelta(minutes=2))
+    real = db.fetchall
+
+    async def failing(sql, *a, **k):
+        if "war_members" in sql:
+            raise RuntimeError("db down")
+        return await real(sql, *a, **k)
+
+    monkeypatch.setattr(db, "fetchall", failing)
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", {**war, "clan_attacks": 0}, "inWar", "warEnded"))
+    assert {c[2] for c in sent} == {"war_state"}
+
+
 class StubCWL:
     def __init__(self, place=None, error=None):
         self.place, self.error, self.calls = place, error, []
@@ -767,6 +781,7 @@ class StubCWL:
 
 
 async def test_cwl_result_post_gets_the_place(cog, sent, db):
+    await db.set_clan_log(1, "#C", "war_state", 100)
     war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
     stub = cog.bot.cogs["CWL"] = StubCWL("🏆 **2nd** of 8")
     await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
@@ -779,6 +794,13 @@ async def test_cwl_result_post_gets_the_place(cog, sent, db):
     embed = next(c[3] for c in sent if c[2] == "war_state")
     assert "Standing" not in [f.name for f in embed.fields]
     assert "Attacks" in [f.name for f in embed.fields]
+
+
+async def test_no_place_lookup_without_a_war_state_log(cog, sent, db):
+    war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
+    stub = cog.bot.cogs["CWL"] = StubCWL("🏆 **2nd** of 8")
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
+    assert stub.calls == []
 
 
 async def test_result_post_summary_regular(db):
@@ -814,6 +836,33 @@ def test_result_post_cwl_round_won_with_bonus_and_place():
     assert "**100%**" in fields["Top attackers"]  # one attack each: destruction, not triples
     lost = E.war_state_embed({**CWL_WAR, "result": "lose"}, "warEnded", summary=summary)
     assert "+ 10 bonus" not in lost.fields[0].value and "**Round 7 lost**" in lost.description
+
+
+def test_top_attackers_show_the_number_they_are_ranked_by():
+    from clashhero.repos.war import TopAttacker, WarSummary
+
+    alice = TopAttacker("#A", "Alice", 16, 1, 2, 5, 5, 200.0, 0)
+    bob = TopAttacker("#B", "Bob", 15, 2, 2, 6, 4, 200.0, 2)
+    summary = WarSummary(4, 4, 0, 0, 0, 2, None, (bob, alice))
+    embed = E.war_state_embed(WAR, "warEnded", summary=summary)
+    lines = {f.name: f.value for f in embed.fields}["Top attackers"].splitlines()
+    assert "**4** new (6 total)" in lines[0] and "2 triples" in lines[0]
+    assert "**5**" in lines[1] and "new" not in lines[1] and "triple" not in lines[1]
+    one = TopAttacker("#C", "Cy", 16, 1, 1, 3, 2, 91.0, 0)
+    cwl = E.war_state_embed(CWL_WAR, "warEnded", summary=WarSummary(1, 1, 0, 0, 0, 0, None, (one,)))
+    assert "**2** new (3 total)" in cwl.fields[-1].value and "**91%**" in cwl.fields[-1].value
+
+
+def test_standing_survives_a_missing_summary():
+    place = "🏆 **2nd** of 8"
+    embed = E.war_state_embed(CWL_WAR, "warEnded", summary=None, place=place)
+    assert {f.name: f.value for f in embed.fields}["Standing"] == place
+
+
+def test_cwl_war_without_a_round_reads_victory():
+    base = {**CWL_WAR, "cwl_round": None}
+    for result, word in (("win", "Victory"), ("lose", "Defeat"), ("tie", "Tie")):
+        assert f"**{word}**" in E.war_state_embed({**base, "result": result}, "warEnded").description
 
 
 def test_result_post_without_summary_is_unchanged():

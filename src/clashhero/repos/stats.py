@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from clashhero.db.database import Database, Row
-from clashhero.repos.war import ALL_ATTACKS_SEEN, type_clause
+from clashhero.repos.war import ALL_ATTACKS_SEEN, COMPETITIVE, type_clause
 
 
 def _in(values: Sequence[str]) -> str:
@@ -219,14 +219,16 @@ async def attack_rows(
 async def war_star_leaders(
     db: Database, clan_tags: Sequence[str], start: datetime, end: datetime, limit: int = 10
 ) -> list[Row]:
+    """New stars per attacker in regular wars and CWL (friendlies don't count)."""
+    clause, params = type_clause(COMPETITIVE)
     return await db.fetchall(
         f"SELECT a.attacker_tag AS player_tag, COALESCE(p.name, a.attacker_tag) AS name, "
         f"SUM(a.new_stars) AS value FROM war_attacks a JOIN wars w ON w.id = a.war_id "
         f"LEFT JOIN players p ON p.player_tag = a.attacker_tag "
-        f"WHERE a.is_opponent = 0 AND w.clan_tag IN ({_in(clan_tags)}) "
+        f"WHERE a.is_opponent = 0 AND w.clan_tag IN ({_in(clan_tags)}){clause} "
         f"AND w.preparation_start >= ? AND w.preparation_start < ? "
         f"GROUP BY a.attacker_tag HAVING value > 0 ORDER BY value DESC LIMIT ?",
-        (*clan_tags, _iso(start), _iso(end), limit),
+        (*clan_tags, *params, _iso(start), _iso(end), limit),
     )
 
 
