@@ -47,6 +47,7 @@ from clashhero.repos import war as war_repo
 from clashhero.services import cards, icons
 from clashhero.services.collector import api_down
 from clashhero.services.emojis import war_league_key
+from clashhero.utils.cwl_leagues import place_medals, zone
 from clashhero.utils.fmt import (
     MISSING,
     guild_color,
@@ -559,7 +560,7 @@ class CWL(BaseCog):
         view = war_views.cwl_standings_view(
             clan_tag, group_season, await self._clan_options(guild_id, clan_tag)
         )
-        card = await self._standings_card(group, clan_tag, rows, movement, round_label, league)
+        card = await self._standings_card(group, clan_tag, rows, round_label, league, final)
         if card is None:
             return e, view, []
         e.set_image(url="attachment://cwl.png")
@@ -661,9 +662,9 @@ class CWL(BaseCog):
         group: Any,
         clan_tag: str,
         rows: Sequence[Any],
-        movement: dict[str, str],
         round_label: str,
         league: str | None,
+        final: bool = False,
     ) -> bytes | None:
         """The standings as a PNG image, or None if it can't be drawn (the text embed still goes out)."""
         try:
@@ -677,7 +678,7 @@ class CWL(BaseCog):
             card_rows = [
                 cards.CardRow(
                     rank=i + 1,
-                    movement=movement.get(s.tag, "same"),
+                    zone=zone(league, i + 1, len(rows)),
                     name=s.name,
                     badge=badges.get(badge_urls.get(s.tag) or ""),
                     stars=s.total_stars,
@@ -686,6 +687,8 @@ class CWL(BaseCog):
                 )
                 for i, s in enumerate(rows)
             ]
+            place = next((i + 1 for i, s in enumerate(rows) if s.tag == clan_tag), None)
+            medals = place_medals(league, place) if place else None
             return await asyncio.to_thread(
                 cards.render_cwl_standings,
                 season=season_title(group.season),
@@ -694,6 +697,8 @@ class CWL(BaseCog):
                 rows=card_rows,
                 highlight=clan_tag,
                 league_icon=league_icon,
+                final=final,
+                medals=None if medals is None else f"{'Medals' if final else 'Medals projected'}: {medals:,}",
             )
         except Exception:
             log.exception("Couldn't draw the CWL standings card for %s", clan_tag)

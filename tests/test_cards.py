@@ -23,12 +23,10 @@ def open_png(data: bytes) -> Image.Image:
 ROWS = [
     cards.CardRow(1, "up", "The Iron Legion", badge_png(), 87, 9123.4, "#IRON"),
     cards.CardRow(2, "down", "龍の騎士団", badge_png((160, 30, 40)), 84, 8970, "#DRAGON"),
-    cards.CardRow(
-        3, "same", "Supercalifragilistic Warlords of the Frozen North " * 3, None, 79, 8702, "#LONG"
-    ),
+    cards.CardRow(3, None, "Supercalifragilistic Warlords of the Frozen North " * 3, None, 79, 8702, "#LONG"),
     cards.CardRow(4, "up", "⚔️ Night Owls ⚔️", None, 71, 8420.6, "#OWLS"),
     cards.CardRow(5, "down", "전설의 용사들", badge_png((120, 60, 170)), 66, 8011, "#KR"),
-    cards.CardRow(6, "same", "Pixel Pirates", b"not an image", 58, 7655, "#PIX"),
+    cards.CardRow(6, None, "Pixel Pirates", b"not an image", 58, 7655, "#PIX"),
     cards.CardRow(7, "up", "🔥🔥", None, 49, 7012, "#EMOJI"),
     cards.CardRow(8, "down", "Last Stand", None, 0, 0, "#LAST"),
 ]
@@ -45,7 +43,7 @@ def test_render_full_group_is_a_png_of_the_expected_size():
 
 
 def test_render_accepts_tuples_no_league_and_no_highlight():
-    rows = [(1, "same", "Alpha", None, 10, 450.0), (2, "same", "Beta", badge_png(), 3, 120.0)]
+    rows = [(1, None, "Alpha", None, 10, 450.0), (2, None, "Beta", badge_png(), 3, 120.0)]
     im = open_png(
         cards.render_cwl_standings(season="November 2026", round_label="1/7", league=None, rows=rows)
     )
@@ -67,6 +65,55 @@ def test_league_badge_goes_before_the_league_name():
     assert plain.tobytes() == broken.tobytes()  # an unreadable badge: just the name, as before
     rows = (0, cards.ROWS_TOP, cards.WIDTH, plain.height)
     assert plain.crop(rows).tobytes() == badged.crop(rows).tobytes()
+
+
+ZONED = [
+    cards.CardRow(i + 1, z, f"Clan {i}", None, 80 - i, 900.0 - i, f"#C{i}")
+    for i, z in enumerate(["up", None, None, None, None, None, "down", "down"])
+]
+ZONE_BASE = {"season": "November 2026", "round_label": "4/7", "league": "Master League II", "rows": ZONED}
+
+
+def _pixels(im: Image.Image, box: tuple[int, int, int, int]) -> list[tuple]:
+    rgb = im.convert("RGB")
+    return [rgb.getpixel((x, y)) for y in range(box[1], box[3]) for x in range(box[0], box[2])]
+
+
+def _arrow_cell(im: Image.Image, row: int) -> list[tuple]:
+    top = cards.ROWS_TOP + row * (cards.ROW_H + cards.ROW_GAP)
+    cx, cy = cards.PAD + cards.COL_ARROW, top + cards.ROW_H // 2
+    return _pixels(im, (cx - 10, cy - 8, cx + 10, cy + 8))
+
+
+def _place_cell(im: Image.Image, row: int) -> list[tuple]:
+    top = cards.ROWS_TOP + row * (cards.ROW_H + cards.ROW_GAP)
+    cx, cy = cards.PAD + cards.COL_RANK, top + cards.ROW_H // 2
+    return _pixels(im, (cx - 14, cy - 14, cx + 14, cy + 14))
+
+
+def _near(pixels, color, tol=40):
+    return any(all(abs(a - b) <= tol for a, b in zip(p, color, strict=True)) for p in pixels)
+
+
+def test_zone_arrows_and_place_numbers_follow_the_zone():
+    im = open_png(cards.render_cwl_standings(**ZONE_BASE))
+    assert _near(_arrow_cell(im, 0), cards.UP) and _near(_place_cell(im, 0), cards.UP)
+    assert _near(_arrow_cell(im, 7), cards.DOWN) and _near(_place_cell(im, 7), cards.DOWN)
+    assert _near(_arrow_cell(im, 6), cards.DOWN) and _near(_place_cell(im, 6), cards.DOWN)
+    mid = _arrow_cell(im, 3)
+    assert _near(mid, cards.SAME) and not _near(mid, cards.UP) and not _near(mid, cards.DOWN)
+    assert not _near(_place_cell(im, 3), cards.UP) and not _near(_place_cell(im, 3), cards.DOWN)
+
+
+def test_final_standings_and_medals_render_in_the_header():
+    plain = open_png(cards.render_cwl_standings(**ZONE_BASE))
+    final = open_png(cards.render_cwl_standings(**ZONE_BASE, final=True, medals="Medals: 490"))
+    projected = open_png(cards.render_cwl_standings(**ZONE_BASE, medals="Medals projected: 490"))
+    assert final.size == plain.size == projected.size == (1000, cards.card_height(8))
+    header = (0, 0, cards.WIDTH, cards.ROWS_TOP - 40)
+    assert len({im.crop(header).tobytes() for im in (plain, final, projected)}) == 3
+    rows = (0, cards.ROWS_TOP, cards.WIDTH, plain.height)
+    assert plain.crop(rows).tobytes() == final.crop(rows).tobytes()
 
 
 def test_highlight_row_is_drawn_differently():
