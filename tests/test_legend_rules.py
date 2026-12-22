@@ -433,3 +433,177 @@ async def test_late_defense_replaces_the_guess(setup):  # noqa: F811
     await col._poll_player("#A", at(7, 7, 25))
     await col._poll_player("#A", at(7, 8, 30))
     assert await stored(bot) == [("#A1", 40), ("#D", -14), ("#A2", 31)]  # counted once
+
+
+# ------------------------------------------------------------------ the first read after a missed reset
+
+
+def _hits(day, first_hour, n, *, attack, opp, stars=3, pct=100):
+    """``n`` battles an hour apart, from ``first_hour`` UTC on November ``day``."""
+    return [
+        battle(
+            f"202611{day:02d}T{first_hour + i:02d}0000.000Z",
+            attack=attack,
+            opp=f"#{opp}{i}",
+            stars=stars,
+            pct=pct,
+        )
+        for i in range(n)
+    ]
+
+
+async def _day(bot, day):
+    stats = await day_stats(bot.db, "#A", day)
+    return (len(stats.attacks), stats.offense, len(stats.defenses), stats.defense)
+
+
+async def test_one_read_across_the_reset_covers_both_days(setup):  # noqa: F811
+    """Not read for 12 hours around the reset, then +496 trophies at once. That's more than one day
+    can bring, but not two: every battle is in the log and nothing was filled."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    log = _hits(6, 11, 5, attack=False, opp="D")  # 5 defenses at -40
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(5047)
+    await col._poll_player("#A", at(6, 17, 30))
+    log += _hits(6, 18, 4, attack=True, opp="A") + _hits(6, 22, 2, attack=False, opp="E")
+    log += _hits(7, 0, 4, attack=True, opp="B") + _hits(7, 4, 1, attack=False, opp="F")  # until 05:00
+    log += [battle(f"20261107T05{5 * i:02d}00.000Z", opp=f"#G{i}") for i in range(1, 9)]  # the new day
+    log += [battle("20261107T055000.000Z", attack=False, opp="#H0", stars=2, pct=75)]
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(5047 + 320 - 120 + 320 - 24)
+    await col._poll_player("#A", at(7, 5, 55))
+    assert await autofills(bot, "2026-11-06") == []
+    assert await _day(bot, "2026-11-06") == (8, 320, 8, -320)
+    assert await _day(bot, "2026-11-07") == (8, 320, 1, -24)
+    assert await _end(bot, "2026-11-06") == await _start(bot, "2026-11-07") == 5247
+
+
+async def test_auto_defenses_count_the_real_ones_read_with_them(setup):  # noqa: F811
+    """The day's last defenses and its auto defense first show in one read: 1 was filled, not 7."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    log = _hits(6, 10, 1, attack=False, opp="D")
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(5335)
+    await col._poll_player("#A", at(6, 12, 30))
+    log += _hits(6, 14, 6, attack=False, opp="E")
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(5335 - 240 - 35)
+    await col._poll_player("#A", at(7, 5, 1))
+    assert await autofills(bot, "2026-11-06") == [-35]
+    assert await _day(bot, "2026-11-06") == (0, 0, 8, -315)
+    assert await _end(bot, "2026-11-06") == await _start(bot, "2026-11-07") == 5060
+    last = "SELECT trophies_after FROM legend_events WHERE battle_type = 'legend' ORDER BY occurred_at DESC"
+    assert await bot.db.fetchval(last) == 5095  # before the fill, not after it
+
+
+async def test_a_full_day_read_at_mondays_reset_gets_no_auto_defense(setup):  # noqa: F811
+    """The day's 8th defense is read together with the weekly floor: nothing was filled, and Sunday
+    ends where its battles left it, not at the floor's 5000."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    log = _hits(8, 10, 7, attack=False, opp="D", stars=2, pct=81)
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(4971)
+    await col._poll_player("#A", at(8, 20))
+    log += _hits(9, 3, 1, attack=False, opp="E", stars=2, pct=70)  # -22, still Sunday's legend day
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(5000)
+    await col._poll_player("#A", at(9, 5, 1))
+    assert await autofills(bot) == []
+    assert await _end(bot, "2026-11-08") == 4949 and await _start(bot, "2026-11-09") == 5000
+
+
+async def test_the_weekly_floor_is_seen_through_the_new_days_battles(setup):  # noqa: F811
+    """Not read until after Monday's first attack: the count is 5040, but the floor still hid the
+    fill, so Sunday's auto defenses cost the game's formula."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    log = list(reversed(week_end_log()))
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(4980)
+    await col._poll_player("#A", at(8, 23, 59))
+    coc.http.items = [battle("20261109T051000.000Z", opp="#M"), *reversed(log)]
+    coc.player = ranked_player(5040)
+    await col._poll_player("#A", at(9, 5, 30))
+    assert await autofills(bot) == [-25, -25]
+    assert await _end(bot, "2026-11-08") == 4930 and await _start(bot, "2026-11-09") == 5000
+
+
+async def test_an_auto_defense_never_costs_more_than_a_battle(setup):  # noqa: F811
+    """A loss too big for the defenses left to fill isn't auto defenses."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    coc.http.items = list(reversed(_hits(6, 10, 7, attack=False, opp="D")))
+    coc.player = ranked_player(5300)
+    await col._poll_player("#A", at(6, 20))
+    coc.player = ranked_player(5300 - 150)
+    await col._poll_player("#A", at(7, 5, 1))
+    assert await autofills(bot, "2026-11-06") == []
+
+
+async def test_a_promotions_jump_leaves_its_battles_alone(setup):  # noqa: F811
+    """The new league shows after the reset, in the same read as the first attack there: the count
+    can't be compared with the lower tier's, so the attack isn't a loss to explain."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    coc.http.items = [battle("20261107T120000.000Z", opp="#X", kind="ranked")]
+    coc.player = ranked_player(400, "Legend II")
+    await col._poll_player("#A", at(9, 5, 5))
+    coc.http.items = [battle("20261109T051000.000Z", opp="#Y"), *coc.http.items]
+    coc.player = ranked_player(5040)
+    await col._poll_player("#A", at(9, 5, 15))
+    await col._poll_player("#A", at(9, 5, 50))
+    rows = await bot.db.fetchall("SELECT trophies FROM legend_events WHERE battle_time IS NULL")
+    assert [r["trophies"] for r in rows] == []
+
+
+async def test_an_unreadable_change_is_never_auto_defenses(setup):  # noqa: F811
+    """The season reset, read with a new battle the log doesn't show yet: the count can't be told
+    apart, so the day before gets nothing made up from its own last attack."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    log = _hits(8, 6, 6, attack=False, opp="D")
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(5900)
+    await col._poll_player("#A", at(8, 20))
+    log += _hits(9, 3, 1, attack=True, opp="A")
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(5040)
+    await col._poll_player("#A", at(9, 5, 20))
+    assert await autofills(bot) == []
+
+
+# ------------------------------------------------------------------ guesses stay within the day's limit
+
+
+async def test_a_guess_goes_once_the_day_has_all_its_battles(setup):  # noqa: F811
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    log = _hits(7, 5, 7, attack=False, opp="D")
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(5000)
+    await col._poll_player("#A", at(7, 12, 30))
+    coc.player = ranked_player(4970)  # a drop no battle explains
+    await col._poll_player("#A", at(7, 13, 0))
+    await col._poll_player("#A", at(7, 13, 31))
+    assert await _day(bot, "2026-11-07") == (0, 0, 8, -310)  # guessed
+    log += _hits(7, 15, 1, attack=False, opp="E")
+    coc.http.items = list(reversed(log))
+    coc.player = ranked_player(4930)
+    await col._poll_player("#A", at(7, 15, 10))
+    assert await _day(bot, "2026-11-07") == (0, 0, 8, -320)  # the 8th real one: no 9th
+
+
+async def test_no_guess_on_a_full_day(setup):  # noqa: F811
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    coc.http.items = list(reversed(_hits(7, 5, 8, attack=False, opp="D")))
+    coc.player = ranked_player(5000)
+    await col._poll_player("#A", at(7, 13, 30))
+    coc.player = ranked_player(4970)
+    await col._poll_player("#A", at(7, 14, 0))
+    await col._poll_player("#A", at(7, 14, 31))
+    assert await _day(bot, "2026-11-07") == (0, 0, 8, -320)
+    assert not events(bot)
