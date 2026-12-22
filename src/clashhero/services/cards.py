@@ -2916,9 +2916,19 @@ def _stars_panel(
 # ------------------------------------------------------------------ season details (/legends logs details)
 
 DETAILS_GAP = 14
-HEROES_H = 216
 HEROES_EMPTY_H = 92
-HERO_GAP = 10
+# The heroes: two a row, each a portrait with its share of attacks, then its two pieces of
+# equipment and its pet in slots of their own, each named under its tile.
+HEROES_HEAD = 48  # panel top to the first row
+HEROES_FOOT = 18
+HERO_COLS = 2
+HERO_GAP = 12
+HERO_PAD = 12
+HERO_CELL_H = 108
+HERO_TILE = 64
+GEAR_TILE = 54
+GEAR_SLOT = 70  # the longest word in a piece of equipment's or pet's name fits at GEAR_NAME_SIZE
+GEAR_NAME_SIZE = 11
 DETAILS_L = PAD + 22  # a detail panel's content, left edge and width
 DETAILS_W = WIDTH - 2 * DETAILS_L
 # The most-used army: troops, spells and clan castle side by side, each unit a tile with its name
@@ -3001,7 +3011,10 @@ def army_columns(army: Army) -> tuple[list[ArmyColumn], int]:
 
 
 def _heroes_height(details: SeasonDetails) -> int:
-    return HEROES_H if details.heroes else HEROES_EMPTY_H
+    if not details.heroes:
+        return HEROES_EMPTY_H
+    rows = math.ceil(len(details.heroes[:MAX_DETAIL_HEROES]) / HERO_COLS)
+    return HEROES_HEAD + rows * HERO_CELL_H + (rows - 1) * HERO_GAP + HEROES_FOOT
 
 
 def _army_height(details: SeasonDetails) -> int:
@@ -3060,62 +3073,79 @@ def _centered_message(draw: ImageDraw.ImageDraw, top: float, height: float, text
 def _details_heroes(
     canvas: Image.Image, draw: ImageDraw.ImageDraw, details: SeasonDetails, top: float, images: _IconImages
 ) -> None:
-    """Up to four heroes, most used first: icon, name and share of attacks, then the most-used
-    equipment pair and pet with how often exactly those were brought."""
+    """Up to four heroes, most used first, two a row."""
     height = _heroes_height(details)
     _card_panel(canvas, top, height)
-    _panel_title(draw, top, "HEROES & EQUIPMENT")
+    _panel_title(draw, top, "HEROES, PETS & EQUIPMENT")
     if not details.heroes:
         _centered_message(draw, top, height, "No attack armies recorded this season yet")
         return
     _panel_rate(draw, top, "", "most-used gear")
-    cell_w = (WIDTH - 2 * PAD - 44 - (MAX_DETAIL_HEROES - 1) * HERO_GAP) / MAX_DETAIL_HEROES
-    cy0, cy1 = top + 48, top + height - 18
+    cell_w = (DETAILS_W - (HERO_COLS - 1) * HERO_GAP) / HERO_COLS
     for i, usage in enumerate(details.heroes[:MAX_DETAIL_HEROES]):
-        cx0 = PAD + 22 + i * (cell_w + HERO_GAP)
-        _panel(
-            canvas,
-            (_px(cx0), _px(cy0), _px(cx0 + cell_w), _px(cy1)),
-            _px(12),
-            _mix(SURFACE_2, TEXT, 0.03),
-            GROUP_BORDER,
-            _px(1),
-        )
-        hero_tile = _Tile(usage.hero, TILE, level=details.level(usage.hero))
-        _draw_tile(canvas, draw, _px(cx0 + 12), _px(cy0 + 12), hero_tile, images)
-        tx = cx0 + 12 + TILE + 12
-        room = _px(cx0 + cell_w - 12 - tx)
-        _draw_runs(draw, _px(tx), _px(cy0 + 32), fit_runs(usage.hero.label, _text_fonts(15, 700), room), TEXT)
-        share = usage.uses / details.attacks if details.attacks else 0.0
-        pct = f"{share:.0%}"
-        big = _inter(22, 700)
-        draw.text((_px(tx), _px(cy0 + 60)), pct, font=big, fill=GOLD_LIGHT, anchor="ls")
-        draw.text(
-            (_px(tx) + big.getlength(pct) + _px(6), _px(cy0 + 60)),
-            "of attacks",
-            font=_inter(12, 500),
-            fill=MUTED,
-            anchor="ls",
-        )
-        ey = cy0 + 12 + TILE + 12
-        ex = cx0 + 12
-        for unit in usage.equipment:
-            _draw_tile(
-                canvas, draw, _px(ex), _px(ey), _Tile(unit, SMALL_TILE, level=details.level(unit)), images
-            )
-            ex += SMALL_TILE + 6
-        if usage.pet is not None:
-            ex += 8 if usage.equipment else 0
-            pet_tile = _Tile(usage.pet, SMALL_TILE, level=details.level(usage.pet))
-            _draw_tile(canvas, draw, _px(ex), _px(ey), pet_tile, images)
-        parts = []
-        if usage.equipment:
-            parts.append(f"Gear {usage.equipment_uses}/{usage.uses}")
-        if usage.pet is not None:
-            parts.append(f"Pet {usage.pet_uses}/{usage.uses}")
-        foot = " · ".join(parts) or "No equipment recorded"
-        runs = fit_runs(foot, _text_fonts(12, 500), _px(cell_w - 24))
-        _draw_runs(draw, _px(cx0 + 12), _px(ey + SMALL_TILE + 20), runs, DIM)
+        row, col = divmod(i, HERO_COLS)
+        x = DETAILS_L + col * (cell_w + HERO_GAP)
+        y = top + HEROES_HEAD + row * (HERO_CELL_H + HERO_GAP)
+        _hero_cell(canvas, draw, details, usage, (x, y, cell_w), images)
+
+
+def _hero_cell(
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    details: SeasonDetails,
+    usage: HeroUsage,
+    box: tuple[float, float, float],
+    images: _IconImages,
+) -> None:
+    """One hero (``box``: left, top and width at 1x): its portrait, name and share of attacks, how
+    often exactly this equipment pair and this pet came along, then those three with their names.
+    The equipment and pet keep their slots when one is missing, so the cells line up."""
+    x, y, w = box
+    fill = _mix(SURFACE_2, TEXT, 0.03)
+    _panel(canvas, (_px(x), _px(y), _px(x + w), _px(y + HERO_CELL_H)), _px(12), fill, GROUP_BORDER, _px(1))
+    portrait = _Tile(usage.hero, HERO_TILE, level=details.level(usage.hero))
+    _draw_tile(canvas, draw, _px(x + HERO_PAD), _px(y + HERO_PAD), portrait, images)
+
+    slots_l = x + w - 5 - 3 * GEAR_SLOT  # a slot has its own margin around the tile
+    tx = x + HERO_PAD + HERO_TILE + 11
+    room = _px(slots_l - tx)
+    _draw_runs(draw, _px(tx), _px(y + 26), fit_runs(usage.hero.label, _text_fonts(15, 700), room), TEXT)
+    share = usage.uses / details.attacks if details.attacks else 0.0
+    pct = f"{share:.0%}"
+    big = _inter(22, 700)
+    draw.text((_px(tx), _px(y + 52)), pct, font=big, fill=GOLD_LIGHT, anchor="ls")
+    of_x = _px(tx) + big.getlength(pct) + _px(6)
+    draw.text((of_x, _px(y + 52)), "of attacks", font=_inter(12, 500), fill=MUTED, anchor="ls")
+    counts = []
+    if usage.equipment:
+        counts.append(f"Gear {usage.equipment_uses}/{usage.uses}")
+    if usage.pet is not None:
+        counts.append(f"Pet {usage.pet_uses}/{usage.uses}")
+    for k, text in enumerate(counts):
+        _draw_runs(draw, _px(tx), _px(y + 72 + k * 16), _runs(text, _text_fonts(12, 500)), DIM)
+
+    if not counts:
+        fonts = _text_fonts(12, 500)
+        runs = _runs("No equipment recorded", fonts)
+        cx = _px(slots_l + 1.5 * GEAR_SLOT)
+        _draw_runs(draw, cx - _runs_width(runs) / 2, _baseline(fonts[0], _px(y + HERO_CELL_H / 2)), runs, DIM)
+        return
+    gear = [*usage.equipment[:2], None, None][:2]
+    for k, unit in enumerate((*gear, usage.pet)):
+        if unit is None:
+            continue
+        cx = slots_l + (k + 0.5) * GEAR_SLOT
+        tile = _Tile(unit, GEAR_TILE, level=details.level(unit))
+        _draw_tile(canvas, draw, _px(cx - GEAR_TILE / 2), _px(y + HERO_PAD), tile, images)
+        _tile_name(draw, cx, y + HERO_PAD + GEAR_TILE + 14, unit, GEAR_NAME_SIZE, GEAR_SLOT, 13)
+
+
+def _tile_name(
+    draw: ImageDraw.ImageDraw, cx: float, baseline: float, unit: Unit, size: int, width: float, line: float
+) -> None:
+    """A unit's name centred under its tile, on up to two lines ``line`` apart."""
+    for k, runs in enumerate(_name_lines(_army_unit_name(unit), _text_fonts(size, 500), _px(width))):
+        _draw_runs(draw, _px(cx) - _runs_width(runs) / 2, _px(baseline + k * line), runs, MUTED)
 
 
 def _army_unit_name(unit: Unit) -> str:
@@ -3169,7 +3199,6 @@ def _details_army(
     draw.text(((x0 + x1) / 2, _baseline(pill_font, cy)), text, font=pill_font, fill=GOLD_LIGHT, anchor="ms")
 
     label_font = _inter(11, 700)
-    name_fonts = _text_fonts(10, 500)
     inset = (ARMY_CELL_W - ARMY_TILE) / 2
     x = DETAILS_L
     for i, column in enumerate(columns):
@@ -3184,10 +3213,7 @@ def _details_army(
             ty = top + ARMY_HEAD + row * (ARMY_CELL_H + ARMY_ROW_GAP)
             tile = _Tile(unit, ARMY_TILE, True)
             _draw_tile(canvas, draw, _px(cx - ARMY_TILE / 2), _px(ty), tile, images)
-            lines = _name_lines(_army_unit_name(unit), name_fonts, _px(ARMY_CELL_W - 2))
-            for k, runs in enumerate(lines):
-                baseline = _px(ty + ARMY_TILE + 15 + k * ARMY_NAME_LINE)
-                _draw_runs(draw, _px(cx) - _runs_width(runs) / 2, baseline, runs, MUTED)
+            _tile_name(draw, cx, ty + ARMY_TILE + 15, unit, 10, ARMY_CELL_W - 2, ARMY_NAME_LINE)
         x += column.width + ARMY_DIVIDER
 
 
