@@ -48,6 +48,67 @@ ONE_TIME_FIXES = (
     # rankings already stored.
     "INSERT OR IGNORE INTO player_countries (player_tag, country_code, country_name, seen_at) "
     "SELECT player_tag, country_code, country_name, fetched_at FROM player_country_ranks",
+    # Legend I days stored with more battles than a day has (8 attacks and 8 defenses, 7 each on the
+    # day of a promotion). A first read after a reset recorded the day's auto defenses before its last
+    # real ones, so too many of them, sometimes at a cost no battle has (over 40 trophies); and guesses
+    # made from a trophy change stayed next to the real battles. keep: the auto defenses there was
+    # room for.
+    "CREATE TEMP TABLE legend_day_fix AS SELECT e.player_tag, e.legend_day, "
+    "8 - EXISTS (SELECT 1 FROM legend_promotions p WHERE p.player_tag = e.player_tag "
+    "AND p.legend_day = e.legend_day) AS cap, "
+    "SUM(e.kind = 'attack' AND e.battle_type IS 'legend') AS attacks, "
+    "SUM(e.kind = 'defense' AND e.battle_type IS 'legend') AS defenses, "
+    "SUM(e.battle_type IS 'autofill') AS fills, "
+    "SUM(CASE WHEN e.battle_type IS 'autofill' THEN -e.trophies ELSE 0 END) AS cost, "
+    "0 AS keep, NULL AS day_end "
+    "FROM legend_events e GROUP BY e.player_tag, e.legend_day "
+    "HAVING SUM(e.battle_type IN ('legend', 'autofill')) > 0",
+    "CREATE UNIQUE INDEX temp.legend_day_fix_key ON legend_day_fix (player_tag, legend_day)",
+    "UPDATE legend_day_fix SET keep = MIN(fills, MAX(cap - defenses, 0))",
+    "UPDATE legend_day_fix SET keep = 0 WHERE cost > 40 * keep",
+    "DELETE FROM legend_events WHERE battle_type IS NULL AND EXISTS (SELECT 1 FROM legend_day_fix f "
+    "WHERE f.player_tag = legend_events.player_tag AND f.legend_day = legend_events.legend_day "
+    "AND CASE legend_events.kind WHEN 'attack' THEN f.attacks ELSE f.defenses END >= f.cap)",
+    # The auto defenses kept share what all of them cost.
+    "CREATE TEMP TABLE legend_fill_fix AS SELECT e.id, f.keep, f.cost, "
+    "ROW_NUMBER() OVER (PARTITION BY e.player_tag, e.legend_day ORDER BY e.id) AS n "
+    "FROM legend_day_fix f JOIN legend_events e ON e.player_tag = f.player_tag "
+    "AND e.legend_day = f.legend_day AND e.battle_type = 'autofill' WHERE f.keep < f.fills",
+    "UPDATE legend_events SET trophies = (SELECT -(x.cost / x.keep + (x.n <= x.cost % x.keep)) "
+    "FROM legend_fill_fix x WHERE x.id = legend_events.id) "
+    "WHERE id IN (SELECT id FROM legend_fill_fix WHERE n <= keep)",
+    "DELETE FROM legend_events WHERE id IN (SELECT id FROM legend_fill_fix WHERE n > keep)",
+    "DROP TABLE legend_fill_fix",
+    # Those days' ends were off too: a day ends at its start plus its battles. A day whose auto
+    # defenses were right changes only if the next day began there.
+    "UPDATE legend_day_fix SET day_end = (SELECT d.start_trophies + (SELECT COALESCE(SUM(e.trophies), 0) "
+    "FROM legend_events e WHERE e.player_tag = d.player_tag AND e.legend_day = d.legend_day) "
+    "FROM legend_days d WHERE d.player_tag = legend_day_fix.player_tag "
+    "AND d.legend_day = legend_day_fix.legend_day) WHERE fills > 0",
+    "UPDATE legend_day_fix SET day_end = NULL WHERE keep = fills AND (day_end IS NOT "
+    "(SELECT d.start_trophies FROM legend_days d WHERE d.player_tag = legend_day_fix.player_tag "
+    "AND d.legend_day = date(legend_day_fix.legend_day, '+1 day')) OR day_end IS "
+    "(SELECT d.end_trophies FROM legend_days d WHERE d.player_tag = legend_day_fix.player_tag "
+    "AND d.legend_day = legend_day_fix.legend_day))",
+    "DELETE FROM legend_day_fix WHERE day_end IS NULL",
+    "UPDATE legend_days SET end_trophies = (SELECT f.day_end FROM legend_day_fix f "
+    "WHERE f.player_tag = legend_days.player_tag AND f.legend_day = legend_days.legend_day) "
+    "WHERE (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM legend_day_fix)",
+    "UPDATE legend_events SET trophies_after = (SELECT f.day_end FROM legend_day_fix f "
+    "WHERE f.player_tag = legend_events.player_tag AND f.legend_day = legend_events.legend_day) "
+    "- (SELECT COALESCE(SUM(l.trophies), 0) FROM legend_events l WHERE l.player_tag = "
+    "legend_events.player_tag AND l.legend_day = legend_events.legend_day "
+    "AND l.battle_type = 'autofill' AND l.id > legend_events.id) "
+    "WHERE battle_type = 'autofill' "
+    "AND (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM legend_day_fix)",
+    # ...and the player's place in that day's ranking (repos.ranks.follow_day_end).
+    "UPDATE legend_day_full_ranks SET (trophies, rank) = (SELECT f.day_end, 1 + (SELECT COUNT(*) "
+    "FROM legend_day_full_ranks o WHERE o.legend_day = f.legend_day AND o.player_tag != f.player_tag "
+    "AND o.trophies > f.day_end) FROM legend_day_fix f WHERE f.player_tag = "
+    "legend_day_full_ranks.player_tag AND f.legend_day = legend_day_full_ranks.legend_day) "
+    "WHERE EXISTS (SELECT 1 FROM legend_day_fix f WHERE f.player_tag = legend_day_full_ranks.player_tag "
+    "AND f.legend_day = legend_day_full_ranks.legend_day AND f.day_end != legend_day_full_ranks.trophies)",
+    "DROP TABLE legend_day_fix",
 )
 
 
