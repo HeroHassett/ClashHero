@@ -90,11 +90,17 @@ class Live(BaseCog):
         row = await self.db.get_clan_row(clan_tag)
         return row["name"] if row else clan_tag
 
-    async def render(self, kind: str, clan_tag: str, options: dict | None = None) -> discord.Embed:
-        """The live embed, with the API maintenance notice while the API is down."""
-        return with_notice(await self._render(kind, clan_tag, options), maintenance_notice(self.bot))
+    async def render(
+        self, kind: str, clan_tag: str, options: dict | None = None, *, guild_id: int | None = None
+    ) -> discord.Embed:
+        """The live embed, with the API maintenance notice while the API is down. ``guild_id``: the
+        server it's for, whose embed colour the clan embed takes."""
+        embed = await self._render(kind, clan_tag, options, guild_id)
+        return with_notice(embed, maintenance_notice(self.bot))
 
-    async def _render(self, kind: str, clan_tag: str, options: dict | None = None) -> discord.Embed:
+    async def _render(
+        self, kind: str, clan_tag: str, options: dict | None, guild_id: int | None
+    ) -> discord.Embed:
         clan = await self.db.get_clan_row(clan_tag)
         name = clan["name"] if clan else clan_tag
         badge = {"clan_tag": clan_tag, "badge_url": clan["badge_url"] if clan else None}
@@ -133,13 +139,14 @@ class Live(BaseCog):
             return L.last_seen_embed(name, rows, **badge)
         if kind == "clan_embed":
             members = await self.db.clan_member_rows(clan_tag)
-            return L.clan_showcase_embed(clan, members, (options or {}).get("description"))
+            color = await guild_color(self.bot, guild_id)
+            return L.clan_showcase_embed(clan, members, (options or {}).get("description"), color)
         raise ValueError(kind)
 
     async def refresh_row(self, row) -> None:
         try:
             options = json.loads(row["options"]) if row["options"] else None
-            embed = await self.render(row["kind"], row["scope"], options)
+            embed = await self.render(row["kind"], row["scope"], options, guild_id=row["guild_id"])
             await update_live_message(self.bot, row, embeds=[embed])
         except Exception:
             log.exception("Live refresh failed for %s %s", row["kind"], row["scope"])

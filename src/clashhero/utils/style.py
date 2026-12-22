@@ -18,10 +18,11 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 import discord
 
+from clashhero.constants import DEFAULT_EMBED_COLOR
 from clashhero.utils.fmt import display_width, pad
 
 CRIMSON = discord.Color(0xC9262B)
-GOLD = discord.Color(0xE5AC52)
+GOLD = discord.Color(DEFAULT_EMBED_COLOR)
 SUCCESS = discord.Color(0x2EAD62)
 FAILURE = discord.Color(0xD83A3A)
 

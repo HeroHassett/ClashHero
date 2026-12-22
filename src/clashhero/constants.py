@@ -67,7 +67,7 @@ WAR_FREQUENCY_LABELS = {
 ROLE_NAMES = {"leader": "Leader", "coLeader": "Co-Leader", "admin": "Elder", "member": "Member"}
 ROLE_RANK = {"leader": 4, "coLeader": 3, "admin": 2, "member": 1}
 
-DEFAULT_EMBED_COLOR = 0x5865F2
+DEFAULT_EMBED_COLOR = 0xE5AC52  # the gold of the logo and cards; red already means a loss or an error
 
 # Required by Supercell's Fan Content Policy (https://supercell.com/en/fan-content-policy/).
 SUPERCELL_DISCLAIMER = (
