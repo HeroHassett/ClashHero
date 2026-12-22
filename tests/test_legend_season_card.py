@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
@@ -235,11 +235,11 @@ def test_gaps_break_the_line():
 
 
 def test_the_strip_lines_up_then_wraps():
-    assert [cards.strip_rows(n) for n in (1, 14, 15, 20, 21, 28)] == [1, 1, 2, 2, 3, 3]
+    assert [cards.strip_rows(n) for n in (1, 13, 14, 20, 21, 28)] == [1, 1, 2, 2, 3, 3]
     short = card_for(build(6)[0])
     full = card_for(build(28, season="2026-10-05")[0], season="2026-10-05")
-    step = cards.STRIP_ROW_H + cards.STRIP_ROW_GAP
-    assert cards.trajectory_height(full) - cards.trajectory_height(short) == 2 * step
+    rows = 3 * (cards.STRIP_ROW_H + cards.STRIP_END_H) + 2 * cards.STRIP_ROW_GAP  # a line taller
+    assert cards.trajectory_height(full) - cards.trajectory_height(short) == rows - cards.STRIP_ROW_H
     assert open_png(cards.render_legend_season(full)).size == (1000, cards.season_height(full))
 
 
@@ -256,6 +256,84 @@ def test_point_labels():
     kept = [i for i, _ in cards._labelled(many, lambda i: x_at(i, 30))]
     assert kept == [27, 20, 0]  # latest, peak, low (also the first); spaced at least 64 px apart
     assert cards._labelled([], x_at) == []
+
+
+# A real season so far: two flat stretches, a peak held for two days, then a bad start to today.
+SEASON_ENDS = [
+    4985,
+    *[4971] * 4,
+    4969,
+    4992,
+    *[5070] * 5,
+    5039,
+    5039,
+    5044,
+    5124,
+    *[5123] * 4,
+    5180,
+    5180,
+    5026,
+]
+
+
+def test_a_long_season_labels_each_rise_and_drop():
+    points = [(i, cards.SeasonPoint(date(2026, 11, 30) + timedelta(i), v)) for i, v in enumerate(SEASON_ENDS)]
+    slot = (cards.PLOT_R - cards.PLOT_L) / len(points)
+    kept = cards._labelled(points, lambda i: cards.PLOT_L + (i + 0.5) * slot)
+    # The peak is labelled on the day it was reached: the day after is too close to today's label.
+    assert sorted(i for i, _ in kept) == [0, 5, 7, 12, 15, 20, 22]
+    assert [i for i, _ in kept][:4] == [22, 20, 5, 0]  # the latest, peak, low and first come first
+
+
+def test_a_steady_climb_only_labels_its_ends():
+    points = [(i, cards.SeasonPoint(date(2026, 11, 2) + timedelta(i), 5000 + 10 * i)) for i in range(20)]
+    assert [i for i, _ in cards._labelled(points, lambda i: 41.6 * i)] == [19, 0]
+
+
+def _season_texts(
+    monkeypatch, days: int, ranks: dict[int, int], today: bool = True
+) -> tuple[list[str], object]:
+    """Every text the season card draws after ``days`` days, and the card. ``ranks``: by day index."""
+    texts = []
+    real = ImageDraw.ImageDraw.text
+
+    def spy(self, xy, text, *args, **kw):
+        texts.append(text)
+        return real(self, xy, text, *args, **kw)
+
+    summary, trophies = build(days)
+    first = date.fromisoformat(SEASON)
+    now = datetime(2026, 11, 1, 18, tzinfo=UTC) + timedelta(days=days)
+    by_day = {(first + timedelta(i)).isoformat(): rank for i, rank in ranks.items()}
+    card = card_for(summary, now=now, trophies_now=trophies, day_ranks=by_day)
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", spy)
+    cards.render_legend_season(card)
+    return texts, card
+
+
+def test_every_day_of_a_long_season_shows_its_trophies_and_rank(monkeypatch):
+    ranks = {i: 9000 - 37 * i for i in range(1, 19)}  # none for the first day, or today's
+    texts, card = _season_texts(monkeypatch, 20, ranks)
+    assert len(card.shown) == 20
+    for i, p in enumerate(card.shown):
+        assert f"{p.end:,}" in texts, p.day
+        assert i not in ranks or f"#{ranks[i]:,}" in " ".join(texts), p.day
+
+
+def test_a_short_season_has_each_number_once(monkeypatch):
+    """While the chart labels every day, the strip under it doesn't repeat them."""
+    ranks = {i: 9000 - 37 * i for i in range(12)}
+    texts, card = _season_texts(monkeypatch, 13, ranks)
+    drawn = " ".join(texts)
+    assert len(card.shown) == 13 and all(drawn.count(f"#{r:,}") == 1 for r in list(ranks.values())[:-1])
+
+
+def test_the_longest_trophies_and_rank_fit_a_day():
+    point = cards.SeasonPoint(date(2026, 11, 2), 6888, rank=88888)
+    for days in range(cards.MAX_STRIP_COLS + 1, 36):
+        width = (cards.PLOT_R - cards.PLOT_L) / -(-days // cards.strip_rows(days))
+        size = cards._day_end_size([point], width)
+        assert cards._day_end_width(point, size) <= width - cards.DAY_END_MARGIN, days
 
 
 def test_the_line_is_smooth_but_never_overshoots():
