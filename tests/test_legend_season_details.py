@@ -243,7 +243,7 @@ def test_levels_badge_the_heroes_gear_and_pets():
     before = open_png(plain).convert("RGB")
     assert badged.size == before.size
     heroes_top = cards.stars_top(card()) + cards.STARS_H + cards.DETAILS_GAP
-    heroes = (0, heroes_top, cards.WIDTH, heroes_top + cards.HEROES_H)
+    heroes = (0, heroes_top, cards.WIDTH, heroes_top + cards._heroes_height(details))
     assert badged.crop(heroes).tobytes() != before.crop(heroes).tobytes()
     rest = (0, heroes[3], cards.WIDTH, badged.height)  # the army panel keeps its tiles as they were
     assert badged.crop(rest).tobytes() == before.crop(rest).tobytes()
@@ -387,3 +387,58 @@ def test_the_gear_label_has_no_attack_count(monkeypatch):
     monkeypatch.setattr(cards, "_panel_rate", spy)
     cards.render_legend_season(card(True))
     assert labels == ["most-used gear"]
+
+
+FOUR_HEROES = "h0p9e32_63-1p11e16_48-2p8e4_19-7p4e59_56u5x7"
+
+
+def _drawn_texts(monkeypatch, details) -> list[str]:
+    """Every name and line of text the card draws with fallback fonts, in order."""
+    texts = []
+    real = cards._draw_runs
+
+    def spy(draw, x, y, runs, fill):
+        texts.append("".join(text for text, _ in runs))
+        return real(draw, x, y, runs, fill)
+
+    monkeypatch.setattr(cards, "_draw_runs", spy)
+    cards.render_legend_season(card(details))
+    return texts
+
+
+def test_the_heroes_panel_takes_two_heroes_a_row():
+    def height(heroes: str) -> int:
+        details = cog.season_details(season(day(DAY, [40], codes=[f"h{heroes}u5x7"])))
+        return cards._heroes_height(details)
+
+    one_row, two_rows = height("0"), height("0-1-2")
+    assert height("0-1") == one_row and height("0-1-2-7") == two_rows
+    assert two_rows - one_row == cards.HERO_CELL_H + cards.HERO_GAP
+
+
+def test_every_hero_names_its_gear_and_pet(monkeypatch):
+    details = cog.season_details(season(day(DAY, [40], codes=[FOUR_HEROES])))
+    drawn = " ".join(_drawn_texts(monkeypatch, details))
+    assert len(details.heroes) == 4
+    for hero in details.heroes:
+        for unit in (hero.hero, *hero.equipment, hero.pet):
+            assert unit.name in drawn, unit.name  # whole, even when split onto two lines
+    assert drawn.count("Gear 1/1") == drawn.count("Pet 1/1") == 4
+
+
+def test_gear_and_pet_names_fit_their_slot_whole():
+    """Every equipment and pet the bot knows, on at most two lines and never cut."""
+    fonts = cards._text_fonts(cards.GEAR_NAME_SIZE, 500)
+    names = set()
+    for i in range(100):
+        [hero] = parse_army(f"h0p{i}e{i}").heroes
+        names |= {u.name for u in (hero.pet, *hero.equipment) if u and u.name}
+    assert len(names) > 40
+    for name in names:
+        lines = cards._name_lines(name, fonts, cards._px(cards.GEAR_SLOT))
+        assert " ".join("".join(t for t, _ in runs) for runs in lines) == name
+
+
+def test_a_hero_without_gear_says_so(monkeypatch):
+    details = cog.season_details(season(day(DAY, [40], codes=["h0u5x7"])))
+    assert "No equipment recorded" in _drawn_texts(monkeypatch, details)
