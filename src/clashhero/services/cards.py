@@ -2321,11 +2321,13 @@ PLOT_TOP = TRAJ_Y + TRAJ_HEAD
 PLOT_H = 236
 STRIP_GAP = 26  # plot bottom to the day strip
 STRIP_ROW_H = 92
+STRIP_END_H = 18  # a wrapped strip's extra line: the day's final trophies and global rank
 STRIP_ROW_GAP = 10
 TRAJ_FOOT = 14
-MAX_STRIP_COLS = 14  # more days than this: the strip wraps and only key points are labelled
+MAX_STRIP_COLS = 13  # more days than this: the strip wraps and only key points are labelled
 WRAPPED_STRIP_COLS = 10  # days a row once the strip wraps
 LABEL_MIN_GAP = 64  # labelled points closer than this (dense chart) drop the less important label
+DAY_END_MARGIN = 6  # least space left in a day's cell beside its trophies and rank
 STARS_H = 252
 SECTION_GAP = 14
 
@@ -2336,9 +2338,16 @@ def strip_rows(days: int) -> int:
     return 1 if days <= MAX_STRIP_COLS else math.ceil(days / WRAPPED_STRIP_COLS)
 
 
+def strip_row_height(days: int) -> int:
+    """A wrapped strip adds each day's trophies and rank, which the chart then can't label."""
+    return STRIP_ROW_H + (STRIP_END_H if strip_rows(days) > 1 else 0)
+
+
 def trajectory_height(card: SeasonCard) -> int:
-    rows = strip_rows(len(card.shown))
-    return TRAJ_HEAD + PLOT_H + STRIP_GAP + rows * STRIP_ROW_H + (rows - 1) * STRIP_ROW_GAP + TRAJ_FOOT
+    days = len(card.shown)
+    rows = strip_rows(days)
+    strip = rows * strip_row_height(days) + (rows - 1) * STRIP_ROW_GAP
+    return TRAJ_HEAD + PLOT_H + STRIP_GAP + strip + TRAJ_FOOT
 
 
 def stars_top(card: SeasonCard) -> int:
@@ -2741,19 +2750,37 @@ def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Sea
 
 
 def _labelled(tracked: Sequence[tuple[int, SeasonPoint]], x_at) -> list[tuple[int, SeasonPoint]]:
-    """The points that get labels: all of them while the strip lines up with the chart; on a long
-    season the latest, the peak, the low and the first, skipping any too close to one kept."""
+    """The points that get labels, most important first: all of them while the strip lines up with
+    the chart; on a long season the latest, the peak, the low and the first, then wherever the
+    line turned or stopped, biggest move first. Any too close to one already kept is skipped. A
+    peak or low held for days is labelled on the first of them that fits."""
     if not tracked:
         return []
     if len(tracked) <= MAX_STRIP_COLS and x_at(1) - x_at(0) >= LABEL_MIN_GAP:
         return list(tracked)
-    by_value = sorted(tracked, key=lambda t: (t[1].end, t[0]))
-    candidates = [tracked[-1], by_value[-1], by_value[0], tracked[0]]
+    ends = [p.end for _, p in tracked]
+    peaks = [t for t in tracked if t[1].end == max(ends)]
+    lows = [t for t in tracked if t[1].end == min(ends)]
     kept: list[tuple[int, SeasonPoint]] = []
-    for i, p in candidates:
-        if all(abs(x_at(i) - x_at(j)) >= LABEL_MIN_GAP for j, _ in kept):
-            kept.append((i, p))
+    for same in ([tracked[-1]], peaks, lows, [tracked[0]], *([t] for t in _turning_points(tracked))):
+        for i, p in same:
+            if all(abs(x_at(i) - x_at(j)) >= LABEL_MIN_GAP for j, _ in kept):
+                kept.append((i, p))
+                break
     return kept
+
+
+def _turning_points(tracked: Sequence[tuple[int, SeasonPoint]]) -> list[tuple[int, SeasonPoint]]:
+    """The points where the trophies stopped going the way they went: a rise or drop that ended,
+    turned or went flat. Biggest move since the turn before first."""
+    turns = []
+    since = tracked[0][1].end
+    for (_, before), (i, p), (_, after) in zip(tracked, tracked[1:], tracked[2:], strict=False):
+        move = p.end - before.end
+        if move and move * (after.end - p.end) <= 0:
+            turns.append((abs(p.end - since), (i, p)))
+            since = p.end
+    return [t for _, t in sorted(turns, key=lambda turn: -turn[0])]
 
 
 def _trophy_label(draw: ImageDraw.ImageDraw, x: float, y: float, value: int) -> None:
@@ -2802,27 +2829,30 @@ def _season_area(canvas: Image.Image, runs: list[list[tuple[float, float]]]) -> 
 
 def _day_strip(draw: ImageDraw.ImageDraw, card: SeasonCard, x_at, col: float) -> None:
     """Each day of the season so far: its date, net, trophies won / lost, and attacks / defenses.
-    Up to MAX_STRIP_COLS days sit under their points; more wrap onto rows of their own."""
+    Up to MAX_STRIP_COLS days sit under their points; more wrap onto rows of their own, with each
+    day's final trophies and global rank."""
     shown = card.shown
     top = PLOT_TOP + PLOT_H + STRIP_GAP
     rows = strip_rows(len(shown))
+    row_h = strip_row_height(len(shown))
     if rows == 1:
         cells = [(i, x_at(i), top, col) for i in range(len(shown))]
     else:
         per = math.ceil(len(shown) / rows)
         w = (PLOT_R - PLOT_L) / per
         cells = [
-            (i, PLOT_L + (i % per + 0.5) * w, top + (i // per) * (STRIP_ROW_H + STRIP_ROW_GAP), w)
+            (i, PLOT_L + (i % per + 0.5) * w, top + (i // per) * (row_h + STRIP_ROW_GAP), w)
             for i in range(len(shown))
         ]
     date_font, net_font = _inter(10, 700), _inter(18, 700)
     narrow = min((w for _, _, _, w in cells), default=col) < 68  # "+320/−296" needs ~61 at 11px
     small, tiny = _inter(10 if narrow else 11, 500), _inter(10 if narrow else 11, 600)
+    end_size = _day_end_size(shown, cells[0][3]) if rows > 1 else 0
     for i, cx, ry, w in cells:
         p = shown[i]
         today = i == card.today
         if today:
-            box = (_px(cx - w / 2 + 2), _px(ry - 6), _px(cx + w / 2 - 2), _px(ry + STRIP_ROW_H - 2))
+            box = (_px(cx - w / 2 + 2), _px(ry - 6), _px(cx + w / 2 - 2), _px(ry + row_h - 2))
             draw.rounded_rectangle(box, radius=_px(10), fill=(*GOLD, 18), outline=(*GOLD, 120), width=_px(1))
         chip_w = min(w - 8, 60)
         chip = (_px(cx - chip_w / 2), _px(ry), _px(cx + chip_w / 2), _px(ry + 20))
@@ -2847,6 +2877,33 @@ def _day_strip(draw: ImageDraw.ImageDraw, card: SeasonCard, x_at, col: float) ->
         lost = f"+{p.defense}" if p.defense > 0 else f"−{-p.defense}"
         draw.text((_px(cx), _px(ry + 66)), f"+{p.offense}/{lost}", font=small, fill=MUTED, anchor="ms")
         draw.text((_px(cx), _px(ry + 84)), f"{p.attacks}/{p.defenses}", font=tiny, fill=DIM, anchor="ms")
+        if end_size and p.end is not None:
+            x = _px(cx) - _px(_day_end_width(p, end_size)) / 2
+            for text, font, fill in _day_end(p, end_size):
+                draw.text((x, _px(ry + 102)), text, font=font, fill=fill, anchor="ls")
+                x += font.getlength(text)
+
+
+def _day_end(p: SeasonPoint, size: int) -> list[tuple[str, ImageFont.FreeTypeFont, RGB]]:
+    """A day's final trophies in gold, then its global rank when it's known: ``5,180 · #2,203``."""
+    parts = [(f"{p.end:,}", _inter(size, 700), GOLD_LIGHT)]
+    if p.rank is not None:
+        parts += [(" · ", _inter(size, 500), DIM), (f"#{p.rank:,}", _inter(size, 600), MUTED)]
+    return parts
+
+
+def _day_end_width(p: SeasonPoint, size: int) -> float:
+    return sum(font.getlength(text) for text, font, _ in _day_end(p, size)) / SCALE
+
+
+def _day_end_size(points: Sequence[SeasonPoint], width: float) -> int:
+    """The font size for the days' trophies and ranks: the largest that fits them all in cells
+    ``width`` wide, so every day's match."""
+    known = [p for p in points if p.end is not None]
+    for size in (11, 10):
+        if all(_day_end_width(p, size) <= width - DAY_END_MARGIN for p in known):
+            return size
+    return 9
 
 
 # ------------------------------------------------------------------ star breakdowns
