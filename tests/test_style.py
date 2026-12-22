@@ -31,3 +31,19 @@ def test_blocks():
 def test_result_embeds():
     assert ok_embed("Linked").color == SUCCESS and ok_embed("Linked").description == "✅ Linked"
     assert fail_embed("Nope").color == FAILURE
+
+
+async def test_embeds_are_gold_unless_the_server_picks_a_colour(db):
+    """The default embed line is the cards' gold, not Discord's blurple."""
+    from types import SimpleNamespace as NS
+
+    from clashhero.services import cards
+    from clashhero.utils import style
+    from clashhero.utils.fmt import guild_color
+
+    client = NS(db=db)
+    for guild_id in (None, 1):
+        color = await guild_color(client, guild_id)
+        assert color == style.GOLD and color.to_rgb() == cards.GOLD
+    await db.set_guild_setting(1, "embed_color", 0x123456)
+    assert (await guild_color(client, 1)).value == 0x123456

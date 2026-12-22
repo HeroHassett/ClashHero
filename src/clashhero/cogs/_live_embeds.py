@@ -25,6 +25,7 @@ from clashhero.repos.capital import GAMES_PLAYER_CAP, GAMES_TIERS
 from clashhero.repos.war import attacks_per
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, ts
+from clashhero.utils.style import GOLD as STYLE_GOLD
 from clashhero.utils.style import bar
 
 # Clan Games reward tiers (clan total points) and per-player cap.
@@ -332,7 +333,10 @@ def _ago(iso: str | None, now: datetime | None = None) -> str:
 
 
 def clan_showcase_embed(
-    clan: Mapping[str, Any] | None, members: Sequence[Mapping[str, Any]], description: str | None
+    clan: Mapping[str, Any] | None,
+    members: Sequence[Mapping[str, Any]],
+    description: str | None,
+    color: discord.Color = STYLE_GOLD,
 ) -> discord.Embed:
     if clan is None:
         return discord.Embed(title="Clan not collected yet", color=GREY)
@@ -340,7 +344,7 @@ def clan_showcase_embed(
         title=_truncate(f"{escape_markdown(clan['name'] or MISSING)} ({clan['clan_tag']})", 256),
         url=clan_link(clan["clan_tag"]),
         description=_truncate(description, 4096) if description else None,
-        color=discord.Color.blurple(),
+        color=color,
     )
     if clan["badge_url"]:
         e.set_thumbnail(url=clan["badge_url"])
