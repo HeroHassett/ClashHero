@@ -10,8 +10,9 @@
   const list = document.querySelector('.topics');
   const heading = list.previousElementSibling; // "All commands by topic"
   const page = list.parentElement;
-  // Apostrophes are curly on the page and from a phone, but straight from a keyboard.
-  const plain = text => text.toLowerCase().replaceAll('’', "'");
+  // Apostrophes are curly on the page and from a phone, but straight from a keyboard. Hyphens don't count:
+  // the page says "signup" and "to-do", and people also type "sign-up" and "todo".
+  const plain = text => text.toLowerCase().replaceAll('’', "'").replaceAll('-', '');
 
   const topics = [...document.querySelectorAll('.prose h2')].map(title => {
     const parts = [title];
