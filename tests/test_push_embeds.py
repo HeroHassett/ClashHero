@@ -833,7 +833,7 @@ def test_the_cwl_check_fits_an_embed():
     many = [player(f"#P{i}", f"_{'W' * 13}{i:02}_", 100 + i, 5400 - i) for i in range(75)]
     ev, _, done = final(*many, ev=event(cwl_check=True, clan_prizes=(Bracket(1, 50, money(10)),)))
     bad = {f"#P{i}": CwlRecord(f"#P{i}", 7, i % 3, i % 2) for i in range(70)}
-    seen = [("_" + "W" * 13 + "_", 4)] * 3
+    seen = [("_" + "W" * 13 + "_", 4, 7)] * 3
     e = posts.cwl_embed(ev, done, CLAN, [("2026-12", bad, {}, seen), ("2027-01", bad, {}, seen)], color=COLOR)
     assert len(e) <= 6000 and all(len(f.value) <= 1024 for f in e.fields)
 
