@@ -154,6 +154,12 @@ def plain_text(text: str | None) -> str:
     return escape_markdown(text or "").replace("](", "]\\(")
 
 
+def typed_text(text: str) -> str:
+    """Typed text to repeat in an answer, 100 characters of it at most: with a whole page pasted into
+    an option, the answer would be longer than Discord allows and the person would get none."""
+    return text if len(text) <= 100 else text[:99] + "…"
+
+
 _FULLWIDTH = {cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}
 
 

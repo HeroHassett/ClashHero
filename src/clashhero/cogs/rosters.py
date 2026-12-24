@@ -29,7 +29,7 @@ from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights
 from clashhero.repos import rosters as repo
 from clashhero.utils.checks import has_permission, manager, require
-from clashhero.utils.fmt import guild_color, make_embed, ts
+from clashhero.utils.fmt import guild_color, make_embed, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.style import ICONS, SEP, chip, chip_width, fail_embed, list_embeds, ok_embed
 
@@ -91,7 +91,7 @@ def parse_time(raw: str | None) -> str | None:
         return (dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)).isoformat()
     except (ValueError, OverflowError) as e:
         raise ResolveError(
-            f"Couldn't read time `{raw}`. Use `2027-01-03 18:00` (UTC) or a unix timestamp."
+            f"Couldn't read time `{typed_text(raw)}`. Use `2027-01-03 18:00` (UTC) or a unix timestamp."
         ) from e
 
 
@@ -101,9 +101,9 @@ def parse_color(raw: str | None) -> int | None:
     try:
         value = int(raw.strip().lstrip("#"), 16)
     except ValueError as e:
-        raise ResolveError(f"`{raw}` isn't a hex color like `#ff8800`.") from e
+        raise ResolveError(f"`{typed_text(raw)}` isn't a hex color like `#ff8800`.") from e
     if not 0 <= value <= 0xFFFFFF:
-        raise ResolveError(f"`{raw}` isn't a hex color like `#ff8800`.")
+        raise ResolveError(f"`{typed_text(raw)}` isn't a hex color like `#ff8800`.")
     return value
 
 
@@ -233,14 +233,14 @@ async def _lookup_roster(interaction: discord.Interaction, raw: str):
 async def get_roster_or_fail(interaction: discord.Interaction, raw: str):
     row = await _lookup_roster(interaction, raw)
     if row is None:
-        raise ResolveError(f"No roster named `{raw}` in this server.")
+        raise ResolveError(f"No roster named `{typed_text(raw)}` in this server.")
     return row
 
 
 async def group_or_fail(interaction: discord.Interaction, roster, name: str):
     g = await repo.get_group_by_name(interaction.client.db, roster["id"], name)
     if g is None:
-        raise ResolveError(f"Roster **{md_name(roster['name'])}** has no group `{name}`.")
+        raise ResolveError(f"Roster **{md_name(roster['name'])}** has no group `{typed_text(name)}`.")
     return g
 
 

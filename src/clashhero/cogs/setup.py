@@ -316,7 +316,7 @@ class Setup(BaseCog):
         self,
         interaction: discord.Interaction,
         clan: str,
-        category: str | None = None,
+        category: app_commands.Range[str, 1, 100] | None = None,
         order: int = 0,
     ) -> None:
         tag = await resolve_clan(interaction, clan)

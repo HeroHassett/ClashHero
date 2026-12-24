@@ -30,7 +30,7 @@ from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
 from clashhero.repos import capital, legends, stats, war
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import MISSING, clip, guild_color, make_embed, signed, ts
+from clashhero.utils.fmt import MISSING, clip, guild_color, make_embed, signed, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import Window, game_season, latest_clan_games, legend_day_id, season_label
 from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
@@ -523,7 +523,9 @@ class Autoboards(BaseCog):
             try:
                 hour, minute = repo.parse_hhmm(at)
             except ValueError:
-                raise ResolveError(f"`{at}` isn't a time. Use HH:MM in UTC, e.g. `18:00`.") from None
+                raise ResolveError(
+                    f"`{typed_text(at)}` isn't a time. Use HH:MM in UTC, e.g. `18:00`."
+                ) from None
         if kind == "weekly" and weekday is None:
             raise ResolveError("Weekly boards need a `weekday`.")
         sched = repo.Schedule(
