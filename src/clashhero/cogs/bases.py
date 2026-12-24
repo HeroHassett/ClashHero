@@ -35,6 +35,15 @@ LINK_ERROR = (
 )
 
 
+def checked_link(link: str | None) -> str | None:
+    """A pasted copy link without the blanks around it (None: there is none), refused unless it
+    opens a base in the game."""
+    link = (link or "").strip()
+    if link and not repo.is_copy_link(link):
+        raise ResolveError(LINK_ERROR)
+    return link or None
+
+
 async def read_image(image: discord.Attachment) -> tuple[str, bytes]:
     """(file name, bytes) of an uploaded screenshot, checked to be an image of a sane size."""
     ext = PurePath(image.filename).suffix.lower()
@@ -284,8 +293,7 @@ class Bases(BaseCog):
         notes: app_commands.Range[str, 1, 500] | None = None,
         cc_troops: app_commands.Range[str, 1, CC_TROOPS_MAX] | None = None,
     ) -> None:
-        if link and not repo.is_copy_link(link):
-            raise ResolveError(LINK_ERROR)
+        link = checked_link(link)
         await interaction.response.defer(ephemeral=True)  # the screenshot may take a while to download
         picture = await read_image(image) if image else None
         try:
@@ -330,8 +338,7 @@ class Bases(BaseCog):
         cc_troops: app_commands.Range[str, 1, CC_TROOPS_MAX] | None = None,
     ) -> None:
         base = await get_base_or_fail(interaction, name)
-        if link and not repo.is_copy_link(link):
-            raise ResolveError(LINK_ERROR)
+        link = checked_link(link)
         await interaction.response.defer(ephemeral=True)  # the screenshot may take a while to download
         picture = await read_image(image) if image else None
         fields = {

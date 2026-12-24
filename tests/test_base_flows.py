@@ -360,6 +360,17 @@ async def test_slash_add_and_edit_take_only_links_to_a_base(db):
     assert (await base_repo.get_base_by_name(db, 1, "Ring"))["link"] == LINK
 
 
+@pytest.mark.parametrize("pasted", [f" {LINK}", f"{LINK} ", f"{LINK}\n"])
+async def test_slash_add_and_edit_take_a_link_pasted_with_a_blank(db, pasted):
+    bot = FakeBot(db)
+    cog = Bases(bot)
+    await Bases.add.callback(cog, act(bot), "Ring", 16, None, pasted)
+    await Bases.add.callback(cog, act(bot), "Box", 16)
+    await Bases.edit.callback(cog, act(bot), "Box", None, None, None, pasted)
+    for name in ("Ring", "Box"):
+        assert (await base_repo.get_base_by_name(db, 1, name))["link"] == LINK
+
+
 @pytest.mark.parametrize("command", [Bases.add, Bases.edit])
 def test_a_link_is_never_longer_than_a_button_can_hold(command):
     """Discord refuses an address of more than 512 characters."""

@@ -1164,15 +1164,13 @@ class AddBaseModal(discord.ui.Modal):
             self.add_item(discord.ui.Label(text=text, description=description, component=item))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        from clashhero.cogs.bases import LINK_ERROR  # that module imports this one
+        from clashhero.cogs.bases import checked_link  # that module imports this one
 
         await require(interaction)
         name = self.base_name.value.strip()
         if not name:
             raise ResolveError("Give the base a name.")
-        link = self.link.value.strip() or None
-        if link and not base_repo.is_copy_link(link):
-            raise ResolveError(LINK_ERROR)
+        link = checked_link(self.link.value)
         upload = self.upload.values[0] if self.upload.values else None
         fields = {
             "name": name,
