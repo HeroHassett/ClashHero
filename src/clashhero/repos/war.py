@@ -184,6 +184,28 @@ def summarize_war(
     )
 
 
+def score_after(attacks: Sequence[Mapping[str, Any]], order: int, team_size: int) -> dict[str, Any]:
+    """Both sides' stars, destruction and attacks right after the attack with this ``order``, under
+    the names of the ``wars`` columns. As the game counts them: the best hit on each base (its stars
+    first, then its destruction), the destruction over the ``team_size``."""
+    out: dict[str, Any] = {}
+    for side, is_opponent in (("clan", 0), ("opponent", 1)):
+        best: dict[str, tuple[int, float]] = {}
+        used = 0
+        for a in attacks:
+            if a["is_opponent"] != is_opponent or a["attack_order"] > order:
+                continue
+            used += 1
+            hit = (a["stars"], a["destruction"])
+            best[a["defender_tag"]] = max(hit, best.get(a["defender_tag"], hit))
+        out |= {
+            f"{side}_stars": sum(stars for stars, _ in best.values()),
+            f"{side}_destruction": sum(dest for _, dest in best.values()) / team_size if team_size else 0.0,
+            f"{side}_attacks": used,
+        }
+    return out
+
+
 @dataclass
 class DefenseSummary:
     defenses: int = 0

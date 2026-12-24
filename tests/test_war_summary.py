@@ -1,6 +1,6 @@
 """summarize_war: attacks used and missed, triples and the top attackers from stored rows."""
 
-from clashhero.repos.war import summarize_war
+from clashhero.repos.war import score_after, summarize_war
 
 
 def member(tag, name, pos, th=15, opp=False):
@@ -113,3 +113,28 @@ def test_an_incomplete_opponent_record_leaves_out_their_triples():
     s = summarize_war(war(clan_attacks=1, opponent_attacks=4), [member("#A", "Alice", 1)], attacks)
     assert (s.opp_used, s.opp_triples) == (4, None)
     assert s.triples == 1  # our side is complete
+
+
+def test_score_after_an_attack_counts_the_best_hit_on_each_base():
+    def hit(order, base, stars, dest, opp=False):
+        return {**attack(order, "#Q", stars, dest=dest, opp=opp), "defender_tag": base}
+
+    attacks = [
+        hit(1, "#X", 1, 90.0),
+        hit(2, "#A", 3, 100.0, opp=True),
+        hit(3, "#X", 2, 60.0),  # better: more stars, though less destruction
+        hit(4, "#Y", 2, 70.0),
+        hit(5, "#X", 1, 95.0),  # brings nothing
+    ]
+    scores = [score_after(attacks, order, 4) for order in range(1, 6)]
+    assert [(s["clan_stars"], s["clan_destruction"], s["clan_attacks"]) for s in scores] == [
+        (1, 22.5, 1),
+        (1, 22.5, 1),
+        (2, 15.0, 2),
+        (4, 32.5, 3),
+        (4, 32.5, 4),
+    ]
+    assert [(s["opponent_stars"], s["opponent_destruction"], s["opponent_attacks"]) for s in scores] == [
+        (0, 0.0, 0),
+        *[(3, 25.0, 1)] * 4,
+    ]

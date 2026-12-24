@@ -225,7 +225,7 @@ class PlayerClanChanged(ClashEvent):
 @dataclass(frozen=True)
 class WarAttackMade(ClashEvent):
     """A new attack in a tracked clan's war (by either side). ``attack`` is a war_attacks row
-    as a dict; ``war`` is a wars row as a dict."""
+    as a dict; ``war`` is a wars row as a dict, with the score right after this attack."""
 
     event_name: ClassVar[str] = "clash_war_attack"
     clan_tag: str
