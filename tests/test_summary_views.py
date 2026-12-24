@@ -11,7 +11,7 @@ from test_war_buttons import click
 
 from clashhero.cogs import summary as S
 from clashhero.utils.fmt import ts
-from clashhero.utils.seasons import cwl_season_id, game_season
+from clashhero.utils.seasons import cwl_season_id, game_season, previous_game_season, season_label
 
 END = "2099-12-08T08:07:42+00:00"  # a battle day still on, whenever the tests run
 SEASON = cwl_season_id()
@@ -288,6 +288,67 @@ async def test_war_pages_count_only_the_war_type_picked(db):
     for kind, names in missers.items():
         e, _ = await cog.render_page(interaction, "missed-wars", "current", None, kind)
         assert [row[-1] for row in table_rows(e, 1)] == names, kind
+
+
+def day(moment):
+    return f"{moment:%b} {moment.day}"
+
+
+async def test_pages_with_nothing_to_count_yet_say_what_and_since_when(db):
+    """The first days of a season, or a clan just added: never bare column heads."""
+    await db.add_guild_clan(1, "#2PP")
+    cog = await summary_cog(db, {})
+    interaction, _, _ = guild_interaction(db, cog)
+    since = day(game_season().start)
+    season = f"recorded this season (wars started since {since})."
+    for page, kind, text in (
+        ("donations", None, f"No donations recorded since the season started on {since}."),
+        ("activity", None, f"No activity recorded since the season started on {since}."),
+        ("best", None, f"Nothing recorded since the season started on {since}."),
+        ("war-results", None, f"No regular war results {season}"),
+        ("war-results", "cwl", f"No CWL war results {season}"),
+        ("missed-wars", "friendly", f"No finished friendly wars {season}"),
+        ("missed-wars", "all", f"No finished wars {season}"),
+        ("trophies", None, "No members recorded yet."),
+        ("capital", None, "No raid weekend recorded yet."),
+    ):
+        e, _ = await cog.render_page(interaction, page, "current", None, kind)
+        assert (e.description, e.fields) == (text, []), page
+    e, _ = await cog.render_page(interaction, "clan-games", None, None)
+    assert e.description.startswith("No Clan Games points yet.\n") and "```" not in e.description
+    last = season_label(previous_game_season())
+    e, _ = await cog.render_page(interaction, "donations", "previous", None)
+    assert e.description == f"No donations recorded in the season {last}."
+    e, _ = await cog.render_page(interaction, "missed-wars", "previous", None)
+    assert e.description == f"No finished regular wars recorded in the season {last}."
+
+
+async def test_missed_attacks_when_nobody_missed_or_the_bot_cant_tell(db):
+    await db.add_guild_clan(1, "#2PP")
+    cog = await summary_cog(db, {})
+    interaction, _, _ = guild_interaction(db, cog)
+    await ended_war(db, "random", "win", 1, [])
+    await db.execute("UPDATE wars SET clan_attacks = 5")  # the bot saw none of them
+    e, _ = await cog.render_page(interaction, "missed-wars", "current", None)
+    assert "didn't see every attack" in e.description and "No missed" not in e.description
+    for minute in (2, 3):
+        await ended_war(db, "random", "win", minute, [])
+    e, _ = await cog.render_page(interaction, "missed-wars", "current", None)
+    season = f"this season (wars started since {day(game_season().start)})"
+    assert e.description == f"▲ No missed attacks in **2** finished regular wars {season}."
+
+
+async def test_best_leaves_out_what_nobody_has_yet(db):
+    await db.add_guild_clan(1, "#2PP")
+    cog = await summary_cog(db, {})
+    interaction, _, _ = guild_interaction(db, cog)
+    await db.execute(
+        "INSERT INTO season_stats (season_id, player_tag, clan_tag, donations) "
+        "VALUES (?, '#ANN', '#2PP', 12)",
+        (game_season().id,),
+    )
+    e, _ = await cog.render_page(interaction, "best", "current", None)
+    assert [f.name for f in e.fields] == ["Donations"] and not e.description
 
 
 async def test_summary_refresh_reads_the_page_again(db):

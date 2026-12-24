@@ -46,6 +46,7 @@ from clashhero.services.emojis import EMOJIS
 from clashhero.utils.cwl_leagues import bonuses, league_rules, place_medals, zone
 from clashhero.utils.fmt import (
     MISSING,
+    NO_ROWS,
     cell_text,
     clan_link,
     display_width,
@@ -55,7 +56,7 @@ from clashhero.utils.fmt import (
     ts,
 )
 from clashhero.utils.resolve import resolve_player
-from clashhero.utils.seasons import game_season, previous_game_season
+from clashhero.utils.seasons import Window, game_season, previous_game_season, season_reach, utcnow
 from clashhero.utils.style import ICONS, SEP, chip, chip_width
 from clashhero.utils.style import stars as text_stars
 
@@ -86,6 +87,33 @@ DEFAULT_TYPE_HELP = "Which wars to count (default: regular wars and CWL)"
 def war_type_label(choice: app_commands.Choice[str] | None) -> str:
     """What a stats command counts: the picked war type's name, else its default."""
     return choice.name if choice else DEFAULT_TYPE_LABEL
+
+
+WAR_KINDS = {"all": "war", "random": "regular war", "cwl": "CWL war", "friendly": "friendly war"}
+
+
+def _season_wars(season: Window, now: datetime | None = None) -> str:
+    """Which wars a season's page counts: by their start, so one that ended just after the turn
+    still belongs to the season before."""
+    if season.end > (now or utcnow()):
+        return f"this season (wars started since {season.start:%b} {season.start.day})"
+    return season_reach(season, now)
+
+
+def no_results_text(season: Window, war_type: str, now: datetime | None = None) -> str:
+    """Instead of a table of war results without rows."""
+    return f"No {WAR_KINDS[war_type]} results recorded {_season_wars(season, now)}."
+
+
+def nobody_missed_text(season: Window, war_type: str, ended: int, seen: int) -> str:
+    """Instead of a list of missed attacks without rows, by the wars that ``ended`` and those the bot
+    has ``seen`` every attack of: nobody missed one, it can't tell, or no war has finished yet."""
+    if not ended:
+        return f"No finished {WAR_KINDS[war_type]}s recorded {_season_wars(season)}."
+    wars = f"{bold_count(seen or ended, f'finished {WAR_KINDS[war_type]}')} {_season_wars(season)}"
+    if seen:
+        return f"{arrow('up')} No missed attacks in {wars}."
+    return f"{ICONS['warning']} The bot didn't see every attack in {wars}, so it can't tell who missed."
 
 
 RESULT_WORDS = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}
@@ -332,12 +360,16 @@ def rank_table(
     name_width: int | None = NAME_WIDTH,
     left: Iterable[int] = (),
     named: bool = True,
+    empty: str = NO_ROWS,
 ) -> str:
     """Table in a code block: uppercase header, two spaces between columns, values right-aligned
     so digits line up (columns in ``left`` left-aligned), and the name LAST, unpadded and clipped
     to ``name_width`` columns, so a name drawn wider or narrower than it measures can't push other
     columns out of line (``named=False``: a table without names, every column aligned). Rows that
-    would take it past ``limit`` characters are left off, with "… and N more" under the block."""
+    would take it past ``limit`` characters are left off, with "… and N more" under the block.
+    Without rows it's the ``empty`` sentence: bare column heads look broken."""
+    if not rows:
+        return empty
     if named:
         cells = [
             [str(c).replace("`", "'") for c in r[:-1]] + [cell_text(_text(r[-1]), name_width)] for r in rows

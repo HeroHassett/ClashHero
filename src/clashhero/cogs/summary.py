@@ -26,6 +26,8 @@ from clashhero.cogs._war_embeds import (
     cwl_season_label,
     fit_body,
     name_room,
+    no_results_text,
+    nobody_missed_text,
     rank_table,
 )
 from clashhero.cogs._war_views import answer_click
@@ -34,7 +36,7 @@ from clashhero.repos import stats
 from clashhero.repos import war as war_repo
 from clashhero.repos.capital import GAMES_GOAL, GAMES_TIERS
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import MISSING, clan_link, clip, make_embed, ts
+from clashhero.utils.fmt import MISSING, NO_ROWS, clan_link, clip, make_embed, ts
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import (
     Window,
@@ -45,6 +47,7 @@ from clashhero.utils.seasons import (
     latest_clan_games,
     previous_game_season,
     season_label,
+    season_reach,
 )
 from clashhero.utils.style import ICONS, SEP
 
@@ -75,12 +78,12 @@ def section(title: str) -> str:
     return f"\n**{title}**\n"
 
 
-def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
+def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str], empty: str = NO_ROWS) -> str:
     """A per-clan table, the clan's whole name in the LAST column (nothing can be lined up after a
-    name in Discord's code font); lines fit a phone if that allows."""
+    name in Discord's code font); lines fit a phone if that allows. ``empty`` without rows."""
     headers = [*headers, "CLAN"]
     room = name_room(rows, headers, NAME_WIDTH, CLAN_NAME_WIDTH)
-    return rank_table(rows, headers, limit=TABLE_LIMIT, name_width=room)
+    return rank_table(rows, headers, limit=TABLE_LIMIT, name_width=room, empty=empty)
 
 
 def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
@@ -493,6 +496,11 @@ class Summary(BaseCog):
         w = _window(season)
         per_clan = await stats.season_totals_by_clan(self.db, tags, w.id)
         top = await stats.top_season_players(self.db, tags, w.id, "donations", 15)
+        title = with_icon(sym("ui_donate_troops"), "Donations summary")
+        if not top:
+            return await self._embed(
+                guild_id, title, f"No donations recorded {season_reach(w)}.", season_footer(w)
+            )
         body = clan_table(
             [
                 (
@@ -510,7 +518,6 @@ class Summary(BaseCog):
         totals = donation_totals(
             sum(r["donations"] or 0 for r in per_clan), sum(r["received"] or 0 for r in per_clan)
         )
-        title = with_icon(sym("ui_donate_troops"), "Donations summary")
         return await self._embed(guild_id, title, f"{totals}\n{body}", season_footer(w))
 
     async def _page_trophies(
@@ -518,6 +525,9 @@ class Summary(BaseCog):
     ) -> discord.Embed:
         per_clan = await stats.clan_trophy_summary(self.db, tags)
         top = await stats.top_trophy_players(self.db, tags, 15)
+        title = with_icon(sym("res_trophy"), "Trophy summary")
+        if not top:
+            return await self._embed(guild_id, title, "No members recorded yet.")
         body = clan_table(
             [
                 (r["members"], f"{r['total'] or 0:,}", round(r["average"] or 0), r["name"] or r["clan_tag"])
@@ -529,7 +539,7 @@ class Summary(BaseCog):
             [(i + 1, r["trophies"] or 0, r["town_hall"] or MISSING, r["name"]) for i, r in enumerate(top)],
             ["#", "CUPS", "TH"],
         )
-        return await self._embed(guild_id, with_icon(sym("res_trophy"), "Trophy summary"), body)
+        return await self._embed(guild_id, title, body)
 
     async def _page_wars(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
@@ -561,6 +571,7 @@ class Summary(BaseCog):
                 for r in rows
             ],
             ["W", "L", "T", "WIN%"],
+            empty=no_results_text(w, war_type),
         )
         title = with_icon(sym("ui_sword"), "War results")
         return await self._embed(
@@ -577,6 +588,10 @@ class Summary(BaseCog):
     ) -> discord.Embed:
         w = _window(season)
         rows = await stats.missed_attacks(self.db, tags, w.start, w.end, war_type=war_type)
+        title, footer = f"{arrow('down')} Missed attacks", type_footer(war_type, season_footer(w))
+        if not rows:
+            ended, seen = await stats.finished_wars(self.db, tags, w.start, w.end, war_type=war_type)
+            return await self._embed(guild_id, title, nobody_missed_text(w, war_type, ended, seen), footer)
         per_clan = missed_by_clan(rows)
         body = clan_table(
             [
@@ -588,9 +603,7 @@ class Summary(BaseCog):
         body += section("Players") + player_table(
             [(m, wars, n) for n, _, m, wars in missed_by_player(rows)], ["MISSED", "WARS"]
         )
-        return await self._embed(
-            guild_id, f"{arrow('down')} Missed attacks", body, type_footer(war_type, season_footer(w))
-        )
+        return await self._embed(guild_id, title, body, footer)
 
     async def _page_cwl_status(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
@@ -646,10 +659,12 @@ class Summary(BaseCog):
                 for t, d in per_clan
             ],
             ["POINTS", "TIER", "PLR", "4K+"],
+            empty="No Clan Games points yet.",
         )
-        body += section("Top scorers") + player_table(
-            [(i + 1, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:15])], ["#", "PTS"]
-        )
+        if players:
+            body += section("Top scorers") + player_table(
+                [(i + 1, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:15])], ["#", "PTS"]
+            )
         dates = games_dates_lines(games)
         dates[0] += f"{SEP}up to **{cap:,}** count per player"
         body += "\n" + "\n".join(dates)
@@ -678,7 +693,7 @@ class Summary(BaseCog):
             title += f" · {day_range(start, end)}"
             if end > datetime.now(UTC):
                 head = f"{ICONS['time']} Ends {ts(end)}\n"
-        body = head + clan_table(data, ["LOOT", "ATK", "PLR", "DIST"])
+        body = head + clan_table(data, ["LOOT", "ATK", "PLR", "DIST"], empty="No raid weekend recorded yet.")
         return await self._embed(guild_id, with_icon(sym("res_capital_gold"), title), body)
 
     async def _page_activity(
@@ -687,6 +702,11 @@ class Summary(BaseCog):
         w = _window(season)
         per_clan = await stats.season_totals_by_clan(self.db, tags, w.id)
         top = await stats.top_season_players(self.db, tags, w.id, "activity", 20)
+        title = with_icon(sym("ui_stopwatch"), "Activity")
+        if not top:
+            return await self._embed(
+                guild_id, title, f"No activity recorded {season_reach(w)}.", season_footer(w)
+            )
         body = clan_table(
             [
                 (r["activity"] or 0, names.get(r["clan_tag"], r["clan_tag"]))
@@ -697,7 +717,7 @@ class Summary(BaseCog):
         body += section("Most active") + player_table(
             [(i + 1, r["value"], r["name"]) for i, r in enumerate(top)], ["#", "SCORE"]
         )
-        return await self._embed(guild_id, with_icon(sym("ui_stopwatch"), "Activity"), body, season_footer(w))
+        return await self._embed(guild_id, title, body, season_footer(w))
 
     async def _page_best(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
@@ -712,14 +732,17 @@ class Summary(BaseCog):
             ("Activity", await stats.top_season_players(self.db, tags, w.id, "activity", 5)),
         ]
         for title, rows in sections:
-            name, value = best_field(title, rows)
-            e.add_field(name=name, value=value)
+            if rows:
+                name, value = best_field(title, rows)
+                e.add_field(name=name, value=value)
         # Clan Games go by calendar months, so a season can end between two: name the month.
         games = latest_clan_games(w.end if season == "previous" else None)
-        cg = await stats.clan_games_players(self.db, tags, games.id, 5)
-        scores = [{"name": r["name"], "value": r["points"]} for r in cg]
-        name, value = best_field("Clan Games", scores, f"{games.start:%b}")
-        e.add_field(name=name, value=value)
+        if cg := await stats.clan_games_players(self.db, tags, games.id, 5):
+            scores = [{"name": r["name"], "value": r["points"]} for r in cg]
+            name, value = best_field("Clan Games", scores, f"{games.start:%b}")
+            e.add_field(name=name, value=value)
+        if not e.fields:
+            e.description = f"Nothing recorded {season_reach(w)}."
         e.set_footer(text=season_footer(w))
         return e
 

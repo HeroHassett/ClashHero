@@ -470,6 +470,17 @@ async def test_clan_info_title_is_escaped(db):
     assert sent[0]["embed"].title == "\\*Best\\*\\_Clan (#2J8)"
 
 
+async def test_clan_donations_before_the_first_one_of_a_season(db):
+    from clashhero.utils.seasons import game_season
+
+    cog = info_cog(db)
+    interaction, sent = command_interaction(db)
+    await cog.clan_donations.callback(cog, interaction, "#2J8")
+    start = game_season().start
+    text = f"No donations recorded since the season started on {start:%b} {start.day}."
+    assert sent[0]["embed"].description == text
+
+
 async def test_donations_footer_names_the_season(db):
     from clashhero.utils.seasons import game_season, season_label
 
