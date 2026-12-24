@@ -12,9 +12,9 @@ defaults:
       path: ""
     values:
       layout: default
-  # What a search result or a link preview says about each page.
+  # What a search result or a link preview says about each page. `search` puts the search box on it.
   - scope: { path: commands.md }
-    values: { description: "Every ClashHero slash command by topic, with its options and who can use it." }
+    values: { search: true, description: "Every ClashHero slash command by topic, with its options and who can use it." }
   - scope: { path: privacy-policy.md }
     values: { description: "What data ClashHero stores, why, for how long, and how to see or delete yours." }
   - scope: { path: self-hosting.md }

@@ -20,6 +20,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html {
   scroll-behavior: smooth;
   scroll-padding-top: calc(var(--bar) + 8px); /* a link to a heading stops below the header */
@@ -192,6 +193,14 @@ code {
 .prose th { color: var(--gold); font-weight: 600; background: var(--surface); white-space: nowrap; }
 .prose tr:hover td { background: rgba(255, 255, 255, .02); }
 @media (min-width: 900px) { .prose td:first-child { width: 46%; } }
+
+.search { margin: 32px 0 24px; }
+.search input {
+  width: 100%; padding: 12px 16px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); color: var(--text); font: 16px var(--body);
+}
+.search input::placeholder { color: var(--muted); opacity: 1; }
+.search p:empty { margin: 0; }
 
 @media (max-width: 640px) {
   /* Stack table rows on phones: first cell (e.g. the command) above the rest. */
