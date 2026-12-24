@@ -1,6 +1,7 @@
 """A weekly tournament's trophies, below Legend League I: the total is the player's own count, and the
 days of /legends week lead from 0 on Monday to it."""
 
+import re
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
@@ -111,6 +112,7 @@ async def test_the_table_and_the_picture_have_the_same_total(db, show):
     assert rows(week.embed)["Dec 23"][1] == str(week.total) and net.endswith(f"**+{week.total}**")
     today = await cog._logs_day_view(NS(db=db), TAG, THU, None)
     assert "Net +995" in today.footer.text
+    assert re.search(r"^NET +\+995$", today.description, re.M)
 
 
 async def test_missed_battles_are_mentioned(db, show):

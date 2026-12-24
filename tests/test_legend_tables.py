@@ -200,6 +200,14 @@ def test_an_auto_defense_is_not_a_guess():
     )
 
 
+def test_nothing_is_a_guess_in_a_week_without_battles():
+    week = [WeekDay("2026-11-23", 0, 0, DayStats("#A"))]
+    e = E.week_embed(
+        name="A", tag="#A", league="Legend League II", week_id="2026-11-23", days=week, weekly_cap=30
+    )
+    assert e.footer.text == "from the battle log · days reset 05:00 UTC"
+
+
 def test_days_to_come_are_dashes():
     """/legends week said "0 (+0)  0 (-0)  0" for days that haven't been played yet."""
     e = E.week_embed(
