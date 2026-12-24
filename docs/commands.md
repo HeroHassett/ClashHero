@@ -54,7 +54,7 @@ Link clans, choose manager roles, check permissions
 | --- | --- |
 | `/setup clan <clan_tag> [channel]` | 🔒 Link a clan to this server |
 | `/setup list` | Show linked clans and enabled features |
-| `/debug` | Check the bot's permissions in this channel |
+| `/debug` | Check the bot's permissions here and everywhere it posts |
 | `/config roles [bot_manager] [roster_manager] [links_manager] [flags_manager] [clear]` | 🔒 Set manager roles (omit to keep; use clear to unset) |
 | `/alias list` | List clan aliases |
 | `/alias remove <clan>` | 🔒 Remove a clan's alias |

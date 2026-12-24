@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 
 from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
 from clashhero.services.outbox import FAILURES
-from clashhero.utils.fmt import MISSING, chunk_lines, maintenance_notice
+from clashhero.utils.fmt import MISSING, and_list, chunk_lines, maintenance_notice
 from clashhero.utils.resolve import ResolveError, WrongKind, give_tag, parse_tag, tag_or_none
 from clashhero.utils.style import ICONS, SEP, embed_pages, fail_embed
 
@@ -293,16 +293,28 @@ def add_maintenance_notice(client: Any, embed: discord.Embed) -> discord.Embed:
     return embed
 
 
-def check_user_can_post(channel: Any, user: Any) -> None:
-    """Refuse a channel the user couldn't post in themselves (so a command can't be used to post
-    where they have no access)."""
-    if not hasattr(channel, "permissions_for") or getattr(user, "guild", None) is None:
-        return  # not a server member (a DM): nothing to check
-    perms = channel.permissions_for(user)
-    if not (perms.view_channel and perms.send_messages):
-        raise app_commands.AppCommandError(
-            f"You can't post in {channel.mention} yourself, so I won't post there for you."
-        )
+# What a post needs, by its name in Discord.
+POST_PERMISSIONS = {
+    "view_channel": "View Channel",
+    "send_messages": "Send Messages",
+    "send_messages_in_threads": "Send Messages in Threads",
+    "embed_links": "Embed Links",
+    "attach_files": "Attach Files",
+}
+
+
+def missing_to_post(
+    perms: discord.Permissions, channel: Any, *, embeds: bool = True, files: bool = False
+) -> list[str]:
+    """What's missing for posting in ``channel``, by its names in Discord. View Channel, else Send
+    Messages, stands alone: without it Discord takes the others away too, so nobody can tell which of
+    them is really missing. ``embeds=False``: the posts are plain text; ``files``: with a picture."""
+    write = "send_messages_in_threads" if isinstance(channel, discord.Thread) else "send_messages"
+    content = [p for p, there in (("embed_links", embeds), ("attach_files", files)) if there]
+    for needed in (["view_channel"], [write], content):
+        if missing := [POST_PERMISSIONS[p] for p in needed if not getattr(perms, p)]:
+            return missing
+    return []
 
 
 def check_can_post(
@@ -315,83 +327,73 @@ def check_can_post(
 ) -> None:
     """Raise unless both the caller and the bot can see ``channel`` (default: where the command
     was run) and post there, so a command can't be used to post where its caller can't, and never
-    confirms posts that couldn't arrive. ``embeds=False``: the posts are plain text.
+    confirms posts that couldn't arrive. ``embeds`` and ``files``: see ``missing_to_post``.
     ``check_user=False``: the caller didn't pick the channel, so only the bot's rights count."""
     if channel is None:
         mine, bots = interaction.permissions, interaction.app_permissions
-        where = "here"
+        where, there = "here", ""
     else:
         user, me = interaction.user, interaction.guild.me if interaction.guild else None
         mine = channel.permissions_for(user) if isinstance(user, discord.Member) else None
         bots = channel.permissions_for(me) if me is not None else None
-        where = f"in {channel.mention}"
-    if isinstance(channel or interaction.channel, discord.Thread):  # Send Messages does nothing there
-        write, write_name = "send_messages_in_threads", "Send Messages in Threads"
-    else:
-        write, write_name = "send_messages", "Send Messages"
-    if check_user and mine is not None and not (mine.view_channel and getattr(mine, write)):
+        where, there = f"in {channel.mention}", " there"
+    target = channel or interaction.channel
+    if check_user and mine is not None and missing_to_post(mine, target, embeds=False):
         raise ResolveError(f"You can't send messages {where}, so I won't post there for you.")
     if bots is None:
         return
-    if not (bots.view_channel and getattr(bots, write) and (bots.embed_links or not embeds)):
-        needs = f"View Channel, {write_name} and Embed Links" if embeds else f"View Channel and {write_name}"
+    if missing := missing_to_post(bots, target, embeds=embeds, files=files):
+        that = "that permission" if len(missing) == 1 else "those permissions"
         raise ResolveError(
-            f"I need {needs} {where}. Give the ClashHero role those permissions in the channel settings, "
-            "then try again."
-        )
-    if files and not bots.attach_files:
-        raise ResolveError(
-            f"I need Attach Files {where} to post the base's screenshot. Give the ClashHero role that "
-            "permission in the channel settings, then try again."
+            f"I can't post {where}: I'm missing {and_list([f'**{name}**' for name in missing])}{there}. "
+            f"Give the ClashHero role {that} in the channel's settings, then try again."
         )
 
 
-POST_PERMISSIONS = {
-    "view_channel": "View Channel",
-    "send_messages": "Send Messages",
-    "send_messages_in_threads": "Send Messages in Threads",
-    "embed_links": "Embed Links",
-}
 ASK_TIMEOUT = 1.5  # seconds to wait for what Discord is asked: a reply has to go out within 3
 CHANNELS_NAMED = 12  # in one line about closed channels, at most: a full page has no room for more
 
 
-def missing_post_permissions(channel: Any, me: Any, *, embeds: bool = True) -> list[str]:
-    """The permissions the bot (``me``) needs to post in a channel and doesn't have there.
-    ``embeds=False``: the posts are plain text."""
-    if me is None or not hasattr(channel, "permissions_for"):
-        return []
-    perms = channel.permissions_for(me)
-    write = "send_messages_in_threads" if isinstance(channel, discord.Thread) else "send_messages"
-    needed = ["view_channel", write, *(["embed_links"] if embeds else [])]
-    return [POST_PERMISSIONS[p] for p in needed if not getattr(perms, p)]
+async def rights_in(
+    bot: Any, channel_ids: Iterable[int]
+) -> dict[int, tuple[Any, discord.Permissions] | None]:
+    """Each of these channels with what the bot may do there, None for one that was deleted or is hidden
+    from it. One the bot doesn't know may be an archived thread, which still takes posts, so Discord is
+    asked about it; without an answer the channel is left out."""
+    ids, found = list(dict.fromkeys(channel_ids)), {}
 
-
-async def closed_channels(bot: Any, channel_ids: Iterable[int], *, embeds: bool = True) -> dict[int, str]:
-    """The channels among these that take no posts, each with the reason (``closed_lines`` says it).
-    One the bot doesn't know may be an archived thread, which still takes posts, so Discord is asked
-    about it."""
-    ids, closed = list(dict.fromkeys(channel_ids)), {}
-
-    async def check(channel_id: int) -> None:
+    async def look(channel_id: int) -> None:
         try:
             channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
             me = getattr(getattr(channel, "guild", None), "me", None)
-            missing = missing_post_permissions(channel, me, embeds=embeds)
-            # Only the first: when it's missing, discord.py counts the ones after it as missing too.
-            why = f"I need {missing[0]}" if missing else None
+            known = me is not None and hasattr(channel, "permissions_for")
+            perms = channel.permissions_for(me) if known else discord.Permissions.all()
+            found[channel_id] = channel, perms
         except (discord.NotFound, discord.Forbidden):
-            why = "deleted, or hidden from me"
+            found[channel_id] = None
         except FAILURES:
-            return  # not known, so not marked
-        if why:
-            closed[channel_id] = why
+            pass
 
     if ids:
         # Left to go on after that time: breaking a request off can leave discord.py holding back all
         # the others.
-        await asyncio.wait([asyncio.create_task(check(c)) for c in ids], timeout=ASK_TIMEOUT)
-    return {c: closed[c] for c in ids if c in closed}
+        await asyncio.wait([asyncio.create_task(look(c)) for c in ids], timeout=ASK_TIMEOUT)
+    return {c: found[c] for c in ids if c in found}
+
+
+async def closed_channels(bot: Any, channel_ids: Iterable[int], *, embeds: bool = True) -> dict[int, str]:
+    """The channels among these that take no posts, each with the reason (``closed_lines`` says it)."""
+    closed = {}
+    for channel_id, there in (await rights_in(bot, channel_ids)).items():
+        why = "deleted, or hidden from me"
+        if there is not None:
+            channel, perms = there
+            missing = missing_to_post(perms, channel, embeds=embeds)
+            if not missing:
+                continue
+            why = f"I need {missing[0]}"
+        closed[channel_id] = why
+    return closed
 
 
 def closed_lines(

@@ -13,11 +13,11 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS
-from clashhero.cogs._base import closed_channels, closed_lines
+from clashhero.cogs._base import check_can_post, closed_channels, closed_lines
 from clashhero.cogs._log_embeds import clan_author
 from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs._war_embeds import bold_count
-from clashhero.cogs.logs import check_can_post, log_field_name
+from clashhero.cogs.logs import log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import require
@@ -478,7 +478,7 @@ class LogPanel(EphemeralView):
         channel = interaction.client.get_channel(self.channel_id)
         if channel is None:
             raise ResolveError("I can't see that channel.")
-        check_can_post(channel, interaction.guild and interaction.guild.me)
+        check_can_post(interaction, channel, check_user=False)
         return channel
 
 

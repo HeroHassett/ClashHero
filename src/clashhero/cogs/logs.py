@@ -24,10 +24,10 @@ from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs._base import (
     BaseCog,
+    check_can_post,
     closed_channels,
     closed_lines,
     keep_running,
-    missing_post_permissions,
 )
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
 from clashhero.repos.war import (
@@ -42,7 +42,7 @@ from clashhero.services import emojis
 from clashhero.services.outbox import FAILURES, send_all, send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clan_link, guild_color
-from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, resolve_clan
+from clashhero.utils.resolve import clan_autocomplete, parse_color, resolve_clan
 from clashhero.utils.seasons import clan_games, game_season
 from clashhero.utils.style import embed_pages, ok_embed  # noqa: F401  (embed_pages: also used by setup)
 
@@ -70,15 +70,6 @@ CLAN_LOG_CHOICES = [app_commands.Choice(name=label[:100], value=key) for key, la
 SERVER_LOG_CHOICES = [
     app_commands.Choice(name=label[:100], value=key) for key, label in SERVER_LOG_TYPES.items()
 ]
-
-
-def check_can_post(channel, me) -> None:
-    """Refuse a log channel the bot couldn't post in (otherwise every post would silently fail)."""
-    if missing := missing_post_permissions(channel, me):
-        raise ResolveError(
-            f"I can't post in {channel.mention}: I'm missing **{', '.join(missing)}** there. "
-            "Give the ClashHero role those permissions in the channel settings, then try again."
-        )
 
 
 # Field names for /logs list where the description is too long for a grid cell.
@@ -248,7 +239,7 @@ class Logs(BaseCog):
             )
             return
         target = channel or interaction.channel
-        check_can_post(target, interaction.guild and interaction.guild.me)
+        check_can_post(interaction, target, check_user=False)
         await self.db.set_clan_log(
             interaction.guild_id,
             tag,
@@ -284,7 +275,7 @@ class Logs(BaseCog):
             )
             return
         target = channel or interaction.channel
-        check_can_post(target, interaction.guild and interaction.guild.me)
+        check_can_post(interaction, target, check_user=False)
         await self.db.set_server_log(interaction.guild_id, log_type.value, target.id)
         await interaction.response.send_message(
             embed=ok_embed(f"**{log_type.name}** will post in {target.mention}."), ephemeral=True

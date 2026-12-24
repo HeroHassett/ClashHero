@@ -84,6 +84,13 @@ async def save_settings(db: Database, guild_id: int, clan_tag: str, s: CwlBaseSe
     )
 
 
+async def enabled_settings(db: Database, guild_id: int) -> list[Row]:
+    """The settings of the clans that have CWL base layouts on in this server."""
+    return await db.fetchall(
+        "SELECT * FROM cwl_base_settings WHERE guild_id = ? AND enabled = 1", (guild_id,)
+    )
+
+
 async def enabled_guild_for(db: Database, clan_tag: str) -> int | None:
     """The server that turned CWL base layouts on for this clan (lowest id if several did)."""
     return await db.fetchval(

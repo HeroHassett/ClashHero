@@ -956,7 +956,7 @@ async def set_autoping(bot, rid, **options):
 async def test_autoping_needs_a_channel_the_bot_can_write_in(db):
     rid = await make(db, end_time=FUTURE)
     closed = FakeChannel(80, closed_to=[BOT])
-    with pytest.raises(ResolveError, match="I need View Channel and Send Messages in <#80>."):
+    with pytest.raises(ResolveError, match=r"I can't post in <#80>: I'm missing \*\*Send Messages\*\* there"):
         await set_autoping(FakeBot(db, [closed]), rid, channel=closed)
     assert (await repo.get_roster(db, rid))["autoping_end_hours"] is None
 
@@ -968,7 +968,7 @@ async def test_autoping_checks_the_rosters_own_channel_too(db):
     bot = FakeBot(db, [posted_in])
     await views.post_roster(bot, await repo.get_roster(db, rid), posted_in)
     posted_in.closed_to = {BOT}
-    with pytest.raises(ResolveError, match="I need View Channel and Send Messages in <#80>."):
+    with pytest.raises(ResolveError, match=r"I can't post in <#80>: I'm missing \*\*Send Messages\*\* there"):
         await set_autoping(bot, rid)
     del bot.channels[80]
     with pytest.raises(ResolveError, match="I can't see <#80> any more. Pick another channel."):
@@ -1082,7 +1082,7 @@ async def test_roster_ping_checks_the_channel_before_it_asks(db):
     rid = await make(db)
     await views.signup(it.client, it.guild, await repo.get_roster(db, rid), ["#A"], actor=actor())
     cog = cog_mod.Rosters(it.client)
-    with pytest.raises(ResolveError, match=r"^I need View Channel and Send Messages here\. Give the"):
+    with pytest.raises(ResolveError, match=r"^I can't post here: I'm missing \*\*Send Messages\*\*\."):
         await cog.ping.callback(cog, it, str(rid))
     assert it.response.calls == []
 
@@ -1477,7 +1477,7 @@ async def test_post_and_autoping_channels_must_be_ones_you_can_post_in(db):
         it.user._user, it.user.guild = FakeMember(7), it.guild
         return it
 
-    with pytest.raises(discord.app_commands.AppCommandError, match="can't post in <#80>"):
+    with pytest.raises(ResolveError, match="can't send messages in <#80>"):
         await cog.post.callback(cog, member_interaction(), str(rid), hidden)
     with pytest.raises(ResolveError, match="can't send messages in <#80>"):
         await cog.autoping_set.callback(

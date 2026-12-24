@@ -80,7 +80,8 @@ more.
 
 Commands that change server settings need **Manage Server**, or a manager role you choose with
 `/config roles`. To let ClashHero post in a private channel, add it to that channel, or to its
-category, in the channel's permissions. Run `/debug` in that channel to see what's missing.
+category, in the channel's permissions. Run `/debug` to see what's missing, in the channel you use it
+in and everywhere ClashHero posts.
 
 ## Good to know
 
