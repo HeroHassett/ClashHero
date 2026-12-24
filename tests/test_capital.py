@@ -203,6 +203,93 @@ async def test_raids_and_history_commands(db):
     assert e.description.startswith("**30,000** Capital Gold looted in **1** raid weekend\n")
 
 
+# ------------------------------------------------------------------ who didn't raid
+
+
+def nov(day, hour=12):
+    return datetime(2026, 11, day, hour, tzinfo=UTC)
+
+
+async def moved(db, player, kind, at):
+    """Pretend that the bot saw a player join or leave the clan."""
+    await db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES ('#C', ?, ?, ?)",
+        (player, kind, at.isoformat()),
+    )
+
+
+async def raids_page(db, weeks_back=0):
+    """The embed /capital raids answers with for the clan."""
+    from clashhero.cogs.capital import Capital
+
+    inter, bot = interaction(db, guild_id=1)
+    await Capital.raids.callback(Capital(bot), inter, None, weeks_back)
+    return inter.followup.sent[-1]["embed"]
+
+
+@pytest.fixture
+async def clan(db):
+    """The clan with a weekend that ended on November 2 at 07:00 without anybody's attack, and one that
+    is on."""
+    await seed_raid(db)
+    await add_clan(db)
+    await db.execute("UPDATE guild_clans SET added_at = '2026-10-01 12:00:00'")
+
+
+@pytest.mark.parametrize(
+    ("moves", "member_now", "listed"),
+    [
+        ([], True, True),
+        ([("join", nov(1))], True, True),
+        ([("join", nov(3))], True, False),
+        ([("leave", nov(1))], False, False),
+        ([("leave", nov(3))], False, True),
+        ([("join", nov(3)), ("leave", nov(4))], False, False),  # only visited
+        ([("leave", nov(3)), ("join", nov(4))], True, True),  # was away for a day
+    ],
+)
+async def test_who_didnt_raid_was_a_member_when_the_weekend_ended(db, clan, moves, member_now, listed):
+    for kind, at in moves:
+        await moved(db, "#D", kind, at)
+    if not member_now:
+        await db.execute("UPDATE players SET clan_tag = NULL WHERE player_tag = '#D'")
+    [field] = (await raids_page(db, weeks_back=1)).fields
+    assert field.value == ("Alice, Bob, Dan" if listed else "Alice, Bob")
+    assert field.name == f"▼ Didn't raid ({3 if listed else 2})"
+
+
+async def test_who_can_still_raid_is_a_member_now(db, clan):
+    await moved(db, "#D", "join", nov(7))
+    [field] = (await raids_page(db)).fields
+    assert (field.name, field.value) == ("▼ Not raided yet (1)", "Dan")
+
+
+@pytest.mark.parametrize(("weeks_back", "start"), [(0, "2026-11-06"), (1, "2026-10-30")])
+async def test_who_raided_for_another_clan_isnt_listed(db, clan, weeks_back, start):
+    await db.execute(
+        "INSERT INTO raid_members (clan_tag, start_time, player_tag, name, attacks, attack_limit, loot) "
+        "VALUES ('#E', ?, '#D', 'Dan', 6, 6, 9)",
+        (f"{start}T07:00:00+00:00",),
+    )
+    assert not any("Dan" in field.value for field in (await raids_page(db, weeks_back)).fields)
+
+
+async def test_a_weekend_from_before_the_clan_was_added_says_that_the_list_may_be_incomplete(db, clan):
+    """The bot can't know who left between its end and then."""
+    from clashhero.utils.fmt import ts
+
+    await db.execute("UPDATE guild_clans SET added_at = '2026-11-03 12:00:00'")
+    [field] = (await raids_page(db, weeks_back=1)).fields
+    assert field.value.split("\n") == [
+        "Alice, Bob, Dan",
+        f"-# ClashHero has tracked this clan since {ts(nov(3), 'D')}, so this list may be incomplete.",
+    ]
+    assert "-#" not in (await raids_page(db)).fields[0].value
+
+
+# ------------------------------------------------------------------ since when it's counted
+
+
 def dec(day, hour=0):
     return datetime(2026, 12, day, hour, tzinfo=UTC)
 
