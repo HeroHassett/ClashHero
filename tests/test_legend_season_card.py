@@ -156,6 +156,30 @@ def test_tracking_started_mid_season():
     assert card.attack_days == 5 and card.played_days == 5
 
 
+def known_from_the_ranking():
+    """A season followed on Nov 8, 9 and 10 only. The nightly ranking has 20 other days, the peak among
+    them: (summary, trophies by day, ranks by day)."""
+    summary, _ = build(9, start=4900, skip=range(6))
+    ends = {f"2026-11-{d:02d}": 5000 + 10 * d for d in (*range(4, 8), *range(11, 27))}
+    ends["2026-11-20"] = 5400
+    return summary, ends, {d: 6000 - t for d, t in ends.items()}
+
+
+def test_days_only_the_nightly_ranking_knows():
+    summary, ends, ranks = known_from_the_ranking()
+    now = datetime(2026, 11, 27, 18, tzinfo=UTC)
+    alone = card_for(summary, now=now)
+    card = card_for(summary, now=now, day_ranks=ranks, day_ends={**ends, "2026-11-10": 5030})
+    assert [p.end for p in card.shown[:2]] == [None, None]
+    assert [p.end for p in card.shown[2:6]] == [5040, 5050, 5060, 5070]
+    assert [p.end for p in card.shown[6:9]] == [4952, 5004, 5056]  # recorded: the bot's own count
+    assert [p.end for p in card.shown[9:]] == [*list(ends.values())[4:], None]
+    assert card.peak == 5400 and alone.peak == 5056
+    assert (card.trophies, card.rank, card.rank_day) == (5260, 740, date(2026, 11, 26))
+    averages = ("offense_per_day", "defense_per_day", "net_per_day", "attack_days", "played_days")
+    assert all(getattr(card, a) == getattr(alone, a) for a in averages)
+
+
 def test_ranks_live_or_the_latest_end_of_day():
     summary, trophies = build(6)
     ranks = {"2026-11-03": 900, "2026-11-05": 812, "2026-11-20": 1}  # a future day is never shown
@@ -341,6 +365,46 @@ def test_every_day_of_a_long_season_shows_its_trophies_and_rank(monkeypatch):
         assert i not in ranks or f"#{ranks[i]:,}" in " ".join(texts), p.day
 
 
+def _texts_in(monkeypatch, part: str, card) -> list[str]:
+    """What one part of the season card (a function of ``cards``) writes."""
+    texts, drawing = [], []
+    draw_text, draw_part = ImageDraw.ImageDraw.text, getattr(cards, part)
+
+    def text(self, xy, text, *args, **kw):
+        if drawing:
+            texts.append(text)
+        return draw_text(self, xy, text, *args, **kw)
+
+    def only_here(*args):
+        drawing.append(part)
+        draw_part(*args)
+        drawing.clear()
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
+    monkeypatch.setattr(cards, part, only_here)
+    cards.render_legend_season(card)
+    return texts
+
+
+def test_a_day_only_the_ranking_knows_has_no_battles(monkeypatch):
+    """Its trophies and rank, and a dash: nobody knows what was won and lost that day."""
+    summary, ends, ranks = known_from_the_ranking()
+    quiet = repo.SeasonDay("2026-11-11", 5056, 5056, repo.DayStats(TAG))  # followed, but no battles
+    now = datetime(2026, 11, 27, 18, tzinfo=UTC)
+    card = card_for(repo.SeasonSummary([*summary.days, quiet]), now=now, day_ranks=ranks, day_ends=ends)
+    grid = _texts_in(monkeypatch, "_day_strip", card)
+    assert grid.count("+0/−0") == grid.count("0/0") == 1  # Nov 11
+    assert grid.count("—") == 26 - 4  # every day but the four recorded ones
+    assert "5,400" in grid and "#600" in grid
+
+
+@pytest.mark.parametrize("read_today", [True, False])
+def test_todays_battles_are_only_known_of_a_player_read_today(monkeypatch, read_today):
+    card = card_for(build(6 if read_today else 5)[0])
+    tile = " ".join(_texts_in(monkeypatch, "_today_tile", card))
+    assert ("8/8 attacks" in tile) == read_today and ("—" in tile) != read_today
+
+
 def test_a_short_season_has_each_number_once(monkeypatch):
     """While the chart labels every day, the strip under it doesn't repeat them."""
     ranks = {i: 9000 - 37 * i for i in range(12)}
@@ -382,7 +446,7 @@ def test_nice_ticks():
 async def season_db(db, monkeypatch):
     await db.execute(
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) "
-        "VALUES (?, 'Amy', 17, 5104, 'Legend I', '#C', 'x')",
+        "VALUES (?, 'Amy', 17, 5104, 'Legend I', '#C', '2026-11-03T17:55:00+00:00')",
         (TAG,),
     )
     summary_rows = [("2026-11-02", 5000, 5052), ("2026-11-03", 5052, 5104)]
@@ -461,6 +525,55 @@ async def test_logs_attach_the_season_card(season_db, monkeypatch):
     assert [p.rank for p in card.days[:2]] == [431, None] and card.rank == 7  # live top-200 rank
     assert card.rank_day is None and card.cap == 8
     assert card.attack_stars.counts == (0, 0, 2, 2)
+
+
+async def test_logs_of_a_player_who_left_go_on_with_the_nightly_ranking(season_db, monkeypatch):
+    """Nobody reads them any more, so the count stored with their profile is from the day they left. Trophies
+    and rank come from the last ranking then, and the table has the days nobody followed too."""
+    seen = {}
+    real = cards.render_legend_season
+    monkeypatch.setattr(cards, "render_legend_season", lambda card: (seen.update(card=card), real(card))[1])
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 11, 6, 18, tzinfo=UTC))
+    for day, rank, trophies in (("2026-11-04", 820, 5150), ("2026-11-05", 377, 5188)):
+        await season_db.execute(
+            "INSERT INTO legend_day_full_ranks (player_tag, legend_day, rank, trophies) VALUES (?, ?, ?, ?)",
+            (TAG, day, rank, trophies),
+        )
+    msg = await run_logs(season_db)
+    lines = msg["embed"].description.replace("\xa0", "").split("\n")
+    assert "**5,188** trophies" in lines[0]
+    assert lines[-3:] == [
+        "`11/03` `+72²` `-20¹` `+52` `5104` `—`",
+        "`11/04` `—` `—` `—` `5150` `#820`",
+        "`11/05` `—` `—` `—` `5188` `#377`",
+    ]
+    card = seen["card"]
+    assert (card.trophies, card.rank, card.rank_day) == (5188, 377, date(2026, 11, 5))
+    assert [p.end for p in card.shown] == [5052, 5104, 5150, 5188, None]
+
+
+@pytest.mark.parametrize(
+    ("last_read", "trophies", "today"),
+    [("2026-11-03T14:00:00+00:00", 5030, None), ("2026-11-04T04:50:00+00:00", 5104, 5104)],
+)
+async def test_logs_have_the_newer_count_of_the_last_day(season_db, monkeypatch, last_read, trophies, today):
+    """Read at 14:00 for the last time, then they left: they fought on, and the ranking read 5,030 before the
+    reset. A player still read has the newer count."""
+    seen = {}
+    real = cards.render_legend_season
+    monkeypatch.setattr(cards, "render_legend_season", lambda card: (seen.update(card=card), real(card))[1])
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 11, 4, 5, 1, tzinfo=UTC))
+    await season_db.execute("UPDATE players SET updated_at = ? WHERE player_tag = ?", (last_read, TAG))
+    await season_db.execute("UPDATE legend_days SET end_trophies = 5030 WHERE legend_day = '2026-11-03'")
+    await season_db.execute(
+        "INSERT INTO legend_day_full_ranks (player_tag, legend_day, rank, trophies) "
+        "VALUES (?, '2026-11-03', 700, 5030)",
+        (TAG,),
+    )
+    msg = await run_logs(season_db)
+    assert f"**{trophies:,}** trophies" in msg["embed"].description.replace("\xa0", "")
+    assert seen["card"].trophies == trophies
+    assert [p.end for p in seen["card"].shown] == [5052, 5030, today]
 
 
 async def test_logs_fall_back_to_the_text_embed(season_db, monkeypatch, caplog):

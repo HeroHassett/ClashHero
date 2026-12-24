@@ -388,6 +388,17 @@ def test_history_view_ranks_each_day():
     assert rows[1][-1] == "#7503" and rows[2][-1] == "#3270"
 
 
+def test_history_view_days_only_the_nightly_ranking_knows():
+    """Their trophies and rank stand in the table, their battles don't: nobody knows them."""
+    ends = {"2026-11-03": 9999, "2026-11-04": 5012}  # Nov 3 is recorded
+    e = history(ends=ends, ranks={"2026-11-03": 7503, "2026-11-04": 5400})
+    rows = table_rows(e)
+    assert rows[2] == ["11/03", "+31¹", "-74¹", "-43", "4975", "#7503"]
+    assert rows[3:] == [["11/04", "—", "—", "—", "5012", "#5400"]]
+    e = history(summary=repo.SeasonSummary([]), ends=ends)
+    assert [row[4] for row in table_rows(e)] == ["FINAL", "9999", "5012"]
+
+
 RESET_KEY = "↺ beginning of day trophies reset to 5000"
 
 
@@ -414,6 +425,13 @@ def test_history_view_marks_the_weekly_reset():
     assert len({display_width(row[4]) for row in cells}) == 1
     assert e.description.split("\n")[-1].startswith("`")  # the table is the last thing
     assert e.footer.text == f"Day 9/28 (2 Nov – 30 Nov 2026) · {RESET_KEY}"
+
+
+def test_history_view_weekly_reset_after_a_day_only_the_ranking_knows():
+    days = _days(("2026-11-06", 5010, 5030), ("2026-11-09", 5000, 5070))
+    summary = repo.build_season(days, [])
+    assert "↺" in history(summary=summary, ends={"2026-11-08": 4950}).description
+    assert "↺" not in history(summary=summary, ends={"2026-11-08": 5000}).description
 
 
 def test_history_view_no_reset_for_a_week_that_ended_at_5000_or_more():
