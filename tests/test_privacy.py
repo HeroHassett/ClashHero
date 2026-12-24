@@ -4,10 +4,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+from clashhero.cogs.accounts import MAX_ACCOUNTS
 from clashhero.cogs.privacy import RECORD_NAMES, Privacy
 from clashhero.repos import autoroles, cwl_bases, push_events, ranks
 from clashhero.repos.push_rules import SKIP, PushEvent
 from clashhero.services import privacy
+from clashhero.services.emojis import EMOJIS
+from clashhero.utils.fmt import player_link
 from clashhero.utils.seasons import season_by_id
 
 POLICY = Path(__file__).resolve().parents[1] / "docs" / "privacy-policy.md"
@@ -261,8 +264,8 @@ def test_record_lines_align_counts():
     assert record_lines({}) == []
 
 
-async def mydata(db):
-    """The fields of user 42's /privacy mydata: {heading: lines}."""
+async def mydata_page(db):
+    """User 42's /privacy mydata."""
     sent = []
 
     async def send_message(**kw):
@@ -271,7 +274,12 @@ async def mydata(db):
     cog = Privacy(NS(db=db))
     it = NS(user=NS(id=42), guild_id=1, response=NS(send_message=send_message))
     await cog.mydata.callback(cog, it)
-    return {f.name: f.value.split("\n") for f in sent[0].fields}
+    return sent[0]
+
+
+async def mydata(db):
+    """The fields of user 42's /privacy mydata: {heading: lines}."""
+    return {f.name: f.value.split("\n") for f in (await mydata_page(db)).fields}
 
 
 FOR_SERVERS = "What you set up for servers (stays there without your name if you delete your data)"
@@ -289,7 +297,7 @@ async def test_mydata_names_records_in_words(db):
         )
     await cwl_bases.save_settings(db, 1, "#C", cwl_bases.CwlBaseSettings(), by=42)
     fields = await mydata(db)
-    assert list(fields) == ["Linked Clash accounts (1)", "Also stored about you", FOR_SERVERS]
+    assert list(fields) == ["Also stored about you", FOR_SERVERS]
     assert fields["Also stored about you"] == ["`2` ranked battle alerts"]
     assert fields[FOR_SERVERS] == [
         "`1` alert you set up",
@@ -301,13 +309,60 @@ async def test_mydata_names_records_in_words(db):
 
 async def test_mydata_of_someone_with_only_linked_accounts(db):
     await db.link_player("#P", 42)
-    fields = await mydata(db)
-    assert list(fields) == ["Linked Clash accounts (1)", "Also stored about you"]
-    assert fields["Also stored about you"] == ["Nothing else stored."]
+    page = await mydata_page(db)
+    assert page.description == f"**Linked Clash accounts (1)**\n[#P]({player_link('#P')})"
+    assert [(f.name, f.value) for f in page.fields] == [("Also stored about you", "Nothing else stored.")]
+
+
+async def test_mydata_lists_every_linked_account(db, monkeypatch):
+    """As many as somebody can link, with the longest names, tags and icons there are."""
+    monkeypatch.setattr(EMOJIS, "_by_name", {"th18": "<:th18:1300000000000000290>"})
+    tags = [f"#{a}{b}PYLQGRJC" for a in "PYLQG" for b in "RJCUV"]
+    assert len(tags) == MAX_ACCOUNTS
+    for tag in tags:
+        await db.link_player(tag, 42, verified=True)
+        await db.store_player_row(tag, {"name": "_" * 15, "town_hall": 18}, "x")
+    page = await mydata_page(db)
+    heading, *lines = page.description.split("\n")
+    assert heading == "**Linked Clash accounts (25)**"
+    assert [line.split("`")[1] for line in lines] == tags
+    assert len(page.description) <= 4096 and len(page) <= 6000
 
 
 async def test_mydata_of_someone_new(db):
-    assert await mydata(db) == {"Stored about you": ["Nothing stored."]}
+    page = await mydata_page(db)
+    assert [(f.name, f.value) for f in page.fields] == [("Stored about you", "Nothing stored.")]
+    assert "footer" not in page.to_dict()  # nothing to delete
+
+
+async def test_mydata_says_how_to_delete_what_is_stored(db):
+    await db.link_player("#P", 42)
+    assert (await mydata_page(db)).footer.text == "Use /privacy delete to delete your data."
+
+
+async def delete(db):
+    """User 42's /privacy delete: its text, and the buttons with it (None without any)."""
+    sent = []
+
+    async def send_message(text, *, ephemeral, view=None):
+        assert ephemeral
+        sent.append((text, view))
+
+    cog = Privacy(NS(db=db))
+    await cog.delete.callback(cog, NS(client=cog.bot, user=NS(id=42), response=NS(send_message=send_message)))
+    [answer] = sent
+    return answer
+
+
+async def test_delete_asks_first(db):
+    await db.link_player("#P", 42)
+    text, view = await delete(db)
+    assert "can't be undone" in text and [b.label for b in view.children] == ["Delete my data", "Cancel"]
+
+
+async def test_delete_with_nothing_stored_asks_nothing(db):
+    await db.link_player("#P", 7)  # somebody else's
+    assert await delete(db) == ("Nothing is stored about you.", None)
 
 
 async def test_mydata_shows_no_name_of_a_table_it_does_not_know(db):
@@ -362,8 +417,6 @@ async def test_a_record_that_names_someone_twice_counts_once(db):
 
 def test_account_line(monkeypatch):
     from clashhero.cogs.privacy import account_line, fit_lines
-    from clashhero.services.emojis import EMOJIS
-    from clashhero.utils.fmt import player_link
 
     row = {"player_tag": "#P", "name": "Ann", "town_hall": 16, "verified": 1}
     assert account_line(row) == f"[Ann]({player_link('#P')}) `#P` · ✅ verified"
