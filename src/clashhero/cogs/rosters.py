@@ -25,6 +25,7 @@ from clashhero.cogs._base import (
     send_embeds,
 )
 from clashhero.cogs._roster_views import md_name
+from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights
 from clashhero.repos import rosters as repo
@@ -338,8 +339,8 @@ class Rosters(BaseCog):
         name: app_commands.Range[str, 1, 60],
         category: app_commands.Choice[str] | None = None,
         max_members: app_commands.Range[int, 1, 65] = 65,
-        min_th: app_commands.Range[int, 1, 20] | None = None,
-        max_th: app_commands.Range[int, 1, 20] | None = None,
+        min_th: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
+        max_th: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
         min_heroes: app_commands.Range[int, 0, MAX_MIN_HEROES] | None = None,
         max_accounts_per_user: app_commands.Range[int, 1, 25] | None = None,
         allow_unlinked: bool = False,
@@ -439,8 +440,8 @@ class Rosters(BaseCog):
         clan: str | None = None,
         category: app_commands.Choice[str] | None = None,
         max_members: app_commands.Range[int, 1, 65] | None = None,
-        min_th: app_commands.Range[int, 0, 20] | None = None,
-        max_th: app_commands.Range[int, 0, 20] | None = None,
+        min_th: app_commands.Range[int, 0, MAX_TOWN_HALL] | None = None,
+        max_th: app_commands.Range[int, 0, MAX_TOWN_HALL] | None = None,
         min_heroes: app_commands.Range[int, 0, MAX_MIN_HEROES] | None = None,
         max_accounts_per_user: app_commands.Range[int, 0, 25] | None = None,
         allow_unlinked: bool | None = None,

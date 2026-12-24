@@ -42,9 +42,6 @@ FANKIT_CATEGORIES = [
     "Characters", "Spells", "Hero Pets", "Hero Equipment", "Siege Machines", "Super Troops",
     "Town Hall/Builder Hall/Capital Hall", "Resources", "Icons",
 ]  # fmt: skip
-# One past the newest Town Hall: titles the wiki doesn't have yet are skipped, so the next one is
-# picked up as soon as it's there.
-MAX_TOWN_HALL = 20
 # Units whose wiki image isn't their in-game icon (e.g. "Fireball.png" is the spell effect, not
 # the Grand Warden's equipment); the Fan Kit's icon is used instead.
 PREFER_FANKIT = {"Fireball"}
@@ -307,8 +304,11 @@ def fankit_url(a: dict) -> str:
 
 
 def town_hall_titles() -> dict[str, list[str]]:
-    """Emoji name -> wiki file names for every Town Hall. TH12-17 also come in weapon levels
-    ("Town Hall17-5.png"); the top one is the fallback."""
+    """Emoji name -> wiki file names for every Town Hall and the next one, which is picked up as
+    soon as the wiki has it. TH12-17 also come in weapon levels ("Town Hall17-5.png"); the top one
+    is the fallback."""
+    from clashhero.constants import MAX_TOWN_HALL
+
     return {f"th{n}": [f"Town Hall{n}.png", f"Town Hall{n}-5.png"] for n in range(1, MAX_TOWN_HALL + 1)}
 
 

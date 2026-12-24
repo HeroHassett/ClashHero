@@ -1,6 +1,7 @@
 """What has to hold for every slash command, also for the next one."""
 
 import asyncio
+import re
 from pathlib import Path
 from unittest.mock import create_autospec
 
@@ -10,6 +11,7 @@ from discord import app_commands
 
 from clashhero.bot import ClashHeroBot, discover_extensions
 from clashhero.config import Config
+from clashhero.constants import MAX_TOWN_HALL
 from clashhero.utils.checks import MissingManagerRole
 
 # The commands anyone may use; some of them ask inside for more. All others refuse people without a
@@ -116,3 +118,17 @@ async def test_a_manager_role_opens_its_own_commands_only(bot):
     more = [await open_to(bot, role=role) - everyone for role in range(1, len(columns) + 1)]
     assert more[0] == {c.qualified_name for c in commands(bot)} - everyone
     assert [{name.split()[0] for name in names} for names in more[1:]] == [{"roster"}, set(), {"flag"}]
+
+
+async def test_every_town_hall_option_goes_up_to_the_newest_one(bot):
+    about_town_halls = re.compile(r"town.?hall|(\b|_)th\b", re.IGNORECASE)
+    highest = {
+        f"/{command.qualified_name} {option.display_name}": option.max_value
+        for command in commands(bot)
+        for option in command.parameters
+        if option.type is discord.AppCommandOptionType.integer
+        and about_town_halls.search(f"{command.qualified_name} {option.display_name} {option.description}")
+    }
+    assert len(highest) > 10  # it does find them
+    stuck = {option: top for option, top in highest.items() if top != MAX_TOWN_HALL}
+    assert not stuck, f"{stuck}: a Town Hall option ends at MAX_TOWN_HALL (constants.py), not at a number"

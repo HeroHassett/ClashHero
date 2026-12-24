@@ -13,6 +13,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
 from clashhero.cogs._log_embeds import outside_note
+from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import reminders as R
 from clashhero.services.outbox import send_to_channel
 from clashhero.utils.checks import manager
@@ -375,8 +376,8 @@ class Reminders(BaseCog):
         clans: str | None = None,
         channel: discord.TextChannel | None = None,
         exclude_participant_list: bool = False,
-        min_th: app_commands.Range[int, 1, 20] | None = None,
-        max_th: app_commands.Range[int, 1, 20] | None = None,
+        min_th: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
+        max_th: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
         clan_roles: str | None = None,
         war_type: app_commands.Choice[str] | None = None,
         games_below: app_commands.Range[int, 1, 10000] | None = None,
@@ -467,8 +468,8 @@ class Reminders(BaseCog):
         message: app_commands.Range[str, 1, MESSAGE_LIMIT] | None = None,
         channel: discord.TextChannel | None = None,
         clans: str | None = None,
-        min_th: app_commands.Range[int, 0, 20] | None = None,
-        max_th: app_commands.Range[int, 0, 20] | None = None,
+        min_th: app_commands.Range[int, 0, MAX_TOWN_HALL] | None = None,
+        max_th: app_commands.Range[int, 0, MAX_TOWN_HALL] | None = None,
         clan_roles: str | None = None,
         war_type: app_commands.Choice[str] | None = None,
         games_below: app_commands.Range[int, 0, 10000] | None = None,
