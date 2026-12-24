@@ -109,6 +109,9 @@ class FakeBot:
     def get_channel(self, cid):
         return self.channels.get(cid)
 
+    async def fetch_channel(self, cid):
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Channel")
+
     async def _get_player(self, tag):
         raise coc.NotFound()
 
@@ -869,7 +872,7 @@ async def test_roster_list_pages_instead_of_cutting(db):
 
 async def test_autoping_set_keeps_the_other_ping_and_message(db):
     rid = await make(db, start_time=FUTURE, end_time=FUTURE)
-    cog = cog_mod.Rosters(FakeBot(db))
+    cog = cog_mod.Rosters(FakeBot(db, [FakeChannel(99)]))
     await cog.autoping_set.callback(
         cog, FakeInteraction(cog.bot), str(rid), hours_before_start=24, message="go"
     )
@@ -894,6 +897,39 @@ async def test_autoping_before_a_time_that_passed_is_refused(db):
     with pytest.raises(ResolveError, match=r"already closed \(<t:\d+:f>\).*`/roster edit end_time`"):
         await cog.autoping_set.callback(cog, FakeInteraction(cog.bot), str(rid), hours_before_end=2)
     assert repo.describe_autoping(await repo.get_roster(db, rid)) is None
+
+
+async def set_autoping(bot, rid, **options):
+    cog = cog_mod.Rosters(bot)
+    it = FakeInteraction(bot)
+    await cog.autoping_set.callback(cog, it, str(rid), hours_before_end=2, **options)
+    return it
+
+
+async def test_autoping_needs_a_channel_the_bot_can_write_in(db):
+    rid = await make(db, end_time=FUTURE)
+    closed = FakeChannel(80, closed_to=[BOT])
+    with pytest.raises(ResolveError, match="I need View Channel and Send Messages in <#80>."):
+        await set_autoping(FakeBot(db, [closed]), rid, channel=closed)
+    assert (await repo.get_roster(db, rid))["autoping_end_hours"] is None
+
+
+async def test_autoping_checks_the_rosters_own_channel_too(db):
+    """No channel picked: the pings go where the roster is posted, so the bot must still get in there."""
+    rid = await make(db, end_time=FUTURE)
+    posted_in = FakeChannel(80)
+    bot = FakeBot(db, [posted_in])
+    await views.post_roster(bot, await repo.get_roster(db, rid), posted_in)
+    posted_in.closed_to = {BOT}
+    with pytest.raises(ResolveError, match="I need View Channel and Send Messages in <#80>."):
+        await set_autoping(bot, rid)
+    del bot.channels[80]
+    with pytest.raises(ResolveError, match="I can't see <#80> any more. Pick another channel."):
+        await set_autoping(bot, rid)
+    assert (await repo.get_roster(db, rid))["autoping_end_hours"] is None
+    bot.channels[80] = FakeChannel(80, closed_to=[7])  # who can't write there didn't pick it: fine
+    it = await set_autoping(bot, rid)
+    assert "in <#80>" in it.followup.sent[-1][1]["embed"].description
 
 
 async def test_unregistered_ping_follows_signup_rules(db):
@@ -1353,41 +1389,26 @@ async def test_import_members_lets_players_pick_their_availability(db, monkeypat
     assert {m["group_name"] for m in await repo.list_members(db, war)} == {"Confirmed"}
 
 
-class Perms:
-    def __init__(self, view=True, send=True):
-        self.view_channel, self.send_messages = view, send
-
-
-class GuardedChannel(FakeChannel):
-    """A channel the given users can't post in."""
-
-    def __init__(self, cid, blocked=()):
-        super().__init__(cid)
-        self.blocked = set(blocked)
-
-    def permissions_for(self, member):
-        return Perms(send=member.id not in self.blocked)
-
-
 async def test_post_and_autoping_channels_must_be_ones_you_can_post_in(db):
     rid = await make(db, start_time=FUTURE, end_time=FUTURE)
-    hidden = GuardedChannel(80, blocked=[7])
+    hidden = FakeChannel(80, closed_to=[7])
     bot = FakeBot(db, [hidden])
     cog = cog_mod.Rosters(bot)
 
     def member_interaction():
         it = FakeInteraction(bot)
-        it.user.guild = it.guild  # a server member, so the channel check applies
+        it.user = discord.Member.__new__(discord.Member)  # a real one: the channel check applies
+        it.user._user, it.user.guild = FakeMember(7), it.guild
         return it
 
     with pytest.raises(discord.app_commands.AppCommandError, match="can't post in <#80>"):
         await cog.post.callback(cog, member_interaction(), str(rid), hidden)
-    with pytest.raises(discord.app_commands.AppCommandError, match="can't post in <#80>"):
+    with pytest.raises(ResolveError, match="can't send messages in <#80>"):
         await cog.autoping_set.callback(
             cog, member_interaction(), str(rid), hours_before_end=2, channel=hidden
         )
     assert not hidden.sent and (await repo.get_roster(db, rid))["autoping_channel_id"] is None
-    open_channel = GuardedChannel(81)
+    open_channel = FakeChannel(81)
     bot.channels[81] = open_channel
     await cog.post.callback(cog, member_interaction(), str(rid), open_channel)
     assert len(open_channel.sent) == 1

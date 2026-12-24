@@ -1,11 +1,60 @@
+import re
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as NS
 
+import discord
 import pytest
 
-from clashhero.cogs.reminders import build_messages, reminder_block
+from clashhero.cogs.reminders import Reminders, build_messages, reminder_block
 from clashhero.repos import reminders as R
+from clashhero.utils.resolve import ResolveError
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
+PERSON, BOT = 7, 99
+
+
+def member(uid):
+    """Someone in the server: Discord only knows what a real member may do in a channel."""
+    m = discord.Member.__new__(discord.Member)
+    m._user = NS(id=uid)
+    return m
+
+
+class Channel:
+    """A text channel where the given people can read but not write; nobody may embed links."""
+
+    def __init__(self, cid, *closed_to):
+        self.id, self.mention, self.closed_to = cid, f"<#{cid}>", closed_to
+
+    def permissions_for(self, who):
+        return discord.Permissions(view_channel=True, send_messages=who.id not in self.closed_to)
+
+
+class Interaction:
+    def __init__(self, db):
+        self.client = NS(db=db)
+        self.guild_id, self.guild = 1, NS(me=member(BOT))
+        self.user = member(PERSON)
+        self.channel, self.channel_id = Channel(50), 50
+        self.permissions = self.app_permissions = discord.Permissions.all()
+        self.answers = []
+        self.response = NS(send_message=self._answer, is_done=lambda: bool(self.answers))
+
+    async def _answer(self, **kw):
+        self.answers.append((kw.get("embed") or kw["embeds"][0]).description)
+
+
+WAR = NS(name="Clan War", value="war")
+CLOSED = [
+    (PERSON, "You can't send messages in <#60>, so I won't post there for you."),
+    (BOT, "I need View Channel and Send Messages in <#60>."),
+]
+
+
+async def create(db, it, **options):
+    await db.add_guild_clan(1, "#C")
+    cog = Reminders(it.client)
+    await cog.create.callback(cog, it, WAR, "2h", "Attack!", **options)
 
 
 def test_parse_duration():
@@ -259,3 +308,39 @@ async def test_war_pending_without_an_attack_count_uses_the_game_rule(db):
     )
     war = await R.active_war(db, "#C", cwl=False)
     assert [(p.player_tag, p.detail) for p in await R.war_pending(db, war)] == [("#B", "0/2")]
+
+
+# ------------------------------------------------------------------ where a reminder goes
+
+
+async def test_a_reminder_needs_no_more_than_a_channel_to_write_in(db):
+    it = Interaction(db)
+    await create(db, it, channel=Channel(60))
+    [reminder] = await R.list_reminders(db, 1)
+    assert reminder["channel_id"] == 60 and "in <#60>" in it.answers[0]
+
+
+@pytest.mark.parametrize(("closed_to", "refusal"), CLOSED)
+async def test_no_reminder_is_created_for_a_closed_channel(db, closed_to, refusal):
+    it = Interaction(db)
+    with pytest.raises(ResolveError, match=re.escape(refusal)):
+        await create(db, it, channel=Channel(60, closed_to))
+    assert await R.list_reminders(db, 1) == [] and it.answers == []
+
+
+async def test_no_reminder_is_created_here_when_here_is_closed(db):
+    it = Interaction(db)
+    it.app_permissions = discord.Permissions(view_channel=True)
+    with pytest.raises(ResolveError, match="I need View Channel and Send Messages here."):
+        await create(db, it)
+    assert await R.list_reminders(db, 1) == []
+
+
+@pytest.mark.parametrize(("closed_to", "refusal"), CLOSED)
+async def test_no_reminder_moves_to_a_closed_channel(db, closed_to, refusal):
+    rid = await R.create_reminder(db, 1, "war", ["#C"], 3600, "go", 50, False, 9)
+    it = Interaction(db)
+    cog = Reminders(it.client)
+    with pytest.raises(ResolveError, match=re.escape(refusal)):
+        await cog.edit.callback(cog, it, rid, channel=Channel(60, closed_to))
+    assert (await R.get_reminder(db, 1, rid))["channel_id"] == 50 and it.answers == []

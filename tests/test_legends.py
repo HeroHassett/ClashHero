@@ -1,7 +1,11 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
+import discord
+import pytest
+
 from clashhero.cogs import _legend_embeds as E
+from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import clan_link, player_link
@@ -145,6 +149,35 @@ async def test_todays_board_has_the_trophies_now(db):
         (today,),
     )
     assert [e.trophies for e in await repo.board_entries(db, ["#A"], today)] == [4960]
+
+
+PERSON, BOT = NS(id=7, guild=NS()), NS(id=99)
+
+
+@pytest.mark.parametrize(
+    ("closed_to", "refusal"), [(PERSON, "You can't post in #new"), (BOT, "I can't post in #new")]
+)
+async def test_the_board_only_moves_to_a_channel_it_can_be_in(db, closed_to, refusal):
+    """The board that works is only taken down once the new one can go up."""
+    await db.upsert_live_message(1, cog.BOARD_KIND, "", 50, 500)
+    old = []
+
+    async def delete():
+        old.append("deleted")
+
+    bot = NS(db=db, get_channel=lambda cid: NS(get_partial_message=lambda mid: NS(delete=delete)))
+    writer = discord.Permissions(view_channel=True, send_messages=True, embed_links=True)
+    new = NS(
+        id=60,
+        mention="#new",
+        permissions_for=lambda who: discord.Permissions.none() if who is closed_to else writer,
+    )
+    interaction = NS(guild_id=1, user=PERSON, guild=NS(me=BOT))
+    legends = cog.Legends(bot)
+    with pytest.raises(discord.app_commands.AppCommandError, match=refusal):
+        await legends.board_setchannel.callback(legends, interaction, new)
+    [board] = await db.live_messages(cog.BOARD_KIND)
+    assert (board["channel_id"], board["message_id"], old) == (50, 500, [])
 
 
 async def test_board_entries_and_clan_day(db):
