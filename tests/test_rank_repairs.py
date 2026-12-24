@@ -161,12 +161,13 @@ async def test_the_two_nights_read_at_the_wrong_time_go(db):
     }  # fmt: skip
 
 
-async def test_top_200_lists_read_in_the_middle_of_a_day_go(db):
-    """They would stand in for a night without a ranking, but before December 3 only November 8's was
-    read at the day's end."""
-    days = ("2026-11-08", "2026-11-09", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03")
+async def test_top_200_lists_read_hours_too_early_go(db):
+    """They would stand in for a night without a ranking. The others fit the season's later nights."""
+    days = [f"2026-{day}" for day in ("11-08", "11-09", "11-11", "11-30", "12-01", "12-02", "12-03")]
     for rank, day in enumerate(days, 101):
         item = {"tag": "#A", "rank": rank, "trophies": 5400}
         await ranks.store_rankings(db, [item], day, ranks.datetime(2026, 12, 3, 4, 50))
     await repair(db)
-    assert await ranks.eod_ranks(db, "#A", days[0], days[-1]) == {"2026-11-08": 101, "2026-12-03": 106}
+    assert await ranks.eod_ranks(db, "#A", days[0], days[-1]) == {
+        "2026-11-08": 101, "2026-11-30": 104, "2026-12-01": 105, "2026-12-03": 107
+    }  # fmt: skip
