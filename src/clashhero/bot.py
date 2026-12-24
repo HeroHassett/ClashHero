@@ -13,7 +13,8 @@ import discord
 from discord.ext import commands, tasks
 
 from clashhero import cogs
-from clashhero.cogs._base import keep_running, send_error
+from clashhero.cogs._base import keep_running
+from clashhero.cogs._which_clan import command_error
 from clashhero.config import Config, ConfigError
 from clashhero.db import Database
 from clashhero.events import MaintenanceChanged
@@ -78,7 +79,7 @@ class ClashHeroBot(commands.AutoShardedBot):
         )
         self.collector = Collector(self)
         self.command_ids: dict[str, int] = {}  # first word -> id at Discord, for commands to tap (/help)
-        self.tree.on_error = send_error
+        self.tree.on_error = command_error
 
     async def setup_hook(self) -> None:
         await self.db.connect()

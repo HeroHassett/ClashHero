@@ -1,5 +1,5 @@
 """Common base for feature cogs, plus the friendly error replies used by the bot-wide handler
-(bot.tree.on_error = send_error). Cogs don't add their own handler: Discord.py calls both, which
+(``_which_clan.command_error``). Cogs don't add their own handler: Discord.py calls both, which
 would answer an error twice."""
 
 from __future__ import annotations

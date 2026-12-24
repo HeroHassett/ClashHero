@@ -31,6 +31,10 @@ class RoundNotLoaded(ResolveError):
     """The clan is in that CWL round, but the game didn't answer for it."""
 
 
+class PickClan(ResolveError):
+    """No clan was typed, and the server has several to pick from (``cogs/_which_clan.py`` offers them)."""
+
+
 class WrongKind(ResolveError):
     """A link to a player where a clan belongs, or the other way round."""
 
@@ -113,11 +117,11 @@ async def resolve_clan(
         tag = await db.get_channel_clan(interaction.channel_id)
         if tag:
             return tag
-    if gid is not None:
-        clans = await db.get_guild_clans(gid)
-        if len(clans) == 1:
-            return clans[0]
-    raise ResolveError("Pick a clan (tag or alias). Tip: `/setup clan` can set a channel default.")
+    clans = await db.get_guild_clans(gid) if gid is not None else []
+    if len(clans) == 1:
+        return clans[0]
+    error = PickClan if clans else ResolveError
+    raise error("Pick a clan (tag or alias). Tip: `/setup clan` can set a channel default.")
 
 
 async def resolve_clan_for(
