@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+import pytest
+
 from clashhero.repos import capital as cr
 
 
@@ -200,27 +202,62 @@ async def test_raids_and_history_commands(db):
     assert e.description.startswith("**30,000** Capital Gold looted in **1** raid weekend\n")
 
 
-async def test_contributions_say_since_when_a_new_clan_is_counted(db, monkeypatch):
-    from types import SimpleNamespace as NS
+def dec(day, hour=0):
+    return datetime(2026, 12, day, hour, tzinfo=UTC)
 
+
+@pytest.fixture
+async def counted_since(db, monkeypatch):
+    """What /capital contributions says about the counting on December 24, for a clan that was added at a
+    given time. The season runs from November 30 to December 28."""
     from clashhero.cogs.capital import Capital
-    from clashhero.utils.fmt import ts
 
-    for module in ("utils.seasons", "cogs.capital"):  # the season runs from Nov 30 to Dec 28
-        monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: datetime(2026, 12, 24, 10, tzinfo=UTC))
+    for module in ("utils.seasons", "cogs.capital"):
+        monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: dec(24, 10))
     await add_clan(db)
 
-    async def page(added, season=None):
+    async def lines(added, season=None):
         await db.execute("UPDATE guild_clans SET added_at = ?", (added.isoformat(),))
         inter, bot = interaction(db, guild_id=1)
         await Capital.contributions.callback(Capital(bot), inter, None, season)
-        return inter.response.sent[0]["embed"].description.split("\n")
+        shown = inter.response.sent[0]["embed"].description.split("\n")
+        return [line for line in shown if "tracking" in line]
 
-    added = datetime(2026, 12, 22, 17, tzinfo=UTC)
-    line = f"-# Counted since {ts(added, 'D')}, when ClashHero started tracking this clan."
-    assert line in await page(added)
-    assert line not in await page(added, NS(value="last"))  # nothing was counted then
-    assert not any("tracking" in shown for shown in await page(datetime(2026, 11, 20, tzinfo=UTC)))
+    return lines
+
+
+def since_line(day):
+    from clashhero.utils.fmt import ts
+
+    return f"-# Counted since {ts(day, 'D')}, when ClashHero started tracking this clan."
+
+
+async def test_contributions_say_since_when_a_new_clan_is_counted(counted_since):
+    from types import SimpleNamespace as NS
+
+    added = dec(22, 17)
+    assert await counted_since(added) == [since_line(added)]
+    assert await counted_since(added, NS(value="last")) == []  # nothing was counted then
+    assert await counted_since(datetime(2026, 11, 20, tzinfo=UTC)) == []
+
+
+@pytest.mark.parametrize(
+    ("moves", "since"),
+    [
+        ([datetime(2026, 11, 20, tzinfo=UTC), dec(20)], None),  # counted from the season's start
+        ([dec(5), dec(20)], dec(5)),
+        ([datetime(2026, 11, 20, tzinfo=UTC)], dec(22)),  # not yet in this season
+        ([dec(23)], dec(22)),
+    ],
+)
+async def test_a_clan_added_again_is_counted_since_it_was_first_tracked(db, counted_since, moves, since):
+    """Its earlier numbers stay. The joins and leaves seen back then show that it was tracked."""
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        "VALUES ('#C', '#A', 'join', ?)",
+        [(at.isoformat(),) for at in moves],
+    )
+    assert await counted_since(dec(22)) == ([since_line(since)] if since else [])
 
 
 def test_games_embed_text():
