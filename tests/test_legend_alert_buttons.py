@@ -300,7 +300,7 @@ async def test_legend_day_button_replies_privately(db, clock, drawn):
 
 
 async def test_toggle_switches_a_private_reply_in_place(db, clock, drawn):
-    await add_player(db)
+    await add_player(db, day=YESTERDAY)
     inter = click(NS(db=db), private=True)
     await cog.DayCardToggle(TAG, YESTERDAY).callback(inter)
     assert inter.response.deferred == {} and not inter.followup.sent

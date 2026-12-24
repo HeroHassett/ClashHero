@@ -2,17 +2,19 @@
 rankings know how they go on. Every page shows the same count, and nothing nobody knows."""
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
 
+from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
 from clashhero.repos import ranks
 from clashhero.services import cards
 from clashhero.services import icons as unit_icons
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils.seasons import ranked_week
 
 TAG = "#2PQ8VLYC0"
 SEASON, NEXT_SEASON = "2026-11-30", "2026-12-28"
@@ -175,3 +177,192 @@ async def test_a_new_read_tells_the_league_again(back_in_legend_one, last_read, 
     """The last ranking is that of December 23, read shortly before 05:00 on the 24th."""
     await back_in_legend_one.execute("UPDATE players SET updated_at = ?", (f"{last_read}:00+00:00",))
     assert await repo.player_league(back_in_legend_one, TAG) == league
+
+
+# ------------------------------------------------------------------ days nobody recorded
+
+NO_BATTLES, NO_BATTLES_WEEK = "No battles recorded for this day.", "No battles recorded for this week."
+
+
+def made_up(embed) -> list[str]:
+    """What a page says about battles that nobody recorded: that there were none."""
+    texts = [embed.description, embed.footer.text or "", *(f"{f.name}: {f.value}" for f in embed.fields)]
+    text = "\n".join(texts).replace("**", "")
+    return re.findall(r"\b0/\d+|[+-]0\b|· 0\b|\b0 \(|Net:? 0|No \w+ yet|\binferred\b", text)
+
+
+async def test_a_day_only_the_ranking_knows(left, drawn):
+    """December 20 has its trophies and ranks, and nothing about its battles."""
+    card = await cog.stored_day_card(NS(db=left), TAG, "2026-12-20", None)
+    day = drawn["day"]
+    assert (day.bod, day.bod_rank, day.eod, day.eod_rank) == (5032, 6654, 4910, 10000)
+    assert (day.tracked, card.note) == (False, f"ℹ️ {NO_BATTLES}")
+    embed = await page(left, "day", "2026-12-20")
+    assert trophies_in(embed) == 4910 and "5032 → 4910" in embed.description
+    assert embed.description.count(NO_BATTLES) == 1 and not made_up(embed)
+    assert embed.footer.text == "Dec 20"
+
+
+@pytest.mark.parametrize(
+    ("day", "night_before", "began"),
+    [
+        ("2026-12-16", 4910, 4910),
+        ("2026-12-14", 5210, 5210),
+        ("2026-12-14", 4910, 5000),  # Monday's reset lifts everyone below 5000
+        ("2026-11-30", 5210, 5000),  # everyone starts a season at 5000
+        ("2026-12-16", None, None),
+    ],
+)
+async def test_where_a_day_nobody_recorded_began(left, drawn, day, night_before, began):
+    if night_before is not None:
+        before = (datetime.fromisoformat(day) - timedelta(days=1)).date().isoformat()
+        await ranks.store_full_ranking(left, before, [(TAG, 700, night_before)])
+    await ranks.store_full_ranking(left, day, [(TAG, 800, 5046)])
+    await cog._day_reply(NS(db=left), TAG, day, None)
+    assert (drawn["day"].bod, drawn["day"].eod) == (began, 5046)
+
+
+async def test_the_day_after_the_last_recorded_one_begins_where_that_ended(left, drawn):
+    await ranks.store_full_ranking(left, "2026-12-05", [(TAG, 9000, 4990)])
+    await cog._day_reply(NS(db=left), TAG, "2026-12-05", None)
+    assert (drawn["day"].bod, drawn["day"].eod) == (4963, 4990)
+
+
+async def test_today_of_a_player_nobody_reads(left, drawn):
+    await ranks.store_full_ranking(left, "2026-12-23", [(TAG, 606, 5324)])
+    card = await cog.stored_day_card(NS(db=left), TAG, TODAY, None)
+    day = drawn["day"]
+    assert (day.eod, day.eod_rank, day.trophies) == (5324, 606, 5324)
+    assert (day.tracked, card.note) == (False, f"ℹ️ {NO_BATTLES}")
+    embed = await page(left, "day")
+    assert trophies_in(embed) == 5324 and NO_BATTLES in embed.description and not made_up(embed)
+
+
+async def test_today_of_a_new_member(left, drawn):
+    """ClashHero often meets them in the middle of a day, so its start isn't where the night before ended."""
+    await ranks.store_full_ranking(left, "2026-12-23", [(TAG, 7000, 5057)])
+    await recorded(left, TODAY, 5288, 5089)
+    await cog._day_reply(NS(db=left), TAG, TODAY, None)
+    assert (drawn["day"].eod, drawn["day"].eod_rank) == (5057, 7000)
+
+
+async def test_a_day_nobody_knows(left, drawn):
+    card = await cog.stored_day_card(NS(db=left), TAG, "2026-12-10", None)
+    day = drawn["day"]
+    assert (day.bod, day.bod_rank, day.eod, day.eod_rank, day.tracked) == (None, None, None, None, False)
+    assert card.note == f"ℹ️ {NO_BATTLES}"
+    embed = await page(left, "day", "2026-12-10")
+    assert trophies_in(embed) is None and NO_BATTLES in embed.description and not made_up(embed)
+
+
+async def test_a_player_clashhero_has_never_seen(db, drawn, monkeypatch):
+    now_is(monkeypatch, f"{TODAY}T10:25")
+    for view in ("day", "season", "def", "att"):
+        embed = await page(db, view)
+        assert embed.title == TAG and trophies_in(embed) is None and not made_up(embed), view
+
+
+async def test_armies_of_a_day_nobody_recorded(left, drawn):
+    for kind in ("def", "att"):
+        embed = await page(left, kind, "2026-12-20")
+        armies = drawn["armies"]
+        assert (armies.trophies, armies.total, armies.count) == (4910, None, None)
+        assert "**4,910**" in embed.description and not made_up(embed)
+
+
+@pytest.fixture
+async def left_in_a_weekly_league(left):
+    """Alice was last read on December 18, in Legend League II: nobody knows her count of this week."""
+    await left.execute("DELETE FROM legend_day_full_ranks")
+    await left.execute(
+        "UPDATE players SET trophies = 812, league = 'Legend League II', updated_at = "
+        "'2026-12-18T09:45:08+00:00'"
+    )
+    await recorded(left, "2026-12-18", 780, 812)
+    return left
+
+
+async def test_a_week_nobody_recorded(left_in_a_weekly_league, drawn):
+    bot = NS(db=left_in_a_weekly_league)
+    card = await cog.stored_day_card(bot, TAG, TODAY, None)
+    week = drawn["week"]
+    assert (week.trophies, week.tracked, card.note) == (None, False, f"ℹ️ {NO_BATTLES_WEEK}")
+    embed = await page(bot.db, "day")
+    assert trophies_in(embed) is None and NO_BATTLES_WEEK in embed.description and not made_up(embed)
+    assert embed.footer.text == "Dec 21 – Dec 28"
+
+
+async def test_no_battles_yet_is_not_the_same_as_none_recorded(left_in_a_weekly_league, drawn):
+    """A player ClashHero follows has a day on record from the first minutes on, also without a battle."""
+    db = left_in_a_weekly_league
+    await recorded(db, TODAY, 0, 0)
+    card = await cog.stored_day_card(NS(db=db), TAG, TODAY, None)
+    assert (drawn["week"].trophies, drawn["week"].tracked, card.note) == (0, True, None)
+    assert "**Attacks 0/30**" in (await page(db, "day")).description
+
+    await db.execute("UPDATE players SET league = 'Legend League I'")
+    card = await cog.stored_day_card(NS(db=db), TAG, TODAY, None)
+    assert (drawn["day"].tracked, card.note) == (True, None)
+    embed = await page(db, "day")
+    assert "**Attacks 0/8**" in embed.description and "No attacks yet" in embed.description
+
+
+async def test_the_week_table_of_a_player_who_left(left):
+    """The days after they left, and those still to come, have no battles to count."""
+
+    async def table_of(monday: str):
+        days = await repo.week_days(left, TAG, ranked_week(cog._noon(monday)).start)
+        embed = E.week_embed(
+            name="Alice", tag=TAG, league="Legend League I", week_id=monday, days=days, weekly_cap=None
+        )
+        return embed, [line.split()[1:] for line in embed.description.splitlines() if line.startswith("Dec")]
+
+    _, rows = await table_of("2026-11-30")
+    assert rows[2] == ["3", "5100", "5120", "0", "(+0)", "0", "(-0)", "0"]  # followed, without a battle
+    embed, rows = await table_of("2026-12-14")
+    assert rows[-2:] == [["19", "—", "5032", "—", "—", "—"], ["20", "5032", "4910", "—", "—", "—"]]
+    assert rows[0] == ["14", "—", "—", "—", "—", "—"]
+    assert not embed.fields and not made_up(embed)
+
+
+async def test_the_text_of_a_day_nobody_recorded(left, monkeypatch):
+    """The reply when the image can't be drawn."""
+
+    def broken(**kwargs):
+        raise OSError
+
+    monkeypatch.setattr(cards, "render_legend_day", broken)
+    card = await cog.stored_day_card(NS(db=left), TAG, "2026-12-20", None)
+    assert (card.file, card.note) == (None, f"ℹ️ {NO_BATTLES}")
+    assert card.embed.description.endswith("**5,032** → **4,910** · —") and not card.embed.fields
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_the_cards_have_dashes_for_battles_nobody_recorded(monkeypatch, tracked):
+    """Net, attacks and defenses on the day card; attacks and defenses on the week's."""
+    texts = []
+    real = cards._game_text
+    monkeypatch.setattr(cards, "_game_text", lambda *a, **kw: texts.append(a[3]) or real(*a, **kw))
+    common = dict(player_name="Alice", attacks=[], defenses=[], tracked=tracked)
+    cards.render_legend_day(**common, day="2026-12-20", today=False, trophies=1, cap=8, eod=1, bod=1)
+    assert (texts.count("—"), texts.count("+0"), texts.count("0")) == ((0, 2, 1) if tracked else (3, 0, 0))
+    texts.clear()
+    cards.render_ranked_week(**common, trophies=1, cap=30)
+    assert (texts.count("—"), texts.count("+0")) == ((0, 2) if tracked else (2, 0))
+
+
+def test_the_armies_card_has_a_dash_for_battles_nobody_recorded(monkeypatch):
+    tiles = []
+    real = cards._stat_tile
+    monkeypatch.setattr(cards, "_stat_tile", lambda *a: tiles.append(a[3:6]) or real(*a))
+    cards.render_legend_armies(
+        kind="attack",
+        player_name="Alice",
+        player_tag=TAG,
+        day="2026-12-20",
+        trophies=4910,
+        total=None,
+        count=None,
+        battles=[],
+    )
+    assert tiles == [("TROPHIES", None, "4,910"), ("ATTACKS", None, "—")]

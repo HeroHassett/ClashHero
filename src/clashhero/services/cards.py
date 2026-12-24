@@ -894,8 +894,8 @@ def render_legend_armies(
     player_tag: str,
     day: str | date,
     trophies: int | None,
-    total: int,
-    count: str,
+    total: int | None,
+    count: str | None,
     battles: Sequence[ArmyBattle],
     icons: Mapping[str, bytes] | None = None,
     now: datetime | None = None,
@@ -904,9 +904,10 @@ def render_legend_armies(
 
     ``kind``: "defense" (the attackers' armies) or "attack" (the player's own); ``day``: the
     legend day ("2026-11-07"); ``trophies``: end-of-day trophies; ``total`` and ``count``: the
-    day's trophy total and battle count for that side ("8/8"); ``battles``: chronological, at
-    most the last MAX_CARD_BATTLES are drawn; ``icons``: in-game unit name -> image bytes (units
-    without one get a tile with their initials); ``now``: for "16h 38m ago"."""
+    day's trophy total and battle count for that side ("8/8"), None when nobody recorded the day;
+    ``battles``: chronological, at most the last MAX_CARD_BATTLES are drawn; ``icons``: in-game unit
+    name -> image bytes (units without one get a tile with their initials); ``now``: for "16h 38m
+    ago"."""
     items = list(battles)
     with _RENDER_LOCK:
         image = _render_armies(
@@ -947,8 +948,8 @@ def _render_armies(
     player_tag: str,
     day: str | date,
     trophies: int | None,
-    total: int,
-    count: str,
+    total: int | None,
+    count: str | None,
     battles: list[ArmyBattle],
     icons: Mapping[str, bytes],
     now: datetime,
@@ -1005,8 +1006,8 @@ def _armies_header(
     tag: str,
     day: str | date,
     trophies: int | None,
-    total: int,
-    count: str,
+    total: int | None,
+    count: str | None,
 ) -> None:
     _draw_logo(canvas, draw)
     x = _px(PAD + LOGO_SIZE + 24)
@@ -1029,9 +1030,10 @@ def _armies_header(
 
     value = f"{trophies:,}" if trophies is not None else "\u2014"
     _stat_tile(canvas, draw, stats_left, "TROPHIES", None, value, TEXT, GOLD)
-    color = LOSS_TEXT if total < 0 else GAIN_TEXT if total > 0 else MUTED
+    color = MUTED if not total else LOSS_TEXT if total < 0 else GAIN_TEXT
     label = "DEFENSES" if kind == "defense" else "ATTACKS"
-    _stat_tile(canvas, draw, stats_left + STAT_W + STAT_GAP, label, count, _signed(total), color, None)
+    value = _signed(total) if total is not None else "\u2014"
+    _stat_tile(canvas, draw, stats_left + STAT_W + STAT_GAP, label, count, value, color, None)
 
 
 def _stat_tile(
@@ -1817,8 +1819,11 @@ def _band(canvas: Image.Image, draw: ImageDraw.ImageDraw, y0: float) -> None:
     )
 
 
-def _band_totals(canvas, draw, trophy: _TrophyIcon, y0: float, offense: int, defense: int) -> None:
-    """The banner's lower line: the darker "Attacks" and "Defenses" panels with their totals."""
+def _band_totals(
+    canvas, draw, trophy: _TrophyIcon, y0: float, offense: int | None, defense: int | None
+) -> None:
+    """The banner's lower line: the darker "Attacks" and "Defenses" panels with their totals, a dash
+    when nobody recorded the battles."""
     sy0, sy1 = y0 + SUB_Y[0], y0 + SUB_Y[1]
     for (cx0, cx1), label, value in zip(SUB_COLS, ("Attacks", "Defenses"), (offense, defense), strict=True):
         w, h = _px(cx1 - cx0), _px(sy1 - sy0)
@@ -1828,7 +1833,8 @@ def _band_totals(canvas, draw, trophy: _TrophyIcon, y0: float, offense: int, def
         _game_text(draw, _px(cx0 + 6), cy, label, 17)
         icon_cx = cx1 - 25.5
         trophy.draw(canvas, draw, _px(icon_cx), cy, 27)
-        _game_text(draw, _px(icon_cx - 20), cy, f"{value:+d}", 14.5, anchor="r")
+        text = f"{value:+d}" if value is not None else "\u2014"
+        _game_text(draw, _px(icon_cx - 20), cy, text, 14.5, anchor="r")
 
 
 # -------------------------------------------------------------- Legend I: the list view
@@ -1850,6 +1856,7 @@ def render_legend_day(
     flag: bytes | None = None,
     bod: int | None = None,
     bod_rank: int | None = None,
+    tracked: bool = True,
 ) -> bytes:
     """PNG of a legend day as the game's Legend League battle log (list view).
 
@@ -1861,7 +1868,7 @@ def render_legend_day(
     cup is drawn without it); ``flag``: the player's country flag (image bytes), top left;
     ``bod``: a past day's trophies at the beginning of the day, shown as "BOD" on the right (today
     shows the "Total" there; the date is already in the band), with ``bod_rank``, the global rank
-    at the end of the day before."""
+    at the end of the day before; ``tracked``: False when nobody recorded the day's battles."""
     with _RENDER_LOCK:
         battles = list(attacks), list(defenses)
         image = _render_day(
@@ -1878,6 +1885,7 @@ def render_legend_day(
             flag,
             bod,
             bod_rank,
+            tracked,
         )
     buf = io.BytesIO()
     image.save(buf, "PNG")
@@ -1899,6 +1907,7 @@ def _render_day(
     flag: bytes | None = None,
     bod: int | None = None,
     bod_rank: int | None = None,
+    tracked: bool = True,
 ) -> Image.Image:
     rows = legend_day_rows(len(attacks), len(defenses), cap)
     height = legend_day_height(rows)
@@ -1921,8 +1930,8 @@ def _render_day(
         canvas, draw, trophy, player_name, rank, right, eod, eod_rank, None if today else bod_rank
     )
     _toggle(canvas, draw, DAY_TOGGLE, grid=False)
-    offense = sum(b.trophies for b in attacks)
-    defense = sum(b.trophies for b in defenses)
+    offense = sum(b.trophies for b in attacks) if tracked else None
+    defense = sum(b.trophies for b in defenses) if tracked else None
     title = "Current League Day" if today else f"League Day · {day_short}"
     _day_band(canvas, draw, trophy, title, offense, defense)
 
@@ -1988,12 +1997,15 @@ def _day_player_bar(
     _game_text(draw, x, cy, runs, size, PALE_YELLOW)
 
 
-def _day_band(canvas, draw, trophy: _TrophyIcon, title: str, offense: int, defense: int) -> None:
+def _day_band(
+    canvas, draw, trophy: _TrophyIcon, title: str, offense: int | None, defense: int | None
+) -> None:
     y0 = DAY_BAND[1]
     _band(canvas, draw, y0)
     cy = _px(y0 + 33)
     title_end = _px(DAY_BAND[0] + 9) + _game_text(draw, _px(DAY_BAND[0] + 9), cy, title, 22, PALE_YELLOW)
-    net = str(offense + defense)  # the game shows the day's total without a plus sign
+    # The game shows the day's total without a plus sign.
+    net = str(offense + defense) if offense is not None and defense is not None else "\u2014"
     net_w = _runs_width(_runs(net, _game_fonts(22)))
     icon_cx = max(468.5, (title_end + _px(20) + net_w) / SCALE + 23)
     trophy.draw(canvas, draw, _px(icon_cx), cy + _px(1), 37)
@@ -2068,16 +2080,17 @@ def render_ranked_week(
     trophy_icon: bytes | None = None,
     rank: int | None = None,
     flag: bytes | None = None,
+    tracked: bool = True,
 ) -> bytes:
     """PNG of a weekly ranked tournament as the game's battle log grid view.
 
     ``trophies``: the player's tournament trophies (the "Total"); ``cap``: the weekly attack cap
     (None when unknown); ``attacks``/``defenses``: the week's battles, chronological;
     ``trophy_icon``: image bytes for the trophy; ``rank``: when known; ``flag``: the player's
-    country flag (image bytes), top left."""
+    country flag (image bytes), top left; ``tracked``: False when nobody recorded the week."""
     with _RENDER_LOCK:
         battles = list(attacks), list(defenses)
-        image = _render_week(player_name, trophies, cap, *battles, trophy_icon, rank, flag)
+        image = _render_week(player_name, trophies, cap, *battles, trophy_icon, rank, flag, tracked)
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return buf.getvalue()
@@ -2092,6 +2105,7 @@ def _render_week(
     trophy_icon: bytes | None,
     rank: int | None,
     flag: bytes | None = None,
+    tracked: bool = True,
 ) -> Image.Image:
     rows = ranked_week_rows(len(attacks), len(defenses), cap)
     height = ranked_week_height(rows)
@@ -2101,7 +2115,8 @@ def _render_week(
     _window(canvas, draw, height)
     if flag:
         _draw_flag(canvas, draw, flag)
-    offense, defense = sum(b.trophies for b in attacks), sum(b.trophies for b in defenses)
+    offense = sum(b.trophies for b in attacks) if tracked else None
+    defense = sum(b.trophies for b in defenses) if tracked else None
     _week_band(canvas, draw, trophy, player_name, rank, trophies, offense, defense)
     slots = rows * GRID_PER_SIDE
     for side, (kind, battles) in enumerate((("attack", attacks), ("defense", defenses))):
@@ -2120,8 +2135,8 @@ def _week_band(
     name: str,
     rank: int | None,
     total: int | None,
-    offense: int,
-    defense: int,
+    offense: int | None,
+    defense: int | None,
 ) -> None:
     """The grid view's banner: ``#rank`` and the name on the left, ``Total: 975`` and a big trophy
     in the middle, the view toggle (grid highlighted) on the right, then the attack and defense
