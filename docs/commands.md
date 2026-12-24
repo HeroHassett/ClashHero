@@ -111,6 +111,18 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | `/track list` | List your alerts (managers also see this server's) |
 | `/track remove player` | Stop alerts for a player |
 
+## Push events
+
+| Command | What it does |
+| --- | --- |
+| `/pushevent add players [event]` | Add players to a push event |
+| `/pushevent create channel leaders_channel [clan] [season] [cwl_check]` | Set up prizes for a season's best finishes in the clan |
+| `/pushevent decide player decision [reason] [event]` | Count or skip a player, whatever the rules say |
+| `/pushevent delete [event]` | Delete a push event and its standings post |
+| `/pushevent edit [channel] [leaders_channel] [cwl_check] [event]` | Change a push event's prizes, days, note or channels |
+| `/pushevent remove player [event]` | Take a player out of a push event |
+| `/pushevent results [event]` | Who won what, who didn't qualify and why (only you see it) |
+
 ## War
 
 | Command | What it does |

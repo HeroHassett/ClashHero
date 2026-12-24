@@ -1,6 +1,12 @@
+import logging
+import sqlite3
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as NS
+from urllib.parse import unquote
 
-from test_collector import FakeHttp, setup  # noqa: F401
+import coc as coc_lib
+import pytest
+from test_collector import FakeHttp, clock, restarted, setup  # noqa: F401
 
 from clashhero.repos import ranks
 
@@ -93,7 +99,7 @@ async def test_collector_fetches_each_finished_season_once(setup):  # noqa: F811
     calls = []
 
     class Http(FakeHttp):
-        async def request(self, route):
+        async def request(self, route, **kw):
             calls.append(route.url)
             if route.url.endswith("/seasons"):
                 return {"items": [{"id": "2025-05"}, {"id": "v2-2026-10-26T05:00:00Z"}]}
@@ -108,6 +114,276 @@ async def test_collector_fetches_each_finished_season_once(setup):  # noqa: F811
     calls.clear()
     await col._poll_season_finishes()
     assert len(calls) == 1  # already stored: only the season list is read
+
+
+# The game's ids name a season by the start of its last week. NEW is the Nov 2 - Nov 30 season.
+OLDER, LAST, NEW = (f"v2-2026-{day}T05:00:00Z" for day in ("09-28", "10-26", "11-23"))
+OVER = datetime(2026, 11, 30, 5, tzinfo=UTC)
+PAGE = 4
+
+
+def board(names):
+    """A final ranking: these players (a letter each), first to last."""
+    return items(*((f"#{name}", place) for place, name in enumerate(names, 1)))
+
+
+class Game(FakeHttp):
+    """The game's list of seasons and their final rankings, ``PAGE`` players a page, and a collector
+    (``col``) that looks at them. Like coc.py's client, it answers what it was asked before from its
+    cache, unless it's told not to."""
+
+    def __init__(self, bot, col, clock):  # noqa: F811
+        super().__init__()
+        self.bot, self.db, self.col, self.clock = bot, bot.db, col, clock
+        self.rankings = {}  # season id -> its players, as the game lists them now
+        self.lost_page = None  # where a page starts that can't be read
+        self.asked = []  # the requests that reached the game: "" for the list of seasons
+        self.cache = {}
+
+    async def request(self, route, *, lookup_cache=True):
+        path = unquote(route.url.partition("/seasons")[2])
+        if lookup_cache and path in self.cache:
+            return self.cache[path]
+        self.asked.append(path)
+        if not path:
+            answer = {"items": [{"id": "2025-05"}, *({"id": season} for season in self.rankings)]}
+        else:
+            season, _, query = path[1:].partition("?")
+            start = int(query.partition("after=")[2] or 0)
+            if start == self.lost_page:
+                raise coc_lib.GatewayError(NS(status=504, reason="Gateway Timeout"), {})
+            players, end = self.rankings[season], start + PAGE
+            cursors = {"after": str(end)} if end < len(players) else {}
+            answer = {"items": players[start:end], "paging": {"cursors": cursors}}
+        self.cache[path] = answer
+        return answer
+
+    async def look(self, ranking):
+        """The collector's next look, half an hour later, when the game lists ``ranking`` (names, or
+        the players as it lists them) for NEW. Returns who NEW's stored ranking has, first to last."""
+        self.rankings[NEW] = board(ranking) if isinstance(ranking, str) else ranking
+        self.asked.clear()
+        self.clock.now += timedelta(minutes=30)
+        await self.col._poll_season_finishes()
+        rows = await self.db.fetchall(
+            "SELECT player_tag FROM season_finishes WHERE season_id = ? ORDER BY rank", (NEW,)
+        )
+        return "".join(r["player_tag"][1:] for r in rows)
+
+
+@pytest.fixture
+def game(setup, clock):  # noqa: F811
+    bot, coc_client, col = setup
+    clock.now = OVER  # the season has just ended
+    coc_client.http = Game(bot, col, clock)
+    return coc_client.http
+
+
+async def test_final_rankings_are_looked_at_every_half_hour(game):
+    loop = game.col.season_finish_loop
+    assert timedelta(hours=loop.hours, minutes=loop.minutes, seconds=loop.seconds) == timedelta(minutes=30)
+
+
+async def test_a_season_still_running_is_never_read(game):
+    """The game may list a season early: only once it's over can its ranking be final."""
+    game.clock.now = OVER - timedelta(minutes=61)
+    for _ in range(2):  # at 04:29 and 04:59
+        assert await game.look("ABCDE") == ""
+        assert game.asked == [""]  # just the list of seasons
+    assert await game.look("ABCDE") == ""  # 05:29, the first look at it
+    assert await game.look("ABCDE") == "ABCDE"
+
+
+async def test_a_new_ranking_is_stored_when_two_looks_in_a_row_agree(game):
+    """In the hours after a season the game may still be building or correcting its ranking."""
+    assert await game.look("ABCDE") == ""
+    assert await game.look("BACDE") == ""
+    assert await game.look("ABCDE") == ""  # as the first look, but not as the one before
+    assert await game.look("ABCDE") == "ABCDE"
+
+
+async def test_a_ranking_with_other_trophies_is_another_ranking(game):
+    first = board("ABCDE")
+    final = [{**player, "trophies": player["trophies"] - 9} for player in first]
+    assert await game.look(first) == ""
+    assert await game.look(final) == ""
+    assert await game.look(final) == "ABCDE"
+    assert await game.db.fetchval("SELECT MAX(trophies) FROM season_finishes") == final[0]["trophies"]
+
+
+@pytest.mark.parametrize(
+    ("ranking", "why"),
+    [
+        (board("ABCD") + board("ABCDEFGHIJ")[5:], "rank 6 where 5 should be"),
+        (board("ABCDEFGHIJ")[4:], "rank 5 where 1 should be"),  # the first page is missing
+        (board("ABCDEFGHI") + board("ABCDEFGHJ")[8:], "rank 9 where 10 should be"),
+        (board("ABCDEFGHIA"), "a player twice"),
+        (board("ABCDEFG"), "7 players, the last season had 10"),
+        ([], "0 players, the last season had 10"),
+    ],
+)
+async def test_an_incomplete_ranking_isnt_stored_while_its_new(game, caplog, ranking, why):
+    """However often it looks the same. What's wrong with it goes to the log."""
+    await ranks.store_season_finishes(game.db, LAST, board("JIHGFEDCBA"))
+    for _ in range(3):
+        assert await game.look(ranking) == ""
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 3 and all(NEW in text and why in text for text in warnings)
+    assert await game.look("ABCDEFGHIJ") == ""
+    assert await game.look("ABCDEFGHIJ") == "ABCDEFGHIJ"
+
+
+async def test_the_last_seasons_ranking_under_the_new_id_isnt_stored(game, caplog):
+    """However complete it looks, and however long the game keeps serving it."""
+    await ranks.store_season_finishes(game.db, LAST, board("JIHGFEDCBA"))
+    for days in (0, 0, 3, 0, 6, 0):
+        game.clock.now += timedelta(days=days)
+        assert await game.look("JIHGFEDCBA") == ""
+    assert "it's still the last season's" in caplog.text
+    assert await game.look("ABCDEFGHIJ") == "ABCDEFGHIJ"  # after a week, the first look is enough
+
+
+async def test_an_incomplete_ranking_between_two_looks_breaks_the_row(game):
+    hole = board("ABC") + board("ABCDE")[4:]
+    for ranking in ("ABCDE", hole, "ABCDE"):
+        assert await game.look(ranking) == ""
+    assert await game.look("ABCDE") == "ABCDE"
+
+
+async def test_a_new_ranking_needs_80_percent_of_the_last_seasons_players(game):
+    """Compared with the newest other season stored: not an older one, nor this one itself."""
+    await ranks.store_season_finishes(game.db, OLDER, board("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    await ranks.store_season_finishes(game.db, LAST, board("ABCDEFGHIJ"))
+    assert await game.look("ABCDEFGHIJKLMNO") == ""
+    assert await game.look("ABCDEFGHIJKLMNO") == "ABCDEFGHIJKLMNO"
+    assert await game.look("ABCDEFGH") == "ABCDEFGHIJKLMNO"
+    assert await game.look("ABCDEFGH") == "ABCDEFGH"  # the game's correction: 8 of LAST's 10
+
+
+async def test_a_short_ranking_is_fine_with_no_other_season_to_compare_with(game):
+    assert await game.look("A") == ""
+    assert await game.look("A") == "A"
+
+
+async def test_a_corrected_ranking_replaces_the_stored_one(game):
+    """Seen twice in a row, like the first; seen once, it changes nothing."""
+    for ranking, stored in (
+        ("ABCDE", ""),
+        ("ABCDE", "ABCDE"),
+        ("BACDE", "ABCDE"),
+        ("ABCDE", "ABCDE"),
+        ("BACDE", "ABCDE"),
+        ("BACDE", "BACDE"),
+        ("BACDEF", "BACDE"),
+        ("BACDEF", "BACDEF"),
+    ):
+        assert await game.look(ranking) == stored
+
+
+async def test_a_ranking_already_stored_isnt_written_again(game):
+    for _ in range(2):
+        await game.look("ABCDE")
+    await game.db.execute("DELETE FROM season_finishes WHERE player_tag = '#A'")  # shows a rewrite
+    for _ in range(3):
+        assert await game.look("ABCDE") == "BCDE"
+
+
+async def test_a_ranking_that_couldnt_be_stored_is_stored_at_the_next_look(game, monkeypatch):
+    async def disk_full(sql, rows):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    assert await game.look("ABCDE") == ""
+    with monkeypatch.context() as patch:
+        patch.setattr(game.db, "executemany", disk_full)
+        assert await game.look("ABCDE") == ""
+    assert await game.look("ABCDE") == "ABCDE"
+
+
+async def test_players_listed_without_a_place_or_a_tag_are_left_out(game):
+    """They don't keep the others' ranking from being stored."""
+    ranking = [*board("ABCDE"), {"tag": "#F", "trophies": 5000}, {"rank": 6, "trophies": 5000}]
+    assert await game.look(ranking) == ""
+    assert await game.look(ranking) == "ABCDE"
+
+
+async def test_a_season_long_over_is_stored_at_the_first_look_and_never_read_again(game):
+    """The game doesn't change it any more: it's stored as it is, even short or with a hole. After
+    that a look costs one request."""
+    await ranks.store_season_finishes(game.db, LAST, board("ABCDEFGHIJ"))
+    game.clock.now = OVER + timedelta(days=7) - timedelta(minutes=30)
+    assert await game.look(board("AB") + board("ABCD")[3:]) == "ABD"
+    for _ in range(3):
+        assert await game.look("ABCDEFGHIJ") == "ABD"
+        assert game.asked == [""]
+
+
+async def test_a_broken_ranking_isnt_stored_for_a_week(game):
+    """Prizes are paid from it, and the game's are always whole: places 1 to N, each player once."""
+    twice, hole = board("ABCDEFGHIA"), board("ABC") + board("ABCDE")[4:]
+    for age in (timedelta(days=2), timedelta(days=7) - timedelta(minutes=121)):
+        game.clock.now = OVER + age
+        for ranking in (twice, twice, hole, hole):
+            assert await game.look(ranking) == ""
+
+
+async def test_a_much_shorter_ranking_is_the_seasons_after_two_days(game):
+    """The game isn't still building it by then: there were just fewer players than last season."""
+    await ranks.store_season_finishes(game.db, LAST, board("ABCDEFGHIJ"))
+    game.clock.now = OVER + timedelta(days=2) - timedelta(minutes=61)
+    assert await game.look("ABCDE") == ""
+    assert await game.look("ABCDE") == ""
+    assert await game.look("ABCDE") == "ABCDE"
+
+
+async def test_a_player_listed_twice_keeps_the_better_place(game):
+    game.clock.now = OVER + timedelta(days=7)
+    assert await game.look(board("ABCAD")) == "ABCD"
+
+
+async def test_a_new_ranking_is_read_for_two_days(game):
+    for _ in range(2):
+        await game.look("ABCDE")
+    game.clock.now = OVER + timedelta(days=2) - timedelta(minutes=61)
+    await game.look("BACDE")
+    assert await game.look("BACDE") == "BACDE"  # corrected in the last hour
+    for _ in range(2):
+        assert await game.look("ABCDE") == "BACDE"
+        assert game.asked == [""]
+
+
+async def test_a_look_with_a_failed_page_doesnt_count(game):
+    """What it did read is never stored, and it doesn't come between two looks that agree."""
+    assert await game.look("ABCDEFGHIJ") == ""
+    game.lost_page = PAGE
+    for _ in range(3):
+        assert await game.look("ABCDEFGHIJ") == ""
+    game.lost_page = None
+    assert await game.look("ABCDEFGHIJ") == "ABCDEFGHIJ"
+
+
+async def test_every_look_asks_the_game_itself(game):
+    """coc.py's client keeps answers: the same answer twice isn't two looks that agree."""
+    season = f"/{NEW}?limit=1000"
+    for _ in range(3):
+        await game.look("ABCDE")
+        assert game.asked == ["", season, f"{season}&after=4"]
+
+
+async def test_a_restart_starts_over_with_the_looks(game):
+    await game.look("ABCDE")
+    game.col = await restarted(game.bot)
+    assert await game.look("ABCDE") == ""  # the look before the restart is forgotten
+    assert await game.look("ABCDE") == "ABCDE"
+    game.col = await restarted(game.bot)
+    for ranking, stored in (("ABCDE", "ABCDE"), ("ABCDE", "ABCDE"), ("BACDE", "ABCDE"), ("BACDE", "BACDE")):
+        assert await game.look(ranking) == stored
+
+
+async def test_a_season_it_cant_read_doesnt_stop_the_others(game):
+    game.rankings = {"v2-soon": board("ABC")}  # sorts before NEW and says nothing of when it ends
+    await game.look("ABCDE")
+    assert await game.look("ABCDE") == "ABCDE"
+    assert await ranks.stored_seasons(game.db) == {NEW}
 
 
 def test_competition_ranks():

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
@@ -13,6 +14,7 @@ from clashhero.repos import cwl_bases
 from clashhero.repos.war import record_season_league, season_league
 from clashhero.services.collector import Collector
 from clashhero.services.pace import CycleStats
+from clashhero.services.snapshots import ClanSnap
 from clashhero.utils.seasons import cwl_season_id
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
@@ -119,6 +121,23 @@ async def setup(db):
     bot = FakeBot(db, coc)
     await db.add_guild_clan(1, "#C")
     return bot, coc, Collector(bot)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The collector's clock, moved by hand (``clock.now``)."""
+    hand = NS(now=NOW)
+    monkeypatch.setattr("clashhero.services.collector._utcnow", lambda: hand.now)
+    return hand
+
+
+async def restarted(bot):
+    """The collector of the bot's next run on the same database (its loops don't run)."""
+    col = Collector(bot)
+    for loop in col._loops:
+        loop.start = lambda *a, **k: None
+    await col.start()
+    return col
 
 
 async def test_clan_poll_baseline_then_events(setup):
@@ -996,3 +1015,218 @@ async def test_cwl_positions_are_stored_one_to_n(setup):
     ]
     a = await bot.db.fetchone("SELECT attacker_pos, defender_pos FROM war_attacks")
     assert (a["attacker_pos"], a["defender_pos"]) == (2, 2)
+
+
+# ------------------------------------------------------------------ when clans are read
+
+RESET = datetime(2026, 11, 8, 5, tzinfo=UTC)
+ALICE, BOB, DAN = m("#A", "Alice"), m("#B", "Bob"), m("#D", "Dan")
+
+
+async def moves(db):
+    """Every join and leave stored: (player, kind, when it was noticed, the clan's read before that)."""
+    rows = await db.fetchall("SELECT * FROM clan_membership_events ORDER BY id")
+    return [
+        (
+            r["player_tag"],
+            r["kind"],
+            datetime.fromisoformat(r["occurred_at"]),
+            datetime.fromisoformat(r["last_read"]) if r["last_read"] else None,
+        )
+        for r in rows
+    ]
+
+
+async def test_moves_keep_when_the_clan_was_read_before(setup):
+    """A long hole between two reads hides when a player came or went: each join and leave keeps
+    the time of the read before the one that noticed it, whether or not that one saw a change."""
+    bot, coc, col = setup
+    at = [NOW + timedelta(minutes=i) for i in range(4)]
+    await clan_with(col, coc, [ALICE, BOB], at[0])
+    assert await moves(bot.db) == []  # the first read: nothing to compare with
+    await clan_with(col, coc, [ALICE, BOB], at[1])
+    await clan_with(col, coc, [BOB, DAN], at[2])
+    await clan_with(col, coc, [DAN], at[3])
+    assert await moves(bot.db) == [
+        ("#D", "join", at[2], at[1]),
+        ("#A", "leave", at[2], at[1]),
+        ("#B", "leave", at[3], at[2]),
+    ]
+
+
+async def test_a_clan_answer_without_its_members_is_no_read(setup, caplog):
+    """A clan always has somebody: taken at its word, that answer has everyone leaving at once."""
+    bot, coc, col = setup
+    at = [NOW + timedelta(minutes=i) for i in range(4)]
+    await clan_with(col, coc, [ALICE, BOB], at[0])
+    await clan_with(col, coc, [], at[1])
+    assert await moves(bot.db) == [] and bot.events == []
+    assert "without its members" in caplog.text
+    await clan_with(col, coc, [BOB], at[2])
+    assert await moves(bot.db) == [("#A", "leave", at[2], at[0])]
+    await clan_with(col, coc, [], at[3])  # the last one can leave, though
+    assert (await moves(bot.db))[1:] == [("#B", "leave", at[3], at[2])]
+
+
+async def test_a_move_with_no_known_read_before_it_says_so(setup):
+    bot, coc, col = setup
+    col._clans["#C"] = ClanSnap.from_coc(clan_obj([ALICE, BOB]))  # nothing tells when this was read
+    await clan_with(col, coc, [BOB, DAN])
+    assert await moves(bot.db) == [("#D", "join", NOW, None), ("#A", "leave", NOW, None)]
+
+
+async def test_the_read_before_is_known_after_a_restart(setup):
+    """The bot being off is the longest hole there is: Bob left somewhere in those eight hours."""
+    bot, coc, col = setup
+    last = NOW - timedelta(hours=8)
+    await clan_with(col, coc, [ALICE, BOB], last - timedelta(hours=1))
+    await clan_with(col, coc, [ALICE, BOB], last)  # nothing new: only the read's time is stored
+    col = await restarted(bot)
+    await clan_with(col, coc, [ALICE, DAN], NOW)
+    assert await moves(bot.db) == [("#D", "join", NOW, last), ("#B", "leave", NOW, last)]
+
+
+def slow_clan(coc, clock, members, seconds):
+    """The API answers clan reads with ``members``, this many seconds after it was asked."""
+
+    async def get_clan(tag):
+        clock.now += timedelta(seconds=seconds)
+        return clan_obj(members)
+
+    coc.get_clan = get_clan
+
+
+async def read_dates(db):
+    """What the last clan read is dated: (its joins and leaves, the snapshot, the clan's row)."""
+    noticed = {at for _, _, at, _ in await moves(db)}
+    stored = (
+        (await db.load_snapshot_times("clan:"))["clan:#C"],
+        (await db.get_clan_row("#C"))["updated_at"],
+    )
+    return noticed, *(datetime.fromisoformat(t) for t in stored)
+
+
+async def test_a_clan_read_answered_after_the_reset_is_dated_after_it(setup, clock):
+    """Alice left at 05:00:05, when the season was over. The cycle that noticed it began at
+    04:59:58: dated then, she'd be out at the season's last reset and lose her prize."""
+    bot, coc, col = setup
+    clock.now = before = RESET - timedelta(seconds=62)
+    slow_clan(coc, clock, [ALICE, BOB], 1)
+    await col._poll_clans()
+    clock.now = RESET - timedelta(seconds=2)
+    slow_clan(coc, clock, [BOB, DAN], 12)
+    await col._poll_clans()
+    answered = RESET + timedelta(seconds=10)
+    assert await read_dates(bot.db) == ({answered}, answered, answered)
+    assert await moves(bot.db) == [("#D", "join", answered, before), ("#A", "leave", answered, before)]
+    assert col.last_success["clans"] == RESET - timedelta(seconds=2)  # the cycle keeps its start
+    clock.now = RESET + timedelta(seconds=58)
+    slow_clan(coc, clock, [DAN], 1)
+    await col._poll_clans()
+    assert (await moves(bot.db))[-1] == ("#B", "leave", RESET + timedelta(seconds=58), answered)
+
+
+async def test_a_clan_read_answered_before_the_reset_keeps_its_cycles_time(setup, clock):
+    bot, coc, col = setup
+    clock.now = RESET - timedelta(seconds=120)
+    slow_clan(coc, clock, [ALICE, BOB], 1)
+    await col._poll_clans()
+    clock.now = began = RESET - timedelta(seconds=60)
+    slow_clan(coc, clock, [BOB], 59)
+    await col._poll_clans()
+    assert await read_dates(bot.db) == ({began}, began, began)
+
+
+async def test_a_clan_read_on_demand_is_dated_after_the_reset_too(setup, clock):
+    """/setup clan reads the clan at once, outside the cycles."""
+    bot, coc, col = setup
+    await clan_with(col, coc, [ALICE, BOB], RESET - timedelta(minutes=1))
+    clock.now = RESET - timedelta(seconds=1)
+    slow_clan(coc, clock, [BOB], 3)
+    await col.refresh_clan_now("#C")
+    answered = RESET + timedelta(seconds=2)
+    assert await read_dates(bot.db) == ({answered}, answered, answered)
+
+
+async def test_an_answer_overtaken_by_another_read_is_dropped(setup, clock):
+    """/setup clan reads the clan while the cycle's own read, answered with the list from before Alice
+    left, is still under way. Stored under the time its cycle began, that older list would have her join
+    before she left, and so be out at every reset of the season."""
+    bot, coc, col = setup
+    before, meanwhile = NOW - timedelta(minutes=1), NOW + timedelta(seconds=20)
+    await clan_with(col, coc, [ALICE, BOB], before)
+
+    async def slow_answer(tag):
+        clock.now = meanwhile
+        slow_clan(coc, clock, [BOB], 0)
+        await col.refresh_clan_now(tag)
+        clock.now += timedelta(seconds=20)
+        return clan_obj([ALICE, BOB])
+
+    coc.get_clan = slow_answer
+    clock.now = NOW
+    await col._poll_clans()
+    assert await read_dates(bot.db) == ({meanwhile}, meanwhile, meanwhile)
+    clock.now = NOW + timedelta(minutes=1)
+    await col._poll_clans()
+    assert await moves(bot.db) == [("#A", "leave", meanwhile, before)]
+
+
+async def test_two_reads_of_a_clan_at_once_notice_a_move_once(setup, clock):
+    bot, coc, col = setup
+    await clan_with(col, coc, [ALICE, BOB], NOW - timedelta(minutes=1))
+    asked, both = [], asyncio.Event()
+
+    async def get_clan(tag):
+        asked.append(tag)
+        if len(asked) == 2:
+            both.set()
+        await both.wait()
+        return clan_obj([BOB])
+
+    coc.get_clan = get_clan
+    await asyncio.wait_for(asyncio.gather(col._poll_clans(), col.refresh_clan_now("#C")), 5)
+    assert await moves(bot.db) == [("#A", "leave", NOW, NOW - timedelta(minutes=1))]
+    assert [name for name, _ in bot.events] == ["clash_member_leave"]
+
+
+async def test_a_read_that_couldnt_be_stored_is_made_good_by_the_next(setup, monkeypatch):
+    """The disk was full, say. If her leave were lost, Alice coming back later would look like her
+    first day in the clan. Nothing is posted before it's stored, so nothing is posted twice."""
+    bot, coc, col = setup
+    at = [NOW + timedelta(minutes=i) for i in range(3)]
+    await clan_with(col, coc, [ALICE, BOB], at[0])
+
+    async def disk_full():
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bot.db.conn, "commit", disk_full)
+        with pytest.raises(sqlite3.OperationalError):
+            await clan_with(col, coc, [BOB, DAN], at[1])
+    await clan_with(col, coc, [BOB, DAN], at[2])
+    assert await moves(bot.db) == [("#D", "join", at[2], at[0]), ("#A", "leave", at[2], at[0])]
+    assert [name for name, _ in bot.events] == ["clash_member_join", "clash_member_leave"]
+
+
+async def test_a_read_time_in_the_future_doesnt_stop_the_reads(setup, clock):
+    """The computer's clock was a day ahead when the clan was last read, and has been set right."""
+    bot, coc, col = setup
+    await clan_with(col, coc, [ALICE, BOB], NOW + timedelta(days=1))
+    coc.clan = clan_obj([BOB])
+    await col._poll_clans()
+    assert [(tag, kind, at) for tag, kind, at, _ in await moves(bot.db)] == [("#A", "leave", NOW)]
+
+
+async def test_a_trophy_rise_counts_after_a_restart_unless_the_reset_came_between(setup):
+    """The first read after a restart knows when the last one was: within a legend day only an
+    attack raises trophies, across the 05:00 UTC reset the reset may have."""
+    bot, coc, col = setup
+    await clan_with(col, coc, [ALICE, BOB], RESET - timedelta(minutes=20))
+    col = await restarted(bot)
+    up = m("#A", "Alice", trophies=5030)
+    await clan_with(col, coc, [up, BOB], RESET - timedelta(minutes=10))
+    assert col._active == {"#A"}
+    col = await restarted(bot)
+    await clan_with(col, coc, [up, m("#B", "Bob", trophies=5030)], RESET + timedelta(minutes=1))
+    assert col._active == set()

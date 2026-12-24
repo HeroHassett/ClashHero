@@ -18,4 +18,7 @@ COLUMNS = [
     ("players", "hero_pct", "REAL"),  # hero levels / their max at this Town Hall (0..1)
     ("players", "rushed_pct", "REAL"),  # levels missing below the previous Town Hall's max (0..1)
     ("players", "cwl_stars_total", "INTEGER"),  # "War League Legend" achievement value
+    # The clan's read before the one that noticed a join or leave: a long hole between the two hides
+    # when it happened (NULL: not recorded, or the clan's first read).
+    ("clan_membership_events", "last_read", "TEXT"),
 ]

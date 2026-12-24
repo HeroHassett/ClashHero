@@ -22,6 +22,7 @@ SECTION_TITLES = {
     "Todo": "To-do and activity",
     "Autoboards": "Scheduled boards",
     "Legends": "Legends and ranked",
+    "PushEvents": "Push events",
     "War": "War",
     "CWL": "Clan War League",
     "Capital": "Clan Capital",

@@ -202,18 +202,20 @@ async def stored_seasons(db: Database) -> set[str]:
 
 
 async def store_season_finishes(db: Database, season_id: str, items: Iterable[Mapping[str, Any]]) -> int:
-    """Store a finished season's whole final ranking (all pages). Returns the number of players."""
-    rows = [
-        (season_id, i["tag"], int(i["rank"]), int(i.get("trophies") or 0))
-        for i in items
-        if i.get("tag") and isinstance(i.get("rank"), int)
-    ]
+    """Store a finished season's whole final ranking (all pages); a player listed twice keeps the
+    better place. Returns the number of players."""
+    ranked = [i for i in items if i.get("tag") and isinstance(i.get("rank"), int)]
+    rows = {
+        i["tag"]: (season_id, i["tag"], i["rank"], int(i.get("trophies") or 0))
+        for i in sorted(ranked, key=lambda i: -i["rank"])
+    }
     if not rows:
         return 0
     async with db.batch():
         await db.execute("DELETE FROM season_finishes WHERE season_id = ?", (season_id,))
         await db.executemany(
-            "INSERT INTO season_finishes (season_id, player_tag, rank, trophies) VALUES (?, ?, ?, ?)", rows
+            "INSERT INTO season_finishes (season_id, player_tag, rank, trophies) VALUES (?, ?, ?, ?)",
+            rows.values(),
         )
     return len(rows)
 

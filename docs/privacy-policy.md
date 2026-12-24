@@ -4,7 +4,7 @@ title: ClashHero Privacy Policy
 
 # ClashHero Privacy Policy
 
-**Effective date:** December 1, 2026
+**Effective date:** December 24, 2026
 
 ClashHero ("the bot", "we", "us") is a Discord bot that helps people run Clash of Clans clans. It is
 operated by the ClashHero Team (Alex Hassett). This policy explains what data the bot collects, why, how long it is
@@ -29,7 +29,7 @@ kept, and how you can see or delete it. Questions or requests: **[clashherobot@g
 | Discord user ID | To remember which Clash of Clans accounts you linked, your alerts, roster signups and target calls |
 | Server (guild), channel and role IDs | To store each server's settings: tracked clans, log channels, reminders, autoroles and similar |
 | Server member list and members' roles | Only for servers that turn on autoroles or nickname management, to give and remove roles and set nicknames. This is read when needed and not stored, apart from roles waiting to be removed |
-| What you type into commands | To carry out the command, e.g. player tags, roster names, base names and links, reminder text, target-call notes and flag reasons |
+| What you type into commands | To carry out the command, e.g. player tags, roster names, base names and links, reminder text, target-call notes, flag reasons, and push event prizes, notes and reasons |
 | Images you attach to `/bases add` or upload in the base library panel's form | We store the image file itself (and its file name), not only the Discord link, so the bot can show it on the base card and attach it again when the base is posted or sent |
 
 We do **not** collect message content, voice data, or your email address, and we do not store
@@ -71,6 +71,24 @@ For servers that turn on CWL base layouts for a clan, the bot stores:
 Players are identified by their Clash of Clans tags, not by Discord account. The bot may send a base to
 a linked player in a Discord DM.
 
+### Push events
+
+For servers that set up a push event (prizes for a clan's best season finishes), the bot stores:
+
+| Data | Why |
+| --- | --- |
+| The event's clan, season, prizes, rules, note and channels, and the messages it posted | To run the event the way the server's managers set it up, and to keep its posts up to date |
+| The tags and names of the players in it | To show their standings and work out who won what |
+| The managers' decision to count or skip a player, and the reason if they gave one | To follow it. The standings everyone can see say that leaders counted or skipped a player, but not who decided or why |
+| The winners as last posted and as last sent to the managers, with their places, prizes, ranks and trophies | To tell the managers what has changed since |
+| The Discord user ID of whoever set up or last changed the event, added a player or decided about one, with the time | To show in the managers' results who decided |
+
+Apart from those winners, places, days in the clan and missed CWL attacks are worked out from the game
+data above and not stored. The managers see the results privately and in the channel they chose for them, where everyone
+who can read that channel sees them too. The results also show who decided about a player and why,
+which Discord account a winner has linked, and missed CWL attacks on the other accounts linked to it.
+ClashHero never pays anyone and doesn't ask for payment details.
+
 ### Account verification
 
 When you use `/verify`, you give the bot a one-time API token from the game's settings. The bot
@@ -79,15 +97,16 @@ sends it to Supercell to confirm you own the account, and then discards it. It i
 ## 2. How we use data
 
 Only to provide ClashHero's features: tracking and statistics, logs and live messages, reminders and
-alerts, rosters, base tracking, autoroles and nicknames, account linking, and keeping the bot secure
-and working. We may look at aggregated, non-identifying usage information (such as the number of
-servers) to keep the bot running well.
+alerts, rosters, base tracking, push events, autoroles and nicknames, account linking, and keeping the
+bot secure and working. We may look at aggregated, non-identifying usage information (such as the
+number of servers) to keep the bot running well.
 
 ## 3. Who can see it
 
 - **Members of the servers you use the bot in.** Information the bot posts in a server can be seen
-  by that server's members, e.g. stats, logs, rosters and your linked accounts on a profile. Server
-  managers can see and manage server data such as flags, rosters and reminders.
+  by that server's members, e.g. stats, logs, rosters, push event standings and your linked accounts
+  on a profile. Server managers can see and manage server data such as flags, rosters, reminders and
+  push event results.
 - **Service providers** that host and run the bot, only as needed to operate it.
 - **Supercell** receives the requests the bot makes to the Clash of Clans API, such as player tags,
   and verification tokens you provide.
@@ -108,6 +127,7 @@ We never sell, rent or trade data.
 | CWL base layout settings for a clan | Until the bot is removed from the server (turning the feature off keeps them, so it can be turned back on as it was) |
 | CWL base layouts handed out each round, and base usage history | About 13 months, or until the bot is removed from the server |
 | Base images | Until the base is deleted or the bot is removed from the server |
+| Push events, with their players, decisions and posted winners | About 13 months, or until the server's managers delete them or the bot is removed from the server |
 | Activity estimates (last seen, hourly activity) | 90 days |
 | War, raid, legend, Clan Games, season, CWL star and membership history | About 13 months |
 | Cached data on players who are not linked and no longer tracked | 180 days after they were last seen |
@@ -123,9 +143,10 @@ either way; `/track remove` stops them.
 - **See your data:** `/privacy mydata`.
 - **Delete your data:** `/privacy delete` removes everything linked to your Discord account in every
   server. Server settings you created (such as reminders) belong to that server, so they are kept
-  but no longer attributed to you (this includes the "last changed by" on CWL base layout settings).
-  CWL base layouts handed out to players are tied to Clash of Clans tags rather than your Discord
-  account, so they are not removed this way; they expire as described above.
+  but no longer attributed to you (this includes the "last changed by" on CWL base layout settings,
+  and who set up a push event or decided about a player in it). CWL base layouts handed out to players
+  and the players in push events are tied to Clash of Clans tags rather than your Discord account, so
+  they are not removed this way; they expire as described above.
 - **Remove specific things:** `/link delete` unlinks an account; `/track remove` stops alerts;
   roster sign-ups can be withdrawn with the Opt-out button.
 - **Other requests**, such as correcting data or removing game history about a player tag you own:

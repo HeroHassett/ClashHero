@@ -1,0 +1,360 @@
+"""The rules of a push event: who counts, who finished where and who wins what.
+
+A push event gives prizes for the clan's best Legend I finishes of a season, by place in the clan
+and by global rank. Everything here is pure (no database, no Discord): ``repos/push_events.py``
+collects the facts, these functions decide, and ``cogs/_push_embeds.py`` shows the outcome.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from itertools import chain, pairwise
+from typing import Literal
+
+from clashhero.utils.seasons import Window
+
+DAY = timedelta(days=1)
+# Clans are read every minute or two, so a join seen this soon after a reset may have been before it.
+GRACE = timedelta(minutes=3)
+# A longer hole between two reads of the clan hides who came and went in it.
+LONG_GAP = timedelta(minutes=3)
+# How long after its season an event is still looked after. Its last CWL can start a month later and is
+# checked up to 42 days after the season: the leaders have a week from then to act on it.
+OPEN_AFTER = timedelta(days=50)
+
+COUNT, SKIP = "count", "skip"  # a leaders' decision about a player
+COUNTS, ASK, OUT = "counts", "ask", "out"  # what a player's status comes to
+
+
+@dataclass(frozen=True)
+class Part:
+    """One part of a prize: an amount of money (``unit`` and ``cents``) or a thing (``text``)."""
+
+    unit: str = ""  # "$", "€", "£", "US$", "USD"; "" for a thing
+    cents: int = 0
+    text: str = ""  # a thing as typed, like "Gold Pass"; "" for money
+    count: int = 1  # how many of the thing
+
+
+Prize = tuple[Part, ...]
+
+
+@dataclass(frozen=True)
+class Bracket:
+    """The prize for each of the places (or global ranks) ``first`` to ``last``."""
+
+    first: int
+    last: int
+    prize: Prize
+
+
+@dataclass(frozen=True)
+class PushEvent:
+    """A push event as stored (``id`` None: set up in the form but not saved yet)."""
+
+    id: int | None
+    guild_id: int
+    clan_tag: str
+    season: Window
+    days_required: int  # daily resets a player must be in the clan for
+    clan_prizes: tuple[Bracket, ...]
+    rank_prizes: tuple[Bracket, ...]
+    channel_id: int  # the standings and the winners
+    leaders_channel_id: int
+    clan_text: str = ""  # the prizes as typed, to fill the form with
+    rank_text: str = ""
+    note: str | None = None
+    cwl_check: bool = True
+    history_from: datetime | None = None  # when the bot began reading the clan
+    message_id: int | None = None
+    leaders_message_id: int | None = None
+    winners_channel_id: int | None = None
+    winners_message_id: int | None = None
+    posted: str | None = None  # the winners as last posted (JSON)
+    winners_changed_at: datetime | None = None  # when other winners last replaced those
+    results_shown: str | None = None  # the winners in the leaders' post (JSON); None: not sent yet
+    results_changed_at: datetime | None = None  # when a corrected ranking last changed those
+    results_before: str | None = None  # the winners in the first results (JSON)
+    cwl_sent: bool = False
+    updated_at: datetime | None = None  # when a leader last edited it
+
+    @property
+    def open_until(self) -> datetime:
+        return self.season.end + OPEN_AFTER
+
+
+@dataclass(frozen=True)
+class Move:
+    """A player joining or leaving the clan, at the read that noticed it."""
+
+    joined: bool
+    at: datetime
+
+
+@dataclass(frozen=True)
+class Entrant:
+    """A player in the event, with what's known about them."""
+
+    tag: str
+    name: str
+    moves: tuple[Move, ...] = ()  # oldest first
+    in_clan: bool = False  # on the clan's last member list
+    rank: int | None = None  # in the ranking the standings use; None: not in it
+    trophies: int | None = None
+    legend_one: bool | None = None  # in Legend I when last read; None: never read
+    decision: str | None = None  # COUNT, SKIP or None (the rules decide)
+    reason: str | None = None  # for leaders only
+    decided_by: int | None = None
+    decided_at: datetime | None = None
+    linked_to: int | None = None  # the Discord user the account is linked to
+    link_verified: bool = False  # that user proved it's theirs
+
+
+@dataclass(frozen=True)
+class Facts:
+    """Everything the rules need to know, as of one daily reset."""
+
+    as_of: datetime | None  # None: no reset with standings yet
+    official: bool  # the ranks are the game's final ranking of the season
+    known_from: datetime  # the bot has read the clan from here ...
+    known_until: datetime  # ... to here
+    gaps: tuple[tuple[datetime, datetime], ...]  # holes between two reads in a row: (last, next)
+    entrants: tuple[Entrant, ...]
+    dropped: tuple[str, ...] = ()  # tags the bot ranked on the last day but the final ranking lacks
+
+
+@dataclass(frozen=True)
+class Line:
+    """A ranked player in the standings."""
+
+    entrant: Entrant
+    status: str  # COUNTS, ASK or OUT
+    why: str  # "", "decision", "days", "left", "unseen" or "days_unseen"
+    days: int  # resets so far they were in the clan for
+    unseen: int  # resets so far that can't be told
+    left: int  # resets still to come
+    place: int | None = None  # None: out, or passed over (``evaluate`` with ``undecided="skip"``)
+    place_prize: Prize = ()
+    rank_prize: Prize = ()
+
+    @property
+    def wins(self) -> bool:
+        return bool(self.place_prize or self.rank_prize)
+
+
+@dataclass(frozen=True)
+class Standings:
+    lines: tuple[Line, ...]  # everyone in the ranking, best finish first
+    unranked: tuple[Entrant, ...]  # everyone else
+
+    @property
+    def running(self) -> tuple[Line, ...]:
+        return tuple(x for x in self.lines if x.place is not None)
+
+    @property
+    def winners(self) -> tuple[Line, ...]:
+        return tuple(x for x in self.lines if x.wins)
+
+    @property
+    def undecided(self) -> tuple[Line, ...]:
+        return tuple(x for x in self.lines if x.status == ASK)
+
+    @property
+    def out(self) -> tuple[Line, ...]:
+        return tuple(x for x in self.lines if x.status == OUT)
+
+
+# ------------------------------------------------------------------ attendance
+
+
+def resets(season: Window) -> list[datetime]:
+    """The season's daily resets (05:00 UTC): the first a day after it starts, the last its end."""
+    return [season.start + DAY * n for n in range(1, (season.end - season.start) // DAY + 1)]
+
+
+def last_join(season: Window, days_required: int) -> datetime | None:
+    """The last reset someone can join before and still be there for ``days_required`` of them; None
+    when no days are required."""
+    return resets(season)[-days_required] if days_required else None
+
+
+def present(
+    reset: datetime,
+    moves: Sequence[Move],
+    in_clan: bool,
+    *,
+    known_from: datetime,
+    known_until: datetime,
+    gaps: Iterable[tuple[datetime, datetime]],
+) -> bool | None:
+    """Whether a player was in the clan at ``reset``, or None when the bot can't tell. ``moves``:
+    their joins and leaves, oldest first; ``in_clan``: whether the last member list has them."""
+    if not known_from <= reset <= known_until:
+        return None
+    before = [m for m in moves if m.at <= reset]
+    after = [m for m in moves if m.at > reset]
+    if before:
+        was_in = before[-1].joined
+    elif after:
+        was_in = not after[0].joined  # whoever leaves later was there
+    else:
+        was_in = in_clan
+    # In a gap nobody saw who came and went: only someone there before it who didn't move in it is sure.
+    for start, end in gaps:
+        if start < reset <= end:
+            return True if was_in and not any(start < m.at <= end for m in moves) else None
+    if was_in:
+        return True
+    return bool(after) and after[0].joined and after[0].at <= reset + GRACE
+
+
+# ------------------------------------------------------------------ standings
+
+
+def attendance(event: PushEvent, facts: Facts, entrant: Entrant) -> dict[datetime, bool | None]:
+    """Whether a player was in the clan (None: can't be told) at each reset up to ``facts.as_of``."""
+    return {
+        reset: present(
+            reset,
+            entrant.moves,
+            entrant.in_clan,
+            known_from=facts.known_from,
+            known_until=facts.known_until,
+            gaps=facts.gaps,
+        )
+        for reset in resets(event.season)
+        if reset <= facts.as_of
+    }
+
+
+def status_of(event: PushEvent, facts: Facts, entrant: Entrant) -> tuple[str, str, int, int, int]:
+    """(status, why, days, unseen, left) as in a :class:`Line`, as of ``facts.as_of`` (there has to be
+    one). The order of the checks matters: leaders are only asked about someone who may qualify."""
+    seen = list(attendance(event, facts, entrant).values())
+    days, unseen, left = seen.count(True), seen.count(None), len(resets(event.season)) - len(seen)
+    if entrant.decision == COUNT:
+        status, why = COUNTS, "decision"
+    elif entrant.decision == SKIP:
+        status, why = OUT, "decision"
+    elif days + unseen + left < event.days_required:
+        status, why = OUT, "days"
+    elif seen[-1] is False:
+        status, why = OUT, "left"
+    elif seen[-1] is None:
+        status, why = ASK, "unseen"
+    elif days + left < event.days_required:
+        status, why = ASK, "days_unseen"
+    else:
+        status, why = COUNTS, ""
+    return status, why, days, unseen, left
+
+
+def evaluate(event: PushEvent, facts: Facts, undecided: Literal["keep", "skip"] = "keep") -> Standings:
+    """Everyone in the ranking, best finish first, with the place and prizes they'd have now. Players
+    who are out have neither, so everyone below them moves up. Players the leaders must decide about
+    keep theirs, or go without too with ``undecided="skip"`` (their status stays ``ASK``)."""
+    if facts.as_of is None:
+        return Standings((), facts.entrants)
+
+    def finish(e: Entrant) -> tuple:
+        # The game's ranking has broken its ties. In the bot's, equal trophies share a rank, and
+        # correcting a player's trophies later re-ranks only them: there the trophies decide.
+        return (0 if facts.official else -(e.trophies or 0), e.rank, e.name.casefold(), e.tag)
+
+    lines, place = [], 0
+    for e in sorted((e for e in facts.entrants if e.rank is not None), key=finish):
+        line = Line(e, *status_of(event, facts, e))
+        if line.status == COUNTS or (line.status == ASK and undecided == "keep"):
+            place += 1
+            line = replace(
+                line,
+                place=place,
+                place_prize=prize_for(event.clan_prizes, place),
+                rank_prize=prize_for(event.rank_prizes, e.rank),
+            )
+        lines.append(line)
+    return Standings(tuple(lines), tuple(e for e in facts.entrants if e.rank is None))
+
+
+def undecided_matter(event: PushEvent, facts: Facts) -> bool:
+    """Whether who gets which prizes depends on the players the leaders must still decide about."""
+    keep, skip = (
+        {x.entrant.tag: (x.place_prize, x.rank_prize) for x in evaluate(event, facts, way).winners}
+        for way in ("keep", "skip")
+    )
+    return keep != skip
+
+
+def blocked(event: PushEvent, facts: Facts, now: datetime) -> str | None:
+    """Why the winners can't be posted yet: "season" (it isn't over), "ranking" (no final standings:
+    the game's ranking isn't in, or the clan wasn't read since the season's last reset) or "undecided"
+    (leaders must decide first). None: they can."""
+    if now < event.season.end:
+        return "season"
+    if not facts.official or facts.as_of != event.season.end:
+        return "ranking"
+    return "undecided" if undecided_matter(event, facts) else None
+
+
+def finished(event: PushEvent, facts: Facts, now: datetime) -> bool:
+    """Whether the final standings are in, though leaders may still have to decide about someone."""
+    return blocked(event, facts, now) in (None, "undecided")
+
+
+# ------------------------------------------------------------------ prizes
+
+
+def prize_for(brackets: Iterable[Bracket], n: int) -> Prize:
+    """The prize for place (or global rank) ``n``: the innermost range that holds it, so with
+    "Top 10 $10" and "1st $50" the winner gets $50. Nothing outside the ranges."""
+    holding = [b for b in brackets if b.first <= n <= b.last]
+    return min(holding, key=lambda b: b.last - b.first).prize if holding else ()
+
+
+def resolved(brackets: Sequence[Bracket]) -> tuple[Bracket, ...]:
+    """The same prizes as ranges that don't overlap, in order ("Top 10 $10" and "1st $50" become
+    1 $50 and 2–10 $10), so a list of prizes shows what each place really gets."""
+    cuts = sorted({n for b in brackets for n in (b.first, b.last + 1)})
+    ranges = (Bracket(start, end - 1, prize_for(brackets, start)) for start, end in pairwise(cuts))
+    return tuple(b for b in ranges if b.prize)
+
+
+def upside_down(brackets: Sequence[Bracket]) -> tuple[Bracket, Bracket] | None:
+    """The first two ranges of which the worse gets more money, if any: often a typo, or an amount that
+    was read differently than meant. Only prizes that are nothing but money of one currency compare."""
+    for better, worse in pairwise(resolved(brackets)):
+        if len(better.prize) == len(worse.prize) == 1:
+            less, more = better.prize[0], worse.prize[0]
+            if more.unit and more.unit == less.unit and more.cents > less.cents:
+                return better, worse
+    return None
+
+
+def add_up(*prizes: Prize) -> Prize:
+    """The prizes as one, its parts in the order first seen: money of the same unit is added (never
+    converted), and the same thing twice becomes one part that counts it."""
+    total: dict[tuple[str, str], Part] = {}
+    for part in chain.from_iterable(prizes):
+        key = (part.unit, part.text)
+        if key not in total:
+            total[key] = part
+        elif part.unit:
+            total[key] = replace(part, cents=total[key].cents + part.cents)
+        else:
+            total[key] = replace(part, count=total[key].count + part.count)
+    return tuple(total.values())
+
+
+def prize_text(prize: Prize) -> str:
+    """How a prize reads: "$1,250 + 2 × Gold Pass", or "–" for none. Things read as typed."""
+    return " + ".join(map(_part_text, prize)) or "–"
+
+
+def _part_text(part: Part) -> str:
+    if not part.unit:
+        return f"{part.count} × {part.text}" if part.count > 1 else part.text
+    whole, cents = divmod(part.cents, 100)
+    amount = f"{whole:,}.{cents:02d}" if cents else f"{whole:,}"
+    return f"{amount} {part.unit}" if part.unit.isalpha() else f"{part.unit}{amount}"

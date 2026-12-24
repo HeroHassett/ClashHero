@@ -74,6 +74,7 @@ from clashhero.utils.ranked import (
     is_tracked_ranked,
 )
 from clashhero.utils.seasons import (
+    WEEK,
     Window,
     clan_games,
     cwl_season_id,
@@ -94,7 +95,13 @@ COUNTRY_RANK_POLL_SECONDS = 3 * 60 * 60  # every country's top 200 (flags and lo
 # Auto defenses can reach the API's trophy count a while after the 05:00 UTC reset.
 LATE_AUTOFILL_WINDOW = timedelta(hours=2)
 RESET_TROPHIES = LEGEND_RESET_TROPHIES  # Legend I's season reset and weekly floor
-SEASON_FINISH_POLL_SECONDS = 6 * 60 * 60  # look for newly finished Legend I seasons
+SEASON_FINISH_POLL_SECONDS = 30 * 60  # look for newly finished Legend I seasons
+# For this long after a season the game may still be building or correcting its final ranking: every
+# look reads it, and only a complete list that two looks in a row agree on is stored.
+FINISH_SETTLED = timedelta(days=2)
+FINISH_MIN_SHARE = 0.8  # of the last season's players: a new ranking with fewer isn't complete
+FINISH_SAME = 100  # as many first places the same, trophies and all: still the last season's ranking
+FINISH_WAIT = timedelta(days=7)  # a ranking that never looked complete is then stored as it is
 LEGEND_LEAGUE_ID = 29000022  # the API's Legend League, whose seasons hold final rankings
 MAX_SEASON_PAGES = 200  # 1000 players a page; a season had about 12k
 # ClashHero's own daily Legend I ranking: read every known Legend I player just before the reset.
@@ -213,6 +220,28 @@ def games_gain_is_this_event(seen: datetime | None, games: Window) -> bool:
     return seen >= previous.end
 
 
+def finish_problem(
+    players: Sequence[tuple[int, str, int]], last: Sequence[tuple[int, str, int]], age: timedelta
+) -> str | None:
+    """What shows that a season's ranking, ``age`` after its end, isn't its final one yet, if anything
+    does. It can't be the last season's (``last``, as stored; empty: not known). Its ranks must run 1 to N,
+    with each player once, and N can't be far below what the last season had; but the game is done building
+    it after FINISH_SETTLED, so a short one then just has fewer players, and after FINISH_WAIT any will do.
+    ``players`` and ``last``: (rank, tag, trophies), by rank."""
+    if last and players[:FINISH_SAME] == last[:FINISH_SAME]:
+        return "it's still the last season's"
+    if age >= FINISH_WAIT:
+        return None
+    for place, (rank, _, _) in enumerate(players, 1):
+        if rank != place:
+            return f"rank {rank} where {place} should be"
+    if len({tag for _, tag, _ in players}) < len(players):
+        return "a player twice"
+    if not players or (age < FINISH_SETTLED and len(players) < FINISH_MIN_SHARE * len(last)):
+        return f"{len(players)} players, the last season had {len(last)}"
+    return None
+
+
 # The API counts as down (as in maintenance) after this many reads in a row couldn't reach it
 # (server errors, timeouts, no connection) over at least this many seconds, and up again after
 # this many answers in a row: a flaky connection doesn't post "down" and "back" over and over.
@@ -268,6 +297,8 @@ class Collector:
         self._saved: dict[str, bytes] = {}  # digest of each snapshot as last written
         self._member_league: dict[str, tuple[str | None, datetime]] = {}  # league in the latest clan read
         self._clan_seen: dict[str, datetime] = {}  # when each clan was last read
+        self._finish_seen: dict[str, bytes] = {}  # each new final ranking as the last look saw it
+        self._finish_stored: dict[str, bytes] = {}  # ... and as stored
         self._active: set[str] = set()  # members a clan read saw playing, read in the next cycle
         self.ranking_running = False  # the daily Legend I ranking is reading players
         self._last_player_cycle: CycleOutcome | None = None
@@ -336,6 +367,8 @@ class Collector:
         for key, data in (await self.db.load_snapshots("clan:")).items():
             self._clans[key[5:]] = ClanSnap.from_json(data)
             self._saved[key] = _digest(data)
+        for key, seen in (await self.db.load_snapshot_times("clan:")).items():
+            self._clan_seen[key[5:]] = datetime.fromisoformat(seen)
         for key, data in (await self.db.load_snapshots("player:")).items():
             self._players[key[7:]] = PlayerSnap.from_json(data)
             self._saved[key] = _digest(data)
@@ -428,7 +461,7 @@ class Collector:
 
     async def refresh_clan_now(self, clan_tag: str) -> None:
         """Poll one clan immediately (e.g. right after it's added)."""
-        await self._poll_clan(clan_tag, datetime.now(UTC))
+        await self._poll_clan(clan_tag, _utcnow(), clock=_utcnow)
 
     # ------------------------------------------------------------------ helpers
 
@@ -542,28 +575,43 @@ class Collector:
 
     async def _poll_clans(self) -> None:
         _LOOP.set("clans")
-        now = datetime.now(UTC)
+        now = _utcnow()
         started, errors = asyncio.get_running_loop().time(), self.api_errors
         tags = await self.db.all_clan_tags()
         await run_workers(
-            tags, lambda t: self._isolated(self._poll_clan(t, now), "clan", t), workers=self._workers
+            tags,
+            lambda t: self._isolated(self._poll_clan(t, now, clock=_utcnow), "clan", t),
+            workers=self._workers,
         )
         self._cycle_done("clans", now)
         self._finish_cycle("clans", started, errors, self.bot.config.clan_poll_seconds, reads=len(tags))
 
-    async def _poll_clan(self, tag: str, now: datetime) -> None:
+    async def _poll_clan(self, tag: str, now: datetime, clock: Callable[[], datetime] | None = None) -> None:
+        """Read one clan and store what changed since its last read. ``now``: when the cycle began;
+        with a ``clock``, a read the API answered after the daily reset is dated by the answer, so
+        that whoever left after the reset never counts as gone before it."""
         clan = await self._guarded(self.coc.get_clan(tag))
         if clan is None:
             return
+        answered = clock() if clock is not None else now
         new = ClanSnap.from_coc(clan)
-        old = self._clans.get(tag)
         async with self.db.batch():
+            # Looked up only now: /setup clan and the cycle can be reading the same clan at once.
+            old, last_read = self._clans.get(tag), self._clan_seen.get(tag)
+            if old is not None and len(old.members) > 1 and not new.members:
+                log.warning("Clan %s came without its members: not counted as a read", tag)
+                return  # or everyone would count as having left
+            if last_read is not None and now < last_read <= answered:
+                return  # overtaken by the other read: this answer may be the older of the two
+            now = read_time(now, answered)
             await self._store_clan(clan, new, now)
-            if old is not None:
-                await self._apply_clan_diff(old, new, now)
-            self._clans[tag] = new
+            events = await self._apply_clan_diff(old, new, now, last_read) if old is not None else []
             await self._save_snapshot(f"clan:{tag}", new.to_json(), now)
+        # Only now that it's stored: if that failed, the next read finds the same changes again.
+        self._clans[tag] = new
         self._note_members(tag, old, new, now)
+        for event in events:
+            self.dispatch(event)
 
     def _note_members(self, tag: str, old: ClanSnap | None, new: ClanSnap, now: datetime) -> None:
         """Remember each member's league as of this read, and flag the members whose entry shows
@@ -623,39 +671,45 @@ class Collector:
             ],
         )
 
-    async def _apply_clan_diff(self, old: ClanSnap, new: ClanSnap, now: datetime) -> None:
+    async def _apply_clan_diff(
+        self, old: ClanSnap, new: ClanSnap, now: datetime, last_read: datetime | None
+    ) -> list[ev.ClashEvent]:
+        """Store what changed between two reads of a clan, and return its events. ``last_read``: when
+        ``old`` was read (None: not known)."""
+        events: list[ev.ClashEvent] = []
         d = diff_clan(old, new)
         count = len(new.members)
         for m in d.joined:
             await self.db.execute(
-                "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
-                "VALUES (?, ?, 'join', ?)",
-                (new.tag, m.tag, _iso(now)),
+                "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at, last_read) "
+                "VALUES (?, ?, 'join', ?, ?)",
+                (new.tag, m.tag, _iso(now), _iso(last_read)),
             )
-            self.dispatch(ev.MemberJoined(new.tag, new.name, m, count))
+            events.append(ev.MemberJoined(new.tag, new.name, m, count))
         for m in d.left:
             await self.db.execute(
-                "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
-                "VALUES (?, ?, 'leave', ?)",
-                (new.tag, m.tag, _iso(now)),
+                "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at, last_read) "
+                "VALUES (?, ?, 'leave', ?, ?)",
+                (new.tag, m.tag, _iso(now), _iso(last_read)),
             )
             await self.db.execute(
                 "UPDATE players SET clan_tag = NULL, clan_role = NULL WHERE player_tag = ? AND clan_tag = ?",
                 (m.tag, new.tag),
             )
-            self.dispatch(ev.MemberLeft(new.tag, new.name, m, count))
+            events.append(ev.MemberLeft(new.tag, new.name, m, count))
         for before, after in d.role_changes:
-            self.dispatch(ev.RoleChanged(new.tag, new.name, after.tag, after.name, before.role, after.role))
+            events.append(ev.RoleChanged(new.tag, new.name, after.tag, after.name, before.role, after.role))
         for m, donated, received in d.donations:
             await self._bump_season(m.tag, new.tag, now, donations=donated, received=received)
             if donated:
                 await self._record_activity(m.tag, new.tag, now)
-            self.dispatch(ev.DonationsChanged(new.tag, new.name, m.tag, m.name, donated, received))
+            events.append(ev.DonationsChanged(new.tag, new.name, m.tag, m.name, donated, received))
         for attr, a, b in d.clan_changes:
-            self.dispatch(ev.ClanAttributeChanged(new.tag, new.name, attr, a, b))
+            events.append(ev.ClanAttributeChanged(new.tag, new.name, attr, a, b))
         settings = diff_settings(old.settings, new.settings)
         if settings:
-            self.dispatch(ev.ClanSettingsChanged(new.tag, new.name, tuple(settings)))
+            events.append(ev.ClanSettingsChanged(new.tag, new.name, tuple(settings)))
+        return events
 
     # ------------------------------------------------------------------ players
 
@@ -1810,34 +1864,74 @@ class Collector:
             self._cycle_done("country_ranks", now)
 
     async def _poll_season_finishes(self) -> None:
-        """Final global rankings of finished Legend I seasons (ranked era, ids "v2-..."): each
-        season is fetched once, all pages (about 12k players, 1000 per page)."""
+        """Final global rankings of finished Legend I seasons (ranked era, ids "v2-..."). Reads only
+        the list of seasons, unless one of them isn't stored yet or has just ended."""
         _LOOP.set("season_finishes")
-        base = self.coc.http.base_url
-        data = await self._guarded(
-            self.coc.http.request(coc.http.Route("GET", base, f"/leagues/{LEGEND_LEAGUE_ID}/seasons"))
-        )
-        seasons = [s["id"] for s in (data or {}).get("items") or [] if str(s.get("id", "")).startswith("v2")]
-        todo = [s for s in seasons if s not in await ranks.stored_seasons(self.db)]
-        for season_id in todo:
-            items: list[dict] = []
-            after = None
-            for _ in range(MAX_SEASON_PAGES):
-                path = f"/leagues/{LEGEND_LEAGUE_ID}/seasons/{quote(season_id)}?limit=1000"
-                if after:
-                    path += f"&after={after}"
-                page = await self._guarded(self.coc.http.request(coc.http.Route("GET", base, path)))
-                if page is None:  # API error: try this season again next time
-                    items = []
-                    break
-                items += page.get("items") or []
-                after = ((page.get("paging") or {}).get("cursors") or {}).get("after")
-                if not after or not page.get("items"):
-                    break
-            if items:
-                stored = await ranks.store_season_finishes(self.db, season_id, items)
-                log.info("Stored the final ranking of Legend season %s (%d players)", season_id, stored)
+        data = await self._request_seasons()
+        seasons = {s["id"] for s in (data or {}).get("items") or [] if str(s.get("id", "")).startswith("v2")}
+        stored, now = await ranks.stored_seasons(self.db), _utcnow()
+        for season_id in sorted(seasons):  # oldest first: a new one is compared with the one before
+            await self._isolated(
+                self._poll_season_finish(season_id, now, stored=season_id in stored), "season", season_id
+            )
         self._cycle_done("season_finishes", datetime.now(UTC))
+
+    async def _poll_season_finish(self, season_id: str, now: datetime, *, stored: bool) -> None:
+        """Store a season's final ranking once two looks in a row agree on a complete list. Until it's
+        FINISH_SETTLED, two later ones that agree on another replace it; after that it's never read
+        again. One that isn't stored after FINISH_WAIT is stored at the first look."""
+        # The id is the start of the season's last week.
+        age = now - (datetime.fromisoformat(season_id.removeprefix("v2-")) + WEEK)
+        if age < timedelta(0) or (stored and age >= FINISH_SETTLED):
+            return
+        items = await self._read_season_finish(season_id)
+        if items is None:  # a page failed: that's not a look
+            return
+        players = sorted(
+            (i["rank"], i["tag"], int(i.get("trophies") or 0))
+            for i in items
+            if i.get("tag") and isinstance(i.get("rank"), int)
+        )
+        seen = _digest({"players": players})
+        before = self._finish_seen.get(season_id)
+        self._finish_seen[season_id] = seen
+        last = await self.db.fetchall(
+            "SELECT rank, player_tag, trophies FROM season_finishes WHERE season_id = "
+            "(SELECT MAX(season_id) FROM season_finishes WHERE season_id != ?) ORDER BY rank",
+            (season_id,),
+        )
+        if problem := finish_problem(players, [tuple(r) for r in last], age):
+            log.warning("Not storing the final ranking of Legend season %s yet: %s", season_id, problem)
+            return
+        if age < FINISH_WAIT and (seen != before or seen == self._finish_stored.get(season_id)):
+            return  # no second look agrees yet, or it's the one stored
+        if count := await ranks.store_season_finishes(self.db, season_id, items):
+            self._finish_stored[season_id] = seen
+            log.info("Stored the final ranking of Legend season %s (%d players)", season_id, count)
+
+    async def _read_season_finish(self, season_id: str) -> list[dict] | None:
+        """A season's whole final ranking (about 12k players, 1000 a page); None when a page failed."""
+        items: list[dict] = []
+        after = None
+        for _ in range(MAX_SEASON_PAGES):
+            path = f"/{quote(season_id)}?limit=1000"
+            if after:
+                path += f"&after={after}"
+            page = await self._request_seasons(path)
+            if page is None:
+                return None
+            items += page.get("items") or []
+            after = ((page.get("paging") or {}).get("cursors") or {}).get("after")
+            if not after or not page.get("items"):
+                break
+        return items
+
+    async def _request_seasons(self, path: str = "") -> Any:
+        """Ask for Legend I's seasons, or one's ranking. Never from coc.py's cache: the same answer
+        given twice would pass for two looks that agree."""
+        url = f"/leagues/{LEGEND_LEAGUE_ID}/seasons{path}"
+        route = coc.http.Route("GET", self.coc.http.base_url, url)
+        return await self._guarded(self.coc.http.request(route, lookup_cache=False))
 
     async def _rank_legend_one(self) -> None:
         """Rank every known Legend I player by trophies just before the 05:00 UTC reset and store
