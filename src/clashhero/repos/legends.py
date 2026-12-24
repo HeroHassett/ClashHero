@@ -973,7 +973,7 @@ async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[di
                 net=s.net,
                 attacks=len(s.attacks),
                 defenses=len(s.defenses),
-                weekly=league_then(s.battle_types, r["league"])[0],
+                weekly=(await day_kind(db, r["player_tag"], legend_day, r["league"]))[0],
                 triples=s.triples if has_details(s.hits("attack")) else None,
             )
         )

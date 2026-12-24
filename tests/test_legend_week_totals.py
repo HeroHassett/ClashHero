@@ -2,7 +2,7 @@
 days of /legends week lead from 0 on Monday to it."""
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
@@ -11,36 +11,40 @@ from clashhero.cogs import legends as cog
 from clashhero.repos import ranks
 from clashhero.services import cards
 from clashhero.services import icons as unit_icons
+from clashhero.utils import seasons
+from clashhero.utils.seasons import legend_day_bounds
 
-TAG = "#2PQ8VLYC0"
+TAG, OTHER = "#2PQ8VLYC0", "#8LQ2PYVGJ"
 MON, TUE, WED, THU = (f"2026-12-{d}" for d in (21, 22, 23, 24))
 NOW = datetime(2026, 12, 24, 10, tzinfo=UTC)  # that Thursday
 BATTLES_MISSING = "ℹ️ Some battles of this week are missing here."
 
 
-async def add_player(db, trophies, league="Legend League II", first_read="2026-12-01T12:00:00+00:00"):
+async def add_player(
+    db, trophies, league="Legend League II", first_read="2026-12-01T12:00:00+00:00", tag=TAG, name="Alice"
+):
     await db.execute(
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, updated_at) "
-        "VALUES (?, 'Alice', 18, ?, ?, ?)",
-        (TAG, trophies, league, NOW.isoformat()),
+        "VALUES (?, ?, 18, ?, ?, ?)",
+        (tag, name, trophies, league, NOW.isoformat()),
     )
-    await db.execute("INSERT INTO player_names VALUES (?, 'Alice', ?)", (TAG, first_read))
+    await db.execute("INSERT INTO player_names VALUES (?, ?, ?)", (tag, name, first_read))
 
 
-async def add_day(db, day, start, end, attacks=(), defenses=(), battle_type="ranked"):
+async def add_day(db, day, start, end, attacks=(), defenses=(), battle_type="ranked", tag=TAG):
     """A stored day: the count at its first and last read, and its battles."""
     if start is not None:
         await db.execute(
             "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
             "VALUES (?, ?, '2026-11-30', ?, ?)",
-            (TAG, day, start, end),
+            (tag, day, start, end),
         )
     battles = [("attack", t) for t in attacks] + [("defense", t) for t in defenses]
     for i, (kind, trophies) in enumerate(battles):
         await db.execute(
             "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
             "occurred_at, battle_type, stars, destruction) VALUES (?, ?, '2026-11-30', ?, ?, 0, ?, ?, 2, 80)",
-            (TAG, day, kind, trophies, f"{day}T{6 + i // 6:02d}:{i % 6}0:00+00:00", battle_type),
+            (tag, day, kind, trophies, f"{day}T{6 + i // 6:02d}:{i % 6}0:00+00:00", battle_type),
         )
 
 
@@ -359,3 +363,83 @@ async def test_the_season_page_has_no_end_where_battles_are_missing(db, monkeypa
     monkeypatch.setattr(cog, "_now", lambda: NOW)
     embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, THU)
     assert finals(embed) == {"12/21": "—", "12/22": "938", "12/23": "995", "12/24": "995"}
+
+
+# ------------------------------------------------------------------ the clan's daily post
+
+
+@pytest.fixture
+def daily_post(db, monkeypatch):
+    """Sends the clan's summary of a day, 15 minutes after the reset that ended it: its rows, as name,
+    start, end, defense and net."""
+
+    async def run(day):
+        posts = []
+
+        async def send(bot, clan_tag, log_type, embed, **kwargs):
+            posts.append(embed)
+
+        _, reset = legend_day_bounds(cog._noon(day))
+        for clock in ((cog, "_now"), (seasons, "utcnow")):
+            monkeypatch.setattr(*clock, lambda: reset + timedelta(minutes=15))
+        monkeypatch.setattr(cog, "send_clan_log", send)
+        await db.execute("UPDATE players SET clan_tag = '#C'")
+        await db.execute("INSERT INTO clan_logs VALUES (1, '#C', 'legend_daily', 2, NULL, NULL)")
+        legends = cog.Legends(NS(db=db, collector=NS(fresh=True)))
+        await legends.daily_loop.coro(legends)
+        [embed] = posts
+        table = [line.split() for line in embed.description.split("```")[1].strip().split("\n")[2:]]
+        rows = [row for row in table if row[0].isdigit()]  # the others name a league
+        return [[row[-1], row[1], row[2], row[4], row[5]] for row in rows]
+
+    return run
+
+
+async def test_the_daily_post_names_the_same_trophies_as_the_week(db, daily_post):
+    """It said 377 → 588 (+358), as stored."""
+    await late_counts(db)
+    assert await daily_post(WED) == [["Alice", "230", "588", "+38", "+358"]]
+
+
+async def test_a_monday_in_the_daily_post_begins_at_0(db, daily_post):
+    """It said -25 → 745."""
+    await add_day(db, MON, -25, 745, attacks=[40] * 18, defenses=[25])
+    await add_player(db, 745)
+    assert await daily_post(MON) == [["Alice", "0", "745", "+25", "+745"]]
+
+
+async def test_the_daily_post_has_no_guess_where_battles_are_missing(db, daily_post):
+    await joined_midweek(db)
+    assert await daily_post(MON) == [["Alice", "—", "—", "+57", "+57"]]
+
+
+async def test_the_daily_post_is_in_the_order_of_the_trophies_it_names(db, daily_post):
+    """Alice's day was stored with an end of 409."""
+    await late_counts(db)
+    await add_day(db, TUE, 0, 300, attacks=[40] * 7, defenses=[20], tag=OTHER)
+    await add_player(db, 300, tag=OTHER, name="Bob")
+    assert [row[:3] for row in await daily_post(TUE)] == [["Bob", "0", "300"], ["Alice", "0", "230"]]
+
+
+async def test_the_daily_post_goes_by_league_first(db, daily_post):
+    """Trophies start at 0 every week below Legend League I, so more of them say nothing about players
+    in different leagues."""
+    await late_counts(db)
+    await add_day(db, TUE, 0, 300, attacks=[40] * 7, defenses=[20], tag=OTHER)
+    await add_player(db, 300, league="Electro League 33", tag=OTHER, name="Bob")
+    assert [row[:3] for row in await daily_post(TUE)] == [["Alice", "0", "230"], ["Bob", "0", "300"]]
+
+
+async def test_no_weekly_count_in_the_daily_post_of_a_legend_league_one_day(db, daily_post):
+    """It said 90 → 129."""
+    await first_read_after_a_demotion(db)
+    assert await daily_post("2026-12-20") == [["Alice", "—", "—", "-0", "+39"]]
+
+
+async def test_a_day_off_right_before_a_demotion_in_the_daily_post(db, daily_post):
+    """The post goes out after the Monday reset, when the player is already in the league below: it
+    said +0, as if defenses had earned trophies on Sunday."""
+    await add_day(db, "2026-12-19", 5000, 5012, attacks=[40], defenses=[-28], battle_type="legend")
+    await add_day(db, "2026-12-20", 5012, 5012)
+    await add_player(db, 0)
+    assert await daily_post("2026-12-20") == [["Alice", "5012", "5012", "-0", "0"]]
