@@ -1726,16 +1726,47 @@ HOUR = 60 * MINUTE
         ([(0 * MINUTE, 0, "#C"), (HOUR, 3800, "#C"), (HOUR + MINUTE, 4200, "#D")], ("#C", 4200)),
         ([(0 * MINUTE, 0, "#C"), (HOUR, 3800, "#C"), (9 * HOUR, 4200, None)], ("#C", 4200)),
         ([(0 * MINUTE, 0, None), (HOUR, 400, "#C"), (2 * HOUR, 1200, "#C")], ("#C", 1200)),
+        # visiting C when the bot went off for hours: they may have been back in D meanwhile
+        (
+            [(0 * MINUTE, 0, "#D"), (MINUTE, 900, "#D"), (HOUR, 900, "#C"), (9 * HOUR, 4000, "#C")],
+            ("#D", 4000),
+        ),
     ],
 )
 async def test_clan_games_points_count_for_the_clan_they_were_earned_in(setup, reads, stored):
-    """The game lets a player take part for one clan only: its row keeps the first one known."""
+    """The game lets a player take part for one clan only: until another one is sure, their row keeps the
+    first one known."""
     bot, coc, col = setup
     for after, points, clan in reads:
         await read_player(col, coc, GAMES + after, giver(points=points, clan=clan))
     row = await bot.db.fetchone("SELECT clan_tag, points FROM clan_games_points")
     assert tuple(row) == stored
     assert {clan for clan, _ in posts(bot, "clash_clan_games")} <= {stored[0], None}
+
+
+async def test_surely_earned_clan_games_points_show_which_clan_all_of_them_are_for(setup):
+    """Alice had just changed clans when the first points showed, so they went to the old one."""
+    bot, coc, col = setup
+    reads = [(0, 0, "#C"), (1, 1000, "#D"), (2, 1000, "#D"), (3, 4000, "#D")]
+    for minute, points, clan in reads:
+        await read_player(col, coc, GAMES + minute * MINUTE, giver(points=points, clan=clan))
+    assert tuple(await bot.db.fetchone("SELECT clan_tag, points FROM clan_games_points")) == ("#D", 4000)
+    assert posts(bot, "clash_clan_games") == [("#C", 1000), ("#D", 3000)]
+
+
+async def test_points_from_a_short_absence_dont_move_the_others_to_another_clan(setup):
+    """Alice earned hers for #D and is only visiting #C, which she left and joined again just now."""
+    bot, coc, col = setup
+    alice, bob = m("#A", "Alice"), m("#B", "Bob")
+    for minute, points in ((0, 0), (1, 3800)):
+        await read_player(col, coc, GAMES + minute * MINUTE, giver(points=points, clan="#D"))
+    visit = GAMES + HOUR
+    await clan_with(col, coc, [alice, bob], visit)
+    await read_player(col, coc, visit + MINUTE, giver(points=3800))
+    await clan_with(col, coc, [bob], visit + 2 * MINUTE)
+    await clan_with(col, coc, [alice, bob], visit + 8 * MINUTE)
+    await read_player(col, coc, visit + 9 * MINUTE, giver(points=4200))
+    assert tuple(await bot.db.fetchone("SELECT clan_tag, points FROM clan_games_points")) == ("#D", 4200)
 
 
 async def test_clan_games_points_earned_while_away_count_for_no_clan(setup):
