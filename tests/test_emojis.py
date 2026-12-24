@@ -1,9 +1,10 @@
 import io
+import re
 from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from clashhero.cogs import _info_embeds as info
 from clashhero.services import emojis
@@ -147,6 +148,34 @@ def test_icon_script_takes_the_fan_kits_new_art(icon_script):
     assert icon_script.takes_fankit("Heroic Spell", have_wiki=False, asset=plain)  # nothing else
     assert icon_script.takes_fankit("Fireball", have_wiki=True, asset=plain)  # the wiki's isn't its icon
     assert not icon_script.takes_fankit("Lightning Spell", have_wiki=False, asset=None)
+
+
+def test_icon_script_fetches_the_symbols_the_bot_asks_for(icon_script):
+    source = "".join(p.read_text("utf-8") for p in Path(emojis.__file__).parents[1].rglob("*.py"))
+    asked = set(re.findall(r'"((?:ui|res)_[a-z_]+[a-z])"', source)) - {*emojis.ARROWS, *emojis.STARS}
+    fetched = {*icon_script.EXTRAS, *icon_script.FANKIT_EXTRAS}
+    assert asked == {n for n in fetched if n.startswith(("ui_", "res_"))}
+
+
+def test_icon_script_cuts_the_spell_donation_out_of_its_button(icon_script, monkeypatch, tmp_path):
+    """The wiki shows this symbol on a button: what's outside its black outline goes, and what's
+    inside stays, also where it has the button's colour."""
+    violet = (150, 160, 225)
+    button = Image.new("RGB", (200, 200), (70, 130, 195))
+    draw = ImageDraw.Draw(button)
+    draw.rectangle((25, 30, 175, 163), fill=violet, outline="black", width=2)
+    draw.ellipse((48, 34, 154, 160), fill=(105, 110, 160))  # the shadow around the symbol
+    draw.ellipse((54, 38, 148, 152), fill=violet, outline="black", width=3)
+    data = io.BytesIO()
+    button.save(data, "PNG")
+    monkeypatch.setattr(icon_script.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(data.getvalue()))
+    pick = icon_script.Pick("ui_donate_spells", "wiki", "Donate Spells.png", "https://example/button.png")
+    icon_script.download([pick], tmp_path)
+    with Image.open(tmp_path / "ui_donate_spells.png") as out:
+        w, h = out.size
+        assert h == icon_script.SIZE and w / h == pytest.approx(95 / 115, abs=0.01)  # nothing around it
+        assert out.getpixel((w // 2, h // 2)) == (*violet, 255)
+        assert [out.getpixel(at)[3] for at in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))] == [0] * 4
 
 
 def test_emoji_image_is_square_png():

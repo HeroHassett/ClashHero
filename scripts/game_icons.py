@@ -54,14 +54,16 @@ EXTRAS = {
     "res_gold": ["Gold.png"],
     "res_elixir": ["Elixir.png"],
     "res_dark_elixir": ["Dark Elixir.png"],
-    "res_gems": ["Gem.png"],
+    "res_shiny_ore": ["Shiny Ore.png"],
+    "res_glowy_ore": ["Glowy Ore.png"],
+    "res_starry_ore": ["Starry Ore.png"],
     "res_raid_medal": ["Raid Medal.png"],
     "res_trophy": ["Trophy.png"],
     "res_capital_gold": ["GoldC.png"],
     # game UI symbols for profiles and stats
     "ui_xp": ["XP.png"],
     "ui_shield": ["Shield.png"],
-    "ui_spell_donation": ["Donate Spells.png"],
+    "ui_donate_spells": ["Donate Spells.png"],
     "ui_clan_games": ["Points.png"],
     "ui_challenge_points": ["Challenge Points.png"],
     "ui_stopwatch": ["Stopwatch.png"],
@@ -71,9 +73,16 @@ EXTRAS = {
 }
 # In-game buttons with a text label under the symbol: keep just the symbol (fractions of the image).
 CROPS = {name: (0.20, 0.10, 0.80, 0.66) for name in ("ui_heroes", "ui_equipment", "ui_pets")}
-# emoji name -> exact Fan Kit title, for symbols the wiki doesn't have
+# The spell donations' symbol stands on a framed button: keep the part inside the frame, and of
+# that only the drawing, so that it looks like the troop donations' symbol.
+CROPS["ui_donate_spells"] = (0.24, 0.165, 0.78, 0.79)
+CUT_OUT = {"ui_donate_spells"}
+# emoji name -> exact Fan Kit title, for symbols the wiki doesn't have. Troop and siege machine
+# donations are among them: a Clan Castle with three Barbarians, and a Wall Wrecker.
 FANKIT_EXTRAS = {
     "ui_castle": "request reinforcements clan",
+    "ui_donate_troops": "Icon_HV_donate_Troops",
+    "ui_donate_sieges": "Siege_Machine_HV_Wall_Wrecker_3",
     "ui_sword": "win a battle sword 1",
     "ui_war_star": "star bonus star 1",
     "ui_cwl_star": "Icon_BB_Star",
@@ -362,7 +371,7 @@ def download(picks: list[Pick], out: Path) -> None:
                 data = r.read()
             if not data.startswith((b"\x89PNG", b"\xff\xd8", b"RIFF")):
                 raise ValueError("not an image")
-            (out / f"{p.name}.png").write_bytes(_as_png(data, CROPS.get(p.name)))
+            (out / f"{p.name}.png").write_bytes(_as_png(data, CROPS.get(p.name), p.name in CUT_OUT))
             manifest[p.name] = {"source": p.source, "title": p.title, "url": p.url}
         except Exception as e:  # noqa: BLE001
             failed.append(f"{p.name} ({e})")
@@ -374,7 +383,22 @@ def download(picks: list[Pick], out: Path) -> None:
         print(f"Failed: {', '.join(failed)}")
 
 
-def _as_png(data: bytes, crop: tuple[float, float, float, float] | None = None) -> bytes:
+def _cut_out(im):
+    """Only the drawing in ``im``: what's outside its black outline becomes transparent."""
+    from PIL import ImageChops, ImageDraw, ImageOps
+
+    r, g, b, _ = im.split()
+    # 130 lies between the outline and the shadow around it, also in a picture half the size.
+    light = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v > 130 else 0)
+    light = ImageOps.expand(light, 1, 255)  # a way around a drawing that touches the edge
+    ImageDraw.floodfill(light, (0, 0), 128)
+    im.putalpha(ImageOps.crop(light, 1).point(lambda v: 0 if v == 128 else 255))
+    return im.crop(im.getbbox())
+
+
+def _as_png(
+    data: bytes, crop: tuple[float, float, float, float] | None = None, cut_out: bool = False
+) -> bytes:
     import io
 
     from PIL import Image
@@ -384,6 +408,8 @@ def _as_png(data: bytes, crop: tuple[float, float, float, float] | None = None) 
         if crop:
             w, h = im.size
             im = im.crop((round(w * crop[0]), round(h * crop[1]), round(w * crop[2]), round(h * crop[3])))
+        if cut_out:
+            im = _cut_out(im)
         # trim transparent padding (some Fan Kit icons sit small in a large canvas)
         bbox = im.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
         if bbox and (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) < im.width * im.height * 0.8:
