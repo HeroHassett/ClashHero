@@ -251,7 +251,7 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | `/bases panel [clan]` | Add, browse, edit and post bases from buttons (private) |
 | `/bases post name [channel]` | Post a base card with a copy-link button |
 | `/bases unuse name [war_round] [clan]` | Undo the latest usage of a base this CWL |
-| `/bases usage [clan]` | Which bases were used in which CWL rounds, and by whom |
+| `/bases usage [clan] [season]` | Which bases were used in which CWL rounds, and by whom |
 | `/bases use name [war_round] [player] [clan]` | Mark a base as used in this month's CWL |
 | `/bases voting enabled` | Turn vote reactions on base posts on or off |
 

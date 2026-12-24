@@ -19,7 +19,7 @@ async def test_renamed_options_show_their_discord_name():
 async def test_bases_commands_are_listed():
     page = await build()
     assert "| `/bases panel [clan]` |" in page
-    assert "| `/bases usage [clan]` |" in page
+    assert "| `/bases usage [clan] [season]` |" in page
     assert "| `/bases list [town_hall] [type] [unused_only] [clan]` |" in page
     assert "| `/bases use name [war_round] [player] [clan]` |" in page
     assert "| `/bases unuse name [war_round] [clan]` |" in page

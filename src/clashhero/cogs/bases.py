@@ -17,6 +17,7 @@ from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._base_views import CC_TROOPS_MAX, LibraryPanel
 from clashhero.cogs._log_embeds import player_ref, star_icon
 from clashhero.cogs._war_embeds import cwl_season_label
+from clashhero.cogs.cwl import _season, cwl_season_autocomplete, season_title
 from clashhero.db.database import Database
 from clashhero.repos import bases as repo
 from clashhero.services.emojis import EMOJIS
@@ -509,18 +510,31 @@ class Bases(BaseCog):
         await send_embeds(interaction, embeds)
 
     @bases.command(name="usage", description="Which bases were used in which CWL rounds, and by whom")
-    @app_commands.autocomplete(clan=clan_autocomplete)
-    @app_commands.describe(clan="Show only this clan's usage (default: every clan)")
-    async def usage(self, interaction: discord.Interaction, clan: str | None = None) -> None:
+    @app_commands.autocomplete(clan=clan_autocomplete, season=cwl_season_autocomplete)
+    @app_commands.describe(
+        clan="Show only this clan's usage (default: every clan)",
+        season="A CWL season, like November 2026 (default: the newest one with bases)",
+    )
+    async def usage(
+        self, interaction: discord.Interaction, clan: str | None = None, season: str | None = None
+    ) -> None:
         tag = await resolve_clan(interaction, clan) if clan else None
-        season = cwl_season_id()
-        rows = await repo.usage_report(self.db, interaction.guild_id, season, tag)
+        this = cwl_season_id()
+        if season:
+            shown = _season(season)
+        else:
+            shown = await repo.newest_used_season(self.db, interaction.guild_id, tag) or this
+        rows = await repo.usage_report(self.db, interaction.guild_id, shown, tag)
         width = chip_width(f"TH{r['town_hall']}" for r in rows)
+        lines = [usage_line(r, width) for r in rows]
+        if not season and shown != this:
+            who = f" for **{_name(await clan_label(self.db, tag))}**" if tag else ""
+            lines = [f"{season_title(this).split()[0]}'s CWL has no bases{who} yet.", "", *lines]
         embeds = list_embeds(
-            f"Base usage · CWL {cwl_season_label(season)}",
-            [usage_line(r, width) for r in rows],
+            f"Base usage · CWL {cwl_season_label(shown)}",
+            lines,
             color=await guild_color(self.bot, interaction.guild_id),
-            empty="No bases used yet this CWL.",
+            empty="No bases used yet this CWL." if shown == this else "No bases used in that CWL.",
         )
         await send_embeds(interaction, embeds)
 
