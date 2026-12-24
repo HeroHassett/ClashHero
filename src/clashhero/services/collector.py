@@ -40,6 +40,7 @@ from clashhero.services.battlelog import (
     Battle,
     Cursor,
     battle_trophies,
+    battles_since,
     fetch_battles,
     note_unknown_types,
     rule_trophies,
@@ -292,6 +293,9 @@ class Collector:
         self._reread_rounds: set[int] = set()  # rounds closed blind, read again by war tag this run
         self._battle_cursors: dict[str, Cursor] = {}
         self._battlelog_fetched: dict[str, datetime] = {}
+        # Below Dragon League 28: trophy rises whose battle isn't in the log yet, as (the player's last
+        # read before the rise, the read that showed it).
+        self._rises: dict[str, tuple[datetime, datetime]] = {}
         self._player_seen: dict[str, datetime] = {}  # when each player's snapshot was taken
         self._player_sources: dict[str, PlayerSource] = {}
         self._saved: dict[str, bytes] = {}  # digest of each snapshot as last written
@@ -685,6 +689,7 @@ class Collector:
                 "VALUES (?, ?, 'join', ?, ?)",
                 (new.tag, m.tag, _iso(now), _iso(last_read)),
             )
+            await self._record_activity(m.tag, new.tag, now)
             events.append(ev.MemberJoined(new.tag, new.name, m, count))
         for m in d.left:
             await self.db.execute(
@@ -834,11 +839,13 @@ class Collector:
         if player is None:
             return
         new = PlayerSnap.from_coc(player)
-        old = self._players.get(tag)
+        old, seen = self._players.get(tag), self._player_seen.get(tag)
+        crossing = crossing_between(seen, now) if old is not None else NO_CROSSING
         logged: tuple[list[Battle], set[str]] | None = (
             None  # (ranked battles in log, keys new since last read)
         )
         first_look = False  # no earlier read of this player's battle log: everything is backfill
+        attacked: bool | None = None  # since the last read, by the battle log (None: it wasn't read)
         if self._wants_battlelog(tag, old, new, now):
             battles = await self._fetch_battlelog(tag)
             if battles is not None:
@@ -849,7 +856,12 @@ class Collector:
                 self._battle_cursors[tag] = cursor
                 note_unknown_types(fresh)
                 logged = ([b for b in battles if b.ranked], {b.key for b in fresh})
-        crossing = crossing_between(self._player_seen.get(tag), now) if old is not None else NO_CROSSING
+                if first_look and seen is not None:
+                    attacked = any(b.attack for b in battles_since(battles, seen))
+                else:
+                    attacked = any(b.attack for b in fresh)
+        elif old is not None and seen is not None and not is_tracked_ranked(new.league):
+            attacked = await self._attack_behind_rise(old, new, now, seen)
         async with self.db.batch():
             await self._store_player(new, now)
             if logged is not None:
@@ -860,8 +872,9 @@ class Collector:
                     new,
                     now,
                     battle_log_read=logged is not None,
+                    attacked=attacked,
                     crossing=crossing,
-                    seen=self._player_seen.get(tag),
+                    seen=seen,
                 )
             else:
                 await self._ensure_name(new, now)
@@ -884,6 +897,24 @@ class Collector:
             return True
         last = self._battlelog_fetched.get(tag)
         return last is None or now - last >= self.BATTLELOG_REFRESH
+
+    async def _attack_behind_rise(
+        self, old: PlayerSnap, new: PlayerSnap, now: datetime, seen: datetime
+    ) -> bool:
+        """Below Dragon League 28, where battles aren't followed: whether the player's trophies rose
+        since the last read (``seen``) because they attacked. Defenses gain trophies there too, so the
+        battle log is read for it, if nothing else shows them online. While it doesn't have the battle
+        yet, it's read again with the next reads of the player."""
+        rise = self._rises.pop(new.tag, None)
+        if rise is None:
+            # Each week starts at 0 and only goes up: a lower count was won in a new week.
+            if new.trophies in (0, old.trophies) or has_activity(old, new):
+                return False
+            rise = (seen, now)
+        battles = battles_since(await self._fetch_battlelog(new.tag) or (), rise[0])
+        if not any(b.ranked for b in battles) and now - rise[1] < PENDING_TIMEOUT:
+            self._rises[new.tag] = rise
+        return any(b.attack for b in battles)
 
     async def _fetch_battlelog(self, tag: str) -> list[Battle] | None:
         if getattr(self.coc, "http", None) is None:
@@ -949,11 +980,12 @@ class Collector:
         now: datetime,
         *,
         battle_log_read: bool = False,
+        attacked: bool | None = None,
         crossing: Crossing = NO_CROSSING,
         seen: datetime | None = None,
     ) -> None:
-        """Events and stats from what changed between two snapshots of a player. ``seen``: when
-        ``old`` was taken (None: not known)."""
+        """Events and stats from what changed between two snapshots of a player. ``attacked``: see
+        :func:`has_activity`. ``seen``: when ``old`` was taken (None: not known)."""
         clan = new.clan_tag
         if old.clan_tag != new.clan_tag:
             self.dispatch(ev.PlayerClanChanged(new.tag, new.name, old.clan_tag, new.clan_tag, new.clan_name))
@@ -1013,7 +1045,11 @@ class Collector:
         if wins > 0:
             await self._bump_season(new.tag, clan, now, attack_wins=wins)
 
-        if has_activity(old, new):
+        played = has_activity(old, new, attacked=attacked, across_reset=crossing.day)
+        if not played and (new.donations > old.donations or clan not in (None, old.clan_tag)):
+            # They donated or joined a clan. A tracked clan's own read notes that: once is enough.
+            played = not (clan and await self.db.guilds_for_clan(clan))
+        if played:
             await self._record_activity(new.tag, clan, now)
 
         if not battle_log_read and not crossing.day:
@@ -1116,9 +1152,9 @@ class Collector:
         replaced = sum(g["trophies"] for g in guesses) if late_keys or fresh_keys else 0
         residual = total - explained + replaced
         if defenses_gain(new.league):
-            # Below Legend I the API's trophy count doesn't follow tournament battles (it stays put
-            # all week), so trophy changes can't be matched to battles: the battle log, scored by
-            # the stars/destruction rule, is the only source. Nothing to carry or infer.
+            # Below Legend I attacks and defenses both gain trophies, so a rise without its battle
+            # doesn't say which of the two it was: only the battle log, scored by the
+            # stars/destruction rule, counts there. Nothing to carry or infer.
             residual = 0
 
         # The day before the reset ended where its battles left the last count seen, not at what the
@@ -1179,7 +1215,7 @@ class Collector:
             if day_end is not None and b.occurred_at < day_start:
                 running, day_end = day_end, None
             after[b.key] = running
-            if b.battle_type != "ranked":  # lower-tier battles don't move the API's count
+            if b.battle_type != "ranked":  # lower-tier battles all get the count of this read
                 running -= trophies.get(b.key, 0)
 
         for g in guesses:
@@ -1320,8 +1356,7 @@ class Collector:
         unexplained trophy drop (``residual``) is their exact total. With ``estimate`` (a weekly
         floor or season reset to 5000, which hides it) each costs what the game charges: the
         average of the day's and the previous day's defenses (utils.ranked.auto_defense_trophies).
-        Below Legend I nothing is recorded: the API's trophy count doesn't follow tournament battles
-        there, so ``residual`` is always 0 (see _sync_battles).
+        Below Legend I nothing is recorded: ``residual`` is always 0 there (see _sync_battles).
         """
         if day is None or not is_tracked_ranked(old.league):
             return False

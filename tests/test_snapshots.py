@@ -1,5 +1,7 @@
 from dataclasses import replace
 
+import pytest
+
 from clashhero.services.snapshots import (
     ClanSnap,
     MemberSnap,
@@ -106,11 +108,46 @@ def test_infer_zero_trophy_attack():
     assert [(b.kind, b.trophies) for b in out] == [("attack", 0)]
 
 
-def test_activity():
-    old = player()
-    assert has_activity(old, replace(old, donations=5))
-    assert has_activity(old, replace(old, trophies=5030))
-    assert not has_activity(old, replace(old, trophies=4970))
+@pytest.mark.parametrize(
+    ("change", "online"),
+    [
+        ({"name": "Alicia"}, True),
+        ({"exp_level": 201}, True),
+        ({"attack_wins": 11}, True),
+        ({"war_stars": 1002}, True),
+        ({"games_points": 10250}, True),
+        ({"capital_contributions": 600}, True),
+        ({"heroes_total": 301}, True),
+        ({"builder_trophies": 3015}, True),
+        ({"war_opted_in": False}, True),
+        ({"attack_wins": 0, "donations": 0, "received": 0}, False),  # a new season
+        ({"clan_tag": None, "clan_role": None, "war_opted_in": None, "donations": 0}, False),  # kicked
+        ({"builder_trophies": 2985}, False),  # others attacked their Builder Base
+        ({"trophies": 4970}, False),  # a defense
+        ({"received": 90}, False),
+        ({"donations": 45}, False),  # noted when the clan is read, as is joining it
+    ],
+)
+def test_only_what_players_do_themselves_shows_they_were_online(change, online):
+    old = player(donations=40, received=30, builder_trophies=3000)
+    assert has_activity(old, replace(old, **change)) is online
+
+
+def test_a_trophy_gain_alone_only_tells_of_an_attack_in_legend_one():
+    """Below, defenses gain trophies too; and in Legend I Monday's reset lifts whoever is under 5000."""
+    old = player(league="Legend League I", trophies=4949)
+    assert has_activity(old, replace(old, trophies=5000))
+    assert not has_activity(old, replace(old, trophies=5000), across_reset=True)
+    lower = player(league="Legend League III", trophies=300)
+    assert not has_activity(lower, replace(lower, trophies=315))
+    assert not has_activity(lower, replace(old, trophies=5000))  # promoted
+
+
+def test_the_battle_log_decides_when_it_was_read():
+    old = player(league="Legend League I", trophies=4949)
+    assert not has_activity(old, replace(old, trophies=5000), attacked=False)
+    lower = player(league="Legend League III", trophies=300)
+    assert has_activity(lower, lower, attacked=True)
 
 
 # ------------------------------------------------------------------ roster scoring inputs

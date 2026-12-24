@@ -30,6 +30,9 @@ KNOWN_TYPES = RANKED_TYPES | {"homeVillage"}
 # If trophies move but no ranked battle shows up within this window (e.g. a new battle type after
 # a game update), the collector falls back to inferring the battle from the trophy change.
 PENDING_TIMEOUT = timedelta(minutes=30)
+# A battle is dated by its start, lasts up to 3 minutes and can take the API a few more to show: one
+# that began this long before a read of the player may still be missing from it.
+BATTLE_LAG = timedelta(minutes=10)
 
 _warned_types: set[str] = set()
 
@@ -181,6 +184,12 @@ def take_new(battles: Sequence[Battle], cursor: Cursor | None) -> tuple[list[Bat
     return fresh, Cursor(newest, keys_at_newest, cursor.pending_delta, cursor.pending_since)
 
 
+def battles_since(battles: Iterable[Battle], read: datetime) -> list[Battle]:
+    """The battles a read of the player at ``read`` may not have shown yet: for a log there's no
+    :class:`Cursor` for."""
+    return [b for b in battles if b.occurred_at >= read - BATTLE_LAG]
+
+
 def _even_split(total: int, n: int) -> list[int]:
     if n <= 0:
         return []
@@ -244,8 +253,8 @@ def attack_trophies(stars: int, destruction: int) -> int | None:
 
 # Tiers below Legend I (battle type "ranked"): the attacker earns the same, 0★ earning 8% of the
 # destruction (0-4 trophies), and the defender gains what's left of 40 (0 against a triple). The
-# API's trophy count doesn't follow these battles (it stays put all week), so this rule is the
-# only source of their trophies. db/fixes.sql applies it to stored rows; keep the two in step.
+# API's trophy count adds them all up over the week, so a rise doesn't say what each battle of
+# several brought: this rule does. db/fixes.sql applies it to stored rows; keep the two in step.
 RANKED_ZERO_STAR_RATE = 0.08
 
 
@@ -282,7 +291,7 @@ def battle_trophies(
     Legend I and lower-tier ranked battles use the stars/destruction rule. For the rest, the
     observed trophy change ``delta`` (minus what the Legend I rule already explains) is split
     across the battles that are new since the last read; older backfilled battles with no rule
-    get 0. Lower-tier ranked battles never explain ``delta``: the API's count doesn't follow them.
+    get 0. Lower-tier ranked battles all have the rule, so they never need ``delta``.
     """
     known = [rule_trophies(b) for b in battles]
     out = [k or 0 for k in known]

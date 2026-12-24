@@ -453,8 +453,7 @@ async def _season_image(
 
 
 def _week_trophies(week: Window, days: Sequence[repo.WeekDay], player) -> int | None:
-    """The tournament total, as the game shows it: the week's attack plus defense trophies (the
-    API's trophy count doesn't follow tournament battles below Legend I)."""
+    """The tournament total, as the game shows it: the week's attack plus defense trophies."""
     return sum(d.stats.offense + d.stats.defense for d in days)
 
 

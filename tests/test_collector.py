@@ -659,8 +659,10 @@ class FakeHttp:
 
     def __init__(self):
         self.items = []
+        self.reads = 0
 
     async def request(self, route):
+        self.reads += 1
         return {"items": list(self.items)}
 
 
@@ -1263,3 +1265,178 @@ async def test_a_trophy_rise_counts_after_a_restart_unless_the_reset_came_betwee
     col = await restarted(bot)
     await clan_with(col, coc, [up, m("#B", "Bob", trophies=5030)], RESET + timedelta(minutes=1))
     assert col._active == set()
+
+
+# ------------------------------------------------------------------ last seen
+
+SEASON_START = datetime(2026, 11, 30, 5, tzinfo=UTC)
+MINUTE = timedelta(minutes=1)
+
+
+def ranked_player(trophies, league="Legend League III", **kw):
+    p = player_obj(trophies=trophies, **kw)
+    p._raw_data = {"leagueTier": {"name": league}}
+    return p
+
+
+def ranked_battle(at, **kw):
+    return battle(f"{at:%Y%m%dT%H%M%S}.000Z", kind="ranked", **kw)
+
+
+async def read_player(col, coc, at, player):
+    coc.player = player
+    await col._poll_player("#A", at)
+
+
+async def seen(db):
+    """When Alice was last seen, and how often she was noticed playing."""
+    at = (await db.get_player_row("#A"))["last_seen"]
+    count = await db.fetchval("SELECT COALESCE(SUM(count), 0) FROM activity WHERE player_tag = '#A'")
+    return datetime.fromisoformat(at) if at else None, count
+
+
+@pytest.mark.parametrize("league", ["Legend League I", "Legend League III", "Witch League 17"])
+async def test_the_season_reset_marks_nobody_as_seen(setup, league):
+    """At 05:00 UTC the game sets donations and attack wins back to 0, trophies to 0 or 5000."""
+    bot, coc, col = setup
+    before = ranked_player(4949, league, attack_wins=12, donations=1200, received=300)
+    await read_player(col, coc, SEASON_START - 2 * MINUTE, before)
+    after = ranked_player(5000 if league == "Legend League I" else 0, league, attack_wins=0)
+    await read_player(col, coc, SEASON_START + 2 * MINUTE, after)
+    assert await seen(bot.db) == (None, 0)
+
+
+async def test_a_weekly_floor_the_api_shows_late_marks_nobody_as_seen(setup):
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    for minute, trophies in ((-1, 4949), (1, 4949), (3, 5000)):
+        alice = ranked_player(trophies, "Legend League I")
+        await read_player(col, coc, SEASON_START + minute * MINUTE, alice)
+    assert await seen(bot.db) == (None, 0)
+
+
+async def test_being_kicked_doesnt_mark_a_player_as_seen(setup):
+    bot, coc, col = setup
+    await read_player(col, coc, NOW, player_obj(donations=50))
+    await read_player(col, coc, NOW + MINUTE, player_obj(clan=None, role=None, war_opted_in=None))
+    assert await seen(bot.db) == (None, 0)
+
+
+async def test_a_defense_below_legend_one_doesnt_mark_a_player_as_seen(setup):
+    """It wins trophies, like an attack. Only the battle log tells the two apart."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    await read_player(col, coc, NOW, ranked_player(300))
+    coc.http.items = [ranked_battle(NOW, attack=False, stars=2, pct=75)]
+    await read_player(col, coc, NOW + 3 * MINUTE, ranked_player(316))
+    assert await seen(bot.db) == (None, 0)
+    coc.http.items.insert(0, ranked_battle(NOW + 4 * MINUTE))
+    await read_player(col, coc, NOW + 7 * MINUTE, ranked_player(356))
+    assert await seen(bot.db) == (NOW + 7 * MINUTE, 1)
+
+
+async def test_an_attack_counts_when_the_battle_log_couldnt_be_read_before(setup):
+    """The first look at a battle log: its older battles are history, those since the last read aren't."""
+    bot, coc, col = setup
+    await read_player(col, coc, NOW, ranked_player(300))
+    coc.http = FakeHttp()
+    coc.http.items = [ranked_battle(NOW - timedelta(hours=5), opp="#OLD")]
+    await read_player(col, coc, NOW + MINUTE, ranked_player(300))
+    assert await seen(bot.db) == (None, 0)
+    col._battle_cursors.clear()
+    coc.http.items.insert(0, ranked_battle(NOW + MINUTE))
+    await read_player(col, coc, NOW + 4 * MINUTE, ranked_player(340))
+    assert await seen(bot.db) == (NOW + 4 * MINUTE, 1)
+
+
+async def test_below_dragon_league_28_the_battle_log_is_read_when_trophies_rise(setup):
+    """Those leagues' battles aren't stored: the log only tells whether the player attacked."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    await read_player(col, coc, NOW, ranked_player(100, "Witch League 17"))
+    await read_player(col, coc, NOW + MINUTE, ranked_player(100, "Witch League 17"))
+    assert coc.http.reads == 0
+    coc.http.items = [ranked_battle(NOW + MINUTE, attack=False, stars=1, pct=40)]
+    await read_player(col, coc, NOW + 4 * MINUTE, ranked_player(131, "Witch League 17"))
+    assert (await seen(bot.db), coc.http.reads) == ((None, 0), 1)
+    coc.http.items.insert(0, ranked_battle(NOW + 20 * MINUTE))
+    await read_player(col, coc, NOW + 23 * MINUTE, ranked_player(171, "Witch League 17"))
+    assert (await seen(bot.db), coc.http.reads) == ((NOW + 23 * MINUTE, 1), 2)
+    assert await bot.db.fetchall("SELECT * FROM legend_events") == []
+    assert await bot.db.load_snapshots("battles:") == {}
+
+
+async def test_below_dragon_league_28_a_battle_the_log_shows_late_is_looked_for_again(setup):
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    await read_player(col, coc, NOW, ranked_player(100, "Witch League 17"))
+    await read_player(col, coc, NOW + 3 * MINUTE, ranked_player(140, "Witch League 17"))
+    assert await seen(bot.db) == (None, 0)
+    coc.http.items = [ranked_battle(NOW)]
+    await read_player(col, coc, NOW + 4 * MINUTE, ranked_player(140, "Witch League 17"))
+    assert await seen(bot.db) == (NOW + 4 * MINUTE, 1)
+    reads = coc.http.reads
+    await read_player(col, coc, NOW + 5 * MINUTE, ranked_player(140, "Witch League 17"))
+    assert (await seen(bot.db), coc.http.reads) == ((NOW + 4 * MINUTE, 1), reads)
+
+
+async def test_below_dragon_league_28_a_battle_that_never_shows_isnt_looked_for_forever(setup):
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    await read_player(col, coc, NOW, ranked_player(100, "Witch League 17"))
+    for minute in range(1, 120):
+        await read_player(col, coc, NOW + minute * MINUTE, ranked_player(140, "Witch League 17"))
+    assert await seen(bot.db) == (None, 0)
+    assert coc.http.reads <= 31
+
+
+@pytest.mark.parametrize("last_week_read", [SEASON_START - MINUTE, SEASON_START + MINUTE])
+async def test_below_dragon_league_28_a_new_weeks_battle_counts_though_the_trophies_fell(
+    setup, last_week_read
+):
+    """300 trophies last week, which the API may still show just after Monday's reset. An hour later 40."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    await read_player(col, coc, last_week_read, ranked_player(300, "Witch League 17"))
+    coc.http.items = [ranked_battle(SEASON_START + 30 * MINUTE)]
+    late = SEASON_START + 60 * MINUTE
+    await read_player(col, coc, late, ranked_player(40, "Witch League 17"))
+    assert await seen(bot.db) == (late, 1)
+
+
+async def test_a_donation_counts_as_one_sign_of_life(setup):
+    """The clan's read notes it; the player's own read a moment later shows the same donation."""
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#A", "Alice", donations=5)])
+    await read_player(col, coc, NOW, player_obj(donations=5))
+    await clan_with(col, coc, [m("#A", "Alice", donations=50)], NOW + MINUTE)
+    await read_player(col, coc, NOW + 2 * MINUTE, player_obj(donations=50))
+    assert await seen(bot.db) == (NOW + MINUTE, 1)
+
+
+async def test_a_donation_in_a_clan_nobody_tracks_counts(setup):
+    """Linked accounts elsewhere: only the player's own read shows it."""
+    bot, coc, col = setup
+    await read_player(col, coc, NOW, player_obj(donations=5, clan=NS(tag="#X")))
+    await read_player(col, coc, NOW + MINUTE, player_obj(donations=50, clan=NS(tag="#X")))
+    assert await seen(bot.db) == (NOW + MINUTE, 1)
+
+
+async def test_joining_a_clan_counts_as_one_sign_of_life(setup):
+    """Alice comes back: her last read, from before she left, already has her in the clan."""
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#A", "Alice"), m("#B", "Bob")])
+    await read_player(col, coc, NOW, player_obj(donations=50))
+    await clan_with(col, coc, [m("#B", "Bob")], NOW + MINUTE)
+    back = NOW + timedelta(days=3)
+    await clan_with(col, coc, [m("#A", "Alice"), m("#B", "Bob")], back)
+    await read_player(col, coc, back + MINUTE, player_obj())
+    assert await seen(bot.db) == (back, 1)
+
+
+async def test_joining_a_clan_nobody_tracks_counts(setup):
+    bot, coc, col = setup
+    alone = player_obj(clan=None, role=None, war_opted_in=None)
+    await read_player(col, coc, NOW, alone)
+    await read_player(col, coc, NOW + MINUTE, player_obj(clan=NS(tag="#X")))
+    assert await seen(bot.db) == (NOW + MINUTE, 1)
