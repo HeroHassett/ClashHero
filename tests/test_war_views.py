@@ -298,6 +298,11 @@ def test_rank_table_escapes_backticks_and_respects_limit():
     )
 
 
+def test_a_table_without_rows_is_a_sentence_not_bare_column_heads():
+    assert rank_table([], ("#", "NAME")) == "Nothing recorded yet."
+    assert rank_table([], ("#", "NAME"), empty="No donations yet.") == "No donations yet."
+
+
 def test_attack_rank_table():
     a = AttackSummary(attacks=33, triples=31, stars=95, missed=2, town_hall=18)
     b = AttackSummary(attacks=12, triples=12, stars=36, town_hall=17)

@@ -202,6 +202,21 @@ async def missed_attacks(
     )
 
 
+async def finished_wars(
+    db: Database, clan_tags: Sequence[str], start: datetime, end: datetime, *, war_type: str | None = None
+) -> tuple[int, int]:
+    """Ended wars that started in the window, and how many of them the bot saw every attack of: the
+    ones :func:`missed_attacks` looks at."""
+    kind, kind_args = type_clause(war_type)
+    row = await db.fetchone(
+        f"SELECT COUNT(*) AS ended, COALESCE(SUM({ALL_ATTACKS_SEEN}), 0) AS seen FROM wars w "
+        f"WHERE w.state = 'warEnded' AND w.clan_tag IN ({_in(clan_tags)}) "
+        f"AND w.preparation_start >= ? AND w.preparation_start < ?{kind}",
+        (*clan_tags, _iso(start), _iso(end), *kind_args),
+    )
+    return row["ended"], row["seen"]
+
+
 async def wars_rows(db: Database, clan_tags: Sequence[str], start: datetime, end: datetime) -> list[Row]:
     return await db.fetchall(
         f"SELECT * FROM wars WHERE clan_tag IN ({_in(clan_tags)}) "

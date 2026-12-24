@@ -62,7 +62,7 @@ from clashhero.utils.resolve import (
     resolve_clan,
     resolve_player,
 )
-from clashhero.utils.seasons import game_season, previous_game_season, season_label
+from clashhero.utils.seasons import game_season, previous_game_season, season_label, season_reach
 
 __all__ = ["membership_line"]  # /clan history's line, shared with the player card's Clan History
 
@@ -359,11 +359,12 @@ class Info(BaseCog):
             for i, r in enumerate(rows[:50])
         ]
         totals = donation_totals(sum(r["donations"] for r in rows), sum(r["received"] for r in rows))
+        body = f"{totals}\n{table(lines, ['#', 'DON', 'REC', 'RATIO', 'NAME'])}"
         e = await make_embed(
             self.bot,
             interaction.guild_id,
             title="Donations",
-            description=f"{totals}\n{table(lines, ['#', 'DON', 'REC', 'RATIO', 'NAME'])}",
+            description=body if rows else f"No donations recorded {season_reach(window)}.",
         )
         name, badge = await self._clan_name_badge(tag)
         clan_heading(e, name, tag, badge)

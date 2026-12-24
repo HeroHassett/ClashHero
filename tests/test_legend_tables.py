@@ -116,6 +116,12 @@ def test_top_players_and_clans_put_names_last():
     assert code_rows(c.description)[2].endswith("50  H I M A W A R I")
 
 
+def test_a_location_without_a_ranking_says_so():
+    text = "The game has no ranking for this location."
+    assert E.top_players_embed(title="t", players=[], page=0, pages=1, highlight=set()).description == text
+    assert E.top_clans_embed(title="t", clans=[], page=0, pages=1, highlight=set()).description == text
+
+
 def test_top_today_table_and_title():
     rows = [
         {"player_tag": "#A", "name": RTL, "trophies": None, "total": 120, "battles": 3},

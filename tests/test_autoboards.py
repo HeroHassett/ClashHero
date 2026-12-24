@@ -240,6 +240,28 @@ async def test_render_war_boards(db):
     assert "100%" in results
 
 
+async def test_boards_with_nothing_to_count_yet_say_what_and_since_when(db):
+    """The first days of a season: one sentence, never bare column heads (or tables of zeros)."""
+    now = datetime.now(UTC)
+    season = game_season(now)
+    await _seed(db, season.id)
+    since = f"{season.start:%b} {season.start.day}"
+    await db.execute("UPDATE season_stats SET donations = 0, received = 0, capital_gold = 0, activity = 0")
+    names = {"#C1": "Alpha", "#C2": "Beta"}
+    for board, text in (
+        ("donations", f"No donations recorded since the season started on {since}."),
+        ("capital", f"No capital gold contributions recorded since the season started on {since}."),
+        ("activity", f"No activity recorded since the season started on {since}."),
+        ("war_results", f"No regular war results recorded this season (wars started since {since})."),
+        ("clan_games", "No Clan Games points yet."),
+    ):
+        for tags in (["#C1", "#C2"], ["#C1"]):
+            body = await cog.render_body(db, board, tags, names, now)
+            assert body.splitlines()[-1] == text and "```" not in body, board
+    await db.execute("DELETE FROM players")
+    assert await cog.render_body(db, "trophies", ["#C1", "#C2"], names, now) == "No members recorded yet."
+
+
 def test_recent_war_line_marks_result_and_kind(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 

@@ -55,6 +55,7 @@ def clan_link(tag: str) -> str:
 
 
 MISSING = "—"  # shown in place of a value that isn't known (never "None" or "?")
+NO_ROWS = "Nothing recorded yet."  # a table without rows, unless its page can say more
 
 VS15, VS16, ZWJ = "\ufe0e", "\ufe0f", "\u200d"
 _ZERO_WIDTH = {"\u200b", "\u200c", ZWJ, "\u2060", VS15, VS16}
@@ -190,12 +191,13 @@ def pad(text: str, width: int, *, right: bool = False) -> str:
 
 def table(rows: Sequence[Sequence[object]], headers: Sequence[str] | None = None) -> str:
     """Monospace table in a code block, column widths fitted to content (by display width, so
-    names in Chinese, Japanese, Korean or with emoji stay aligned)."""
+    names in Chinese, Japanese, Korean or with emoji stay aligned). A sentence without rows: bare
+    column heads look broken."""
+    if not rows:
+        return NO_ROWS
     data = [[str(c).replace("`", "'") for c in r] for r in rows]  # a ` would end the code block
     if headers:
         data.insert(0, list(headers))
-    if not data:
-        return "```\n(no data)\n```"
     widths = [max(display_width(r[i]) for r in data if i < len(r)) for i in range(len(data[0]))]
     lines = [" ".join(pad(c, widths[i]) for i, c in enumerate(r)).rstrip() for r in data]
     if headers:

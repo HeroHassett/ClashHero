@@ -76,6 +76,14 @@ def day_range(start: datetime, end: datetime) -> str:
     return f"{start:%b} {start.day} – {month}{end.day}"
 
 
+def season_reach(season: Window, now: datetime | None = None) -> str:
+    """What a page without anything to show looked at: 'since the season started on Dec 28', or, for a
+    season that's over, 'in the season Nov 30 – Dec 28, 2026'."""
+    if season.end > (now or utcnow()):
+        return f"since the season started on {season.start:%b} {season.start.day}"
+    return f"in the season {season_label(season)}"
+
+
 def season_for_date(raw: str) -> Window | None:
     """The season containing a typed date ('2026-11-03', '2026-11'), or None if unparseable."""
     raw = raw.strip()

@@ -101,6 +101,14 @@ def test_ranked_week():
     assert ranked_week(dt(2026, 11, 9, 5)).id == "2026-11-09"
 
 
+def test_the_season_a_page_without_numbers_looked_at():
+    from clashhero.utils.seasons import season_reach
+
+    season = game_season(dt(2026, 11, 7, 12))
+    assert season_reach(season, dt(2026, 11, 7, 12)) == "since the season started on Nov 2"
+    assert season_reach(season, dt(2026, 12, 1)) == "in the season Nov 2 – Nov 30, 2026"
+
+
 def test_season_label_and_lookup():
     s = season_for_date("2026-11-03")
     assert s.id == "2026-11-02" and season_label(s) == "Nov 2 – Nov 30, 2026"

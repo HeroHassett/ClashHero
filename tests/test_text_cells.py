@@ -76,6 +76,10 @@ def test_plain_text_is_shown_as_typed(typed, shown):
     assert fmt.plain_text(typed) == shown
 
 
+def test_a_table_without_rows_is_a_sentence_not_bare_column_heads():
+    assert fmt.table([], ["#", "NAME"]) == "Nothing recorded yet."
+
+
 def test_table_escapes_backticks():
     text = fmt.table([["a```b", 1]], ["NAME", "N"])
     assert text.count("```") == 2 and "a'''b" in text

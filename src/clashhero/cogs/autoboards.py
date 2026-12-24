@@ -24,15 +24,23 @@ from clashhero.cogs._war_embeds import (
     TYPE_NAMES,
     fit_body,
     name_room,
+    no_results_text,
     rank_table,
 )
 from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
 from clashhero.repos import capital, legends, stats, war
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import MISSING, clip, guild_color, make_embed, signed, ts, typed_text
+from clashhero.utils.fmt import MISSING, NO_ROWS, clip, guild_color, make_embed, signed, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
-from clashhero.utils.seasons import Window, game_season, latest_clan_games, legend_day_id, season_label
+from clashhero.utils.seasons import (
+    Window,
+    game_season,
+    latest_clan_games,
+    legend_day_id,
+    season_label,
+    season_reach,
+)
 from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
@@ -83,11 +91,12 @@ def _final_heading(icon: str, ref: datetime) -> str:
     return _heading(icon, f"Final standings{SEP}{season_label(game_season(ref))}")
 
 
-def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
-    """A per-clan table: the values, then the clan's whole name last; lines fit a phone if that allows."""
+def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str], empty: str = NO_ROWS) -> str:
+    """A per-clan table: the values, then the clan's whole name last; lines fit a phone if that
+    allows. ``empty`` without rows."""
     headers = [*headers, "CLAN"]
     room = name_room(rows, headers, NAME_WIDTH, CLAN_NAME_WIDTH)
-    return rank_table(rows, headers, limit=CLAN_TABLE_LIMIT, name_width=room)
+    return rank_table(rows, headers, limit=CLAN_TABLE_LIMIT, name_width=room, empty=empty)
 
 
 def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
@@ -98,6 +107,9 @@ def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> st
 async def _donations(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     w = game_season(ref)
     body = _season_line(w)
+    top = await stats.top_season_players(db, tags, w.id, "donations", TOP)
+    if not top:
+        return body + f"No donations recorded {season_reach(w, ref)}."
     if len(tags) > 1:
         per_clan = await stats.season_totals_by_clan(db, tags, w.id)
         body += clan_table(
@@ -112,7 +124,6 @@ async def _donations(db: Database, tags: Sequence[str], names: dict[str, str], r
             ["DONATED", "RECEIVED"],
         )
         body += "\n"
-    top = await stats.top_season_players(db, tags, w.id, "donations", TOP)
     return (
         body
         + _heading("troops", "Top donors")
@@ -135,6 +146,9 @@ async def _final_trophies(db: Database, tags: Sequence[str], names: dict[str, st
 async def _trophy_tables(db: Database, tags: Sequence[str], day: str | None = None, heading: str = "") -> str:
     """The clans' totals (of more than one) and the top players: now, or at the end of ``day``."""
     body = heading
+    top = await stats.top_trophy_players(db, tags, TOP, day)
+    if not top:
+        return body + "No members recorded yet."
     if len(tags) > 1:
         per_clan = await stats.clan_trophy_summary(db, tags, day)
         body += clan_table(
@@ -147,7 +161,6 @@ async def _trophy_tables(db: Database, tags: Sequence[str], day: str | None = No
         body += "\n"
     if len(tags) > 1 or not heading:
         body += _heading("trophy", "Top players")
-    top = await stats.top_trophy_players(db, tags, TOP, day)
     return body + player_table(
         [(i, r["trophies"] or 0, r["town_hall"] or MISSING, r["name"]) for i, r in enumerate(top, 1)],
         ["#", "CUPS", "TH"],
@@ -239,6 +252,7 @@ async def _war_results(db: Database, tags: Sequence[str], names: dict[str, str],
             for r in rows
         ],
         ["W", "L", "T", "WIN%"],
+        empty=no_results_text(w, "random", ref),
     )
     ended = [r for r in await stats.wars_rows(db, tags, w.start, w.end) if r["state"] == "warEnded"]
     recent = [
@@ -252,6 +266,9 @@ async def _war_results(db: Database, tags: Sequence[str], names: dict[str, str],
 async def _clan_games(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     games = latest_clan_games(ref)
     body = "\n".join(games_dates_lines(games, ref)) + "\n"
+    top = await stats.clan_games_players(db, tags, games.id, TOP)
+    if not top:
+        return body + "No Clan Games points yet."
     by_clan = {t: await capital.clan_games_rows(db, t, games.id) for t in tags}
     cap = games_cap()
     per_clan = []
@@ -266,7 +283,6 @@ async def _clan_games(db: Database, tags: Sequence[str], names: dict[str, str], 
         [(f"{total:,}", f"{tier}/{tiers}", players, goal, n) for total, tier, players, goal, n in per_clan],
         ["POINTS", "TIER", "PLR", "4K+"],
     )
-    top = await stats.clan_games_players(db, tags, games.id, TOP)
     return (
         body
         + "\n"
@@ -278,6 +294,9 @@ async def _clan_games(db: Database, tags: Sequence[str], names: dict[str, str], 
 async def _capital(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     w = game_season(ref)
     body = _season_line(w)
+    top = await stats.top_season_players(db, tags, w.id, "capital_gold", TOP)
+    if not top:
+        return body + f"No capital gold contributions recorded {season_reach(w, ref)}."
     if len(tags) > 1:
         per_clan = await stats.season_totals_by_clan(db, tags, w.id)
         body += clan_table(
@@ -288,7 +307,6 @@ async def _capital(db: Database, tags: Sequence[str], names: dict[str, str], ref
             ["CAPITAL GOLD"],
         )
         body += "\n"
-    top = await stats.top_season_players(db, tags, w.id, "capital_gold", TOP)
     return (
         body
         + _heading("capital", "Top contributors")
@@ -299,6 +317,9 @@ async def _capital(db: Database, tags: Sequence[str], names: dict[str, str], ref
 async def _activity(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     w = game_season(ref)
     body = _season_line(w)
+    top = await stats.top_season_players(db, tags, w.id, "activity", TOP)
+    if not top:
+        return body + f"No activity recorded {season_reach(w, ref)}."
     if len(tags) > 1:
         per_clan = await stats.season_totals_by_clan(db, tags, w.id)
         body += clan_table(
@@ -309,7 +330,6 @@ async def _activity(db: Database, tags: Sequence[str], names: dict[str, str], re
             ["ACTIVITY"],
         )
         body += "\n"
-    top = await stats.top_season_players(db, tags, w.id, "activity", TOP)
     return (
         body
         + _heading("time", "Most active")

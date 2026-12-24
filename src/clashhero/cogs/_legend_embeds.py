@@ -36,6 +36,7 @@ DEFENSE_COLOR = discord.Color.red()
 LATEST_BATTLES = 8
 NAME_WIDTH = 15  # display columns for a player's name in a table (names go last, so they never misalign)
 TABLE_LIMIT = 4000  # characters of table in an embed description (Discord allows 4,096)
+NO_RANKING = "The game has no ranking for this location."
 
 
 def sym(name: str, fallback: str) -> str:
@@ -707,7 +708,8 @@ def top_players_embed(
         [("★" if p.tag in highlight else "") + str(p.rank), _cell(p.trophies), _player_and_clan(p)]
         for p in players
     ]
-    e = discord.Embed(title=title, color=color, description=fit_table(rows, ["#", "Cups", "Player · Clan"]))
+    body = fit_table(rows, ["#", "Cups", "Player · Clan"]) if rows else NO_RANKING
+    e = discord.Embed(title=title, color=color, description=body)
     e.set_footer(text=f"Page {page + 1}/{max(pages, 1)} · ★ = tracked here")
     return e
 
@@ -730,7 +732,8 @@ def top_clans_embed(
         ]
         for c in clans
     ]
-    e = discord.Embed(title=title, color=color, description=fit_table(rows, ["#", "Points", "Mem", "Clan"]))
+    body = fit_table(rows, ["#", "Points", "Mem", "Clan"]) if rows else NO_RANKING
+    e = discord.Embed(title=title, color=color, description=body)
     e.set_footer(text=f"Page {page + 1}/{max(pages, 1)} · ★ = linked to this server")
     return e
 
