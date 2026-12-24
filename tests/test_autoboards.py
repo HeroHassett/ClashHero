@@ -7,6 +7,7 @@ import pytest
 
 from clashhero.cogs import autoboards as cog
 from clashhero.repos import autoboards as repo
+from clashhero.repos import ranks
 from clashhero.repos.autoboards import Schedule
 from clashhero.utils.fmt import ts
 from clashhero.utils.seasons import game_season, legend_day_bounds
@@ -523,7 +524,47 @@ async def test_final_standings_leave_out_who_wasnt_seen_on_the_last_day(db):
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) VALUES "
         "('#P4','Dee',17,5000,'Legend I','#C1','x')"
     )
+    await db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+        "VALUES ('#P4', '2026-11-28', '2026-11-02', 5690, 5700)"
+    )
     assert "Dee" not in await _posted_after_the_season(db, "legends", "season_end")
+
+
+async def _add_eve(db, clan: str):
+    """Eve ended the season's last week with 892 trophies in a league below: they count from 0 there."""
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) VALUES "
+        "('#P5','Eve',17,0,'Electro League 33',?,'x')",
+        (clan,),
+    )
+    await db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+        "VALUES ('#P5', '2026-11-29', '2026-11-02', 850, 892)"
+    )
+
+
+async def test_final_standings_leave_out_the_leagues_below_and_say_so(db):
+    await _add_eve(db, "#C1")
+    body = await _posted_after_the_season(db, "legends", "season_end")
+    assert [r[-1] for r in _rows(body)] == ["Ann", "Cid"]
+    assert body.splitlines()[1] == "Legend League I only"
+
+
+async def test_final_standings_without_a_finish_in_legend_league_one(db):
+    await db.add_guild_clan(1, "#C3")
+    await _add_eve(db, "#C3")
+    assert await _posted_after_the_season(db, "legends", "season_end", ["#C3"]) == (
+        "🏅 **Final standings · Nov 2 – Nov 30, 2026**\nNo finishes in Legend League I recorded."
+    )
+
+
+async def test_a_season_end_board_posted_late_has_the_games_final_ranking(db):
+    """As /legends clan has for the season, once the game's ranking is stored."""
+    finishes = [{"tag": "#P3", "rank": 811, "trophies": 5630}, {"tag": "#P1", "rank": 902, "trophies": 5608}]
+    await ranks.store_season_finishes(db, "v2-2026-11-23T05:00:00Z", finishes)
+    body = await _posted_after_the_season(db, "legends", "season_end")
+    assert _rows(body) == [["1", "5630", "Cid"], ["2", "5608", "Ann"]]
 
 
 @pytest.mark.parametrize("board", ["legends", "trophies"])

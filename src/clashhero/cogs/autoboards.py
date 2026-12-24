@@ -169,17 +169,14 @@ async def _legends(db: Database, tags: Sequence[str], names: dict[str, str], ref
 
 
 async def _final_legends(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
-    """The trophies the season ended with. Offense, defense and net would only be its last day's, and
-    a player without that day stored has no final trophies here: the ones now are of the new season."""
-    day = legend_day_id(ref)
-    ends = await legends.day_ends(db, day, await legends.legend_members(db, tags))
-    entries = await legends.board_entries(db, list(ends), day)
+    """How the season ended, as /legends clan lists it, without those not recorded to the end. Offense,
+    defense and net would only be its last day's."""
+    standings = [s for s in await legends.final_standings(db, tags, game_season(ref)) if s.final]
     head = _final_heading("legend", ref)
-    if not entries:
-        return head + "No final trophies recorded in these clans."
-    return head + player_table(
-        [(i, e.trophies, e.name) for i, e in enumerate(entries[:TOP], 1)], ["#", "CUPS"]
-    )
+    if not standings:
+        return head + "No finishes in Legend League I recorded."
+    rows = [(i, s.final, s.name) for i, s in enumerate(standings[:TOP], 1)]
+    return head + "Legend League I only\n" + player_table(rows, ["#", "CUPS"])
 
 
 async def _war_stats(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
