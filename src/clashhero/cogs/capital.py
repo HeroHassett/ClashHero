@@ -12,7 +12,7 @@ from discord import app_commands
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text
 from clashhero.cogs._log_embeds import arrow, raid_medal_lines
-from clashhero.cogs._war_embeds import resolve_player_tags
+from clashhero.cogs._war_embeds import bold_count, resolve_player_tags
 from clashhero.repos import capital as cap_repo
 from clashhero.repos.autoboards import from_iso
 from clashhero.services.collector import api_down
@@ -43,9 +43,8 @@ def raid_weekend_lines(summary: Mapping[str, Any]) -> list[str]:
     return [
         when,
         _stat(gold, summary.get("total_loot") or 0, "Capital Gold looted"),
-        _stat(sword, summary.get("attack_count") or 0, "attacks")
-        + " · "
-        + _stat("", summary.get("districts_destroyed") or 0, "districts destroyed"),
+        icon_text(sword, bold_count(summary.get("attack_count") or 0, "attack"))
+        + f" · {bold_count(summary.get('districts_destroyed') or 0, 'district')} destroyed",
         *raid_medal_lines(summary),
     ]
 
@@ -106,7 +105,7 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
     head = (
         _stat(gold, sum(r["loot"] for r in rows), "Capital Gold looted")
         + f" in **{weekends}** raid weekend{'s' * (weekends != 1)}\n"
-        + _stat(sword, sum(r["attacks"] for r in rows), "attacks")
+        + icon_text(sword, bold_count(sum(r["attacks"] for r in rows), "attack"))
     )
     if one_player:
         data = [

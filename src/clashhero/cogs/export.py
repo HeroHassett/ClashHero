@@ -11,6 +11,7 @@ from discord import app_commands
 
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._info_embeds import rows_from
+from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.cwl import season_title
 from clashhero.cogs.info import SEASON_CHOICES, season_window
 from clashhero.db.database import Database
@@ -295,7 +296,7 @@ class Exports(BaseCog, name="Export"):
         else:
             filename, data = await fn(self.db, tags, window)
         lines = data.count(b"\n") - 1
-        about = [what, await period(self.db, kind, tags, window), f"**{max(lines, 0):,}** rows"]
+        about = [what, await period(self.db, kind, tags, window), bold_count(max(lines, 0), "row")]
         await interaction.followup.send(
             SEP.join(filter(None, about)),
             file=discord.File(io.BytesIO(data), filename=filename),

@@ -102,7 +102,7 @@ async def test_the_raid_export_says_which_weekends_are_in_it(db, monkeypatch):
     text, _ = await exported(db, monkeypatch, "capital", "previous")
     assert " · weekends Nov 27 – Dec 21 · **3** rows" in text
     text, _ = await exported(db, monkeypatch, "capital", "current")
-    assert " · weekend Dec 25 – 28 · **1** rows" in text
+    assert " · weekend Dec 25 – 28 · **1** row" in text and "rows" not in text
 
 
 async def test_all_exporters_run_on_empty_db(db):

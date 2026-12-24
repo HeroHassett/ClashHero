@@ -113,11 +113,18 @@ def th_distribution(town_halls: Iterable[int | None]) -> list[tuple[int, int]]:
     return sorted(c.items(), reverse=True)
 
 
+TH_BAR = 12  # blocks in the longest bar: more would wrap on a phone
+
+
 def render_th_distribution(dist: Sequence[tuple[int, int]]) -> str:
+    """A line for each Town Hall: a bar, how many and their share. The bars have a block for each member,
+    or are to scale where that would be more than ``TH_BAR``."""
     total = sum(n for _, n in dist) or 1
+    scale = TH_BAR / max([TH_BAR, *(n for _, n in dist)])
     return (
         "\n".join(
-            f"{EMOJIS.town_hall(th)}`TH{th:>2}` {'▰' * n} **{n}** ({n * 100 // total}%)" for th, n in dist
+            f"{EMOJIS.town_hall(th)}`TH{th:>2}` {'▰' * max(1, round(n * scale))} **{n}** ({n / total:.0%})"
+            for th, n in dist
         )
         or "—"
     )
@@ -652,8 +659,9 @@ def achievement_values(p: Any) -> dict[str, int]:
 def compact(n: int) -> str:
     """``18,282`` · ``74.5M`` · ``2B+`` (full numbers below a million)."""
     plus = "+" if n >= ACHIEVEMENT_CAP else ""
-    for size, suffix in ((1_000_000_000, "B"), (1_000_000, "M")):
-        if n >= size:
+    # From 999,950,000 on it would round to "1000M".
+    for start, size, suffix in ((999_950_000, 1_000_000_000, "B"), (1_000_000, 1_000_000, "M")):
+        if n >= start:
             return f"{n / size:.1f}".removesuffix(".0") + suffix + plus
     return f"{n:,}"
 

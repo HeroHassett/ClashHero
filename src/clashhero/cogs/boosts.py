@@ -9,7 +9,7 @@ from discord import app_commands
 
 from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._log_embeds import clan_author, th_icon
-from clashhero.cogs._war_embeds import with_notice
+from clashhero.cogs._war_embeds import plural, with_notice
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import active_super_troops
 from clashhero.utils.fmt import chunk_lines, guild_color, maintenance_notice
@@ -56,7 +56,8 @@ def boosts_embeds(
             fields.append((f"{icon} {label}" if icon else label, chunk.rstrip("\n") or "—"))
 
     if by_troop:
-        desc = f"**{boosted}** of {members} members have a super troop active."
+        have = "has" if boosted == 1 else "have"
+        desc = f"**{boosted}** of {plural(members, 'member')} {have} a super troop active."
     else:
         desc = f"Nobody in **{discord.utils.escape_markdown(clan_name)}** has a super troop active right now."
 

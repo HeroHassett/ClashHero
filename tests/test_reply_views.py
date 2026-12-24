@@ -783,7 +783,7 @@ async def test_games_reminders_list_who_is_below_the_goal(db):
     assert sorted(p.player_tag for p in usual) == ["#C"]
     raised = await R.games_pending(db, "#CLAN", "2026-11", 5000)
     assert sorted(p.player_tag for p in raised) == ["#A", "#B", "#C"]  # 4,000 isn't done in a 5,000 event
-    assert next(p.detail for p in raised if p.player_tag == "#A") == "4000/5000"
+    assert next(p.detail for p in raised if p.player_tag == "#A") == "4,000/5,000"
 
 
 # ------------------------------------------------------------------ maintenance notice
