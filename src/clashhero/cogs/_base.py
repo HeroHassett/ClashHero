@@ -279,8 +279,9 @@ class ExpiringView(discord.ui.View):
 
     def _keep_persistent(self) -> None:
         """Register this view's persistent buttons again. discord.py registers each kind once, for
-        every message, but takes that back when a view carrying one ends or is edited to drop it:
-        the button then fails on all messages until the bot sends another one or restarts."""
+        every message, but takes that back when a view that also has controls of its own ends, or
+        when an edit drops the button: it then fails on all messages until the bot next shows one
+        or restarts."""
         if not self._persistent:
             return
         if self._client is None:
@@ -298,7 +299,7 @@ class ExpiringView(discord.ui.View):
         self._keep_persistent()
 
     async def on_timeout(self) -> None:
-        self._keep_persistent()
+        self._keep_persistent()  # first: the edit below can take long, or fail
         self._cancel_cutoff()
         for item in self.expiring_items():
             if hasattr(item, "disabled"):
