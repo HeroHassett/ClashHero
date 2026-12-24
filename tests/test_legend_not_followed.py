@@ -16,7 +16,7 @@ from clashhero.services import cards
 from clashhero.utils.fmt import STORED_NOTICE
 from clashhero.utils.resolve import ResolveError
 
-TAG, OTHER = "#2PQ8VLYC0", "#8QQLLGGR0"
+TAG, OTHER = "#2PQ8VLYC0", "#8LQ2PYVGJ"
 NOW = datetime(2026, 12, 24, 10, 25, tzinfo=UTC)  # a Thursday; the season runs from Nov 30 to Dec 28
 TODAY, YESTERDAY, LEFT = "2026-12-24", "2026-12-23", "2026-12-10"
 SEASON = "2026-11-30"

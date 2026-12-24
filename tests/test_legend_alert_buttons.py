@@ -468,7 +468,7 @@ async def test_live_yesterday(db, monkeypatch, drawn):
     assert [b.trophies for b in kw["attacks"]] == [26]
     assert kw["eod"] == kw["trophies"] == 5035 - 12  # yesterday ended where today started
     assert kw["bod"] == 5035 - 12 - 26
-    assert ids(inter.edits[0]["view"]) == [f"lg:dcl:8QQLLGGR0:{TODAY}"]
+    assert ids(inter.edits[0]["view"]) == [f"lg:dcl:{OPP[1:]}:2026-12-01"]
 
 
 def short_day_items(day=YESTERDAY, before="2026-11-28"):
