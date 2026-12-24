@@ -4,7 +4,7 @@ title: ClashHero Terms of Service
 
 # ClashHero Terms of Service
 
-**Effective date:** November 7, 2026
+**Effective date:** December 24, 2026
 
 These terms apply to your use of ClashHero ("the bot", "the service"), a Discord bot for managing
 Clash of Clans clans, operated by the ClashHero Team (Alex Hassett) ("we", "us"). By adding ClashHero to a server or
@@ -46,8 +46,8 @@ You agree not to:
 
 - use the bot to harass, threaten, discriminate against or abuse anyone;
 - post unlawful, hateful, sexually explicit or infringing content through the bot;
-- attempt to overload, disrupt, reverse engineer or exploit the bot or its infrastructure, or
-  bypass its limits or permissions;
+- attempt to overload, disrupt or exploit the bot or its infrastructure, or bypass its limits or
+  permissions;
 - use the bot to scrape or bulk-collect data, or to build a competing data service;
 - misrepresent who owns a Clash of Clans account, or link accounts you don't own;
 - use the bot in a way that breaks Discord's or Supercell's terms or policies, or the law.
@@ -84,7 +84,7 @@ law.
 ## 9. Changes to these terms
 
 We may update these terms. We'll change the effective date above and, for significant changes, post
-a notice through the bot or its support server. Continuing to use ClashHero after a change means you
+a notice through the bot or on this website. Continuing to use ClashHero after a change means you
 accept the updated terms.
 
 ## 10. Governing law

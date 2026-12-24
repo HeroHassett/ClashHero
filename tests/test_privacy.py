@@ -527,8 +527,10 @@ async def test_purge_user_anonymises_push_events(db):
 HISTORY = "War, raid, legend, Clan Games, season, CWL star and membership history"
 CWL_BASES = "CWL base layouts handed out each round, and base usage history"
 PUSH_EVENTS = "Push events, with their players, decisions and posted winners"
-ACTIVITY = "Activity estimates (last seen, hourly activity)"
-PLAYERS = "Cached data on players who are not linked and no longer tracked"
+ACTIVITY = "Hourly activity estimates"
+PLAYERS = 'Other cached data on players (name, levels, "last seen" and similar)'
+DAILY_TOP_200 = "The game's top 200 at the end of each day"
+DAILY_RANKING = "ClashHero's daily Legend League I ranking"
 IN_THE_POLICY = {
     "Linked accounts and alerts sent to your DMs": "player_links legend_subscriptions legend_reminders_sent",
     "Alerts posted in a server's channels, roster signups": "legend_subscriptions legend_reminders_sent "
@@ -544,12 +546,13 @@ IN_THE_POLICY = {
     ACTIVITY: "activity",
     HISTORY: "wars war_members war_attacks raid_seasons raid_members legend_events legend_days "
     "legend_promotions clan_games_points season_stats cwl_star_marks clan_membership_events",
+    DAILY_TOP_200: "legend_day_ranks",
+    DAILY_RANKING: "legend_day_full_ranks",
+    "The game's leaderboards as last read": "player_ranks player_country_ranks",
+    "Countries and final season rankings from the game's leaderboards": "player_countries season_finishes",
     PLAYERS: "players player_names snapshot_cache",
 }
-NOT_IN_THE_POLICY_YET = (
-    "player_ranks player_country_ranks player_countries season_finishes legend_day_ranks "
-    "legend_day_full_ranks war_calls war_callers autorole_pending_removals"
-)
+NOT_IN_THE_POLICY_YET = "war_calls war_callers autorole_pending_removals"
 NOT_ABOUT_PEOPLE = "clans cwl_season_leagues cwl_round_posts legend_daily_posted guild_departures"
 
 
@@ -586,5 +589,20 @@ def test_the_policy_names_the_periods_the_clean_up_uses():
     kept = kept_for()
     assert kept[ACTIVITY] == f"{privacy.ACTIVITY_DAYS} days"
     assert privacy.HISTORY_DAYS // 30 == 13
-    assert [line for line in (HISTORY, CWL_BASES, PUSH_EVENTS) if "About 13 months" not in kept[line]] == []
+    months = (HISTORY, CWL_BASES, PUSH_EVENTS, DAILY_TOP_200)
+    assert [line for line in months if "About 13 months" not in kept[line]] == []
+    assert kept[DAILY_RANKING] == f"{ranks.FULL_RANK_DAYS} days"
     assert kept[PLAYERS].startswith(f"{privacy.STALE_PLAYER_DAYS} days after")
+
+
+async def test_countries_and_final_rankings_stay_as_the_policy_says(db):
+    """They have no end date: a player's flag and past finishes stay on their cards."""
+    await db.execute("INSERT INTO player_countries VALUES ('#P', 'US', 'United States', '2020-01-01')")
+    await db.execute("INSERT INTO season_finishes VALUES ('v2-2020-01-01T05:00:00Z', '#P', 7, 6000)")
+    await privacy.purge_old_data(db, NOW)
+    for table in ("player_countries", "season_finishes"):
+        assert await db.fetchval(f"SELECT COUNT(*) FROM {table}") == 1
+    (row,) = [
+        line for line in POLICY.read_text().splitlines() if line.startswith("| Countries and final season")
+    ]
+    assert "Until you ask us to remove them" in row

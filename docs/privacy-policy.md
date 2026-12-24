@@ -28,7 +28,7 @@ kept, and how you can see or delete it. Questions or requests: **[clashherobot@g
 | --- | --- |
 | Discord user ID | To remember which Clash of Clans accounts you linked, your alerts, roster signups and target calls |
 | Server (guild), channel and role IDs | To store each server's settings: tracked clans, log channels, reminders, autoroles and similar |
-| Server member list and members' roles | Only for servers that turn on autoroles or nickname management, to give and remove roles and set nicknames. This is read when needed and not stored, apart from roles waiting to be removed |
+| Server member list and members' roles | To give and remove roles, set nicknames, and check who is in the server before sending them something. Discord sends the list when the bot starts. It is kept in memory while the bot runs and not stored, apart from roles waiting to be removed |
 | What you type into commands | To carry out the command, e.g. player tags, roster names, base names and links, reminder text, target-call notes, flag reasons, and push event prizes, notes and reasons |
 | Images you attach to `/bases add` or upload in the base library panel's form | We store the image file itself (and its file name), not only the Discord link, so the bot can show it on the base card and attach it again when the base is posted or sent |
 
@@ -44,10 +44,18 @@ Capital raids, Clan Games progress, clan membership and clan settings, troop, sp
 equipment levels, achievement progress, and recent ranked battles from players' public battle logs
 (opponent name and tag, stars, destruction and the army used).
 
+To show ranks and countries, the bot also reads the game's **public leaderboards**: the top 200 of the
+world and of each country, and the final Legend League I ranking of each season. Once a day, just before
+the daily reset, it reads the trophies of the Legend League I players it knows, to rank them. These
+leaderboards include players whom nobody linked and no server tracks. For those the bot keeps the player
+tag, country, ranks and trophies, but no name.
+
 From this public data the bot also **works out** some information, for example:
 
 - estimated "last seen" times and activity counts, based on changes between checks;
-- trophies won or lost per ranked battle, based on trophy changes between checks;
+- trophies won or lost per ranked battle, from the stars and destruction in the battle log or, without
+  one, from the change in trophies between checks;
+- each Legend League I player's rank at the end of a day;
 - player name history and clan join/leave history;
 - Clan War League stars won each season, from the change in the "War League Legend" achievement;
 - how close a player's heroes are to their max level, and how rushed an account is;
@@ -94,6 +102,17 @@ ClashHero never pays anyone and doesn't ask for payment details.
 When you use `/verify`, you give the bot a one-time API token from the game's settings. The bot
 sends it to Supercell to confirm you own the account, and then discards it. It is never stored.
 
+### Technical log and backups
+
+The bot's technical log can hold Discord IDs and player tags. We only use it to find faults, and new
+entries overwrite the oldest ones. We also save copies of the database, to be able to restore it after a
+fault. Data that was deleted since then can still be in such a copy until the copy is deleted.
+
+### This website
+
+The website is hosted by GitHub and loads its fonts from Google. Both receive your internet address when
+you open a page. We don't collect anything about visitors.
+
 ## 2. How we use data
 
 Only to provide ClashHero's features: tracking and statistics, logs and live messages, reminders and
@@ -104,9 +123,11 @@ number of servers) to keep the bot running well.
 ## 3. Who can see it
 
 - **Members of the servers you use the bot in.** Information the bot posts in a server can be seen
-  by that server's members, e.g. stats, logs, rosters, push event standings and your linked accounts
-  on a profile. Server managers can see and manage server data such as flags, rosters, reminders and
-  push event results.
+  by that server's members, e.g. stats, logs, rosters and push event standings. Every member can also
+  read the server's flags. Server managers can see and manage server data such as flags, rosters,
+  reminders and push event results.
+- **Anyone who uses the bot.** Which Discord account a Clash of Clans account is linked to can be looked
+  up in any server that has ClashHero, with `/whois` or `/profile`.
 - **Service providers** that host and run the bot, only as needed to operate it.
 - **Supercell** receives the requests the bot makes to the Clash of Clans API, such as player tags,
   and verification tokens you provide.
@@ -128,9 +149,13 @@ We never sell, rent or trade data.
 | CWL base layouts handed out each round, and base usage history | About 13 months, or until the bot is removed from the server |
 | Base images | Until the base is deleted or the bot is removed from the server |
 | Push events, with their players, decisions and posted winners | About 13 months, or until the server's managers delete them or the bot is removed from the server |
-| Activity estimates (last seen, hourly activity) | 90 days |
+| Hourly activity estimates | 90 days |
 | War, raid, legend, Clan Games, season, CWL star and membership history | About 13 months |
-| Cached data on players who are not linked and no longer tracked | 180 days after they were last seen |
+| The game's top 200 at the end of each day | About 13 months |
+| ClashHero's daily Legend League I ranking | 62 days |
+| The game's leaderboards as last read | Until the next read replaces them |
+| Countries and final season rankings from the game's leaderboards | Until you ask us to remove them |
+| Other cached data on players (name, levels, "last seen" and similar) | 180 days after the bot last read them. For linked accounts, as long as they are linked |
 
 When ClashHero is removed from a server, that server's data is deleted right away. If the bot was
 offline when it was removed, the data is deleted as soon as it starts again. The one exception: if
@@ -178,7 +203,7 @@ providers operate.
 ## 9. Changes
 
 We may update this policy. We'll change the effective date above and, for significant changes, post
-a notice through the bot or its support server. Continuing to use ClashHero after a change means you
+a notice through the bot or on this website. Continuing to use ClashHero after a change means you
 accept the updated policy.
 
 ## 10. Contact
