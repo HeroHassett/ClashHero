@@ -783,6 +783,9 @@ def last_score_line() -> str:
     return f"{ICONS['warning']} The bot didn't see the end: this is the last score it saw."
 
 
+BEFORE_BATTLE_DAY = "Nobody can attack until battle day starts."
+
+
 def _who_is_left(
     head: list[str],
     state: str,
@@ -796,7 +799,7 @@ def _who_is_left(
     missed = state == "warEnded"
     word = "missed" if missed else "left"
     if state == "preparation":
-        head.append("Nobody can attack until battle day starts.")
+        head.append(BEFORE_BATTLE_DAY)
         return [("\n".join(head), [])]
     if not left:
         done = "No missed attacks." if missed else "Everyone has used all their attacks."
@@ -968,8 +971,10 @@ def accounts_remaining_embed(
         head.append(
             f"{ICONS['time']} {bold_count(total, 'attack')} left across {bold_count(len(left), 'account')}"
         )
-    elif any(a.state in ("prep", "done") for a in accounts):
+    elif any(a.state == "done" for a in accounts):
         head.append(f"{arrow('up')} No attacks left on battle day.")
+    elif any(a.state == "prep" for a in accounts):
+        head.append(BEFORE_BATTLE_DAY)
     else:
         head.append("No account is in a war right now.")
     sections = [("\n".join(head), [])]

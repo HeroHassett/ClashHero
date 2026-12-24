@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
+import aiohttp
 import coc as coc_lib
 import discord
 import pytest
@@ -396,8 +397,86 @@ async def test_a_round_that_fails_to_load_does_not_break_the_others(cwl_cog):
     e, view = await cog.render_page(1, "#2QQ", "overview")
     assert e.title == "CWL round 2 vs Them#W3"
     assert [o.value for o in view.children[-1].item.options] == ["2", "3"]  # round 1 left out
+    assert e.author.name == "Us"  # the round to show loaded: no notice above it
     with pytest.raises(ResolveError, match="Couldn't load round 1"):
         await cog.render_page(1, "#2QQ", "overview", 1)  # not "hasn't started"
+
+
+async def store_round(db, round_no, war_tag, *, opponent, state="inWar", season="2026-12"):
+    """A CWL round of ours as the collector stored it."""
+    await db.execute(
+        "INSERT INTO wars (clan_tag, clan_name, opponent_tag, opponent_name, war_type, war_tag, cwl_season, "
+        "cwl_round, state, team_size, attacks_per_member, preparation_start, start_time, end_time) "
+        "VALUES ('#2QQ', 'Us', '#THEM', ?, 'cwl', ?, ?, ?, ?, 2, 1, ?, ?, ?)",
+        (opponent, war_tag, season, round_no, state, f"{season}-0{round_no}T08:00:00+00:00",
+         f"{season}-0{round_no + 1}T08:00:00+00:00", f"{season}-0{round_no + 2}T08:00:00+00:00"),
+    )  # fmt: skip
+
+
+NOT_LOADED = [
+    coc_lib.NotFound(404, "notFound"),
+    coc_lib.Maintenance(503, "inMaintenance"),
+    coc_lib.GatewayError(504, "gateway"),
+    aiohttp.ClientConnectionError("dropped"),
+]
+
+
+@pytest.mark.parametrize("error", NOT_LOADED, ids=lambda e: type(e).__name__)
+async def test_a_current_round_that_doesnt_load_is_named_over_the_one_before(cwl_cog, error):
+    cog, coc = cwl_cog
+    for known in (False, True):  # whether our war's tag is remembered from an earlier look
+        if known:
+            coc.war_errors.clear()
+            await cog.render_page(1, "#2QQ", "overview")
+        coc.war_errors["#W3"] = error
+        e, _ = await cog.render_page(1, "#2QQ", "overview")
+        assert e.title == "CWL round 1 vs Them#W1"
+        assert e.author.name == (
+            "⚠️ Round 2 couldn't be loaded right now, so this is round 1. Try again in a minute."
+        )
+        assert "Us" in e.footer.text  # the clan moves down, as under every notice
+
+
+async def test_a_current_round_that_doesnt_load_shows_the_bots_copy_of_it(cwl_cog):
+    cog, coc = cwl_cog
+    await store_round(cog.db, 2, "#W3", opponent="Rivals")
+    coc.war_errors["#W3"] = coc_lib.NotFound(404, "notFound")
+    e, view = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title == "CWL round 2 vs Rivals"
+    assert e.author.name == "⚠️ The Clash of Clans API didn't answer: shown from the bot's records"
+    assert [o.value for o in view.children[-1].item.options] == ["1", "2", "3"]
+    e, _ = await cog.render_page(1, "#2QQ", "overview", 1)
+    assert e.author.name == "Us"  # round 1 loaded
+
+
+async def test_a_stored_round_of_another_cwl_isnt_shown_for_one_that_doesnt_load(cwl_cog):
+    """The game held two CWLs in one month before: same season, same round, another war."""
+    cog, coc = cwl_cog
+    await store_round(cog.db, 2, "#OLD", opponent="First CWL")
+    coc.war_errors["#W3"] = coc_lib.NotFound(404, "notFound")
+    e, _ = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title == "CWL round 1 vs Them#W1"
+
+
+async def test_a_next_round_that_doesnt_load_is_named_over_the_lineup(cwl_cog):
+    cog, coc = cwl_cog
+    coc.war_errors["#W5"] = coc_lib.NotFound(404, "notFound")
+    for page in ("lineup", "matchup"):
+        e, _ = await cog.render_page(1, "#2QQ", page)
+        assert e.title.startswith(f"CWL round 2 {page}")
+        assert e.author.name.startswith("⚠️ Round 3 couldn't be loaded right now, so this is round 2.")
+    e, _ = await cog.render_page(1, "#2QQ", "lineup", 2)
+    assert e.author.name == "Us"  # round 2 is the one that was picked
+    e, _ = await cog.render_page(1, "#2QQ", "overview")
+    assert e.author.name == "Us"  # on battle day: the next round can only be in preparation
+
+
+async def test_two_rounds_that_dont_load_are_both_named(cwl_cog):
+    cog, coc = cwl_cog
+    for tag in ("#W3", "#W5"):
+        coc.war_errors[tag] = coc_lib.NotFound(404, "notFound")
+    e, _ = await cog.render_page(1, "#2QQ", "lineup")
+    assert e.author.name.startswith("⚠️ Rounds 2 and 3 couldn't be loaded right now, so this is round 1.")
 
 
 async def test_a_round_that_ends_between_views_shows_its_result(cwl_cog):
@@ -620,6 +699,9 @@ async def test_war_lineup_on_round_one_preparation_day_shows_the_cwl_round(db, m
     bot.get_cog = {"CWL": CWL(bot)}.get
     e, _ = await War(bot).render_page(1, "#2QQ", "lineup")
     assert e.title == "CWL round 1 lineup vs Them#W5"
+    coc.war_errors = dict.fromkeys(coc.wars, coc_lib.NotFound(404, "notFound"))
+    with pytest.raises(ResolveError, match="Couldn't load this clan's CWL rounds"):  # it is in a war
+        await War(bot).render_page(1, "#2QQ", "lineup")
     coc.group_error = coc_lib.NotFound(404, "notFound")  # not in CWL either: the war error stands
     with pytest.raises(ResolveError, match="isn't in a war right now"):
         await War(bot).render_page(1, "#2QQ", "lineup")
