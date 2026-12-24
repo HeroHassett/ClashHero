@@ -73,7 +73,7 @@ Link and verify accounts, see who owns one
 | Command | What it does |
 | --- | --- |
 | `/link create <player_tag> [user] [is_default]` | Link a Clash account (to you or, for managers, a user) |
-| `/link default <player_tag>` | Choose your default account |
+| `/link default <player_tag>` | Choose the account commands show when you don't name one |
 | `/link delete <player_tag>` | Unlink a Clash account |
 | `/link list [clan]` | Show which clan members are linked |
 | `/profile [user]` | Show a user's linked accounts |

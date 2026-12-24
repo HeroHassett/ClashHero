@@ -8,7 +8,7 @@ import discord
 import pytest
 
 from clashhero.cogs import accounts as accounts_mod
-from clashhero.cogs.accounts import MAX_ACCOUNTS, Accounts
+from clashhero.cogs.accounts import MAX_ACCOUNTS, Accounts, account_label
 from clashhero.utils.fmt import clan_link
 from clashhero.utils.resolve import (
     ResolveError,
@@ -161,13 +161,39 @@ def make(db, user_id=1, players=None, *, token_ok=True, guild=None):
 async def test_link_refuses_someone_elses_account(db):
     await db.link_player("#2PP", 99)  # not verified
     cog, interaction, _ = make(db, 1, {"#2PP": api_player()})
+    with pytest.raises(ResolveError, match="already linked to <@99>"):
+        await cog.link_create.callback(cog, interaction, "#2PP")
+    assert (await db.get_link("#2PP"))["discord_user_id"] == 99
+
+
+TAKEN = (
+    "`#2PP` is already linked to <@99>. If it's your account, take it over with `/verify` "
+    "(it needs the account's API token from the game)."
+)
+TAKEN_VERIFIED = TAKEN.replace("<@99>.", "<@99> and verified.")
+
+
+@pytest.mark.parametrize(
+    ("verified", "guild", "answer"),
+    [
+        (False, Guild(members=[1, 99]), f"{TAKEN} A Links Manager of this server can move it too."),
+        (False, Guild(members=[1]), TAKEN),  # nobody here may touch the link of someone who isn't here
+        (False, None, TAKEN),
+        (
+            True,
+            Guild(members=[1, 99]),
+            f"{TAKEN_VERIFIED} A Links Manager of this server can move it too, "
+            "after unlinking it with `/link delete`.",
+        ),
+        (True, Guild(members=[1]), TAKEN_VERIFIED),
+    ],
+)
+async def test_a_taken_account_is_refused_with_who_can_move_it(db, verified, guild, answer):
+    await db.link_player("#2PP", 99, verified=verified)
+    cog, interaction, _ = make(db, 1, {"#2PP": api_player()}, guild=guild)
     with pytest.raises(ResolveError) as e:
         await cog.link_create.callback(cog, interaction, "#2PP")
-    assert "<@99>" in str(e.value) and "/verify" in str(e.value)
-    assert "Links Manager can move it only in a server" in str(
-        e.value
-    )  # no promise a manager can always help
-    assert (await db.get_link("#2PP"))["discord_user_id"] == 99
+    assert str(e.value) == answer
 
 
 def as_links_manager(monkeypatch):
@@ -242,7 +268,7 @@ async def test_verified_links_move_only_through_verify(db, monkeypatch):
     as_links_manager(monkeypatch)
     await db.link_player("#2PP", 99, verified=True)
     cog, interaction, _ = make(db, 1, {"#2PP": api_player()}, guild=Guild(members=[1, 99]))
-    with pytest.raises(ResolveError, match="verified. Only `/verify` can move it"):
+    with pytest.raises(ResolveError, match="linked to <@99> and verified"):
         await cog.link_create.callback(cog, interaction, "#2PP")
     assert (await db.get_link("#2PP"))["discord_user_id"] == 99
     await cog.verify.callback(cog, interaction, "#2PP", "token")  # proof of ownership moves it
@@ -269,16 +295,130 @@ async def test_link_saves_the_players_details(db):
     assert (row["name"], row["town_hall"], row["trophies"]) == ("Al_ex", 16, 5000)
 
 
+FULL = "You already have 25 linked accounts, the most possible. Unlink one first with `/link delete`."
+
+
 async def test_verify_respects_the_account_limit(db):
-    for i in range(MAX_ACCOUNTS):
-        await db.link_player(f"#{'PYLQGRJCUV'[i % 10]}{'PYLQ'[i // 10]}Q", 1)
+    await link_accounts(db, MAX_ACCOUNTS)
     cog, interaction, _ = make(db, 1, {"#2PP": api_player()})
-    with pytest.raises(ResolveError, match="at most 25"):
+    with pytest.raises(ResolveError) as e:
         await cog.verify.callback(cog, interaction, "#2PP", "token")
+    assert str(e.value) == FULL
     assert await db.get_link("#2PP") is None
     cog, interaction, sent = make(db, 2, {"#2PP": api_player()})
     await cog.verify.callback(cog, interaction, "#2PP", "token")
     assert (await db.get_link("#2PP"))["verified"] == 1
+
+
+async def test_link_create_says_what_to_do_at_the_account_limit(db):
+    await link_accounts(db, MAX_ACCOUNTS)
+    cog, interaction, _ = make(db, 1, {"#2PP": api_player()})
+    with pytest.raises(ResolveError) as e:
+        await cog.link_create.callback(cog, interaction, "#2PP")
+    assert str(e.value) == FULL
+
+
+async def test_a_manager_reads_whose_accounts_are_at_the_limit(db, monkeypatch):
+    as_links_manager(monkeypatch)
+    await link_accounts(db, MAX_ACCOUNTS, user_id=20)
+    cog, interaction, _ = make(db, 1, {"#2PP": api_player()}, guild=Guild(members=[1, 20]))
+    with pytest.raises(ResolveError) as e:
+        await cog.link_create.callback(cog, interaction, "#2PP", user=person(20))
+    assert str(e.value) == "<@20> already has 25 linked accounts, the most possible."
+
+
+def al():
+    """How answers name the account of ``api_player()``."""
+    return account_label("Al", "#2PP", 17)
+
+
+async def link(db, user_id=1, target=None, **options):
+    """User 1's (or a Links Manager's) /link create for Al (#2PP): the answer."""
+    cog, interaction, sent = make(db, user_id, {"#2PP": api_player()}, guild=Guild(members=[1, 20, 99]))
+    await cog.link_create.callback(cog, interaction, "#2PP", user=target, **options)
+    return sent[0]["embed"].description
+
+
+async def test_a_new_link(db):
+    assert await link(db) == f"✅ Linked {al()} to <@1>."
+
+
+async def test_a_new_link_that_becomes_the_default_says_so(db):
+    await link_accounts(db, 1)
+    assert await link(db, is_default=True) == f"✅ Linked {al()} to <@1>. It's now your default account."
+
+
+async def test_a_manager_reads_that_a_members_default_changed(db, monkeypatch):
+    as_links_manager(monkeypatch)
+    await link_accounts(db, 1, user_id=20)
+    answer = await link(db, target=person(20), is_default=True)
+    assert answer == f"✅ Linked {al()} to <@20>. It's now their default account."
+
+
+async def test_an_only_account_is_the_default_without_saying(db):
+    assert await link(db, is_default=True) == f"✅ Linked {al()} to <@1>."
+
+
+async def test_linking_again(db):
+    await link(db)
+    assert await link(db) == f"✅ {al()} is already linked to <@1>."
+
+
+async def test_linking_again_to_make_it_the_default(db):
+    await link_accounts(db, 1)
+    await link(db)
+    answer = await link(db, is_default=True)
+    assert answer == f"✅ {al()} is already linked to <@1> and is now your default account."
+
+
+async def verify(db, user_id=1):
+    """The answer of the user's /verify for Al (#2PP)."""
+    cog, interaction, sent = make(db, user_id, {"#2PP": api_player()}, guild=Guild(members=[1, 20, 99]))
+    await cog.verify.callback(cog, interaction, "#2PP", "token")
+    return sent[0]["embed"].description
+
+
+async def test_verify_says_that_the_account_is_linked(db):
+    assert await verify(db) == f"✅ {al()} is verified and linked to you."
+
+
+async def test_verify_says_whom_it_took_the_account_from(db):
+    await db.link_player("#2PP", 99)
+    assert await verify(db) == f"✅ {al()} is verified and linked to you (moved from <@99>)."
+
+
+async def unlink(db, tag, user_id=1):
+    cog, interaction, sent = make(db, user_id, guild=Guild(members=[1, 20, 99]))
+    await cog.link_delete.callback(cog, interaction, tag)
+    [answer] = interaction.response.sent + sent
+    return answer["embed"].description
+
+
+async def test_unlinking_the_default_says_what_the_new_one_is(db):
+    first, second = await link_accounts(db, 2)
+    assert await unlink(db, first) == (
+        f"✅ Unlinked {account_label('雪熊_0👑', first, 1)} from <@1>.\n"
+        f"Your default account is now {account_label('雪熊_1👑', second, 2)}."
+    )
+
+
+async def test_the_new_default_can_be_an_account_nothing_is_saved_about(db):
+    [first] = await link_accounts(db, 1)
+    await db.link_player("#2PP", 1)
+    assert (await unlink(db, first)).endswith("\nYour default account is now `#2PP`.")
+
+
+async def test_a_manager_reads_whose_default_changed(db, monkeypatch):
+    as_links_manager(monkeypatch)
+    first, second = await link_accounts(db, 2, user_id=20)
+    answer = await unlink(db, first)
+    assert answer.endswith(f"\nTheir default account is now {account_label('雪熊_1👑', second, 2)}.")
+
+
+async def test_unlinking_says_nothing_of_a_default_that_stays(db):
+    first, second = await link_accounts(db, 2)
+    assert await unlink(db, second) == f"✅ Unlinked {account_label('雪熊_1👑', second, 2)} from <@1>."
+    assert await unlink(db, first) == f"✅ Unlinked {account_label('雪熊_0👑', first, 1)} from <@1>."
 
 
 async def link_accounts(db, count, user_id=1, **details):
