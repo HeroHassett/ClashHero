@@ -134,6 +134,26 @@ ONE_TIME_FIXES = (
     # The API's top 200 of those days would take their place, but until then the last list of a day was
     # read hours before its end too, except on November 8.
     "DELETE FROM legend_day_ranks WHERE legend_day < '2026-12-03' AND legend_day != '2026-11-08'",
+    # A ranking is read some minutes before the reset, and a battle in between moved the day's end but
+    # not the rank. Settle the days whose end is certain: the battles lead there, and the next day began
+    # there (or at 5000, where a Monday starts everyone who was lower).
+    "CREATE TEMP TABLE late_rank_fix AS SELECT d.player_tag, d.legend_day, d.end_trophies "
+    "FROM legend_days d JOIN legend_day_full_ranks r ON r.player_tag = d.player_tag "
+    "AND r.legend_day = d.legend_day AND r.trophies != d.end_trophies "
+    "JOIN legend_days n ON n.player_tag = d.player_tag AND n.legend_day = date(d.legend_day, '+1 day') "
+    "AND (n.start_trophies = d.end_trophies "
+    "OR (n.start_trophies = 5000 AND strftime('%w', n.legend_day) = '1')) "
+    "WHERE d.end_trophies = d.start_trophies + (SELECT COALESCE(SUM(e.trophies), 0) FROM legend_events e "
+    "WHERE e.player_tag = d.player_tag AND e.legend_day = d.legend_day)",
+    "UPDATE legend_day_full_ranks SET trophies = (SELECT f.end_trophies FROM late_rank_fix f "
+    "WHERE f.player_tag = legend_day_full_ranks.player_tag "
+    "AND f.legend_day = legend_day_full_ranks.legend_day) "
+    "WHERE (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM late_rank_fix)",
+    "UPDATE legend_day_full_ranks SET rank = 1 + (SELECT COUNT(*) FROM legend_day_full_ranks o "
+    "WHERE o.legend_day = legend_day_full_ranks.legend_day AND o.rank > 0 "
+    "AND o.trophies > legend_day_full_ranks.trophies) "
+    "WHERE (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM late_rank_fix)",
+    "DROP TABLE late_rank_fix",
 )
 
 

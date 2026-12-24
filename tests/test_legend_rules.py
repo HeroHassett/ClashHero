@@ -233,6 +233,29 @@ async def test_the_days_ranking_follows_its_auto_defenses(setup):  # noqa: F811
     assert await ranks.eod_rank(bot.db, "#Z", "2026-11-08") == 4  # the others keep theirs
 
 
+async def test_the_days_ranking_follows_its_last_battles(setup):  # noqa: F811
+    """The ranking reads #A at 04:45 but is stored at 04:54. The attacks in between are known by then,
+    so the first read after the reset brings no new battle: the entry takes the day's end all the same."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    log = [
+        battle(f"20261107T{8 + i:02d}0000.000Z", attack=False, opp=f"#D{i}", stars=2, pct=81)
+        for i in range(8)
+    ]  # -26 each
+    attacks = [battle(f"20261108T04{minute}00.000Z", opp=f"#A{minute}") for minute in (47, 50)]
+    for now, fought in ((at(7, 18), 0), (at(8, 4, 44), 0), (at(8, 4, 48), 1), (at(8, 4, 51), 2)):
+        coc.http.items = log + attacks[:fought]
+        coc.player = ranked_player(4892 + 40 * fought)
+        await col._poll_player("#A", now)
+    ranked = [("#X", 1, 5040), ("#Y", 2, 4950), ("#A", 3, 4892), ("#Z", 4, 4800)]
+    await ranks.store_full_ranking(bot.db, "2026-11-07", ranked)
+    for now in (at(8, 4, 55), at(8, 5, 1), at(8, 5, 12), at(8, 5, 45)):
+        await col._poll_player("#A", now)
+    assert await _end(bot, "2026-11-07") == 4972
+    assert await ranks.eod_trophies(bot.db, "#A", "2026-11-07") == 4972
+    assert await ranks.eod_rank(bot.db, "#A", "2026-11-07") == 2
+
+
 async def test_season_reset_without_battle_log_is_not_inferred(setup):  # noqa: F811
     bot, coc, col = setup  # no battle log available (inference path)
     coc.player = ranked_player(5300)
