@@ -9,7 +9,8 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from clashhero.db.database import Database
-from clashhero.utils.seasons import Window
+from clashhero.utils.ranked import LEGEND_RESET_TROPHIES
+from clashhero.utils.seasons import Window, season_for_date
 
 # A rank older than this is treated as unknown (the bot was down, or the API stopped answering).
 MAX_RANK_AGE = timedelta(hours=2)
@@ -59,42 +60,43 @@ async def current_rank(db: Database, tag: str, now: datetime | None = None) -> i
     return row["rank"]
 
 
+# The rankings a day ended with, the best one last: the API's top 200 (the last fetch before the reset),
+# then ClashHero's own of all of Legend I.
+_EOD_RANKINGS = ("legend_day_ranks", "legend_day_full_ranks")
+
+
 async def eod_rank(db: Database, tag: str, legend_day: str) -> int | None:
-    """The player's global rank at the end of ``legend_day``: from ClashHero's own full Legend I
-    ranking when that day has one, else from the API's top 200 (last fetch before the reset)."""
-    full = await db.fetchval(
-        "SELECT rank FROM legend_day_full_ranks WHERE player_tag = ? AND legend_day = ?", (tag, legend_day)
-    )
-    if full is not None:
-        return full
-    return await db.fetchval(
-        "SELECT rank FROM legend_day_ranks WHERE player_tag = ? AND legend_day = ?", (tag, legend_day)
-    )
+    """The player's global rank at the end of ``legend_day``, from the best ranking that has them."""
+    return (await eod_ranks(db, tag, legend_day, legend_day)).get(legend_day)
 
 
 async def eod_trophies(db: Database, tag: str, legend_day: str) -> int | None:
-    """The player's trophies at the end of ``legend_day`` from the stored rankings (ClashHero's
-    own full Legend I ranking first, else the API's top 200), for players whose days ClashHero
-    doesn't record itself; None when neither has them."""
-    for table in ("legend_day_full_ranks", "legend_day_ranks"):
-        trophies = await db.fetchval(
-            f"SELECT trophies FROM {table} WHERE player_tag = ? AND legend_day = ?", (tag, legend_day)
-        )
-        if trophies is not None:
-            return trophies
-    return None
+    """The player's trophies at the end of ``legend_day`` from the stored rankings, for players whose
+    days ClashHero doesn't record itself; None when none has them."""
+    return (await eod_trophies_by_day(db, tag, legend_day, legend_day)).get(legend_day)
 
 
 async def eod_ranks(db: Database, tag: str, first_day: str, last_day: str) -> dict[str, int]:
     """The player's end-of-day global rank for each legend day from ``first_day`` to ``last_day``
-    that has one (as :func:`eod_rank`: ClashHero's own full ranking first, else the top 200)."""
+    that has one."""
+    return await _by_day(db, "rank", tag, first_day, last_day)
+
+
+async def eod_trophies_by_day(db: Database, tag: str, first_day: str, last_day: str) -> dict[str, int]:
+    """The player's trophies at the end of each of those days, from the same rankings: also of the days
+    before ClashHero followed them, and after they left the linked clans."""
+    return await _by_day(db, "trophies", tag, first_day, last_day)
+
+
+async def _by_day(db: Database, column: str, tag: str, first_day: str, last_day: str) -> dict[str, int]:
     out: dict[str, int] = {}
-    for table in ("legend_day_ranks", "legend_day_full_ranks"):  # the full ranking wins
+    for ranking in _EOD_RANKINGS:
         rows = await db.fetchall(
-            f"SELECT legend_day, rank FROM {table} WHERE player_tag = ? AND legend_day BETWEEN ? AND ?",
+            f"SELECT legend_day, {column} FROM {ranking} WHERE player_tag = ? "
+            f"AND legend_day BETWEEN ? AND ? AND {column} > 0",  # rank 0: hasn't played
             (tag, first_day, last_day),
         )
-        out.update({r["legend_day"]: r["rank"] for r in rows})
+        out.update({r["legend_day"]: r[column] for r in rows})
     return out
 
 
@@ -281,7 +283,7 @@ async def place(db: Database, legend_day: str, trophies: int, tag: str) -> int |
     """Where ``trophies`` rank in ClashHero's ranking of ``legend_day`` among everyone but ``tag``,
     or None when that day has no ranking."""
     row = await db.fetchone(
-        "SELECT COUNT(*) AS n, SUM(player_tag != ?3 AND trophies > ?2) AS above "
+        "SELECT COUNT(*) AS n, SUM(player_tag != ?3 AND rank > 0 AND trophies > ?2) AS above "
         "FROM legend_day_full_ranks WHERE legend_day = ?1",
         (legend_day, trophies, tag),
     )
@@ -295,8 +297,8 @@ async def follow_day_end(db: Database, tag: str, legend_day: str, trophies: int)
     others, whose ranks stay as read."""
     await db.execute(
         "UPDATE legend_day_full_ranks SET trophies = ?1, rank = 1 + (SELECT COUNT(*) FROM "
-        "legend_day_full_ranks o WHERE o.legend_day = ?2 AND o.player_tag != ?3 AND o.trophies > ?1) "
-        "WHERE player_tag = ?3 AND legend_day = ?2 AND trophies != ?1",
+        "legend_day_full_ranks o WHERE o.legend_day = ?2 AND o.player_tag != ?3 AND o.rank > 0 "
+        "AND o.trophies > ?1) WHERE player_tag = ?3 AND legend_day = ?2 AND trophies != ?1",
         (trophies, legend_day, tag),
     )
 
@@ -313,5 +315,26 @@ async def store_full_ranking(db: Database, legend_day: str, ranked: Iterable[tup
             "INSERT INTO legend_day_full_ranks (player_tag, legend_day, rank, trophies) VALUES (?, ?, ?, ?)",
             rows,
         )
+        await _leave_out_idle(db, legend_day)
         await db.execute("DELETE FROM legend_day_full_ranks WHERE legend_day < ?", (cutoff,))
     return len(rows)
+
+
+async def _leave_out_idle(db: Database, legend_day: str) -> None:
+    """Give the accounts that haven't played this season rank 0, and move everyone below them up: the
+    game leaves them out of its ranking. They stay stored, since the next night's list is made from
+    this one. Idle is an account at exactly 5000, where everyone starts, that had no other number on
+    the season's earlier days and has no battle on record."""
+    season = season_for_date(legend_day)
+    idle = await db.execute_rowcount(
+        "UPDATE legend_day_full_ranks SET rank = 0 WHERE legend_day = ?2 AND trophies = ?3 "
+        "AND NOT EXISTS (SELECT 1 FROM legend_day_full_ranks p WHERE p.player_tag = "
+        "legend_day_full_ranks.player_tag AND p.legend_day >= ?1 AND p.legend_day < ?2 AND p.trophies != ?3) "
+        "AND NOT EXISTS (SELECT 1 FROM legend_events e WHERE e.player_tag = legend_day_full_ranks.player_tag "
+        "AND e.legend_day BETWEEN ?1 AND ?2 AND e.battle_type IS NOT 'ranked')",
+        (season.id, legend_day, LEGEND_RESET_TROPHIES),
+    )
+    await db.execute(
+        "UPDATE legend_day_full_ranks SET rank = rank - ? WHERE legend_day = ? AND trophies < ?",
+        (idle, legend_day, LEGEND_RESET_TROPHIES),
+    )

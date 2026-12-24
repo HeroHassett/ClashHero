@@ -1,0 +1,90 @@
+"""The one-time repairs of ClashHero's stored nightly Legend I rankings."""
+
+from clashhero.db.database import ONE_TIME_FIXES
+from clashhero.repos import ranks
+
+START = next(i for i, sql in enumerate(ONE_TIME_FIXES) if "idle_rank_fix" in sql)
+WED, THU, FRI, SAT = "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"
+
+
+async def repair(db):
+    await db.execute(f"PRAGMA user_version = {START}")
+    await db._run_one_time_fixes()
+
+
+async def store_night(db, legend_day, **trophies):
+    """A night's ranking as it was stored before idle accounts were left out."""
+    ranked = ranks.competition_ranks((f"#{tag}", t) for tag, t in trophies.items())
+    await db.executemany(
+        "INSERT INTO legend_day_full_ranks (legend_day, player_tag, rank, trophies) VALUES (?, ?, ?, ?)",
+        [(legend_day, *r) for r in ranked],
+    )
+
+
+async def night(db, legend_day) -> dict[str, tuple[int, int]]:
+    rows = await db.fetchall(
+        "SELECT player_tag, rank, trophies FROM legend_day_full_ranks WHERE legend_day = ?", (legend_day,)
+    )
+    return {r["player_tag"][1:]: (r["rank"], r["trophies"]) for r in rows}
+
+
+async def follow(db, tag, legend_day, start, end, *battles, at="12:00"):
+    """A day ClashHero followed: its start, its end and its battles' trophies."""
+    await db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+        "VALUES (?, ?, '2026-11-30', ?, ?)",
+        (f"#{tag}", legend_day, start, end),
+    )
+    for t in battles:
+        await db.execute(
+            "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+            "occurred_at, battle_type) VALUES (?, ?, '2026-11-30', ?, ?, 0, ?, 'legend')",
+            (f"#{tag}", legend_day, "attack" if t > 0 else "defense", t, f"{legend_day}T{at}:00+00:00"),
+        )
+
+
+async def day_end(db, tag, legend_day):
+    return await db.fetchval(
+        "SELECT end_trophies FROM legend_days WHERE player_tag = ? AND legend_day = ?",
+        (f"#{tag}", legend_day),
+    )
+
+
+async def test_accounts_that_havent_played_lose_their_rank(db):
+    await store_night(db, "2026-11-29", A=5100, NEW=5200, B=4990)  # the season before
+    await store_night(db, WED, A=5100, IDLE=5000, IDLE2=5000, BACK=5080, NEW=5000, B=4990, C=4900)
+    await store_night(db, THU, A=5100, IDLE=5000, IDLE2=5000, BACK=5000, NEW=5100, B=4990, C=4990)
+    await store_night(db, FRI, A=5100, IDLE=5000, IDLE2=4980, BACK=5000, NEW=5000, B=4990, C=4990)
+    await repair(db)
+    assert await night(db, "2026-11-29") == {"NEW": (1, 5200), "A": (2, 5100), "B": (3, 4990)}
+    idle = (0, 5000)
+    assert await night(db, WED) == {
+        "A": (1, 5100), "BACK": (2, 5080), "IDLE": idle, "IDLE2": idle, "NEW": idle, "B": (3, 4990),
+        "C": (4, 4900),
+    }  # fmt: skip
+    assert await night(db, THU) == {
+        "A": (1, 5100), "NEW": (1, 5100), "IDLE": idle, "IDLE2": idle, "BACK": (3, 5000), "B": (4, 4990),
+        "C": (4, 4990),
+    }  # fmt: skip
+    assert await night(db, FRI) == {
+        "A": (1, 5100), "IDLE": idle, "BACK": (2, 5000), "NEW": (2, 5000), "B": (4, 4990), "C": (4, 4990),
+        "IDLE2": (6, 4980),
+    }  # fmt: skip
+
+
+async def test_a_followed_player_who_fought_keeps_the_rank_at_5000(db):
+    await follow(db, "ME", WED, 5000, 5000, 40, -40)
+    await store_night(db, WED, A=5100, ME=5000, IDLE=5000, B=4990)
+    await repair(db)
+    assert await night(db, WED) == {"A": (1, 5100), "ME": (2, 5000), "IDLE": (0, 5000), "B": (3, 4990)}
+
+
+async def test_repairing_twice_changes_nothing_more(db):
+    await follow(db, "ME", WED, 5000, 4960, -40)
+    await store_night(db, WED, A=5100, IDLE=5000, B=4990, ME=4960)
+    await follow(db, "LEFT", WED, 5000, 5040, 40)
+    await repair(db)
+    repaired = await night(db, WED)
+    assert repaired == {"A": (1, 5100), "IDLE": (0, 5000), "B": (2, 4990), "ME": (3, 4960)}
+    await repair(db)
+    assert await night(db, WED) == repaired

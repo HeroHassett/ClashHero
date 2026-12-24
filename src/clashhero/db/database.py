@@ -109,6 +109,25 @@ ONE_TIME_FIXES = (
     "WHERE EXISTS (SELECT 1 FROM legend_day_fix f WHERE f.player_tag = legend_day_full_ranks.player_tag "
     "AND f.legend_day = legend_day_full_ranks.legend_day AND f.day_end != legend_day_full_ranks.trophies)",
     "DROP TABLE legend_day_fix",
+    # The nightly Legend I rankings counted the accounts that haven't played this season, all at 5000,
+    # so whoever was below that stood over 1000 places too low. They get rank 0 and the others move up,
+    # as the nights since do (repos.ranks.store_full_ranking). Seasons start every 28 days.
+    "CREATE TEMP TABLE idle_rank_fix AS SELECT r.player_tag, r.legend_day FROM (SELECT player_tag, "
+    "legend_day, date(legend_day, '-' || (CAST(julianday(legend_day) - julianday('2026-11-02') AS INTEGER) "
+    "% 28) || ' days') AS season FROM legend_day_full_ranks WHERE trophies = 5000 AND rank > 0) r "
+    "WHERE NOT EXISTS (SELECT 1 FROM legend_day_full_ranks p WHERE p.player_tag = r.player_tag "
+    "AND p.legend_day >= r.season AND p.legend_day < r.legend_day AND p.trophies != 5000) "
+    "AND NOT EXISTS (SELECT 1 FROM legend_events e WHERE e.player_tag = r.player_tag "
+    "AND e.legend_day BETWEEN r.season AND r.legend_day AND e.battle_type IS NOT 'ranked')",
+    "CREATE TEMP TABLE idle_count_fix AS SELECT legend_day, COUNT(*) AS idle FROM idle_rank_fix "
+    "GROUP BY legend_day",
+    "UPDATE legend_day_full_ranks SET rank = 0 "
+    "WHERE (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM idle_rank_fix)",
+    "UPDATE legend_day_full_ranks SET rank = rank - (SELECT c.idle FROM idle_count_fix c "
+    "WHERE c.legend_day = legend_day_full_ranks.legend_day) "
+    "WHERE trophies < 5000 AND legend_day IN (SELECT legend_day FROM idle_count_fix)",
+    "DROP TABLE idle_rank_fix",
+    "DROP TABLE idle_count_fix",
 )
 
 

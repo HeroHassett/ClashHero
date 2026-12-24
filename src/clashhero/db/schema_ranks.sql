@@ -56,6 +56,7 @@ CREATE INDEX IF NOT EXISTS idx_season_finishes_player ON season_finishes (player
 
 -- ClashHero's own daily Legend I ranking: every known Legend I player's trophies, read just before
 -- the 05:00 UTC reset and ranked (the API publishes only the top 200 each day). Kept ~60 days.
+-- rank 0: hasn't played this season, so nobody is ranked behind them (repos/ranks.py).
 CREATE TABLE IF NOT EXISTS legend_day_full_ranks (
     player_tag TEXT    NOT NULL,
     legend_day TEXT    NOT NULL,
