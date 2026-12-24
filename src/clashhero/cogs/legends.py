@@ -66,6 +66,8 @@ from clashhero.utils.ranked import (
     is_legend_one,
     is_tracked_ranked,
     league_name,
+    short_league,
+    trophy_order,
     weekly_attack_cap,
 )
 from clashhero.utils.resolve import (
@@ -1564,11 +1566,12 @@ BOARD_MENU_SIZE = 25  # options in a select menu
 
 
 def board_option(rank: int, e: repo.BoardEntry) -> discord.SelectOption:
-    """A leaderboard player in the menu: the name, their Town Hall icon, and rank, trophies and
+    """A leaderboard player in the menu: the name, their Town Hall icon, and rank, league, trophies and
     today's net as the description."""
     emoji = th_emoji(e.town_hall)
     facts = [
         f"#{rank}",
+        short_league(e.league) if e.league else "",
         f"{e.trophies:,} trophies" if e.trophies is not None else "",
         f"today {net_change(e.stats.net)}",
     ]
@@ -2429,7 +2432,9 @@ class Legends(BaseCog):
         await interaction.response.defer(ephemeral=True)
         c = await self.coc.get_clan(tag)
         tags = [
-            m.tag for m in sorted(c.members, key=lambda m: -m.trophies) if is_tracked_ranked(league_name(m))
+            m.tag
+            for m in sorted(c.members, key=lambda m: trophy_order(league_name(m), m.trophies))
+            if is_tracked_ranked(league_name(m))
         ]
         if mode and mode.value == "replace":
             await repo.board_clear(self.db, interaction.guild_id)

@@ -81,6 +81,31 @@ def tier_number(name: str | None) -> int | None:
     return _TIER_INDEX.get(_key(name)) if name else None
 
 
+def trophy_order(league: str | None, trophies: int | None) -> tuple[int, int]:
+    """Sort key for players as the game lists them, best first: by league, then by trophies. Below
+    Legend League I trophies count from 0 every week, so they only compare within a league."""
+    return -(tier_number(league) or 0), -(trophies or 0)
+
+
+def current_name(league: str) -> str:
+    """A league as the game calls it now ("Legend II" -> "Legend League II")."""
+    n = tier_number(league)
+    return LEAGUE_TIERS[n] if n is not None else league
+
+
+def short_league(league: str) -> str:
+    """A league's name for a table: "Legend II", "Electro 33", "PEKKA 23"."""
+    return " ".join(w for w in current_name(league).replace(".", "").split() if w != "League")
+
+
+def league_groups(leagues: Sequence[str | None]) -> list[str]:
+    """Each player's league as the heading of a group in a table; none when no league is known, as at
+    the end of a past season."""
+    if not any(leagues):
+        return []
+    return [current_name(league) if league else "League not known" for league in leagues]
+
+
 def is_tracked_ranked(name: str | None) -> bool:
     """Tiers where per-battle tracking is meaningful (Dragon League 28 and up)."""
     n = tier_number(name)

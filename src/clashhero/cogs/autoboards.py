@@ -16,7 +16,7 @@ from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
-from clashhero.cogs._live_embeds import games_cap, games_dates_lines
+from clashhero.cogs._live_embeds import games_cap, games_dates_lines, trophy_table
 from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
 from clashhero.cogs._war_embeds import (
     CLAN_NAME_WIDTH,
@@ -32,6 +32,7 @@ from clashhero.repos import autoboards as repo
 from clashhero.repos import capital, legends, stats, war
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import MISSING, NO_ROWS, clip, guild_color, make_embed, signed, ts, typed_text
+from clashhero.utils.ranked import league_groups
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import (
     Window,
@@ -99,9 +100,10 @@ def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str], empty: 
     return rank_table(rows, headers, limit=CLAN_TABLE_LIMIT, name_width=room, empty=empty)
 
 
-def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
-    """A top-players table, the player's name last."""
-    return rank_table(rows, [*headers, "NAME"], limit=CLAN_TABLE_LIMIT, name_width=NAME_WIDTH)
+def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str], groups: Sequence[str] = ()) -> str:
+    """A top-players table, the player's name last (``groups`` as in ``rank_table``)."""
+    headers = [*headers, "NAME"]
+    return rank_table(rows, headers, limit=CLAN_TABLE_LIMIT, name_width=NAME_WIDTH, groups=groups)
 
 
 async def _donations(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
@@ -153,7 +155,12 @@ async def _trophy_tables(db: Database, tags: Sequence[str], day: str | None = No
         per_clan = await stats.clan_trophy_summary(db, tags, day)
         body += clan_table(
             [
-                (r["members"], f"{r['total'] or 0:,}", round(r["average"] or 0), r["name"] or r["clan_tag"])
+                (
+                    r["members"],
+                    f"{r['total'] or 0:,}",
+                    f"{r['average'] or 0:,.0f}",
+                    r["name"] or r["clan_tag"],
+                )
                 for r in per_clan
             ],
             ["MEM", "TOTAL", "AVG"],
@@ -161,10 +168,7 @@ async def _trophy_tables(db: Database, tags: Sequence[str], day: str | None = No
         body += "\n"
     if len(tags) > 1 or not heading:
         body += _heading("trophy", "Top players")
-    return body + player_table(
-        [(i, r["trophies"] or 0, r["town_hall"] or MISSING, r["name"]) for i, r in enumerate(top, 1)],
-        ["#", "CUPS", "TH"],
-    )
+    return body + trophy_table(top, CLAN_TABLE_LIMIT)
 
 
 async def _legends(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
@@ -177,7 +181,8 @@ async def _legends(db: Database, tags: Sequence[str], names: dict[str, str], ref
         (i, e.trophies, signed(e.stats.offense), signed(e.stats.defense), signed(e.stats.net), e.name)
         for i, e in enumerate(entries[:TOP], 1)
     ]
-    return head + player_table(rows, ["#", "CUPS", "OFF", "DEF", "NET"])
+    leagues = league_groups([e.league for e in entries[:TOP]])
+    return head + player_table(rows, ["#", "CUPS", "OFF", "DEF", "NET"], leagues)
 
 
 async def _final_legends(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:

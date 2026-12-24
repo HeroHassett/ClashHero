@@ -17,6 +17,8 @@ from typing import Any, TypeVar
 
 import aiosqlite
 
+from clashhero.utils.ranked import trophy_order
+
 Row = aiosqlite.Row
 T = TypeVar("T")
 
@@ -695,9 +697,9 @@ class Database:
         return await self.fetchone("SELECT * FROM clans WHERE clan_tag = ?", (clan_tag,))
 
     async def clan_member_rows(self, clan_tag: str) -> list[Row]:
-        return await self.fetchall(
-            "SELECT * FROM players WHERE clan_tag = ? ORDER BY trophies DESC", (clan_tag,)
-        )
+        """The clan's members in the order of the game: by league, then trophies."""
+        rows = await self.fetchall("SELECT * FROM players WHERE clan_tag = ?", (clan_tag,))
+        return sorted(rows, key=lambda r: trophy_order(r["league"], r["trophies"]))
 
     async def name_history(self, player_tag: str) -> list[Row]:
         return await self.fetchall(

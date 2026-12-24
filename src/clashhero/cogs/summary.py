@@ -17,7 +17,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, refresh_button
 from clashhero.cogs._info_embeds import fit, sym, with_icon
-from clashhero.cogs._live_embeds import games_cap, games_dates_lines
+from clashhero.cogs._live_embeds import games_cap, games_dates_lines, trophy_table
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
 from clashhero.cogs._war_embeds import (
     CLAN_NAME_WIDTH,
@@ -534,15 +534,17 @@ class Summary(BaseCog):
             return await self._embed(guild_id, title, "No members recorded yet.")
         body = clan_table(
             [
-                (r["members"], f"{r['total'] or 0:,}", round(r["average"] or 0), r["name"] or r["clan_tag"])
+                (
+                    r["members"],
+                    f"{r['total'] or 0:,}",
+                    f"{r['average'] or 0:,.0f}",
+                    r["name"] or r["clan_tag"],
+                )
                 for r in per_clan
             ],
             ["MEM", "TOTAL", "AVG"],
         )
-        body += section("Top players") + player_table(
-            [(i + 1, r["trophies"] or 0, r["town_hall"] or MISSING, r["name"]) for i, r in enumerate(top)],
-            ["#", "CUPS", "TH"],
-        )
+        body += section("Top players") + trophy_table(top, TABLE_LIMIT)
         return await self._embed(guild_id, title, body)
 
     async def _page_wars(

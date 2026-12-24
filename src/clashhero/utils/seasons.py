@@ -112,6 +112,12 @@ def ranked_week(now: datetime | None = None) -> Window:
     return Window(id=start.date().isoformat(), start=start, end=start + WEEK)
 
 
+def in_ranked_week(legend_day: str) -> bool:
+    """Whether a past legend day is in the ranked week that's on. Players change leagues when the next
+    one starts, so what's stored of them tells the league they were in on that day."""
+    return legend_day >= ranked_week().id
+
+
 def legend_day_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
     """Start (inclusive) and end (exclusive) of the legend day containing ``now``."""
     now = now or utcnow()

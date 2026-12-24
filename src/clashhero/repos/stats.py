@@ -7,6 +7,8 @@ from datetime import datetime, timedelta
 
 from clashhero.db.database import Database, Row
 from clashhero.repos.war import ALL_ATTACKS_SEEN, ATTACKS_PER_SQL, COMPETITIVE, type_clause
+from clashhero.utils.ranked import trophy_order
+from clashhero.utils.seasons import in_ranked_week
 
 
 def _in(values: Sequence[str]) -> str:
@@ -186,12 +188,15 @@ async def clan_trophy_summary(
 async def top_trophy_players(
     db: Database, clan_tags: Sequence[str], limit: int = 15, legend_day: str | None = None
 ) -> list[Row]:
-    """The players with the most trophies, now or at the end of ``legend_day``."""
-    return await db.fetchall(
-        f"SELECT p.player_tag, p.name, p.town_hall, {_TROPHIES} AS trophies, p.clan_tag FROM {_ON_DAY} "
-        f"WHERE p.clan_tag IN ({_in(clan_tags)}) ORDER BY {_TROPHIES} DESC LIMIT ?",
-        (legend_day, *clan_tags, limit),
+    """The best players, by league and then trophies: now, or at the end of ``legend_day``. In an earlier
+    week than this one no league is known, so it's by trophies alone."""
+    league = "p.league" if legend_day is None or in_ranked_week(legend_day) else "NULL"
+    rows = await db.fetchall(
+        f"SELECT p.player_tag, p.name, p.town_hall, {league} AS league, {_TROPHIES} AS trophies, p.clan_tag "
+        f"FROM {_ON_DAY} WHERE p.clan_tag IN ({_in(clan_tags)})",
+        (legend_day, *clan_tags),
     )
+    return sorted(rows, key=lambda r: trophy_order(r["league"], r["trophies"]))[:limit]
 
 
 # ------------------------------------------------------------------ wars
