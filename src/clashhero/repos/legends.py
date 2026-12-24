@@ -13,6 +13,7 @@ from clashhero.services.battlelog import Battle, rule_trophies
 from clashhero.utils.ranked import (
     LEGEND_ONE,
     LEGEND_ONE_LOWEST,
+    LEGEND_RESET_TROPHIES,
     auto_defense_trophies,
     daily_attack_cap,
     is_legend_one,
@@ -21,6 +22,7 @@ from clashhero.utils.ranked import (
 )
 from clashhero.utils.seasons import (
     Window,
+    game_season,
     legend_day_bounds,
     legend_day_id,
     ranked_week,
@@ -98,6 +100,7 @@ class DayStats:
     cap: int | None = BATTLES_PER_DAY  # daily attack/defense cap; None for tiers without one
     attack_hits: list[Hit] = field(default_factory=list)  # same battles as ``attacks``, with details
     defense_hits: list[Hit] = field(default_factory=list)
+    tracked: bool = True  # False for a day nobody recorded: that there are no battles means nothing
 
     def hits(self, kind: str) -> list[Hit]:
         """Battles of ``kind`` with whatever details are known (trophies only when built from
@@ -537,15 +540,8 @@ async def week_days(db: Database, player_tag: str, week_start: datetime) -> list
     out = []
     for i in range(7):
         day = (week_start + timedelta(days=i)).date().isoformat()
-        row = await legend_day_row(db, player_tag, day)
-        out.append(
-            WeekDay(
-                day,
-                row["start_trophies"] if row else None,
-                row["end_trophies"] if row else None,
-                await day_stats(db, player_tag, day),
-            )
-        )
+        start, end = await day_trophies(db, player_tag, day)
+        out.append(WeekDay(day, start, end, await day_stats(db, player_tag, day)))
     return out
 
 
@@ -566,6 +562,7 @@ async def day_stats(db: Database, player_tag: str, legend_day: str) -> DayStats:
     stats = aggregate_day(rows).get(player_tag, DayStats(player_tag))
     first = player_tag in await first_legend_days(db, legend_day, [player_tag])
     stats.cap = daily_attack_cap(await player_league(db, player_tag, legend_day), first_day=first)
+    stats.tracked = await has_day_data(db, player_tag, legend_day)
     return stats
 
 
@@ -580,6 +577,32 @@ _DAYS = (
 
 async def legend_day_row(db: Database, player_tag: str, legend_day: str) -> Row | None:
     return await db.fetchone(f"{_DAYS}WHERE d.player_tag = ? AND d.legend_day = ?", (player_tag, legend_day))
+
+
+async def day_end(db: Database, player_tag: str, legend_day: str) -> int | None:
+    """The trophies a legend day ended with: as recorded, else as that night's ranking has them."""
+    row = await legend_day_row(db, player_tag, legend_day)
+    if row is not None and row["end_trophies"] is not None:
+        return row["end_trophies"]
+    return await ranks.eod_trophies(db, player_tag, legend_day)
+
+
+async def day_trophies(db: Database, player_tag: str, legend_day: str) -> tuple[int | None, int | None]:
+    """The trophies a legend day began and ended with: as recorded, else as the nightly rankings have
+    them, which are of Legend League I only. None for what nobody knows."""
+    row = await legend_day_row(db, player_tag, legend_day)
+    if row is not None:
+        return row["start_trophies"], row["end_trophies"]
+    end = await ranks.eod_trophies(db, player_tag, legend_day)
+    if end is None:
+        return None, None
+    noon = datetime.fromisoformat(f"{legend_day}T12:00:00+00:00")
+    if game_season(noon).id == legend_day:  # everyone starts a season at 5000
+        return LEGEND_RESET_TROPHIES, end
+    start = await day_end(db, player_tag, (noon - timedelta(days=1)).date().isoformat())
+    if start is not None and ranked_week(noon).id == legend_day:  # Monday's reset lifts everyone to 5000
+        start = max(start, LEGEND_RESET_TROPHIES)
+    return start, end
 
 
 async def has_day_data(db: Database, player_tag: str, legend_day: str) -> bool:

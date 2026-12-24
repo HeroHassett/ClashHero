@@ -199,12 +199,11 @@ async def test_icon_failures_also_fall_back_to_text(day, monkeypatch):
     assert "file" not in msg and msg["embed"].fields
 
 
-async def test_a_day_without_battles(db, monkeypatch, spy):
-    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 11, 7, 18, 0, tzinfo=UTC))
-    msg = await run(db, player="#2YYLQ")
+async def test_a_day_without_battles(day, spy):
+    await day.execute("DELETE FROM legend_events")
+    msg = await run(day)
     kw = spy["render"]
-    assert (kw["battles"], kw["trophies"], kw["total"]) == ([], None, 0)
-    assert msg["embed"].title == "#2YYLQ"  # no stored name: just the tag
+    assert (kw["battles"], kw["trophies"], kw["total"]) == ([], 5421, 0)
     assert msg["file"].filename == "armies.png"
 
 

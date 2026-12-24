@@ -187,8 +187,8 @@ def week_embed(
     color: discord.Color | None = None,
 ) -> discord.Embed:
     """A ranked week (Monday 05:00 UTC to Monday): the player as the title, the league (its icon)
-    and the week's dates, one table row per legend day, then the attacks, defenses and net with
-    green up / red down arrows."""
+    and the week's dates, one table row per legend day (dashes for battles nobody recorded, and
+    for a day still to come), then the attacks, defenses and net with green up / red down arrows."""
     rows, att, dfn, offense, defense = [], 0, 0, 0, 0
     for d in days:
         s = d.stats
@@ -196,6 +196,9 @@ def week_embed(
         dfn += len(s.defenses)
         offense += s.offense
         defense += s.defense
+        if not s.tracked:
+            rows.append([_date(d.day), _cell(d.start), _cell(d.end), *[MISSING] * 3])
+            continue
         rows.append(
             [
                 _date(d.day),
@@ -214,6 +217,9 @@ def week_embed(
     else:
         head = f"**Ranked week of {span}**"
     e.description = head + "\n" + table(rows, ["Day", "Start", "End", "Att", "Def", "Net"])
+    if not any(d.stats.tracked for d in days):  # nothing to add up
+        e.set_footer(text="days reset 05:00 UTC")
+        return e
     attacks = f"{att}/{weekly_cap}" if weekly_cap else str(att)
     e.add_field(name="Attacks", value=f"**{attacks}** · {_trophies(offense)}")
     e.add_field(name="Defenses", value=f"**{dfn}** · {_trophies(defense)}")
@@ -387,16 +393,19 @@ def day_embed(
 ) -> discord.Embed:
     """A player's legend day as text (the /legends day reply when its image can't be drawn, and
     the live leaderboard's menu): the trophies over the day and the net, then each attack and
-    defense, the totals with green up / red down arrows."""
+    defense, the totals with green up / red down arrows. Of a day nobody recorded, the trophies."""
     e = _player_embed(name, tag, color)
     lines = [f"**Legend day · {_date(day)}**"]
+    net = _trophies(stats.net) if stats.tracked else MISSING
     if start is not None:
         trophy = EMOJIS.get("res_trophy", "🏆")
         after = end if end is not None else start
-        lines.append(f"{trophy} **{start:,}** → **{after:,}** · {_trophies(stats.net)}")
+        lines.append(f"{trophy} **{start:,}** → **{after:,}** · {net}")
     else:
-        lines.append(f"Net {_trophies(stats.net)}")
+        lines.append(f"Net {net}")
     e.description = "\n".join(lines)
+    if not stats.tracked:
+        return e
     for kind, label, values, total in (
         ("attack", "Attacks", stats.attacks, stats.offense),
         ("defense", "Defenses", stats.defenses, stats.defense),
@@ -423,19 +432,23 @@ def armies_embed(
     trophies: int | None,
     color: discord.Color | None = None,
     battles: bool = True,
+    tracked: bool = True,
 ) -> discord.Embed:
     """The /legends armies reply: the day's totals for one side (defenses or attacks). The
     armies themselves are on the image card; with ``battles`` (the text fallback when the card
     can't be drawn) each battle is listed as a line instead. The player is the title; under it
     which armies these are and the day, then the trophies and the side's total (green up / red
-    down)."""
+    down; a dash when nobody recorded the day: it isn't ``tracked``)."""
     noun = "Defenses" if kind == "defense" else "Attacks"
     e = _player_embed(name, tag, color)
     values = [h.trophies for h in hits]
     side = "Defense" if kind == "defense" else "Attack"
     head = f"{kind_icon(kind)} **{side} armies** · Legend day {_date(day)}"
     totals = [f"{EMOJIS.get('res_trophy', '🏆')} **{trophies:,}**"] if trophies is not None else []
-    totals += [f"**{count(values, cap)}** {noun.lower()}", _trophies(sum(values))]
+    if tracked:
+        totals += [f"**{count(values, cap)}** {noun.lower()}", _trophies(sum(values))]
+    else:
+        totals.append(f"{MISSING} {noun.lower()}")
     e.description = head + "\n" + SEP.join(totals)
     if battles:
         chunks = hit_chunks(hits, max_chunks=4) if hits else ["None recorded for this day."]
@@ -821,13 +834,22 @@ def legends_today_embed(
     limit: int = LOGS_DESC_LIMIT,
     estimate: bool = False,
     league: str | None = None,
+    tracked: bool = True,
+    note: str | None = None,
 ) -> discord.Embed:
-    """The /legends logs "today" view: the player's line, a summary block, then each attack and
-    defense as a line (the newest kept when it's too long, with "… N earlier"). Each list's
-    heading has its total with a green up / red down arrow."""
+    """The /legends logs "today" view: the player's line (below ``note``), a summary block, then
+    each attack and defense as a line (the newest kept when it's too long, with "… N earlier").
+    Each list's heading has its total with a green up / red down arrow. When nobody recorded the day
+    (or week), it isn't ``tracked``: only its trophies, as far as they're known."""
     e = _player_embed(name, tag, color)
     e.set_author(name=author.upper())
-    first = _profile_line(town_hall, league, trophies)
+    e.timestamp = now or datetime.now().astimezone()
+    head = [line for line in (note, _profile_line(town_hall, league, trophies)) if line]
+    if not tracked:
+        change = [f"```\nTROPHIES  {start} → {end}\n```"] if start is not None else []
+        e.description = "\n".join(head + change)
+        e.set_footer(text=footer)
+        return e
     a_values = [h.trophies for h in attacks]
     d_values = [h.trophies for h in defenses]
     a_head = f"{kind_icon('attack')} **Attacks {count(a_values, cap)}** · {_trophies(sum(a_values))}"
@@ -838,8 +860,8 @@ def legends_today_embed(
     dropped = [0, 0]
 
     def build() -> str:
-        parts = [first] if first else []
-        parts += [
+        parts = [
+            *head,
             summary,
             a_head,
             _block(a_lines[dropped[0] :], dropped[0], "No attacks yet"),
@@ -857,9 +879,8 @@ def legends_today_embed(
         text = build()
     e.description = text
     hits = [*attacks, *defenses]
-    note = f" · {source_note(hits)}" if hits and not all(h.detailed or h.autofill for h in hits) else ""
-    e.set_footer(text=f"{footer} · Net {net_change(sum(a_values) + sum(d_values))}{note}")
-    e.timestamp = now or datetime.now().astimezone()
+    source = f" · {source_note(hits)}" if hits and not all(h.detailed or h.autofill for h in hits) else ""
+    e.set_footer(text=f"{footer} · Net {net_change(sum(a_values) + sum(d_values))}{source}")
     return e
 
 
