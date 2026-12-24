@@ -195,6 +195,20 @@ async def test_no_ended_war_stored_yet(db):
         await cog_for(db, None).render_last_missed(1, "#2QQ")
 
 
+@pytest.mark.parametrize(("name", "clan"), [("Pine_apple", r"**Pine\_apple**"), (None, "`#2QQ`")])
+async def test_refusals_name_the_clan(db, name, clan):
+    if name:  # a clan the bot knows
+        await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2QQ', ?, '')", (name,))
+    # it isn't in a war or in CWL, and no war of it is stored
+    cog = War(NS(db=db, coc=WarCoc(None), get_cog=lambda name: None))
+    with pytest.raises(ResolveError) as current:
+        await cog.render_page(1, "#2QQ", "overview")
+    with pytest.raises(ResolveError) as missed:
+        await cog.render_last_missed(1, "#2QQ")
+    assert str(current.value) == f"{clan} isn't in a war right now."
+    assert str(missed.value) == f"No ended war of {clan} is stored yet."
+
+
 async def test_recent_wars_for_the_war_option(db):
     old = await store_war(db, opp="Old", prep="2026-11-20T08:00:00+00:00", members=LINEUP)
     new = await store_war(db, opp="New", war_type="cwl", rnd=2, members=LINEUP)
@@ -216,6 +230,8 @@ def test_war_choice_names_say_which_war():
     live = {**row, "war_type": "random", "state": "inWar", "opponent_name": "R" * 120}
     name = war_choice_name(live)
     assert name.startswith("War vs RRR") and name.endswith("· on now") and len(name) <= 100
+    prep = {**row, "war_type": "random", "state": "preparation"}
+    assert war_choice_name(prep, with_clan=True) == "War vs Rivals · in preparation · Pineapple"
 
 
 async def test_war_autocomplete_offers_the_picked_clans_wars(db):

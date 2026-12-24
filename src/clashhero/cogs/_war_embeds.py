@@ -848,11 +848,11 @@ def stored_remaining_embed(
 
 
 def war_choice_name(war: Mapping[str, Any], *, with_clan: bool = False) -> str:
-    """A stored war in /war remaining's list: ``CWL round 3 vs Rivals · ended Dec 6`` (``· on now``
-    while it's on), with the clan when the list mixes clans. At most 100 characters."""
-    if war.get("state") in ("preparation", "inWar"):
-        when = "on now"
-    else:
+    """A stored war in /war remaining's list: ``CWL round 3 vs Rivals · ended Dec 6`` (``· in
+    preparation`` or ``· on now`` before that), with the clan when the list mixes clans. At most
+    100 characters."""
+    when = {"preparation": "in preparation", "inWar": "on now"}.get(war.get("state") or "")
+    if when is None:
         end = _parse_iso(war.get("end_time"))
         when = f"ended {end:%b} {end.day}" if end else "ended"
     tail = SEP.join([when, *([war["clan_name"]] if with_clan and war.get("clan_name") else [])])

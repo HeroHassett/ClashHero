@@ -29,6 +29,7 @@ from clashhero.cogs._war_embeds import (
     calls_embed,
     defense_rank_table,
     defense_totals,
+    escape,
     history_embed,
     lineup_embed,
     matchup_embed,
@@ -105,10 +106,15 @@ class War(BaseCog):
         name="stats", description="War hit rates and defense hold rates", guild_only=True
     )
 
+    async def _clan(self, clan_tag: str) -> str:
+        """The clan's name for a sentence, or its tag when the bot has no name of it."""
+        row = await self.db.get_clan_row(clan_tag)
+        return f"**{escape(row['name'])}**" if row and row["name"] else f"`{clan_tag}`"
+
     async def _live_war(self, clan_tag: str):
         w = await self.coc.get_current_war(clan_tag)
         if w is None or state_value(w) == "notInWar":
-            raise ResolveError(f"`{clan_tag}` isn't in a war right now.")
+            raise ResolveError(f"{await self._clan(clan_tag)} isn't in a war right now.")
         return w
 
     async def _war_or_stored(self, clan_tag: str) -> tuple[Any, bool]:
@@ -337,7 +343,7 @@ class War(BaseCog):
         """Who missed attacks in the clan's latest ended war."""
         w = await war_repo.last_ended_war(self.db, clan_tag)
         if w is None:
-            raise ResolveError(f"No ended war of `{clan_tag}` is stored yet.")
+            raise ResolveError(f"No ended war of {await self._clan(clan_tag)} is stored yet.")
         return await self.render_stored(guild_id, w["id"])
 
     # ------------------------------------------------------------------ /war
