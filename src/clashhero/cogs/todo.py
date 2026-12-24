@@ -172,7 +172,7 @@ class Todo(BaseCog):
             return
         body = inactive_table(rows[:MAX_ROWS], now)
         more = f" (showing {MAX_ROWS})" if len(rows) > MAX_ROWS else ""
-        head = f"**{len(rows)}** of {len(members)} members not seen for **{days}+** days{more}"
+        head = f"**{len(rows)}** of {_plural(len(members), 'member')} not seen for **{days}+** days{more}"
         embed = await make_embed(
             self.bot,
             interaction.guild_id,

@@ -717,13 +717,13 @@ class Summary(BaseCog):
             )
         body = clan_table(
             [
-                (r["activity"] or 0, names.get(r["clan_tag"], r["clan_tag"]))
+                (f"{r['activity'] or 0:,}", names.get(r["clan_tag"], r["clan_tag"]))
                 for r in sorted(per_clan, key=lambda r: -(r["activity"] or 0))
             ],
             ["ACTIVITY"],
         )
         body += section("Most active") + player_table(
-            [(i + 1, r["value"], r["name"]) for i, r in enumerate(top)], ["#", "SCORE"]
+            [(i + 1, f"{r['value']:,}", r["name"]) for i, r in enumerate(top)], ["#", "SCORE"]
         )
         return await self._embed(guild_id, title, body, season_footer(w))
 

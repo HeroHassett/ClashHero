@@ -335,7 +335,7 @@ async def _activity(db: Database, tags: Sequence[str], names: dict[str, str], re
         per_clan = await stats.season_totals_by_clan(db, tags, w.id)
         body += clan_table(
             [
-                (r["activity"] or 0, names.get(r["clan_tag"], r["clan_tag"]))
+                (f"{r['activity'] or 0:,}", names.get(r["clan_tag"], r["clan_tag"]))
                 for r in sorted(per_clan, key=lambda r: -(r["activity"] or 0))
             ],
             ["ACTIVITY"],
@@ -344,7 +344,7 @@ async def _activity(db: Database, tags: Sequence[str], names: dict[str, str], re
     return (
         body
         + _heading("time", "Most active")
-        + player_table([(i, r["value"], r["name"]) for i, r in enumerate(top, 1)], ["#", "SCORE"])
+        + player_table([(i, f"{r['value']:,}", r["name"]) for i, r in enumerate(top, 1)], ["#", "SCORE"])
     )
 
 

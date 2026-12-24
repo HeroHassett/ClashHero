@@ -62,7 +62,7 @@ def is_due(now: datetime, end: datetime, duration_seconds: int, already_sent: bo
 
 @dataclass
 class Pending:
-    """Someone who still has something to do. ``detail`` e.g. "1/2" or "1200/4000"; ``done`` and
+    """Someone who still has something to do. ``detail`` e.g. "1/2" or "1,200/4,000"; ``done`` and
     ``total`` are the same numbers. ``role`` is the API clan role (member/admin/coLeader/leader)
     in the event's clan, or None when unknown. ``outside``: in its war, but now in another clan or
     none."""
@@ -429,7 +429,13 @@ async def games_pending(db: Database, clan_tag: str, games_id: str, goal: int = 
         if pts < goal:
             out.append(
                 Pending(
-                    p["player_tag"], p["name"], f"{pts}/{goal}", p["town_hall"], p["clan_role"], pts, goal
+                    p["player_tag"],
+                    p["name"],
+                    f"{pts:,}/{goal:,}",
+                    p["town_hall"],
+                    p["clan_role"],
+                    pts,
+                    goal,
                 )
             )
     return out

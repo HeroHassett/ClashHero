@@ -369,11 +369,14 @@ def last_seen_embed(
 
     lines = []
     for r in sorted(rows, key=key, reverse=True):
-        lines.append((_ago(r["last_seen"]), r["day"] or 0, r["week"] or 0, r["name"]))
+        lines.append((_ago(r["last_seen"]), f"{r['day'] or 0:,}", f"{r['week'] or 0:,}", r["name"]))
     body = fit_table(lines, ["SEEN", "24H", "7D", "NAME"], 4000) if lines else "No members tracked yet."
     e = discord.Embed(title=icon_text(EMOJIS.get("ui_stopwatch"), "Last seen"), description=body, color=BLUE)
     clan_author(e, clan_name, clan_tag, badge_url)
-    e.set_footer(text="Estimated from observed activity")
+    e.set_footer(
+        text="Estimated from observed activity. 24H, 7D: times seen active in the last day and week. "
+        "— means not seen since tracking began."
+    )
     e.timestamp = datetime.now(UTC)
     return e
 
