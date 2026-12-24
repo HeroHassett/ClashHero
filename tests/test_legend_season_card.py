@@ -290,10 +290,8 @@ def test_a_steady_climb_only_labels_its_ends():
     assert [i for i, _ in cards._labelled(points, lambda i: 41.6 * i)] == [19, 0]
 
 
-def _season_texts(
-    monkeypatch, days: int, ranks: dict[int, int], today: bool = True
-) -> tuple[list[str], object]:
-    """Every text the season card draws after ``days`` days, and the card. ``ranks``: by day index."""
+def _drawn(monkeypatch, card) -> list[str]:
+    """Every text the season card draws."""
     texts = []
     real = ImageDraw.ImageDraw.text
 
@@ -301,14 +299,37 @@ def _season_texts(
         texts.append(text)
         return real(self, xy, text, *args, **kw)
 
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", spy)
+    cards.render_legend_season(card)
+    return texts
+
+
+def _season_texts(
+    monkeypatch, days: int, ranks: dict[int, int], today: bool = True
+) -> tuple[list[str], object]:
+    """Every text the season card draws after ``days`` days, and the card. ``ranks``: by day index."""
     summary, trophies = build(days)
     first = date.fromisoformat(SEASON)
     now = datetime(2026, 11, 1, 18, tzinfo=UTC) + timedelta(days=days)
     by_day = {(first + timedelta(i)).isoformat(): rank for i, rank in ranks.items()}
     card = card_for(summary, now=now, trophies_now=trophies, day_ranks=by_day)
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", spy)
-    cards.render_legend_season(card)
-    return texts, card
+    return _drawn(monkeypatch, card), card
+
+
+def test_the_season_over_new_year_fits_the_headline(monkeypatch):
+    summary, trophies = build(8, season="2026-12-28")
+    now = datetime(2027, 1, 4, 18, tzinfo=UTC)
+    card = card_for(summary, season="2026-12-28", now=now, trophies_now=trophies)
+    assert "Dec 28 – Jan 25, 2027" in _drawn(monkeypatch, card)
+
+
+def test_the_rank_under_the_trophies_doesnt_cut_the_season(monkeypatch):
+    """The longest season name there is, beside a five-digit rank with its day."""
+    summary, _ = build(28, season="2026-11-30")
+    now = datetime(2026, 12, 28, 18, tzinfo=UTC)
+    card = card_for(summary, season="2026-11-30", now=now, day_ranks={"2026-12-27": 10234})
+    texts = _drawn(monkeypatch, card)
+    assert "Nov 30 – Dec 28, 2026" in texts and " · end of Dec 27" in texts
 
 
 def test_every_day_of_a_long_season_shows_its_trophies_and_rank(monkeypatch):

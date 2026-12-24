@@ -272,7 +272,7 @@ async def test_the_forms_name_the_season_and_fit_discord(world):
     """With two events open, a leader has to see which one they're changing."""
     event = (await world.form(season="next")).event
     edit = views.PushForm(views.replace(event, id=1), views.FormText())
-    assert edit.title == "Edit push event · Dec 28 – Jan 25, 2026–2027" and len(edit.title) <= 45
+    assert edit.title == "Edit push event · Dec 28 – Jan 25, 2027" and len(edit.title) <= 45
 
 
 async def test_create_refuses_channels_the_bot_cant_post_in(world):
@@ -1845,7 +1845,7 @@ async def test_with_several_open_events_it_asks_which_one(world):
     assert "If it ended now" in said(await world.run("results", event=str(first)))
     choices = await cog_mod.event_autocomplete(world.act(), "")
     assert [c.name for c in choices] == [
-        "Test Clan · Dec 28 – Jan 25, 2026–2027",
+        "Test Clan · Dec 28 – Jan 25, 2027",
         "Test Clan · Nov 30 – Dec 28, 2026",
     ]
     assert choices[1].value == str(first)
