@@ -102,8 +102,9 @@ def test_infer_ignores_resets_and_non_legend():
     assert infer_battles(other, replace(other, trophies=5030)) == []
 
 
-def test_infer_zero_trophy_attack():
-    old = player()
+@pytest.mark.parametrize("league", ["Legend League I", "Legend League II"])
+def test_infer_zero_trophy_attack(league):
+    old = player(league=league)
     out = infer_battles(old, replace(old, attack_wins=11))
     assert [(b.kind, b.trophies) for b in out] == [("attack", 0)]
 

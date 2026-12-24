@@ -843,6 +843,15 @@ async def test_create_and_edit_read_the_times_back(db, settings):
     assert "<t:" not in await edited(max_members=20)
 
 
+async def test_a_new_deadline_doesnt_open_a_closed_roster(db):
+    rid = await make(db, closed=1)
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    await cog.edit.callback(cog, it, str(rid), end_time=FUTURE)
+    assert "still closed; use `/roster open`" in it.followup.sent[-1][1]["embed"].description
+    assert (await repo.get_roster(db, rid))["closed"] == 1
+
+
 async def test_groups_create_edit_and_list(db):
     rid = await make(db, category="war")
     cog = cog_mod.Rosters(FakeBot(db))
@@ -902,6 +911,14 @@ async def test_autoping_set_keeps_the_other_ping_and_message(db):
     assert "2h before signups close" in it.followup.sent[-1][1]["embed"].description
     await cog.autoping_off.callback(cog, FakeInteraction(cog.bot), str(rid))
     assert repo.describe_autoping(await repo.get_roster(db, rid)) is None
+
+
+@pytest.mark.parametrize(("given", "missing"), [("start_time", "end time"), ("end_time", "start time")])
+async def test_autoping_says_which_time_the_roster_doesnt_have(db, given, missing):
+    rid = await make(db, **{given: FUTURE})
+    it = await set_autoping(FakeBot(db, [FakeChannel(99)]), rid, hours_before_start=24)
+    warnings = [w for w in it.followup.sent[-1][1]["embed"].description.splitlines() if "has no" in w]
+    assert [w.split(" yet;")[0] for w in warnings] == [f"⚠️ This roster has no {missing}"]
 
 
 async def test_autoping_before_a_time_that_passed_is_refused(db):
