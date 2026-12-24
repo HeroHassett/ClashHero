@@ -1027,9 +1027,15 @@ RANK_HEADERS = ("#", "TH", "RATE", "HITS", "NAME")
 
 
 def attack_rank_table(rows: Sequence[tuple[str, AttackSummary]], names: dict[str, str]) -> str:
-    """RATE is the 3★ rate, HITS is triples / attacks."""
+    """RATE is the 3★ rate (a dash for who never attacked), HITS is triples / attacks."""
     data = [
-        (i + 1, _th(s.town_hall), f"{s.triple_rate * 100:.1f}", f"{s.triples}/{s.attacks}", names.get(t, t))
+        (
+            i + 1,
+            _th(s.town_hall),
+            f"{s.triple_rate * 100:.1f}" if s.attacks else MISSING,
+            f"{s.triples}/{s.attacks}",
+            names.get(t, t),
+        )
         for i, (t, s) in enumerate(rows)
     ]
     return rank_table(data, RANK_HEADERS)
@@ -1051,7 +1057,7 @@ def defense_rank_table(rows: Sequence[tuple[str, DefenseSummary]], names: dict[s
 
 
 def attack_totals(rows: Sequence[tuple[str, AttackSummary]]) -> str:
-    """Across the ranked players: attacks and missed, then the three-star rate and average stars."""
+    """Across all players: attacks and missed, then the three-star rate and average stars."""
     hits = sum(s.attacks for _, s in rows)
     triples = sum(s.triples for _, s in rows)
     star_total = sum(s.stars for _, s in rows)
@@ -1069,6 +1075,21 @@ def attack_totals(rows: Sequence[tuple[str, AttackSummary]]) -> str:
             f" · {star_icon()} **{star_total / hits:.2f}** avg stars"
         )
     return "\n".join(lines)
+
+
+NEVER_ATTACKED_NAMES = 5
+
+
+def never_attacked_line(idle: Sequence[tuple[str, AttackSummary]], names: Mapping[str, str]) -> str:
+    """``▼ **6** players never attacked (**28** of the missed attacks): Bob **10**, Cy **6**``, the
+    most missed first, for those the table under the totals stops before."""
+    worst = sorted(((names.get(t, t), s.missed) for t, s in idle), key=lambda x: (-x[1], x[0].casefold()))
+    listed = ", ".join(f"{escape(name)} **{missed}**" for name, missed in worst[:NEVER_ATTACKED_NAMES])
+    more = f" and {len(worst) - NEVER_ATTACKED_NAMES} more" if len(worst) > NEVER_ATTACKED_NAMES else ""
+    return (
+        f"{arrow('down')} {bold_count(len(worst), 'player')} never attacked "
+        f"(**{sum(missed for _, missed in worst)}** of the missed attacks): {listed}{more}"
+    )
 
 
 def defense_totals(rows: Sequence[tuple[str, DefenseSummary]]) -> str:

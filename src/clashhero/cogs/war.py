@@ -31,6 +31,7 @@ from clashhero.cogs._war_embeds import (
     history_embed,
     lineup_embed,
     matchup_embed,
+    never_attacked_line,
     period_bounds,
     plural,
     remaining_embed,
@@ -608,27 +609,34 @@ class War(BaseCog):
         period: app_commands.Choice[str] | None = None,
         war_type: app_commands.Choice[str] | None = None,
         town_hall: app_commands.Range[int, 1, 20] | None = None,
-        min_attacks: app_commands.Range[int, 1, 100] = 1,
+        min_attacks: app_commands.Range[int, 1, 100] | None = None,
     ) -> None:
         tags = await resolve_clans(interaction, clans)
         since, until, label = period_bounds(period.value if period else None)
         kind = war_type.value if war_type else war_repo.COMPETITIVE
-        rows = await war_repo.attack_leaderboard(
+        everyone = await war_repo.attack_leaderboard(
             self.db, tags, since=since, until=until, war_type=kind, town_hall=town_hall
         )
-        rows = [r for r in rows if r[1].attacks >= min_attacks]
+        rows = [r for r in everyone if r[1].attacks >= (min_attacks or 0)]
         wars = await war_repo.count_wars(self.db, tags, since=since, until=until, war_type=kind)
         top = rows[:TOP_PLAYERS]
-        names = await war_repo.player_names(self.db, [t for t, _ in top])
+        shown = {t for t, _ in top}
+        idle = [r for r in everyone if not r[1].attacks]
+        names = await war_repo.player_names(self.db, [t for t, _ in [*top, *idle]])
+        lines = []
+        if everyone:  # the totals count them all, whoever a minimum or the table's length leaves out
+            lines.append(attack_totals(everyone))
+        if any(t not in shown for t, _ in idle):
+            lines.append(never_attacked_line(idle, names))
+        if top:
+            lines.append(attack_rank_table(top, names))
+        elif everyone:
+            lines.append(f"Nobody made {plural(min_attacks, 'attack')} or more.")
         e = await make_embed(
             self.bot,
             interaction.guild_id,
             title="War hit rates (3★)",
-            description=(
-                attack_totals(rows) + "\n" + attack_rank_table(top, names)
-                if rows
-                else "No war attacks recorded for these filters."
-            ),
+            description="\n".join(lines) or "No war attacks recorded for these filters.",
         )
         e.set_footer(text=stats_footer(war_type_label(war_type), label, wars, town_hall, len(rows)))
         await interaction.response.send_message(embed=await self._one_clan(e, tags))

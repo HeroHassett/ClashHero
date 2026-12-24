@@ -306,7 +306,7 @@ def test_attack_rank_table():
         "#  TH  RATE   HITS   NAME",
         "1  17  100.0  12/12  #B",
         "2  18   93.9  31/33  Alice",
-        "3   —    0.0    0/0  #Z",
+        "3   —      —    0/0  #Z",  # never attacked: no rate
     ]
     assert attack_totals([("#A", a), ("#B", b)]).split("\n") == [
         "⚔️ **45** attacks · ▼ **2** missed",

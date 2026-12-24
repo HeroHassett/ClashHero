@@ -127,7 +127,7 @@ async def test_attack_leaderboard_includes_missers(db, seeded):
     assert rows["#B"].attacks == 0 and rows["#B"].missed == 2
     assert await wr.attack_leaderboard(db, ["#C"], war_type="cwl") == []
     th15 = await wr.attack_leaderboard(db, ["#C"], town_hall=15)
-    assert th15 == []  # TH filter applies to attacks; missers aren't listed
+    assert [(t, s.attacks, s.missed) for t, s in th15] == [("#B", 0, 2)]  # the TH15s' missed attacks too
 
 
 async def test_defense_leaderboard(db, seeded):
@@ -139,7 +139,7 @@ async def test_defense_leaderboard(db, seeded):
 
 async def test_leaderboards_carry_town_hall(db, seeded):
     rows = dict(await wr.attack_leaderboard(db, ["#C"]))
-    assert rows["#A"].town_hall == 16 and rows["#B"].town_hall is None  # Bob only missed
+    assert rows["#A"].town_hall == 16 and rows["#B"].town_hall == 15  # Bob never attacked: from the lineup
 
 
 async def test_count_wars(db, seeded):
@@ -816,6 +816,72 @@ async def test_stats_commands_default_to_regular_wars_and_cwl(db):
     assert "Regular wars and CWL" in e.description and "**2** wars" in e.description
     e = await _run_command(db, "history", period=NS(value="all"), war_type=NS(name="All wars", value="all"))
     assert "All wars" in e.description and "**3** wars" in e.description
+
+
+async def test_stats_attacks_counts_and_lists_players_who_never_attacked(db, seeded):
+    e = await _run_command(db, "stats_attacks", period=NS(value="all"))
+    totals, _, table = e.description.partition("```")
+    assert "**2** attacks · ▼ **2** missed" in totals  # both missed by Bob
+    assert table.split("\n")[3].split() == ["2", "15", "—", "0/0", "Bob"]  # last, with a dash as his rate
+    assert "never attacked" not in totals  # the table shows him
+
+
+async def test_a_typed_minimum_hides_players_from_the_table_not_from_the_totals(db, seeded):
+    e = await _run_command(db, "stats_attacks", period=NS(value="all"), min_attacks=2)
+    totals, _, table = e.description.partition("```")
+    assert "**2** attacks · ▼ **2** missed" in totals
+    assert "Alice" in table and "Bob" not in table
+    # Nobody made that many: the totals stay, and a sentence says why there's no table.
+    e = await _run_command(db, "stats_attacks", period=NS(value="all"), min_attacks=50)
+    assert "**2** attacks · ▼ **2** missed" in e.description and "```" not in e.description
+    assert "Nobody made 50 attacks or more." in e.description
+
+
+async def test_the_worst_of_those_who_never_attacked_are_named_when_the_table_stops_before_them(db):
+    """The table shows 40 players; whoever never attacked sorts last and would be cut off."""
+    w = await add_war(db)
+    for i in range(1, 41):
+        await add_member(db, w, f"#A{i}", f"Player {i}", 16, i)
+        await add_attack(db, w, i, f"#A{i}", "#X", 3, 100.0, 16, 16)
+    for i, name in enumerate(("Bob", "Cy_1", "Dee"), 41):
+        await add_member(db, w, f"#A{i}", name, 15, i)
+    second = await add_war(db, days_ago=3, opp="Second")
+    await add_member(db, second, "#A42", "Cy_1", 15, 1)
+    e = await _run_command(db, "stats_attacks", period=NS(value="all"))
+    totals, _, table = e.description.partition("```")
+    assert "**40** attacks · ▼ **48** missed" in totals  # 40 with one attack left, 8 never made
+    assert (
+        "▼ **3** players never attacked (**8** of the missed attacks): Cy\\_1 **4**, Bob **2**, Dee **2**"
+        in totals
+    )
+    assert "Bob" not in table and "top 40 of 43 players" in e.footer.text
+
+
+async def test_the_town_hall_filter_counts_that_town_halls_missed_attacks(db):
+    """By the Town Hall in each war's lineup, also for someone who upgraded between two wars."""
+    first, second = await add_war(db, days_ago=5), await add_war(db, days_ago=2, opp="Second")
+    await add_member(db, first, "#A", "Alice", 15, 1)
+    await add_member(db, second, "#A", "Alice", 16, 1)  # upgraded
+    await add_attack(db, first, 1, "#A", "#X", 3, 100.0, 15, 15)  # one of two
+    await add_member(db, first, "#B", "Bob", 15, 2)  # none of two
+    missed = {
+        th: {t: s.missed for t, s in await wr.attack_leaderboard(db, ["#C"], town_hall=th)}
+        for th in (14, 15, 16)
+    }
+    assert missed == {14: {}, 15: {"#A": 1, "#B": 2}, 16: {"#A": 2}}
+    e = await _run_command(db, "stats_attacks", period=NS(value="all"), town_hall=16)
+    assert "**0** attacks · ▼ **2** missed" in e.description
+
+
+async def test_command_board_and_export_give_the_same_missed_total(db, seeded):
+    from clashhero.cogs import autoboards
+    from clashhero.repos import stats
+
+    e = await _run_command(db, "stats_attacks", period=NS(value="all"))
+    board = await autoboards.render_body(db, "war_stats", ["#C"], {}, NOW)
+    export = await stats.missed_attacks(db, ["#C"], NOW - timedelta(days=30), NOW)
+    assert "▼ **2** missed" in e.description and "▼ **2** missed" in board
+    assert sum(r["missed"] for r in export) == 2
 
 
 def test_history_embed_label_defaults_to_regular_wars_and_cwl():
