@@ -269,9 +269,11 @@ def legend_trophies(b: Battle) -> int | None:
 
 def ranked_trophies(b: Battle) -> int | None:
     """Trophies gained in a battle below Legend I (attack or defense; both gain), or None for
-    other battle types."""
+    other battle types. A base that held (0 stars) gets all 40, whatever its attacker earned."""
     if b.battle_type != "ranked" or not 0 <= b.stars <= 3:
         return None
+    if b.stars == 0 and not b.attack:
+        return RANKED_BATTLE_TROPHIES
     gain = attack_trophies(b.stars, b.destruction)
     if gain is None:  # 0 stars
         gain = math.floor(max(0, b.destruction) * RANKED_ZERO_STAR_RATE + 0.5)
