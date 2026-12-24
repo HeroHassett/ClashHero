@@ -48,6 +48,18 @@ def test_units_newer_than_the_game_data_count_from_the_town_hall_that_unlocks_th
     assert locked(client, 18)["Greedy Raven"] == "pets"
 
 
+def test_squads_are_unlocked_one_per_town_hall(client):
+    """From Town Hall 8 on, always in the same order."""
+
+    def squads(town_hall, *have):
+        return [name for name, kind in locked(client, town_hall, *have).items() if kind == "squads"]
+
+    assert squads(7) == []
+    assert squads(8) == ["Barch Squad"]
+    assert squads(11, "Barch Squad", "Giant Wizard Squad") == ["Wall Breaker Squad", "Minion Squad"]
+    assert len(squads(18)) == 11 and squads(19) == [*squads(18), "Baby Dragon Squad"]
+
+
 def test_only_home_village_units_that_stay_in_the_game(client):
     names = set(locked(client, 19))
     assert {"Barbarian King", "Meteor Golem", "Wall Wrecker", "Frosty"} <= names
