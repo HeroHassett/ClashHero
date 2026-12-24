@@ -120,7 +120,11 @@ def _step(bot: commands.Bot, name: str, text: str) -> str:
 
 
 def _works_here(interaction: discord.Interaction, cmd: app_commands.Command) -> bool:
-    return interaction.guild_id is not None or not server_only(cmd)
+    """Whether tapping it leads somewhere. With no clan typed, a command takes the channel's or the
+    server's; a direct message has neither, so there it would only ask for one."""
+    if interaction.guild_id is not None:
+        return True
+    return not server_only(cmd) and all(p.name != "clan" for p in cmd.parameters)
 
 
 async def first_page(

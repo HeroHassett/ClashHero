@@ -43,6 +43,7 @@ class Person(discord.Member):
 def interaction(bot, *, manager=False, in_server=True):
     it = NS(client=bot, guild_id=1 if in_server else None, sent=[], edits=[])
     it.user = Person(manager=manager) if in_server else NS(id=ME)
+    it.channel_id = 5
 
     async def send_message(**kw):
         it.sent.append(kw)
@@ -113,6 +114,23 @@ async def test_a_direct_message_offers_what_works_there(bot):
     assert server_only & {name for name, _ in doc.COMMON}  # some were left out
     assert "can't tap" in page["Everything else"][0]  # as in the topics, where they are listed
     assert "can't tap" not in (await first_page(bot))["Everything else"][0]
+
+
+async def test_a_direct_message_offers_nothing_that_only_asks_for_a_clan(bot):
+    """With no clan typed, a command takes the channel's or the server's; a direct message has neither."""
+    commands = {c.qualified_name: c for cmds in doc.sections(bot).values() for c in cmds}
+
+    async def answer(name):
+        """What it says when it's tapped and sent as it is, to somebody without a linked account."""
+        with pytest.raises(app_commands.AppCommandError) as said:
+            await commands[name].callback(commands[name].binding, interaction(bot, in_server=False))
+        return str(said.value)
+
+    offered = named((await first_page(bot, in_server=False))["What do you want to do?"])
+    for name in offered:
+        if not any(p.required for p in commands[name].parameters):  # those Discord itself asks for
+            assert "Pick a clan" not in await answer(name), name
+    assert "war remaining" not in offered and "Pick a clan" in await answer("war remaining")
 
 
 # ------------------------------------------------------------------ the topics
