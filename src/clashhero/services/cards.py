@@ -2293,7 +2293,8 @@ class SeasonCard:
     ``trophies``: now (or final); ``rank``: the global rank, live when ``rank_day`` is None, else
     at the end of that day; ``cap``: battles a day (None for tiers without a daily cap). The
     per-day averages are over the days with battles of that kind (``attack_days``,
-    ``defense_days``)."""
+    ``defense_days``; ``net_days`` with either). ``auto_defenses``: how many of ``defenses`` the
+    game filled in, which have no stars."""
 
     player_name: str
     player_tag: str
@@ -2310,17 +2311,15 @@ class SeasonCard:
     net_per_day: float | None = None
     attack_days: int = 0
     defense_days: int = 0
+    net_days: int = 0
     attacks: int = 0
     defenses: int = 0
     attack_stars: StarCounts = StarCounts()
     defense_stars: StarCounts = StarCounts()
+    auto_defenses: int = 0
     clan_name: str | None = None  # the player's clan, over their name with its badge
     clan_badge: bytes | None = None
     details: SeasonDetails | None = None  # the extra panels under the star breakdowns
-
-    @property
-    def played_days(self) -> int:
-        return sum(1 for p in self.days if p.net is not None)
 
     @property
     def shown(self) -> tuple[SeasonPoint, ...]:
@@ -2430,6 +2429,7 @@ def _render_season(card: SeasonCard) -> Image.Image:
         "triples against",
         card.defense_stars,
         DEFENSE_RAMP,
+        card.auto_defenses,
     )
     if card.details is not None:
         _season_details(canvas, draw, card.details, top + STARS_H + DETAILS_GAP)
@@ -2595,7 +2595,7 @@ def _season_stats(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCa
     tiles = (
         ("AVG. DAILY OFFENSE", card.offense_per_day, card.attack_days),
         ("AVG. DAILY DEFENSE", card.defense_per_day, card.defense_days),
-        ("AVG. DAILY NET", card.net_per_day, card.played_days),
+        ("AVG. DAILY NET", card.net_per_day, card.net_days),
     )
     big = _inter(32, 700)
     for i, (label, value, days) in enumerate(tiles):
@@ -2957,9 +2957,11 @@ def _stars_panel(
     rate_label: str,
     stars: StarCounts,
     ramp: Sequence[RGB],
+    auto_defenses: int = 0,
 ) -> None:
     """A star breakdown (``where``: left, right and top): the triple rate big, then a row for
-    each star result, 3★ to 0★, with a bar, the count and the share."""
+    each star result, 3★ to 0★, with a bar, the count and the share, and a line for the battles
+    that have no stars."""
     x0, x1, top = where
     box = (_px(x0), _px(top), _px(x1), _px(top + STARS_H))
     _panel(canvas, box, _px(RADIUS), _row_fill(box[2] - box[0], box[3] - box[1]), BORDER, _px(1))
@@ -3003,10 +3005,14 @@ def _stars_panel(
         draw.text(
             (_px(x1 - 22), _baseline(share_font, _px(cy))), share, font=share_font, fill=MUTED, anchor="rs"
         )
+    notes = []
     if stars.missing:
-        noun = "battle" if stars.missing == 1 else "battles"
-        note = f"{stars.missing} {noun} without star data (inferred from trophy changes)"
-        draw.text((_px(x0 + 22), _px(top + STARS_H - 16)), note, font=_inter(12, 500), fill=DIM, anchor="ls")
+        notes.append(f"{_count(stars.missing, 'battle')} without star data (from trophy changes)")
+    if auto_defenses:
+        notes.append(_count(auto_defenses, "Auto Defense"))
+    if notes:
+        at = (_px(x0 + 22), _px(top + STARS_H - 16))
+        draw.text(at, " · ".join(notes), font=_inter(12, 500), fill=DIM, anchor="ls")
 
 
 # ------------------------------------------------------------------ season details (/legends logs details)

@@ -323,10 +323,10 @@ def season_card(
 ) -> cards.SeasonCard:
     """What the season card shows, from the season's recorded days. Every legend day of the
     season window gets a point (today's is the trophies now); per-day averages are over the days
-    with battles of that kind; stars count only battles read from the battle log. ``day_ranks``:
-    end-of-day global ranks by legend day; ``day_ends``: the trophies in the same rankings, for
-    the days that aren't recorded; ``rank_now``: the live global rank (top 200 only), else the
-    card shows the latest end-of-day one."""
+    with battles of that kind, without today until it's over; stars count only battles read from
+    the battle log. ``day_ranks``: end-of-day global ranks by legend day; ``day_ends``: the
+    trophies in the same rankings, for the days that aren't recorded; ``rank_now``: the live
+    global rank (top 200 only), else the card shows the latest end-of-day one."""
     first = window.start.date()
     count = (window.end.date() - first).days
     by_day = {d.day: d for d in summary.days}
@@ -380,7 +380,10 @@ def season_card(
     def avg(values: list[int]) -> float | None:
         return sum(values) / len(values) if values else None
 
-    days = summary.days
+    active = [d for d in summary.days if d.stats.attacks or d.stats.defenses]
+    running = legend_day_id(now) if today is not None else None
+    # Today counts once it's over; before the first day is, its numbers so far are all there is.
+    days = [d for d in active if d.day != running] or active
     return cards.SeasonCard(
         player_name=name,
         player_tag=tag,
@@ -394,13 +397,15 @@ def season_card(
         cap=cap,
         offense_per_day=avg([d.stats.offense for d in days if d.stats.attacks]),
         defense_per_day=avg([d.stats.defense for d in days if d.stats.defenses]),
-        net_per_day=avg([d.stats.net for d in days if d.stats.attacks or d.stats.defenses]),
+        net_per_day=avg([d.stats.net for d in days]),
         attack_days=sum(1 for d in days if d.stats.attacks),
         defense_days=sum(1 for d in days if d.stats.defenses),
+        net_days=len(days),
         attacks=len(summary.all_attacks),
         defenses=len(summary.all_defenses),
         attack_stars=cards.star_counts(h.stars for h in summary.attack_hits),
         defense_stars=cards.star_counts(h.stars for h in summary.defense_hits if not h.autofill),
+        auto_defenses=sum(1 for h in summary.defense_hits if h.autofill),
     )
 
 

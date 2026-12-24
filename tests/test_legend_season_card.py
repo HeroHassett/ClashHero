@@ -104,7 +104,7 @@ def test_autofill_is_not_a_battle_and_inferred_battles_lack_stars():
     card = card_for(summary)
     assert card.attack_stars == cards.StarCounts((0, 0, 0, 1), missing=1)
     assert card.defense_stars == cards.StarCounts((0, 0, 0, 1), missing=0)
-    assert (card.attacks, card.defenses) == (2, 2)
+    assert (card.attacks, card.defenses, card.auto_defenses) == (2, 2, 1)
 
 
 # ------------------------------------------------------------------ builder
@@ -118,13 +118,13 @@ def test_early_season():
         and card.days[0].day == date(2026, 11, 2)
         and card.days[-1].day == date(2026, 11, 29)
     )
-    assert card.today == 5 and card.played_days == 6
+    assert card.today == 5
     assert all(p.end is None and p.net is None for p in card.days[6:])  # the rest of the season
     assert len(card.shown) == 6 and card.shown[-1].day == date(2026, 11, 7)  # the season so far
     assert card.season == "Nov 2 – Nov 30, 2026"
     assert card.trophies == trophies == card.days[5].end  # today's point: the trophies now
     assert card.offense_per_day == 272 and card.defense_per_day == -220 and card.net_per_day == 52
-    assert (card.attack_days, card.defense_days, card.cap) == (6, 6, 8)
+    assert (card.attack_days, card.defense_days, card.net_days, card.cap) == (5, 5, 5, 8)  # not today
     first = card.days[0]
     assert (first.offense, first.defense, first.attacks, first.defenses, first.net) == (272, -220, 8, 8, 52)
     assert card.attack_stars.counts == (0, 0, 18, 30) and card.attack_stars.triple_rate == 30 / 48
@@ -134,9 +134,36 @@ def test_early_season():
 def test_full_past_season():
     summary, trophies = build(28, season="2026-10-05")
     card = card_for(summary, season="2026-10-05")
-    assert card.today is None and card.played_days == 28 and len(card.shown) == 28
+    assert card.today is None and card.net_days == 28 and len(card.shown) == 28
     assert card.trophies == trophies == card.days[-1].end  # final: the last day's end
     assert card.trophies == 5000 + 28 * 52
+
+
+def averages(card):
+    return (card.offense_per_day, card.defense_per_day, card.net_per_day)
+
+
+def unfinished(days: int, *hits) -> repo.SeasonSummary:
+    """A season with ``days`` full days, then today's ``hits`` so far."""
+    summary, _ = build(days)
+    today = (date.fromisoformat(SEASON) + timedelta(days=days)).isoformat()
+    running = repo.build_season([], [ev(today, *hit) for hit in hits])
+    return repo.SeasonSummary(summary.days + running.days)
+
+
+def test_a_day_that_is_not_over_changes_no_average():
+    """Three defenses in the morning counted as a whole day: +264 offense, -230 defense, net 0."""
+    card = card_for(unfinished(5, *[("defense", -10, 1)] * 3))
+    assert averages(card) == (272, -220, 52)  # attacks and defenses together give the net
+    assert (card.attack_days, card.defense_days, card.net_days) == (5, 5, 5)
+    assert card.shown[-1].net == -30  # today so far
+
+
+def test_the_first_day_of_a_season_shows_its_running_numbers():
+    now = datetime(2026, 11, 2, 18, tzinfo=UTC)
+    card = card_for(unfinished(0, ("attack", 40, 3), ("attack", 24, 2), ("defense", -10, 1)), now=now)
+    assert averages(card) == (64, -10, 54)
+    assert (card.attack_days, card.defense_days, card.net_days) == (1, 1, 1)
 
 
 def test_untracked_days_are_gaps():
@@ -144,7 +171,7 @@ def test_untracked_days_are_gaps():
     card = card_for(summary, now=datetime(2026, 11, 23, 18, tzinfo=UTC), trophies_now=9999)
     assert card.today == 21 and card.trophies == 9999
     assert [i for i, p in enumerate(card.days[:22]) if p.end is None] == [4, 5, 6, 15]
-    assert card.played_days == 18
+    assert card.net_days == 17  # 18 recorded, and today isn't over
     assert card.attack_stars.missing == 8 and card.defense_stars.missing == 8
 
 
@@ -153,7 +180,7 @@ def test_tracking_started_mid_season():
     late = repo.SeasonSummary(summary.days[3:])  # first tracked day: Nov 5
     card = card_for(late, now=datetime(2026, 11, 9, 18, tzinfo=UTC))
     assert [p.end is None for p in card.shown] == [True] * 3 + [False] * 5
-    assert card.attack_days == 5 and card.played_days == 5
+    assert card.attack_days == 4 and card.net_days == 4
 
 
 def known_from_the_ranking():
@@ -176,7 +203,7 @@ def test_days_only_the_nightly_ranking_knows():
     assert [p.end for p in card.shown[9:]] == [*list(ends.values())[4:], None]
     assert card.peak == 5400 and alone.peak == 5056
     assert (card.trophies, card.rank, card.rank_day) == (5260, 740, date(2026, 11, 26))
-    averages = ("offense_per_day", "defense_per_day", "net_per_day", "attack_days", "played_days")
+    averages = ("offense_per_day", "defense_per_day", "net_per_day", "attack_days", "net_days")
     assert all(getattr(card, a) == getattr(alone, a) for a in averages)
 
 
@@ -209,7 +236,7 @@ def test_lower_tier_defenses_gain():
 
 def test_empty_season():
     card = card_for(repo.SeasonSummary([]))
-    assert card.trophies is None and card.peak is None and card.played_days == 0
+    assert card.trophies is None and card.peak is None and card.net_days == 0
     assert (card.rank, card.attack_days) == (None, 0)
     assert card.offense_per_day is None and card.attack_stars.total == 0
 
@@ -354,6 +381,42 @@ def test_the_rank_under_the_trophies_doesnt_cut_the_season(monkeypatch):
     card = card_for(summary, season="2026-11-30", now=now, day_ranks={"2026-12-27": 10234})
     texts = _drawn(monkeypatch, card)
     assert "Nov 30 – Dec 28, 2026" in texts and " · end of Dec 27" in texts
+
+
+def test_each_average_says_its_days(monkeypatch):
+    texts, _ = _season_texts(monkeypatch, 6, {})
+    assert texts.count("5 active days") == 3
+
+
+@pytest.mark.parametrize(
+    ("missing", "auto", "note"),
+    [
+        (0, 0, None),
+        (0, 1, "1 Auto Defense"),
+        (0, 14, "14 Auto Defenses"),
+        (1, 0, "1 battle without star data (from trophy changes)"),
+        (12, 14, "12 battles without star data (from trophy changes) · 14 Auto Defenses"),
+    ],
+)
+def test_the_defenses_without_stars_are_explained(monkeypatch, missing, auto, note):
+    """ "183 defenses" stood over star rows that add up to 182."""
+    texts = []
+    real = ImageDraw.ImageDraw.text
+
+    def spy(self, xy, text, *args, **kw):
+        texts.append((text, kw["font"]))
+        return real(self, xy, text, *args, **kw)
+
+    day = "2026-11-02"
+    hits = [("defense", -40, 3)] * 3 + [("defense", -30, None)] * missing
+    fills = [("defense", -33, None, "autofill")] * auto
+    card = card_for(repo.build_season([], [ev(day, *hit) for hit in hits + fills]))
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", spy)
+    cards.render_legend_season(card)
+    notes = [(t, font) for t, font in texts if "star data" in t or "Auto Defense" in t]
+    assert [t for t, _ in notes] == ([note] if note else [])
+    room = cards._px((cards.WIDTH - 2 * cards.PAD - 12) / 2 - 2 * 22)
+    assert all(font.getlength(t) <= room for t, font in notes)
 
 
 def test_every_day_of_a_long_season_shows_its_trophies_and_rank(monkeypatch):
