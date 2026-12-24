@@ -412,11 +412,16 @@ def resource_text(resource: str, amount: int) -> str:
     return f"{icon} {compact(amount)}"
 
 
+def cost_unknown(u: UnitLevel) -> bool:
+    """The game data doesn't have the time and cost of every level the unit has left."""
+    return u.cost is None or u.cost.partial
+
+
 def cost_parts(units: Sequence[UnitLevel]) -> list[str]:
-    """Time, then resources, left for ``units``, then how many of them have no known cost
-    ("+2 unknown"; just "unknown" when none is known)."""
+    """Time, then resources, left for ``units``, then how many of them have levels without a known
+    cost ("+2 unknown"; just "unknown" when none is known)."""
     known = [u.cost for u in units if u.cost is not None]
-    unknown = len(units) - len(known)
+    unknown = sum(cost_unknown(u) for u in units)
     parts = []
     if known:
         total = sum(known, UpgradeCost())
@@ -520,7 +525,7 @@ def upgrades_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str
         notes.append(f"`R` rushed: below the TH{town_hall - 1} max")
     if any(u.approximate for u in pending):
         notes.append(APPROX_NOTE)
-    if any(u.cost is None for u in pending):
+    if any(cost_unknown(u) for u in pending):
         notes.append(UNKNOWN_NOTE)
     notes.append(BASE_COST_NOTE)
     blocks.append([f"-# {note}" for note in notes])

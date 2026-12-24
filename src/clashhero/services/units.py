@@ -3,6 +3,7 @@ the collector (which stores hero and rushed shares for roster scoring)."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache
@@ -11,6 +12,8 @@ from typing import Any
 from coc import PETS_ORDER, SEASONAL_SPELL_ORDER, SEASONAL_TROOP_ORDER, SIEGE_MACHINE_ORDER, SUPER_TROOP_ORDER
 
 from clashhero.services.army import kind_names
+
+log = logging.getLogger(__name__)
 
 # Siege machines coc.py's list doesn't have yet (newer pets are in army.NEWER_IDS).
 NEWER_SIEGES = frozenset({"Sky Wagon"})
@@ -44,12 +47,13 @@ class UpgradeCost:
 
     seconds: int = 0
     resources: tuple[tuple[str, int], ...] = ()  # (resource, amount): "Elixir", "shiny_ore", ...
+    partial: bool = False  # the newest levels aren't in it: the data doesn't have them
 
     def __add__(self, other: UpgradeCost) -> UpgradeCost:
         totals = dict(self.resources)
         for resource, amount in other.resources:
             totals[resource] = totals.get(resource, 0) + amount
-        return UpgradeCost(self.seconds + other.seconds, tuple(totals.items()))
+        return UpgradeCost(self.seconds + other.seconds, tuple(totals.items()), self.partial or other.partial)
 
 
 @dataclass(frozen=True)
@@ -60,7 +64,7 @@ class UnitLevel:
     max_for_th: int | None  # max level at the player's TH
     max_for_prev_th: int | None  # max level at TH - 1 (None if locked there)
     approximate: bool = False  # coc.py's data is behind the game; max_for_th is the overall max
-    known: bool = True  # coc.py's game data has this unit (else its previous-TH max is unknown)
+    known: bool = True  # the game data has this unit (else its previous-TH max is unknown)
     cost: UpgradeCost | None = None  # what's left to max_for_th; None when the data doesn't say
 
     @property
@@ -124,6 +128,102 @@ def _max_for(unit: Any, th: int) -> int | None:
         return None
 
 
+# coc.py's game data is from Dec 2025. Level limits the game has raised since, up to that data's
+# newest Town Hall (18): {unit: {Town Hall: max level from there on}}, from the 2026 release notes
+# (February, spring, June, August, November) and from players of these Town Halls.
+NEWER_LEVELS: dict[str, dict[int, int]] = {
+    "Barbarian": {18: 13},
+    "Archer": {18: 14},
+    "Goblin": {18: 10},
+    "Balloon": {18: 13},
+    "Dragon": {18: 13},
+    "Baby Dragon": {18: 12},
+    "Yeti": {18: 8},
+    "Electro Titan": {18: 5},
+    "Root Rider": {18: 4},
+    "Hog Rider": {18: 15},
+    "Valkyrie": {17: 12},
+    "Golem": {18: 15},
+    "Witch": {18: 8},
+    "Lava Hound": {18: 8},
+    "Headhunter": {18: 4},
+    "Druid": {18: 6},
+    "Rage Spell": {18: 7},
+    "Freeze Spell": {18: 8},
+    "Clone Spell": {18: 9},
+    "Recall Spell": {18: 7},
+    "Revive Spell": {18: 5},
+    "Earthquake Spell": {14: 6, 16: 7, 18: 8},
+    "Overgrowth Spell": {18: 5},
+    "Ice Block Spell": {18: 6},
+    "Battle Blimp": {18: 6},
+    "Stone Slammer": {18: 6},
+    "Siege Barracks": {18: 6},
+    "Log Launcher": {18: 6},
+    "Battle Drill": {18: 6},
+    "Barbarian King": {18: 110},
+    "Archer Queen": {18: 110},
+    "Grand Warden": {18: 85},
+    "Diggy": {18: 15},
+    "Angry Jelly": {18: 15},
+}
+# The same for units that data doesn't have, from the Town Hall that unlocks them.
+NEWER_UNITS: dict[str, dict[int, int]] = {
+    "Dragon Duke": {15: 10, 16: 15, 17: 20, 18: 25},
+    "Ruin Witch": {16: 2, 17: 3, 18: 4},
+    "Angry Spell": {15: 1, 16: 2, 17: 3, 18: 4},
+    "Heroic Spell": {17: 2, 18: 3},
+    "Sky Wagon": {17: 2, 18: 4},
+    "Greedy Raven": {18: 10},
+}
+_NEWER = NEWER_LEVELS | NEWER_UNITS
+# What players show about the limits above, until the bot restarts (see _learn_limit).
+_learned: dict[str, dict[int, int]] = {}  # {unit: {Town Hall: max level from there on}}
+_above: dict[str, dict[int, dict[str, int]]] = {}  # {unit: {Town Hall: {player tag: level}}}
+_reported: set[tuple[str, int]] = set()
+
+
+def _limit(name: str, static: Any, th: int) -> int | None:
+    """A unit's max level at Town Hall ``th``: the highest of coc.py's data, the tables above and
+    what players have shown. None when it isn't known, or the unit is locked there."""
+    limit = _max_for(static, th)
+    for newer in (_NEWER.get(name, {}), _learned.get(name, {})):
+        for since, level in newer.items():
+            if since <= th and level > (limit or 0):
+                limit = level
+    return limit
+
+
+def _learn_limit(name: str, static: Any, level: int, tag: str, town_hall: int, top_th: int) -> bool:
+    """Take note that a player has ``name`` above its known limit: the game has raised it. The
+    level that two players have reached is the limit from then on, at their Town Hall and the ones
+    above. True when that's news."""
+    if not _limit(name, static, town_hall):  # a unit nobody knows yet: there's no limit to be above
+        return False
+    here = _above.setdefault(name, {}).setdefault(town_hall, {})
+    here[tag] = level
+    if len(here) > 2:  # the two highest are enough
+        del here[min(here, key=lambda t: here[t])]
+    news = False
+    for th in range(town_hall, top_th + 1):
+        # A player who has moved up counts once, as they are now.
+        seen = {t: lv for at in sorted(_above[name]) if at <= th for t, lv in _above[name][at].items()}
+        both = sorted(seen.values())[-2] if len(seen) > 1 else 0
+        if both > (_limit(name, static, th) or 0):
+            _learned.setdefault(name, {})[th] = both
+            news = True
+            if (name, both) not in _reported:
+                _reported.add((name, both))
+                log.warning(
+                    "%s: players at Town Hall %d have level %d, above the limit the bot knows. It counts "
+                    "as the limit until a restart; add it to NEWER_LEVELS in services/units.py",
+                    name,
+                    th,
+                    both,
+                )
+    return news
+
+
 # Units coc.py lists among the seasonal ones although they stay in the game (coc.py's own data
 # marks them permanent). Only used when the game data itself can't be read.
 _PERMANENT_DESPITE_LISTS = frozenset({"Meteor Golem"})
@@ -173,21 +273,23 @@ def _level_rows(static: Any) -> dict[int, dict]:
 
 
 def remaining_cost(static: Any, level: int, target: int | None) -> UpgradeCost | None:
-    """Time and resources from ``level`` up to ``target``, from coc.py's game data; None when it
-    doesn't have every step (levels newer than the data are unknown, never guessed)."""
+    """Time and resources from ``level`` up to ``target``, from coc.py's game data: as far as it
+    goes when the newest levels are missing there (``partial``; they're unknown, never guessed), and
+    None when it has none of the steps."""
     if target is None:
         return None
     if level >= target:
         return UpgradeCost()
     rows = _level_rows(static)
-    if target not in rows:
+    newest = max(rows, default=0)
+    if level >= newest:
         return None
     try:
         resource = static._static_data.get("upgrade_resource")
     except Exception:
         resource = None
     seconds, totals = 0, {}
-    for lv in range(level, target):
+    for lv in range(level, min(target, newest)):
         row = rows.get(lv)
         if row is None:
             return None
@@ -201,7 +303,7 @@ def remaining_cost(static: Any, level: int, target: int | None) -> UpgradeCost |
             if not resource:
                 return None
             totals[resource] = totals.get(resource, 0) + int(cost)
-    return UpgradeCost(seconds, tuple(totals.items()))
+    return UpgradeCost(seconds, tuple(totals.items()), partial=newest < target)
 
 
 def unit_level(
@@ -215,13 +317,14 @@ def unit_level(
 ) -> UnitLevel:
     """One unit's level against its max at the player's Town Hall (and the one before).
 
-    The max comes from coc.py's game data. When the player's Town Hall is newer than that data,
-    the API's maxLevel (the game's overall max, which the newest Town Hall can reach) is the max;
-    the previous Town Hall's max then still comes from the data. When the data is behind for a
-    Town Hall it does list, the API's maxLevel is shown as an approximate ``~`` max. A unit the
-    data has but locks at this Town Hall (TH1-2, before the Laboratory) is at its max."""
-    known = static is not None
-    max_th, max_prev = _max_for(static, town_hall), _max_for(static, town_hall - 1)
+    The max comes from coc.py's game data and what's newer than it (see ``_limit``). When the
+    player's Town Hall is newer than that data, the API's maxLevel (the game's overall max, which
+    the newest Town Hall can reach) is the max; the previous Town Hall's max then still comes from
+    the data. When the data is behind for a Town Hall it does list, the API's maxLevel is shown as
+    an approximate ``~`` max. A unit coc.py's data has but locks at this Town Hall (TH1-2, before
+    the Laboratory) is at its max."""
+    known = static is not None or name in NEWER_UNITS
+    max_th, max_prev = _limit(name, static, town_hall), _limit(name, static, town_hall - 1)
     approximate = False
     if top_th is not None and town_hall > top_th:
         candidates = [x for x in (max_th, api_max, level) if x]
@@ -229,10 +332,10 @@ def unit_level(
         approximate = town_hall > top_th + 1  # two Town Halls ahead: the overall max may be higher
         if town_hall - 1 > top_th:
             max_prev = None
-    elif known and max_th is None:
+    elif static is not None and max_th is None:
         max_th = level
     elif max_th is None or level > max_th:
-        # coc.py doesn't know this unit or its newest levels (it lags game updates): use the
+        # The data doesn't have this unit or its newest levels (it lags game updates): use the
         # game's overall max from the API, and leave the previous-TH max unknown so /player
         # rushed doesn't guess.
         max_th, max_prev, approximate = api_max, None, True
@@ -252,7 +355,7 @@ def unit_levels(player: Any) -> list[UnitLevel]:
     raw = getattr(player, "_raw_data", None)
     if not isinstance(raw, dict):
         return _unit_levels_from_models(player, th)
-    client = getattr(player, "_client", None)
+    client, tag = getattr(player, "_client", None), getattr(player, "tag", None)
     top_th = static_top_town_hall(client)
     super_troops = set(SUPER_TROOP_ORDER)
     out: list[UnitLevel] = []
@@ -270,7 +373,11 @@ def unit_levels(player: Any) -> list[UnitLevel]:
             static = _static_unit(client, cat, name)
             if _is_seasonal(static, name):
                 continue
-            out.append(unit_level(name, cat, level, u.get("maxLevel"), static, th, top_th))
+            unit = unit_level(name, cat, level, u.get("maxLevel"), static, th, top_th)
+            above = unit.approximate and tag and top_th and th <= top_th
+            if above and _learn_limit(name, static, level, tag, th, top_th):
+                unit = unit_level(name, cat, level, u.get("maxLevel"), static, th, top_th)
+            out.append(unit)
     return out
 
 

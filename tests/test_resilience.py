@@ -96,14 +96,14 @@ def test_unit_levels_survive_stale_game_data():
     )
     raw = {
         "troops": [
-            {"name": "Barbarian", "level": 13, "maxLevel": 13, "village": "home"},  # newer than data
+            {"name": "Barbarian", "level": 20, "maxLevel": 20, "village": "home"},  # newer than data
             {"name": "Brand New Troop", "level": 2, "maxLevel": 5, "village": "home"},  # unknown
         ],
         "spells": [{"name": "Rage Spell", "level": 9, "maxLevel": 11, "village": "home"}],
     }
     player = NS(town_hall=18, _raw_data=raw, _client=client)
     units = {u.name: u for u in unit_levels(player)}
-    assert (units["Barbarian"].max_for_th, units["Barbarian"].approximate) == (13, True)
+    assert (units["Barbarian"].max_for_th, units["Barbarian"].approximate) == (20, True)
     assert units["Barbarian"].max_for_prev_th is None
     assert (units["Brand New Troop"].max_for_th, units["Brand New Troop"].approximate) == (5, True)
     assert (units["Rage Spell"].max_for_th, units["Rage Spell"].max_for_prev_th) == (11, 10)
