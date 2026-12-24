@@ -1344,7 +1344,7 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
         ranked = sorted(rows, key=lambda m: (not m.attacks, -m.avg_destruction, -m.attacks))
         data = _rows(
             ranked,
-            lambda m: f"{m.avg_destruction:.0f}%" if m.attacks else MISSING,
+            lambda m: f"{m.avg_destruction:.1f}%" if m.attacks else MISSING,
             lambda m: f"{m.destruction:.0f}%",
             _hits,
         )
@@ -1353,7 +1353,7 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
         summary = _join(
             ICONS["war"],
             f"{bold_count(attacks, 'attack')} · **{total:,.0f}%** destruction",
-            f"· **{total / attacks:.0f}%** on average" if attacks else "",
+            f"· **{total / attacks:.1f}%** on average" if attacks else "",
         )
         table = rank_table(data, ["#", "AVG", "DEST", "HIT", "TH", "NAME"])
         return f"{summary}\n{table}", SEP.join(("AVG = average destruction per attack", HIT_KEY))
@@ -1421,7 +1421,7 @@ def standings_table(rows: Sequence[Standing]) -> str:
     """The group's clans by standing: stars (with the win bonus), destruction, wins-losses-ties,
     the clan's name last."""
     data = [
-        (i + 1, s.total_stars, f"{s.destruction:.0f}%", f"{s.wins}-{s.losses}-{s.ties}", s.name)
+        (i + 1, s.total_stars, f"{s.destruction:,.0f}%", f"{s.wins}-{s.losses}-{s.ties}", s.name)
         for i, s in enumerate(rows)
     ]
     return rank_table(data, ["#", "★", "DEST", "W-L-T", "CLAN"])
@@ -1687,11 +1687,10 @@ def cwl_season_block(rows: Sequence[Mapping[str, Any]], *, with_name: bool = Fal
             f" · {star_icon()} {bold_count(sum(a['stars'] for a in attacks), 'star')}"
             f" · **{sum(a['destruction'] for a in attacks):.0f}%** destruction"
         )
-    defenses = [r["defense"] for r in rows if r.get("defense")]
+    defenses, given = (sum(r[k] for r in rows) for k in ("defenses", "stars_allowed"))
     if defenses:
-        given = sum(d["stars"] for d in defenses)
         lines.append(
-            f"{ICONS['defense']} {bold_count(len(defenses), 'defense')}"
+            f"{ICONS['defense']} {bold_count(defenses, 'defense')}"
             f" · {star_icon()} {bold_count(given, 'star')} allowed"
         )
     return "\n".join(lines)

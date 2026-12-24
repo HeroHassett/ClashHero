@@ -1040,7 +1040,8 @@ async def player_cwl_history(
     db: Database, player_tags: Sequence[str], season: str | None = None
 ) -> list[dict]:
     """One row per CWL war the player was in, newest first: season, round, clan name, opponent,
-    the attack (with ``target_pos``, the enemy base's map position), the best defense, and
+    the attack (with ``target_pos``, the enemy base's map position), how often their base was
+    attacked and the stars those attacks scored (as :func:`cwl_member_stats` counts them), and
     ``all_seen`` (1 when the bot saw every attack of ours, so a missing one was really missed)."""
     if not player_tags:
         return []
@@ -1064,12 +1065,12 @@ async def player_cwl_history(
             "FROM war_attacks a WHERE a.war_id = ? AND a.attacker_tag = ? AND a.is_opponent = 0",
             (r["war_id"], r["player_tag"]),
         )
-        dfn = await db.fetchone(
-            "SELECT * FROM war_attacks WHERE war_id = ? AND defender_tag = ? AND is_opponent = 1 "
-            "ORDER BY stars DESC, destruction DESC LIMIT 1",
+        against = await db.fetchone(
+            "SELECT COUNT(*) AS defenses, COALESCE(SUM(stars), 0) AS stars_allowed FROM war_attacks "
+            "WHERE war_id = ? AND defender_tag = ? AND is_opponent = 1",
             (r["war_id"], r["player_tag"]),
         )
-        out.append({**dict(r), "attack": dict(att) if att else None, "defense": dict(dfn) if dfn else None})
+        out.append({**dict(r), "attack": dict(att) if att else None, **dict(against)})
     return out
 
 
