@@ -18,7 +18,7 @@ import discord
 from clashhero.cogs._base import section_embeds
 from clashhero.cogs._log_embeds import clan_author
 from clashhero.cogs._roster_views import clip_lines, md_name, names_text
-from clashhero.cogs._war_embeds import NAME_WIDTH, PHONE_WIDTH, ordinal, plural, rank_table
+from clashhero.cogs._war_embeds import NAME_WIDTH, SMALL_PHONE_WIDTH, ordinal, plural, rank_table
 from clashhero.repos.push_events import SETTLE, CwlRecord, OtherAccount, cwl_check_at, cwl_months
 from clashhero.repos.push_rules import (
     ASK,
@@ -53,6 +53,7 @@ from clashhero.utils.style import ICONS, MAX_MESSAGE_CHARS, SEP
 DESCRIPTION = 4096  # Discord's limit for an embed's description
 # In the table, a prize takes up to 9 columns (they're listed in full below it) and leaves a name 9.
 PRIZE_WIDTH, NAME_LEAST = 9, 9
+COMMAS = re.compile(r"(?<=\d),(?=\d{3})")  # those within an amount
 OUT_CHARS = 850  # for the names of who isn't counted, all reasons together
 MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
 UNREAD_AFTER = timedelta(hours=1)  # the clan is read every minute or two: longer means trouble
@@ -207,39 +208,55 @@ def _state_lines(event: PushEvent, facts: Facts, now: datetime) -> list[str]:
     return [f"{ICONS['time']} Season ends {ts(end)}{SEP}as of the {ts(facts.as_of, 'f')} reset"]
 
 
+def _amount(prize: Prize) -> str:
+    """The money a prize starts with, without its commas; "" for a thing."""
+    return COMMAS.sub("", prize_text(prize[:1])) if prize and prize[0].unit else ""
+
+
 def _prize_cell(prize: Prize, width: int) -> str:
-    """An amount that's too wide goes without its commas before it's cut."""
-    text = prize_text(prize)
+    """What fits of a prize. An amount goes without its commas before anything is cut, and isn't cut
+    itself: "$12…" would read as another one."""
+    text, amount = prize_text(prize), _amount(prize)
     if display_width(text) > width:
-        text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
-    return cell_text(text, width)
+        text = COMMAS.sub("", text)
+        if width - 2 < display_width(amount) <= width:
+            text = amount  # no room to say there's more
+    return re.sub(r"\S*\d…$", "…", cell_text(text, width))
 
 
-def _table(event: PushEvent, lines: Sequence[Line], *, prizes: bool, limit: int) -> str:
-    """The players in the running, no wider than a phone shows. ``prizes=False`` leaves out places and
-    prizes: the season is over but its final ranking isn't out, so they could still change."""
-    ranks = bool(event.rank_prizes)
-    heads = [*(["#"] if prizes else []), "CUPS", *(["RANK"] if ranks else []), "DAYS"]
+def _days_known(event: PushEvent, facts: Facts) -> bool:
+    """Whether the bot read the clan at any reset of the season. If not, 0 days would mean nothing."""
+    return any(facts.known_from <= reset <= facts.known_until for reset in resets(event.season))
+
+
+def _table(event: PushEvent, facts: Facts, lines: Sequence[Line], *, prizes: bool, limit: int) -> str:
+    """The players in the running, no wider than a small phone shows. ``prizes=False`` leaves out places
+    and prizes: the season is over but its final ranking isn't out, so they could still change."""
+    ranks, days = bool(event.rank_prizes), _days_known(event, facts)
+    heads = [*(["#"] if prizes else []), "CUPS", *(["RANK"] if ranks else []), *(["DAY"] if days else [])]
     rows: list[list[object]] = [
         [
             *([x.place] if prizes else []),
             x.entrant.trophies,
             *([x.entrant.rank] if ranks else []),
-            x.days,
+            *([x.days] if days else []),
         ]
         for x in lines
     ]
     wide = (max(display_width(str(r[i])) for r in (heads, *rows)) for i in range(len(heads)))
-    room = PHONE_WIDTH - sum(2 + w for w in wide)
+    room = SMALL_PHONE_WIDTH - sum(1 + w for w in wide)
     if prizes:
-        heads.append("PRIZE")
-        most = min(PRIZE_WIDTH, room - 2 - NAME_LEAST)
-        for x, row in zip(lines, rows, strict=True):
-            prize = won(x)
-            row.append("?" if x.status == ASK and prize else _prize_cell(prize, most))
-        room -= 2 + max(display_width(str(r[-1])) for r in (heads, *rows))
+        heads.append("WIN")
+        stars = ["*" if x.status == ASK and x.wins else "" for x in lines]
+        star = max(map(len, stars))  # in a column of its own, so that the amounts stay in line
+        # A cut name is still a name, so it gives way to an amount.
+        least = star + max(display_width(_amount(won(x))) for x in lines)
+        most = min(PRIZE_WIDTH + star, max(room - 1 - NAME_LEAST, least)) - star
+        for x, mark, row in zip(lines, stars, rows, strict=True):
+            row.append(mark + _prize_cell(won(x), most))
+        room -= 1 + max(display_width(str(r[-1])) for r in (heads, *rows))
     rows = [[*row, x.entrant.name] for x, row in zip(lines, rows, strict=True)]
-    return rank_table(rows, [*heads, "NAME"], limit=limit, name_width=min(NAME_WIDTH, room))
+    return rank_table(rows, [*heads, "NAME"], limit=limit, name_width=min(NAME_WIDTH, room), gap=1)
 
 
 def _rules(event: PushEvent) -> str:
@@ -319,25 +336,27 @@ def standings_embed(
             lines = [f"{label}: {_names(who, 450 // len(rest))}" for label, who in rest]
             e.add_field(name="No rank", value="\n".join(lines), inline=False)
     footer = ["Clan and global rank prizes add up"] if event.clan_prizes and event.rank_prizes else []
-    if standings.running:
-        footer.append("DAYS: daily resets in the clan" + ("" if over else " so far"))
+    days_known = _days_known(event, facts)
+    if standings.running and days_known:
+        footer.append("DAY: daily resets in the clan" + ("" if over else " so far"))
     e.set_footer(text=SEP.join(footer) or None)
 
     lines = _state_lines(event, facts, now)
     notes = []
     show_prizes = facts.official or not over
     if show_prizes and any(x.status == ASK and x.wins for x in standings.lines):
-        notes.append(f"? The leaders still have to decide.{_if_skipped(event)}")
+        notes.append(r"\* Only if the leaders count them.")
     if counted := [x.entrant for x in standings.running if x.entrant.decision == COUNT]:
         notes.append(f"-# Counted by the leaders: {_names(counted, 300)}")
-    if facts.as_of is not None and facts.known_from > resets(event.season)[0]:
-        notes.append(
-            f"-# The bot has read this clan since {ts(facts.known_from, 'd')}, so DAYS starts there."
-        )
+    if standings.running and not days_known:
+        notes.append("-# The bot didn't read this clan that season, so it can't count days.")
+    elif standings.running and facts.known_from > resets(event.season)[0]:
+        since = ts(facts.known_from, "d")
+        notes.append(f"-# Days are counted from {since}, when the bot started to read this clan.")
     if standings.running:
         rest = sum(len(x) + 1 for x in (*lines, *notes))
         limit = min(DESCRIPTION, room - len(e)) - rest
-        lines.append(_table(event, standings.running, prizes=show_prizes, limit=max(limit, 200)))
+        lines.append(_table(event, facts, standings.running, prizes=show_prizes, limit=max(limit, 200)))
     elif facts.as_of is not None:
         lines.append(f"Nobody in the event {'qualified' if facts.official else 'qualifies so far'}.")
     e.description = "\n".join([*lines, *notes])

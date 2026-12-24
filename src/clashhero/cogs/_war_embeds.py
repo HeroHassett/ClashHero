@@ -361,6 +361,7 @@ def add_fields(
 NAME_WIDTH = 18  # columns a name may take in a table before it's clipped
 CLAN_NAME_WIDTH = 15  # the longest clan name the game allows
 PHONE_WIDTH = 40  # columns a phone shows in a code block before wrapping
+SMALL_PHONE_WIDTH = 33  # the same on one that's 375 points wide
 
 
 def rank_table(
@@ -372,8 +373,9 @@ def rank_table(
     left: Iterable[int] = (),
     named: bool = True,
     empty: str = NO_ROWS,
+    gap: int = 2,
 ) -> str:
-    """Table in a code block: uppercase header, two spaces between columns, values right-aligned
+    """Table in a code block: uppercase header, ``gap`` spaces between columns, values right-aligned
     so digits line up (columns in ``left`` left-aligned), and the name LAST, unpadded and clipped
     to ``name_width`` columns, so a name drawn wider or narrower than it measures can't push other
     columns out of line (``named=False``: a table without names, every column aligned). Rows that
@@ -393,7 +395,7 @@ def rank_table(
 
     def line(r: Sequence[str], *, head: bool = False) -> str:
         cols = [pad(c, widths[i], right=not head and i not in lefts) for i, c in enumerate(r[:last])]
-        return "  ".join([*cols, *r[last:]]).rstrip()
+        return (" " * gap).join([*cols, *r[last:]]).rstrip()
 
     def more(n: int) -> str:
         return f"\n… and {n} more" if n else ""
