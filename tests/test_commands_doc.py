@@ -21,8 +21,14 @@ async def test_commands_page_is_up_to_date():
 async def test_every_topic_can_be_reached_from_the_top_of_the_page():
     page = await build()
     topics = re.findall(r"^## (.+)$", page, re.MULTILINE)
-    links = re.findall(r"^- \[(.+)\]\(#(.+)\)$", page, re.MULTILINE)
-    assert links == [(t, heading_id(t)) for t in topics]
+    links = re.findall(r'^<li.*?><a href="#(.+)">(.+)</a></li>$', page, re.MULTILINE)
+    assert links == [(heading_id(t), t) for t in topics]
+
+
+async def test_the_links_to_the_topics_stand_side_by_side():
+    """One below the other they'd fill a screen before the first command."""
+    [style] = re.findall(r'^<ul style="(.+)">$', await build(), re.MULTILINE)
+    assert style.startswith("columns: ")
 
 
 async def test_commands_for_managers_have_a_lock():

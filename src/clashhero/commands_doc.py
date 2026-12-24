@@ -195,10 +195,13 @@ def render(bot) -> str:
     topics = sections(bot)
     out = [HEADER, f"**{GET_STARTED_TITLE}**\n\n"]
     out += [f"{i}. `/{name}`: {text}\n" for i, (name, text) in enumerate(GET_STARTED, 1)]
-    # The class is for the website's style sheet; GitHub shows a plain list.
-    out.append('\n<div class="topics" markdown="1">\n\n**All commands by topic**\n\n')
-    out += [f"- [{title}](#{_anchor(title)})\n" for title in topics]
-    out.append("\n</div>\n\n")
+    # In columns: one below the other, the links would fill a screen. The class is for the website's
+    # style sheet; GitHub shows a plain list.
+    out.append('\n**All commands by topic**\n\n<div class="topics">\n<ul style="columns: 3 8.5em">\n')
+    for i, title in enumerate(topics):
+        top = "" if i else ' style="margin-top: 0"'  # level with the other columns, which start without
+        out.append(f'<li{top}><a href="#{_anchor(title)}">{title}</a></li>\n')
+    out.append("</ul>\n</div>\n\n")
     for title, cmds in topics.items():
         about = SECTION_ABOUT.get(title, ("", ""))[1]
         out.append(f"## {title}\n\n" + (f"{about}\n\n" if about else ""))

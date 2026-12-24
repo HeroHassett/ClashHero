@@ -15,35 +15,35 @@ matching role set with `/config roles`.
 3. `/reminders create`: ping members with attacks left
 4. `/link create`: members link their accounts
 
-<div class="topics" markdown="1">
-
 **All commands by topic**
 
-- [Server setup](#server-setup)
-- [Accounts](#accounts)
-- [Logs](#logs)
-- [Live messages](#live-messages)
-- [Reminders](#reminders)
-- [To-do and activity](#to-do-and-activity)
-- [Scheduled boards](#scheduled-boards)
-- [Legends and ranked](#legends-and-ranked)
-- [Push events](#push-events)
-- [War](#war)
-- [Clan War League](#clan-war-league)
-- [Clan Capital](#clan-capital)
-- [Clan Games](#clan-games)
-- [Clan and player info](#clan-and-player-info)
-- [Family summaries](#family-summaries)
-- [Super troop boosts](#super-troop-boosts)
-- [Armies and help](#armies-and-help)
-- [Rosters](#rosters)
-- [Bases](#bases)
-- [Bans and strikes](#bans-and-strikes)
-- [Autoroles and nicknames](#autoroles-and-nicknames)
-- [Exports](#exports)
-- [Privacy and about](#privacy-and-about)
-- [Bot status](#bot-status)
-
+<div class="topics">
+<ul style="columns: 3 8.5em">
+<li style="margin-top: 0"><a href="#server-setup">Server setup</a></li>
+<li><a href="#accounts">Accounts</a></li>
+<li><a href="#logs">Logs</a></li>
+<li><a href="#live-messages">Live messages</a></li>
+<li><a href="#reminders">Reminders</a></li>
+<li><a href="#to-do-and-activity">To-do and activity</a></li>
+<li><a href="#scheduled-boards">Scheduled boards</a></li>
+<li><a href="#legends-and-ranked">Legends and ranked</a></li>
+<li><a href="#push-events">Push events</a></li>
+<li><a href="#war">War</a></li>
+<li><a href="#clan-war-league">Clan War League</a></li>
+<li><a href="#clan-capital">Clan Capital</a></li>
+<li><a href="#clan-games">Clan Games</a></li>
+<li><a href="#clan-and-player-info">Clan and player info</a></li>
+<li><a href="#family-summaries">Family summaries</a></li>
+<li><a href="#super-troop-boosts">Super troop boosts</a></li>
+<li><a href="#armies-and-help">Armies and help</a></li>
+<li><a href="#rosters">Rosters</a></li>
+<li><a href="#bases">Bases</a></li>
+<li><a href="#bans-and-strikes">Bans and strikes</a></li>
+<li><a href="#autoroles-and-nicknames">Autoroles and nicknames</a></li>
+<li><a href="#exports">Exports</a></li>
+<li><a href="#privacy-and-about">Privacy and about</a></li>
+<li><a href="#bot-status">Bot status</a></li>
+</ul>
 </div>
 
 ## Server setup
