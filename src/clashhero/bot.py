@@ -6,16 +6,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import pkgutil
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 
 import coc
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from clashhero import cogs
-from clashhero.cogs._base import send_error
+from clashhero.cogs._base import keep_running, send_error
 from clashhero.config import Config, ConfigError
 from clashhero.db import Database
+from clashhero.events import MaintenanceChanged
 from clashhero.services import emojis
 from clashhero.services.collector import ClashNotSignedIn, Collector, unreachable
 from clashhero.utils import ranked
@@ -84,6 +85,7 @@ class ClashHeroBot(commands.AutoShardedBot):
         await self.connect_clash_api()
 
         self._emoji_task = asyncio.create_task(self._sync_emojis())
+        self.league_tier_loop.start()
 
         for ext in discover_extensions():
             await self.load_extension(ext)
@@ -184,12 +186,26 @@ class ClashHeroBot(commands.AutoShardedBot):
             if not unreachable(e):
                 raise
             self.collector.note_maintenance(datetime.now(UTC), announce=False, outage=True)
+        else:
+            await self._refresh_league_tiers()
         self.clash_ready = True
         log.info("Connected to the Clash of Clans API using %s", mode)
-        await self._refresh_league_tiers()
 
-    async def _refresh_league_tiers(self) -> None:
-        """Load the current ranked tiers so tiers added in a game update are recognised."""
+    async def on_clash_maintenance(self, event: MaintenanceChanged) -> None:
+        if not event.started:  # game updates come with maintenance: new leagues, and their icons
+            await self._refresh_league_tiers()
+            await self._sync_emojis()
+
+    @keep_running
+    @tasks.loop(time=time(12, tzinfo=UTC))
+    async def league_tier_loop(self) -> None:
+        """For a league that was added at another time, or couldn't be read right after maintenance."""
+        if not self.collector.in_maintenance and await self._refresh_league_tiers():
+            await self._sync_emojis()
+
+    async def _refresh_league_tiers(self) -> list[str]:
+        """Load the current ranked tiers so tiers added in a game update are recognised. Returns those."""
+        added: list[str] = []
         try:
             data = await self.coc.http.request(coc.http.Route("GET", self.coc.http.base_url, "/leaguetiers"))
             items = sorted(data.get("items") or [], key=lambda i: i.get("id", 0))
@@ -197,7 +213,8 @@ class ClashHeroBot(commands.AutoShardedBot):
             if added:
                 log.warning("New ranked league tiers from the API: %s", ", ".join(added))
         except Exception:
-            log.warning("Couldn't load ranked league tiers; using the built-in list", exc_info=True)
+            log.warning("Couldn't load ranked league tiers; using the last known list", exc_info=True)
+        return added
 
     async def _sync_emojis(self) -> None:
         """Load ClashHero's app emojis and upload missing official icons (league tiers, labels)
@@ -226,6 +243,7 @@ class ClashHeroBot(commands.AutoShardedBot):
         # loops and the Discord connection (super().close() unloads the cogs), then the
         # Clash API client and the database.
         self.collector.stop()
+        self.league_tier_loop.cancel()
         # What it just found is stored as seen: nothing would post it after the restart.
         await self._finish("discord.py: on_clash_", FINISH_POSTS_SECONDS)
         if self._login_task is not None and self._login_task is not asyncio.current_task():
