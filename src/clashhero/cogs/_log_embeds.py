@@ -983,7 +983,18 @@ def war_state_embed(
 STATE_NEWS_WINDOW = timedelta(minutes=30)
 # A war's end stays news longer: its result, missed attacks and any attacks only found once it was
 # over. A war found ended long ago (the bot was down, or missed the end) is updated without posts.
+# The same goes for a raid weekend and for the Clan Games.
 RESULT_NEWS_WINDOW = timedelta(hours=6)
+
+
+def is_news(at: datetime | str, now: datetime, window: timedelta = RESULT_NEWS_WINDOW) -> bool:
+    """Whether what happened at ``at`` (by default the end of something) is recent enough to post
+    about, or still to come."""
+    if isinstance(at, str):
+        at = datetime.fromisoformat(at)
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    return now - at <= window
 
 
 def state_is_news(war: Mapping[str, Any], new_state: str, now: datetime) -> bool:
@@ -994,10 +1005,7 @@ def state_is_news(war: Mapping[str, Any], new_state: str, now: datetime) -> bool
     key = {"preparation": "preparation_start", "inWar": "start_time", "warEnded": "end_time"}.get(new_state)
     if key is None or not war.get(key):
         return True
-    at = datetime.fromisoformat(war[key])
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=UTC)
-    return now - at <= (RESULT_NEWS_WINDOW if new_state == "warEnded" else STATE_NEWS_WINDOW)
+    return is_news(war[key], now, RESULT_NEWS_WINDOW if new_state == "warEnded" else STATE_NEWS_WINDOW)
 
 
 def missed_attacks(

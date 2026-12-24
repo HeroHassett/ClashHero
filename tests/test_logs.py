@@ -1,17 +1,22 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as NS
 
 import discord
 import pytest
+from test_collector import FakeBot as CollectorBot
+from test_collector import FakeCoc
 
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs import logs as logs_mod
 from clashhero.cogs.logs import Logs, merge_unit_changes, parse_color
 from clashhero.repos.war import TopAttacker, WarSummary, summarize_war
+from clashhero.services.collector import Collector
 from clashhero.services.snapshots import MemberSnap
 from clashhero.utils.fmt import player_link
 from clashhero.utils.resolve import ResolveError
+from clashhero.utils.seasons import Window
 
 M = MemberSnap(
     tag="#A",
@@ -486,6 +491,71 @@ async def test_player_logs_post_with_context_and_a_profile_button(cog, sent, db)
         ("town_hall", "New (#A)", player_link("#A")),
     ]
     assert sent[0][3].footer.text == "#C" and sent[0][3].timestamp is not None
+
+
+def raid_weekend(end: datetime, hits: int):
+    """The API's raid log: one weekend, Alice the only raider so far."""
+    alice = NS(tag="#A", name="Alice", attack_count=hits, attack_limit=5, capital_resources_looted=9000)
+    return [
+        NS(
+            start_time=NS(time=end - timedelta(days=3)),
+            end_time=NS(time=end),
+            state="ended" if hits == 5 else "ongoing",
+            total_loot=9000,
+            attack_count=hits,
+            destroyed_district_count=1,
+            members=[alice],
+        )
+    ]
+
+
+async def raid_events(db, *logs) -> list:
+    """What the collector reports when it reads these raid logs one after the other."""
+    coc, unread = FakeCoc(), iter(logs)
+    collector_bot = CollectorBot(db, coc)
+
+    async def get_raid_log(tag, limit):
+        return next(unread)
+
+    coc.get_raid_log = get_raid_log
+    for _ in logs:
+        await Collector(collector_bot)._poll_raid("#C")
+    return [e for _, e in collector_bot.events]
+
+
+@pytest.mark.parametrize(
+    ("ended_ago", "last_hits", "posts"),
+    [
+        (timedelta(hours=-10), 4, ["capital_raids"]),
+        (timedelta(minutes=20), 5, ["capital_raids", "capital_summary"]),
+        (timedelta(hours=53), 5, []),
+    ],
+)
+async def test_a_raid_weekend_found_over_long_after_its_end_isnt_posted(
+    cog, sent, db, ended_ago, last_hits, posts
+):
+    """The bot was off over its end. It's stored all the same."""
+    await db.set_clan_log(1, "#C", "capital_raids", 100)
+    end = datetime.now(UTC) - ended_ago
+    for e in await raid_events(db, raid_weekend(end, 3), raid_weekend(end, last_hits)):
+        await getattr(cog, f"on_{e.event_name}")(e)
+    assert [c[2] for c in sent] == posts
+    assert await db.fetchval("SELECT attacks FROM raid_members WHERE player_tag = '#A'") == last_hits
+
+
+@pytest.mark.parametrize(("ended_ago", "posted"), [(-4, True), (0.2, True), (2, False)])
+async def test_clan_games_progress_found_long_after_their_end_isnt_posted(
+    cog, sent, db, monkeypatch, ended_ago, posted
+):
+    def games(at):
+        end = at - timedelta(days=ended_ago)
+        return Window("2026-12", end - timedelta(days=6), end)
+
+    monkeypatch.setattr(logs_mod, "clan_games", games)
+    await db.set_clan_log(1, "#C", "clan_games", 100)
+    await cog.on_clash_clan_games(ev.ClanGamesProgress("#C", "#A", "Alice", 400, 4000))
+    await cog.flush_now()
+    assert [c[2] for c in sent] == ["clan_games"] * posted
 
 
 def test_clan_posts(monkeypatch):
