@@ -1017,10 +1017,12 @@ def missed_attacks(
     return sorted(out, key=lambda x: x[0]["map_position"] or 0)
 
 
-def outside_note(*, ended: bool) -> str:
+def outside_note(*, ended: bool, brackets: bool = False) -> str:
     """After the name of someone who had left the clan when the war ended, or who is outside it
-    while the war is on (most come back and attack)."""
-    return f" · {'left' if ended else 'outside'} the clan"
+    while the war is on (most come back and attack). ``brackets``: for names in a row, where a
+    ``·`` would read as part of the next one."""
+    note = f"{'left' if ended else 'outside'} the clan"
+    return f" ({note})" if brackets else f" · {note}"
 
 
 def outside_count(n: int, *, ended: bool) -> str:

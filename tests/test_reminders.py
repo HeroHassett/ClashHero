@@ -305,8 +305,8 @@ async def test_war_reminders_say_who_is_outside_the_clan(db):
     pending = await R.war_pending(db, await R.active_war(db, "#C", cwl=False))
     text = "".join(build_messages("Attack!", [("Clan", pending)], {"#A": 1, "#K": 1}, True))
     assert "**4** remaining" in text
-    assert "<@1> Alice 0/2 · outside the clan, Cara 0/2\n" in text
-    assert "Not linked: Bob 0/2 · outside the clan, New 0/2\n" in text
+    assert "<@1> Alice 0/2 (outside the clan), Cara 0/2\n" in text
+    assert "Not linked: Bob 0/2 (outside the clan), New 0/2\n" in text
 
 
 def test_reminder_block():
