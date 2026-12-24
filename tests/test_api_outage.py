@@ -323,6 +323,26 @@ async def test_war_pages_show_the_stored_war_while_the_api_is_down(db):
     assert "**3** attacks left" in e.description
 
 
+async def test_the_stored_copy_of_a_war_whose_end_the_bot_missed(db):
+    """Finished from the war log: its count of our attacks and none of theirs beside the final score,
+    and nobody named for an attack the bot may just not have seen."""
+    war = await store_full_war(db, state="warEnded")
+    await db.execute(
+        "UPDATE wars SET result = 'win', clan_attacks = 3, opponent_attacks = NULL WHERE id = ?", (war,)
+    )
+    cog = war_bot(db, maintenance())
+    e, _ = await cog.render_page(1, "#2QQ", "overview")
+    ours, theirs = (f.value for f in e.fields)
+    assert "**3**/4 attacks" in ours and "attacks" not in theirs
+    assert ours.count("\n") == theirs.count("\n")  # both clans' Town Halls stay side by side
+    attacks, _ = await cog.render_page(1, "#2QQ", "attacks")
+    _, remaining, _ = await cog.render_remaining(1, "#2QQ", mention=False)
+    for e in (attacks, remaining):
+        text = "\n".join([e.description, *(f.value for f in e.fields)])
+        assert "**3**/4 attacks used, the bot saw **1** of them" in text
+        assert "can't tell who missed" in text and "Bob" not in text
+
+
 async def test_a_single_failed_read_still_says_where_the_page_came_from(db):
     await store_full_war(db)
     cog = war_bot(db, gateway_error(), flagged=False)

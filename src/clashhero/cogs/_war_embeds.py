@@ -478,9 +478,12 @@ def war_overview_embed(
     for side, town_halls in zip((ours, theirs), th_columns(ours.members, theirs.members), strict=True):
         rows = []
         if state != "preparation":
+            used = f"{ICONS['war']} **{side.attacks_used}**/{total} attacks"
             rows += [
                 f"{star_icon()} **{side.stars}** · {side.destruction:.2f}%",
-                f"{ICONS['war']} **{side.attacks_used}**/{total} attacks",
+                # Unknown for a stored war whose end the bot missed: the empty line keeps both
+                # clans' Town Halls side by side.
+                "" if side.attacks_used is None else used,
             ]
         if rows and town_halls:
             rows.append("")  # a blank line between the score and the Town Halls
@@ -677,14 +680,17 @@ def attacks_embed(
         f"**Battle day** · ends {ts(_when(war.end_time))}"
         if battle
         else f"**Ended** {ts(_when(war.end_time))}",
-        attacks_used_line([a.stars for a in made], war.team_size * per),
+        attacks_used_line([a.stars for a in made], war.team_size * per, getattr(ours, "attacks_used", None)),
     ]
     members = [
         {"tag": m.tag, "name": m.name, "map_position": our_pos[m.tag], "town_hall": m.town_hall}
         for m in ours.members
     ]
     left = remaining_attacks(members, [{"attacker_tag": a.attacker_tag} for a in made], per)
-    if not left:
+    if not getattr(war, "all_seen", True):
+        head.append(cant_tell_line())
+        left = []
+    elif not left:
         head.append(f"{ICONS['done']} {'Everyone has attacked.' if battle else 'No missed attacks.'}")
     text = "\n".join(head)
     if made:
@@ -731,15 +737,20 @@ def still_to_attack_line(
     return f"{head} · still to attack: {names}{more}"
 
 
-def attacks_used_line(stars: Sequence[int], total: int, counted: int = 0) -> str:
+def attacks_used_line(stars: Sequence[int], total: int, counted: int | None = None) -> str:
     """``⚔️ **14**/15 attacks used · ★★★ **10** · ★★ **4**``: the attacks made (``stars``, one per
     attack) out of ``total``, and how many took three, two, one and no stars. When the war itself
     ``counted`` more, its count, and how many of them the bot saw."""
-    counts = Counter(stars)
-    used = f"{ICONS['war']} **{max(counted, len(stars))}**/{total} attacks used"
-    if counted > len(stars):
+    counts, made = Counter(stars), max(counted or 0, len(stars))
+    used = f"{ICONS['war']} **{made}**/{total} attacks used"
+    if made > len(stars):
         used += f", the bot saw **{len(stars)}** of them"
     return SEP.join([used, *(f"{war_stars(n)} **{counts[n]}**" for n in (3, 2, 1, 0) if counts[n])])
+
+
+def cant_tell_line() -> str:
+    """In place of who missed, for an ended war with attacks the bot didn't see."""
+    return f"{ICONS['warning']} The bot didn't see every attack in this war, so it can't tell who missed."
 
 
 def _who_is_left(
@@ -807,8 +818,11 @@ def remaining_embed(
     if state != "preparation":
         our_tags = {m.tag for m in ours.members}
         stars = [a.stars for a in getattr(war, "attacks", None) or [] if a.attacker_tag in our_tags]
-        head.append(attacks_used_line(stars, war.team_size * per))
-    sections = _who_is_left(head, state, left, mentions or {}, outside)
+        head.append(attacks_used_line(stars, war.team_size * per, getattr(ours, "attacks_used", None)))
+    if getattr(war, "all_seen", True):
+        sections = _who_is_left(head, state, left, mentions or {}, outside)
+    else:
+        sections = [("\n".join([*head, cant_tell_line()]), [])]
     e.description = fit_sections(sections, DESCRIPTION_LIMIT - 96)
     set_clan(e, ours.name, ours.tag, side_badge(ours))
     return e
@@ -835,11 +849,9 @@ def stored_remaining_embed(
     per = attacks_per(war)
     if state != "preparation":
         total = (war.get("team_size") or 0) * per
-        head.append(attacks_used_line(stars, total, war.get("clan_attacks") or 0))
+        head.append(attacks_used_line(stars, total, war.get("clan_attacks")))
     if state == "warEnded" and not war.get("all_seen"):
-        unsure = "The bot didn't see every attack in this war, so it can't tell who missed."
-        head.append(f"{ICONS['warning']} {unsure}")
-        sections: list[tuple[str, list[str]]] = [("\n".join(head), [])]
+        sections: list[tuple[str, list[str]]] = [("\n".join([*head, cant_tell_line()]), [])]
     else:
         sections = _who_is_left(head, state, left, {}, outside)
     e.description = fit_sections(sections, DESCRIPTION_LIMIT - 96)

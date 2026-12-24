@@ -340,8 +340,8 @@ ALL_ATTACKS_SEEN = (
     "(SELECT COUNT(*) FROM war_attacks seen WHERE seen.war_id = w.id AND seen.is_opponent = 0))"
 )
 
-# Wars that were fought, for every count of wars: not one still in preparation, nor one stored as
-# ended without a result or a single attack (the bot stopped following the clan before its battle).
+# Wars that were fought, for the number of wars on a page: not one still in preparation, nor one
+# stored as ended without a result or an attack (the bot stopped following the clan before its battle).
 WAR_FOUGHT = (
     "(w.state != 'preparation' AND (w.state != 'warEnded' OR w.result IS NOT NULL "
     "OR EXISTS (SELECT 1 FROM war_attacks seen WHERE seen.war_id = w.id)))"
@@ -462,7 +462,8 @@ def _stored_time(raw: str | None) -> datetime | None:
 
 async def stored_war_object(db: Database, war: Mapping[str, Any]) -> SimpleNamespace:
     """A stored war shaped like coc.py's ClanWar, as the war pages read it: both clans with their
-    lineups, the attacks, the state and timers. For showing the war while the API is down."""
+    lineups, the attacks, the state and timers. For showing the war while the API is down.
+    ``all_seen``: False for an ended war with attacks of ours the bot may not have seen."""
     members = await db.fetchall(
         "SELECT * FROM war_members WHERE war_id = ? ORDER BY map_position", (war["id"],)
     )
@@ -485,14 +486,16 @@ async def stored_war_object(db: Database, war: Mapping[str, Any]) -> SimpleNames
         prefix = "opponent" if opponent else "clan"
         badge = war.get(f"{prefix}_badge_url")
         tag = war.get("opponent_tag") if opponent else war["clan_tag"]
+        seen = [a for a in attacks if a.is_opponent == opponent]
+        counted = war.get(f"{prefix}_attacks", 0)  # None: the war log didn't say
         return SimpleNamespace(
             tag=tag,
             name=war.get(f"{prefix}_name") or tag or "?",
             badge=SimpleNamespace(url=badge) if badge else None,
             stars=war.get(f"{prefix}_stars") or 0,
             destruction=war.get(f"{prefix}_destruction") or 0.0,
-            attacks_used=sum(1 for a in attacks if a.is_opponent == opponent),
-            attacks=[a for a in attacks if a.is_opponent == opponent],
+            attacks_used=None if counted is None else max(counted, len(seen)),
+            attacks=seen,
             members=[
                 SimpleNamespace(
                     tag=m["player_tag"],
@@ -520,6 +523,8 @@ async def stored_war_object(db: Database, war: Mapping[str, Any]) -> SimpleNames
         end_time=_stored_time(war.get("end_time")),
         attacks=attacks,
         stored=True,
+        all_seen=war["state"] != "warEnded"
+        or (war.get("result") is not None and ours.attacks_used == len(ours.attacks)),
     )
 
 
