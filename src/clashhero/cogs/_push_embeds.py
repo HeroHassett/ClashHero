@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import discord
-from discord.utils import escape_markdown
 
 from clashhero.cogs._base import section_embeds
 from clashhero.cogs._log_embeds import clan_author
@@ -45,7 +44,7 @@ from clashhero.repos.push_rules import (
     upside_down,
 )
 from clashhero.services.collector import FINISH_SETTLED
-from clashhero.utils.fmt import cell_text, chunk_lines, clip, display_width, ts
+from clashhero.utils.fmt import cell_text, chunk_lines, clip, display_width, plain_text, ts
 from clashhero.utils.seasons import season_label
 from clashhero.utils.style import ICONS, MAX_MESSAGE_CHARS, SEP
 
@@ -92,7 +91,7 @@ def _names(entrants: Iterable[Entrant], limit: int = 450) -> str:
 
 
 def _prize(prize: Prize) -> str:
-    return escape_markdown(prize_text(prize))
+    return plain_text(prize_text(prize))
 
 
 def won(line: Line) -> Prize:
@@ -424,7 +423,7 @@ def winners_changes(posted: str | None, standings: Standings) -> list[str]:
         return []
     old = {w["tag"]: w for w in json.loads(posted)}
     new = {x.entrant.tag: x for x in standings.winners}
-    was = {tag: f"{ordinal(w['place'])}, {escape_markdown(w['prize'])}" for tag, w in old.items()}
+    was = {tag: f"{ordinal(w['place'])}, {plain_text(w['prize'])}" for tag, w in old.items()}
     out = [f"**{md_name(w['name'])}** no longer wins (was {was[t]})" for t, w in old.items() if t not in new]
     for tag, x in new.items():
         now = f"{ordinal(x.place or 0)}, **{_prize(won(x))}**"

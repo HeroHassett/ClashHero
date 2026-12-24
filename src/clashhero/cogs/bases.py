@@ -188,7 +188,8 @@ def render_base_card(
     if cc_troops := _get(base, "cc_troops"):
         embed.add_field(name="CC troops", value=f"{ICONS['clan']} {cc_troops}"[:1024], inline=False)
     if base["notes"]:
-        embed.add_field(name="Notes", value=base["notes"][:1024], inline=False)
+        notes = base["notes"].replace("](", "]\\(")  # no link that hides where it leads
+        embed.add_field(name="Notes", value=notes[:1024], inline=False)
     if image_name:
         embed.set_image(url=f"attachment://{image_name}")
     elif _get(base, "image_url"):
