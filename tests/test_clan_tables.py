@@ -9,6 +9,7 @@ from test_info import command_interaction, info_cog
 
 from clashhero.cogs import _live_embeds as L
 from clashhero.cogs._info_embeds import compact, render_th_distribution
+from clashhero.cogs._log_embeds import raid_summary_embed
 from clashhero.cogs.autoboards import RENDERERS
 from clashhero.cogs.boosts import boosts_embeds
 from clashhero.cogs.capital import history_text, raid_weekend_lines
@@ -193,7 +194,8 @@ def test_one_raid_attack_is_one_attack():
         "attack_count": 1,
         "districts_destroyed": 1,
     }
-    assert raid_weekend_lines(weekend)[2] == "**1** attack · **1** district destroyed"
+    page, post = raid_weekend_lines(weekend), raid_summary_embed("Main", weekend, []).description.split("\n")
+    assert page[2] == post[1] == "**1** attack · **1** district destroyed"
     raided = {"start_time": "2026-12-18", "name": "Alice", "attacks": 1, "attack_limit": 6, "loot": 900}
     assert history_text([raided], one_player=True).split("\n")[1] == "**1** attack"
 
