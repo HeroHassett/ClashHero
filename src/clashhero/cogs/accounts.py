@@ -206,6 +206,12 @@ def _check_takeover(
     return True
 
 
+def previous_owner(link: Any, user_id: int) -> int | None:
+    """Who else had the account until now, given its ``link`` before ``user_id`` got it."""
+    owner = link["discord_user_id"] if link else user_id
+    return owner if owner != user_id else None
+
+
 def out_of_reach_error(tag: str, owner_id: int, action: str) -> ResolveError:
     """Refusal for a Links Manager moving or removing a link from a server the account and its
     owner have nothing to do with (``action``: "moved" or "unlinked")."""
@@ -216,11 +222,17 @@ def out_of_reach_error(tag: str, owner_id: int, action: str) -> ResolveError:
     )
 
 
-def linked_post(player: Any, user_mention: str) -> tuple[str, list[str]]:
+def linked_post(
+    player: Any, user_mention: str, *, previous: int | None = None, verified: bool = False
+) -> tuple[str, list[str]]:
     """(title, description lines) for the "Account linked" server log: the player as "Name (#TAG)",
-    who linked it, and their Town Hall and trophies as in the other posts about players."""
-    stats = _profile_line(player.town_hall, league_name(player), player.trophies)
-    return f"{escape_markdown(player.name)} ({player.tag})", [f"🔗 Linked to {user_mention}", stats]
+    who linked or ``verified`` it, the ``previous`` owner it was moved from, and their Town Hall and
+    trophies as in the other posts about players."""
+    lines = [f"✅ Verified by {user_mention}" if verified else f"🔗 Linked to {user_mention}"]
+    if previous:
+        lines.append(f"Moved from <@{previous}>")
+    lines.append(_profile_line(player.town_hall, league_name(player), player.trophies))
+    return f"{escape_markdown(player.name)} ({player.tag})", lines
 
 
 class Accounts(BaseCog):
@@ -270,11 +282,24 @@ class Accounts(BaseCog):
             "Unlink one first with `/link delete`."
         )
 
-    async def _after_link(self, interaction: discord.Interaction, user: discord.abc.User, player):
+    async def _after_link(
+        self,
+        interaction: discord.Interaction,
+        user: discord.abc.User,
+        player: Any,
+        before: Any,
+        *,
+        verified: bool = False,
+    ) -> None:
+        """Update the user's roles, and post to the "Account linked" log unless nothing changed
+        (``before``: the account's link until now)."""
         if interaction.guild_id is None:
             return
         self.bot.dispatch("clashhero_account_linked", interaction.guild_id, user.id, player.tag)
-        title, lines = linked_post(player, user.mention)
+        previous = previous_owner(before, user.id)
+        if before and previous is None and (before["verified"] or not verified):
+            return
+        title, lines = linked_post(player, user.mention, previous=previous, verified=verified)
         embed = await make_embed(
             self.bot,
             interaction.guild_id,
@@ -339,7 +364,7 @@ class Accounts(BaseCog):
             text = f"Linked {label} to {target.mention}{moved}."
             text += f" It's now {whose} default account." if new_default else ""
         await interaction.followup.send(embed=ok_embed(text))
-        await self._after_link(interaction, target, player)
+        await self._after_link(interaction, target, player, existing)
 
     async def _delete_autocomplete(
         self, interaction: discord.Interaction, current: str
@@ -451,10 +476,10 @@ class Accounts(BaseCog):
         await self.db.link_player(player.tag, interaction.user.id, verified=True)
         await self._store(player)
         label = account_label(player.name, player.tag, player.town_hall)
-        taken = existing is not None and existing["discord_user_id"] != interaction.user.id
-        moved = f" (moved from <@{existing['discord_user_id']}>)" if taken else ""
+        previous = previous_owner(existing, interaction.user.id)
+        moved = f" (moved from <@{previous}>)" if previous else ""
         await interaction.followup.send(embed=ok_embed(f"{label} is verified and linked to you{moved}."))
-        await self._after_link(interaction, interaction.user, player)
+        await self._after_link(interaction, interaction.user, player, existing, verified=True)
 
     # ------------------------------------------------------------------ /profile, /whois
 
