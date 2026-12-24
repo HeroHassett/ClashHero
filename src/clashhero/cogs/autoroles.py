@@ -422,7 +422,7 @@ class Autoroles(BaseCog):
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.describe(
         everyone="Given to every member of the clan",
-        only_verified="Only give clan roles for verified accounts (server-wide setting)",
+        only_verified="Only give clan and family leader roles for verified accounts (server-wide setting)",
     )
     @manager()
     async def clan_roles(

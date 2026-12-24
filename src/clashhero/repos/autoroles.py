@@ -231,10 +231,10 @@ def desired_roles(
     out: set[int] = set()
     family = [a for a in accounts if a.clan_tag in family_clans]
     considered = accounts if allow_non_family else family
+    # The accounts whose clan rank counts.
+    trusted = [a for a in family if a.verified or not only_verified_clan_roles]
 
-    for a in family:
-        if only_verified_clan_roles and not a.verified:
-            continue
+    for a in trusted:
         for key in (a.clan_role, "everyone"):
             if key and (rid := by.get(("clan_role", a.clan_tag, key))):
                 out.add(rid)
@@ -262,7 +262,7 @@ def desired_roles(
             fam_keys.add("exclusive")
         if any(a.verified for a in accounts):
             fam_keys.add("verified")
-        if any(a.clan_role in ("leader", "coLeader") for a in family):
+        if any(a.clan_role in ("leader", "coLeader") for a in trusted):
             fam_keys.add("leaders")
     for key in fam_keys:
         if rid := by.get(("family", "", key)):
