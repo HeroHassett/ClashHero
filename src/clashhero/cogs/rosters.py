@@ -880,13 +880,14 @@ class Rosters(BaseCog):
             check_ping_time(row, "end", now)
         if hours_before_start:
             check_ping_time(row, "start", now)
-        if channel is not None:
-            check_user_can_post(channel, interaction.user)
-        channel_id = (
-            channel.id
-            if channel
-            else (row["autoping_channel_id"] or row["channel_id"] or interaction.channel_id)
-        )
+        target = channel
+        if target is None and (saved := row["autoping_channel_id"] or row["channel_id"]):
+            try:
+                target = self.bot.get_channel(saved) or await self.bot.fetch_channel(saved)
+            except (discord.NotFound, discord.Forbidden) as e:
+                raise ResolveError(f"I can't see <#{saved}> any more. Pick another channel.") from e
+        check_can_post(interaction, target, embeds=False, check_user=channel is not None)
+        channel_id = target.id if target else interaction.channel_id
         fields: dict = {"channel_id": channel_id}
         if hours_before_start is not None:
             fields["start_hours"] = hours_before_start

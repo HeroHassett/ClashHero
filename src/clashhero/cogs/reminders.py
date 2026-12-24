@@ -11,7 +11,7 @@ from discord import app_commands
 from discord.ext import tasks
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, send_embeds
+from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
 from clashhero.repos import reminders as R
 from clashhero.services.outbox import send_to_channel
 from clashhero.utils.checks import manager
@@ -384,6 +384,7 @@ class Reminders(BaseCog):
         )
         self._check_filters(type.value, filters)
         tags = await resolve_clans(interaction, clans)
+        check_can_post(interaction, channel, embeds=False)
         target = channel or interaction.channel
         rid = await R.create_reminder(
             self.db,
@@ -478,6 +479,8 @@ class Reminders(BaseCog):
         merged = R.Filters.from_row(rem).columns()
         merged.update({k: (None if v is R.CLEAR else v) for k, v in changes.items() if v is not None})
         self._check_filters(rem["type"], R.Filters.from_row(merged))
+        if channel is not None:
+            check_can_post(interaction, channel, embeds=False)
         ok = await R.update_reminder(
             self.db,
             interaction.guild_id,
