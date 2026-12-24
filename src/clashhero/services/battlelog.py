@@ -1,8 +1,9 @@
 """Player battle log (``GET /players/{tag}/battlelog``): parsing and bookkeeping.
 
-The endpoint returns a player's most recent battles (the last 50, every type), newest first, with
-opponent, stars, destruction, loot and the attacking army's share code. coc.py 4.0 doesn't wrap
-it, so :func:`fetch_battles` calls it directly.
+The endpoint returns a player's most recent battles (the last 50, every type, but of the ranked ones
+only the last 16 attacks and the last 16 defenses), newest first, with opponent, stars, destruction,
+loot and the attacking army's share code. coc.py 4.0 doesn't wrap it, so :func:`fetch_battles` calls
+it directly.
 
 ``battleType`` values seen: ``legend`` (Legend I), ``ranked`` (other ranked tiers) and
 ``homeVillage`` (regular multiplayer). It does not include the trophy change per battle: that

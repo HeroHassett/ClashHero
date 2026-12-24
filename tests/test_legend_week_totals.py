@@ -1,0 +1,311 @@
+"""A weekly tournament's trophies, below Legend League I: the total is the player's own count, and the
+days of /legends week lead from 0 on Monday to it."""
+
+from datetime import UTC, datetime
+from types import SimpleNamespace as NS
+
+import pytest
+
+from clashhero.cogs import legends as cog
+from clashhero.services import cards
+from clashhero.services import icons as unit_icons
+
+TAG = "#2PQ8VLYC0"
+MON, TUE, WED, THU = (f"2026-12-{d}" for d in (21, 22, 23, 24))
+NOW = datetime(2026, 12, 24, 10, tzinfo=UTC)  # that Thursday
+BATTLES_MISSING = "ℹ️ Some battles of this week are missing here."
+
+
+async def add_player(db, trophies, league="Legend League II", first_read="2026-12-01T12:00:00+00:00"):
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, updated_at) "
+        "VALUES (?, 'Alice', 18, ?, ?, ?)",
+        (TAG, trophies, league, NOW.isoformat()),
+    )
+    await db.execute("INSERT INTO player_names VALUES (?, 'Alice', ?)", (TAG, first_read))
+
+
+async def add_day(db, day, start, end, attacks=(), defenses=(), battle_type="ranked"):
+    """A stored day: the count at its first and last read, and its battles."""
+    if start is not None:
+        await db.execute(
+            "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+            "VALUES (?, ?, '2026-11-30', ?, ?)",
+            (TAG, day, start, end),
+        )
+    battles = [("attack", t) for t in attacks] + [("defense", t) for t in defenses]
+    for i, (kind, trophies) in enumerate(battles):
+        await db.execute(
+            "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+            "occurred_at, battle_type, stars, destruction) VALUES (?, ?, '2026-11-30', ?, ?, 0, ?, ?, 2, 80)",
+            (TAG, day, kind, trophies, f"{day}T{6 + i // 6:02d}:{i % 6}0:00+00:00", battle_type),
+        )
+
+
+@pytest.fixture
+def show(db, monkeypatch):
+    """Runs a /legends command: the reply, with the ``total`` on the week's picture."""
+    totals = []
+
+    async def no_icon():
+        return None
+
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
+    monkeypatch.setattr(cards, "render_ranked_week", lambda **kw: totals.append(kw["trophies"]) or b"png")
+
+    async def nothing(**kwargs):
+        pass
+
+    async def run(command, *args):
+        sent = []
+
+        async def send(**kwargs):
+            sent.append(kwargs)
+
+        inter = NS(client=NS(db=db), guild_id=None, user=NS(id=1))
+        inter.response, inter.followup = NS(defer=nothing), NS(send=send)
+        await command.callback(cog.Legends(NS(db=db)), inter, TAG, None, *args)
+        [msg] = sent
+        return NS(embed=msg.get("embed"), content=msg.get("content"), total=totals[-1] if totals else None)
+
+    return run
+
+
+def rows(embed) -> dict[str, list[str]]:
+    """The table of /legends week: start, end and net by day."""
+    table = embed.description.split("```")[1].strip().split("\n")[2:]
+    split = {" ".join(line.split()[:2]): line.split()[2:] for line in table}
+    return {day: [cells[0], cells[1], cells[-1]] for day, cells in split.items()}
+
+
+def finals(embed) -> dict[str, str]:
+    """The FINAL column of /legends logs, by day."""
+    table = [line.replace("`", "").split() for line in embed.description.split("\n")]
+    return {row[0]: row[4] for row in table if row[0][:3] == "12/"}
+
+
+# ------------------------------------------------------------------ the total
+
+
+async def joined_midweek(db):
+    """Joined a linked clan on Tuesday evening: the battle log still had 16 of 24 attacks."""
+    await add_day(db, MON, 938, 938, defenses=[12, 12, 12, 12, 9])
+    await add_day(db, TUE, 938, 938, attacks=[36] * 16, defenses=[7])
+    await add_day(db, WED, 938, 995, defenses=[20, 20, 17])
+    await add_player(db, 995)
+
+
+async def test_the_total_has_the_battles_that_were_missed(db, show):
+    """It said 697, the sum of the battles the bot knows."""
+    await joined_midweek(db)
+    assert (await show(cog.Legends.legends_week, 0)).total == 995
+    assert (await show(cog.Legends.legends_day, 0)).total == 995
+
+
+async def test_the_table_and_the_picture_have_the_same_total(db, show):
+    await joined_midweek(db)
+    week = await show(cog.Legends.legends_week, 0)
+    [net] = [f.value for f in week.embed.fields if f.name == "Net"]
+    assert rows(week.embed)["Dec 23"][1] == str(week.total) and net.endswith(f"**+{week.total}**")
+    today = await cog._logs_day_view(NS(db=db), TAG, THU, None)
+    assert "Net +995" in today.footer.text
+
+
+async def test_missed_battles_are_mentioned(db, show):
+    await joined_midweek(db)
+    week, day = await show(cog.Legends.legends_week, 0), await show(cog.Legends.legends_day, 0)
+    assert week.embed.description.endswith(f"```\n{BATTLES_MISSING}")
+    assert day.content == BATTLES_MISSING
+    today = await cog._logs_day_view(NS(db=db), TAG, THU, None)
+    assert today.description.startswith(f"{BATTLES_MISSING}\n")
+    assert "**995** trophies" in today.description
+
+
+async def test_nothing_is_mentioned_when_the_battles_make_the_total(db, show):
+    await add_day(db, MON, 0, 40, attacks=[40])
+    await add_player(db, 40)
+    week, day = await show(cog.Legends.legends_week, 0), await show(cog.Legends.legends_day, 0)
+    assert (week.total, day.total, day.content) == (40, 40, None)
+    assert week.embed.description.endswith("```")
+
+
+async def test_a_count_behind_the_battles_is_not_the_total(db, show):
+    """The API lists a battle before it counts it."""
+    await add_day(db, MON, 0, 40, attacks=[40, 40])
+    await add_player(db, 40)
+    shown = await show(cog.Legends.legends_week, 0)
+    assert shown.total == 80 and BATTLES_MISSING not in shown.embed.description
+
+
+async def test_last_weeks_count_after_the_reset(db, show, monkeypatch):
+    """On Monday the API still shows last week's count until the first battle, or for some minutes."""
+    reset = datetime(2026, 12, 21, 5, 20, tzinfo=UTC)
+    monkeypatch.setattr(cog, "_now", lambda: reset)
+    await add_day(db, "2026-12-20", 955, 995, attacks=[40])
+    await add_day(db, MON, 995, 995)
+    await add_player(db, 995)
+    shown = await show(cog.Legends.legends_week, 0)
+    assert shown.total == 0 and BATTLES_MISSING not in shown.embed.description
+    assert rows(shown.embed)["Dec 21"] == ["0", "0", "0"]
+
+
+async def test_the_count_in_legend_league_one_after_a_demotion(db, show, monkeypatch):
+    reset = datetime(2026, 12, 21, 5, 40, tzinfo=UTC)
+    monkeypatch.setattr(cog, "_now", lambda: reset)
+    await add_day(db, MON, 4912, 4912, defenses=[12])
+    await add_player(db, 4912)
+    assert (await show(cog.Legends.legends_week, 0)).total == 12
+
+
+async def test_a_past_weeks_total_is_its_own(db, show):
+    """Not the player's count now, which is this week's."""
+    await add_day(db, "2026-12-16", 0, 40, attacks=[40])
+    await add_day(db, MON, 0, 995, attacks=[40] * 25)
+    await add_player(db, 995)
+    assert (await show(cog.Legends.legends_week, 1)).total == 40
+
+
+async def test_a_past_week_keeps_the_battles_that_were_missed(db, show):
+    """995 on Sunday can't become 697 on Monday."""
+    await add_day(db, "2026-12-15", 938, 938, attacks=[40] * 16)
+    await add_day(db, "2026-12-16", 938, 995, defenses=[20, 20, 17])
+    await add_player(db, 40)
+    shown = await show(cog.Legends.legends_week, 1)
+    assert shown.total == 995 and BATTLES_MISSING in shown.embed.description
+
+
+async def test_a_past_week_from_before_the_first_read(db, show):
+    """The battle log still had some of its battles. They were stored with the count of that read,
+    which is this week's."""
+    await add_day(db, "2026-12-16", 638, 638, attacks=[40])
+    await add_player(db, 638, first_read="2026-12-23T18:00:00+00:00")
+    shown = await show(cog.Legends.legends_week, 1)
+    assert shown.total == 40 and BATTLES_MISSING not in shown.embed.description
+
+
+# ------------------------------------------------------------------ the days
+
+
+async def test_every_day_begins_where_the_one_before_ended(db, show):
+    """The stored numbers are the API's count at the first and last read of the day, which gave
+    380 → 409 (+230), 377 → 588 (+358), 588 → 629 (+41)."""
+    await add_day(db, TUE, 380, 409, attacks=[40] * 5, defenses=[30])
+    await add_day(db, WED, 377, 588, attacks=[40] * 8, defenses=[38])
+    await add_day(db, THU, 588, 629, defenses=[40, 1])
+    await add_player(db, 629)
+    shown = await show(cog.Legends.legends_week, 0)
+    assert rows(shown.embed) == {
+        "Dec 21": ["—", "—", "—"],  # not recorded
+        "Dec 22": ["0", "230", "+230"],
+        "Dec 23": ["230", "588", "+358"],
+        "Dec 24": ["588", "629", "+41"],
+        "Dec 25": ["—", "—", "—"],  # still to come
+        "Dec 26": ["—", "—", "—"],
+        "Dec 27": ["—", "—", "—"],
+    }
+    assert shown.total == 629
+
+
+@pytest.mark.parametrize(("start", "end"), [(1122, 0), (-25, 745), (0, 0)])
+async def test_monday_begins_at_0(db, show, start, end):
+    """The first read of the week can bring last week's count, or one behind the battle log."""
+    await add_day(db, MON, start, end, attacks=[40] * (18 if end else 0), defenses=[25] if end else [])
+    await add_player(db, end)
+    assert rows((await show(cog.Legends.legends_week, 0)).embed)["Dec 21"][:2] == ["0", str(end)]
+
+
+async def test_no_guess_where_battles_are_missing(db, show):
+    """They came before the 16 attacks the log still had, so on Monday or Tuesday."""
+    await joined_midweek(db)
+    shown = rows((await show(cog.Legends.legends_week, 0)).embed)
+    assert shown["Dec 21"] == ["—", "—", "+57"]
+    assert shown["Dec 22"] == ["—", "938", "+583"]
+    assert shown["Dec 23"] == ["938", "995", "+57"]
+
+
+async def test_a_log_full_of_other_battles(db, show):
+    """Fewer than 16 of a kind, and still some are gone: before the first one there is."""
+    await add_day(db, TUE, 787, 787, attacks=[40] * 4, defenses=[10] * 13)
+    await add_day(db, WED, 787, 827, attacks=[40])
+    await add_player(db, 827)
+    shown = rows((await show(cog.Legends.legends_week, 0)).embed)
+    assert shown["Dec 22"] == ["—", "787", "+290"] and shown["Dec 23"] == ["787", "827", "+40"]
+
+
+async def test_a_past_week_begins_at_0(db, show):
+    await add_day(db, "2026-12-14", 1409, 40, attacks=[40])
+    await add_day(db, "2026-12-15", 40, 40)
+    await add_day(db, "2026-12-20", 0, 120, attacks=[40, 40])
+    await add_player(db, 0)
+    shown = rows((await show(cog.Legends.legends_week, 1)).embed)
+    assert shown["Dec 14"][:2] == ["0", "40"] and shown["Dec 15"][:2] == ["40", "40"]
+    assert shown["Dec 20"][:2] == ["40", "120"]
+
+
+async def test_a_week_in_legend_league_one_stays_as_recorded(db, show):
+    """Its trophies aren't only its battles: auto defenses and the reset to 5000 come in between."""
+    await add_day(db, MON, 5000, 5012, attacks=[40], defenses=[-28], battle_type="legend")
+    await add_day(db, TUE, 4980, 5020, attacks=[40], battle_type="legend")
+    await add_player(db, 5020, league="Legend League I")
+    shown = rows((await show(cog.Legends.legends_week, 0)).embed)
+    assert shown["Dec 21"] == ["5000", "5012", "+12"] and shown["Dec 22"] == ["4980", "5020", "+40"]
+
+
+async def test_no_weekly_count_in_a_legend_league_one_week(db, show):
+    """First read after a demotion: its last days in Legend League I were stored with the count of
+    the league below."""
+    await add_day(db, "2026-12-19", -56, 90, attacks=[40] * 4, defenses=[-14], battle_type="legend")
+    await add_player(db, 774)
+    shown = rows((await show(cog.Legends.legends_week, 1)).embed)
+    assert shown["Dec 19"] == ["—", "—", "+146"]
+
+
+async def late_counts(db):
+    """The counts at the reads were behind the battles: 380 → 409 on a day that brought 230."""
+    await add_day(db, TUE, 380, 409, attacks=[40] * 5, defenses=[30])
+    await add_day(db, WED, 377, 588, attacks=[40] * 8, defenses=[38])
+    await add_day(db, THU, 588, 588)
+    await add_player(db, 588)
+
+
+async def test_armies_name_the_same_trophies_as_the_week(db, monkeypatch):
+    await late_counts(db)
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    embed, _ = await cog._armies_card(NS(db=db), TAG, TUE, "defense", None)
+    assert "230" in embed.description and "409" not in embed.description
+
+
+async def test_the_text_of_a_day_names_the_same_trophies_as_the_week(db, monkeypatch):
+    """In the menu under the live leaderboard, and /legends day when its picture can't be drawn."""
+    await late_counts(db)
+
+    async def no_picture(*args):
+        return None
+
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    monkeypatch.setattr(cog, "_week_image", no_picture)
+    menu, (reply, _) = (
+        await cog._day_card(NS(db=db), TAG, TUE, None),
+        await cog._day_reply(NS(db=db), TAG, TUE, None),
+    )
+    for embed in (menu, reply):
+        assert "**0** → **230**" in embed.description
+
+
+async def test_the_season_page_names_the_same_trophies_as_the_week(db, monkeypatch):
+    """In the FINAL column and on the card."""
+    await late_counts(db)
+    seen = {}
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    monkeypatch.setattr(cards, "render_legend_season", lambda card: seen.update(card=card) or b"png")
+    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, THU)
+    assert finals(embed) == {"12/22": "230", "12/23": "588", "12/24": "588"}
+    assert [p.end for p in seen["card"].days[22:25]] == [230, 588, 588]
+
+
+async def test_the_season_page_has_no_end_where_battles_are_missing(db, monkeypatch):
+    await joined_midweek(db)
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, THU)
+    assert finals(embed) == {"12/21": "—", "12/22": "938", "12/23": "995"}

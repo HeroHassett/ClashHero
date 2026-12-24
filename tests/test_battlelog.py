@@ -1,10 +1,12 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from clashhero.services.battlelog import (
+    BATTLE_LOG_SIZE,
     Battle,
     Cursor,
     army_link,
     even_split,
+    log_reaches,
     parse_battles,
     parse_timestamp,
     take_new,
@@ -44,6 +46,55 @@ def test_opponent_town_hall_counts_from_one():
     raw = item("20261104T020237.000Z")
     del raw["opponentTownHallLevel"]
     assert parse_battles([raw])[0].opponent_th is None
+
+
+MONDAY, TUESDAY, THURSDAY = (datetime(2026, 11, d, 5, tzinfo=UTC) for d in (2, 3, 5))  # day starts
+
+
+def played(day: datetime, attacks: int, defenses: int, kind: str = "ranked") -> list[Battle]:
+    """That many battles in the hours after ``day`` began."""
+    at = [day + timedelta(minutes=30 * i) for i in range(max(attacks, defenses))]
+    stamps = [t.strftime("%Y%m%dT%H%M%S.000Z") for t in at]
+    return [b(ts, a, kind) for a, n in ((True, attacks), (False, defenses)) for ts in stamps[:n]]
+
+
+def reaches(battles, start, *day, items=None) -> bool:
+    return log_reaches(battles, start, len(battles) if items is None else items, *day)
+
+
+def test_a_full_side_only_goes_back_to_its_oldest_battle():
+    """Of the ranked battles the API lists the last 16 attacks and the last 16 defenses. Those 32
+    passed for a complete log, which was thought to hold 50."""
+    assert not reaches(played(THURSDAY, 16, 0) + played(TUESDAY, 0, 16), MONDAY)
+    assert reaches(played(THURSDAY, 15, 15) + played(MONDAY, 1, 1), TUESDAY)
+
+
+def test_one_full_side_is_enough_to_miss_battles():
+    assert not reaches(played(TUESDAY, 12, 16), MONDAY)
+    assert reaches(played(TUESDAY, 12, 15), MONDAY)  # the API listed all there were
+
+
+def test_an_almost_empty_log_is_complete():
+    assert reaches([], MONDAY)
+    assert reaches(played(TUESDAY, 1, 0), MONDAY)
+
+
+def test_other_battles_push_ranked_ones_out():
+    """The log ends at 50 battles of all kinds: after enough of the others, fewer than 16 ranked ones
+    are left of a week that had more."""
+    log = played(TUESDAY, 4, 13) + played(THURSDAY, 33, 0, "homeVillage")
+    assert len(log) == BATTLE_LOG_SIZE and not reaches(log, MONDAY)
+    assert reaches(log[1:], MONDAY)
+    assert reaches(log, THURSDAY)  # it goes back to Tuesday
+
+
+def test_a_day_with_all_its_battles_is_complete():
+    """8 a side today and 8 yesterday fill the log, and none of yesterday's is missing."""
+    today, yesterday, before = (THURSDAY - timedelta(days=i) for i in range(3))
+    log = played(today, 8, 8, "legend") + played(yesterday, 8, 8, "legend")
+    assert reaches(log, yesterday, today, 8)
+    assert not reaches(log, before, yesterday, 8)
+    assert not reaches(played(today, 9, 8, "legend") + played(yesterday, 7, 8, "legend"), yesterday, today, 8)
 
 
 def test_first_look_is_baseline():
