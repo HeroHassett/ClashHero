@@ -122,10 +122,14 @@ class Guild:
         raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
 
 
-def make(db, user_id=1, players=None, *, token_ok=True, guild=None):
+def make(db, user_id=1, players=None, *, token_ok=True, guild=None, down=None):
+    """The cog, an interaction of the user, and what follows its answer. ``down``: the error every
+    question about a player ends with; otherwise the game knows only ``players``."""
     players = players or {}
 
     async def get_player(tag):
+        if down:
+            raise down
         if tag not in players:
             raise coc.NotFound(NS(status=404, reason="nf"), {"reason": "notFound", "message": ""})
         return players[tag]
@@ -557,9 +561,12 @@ async def test_profile_of_someone_else_without_accounts(db):
     assert embed.author.name == "Bob" and not {"title", "footer"} & embed.to_dict().keys()
 
 
+MAINTENANCE = NS(in_maintenance=True, maintenance_since=None)
+
+
 async def test_profile_during_maintenance_keeps_the_person_on_top(db):
     await link_accounts(db, 1)
-    [[embed]] = await profile(db, collector=NS(in_maintenance=True, maintenance_since=None))
+    [[embed]] = await profile(db, collector=MAINTENANCE)
     notice, gap, account, _ = embed.description.split("\n")
     assert notice.startswith("-# 🛠️ Clash of Clans API maintenance") and gap == "" and "雪熊" in account
     assert embed.author.name == "Al_x"
@@ -596,17 +603,67 @@ async def test_whois_reads_untracked_players_from_the_api(db):
     assert embed.author.name == "Clan (#2QQ)"
 
 
-async def test_whois_falls_back_to_saved_data(db):
+GONE = "Clash of Clans doesn't know this tag any more."
+UNREACHABLE = "The Clash of Clans API couldn't be reached."
+SAVED = "Saved data from <t:1793491200:R>."
+
+
+async def whois(db, down=None, *, collector=None, saved=True, **details):
+    """/whois for an account User 7 has linked, which the game doesn't know, or with the API
+    ``down``. ``saved``: the bot has it from an earlier read, with these ``details``."""
     await db.link_player("#2PP", 7)
-    await db.store_player_row("#2PP", {"name": "Saved", "town_hall": 14}, "2026-11-01T00:00:00+00:00")
-    cog, interaction, sent = make(db, 1, {})  # the API doesn't answer for this tag
+    if saved:
+        values = {"name": "Saved", "town_hall": 14, **details}
+        await db.store_player_row("#2PP", values, "2026-11-01T00:00:00+00:00")
+    cog, interaction, sent = make(db, 1, down=down)
+    cog.bot.collector = collector
     await cog.whois.callback(cog, interaction, "#2PP")
-    embed = sent[0]["embed"]
-    assert embed.title == "Saved (#2PP)"
-    assert embed.description.startswith("-# Saved data from <t:1793491200:R>")
-    cog, interaction, _ = make(db, 1, {})
-    with pytest.raises(coc.NotFound):  # nothing saved and not in the game: the usual error
+    return sent[0]["embed"]
+
+
+async def test_whois_shows_what_was_saved_of_an_account_the_game_no_longer_knows(db):
+    embed = await whois(db)
+    assert (embed.title, embed.description) == ("Saved (#2PP)", f"-# {GONE} {SAVED}")
+
+
+async def test_whois_says_that_an_account_is_gone_also_when_nothing_was_saved(db):
+    embed = await whois(db, saved=False)
+    assert (embed.title, embed.description) == ("#2PP", f"-# {GONE}")
+
+
+@pytest.mark.parametrize("down", [TimeoutError(), coc.GatewayError(504, "x"), coc.Maintenance(503, "x")])
+async def test_whois_shows_what_was_saved_while_the_api_cant_be_reached(db, down):
+    embed = await whois(db, down)
+    assert (embed.title, embed.description) == ("Saved (#2PP)", f"-# {UNREACHABLE} {SAVED}")
+
+
+async def test_whois_says_that_the_api_cant_be_reached_also_when_nothing_was_saved(db):
+    assert (await whois(db, TimeoutError(), saved=False)).description == f"-# {UNREACHABLE}"
+
+
+async def test_whois_says_only_once_that_the_api_is_down(db):
+    """The notice every page has then says it already."""
+    embed = await whois(db, coc.Maintenance(503, "x"), collector=MAINTENANCE)
+    assert embed.author.name.startswith("🛠️ Clash of Clans API maintenance")
+    assert embed.description == f"-# {SAVED}"
+
+
+async def test_whois_says_only_once_that_the_api_is_down_also_when_nothing_was_saved(db):
+    embed = await whois(db, coc.Maintenance(503, "x"), collector=MAINTENANCE, saved=False)
+    assert embed.description is None
+
+
+async def test_whois_of_an_unknown_account_nothing_is_saved_about(db):
+    cog, interaction, _ = make(db, 1)
+    with pytest.raises(coc.NotFound):  # the usual error
         await cog.whois.callback(cog, interaction, "#9YY")
+
+
+async def test_whois_names_the_clan_as_the_player_was_last_read_while_the_api_is_down(db):
+    """No server has added it, so the bot follows only its member."""
+    await db.save_snapshot("player:#2PP", {"clan_tag": "#2YY", "clan_name": "Beta"}, "x")
+    embed = await whois(db, TimeoutError(), clan_tag="#2YY", clan_role="admin")
+    assert embed.author.name == "Beta (#2YY)"
 
 
 # ------------------------------------------------------------------ finding a player

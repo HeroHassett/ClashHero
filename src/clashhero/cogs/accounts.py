@@ -17,7 +17,7 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, send_embeds
-from clashhero.cogs._info_embeds import fit
+from clashhero.cogs._info_embeds import fit, previous_names
 from clashhero.cogs._log_embeds import _profile_line, player_ref, th_icon
 from clashhero.cogs.info import badge_of, clan_heading
 from clashhero.services.emojis import EMOJIS
@@ -55,6 +55,7 @@ log = logging.getLogger(__name__)
 
 MAX_ACCOUNTS = 25
 SPACED_ACCOUNTS = 8  # /profile sets this many apart with blank lines; a longer list stays compact
+PREVIOUS_NAMES = 15  # listed in /whois, the newest first
 TAG_OPTION = "Player name or tag (in game: tap your name on your profile to copy the tag)"
 NO_CLAN = "Not in a clan"
 
@@ -141,22 +142,27 @@ def link_list_lines(members, links: dict[str, int]) -> list[str]:
 
 def whois_fields(link: Any, player: Any, history: Any) -> list[tuple[str, str, bool]]:
     """(name, value, inline) fields for /whois: who the account is linked to and since when; its
-    Town Hall, trophies (with their game icons) and clan role; and its earlier names."""
+    Town Hall, trophies (with their game icons) and clan role; and the names it had before."""
     if link:
-        verified = " ✅ verified" if link["verified"] else ""
-        since = ts(link["linked_at"], "D")
-        fields = [("Linked to", f"<@{link['discord_user_id']}>{verified}\nsince {since}", False)]
+        owner = f"<@{link['discord_user_id']}> since {ts(link['linked_at'], 'D')}"
+        fields = [("Linked to", owner + ("\n✅ verified" if link["verified"] else ""), False)]
     else:
         fields = [("Linked to", "Nobody", False)]
     if player:
+        in_clan = _field(player, "clan_tag")
         fields += [
             ("Town Hall", town_hall_stat(player["town_hall"]) or MISSING, True),
             ("Trophies", trophy_stat(player["trophies"], _field(player, "league")) or MISSING, True),
-            ("Role", role_name(player["clan_role"]), True),
+            ("Role", role_name(player["clan_role"]), True) if in_clan else ("Clan", NO_CLAN, True),
         ]
-    if history:
-        names = [f"{escape_markdown(h['name'])} · {ts(h['first_seen'], 'd')}" for h in history[-15:]]
-        fields.append(("Name history", fit("\n".join(names), 1024, "\n"), False))
+    # Without the current name, the last stored one may well be it.
+    names = previous_names(history, player["name"]) if player and player["name"] else []
+    if names:
+        lines = [
+            escape_markdown(name) + (f"{SEP}until {ts(until, 'D')}" if until else "")
+            for name, until in reversed(names[-PREVIOUS_NAMES:])
+        ]
+        fields.append(("Previous names", fit("\n".join(lines), 1024, "\n"), False))
     return fields
 
 
@@ -171,6 +177,17 @@ def whois_player(player: Any) -> dict[str, Any]:
         "clan_role": snap.clan_role,
         "clan_tag": snap.clan_tag,
     }
+
+
+def saved_note(error: Exception, saved_at: str | None, *, told: bool) -> str | None:
+    """What /whois says when asking the game ended with ``error``: that it doesn't know the tag any
+    more or can't be reached (not when the page has ``told`` that), and how old the page is."""
+    if isinstance(error, coc.NotFound):
+        why = "Clash of Clans doesn't know this tag any more."
+    else:
+        why = "" if told else "The Clash of Clans API couldn't be reached."
+    text = " ".join(x for x in (why, f"Saved data from {ts(saved_at)}." if saved_at else "") if x)
+    return f"-# {text}" if text else None
 
 
 def player_row_values(player: Any) -> dict[str, Any]:
@@ -509,7 +526,7 @@ class Accounts(BaseCog):
         embeds[0].set_author(name=target.display_name, icon_url=target.display_avatar.url)
         await send_embeds(interaction, embeds)
 
-    @app_commands.command(name="whois", description="Who owns a Clash account, plus its name history")
+    @app_commands.command(name="whois", description="Who owns a Clash account, plus its previous names")
     @app_commands.describe(player_tag="Player tag or name")
     @app_commands.autocomplete(player_tag=player_autocomplete)
     async def whois(self, interaction: discord.Interaction, player_tag: str) -> None:
@@ -518,12 +535,13 @@ class Accounts(BaseCog):
         link = await self.db.get_link(tag)
         row = await self.db.get_player_row(tag)
         history = await self.db.name_history(tag)
+        fetched, failed = None, None
         try:
             fetched = await self.coc.get_player(tag)
-        except (TimeoutError, coc.ClashOfClansException):
+        except (TimeoutError, coc.ClashOfClansException) as e:
             if row is None and link is None:
                 raise
-            fetched = None
+            failed = e
         info = whois_player(fetched) if fetched is not None else (dict(row) if row else None)
         name = escape_markdown(info["name"]) if info and info["name"] else None
         embed = await make_embed(
@@ -532,23 +550,19 @@ class Accounts(BaseCog):
             title=f"{name} ({tag})" if name else tag,
             url=player_link(tag),
         )
-        if fetched is None and row is not None:  # the API couldn't say: show what was saved, and when
-            embed.description = (
-                f"-# Saved data from {ts(row['updated_at'])}; the Clash API couldn't be reached."
-            )
+        if failed:
+            told = maintenance_notice(self.bot) is not None  # make_embed put it on the page
+            embed.description = saved_note(failed, row["updated_at"] if row else None, told=told)
         for field_name, value, inline in whois_fields(link, info, history):
             embed.add_field(name=field_name, value=value, inline=inline)
         clan = getattr(fetched, "clan", None)
         if clan is not None:  # the player's clan with its badge above their name
             clan_heading(embed, clan.name, clan.tag, badge_of(clan))
-        elif fetched is None and info and info.get("clan_tag"):
-            saved = await self.db.get_clan_row(info["clan_tag"])
-            clan_heading(
-                embed,
-                saved["name"] if saved else None,
-                info["clan_tag"],
-                saved["badge_url"] if saved else None,
-            )
+        elif failed and info and info["clan_tag"]:
+            clan_tag = info["clan_tag"]
+            saved = await self.db.get_clan_row(clan_tag)
+            clan_name = saved["name"] if saved else await self._clan_name_last_read(tag, clan_tag)
+            clan_heading(embed, clan_name, clan_tag, saved["badge_url"] if saved else None)
         await interaction.followup.send(embed=embed)
 
 

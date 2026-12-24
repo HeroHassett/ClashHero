@@ -114,24 +114,97 @@ def test_account_block_of_a_player_nothing_is_saved_about():
     assert account_block(row, {}) == [f"**[#A]({player_link('#A')})** ⭐"]
 
 
+PLAYER = {
+    "name": "Al_ex",
+    "town_hall": 16,
+    "trophies": 5100,
+    "league": "Legend I",
+    "clan_tag": "#C",
+    "clan_role": "coLeader",
+}
+
+
+def names(*seen):
+    """Stored names of a player, oldest first: (name, day of November 2026 it was first seen)."""
+    return [{"name": name, "first_seen": f"2026-11-{day:02}T00:00:00+00:00"} for name, day in seen]
+
+
+def date(day):
+    """How a day of November 2026 is written."""
+    return f"<t:{1793491200 + (day - 1) * 86400}:D>"
+
+
+def previous(player, history):
+    """The "Previous names" of /whois, or None without the field."""
+    return {name: value for name, value, _ in whois_fields(None, player, history)}.get("Previous names")
+
+
 def test_whois_fields(monkeypatch):
     icons(monkeypatch, "th16", "lt_legend_i")
-    link = {"discord_user_id": 42, "verified": 1, "linked_at": "2026-01-01T00:00:00+00:00"}
-    player = {"town_hall": 16, "trophies": 5100, "league": "Legend I", "clan_role": "coLeader"}
-    history = [{"name": "Old_one", "first_seen": "2025-01-01T00:00:00+00:00"}]
-    fields = whois_fields(link, player, history)
-    assert [(name, inline) for name, _, inline in fields] == [
-        ("Linked to", False),
-        ("Town Hall", True),
-        ("Trophies", True),
-        ("Role", True),
-        ("Name history", False),
+    link = {"discord_user_id": 42, "verified": 1, "linked_at": "2026-11-01T00:00:00+00:00"}
+    assert whois_fields(link, PLAYER, names(("Old_one", 3), ("Al_ex", 9))) == [
+        # The day is that of the link, so it doesn't stand beside "verified".
+        ("Linked to", f"<@42> since {date(1)}\n✅ verified", False),
+        ("Town Hall", "<:th16:1> **16**", True),
+        ("Trophies", "<:lt_legend_i:1> **5,100**", True),
+        ("Role", "Co-Leader", True),
+        ("Previous names", f"Old\\_one · until {date(9)}", False),
     ]
-    values = [value for _, value, _ in fields]
-    assert values[0].startswith("<@42> ✅ verified\nsince <t:")
-    assert values[1:4] == ["<:th16:1> **16**", "<:lt_legend_i:1> **5,100**", "Co-Leader"]
-    assert values[4].startswith("Old\\_one · <t:")
+
+
+def test_whois_of_a_link_that_is_not_verified():
+    link = {"discord_user_id": 42, "verified": 0, "linked_at": "2026-11-01T00:00:00+00:00"}
+    assert whois_fields(link, None, []) == [("Linked to", f"<@42> since {date(1)}", False)]
+
+
+def test_whois_of_an_account_nobody_has_linked():
     assert whois_fields(None, None, []) == [("Linked to", "Nobody", False)]
+
+
+def test_whois_of_a_player_without_a_clan():
+    fields = whois_fields(None, {**PLAYER, "clan_tag": None, "clan_role": None}, [])
+    assert fields[-1] == ("Clan", "Not in a clan", True)
+
+
+def test_previous_names_leave_out_the_name_in_the_title():
+    assert previous(PLAYER, names(("Al_ex", 3))) is None
+
+
+def test_previous_names_of_a_player_without_stored_names():
+    assert previous(PLAYER, []) is None
+
+
+def test_previous_names_are_listed_newest_first():
+    history = names(("One", 3), ("Two", 9), ("Al_ex", 20))
+    assert previous(PLAYER, history) == f"Two · until {date(20)}\nOne · until {date(9)}"
+
+
+def test_previous_names_of_a_player_who_renamed_after_leaving():
+    """The bot no longer saw when: the last name it knew has no date."""
+    assert previous(PLAYER, names(("One", 3), ("Two", 9))) == f"Two\nOne · until {date(9)}"
+
+
+def test_previous_names_of_a_player_who_went_back_to_an_old_name():
+    assert previous(PLAYER, names(("Al_ex", 3), ("Two", 9))) == "Two"
+
+
+def test_previous_names_need_a_current_name():
+    """Without one the last stored name may well be the current one."""
+    assert previous(None, names(("One", 3), ("Two", 9))) is None
+
+
+def test_previous_names_fit_into_a_field():
+    history = names(*((f"{'W' * 90} {day}", day) for day in range(1, 29)), ("Al_ex", 30))
+    lines = previous(PLAYER, history).split("\n")
+    assert len("\n".join(lines)) <= 1024
+    assert lines[0] == f"{'W' * 90} 28 · until {date(30)}"  # the oldest are left out
+
+
+def test_at_most_15_previous_names_are_listed():
+    history = names(*((f"N{day}", day) for day in range(1, 29)), ("Al_ex", 30))
+    assert [line.split(" ")[0] for line in previous(PLAYER, history).split("\n")] == [
+        f"N{day}" for day in range(28, 13, -1)
+    ]
 
 
 def test_linked_post():
