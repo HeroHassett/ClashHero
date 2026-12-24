@@ -163,7 +163,7 @@ Legend days and seasons, armies, alerts, leaderboards
 | `/top players [location]` | Top players globally or in a country |
 | `/top today <mode> [min_battles]` | Best offense or defense today among tracked players |
 | `/track edit <player> [attacks] [defenses] [channel] [ping_role] [clear_ping] [reminder]` | Change alerts for a player |
-| `/track list` | List your alerts (managers also see this server's) |
+| `/track list` | List your alerts (managers also see those in this server's channels) |
 | `/track remove <player>` | Stop alerts for a player |
 
 ## Push events

@@ -425,13 +425,14 @@ async def mark_reminder_sent(db: Database, sub_id: int, period: str) -> None:
 async def list_subscriptions(
     db: Database, *, user_id: int | None = None, guild_id: int | None = None
 ) -> list[Row]:
-    """Subscriptions owned by ``user_id`` and/or created in ``guild_id`` (OR'd together)."""
+    """Subscriptions owned by ``user_id`` and/or posting in ``guild_id``'s channels (OR'd together).
+    An alert to somebody's DMs is only theirs, not the server's they set it up in."""
     conds, params = [], []
     if user_id is not None:
         conds.append("s.user_id = ?")
         params.append(user_id)
     if guild_id is not None:
-        conds.append("s.guild_id = ?")
+        conds.append("(s.guild_id = ? AND s.channel_id != 0)")
         params.append(guild_id)
     where = " OR ".join(conds) or "1"
     return await db.fetchall(

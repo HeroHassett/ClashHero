@@ -9,6 +9,7 @@ from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import clan_link, player_link
+from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import legend_day_id
 
 DAY = "2026-11-07"
@@ -110,12 +111,114 @@ async def test_subscriptions(db):
     )
     assert len(await repo.subscriptions_for_player(db, "#A")) == 2
     assert len(await repo.list_subscriptions(db, user_id=10)) == 1
-    assert len(await repo.list_subscriptions(db, guild_id=1)) == 2
+    assert [r["user_id"] for r in await repo.list_subscriptions(db, guild_id=1)] == [11]  # 10's are private
     await repo.update_subscription(db, sid, attacks=1, bogus=3)
     assert (await repo.get_subscription(db, sid))["attacks"] == 1
     await repo.delete_subscription(db, sid)
     assert len(await repo.subscriptions_for_player(db, "#A")) == 1
     assert await repo.all_tracked_tags(db) == {"#A"}
+
+
+ALICE, MANAGER = 10, 20
+AMY, BOB, CAT = "#PY2", "#PY8", "#PY9"
+
+
+@pytest.fixture
+async def track(db, monkeypatch):
+    """/track in server 1, where Alice gets alerts for Amy in her DMs and in #general (7), and for
+    Bob only in her DMs. The manager's own DMs get alerts for Cat."""
+
+    async def managers(interaction, scope="bot"):
+        return interaction.user.id == MANAGER
+
+    monkeypatch.setattr(cog, "has_permission", managers)
+    monkeypatch.setattr(cog, "_check_channel", lambda interaction, channel: None)
+    for tag, name in ((AMY, "Amy"), (BOB, "Bob"), (CAT, "Cat")):
+        await insert_player(db, tag, name, 5000)
+    for who, tag, channel in ((ALICE, AMY, 0), (ALICE, AMY, 7), (ALICE, BOB, 0), (MANAGER, CAT, 0)):
+        await repo.add_subscription(
+            db, guild_id=1, user_id=who, player_tag=tag, channel_id=channel, created_by=who
+        )
+
+    async def get_player(tag):
+        return NS(tag=tag, name="Someone", league=None, league_tier=None)
+
+    legends = cog.Legends(NS(db=db, coc=NS(get_player=get_player)))
+
+    async def run(command, who, *args, **options):
+        """What the command answers."""
+        sent = []
+
+        async def send(**kw):
+            sent.extend(kw.get("embeds") or [kw["embed"]])
+
+        async def defer(**kw):
+            pass
+
+        reply = NS(send_message=send, send=send, defer=defer, is_done=lambda: False)
+        interaction = NS(client=legends.bot, guild_id=1, user=NS(id=who), response=reply, followup=reply)
+        await getattr(cog.Legends, f"track_{command}").callback(legends, interaction, *args, **options)
+        return "\n".join(e.description for e in sent)
+
+    async def offered(who):
+        """The players Discord suggests for /track remove and edit."""
+        interaction = NS(client=legends.bot, guild_id=1, user=NS(id=who))
+        return [choice.value for choice in await legends._sub_autocomplete(interaction, "")]
+
+    return NS(run=run, offered=offered)
+
+
+async def alerts_left(db, tag):
+    subs = await repo.subscriptions_for_player(db, tag)
+    return sorted((s["user_id"], s["channel_id"], s["attacks"]) for s in subs)
+
+
+async def test_managers_dont_see_alerts_to_other_peoples_dms(track):
+    seen = await track.run("list", MANAGER)
+    assert "Amy" in seen and "<#7>" in seen  # the server's channel
+    assert "Cat" in seen and seen.count("DM") == 1  # the manager's own
+    assert "Bob" not in seen
+    assert await track.offered(MANAGER) == [AMY, CAT]
+
+
+async def test_managers_cant_remove_or_change_alerts_to_other_peoples_dms(track, db):
+    for command, change in (("remove", {}), ("edit", {"attacks": False})):
+        with pytest.raises(ResolveError, match=f"You have no alerts for `{BOB}`"):
+            await track.run(command, MANAGER, BOB, **change)
+    assert await alerts_left(db, BOB) == [(ALICE, 0, 1)]
+    await track.run("edit", MANAGER, AMY, attacks=False)
+    assert await alerts_left(db, AMY) == [(ALICE, 0, 1), (ALICE, 7, 0)]  # only the one in the channel
+    assert "Removed **1** alert " in await track.run("remove", MANAGER, AMY)
+    assert await alerts_left(db, AMY) == [(ALICE, 0, 1)]
+
+
+async def test_people_still_see_and_change_the_alerts_to_their_own_dms(track, db):
+    seen = await track.run("list", ALICE)
+    assert seen.count("Amy") == 2 and "Bob" in seen and "Cat" not in seen
+    assert await track.offered(ALICE) == [AMY, BOB]
+    await track.run("edit", ALICE, BOB, attacks=False)
+    assert await alerts_left(db, BOB) == [(ALICE, 0, 0)]
+    await track.run("remove", ALICE, BOB)
+    assert await alerts_left(db, BOB) == []
+
+
+async def test_alerts_to_dms_take_no_place_from_the_servers(track, db, monkeypatch):
+    """Nobody but their owner can remove them, so they mustn't fill up the server's list."""
+    monkeypatch.setattr(cog, "SUBS_PER_GUILD", 2)
+    await track.run("add", MANAGER, BOB, channel=NS(id=8))
+    with pytest.raises(ResolveError, match="This server already has 2 alerts"):
+        await track.run("add", MANAGER, CAT, channel=NS(id=8))
+    await track.run("add", ALICE, CAT)
+    assert await alerts_left(db, CAT) == [(ALICE, 0, 1), (MANAGER, 0, 1)]
+
+
+async def test_an_alert_moved_from_dms_to_a_channel_needs_a_place_there(track, db, monkeypatch):
+    monkeypatch.setattr(cog, "SUBS_PER_GUILD", 1)
+    with pytest.raises(ResolveError, match="This server already has 1 alerts"):
+        await track.run("edit", ALICE, BOB, channel=NS(id=8))
+    assert await alerts_left(db, BOB) == [(ALICE, 0, 1)]
+    await track.run("edit", MANAGER, AMY, channel=NS(id=8))  # from #general: the server has it already
+    assert await alerts_left(db, AMY) == [(ALICE, 0, 1), (ALICE, 8, 1)]
 
 
 async def test_board_limit_and_tags(db, monkeypatch):
