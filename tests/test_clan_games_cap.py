@@ -1,6 +1,7 @@
-"""Clan Games caps: every display and reminder uses the usual 4,000 unless a cap was given, so
-one over-counted total can't change it for everyone; and the collector doesn't book a gain that
-may span an earlier Clan Games."""
+"""Clan Games points: for the clan each player counts up to 10,000 (or the cap that was given), so
+one over-counted total can't change it for everyone. 4,000 is the personal goal: reminders and the
+"goal reached" marks go by it. And the collector doesn't book a gain that may span an earlier Clan
+Games."""
 
 import dataclasses
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,7 @@ from clashhero.cogs import autoboards
 from clashhero.cogs import logs as logs_mod
 from clashhero.cogs.logs import Logs
 from clashhero.cogs.reminders import Reminders
+from clashhero.cogs.summary import Summary
 from clashhero.services.collector import Collector, games_gain_is_this_event
 from clashhero.services.snapshots import PlayerSnap
 from clashhero.utils.seasons import clan_games
@@ -41,8 +43,13 @@ async def test_another_clans_over_count_doesnt_stop_reminders(db):
     assert [(p.player_tag, p.detail) for p in pending] == [("#Y", "1200/4000")]  # #X is done
 
 
-async def test_logs_show_the_usual_cap_whatever_is_stored(db, monkeypatch):
-    await seed(db, "#ZZZ", {"#Q": 4600})
+async def test_reminders_stop_at_the_personal_goal(db):
+    await seed(db, "#C", {"#A": 3900, "#B": 4000, "#D": 9000})
+    _key, _end, pending = await Reminders(NS(db=db))._active_event("games", "#C", DURING)
+    assert [(p.player_tag, p.detail) for p in pending] == [("#A", "3900/4000")]
+
+
+async def test_the_log_shows_the_way_to_the_goal_and_then_the_points(db, monkeypatch):
     await db.set_clan_log(1, "#C", "clan_games", 100)
     posted = []
 
@@ -50,17 +57,34 @@ async def test_logs_show_the_usual_cap_whatever_is_stored(db, monkeypatch):
         posted.append(embed)
 
     monkeypatch.setattr(logs_mod, "send_clan_log", send_clan_log)
-    await Logs(NS(db=db))._post_clan_games("#C", {"#A": ["Al", 200, 3900], "#B": ["Bo", 100, 4000]})
+    gains = {"#A": ["Al", 300, 3900], "#B": ["Bo", 200, 4000], "#D": ["Cy", 100, 10450]}
+    await Logs(NS(db=db))._post_clan_games("#C", gains)
     [embed] = posted
-    assert "3,900/4,000" in embed.description and "4,000/4,000 ▲" in embed.description
+    assert [line.split(" · ")[1] for line in embed.description.split("\n")] == [
+        "3,900/4,000",
+        "4,000 ▲",
+        "10,450 ▲",  # not 10,450/4,000
+    ]
 
 
-async def test_the_clan_games_board_counts_each_player_up_to_4000(db):
-    await seed(db, "#C", {"#A": 4300, "#B": 3000})
+async def test_the_clan_games_board_counts_each_player_up_to_10000(db):
+    await seed(db, "#C", {"#A": 10450, "#B": 4000, "#D": 1500})
     body = await autoboards._clan_games(db, ["#C"], {"#C": "Main"}, DURING)
     head, row = body.split("```")[1].strip().split("\n")[:2]
-    assert head.split() == ["POINTS", "TIER", "PLAYERS", "MAXED", "CLAN"]
-    assert row.split() == ["7,000", "1/6", "2", "1", "Main"]  # 4,000 + 3,000; the leader is maxed
+    assert head.split() == ["POINTS", "TIER", "PLR", "4K+", "CLAN"]
+    assert row.split() == ["15,500", "3/6", "3", "2", "Main"]  # two reached the goal
+
+
+async def test_the_clan_games_summary_counts_each_player_up_to_10000(db, monkeypatch):
+    monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: DURING)
+    await seed(db, "#C", {"#A": 10450, "#B": 4000, "#D": 1500})
+    await db.execute(  # a member who didn't play: PLR counts who took part
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES ('#E', 'Eve', '#C', 'x')"
+    )
+    e = await Summary(NS(db=db, coc=None))._page_clan_games(1, ["#C"], {"#C": "Main"}, None)
+    head, row = e.description.split("```")[1].strip().split("\n")[:2]
+    assert head.split() == ["POINTS", "TIER", "PLR", "4K+", "CLAN"]
+    assert row.split() == ["15,500", "3/6", "3", "2", "Main"]  # two reached the goal
 
 
 # ------------------------------------------------------------------ collector

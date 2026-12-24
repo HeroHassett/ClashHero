@@ -301,7 +301,9 @@ def add_fields(
     return len(fields)
 
 
-NAME_WIDTH = 18  # columns a name may take in a table before it's clipped (phones wrap ~40)
+NAME_WIDTH = 18  # columns a name may take in a table before it's clipped
+CLAN_NAME_WIDTH = 15  # the longest clan name the game allows
+PHONE_WIDTH = 40  # columns a phone shows in a code block before wrapping
 
 
 def rank_table(
@@ -344,6 +346,15 @@ def rank_table(
         lines.append(text)
         size += 1 + len(text)
     return "```\n" + "\n".join(lines) + "\n```"
+
+
+def name_room(
+    rows: Sequence[Sequence[object]], headers: Sequence[str], most: int = NAME_WIDTH, least: int = 10
+) -> int:
+    """How wide the name (last column) of a ``rank_table`` may be so that every line fits a phone:
+    what the other columns leave of ``PHONE_WIDTH``, at most ``most`` and at least ``least``."""
+    others = (max(display_width(str(r[i])) for r in (headers, *rows)) for i in range(len(headers) - 1))
+    return max(least, min(most, PHONE_WIDTH - sum(w + 2 for w in others)))
 
 
 def _text(value: object) -> str | None:
@@ -1345,7 +1356,6 @@ def th_spread_line(town_halls: Iterable[int]) -> str:
 
 
 TH_COLUMNS = 5  # Town Hall levels with a column of their own in the /cwl members table
-PHONE_WIDTH = 40  # columns a phone shows in a code block before wrapping
 
 
 def cwl_th_table(clans: Sequence[Any], clan_tag: str) -> str:
@@ -1381,8 +1391,7 @@ def cwl_th_table(clans: Sequence[Any], clan_tag: str) -> str:
             ]
         )
     headers = ["", *map(str, levels), *([f"≤{levels[-1] - 1}"] if lump else []), "CLAN"]
-    numbers = sum(2 + max(len(h), 2) for h in headers[1:-1])  # each column and the gap before it
-    return rank_table(rows, headers, name_width=max(10, min(NAME_WIDTH, PHONE_WIDTH - 1 - numbers - 2)))
+    return rank_table(rows, headers, name_width=name_room(rows, headers))
 
 
 def zone_spot(league: str | None, place: int, clans: int) -> str:

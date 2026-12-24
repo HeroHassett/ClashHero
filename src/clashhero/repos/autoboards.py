@@ -4,6 +4,9 @@ A board is either *fixed* (posted once per slot: daily, weekly, at season end or
 reset) or *live* (one message edited every N minutes). ``last_run`` stores the slot that was last
 posted for fixed boards and the time of the last edit for live ones; :func:`claim_run` updates it
 with a compare-and-swap so a slot is never posted twice.
+
+Clan Games go by calendar months, so a 28-day season ends in the middle of them or days before they
+start: for a Clan Games board "season end" is the end of the Clan Games.
 """
 
 from __future__ import annotations
@@ -13,7 +16,16 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 from clashhero.db.database import Database, Row
-from clashhero.utils.seasons import SEASON_LENGTH, WEEK, game_season, legend_day_bounds
+from clashhero.utils.seasons import (
+    CLAN_GAMES_LENGTH,
+    SEASON_LENGTH,
+    WEEK,
+    Window,
+    game_season,
+    latest_clan_games,
+    legend_day_bounds,
+    next_clan_games,
+)
 
 BOARD_TYPES: dict[str, str] = {
     "donations": "Season donations",
@@ -103,6 +115,7 @@ class Schedule:
     minute: int | None = None
     weekday: int | None = None
     interval_minutes: int | None = None
+    clan_games: bool = False  # the schedule of a Clan Games board
 
     def __post_init__(self) -> None:
         if self.kind not in SCHEDULES:
@@ -119,7 +132,14 @@ class Schedule:
 
     @classmethod
     def from_row(cls, row: Any) -> Schedule:
-        return cls(row["schedule"], row["hour"], row["minute"], row["weekday"], row["interval_min"])
+        return cls(
+            row["schedule"],
+            row["hour"],
+            row["minute"],
+            row["weekday"],
+            row["interval_min"],
+            clan_games=row["board_type"] == "clan_games",
+        )
 
     @property
     def is_live(self) -> bool:
@@ -135,10 +155,15 @@ class Schedule:
         if self.kind == "weekly":
             return f"{WEEKDAYS[self.weekday]}s at {self.hour:02d}:{self.minute:02d} UTC"  # type: ignore[index]
         if self.kind == "season_end":
-            return "At season end"
+            return "When the Clan Games end" if self.clan_games else "At season end"
         if self.kind == "legend_reset":
             return "At the legend-day reset (05:00 UTC)"
         return f"Live, every {self.interval_minutes} min"
+
+
+def _ended_games(now: datetime) -> Window:
+    """The Clan Games that ended last at ``now``."""
+    return latest_clan_games(now - CLAN_GAMES_LENGTH)
 
 
 def previous_slot(s: Schedule, now: datetime, anchor: datetime | None = None) -> datetime:
@@ -152,7 +177,7 @@ def previous_slot(s: Schedule, now: datetime, anchor: datetime | None = None) ->
         slot = datetime.combine(day, time(s.hour, s.minute, tzinfo=UTC))  # type: ignore[arg-type]
         return slot if slot <= now else slot - WEEK
     if s.kind == "season_end":
-        return game_season(now, anchor).start
+        return _ended_games(now).end if s.clan_games else game_season(now, anchor).start
     if s.kind == "legend_reset":
         return legend_day_bounds(now)[0]
     raise ValueError(f"{s.kind} has no fixed slots")
@@ -160,6 +185,8 @@ def previous_slot(s: Schedule, now: datetime, anchor: datetime | None = None) ->
 
 def next_slot(s: Schedule, now: datetime, anchor: datetime | None = None) -> datetime:
     """The earliest scheduled moment strictly after ``now`` (fixed schedules only)."""
+    if s.kind == "season_end" and s.clan_games:
+        return next_clan_games(_ended_games(_utc(now))).end
     return previous_slot(s, now, anchor) + _PERIOD[s.kind]
 
 
@@ -210,8 +237,9 @@ def next_post_time(
 
 def reference_time(s: Schedule, slot: datetime | None, now: datetime) -> datetime:
     """The moment whose season/day a post describes. Season-end and reset posts describe the
-    period that just ended; everything else the current one."""
-    if slot is not None and s.kind in ("season_end", "legend_reset"):
+    period that just ended; everything else the current one (the latest Clan Games stay the ones
+    that just ended until the next start)."""
+    if slot is not None and s.kind in ("season_end", "legend_reset") and not s.clan_games:
         return _utc(slot) - timedelta(seconds=1)
     return _utc(now)
 

@@ -97,15 +97,6 @@ def test_clan_games_lists_all_fifty(icons):
     assert within_limits(e) and listed(e).count("· 1,2") == 50 and "more" not in listed(e)
 
 
-def test_clan_games_cap_is_the_usual_one_unless_given():
-    assert E.games_cap() == 4000 and E.games_cap(None) == 4000 and E.games_cap(5000) == 5000
-    e = E.clan_games_progress_embed("C", [E.GamesProgress("A", "#A", 100, 4000)], cap=5000)
-    assert "4,000/5,000" in e.description and "▲" not in e.description  # not maxed in a 5,000 event
-    # A total past 4,000 (an over-count) doesn't raise the cap shown.
-    over = E.clan_games_progress_embed("C", [E.GamesProgress("A", "#A", 100, 4300)])
-    assert "4,300/4,000 ▲" in over.description
-
-
 def test_no_none_or_question_marks(icons):
     first = E.clan_attribute_embed("Clan", "#C", "capital_league", None, "Gold League I")
     assert first.description == "Capital League: **Gold League I**"  # nothing before: no "was"

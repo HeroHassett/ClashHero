@@ -12,7 +12,6 @@ from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, send_embeds
-from clashhero.cogs._log_embeds import games_cap
 from clashhero.repos import reminders as R
 from clashhero.services.outbox import send_to_channel
 from clashhero.utils.checks import manager
@@ -207,7 +206,7 @@ class Reminders(BaseCog):
             return (
                 f"games:{window.id}:{clan_tag}",
                 window.end,
-                await R.games_pending(self.db, clan_tag, window.id, games_cap()),
+                await R.games_pending(self.db, clan_tag, window.id),
             )
         return None
 

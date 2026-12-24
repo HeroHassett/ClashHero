@@ -14,7 +14,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._info_embeds import rush_report, unit_levels
 from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
-from clashhero.repos.capital import GAMES_PLAYER_CAP
+from clashhero.repos.capital import GAMES_GOAL
 from clashhero.repos.war import WarSummary, attacks_per
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, chunk_lines, clan_link, duration, player_link, role_name, ts
@@ -587,17 +587,6 @@ class GamesProgress:
     town_hall: int | None = None
 
 
-CLAN_GAMES_MAX = GAMES_PLAYER_CAP  # points one player can usually earn; some Clan Games raise it
-
-
-def games_cap(cap: int | None = None) -> int:
-    """The points one player can earn in this Clan Games, the one rule every Clan Games display
-    and reminder uses: ``cap`` when someone gave one (the /clangames or /live option, for an event
-    that raises it), else the usual 4,000. The API doesn't say, and stored points can't tell: a
-    single over-counted total would change it for every clan."""
-    return cap or CLAN_GAMES_MAX
-
-
 def clan_games_progress_embed(
     clan_name: str,
     entries: Sequence[GamesProgress],
@@ -605,18 +594,16 @@ def clan_games_progress_embed(
     clan_tag: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
-    cap: int | None = None,
 ) -> discord.Embed:
     """Who earned Clan Games points, most first: Town Hall icon, points gained, linked name and
-    their total so far (an up arrow once they've maxed). Everyone is listed: names lose their
-    links when that's what it takes to fit. ``cap``: the per-player cap (see ``games_cap``)."""
+    their total so far: ``3,900/4,000`` on the way to the personal goal, then ``10,450`` with an up
+    arrow. Everyone is listed: names lose their links when that's what it takes to fit."""
     icon = EMOJIS.get("ui_clan_games")
-    cap = games_cap(cap)
 
     def lines(linked: bool) -> list[str]:
         out = []
         for p in sorted(entries, key=lambda x: (-x.points, x.name.lower())):
-            total = f"{p.total:,}/{cap:,}" + (f" {_arrow('up')}" if p.total >= cap else "")
+            total = f"{p.total:,}" + (f" {_arrow('up')}" if p.total >= GAMES_GOAL else f"/{GAMES_GOAL:,}")
             name = player_ref(p.name, p.tag) if linked else escape_markdown(p.name)
             out.append(
                 " ".join(x for x in (th_icon(p.town_hall), f"**+{p.points:,}**", name, f"· {total}") if x)

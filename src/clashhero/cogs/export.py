@@ -18,7 +18,7 @@ from clashhero.db.database import Database
 from clashhero.repos import stats
 from clashhero.utils.checks import manager
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
-from clashhero.utils.seasons import Window, clan_games, utcnow
+from clashhero.utils.seasons import Window, latest_clan_games
 
 Export = tuple[str, bytes]
 
@@ -55,13 +55,8 @@ def to_csv(headers: Sequence[str], rows: Iterable[Sequence[Any]]) -> bytes:
 
 def games_window(choice: str | None, now: datetime | None = None) -> Window:
     """The latest Clan Games that have started (``current``), or the ones before (``previous``)."""
-    now = now or utcnow()
-    games = clan_games(now)
-    if games.start > now:  # this month's haven't started: the latest are last month's
-        games = clan_games(games.start - timedelta(days=28))
-    if choice == "previous":
-        games = clan_games(games.start - timedelta(days=28))
-    return games
+    latest = latest_clan_games(now)
+    return latest_clan_games(latest.start - timedelta(seconds=1)) if choice == "previous" else latest
 
 
 async def export_members(db: Database, tags: Sequence[str], window: Window) -> Export:

@@ -11,26 +11,28 @@ from typing import Any
 import discord
 from discord.utils import escape_markdown
 
+from clashhero.cogs._info_embeds import progress_bar
 from clashhero.cogs._log_embeds import (
     arrow,
     clan_author,
-    games_cap,
+    month_label,
     star_icon,
     th_icon,
     war_label,
     war_stars,
 )
 from clashhero.cogs._war_embeds import rank_table
-from clashhero.repos.capital import GAMES_PLAYER_CAP, GAMES_TIERS
+from clashhero.repos.capital import GAMES_GOAL, GAMES_PLAYER_CAP, GAMES_TIERS
 from clashhero.repos.war import attacks_per
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, ts
+from clashhero.utils.seasons import Window, next_clan_games, utcnow
 from clashhero.utils.style import GOLD as STYLE_GOLD
-from clashhero.utils.style import bar
+from clashhero.utils.style import ICONS, SEP
 
-# Clan Games reward tiers (clan total points) and per-player cap.
+# Clan Games reward tiers (clan total points).
 CLAN_GAMES_TIERS = GAMES_TIERS
-CLAN_GAMES_PLAYER_MAX = GAMES_PLAYER_CAP
+MAX_GAMES_CAP = GAMES_TIERS[-1]  # the highest cap somebody can give: one player filling every tier
 
 BLUE = discord.Color.blue()
 GOLD = discord.Color.gold()
@@ -219,13 +221,22 @@ def war_embed(
 # ------------------------------------------------------------------ Clan Games
 
 
+def games_cap(cap: int | None = None) -> int:
+    """How many points of one player count in this Clan Games, the one rule every Clan Games display
+    uses: ``cap`` when someone gave one (the /clangames or /live option, for an event that raises
+    it), else the usual 10,000. The API doesn't say, and stored points can't tell: a single
+    over-counted total would change it for every clan."""
+    return cap or GAMES_PLAYER_CAP
+
+
 def games_total(rows: Sequence[Mapping[str, Any]], cap: int) -> int:
     """The clan's points: each player counts up to the cap."""
     return sum(min(_val(r, "points", 0), cap) for r in rows)
 
 
 def games_summary_lines(total: int) -> list[str]:
-    """The clan's points and reward tier, then a bar towards the next tier."""
+    """The clan's points and reward tier, then a bar towards the next tier (full only once the tier
+    is reached)."""
     reached = sum(1 for t in CLAN_GAMES_TIERS if total >= t)
     tiers = len(CLAN_GAMES_TIERS)
     head = icon_text(EMOJIS.get("ui_clan_games"), f"**{total:,}** clan points · tier **{reached}**/{tiers}")
@@ -233,27 +244,55 @@ def games_summary_lines(total: int) -> list[str]:
         return [head, f"{arrow('up')} All {tiers} reward tiers unlocked"]
     floor = CLAN_GAMES_TIERS[reached - 1] if reached else 0
     nxt = CLAN_GAMES_TIERS[reached]
-    return [head, f"{bar((total - floor) / (nxt - floor))} **{nxt - total:,}** to tier {reached + 1}"]
+    return [head, f"{progress_bar(total - floor, nxt - floor)} **{nxt - total:,}** to tier {reached + 1}"]
 
 
-def games_window_line(starts: datetime | None, ends: datetime, now: datetime | None = None) -> str:
-    """When the Clan Games start or end, with the stopwatch icon."""
-    now = now or datetime.now(UTC)
-    if starts is not None and now < starts:
-        text = f"Starts {ts(starts)}"
+def games_window_line(games: Window, now: datetime | None = None) -> str:
+    """When the Clan Games start or end, with the stopwatch icon; once they're over, also when the
+    next ones start."""
+    now = now or utcnow()
+    if now < games.start:
+        text = f"Starts {ts(games.start)}"
+    elif now < games.end:
+        text = f"Ends {ts(games.end)}"
     else:
-        text = f"Ends {ts(ends)}" if now < ends else f"Ended {ts(ends)}"
+        text = f"Ended {ts(games.end)}{SEP}next Clan Games start {ts(next_clan_games(games).start)}"
     return icon_text(EMOJIS.get("ui_stopwatch"), text)
 
 
-def games_table(rows: Sequence[Mapping[str, Any]], limit: int, cap: int = CLAN_GAMES_PLAYER_MAX) -> str:
-    """Leaderboard by points, the player's name last (✅ after it once they've hit the cap), cut
-    to fit ``limit``."""
+def games_dates_lines(games: Window, now: datetime | None = None) -> list[str]:
+    """As :func:`games_window_line`, in dates, for tables that are read long after they're posted:
+    when the Clan Games run, and once they're over a second line with the next start."""
+    lines = [f"{ICONS['time']} {ts(games.start, 'D')} → {ts(games.end, 'D')}"]
+    if (now or utcnow()) >= games.end:
+        lines.append(f"{ICONS['games']} Next Clan Games start {ts(next_clan_games(games).start, 'D')}")
+    return lines
+
+
+def games_since_line(games: Window, since: datetime | None) -> str:
+    """Small print for a clan that was only added (``since``) after the Clan Games began: what was
+    scored before isn't in its total. "" for every other clan."""
+    if since is None or since <= games.start:
+        return ""
+    if since < games.end:
+        return f"-# Counted since {ts(since, 'f')}, when ClashHero started tracking this clan."
+    return f"-# ClashHero started tracking this clan on {ts(since, 'D')}, after these games."
+
+
+def no_games_points(games: Window) -> str:
+    """What Clan Games that are over show when no points were recorded for the clan, instead of a tier
+    and a bar at 0 (the bot may not have been there yet)."""
+    return f"ClashHero has no points recorded for {month_label(games.id)}."
+
+
+def games_table(rows: Sequence[Mapping[str, Any]], limit: int) -> str:
+    """Leaderboard by points, the player's name last (✅ after it once they've reached the personal
+    goal), cut to fit ``limit``."""
     data = [
         (
             i,
             f"{r['points']:,}",
-            cell_text(r["name"] or r["player_tag"], 16) + (" ✅" if r["points"] >= cap else ""),
+            cell_text(r["name"] or r["player_tag"], 16) + (" ✅" if r["points"] >= GAMES_GOAL else ""),
         )
         for i, r in enumerate(rows, 1)
     ]
@@ -267,22 +306,28 @@ def games_table(rows: Sequence[Mapping[str, Any]], limit: int, cap: int = CLAN_G
 def clan_games_embed(
     clan_name: str,
     rows: Sequence[Mapping[str, Any]],
-    window_end: datetime,
+    games: Window,
     *,
-    window_start: datetime | None = None,
     clan_tag: str | None = None,
     badge_url: str | None = None,
     cap: int | None = None,
+    since: datetime | None = None,
 ) -> discord.Embed:
-    cap = games_cap(cap)
-    head = [*games_summary_lines(games_total(rows, cap)), games_window_line(window_start, window_end)]
-    if cap != CLAN_GAMES_PLAYER_MAX:  # an event with a raised cap
-        head[0] += f" · cap **{cap:,}** per player"
-    text = "\n".join(head)
-    top = sorted(rows, key=lambda r: (-r["points"], r["name"] or r["player_tag"]))
+    """The live Clan Games board; ``since``: since when the clan's points are counted."""
+    when = [games_window_line(games), games_since_line(games, since)]
+    if rows or utcnow() < games.end:
+        cap = games_cap(cap)
+        head = games_summary_lines(games_total(rows, cap))
+        if cap != GAMES_PLAYER_CAP:  # an event with a raised cap
+            head[0] += f" · cap **{cap:,}** per player"
+        text = "\n".join(filter(None, [*head, *when]))
+        top = sorted(rows, key=lambda r: (-r["points"], r["name"] or r["player_tag"]))
+        text += f"\n\n{games_table(top, 4000 - len(text))}"
+    else:
+        text = "\n".join(filter(None, [no_games_points(games), *when]))
     e = discord.Embed(
-        title=icon_text(EMOJIS.get("ui_clan_games"), "Clan Games"),
-        description=f"{text}\n\n{games_table(top, 4000 - len(text), cap)}",
+        title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games {month_label(games.id)}"),
+        description=text,
         color=GOLD,
     )
     clan_author(e, clan_name, clan_tag, badge_url)

@@ -411,7 +411,6 @@ class Logs(BaseCog):
             clan_tag=clan_tag,
             badge_url=await self._badge(clan_tag),
             at=datetime.now(UTC),
-            cap=E.games_cap(),
         )
         await send_clan_log(self.bot, clan_tag, "clan_games", embed)
 

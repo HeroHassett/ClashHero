@@ -1,0 +1,338 @@
+"""Which month's Clan Games every page shows, and how /clangames reads its month option."""
+
+from datetime import UTC, datetime
+from types import SimpleNamespace as NS
+
+import pytest
+from test_capital import interaction
+
+from clashhero.cogs import _live_embeds as L
+from clashhero.cogs import clangames
+from clashhero.cogs.autoboards import Autoboards
+from clashhero.cogs.clangames import ClanGames
+from clashhero.cogs.live import Live, board_options
+from clashhero.cogs.summary import Summary
+from clashhero.utils.fmt import ts
+from clashhero.utils.resolve import ResolveError
+from clashhero.utils.seasons import clan_games_by_id
+from clashhero.utils.style import ICONS
+
+ALICE, BOB, CAROL = "#2PP", "#2QQ", "#2LL"
+
+
+def at(month: int, day: int, hour: int = 12, minute: int = 0, year: int = 2026) -> datetime:
+    return datetime(year, month, day, hour, minute, tzinfo=UTC)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The time every Clan Games page reads (``clock.now``)."""
+    hand = NS(now=at(12, 24))
+    for module in ("utils.seasons", "cogs.clangames", "cogs._live_embeds"):
+        monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: hand.now)
+    return hand
+
+
+@pytest.fixture
+async def clan(db) -> str:
+    """The server's only clan, with three members: Alice played in November and December, Bob only in
+    December."""
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2CC', 'Main', 'x')")
+    await db.add_guild_clan(1, "#2CC")
+    await added(db, at(11, 1))
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, town_hall, clan_tag, updated_at) "
+        "VALUES (?, ?, 16, '#2CC', 'x')",
+        [(ALICE, "Alice"), (BOB, "Bob"), (CAROL, "Carol")],
+    )
+    await add_points(db, "2026-11", {ALICE: 2500})
+    await add_points(db, "2026-12", {ALICE: 4000, BOB: 1200})
+    return "#2CC"
+
+
+async def added(db, when: datetime) -> None:
+    """Pretend that the server added its clan at ``when``."""
+    await db.execute("UPDATE guild_clans SET added_at = ?", (f"{when:%Y-%m-%d %H:%M:%S}",))
+
+
+async def joined(db, when: datetime) -> None:
+    """Pretend that the bot saw Alice join the clan at ``when``."""
+    await db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        "VALUES ('#2CC', ?, 'join', ?)",
+        (ALICE, when.isoformat()),
+    )
+
+
+async def add_points(db, month: str, points: dict[str, int], clan: str = "#2CC") -> None:
+    await db.executemany(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES (?, ?, ?, ?, 'x')",
+        [(month, tag, clan, pts) for tag, pts in points.items()],
+    )
+
+
+async def run_clangames(db, month: str | None = None, *, show_missing: bool = False):
+    """The embed /clangames answers with."""
+    inter, bot = interaction(db, guild_id=1)
+    await ClanGames.clangames.callback(ClanGames(bot), inter, None, month, None, show_missing)
+    return inter.response.sent[0]["embed"]
+
+
+async def live_message(db, options: dict | None = None):
+    return await Live(NS(db=db))._render("clan_games", "#2CC", options, 1)
+
+
+async def summary_page(db, page: str, season: str | None = None):
+    pages = Summary(NS(db=db, coc=None))
+    return await getattr(pages, f"_page_{page}")(1, ["#2CC"], {"#2CC": "Main"}, season)
+
+
+async def board(db, now: datetime):
+    """A daily Clan Games board as it's posted at ``now``."""
+    row = {"id": 1, "guild_id": 1, "board_type": "clan_games", "clans": "", "schedule": "daily"}
+    row |= {"hour": 9, "minute": 0, "weekday": None, "interval_min": None}
+    return await Autoboards(NS(db=db)).build_embed(row, now, now)
+
+
+# ------------------------------------------------------------------ the latest Clan Games
+
+NEW_YEAR = [
+    (at(12, 31, 23, 50), "December 2026"),
+    (at(1, 1, 0, 10, year=2027), "December 2026"),
+    (at(1, 22, 7, 59, year=2027), "December 2026"),
+    (at(1, 22, 8, year=2027), "January 2027"),
+]
+
+
+@pytest.mark.parametrize(("now", "month"), NEW_YEAR)
+async def test_clangames_keeps_a_result_until_the_next_games_start(db, clan, clock, now, month):
+    clock.now = now
+    e = await run_clangames(db)
+    assert e.title.endswith(f"Clan Games {month}")
+    assert ("**5,200** clan points" in e.description) == (month == "December 2026")
+
+
+@pytest.mark.parametrize(("now", "month"), NEW_YEAR)
+async def test_the_live_message_keeps_a_result_and_names_the_month(db, clan, clock, now, month):
+    clock.now = now
+    e = await live_message(db)
+    assert e.title.endswith(f"Clan Games {month}")
+    assert ("**5,200** clan points" in e.description) == (month == "December 2026")
+
+
+async def test_a_cap_given_between_two_clan_games_is_for_the_next_ones(db, clan, clock):
+    clock.now = at(1, 5, year=2027)
+    options = board_options(12000)
+    december = await live_message(db, options)
+    assert december.title.endswith("December 2026") and "cap" not in december.description
+    clock.now = at(1, 22, 8, year=2027)
+    assert "cap **12,000** per player" in (await live_message(db, options)).description
+
+
+@pytest.mark.parametrize(("now", "month"), NEW_YEAR)
+async def test_a_board_keeps_a_result_and_names_the_month(db, clan, clock, now, month):
+    clock.now = now
+    e = await board(db, now)
+    assert e.title.endswith(f"Clan Games {month}")
+    assert ("5,200" in e.description) == (month == "December 2026")
+
+
+@pytest.mark.parametrize(("now", "month"), NEW_YEAR)
+async def test_the_summary_keeps_a_result_until_the_next_games_start(db, clan, clock, now, month):
+    clock.now = now
+    e = await summary_page(db, "clan_games")
+    assert e.title.endswith("Clan Games · Dec 2026" if month == "December 2026" else "Clan Games · Jan 2027")
+    assert ("5,200" in e.description) == (month == "December 2026")
+
+
+def test_the_line_between_two_clan_games_says_when_the_next_ones_start():
+    games = clan_games_by_id("2026-12")
+    line = L.games_window_line(games, at(1, 1, year=2027))
+    assert line == f"Ended {ts(games.end)} · next Clan Games start {ts(at(1, 22, 8, year=2027))}"
+    assert L.games_window_line(games, at(12, 24)) == f"Ends {ts(games.end)}"
+    assert L.games_window_line(games, at(12, 21)) == f"Starts {ts(games.start)}"
+
+
+async def test_an_older_months_page_has_no_such_line(db, clan, clock):
+    assert "Ended" not in (await run_clangames(db, "November 2026")).description
+
+
+async def test_tables_that_stay_up_say_when_the_next_games_start_once_theirs_are_over(db, clan, clock):
+    dates = f"{ts(at(12, 22, 8), 'D')} → {ts(at(12, 28, 8), 'D')}"
+    next_start = ts(at(1, 22, 8, year=2027), "D")
+    following = f"{ICONS['games']} Next Clan Games start {next_start}"  # a line of its own
+    for clock.now, shown in ((at(12, 24), False), (at(12, 29), True)):
+        for e in (await board(db, clock.now), await summary_page(db, "clan_games")):
+            assert dates in e.description and (following in e.description.split("\n")) == shown
+
+
+# ------------------------------------------------------------------ /summary best
+
+
+@pytest.mark.parametrize(
+    ("now", "season", "month"),
+    [
+        (at(12, 24), "previous", "Nov"),
+        (at(12, 24), None, "Dec"),
+        (at(12, 10), None, "Nov"),
+        (at(12, 29), "previous", "Dec"),
+        (at(12, 29), None, "Dec"),
+        (at(1, 2, year=2027), "previous", "Dec"),
+        (at(1, 2, year=2027), None, "Dec"),
+    ],
+)
+async def test_the_best_of_a_season_are_from_its_latest_clan_games(db, clan, clock, now, season, month):
+    clock.now = now
+    field = (await summary_page(db, "best", season)).fields[-1]
+    assert field.name.endswith(f"Clan Games ({month})")
+    assert field.value.split("\n")[0].split() == ["`", "2,500`" if month == "Nov" else "4,000`", "Alice"]
+
+
+# ------------------------------------------------------------------ the month option
+
+
+@pytest.mark.parametrize("typed", ["2026-12", "December 2026", "dec 2026", "2026-12-22"])
+async def test_a_month_can_be_typed_by_name_or_number(db, clan, clock, typed):
+    clock.now = at(1, 2, year=2027)
+    e = await run_clangames(db, typed)
+    assert e.title.endswith("Clan Games December 2026") and "**5,200** clan points" in e.description
+
+
+@pytest.mark.parametrize("typed", ["2026-13", "2026-00", "nope", "December"])
+async def test_something_that_isnt_a_month_is_refused_with_an_example(db, clan, clock, typed):
+    with pytest.raises(ResolveError, match=r"^Pick a month like `December 2026`\.$"):
+        await run_clangames(db, typed)
+
+
+@pytest.mark.parametrize("typed", ["2027-02", "2027-05", "May 2030"])
+async def test_months_further_ahead_than_the_next_clan_games_are_refused(db, clan, clock, typed):
+    with pytest.raises(ResolveError, match="haven't been played yet"):
+        await run_clangames(db, typed)
+
+
+@pytest.mark.parametrize("now", [at(12, 24), at(1, 2, year=2027), at(1, 22, 7, year=2027)])
+async def test_the_next_clan_games_can_be_opened(db, clan, clock, now):
+    clock.now = now
+    e = await run_clangames(db, "January 2027")
+    assert e.title.endswith("Clan Games January 2027") and "Starts <t:" in e.description
+    assert e.footer.text == "Clan Games haven't started yet."
+
+
+async def test_the_months_with_points_are_suggested_by_name(db, clan, clock):
+    inter, _ = interaction(db, guild_id=1)
+    inter.namespace = NS(clan=None)
+    choices = await clangames.month_autocomplete(inter, "")
+    assert [(c.name, c.value) for c in choices] == [
+        ("December 2026", "2026-12"),
+        ("November 2026", "2026-11"),
+    ]
+    assert [c.value for c in await clangames.month_autocomplete(inter, "nov")] == ["2026-11"]
+    assert [c.value for c in await clangames.month_autocomplete(inter, "2026-12")] == ["2026-12"]
+
+
+async def test_the_suggested_months_are_the_picked_clans(db, clan, clock):
+    await db.add_guild_clan(1, "#2VV")
+    await add_points(db, "2026-10", {"#2UU": 900}, clan="#2VV")
+    inter, _ = interaction(db, guild_id=1)
+    inter.namespace = NS(clan="#2VV")
+    assert [c.value for c in await clangames.month_autocomplete(inter, "")] == ["2026-10"]
+    inter.namespace = NS(clan=None)  # none picked: every clan of the server
+    assert [c.value for c in await clangames.month_autocomplete(inter, "")] == [
+        "2026-12",
+        "2026-11",
+        "2026-10",
+    ]
+
+
+async def test_the_command_offers_the_months():
+    month = next(p for p in ClanGames.clangames.parameters if p.name == "month")
+    assert month.autocomplete
+
+
+async def test_missing_members_of_finished_games_are_todays_members(db, clan, clock):
+    [field] = (await run_clangames(db, "2026-11", show_missing=True)).fields
+    assert field.name == "▼ No points recorded (2 of today's members)" and field.value == "Bob, Carol"
+
+
+async def test_missing_members_while_the_games_run_can_still_score(db, clan, clock):
+    [field] = (await run_clangames(db, "2026-12", show_missing=True)).fields
+    assert field.name == "▼ No points yet (1)" and field.value == "Carol"
+
+
+# ------------------------------------------------------------------ Clan Games without points
+
+
+async def test_a_month_from_before_the_clan_was_added_shows_no_tier_or_bar(db, clan, clock):
+    e = await run_clangames(db, "January 2025", show_missing=True)
+    assert e.title.endswith("Clan Games January 2025")
+    assert e.description.split("\n") == [
+        "ClashHero has no points recorded for January 2025.",
+        f"-# ClashHero started tracking this clan on {ts(at(11, 1), 'D')}, after these games.",
+    ]
+    assert not e.fields  # it would list everybody
+
+
+async def test_the_latest_games_say_when_nobodys_points_were_recorded(db, clan, clock):
+    await db.execute("DELETE FROM clan_games_points")
+    clock.now = at(12, 29)
+    for e in (await run_clangames(db), await live_message(db)):
+        assert e.description.split("\n") == [
+            "ClashHero has no points recorded for December 2026.",
+            L.games_window_line(clan_games_by_id("2026-12"), clock.now),
+        ]
+
+
+async def test_games_that_can_still_bring_points_say_yet(db, clan, clock):
+    clock.now = at(1, 22, 7, year=2027)
+    coming = await run_clangames(db, "January 2027")
+    clock.now = at(1, 22, 8, 10, year=2027)
+    for e in (coming, await run_clangames(db), await live_message(db)):
+        assert "**0** clan points" in e.description
+        assert e.description.endswith("No points recorded yet.")
+
+
+# ------------------------------------------------------------------ a clan added after the games began
+
+
+async def test_a_clan_added_during_the_games_says_since_when_it_counts(db, clan, clock):
+    late = at(12, 22, 17)
+    await added(db, late)
+    line = f"-# Counted since {ts(late, 'f')}, when ClashHero started tracking this clan."
+    for clock.now in (at(12, 24), at(12, 29)):
+        for e in (await run_clangames(db), await live_message(db)):
+            assert line in e.description.split("\n")
+
+
+async def test_a_clan_added_before_the_games_says_nothing(db, clan, clock):
+    await added(db, at(12, 22, 8))
+    for e in (await run_clangames(db), await live_message(db)):
+        assert "tracking" not in e.description
+
+
+async def test_games_from_before_a_clan_was_added_say_so(db, clan, clock):
+    late = at(1, 5, year=2027)
+    await added(db, late)
+    clock.now = at(1, 6, year=2027)
+    line = f"-# ClashHero started tracking this clan on {ts(late, 'D')}, after these games."
+    for e in (await run_clangames(db), await live_message(db), await run_clangames(db, "November 2026")):
+        assert line in e.description.split("\n")
+    assert "tracking" not in (await run_clangames(db, "January 2027")).description
+
+
+async def test_a_clan_that_was_removed_and_added_again_was_counted_before(db, clan, clock):
+    await joined(db, at(12, 3))
+    await db.remove_guild_clan(1, clan)
+    await db.add_guild_clan(1, clan)
+    await added(db, at(12, 24, 5))
+    for e in (await run_clangames(db), await live_message(db)):
+        assert "tracking" not in e.description  # the points from before December 24 are in its total
+
+
+async def test_a_clan_that_was_away_when_the_games_began_isnt_counted_from_the_start(db, clan, clock):
+    await joined(db, at(11, 3))
+    back = at(12, 23)
+    await added(db, back)
+    line = f"-# Counted since {ts(back, 'f')}, when ClashHero started tracking this clan."
+    for e in (await run_clangames(db), await live_message(db)):
+        assert line in e.description.split("\n")

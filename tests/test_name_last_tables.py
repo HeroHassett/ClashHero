@@ -5,7 +5,7 @@ also made safe for the code block (no backtick to close it, no direction control
 fullwidth letters folded) and the tables stay within Discord's limits with full clans."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import discord
@@ -18,7 +18,7 @@ from clashhero.cogs.capital import history_text, raid_weekend_text
 from clashhero.cogs.todo import inactive_table
 from clashhero.repos.war import AttackSummary, CWLMemberStats, Standing
 from clashhero.utils.fmt import cell_text, display_width
-from clashhero.utils.seasons import game_season, season_label
+from clashhero.utils.seasons import clan_games_by_id, game_season, latest_clan_games, season_label
 
 RTL = "‮"
 FANCY = [
@@ -166,8 +166,7 @@ def test_capital_raid_fits_fifty_raiders():
 
 def test_clan_games_and_last_seen_names_last():
     rows = [{"player_tag": f"#P{i}", "name": n, "points": 4000 - 100 * i} for i, n in enumerate(FANCY)]
-    end = datetime.now(UTC) + timedelta(days=1)
-    games = L.clan_games_embed("Clan", rows, end)
+    games = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"))
     assert assert_names_last(games.description, "PLAYER") == len(FANCY)
     assert "Xc✨Hassan ✅" in games.description  # the cap mark after the name, nothing after it
     seen = [{"name": n, "last_seen": None, "day": 1, "week": 2} for n in FANCY]
@@ -232,6 +231,64 @@ async def test_boards_fit_with_many_clans(db):
     assert len(label) <= boards.FOOTER_CLANS and label.endswith("more")
 
 
+async def _seed_big_clans(db) -> tuple[list[str], dict[str, str]]:
+    """Two clans with 15-letter names, seven-digit raid loot and 120,000 Clan Games points."""
+    now = datetime.now(UTC)
+    tags, _ = await _seed_family(db, 2, 12, game_season(now).id)
+    await db.execute("UPDATE clans SET name = 'Fifteen Letters'")
+    await db.executemany(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "SELECT ?, player_tag, clan_tag, 10000, 'x' FROM players WHERE clan_tag = ?",
+        [(latest_clan_games(now).id, tag) for tag in tags],
+    )
+    await db.executemany(
+        "INSERT INTO raid_seasons (clan_tag, start_time, end_time, state, total_loot, attack_count, "
+        "districts_destroyed) VALUES (?, 's', 'e', 'ended', 1234567, 300, 96)",
+        [(tag,) for tag in tags],
+    )
+    return tags, dict.fromkeys(tags, "Fifteen Letters")
+
+
+def _widest_line(text: str) -> int:
+    return max(display_width(line) for block in code_blocks(text) for line in block)
+
+
+async def test_clan_tables_fit_a_phone(db):
+    from clashhero.cogs.summary import Summary
+
+    tags, names = await _seed_big_clans(db)
+    names[tags[1]] = "江" * 8  # drawn two columns wide each
+    pages = Summary(NS(db=db, coc=None))
+    raids = (await pages._page_capital(1, tags, names, None)).description
+    games = (await pages._page_clan_games(1, tags, names, None)).description
+    board = await boards.render_body(db, "clan_games", tags, names, datetime.now(UTC))
+    assert "1,234,567" in raids and "120,000" in games and "120,000" in board
+    assert _widest_line(games) == _widest_line(board) == W.PHONE_WIDTH
+    # As long as the game allows: a clan's name is never cut, even where that takes a wider line.
+    assert all("Fifteen Letters" in text for text in (raids, games, board))
+    assert _widest_line(raids) == W.PHONE_WIDTH + 2
+
+
+async def test_clan_tables_have_short_headings(db):
+    from clashhero.cogs.summary import Summary
+
+    tags, names = await _seed_big_clans(db)
+    pages = Summary(NS(db=db, coc=None))
+    raids = (await pages._page_capital(1, tags, names, None)).description
+    games = (await pages._page_clan_games(1, tags, names, None)).description
+    # Not MEM: these count the players who took part, not the clan's members.
+    assert code_blocks(raids)[0][0].split() == ["LOOT", "ATK", "PLR", "DIST", "CLAN"]
+    assert code_blocks(games)[0][0].split() == ["POINTS", "TIER", "PLR", "4K+", "CLAN"]
+
+
+def test_player_tables_never_cut_a_players_name():
+    from clashhero.cogs import summary
+
+    row = (20, "100%", "12/14", "2.50", 10, "Fifteen Letters")  # as long as the game allows
+    for cog in (boards, summary):
+        assert "Fifteen Letters" in cog.player_table([row], ["#", "HIT%", "3★", "AVG★", "MISS"])
+
+
 class _Reply:
     def __init__(self):
         self.sent = []
@@ -253,11 +310,10 @@ class _Reply:
 
 async def test_summaries_put_the_clan_last_and_fit(db):
     from clashhero.cogs.summary import Summary
-    from clashhero.utils.seasons import clan_games
 
     now = datetime.now(UTC)
     tags, names = await _seed_family(db, 60, 2, game_season(now).id)
-    games_id = clan_games(now).id
+    games_id = latest_clan_games(now).id
     await db.executemany(
         "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
         "VALUES (?, ?, ?, ?, 'x')",
@@ -274,7 +330,7 @@ async def test_summaries_put_the_clan_last_and_fit(db):
     assert reply.sent[0]["embed"].footer.text == f"Season {season_label(game_season(now))}"
     games = reply.sent[-1]["embed"]
     assert re.search(r"Clan Games · [A-Z][a-z]{2} 20\d\d$", games.title)  # "Nov 2026", not 2026-11
-    assert "cap **4,000** per player" in games.description  # a stored 5,000 doesn't raise it
+    assert "up to **10,000** count per player" in games.description
     for msg in reply.sent:
         e = msg["embed"]
         assert len(e.description) <= 4096 and len(e) <= 6000

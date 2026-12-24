@@ -615,7 +615,7 @@ def test_reminder_list_blocks_quote_one_clipped_line():
     assert quote.startswith("> a b") and quote.endswith("…") and len(quote) <= 84
 
 
-async def test_games_reminders_use_this_events_cap(db):
+async def test_games_reminders_list_who_is_below_the_goal(db):
     for tag, points in (("#A", 4000), ("#B", 4600), ("#C", 100)):
         await db.execute(
             "INSERT INTO players (player_tag, name, clan_tag, town_hall, updated_at) "

@@ -2,10 +2,13 @@ from datetime import UTC, datetime
 
 from clashhero.utils.seasons import (
     clan_games,
+    clan_games_by_id,
     cwl_season_id,
     game_season,
+    latest_clan_games,
     legend_day_bounds,
     legend_day_id,
+    next_clan_games,
     previous_game_season,
     raid_weekend,
     ranked_week,
@@ -61,6 +64,18 @@ def test_clan_games():
     w = clan_games(dt(2026, 11, 7))
     assert w.start == dt(2026, 11, 22, 8)
     assert w.end == dt(2026, 11, 28, 8)
+
+
+def test_the_latest_clan_games_are_last_months_until_the_next_start():
+    assert latest_clan_games(dt(2026, 12, 31, 23, 50)).id == "2026-12"
+    assert latest_clan_games(dt(2027, 1, 1, 0, 10)).id == "2026-12"
+    assert latest_clan_games(dt(2027, 1, 22, 7, 59)).id == "2026-12"
+    assert latest_clan_games(dt(2027, 1, 22, 8)).id == "2027-01"
+
+
+def test_next_clan_games_are_the_month_after_in_every_month():
+    months = [f"2027-{m:02d}" for m in range(1, 13)]
+    assert [next_clan_games(clan_games_by_id(m)).id for m in months] == [*months[1:], "2028-01"]
 
 
 def test_season_matches_api_season_ids():
