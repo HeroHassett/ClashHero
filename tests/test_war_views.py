@@ -36,6 +36,7 @@ from clashhero.cogs._war_embeds import (
     set_clan,
     split_block,
     standings_description,
+    standings_table,
     stats_footer,
     war_log_embed,
     war_log_field,
@@ -68,7 +69,8 @@ def cwl_row(rnd, stars=None, dest=0.0, pos=None, th=None, *, state="warEnded", s
         "town_hall": kw.get("town_hall", 18),
         "map_position": kw.get("map_position", 15),
         "attack": attack,
-        "defense": kw.get("defense"),
+        "defenses": kw.get("defenses", 0),
+        "stars_allowed": kw.get("stars_allowed", 0),
         "all_seen": kw.get("all_seen", True),
     }
 
@@ -134,9 +136,9 @@ def test_cwl_season_block_layout():
     rows = [  # newest first, as the query returns them
         cwl_row(5, state="inWar"),
         cwl_row(4),
-        cwl_row(3, 3, 100.0, 12, 17, defense={"stars": 2, "destruction": 80.0}),
+        cwl_row(3, 3, 100.0, 12, 17, defenses=2, stars_allowed=2),
         cwl_row(2, 2, 78.0, 21, 16, map_position=14),
-        cwl_row(1, 1, 55.0, 9, 18, defense={"stars": 3, "destruction": 100.0}),
+        cwl_row(1, 1, 55.0, 9, 18, defenses=1, stars_allowed=3),
     ]
     assert cwl_season_block(rows) == "\n".join(
         [
@@ -148,7 +150,7 @@ def test_cwl_season_block_layout():
             "`R4` ▼ missed",
             "`R5` not attacked yet",
             "⚔️ **3**/4 attacks · ★ **6** stars · **233%** destruction",
-            "🛡️ **2** defenses · ★ **5** stars allowed",
+            "🛡️ **3** defenses · ★ **5** stars allowed",
         ]
     )
 
@@ -228,7 +230,7 @@ def test_cwl_history_embed_with_icons_stays_under_limits(monkeypatch):
     )
     monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1234567890123456789>" for n in (*names, "th18")})
     rows = [
-        cwl_row(r, 3, 100.0, 50, 18, season=f"{2020 + i // 12}-{i % 12 + 1:02d}", defense={"stars": 3})
+        cwl_row(r, 3, 100.0, 50, 18, season=f"{2020 + i // 12}-{i % 12 + 1:02d}", defenses=1)
         for i in range(40)
         for r in range(1, 8)
     ]
@@ -376,6 +378,11 @@ def test_cwl_summaries():
     assert cwl_attacks_summary(rows) == "⚔️ **12**/14 attacks used · ▼ **2** missed"
     assert cwl_attacks_summary(rows[:1]) == "⚔️ **7**/7 attacks used"
     assert cwl_stars_summary(rows) == "★ **31** stars · ★★★ **7** triples · **1,156%** destruction"
+
+
+def test_standings_table_groups_the_thousands():
+    rows = [Standing("#C", "Us", stars=212, destruction=8857.6, wins=7)]
+    assert code_lines(standings_table(rows))[1] == "1  282  8,858%  7-0-0  Us"
 
 
 def test_standings_description_names_our_place(monkeypatch):

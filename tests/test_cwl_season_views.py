@@ -266,10 +266,17 @@ def test_triples_page_ranks_by_triples_then_rate():
 
 def test_destruction_page_ranks_by_average():
     description, _ = cwl_stat_page(ROWS, "destruction")
-    assert description.startswith("⚔️ **6** attacks · **589%** destruction · **98%** on average\n")
+    assert description.startswith("⚔️ **6** attacks · **589%** destruction · **98.2%** on average\n")
     assert table(description)[0].split() == ["#", "AVG", "DEST", "HIT", "TH", "NAME"]
-    assert [r.split()[1] for r in table(description)[1:]] == ["100%", "99%", "97%", "—"]
+    assert [r.split()[1] for r in table(description)[1:]] == ["100.0%", "99.0%", "96.7%", "—"]
     assert names(description) == ["Bea", "Cy", "Ann", "Di"]
+
+
+def test_destruction_page_doesnt_round_an_average_up_to_100():
+    almost = M("#2A", "Ann", 17, rounds=7, attacks=7, stars=20, destruction=699.0, triples=6)
+    description, _ = cwl_stat_page([almost], "destruction")
+    assert "**99.9%** on average" in description
+    assert table(description)[1].split()[1] == "99.9%"
 
 
 def test_defense_page_ranks_fewest_stars_against_first():

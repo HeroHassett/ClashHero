@@ -6,6 +6,7 @@ import discord
 import pytest
 
 from clashhero.cogs._war_embeds import (
+    cwl_season_block,
     history_embed,
     lineup_embed,
     period_bounds,
@@ -247,10 +248,24 @@ async def test_cwl_member_stats_and_history(db):
     assert (a.rounds, a.attacks, a.missed, a.stars, a.triples, a.stars_allowed) == (2, 1, 1, 3, 1, 2)
     hist = await wr.player_cwl_history(db, ["#A"], "2026-11")
     assert [h["cwl_round"] for h in hist] == [2, 1]
-    assert hist[1]["attack"]["stars"] == 3 and hist[1]["defense"]["stars"] == 2
-    assert hist[0]["attack"] is None
+    assert hist[1]["attack"]["stars"] == 3
+    assert (hist[1]["defenses"], hist[1]["stars_allowed"]) == (1, 2)
+    assert hist[0]["attack"] is None and (hist[0]["defenses"], hist[0]["stars_allowed"]) == (0, 0)
     assert hist[1]["attack"]["target_pos"] == 1  # from war_members when defender_pos is missing
     assert hist[0]["clan_name"] is None  # clan not stored yet
+
+
+async def test_cwl_history_counts_every_attack_on_a_base_like_the_defense_page(db):
+    w = await add_war(db, war_type="cwl", season="2026-11", rnd=1, per=1)
+    await add_member(db, w, "#A", "Alice", 16, 1)
+    for order, (attacker, stars) in enumerate((("#E", 2), ("#F", 3)), 1):
+        await add_member(db, w, attacker, attacker, 16, order, opp=True)
+        await add_attack(db, w, order, attacker, "#A", stars, 80.0, 16, 16, opp=True)
+    [page] = await wr.cwl_member_stats(db, "#C", "2026-11")
+    [row] = await wr.player_cwl_history(db, ["#A"])
+    assert (page.defenses, page.stars_allowed) == (2, 5)
+    assert (row["defenses"], row["stars_allowed"]) == (2, 5)
+    assert "**2** defenses" in cwl_season_block([row]) and "**5** stars allowed" in cwl_season_block([row])
 
 
 async def test_cwl_history_clan_name_and_stored_position(db):
