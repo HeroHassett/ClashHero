@@ -99,3 +99,16 @@ def test_the_first_steps_are_the_same_as_in_help():
     steps = HOME.split('<div class="steps">')[1].split("</section>")[0]
     named = [name for name in re.findall(r"<code>/([a-z ]+)</code>", steps) if name in dict(GET_STARTED)]
     assert named == [name for name, _ in GET_STARTED]
+
+
+def test_the_pages_are_spelled_the_american_way():
+    """Like the game and the commands: "defense", "color"."""
+    for page in GUIDES:
+        british = re.findall(r"\w*(?:behaviour|organis|recognis)\w*", page.read_text())
+        assert not british, (page.name, british)
+
+
+def test_signup_is_written_as_in_the_command():
+    """/roster signup, so no "sign-up" on the pages or in the bot."""
+    for file in (*GUIDES, *(ROOT / "src").rglob("*.py")):
+        assert "sign-up" not in file.read_text().lower(), file.name

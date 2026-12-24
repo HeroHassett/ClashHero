@@ -25,7 +25,7 @@ uv run ruff check . && uv run ruff format .
 uv run python -m clashhero.commands_doc   # if you added or changed commands: regenerates docs/commands.md
 ```
 
-## How the code is organised
+## How the code is organized
 
 ```
 src/clashhero/
@@ -61,7 +61,7 @@ and Clan Games windows.
 
 - Python 3.11+, formatted and linted with ruff (line length 110).
 - Keep logic that doesn't need Discord or the API in pure functions so it can be tested without
-  either, and add tests for new behaviour.
+  either, and add tests for new behavior.
 - Embed builders live in the `_*_embeds.py` helpers next to their cog.
 
 ## Game art

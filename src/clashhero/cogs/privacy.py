@@ -34,7 +34,7 @@ _CLAIMED = ("claimed war target", "claimed war targets")
 _CLAIMED_FOR = ("war target you claimed for someone else", "war targets you claimed for someone else")
 RECORD_NAMES = {
     "legend_subscriptions": ("ranked battle alert", "ranked battle alerts"),
-    "roster_members": ("roster sign-up", "roster sign-ups"),
+    "roster_members": ("roster signup", "roster signups"),
     "war_calls": _CLAIMED,
     "war_callers": _CLAIMED,
     "autorole_pending_removals": ("role waiting to be removed", "roles waiting to be removed"),

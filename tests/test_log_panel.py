@@ -335,7 +335,7 @@ def test_every_log_type_has_a_group_an_icon_and_a_short_description():
 def test_the_servers_logs_say_all_that_they_post():
     about = {kind: text for kind, (_, _, text) in SERVER_LOGS.items()}
     assert "outage" in about["maintenance"]  # an API that stops answering is posted too
-    for change in ("sign-up", "move", "removal", "lock", "scoring"):  # _roster_views._log_change
+    for change in ("signup", "move", "removal", "lock", "scoring"):  # _roster_views._log_change
         assert change in about["roster_change"]
     assert "linked or verified" in about["welcome"]  # /verify posts it too
 

@@ -241,8 +241,8 @@ built to keep running through updates rather than break:
 
 - Unknown troops, heroes, equipment or Town Hall levels don't stop data collection. A player or
   clan that can't be processed is logged once and skipped; everyone else keeps updating.
-- Ranked league tiers are loaded from the API at startup, so new tiers are recognised.
-- Unknown battle log types are logged once. If trophies move without a recognised ranked battle,
+- Ranked league tiers are loaded from the API at startup, so new tiers are recognized.
+- Unknown battle log types are logged once. If trophies move without a recognized ranked battle,
   the battle is recorded from the trophy change after 30 minutes.
 - Starting up during maintenance waits for the API instead of exiting.
 - coc.py's bundled game data (max levels per Town Hall) can lag behind the game. `/player upgrades`
@@ -254,7 +254,7 @@ After an update, once maintenance ends, run the compatibility check:
 docker compose exec clashhero clashhero-check   # or: uv run clashhero-check
 ```
 
-It makes a few real API calls and lists anything this version doesn't recognise: new tiers,
+It makes a few real API calls and lists anything this version doesn't recognize: new tiers,
 battle types, units missing from coc.py's data, or a season schedule change. Then:
 
 1. [Update ClashHero](#updating-clashhero). A newer version may already know what changed and bring
