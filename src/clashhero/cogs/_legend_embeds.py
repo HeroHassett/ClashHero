@@ -497,6 +497,9 @@ def season_embed(
     return e
 
 
+FINAL_KEY = "~ last count recorded, not the game's official final"
+
+
 def history_embed(
     *,
     name: str,
@@ -507,18 +510,21 @@ def history_embed(
     color: discord.Color | None = None,
 ) -> discord.Embed:
     """/legends history: the player as the title, a table of their seasons, their all-time best
-    trophies and their earlier names."""
+    trophies and their earlier names. A final that isn't the game's own has ~ in front."""
     e = _player_embed(name, tag, color)
     if seasons:
+        guesses = [not s["official"] and s["final_trophies"] is not None for s in seasons]
+        if any(guesses):
+            e.set_footer(text=FINAL_KEY)
         rows = [
             [
                 _season_name(s["season_id"]),
-                _cell(s["final_trophies"]),
+                ("~" if guess else " " * any(guesses)) + _cell(s["final_trophies"]),
                 _cell(s["peak_trophies"]),
                 s["days"],
                 s["attacks"],
             ]
-            for s in seasons
+            for s, guess in zip(seasons, guesses, strict=True)
         ]
         head = "**Legend history**\n"  # the oldest seasons are left off when they don't fit
         e.description = head + fit_table(rows, ["Season", "Final", "Peak", "Days", "Hits"], 4000 - len(head))

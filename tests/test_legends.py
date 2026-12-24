@@ -418,7 +418,14 @@ def test_week_embed_league_icon(monkeypatch):
 
 def test_history_embed():
     seasons = [
-        {"season_id": "2026-11-02", "final_trophies": 5300, "peak_trophies": 5400, "days": 20, "attacks": 160}
+        {
+            "season_id": "2026-11-02",
+            "final_trophies": 5300,
+            "official": True,
+            "peak_trophies": 5400,
+            "days": 20,
+            "attacks": 160,
+        }
     ]
     e = E.history_embed(name="Amy", tag="#A", seasons=seasons, best_trophies=6123, names=["Old_1", "Amy"])
     assert e.title == "Amy (#A)" and e.url == player_link("#A")
@@ -437,7 +444,10 @@ def test_history_embed():
 
 def test_history_seasons_ending_in_the_same_month_read_apart():
     seasons = [
-        {"season_id": sid, "final_trophies": 5300, "peak_trophies": 5400, "days": 28, "attacks": 200}
+        {
+            **dict(final_trophies=5300, official=True, peak_trophies=5400, days=28, attacks=200),
+            "season_id": sid,
+        }
         for sid in ("2027-11-01", "2027-10-04")  # both end in November 2027
     ]
     e = E.history_embed(name="Amy", tag="#A", seasons=seasons, best_trophies=None, names=[])

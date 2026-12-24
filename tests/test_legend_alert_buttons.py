@@ -453,6 +453,18 @@ async def test_live_past_day_shows_its_auto_defenses(db, clock, drawn):
     assert (drawn[-1]["eod"], drawn[-1]["eod_rank"]) == (4950, 3)  # today: yesterday's end
 
 
+async def test_a_seasons_official_final_has_the_auto_defenses_already(db, clock, drawn):
+    """Sunday was the season's last day. The game's final ranking has the trophies from after the reset, so
+    nothing comes off them."""
+    await ranks.store_full_ranking(db, YESTERDAY, [(OPP, 2, 4990), ("#X", 1, 5100)])
+    await ranks.store_season_finishes(
+        db, "v2-2026-11-23T05:00:00Z", [{"tag": OPP, "rank": 2345, "trophies": 4966}]
+    )
+    inter = click(NS(db=db, coc=fake_coc(short_day_items())), private=True)
+    await cog.DayCardToggle(OPP, YESTERDAY, live=True).callback(inter)
+    assert (drawn[-1]["eod"], drawn[-1]["eod_rank"]) == (4966, 2345)
+
+
 async def test_partial_battle_log_says_so(db, clock, drawn):
     items = [api_battle("2026-11-30T12:00", kind="homeVillage")] * BATTLE_LOG_SIZE
     inter = click(NS(db=db, coc=fake_coc(items)))
