@@ -105,9 +105,11 @@ def results(ev, fx, done, now=OVER, **kw):
     return posts.results_embeds(ev, fx, done, CLAN, color=COLOR, now=now, **kw)
 
 
-def checks(ev, fx, now, problems=(), warnings=()):
+def checks(ev, fx, now, problems=(), warnings=(), old=None):
     done = evaluate(ev, fx)
-    return posts.checks_embed(ev, fx, done, problems=problems, warnings=warnings, color=COLOR, now=now)
+    return posts.checks_embed(
+        ev, fx, done, old=old, problems=problems, warnings=warnings, color=COLOR, now=now
+    )
 
 
 def table(embed):
@@ -1319,7 +1321,7 @@ def test_the_preview_says_what_to_fix_and_what_it_would_cost():
     fx = facts(ALICE, BOB, UNSURE, known_from=LATE_START)
     problems, warnings = ["“1st 50”: say what 50 is, like $50."], ["Listed twice: **Bob**."]
     e = checks(ev, fx, MID + timedelta(hours=1), problems, warnings)
-    assert e.title == "Check before you post" and "Nothing has been posted yet." in e.description
+    assert e.title == "Check before you post"
     assert "1st 50" in field(e, "Fix first")
     assert "Listed twice" in field(e, "Worth a look")
     money_line = field(e, "If the season had ended")
@@ -1344,9 +1346,38 @@ def test_the_preview_says_that_new_members_have_to_be_added():
         assert (told in e.description) is there
 
 
-def test_the_preview_of_an_edit_knows_the_event_is_public():
-    e = checks(event(), facts(ALICE), MID)
-    assert e.title == "Check before you save" and "Nothing has changed yet." in e.description
+def test_the_preview_says_where_its_button_will_post():
+    """The last moment to notice that the channels were mixed up."""
+    here = dict(channel_id=100, leaders_channel_id=200)
+    for fx, now, said in (
+        (facts(ALICE), MID, "; the leaders' results go to <#200> after the season."),
+        (facts(ALICE, as_of=SEASON.end, official=True), OVER, "; the leaders' results go to <#200>."),
+    ):
+        first, *_ = checks(event(id=None, **here), fx, now).description.split("\n")
+        assert first == f"Only you can see this. **Post it** puts the standings in <#100>{said}"
+
+
+def test_the_preview_of_an_edit_says_which_posts_would_move():
+    saved = event(channel_id=100, leaders_channel_id=200, message_id=1)
+    for change, posted, said in (
+        ({}, saved, "updates the standings in <#100>."),
+        ({"channel_id": 300}, saved, "moves the standings from <#100> to <#300>."),
+        (
+            {"leaders_channel_id": 400},
+            saved,
+            "updates the standings in <#100>; the leaders' results go to <#400> instead of <#200>.",
+        ),
+        ({}, replace(saved, message_id=None), "posts the standings in <#100> again."),
+        ({"channel_id": 300}, replace(saved, message_id=None), "posts the standings in <#300> again."),
+    ):
+        e = checks(replace(posted, **change), facts(ALICE), MID, old=posted)
+        assert e.title == "Check before you save"
+        assert e.description.split("\n")[0] == f"Only you can see this. **Save** {said}"
+
+
+def test_the_preview_doesnt_blame_the_days_when_nobody_has_a_rank():
+    assert field(checks(event(id=None), facts(LOW), MID), "If the season") == "Nobody wins a prize."
+    assert "can still reach 14 days." in field(checks(event(id=None), facts(LOW, BOB), MID), "If the season")
 
 
 def test_the_preview_after_the_season_shows_the_result():
