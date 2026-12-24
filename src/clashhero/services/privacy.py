@@ -17,17 +17,20 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from clashhero.db import Database
+from clashhero.repos.ranks import FULL_RANK_DAYS
 
 USER_COLUMNS = ("discord_user_id", "user_id")
 CREATOR_COLUMNS = ("created_by", "added_by", "assigned_by", "updated_by")
 MADE_BY = " (created by you)"  # after a table's name: records someone set up, not ones about them
 
-# Retention windows (keep in sync with docs/privacy-policy.md).
+# Retention windows (keep in sync with docs/privacy-policy.md; one more is ranks.FULL_RANK_DAYS).
 ACTIVITY_DAYS = 90
 HISTORY_DAYS = 400  # ~13 months of war, raid, legend, season, CWL star and membership history
 STALE_PLAYER_DAYS = 180
 SNAPSHOT_DAYS = 30
 REMINDER_RECORD_DAYS = 30  # which one-hour legend reminders went out (only needed for a day or a week)
+COUNTRY_BOARD_DAYS = 30  # a country's leaderboard that the game no longer publishes
+PENDING_ROLE_DAYS = 90  # since a role should have been removed (the person left, or the role is gone)
 DEPARTURE_GRACE_DAYS = 7
 
 
@@ -205,6 +208,8 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
         ("activity", "DELETE FROM activity WHERE hour < ?", (activity_hour,)),
         ("legend_events", "DELETE FROM legend_events WHERE occurred_at < ?", (hist,)),
         ("legend_days", "DELETE FROM legend_days WHERE legend_day < ?", (hist[:10],)),
+        ("legend_day_ranks", "DELETE FROM legend_day_ranks WHERE legend_day < ?", (hist[:10],)),
+        ("legend_promotions", "DELETE FROM legend_promotions WHERE legend_day < ?", (hist[:10],)),
         ("clan_membership_events", "DELETE FROM clan_membership_events WHERE occurred_at < ?", (hist,)),
         ("season_stats", "DELETE FROM season_stats WHERE season_id < ?", (hist[:10],)),
         ("push_events", "DELETE FROM push_events WHERE season_id < ?", (hist[:10],)),  # and their players
@@ -231,6 +236,23 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
             "legend_reminders_sent",
             "DELETE FROM legend_reminders_sent WHERE period < ?",
             (iso(REMINDER_RECORD_DAYS)[:10],),
+        ),
+        (
+            "legend_day_full_ranks",
+            "DELETE FROM legend_day_full_ranks WHERE legend_day < ?",
+            (iso(FULL_RANK_DAYS)[:10],),
+        ),
+        (
+            # Counted from the last read of any country: when the game can't be reached, all are late.
+            "player_country_ranks",
+            "DELETE FROM player_country_ranks WHERE fetched_at < "
+            "(SELECT date(MAX(fetched_at), ?) FROM player_country_ranks)",
+            (f"-{COUNTRY_BOARD_DAYS} days",),
+        ),
+        (
+            "autorole_pending_removals",
+            "DELETE FROM autorole_pending_removals WHERE remove_after < ?",
+            (iso(PENDING_ROLE_DAYS),),
         ),
         (
             "players",
