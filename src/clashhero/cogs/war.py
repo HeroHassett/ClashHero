@@ -473,10 +473,10 @@ class War(BaseCog):
             )
         return w
 
-    async def _check_claim(self, interaction: discord.Interaction, w: dict, position: int) -> None:
+    async def _check_claim(self, interaction: discord.Interaction, w: dict, position: int) -> dict | None:
         """Refuse a base with three stars, or one somebody else claimed: only they, whoever claimed
         it for them or a manager may change that. A claim ends with their attack, since nobody can
-        attack the same base twice in a war."""
+        attack the same base twice in a war. Returns the claim that may be replaced, if there is one."""
         enemies = await war_repo.war_members(self.db, w["id"], opponent=True)
         base = {m["player_tag"] for m in enemies if m["map_position"] == position}
         hits = [a for a in await war_repo.war_attacks(self.db, w["id"]) if a["defender_tag"] in base]
@@ -485,14 +485,15 @@ class War(BaseCog):
         callers = await war_repo.get_callers(self.db, interaction.guild_id, w["id"])
         claim = next((c for c in callers if c["position"] == position), None)
         if claim is None or interaction.user.id in (claim["user_id"], claim["assigned_by"]):
-            return
+            return claim
         if any(a["attacker_tag"] == claim["player_tag"] for a in hits):
-            return
+            return claim
         if not await has_permission(interaction, "bot"):
             who = f"<@{claim['user_id']}>" if claim["user_id"] else "someone else"
             raise ResolveError(
                 f"Base {position} is already claimed by {who}. They or a manager can clear it."
             )
+        return claim
 
     @caller.command(name="assign", description="Claim an enemy base in the current war")
     @app_commands.describe(
@@ -510,7 +511,7 @@ class War(BaseCog):
         w = await self._caller_war(interaction, clan)
         if position > (w["team_size"] or 50):
             raise ResolveError(f"This war only has {w['team_size']} bases.")
-        await self._check_claim(interaction, w, position)
+        claim = await self._check_claim(interaction, w, position)
         if player:
             tag = await resolve_player(interaction, player)
         else:
@@ -518,7 +519,7 @@ class War(BaseCog):
             tag = linked[0] if linked else None
         link = await self.db.get_link(tag) if tag else None
         owner = link["discord_user_id"] if link else interaction.user.id
-        await war_repo.set_caller(
+        while not await war_repo.set_caller(
             self.db,
             interaction.guild_id,
             w["id"],
@@ -527,7 +528,9 @@ class War(BaseCog):
             user_id=owner,
             note=note,
             assigned_by=interaction.user.id,
-        )
+            replaces=claim,
+        ):  # somebody was quicker: whose is it now?
+            claim = await self._check_claim(interaction, w, position)
         await interaction.response.send_message(embed=await self._callers_embed(interaction, w))
 
     @caller.command(name="clear", description="Remove a claim (or all claims) in the current war")

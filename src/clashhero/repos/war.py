@@ -962,14 +962,20 @@ async def set_caller(
     user_id: int | None,
     note: str | None,
     assigned_by: int,
-) -> None:
-    await db.execute(
+    replaces: dict | None = None,
+) -> bool:
+    """Store a claim, in the place of the one it ``replaces`` (from ``get_callers``; None: the base
+    was free). False when the base has another claim by now, which stays."""
+    old_user, old_by = (replaces["user_id"], replaces["assigned_by"]) if replaces else (None, None)
+    stored = await db.execute_rowcount(
         "INSERT INTO war_calls (guild_id, war_id, position, player_tag, user_id, note, assigned_by) "
         "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (guild_id, war_id, position) DO UPDATE SET "
         "player_tag = excluded.player_tag, user_id = excluded.user_id, note = excluded.note, "
-        "assigned_by = excluded.assigned_by, assigned_at = datetime('now')",
-        (guild_id, war_id, position, player_tag, user_id, note, assigned_by),
+        "assigned_by = excluded.assigned_by, assigned_at = datetime('now') "
+        "WHERE war_calls.user_id IS ? AND war_calls.assigned_by = ?",
+        (guild_id, war_id, position, player_tag, user_id, note, assigned_by, old_user, old_by),
     )
+    return stored > 0
 
 
 async def clear_caller(db: Database, guild_id: int, war_id: int, position: int | None = None) -> int:
