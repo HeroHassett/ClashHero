@@ -9,7 +9,7 @@ from typing import Any
 import discord
 
 from clashhero.cogs import _log_embeds as L
-from clashhero.repos.legends import BoardEntry, DayStats, Hit, SeasonSummary, WeekDay, has_details
+from clashhero.repos.legends import BoardEntry, DayStats, Hit, SeasonSummary, Standing, WeekDay, has_details
 from clashhero.services.battlelog import estimate_legend_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import (
@@ -610,6 +610,39 @@ def board_embed(
         e.add_field(name="Latest battles", value=latest_battles_value(battles), inline=False)
     if updated:
         e.add_field(name="Updated", value=ts(updated))
+    return e
+
+
+def standings_embed(
+    *,
+    season: Window,
+    standings: Sequence[Standing],
+    clans: int = 1,
+    color: discord.Color | None = None,
+    clan_name: str | None = None,
+    clan_tag: str | None = None,
+    badge_url: str | None = None,
+) -> discord.Embed:
+    """How the members of ``clans`` clans finished a season, best first; one clan is the author, as on
+    :func:`board_embed`. A player who wasn't recorded to the end has no place."""
+    e = discord.Embed(title=f"Final standings · {season_label(season)}", color=color)
+    L.clan_author(e, clan_name, clan_tag, badge_url)
+    if not standings:
+        e.description = "No finishes in Legend League I recorded for today's members."
+        return e
+    rows = [
+        [
+            i if s.final else MISSING,
+            _cell(s.town_hall or None),
+            _cell(s.final),
+            _cell(s.peak),
+            _cell(s.days or None),
+            cell_text(s.name, NAME_WIDTH),
+        ]
+        for i, s in enumerate(standings, 1)
+    ]
+    e.description = fit_table(rows, ["#", "TH", "Cups", "Peak", "Days", "Name"])
+    e.set_footer(text=f"Today's members{f' of {clans} clans' if clans > 1 else ''} · Legend League I only")
     return e
 
 

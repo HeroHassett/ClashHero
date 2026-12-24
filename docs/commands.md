@@ -97,10 +97,10 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | `/legendboard remove player` | Remove a player from the leaderboard |
 | `/legendboard setchannel channel` | Post the live legend leaderboard in a channel |
 | `/legends armies [player] [user] [day_offset] [side]` | The armies a player faced on defense (or used to attack) on a legend day |
-| `/legends clan [clan]` | Today's legend leaderboard for a clan's members |
+| `/legends clan [clan] [season]` | A clan's legend leaderboard: today's, or a past season's final standings |
 | `/legends day [player] [user] [day_offset]` | A player's ranked attacks and defenses for a legend day |
 | `/legends history [player] [user]` | A player's legend results across seasons |
-| `/legends leaderboard [clans]` | Family-wide legend ranking across this server's clans |
+| `/legends leaderboard [clans] [season]` | Legend ranking across this server's clans: today's, or a past season's final standings |
 | `/legends logs [player] [user] [season] [details] [levels]` | Day-by-day legend stats for a season |
 | `/legends week [player] [user] [weeks_ago]` | A player's ranked week (weekly tournaments) |
 | `/top clans [location]` | Top clans globally or in a country |

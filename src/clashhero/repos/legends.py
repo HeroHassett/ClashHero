@@ -8,15 +8,17 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from clashhero.db.database import Database, Row
+from clashhero.repos import ranks
 from clashhero.services.battlelog import Battle, rule_trophies
 from clashhero.utils.ranked import (
+    LEGEND_ONE_LOWEST,
     auto_defense_trophies,
     daily_attack_cap,
     is_legend_one,
     is_tracked_ranked,
     weekly_attack_cap,
 )
-from clashhero.utils.seasons import legend_day_bounds, legend_day_id, ranked_week
+from clashhero.utils.seasons import Window, legend_day_bounds, legend_day_id, ranked_week
 
 BATTLES_PER_DAY = 8
 MAX_HIT = 40
@@ -652,6 +654,56 @@ async def legend_members(db: Database, clan_tags: Sequence[str]) -> list[str]:
         f"SELECT player_tag, league FROM players WHERE clan_tag IN ({q})", tuple(clan_tags)
     )
     return [r["player_tag"] for r in rows if is_tracked_ranked(r["league"])]
+
+
+async def seasons_of_clans(db: Database, clan_tags: Sequence[str]) -> list[str]:
+    """The seasons with a stored day of anyone in the clans now, newest first."""
+    rows = await db.fetchall(
+        "SELECT DISTINCT d.season_id FROM players p JOIN legend_days d ON d.player_tag = p.player_tag "
+        f"WHERE p.clan_tag IN ({','.join('?' * len(clan_tags))}) ORDER BY d.season_id DESC",
+        tuple(clan_tags),
+    )
+    return [r["season_id"] for r in rows]
+
+
+@dataclass(frozen=True)
+class Standing:
+    """How a player finished a season in Legend I."""
+
+    name: str
+    town_hall: int | None
+    final: int | None  # None: not recorded to the end
+    peak: int | None  # the most at the end of a day; None without stored days
+    days: int  # how many are stored
+
+
+async def final_standings(db: Database, clan_tags: Sequence[str], season: Window) -> list[Standing]:
+    """Those in the clans now who finished ``season`` in Legend I, best first. The trophies are the
+    ones in the game's final ranking; until that's stored, those at the end of the season's last day,
+    and players whose days stop earlier come last, without any."""
+    official = await ranks.final_ranking_id(db, season)
+    last_day = legend_day_id(season.end - timedelta(seconds=1))
+    rows = await db.fetchall(
+        "SELECT p.name, p.town_hall, f.rank, f.trophies, COUNT(d.legend_day) AS days, "
+        "MAX(d.end_trophies) AS peak, MAX(d.legend_day) AS last_day, "
+        "(SELECT end_trophies FROM legend_days x WHERE x.player_tag = p.player_tag "
+        " AND x.season_id = ?1 ORDER BY legend_day DESC LIMIT 1) AS last_end "
+        "FROM players p LEFT JOIN legend_days d ON d.player_tag = p.player_tag AND d.season_id = ?1 "
+        "LEFT JOIN season_finishes f ON f.player_tag = p.player_tag AND f.season_id = ?2 "
+        f"WHERE p.clan_tag IN ({','.join('?' * len(clan_tags))}) GROUP BY p.player_tag",
+        (season.id, official, *clan_tags),
+    )
+    finished = []
+    for r in rows:
+        final = r["trophies"]
+        if final is None:
+            if official or (r["last_end"] or 0) < LEGEND_ONE_LOWEST:
+                continue  # in another league at the end
+            final = r["last_end"] if r["last_day"] == last_day else None
+        peak = max(r["peak"], final or 0) if r["peak"] else None
+        place = (-(final or 0), r["rank"] or 0, r["name"].casefold())  # equal trophies: the game's order
+        finished.append((place, Standing(r["name"], r["town_hall"], final, peak, r["days"])))
+    return [standing for _, standing in sorted(finished, key=lambda f: f[0])]
 
 
 async def top_today(

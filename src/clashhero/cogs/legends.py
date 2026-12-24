@@ -92,10 +92,46 @@ SUBS_PER_GUILD = 100
 BOARD_KIND = "legend_board"
 PAGE_SIZE = 25
 MAX_BUTTON_URL = 512  # Discord's limit for a link button URL
+PICK_SEASON = "Pick a season from the list, or type a date like 2026-11-02."
+PAST_SEASON = "A past season: pick one, or type any date in it (YYYY-MM-DD); default: today"
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _past_season(raw: str | None) -> Window | None:
+    """The season option of a leaderboard: a season that's over, or None for today's board (nothing
+    given, or the running season)."""
+    if not raw:
+        return None
+    window, now = season_for_date(raw), _now()
+    if window is None or window.start > now:
+        raise ResolveError(PICK_SEASON)
+    return None if window.contains(now) else window
+
+
+def _season_choices(seasons: Sequence[str], current: str) -> list[app_commands.Choice[str]]:
+    """Seasons to pick from, the running one always among them, matching what's typed."""
+    running = game_season(_now()).id
+    out = []
+    for s in seasons if running in seasons else [running, *seasons]:
+        label = season_label(season_by_id(s))
+        if current.lower() in f"{label} {s}".lower():
+            out.append(app_commands.Choice(name=label, value=s))
+    return out[:25]
+
+
+async def _clans_season_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """The seasons with days stored for the members of the clans picked, else of all the server's."""
+    picked = getattr(interaction.namespace, "clan", None) or getattr(interaction.namespace, "clans", None)
+    try:
+        clans = await resolve_clans(interaction, picked)
+    except ResolveError:
+        return []
+    return _season_choices(await repo.seasons_of_clans(interaction.client.db, clans), current)
 
 
 async def _player_name(bot, tag: str) -> str:
@@ -2101,16 +2137,7 @@ class Legends(BaseCog):
             tag = parse_tag(raw) if raw else (await self.db.get_linked_tags(interaction.user.id) or [""])[0]
         except ResolveError:
             return []
-        seasons = await repo.seasons_for_player(self.db, tag) if tag else []
-        cur = game_season().id
-        if cur not in seasons:
-            seasons.insert(0, cur)
-        out = []
-        for s in seasons:
-            label = season_label(season_by_id(s))
-            if current.lower() in f"{label} {s}".lower():
-                out.append(app_commands.Choice(name=label, value=s))
-        return out[:25]
+        return _season_choices(await repo.seasons_for_player(self.db, tag) if tag else [], current)
 
     @legends.command(name="logs", description="Day-by-day legend stats for a season")
     @app_commands.autocomplete(player=player_autocomplete, season=_season_autocomplete)
@@ -2133,7 +2160,7 @@ class Legends(BaseCog):
         if season:
             window = season_for_date(season)
             if window is None:
-                raise ResolveError("Pick a season from the list, or type a date like 2026-11-02.")
+                raise ResolveError(PICK_SEASON)
             if not window.contains(_now()):  # another season: up to its last day
                 day = legend_day_id(min(window.end, _now()) - timedelta(seconds=1))
         await interaction.response.defer()
@@ -2160,42 +2187,59 @@ class Legends(BaseCog):
         )
         await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
 
-    @legends.command(name="clan", description="Today's legend leaderboard for a clan's members")
-    @app_commands.autocomplete(clan=clan_autocomplete)
-    async def legends_clan(self, interaction: discord.Interaction, clan: str | None = None) -> None:
+    @legends.command(
+        name="clan", description="A clan's legend leaderboard: today's, or a past season's final standings"
+    )
+    @app_commands.autocomplete(clan=clan_autocomplete, season=_clans_season_autocomplete)
+    @app_commands.describe(season=PAST_SEASON)
+    async def legends_clan(
+        self, interaction: discord.Interaction, clan: str | None = None, season: str | None = None
+    ) -> None:
         if interaction.guild_id is None:
             raise ResolveError("Use this inside a server.")
         tag = await resolve_clan(interaction, clan)
         row = await self.db.get_clan_row(tag)
-        tags = await repo.legend_members(self.db, [tag])
-        entries = await repo.board_entries(self.db, tags, legend_day_id())
-        embed = E.board_embed(
-            title="Legends today",
-            entries=entries,
+        look = dict(
             color=await guild_color(self.bot, interaction.guild_id),
-            latest=E.LATEST_BATTLES,
             clan_name=row["name"] if row else tag,
             clan_tag=tag,
             badge_url=row["badge_url"] if row else None,
         )
+        if past := _past_season(season):
+            standings = await repo.final_standings(self.db, [tag], past)
+            embed = E.standings_embed(season=past, standings=standings, **look)
+        else:
+            tags = await repo.legend_members(self.db, [tag])
+            entries = await repo.board_entries(self.db, tags, legend_day_id())
+            embed = E.board_embed(title="Legends today", entries=entries, latest=E.LATEST_BATTLES, **look)
         await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
 
-    @legends.command(name="leaderboard", description="Family-wide legend ranking across this server's clans")
-    @app_commands.describe(clans="Clan tags/aliases separated by spaces (default: all)")
-    @app_commands.autocomplete(clans=clans_autocomplete)
-    async def legends_leaderboard(self, interaction: discord.Interaction, clans: str | None = None) -> None:
+    @legends.command(
+        name="leaderboard",
+        description="Legend ranking across this server's clans: today's, or a past season's final standings",
+    )
+    @app_commands.describe(clans="Clan tags/aliases separated by spaces (default: all)", season=PAST_SEASON)
+    @app_commands.autocomplete(clans=clans_autocomplete, season=_clans_season_autocomplete)
+    async def legends_leaderboard(
+        self, interaction: discord.Interaction, clans: str | None = None, season: str | None = None
+    ) -> None:
         if interaction.guild_id is None:
             raise ResolveError("Use this inside a server.")
-        tags = await repo.legend_members(self.db, await resolve_clans(interaction, clans))
-        entries = (await repo.board_entries(self.db, tags, legend_day_id()))[:50]
-        embed = E.board_embed(
-            title="Family legend leaderboard",
-            entries=entries,
-            color=await guild_color(self.bot, interaction.guild_id),
-            latest=E.LATEST_BATTLES,
-        )
-        end = game_season().end
-        embed.add_field(name="Season ends", value=f"{ts(end, 'D')} · {ts(end, 'R')}")
+        clan_tags = await resolve_clans(interaction, clans)
+        color = await guild_color(self.bot, interaction.guild_id)
+        if past := _past_season(season):
+            standings = await repo.final_standings(self.db, clan_tags, past)
+            embed = E.standings_embed(
+                season=past, standings=standings, clans=len(set(clan_tags)), color=color
+            )
+        else:
+            tags = await repo.legend_members(self.db, clan_tags)
+            entries = (await repo.board_entries(self.db, tags, legend_day_id()))[:50]
+            embed = E.board_embed(
+                title="Family legend leaderboard", entries=entries, color=color, latest=E.LATEST_BATTLES
+            )
+            end = game_season().end
+            embed.add_field(name="Season ends", value=f"{ts(end, 'D')} · {ts(end, 'R')}")
         await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
 
     # -------------------------------------------------------------- /legendboard
