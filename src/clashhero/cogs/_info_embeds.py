@@ -693,8 +693,7 @@ def profile_text(
     lines.append(_stat(trophy, "Best Trophies", best_text))
     if best_finish:  # best season-end global rank in Legend I (finished seasons only)
         finish = f"#{best_finish.rank:,} ({best_finish.trophies:,})"
-        legend = EMOJIS.league(LEGEND_ONE) or EMOJIS.league("Legend I")  # renamed in Nov 2026
-        lines.append(_stat(legend or trophy, "Best Finish", finish))
+        lines.append(_stat(EMOJIS.league(LEGEND_ONE) or trophy, "Best Finish", finish))
     builder = builder_base_line(p)
     if builder:
         lines.append(builder)

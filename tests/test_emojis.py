@@ -187,6 +187,32 @@ async def test_sync_loads_existing_and_skips_present(registry, monkeypatch):
     assert registry.league("Legend I")
 
 
+@pytest.mark.parametrize(
+    "uploaded",
+    [["lt_legend_league_i"], ["lt_legend_i"], ["lt_legend_i", "lt_legend_league_i"]],
+    ids=["only the new one", "only the old one", "both"],
+)
+def test_the_legend_icon_is_found_under_its_old_and_its_new_name(registry, uploaded):
+    """The game renamed "Legend I" to "Legend League I" in Nov 2026: a bot set up since then only has
+    the new icon, one that ran before has the old one, and the new one too once it was uploaded."""
+    from clashhero.cogs._log_panel import log_icon
+    from clashhero.cogs.legends import BUTTON_EMOJIS, _game_emoji
+    from clashhero.utils.style import ICONS
+
+    registry.load([E(name, 1301234567890123456) for name in uploaded])
+    icon = f"<:{uploaded[-1]}:1301234567890123456>"  # with both, the new one everywhere
+    assert ICONS["legend"] == icon  # titles and menus
+    assert str(_game_emoji(*BUTTON_EMOJIS["day"])) == icon  # the Legend Day button
+    assert log_icon("legend_battles") == log_icon("legend_daily") == icon  # /logs panel
+    # Players looked up since the rename, and those stored before it.
+    assert registry.league("Legend League I") == registry.league("Legend I") == icon
+
+
+def test_an_old_legend_icon_doesnt_keep_the_new_one_from_being_uploaded(registry):
+    registry.load([E("lt_legend_i")])
+    assert "lt_legend_league_i" not in registry  # sync_official uploads what isn't in it
+
+
 # ------------------------------------------------------------------ drawn: arrows and numbers
 
 
