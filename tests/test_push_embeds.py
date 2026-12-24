@@ -629,12 +629,89 @@ def test_results_explain_every_player():
         "#S", "Skip", 560, 5330, decision=SKIP, reason="missed CWL", decided_by=78, decided_at=OVER
     )
     ev, fx, done = final(ALICE, counted, skipped, LATE, GONE, LOW)
-    text = text_of(results(ev, fx, done, outside=[("#Z", "Zed", 5169)]))
+    text = text_of(results(ev, fx, done))
     assert "was on holiday" in text and "<@77>" in text
     assert "missed CWL" in text and "<@78>" in text
     assert "**Late**" in text and "8 of 14 days" in text
-    assert "**Zed** · 5,169 · #Z" in text and "/pushevent add" in text
     assert "**Low League**" in text
+
+
+def test_leaders_are_warned_about_a_member_on_a_prize_place_who_isnt_in_the_event():
+    ev, fx, done = final(ALICE, CARA, others=(BOB,))
+    for head in (leaders(ev, fx, done).description, results(ev, fx, done)[0].description):
+        assert "⚠️ Not in the event, but on a prize place: **Bob** (would be 2nd, **$50**).\n" in head
+        # The tag, because by name only someone who is still in the clan can be added.
+        assert "\nIf they should count, add them with `/pushevent add`: #B" in head
+
+
+def test_the_warning_names_three_and_counts_the_others():
+    forgotten = [player(f"#F{i}", f"Forgotten {i}", 600 + i, 5300 - i) for i in range(5)]
+    ev, fx, done = final(ALICE, others=forgotten)
+    head = leaders(ev, fx, done).description
+    assert "**Forgotten 0** (would be 2nd, **$50**), **Forgotten 1** (would be 3rd, **$40**)" in head
+    assert "**Forgotten 2** (would be 4th, **$30**) and 2 more.\n" in head and "Forgotten 3" not in head
+    assert head.endswith("add them with `/pushevent add`: #F0, #F1, #F2")
+
+
+def test_a_forgotten_player_whose_days_arent_certain_only_may_win():
+    ev, fx, done = final(ALICE, others=(UNSURE,), known_from=LATE_START)
+    assert "**Unsure** (may be 2nd, **$50**)" in leaders(ev, fx, done).description
+    text = text_of(results(ev, fx, done))
+    assert "**Unsure** (may be 2nd, **$50**)" in text and "would be" not in text
+    assert "**Unsure** · may be 2nd, **$50**\n10 days seen, 11 not known, 14 needed\n" in text
+
+
+def test_the_warning_is_only_about_who_would_win():
+    ev = event(clan_prizes=PLACES[:1], rank_prizes=())
+    for forgotten in (BOB, LATE, GONE, LOW):  # below the prizes, too few days, gone, not ranked
+        _, fx, done = final(ALICE, others=(forgotten,), ev=ev)
+        text = text_of(leaders(ev, fx, done))
+        assert "Not in the event" not in text and forgotten.name not in text
+
+
+def test_the_results_list_the_clans_other_legend_one_players_with_what_would_come_of_it():
+    dan = player("#D", "Dan", 7000, 5010)
+    ev, fx, done = final(ALICE, CARA, others=(LATE, BOB, dan), ev=event(clan_prizes=PLACES[:2]))
+    name, value = next(
+        (f.name, f.value) for e in results(ev, fx, done) for f in e.fields if "not in the event" in f.name
+    )
+    assert name == "In Legend I but not in the event (3)"
+    assert value.split("\n") == [
+        "**Late** · 8 of 14 days",
+        "-# 5,400 · global #300 · #L",
+        "**Bob** · would be 2nd, **$50**",
+        "-# 5,333 · global #551 · #B",
+        "**Dan** · would be 3rd, no prize",
+        "-# 5,010 · global #7,000 · #D",
+        "Add them with `/pushevent add`.",
+    ]
+
+
+def test_there_is_nobody_to_add_when_none_of_the_others_qualify():
+    ev, fx, done = final(ALICE, others=(LATE,))
+    text = text_of(results(ev, fx, done))
+    assert "**Late** · 8 of 14 days" in text and "/pushevent add" not in text
+
+
+def test_legend_one_members_who_arent_in_the_event_are_named_before_anyone_is_ranked():
+    ev, soon = event(message_id=1), SEASON.start + timedelta(hours=1)
+    fx = facts(ALICE, as_of=None, known_until=soon, others=(MISSED, LOW))
+    text = text_of(results(ev, fx, evaluate(ev, fx), soon))
+    assert "In Legend I but not in the event (1)\n**Unread** · not ranked yet\n-# #M\n" in text
+    assert "Low League" not in text and "prize place" not in text
+    fx = facts(ALICE, others=(MISSED,))
+    text = text_of(results(ev, fx, evaluate(ev, fx), MID + timedelta(hours=1)))
+    assert "**Unread** · not in the last ranking" in text
+
+
+def test_public_posts_never_say_who_isnt_in_the_event():
+    ev, fx, done = final(ALICE, others=(BOB, CARA))
+    public = [standings(ev, fx, OVER), *posts.winners_embeds(ev, done, CLAN, color=COLOR)]
+    running = facts(ALICE, others=(BOB, MISSED))
+    waiting = facts(ALICE, as_of=None, others=(BOB, MISSED))
+    public += [standings(ev, running), standings(ev, waiting, SEASON.start)]
+    text = text_of(public)
+    assert "Alice" in text and not any(name in text for name in ("Bob", "Cara", "Unread"))
 
 
 def test_leaders_see_when_the_posted_winners_no_longer_match():

@@ -203,8 +203,10 @@ def push(days=14, clan=(), ranks=()):
     return PushEvent(1, 10, "#C", SEASON, days, ranges(*clan), ranges(*ranks), 20, 30)
 
 
-def facts(*players, as_of=END, official=True, known_from=SEASON.start, known_until=END + HOUR, gaps=()):
-    return Facts(as_of, official, known_from, known_until, tuple(gaps), players)
+def facts(
+    *players, as_of=END, official=True, known_from=SEASON.start, known_until=END + HOUR, gaps=(), others=()
+):
+    return Facts(as_of, official, known_from, known_until, tuple(gaps), players, others=tuple(others))
 
 
 def status(*moves, days=14, decision=None, in_clan=True, **seen):
@@ -536,6 +538,79 @@ def test_who_has_a_place_who_wins_and_who_is_out():
     assert names(got.winners) == ["Bob", "Dave"]
     assert names(got.undecided) == ["Carol"]
     assert names(got.out) == ["Alice"]
+
+
+# ------------------------------------------------------------------ members who aren't in the event
+
+
+def would_be(event, season):
+    """(place, name, place prize, rank prize) of the ranked members leaders may have forgotten."""
+    return table(rules.outside(event, season))
+
+
+def test_a_member_who_isnt_in_the_event_is_placed_as_if_they_were():
+    alice, bob, carol = player("Alice", 90), player("Bob", 219), player("Carol", 551)
+    season = facts(alice, carol, others=[bob])
+    assert would_be(EVENT, season) == [(2, "Bob", "$40", "$20")]
+    # It only says so: the event's own players keep their places.
+    assert table(rules.evaluate(EVENT, season)) == [(1, "Alice", "$50", "$25"), (2, "Carol", "$40", "–")]
+
+
+def test_a_forgotten_player_whose_days_arent_certain_stays_undecided():
+    season = facts(player("Alice", 90), others=[player("Bob", 219, UNSURE)], gaps=[LAST_GAP])
+    (bob,) = rules.outside(EVENT, season).lines
+    assert (bob.status, bob.why, bob.place) == (ASK, "unseen", 2)
+
+
+def test_a_forgotten_player_who_doesnt_qualify_has_no_place():
+    late = player("Bob", 219, joined(dec(20, 12)))
+    (bob,) = rules.outside(EVENT, facts(player("Alice", 90), others=[late])).lines
+    assert (bob.status, bob.why, bob.place, bob.wins) == (OUT, "days", None, False)
+
+
+def test_several_forgotten_players_get_the_places_they_would_have_together():
+    forgotten = [player("Bob", 219), player("Dave", 300)]
+    season = facts(player("Alice", 90), player("Carol", 551), others=forgotten)
+    assert would_be(EVENT, season) == [(2, "Bob", "$40", "$20"), (3, "Dave", "$30", "–")]
+
+
+def test_a_forgotten_player_isnt_hidden_by_the_others_ahead():
+    """Leaders may have left those out on purpose: added alone, Erin would be 2nd."""
+    forgotten = [player("Bob", 219), player("Dave", 300), player("Erin", 400)]
+    season = facts(player("Alice", 90), player("Carol", 551), others=forgotten)
+    assert would_be(EVENT, season)[2] == (2, "Erin", "$40", "–")
+
+
+def test_after_the_season_only_who_was_there_at_its_last_reset_can_be_forgotten():
+    season = facts(
+        player("Alice", 90),
+        others=[
+            replace(player("Bob", 219, left(END + DAY)), in_clan=False),  # gone since
+            player("Carol", 300, joined(END + HOUR)),  # new since
+            replace(player("Dave", 400, left(END - HOUR)), in_clan=False),
+            player("Erin", 500, left(END - HOUR), joined(END + HOUR)),  # back since
+        ],
+        known_until=END + 2 * DAY,
+    )
+    assert names(rules.outside(EVENT, season).lines) == ["Bob"]
+
+
+def test_while_the_season_runs_whoever_is_in_the_clan_can_still_qualify():
+    new = player("Bob", 219, joined(dec(10, 12)))
+    season = facts(player("Alice", 90), others=[new], as_of=dec(10), official=False, known_until=dec(10, 13))
+    (bob,) = rules.outside(EVENT, season).lines
+    assert (bob.status, bob.why) == (OUT, "left")  # not there at the last reset, but can be at the next
+
+
+def test_legend_one_members_without_a_rank_are_named_while_the_season_runs():
+    legend, titan = player("Bob", None, legend_one=True), player("Carol", None, legend_one=False)
+    running = {"official": False, "others": [legend, titan]}
+    first = facts(player("Alice", None), as_of=None, known_until=dec(1, 4), **running)
+    assert rules.outside(EVENT, first) == Standings((), (legend,))
+    later = facts(player("Alice", 90), as_of=dec(10), known_until=dec(10, 6), **running)
+    assert rules.outside(EVENT, later) == Standings((), (legend,))
+    # Read after the season, a member's league is the next season's.
+    assert rules.outside(EVENT, facts(player("Alice", 90), others=[legend])) == Standings((), ())
 
 
 # ------------------------------------------------------------------ when the winners can be posted

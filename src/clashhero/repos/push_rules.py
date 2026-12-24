@@ -123,6 +123,7 @@ class Facts:
     gaps: tuple[tuple[datetime, datetime], ...]  # holes between two reads in a row: (last, next)
     entrants: tuple[Entrant, ...]
     dropped: tuple[str, ...] = ()  # tags the bot ranked on the last day but the final ranking lacks
+    others: tuple[Entrant, ...] = ()  # not in the event: in the clan now, or since the season ended
 
 
 @dataclass(frozen=True)
@@ -276,6 +277,26 @@ def evaluate(event: PushEvent, facts: Facts, undecided: Literal["keep", "skip"] 
             )
         lines.append(line)
     return Standings(tuple(lines), tuple(e for e in facts.entrants if e.rank is None))
+
+
+def outside(event: PushEvent, facts: Facts) -> Standings:
+    """The clan's players who aren't in the event, judged as if they were: leaders may have forgotten
+    them. While the season runs that's everyone in the clan (without a rank: in Legend I), after it
+    everyone who was, or may have been, there at its last reset."""
+    everyone = evaluate(event, replace(facts, entrants=(*facts.entrants, *facts.others)))
+    tags = {e.tag for e in facts.others}
+    running = facts.known_until < event.season.end  # the member list is from before the season's end
+    lines, ahead = [], 0
+    for x in everyone.lines:
+        if x.entrant.tag not in tags:
+            ahead += x.place is not None
+        elif running or attendance(event, facts, x.entrant)[facts.as_of] is not False:
+            if x.place is not None and not x.wins:
+                # Leaders may have left out those ahead on purpose, so what counts is the place without them.
+                x = replace(x, place=ahead + 1, place_prize=prize_for(event.clan_prizes, ahead + 1))
+            lines.append(x)
+    unranked = (e for e in everyone.unranked if e.tag in tags and e.legend_one and running)
+    return Standings(tuple(lines), tuple(unranked))
 
 
 def undecided_matter(event: PushEvent, facts: Facts) -> bool:

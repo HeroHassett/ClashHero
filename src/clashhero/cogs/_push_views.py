@@ -462,11 +462,11 @@ async def read_form(bot, guild, event: PushEvent, text: FormText, now: datetime)
         repeated = [name for tag, name in listed if tag in typed.repeated]
         entrants = [Entrant(tag, name) for tag, name in listed]
     r = await read(bot, event, now, entrants)
-    warnings = await _warnings(bot, guild, r, repeated, new=event.id is None)
+    warnings = _warnings(bot, guild, r, repeated, new=event.id is None)
     return Setup(event, text, tuple(listed), tuple(problems), tuple(warnings)), r
 
 
-async def _warnings(bot, guild, r: Reading, repeated: Sequence[str], *, new: bool) -> list[str]:
+def _warnings(bot, guild, r: Reading, repeated: Sequence[str], *, new: bool) -> list[str]:
     """What's worth a second look, though it can be right."""
     event, facts = r.event, r.facts
     out = posts.upside_down_lines(event)
@@ -475,8 +475,8 @@ async def _warnings(bot, guild, r: Reading, repeated: Sequence[str], *, new: boo
             out.append(f"Listed twice, counted once: {names_text(repeated, 200)}.")
         if away := [e.name for e in facts.entrants if not e.in_clan]:
             out.append(f"Not in the clan now: {names_text(away, 200)}.")
-        if missing := await repo.outside(bot.db, event, [e.tag for e in facts.entrants]):
-            names = names_text([name for _, name, _ in missing], 200)
+        if missing := posts.missing_names(event, facts):
+            names = names_text(missing, 200, bold=False)
             out.append(f"In the clan and in Legend I, but not on the list: {names}.")
     every = resets(event.season)
     known = sum(reset >= facts.known_from for reset in every)  # the last ones, if any
@@ -777,7 +777,6 @@ async def send_results(
         r.clan,
         color=r.color,
         now=now,
-        outside=await repo.outside(db, r.event, [e.tag for e in r.facts.entrants]),
         cwl=await cwl_flags(db, r, now),
     )
     if notice:

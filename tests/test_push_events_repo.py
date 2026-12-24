@@ -685,6 +685,46 @@ async def test_what_is_known_about_each_player(clan):
     assert cara == Entrant("#Q", "Cara") and cara.legend_one is None
 
 
+async def test_the_clans_other_players_are_read_too(clan):
+    """Leaders may have forgotten someone, so everyone else in the clan gets the same numbers: from the
+    ranking, not the trophies they have by now."""
+    await read_clan(
+        clan, dec(24, 6, 59), member("#A", "Alice"), member("#B", "Bob"), member("#D", "Dan", 5000)
+    )
+    await move(clan, "#D", "join", dec(12, 9))
+    await rank_day(clan, "2026-12-23", ("#A", 219, 5414), ("#B", 551, 5333), ("#D", 300, 5390))
+    facts = await repo.load_facts(clan, EVENT, ENTRANTS, NOW)
+    (dan,) = facts.others
+    assert (dan.tag, dan.name, dan.rank, dan.trophies) == ("#D", "Dan", 300, 5390)
+    assert (dan.moves, dan.in_clan, dan.legend_one) == ((Move(True, dec(12, 9)),), True, True)
+    assert [e.tag for e in facts.entrants] == ["#A", "#B"]
+
+
+async def test_someone_who_left_after_the_season_is_still_read(clan):
+    """They were there at its last reset, so they can have been forgotten too."""
+    now = dec(30, 7)
+    await clan.store_player_row("#D", {"name": "Dan", "league": "Legend League I"}, now.isoformat())
+    await move(clan, "#D", "leave", dec(29, 9))
+    await move(clan, "#E", "leave", dec(29, 9))  # nothing else is stored about them
+    await move(clan, "#F", "leave", dec(27, 9))
+    await move(clan, "#A", "leave", dec(29, 9))  # in the event
+    await read_clan(clan, dec(30, 6, 59), member("#B", "Bob"))
+    await store_list(clan, ("#A", 231, 5530), ("#B", 551, 5333), ("#D", 300, 5390), ("#E", 310, 5380))
+    facts = await repo.load_facts(clan, EVENT, ENTRANTS, now)
+    assert [(e.tag, e.name, e.rank, e.in_clan) for e in facts.others] == [
+        ("#D", "Dan", 300, False),
+        ("#E", "#E", 310, False),
+    ]
+
+
+async def test_only_the_events_own_players_can_be_missing_from_the_final_ranking(clan):
+    await read_clan(clan, dec(28, 6), member("#A", "Alice"), member("#B", "Bob"), member("#D", "Dan"))
+    await rank_day(clan, "2026-12-27", ("#A", 219, 5414), ("#B", 551, 5333), ("#D", 300, 5390))
+    await store_list(clan, ("#A", 231, 5530))
+    facts = await repo.load_facts(clan, EVENT, ENTRANTS, dec(28, 7))
+    assert facts.dropped == ("#B",)
+
+
 async def test_an_event_that_isnt_saved_yet(clan):
     """The preview: nothing is written."""
     changes = clan.conn.total_changes
@@ -824,21 +864,3 @@ async def test_other_accounts_of_the_same_discord_user(db):
     }
     # When the player's own link is the unproven one, the others may be a stranger's just the same.
     assert [a.verified for a in (await repo.other_accounts(db, ["#E"]))["#E"]] == [False, False]
-
-
-async def test_legend_one_members_who_arent_in_the_event(db):
-    await read_clan(
-        db,
-        NOW,
-        member("#A", "Alice", 5400),
-        member("#D", "Dan", 5100),
-        member("#E", "Eve", 5300),
-        member("#F", "Fay", 5250, league="Legend League II"),
-        member("#G", "Gus", 5200, league=None),
-        member("#H", "abe", 5100),
-    )
-    row = {"name": "Kim", "clan_tag": "#C", "league": "Legend League I", "trophies": 5500}
-    await db.store_player_row("#K", row, NOW.isoformat())  # not on the last member list
-    outside = [("#E", "Eve", 5300), ("#H", "abe", 5100), ("#D", "Dan", 5100)]
-    assert await repo.outside(db, EVENT, ["#A", "#B"]) == outside
-    assert await repo.outside(db, replace(EVENT, clan_tag="#D"), []) == []  # never read

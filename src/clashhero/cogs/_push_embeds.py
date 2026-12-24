@@ -25,6 +25,7 @@ from clashhero.repos.push_rules import (
     COUNT,
     COUNTS,
     DAY,
+    OUT,
     Bracket,
     Entrant,
     Facts,
@@ -37,6 +38,7 @@ from clashhero.repos.push_rules import (
     blocked,
     finished,
     last_join,
+    outside,
     prize_text,
     resets,
     resolved,
@@ -44,7 +46,7 @@ from clashhero.repos.push_rules import (
     upside_down,
 )
 from clashhero.services.collector import FINISH_SETTLED
-from clashhero.utils.fmt import cell_text, chunk_lines, clip, display_width, plain_text, ts
+from clashhero.utils.fmt import and_list, cell_text, chunk_lines, clip, display_width, plain_text, ts
 from clashhero.utils.seasons import season_label
 from clashhero.utils.style import ICONS, MAX_MESSAGE_CHARS, SEP
 
@@ -453,13 +455,22 @@ def _payout_line(x: Line) -> str:
     return f"**{ordinal(x.place or 0)}** {prize}{SEP}{_finish(e)}{user}"
 
 
+def _placed(x: Line) -> str:
+    """``4th, **$20**`` or ``14th, no prize``."""
+    return f"{ordinal(x.place or 0)}, " + (f"**{_prize(won(x))}**" if x.wins else "no prize")
+
+
+def _seen(event: PushEvent, x: Line) -> str:
+    """The days that leave it open whether an undecided player qualifies."""
+    days = f"{plural(x.days, 'day')} seen, {x.unseen} not known"
+    return days + (f", {event.days_required} needed" if event.days_required else "")
+
+
 def _undecided_line(event: PushEvent, facts: Facts, x: Line) -> str:
-    why = f"{plural(x.days, 'day')} seen, {x.unseen} not known"
-    why += f", {event.days_required} needed" if event.days_required else ""
+    why = _seen(event, x)
     if x.why == "unseen":
         why = f"not known if they were there at the {ts(facts.as_of, 'd')} reset ({why})"
-    prize = f"would be {ordinal(x.place or 0)}" + (f", **{_prize(won(x))}**" if x.wins else ", no prize")
-    return SEP.join((_name(x.entrant), prize, why, _finish(x.entrant)))
+    return SEP.join((_name(x.entrant), f"would be {_placed(x)}", why, _finish(x.entrant)))
 
 
 def _unread(event: PushEvent, facts: Facts, standings: Standings) -> str:
@@ -500,16 +511,17 @@ def _decided(e: Entrant, verb: str) -> str:
     return f"{verb}{by}{when}" + (f": {md_name(e.reason)}" if e.reason else "")
 
 
-def _out_line(event: PushEvent, facts: Facts, x: Line) -> str:
+def _why_out(event: PushEvent, facts: Facts, x: Line) -> str:
     if x.why == "decision":
-        why = _decided(x.entrant, "skipped")
-    elif x.why == "left":
-        why = f"not in the clan at the {ts(facts.as_of, 'd')} reset"
-    else:
-        why = f"{x.days} of {event.days_required} days"
-        most = x.days + x.unseen + x.left
-        why += f", {most} at most" if most != x.days else ""
-    return SEP.join((_name(x.entrant), why, _finish(x.entrant)))
+        return _decided(x.entrant, "skipped")
+    if x.why == "left":
+        return f"not in the clan at the {ts(facts.as_of, 'd')} reset"
+    most = x.days + x.unseen + x.left
+    return f"{x.days} of {event.days_required} days" + (f", {most} at most" if most != x.days else "")
+
+
+def _out_line(event: PushEvent, facts: Facts, x: Line) -> str:
+    return SEP.join((_name(x.entrant), _why_out(event, facts, x), _finish(x.entrant)))
 
 
 def _all_names(label: str, entrants: Sequence[Entrant]) -> list[str]:
@@ -554,6 +566,52 @@ def _everyone(
     ]
 
 
+def _would(x: Line) -> str:
+    """Nobody whose days aren't certain is a sure winner."""
+    return "may" if x.status == ASK else "would"
+
+
+def _forgotten_lines(event: PushEvent, facts: Facts) -> list[str]:
+    """Who isn't in the event but would win a prize if they were. Only leaders read this, and they
+    decide: someone may have been left out on purpose."""
+    winners = outside(event, facts).winners
+    if not winners:
+        return []
+    who = [f"{_name(x.entrant)} ({_would(x)} be {_placed(x)})" for x in winners[:3]]
+    more = len(winners) - 3
+    names = and_list([*who, f"{more} more"] if more > 0 else who)
+    # With the tags, because by name only someone who is still in the clan can be added.
+    tags = ", ".join(x.entrant.tag for x in winners[:3])
+    return [
+        f"{ICONS['warning']} Not in the event, but on a prize place: {names}.",
+        f"If they should count, add them with `/pushevent add`: {tags}",
+    ]
+
+
+def _others(event: PushEvent, facts: Facts) -> tuple[str, list[str]]:
+    """The clan's Legend I players who aren't in the event, with what would come of it if they were."""
+    found = outside(event, facts)
+    lines = []
+    for x in found.lines:
+        what = _why_out(event, facts, x) if x.status == OUT else f"{_would(x)} be {_placed(x)}"
+        days = [_seen(event, x)] if x.status == ASK else []
+        lines.append("\n".join([f"{_name(x.entrant)}{SEP}{what}", *days, f"-# {_finish(x.entrant)}"]))
+    unranked = "not ranked yet" if facts.as_of is None else "not in the last ranking"
+    lines += [f"{_name(e)}{SEP}{unranked}\n-# {e.tag}" for e in found.unranked]
+    title = f"In Legend I but not in the event ({len(lines)})"
+    if found.running or found.unranked:
+        lines.append("Add them with `/pushevent add`.")
+    return title, lines
+
+
+def missing_names(event: PushEvent, facts: Facts) -> list[str]:
+    """The same players by name, for the preview: first those on a prize place, with the place."""
+    found = outside(event, facts)
+    winners = [f"{_name(x.entrant)} ({_would(x)} be {ordinal(x.place or 0)})" for x in found.winners]
+    others = [*(x.entrant for x in found.lines if not x.wins), *found.unranked]
+    return [*winners, *map(_name, others)]
+
+
 def _dropped_lines(facts: Facts) -> list[str]:
     """Who the game's ranking may have left out by mistake."""
     if not facts.dropped:
@@ -596,7 +654,7 @@ def leaders_embed(
             "the bot could read the clan again."
             + (" They're the same as in the first results again." if same else "")
         )
-    head = "\n".join([*head, *_dropped_lines(facts)])
+    head = "\n".join([*head, *_forgotten_lines(event, facts), *_dropped_lines(facts)])
     sections = [(CHANGED, changes), (CORRECTED, corrected), *_everyone(event, facts, standings, now)]
     lists = [(name, lines) for name, lines in sections if lines]
     pay = [x for x in [pay_note(event, standings, now)] if x]
@@ -655,26 +713,22 @@ def results_embeds(
     *,
     color: discord.Color,
     now: datetime,
-    outside: Sequence[tuple[str, str, int]] = (),
     cwl: Sequence[CwlMonth] = (),
 ) -> list[discord.Embed]:
     """Everything the leaders need, on as many embeds as it takes: who wins what, who to decide on,
-    who isn't counted and why. ``outside``: (tag, name, trophies) of the clan's other Legend I
-    members."""
-    others = [f"**{md_name(name)}**{SEP}{trophies:,}{SEP}{tag}" for tag, name, trophies in outside]
-    if others:
-        others.append("Add them with `/pushevent add`.")
+    who isn't counted and why, and who isn't in the event."""
     changes = winners_changes(event.posted, standings)
     changed = [*changes, "**Update winners** changes the public post."] if changes else []
     sections = [
         (CHANGED, changed),
         (CORRECTED, _corrected(event, standings, changes)),
         *_everyone(event, facts, standings, now),
-        (f"In Legend I but not in the event ({len(outside)})", others),
+        _others(event, facts),
         *_cwl_sections(standings, cwl),
     ]
     total = f"{ICONS['trophy']} {_payout(standings)[1]}." if facts.as_of else ""
-    head = [*_basis(event, facts, now), total, pay_note(event, standings, now) if facts.official else ""]
+    head = [*_basis(event, facts, now), total, *_forgotten_lines(event, facts)]
+    head.append(pay_note(event, standings, now) if facts.official else "")
     embeds = section_embeds(
         f"Push event results{SEP}{season_label(event.season)}",
         [(name, lines) for name, lines in sections if lines],
