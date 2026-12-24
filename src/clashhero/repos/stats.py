@@ -120,21 +120,33 @@ async def season_stats_rows(db: Database, clan_tags: Sequence[str], season_id: s
     )
 
 
-async def clan_trophy_summary(db: Database, clan_tags: Sequence[str]) -> list[Row]:
+# Players and one legend day of theirs, and their trophies at its end: the current ones for who hasn't
+# that day stored, and for everyone when no day is given (NULL).
+_ON_DAY = "players p LEFT JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ?"
+_TROPHIES = "COALESCE(d.end_trophies, p.trophies)"
+
+
+async def clan_trophy_summary(
+    db: Database, clan_tags: Sequence[str], legend_day: str | None = None
+) -> list[Row]:
+    """Each clan's trophies, now or at the end of ``legend_day``."""
     return await db.fetchall(
-        f"SELECT p.clan_tag, c.name, COUNT(*) AS members, SUM(p.trophies) AS total, "
-        f"AVG(p.trophies) AS average, MAX(p.trophies) AS best "
-        f"FROM players p LEFT JOIN clans c ON c.clan_tag = p.clan_tag "
+        f"SELECT p.clan_tag, c.name, COUNT(*) AS members, SUM({_TROPHIES}) AS total, "
+        f"AVG({_TROPHIES}) AS average, MAX({_TROPHIES}) AS best "
+        f"FROM {_ON_DAY} LEFT JOIN clans c ON c.clan_tag = p.clan_tag "
         f"WHERE p.clan_tag IN ({_in(clan_tags)}) GROUP BY p.clan_tag ORDER BY total DESC",
-        tuple(clan_tags),
+        (legend_day, *clan_tags),
     )
 
 
-async def top_trophy_players(db: Database, clan_tags: Sequence[str], limit: int = 15) -> list[Row]:
+async def top_trophy_players(
+    db: Database, clan_tags: Sequence[str], limit: int = 15, legend_day: str | None = None
+) -> list[Row]:
+    """The players with the most trophies, now or at the end of ``legend_day``."""
     return await db.fetchall(
-        f"SELECT player_tag, name, town_hall, trophies, clan_tag FROM players "
-        f"WHERE clan_tag IN ({_in(clan_tags)}) ORDER BY trophies DESC LIMIT ?",
-        (*clan_tags, limit),
+        f"SELECT p.player_tag, p.name, p.town_hall, {_TROPHIES} AS trophies, p.clan_tag FROM {_ON_DAY} "
+        f"WHERE p.clan_tag IN ({_in(clan_tags)}) ORDER BY {_TROPHIES} DESC LIMIT ?",
+        (legend_day, *clan_tags, limit),
     )
 
 

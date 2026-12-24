@@ -604,10 +604,23 @@ async def seasons_for_player(db: Database, player_tag: str) -> list[str]:
     return [r["season_id"] for r in rows]
 
 
+async def day_ends(db: Database, legend_day: str, tags: Sequence[str]) -> dict[str, int]:
+    """The trophies each player had at the end of ``legend_day``, for those with that day stored."""
+    rows = await db.fetchall(
+        "SELECT player_tag, end_trophies FROM legend_days WHERE legend_day = ? AND end_trophies IS NOT NULL "
+        f"AND player_tag IN ({','.join('?' * len(tags))})",
+        (legend_day, *tags),
+    )
+    return {r["player_tag"]: r["end_trophies"] for r in rows}
+
+
 async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> list[BoardEntry]:
-    """BoardEntry for each tag we have player data for, sorted for display."""
+    """BoardEntry for each tag we have player data for, sorted for display. The trophies of a day
+    that's over are the ones it ended with (the current ones are after its reset, but all there is for
+    a player without that day stored)."""
     if not tags:
         return []
+    ends = await day_ends(db, legend_day, tags) if legend_day != legend_day_id() else {}
     q = ",".join("?" * len(tags))
     players = await db.fetchall(
         f"SELECT player_tag, name, town_hall, trophies, league FROM players WHERE player_tag IN ({q})",
@@ -623,7 +636,7 @@ async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> l
             p["player_tag"],
             p["name"],
             p["town_hall"],
-            p["trophies"] or 0,
+            ends.get(p["player_tag"], p["trophies"] or 0),
             stats.get(p["player_tag"], DayStats(p["player_tag"])),
         )
         for p in players

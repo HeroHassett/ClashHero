@@ -445,3 +445,97 @@ async def test_the_war_boards_say_which_wars_they_count(db):
     assert war_stats.splitlines()[1] == "Regular wars and CWL"
     trophies = await cog.render_body(db, "trophies", ["#C1"], names, now)
     assert "Regular wars" not in trophies
+
+
+# ------------------------------------------------------------------ boards about a day that's over
+
+
+async def _posted_after_the_season(db, board: str, schedule: str, clans=None) -> str:
+    """What a board posts five minutes after the reset of November 30. Ann ended the season with 5,611
+    trophies and has 4,960 now, Cid 5,420 and 5,000; Bob's league has no stored days."""
+    await _seed(db, "2026-11-02")
+    await db.execute("UPDATE players SET trophies = 4960 WHERE player_tag = '#P1'")
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) VALUES "
+        "('#P3','Cid',17,5000,'Legend I','#C2','x')"
+    )
+    await db.executemany(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+        "VALUES (?, '2026-11-29', '2026-11-02', ?, ?)",
+        [("#P1", 5571, 5611), ("#P3", 5400, 5420)],
+    )
+    await db.execute(
+        "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+        "occurred_at) VALUES ('#P1', '2026-11-29', '2026-11-02', 'attack', 40, 5611, 'x')"
+    )
+    ch = _Channel()
+    boards = cog.Autoboards(_Bot(db, {100: ch}))
+    bid = await repo.create_board(db, 1, board, clans, 100, Schedule(schedule), 9, at(29, 12))
+    assert await boards.run_board(await repo.get_board(db, 1, bid), at(30, 5, 5)) == "ok"
+    return ch.sent[0]["embed"].description
+
+
+def _rows(body: str) -> list[list[str]]:
+    """The cells of a board's table rows."""
+    return [line.split() for line in body.splitlines() if line.strip()[:1].isdigit()]
+
+
+async def test_the_season_end_board_has_the_final_standings(db):
+    body = await _posted_after_the_season(db, "legends", "season_end")
+    assert body.startswith("🏅 **Final standings · Nov 2 – Nov 30, 2026**\n")
+    assert _rows(body) == [["1", "5611", "Ann"], ["2", "5420", "Cid"]]
+    assert "OFF" not in body  # offense, defense and net are the last day's only
+
+
+async def test_the_season_end_trophies_board_has_the_final_trophies(db):
+    body = await _posted_after_the_season(db, "trophies", "season_end")
+    assert body.startswith("🏆 **Final standings · Nov 2 – Nov 30, 2026**\n")
+    # Beta's total: Cid's final trophies and Bob's current ones
+    assert _rows(body)[:2] == [["2", "9,520", "4760", "Beta"], ["1", "5,611", "5611", "Alpha"]]
+    top = [["1", "5611", "16", "Ann"], ["2", "5420", "17", "Cid"], ["3", "4100", "15", "Bob"]]
+    assert _rows(body)[2:] == top
+
+
+async def test_a_single_clans_final_trophies_need_one_heading(db):
+    body = await _posted_after_the_season(db, "trophies", "season_end", ["#C1"])
+    assert body.count("**") == 2 and "Final standings" in body
+    assert _rows(body) == [["1", "5611", "16", "Ann"]]
+
+
+async def test_the_daily_reset_board_shows_the_day_that_ended(db):
+    """It keeps its heading on the season's last day too."""
+    body = await _posted_after_the_season(db, "legends", "legend_reset")
+    assert body.startswith("🏅 **Legend day Nov 29**\n")
+    assert _rows(body) == [
+        ["1", "5611", "+40", "+0", "+40", "Ann"],
+        ["2", "5420", "+0", "+0", "+0", "Cid"],
+    ]
+
+
+async def test_the_daily_reset_trophies_board_says_which_day_it_is_about(db):
+    body = await _posted_after_the_season(db, "trophies", "legend_reset", ["#C1"])
+    assert "**Legend day Nov 29**" in body and _rows(body) == [["1", "5611", "16", "Ann"]]
+
+
+async def test_final_standings_leave_out_who_wasnt_seen_on_the_last_day(db):
+    """Their trophies now are of the new season."""
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) VALUES "
+        "('#P4','Dee',17,5000,'Legend I','#C1','x')"
+    )
+    assert "Dee" not in await _posted_after_the_season(db, "legends", "season_end")
+
+
+@pytest.mark.parametrize("board", ["legends", "trophies"])
+async def test_a_season_end_board_posted_by_hand_shows_today(db, board):
+    now = datetime.now(UTC)
+    await _seed(db, game_season(now).id)
+    await db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+        "VALUES ('#P1', ?, 'x', 5200, 5250)",
+        (legend_day_bounds(now)[0].date().isoformat(),),
+    )
+    boards = cog.Autoboards(_Bot(db, {}))
+    bid = await repo.create_board(db, 1, board, None, 100, Schedule("season_end"), 9, now)
+    body = (await boards.build_embed(await repo.get_board(db, 1, bid), now, now)).description
+    assert "Final standings" not in body and "5300" in body  # as the player's other pages say
