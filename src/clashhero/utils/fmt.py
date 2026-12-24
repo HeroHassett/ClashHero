@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import discord
+from discord.utils import escape_markdown
 
 from clashhero.constants import DEFAULT_EMBED_COLOR, ROLE_NAMES
 
@@ -145,6 +146,12 @@ def clip(text: str, width: int, *, ellipsis: str = "…") -> str:
             break
         out, used = out + cluster, used + w
     return out + ellipsis if room >= 0 else ""
+
+
+def plain_text(text: str | None) -> str:
+    """Text somebody typed, shown just as they typed it: no formatting, and no link that hides
+    where it leads. (``escape_markdown`` alone breaks up only the first link on a line.)"""
+    return escape_markdown(text or "").replace("](", "]\\(")
 
 
 _FULLWIDTH = {cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}

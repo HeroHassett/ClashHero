@@ -247,6 +247,103 @@ class _DMBot:
         raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown User")
 
 
+class _Server:
+    """The server a flag is given in, and who is a member of it."""
+
+    name = "Family"
+
+    def __init__(self, *members):
+        self.members = members
+
+    def get_member(self, uid):
+        return NS(id=uid) if uid in self.members else None
+
+    async def fetch_member(self, uid):
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
+
+
+async def flag_with_dm(db, server, reason="late to war", **link):
+    """/flag create with the direct message on, for an account linked to user 7. Gives user 7 and
+    what the manager reads about the message."""
+    await db.link_player("#P2Y", 7, **link)
+    player, answers = _User(), []
+
+    async def send(**kw):
+        answers.append(kw["embed"])
+
+    async def defer(**kw):
+        pass
+
+    flags = cog.Flags(NS(db=db, get_user={7: player}.get))
+    interaction = NS(
+        guild=server,
+        guild_id=1,
+        user=NS(id=9),
+        response=NS(defer=defer),
+        followup=NS(send=send),
+    )
+    ban = cog.TYPE_CHOICES[0]
+    await cog.Flags.create.callback(flags, interaction, ban, "#P2Y", reason=reason, dm=True)
+    return player, answers[-1].fields[-1].value
+
+
+async def test_a_flag_is_sent_to_a_member_of_the_server(db):
+    player, status = await flag_with_dm(db, _Server(7))
+    assert [kw["embed"].title for kw in player.sent] == ["You were banned from Family's clans"]
+    assert status == "📨 Sent to <@7>."
+
+
+@pytest.mark.parametrize("verified", [False, True])
+async def test_a_flag_never_messages_someone_outside_the_server(db, verified):
+    """Anyone can make a server and flag any player there: their message would reach strangers."""
+    player, status = await flag_with_dm(db, _Server(), verified=verified)
+    assert player.sent == []
+    assert status == "The linked Discord user isn't in this server, so no DM was sent."
+    assert len(await repo.list_flags(db, 1, NOW)) == 1  # the flag itself is saved
+
+
+HIDDEN_LINK = "[x](https://a.example) [Appeal here](https://b.example)"
+SHOWN = r"\[x]\(https://a.example) [Appeal here]\(https://b.example)"
+
+
+async def test_a_reason_cant_hide_a_link_in_the_message(db):
+    player, _ = await flag_with_dm(db, _Server(7), reason=HIDDEN_LINK)
+    assert player.sent[0]["embed"].fields[0].value == SHOWN
+
+
+def test_a_reason_cant_hide_a_link_in_lists_and_alerts():
+    flag = {
+        "id": 1,
+        "flag_type": "ban",
+        "weight": 1,
+        "expires_at": None,
+        "reason": HIDDEN_LINK,
+        "name": "A",
+        "player_tag": "#P1",
+        "created_by": 9,
+        "created_at": NOW.isoformat(),
+    }
+    assert cog.flag_line(flag).split("\n")[1] == f"> {SHOWN}"
+
+
+def test_a_long_reason_full_of_markdown_fits_the_message():
+    e = cog.dm_embed(
+        guild_name="Family",
+        player_name="A",
+        player_tag="#P1",
+        flag_type="ban",
+        reason="*" * 1000,
+        weight=1,
+        expires_at=None,
+    )
+    assert len(e.fields[0].value) == 1024 and e.fields[0].value.endswith("…")
+
+
+def test_a_reason_is_as_long_as_the_message_can_show():
+    reason = next(p for p in cog.Flags.create.parameters if p.name == "reason")
+    assert (reason.required, reason.max_value) == (False, 1000)
+
+
 async def test_dm_users_reports_failures():
     ok, closed = _User(), _User(fail=True)
     bot = _DMBot({1: ok, 2: closed})

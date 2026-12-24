@@ -16,9 +16,9 @@ from clashhero.cogs._log_embeds import clan_author, player_embed, player_ref
 from clashhero.events import MemberJoined
 from clashhero.repos import flags as repo
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.outbox import send_dm, send_server_log
+from clashhero.services.outbox import is_member, send_dm, send_server_log
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import clip, guild_color, player_link, ts
+from clashhero.utils.fmt import clip, guild_color, plain_text, player_link, ts
 from clashhero.utils.resolve import (
     ResolveError,
     clans_autocomplete,
@@ -58,7 +58,7 @@ def flag_line(r, *, player: bool = True) -> str:
     lines = [head]
     if r["reason"]:
         reason = r["reason"] if len(r["reason"]) <= 300 else clip(r["reason"], 300)
-        lines.append(f"> {reason}")
+        lines.append(f"> {plain_text(reason)}")
     meta = f"by <@{r['created_by']}> {ts(r['created_at'], 'd')}"
     if r["expires_at"]:
         meta += f" · expires {ts(r['expires_at'], 'R')}"
@@ -171,7 +171,10 @@ def dm_embed(
         description=f"Account: {player_label(player_name, player_tag)}",
         color=discord.Color.red() if flag_type == "ban" else discord.Color.orange(),
     )
-    e.add_field(name="Reason", value=(reason or "No reason given.")[:1024], inline=False)
+    reason = plain_text(reason) or "No reason given."
+    if len(reason) > 1024:  # what a field holds; escaping can make the reason longer
+        reason = reason[:1023] + "…"
+    e.add_field(name="Reason", value=reason, inline=False)
     if flag_type == "strike":
         e.add_field(name="Weight", value=f"**{weight}**")
         if total is not None:
@@ -206,7 +209,7 @@ class Flags(BaseCog):
         interaction: discord.Interaction,
         flag_type: app_commands.Choice[str],
         player: str,
-        reason: str | None = None,
+        reason: app_commands.Range[str, 1, 1000] | None = None,
         expiry_days: app_commands.Range[int, 1, 3650] | None = None,
         weight: app_commands.Range[int, repo.MIN_WEIGHT, repo.MAX_WEIGHT] = 1,
         dm: bool = False,
@@ -246,10 +249,14 @@ class Flags(BaseCog):
     async def _notify(
         self, interaction: discord.Interaction, tag: str, flag_id: int, total: int | None
     ) -> str:
-        """DM the users linked to ``tag`` about flag ``flag_id``; returns a status line."""
-        user_ids = sorted(set((await self.db.links_for_tags([tag])).values()))
-        if not user_ids:
+        """DM the users linked to ``tag`` about flag ``flag_id``; returns a status line. Only members
+        of this server: anyone can make a server and flag players who have nothing to do with it."""
+        linked = sorted(set((await self.db.links_for_tags([tag])).values()))
+        if not linked:
             return "No Discord account is linked to that player, so no DM was sent."
+        user_ids = [u for u in linked if await is_member(interaction.guild, u)]
+        if not user_ids:
+            return "The linked Discord user isn't in this server, so no DM was sent."
         flag = await self.db.fetchone("SELECT * FROM flags WHERE id = ?", (flag_id,))
         player = await self.db.get_player_row(tag)
         embed = dm_embed(
