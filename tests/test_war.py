@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -289,8 +290,13 @@ async def test_cwl_history_marks_rounds_whose_attacks_were_not_all_seen(db):
 
 
 async def test_callers(db, seeded):
-    await wr.set_caller(db, 1, seeded, 1, player_tag="#A", user_id=5, note="hit me", assigned_by=5)
-    await wr.set_caller(db, 1, seeded, 1, player_tag="#B", user_id=6, note=None, assigned_by=6)
+    alice = {"player_tag": "#A", "user_id": 5, "note": "hit me", "assigned_by": 5}
+    bob = {"player_tag": "#B", "user_id": 6, "note": None, "assigned_by": 6}
+    assert await wr.set_caller(db, 1, seeded, 1, **alice)
+    assert not await wr.set_caller(db, 1, seeded, 1, **bob)  # it isn't free any more
+    [first] = await wr.get_callers(db, 1, seeded)
+    assert first["player_tag"] == "#A"
+    assert await wr.set_caller(db, 1, seeded, 1, **bob, replaces=first)
     rows = await wr.get_callers(db, 1, seeded)
     assert [(r["position"], r["player_tag"]) for r in rows] == [(1, "#B")]
     assert await wr.clear_caller(db, 1, seeded, 1) == 1
@@ -664,6 +670,21 @@ async def test_a_base_with_three_stars_cant_be_claimed(db, battle_day):
     with pytest.raises(ResolveError, match="Base 2 already has three stars."):
         await claim(db, 6, position=2)
     assert await claims(db, battle_day) == [(1, 5)]
+
+
+async def test_of_two_claims_at_the_same_moment_one_holds(db, battle_day):
+    """Both saw base 2 free. The slower one reads whose it is, instead of a list with their own name."""
+    results = await asyncio.gather(claim(db, 5, 2), claim(db, 6, 2), return_exceptions=True)
+    holder = dict(await claims(db, battle_day))[2]
+    told = {5: results[0], 6: results[1]}
+    assert told.pop(holder) is None
+    [refused] = told.values()
+    assert str(refused) == f"Base 2 is already claimed by <@{holder}>. They or a manager can clear it."
+
+
+async def test_claiming_a_base_twice_at_the_same_moment_is_no_mistake(db, battle_day):
+    await asyncio.gather(claim(db, 6, 2), claim(db, 6, 2))
+    assert await claims(db, battle_day) == [(1, 5), (2, 6)]
 
 
 def test_a_note_leaves_room_for_the_other_claims():
