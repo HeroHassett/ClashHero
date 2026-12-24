@@ -135,12 +135,9 @@ class Privacy(BaseCog):
         summary = await privacy.user_data_summary(self.db, interaction.user.id)
         links = await self.db.get_links(interaction.user.id)
         e = await make_embed(self.bot, interaction.guild_id, title="Your data in ClashHero")
-        if links:
-            e.add_field(
-                name=f"Linked Clash accounts ({len(links)})",
-                value=fit_lines([account_line(r) for r in links]),
-                inline=False,
-            )
+        if links:  # in the description: a field holds only about eight of the 25 one can link
+            heading = f"**Linked Clash accounts ({len(links)})**\n"
+            e.description = heading + fit_lines([account_line(r) for r in links], 4096 - len(heading))
         made = {t: n for t, n in summary.items() if t.endswith(_MADE)}
         about = {t: n for t, n in summary.items() if t not in made and t != "player_links"}  # listed above
         if about or not made:
@@ -156,11 +153,15 @@ class Privacy(BaseCog):
                 value=fit_lines(record_lines(made)),
                 inline=False,
             )
-        e.set_footer(text="Use /privacy delete to delete your data.")
+        if summary:
+            e.set_footer(text="Use /privacy delete to delete your data.")
         await interaction.response.send_message(embed=e, ephemeral=True)
 
     @privacy_group.command(name="delete", description="Delete all data linked to your Discord account")
     async def delete(self, interaction: discord.Interaction) -> None:
+        if not await privacy.user_data_summary(self.db, interaction.user.id):
+            await interaction.response.send_message("Nothing is stored about you.", ephemeral=True)
+            return
         view = ConfirmDelete(self, interaction.user.id)
         await interaction.response.send_message(
             "This removes your linked accounts, alerts, roster signups and target calls in **every** "
