@@ -348,7 +348,7 @@ def test_csv_cells_cannot_run_as_formulas():
     ]
 
 
-async def test_capital_export_for_last_season_leaves_out_this_one(db):
+async def test_a_raid_weekend_is_in_the_export_of_the_season_it_starts_in(db):
     from clashhero.cogs.export import export_capital
     from clashhero.utils.seasons import Window
 
@@ -358,12 +358,12 @@ async def test_capital_export_for_last_season_leaves_out_this_one(db):
         "VALUES ('#C', ?, '#A', 'Ann', 6, 6, 1)",
         [("2026-10-02T07:00:00+00:00",), ("2026-10-30T07:00:00+00:00",), ("2026-11-06T07:00:00+00:00",)],
     )
-    # A weekend belongs to the season it ends in (Monday 07:00, two hours after a season ends).
+    # The weekend of October 30 ends on Monday at 07:00, two hours after the season.
     _, data = await export_capital(db, ["#C"], last)
-    assert [r[1][:10] for r in parse(data)[1:]] == ["2026-10-02"]
+    assert [r[1][:10] for r in parse(data)[1:]] == ["2026-10-30"]
     current = Window("2026-11-02", last.end, last.end + timedelta(days=28))
     _, data = await export_capital(db, ["#C"], current)
-    assert [r[1][:10] for r in parse(data)[1:]] == ["2026-11-06", "2026-10-30"]
+    assert [r[1][:10] for r in parse(data)[1:]] == ["2026-11-06"]
 
 
 def test_clan_games_export_picks_the_latest_or_previous_games():
