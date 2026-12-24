@@ -296,7 +296,8 @@ async def test_today_of_a_player_who_left_yesterday(db, monkeypatch, spy):
     before they left, beside yesterday's end."""
     await _setup(db, monkeypatch)
     await db.execute("DELETE FROM legend_events")
-    await db.execute("DELETE FROM legend_days WHERE legend_day = ?", (DAY,))
+    for table in ("legend_days", "legend_day_ranks"):
+        await db.execute(f"DELETE FROM {table} WHERE legend_day = ?", (DAY,))
     await db.execute("UPDATE players SET trophies = 5180, updated_at = ?", (f"{PREV}T14:00:00+00:00",))
     await cog._day_reply(NS(db=db), TAG, DAY, None)
     assert (spy["day"]["eod"], spy["day"]["trophies"]) == (5062, 5062)

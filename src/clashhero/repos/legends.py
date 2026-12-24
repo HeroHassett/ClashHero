@@ -11,6 +11,7 @@ from clashhero.db.database import Database, Row
 from clashhero.repos import ranks
 from clashhero.services.battlelog import Battle, rule_trophies
 from clashhero.utils.ranked import (
+    LEGEND_ONE,
     LEGEND_ONE_LOWEST,
     auto_defense_trophies,
     daily_attack_cap,
@@ -512,8 +513,15 @@ async def get_battle(db: Database, event_id: int) -> Row | None:
     )
 
 
-async def player_league(db: Database, player_tag: str) -> str | None:
-    return await db.fetchval("SELECT league FROM players WHERE player_tag = ?", (player_tag,))
+async def player_league(db: Database, player_tag: str, legend_day: str | None = None) -> str | None:
+    """The player's league now, or on ``legend_day``, as far as it's known: the one they were last read in,
+    but Legend League I when a nightly ranking has them after that, as nobody else is in it."""
+    return await db.fetchval(
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM legend_day_full_ranks r WHERE r.player_tag = p.player_tag "
+        "AND r.legend_day >= date(p.updated_at, '-5 hours') AND r.legend_day <= COALESCE(?2, r.legend_day)) "
+        "THEN ?3 ELSE p.league END FROM players p WHERE p.player_tag = ?1",
+        (player_tag, legend_day, LEGEND_ONE),
+    )
 
 
 @dataclass
@@ -557,7 +565,7 @@ async def day_stats(db: Database, player_tag: str, legend_day: str) -> DayStats:
     rows = await day_events(db, legend_day, [player_tag])
     stats = aggregate_day(rows).get(player_tag, DayStats(player_tag))
     first = player_tag in await first_legend_days(db, legend_day, [player_tag])
-    stats.cap = daily_attack_cap(await player_league(db, player_tag), first_day=first)
+    stats.cap = daily_attack_cap(await player_league(db, player_tag, legend_day), first_day=first)
     return stats
 
 
