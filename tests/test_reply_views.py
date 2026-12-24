@@ -1,6 +1,7 @@
-"""Replies and their menus: errors stay private, menus grey out when they time out, buttons on a
-shared message answer privately for anyone but the person who ran the command, long lists are
-paged instead of cut, and alerts can't be edited into a state /track add refuses."""
+"""Replies and their menus: errors stay private, menus grey out when they time out (persistent
+buttons beside them keep working everywhere), buttons on a shared message answer privately for
+anyone but the person who ran the command, long lists are paged instead of cut, and alerts can't be
+edited into a state /track add refuses."""
 
 import asyncio
 from datetime import timedelta
@@ -14,6 +15,7 @@ from clashhero.cogs import army as army_cog
 from clashhero.cogs import legends as cog
 from clashhero.cogs import reminders as rem
 from clashhero.cogs import setup as setup_cog
+from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs.autoroles import list_sections
 from clashhero.cogs.privacy import ConfirmDelete
 from clashhero.repos import reminders as R
@@ -51,9 +53,9 @@ class Followup:
         self.sent.append(kw)
 
 
-def interaction(user_id=1, *, message=None, response=None, original=None):
+def interaction(user_id=1, *, message=None, response=None, original=None, client=None):
     i = NS(
-        client=NS(),
+        client=client or NS(),
         guild_id=None,
         command=None,
         user=NS(id=user_id),
@@ -251,6 +253,124 @@ async def test_a_private_reply_times_out_before_its_token_runs_out():
     assert view._cutoff is not None and not view.is_finished()
     await asyncio.sleep(0.2)
     assert view.is_finished() and view.go.disabled and sent.edits == [{"view": view}]
+
+
+# ------------------------------------------------------------------ persistent buttons on a view that ends
+
+
+def press(client, item, mid):
+    """A click on ``item`` on message ``mid``, as Discord reports it: ``client``'s own view store
+    finds what answers it."""
+    client._connection.parse_interaction_create(
+        {
+            "type": 3,
+            "id": "1",
+            "application_id": "2",
+            "token": "token",
+            "version": 1,
+            "attachment_size_limit": 0,
+            "data": {"component_type": item.type.value, "custom_id": item.custom_id},
+            "message": {
+                "id": str(mid),
+                "type": 0,
+                "content": "",
+                "components": [{"type": 1, "components": [item.to_component_dict()]}],
+            },
+        }
+    )
+
+
+class Stays(discord.ui.DynamicItem[discord.ui.Button], template="test:stays"):
+    """A persistent button: registered once, it answers on every message."""
+
+    def __init__(self) -> None:
+        super().__init__(discord.ui.Button(label="Stays", custom_id="test:stays"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls()
+
+    async def callback(self, interaction) -> None:
+        interaction.client.pressed.append(interaction.message.id)
+
+
+class Mixed(EphemeralView):
+    """A view with buttons of its own beside a persistent one."""
+
+    def __init__(self, timeout: float = 600) -> None:
+        super().__init__(timeout=timeout)
+        self.add_item(Stays())
+
+    @discord.ui.button(label="Done")
+    async def done(self, _interaction, _button) -> None:
+        self.stop()
+
+    @discord.ui.button(label="Drop")
+    async def drop(self, interaction, _button) -> None:
+        self.remove_item(self.children[-1])
+        interaction.client._connection.store_view(self, 7)  # as response.edit_message(view=self) does
+
+
+def showing(view):
+    """A real discord.py client with ``view`` on message 7."""
+    client = discord.Client(intents=discord.Intents.none())
+    client.pressed = []
+    client.add_dynamic_items(Stays)  # when the bot starts
+    client._connection.store_view(view, 7)  # as sending it does
+    return client
+
+
+async def answers_elsewhere(client):
+    """Whether the persistent button still answers on another message."""
+    press(client, Stays(), 999)
+    await asyncio.sleep(0)
+    return client.pressed == [999]
+
+
+async def test_a_persistent_button_outlives_a_view_that_times_out():
+    """discord.py registers a persistent button once, for every message, but takes that back when
+    a view holding one ends: the button then failed everywhere, not just on that view's message."""
+    view = Mixed(timeout=0.02)
+    client = showing(view)
+    await view.remember(interaction(client=client), reply_message(private=True))
+    assert await view.wait()  # timed out: on_timeout runs next
+    await asyncio.sleep(0)
+    assert await answers_elsewhere(client)
+
+
+async def test_a_persistent_button_outlives_a_view_its_own_button_stops():
+    view = Mixed()
+    client = showing(view)
+    press(client, view.done, 7)
+    await asyncio.sleep(0)
+    assert view.is_finished() and await answers_elsewhere(client)
+
+
+async def test_a_persistent_button_outlives_a_private_view_stopped_from_outside():
+    view = Mixed()
+    client = showing(view)
+    view.origin = interaction(client=client)
+    view.stop()
+    assert await answers_elsewhere(client)
+
+
+async def test_a_persistent_button_outlives_an_edit_that_drops_it():
+    view = Mixed()
+    client = showing(view)
+    press(client, view.drop, 7)
+    await asyncio.sleep(0)
+    assert len(view.children) == 2 and await answers_elsewhere(client)
+    view.stop()
+
+
+async def test_a_view_that_cant_keep_its_persistent_button_says_so(caplog):
+    showing(view := Mixed())
+    view.stop()  # it never saw an interaction, so it has no bot to register the button with
+    [record] = [r for r in caplog.records if r.name == "clashhero.cogs._base"]
+    assert record.levelname == "WARNING" and "Mixed" in record.getMessage() and "Stays" in record.getMessage()
+    caplog.clear()
+    Clicky(timeout=600).stop()  # nothing persistent on it: nothing to say
+    assert not caplog.records
 
 
 # ------------------------------------------------------------------ shared messages

@@ -8,7 +8,7 @@ import asyncio
 import logging
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 import coc
 import discord
@@ -255,20 +255,50 @@ class ExpiringView(discord.ui.View):
     that: a public message is then also edited with the bot's own token, which doesn't expire. A
     private one can only be edited through an interaction's token, which works for 15 minutes
     after that interaction, so such a view times out early rather than outlive the newest token
-    that can edit it (its timeout restarts on every click)."""
+    that can edit it (its timeout restarts on every click). Persistent buttons (``DynamicItem``)
+    beside its own keep working when it ends, see ``_keep_persistent``."""
 
     message: Any = None  # edited at the timeout: the reply, through an interaction's token
     message_expires: datetime | None = None  # when that token stops working (None: not known)
     channel_message: Any = None  # the same message when public, edited with the bot's own token
     _cutoff: asyncio.TimerHandle | None = None
     _greying: asyncio.Task | None = None
+    _client: discord.Client | None = None  # the bot, from the interactions this view has seen
+    _persistent: frozenset[type[discord.ui.DynamicItem]] = frozenset()  # every kind it has carried
+
+    def add_item(self, item: discord.ui.Item) -> Self:
+        super().add_item(item)
+        if isinstance(item, discord.ui.DynamicItem):
+            self._persistent |= {type(item)}
+        return self
 
     def expiring_items(self) -> list[discord.ui.Item]:
         """The controls that stop working at the timeout (all of them; a view that also carries
         persistent buttons, which keep working, names just its own)."""
         return list(self.children)
 
+    def _keep_persistent(self) -> None:
+        """Register this view's persistent buttons again. discord.py registers each kind once, for
+        every message, but takes that back when a view carrying one ends or is edited to drop it:
+        the button then fails on all messages until the bot sends another one or restarts."""
+        if not self._persistent:
+            return
+        if self._client is None:
+            log.warning(
+                "%s ended before it saw an interaction (see remember), so its persistent buttons may "
+                "fail on every message now: %s",
+                type(self).__name__,
+                ", ".join(sorted(cls.__name__ for cls in self._persistent)),
+            )
+            return
+        self._client.add_dynamic_items(*self._persistent)
+
+    def stop(self) -> None:
+        super().stop()
+        self._keep_persistent()
+
     async def on_timeout(self) -> None:
+        self._keep_persistent()
         self._cancel_cutoff()
         for item in self.expiring_items():
             if hasattr(item, "disabled"):
@@ -294,6 +324,7 @@ class ExpiringView(discord.ui.View):
     async def remember(self, interaction: discord.Interaction, sent: Any = None) -> None:
         """Keep the message this view was sent with: ``sent`` (what ``followup.send`` returned),
         else the interaction's original response."""
+        self._client = interaction.client
         if sent is not None and hasattr(sent, "edit"):
             message = sent
         else:
@@ -314,7 +345,9 @@ class ExpiringView(discord.ui.View):
 
     async def _scheduled_task(self, item: discord.ui.Item, interaction: discord.Interaction) -> None:
         # discord.py runs each click through here (checks, timeout refresh, the item's callback).
+        self._client = interaction.client  # first: the callback may end the view
         await super()._scheduled_task(item, interaction)
+        self._keep_persistent()
         self._note_click(interaction)
 
     def _note_click(self, interaction: discord.Interaction) -> None:

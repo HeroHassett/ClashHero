@@ -1,5 +1,6 @@
 """The /legends day image card, drawn like the game's Legend League battle log."""
 
+import asyncio
 import io
 import logging
 from datetime import UTC, datetime
@@ -8,6 +9,7 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from PIL import Image
+from test_reply_views import Message, press
 
 from clashhero.cogs import legends as cog
 from clashhero.services import cards
@@ -322,6 +324,40 @@ async def test_switching_accounts_edits_in_the_new_image(day, spy):
     assert isinstance(file, discord.File) and file.filename == "legend-day.png"
     assert edit["embed"] is None and edit["view"] is view  # image only, no embed
     assert spy["render"]["player_name"] == "Bob" and spy["render"]["trophies"] == 4900
+
+
+async def test_card_buttons_work_everywhere_after_the_account_menu_times_out(day, spy, monkeypatch):
+    """Both failed on every message, in every server, once somebody's account menu timed out."""
+    buttons = [cog.DayCardToggle(TAG, DAY), cog.LegendLogsButton(TAG)]
+    pressed = []
+
+    async def callback(self, interaction):
+        pressed.append((type(self), interaction.message.id))
+
+    for button in buttons:
+        monkeypatch.setattr(type(button), "callback", callback)
+    client = discord.Client(intents=discord.Intents.none())
+    client.db = day
+    client.add_dynamic_items(*map(type, buttons))  # when the bot starts
+    interaction = _interaction(day)
+    interaction.client = client
+    views = []
+
+    async def send(*, view, **_kwargs):
+        view.timeout = 0.02  # the ten minutes are nearly up
+        client._connection.store_view(view, 7)  # as sending it does
+        views.append(view)
+        return Message()
+
+    interaction.followup.send = send
+    await cog.Legends.legends_day.callback(cog.Legends(NS(db=day)), interaction, None, None, 0)
+    [view] = views
+    assert isinstance(view, cog.AltSelectView) and await view.wait()  # timed out: on_timeout runs next
+    await asyncio.sleep(0)
+    for button in buttons:
+        press(client, button, 999)  # on another message
+    await asyncio.sleep(0)
+    assert pressed == [(cog.DayCardToggle, 999), (cog.LegendLogsButton, 999)]
 
 
 async def test_falls_back_to_the_text_embed(day, monkeypatch, caplog):
