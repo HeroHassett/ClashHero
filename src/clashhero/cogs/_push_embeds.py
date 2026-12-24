@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -46,7 +46,16 @@ from clashhero.repos.push_rules import (
     upside_down,
 )
 from clashhero.services.collector import FINISH_SETTLED
-from clashhero.utils.fmt import and_list, cell_text, chunk_lines, clip, display_width, plain_text, ts
+from clashhero.utils.fmt import (
+    and_list,
+    cell_text,
+    chunk_lines,
+    clip,
+    display_width,
+    plain_text,
+    player_link,
+    ts,
+)
 from clashhero.utils.seasons import season_label
 from clashhero.utils.style import ICONS, MAX_MESSAGE_CHARS, SEP
 
@@ -87,6 +96,11 @@ def _post(title: str, event: PushEvent, clan: Clan, color: discord.Color) -> dis
 
 def _name(e: Entrant) -> str:
     return f"**{md_name(e.name)}**"
+
+
+def _linked(e: Entrant) -> str:
+    """The name, opening the player's profile in the game."""
+    return f"**[{md_name(e.name)}]({player_link(e.tag)})**"
 
 
 def _names(entrants: Iterable[Entrant], limit: int = 450) -> str:
@@ -378,10 +392,19 @@ def _finish(e: Entrant) -> str:
     return SEP.join((f"{e.trophies:,}", f"global #{e.rank:,}", e.tag))
 
 
-def _winner_card(x: Line) -> str:
+def _won(x: Line) -> str:
+    """``$70 ($50 + $20)``: the parts say why it isn't the prize of the place alone."""
+    both = f" ({_prize(x.place_prize)} + {_prize(x.rank_prize)})" if x.place_prize and x.rank_prize else ""
+    return f"**{_prize(won(x))}**{both}"
+
+
+def _winner_card(x: Line, name: Callable[[Entrant], str] = _name) -> str:
     place = MEDALS.get(x.place or 0) or f"**{ordinal(x.place or 0)}**"
-    prize = f"{place} {_name(x.entrant)}{SEP}**{_prize(won(x))}**"
-    return f"{prize}\n-# {ICONS['trophy']} {_finish(x.entrant)}"
+    return f"{place} {name(x.entrant)}{SEP}{_won(x)}\n-# {ICONS['trophy']} {_finish(x.entrant)}"
+
+
+def _winner_linked(x: Line) -> str:
+    return _winner_card(x, _linked)
 
 
 def _winner_row(x: Line) -> str:
@@ -400,16 +423,18 @@ def _winner_cut(x: Line) -> str:
 def winners_embeds(
     event: PushEvent, standings: Standings, clan: Clan, *, color: discord.Color
 ) -> list[discord.Embed]:
-    """The public list of who won what. Every winner is on it: a long list gets shorter lines and
-    more embeds, always within one message."""
+    """The public list of who won what. Every winner is on it: a long list goes without the links to the
+    profiles, then gets shorter lines and more embeds, always within one message."""
     embeds: list[discord.Embed] = []
+    hello = ["Congratulations to the winners, and thank you to everyone who pushed!", ""]
     after = _cwl_lines(event) if standings.winners else []
     if event.winners_changed_at:
         after.append(f"-# Updated {ts(event.winners_changed_at, 'f')}")
     if after:
         after.insert(0, "")
-    for shape in (_winner_card, _winner_row, _winner_short, _winner_cut):
-        lines = [shape(x) for x in standings.winners] or ["Nobody who qualifies finished on a prize."]
+    for shape in (_winner_linked, _winner_card, _winner_row, _winner_short, _winner_cut):
+        lines = [shape(x) for x in standings.winners]
+        lines = [*hello, *lines] if lines else ["Nobody who qualifies finished on a prize."]
         embeds = []
         for i, chunk in enumerate(chunk_lines([*lines, *after], DESCRIPTION - 96)):
             e = _post("Push event winners", event, clan, color) if i == 0 else discord.Embed(color=color)
@@ -474,10 +499,9 @@ def _corrected(event: PushEvent, standings: Standings, changes: Sequence[str]) -
 def _payout_line(x: Line) -> str:
     """``1st Alice · $70 ($50 + $20)``, and below it ``5,414 · global #219 · #TAG · @user``."""
     e = x.entrant
-    both = f" ({_prize(x.place_prize)} + {_prize(x.rank_prize)})" if x.place_prize and x.rank_prize else ""
     # Anyone can say an account is theirs, so who gets the money mustn't rest on that alone.
     user = f"{SEP}<@{e.linked_to}>{'' if e.link_verified else ' (link not verified)'}" if e.linked_to else ""
-    return _entry(f"**{ordinal(x.place or 0)}** {_name(e)}{SEP}**{_prize(won(x))}**{both}", e) + user
+    return _entry(f"**{ordinal(x.place or 0)}** {_name(e)}{SEP}{_won(x)}", e) + user
 
 
 def _entry(line: str, e: Entrant) -> str:

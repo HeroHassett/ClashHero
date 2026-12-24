@@ -24,7 +24,7 @@ from clashhero.repos.push_rules import (
     prize_text,
     resets,
 )
-from clashhero.utils.fmt import display_width, ts
+from clashhero.utils.fmt import display_width, player_link, ts
 from clashhero.utils.seasons import game_season
 
 SEASON = game_season(datetime(2026, 12, 10, tzinfo=UTC))  # Nov 30 – Dec 28, 2026
@@ -464,20 +464,40 @@ def final(*players, ev=None, **kw):
     return ev, fx, evaluate(ev, fx)
 
 
+def linked(name, tag):
+    return f"**[{name}]({player_link(tag)})**"
+
+
 def test_winners_post_names_place_trophies_rank_and_prize():
     ev, _, done = final(ALICE, BOB, CARA, LATE, ev=event(cwl_check=True))
     (e,) = posts.winners_embeds(ev, done, CLAN, color=COLOR)
     assert "winners" in e.title and "Nov 30 – Dec 28, 2026" in e.title
-    winners, _, cwl = e.description.partition("\n\n")  # a gap, so the CWL line isn't the last winner's
-    assert winners.split("\n")[:2] == ["🥇 **Alice** · **$70**", "-# 🏆 5,414 · global #219 · #A"]
-    assert "Late" not in winners and "January" in cwl
+    hello, winners, cwl = e.description.split("\n\n")  # gaps, so neither text belongs to a winner
+    assert hello == "Congratulations to the winners, and thank you to everyone who pushed!"
+    assert winners.split("\n")[:2] == [
+        f"🥇 {linked('Alice', '#A')} · **$70** ($50 + $20)",
+        "-# 🏆 5,414 · global #219 · #A",
+    ]
+    assert "Late" not in winners
+    assert cwl.endswith("can still cost a prize.\nPrizes are paid after January's CWL.")
+
+
+def test_only_a_prize_from_place_and_rank_shows_its_two_parts():
+    ranked, placed = player("#R", "Rose", 900, 5250), player("#D", "Dan", 1500, 5200)
+    ev, _, done = final(ALICE, ranked, placed, ev=event(clan_prizes=(PLACES[0], PLACES[2])))
+    (e,) = posts.winners_embeds(ev, done, CLAN, color=COLOR)
+    assert [x.partition(" · ")[2] for x in e.description.split("\n") if "](https://" in x] == [
+        "**$70** ($50 + $20)",  # first in the clan and in the global top 250
+        "**$10**",  # in the global top 1,000, but there's nothing for 2nd place
+        "**$30**",  # 3rd place only
+    ]
 
 
 def test_a_rank_prize_below_the_paid_places_is_in_the_winners_post():
     many = [player(f"#P{i}", f"P{i}", 600 + i, 5400 - i) for i in range(12)]
     ev, _, done = final(*many)
     (e,) = posts.winners_embeds(ev, done, CLAN, color=COLOR)
-    assert "12th" in e.description and "**P11**" in e.description
+    assert "12th" in e.description and linked("P11", "#P11") in e.description
 
 
 def test_no_winner_is_ever_cut_from_the_winners_post():
@@ -507,13 +527,26 @@ def test_the_winners_are_who_gets_a_prize_with_medals_for_the_first_three():
     dan, eve = player("#D", "Dan", 1500, 5200), player("#E", "Eve", 1600, 5100)
     ev, _, done = final(ALICE, BOB, CARA, dan, eve, ev=event(clan_prizes=PLACES[:4], rank_prizes=()))
     (e,) = posts.winners_embeds(ev, done, CLAN, color=COLOR)
-    assert [x for x in e.description.split("\n") if not x.startswith("-#")] == [
-        "🥇 **Alice** · **$50**",
-        "🥈 **Bob** · **$40**",
-        "🥉 **Cara** · **$30**",
-        "**4th** **Dan** · **$20**",
+    winners = e.description.split("\n\n")[1]
+    assert [x for x in winners.split("\n") if not x.startswith("-#")] == [
+        f"🥇 {linked('Alice', '#A')} · **$50**",
+        f"🥈 {linked('Bob', '#B')} · **$40**",
+        f"🥉 {linked('Cara', '#C')} · **$30**",
+        f"**4th** {linked('Dan', '#D')} · **$20**",
     ]
     assert "Eve" not in posts.winners_json(done)
+
+
+def test_a_long_winners_post_drops_the_links_before_it_joins_two_lines():
+    """Two short lines read better on a phone than one long one."""
+    many = [player(f"#PPPPPPPP{i}", f"Warrior{i:02}", 100 + i, 5400 - i) for i in range(50)]
+    prizes = dict(clan_prizes=(Bracket(1, 50, money(10)),))
+    ev, _, done = final(*many[:20], ev=event(**prizes))
+    assert text_of(posts.winners_embeds(ev, done, CLAN, color=COLOR)).count("](https://") == 20
+    ev, _, done = final(*many, ev=event(**prizes))
+    text = text_of(posts.winners_embeds(ev, done, CLAN, color=COLOR))
+    assert "](https://" not in text
+    assert "**50th** **Warrior49** · **$30** ($10 + $20)\n-# 🏆 5,351 · global #149 · #PPPPPPPP49" in text
 
 
 def test_a_long_winners_post_still_says_each_place_and_prize():
@@ -522,8 +555,8 @@ def test_a_long_winners_post_still_says_each_place_and_prize():
         prizes = tuple(Bracket(i, i, (*money(1000 + i), *extra)) for i in range(1, 76))
         ev, _, done = final(*many, ev=event(clan_prizes=prizes, rank_prizes=()))
         embeds = posts.winners_embeds(ev, done, CLAN, color=COLOR)
-        lines = "\n".join(e.description for e in embeds).split("\n")
-        assert len(lines) == 75
+        hello, gap, *lines = "\n".join(e.description for e in embeds).split("\n")
+        assert hello.startswith("Congratulations") and not gap and len(lines) == 75
         for i, line in enumerate(lines[3:], 4):
             assert line.strip("*").startswith(posts.ordinal(i)) and f"${1000 + i:,}" in line, line
 
