@@ -27,6 +27,21 @@ so leaders spend less time on spreadsheets and more time attacking.
   in to anyone's game account.
 - **170+ slash commands**, all listed on the [commands page](docs/commands.md).
 
+<table>
+  <tr>
+    <td width="50%">
+      <a href="docs/assets/img/legend-season.webp"><img src="docs/assets/img/legend-season-1200.webp" alt="A legend season on one card: trophies and global rank now, average offense and defense, every day's trophies as a line and in numbers, and how many stars the attacks and defenses ended with."></a>
+    </td>
+    <td>
+      <a href="docs/assets/img/cwl-standings.webp"><img src="docs/assets/img/cwl-standings-1200.webp" alt="Clan War League standings of eight clans after round 5: places, stars and destruction, with arrows for promotion and demotion and the medals to expect."></a>
+      <br><br>
+      <a href="docs/assets/img/clan-activity.webp"><img src="docs/assets/img/clan-activity-1200.webp" alt="A clan's activity in every hour of the day over the last 7 days, busiest from 18:00 to 21:00."></a>
+    </td>
+  </tr>
+</table>
+
+<p align="center"><sub>What the bot posts for <code>/legends logs</code>, <code>/cwl stats</code> and <code>/clan activity</code>. Players and clans are made up.</sub></p>
+
 ## Features
 
 **Legend and ranked tracking.** Every ranked attack and defense with the opponent, stars,
