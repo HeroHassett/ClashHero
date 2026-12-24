@@ -1,5 +1,6 @@
 """The posts of a push event (cogs/_push_embeds.py): made-up facts in, embeds out."""
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -328,6 +329,17 @@ def test_a_prize_that_isnt_money_is_shown_as_typed():
     e = standings(ev, facts(ALICE))
     assert field(e, "Clan place") == r"1st **$50 + Gold \*Pass\***"
     assert table(e)[1].split()[3].startswith("$50")
+
+
+def test_a_prize_cant_hide_where_its_links_lead():
+    links = Part(text="[Gold](https://a.example) [Pass](https://b.example)")
+    ev = event(clan_prizes=(Bracket(1, 1, (links,)),), rank_prizes=())
+    *_, done = final(ALICE, ev=ev)
+    assert "](" not in field(standings(ev, facts(ALICE)), "Clan place")
+    moved = posts.winners_changes(
+        json.dumps([{"tag": "#Z", "name": "Zed", "place": 1, "prize": links.text}]), done
+    )
+    assert moved and not [line for line in moved if "](" in line]
 
 
 def test_an_amount_gives_up_its_commas_before_its_digits():
