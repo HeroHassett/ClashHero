@@ -1614,6 +1614,9 @@ class Collector:
         clan, opp = _sides(war, clan_tag)
         state = str(getattr(war.state, "value", war.state))
         war_type = "cwl" if war.is_cwl else str(getattr(war.type, "value", war.type) or "random")
+        start = _ts(war.start_time)
+        if war_type == "random" and start is not None and start - prep == timedelta(hours=24):
+            war_type = "friendly"  # the longest of its preparation times: coc.py leaves out whole days
         result = (
             war_result(clan.stars, opp.stars, clan.destruction, opp.destruction)
             if state == "warEnded"

@@ -425,6 +425,25 @@ async def test_private_war_log_ends_the_war_with_no_result_after_an_hour(world):
     assert (row["state"], row["result"]) == ("warEnded", None)
 
 
+@pytest.mark.parametrize(
+    ("length", "war_type"),
+    [
+        (timedelta(hours=20), "friendly"),
+        (timedelta(hours=23), "random"),
+        (timedelta(hours=23, minutes=50), "random"),  # a regular war after a maintenance
+        (timedelta(hours=24), "friendly"),  # the longest preparation of a friendly war
+        (timedelta(hours=24, seconds=1), "random"),
+    ],
+)
+async def test_a_friendly_war_is_known_by_its_preparation_time(world, length, war_type):
+    war = War(world.now - timedelta(hours=1))
+    war.start = war.prep + length
+    war.end = war.start + timedelta(hours=24)
+    world.api.war = war
+    await world.poll(world.now)
+    assert (await world.db.fetchone("SELECT war_type FROM wars"))["war_type"] == war_type
+
+
 async def test_friendly_war_ends_at_once_without_the_war_log(world):
     war = War(world.now - timedelta(hours=25, minutes=3), friendly=True)  # ended three minutes ago
     war.attack(war.start + timedelta(hours=1), "#A1", "#Z1", 3)
