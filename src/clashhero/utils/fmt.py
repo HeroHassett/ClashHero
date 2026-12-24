@@ -261,6 +261,11 @@ def stored_notice(client, stored: bool) -> str | None:
     return maintenance_notice(client) or (STORED_NOTICE if stored else None)
 
 
+def saved_line(at: datetime | str) -> str:
+    """The first line of a page with what was saved at some time because the game can't be asked."""
+    return f"-# Saved data from {ts(at)}; the Clash API couldn't be reached."
+
+
 async def make_embed(client, guild_id: int | None, **kwargs) -> discord.Embed:
     kwargs.setdefault("color", await guild_color(client, guild_id))
     embed = discord.Embed(**kwargs)

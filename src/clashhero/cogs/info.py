@@ -6,6 +6,7 @@ import asyncio
 import io
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -45,6 +46,7 @@ from clashhero.cogs._war_embeds import rank_table
 from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
 from clashhero.repos import ranks, stats
 from clashhero.services import cards
+from clashhero.services.collector import api_down
 from clashhero.services.country_flags import flag_emoji
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.units import locked_units
@@ -57,6 +59,7 @@ from clashhero.utils.fmt import (
     plain_text,
     player_link,
     role_name,
+    saved_line,
     table,
 )
 from clashhero.utils.ranked import league_groups, league_name, short_league, trophy_order
@@ -85,6 +88,9 @@ MEMBER_VIEWS = [
     app_commands.Choice(name="War preference", value="war-pref"),
     app_commands.Choice(name="Join date", value="join-date"),
 ]
+
+# What the game doesn't tell with a clan's members: only known of clans the bot reads itself.
+TRACKED_ONLY = {"heroes": "Hero levels", "war-pref": "War preferences", "join-date": "Join dates"}
 
 
 def season_window(choice: app_commands.Choice[str] | None):
@@ -178,6 +184,17 @@ def donation_totals(donated: int, received: int) -> str:
     return f"{arrow('up', 'blue')} **{donated:,}** donated · {arrow('down')} **{received:,}** received"
 
 
+@dataclass(frozen=True)
+class Members:
+    """A clan's members for a page, with the clan's name and badge."""
+
+    rows: list[dict]
+    clan_name: str | None
+    badge: str | None
+    tracked: bool
+    saved: str | None = None  # the line to start with when they are saved data instead of live
+
+
 class Info(BaseCog):
     """Clan and player information."""
 
@@ -199,15 +216,23 @@ class Info(BaseCog):
         row = await self.db.get_clan_row(clan_tag)
         return (row["name"], row["badge_url"]) if row else (None, None)
 
-    async def _members(self, clan_tag: str) -> tuple[list[dict], str | None, str | None]:
-        """Members from collected data, falling back to a live API call for untracked clans; with
-        the clan's name and badge URL."""
+    async def _members(self, clan_tag: str) -> Members:
+        """A tracked clan's members from collected data, any other clan's (or one's that was only just
+        linked) from the game. What's stored of a clan that isn't tracked is old, or only the players
+        who were seen moving there: it's for when the game can't be asked."""
         rows = [dict(r) for r in await self.db.clan_member_rows(clan_tag)]
-        if rows:
-            name, badge = await self._clan_name_badge(clan_tag)
-            return rows, name, badge
-        c = await self.coc.get_clan(clan_tag)
-        return self._live_member_rows(c), c.name, badge_of(c)
+        tracked = clan_tag in await self.db.all_clan_tags()
+        saved = None
+        if not (tracked and rows):
+            try:
+                c = await self.coc.get_clan(clan_tag)
+                return Members(self._live_member_rows(c), c.name, badge_of(c), tracked)
+            except Exception as e:
+                if not (rows and api_down(e)):
+                    raise
+                saved = saved_line(min(r["updated_at"] for r in rows))
+        name, badge = await self._clan_name_badge(clan_tag)
+        return Members(rows, name, badge, tracked, saved)
 
     @staticmethod
     def _live_member_rows(c: Any) -> list[dict]:
@@ -260,17 +285,21 @@ class Info(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
-        rows, clan_name, badge = await self._members(tag)
+        members = await self._members(tag)
         mode = view.value if view else "th"
-        body = await self._members_table(tag, rows, mode)
+        parts = [members.saved, await self._members_table(tag, members.rows, mode)]
+        if mode in TRACKED_ONLY and not (members.tracked or members.saved):
+            parts.append(f"-# {TRACKED_ONLY[mode]} are only known for clans ClashHero tracks.")
+        elif mode == "join-date":
+            parts.append("-# Join dates are only known for joins observed by the bot.")
         label = next((c.name for c in MEMBER_VIEWS if c.value == mode), "Town Hall")
         e = await make_embed(
             self.bot,
             interaction.guild_id,
-            title=f"Members ({len(rows)}) · {label}",
-            description=fit(body, 4000, "\n"),
+            title=f"Members ({len(members.rows)}) · {label}",
+            description="\n".join(p for p in parts if p),
         )
-        clan_heading(e, clan_name, tag, badge)
+        clan_heading(e, members.clan_name, tag, members.badge)
         await interaction.followup.send(embed=e)
 
     async def _members_table(self, tag: str, rows: list[dict], mode: str) -> str:
@@ -310,8 +339,7 @@ class Info(BaseCog):
             now = datetime.now(UTC)
             joins = await stats.join_dates(self.db, tag)
             rows.sort(key=lambda r: joins.get(r["player_tag"]) or "", reverse=True)
-            body = table([(ago(joins.get(r["player_tag"]), now), name(r)) for r in rows], ["JOINED", "NAME"])
-            return body + "\n-# Join dates are only known for joins observed by the bot."
+            return table([(ago(joins.get(r["player_tag"]), now), name(r)) for r in rows], ["JOINED", "NAME"])
         rows.sort(key=lambda r: (-(r["town_hall"] or 0), *trophy_order(r["league"], r["trophies"])))
         lines = [(number(r["trophies"]), short_league(r["league"] or MISSING), r["name"]) for r in rows]
         groups = [f"Town Hall {th(r)}" for r in rows]
@@ -323,7 +351,8 @@ class Info(BaseCog):
     async def clan_compo(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
-        rows, clan_name, badge = await self._members(tag)
+        members = await self._members(tag)
+        rows = members.rows
         dist = th_distribution(r["town_hall"] for r in rows)
         ths = [r["town_hall"] for r in rows if r["town_hall"]]
         avg = sum(ths) / len(ths) if ths else 0
@@ -331,9 +360,9 @@ class Info(BaseCog):
             self.bot,
             interaction.guild_id,
             title="Town Hall composition",
-            description=render_th_distribution(dist),
+            description="\n".join(p for p in (members.saved, render_th_distribution(dist)) if p),
         )
-        clan_heading(e, clan_name, tag, badge)
+        clan_heading(e, members.clan_name, tag, members.badge)
         e.set_footer(text=f"{len(rows)} members · average TH {avg:.2f}" if ths else f"{len(rows)} members")
         await interaction.followup.send(embed=e)
 
