@@ -106,8 +106,9 @@ async def test_sound_days_stay_as_they_are(db):
     await next_day(db, "#A", FRI, 4830)
     await store(db, "#B", THU, 5000, 4950, [], [-20] * 7, [-20])  # its battles don't add up to
     await next_day(db, "#B", FRI, 4950)  # the next day's start: the recorded end does, so it stands
-    before = [tuple(r) for r in await db.fetchall("SELECT * FROM legend_events ORDER BY id")]
+    rows = "SELECT id, legend_day, kind, trophies, battle_type, occurred_at FROM legend_events ORDER BY id"
+    before = [tuple(r) for r in await db.fetchall(rows)]
     await repair(db)
-    assert [tuple(r) for r in await db.fetchall("SELECT * FROM legend_events ORDER BY id")][:8] == before[:8]
+    assert [tuple(r) for r in await db.fetchall(rows)][:8] == before[:8]
     assert await day(db, "#A", THU) == (0, 8, -170, 4830)
     assert await day(db, "#B", THU) == (0, 8, -160, 4950)
