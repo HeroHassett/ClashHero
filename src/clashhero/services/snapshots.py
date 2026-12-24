@@ -10,14 +10,14 @@ import math
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from clashhero.services.units import is_squad, strength_shares
+from clashhero.services.units import strength_shares, troop_kind
 from clashhero.services.units import unit_levels as levels_against_max
 from clashhero.utils.ranked import is_legend_one, is_tracked_ranked, league_name
 
-try:  # unit categories from coc.py's static game data
-    from coc import PETS_ORDER, SIEGE_MACHINE_ORDER, SUPER_TROOP_ORDER
+try:  # from coc.py's static game data
+    from coc import SUPER_TROOP_ORDER
 except ImportError:  # pragma: no cover
-    PETS_ORDER, SIEGE_MACHINE_ORDER, SUPER_TROOP_ORDER = [], [], []
+    SUPER_TROOP_ORDER = []
 
 GAMES_CHAMPION = "Games Champion"
 WAR_LEAGUE_LEGEND = "War League Legend"  # lifetime CWL stars, in any clan
@@ -356,6 +356,9 @@ def has_activity(
 # ------------------------------------------------------------------ units and clan settings
 
 
+_TROOP_KINDS = {"troops": "Troop", "squads": "Squad", "sieges": "Siege", "pets": "Pet"}
+
+
 def unit_levels(raw: dict | None) -> dict[str, int]:
     """Home-village unit levels from a raw player payload: {"Kind:Name": level}.
 
@@ -364,7 +367,7 @@ def unit_levels(raw: dict | None) -> dict[str, int]:
     """
     if not isinstance(raw, dict):
         return {}
-    supers, pets, sieges = set(SUPER_TROOP_ORDER), set(PETS_ORDER), set(SIEGE_MACHINE_ORDER)
+    supers = set(SUPER_TROOP_ORDER)
     out: dict[str, int] = {}
     for key, default_kind in (
         ("troops", "Troop"),
@@ -376,9 +379,7 @@ def unit_levels(raw: dict | None) -> dict[str, int]:
             name = u.get("name")
             if not name or u.get("village", "home") != "home" or name in supers:
                 continue
-            kind = "Pet" if name in pets else "Siege" if name in sieges else default_kind
-            if is_squad(name):
-                kind = "Squad"
+            kind = _TROOP_KINDS[troop_kind(name)] if key == "troops" else default_kind
             out[f"{kind}:{name}"] = int(u.get("level") or 0)
     return out
 
@@ -396,11 +397,13 @@ def diff_units(old: dict[str, int], new: dict[str, int]) -> list[tuple[str, str,
     """
     if not old:
         return []
+    # By name: a new pet is stored as a troop until the bot knows it's a pet, and isn't new then.
+    levels = {key.partition(":")[2]: level for key, level in old.items()}
     out = []
     for key, level in sorted(new.items()):
-        before = old.get(key)
+        kind, _, name = key.partition(":")
+        before = levels.get(name)
         if before is None or level > before:
-            kind, _, name = key.partition(":")
             out.append((kind, name, before, level))
     return out
 
@@ -455,12 +458,16 @@ def home_units(player: Any, kind: str) -> list[tuple[str, int]]:
     raw = getattr(player, "_raw_data", None)
     if isinstance(raw, dict):
         if kind == "pets":
-            items = [u for u in raw.get("troops") or [] if u.get("name") in PETS_ORDER]
+            items = [u for u in raw.get("troops") or [] if troop_kind(u.get("name") or "") == "pets"]
         else:
             items = raw.get(_RAW_UNIT_KEYS[kind]) or []
             if kind == "troops":
-                skip = set(PETS_ORDER) | set(SUPER_TROOP_ORDER)
-                items = [u for u in items if u.get("name") not in skip and not is_squad(u.get("name") or "")]
+                items = [
+                    u
+                    for u in items
+                    if u.get("name") not in SUPER_TROOP_ORDER
+                    and troop_kind(u.get("name") or "") in ("troops", "sieges")
+                ]
         return [
             (u["name"], int(u.get("level") or 0))
             for u in items
