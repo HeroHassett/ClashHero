@@ -818,7 +818,7 @@ class Logs(BaseCog):
                 try:
                     summary = summarize_war(e.war, members, attacks)
                 except Exception:  # the result post goes out without the extras
-                    log.exception("Couldn't summarise the war of %s", e.clan_tag)
+                    log.exception("Couldn't summarize the war of %s", e.clan_tag)
             if await self.db.clan_log_targets(e.clan_tag, "war_state"):
                 place = await self._cwl_place(e.war)
         embed = E.war_state_embed(war, e.new_state, at=now, summary=summary, place=place)

@@ -88,7 +88,7 @@ class Army(BaseCog):
             raise app_commands.AppCommandError("Couldn't parse that army link.") from e
         summary = summarize_army(recipe)
         if not (summary.troops or summary.spells or summary.heroes or summary.cc_troops):
-            raise app_commands.AppCommandError("That army link is empty or unrecognised.")
+            raise app_commands.AppCommandError("That army link is empty or unrecognized.")
         e = await make_embed(self.bot, interaction.guild_id, title=name or "Army")
         for title, value in army_embed_fields(summary):
             for i, chunk in enumerate(chunk_lines(value.split("\n"), 1000)):

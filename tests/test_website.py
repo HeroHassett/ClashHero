@@ -18,6 +18,7 @@ PAGES = sorted(p for p in DOCS.iterdir() if p.suffix in (".html", ".md"))
 NOT_FOUND = DOCS / "404.html"  # what GitHub Pages shows for a wrong address
 LEGAL = {DOCS / "privacy-policy.md", DOCS / "terms-of-service.md"}
 GUIDES = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", *(p for p in PAGES if p not in LEGAL)]
+BRITISH = re.compile(r"\w*(?:anonymis|behaviour|colour|defence|organis|recognis|summaris)\w*", re.IGNORECASE)
 
 
 def links(text):
@@ -44,6 +45,16 @@ def luminance(color):
     parts = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
     r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in parts)
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def strings(module):
+    """What a module can say: its strings, without docstrings and comments."""
+    import ast
+
+    tree = ast.parse(module.read_text())
+    docstrings = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    constants = [node for node in ast.walk(tree) if isinstance(node, ast.Constant)]
+    return [c.value for c in constants if isinstance(c.value, str) and id(c) not in docstrings]
 
 
 def test_every_page_can_be_reached_from_every_other():
@@ -127,8 +138,17 @@ def test_the_first_steps_are_the_same_as_in_help():
 def test_the_pages_are_spelled_the_american_way():
     """Like the game and the commands: "defense", "color"."""
     for page in GUIDES:
-        british = re.findall(r"\w*(?:behaviour|organis|recognis)\w*", page.read_text())
+        british = BRITISH.findall(page.read_text())
         assert not british, (page.name, british)
+
+
+def test_the_bots_texts_are_spelled_the_american_way():
+    """All but the "(anonymised)" in the report of a deletion, which nobody sees."""
+    found = {}
+    for module in (ROOT / "src").rglob("*.py"):
+        if british := BRITISH.findall(" ".join(strings(module)).replace("(anonymised)", "")):
+            found[module.name] = british
+    assert not found
 
 
 def test_signup_is_written_as_in_the_command():
