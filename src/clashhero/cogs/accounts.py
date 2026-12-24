@@ -21,7 +21,7 @@ from clashhero.cogs._info_embeds import fit
 from clashhero.cogs._log_embeds import player_ref, th_icon
 from clashhero.cogs.info import badge_of, clan_heading
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.outbox import send_server_log
+from clashhero.services.outbox import is_member, send_server_log
 from clashhero.services.snapshots import PlayerSnap
 from clashhero.utils.checks import has_permission, require
 from clashhero.utils.fmt import (
@@ -232,23 +232,11 @@ class Accounts(BaseCog):
             log.exception("Couldn't save player %s after linking", player.tag)
 
     async def _may_manage_link(self, interaction: discord.Interaction, owner_id: int) -> bool:
-        """A Links Manager may move or remove someone else's link only when its owner is a member
-        of this server. Links are shared by every server, and anyone can make a server and add any
-        clan to it, so neither managing a server nor having the account's clan proves anything;
-        anyone else must prove ownership with /verify."""
-        guild = interaction.guild
-        if guild is None:
-            return False
-        if guild.get_member(owner_id) is not None:
-            return True
-        fetch = getattr(guild, "fetch_member", None)
-        if fetch is None:
-            return False
-        try:
-            await fetch(owner_id)
-        except discord.HTTPException:
-            return False
-        return True
+        """A Links Manager may make, move or remove someone else's link only when its owner is a
+        member of this server. Links are shared by every server, and anyone can make a server and
+        add any clan to it, so neither managing a server nor having the account's clan proves
+        anything; anyone else must prove ownership with /verify."""
+        return await is_member(interaction.guild, owner_id)
 
     async def _check_room(self, user_id: int, tag: str) -> None:
         owned = await self.db.get_linked_tags(user_id)
@@ -299,7 +287,11 @@ class Accounts(BaseCog):
             )
         _check_takeover(tag, await self.db.get_link(tag), target.id, is_manager)
         await self._check_room(target.id, tag)
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=True)  # the check may ask Discord
+        if target.id != interaction.user.id and not await self._may_manage_link(interaction, target.id):
+            raise ResolveError(
+                f"{target.mention} isn't in this server. They can use `/link create` themselves."
+            )
         player = await self.coc.get_player(tag)
         existing = await self.db.get_link(player.tag)  # again: it may have changed meanwhile
         if _check_takeover(tag, existing, target.id, is_manager) and not await self._may_manage_link(
