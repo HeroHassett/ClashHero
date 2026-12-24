@@ -50,6 +50,12 @@ def _stop_on_sigterm() -> asyncio.Event:
     return stopping
 
 
+def quiet_coc_log() -> None:
+    """Drop coc.py's line for every answer the API refuses: each look at a private war log, or with a
+    refused key thousands a minute (the collector says that once). Its lines about keys stay."""
+    logging.getLogger("coc.http").addFilter(lambda record: not str(record.msg).startswith("forbidden!"))
+
+
 def main() -> None:
     try:
         config = Config.from_env()
@@ -57,6 +63,7 @@ def main() -> None:
             level=config.log_level,
             format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
         )
+        quiet_coc_log()
         asyncio.run(run(config))
     except ConfigError as e:
         sys.exit(f"Configuration error: {e}")

@@ -903,7 +903,7 @@ class Logs(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_maintenance(self, e: ev.MaintenanceChanged) -> None:
-        embed = E.maintenance_embed(e.started, e.at, e.since, outage=e.outage)
+        embed = E.maintenance_embed(e.started, e.at, e.since, outage=e.outage, refused=e.refused)
         await send_all(
             send_to_channel(
                 self.bot, row["channel_id"], embed=embed, what=f"maintenance log (server {row['guild_id']})"

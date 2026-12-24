@@ -62,8 +62,9 @@ def test_maintenance_ended_embed_shows_duration():
     assert "1h 35m" in e.description
 
 
-async def test_collector_tracks_maintenance_window(setup):  # noqa: F811
+async def test_collector_tracks_maintenance_window(setup, monkeypatch):  # noqa: F811
     bot, coc_fake, col = setup
+    monkeypatch.setattr("clashhero.services.collector.OUTAGE_CLEAR_SECONDS", 0)
 
     async def down():
         raise coc.Maintenance(NS(status=503, reason="maintenance"), {})
@@ -77,7 +78,8 @@ async def test_collector_tracks_maintenance_window(setup):  # noqa: F811
         pytest.skip(f"couldn't build coc.Maintenance: {e!r}")
     assert col.in_maintenance and col.maintenance_since is not None
     await col._guarded(down())  # still down: no second "started" event
-    await col._guarded(up())
+    for _ in range(3):
+        await col._guarded(up())
     events = [e for n, e in bot.events if n == "clash_maintenance"]
     assert [e.started for e in events] == [True, False]
     assert events[1].since is not None and not col.in_maintenance

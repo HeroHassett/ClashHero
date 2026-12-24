@@ -475,7 +475,7 @@ class CWL(BaseCog):
             group, group_season = await self._current_group(clan_tag, season, run)
             return await self._season_wars(clan_tag, group), group_season, group
         except Exception as e:
-            if isinstance(e, ResolveError) or not api_down(e):
+            if isinstance(e, ResolveError) or not api_down(e, self.bot):
                 raise
             key = season or cwl_season_id()
             rows = await war_repo.stored_cwl_rounds(self.db, clan_tag, key)

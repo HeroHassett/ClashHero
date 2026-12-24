@@ -169,7 +169,6 @@ class ClashHeroBot(commands.AutoShardedBot):
         try:
             await self.coc.search_locations(limit=1)  # one cheap request to validate access
         except coc.Maintenance:
-            log.warning("Clash of Clans API is in maintenance; data collection resumes when it ends")
             self.collector.note_maintenance(datetime.now(UTC), announce=False)
         except (coc.Forbidden, coc.InvalidCredentials) as e:
             raise ConfigError(
@@ -180,9 +179,6 @@ class ClashHeroBot(commands.AutoShardedBot):
         except Exception as e:
             if not unreachable(e):
                 raise
-            log.warning(
-                "Clash of Clans API isn't responding (%r); data collection resumes when it answers", e
-            )
             self.collector.note_maintenance(datetime.now(UTC), announce=False, outage=True)
         self.clash_ready = True
         log.info("Connected to the Clash of Clans API using %s", mode)

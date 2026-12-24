@@ -1240,11 +1240,22 @@ def raid_summary_embed(
 
 
 def maintenance_embed(
-    started: bool, at: datetime, since: datetime | None = None, *, outage: bool = False
+    started: bool,
+    at: datetime,
+    since: datetime | None = None,
+    *,
+    outage: bool = False,
+    refused: bool = False,
 ) -> discord.Embed:
     """The "maintenance" log post when the API goes down and when it's back. ``outage``: it
-    stopped responding, rather than maintenance."""
+    stopped responding, rather than maintenance; ``refused``: it refuses the bot's key."""
     if started:
+        if refused:  # it doesn't come back by itself
+            return discord.Embed(
+                title="⚠️ Clash of Clans API refuses the bot's key",
+                description=f"Since {ts(at)}. Logs, alerts and stats pause until the bot's owner fixes it.",
+                color=RED,
+            )
         if outage:
             return discord.Embed(
                 title="⚠️ Clash of Clans API isn't responding",
@@ -1259,7 +1270,11 @@ def maintenance_embed(
             color=RED,
         )
     took = duration((at - since).total_seconds()) if since else None
-    if outage:
+    if refused:
+        description = (
+            f"The bot's key was refused for {took}, and works again {ts(at)}. Data collection has resumed."
+        )
+    elif outage:
         how_long = f"Not responding for {took}" if took else "It's answering again"
         description = f"{how_long}, back {ts(at)}. Data collection has resumed."
     else:

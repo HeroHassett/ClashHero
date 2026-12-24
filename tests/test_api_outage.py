@@ -24,6 +24,14 @@ def gateway_error():
     return coc.GatewayError(NS(status=504, reason="Gateway Timeout"), {})
 
 
+def maintenance():
+    return coc.Maintenance(NS(status=503, reason="maintenance"), {})
+
+
+def refused():
+    return coc.Forbidden(NS(status=403, reason="Forbidden"), {"reason": "accessDenied"})
+
+
 async def fail(error):
     raise error
 
@@ -54,8 +62,11 @@ async def take_down(col, clock):
     assert col.in_maintenance and col.outage
 
 
-async def bring_back(col):
-    for _ in range(C.OUTAGE_CLEAR_ANSWERS):
+async def bring_back(col, clock):
+    """Answers only, for long enough that the API counts as up again."""
+    await col._guarded(ok())
+    clock.tick(C.OUTAGE_CLEAR_SECONDS)
+    for _ in range(C.OUTAGE_CLEAR_ANSWERS - 1):
         await col._guarded(ok())
 
 
@@ -71,9 +82,10 @@ async def test_failed_reads_in_a_row_mean_the_api_is_down(setup, monkeypatch):  
     await col._guarded(fail(TimeoutError()))
     [started] = outage_events(bot)
     assert started.started and started.outage
-    await bring_back(col)
+    await bring_back(col, clock)
     ended = outage_events(bot)[-1]
     assert not ended.started and ended.outage and ended.since is not None
+    assert ended.at == clock.now - timedelta(seconds=C.OUTAGE_CLEAR_SECONDS)  # its first answer
     assert not col.in_maintenance and not col.outage
 
 
@@ -89,13 +101,124 @@ async def test_a_flaky_connection_doesnt_flap(setup, monkeypatch):  # noqa: F811
             await col._guarded(fail(gateway_error()))
             clock.tick(15)
     assert col.in_maintenance and len(outage_events(bot)) == 1
-    await bring_back(col)
+    await bring_back(col, clock)
     for _ in range(10):
         for _ in range(C.OUTAGE_AFTER):
             await col._guarded(fail(gateway_error()))
         await col._guarded(ok())
         clock.tick(15)
     assert not col.in_maintenance and len(outage_events(bot)) == 2
+
+
+async def test_answers_from_memory_dont_end_maintenance(setup, monkeypatch):  # noqa: F811
+    """coc.py answers from memory for as long as the API said that an answer stays good."""
+    bot, _, col = setup
+    clock = Clock(monkeypatch)
+    col.coc.http = NS(cache={"/clans/C": "from before"})
+    await col._guarded(fail(maintenance()))
+    assert not col.coc.http.cache
+    await bring_back(col, clock)
+    assert [e.started for e in outage_events(bot)] == [True, False]
+
+
+async def test_maintenance_that_comes_and_goes_step_by_step_is_announced_once(setup, monkeypatch):  # noqa: F811
+    """The API's servers go into maintenance and come back one after the other."""
+    bot, _, col = setup
+    clock = Clock(monkeypatch)
+    start = clock.now
+    for mixed in (True, False, True):  # a minute and a half, a quarter of an hour, a minute and a half
+        for n in range(90 if mixed else 900):
+            await col._guarded(ok() if mixed and n % 7 else fail(maintenance()))
+            clock.tick(1)
+    end = clock.now
+    for _ in range(120):
+        await col._guarded(ok())
+        clock.tick(1)
+    started, ended = outage_events(bot)
+    assert started.started and started.at == start and not ended.started
+    assert ended.at - end < timedelta(seconds=5) and ended.since == start
+
+
+async def test_an_api_that_answers_most_reads_is_back(setup, monkeypatch):  # noqa: F811
+    """With thousands of reads a minute there's always one that fails: that can't hold everything up."""
+    bot, _, col = setup
+    clock = Clock(monkeypatch)
+    await take_down(col, clock)
+    for n in range(100):
+        await col._guarded(fail(gateway_error()) if n % 4 == 3 else ok())
+        clock.tick(1)
+    assert not col.in_maintenance and len(outage_events(bot)) == 2
+
+
+async def test_a_refused_key_counts_as_down_and_is_named(setup, monkeypatch, caplog):  # noqa: F811
+    """A key that was deleted, or belongs to another address: no read works until the owner acts."""
+    bot, _, col = setup
+    clock = Clock(monkeypatch)
+    for _ in range(C.OUTAGE_AFTER):
+        await col._guarded(fail(refused()))
+        await col._guarded(fail(coc.PrivateWarLog(NS(status=403, reason="Forbidden"), "accessDenied")))
+    assert not col.in_maintenance  # a few refused reads aren't it yet
+    clock.tick(C.OUTAGE_AFTER_SECONDS)
+    for _ in range(10):
+        await col._guarded(fail(refused()))
+    [started] = outage_events(bot)
+    assert started.started and started.refused and col.in_maintenance and not col.fresh
+    assert caplog.text.count("refuses the bot's key") == 1 and "COC_API_TOKENS" in caplog.text
+    await bring_back(col, clock)
+    ended = outage_events(bot)[-1]
+    assert not ended.started and ended.refused and not col.in_maintenance and not col.refused
+
+
+async def test_private_war_logs_are_answers(setup, monkeypatch):  # noqa: F811
+    _, _, col = setup
+    clock = Clock(monkeypatch)
+    for _ in range(20):
+        await col._guarded(fail(coc.PrivateWarLog(NS(status=403, reason="Forbidden"), "accessDenied")))
+        clock.tick(60)
+    assert not col.in_maintenance and not col.api_errors
+
+
+async def test_the_reason_the_api_is_down_is_kept_up_to_date(setup, monkeypatch):  # noqa: F811
+    bot, _, col = setup
+    clock = Clock(monkeypatch)
+
+    async def refuse():
+        for _ in range(C.OUTAGE_AFTER):
+            await col._guarded(fail(refused()))
+            clock.tick(C.OUTAGE_AFTER_SECONDS / 4)
+
+    await take_down(col, clock)
+    await refuse()
+    await col._guarded(fail(maintenance()))
+    assert not col.refused and not col.outage
+    await refuse()
+    assert [(e.started, e.outage, e.refused) for e in outage_events(bot)] == [
+        (True, True, False),
+        (True, True, True),
+        (True, False, False),
+        (True, True, True),
+    ]
+    await col._guarded(fail(gateway_error()))
+    assert col.refused  # a server error on top says less than what's known
+
+
+async def test_a_war_that_ends_while_the_key_is_refused_waits_for_its_result(setup, monkeypatch):  # noqa: F811
+    bot, api, col = setup
+    clock = Clock(monkeypatch)
+    ended = datetime.now(UTC) - timedelta(minutes=50)
+    await bot.db.execute(
+        "INSERT INTO wars (clan_tag, opponent_tag, war_type, state, preparation_start, end_time, clan_stars) "
+        "VALUES ('#C', '#O', 'random', 'inWar', '2026-12-01T00:00:00+00:00', ?, 2)",
+        (ended.isoformat(),),
+    )
+    war_log = coc.PrivateWarLog(NS(status=403, reason="Forbidden"), "accessDenied")
+    api.get_clan = api.get_player = lambda tag: fail(refused())
+    api.get_current_war = api.get_war_log = lambda tag, **kw: fail(war_log)
+    for minutes in range(0, 60, 5):
+        await col._poll_clans()
+        await col._poll_war("#C", ended + timedelta(minutes=50 + minutes))
+        clock.tick(300)
+    assert (await bot.db.fetchone("SELECT state FROM wars"))["state"] == "inWar"
 
 
 async def test_an_answer_from_the_api_isnt_an_outage(setup):  # noqa: F811
@@ -113,7 +236,7 @@ async def test_an_answer_from_the_api_isnt_an_outage(setup):  # noqa: F811
 async def test_maintenance_during_an_outage_is_maintenance(setup, monkeypatch):  # noqa: F811
     bot, _, col = setup
     await take_down(col, Clock(monkeypatch))
-    await col._guarded(fail(coc.Maintenance(NS(status=503, reason="maintenance"), {})))
+    await col._guarded(fail(maintenance()))
     assert col.in_maintenance and not col.outage
     first, switched = outage_events(bot)  # presence, live embeds and the log say maintenance now
     assert first.outage and switched.started and not switched.outage and switched.since == first.at
@@ -165,6 +288,51 @@ def test_outage_texts():
     assert maintenance_embed(True, since, outage=True).title == "⚠️ Clash of Clans API isn't responding"
     back = maintenance_embed(False, since + timedelta(minutes=25), since, outage=True)
     assert back.title == "✅ Clash of Clans API is back" and "Not responding for 25m" in back.description
+
+
+def test_refused_key_texts():
+    """The owner has to act: nothing may say that it comes back by itself."""
+    since = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    client = NS(collector=NS(in_maintenance=True, outage=True, refused=True, maintenance_since=since))
+    assert maintenance_notice(client) == (
+        "⚠️ Clash of Clans API refuses the bot's key since 12:00 UTC: data is paused and may be out of date"
+    )
+    status, activity = presence_for(True, 3, 1, 0, outage=True, refused=True)
+    assert status is discord.Status.idle and activity.name == "⚠️ Clash API refuses the bot's key"
+    fields = dict(
+        status_fields(
+            in_maintenance=True,
+            outage=True,
+            refused=True,
+            maintenance_since=since,
+            last_success={},
+            now=since + timedelta(minutes=25),
+        )
+    )
+    assert fields["Clash of Clans API"] == (
+        f"⚠️ **Refusing the bot's key** since <t:{int(since.timestamp())}:R> (25m). "
+        "Nothing updates until the bot's owner fixes it."
+    )
+    started = maintenance_embed(True, since, outage=True, refused=True)
+    assert started.title == "⚠️ Clash of Clans API refuses the bot's key"
+    assert started.description.endswith("Logs, alerts and stats pause until the bot's owner fixes it.")
+    back = maintenance_embed(False, since + timedelta(minutes=25), since, outage=True, refused=True)
+    assert back.title == "✅ Clash of Clans API is back" and "refused for 25m" in back.description
+
+
+async def test_commands_name_a_refused_key(db):
+    from clashhero.cogs._base import error_message
+
+    assert "refuses the bot's key" in error_message(refused())
+    private = coc.PrivateWarLog(NS(status=403, reason="Forbidden"), "accessDenied")
+    assert error_message(private) == "That clan's war log is private."
+    # coc.py calls every refused war read that: the stored war, as while the API is down.
+    await store_full_war(db)
+    cog = war_bot(db, private)
+    cog.bot.collector.refused = True
+    e, _ = await cog.render_page(1, "#2QQ", "overview")
+    assert "Rivals" in e.title and "refuses the bot's key" in e.author.name
+    assert "refuses the bot's key" in error_message(private, cog.bot)
 
 
 # ------------------------------------------------------------------ starting while the API is down
@@ -294,10 +462,6 @@ class DownCoc:
         raise self.error
 
     get_current_war = get_league_group = get_player = _down
-
-
-def maintenance():
-    return coc.Maintenance(NS(status=503, reason="maintenance"), {})
 
 
 def war_bot(db, error, *, flagged=True):
@@ -446,10 +610,12 @@ async def test_the_stored_war_must_be_recent(db):
 async def test_data_is_fresh_again_once_every_loop_has_caught_up(setup, monkeypatch):  # noqa: F811
     _, _, col = setup
     clock = Clock(monkeypatch)
+    col.started_at = clock.now - timedelta(days=1)
+    col.last_success = dict.fromkeys(col.FRESH_LOOPS, clock.now)
     assert col.fresh
     await take_down(col, clock)
     assert not col.fresh
-    await bring_back(col)
+    await bring_back(col, clock)
     assert not col.fresh  # nothing has been read again yet
     for loop in ("clans", "players"):
         clock.tick(60)
@@ -469,7 +635,7 @@ async def test_with_nobody_to_read_data_is_still_fresh_after_an_outage(setup, mo
     _, _, col = setup
     clock = Clock(monkeypatch)
     await take_down(col, clock)
-    await bring_back(col)
+    await bring_back(col, clock)
     clock.tick(60)
 
     async def nobody():
@@ -478,6 +644,27 @@ async def test_with_nobody_to_read_data_is_still_fresh_after_an_outage(setup, mo
     col.player_tags_to_poll = nobody
     await col._poll_players()
     assert col.last_success.get("players") is not None
+
+
+async def test_what_was_stored_before_a_restart_isnt_fresh(setup, monkeypatch):  # noqa: F811
+    """A bot that was off for hours has old attacks and trophies until each loop has read again."""
+    _, _, col = setup
+    clock = Clock(monkeypatch)
+    assert not col.fresh  # not started: the sign-in still fails, or the bot isn't connected yet
+    began = []
+    for loop in col._loops:
+        loop.start = lambda: began.append(clock.now)
+    await col.start()
+    assert began and not col.fresh
+    for loop in ("clans", "players", "wars"):
+        col._cycle_done(loop, clock.now)  # as if begun in the same moment: not after the start
+    assert not col.fresh
+    clock.tick(1)
+    col._cycle_done("players", clock.now)
+    assert col.fresh_for("players") and not col.fresh
+    for loop in ("clans", "wars"):
+        col._cycle_done(loop, clock.now)
+    assert col.fresh  # also when there's nothing to follow: a cycle without reads is up to date
 
 
 def stale_bot(db, fresh):
@@ -593,3 +780,66 @@ async def test_live_embeds_show_and_drop_the_notice_right_away(db):
     live.refresh_kind = refresh_kind
     await live.on_clash_maintenance(ev.MaintenanceChanged(started=True, at=datetime.now(UTC), outage=True))
     assert set(refreshed) == {"war_embed", "cwl_embed", "clan_games", "last_seen", "clan_embed"}
+
+
+# ------------------------------------------------------------------ the bot's own log
+
+
+async def test_the_log_isnt_flooded_while_the_api_is_down(setup, monkeypatch, caplog):  # noqa: F811
+    _, _, col = setup
+    clock = Clock(monkeypatch)
+    for error in (gateway_error(), aiohttp.ClientConnectionError("no route"), refused()):
+        caplog.clear()
+        for _ in range(10 * 200):  # 200 players a minute
+            await col._guarded(fail(error))
+            clock.tick(60 / 200)
+        assert 1 < len(caplog.records) < 20 and col.in_maintenance
+        await bring_back(col, clock)
+
+
+async def test_failures_among_the_answers_dont_flood_the_log(setup, monkeypatch, caplog):  # noqa: F811
+    _, _, col = setup
+    clock = Clock(monkeypatch)
+    for n in range(10 * 200):
+        await col._guarded(fail(gateway_error()) if n % 2 else ok())
+        clock.tick(60 / 200)
+    assert 10 <= len(caplog.records) <= 60 and not col.in_maintenance
+
+
+async def test_the_log_says_when_the_api_went_down_and_came_back(setup, monkeypatch, caplog):  # noqa: F811
+    _, _, col = setup
+    clock = Clock(monkeypatch)
+    await col._guarded(fail(maintenance()))
+    clock.tick(95 * 60)
+    await col._guarded(fail(maintenance()))
+    await bring_back(col, clock)
+    assert [r.getMessage() for r in caplog.records] == [
+        "The Clash of Clans API is in maintenance: data collection pauses until it's back",
+        "The Clash of Clans API is back after 95 min",
+    ]
+    caplog.clear()
+    await take_down(col, clock)  # one of them after it counted as down
+    for _ in range(1239):
+        await col._guarded(fail(gateway_error()))
+    clock.tick(5 * 60)
+    await bring_back(col, clock)
+    down, back = (r.getMessage() for r in caplog.records if r.getMessage().startswith("The Clash"))
+    assert down == "The Clash of Clans API is not responding: data collection pauses until it's back"
+    assert back == "The Clash of Clans API is back after 5 min (1,240 requests failed)"
+
+
+def test_a_line_for_every_refused_answer_is_dropped(caplog):
+    import logging
+
+    from clashhero.__main__ import quiet_coc_log
+
+    logger = logging.getLogger("coc.http")
+    before = list(logger.filters)
+    try:
+        quiet_coc_log()
+        with caplog.at_level("INFO", "coc.http"):
+            logger.info("forbidden! resp: %s, msg: %s", "x", "y")
+            logger.info("Successfully initialised keys for use.")
+    finally:
+        logger.filters[:] = before
+    assert [r.getMessage() for r in caplog.records] == ["Successfully initialised keys for use."]
