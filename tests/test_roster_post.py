@@ -471,7 +471,7 @@ def test_breakdown_embed_lines():
         rank=3,
         setting=preset_setting("cwl_first"),
         elsewhere=[("2026-11", 15)],
-        seasons=["2026-11"],
+        seasons=["2026-12", "2026-11"],
         color=None,
     )
     text = e.description
@@ -482,7 +482,8 @@ def test_breakdown_embed_lines():
     assert "Reliability · 10% · 86/100 · 8/10 war · 9/9 CWL attacks used" in text
     assert "Legend · 5% · no data · pool typical" in text
     assert "-# Off: Activity" in text and "Activity ·" not in text
-    assert "CWL stars, any clan · 2026-11 · 15★" in text
+    assert "CWL stars, any clan · Nov 2026 · 15★" in text
+    assert "CWL seasons: Nov and Dec 2026 · regular wars" in text
     assert "CLW" not in text and "None" not in text
 
 
@@ -499,6 +500,20 @@ def test_breakdown_embed_unread_strength():
     )
     assert "TH16 · heroes not read yet · rushed not read yet" in e.description
     assert "CWL stars, any clan" not in e.description
+
+
+@pytest.mark.parametrize(
+    "seasons, names",
+    [
+        ([], "none recorded"),
+        (["2026-12"], "Dec 2026"),
+        (["2026-12", "2026-11", "2026-10"], "Oct, Nov and Dec 2026"),
+        (["2027-01", "2026-12"], "Dec 2026 and Jan 2027"),
+        (["2027-01", "2026-12", "2026-11"], "Nov, Dec 2026 and Jan 2027"),
+    ],
+)
+def test_the_seasons_a_score_rests_on_are_named(seasons, names):
+    assert views.season_names(seasons) == names
 
 
 def test_why_options_cover_every_shown_player():

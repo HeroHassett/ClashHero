@@ -1456,6 +1456,43 @@ async def test_suggest_why_menu_answers_privately(db, monkeypatch):
     assert any(isinstance(c, discord.ui.Select) for c in confirm.children)
 
 
+@pytest.mark.parametrize(
+    "now, stars",
+    [
+        # December's CWL counts for both; January's only for who has stars in it already
+        (datetime(2027, 1, 3, 6, tzinfo=UTC), {"#A": ["2026-12"], "#B": ["2027-01", "2026-12"]}),
+        # over: no stars means #A didn't play it
+        (datetime(2027, 1, 20, tzinfo=UTC), {"#A": ["2027-01", "2026-12"], "#B": ["2027-01", "2026-12"]}),
+    ],
+)
+async def test_a_cwl_nobody_could_have_stars_in_yet_isnt_listed_as_none(db, now, stars):
+    from clashhero.repos import cwl_stars
+    from clashhero.repos.roster_weights import preset_setting
+
+    for tag, january in (("#A", 40), ("#B", 46)):
+        await add_player(db, tag, link=7)
+        for seen, value in (("2026-11-20", 25), ("2026-12-20", 40), ("2027-01-02", january)):
+            await cwl_stars.record(db, tag, value, datetime.fromisoformat(seen))
+    war = await db.execute(
+        "INSERT INTO wars (clan_tag, war_type, cwl_season, state, preparation_start) "
+        "VALUES ('#2PP', 'cwl', '2026-12', 'warEnded', '2026-12-02T09:00:00+00:00')"
+    )
+    await db.execute(
+        "INSERT INTO war_members (war_id, player_tag, name, is_opponent) VALUES (?, '#A', 'A', 0)", (war,)
+    )
+    roster = await repo.get_roster(db, await make(db, max_members=10))
+    result = await views.build_suggestion(
+        FakeBot(db),
+        roster,
+        size=5,
+        substitutes=0,
+        cwl_seasons=1,
+        setting=preset_setting("cwl_first"),
+        now=now,
+    )
+    assert {t: [month for month, _ in listed] for t, listed in result.elsewhere.items()} == stars
+
+
 async def test_create_and_edit_take_a_scoring_preset(db):
     from clashhero.repos.roster_weights import scoring_setting
 

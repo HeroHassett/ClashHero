@@ -410,7 +410,7 @@ def test_render_suggestion_embeds():
     assert "locked players are already" not in e.description
     assert [f.name for f in e.fields] == ["How the score works", "Not eligible (1)"]
     how = e.fields[0].value
-    assert setting.label in how and describe(setting.weights) in how and "2026-10" in how
+    assert setting.label in how and describe(setting.weights) in how and "in CWL (Oct 2026) and" in how
     assert "Low `#LOW`: needs TH14+" in e.fields[1].value
     assert "History on record: none yet" in render(counts=(0, 0))[0].description
     assert "History on record: 1 CWL round · 2 wars" in render(counts=(1, 2))[0].description
