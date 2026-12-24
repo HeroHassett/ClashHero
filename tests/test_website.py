@@ -1,8 +1,12 @@
 """The website (docs/, published by GitHub Pages): its links, pictures, descriptions and first steps."""
 
+import importlib.util
+import io
 import re
+import sys
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from clashhero.commands_doc import GET_STARTED, build
@@ -42,6 +46,17 @@ def pictures():
             yield page.name, tag, [folder / name.lstrip("/") for name in names]
 
 
+@pytest.fixture
+def card_script(monkeypatch):
+    """scripts/draw_website_cards.py, loaded as a module."""
+    path = ROOT / "scripts" / "draw_website_cards.py"
+    spec = importlib.util.spec_from_file_location("draw_website_cards", path)
+    script = importlib.util.module_from_spec(spec)
+    monkeypatch.setattr(sys, "path", list(sys.path))  # it adds src/ to the path
+    spec.loader.exec_module(script)
+    return script
+
+
 def luminance(color):
     parts = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
     r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in parts)
@@ -67,6 +82,8 @@ def test_links_between_the_pages_lead_somewhere():
     for source in (LAYOUT, *(p.read_text() for p in PAGES if p.suffix == ".html")):
         for address in links(source):
             path, _, anchor = address.partition("#")
+            if (DOCS / path.lstrip("/")).is_file():  # a picture in full size
+                continue
             page = page_at(path)
             assert page, address
             assert not anchor or f'id="{anchor}"' in page.read_text(), address
@@ -188,3 +205,48 @@ async def test_the_search_box_finds_what_it_needs_on_the_commands_page():
     assert all("\n| --- | --- |\n" in topic for topic in page.split("\n## ")[1:])
     assert re.search(r"path: commands\.md \}\n.*search: true", CONFIG)
     assert "{% if page.search %}{% include command-search.html %}{% endif %}" in LAYOUT
+
+
+def test_the_home_page_and_the_readme_show_the_bots_cards(card_script):
+    for name in card_script.CARDS:
+        assert f"/assets/img/{name}.webp" in HOME and f"docs/assets/img/{name}.webp" in README, name
+
+
+def test_the_cards_shown_have_the_shape_they_have_today(card_script):
+    for name, draw in card_script.CARDS.items():
+        with (
+            Image.open(DOCS / "assets" / "img" / f"{name}.webp") as full,
+            Image.open(DOCS / "assets" / "img" / f"{name}-1200.webp") as shown,
+            Image.open(io.BytesIO(draw())) as today,
+        ):
+            assert full.size == today.size, f"{name} looks different now: run scripts/draw_website_cards.py"
+            assert shown.size == (1200, round(today.height * 1200 / today.width)), name
+
+
+def test_a_card_opens_in_full_size(card_script):
+    """The pages show it 1200 pixels wide, which is sharp there and half as much to load."""
+    for name in card_script.CARDS:
+        for page, folder in ((HOME, "/assets/img"), (README, "docs/assets/img")):
+            [line] = [line for line in page.splitlines() if f"{folder}/{name}.webp" in line]
+            parts = ("<a href=", f"{folder}/{name}.webp", "<img src=", f"{folder}/{name}-1200.webp")
+            places = [line.index(part) for part in parts]
+            assert places == sorted(places), name
+
+
+def test_the_made_up_cards_show_what_the_bot_could_show(card_script, monkeypatch):
+    drawn = []
+    for name in ("render_cwl_standings", "render_legend_season", "render_activity"):
+        monkeypatch.setattr(card_script.cards, name, lambda *args, **kw: drawn.append(args or kw) or b"")
+    for draw in card_script.CARDS.values():
+        draw()
+    standings, [season], [activity] = drawn
+
+    assert [row.zone for row in standings["rows"]] == ["up", *[None] * 5, "down", "down"]
+    assert standings["medals"] == "Medals projected: 364"
+
+    assert season.season == "Nov 30 – Dec 28, 2026" and season.days[season.today].end == season.trophies
+    assert all(day.attacks <= 8 and day.defenses <= 8 and day.end >= 5000 for day in season.shown)
+    assert season.attack_stars.missing == season.defense_stars.missing == 0
+
+    assert len(activity.buckets) == 24 and activity.tz == "UTC"
+    assert activity.clans == ("#RAVENS",)  # a single clan's tag, as the bot gives it
