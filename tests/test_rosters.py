@@ -634,6 +634,12 @@ def test_roster_result_helpers():
     assert views.clip_lines(["a", "b"]) == "a\nb"
     clipped = views.clip_lines([f"line {i:03}" for i in range(300)], limit=100)
     assert len(clipped) <= 100 and clipped.endswith("more") and clipped.startswith("line 000\n")
+    # An item with two lines goes as a whole, and counts once.
+    assert views.clip_items(["Alice\nfirst", "Bob\nsecond", "Cara\nthird"], limit=25) == [
+        "Alice\nfirst",
+        "… 2 more",
+    ]
+    assert views.clip_items(["Alice\nfirst"], limit=25) == ["Alice\nfirst"]
     assert views.names_text(["A", "B"]) == "**A**, **B**"
     assert views.names_text([f"N{i}" for i in range(50)], limit=30) == "**N0**, **N1**, **N2**, … 47 more"
     assert views.removed_embed(["A"], "CWL").description == "✅ Removed **A** from **CWL**."
