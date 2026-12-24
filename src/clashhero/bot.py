@@ -56,11 +56,11 @@ def discover_extensions() -> list[str]:
 
 class ClashHeroBot(commands.AutoShardedBot):
     def __init__(self, config: Config) -> None:
-        intents = discord.Intents.default()
-        intents.members = True  # autoroles / nicknames need member lists (privileged intent)
         super().__init__(
             command_prefix=commands.when_mentioned,
-            intents=intents,
+            # Only what the bot uses: its servers, and their members for autoroles and nicknames (a
+            # privileged intent). Commands, buttons and forms come without asking.
+            intents=discord.Intents(guilds=True, members=True),
             # Never ping @everyone/@here, even if a user-written message (e.g. a reminder) contains it.
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True),
         )
