@@ -285,6 +285,7 @@ class RaidAttacksMade(ClashEvent):
     loot: int  # delta
     total_attacks: int
     attack_limit: int
+    weekend_end: datetime
 
 
 @dataclass(frozen=True)

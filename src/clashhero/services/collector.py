@@ -2141,7 +2141,7 @@ class Collector:
         if not log_:
             return
         entry = log_[0]
-        start = _iso(_ts(entry.start_time))
+        start, end = _iso(_ts(entry.start_time)), _ts(entry.end_time)
         state = str(getattr(entry.state, "value", entry.state))
         async with self.db.batch():
             prev_state = await self.db.fetchval(
@@ -2160,7 +2160,7 @@ class Collector:
                 (
                     clan_tag,
                     start,
-                    _iso(_ts(entry.end_time)),
+                    _iso(end),
                     state,
                     entry.total_loot,
                     entry.attack_count,
@@ -2207,6 +2207,7 @@ class Collector:
                             d_loot,
                             m.attack_count,
                             m.attack_limit + (getattr(m, "bonus_attack_limit", 0) or 0),
+                            end,
                         )
                     )
         for e in events:

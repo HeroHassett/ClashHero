@@ -30,7 +30,7 @@ from clashhero.services.outbox import send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clan_link, guild_color, typed_text
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
-from clashhero.utils.seasons import game_season
+from clashhero.utils.seasons import clan_games, game_season
 from clashhero.utils.style import embed_pages, ok_embed  # noqa: F401  (embed_pages: also used by setup)
 
 log = logging.getLogger(__name__)
@@ -459,7 +459,8 @@ class Logs(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_clan_games(self, e: ev.ClanGamesProgress) -> None:
-        if not e.clan_tag:
+        now = datetime.now(UTC)
+        if not e.clan_tag or not E.is_news(clan_games(now).end, now):
             return
         await self._clan_name(e.clan_tag)
         entry = self._games[e.clan_tag].setdefault(e.player_tag, [e.name, 0, 0])
@@ -839,6 +840,10 @@ class Logs(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_raid_attack(self, e: ev.RaidAttacksMade) -> None:
+        # A weekend's last attacks and its summary, found long after it ended (the bot was off), are only
+        # stored.
+        if not E.is_news(e.weekend_end, datetime.now(UTC)):
+            return
         await self._player_log(
             e.clan_tag,
             "capital_raids",
@@ -850,9 +855,12 @@ class Logs(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_raid_end(self, e: ev.RaidWeekendEnded) -> None:
+        now = datetime.now(UTC)
         season = await self.db.fetchone(
             "SELECT * FROM raid_seasons WHERE clan_tag = ? AND start_time = ?", (e.clan_tag, e.start_time)
         )
+        if not E.is_news(season["end_time"], now):
+            return
         members = await self.db.fetchall(
             "SELECT * FROM raid_members WHERE clan_tag = ? AND start_time = ?", (e.clan_tag, e.start_time)
         )
@@ -862,7 +870,7 @@ class Logs(BaseCog):
             members,
             clan_tag=e.clan_tag,
             badge_url=await self._badge(e.clan_tag),
-            at=datetime.now(UTC),
+            at=now,
         )
         await send_clan_log(self.bot, e.clan_tag, "capital_summary", embed)
 
