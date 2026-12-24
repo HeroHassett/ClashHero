@@ -335,7 +335,28 @@ async def test_missed_attacks_when_nobody_missed_or_the_bot_cant_tell(db):
         await ended_war(db, "random", "win", minute, [])
     e, _ = await cog.render_page(interaction, "missed-wars", "current", None)
     season = f"this season (wars started since {day(game_season().start)})"
-    assert e.description == f"▲ No missed attacks in **2** finished regular wars {season}."
+    assert e.description == (
+        f"▲ No missed attacks in **2** finished regular wars {season}.\n"
+        "⚠️ **1** more finished war isn't counted: the bot didn't see every attack there, so it can't "
+        "tell who missed."
+    )
+    await db.execute("UPDATE wars SET clan_attacks = 0")  # now it saw them all
+    e, _ = await cog.render_page(interaction, "missed-wars", "current", None)
+    assert e.description == f"▲ No missed attacks in **3** finished regular wars {season}."
+
+
+async def test_missed_attacks_name_the_wars_they_leave_out(db):
+    await db.add_guild_clan(1, "#2PP")
+    cog = await summary_cog(db, {})
+    interaction, _, _ = guild_interaction(db, cog)
+    await ended_war(db, "random", "win", 1, ["Rex"])
+    e, _ = await cog.render_page(interaction, "missed-wars", "current", None)
+    assert e.description.endswith("```")
+    for minute in (2, 3):  # no war log told how they ended: a private one
+        await ended_war(db, "random", None, minute, ["Ann"])
+    e, _ = await cog.render_page(interaction, "missed-wars", "current", None)
+    assert [row[-1] for row in table_rows(e, 1)] == ["Rex"]
+    assert "```\n⚠️ **2** more finished wars aren't counted: the bot didn't see every" in e.description
 
 
 async def test_best_leaves_out_what_nobody_has_yet(db):
