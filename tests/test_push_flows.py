@@ -378,6 +378,20 @@ async def test_the_preview_warns_about_what_looks_odd(world):
     assert not button(view, "Post it").disabled  # warnings don't stop it
 
 
+async def test_the_preview_says_who_would_win_but_isnt_on_the_list(world):
+    await world.db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        "VALUES (?, '#PQ8', 'join', '2026-12-20T12:00:00+00:00')",
+        (CLAN,),
+    )
+    it, _ = await world.preview(players="Alice\nDan")
+    # Cara came too late to win anything.
+    assert "In the clan and in Legend I, but not on the list: **Bob** (would be 2nd), **Cara**." in said(it)
+    await world.db.execute("UPDATE guild_clans SET added_at = '2026-12-15 12:00:00'")
+    it, _ = await world.preview(players="Alice\nDan", days="24")
+    assert "not on the list: **Bob** (may be 2nd), **Cara**." in said(it)
+
+
 async def test_the_preview_warns_when_a_worse_place_pays_more(world):
     # "🥇1,400€" may have been meant as "1, 400€".
     it, view = await world.preview(clan_prizes="🥇1,400€, 🥈2,300€", rank_prizes="Top 100 $20\nTop 250 $25")
@@ -696,6 +710,52 @@ async def test_the_leaders_get_the_results_once_when_the_final_ranking_is_in(wor
     await world.run("decide", "#PQ0", "skip")
     message = next(iter(world.leaders.messages.values()))
     assert "**Alice** · skipped by <@" in shows(message) and "**$150**" not in shows(message)
+
+
+FORGOTTEN = "Not in the event, but on a prize place: **Bob** (would be 2nd, **$50**)."
+# The new season has begun: the game put everyone back to 5,000 trophies.
+NEW_SEASON = {tag: (name, rank, min(cups, 5000)) for tag, (name, rank, cups) in MEMBERS.items()}
+
+
+async def test_a_winner_who_isnt_in_the_event_is_pointed_out_until_a_leader_adds_them(world):
+    eid = await world.create(players="Alice\nCara")
+    await world.end_season(members=NEW_SEASON)
+    await world.tick()
+    ((_, sent),) = world.leaders.sent
+    post, page = text(embeds(sent)[0]), said(await world.run("results"))
+    for shown in (post, page):
+        assert FORGOTTEN in shown and "add them with `/pushevent add`: #PQ2" in shown
+    assert "**2nd** **Cara**" in post and "5,333 · global #551 · #PQ2" in page  # as the season ended
+    standings = world.post.messages[(await world.event(eid)).message_id]
+    assert "Alice" in shows(standings) and "Bob" not in shows(standings)
+
+    await world.run("add", "#PQ2")
+    post = shows(world.leaders.messages[(await world.event(eid)).leaders_message_id])
+    for shown in (post, said(await world.run("results"))):
+        assert "ot in the event" not in shown
+        assert "**2nd** **Bob**" in shown and "**3rd** **Cara**" in shown  # everyone below moved down
+    assert len(world.leaders.sent) == 1 and "Bob" in shows(standings)
+
+
+async def test_a_forgotten_winner_who_has_left_since_is_still_pointed_out(world):
+    await world.create(players="Alice\nCara")
+    await world.end_season()
+    world.at(OVER + timedelta(days=1))
+    await world.db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at, last_read) "
+        "VALUES (?, '#PQ2', 'leave', ?, ?)",
+        (CLAN, world.now.isoformat(), (world.now - timedelta(minutes=1)).isoformat()),
+    )
+    await world.read_clan({tag: m for tag, m in NEW_SEASON.items() if tag != "#PQ2"})
+    await world.tick()
+    assert FORGOTTEN in text(embeds(world.leaders.sent[0][1])[0])
+    it = await world.run("results")
+    assert FORGOTTEN in said(it)
+    await world.press(last_view(it), "Post winners")
+    winners = world.post.sent[-1][1]
+    assert "Cara" in text(embeds(winners)[0]) and "Bob" not in text(embeds(winners)[0])
+    await world.run("add", "#PQ2")  # by name it wouldn't work any more
+    assert "**2nd** **Bob**" in said(await world.run("results"))
 
 
 async def test_results_that_couldnt_be_sent_are_tried_again_an_hour_later(world):
