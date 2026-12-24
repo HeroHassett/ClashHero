@@ -160,7 +160,7 @@ async def test_cwl_status_each_clan_has_its_own_seasons_record(db, monkeypatch):
     old, new = group("ended", 7), group("preparation", 1)
     old.season, new.season = "2026-12", "2027-01"
     assert (await cwl_status(db, old, new))[1:] == [
-        "✅ **Pine** · Season over · 1 won · round 1 of 7 recorded",
+        "✅ **Pine** · Season over · 1 won · only round 1 of 7 recorded",
         "✅ **Quartz** · Round 1 in preparation",
     ]
 
@@ -406,11 +406,11 @@ def test_cwl_status_names_the_recorded_rounds():
     late = [rnd(4), rnd(5, result="lose"), rnd(6), rnd(7)]
     assert S.cwl_status_text(group("ended", 7), late) == (
         True,
-        "Season over · 3 won, 1 lost · rounds 4–7 of 7 recorded",
+        "Season over · 3 won, 1 lost · only rounds 4–7 of 7 recorded",
     )
     battle = [rnd(1), rnd(2), rnd(4, "inWar", None)]
     text = S.cwl_status_text(group(), battle)[1]
-    assert text.endswith(" · round 5 in prep · 2 won · rounds 1–2 and 4 of 4 recorded")
+    assert text.endswith(" · round 5 in prep · 2 won · only rounds 1–2 and 4 of 4 recorded")
 
 
 async def test_cwl_status_counts_each_clans_own_season(db):

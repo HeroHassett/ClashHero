@@ -31,7 +31,6 @@ from clashhero.cogs._log_embeds import (
     war_stars,
 )
 from clashhero.repos.war import (
-    CWL_ROUNDS,
     AttackSummary,
     CWLMemberStats,
     DefenseSummary,
@@ -1266,8 +1265,8 @@ def cwl_season_label(season: str | None) -> str:
         return season or MISSING
 
 
-def recorded_rounds_text(rounds: Sequence[Mapping[str, Any]], *, over: bool, total: int = CWL_ROUNDS) -> str:
-    """``Rounds 4–7 of 7 recorded`` when some of a CWL's rounds aren't stored
+def recorded_rounds_text(rounds: Sequence[Mapping[str, Any]], *, over: bool, total: int | None = None) -> str:
+    """``Only rounds 4–7 of 7 recorded`` when some of a CWL's rounds aren't stored
     (:func:`~clashhero.repos.war.recorded_rounds`), else nothing."""
     stored, missing = recorded_rounds(rounds, over=over, total=total)
     if not missing:
@@ -1280,7 +1279,7 @@ def recorded_rounds_text(rounds: Sequence[Mapping[str, Any]], *, over: bool, tot
             runs.append([n])
     *first, last = [f"{r[0]}–{r[-1]}" if len(r) > 1 else str(r[0]) for r in runs]
     which = f"{', '.join(first)} and {last}" if first else last
-    return f"Round{'s' if len(stored) > 1 else ''} {which} of {len(stored) + len(missing)} recorded"
+    return f"Only round{'s' if len(stored) > 1 else ''} {which} of {len(stored) + len(missing)} recorded"
 
 
 def cwl_member_table(

@@ -419,8 +419,13 @@ async def stored_cwl_rounds(db: Database, clan_tag: str, season: str) -> list[di
     return out
 
 
-CWL_ROUNDS = 7  # each of a group's eight clans meets the others once
 CWL_ROUND_EVERY = timedelta(hours=25)  # a day and some minutes, more after the game's maintenance
+
+
+def cwl_round_count(rounds: Iterable[Mapping[str, Any]]) -> int:
+    """How many rounds the CWL of these stored rounds has: 7, or 5 in a group of six clans (each clan
+    meets the others once). Where the bot didn't note it, as many as the newest one's number."""
+    return max((r["cwl_round_count"] or r["cwl_round"] or 0 for r in rounds), default=0)
 
 
 def cwl_is_over(rounds: Sequence[Mapping[str, Any]], now: datetime) -> bool:
@@ -428,20 +433,21 @@ def cwl_is_over(rounds: Sequence[Mapping[str, Any]], now: datetime) -> bool:
     newest = max(rounds, key=lambda r: r["cwl_round"] or 0, default=None)
     if newest is None or not newest["end_time"]:
         return False
-    left = CWL_ROUNDS - (newest["cwl_round"] or 0)
+    left = cwl_round_count(rounds) - (newest["cwl_round"] or 0)
     return datetime.fromisoformat(newest["end_time"]) + left * CWL_ROUND_EVERY <= now
 
 
 def recorded_rounds(
-    rounds: Iterable[Mapping[str, Any]], *, over: bool, total: int = CWL_ROUNDS
+    rounds: Sequence[Mapping[str, Any]], *, over: bool, total: int | None = None
 ) -> tuple[list[int], list[int]]:
     """(stored, missing): the numbers of a CWL's rounds that have reached their battle day, going by the
-    clan's stored rows of it: up to the newest one, or all ``total`` once the CWL is ``over``. The
-    missing ones were fought before the clan was added, or while the bot was away."""
+    clan's stored rows of it: up to the newest one, or all ``total`` (else :func:`cwl_round_count`) once
+    the CWL is ``over``. The missing ones were fought before the clan was added, or while the bot was
+    away."""
     stored = {r["cwl_round"] for r in rounds if r["cwl_round"] and r["state"] != "preparation"}
     fought = max(stored, default=0)
     if stored and over:
-        fought = max(fought, total)
+        fought = max(fought, total or cwl_round_count(rounds))
     return sorted(stored), [n for n in range(1, fought + 1) if n not in stored]
 
 
@@ -614,12 +620,13 @@ async def recent_wars(db: Database, clan_tags: Sequence[str], limit: int = 25) -
 
 
 async def cwl_season_rounds(db: Database, clan_tags: Sequence[str], season: str) -> dict[str, list[dict]]:
-    """The clans' stored rounds of a CWL season ("YYYY-MM"): round number, state, result and end."""
+    """The clans' stored rounds of a CWL season ("YYYY-MM"): round number, how many that CWL has, state,
+    result and end."""
     if not clan_tags:
         return {}
     q = ",".join("?" * len(clan_tags))
     rows = await db.fetchall(
-        "SELECT clan_tag, cwl_round, state, result, end_time FROM wars "
+        "SELECT clan_tag, cwl_round, cwl_round_count, state, result, end_time FROM wars "
         f"WHERE war_type = 'cwl' AND cwl_season = ? AND clan_tag IN ({q}) ORDER BY cwl_round",
         (season, *clan_tags),
     )

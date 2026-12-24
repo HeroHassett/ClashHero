@@ -138,13 +138,14 @@ def at(monkeypatch, *when):
     monkeypatch.setattr(cwl_mod, "utcnow", lambda: now)
 
 
-async def add_round(db, season, state, round_no=1):
-    """A stored CWL round of clan A with Pat in the lineup. Round 1's preparation starts on the 1st."""
+async def add_round(db, season, state, round_no=1, *, of=7):
+    """A stored CWL round of clan A with Pat in the lineup. Round 1's preparation starts on the 1st.
+    ``of``: how many rounds that CWL has, None when the bot doesn't know."""
     war_id = await db.execute(
-        "INSERT INTO wars (clan_tag, opponent_tag, opponent_name, war_type, cwl_season, cwl_round, state, "
-        "team_size, attacks_per_member, preparation_start, end_time) "
-        "VALUES (?, ?, 'Opp', 'cwl', ?, ?, ?, 1, 1, ?, ?)",
-        (A, B, season, round_no, state, *(f"{season}-0{round_no + d}T00:00:00+00:00" for d in (0, 2))),
+        "INSERT INTO wars (clan_tag, opponent_tag, opponent_name, war_type, cwl_season, cwl_round, "
+        "cwl_round_count, state, team_size, attacks_per_member, preparation_start, end_time) "
+        "VALUES (?, ?, 'Opp', 'cwl', ?, ?, ?, ?, 1, 1, ?, ?)",
+        (A, B, season, round_no, of, state, *(f"{season}-0{round_no + d}T00:00:00+00:00" for d in (0, 2))),
     )
     await db.execute(
         "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
@@ -236,21 +237,26 @@ async def test_missed_this_season_opens_the_last_cwl_with_battles(db, monkeypatc
 
 
 @pytest.mark.parametrize(
-    ("stored", "line"),
+    ("stored", "of", "line"),
     [
-        ((4, 5, 6, 7), "Rounds 4–7 of 7 recorded"),  # the clan was added in round 4
-        ((1, 2, 3, 5, 6, 7), "Rounds 1–3 and 5–7 of 7 recorded"),  # the bot was away for a battle day
-        ((1, 3, 5, 6), "Rounds 1, 3 and 5–6 of 7 recorded"),
-        ((7,), "Round 7 of 7 recorded"),
-        ((1, 2, 3, 4, 5, 6, 7), None),
+        ((4, 5, 6, 7), 7, "Only rounds 4–7 of 7 recorded"),  # the clan was added in round 4
+        ((1, 2, 3, 5, 6, 7), 7, "Only rounds 1–3 and 5–7 of 7 recorded"),  # the bot was away for one
+        ((1, 3, 5, 6), 7, "Only rounds 1, 3 and 5–6 of 7 recorded"),
+        ((7,), 7, "Only round 7 of 7 recorded"),
+        ((1, 2, 3, 4, 5, 6, 7), 7, None),
+        ((1, 2, 3, 4, 5), 5, None),  # a group of six clans
+        ((1, 2, 3, 4), 5, "Only rounds 1–4 of 5 recorded"),
+        # Stored before the bot noted how many rounds a CWL has: only a gap is sure to be one.
+        ((1, 2, 3, 4, 5), None, None),
+        ((4, 5, 6, 7), None, "Only rounds 4–7 of 7 recorded"),
     ],
 )
 @pytest.mark.parametrize("stat", ["stars", "triples", "destruction", "defense", "attacks"])
-async def test_season_pages_name_the_recorded_rounds(db, monkeypatch, stat, stored, line):
+async def test_season_pages_name_the_recorded_rounds(db, monkeypatch, stat, stored, of, line):
     await db.add_guild_clan(1, A)
     at(monkeypatch, 2026, 12, 20)
     for n in stored:
-        await add_round(db, "2026-12", "warEnded", n)
+        await add_round(db, "2026-12", "warEnded", n, of=of)
     e, _ = await CWL(fake_interaction(db).client).render_season_page(1, A, stat, None)
     before_table = e.description.split("\n```")[0].split("\n")
     assert before_table[1:] == ([f"⚠️ {line}"] if line else [])  # under the totals it belongs to
@@ -263,7 +269,7 @@ async def test_the_rounds_still_to_come_arent_missing(db, monkeypatch):
     for n, state in ((2, "warEnded"), (3, "inWar")):
         await add_round(db, "2026-12", state, n)
     e, _ = await cog.render_season_page(1, A, "stars", None)
-    assert "⚠️ Rounds 2–3 of 3 recorded" in e.description
+    assert "⚠️ Only rounds 2–3 of 3 recorded" in e.description
     await add_round(db, "2026-12", "warEnded", 1)
     e, _ = await cog.render_season_page(1, A, "stars", None)
     assert "recorded" not in e.description
@@ -282,7 +288,7 @@ async def test_the_attacks_page_says_both_which_rounds_it_has_and_who_is_left(db
     e, _ = await CWL(fake_interaction(db).client).render_season_page(1, A, "attacks", None)
     totals, rounds, left = e.description.split("\n```")[0].split("\n")
     assert totals == "⚔️ **0**/1 attacks used"
-    assert rounds == "⚠️ Round 3 of 3 recorded"
+    assert rounds == "⚠️ Only round 3 of 3 recorded"
     assert left.startswith("⏱️ **Round 3** ends") and left.endswith("still to attack: **1.** Pat")
 
 
@@ -303,7 +309,7 @@ async def test_history_names_the_recorded_rounds_of_each_season_and_clan(db, mon
     [msg] = interaction.response.sent
     december, november = "\n".join(f.value for f in msg["embed"].fields).split("🏆 **Nov 2026**")
     assert "of 7 recorded" not in december
-    assert november.split("\n")[-1] == "⚠️ Rounds 4–7 of 7 recorded"
+    assert november.split("\n")[-1] == "⚠️ Only rounds 4–7 of 7 recorded"
 
 
 # ------------------------------------------------------------------ the user option
