@@ -9,6 +9,7 @@ from clashhero.commands_doc import GET_STARTED
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
+CONFIG = (DOCS / "_config.yml").read_text()
 LAYOUT = (DOCS / "_layouts" / "default.html").read_text()
 STYLE = (DOCS / "assets" / "css" / "style.css").read_text()
 HOME = (DOCS / "index.html").read_text()
@@ -82,6 +83,27 @@ def test_pictures_have_the_size_the_page_says():
             assert abs(width / height - int(size[1]) / int(size[2])) < 0.01, (where, tag)
         for name, width in re.findall(r"'/([^']+)' \| relative_url \}\} (\d+)w", tag):
             assert Image.open(DOCS / name).width == int(width), (where, name)
+
+
+def test_a_link_preview_shows_the_whole_name():
+    """In the shape most places use, so that nothing is cut off at the sides."""
+    [name] = re.findall(r"""og:image" content="\{\{ '/([^']+)'""", LAYOUT)
+    size = [int(n) for n in re.findall(r'og:image:(?:width|height)" content="(\d+)"', LAYOUT)]
+    assert list(Image.open(DOCS / name).size) == size == [1200, 630]
+    assert re.search(r'og:image:alt" content=".+"', LAYOUT)
+
+
+def test_every_page_has_a_description_of_its_own():
+    """What a search result or a link preview says below the page's name."""
+    found = {}
+    for page in PAGES:
+        if page == NOT_FOUND:
+            continue
+        own = re.search(r"^description: (.+)$", page.read_text(), re.MULTILINE)
+        given = re.search(rf'path: {re.escape(page.name)} \}}\n.*description: "([^"]+)"', CONFIG)
+        assert own or given, page.name
+        found[page.name] = (own or given)[1]
+    assert len(set(found.values())) == len(found)
 
 
 def test_the_menu_is_there_on_a_phone_too():

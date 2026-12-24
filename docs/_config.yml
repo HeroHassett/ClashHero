@@ -12,6 +12,15 @@ defaults:
       path: ""
     values:
       layout: default
+  # What a search result or a link preview says about each page.
+  - scope: { path: commands.md }
+    values: { description: "Every ClashHero slash command by topic, with its options and who can use it." }
+  - scope: { path: privacy-policy.md }
+    values: { description: "What data ClashHero stores, why, for how long, and how to see or delete yours." }
+  - scope: { path: self-hosting.md }
+    values: { description: "How to run your own copy of ClashHero with Docker or Python." }
+  - scope: { path: terms-of-service.md }
+    values: { description: "The rules for using the ClashHero Discord bot." }
 
 exclude:
   - README.md
