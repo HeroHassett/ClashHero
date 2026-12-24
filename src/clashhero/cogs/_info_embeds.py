@@ -199,7 +199,7 @@ GROUP_TITLES = {
     "sieges": "Siege Machines",
 }
 LAB_CATEGORIES = ("troops", "spells", "sieges")
-_DARK_TROOPS = frozenset(DARK_ELIXIR_TROOP_ORDER)
+_DARK_TROOPS = frozenset(DARK_ELIXIR_TROOP_ORDER) | {"Ruin Witch"}  # not in coc.py's list yet
 _GAME_ORDER = {
     name: i
     for i, name in enumerate(

@@ -5,14 +5,36 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 from coc import PETS_ORDER, SEASONAL_SPELL_ORDER, SEASONAL_TROOP_ORDER, SIEGE_MACHINE_ORDER, SUPER_TROOP_ORDER
+
+from clashhero.services.army import kind_names
+
+# Siege machines coc.py's list doesn't have yet (newer pets are in army.NEWER_IDS).
+NEWER_SIEGES = frozenset({"Sky Wagon"})
+_SIEGES = frozenset(SIEGE_MACHINE_ORDER) | NEWER_SIEGES
+
+
+@cache
+def _pets() -> frozenset[str]:
+    return frozenset(PETS_ORDER) | kind_names("pet")
 
 
 def is_squad(name: str) -> bool:
     """Squads (Town Hall 19 update) come in the API's troop list: "Barch Squad", "Dragons Squad"."""
     return name.endswith(" Squad")
+
+
+def troop_kind(name: str) -> str:
+    """What a unit in the API's troop list is: "troops", "pets", "sieges" or "squads". The API lists
+    them all as troops, and coc.py's own lists lag behind the game."""
+    if is_squad(name):
+        return "squads"
+    if name in _pets():
+        return "pets"
+    return "sieges" if name in _SIEGES else "troops"
 
 
 @dataclass(frozen=True)
@@ -244,9 +266,7 @@ def unit_levels(player: Any) -> list[UnitLevel]:
             name, level = u.get("name"), int(u.get("level") or 0)
             if not name or u.get("village", "home") != "home" or name in super_troops:
                 continue
-            cat = "pets" if name in PETS_ORDER else "sieges" if name in SIEGE_MACHINE_ORDER else default_cat
-            if is_squad(name):
-                cat = "squads"
+            cat = troop_kind(name) if key == "troops" else default_cat
             static = _static_unit(client, cat, name)
             if _is_seasonal(static, name):
                 continue
