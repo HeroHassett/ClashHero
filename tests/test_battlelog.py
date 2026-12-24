@@ -91,7 +91,7 @@ def test_battle_is_hashable():
 
 
 # The game's Legend II battle log: attacker earns rate x destruction (0-4 at 0 stars), the defender
-# gains what's left of 40 (0 against a triple).
+# gains what's left of 40 (0 against a triple), and all 40 for a base that held.
 RANKED_CASES = [
     (True, 3, 100, 40),
     (True, 2, 81, 26),
@@ -100,7 +100,7 @@ RANKED_CASES = [
     (False, 3, 100, 0),
     (False, 1, 60, 29),  # 40 - (5 + 59 // 9)
     (False, 2, 91, 11),
-    (False, 0, 49, 36),
+    (False, 0, 49, 40),
 ]
 
 
