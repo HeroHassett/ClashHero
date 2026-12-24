@@ -144,7 +144,8 @@ def build_messages(
         unlinked: list[str] = []
         for p in pending:
             uid = links.get(p.player_tag)
-            entry = f"{_plain(p.name)} {p.detail}" + (outside_note(ended=False) if p.outside else "")
+            note = outside_note(ended=False, brackets=True) if p.outside else ""
+            entry = f"{_plain(p.name)} {p.detail}{note}"
             if uid is not None and allowed_user(uid):
                 by_user.setdefault(uid, []).append(entry)
             elif uid is None:
