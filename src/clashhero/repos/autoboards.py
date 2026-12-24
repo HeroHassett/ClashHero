@@ -63,6 +63,8 @@ GRACE: dict[str, timedelta] = {
     "legend_reset": timedelta(hours=2),
     "season_end": timedelta(hours=24),
 }
+# A board waits for fresh data until this long before its window closes; then it shows what there is.
+LAST_CHANCE = timedelta(minutes=5)
 # The loop ticks once a minute; tolerate drift so a 10-minute live board isn't edited every 11.
 LIVE_SLACK = timedelta(seconds=30)
 
@@ -221,6 +223,11 @@ def due_slot(
     return slot
 
 
+def can_wait(s: Schedule, slot: datetime, now: datetime) -> bool:
+    """Whether a due board may as well go out later (a live one is simply edited again)."""
+    return not s.is_live and _utc(now) < post_time(s, slot) + GRACE[s.kind] - LAST_CHANCE
+
+
 def next_post_time(
     s: Schedule, now: datetime, last_run: datetime | None, anchor: datetime | None = None
 ) -> datetime:
@@ -321,6 +328,14 @@ async def claim_run(db: Database, board_id: int, expected: str | None, new: date
         (to_iso(new), board_id, expected),
     )
     return n > 0
+
+
+async def release_run(db: Database, board_id: int, claimed: datetime, last_run: str | None) -> None:
+    """Take a claim back: that slot wasn't posted after all, so it's due again."""
+    await db.execute(
+        "UPDATE autoboards SET last_run = ? WHERE id = ? AND last_run IS ?",
+        (last_run, board_id, to_iso(claimed)),
+    )
 
 
 async def set_message_id(db: Database, board_id: int, message_id: int | None) -> None:
