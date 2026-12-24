@@ -39,8 +39,8 @@ SECTION_TITLES = {
     "Privacy": "Privacy and about",
     "Status": "Bot status",
 }
-# Topic -> (icon: a key of utils.style.ICONS, or an emoji; what it's for in one line, which about 60
-# characters of fit on a phone). Shown by /help and on the Commands page.
+# Topic -> (icon: a key of utils.style.ICONS, or an emoji; what it's for, kept to 60 characters for the
+# menu on a phone). Shown by /help and on the Commands page.
 SECTION_ABOUT = {
     "Server setup": ("⚙️", "Link clans, choose manager roles, check permissions"),
     "Accounts": ("🔗", "Link and verify accounts, see who owns one"),

@@ -197,7 +197,7 @@ class HelpView(ExpiringView):
             select.callback = self._make_callback(select)
             self.selects.append(select)
         self.back = discord.ui.Button(label="Back to start")
-        self.back.callback = self.start
+        self.back.callback = self.show_first
         self.website = discord.ui.Button(
             label="All commands on the website", style=discord.ButtonStyle.link, url=COMMANDS_URL
         )
@@ -261,7 +261,7 @@ class HelpView(ExpiringView):
         embeds = [add_maintenance_notice(self.bot, e) for e in pages]
         await interaction.response.edit_message(embeds=embed_pages(embeds)[0], view=self)
 
-    async def start(self, interaction: discord.Interaction) -> None:
+    async def show_first(self, interaction: discord.Interaction) -> None:
         """The first page again, as /help would show it now."""
         self._draw(None)
         await interaction.response.edit_message(embed=await first_page(interaction, self.topics), view=self)
