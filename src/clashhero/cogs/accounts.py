@@ -117,9 +117,9 @@ def account_block(r, clan_names: Mapping[str, str], *, only: bool = False) -> li
     return [who, SEP.join(x for x in (trophy_stat(r["trophies"], r["league"]), clan) if x)]
 
 
-def link_list_lines(members, links: dict[str, int]) -> list[str]:
-    """Clan members (Town Hall icon, name and tag) with their linked user under a "Linked"
-    header; unlinked members last, under their own header."""
+def link_list_lines(members, links: Mapping[str, Any]) -> list[str]:
+    """Clan members (Town Hall icon, name and tag, ✅ when verified) with their linked user under a
+    "Linked" header; unlinked members last, under their own header. ``links``: tag -> link."""
     linked, unlinked = [], []
     for m in members:
         who = " ".join(
@@ -127,14 +127,15 @@ def link_list_lines(members, links: dict[str, int]) -> list[str]:
             for x in (th_icon(_field(m, "town_hall")), f"{escape_markdown(m['name'])} ({m['player_tag']})")
             if x
         )
-        uid = links.get(m["player_tag"])
-        if uid:
-            linked.append(f"{who} → <@{uid}>")
+        link = links.get(m["player_tag"])
+        if link:  # the arrow stays with the person when a phone wraps the row
+            mark = " ✅" if link["verified"] else ""
+            linked.append(f"{who}{mark} →\u00a0<@{link['discord_user_id']}>")
         else:
             unlinked.append(who)
     lines = []
     if linked:
-        lines += [header("Linked", "✅", f"({len(linked)})"), *linked]
+        lines += [header("Linked", "🔗", f"({len(linked)})"), *linked]
     if unlinked:
         lines += ([""] if linked else []) + [header("Not linked", "❌", f"({len(unlinked)})"), *unlinked]
     return lines
@@ -457,13 +458,13 @@ class Accounts(BaseCog):
     async def link_list(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan)
         members = await self.db.clan_member_rows(tag)
-        links = await self.db.links_for_tags(m["player_tag"] for m in members)
+        links = await self.db.link_rows(m["player_tag"] for m in members)
         clan_row = await self.db.get_clan_row(tag)
         lines = link_list_lines(members, links)
-        if members:
-            lines.insert(0, f"🔗 **{len(links)}**/{len(members)} linked\n")
         color = await guild_color(self.bot, interaction.guild_id)
         embeds = list_embeds("Linked accounts", lines, color=color, empty="No members known yet.")
+        if any(r["verified"] for r in links.values()):
+            embeds[-1].set_footer(text="✅ verified with /verify")
         # The clan with its badge above the list.
         clan_heading(
             embeds[0],

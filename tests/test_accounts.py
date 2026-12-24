@@ -22,24 +22,34 @@ def test_parse_hex_color():
         raise AssertionError
 
 
+def linked_to(user_id, *, verified=0):
+    return {"discord_user_id": user_id, "verified": verified}
+
+
 def test_link_list_lines_unlinked_last():
     members = [
         {"player_tag": "#A", "name": "Alice"},
         {"player_tag": "#B", "name": "Bob_1"},
         {"player_tag": "#C", "name": "Cat"},
     ]
-    lines = link_list_lines(members, {"#B": 42})
+    lines = link_list_lines(members, {"#B": linked_to(42)})
     assert lines == [
-        "✅ **Linked** (1)",
-        "Bob\\_1 (#B) → <@42>",
+        "🔗 **Linked** (1)",
+        "Bob\\_1 (#B) →\u00a0<@42>",  # the arrow stays with the person when a phone wraps the row
         "",
         "❌ **Not linked** (2)",
         "Alice (#A)",
         "Cat (#C)",
     ]
-    assert link_list_lines(members[:1], {"#A": 1})[0] == "✅ **Linked** (1)"
+    assert link_list_lines(members[:1], {"#A": linked_to(1)})[0] == "🔗 **Linked** (1)"
     assert link_list_lines(members[:1], {})[0] == "❌ **Not linked** (1)"
     assert link_list_lines([], {}) == []
+
+
+def test_link_list_lines_mark_verified_accounts():
+    members = [{"player_tag": "#A", "name": "Alice"}, {"player_tag": "#B", "name": "Bob"}]
+    lines = link_list_lines(members, {"#A": linked_to(7, verified=1), "#B": linked_to(8)})
+    assert lines[1:] == ["Alice (#A) ✅ →\u00a0<@7>", "Bob (#B) →\u00a0<@8>"]
 
 
 def test_link_list_lines_show_town_hall(monkeypatch):
@@ -48,8 +58,8 @@ def test_link_list_lines_show_town_hall(monkeypatch):
         {"player_tag": "#A", "name": "Al", "town_hall": 16},
         {"player_tag": "#B", "name": "Bo", "town_hall": 15},
     ]
-    assert link_list_lines(members, {"#A": 7})[1:] == [
-        "<:th16:1> Al (#A) → <@7>",
+    assert link_list_lines(members, {"#A": linked_to(7)})[1:] == [
+        "<:th16:1> Al (#A) →\u00a0<@7>",
         "",
         "❌ **Not linked** (1)",
         "TH15 Bo (#B)",
