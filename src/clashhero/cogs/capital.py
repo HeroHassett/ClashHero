@@ -11,7 +11,7 @@ from discord import app_commands
 
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text
-from clashhero.cogs._log_embeds import arrow
+from clashhero.cogs._log_embeds import arrow, raid_medal_lines
 from clashhero.cogs._war_embeds import resolve_player_tags
 from clashhero.repos import capital as cap_repo
 from clashhero.services.emojis import EMOJIS
@@ -33,22 +33,19 @@ def _stat(icon: str, value: Any, label: str) -> str:
 
 def raid_weekend_lines(summary: Mapping[str, Any]) -> list[str]:
     """When the raid weekend ran, then its loot, attacks, districts and (once paid) medals."""
-    gold, medal, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("res_raid_medal"), EMOJIS.get("ui_sword")
+    gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
     if summary.get("state") == "ongoing":
         when = icon_text(EMOJIS.get("ui_stopwatch"), f"**Ongoing** · ends {ts(summary['end_time'])}")
     else:
         when = f"**Ended** · {ts(summary['start_time'], 'd')} – {ts(summary['end_time'], 'd')}"
-    lines = [
+    return [
         when,
         _stat(gold, summary.get("total_loot") or 0, "Capital Gold looted"),
         _stat(sword, summary.get("attack_count") or 0, "attacks")
         + " · "
         + _stat("", summary.get("districts_destroyed") or 0, "districts destroyed"),
+        *raid_medal_lines(summary),
     ]
-    offense, defense = summary.get("offensive_reward") or 0, summary.get("defensive_reward") or 0
-    if offense or defense:
-        lines.append(_stat(medal, offense, "offense medals") + " · " + _stat("", defense, "defense medals"))
-    return lines
 
 
 def raid_weekend_text(summary: Mapping[str, Any], members: Sequence[Mapping[str, Any]]) -> str:

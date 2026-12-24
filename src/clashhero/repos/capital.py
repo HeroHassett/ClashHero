@@ -9,6 +9,7 @@ from datetime import datetime
 from clashhero.db import Database
 from clashhero.repos.autoboards import from_iso
 
+RAID_ATTACKS = 6  # a raid weekend's attacks: 5, and a bonus one for finishing off a district
 # How many points of one player count for the clan (10,000 since December 2025). Pass ``cap`` for
 # Clan Games that raise it.
 GAMES_PLAYER_CAP = 10_000

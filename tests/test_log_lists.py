@@ -65,21 +65,23 @@ def test_cwl_lineup_lists_everyone(icons):
     assert text.count(f"<:th17:{ID}>") == 50 and text.count(f"<:th16:{ID}>") == 50 and "more" not in text
 
 
-def test_raid_summary_lists_all_raiders_and_unknown_medals(icons):
+def test_raid_summary_lists_all_raiders(icons):
     season = {"total_loot": 1_234_567, "attack_count": 300, "districts_destroyed": 45}
     raiders = [
         {"name": name(i), "loot": 30_000 - i * 100, "attacks": 6, "attack_limit": 6} for i in range(50)
     ]
     e = E.raid_summary_embed("Clan", season, raiders)
     assert within_limits(e)
-    assert "?" not in e.description and "medals" not in e.description  # not counted yet: left out
+    assert "?" not in e.description
     text = listed(e)
     assert all(f"**{i}.**" in text for i in range(1, 51)) and "more" not in text
     assert e.fields[0].name == "Raiders (50)"
-    paid = E.raid_summary_embed(
-        "Clan", {**season, "offensive_reward": 1200, "defensive_reward": 300}, raiders[:1]
-    )
-    assert "**1,200** offense medals · **300** defense medals" in paid.description
+
+
+@pytest.mark.parametrize("rewards", [{}, {"offensive_reward": 0, "defensive_reward": 0}])
+def test_raid_summary_leaves_out_medals_that_arent_counted_yet(icons, rewards):
+    e = E.raid_summary_embed("Clan", {"total_loot": 1_234_567, "attack_count": 300, **rewards}, [])
+    assert "medal" not in e.description
 
 
 def test_cut_lists_count_what_they_leave_out():
