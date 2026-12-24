@@ -140,7 +140,7 @@ async def test_a_season_without_a_recorded_finish(clan):
 
 
 @pytest.mark.parametrize("page", [clan_page, family_page])
-@pytest.mark.parametrize("season", ["last one", "2027-02-01"])
+@pytest.mark.parametrize("season", ["last one", "2027-02-01", "9999-12-31"])
 async def test_a_season_that_cant_be_shown(clan, page, season):
     with pytest.raises(ResolveError, match="Pick a season from the list, or type a date like 2026-11-02"):
         await page(clan, season)

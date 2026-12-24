@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+import pytest
+
 from clashhero.utils.seasons import (
     clan_games,
     clan_games_by_id,
@@ -13,6 +15,9 @@ from clashhero.utils.seasons import (
     previous_game_season,
     raid_weekend,
     ranked_week,
+    season_by_id,
+    season_for_date,
+    season_label,
 )
 
 
@@ -97,10 +102,16 @@ def test_ranked_week():
 
 
 def test_season_label_and_lookup():
-    from clashhero.utils.seasons import season_by_id, season_for_date, season_label
-
     s = season_for_date("2026-11-03")
     assert s.id == "2026-11-02" and season_label(s) == "Nov 2 – Nov 30, 2026"
     assert season_for_date("2026-11").id == "2026-11-02"
     assert season_for_date("not a date") is None
     assert season_label(season_by_id("2026-12-28")) == "Dec 28 – Jan 25, 2027"  # as short as the others
+
+
+@pytest.mark.parametrize(
+    "typed", ["9999-12-31", "9999-12", "0001-01-01", "0001-01", "0001-01-01T00:00+14:00"]
+)
+def test_a_date_at_the_end_of_the_calendar_has_no_season(typed):
+    """Its season would begin before the year 1 or end after 9999, where Python stops counting."""
+    assert season_for_date(typed) is None
