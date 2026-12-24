@@ -466,15 +466,26 @@ async def test_only_this_seasons_trophies_show_that_an_account_plays(db):
     assert await shown_ranks(db, "2026-11-30", "A", "B") == [None, 1]
 
 
-async def test_a_followed_player_who_fought_is_ranked_at_5000_too(db):
-    """The bot has their battles, so they aren't idle, even if the first day ended where it began."""
+async def fought(db, tag, legend_day, battle_type):
     await db.execute(
         "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
-        "occurred_at, battle_type) VALUES ('#ME', '2026-11-30', '2026-11-30', 'attack', 40, 5000, "
-        "'2026-11-30T09:00:00+00:00', 'legend')"
+        "occurred_at, battle_type) VALUES (?, ?, '2026-11-30', 'attack', 40, 5000, ?, ?)",
+        (f"#{tag}", legend_day, f"{legend_day}T09:00:00+00:00", battle_type),
     )
+
+
+async def test_a_followed_player_who_fought_is_ranked_at_5000_too(db):
+    """The bot has their battles, so they aren't idle, even if the first day ended where it began."""
+    await fought(db, "ME", "2026-11-30", "legend")
     await rank_day(db, "2026-11-30", ME=5000, IDLE=5000, B=4990)
     assert await shown_ranks(db, "2026-11-30", "ME", "IDLE", "B") == [1, None, 2]
+
+
+async def test_a_weekly_leagues_battles_dont_count_as_playing(db):
+    """UP came to Legend League I on Monday, at 5000, and hasn't fought there yet."""
+    await fought(db, "UP", "2026-12-12", "ranked")
+    await rank_day(db, "2026-12-14", UP=5000, B=4990)
+    assert await shown_ranks(db, "2026-12-14", "UP", "B") == [None, 1]
 
 
 async def test_idle_accounts_are_still_read_the_next_night(db):
