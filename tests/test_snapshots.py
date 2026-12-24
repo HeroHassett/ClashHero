@@ -102,11 +102,12 @@ def test_infer_ignores_resets_and_non_legend():
     assert infer_battles(other, replace(other, trophies=5030)) == []
 
 
-@pytest.mark.parametrize("league", ["Legend League I", "Legend League II"])
-def test_infer_zero_trophy_attack(league):
-    old = player(league=league)
-    out = infer_battles(old, replace(old, attack_wins=11))
-    assert [(b.kind, b.trophies) for b in out] == [("attack", 0)]
+def test_infer_ignores_normal_wins():
+    """The profile's win counters move for battles outside the ranked leagues too: without a trophy change
+    nothing says that a ranked one was fought."""
+    old = player()
+    assert infer_battles(old, replace(old, attack_wins=11)) == []
+    assert infer_battles(old, replace(old, defense_wins=6)) == []
 
 
 @pytest.mark.parametrize(

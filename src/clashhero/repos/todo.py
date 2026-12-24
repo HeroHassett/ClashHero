@@ -12,6 +12,7 @@ from typing import Any
 
 from clashhero.db.database import Database, Row
 from clashhero.repos.capital import GAMES_GOAL
+from clashhero.repos.legends import short_days
 from clashhero.repos.war import attacks_per
 from clashhero.utils.ranked import daily_attack_cap, is_tracked_ranked, weekly_attack_cap
 from clashhero.utils.seasons import clan_games, legend_day_bounds, legend_day_id, ranked_week
@@ -160,17 +161,11 @@ async def ranked_items(
         (today, week.start.date().isoformat(), week.end.date().isoformat(), *tags),
     )
     counts = {r["player_tag"]: (r["today"] or 0, r["week"] or 0) for r in rows}
-    promoted = {
-        r["player_tag"]
-        for r in await db.fetchall(
-            f"SELECT player_tag FROM legend_promotions WHERE legend_day = ? AND player_tag IN ({_in(tags)})",
-            (today, *tags),
-        )
-    }
+    short = await short_days(db, today, tags)
     out: dict[str, list[TodoItem]] = {}
     for tag in tags:
         day_n, week_n = counts.get(tag, (0, 0))
-        item = ranked_item(players[tag]["league"], day_n, week_n, now, first_day=tag in promoted)
+        item = ranked_item(players[tag]["league"], day_n, week_n, now, first_day=tag in short)
         if item is not None:
             out[tag] = [item]
     return out

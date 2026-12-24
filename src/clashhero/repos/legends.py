@@ -173,9 +173,7 @@ def live_day_stats(
     at the reset follow: the log doesn't list them."""
     battles = list(battles)
     stats = DayStats(player_tag, cap=cap)
-    for b in sorted(
-        (b for b in battles if b.ranked and legend_day_id(b.occurred_at) == day), key=lambda b: b.timestamp
-    ):
+    for b in sorted((b for b in battles if b.ranked and b.legend_day == day), key=lambda b: b.timestamp):
         hit = Hit(
             kind=b.kind,
             trophies=rule_trophies(b) or 0,
@@ -207,7 +205,7 @@ def _fill_defenses(stats: DayStats, battles: Sequence[Battle], day: str, cap: in
         for b in battles
         if b.ranked
         and b.kind == "defense"
-        and legend_day_id(b.occurred_at) in (before, day)
+        and b.legend_day in (before, day)
         and (t := rule_trophies(b)) is not None
     ]
     each = auto_defense_trophies(scored)
@@ -555,7 +553,7 @@ async def week_days(db: Database, player_tag: str, week_start: datetime) -> list
 
 
 async def first_legend_days(db: Database, legend_day: str, tags: Sequence[str]) -> set[str]:
-    """Players whose first Legend I day after promotion is ``legend_day`` (7 hits, not 8)."""
+    """Players whose first Legend I day after promotion is ``legend_day``."""
     if not tags:
         return set()
     rows = await db.fetchall(
@@ -564,6 +562,15 @@ async def first_legend_days(db: Database, legend_day: str, tags: Sequence[str]) 
         (legend_day, *tags),
     )
     return {r["player_tag"] for r in rows}
+
+
+async def short_days(db: Database, legend_day: str, tags: Sequence[str]) -> set[str]:
+    """Players who get 7 attacks and defenses on ``legend_day``, not 8: their first Legend I day, unless
+    they have 8 of either (the game doesn't always shorten it)."""
+    first = await first_legend_days(db, legend_day, tags)
+    days = aggregate_day(await day_events(db, legend_day, sorted(first)))
+    full = {t for t, d in days.items() if max(len(d.attacks), len(d.defenses)) >= BATTLES_PER_DAY}
+    return first - full
 
 
 async def day_stats(
@@ -575,8 +582,8 @@ async def day_stats(
     if up_to is not None:
         rows = [r for r in rows if (datetime.fromisoformat(r["occurred_at"]), r["id"]) <= up_to]
     stats = aggregate_day(rows).get(player_tag, DayStats(player_tag))
-    first = player_tag in await first_legend_days(db, legend_day, [player_tag])
-    stats.cap = daily_attack_cap(await player_league(db, player_tag, legend_day), first_day=first)
+    short = player_tag in await short_days(db, legend_day, [player_tag])
+    stats.cap = daily_attack_cap(await player_league(db, player_tag, legend_day), first_day=short)
     stats.tracked = await has_day_data(db, player_tag, legend_day)
     return stats
 
@@ -727,7 +734,7 @@ async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> l
         list(tags),
     )
     stats = aggregate_day(await day_events(db, legend_day, list(tags)))
-    first = await first_legend_days(db, legend_day, list(tags))
+    first = await short_days(db, legend_day, list(tags))
     for p in players:
         cap = daily_attack_cap(p["league"], first_day=p["player_tag"] in first)
         stats.setdefault(p["player_tag"], DayStats(p["player_tag"])).cap = cap

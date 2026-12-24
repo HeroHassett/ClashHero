@@ -4,7 +4,7 @@ from clashhero.services.battlelog import (
     Battle,
     Cursor,
     army_link,
-    assign_trophies,
+    even_split,
     parse_battles,
     parse_timestamp,
     take_new,
@@ -65,13 +65,11 @@ def test_take_new_oldest_first_and_same_second():
     assert take_new(log, cur2)[0] == []
 
 
-def test_assign_trophies():
-    att, dfn = b("20261104T010000.000Z"), b("20261104T020000.000Z", attack=False)
-    assert assign_trophies([att], 38) == [38]
-    assert assign_trophies([dfn], -16) == [-16]
-    assert assign_trophies([att, att], 75) == [38, 37]
-    assert assign_trophies([att, dfn], 20) == [20, 0]  # net only: approximate
-    assert assign_trophies([dfn], 0) == [0]
+def test_even_split():
+    assert even_split(-52, 2) == [-26, -26]
+    assert even_split(-53, 2) == [-27, -26]
+    assert even_split(75, 2) == [38, 37]
+    assert even_split(40, 0) == []
 
 
 def test_cursor_json_roundtrip():
