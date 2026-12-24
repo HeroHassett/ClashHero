@@ -544,6 +544,55 @@ async def test_a_raid_weekend_found_over_long_after_its_end_isnt_posted(
     assert await db.fetchval("SELECT attacks FROM raid_members WHERE player_tag = '#A'") == last_hits
 
 
+async def read_raids(db, log) -> tuple[list, list[int]]:
+    """Read a clan's raid log, newest weekend first: the events, and how many entries were asked for."""
+    coc, asked = FakeCoc(), []
+    collector_bot = CollectorBot(db, coc)
+
+    async def get_raid_log(tag, limit):
+        asked.append(limit)
+        return log[:limit]
+
+    coc.get_raid_log = get_raid_log
+    await Collector(collector_bot)._poll_raid("#C")
+    return [e for _, e in collector_bot.events], asked
+
+
+async def stored_raids(db) -> list[tuple]:
+    rows = await db.fetchall(
+        "SELECT s.state, s.attack_count, m.attacks FROM raid_seasons s JOIN raid_members m "
+        "USING (clan_tag, start_time) ORDER BY start_time DESC"
+    )
+    return [tuple(r) for r in rows]
+
+
+async def test_a_raid_weekend_that_ended_during_an_outage_gets_its_final_numbers(cog, sent, db):
+    """The bot was off from the Sunday until the weekend after the next had begun: "Ongoing, ends 11 days
+    ago" for good, with the Sunday's numbers."""
+    await db.set_clan_log(1, "#C", "capital_raids", 100)
+    await db.set_clan_log(1, "#C", "capital_summary", 100)
+    end = datetime.now(UTC) + timedelta(days=2)
+    week = timedelta(weeks=1)
+    await read_raids(db, raid_weekend(end - 2 * week, 3))
+    log = [weekend for i, hits in enumerate((1, 5, 5)) for weekend in raid_weekend(end - i * week, hits)]
+    events, asked = await read_raids(db, log)
+    assert await stored_raids(db) == [("ongoing", 1, 1), ("ended", 5, 5), ("ended", 5, 5)]
+    assert asked == [1, 3]
+    for e in events:
+        await getattr(cog, f"on_{e.event_name}")(e)
+    assert sent == []  # old news
+    assert (await read_raids(db, log))[1] == [1]  # nothing left to look for
+
+
+async def test_a_raid_weekend_that_is_gone_from_the_log_ends_as_last_seen(db):
+    end = datetime.now(UTC) + timedelta(days=2)
+    await read_raids(db, raid_weekend(end - timedelta(weeks=1), 3))
+    log = raid_weekend(end, 1)
+    await read_raids(db, log)
+    assert await stored_raids(db) == [("ongoing", 1, 1), ("ended", 3, 3)]
+    assert (await read_raids(db, log))[1] == [1]
+
+
 @pytest.mark.parametrize(("ended_ago", "posted"), [(-4, True), (0.2, True), (2, False)])
 async def test_clan_games_progress_found_long_after_their_end_isnt_posted(
     cog, sent, db, monkeypatch, ended_ago, posted
