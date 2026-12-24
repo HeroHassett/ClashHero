@@ -944,7 +944,7 @@ async def test_a_correction_the_game_takes_back_says_so(world):
     await world.final(first)
     await world.tick(OVER + timedelta(hours=2))
     post = text(embeds(world.leaders.sent[-1][1])[0])
-    assert "They're the same as in the first results again." in post and "Changed since" not in post
+    assert "The winners are the same as in the first results again." in post and "Changed since" not in post
 
 
 async def test_a_leaders_own_change_doesnt_hide_what_the_game_changed(world):
@@ -1457,14 +1457,14 @@ async def test_leaders_read_when_to_pay_as_they_post_the_winners(world):
     await world.create()
     await world.end_season()
     it = await world.press(last_view(await world.run("results")), "Post winners")
-    assert "The bot checks January's CWL on" in said(it) and "pay after that" in said(it)
+    assert f"Pay after January's CWL check in <#{world.leaders.id}> on <t:" in said(it)
 
 
 async def test_nobody_winning_can_be_posted_too(world):
     eid = await world.create(clan_prizes="", rank_prizes="Top 10 $5")
     await world.end_season()
     it = await world.press(last_view(await world.run("results")), "Post winners")
-    assert (await world.event(eid)).posted == "[]" and "pay" not in said(it)
+    assert (await world.event(eid)).posted == "[]" and "Pay" not in said(it)
     assert "Nobody who qualifies" in text(embeds(world.post.sent[-1][1])[0])
 
 

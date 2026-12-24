@@ -106,21 +106,25 @@ def md_name(name: str | None, fallback: str = MISSING) -> str:
     return escape_markdown(safe_name(name, fallback))
 
 
-def clip_lines(lines: Sequence[str], limit: int = FIELD_LIMIT) -> str:
-    """Join lines, dropping whole lines (with an "… N more" note) to stay under ``limit``."""
-    text = "\n".join(lines)
-    if len(text) <= limit:
-        return text
+def clip_items(items: Sequence[str], limit: int = FIELD_LIMIT) -> list[str]:
+    """The items (each may have several lines) that stay under ``limit`` characters when joined, and
+    then "… N more" for the rest."""
+    if len("\n".join(items)) <= limit:
+        return list(items)
     out: list[str] = []
     used = 0
-    for i, line in enumerate(lines):
-        more = f"… {len(lines) - i} more"
-        if used + len(line) + 1 > limit - len(more) - 1:
-            out.append(more)
-            break
-        out.append(line)
-        used += len(line) + 1
-    return "\n".join(out)
+    for i, item in enumerate(items):
+        more = f"… {len(items) - i} more"
+        if used + len(item) + 1 > limit - len(more) - 1:
+            return [*out, more]
+        out.append(item)
+        used += len(item) + 1
+    return out
+
+
+def clip_lines(lines: Sequence[str], limit: int = FIELD_LIMIT) -> str:
+    """Join lines, dropping whole lines (with an "… N more" note) to stay under ``limit``."""
+    return "\n".join(clip_items(lines, limit))
 
 
 def names_text(names: Sequence[str], limit: int = 1500, *, bold: bool = True) -> str:

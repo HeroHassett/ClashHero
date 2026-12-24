@@ -17,7 +17,7 @@ import discord
 
 from clashhero.cogs._base import section_embeds
 from clashhero.cogs._log_embeds import clan_author
-from clashhero.cogs._roster_views import clip_lines, md_name, names_text
+from clashhero.cogs._roster_views import clip_items, clip_lines, md_name, names_text
 from clashhero.cogs._war_embeds import NAME_WIDTH, SMALL_PHONE_WIDTH, ordinal, plural, rank_table
 from clashhero.repos.push_events import SETTLE, CwlRecord, OtherAccount, cwl_check_at, cwl_months
 from clashhero.repos.push_rules import (
@@ -59,6 +59,7 @@ MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
 UNREAD_AFTER = timedelta(hours=1)  # the clan is read every minute or two: longer means trouble
 CHANGED = "Changed since the winners were posted"
 CORRECTED = "Changed since the first results"
+NAMED = 3  # who would win but isn't in the event: more are only counted at the top
 
 # A CWL month, what's known of it per tag, the winners' other accounts per tag, and each clan they
 # played for with how many of its wars the bot saw, and how many there were.
@@ -108,10 +109,6 @@ def _month(cwl_month: str) -> str:
 def skipped(event: PushEvent) -> str:
     """``skipped``, and what that means for the others where places win prizes."""
     return "skipped, and everyone below moves up a place" if event.clan_prizes else "skipped"
-
-
-def _if_skipped(event: PushEvent) -> str:
-    return " If a player is skipped, everyone below moves up a place." if event.clan_prizes else ""
 
 
 def _first_standings(event: PushEvent, now: datetime) -> str:
@@ -167,12 +164,11 @@ def pay_note(event: PushEvent, standings: Standings, now: datetime) -> str:
         return ""
     if event.cwl_check:
         month, at = _month(cwl_months(event.season)[-1]), ts(cwl_check_at(event.season), "D")
-        where = f"<#{event.leaders_channel_id}>"
-        return f"The bot checks {month}'s CWL on {at} and posts it in {where}: pay after that."
+        return f"Pay after {month}'s CWL check in <#{event.leaders_channel_id}> on {at}."
     settled = event.season.end + FINISH_SETTLED
     if now >= settled:
         return ""
-    return f"The game can still correct its ranking until {ts(settled, 'f')}: pay after that."
+    return f"Pay after {ts(settled, 'D')}: the game can still correct its ranking."
 
 
 def _winners_url(event: PushEvent) -> str | None:
@@ -476,13 +472,17 @@ def _corrected(event: PushEvent, standings: Standings, changes: Sequence[str]) -
 
 
 def _payout_line(x: Line) -> str:
-    """``1st Alice · $70 ($50 + $20) · 5,414 · global #219 · #TAG · @user``."""
+    """``1st Alice · $70 ($50 + $20)``, and below it ``5,414 · global #219 · #TAG · @user``."""
     e = x.entrant
     both = f" ({_prize(x.place_prize)} + {_prize(x.rank_prize)})" if x.place_prize and x.rank_prize else ""
-    prize = f"{_name(e)}{SEP}**{_prize(won(x))}**{both}"
     # Anyone can say an account is theirs, so who gets the money mustn't rest on that alone.
     user = f"{SEP}<@{e.linked_to}>{'' if e.link_verified else ' (link not verified)'}" if e.linked_to else ""
-    return f"**{ordinal(x.place or 0)}** {prize}{SEP}{_finish(e)}{user}"
+    return _entry(f"**{ordinal(x.place or 0)}** {_name(e)}{SEP}**{_prize(won(x))}**{both}", e) + user
+
+
+def _entry(line: str, e: Entrant) -> str:
+    """What came of a player, with their numbers in small print below."""
+    return f"{line}\n-# {_finish(e)}"
 
 
 def _placed(x: Line) -> str:
@@ -493,17 +493,15 @@ def _placed(x: Line) -> str:
 def _seen(event: PushEvent, x: Line) -> str:
     """The days that leave it open whether an undecided player qualifies."""
     days = f"{plural(x.days, 'day')} seen, {x.unseen} not known"
-    return days + (f", {event.days_required} needed" if event.days_required else "")
+    days += f", {event.days_required} needed" if event.days_required else ""
+    return f"Last reset not known{SEP}{days}" if x.why == "unseen" else days
 
 
-def _undecided_line(event: PushEvent, facts: Facts, x: Line) -> str:
-    why = _seen(event, x)
-    if x.why == "unseen":
-        why = f"not known if they were there at the {ts(facts.as_of, 'd')} reset ({why})"
-    return SEP.join((_name(x.entrant), f"would be {_placed(x)}", why, _finish(x.entrant)))
+def _undecided_line(event: PushEvent, x: Line) -> str:
+    return _entry(f"{_name(x.entrant)}{SEP}would be {_placed(x)}\n{_seen(event, x)}", x.entrant)
 
 
-def _unread(event: PushEvent, facts: Facts, standings: Standings) -> str:
+def _unread(event: PushEvent, facts: Facts, standings: Standings) -> list[str]:
     """The resets that keep the undecided undecided: ``/clan history`` can't tell about them either."""
     seen = [attendance(event, facts, x.entrant) for x in standings.undecided]
     days = [reset for reset in seen[0] if any(s[reset] is None for s in seen)]
@@ -514,25 +512,25 @@ def _unread(event: PushEvent, facts: Facts, standings: Standings) -> str:
         else:
             runs.append([reset, reset])
     when = ", ".join(ts(a, "d") if a == b else f"{ts(a, 'd')} – {ts(b, 'd')}" for a, b in runs)
-    return (
-        f"The bot wasn't reading the clan at {plural(len(days), 'daily reset')} ({when}). Ask the players "
-        "or another leader who was there then."
-    )
+    return [
+        f"The bot wasn't reading the clan at {plural(len(days), 'daily reset')}: {when}.",
+        "Ask the players or another leader: `/clan history` doesn't know either.",
+    ]
 
 
 def _undecided(event: PushEvent, facts: Facts, standings: Standings, now: datetime) -> list[str]:
-    """Who the leaders must decide about, and how: only if it changes who wins what."""
-    lines = [_undecided_line(event, facts, x) for x in standings.undecided]
+    """Who the leaders must decide about, and what helps them to: only if it changes who wins what."""
+    lines = [_undecided_line(event, x) for x in standings.undecided]
     if not lines:
         return []
     if not undecided_matter(event, facts):
-        return [*lines, "Whether they count or not, the same players win the same prizes."]
+        return ["Whether they count or not, the same players win the same prizes.", *lines]
+    why = _unread(event, facts, standings)
     if now < event.season.end:
-        how = "You can skip them with `/pushevent decide` now, and count them once the season is over."
-    else:
-        how = "Decide with `/pushevent decide`."
-    how += " `/clan history` only shows the joins and leaves the bot saw."
-    return [_unread(event, facts, standings), *lines, how + _if_skipped(event)]
+        why.append("Skip them with `/pushevent decide`, or count them once the season is over.")
+    elif blocked(event, facts, now) != "undecided":  # or it's the first thing the leaders read
+        why.append("Decide with `/pushevent decide`.")
+    return [*why, *lines]
 
 
 def _decided(e: Entrant, verb: str) -> str:
@@ -551,7 +549,7 @@ def _why_out(event: PushEvent, facts: Facts, x: Line) -> str:
 
 
 def _out_line(event: PushEvent, facts: Facts, x: Line) -> str:
-    return SEP.join((_name(x.entrant), _why_out(event, facts, x), _finish(x.entrant)))
+    return _entry(f"{_name(x.entrant)}{SEP}{_why_out(event, facts, x)}", x.entrant)
 
 
 def _all_names(label: str, entrants: Sequence[Entrant]) -> list[str]:
@@ -561,7 +559,7 @@ def _all_names(label: str, entrants: Sequence[Entrant]) -> list[str]:
 
 
 def _placed_line(x: Line) -> str:
-    return f"**{ordinal(x.place or 0)}** {_name(x.entrant)}{SEP}{_finish(x.entrant)}"
+    return _entry(f"**{ordinal(x.place or 0)}** {_name(x.entrant)}", x.entrant)
 
 
 def _payout(standings: Standings) -> tuple[list[Line], str]:
@@ -607,11 +605,11 @@ def _forgotten_lines(event: PushEvent, facts: Facts) -> list[str]:
     winners = outside(event, facts).winners
     if not winners:
         return []
-    who = [f"{_name(x.entrant)} ({_would(x)} be {_placed(x)})" for x in winners[:3]]
-    more = len(winners) - 3
+    who = [f"{_name(x.entrant)} ({_would(x)} be {_placed(x)})" for x in winners[:NAMED]]
+    more = len(winners) - NAMED
     names = and_list([*who, f"{more} more"] if more > 0 else who)
     # With the tags, because by name only someone who is still in the clan can be added.
-    tags = ", ".join(x.entrant.tag for x in winners[:3])
+    tags = ", ".join(x.entrant.tag for x in winners[:NAMED])
     return [
         f"{ICONS['warning']} Not in the event, but on a prize place: {names}.",
         f"If they should count, add them with `/pushevent add`: {tags}",
@@ -624,8 +622,8 @@ def _others(event: PushEvent, facts: Facts) -> tuple[str, list[str]]:
     lines = []
     for x in found.lines:
         what = _why_out(event, facts, x) if x.status == OUT else f"{_would(x)} be {_placed(x)}"
-        days = [_seen(event, x)] if x.status == ASK else []
-        lines.append("\n".join([f"{_name(x.entrant)}{SEP}{what}", *days, f"-# {_finish(x.entrant)}"]))
+        what += f"\n{_seen(event, x)}" if x.status == ASK else ""
+        lines.append(_entry(f"{_name(x.entrant)}{SEP}{what}", x.entrant))
     unranked = "not ranked yet" if facts.as_of is None else "not in the last ranking"
     lines += [f"{_name(e)}{SEP}{unranked}\n-# {e.tag}" for e in found.unranked]
     title = f"In Legend I but not in the event ({len(lines)})"
@@ -648,51 +646,57 @@ def _dropped_lines(facts: Facts) -> list[str]:
         return []
     gone = _names(x for x in facts.entrants if x.tag in facts.dropped)
     return [
-        f"{ICONS['warning']} Missing from the final ranking, though they were in Legend I on the last day: "
-        f"{gone}. Check their profiles in the game."
+        f"{ICONS['warning']} Missing from the final ranking, but in Legend I on the last day: {gone}.",
+        "Check their profiles in the game.",
     ]
+
+
+def _next(event: PushEvent, facts: Facts, standings: Standings, now: datetime) -> list[str]:
+    """What the leaders should do now, in order."""
+    url = _winners_url(event)
+    pay = [x for x in [pay_note(event, standings, now)] if x]
+    decide = undecided_matter(event, facts)
+    if event.posted and not decide and not winners_changes(event.posted, standings):
+        return [f"[The winners]({url}) are posted.", *pay]
+    if event.posted:
+        post = f"Press **Update winners** in `/pushevent results` to change [their post]({url})."
+    elif not standings.winners:
+        post = "`/pushevent results` can post that nobody won."
+    elif decide:
+        post = "Post the winners from `/pushevent results`."
+    else:
+        post = "Check the winners, then post them from `/pushevent results`."
+    steps = ["Decide on the undecided players with `/pushevent decide`."] if decide else []
+    steps += [post, *pay]
+    return [f"{n}. {step}" for n, step in enumerate(steps, 1)] if len(steps) > 1 else steps
 
 
 def leaders_embed(
     event: PushEvent, facts: Facts, standings: Standings, clan: Clan, *, color: discord.Color, now: datetime
 ) -> discord.Embed:
-    """The leaders' post once the final ranking is in: who won what, where everyone else finished, who
-    to decide on and where to go next. It's one embed, edited in place: when that can't hold it all,
-    the longest lists are cut."""
+    """The leaders' post once the final ranking is in: what to do now, who won what, who to decide on and
+    where everyone else finished. It's one embed, edited in place: when that can't hold it all, the
+    longest lists are cut."""
     changes = winners_changes(event.posted, standings)
-    if undecided_matter(event, facts):
-        then = "update" if event.posted else "post"
-        after = f"Decide with `/pushevent decide`, then {then} the winners from `/pushevent results`."
-    elif changes:
-        after = (
-            f"Press **Update winners** in `/pushevent results` to change [their post]({_winners_url(event)})."
-        )
-    elif event.posted:
-        after = f"[The winners]({_winners_url(event)}) are posted."
-    elif not standings.winners:
-        after = "`/pushevent results` can post that nobody won."
-    else:
-        after = "Check them, then post the winners from `/pushevent results`."
-    title = f"Push event results{SEP}{season_label(event.season)}"
-    head = [f"{ICONS['trophy']} The game's final ranking is in. {_payout(standings)[1]}."]
     corrected = _corrected(event, standings, changes)
+    head = [f"{ICONS['trophy']} The game's final ranking is in.", f"{_payout(standings)[1]}."]
     if event.results_changed_at:
-        when = ts(event.results_changed_at, "f")
-        same = event.results_before and not (corrected or changes)
-        head.append(
-            f"{ICONS['warning']} Sent again {when}: the winners changed. The game corrected its ranking, or "
-            "the bot could read the clan again."
-            + (" They're the same as in the first results again." if same else "")
-        )
-    head = "\n".join([*head, *_forgotten_lines(event, facts), *_dropped_lines(facts)])
+        head += [
+            f"{ICONS['warning']} Sent again {ts(event.results_changed_at, 'f')}: the winners changed.",
+            "The game corrected its ranking, or the bot could read the clan again.",
+        ]
+        if event.results_before and not (corrected or changes):
+            head.append("The winners are the same as in the first results again.")
+    head += [*_forgotten_lines(event, facts), *_dropped_lines(facts)]
     sections = [(CHANGED, changes), (CORRECTED, corrected), *_everyone(event, facts, standings, now)]
-    lists = [(name, lines) for name, lines in sections if lines]
-    pay = [x for x in [pay_note(event, standings, now)] if x]
+    lists = [(name, entries) for name, entries in sections if entries]
+    title = f"Push event results{SEP}{season_label(event.season)}"
     for most in range(MAX_MESSAGE_CHARS, 0, -100):
-        shown = [(name, clip_lines(lines, most).split("\n")) for name, lines in lists]
-        cut = "" if shown == lists else " `/pushevent results` has the full lists."
-        last = ("Next", [after + cut, *pay])
-        e, *more = section_embeds(title, [*shown, last], color=color, description=head)
+        shown = [(name, clip_items(entries, most)) for name, entries in lists]
+        steps = _next(event, facts, standings, now)
+        if shown != lists or len(outside(event, facts).winners) > NAMED:
+            steps.append("The full lists are in `/pushevent results`.")
+        e, *more = section_embeds(title, [("Next", steps), *shown], color=color, description="\n".join(head))
         if not more:
             break
     return clan_author(e, clan.name, clan.tag, clan.badge_url)
@@ -723,7 +727,10 @@ def _basis(event: PushEvent, facts: Facts, now: datetime) -> list[str]:
             "again, nothing here changes. Is the clan still linked to this server (`/setup clan`)?"
         )
     if blocked(event, facts, now) == "undecided":
-        lines.append(f"{ICONS['warning']} Decide on the undecided players first: they change who wins what.")
+        lines += [
+            f"{ICONS['warning']} The undecided players change who wins what.",
+            "Decide on them first with `/pushevent decide`.",
+        ]
     if event.results_shown is None and finished(event, facts, now):
         lines.append(
             f"{ICONS['warning']} These results aren't in <#{event.leaders_channel_id}> yet. If they don't "

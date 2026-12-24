@@ -1,6 +1,7 @@
 """The posts of a push event (cogs/_push_embeds.py): made-up facts in, embeds out."""
 
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -574,16 +575,79 @@ def test_leaders_post_adds_up_the_total_and_names_who_to_decide():
     assert "<@42>" in text and "**$70** ($50 + $20)" in text
     first, last = (ts(datetime(2026, 12, day, 5, tzinfo=UTC), "d") for day in (1, 11))
     assert field(e, "Undecided (1)").split("\n") == [
-        f"The bot wasn't reading the clan at 11 daily resets ({first} – {last}). Ask the players or another "
-        "leader who was there then.",
-        "**Unsure** · would be 2nd, **$50** · 10 days seen, 11 not known, 14 needed · 5,350 · "
-        "global #700 · #U",
-        "Decide with `/pushevent decide`. `/clan history` only shows the joins and leaves the bot saw. "
-        "If a player is skipped, everyone below moves up a place.",
+        f"The bot wasn't reading the clan at 11 daily resets: {first} – {last}.",
+        "Ask the players or another leader: `/clan history` doesn't know either.",
+        "**Unsure** · would be 2nd, **$50**",
+        "10 days seen, 11 not known, 14 needed",
+        "-# 5,350 · global #700 · #U",
     ]
-    assert field(e, "Next").startswith(
-        "Decide with `/pushevent decide`, then post the winners from `/pushevent results`."
-    )
+
+
+def test_the_leaders_post_starts_with_what_to_do_now():
+    def steps(*players, **kw):
+        ev, fx, done = final(*players, ev=event(cwl_check=True, **kw), known_from=LATE_START)
+        first, *_ = leaders(ev, fx, done).fields
+        assert first.name == "Next"
+        return first.value.split("\n")
+
+    decide = "Decide on the undecided players with `/pushevent decide`."
+    pay = f"Pay after January's CWL check in <#200> on {ts(cwl_check_at(SEASON), 'D')}."
+    assert steps(ALICE) == ["1. Check the winners, then post them from `/pushevent results`.", f"2. {pay}"]
+    post = "Post the winners from `/pushevent results`."
+    assert steps(ALICE, UNSURE) == [f"1. {decide}", f"2. {post}", f"3. {pay}"]
+    assert steps(GONE) == ["`/pushevent results` can post that nobody won."]
+
+    posted = dict(posted=posts.winners_json(final(ALICE)[2]), winners_channel_id=100, winners_message_id=55)
+    url = "https://discord.com/channels/9/100/55"
+    update = f"Press **Update winners** in `/pushevent results` to change [their post]({url})."
+    assert steps(ALICE, UNSURE, **posted) == [f"1. {decide}", f"2. {update}", f"3. {pay}"]
+    assert steps(ALICE, BOB, **posted) == [f"1. {update}", f"2. {pay}"]
+    assert steps(ALICE, **posted) == [f"[The winners]({url}) are posted.", pay]  # nothing to do but wait
+
+
+def as_read(line):
+    """A line as somebody reads it, without the Markdown."""
+    times = {"d": "12/28/2026", "D": "December 28, 2026", "f": "December 28, 2026 at 12:00 AM"}
+    line = re.sub(r"<t:\d+:(\w)>", lambda m: times[m[1]], line)
+    line = re.sub(r"<[@#]\d+>", "@leaders-only", re.sub(r"\[([^]]+)\]\(\S+\)", r"\1", line))
+    return re.sub(r"[*`]|^-# ", "", line)
+
+
+def test_no_line_of_the_leaders_post_takes_three_on_a_phone():
+    """At 375 points a line of normal text holds about 40 letters."""
+    alice = player("#PPPPPPPPP", "HeroicWarrior12", 219, 5414, linked_to=10**18)
+    skipped = player("#S", "HeroicWarrior14", 650, 5340, decision=SKIP, decided_by=10**18, decided_at=OVER)
+    everyone = (alice, UNSURE, BOB, CARA, LATE, GONE, LOW, skipped, player("#D", "Dan", None, None))
+    known = dict(others=(player("#F", "HeroicWarrior15", 600, 5320),), dropped=("#D",))
+    again = event(results_changed_at=OVER, results_before="[]")
+    posted = event(cwl_check=True, posted="[]", winners_channel_id=100, winners_message_id=55)
+    for ev in (event(cwl_check=True), again, posted):
+        for seen in (dict(known_from=LATE_START), dict(known_until=SEASON.end - timedelta(hours=1))):
+            _, fx, done = final(*everyone, ev=ev, **seen, **known)
+            e = leaders(ev, fx, done)
+            lines = [x for text in (e.description, *(f.value for f in e.fields)) for x in text.split("\n")]
+            assert [x for x in lines if display_width(as_read(x)) > 80] == []
+
+
+def test_a_player_in_the_leaders_views_is_never_split_in_two():
+    """Neither between two sections nor where a long list is cut."""
+    many = [player(f"#P{i}", f"{'W' * 12}{i:02}", 100 + i, 5400 - i, linked_to=10**18) for i in range(75)]
+    ev, fx, done = final(*many, ev=event(clan_prizes=(Bracket(1, 75, money(10)),)))
+    post = leaders(ev, fx, done)
+    assert re.search(r"\n… \d+ more$", post.fields[-1].value)
+    for e in (post, *results(ev, fx, done)):
+        for f in e.fields:
+            if f.name.startswith("Winners"):
+                lines = [x for x in f.value.split("\n") if not x.startswith("… ")]
+                assert [x.startswith("-# ") for x in lines] == [False, True] * (len(lines) // 2)
+
+
+def test_the_warning_with_more_names_says_where_they_all_are():
+    forgotten = [player(f"#F{i}", f"Forgotten {i}", 600 + i, 5300 - i) for i in range(4)]
+    for n, told in ((3, False), (4, True)):
+        ev, fx, done = final(ALICE, others=forgotten[:n])
+        next_steps = field(leaders(ev, fx, done), "Next")
+        assert next_steps.endswith("\nThe full lists are in `/pushevent results`.") is told
 
 
 def test_leaders_are_told_which_days_the_bot_cant_know():
@@ -603,20 +667,21 @@ def test_leaders_are_told_which_days_the_bot_cant_know():
 
     # Seen for the first time after the outage: they may have joined before the reset.
     line = asked(player("#J", "Joined", 219, 5414, joined=at(15, 6)), CARA, off=(15,))
-    assert f"wasn't reading the clan at 1 daily reset ({reset(15)}). Ask" in line
+    assert line == f"The bot wasn't reading the clan at 1 daily reset: {reset(15)}."
     line = asked(UNSURE, CARA, off=(14, 16, 17), known_from=LATE_START)
     when = f"{reset(1)} – {reset(11)}, {reset(14)}, {reset(16)} – {reset(17)}"
-    assert f"at 14 daily resets ({when})." in line
+    assert line.endswith(f"at 14 daily resets: {when}.")
 
 
 def test_undecided_because_of_the_last_reset_says_so_with_every_number():
-    ev, fx, done = final(ALICE, known_until=SEASON.end - timedelta(hours=1))
-    unread, line = field(leaders(ev, fx, done), "Undecided (1)").split("\n")[:2]
-    assert f"at 1 daily reset ({ts(SEASON.end, 'd')})" in unread
-    why = f"not known if they were there at the {ts(SEASON.end, 'd')} reset (27 days seen, 1 not known"
-    assert why + ", 14 needed)" in line
-    ev, fx, done = final(ALICE, known_until=SEASON.end - timedelta(hours=1), ev=event(days_required=0))
-    assert why + ")" in field(leaders(ev, fx, done), "Undecided (1)")
+    def undecided(**kw):
+        ev, fx, done = final(ALICE, known_until=SEASON.end - timedelta(hours=1), ev=event(**kw))
+        return field(leaders(ev, fx, done), "Undecided (1)").split("\n")
+
+    unread, _, _, why, _ = undecided()
+    assert unread.endswith(f"at 1 daily reset: {ts(SEASON.end, 'd')}.")
+    assert why == "Last reset not known · 27 days seen, 1 not known, 14 needed"
+    assert undecided(days_required=0)[3] == "Last reset not known · 27 days seen, 1 not known"
 
 
 def test_leaders_are_only_asked_to_decide_what_changes_a_prize():
@@ -626,21 +691,25 @@ def test_leaders_are_only_asked_to_decide_what_changes_a_prize():
         return leaders(ev, fx, done)
 
     first = post(Bracket(1, 1, money(50)))
-    who, note = field(first, "Undecided (1)").split("\n")
-    assert "**Unsure** · would be 2nd, no prize" in who
+    note, who = field(first, "Undecided (1)").split("\n")[:2]
     assert note == "Whether they count or not, the same players win the same prizes."
-    assert field(first, "Next").startswith("Check them, then post the winners from `/pushevent results`.")
+    assert who == "**Unsure** · would be 2nd, no prize"
+    assert "decide" not in field(first, "Next")
     third = post(Bracket(3, 3, money(50)))
-    assert "`/pushevent decide`" in field(third, "Undecided (1)") and "decide" in field(third, "Next")
-    # Also when a list is up already: it can't be trusted before they decide.
-    posted = dict(posted="[]", winners_channel_id=100, winners_message_id=55)
-    assert "then update the winners from" in field(post(Bracket(3, 3, money(50)), **posted), "Next")
+    assert "same prizes" not in field(third, "Undecided (1)") and "decide" in field(third, "Next")
 
 
 def test_during_the_season_a_player_can_only_be_skipped():
     ev, fx = event(), facts(ALICE, UNSURE, known_from=LATE_START)
     text = text_of(results(ev, fx, evaluate(ev, fx), MID + timedelta(hours=1)))
-    assert "You can skip them with `/pushevent decide` now, and count them once the season is over." in text
+    assert "Skip them with `/pushevent decide`, or count them once the season is over." in text
+
+
+def test_the_results_say_how_to_decide_once():
+    known = dict(known_from=LATE_START)
+    for official in (False, True):  # the season is over, but the game's ranking isn't in; and once it is
+        fx = facts(ALICE, UNSURE, as_of=SEASON.end, official=official, **known)
+        assert text_of(results(event(), fx, evaluate(event(), fx))).count("`/pushevent decide`") == 1
 
 
 def test_a_question_mark_is_for_a_prize_that_isnt_sure():
@@ -653,17 +722,21 @@ def test_leaders_post_says_where_everyone_finished():
     ev = event(clan_prizes=PLACES[:1], rank_prizes=())
     _, fx, done = final(ALICE, BOB, CARA, LATE, GONE, LOW, ev=ev)
     e = leaders(ev, fx, done)
-    assert field(e, "Winners (1)") == "**1st** **Alice** · **$50** · 5,414 · global #219 · #A"
+    assert field(e, "Winners (1)") == "**1st** **Alice** · **$50**\n-# 5,414 · global #219 · #A"
     assert field(e, "No prize (2)").split("\n") == [
-        "**2nd** **Bob** · 5,333 · global #551 · #B",
-        "**3rd** **Cara** · 5,244 · global #1,367 · #C",
+        "**2nd** **Bob**",
+        "-# 5,333 · global #551 · #B",
+        "**3rd** **Cara**",
+        "-# 5,244 · global #1,367 · #C",
     ]
     assert field(e, "Not counted (2)").split("\n") == [
-        "**Late** · 8 of 14 days · 5,400 · global #300 · #L",
-        f"**Gone** · not in the clan at the {ts(SEASON.end, 'd')} reset · 5,290 · global #900 · #G",
+        "**Late** · 8 of 14 days",
+        "-# 5,400 · global #300 · #L",
+        f"**Gone** · not in the clan at the {ts(SEASON.end, 'd')} reset",
+        "-# 5,290 · global #900 · #G",
     ]
     assert field(e, "No rank (1)") == "Not in the game's final ranking: **Low League**"
-    assert e.fields[-1].name == "Next" and "full lists" not in e.fields[-1].value
+    assert "full lists" not in field(e, "Next")
 
 
 def test_leaders_post_fits_one_embed_however_many_players():
@@ -684,7 +757,7 @@ def test_leaders_post_fits_one_embed_however_many_players():
         assert len(e) <= 6000 and len(e.fields) <= 25 and all(len(f.value) <= 1024 for f in e.fields)
         text = text_of(e)
         assert "**1st**" in text and "Not counted (10)" in text and "No rank (15)" in text
-        assert (" more" not in text) == ("full lists" not in e.fields[-1].value) == whole
+        assert (" more" not in text) == ("full lists" not in field(e, "Next")) == whole
 
 
 def test_leaders_total_leaves_out_the_undecided():
@@ -706,21 +779,21 @@ def test_nobody_wins():
 def test_leaders_are_told_when_to_pay():
     def next_step(now=OVER, *players, **kw):
         ev, fx, done = final(*(players or (ALICE,)), ev=event(**kw))
-        assert text_of(results(ev, fx, done, now)).count("pay after that") == (
-            field(leaders(ev, fx, done, now), "Next").count("pay after that")
+        assert text_of(results(ev, fx, done, now)).count("Pay after") == (
+            field(leaders(ev, fx, done, now), "Next").count("Pay after")
         )
         return field(leaders(ev, fx, done, now), "Next")
 
-    checked = f"The bot checks January's CWL on {ts(cwl_check_at(SEASON), 'D')} and posts it in <#200>"
-    assert f"{checked}: pay after that." in next_step(cwl_check=True)
-    assert "pay" not in next_step(cwl_check=True, cwl_sent=True)
-    assert "pay" not in next_step(OVER, LATE, cwl_check=True)  # there's nobody to pay
+    checked = f"Pay after January's CWL check in <#200> on {ts(cwl_check_at(SEASON), 'D')}."
+    assert checked in next_step(cwl_check=True)
+    assert "Pay" not in next_step(cwl_check=True, cwl_sent=True)
+    assert "Pay" not in next_step(OVER, LATE, cwl_check=True)  # there's nobody to pay
     # Without that check, the game may still correct its ranking for a while.
     settled = SEASON.end + timedelta(days=2)
-    assert f"correct its ranking until {ts(settled, 'f')}: pay after that." in next_step()
-    assert "pay" not in next_step(settled)
+    assert f"Pay after {ts(settled, 'D')}: the game can still correct its ranking." in next_step()
+    assert "Pay" not in next_step(settled)
     mid = facts(ALICE)
-    assert "pay" not in text_of(results(event(), mid, evaluate(event(), mid), MID + timedelta(hours=1)))
+    assert "Pay" not in text_of(results(event(), mid, evaluate(event(), mid), MID + timedelta(hours=1)))
 
 
 def test_results_explain_every_player():
@@ -827,7 +900,7 @@ def test_leaders_see_when_the_posted_winners_no_longer_match():
     label = "Changed since the winners were posted"
     post, private = views(ALICE, BOB)
     assert field(post, label) is None and label not in private
-    assert "/100/55" in field(post, "Next") and "Check them" not in text_of(post)
+    assert "/100/55" in field(post, "Next") and "Check the winners" not in text_of(post)
     post, private = views(player("#A", "Alice", 219, 5414, decision=SKIP), BOB)
     assert "**Alice** no longer wins" in field(post, label) and "**Alice** no longer wins" in private
     assert "**Update winners**" in field(post, "Next") and "**Update winners**" in private
@@ -837,8 +910,8 @@ def test_results_sent_again_say_why():
     ev, fx, done = final(ALICE)
     assert "Sent again" not in leaders(ev, fx, done).description
     again = leaders(event(results_changed_at=OVER), fx, done).description
-    why = "the winners changed. The game corrected its ranking, or the bot could read the clan again."
-    assert f"Sent again {ts(OVER, 'f')}: {why}" in again
+    why = "The game corrected its ranking, or the bot could read the clan again."
+    assert f"Sent again {ts(OVER, 'f')}: the winners changed.\n{why}" in again
 
 
 def test_results_say_what_the_numbers_are_based_on():
@@ -862,7 +935,7 @@ def test_results_say_what_the_numbers_are_based_on():
 def test_leaders_hear_who_the_final_ranking_lacks():
     """A finish the game left out by mistake is money someone should have won."""
     ev, fx, done = final(ALICE, BOB, player("#D", "Dan", None, None), dropped=("#D",))
-    warning = "Missing from the final ranking, though they were in Legend I on the last day: **Dan**."
+    warning = "Missing from the final ranking, but in Legend I on the last day: **Dan**.\nCheck their profile"
     assert warning in leaders(ev, fx, done).description and warning in text_of(results(ev, fx, done))
 
 
@@ -899,10 +972,7 @@ def test_results_have_every_player_and_where_they_finished():
     text = text_of(shown)
     assert all(f"**{e.name}**" in text for e in everyone)
     rest = "\n".join(f.value for e in shown for f in e.fields if f.name == "No prize (2)")
-    assert rest.split("\n") == [
-        "**2nd** **Bob** · 5,333 · global #551 · #B",
-        "**3rd** **Cara** · 5,244 · global #1,367 · #C",
-    ]
+    assert rest.split("\n")[:2] == ["**2nd** **Bob**", "-# 5,333 · global #551 · #B"]
 
 
 def test_results_name_everyone_without_a_rank():
@@ -917,9 +987,9 @@ def test_results_name_everyone_without_a_rank():
 def test_leaders_read_the_prize_or_the_reason_right_after_the_name():
     linked = player("#A", "Alice", 219, 5414, linked_to=42, link_verified=True)
     ev, fx, done = final(linked, LATE)
-    won = "**1st** **Alice** · **$70** ($50 + $20) · 5,414 · global #219 · #A · <@42>\n"
+    won = "**1st** **Alice** · **$70** ($50 + $20)\n-# 5,414 · global #219 · #A · <@42>\n"
     text = text_of(results(ev, fx, done))
-    assert won in text and "**Late** · 8 of 14 days · 5,400 · global #300 · #L" in text
+    assert won in text and "**Late** · 8 of 14 days\n-# 5,400 · global #300 · #L" in text
     assert won in text_of(leaders(ev, fx, done))
 
 
@@ -938,7 +1008,7 @@ def test_results_leave_out_what_there_is_nothing_to_say_about():
 def test_results_say_what_the_winners_post_is_waiting_for():
     ev, fx, done = final(ALICE, UNSURE, CARA, known_from=LATE_START, ev=event(message_id=1))
     text = text_of(results(ev, fx, done))
-    assert "Decide on the undecided players first" in text and "post is gone" not in text
+    assert "Decide on them first with `/pushevent decide`." in text and "post is gone" not in text
     assert text.count("**Unsure**") == 1  # undecided, so not under "No prize" as well
     assert "`/pushevent edit` brings it back" in text_of(results(event(), fx, done))  # no message
 
