@@ -1,6 +1,7 @@
 from types import SimpleNamespace as NS
 
 import pytest
+from PIL import Image, ImageChops, ImageDraw
 from test_cards import badge_png, open_png
 
 from clashhero.cogs import info as info_mod
@@ -36,6 +37,38 @@ def test_activity_card_renders():
         cards.render_activity(cards.ActivityCard("3 clans", "#A, #B, #C", (0,) * 24, "UTC-05:00"))
     )
     assert empty.size == plain.size
+
+
+def tile(label="", value="", aside=None):
+    """One of the three tiles, drawn alone."""
+    canvas = Image.new("RGB", (cards._px(400), cards._px(cards.ACT_HEIGHT)), cards.BG)
+    cards._activity_tile(canvas, ImageDraw.Draw(canvas, "RGBA"), 40, 301, label, value, aside)
+    return canvas
+
+
+def drawn(more, less):
+    """Where one picture has something that the other hasn't: left, top, right, bottom."""
+    return ImageChops.difference(more, less).getbbox()
+
+
+@pytest.mark.parametrize(
+    ("label", "value", "aside"),
+    [
+        ("ACTIONS", "123,456", "about 17,637 a day"),
+        ("BUSIEST HOUR", "04:00", "12,345 actions"),
+        ("BUSIEST 3 HOURS", "04:00–07:00", "99 actions"),
+        ("BUSIEST 3 HOURS", "04:00–07:00", "10,183 actions"),
+        ("BUSIEST 3 HOURS", "20:00–23:00", "123,456 actions"),
+        ("BUSIEST 3 HOURS", "20:00–23:00", "1,234,567,890 actions"),  # too long at its usual size
+    ],
+)
+def test_small_text_ends_the_label_line_inside_the_tile(label, value, aside):
+    small = drawn(tile(label, value, aside), tile(label, value))
+    label_end = drawn(tile(label), tile())[2]
+    value_top = drawn(tile(value=value), tile())[1]
+    assert label_end + cards._px(6) <= small[0]
+    assert cards._px(40 + 301 - 18 - 2) <= small[2] <= cards._px(40 + 301 - 18)  # right-aligned
+    assert small[3] <= value_top
 
 
 async def test_activity_command_image(monkeypatch):
