@@ -116,6 +116,8 @@ Without Docker, the copy is `data/backup.db`:
 uv run python -c "import sqlite3; sqlite3.connect('file:data/clashhero.db?mode=rw', uri=True).backup(sqlite3.connect('data/backup.db'))"
 ```
 
+Keep a copy on another computer too. It holds your members' Discord IDs, so don't share it.
+
 To go back to a backup, stop the bot and run the same line the other way round. With Docker:
 
 ```bash

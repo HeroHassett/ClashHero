@@ -183,5 +183,8 @@ cython_debug/
 .cursorindexingignore
 data/
 
+# Backups made as docs/self-hosting.md says: they hold members' Discord IDs
+backup*.db*
+
 # Supercell game art (Fan Kit / wiki icons): used locally, not republished
 game-assets/
