@@ -478,12 +478,19 @@ def pick(
 # ------------------------------------------------------------------ queries
 
 
-async def recent_cwl_seasons(db: Database, count: int) -> list[str]:
-    """The ``count`` most recent CWL seasons with recorded wars, newest first."""
+async def recent_cwl_seasons(db: Database, count: int, tags: Sequence[str] | None = None) -> list[str]:
+    """The ``count`` most recent CWL seasons with recorded wars, newest first; with ``tags``, only those
+    with one of these players in our lineup."""
+    lineup = ""
+    if tags is not None:
+        lineup = (
+            "AND id IN (SELECT war_id FROM war_members WHERE is_opponent = 0 "
+            f"AND player_tag IN ({', '.join('?' * len(tags))})) "
+        )
     rows = await db.fetchall(
         "SELECT DISTINCT cwl_season FROM wars WHERE war_type = 'cwl' AND cwl_season IS NOT NULL "
-        "ORDER BY cwl_season DESC LIMIT ?",
-        (count,),
+        f"{lineup}ORDER BY cwl_season DESC LIMIT ?",
+        (*(tags or ()), count),
     )
     return [r["cwl_season"] for r in rows]
 
@@ -511,8 +518,12 @@ async def load_histories(
     """(tag -> History, CWL seasons used) for the given players, from recorded wars."""
     now = now or datetime.now(UTC)
     since = now - timedelta(days=lookback_days)
-    seasons = await recent_cwl_seasons(db, cwl_seasons)
     tags = sorted(set(tags))
+    # The seasons these players were in: another clan may begin its CWL days before theirs.
+    found: set[str] = set()
+    for chunk in _chunks(tags):
+        found.update(await recent_cwl_seasons(db, cwl_seasons, chunk))
+    seasons = sorted(found, reverse=True)[:cwl_seasons]
     attacks: list[Any] = []
     participations: list[Any] = []
     window, window_params = _window_sql(seasons, since)

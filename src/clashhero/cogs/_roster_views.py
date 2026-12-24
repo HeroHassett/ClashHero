@@ -29,10 +29,12 @@ from clashhero.cogs._accounts_ui import account_options
 from clashhero.cogs._base import ExpiringView, UpdatedReply, send_error
 from clashhero.cogs._info_embeds import progress_bar
 from clashhero.cogs._log_embeds import arrow, clan_author
+from clashhero.cogs._war_embeds import cwl_season_label
 from clashhero.repos import cwl_stars
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights_mod
 from clashhero.repos import rosters as repo
+from clashhero.repos.push_events import cwl_over
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_server_log, send_to_channel
 from clashhero.services.snapshots import PlayerSnap
@@ -49,6 +51,7 @@ from clashhero.utils.fmt import (
     ts,
 )
 from clashhero.utils.resolve import ResolveError
+from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, ok_embed
 
 log = logging.getLogger(__name__)
@@ -1581,18 +1584,21 @@ async def build_suggestion(
     conf_gid, sub_gid = await repo.find_suggestion_groups(db, roster["id"])
     confirmed, subs = scoring.pick(ranked, size, substitutes, confirmed_gid=conf_gid, substitute_gid=sub_gid)
     shown = suggestion_order(ranked, confirmed, subs)[:SUGGEST_MAX_ROWS]
-    months = recent_months(now, cwl_seasons)
-    elsewhere = await cwl_stars.season_stars(db, [s.candidate.tag for s in shown], months)
+    month = cwl_season_id(now)
+    elsewhere = await cwl_stars.season_stars(db, [s.candidate.tag for s in shown], [month, *seasons])
+    if now < cwl_over(month):  # no stars yet: they may still play it
+        elsewhere = {t: [(m, n) for m, n in stars if n or m != month] for t, stars in elsewhere.items()}
     return Suggestion(ranked, excluded, confirmed, subs, setting, seasons, counts, elsewhere)
 
 
-def recent_months(now: datetime, count: int) -> list[str]:
-    """The ``count`` most recent calendar months (UTC) as "YYYY-MM", newest first."""
-    year, month, out = now.year, now.month, []
-    for _ in range(max(0, count)):
-        out.append(f"{year}-{month:02d}")
-        year, month = (year - 1, 12) if month == 1 else (year, month - 1)
-    return out
+def season_names(seasons: Iterable[str]) -> str:
+    """``["2026-12", "2026-11"]`` -> "Nov and Dec 2026": oldest first, each year named once."""
+    seasons = sorted(seasons)
+    names = [cwl_season_label(s) for s in seasons]
+    for i, following in enumerate(seasons[1:]):
+        if following[:4] == seasons[i][:4]:
+            names[i] = names[i].split()[0]
+    return " and ".join(filter(None, [", ".join(names[:-1]), *names[-1:]])) or "none recorded"
 
 
 def picks_line(
@@ -1651,7 +1657,6 @@ def render_suggestion_embeds(
     for block in blocks[1:]:
         embeds.append(discord.Embed(description="```\n" + block + "```", color=color))
     last = embeds[-1]
-    season_txt = ", ".join(sorted(seasons)) if seasons else "none recorded"
     last.add_field(
         name="How the score works",
         value=(
@@ -1661,7 +1666,7 @@ def render_suggestion_embeds(
                 else "The weights and each player's breakdown are shown to roster managers.\n"
             )
             + "Score = each factor's 0-100 times its weight. CWL and War = attack quality (stars, "
-            f"destruction, hitting up) in CWL seasons {season_txt} and regular wars of the last "
+            f"destruction, hitting up) in CWL ({season_names(seasons)}) and regular wars of the last "
             f"{scoring.WAR_LOOKBACK_DAYS} days, no friendlies; few attacks lean toward the pool's "
             f"typical value. `{MISSING}` = no data yet (the pool's typical value is used). "
             "Change the weights with `/roster scoring`."
@@ -1789,11 +1794,12 @@ def breakdown_embed(
     if elsewhere:
         lines.append("")
         lines += [
-            f"{ICONS['cwl']} CWL stars, any clan{SEP}{month}{SEP}{stars}★" for month, stars in elsewhere
+            f"{ICONS['cwl']} CWL stars, any clan{SEP}{cwl_season_label(month)}{SEP}{stars}★"
+            for month, stars in elsewhere
         ]
         lines.append("-# From the in-game War League Legend achievement: shown, not scored.")
-    window = ", ".join(sorted(seasons)) if seasons else "none recorded"
-    lines.append(f"-# CWL seasons: {window}{SEP}regular wars: last {scoring.WAR_LOOKBACK_DAYS} days")
+    window = f"regular wars: last {scoring.WAR_LOOKBACK_DAYS} days"
+    lines.append(f"-# CWL seasons: {season_names(seasons)}{SEP}{window}")
     return discord.Embed(
         title=f"Why #{rank} · {safe_name(c.name)}{lock}",
         description=clip_lines(lines, DESCRIPTION_LIMIT),

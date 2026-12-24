@@ -163,6 +163,22 @@ async def test_load_histories_from_seeded_wars(db):
     assert (hist1["#ACE"].cwl_attacks, hist1["#ACE"].cwl_available) == (1, 0)
 
 
+async def test_another_clans_new_cwl_doesnt_push_out_the_last_one_of_these_players(db):
+    s = Seeder(db)
+    for season in ("2026-11", "2026-12"):
+        w = await s.war("cwl", season, prep=f"{season}-02")
+        await s.member(w, "#ACE")
+        await s.attack(w, "#ACE", 3)
+    january = await s.war("cwl", "2027-01", prep="2027-01-01", state="inWar", clan="#OTHER")
+    await s.member(january, "#NEW")
+    now = datetime(2027, 1, 3, 6, tzinfo=UTC)
+    hist, seasons = await S.load_histories(db, ["#ACE"], cwl_seasons=1, now=now)
+    assert seasons == ["2026-12"] and hist["#ACE"].cwl_attacks == 1
+    # someone who already plays the new one brings it in
+    _, seasons = await S.load_histories(db, ["#ACE", "#NEW"], cwl_seasons=2, now=now)
+    assert seasons == ["2027-01", "2026-12"]
+
+
 async def test_load_histories_empty_db(db):
     hist, seasons = await S.load_histories(db, ["#A"], now=NOW)
     assert hist == {} and seasons == []
