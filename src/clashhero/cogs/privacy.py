@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 from clashhero import __version__
 from clashhero.cogs._base import BaseCog, ExpiringView
 from clashhero.cogs._log_embeds import player_ref
-from clashhero.constants import SUPERCELL_DISCLAIMER
+from clashhero.constants import COMMANDS_URL, SUPERCELL_DISCLAIMER, WEBSITE_URL
 from clashhero.services import privacy
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import make_embed, player_link
@@ -186,6 +186,8 @@ class Privacy(BaseCog):
         e.add_field(name="Your data", value="`/privacy mydata` · `/privacy delete`")
         view = discord.ui.View()
         for label, url in (
+            ("Website", WEBSITE_URL),
+            ("All commands", COMMANDS_URL),
             ("Terms of Service", cfg.terms_url),
             ("Privacy Policy", cfg.privacy_url),
             ("Support", cfg.support_url),

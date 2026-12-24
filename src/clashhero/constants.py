@@ -69,6 +69,9 @@ ROLE_RANK = {"leader": 4, "coLeader": 3, "admin": 2, "member": 1}
 
 DEFAULT_EMBED_COLOR = 0xE5AC52  # the gold of the logo and cards; red already means a loss or an error
 
+WEBSITE_URL = "https://herohassett.github.io/ClashHero/"  # docs/, as published
+COMMANDS_URL = f"{WEBSITE_URL}commands"
+
 # Required by Supercell's Fan Content Policy (https://supercell.com/en/fan-content-policy/).
 SUPERCELL_DISCLAIMER = (
     "This material is unofficial and is not endorsed by Supercell. For more information see "
