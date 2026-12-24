@@ -230,7 +230,9 @@ async def test_members_still_shows_the_table_when_the_wars_wont_load(db):
     coc.get_league_wars = broken
     await CWL.members.callback(CWL(interaction.client), interaction, A)
     [msg] = interaction.followup.sent
-    assert msg["embed"].description.startswith("```\n")
+    warning, blank, table = msg["embed"].description.split("\n", 2)
+    assert warning.startswith("⚠️ The game didn't answer for 7 of 7 wars") and blank == ""
+    assert table.startswith("```\n")
     assert ids(msg["view"]) == ["cm:group:2PP:2611", "cm:roster:2PP:2611"]
 
 

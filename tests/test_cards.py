@@ -105,6 +105,22 @@ def test_zone_arrows_and_place_numbers_follow_the_zone():
     assert not _near(_place_cell(im, 3), cards.UP) and not _near(_place_cell(im, 3), cards.DOWN)
 
 
+def test_before_the_first_battle_a_row_has_no_place_and_no_mark():
+    rows = [cards.CardRow(None, None, f"Clan {i}", None, 0, 0.0, f"#C{i}") for i in range(8)]
+    im = open_png(cards.render_cwl_standings(**{**ZONE_BASE, "rows": rows}))
+    placed = open_png(cards.render_cwl_standings(**ZONE_BASE))
+    for row in range(8):
+        shades = {p for p in (*_arrow_cell(im, row), *_place_cell(im, row))}
+        assert not any(_near([p], c) for p in shades for c in (cards.UP, cards.DOWN, cards.SAME, cards.TEXT))
+    label = (
+        cards.PAD,
+        cards.LABELS_BASELINE - 14,
+        cards.PAD + cards.COL_BADGE - 8,
+        cards.LABELS_BASELINE + 2,
+    )
+    assert _near(_pixels(placed, label), cards.DIM, 25) and not _near(_pixels(im, label), cards.DIM, 25)
+
+
 def test_final_standings_and_medals_render_in_the_header():
     plain = open_png(cards.render_cwl_standings(**ZONE_BASE))
     final = open_png(cards.render_cwl_standings(**ZONE_BASE, final=True, medals="Medals: 490"))

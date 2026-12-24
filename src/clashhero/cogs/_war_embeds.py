@@ -1417,9 +1417,11 @@ def cwl_round_results(rounds: Sequence[Sequence[Mapping[str, Any]]], clan_tag: s
     return lines
 
 
-def standings_table(rows: Sequence[Standing]) -> str:
+def standings_table(rows: Sequence[Standing], *, ranked: bool = True) -> str:
     """The group's clans by standing: stars (with the win bonus), destruction, wins-losses-ties,
-    the clan's name last."""
+    the clan's name last. Only their names while they aren't ``ranked`` (nobody has fought)."""
+    if not ranked:
+        return rank_table([(s.name,) for s in rows], ["CLAN"])
     data = [
         (i + 1, s.total_stars, f"{s.destruction:,.0f}%", f"{s.wins}-{s.losses}-{s.ties}", s.name)
         for i, s in enumerate(rows)
@@ -1438,21 +1440,26 @@ def standings_description(
     final: bool = False,
     war_size: int | None = None,
     wins: int | None = None,
+    no_place: str = "",
+    ranked: bool = True,
 ) -> str:
-    """The war league (icon and name) and round (``Final standings`` once the season is over); our
-    clan's place (with a green up / red down arrow when it moved in the last round) and stars; then
-    the standings table, the league's promotion and demotion zones and our place's medals and
-    bonuses (each only when the league, and for bonuses the war size, is known)."""
+    """The war league (icon and name) and round (0: round 1 is in preparation; ``Final standings``
+    once the season is over); our clan's place (with a green up / red down arrow when it moved in
+    the last round) and stars; then the standings table, the league's promotion and demotion zones
+    and our place's medals and bonuses (each only when the league, and for bonuses the war size, is
+    known). ``no_place``: a line saying why there's no place to show, instead of the place, the
+    medals and the bonuses. ``ranked``: False while nobody has fought (see :func:`standings_table`)."""
+    now = f"Round **{round_no or 1}**/{rounds}{'' if round_no else ' in preparation'}"
     head = SEP.join(
         x
         for x in (
             _join(EMOJIS.war_league(league), f"**{league}**") if league else "",
-            "**Final standings**" if final else f"Round **{round_no}**/{rounds}",
+            "**Final standings**" if final else now,
         )
         if x
     )
-    lines = [head]
-    place = next((i for i, s in enumerate(rows) if s.tag == clan_tag), None)
+    lines = [head, no_place] if no_place else [head]
+    place = None if no_place else next((i for i, s in enumerate(rows) if s.tag == clan_tag), None)
     if place is not None:
         s = rows[place]
         move = (movement or {}).get(clan_tag)
@@ -1466,11 +1473,31 @@ def standings_description(
                 bold_count(s.total_stars, "star"),
             )
         )
-    text = "\n".join(lines) + "\n" + standings_table(rows)
+    text = "\n".join(lines) + "\n" + standings_table(rows, ranked=ranked)
     extra = [zones_line(league, len(rows))]
     if place is not None:
         extra.append(medals_line(league, place + 1, final=final, war_size=war_size, wins=wins or 0))
     return text + "".join("\n" + x for x in extra if x)
+
+
+def no_stars_line(war: Any | None) -> str:
+    """In place of our place while nobody in the group has a star: when round 1's battle day
+    (``war``: ours in it, if known) starts, or that it's on."""
+    if war is not None and state_value(war) == "inWar":
+        text = f"Battle day ends {ts(_when(getattr(war, 'end_time', None)))}. Nobody has a star yet."
+    else:
+        start = _when(getattr(war, "start_time", None))
+        text = f"Battle day starts {ts(start)}. " if start else ""
+        text += "Everyone starts at 0 stars."
+    return _join(ICONS["time"], text)
+
+
+def missing_wars_line(missing: int, asked: int, so: str) -> str:
+    """Some of the group's wars didn't load: what that means for the page (``so``)."""
+    return _join(
+        ICONS["warning"],
+        f"The game didn't answer for {missing} of {plural(asked, 'war')}, so {so}. Try again in a minute.",
+    )
 
 
 def zones_line(league: str | None, clans: int) -> str:

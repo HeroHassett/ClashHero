@@ -383,10 +383,11 @@ def _placeholder_badge(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int]
 
 @dataclass(frozen=True)
 class CardRow:
-    """One clan in the standings. ``zone``: 'up' (promotion place), 'down' (demotion place) or None;
-    ``destruction``: the group's tiebreak total (sum of destruction % over every base attacked)."""
+    """One clan in the standings. ``rank``: its place, None while there are none (nobody has fought);
+    ``zone``: 'up' (promotion place), 'down' (demotion place) or None; ``destruction``: the group's
+    tiebreak total (sum of destruction % over every base attacked)."""
 
-    rank: int
+    rank: int | None
     zone: str | None
     name: str
     badge: bytes | None
@@ -469,7 +470,8 @@ def _render_standings(
     left = PAD
     labels = _inter(12, 600)
     base = _px(LABELS_BASELINE)
-    _tracked(draw, _px(left + (COL_ARROW + COL_RANK) / 2), base, "POS", labels, DIM, _px(1.6), "center")
+    if any(r.rank is not None for r in rows):
+        _tracked(draw, _px(left + (COL_ARROW + COL_RANK) / 2), base, "POS", labels, DIM, _px(1.6), "center")
     _tracked(draw, _px(left + COL_BADGE), base, "CLAN", labels, DIM, _px(1.6), "left")
     _tracked(draw, _px(left + COL_STAR + 10), base, "STARS", labels, DIM, _px(1.6), "right")
     _tracked(draw, _px(left + COL_DEST), base, "DESTRUCTION", labels, DIM, _px(1.6), "right")
@@ -596,16 +598,16 @@ def _row(canvas: Image.Image, draw: ImageDraw.ImageDraw, top: int, row: CardRow,
         _panel(canvas, box, _px(RADIUS), _row_fill(w, h), BORDER, _px(1))
     cy = _px(top + ROW_H / 2)
 
-    _zone_mark(draw, _px(left + COL_ARROW), cy, row.zone)
-
-    rank_font = _inter(24, 700)
-    draw.text(
-        (_px(left + COL_RANK), _baseline(rank_font, cy)),
-        str(row.rank),
-        font=rank_font,
-        fill=UP if row.zone == "up" else DOWN if row.zone == "down" else GOLD_LIGHT if highlighted else TEXT,
-        anchor="ms",
-    )
+    if row.rank is not None:
+        _zone_mark(draw, _px(left + COL_ARROW), cy, row.zone)
+        rank_font = _inter(24, 700)
+        draw.text(
+            (_px(left + COL_RANK), _baseline(rank_font, cy)),
+            str(row.rank),
+            font=rank_font,
+            fill={"up": UP, "down": DOWN}.get(row.zone or "", GOLD_LIGHT if highlighted else TEXT),
+            anchor="ms",
+        )
 
     bx, by = _px(left + COL_BADGE), cy - _px(BADGE) // 2
     badge_box = (bx, by, bx + _px(BADGE), by + _px(BADGE))
