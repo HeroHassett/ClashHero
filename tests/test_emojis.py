@@ -1,11 +1,14 @@
 import io
 import re
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+import discord
 import pytest
 from PIL import Image, ImageDraw
 
+from clashhero.bot import ClashHeroBot
 from clashhero.cogs import _info_embeds as info
 from clashhero.services import emojis
 from clashhero.services.emojis import EMOJIS, EmojiRegistry, emoji_image, file_key, slug
@@ -257,14 +260,36 @@ def test_arrows_and_numbers_are_drawn_in_colour():
     assert down.getpixel((64, 45))[3] == 255 and down.getpixel((64, 88))[3] < 255  # wide top, point below
     assert emojis.DONATED_BLUE in _colours(emojis.number_image(119, emojis.DONATED_BLUE))
     assert (255, 196, 54) in _colours(emojis.star_image(*emojis.STARS["ui_star_new"]))
-    wide = Image.open(io.BytesIO(emojis.number_image(9999, emojis.LOSS_RED))).getbbox()
-    assert wide[0] >= 0 and wide[2] <= emojis.EMOJI_SIZE  # long numbers shrink to fit
-    assert emojis.number_key("d", 119) == "nd_119"
+
+
+@pytest.mark.parametrize("n", [105, 119, 400, 999])
+def test_three_digits_are_as_tall_as_two(n):
+    def box(n):
+        return Image.open(io.BytesIO(emojis.number_image(n, emojis.LOSS_RED))).convert("RGBA").getbbox()
+
+    _, top, _, bottom = box(38)
+    left, top3, right, bottom3 = box(n)
+    assert bottom3 - top3 >= bottom - top - 2  # of 68 pixels
+    assert left > 0 and right < emojis.EMOJI_SIZE  # squeezed, with nothing cut off
 
 
 class Uploader:
-    def __init__(self, fail=()):
-        self.made, self.fail = [], set(fail)
+    """The app's emojis on Discord: ``app`` are there, ``fail`` can't be made or deleted."""
+
+    def __init__(self, fail=(), app=()):
+        self.made, self.fail, self.asked = [], set(fail), 0
+        self.app = {name: E(name) for name in app}
+
+    async def fetch_application_emojis(self):
+        self.asked += 1
+        for emoji in self.app.values():
+            emoji.delete = partial(self.delete, emoji.name)
+        return list(self.app.values())
+
+    async def delete(self, name):
+        if name in self.fail:
+            raise discord.HTTPException(NS(status=500, reason="boom"), "boom")
+        del self.app[name]
 
     async def create_application_emoji(self, *, name, image):
         if name in self.fail:
@@ -275,11 +300,11 @@ class Uploader:
 
 async def test_number_emojis_are_made_once_and_within_limits(registry, monkeypatch):
     monkeypatch.setattr(emojis, "_upload", _fast_upload)
-    registry.load([E("nd_80", 5)])
+    registry.load([E("n2d_80", 5)])
     bot = Uploader()
     got = await emojis.number_emojis(bot, "d", [80, 154, 154, -1, 10_000])
-    assert got == {80: "<:nd_80:5>", 154: "<:nd_154:901>"} and bot.made == ["nd_154"]
-    assert await emojis.number_emojis(bot, "d", [154]) == {154: "<:nd_154:901>"}  # no new upload
+    assert got == {80: "<:n2d_80:5>", 154: "<:n2d_154:901>"} and bot.made == ["n2d_154"]
+    assert await emojis.number_emojis(bot, "d", [154]) == {154: "<:n2d_154:901>"}  # no new upload
     assert await emojis.number_emojis(bot, "x", [1]) == {}
     monkeypatch.setattr(emojis, "MAX_NEW_NUMBERS", 2)
     many = await emojis.number_emojis(bot, "r", [1, 2, 3])
@@ -290,10 +315,46 @@ async def test_number_emojis_are_made_once_and_within_limits(registry, monkeypat
     assert await emojis.number_emojis(bot, "r", [1]) == {}  # not loaded yet: names unknown
 
 
+async def test_amounts_from_a_thousand_on_are_text(registry, monkeypatch):
+    """Four digits would have to be tiny to fit an emoji."""
+    monkeypatch.setattr(emojis, "_upload", _fast_upload)
+    registry.load([])
+    assert list(await emojis.number_emojis(Uploader(), "d", [999, 1000, 4593])) == [999]
+
+
 async def test_a_failed_number_emoji_never_breaks_the_post(registry, monkeypatch):
     monkeypatch.setattr(emojis, "_upload", _fast_upload)
     registry.load([])
-    assert await emojis.number_emojis(Uploader(fail={"nr_7"}), "r", [7, 8]) == {}
+    assert await emojis.number_emojis(Uploader(fail={"n2r_7"}), "r", [7, 8]) == {}
+
+
+async def start(bot, monkeypatch):
+    """What the bot does with its emojis when it starts."""
+
+    async def no_icons(bot):
+        return {}
+
+    monkeypatch.setattr(emojis, "official_icons", no_icons)
+    monkeypatch.setattr(emojis, "_upload", _fast_upload)
+    monkeypatch.setattr(emojis, "DELETE_PAUSE", 0)
+    await ClashHeroBot._sync_emojis(bot)
+
+
+async def test_number_pictures_drawn_the_old_way_are_deleted_at_a_start(registry, monkeypatch):
+    """They'd count toward Discord's limit forever."""
+    keep = ["th18", "n2d_80", *emojis.ARROWS, *emojis.STARS]
+    bot = Uploader(app=["nd_80", "nr_4593", *keep], fail=["nd_7"])
+    bot.app["nd_7"] = E("nd_7")  # Discord doesn't delete it this time
+    await start(bot, monkeypatch)
+    assert set(bot.app) == {*keep, "nd_7"}
+    assert "nd_80" not in registry and "n2d_80" in registry and len(registry) == len(keep) + 1
+
+    bot.fail.clear()
+    await start(bot, monkeypatch)
+    assert set(bot.app) == set(keep)
+    before = bot.asked
+    await start(bot, monkeypatch)
+    assert bot.asked == before + 1  # asked for the emojis once: there's nothing old left to delete
 
 
 async def test_drawn_arrows_upload_when_missing(registry, monkeypatch):

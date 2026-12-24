@@ -18,8 +18,10 @@ Naming (2-32 chars, lowercase letters, digits, underscores):
 - town halls: ``th1`` ... ``th20``
 - drawn by the bot itself: coloured arrows (``ui_arrow_up``, ``ui_arrow_down``,
   ``ui_arrow_up_blue``) and war stars (``ui_star_new``, ``ui_star_old``, ``ui_star_empty``),
-  uploaded at startup, and coloured numbers for the donation log
-  (``nd_119`` donated, ``nr_119`` received), uploaded the first time an amount comes up
+  uploaded at startup, and coloured numbers up to 999 for the donation log
+  (``n2d_119`` donated, ``n2r_119`` received), uploaded the first time an amount comes up. After a
+  change of how they're drawn they need a new prefix (what's uploaded already is never replaced),
+  and the old one goes into ``_OLD_NUMBER``
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ import io
 import logging
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -115,6 +117,12 @@ class EmojiRegistry:
 
     def __contains__(self, name: str) -> bool:
         return name in self._by_name
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._by_name)
+
+    def remove(self, name: str) -> None:
+        self._by_name.pop(name, None)
 
     def get(self, name: str, fallback: str = "") -> str:
         """The emoji ``name``; for a renamed league the newest icon there is, asked for by either name."""
@@ -250,10 +258,12 @@ STARS = {
     "ui_star_empty": ((58, 60, 70), (112, 116, 128)),
 }
 NUMBER_COLORS = {"d": DONATED_BLUE, "r": LOSS_RED}  # donated, received
-MAX_NUMBER = 9999
+MAX_NUMBER = 999  # four digits would have to be tiny to fit
 NUMBER_BUDGET = 1800  # number emojis stop once the app has this many, leaving room for the rest
 MAX_NEW_NUMBERS = 20  # uploads for one message; any more show as text that time
 _number_lock: asyncio.Lock | None = None
+_OLD_NUMBER = re.compile(r"n[dr]_\d+")  # drawn before the digits were squeezed: deleted at a start
+DELETE_PAUSE = 0.25  # seconds between two
 
 
 def _png(im) -> bytes:
@@ -303,28 +313,27 @@ def star_image(fill: tuple[int, int, int], outline: tuple[int, int, int]) -> byt
 
 
 def number_key(kind: str, n: int) -> str:
-    return f"n{kind}_{n}"
+    return f"n2{kind}_{n}"
 
 
 def number_image(n: int, color: tuple[int, int, int]) -> bytes:
-    """``n`` in bold coloured digits, as big as fits the emoji (long numbers come out smaller)."""
+    """``n`` in bold coloured digits, always equally high: three digits are squeezed to fit the emoji
+    (made smaller, they'd be hard to read)."""
     from PIL import Image, ImageDraw
 
     from clashhero.services.cards import _inter
 
     text = str(n)
-    size = 44  # 88 px digits: about text-high once Discord shrinks the emoji
-    font = _inter(size, 700)
+    font = _inter(44, 700)  # 88 px digits: about text-high once Discord shrinks the emoji
+    x0, y0, x1, y1 = font.getbbox(text, anchor="ls")
+    digits = Image.new("RGBA", (int(x1 - x0) + 1, EMOJI_SIZE), (*color, 0))
+    at = (-x0, (EMOJI_SIZE - (y1 - y0)) / 2 - y0)
+    ImageDraw.Draw(digits).text(at, text, font=font, fill=(*color, 255), anchor="ls")
     room = EMOJI_SIZE - 6
-    if font.getlength(text) > room:
-        size = max(8, int(size * room / font.getlength(text)))
-        font = _inter(size, 700)
-    im = Image.new("RGBA", (EMOJI_SIZE, EMOJI_SIZE), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(im)
-    x0, y0, x1, y1 = draw.textbbox((0, 0), text, font=font, anchor="ls")
-    x = (EMOJI_SIZE - (x1 - x0)) / 2 - x0
-    y = (EMOJI_SIZE - (y1 - y0)) / 2 - y0
-    draw.text((x, y), text, font=font, fill=(*color, 255), anchor="ls")
+    if digits.width > room:
+        digits = digits.resize((room, EMOJI_SIZE), Image.Resampling.LANCZOS)
+    im = Image.new("RGBA", (EMOJI_SIZE, EMOJI_SIZE), (*color, 0))
+    im.paste(digits, ((EMOJI_SIZE - digits.width) // 2, 0))
     return _png(im)
 
 
@@ -344,6 +353,29 @@ async def sync_drawn(client: discord.Client) -> int:
             EMOJIS.add(emoji)
             uploaded += 1
     return uploaded
+
+
+async def drop_old_numbers(client: discord.Client) -> int:
+    """Delete the number emojis drawn the old way: new posts don't use them, and they count toward the
+    emojis an app may have. Returns how many are gone."""
+    if not any(_OLD_NUMBER.fullmatch(name) for name in EMOJIS):
+        return 0
+    dropped = 0
+    for emoji in await client.fetch_application_emojis():
+        if not _OLD_NUMBER.fullmatch(emoji.name):
+            continue
+        try:
+            await emoji.delete()
+        except discord.NotFound:
+            pass  # gone already
+        except discord.HTTPException as e:
+            log.warning("Couldn't delete old number emojis (the next start tries again): %s", e)
+            break
+        EMOJIS.remove(emoji.name)
+        dropped += 1
+        await asyncio.sleep(DELETE_PAUSE)
+    log.info("Deleted %d old number emojis (%d emojis left)", dropped, len(EMOJIS))
+    return dropped
 
 
 async def number_emojis(client: discord.Client, kind: str, values: Iterable[int]) -> dict[int, str]:
