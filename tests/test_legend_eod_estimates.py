@@ -291,6 +291,19 @@ async def test_logs_today_lines_estimate_in_legend_one(db, monkeypatch):
     assert "-29  ★★☆  ~90%  inferred from trophies" in embed.description
 
 
+async def test_today_of_a_player_who_left_yesterday(db, monkeypatch, spy):
+    """Nobody has read them since, so the nightly ranking has the newest count: not their trophies from
+    before they left, beside yesterday's end."""
+    await _setup(db, monkeypatch)
+    await db.execute("DELETE FROM legend_events")
+    await db.execute("DELETE FROM legend_days WHERE legend_day = ?", (DAY,))
+    await db.execute("UPDATE players SET trophies = 5180, updated_at = ?", (f"{PREV}T14:00:00+00:00",))
+    await cog._day_reply(NS(db=db), TAG, DAY, None)
+    assert (spy["day"]["eod"], spy["day"]["trophies"]) == (5062, 5062)
+    embed = await cog._logs_day_view(NS(db=db), TAG, DAY, None)
+    assert "**5,062** trophies" in embed.description.replace("\xa0", " ")
+
+
 # ------------------------------------------------------------------ C. the season history view
 
 

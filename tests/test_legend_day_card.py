@@ -326,6 +326,27 @@ async def test_switching_accounts_edits_in_the_new_image(day, spy):
     assert spy["render"]["player_name"] == "Bob" and spy["render"]["trophies"] == 4900
 
 
+async def test_switching_accounts_changes_the_note_above_the_card(day, spy, monkeypatch):
+    """Bob's day ends where the nightly ranking read him, not where his battles lead: he left the clans
+    before it was over. Amy's is complete."""
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 11, 8, 18, 0, tzinfo=UTC))
+    await day.execute("INSERT INTO legend_days VALUES (?, ?, ?, 4900, 4850)", (ALT, DAY, SEASON))
+    interaction = _interaction(day)
+    await cog.Legends.legends_day.callback(cog.Legends(NS(db=day)), interaction, None, None, 1)
+    [msg] = interaction.followup.sent
+    assert "content" not in msg
+    note = "ℹ️ Only part of this day was recorded for **Bob**."
+    view, switch, other = msg["view"], _interaction(day), _interaction(day)
+    for tag in (ALT, TAG):
+        view.select._values = [tag]
+        await view._on_select(switch)
+    assert [edit["content"] for edit in switch.response.edits] == [note, None]
+    view.select._values = [ALT]
+    other.user = NS(id=2)
+    await view._on_select(other)
+    assert other.followup.sent[0]["content"] == note
+
+
 async def test_card_buttons_work_everywhere_after_the_account_menu_times_out(day, spy, monkeypatch):
     """Both failed on every message, in every server, once somebody's account menu timed out."""
     buttons = [cog.DayCardToggle(TAG, DAY), cog.LegendLogsButton(TAG)]

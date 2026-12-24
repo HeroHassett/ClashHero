@@ -321,6 +321,31 @@ async def test_toggle_on_a_shared_message_answers_privately(db, clock, drawn):
     assert msg["ephemeral"] and msg["file"].filename == "legend-day.png"
 
 
+async def test_a_day_recorded_only_in_part_says_so(db, clock, drawn):
+    """#TAG left the clans during the day: it ends where the nightly ranking read them, which isn't
+    where the battles seen until then lead."""
+
+    async def shown(day=YESTERDAY):
+        inter = click(NS(db=db))
+        await cog.LegendDayButton(TAG, day).callback(inter)
+        return inter.followup.sent[0].get("content")
+
+    await add_player(db, name="Al*ce", day=YESTERDAY)  # began at 4990
+    await attacks(db, 1, day=YESTERDAY)
+    await db.execute("UPDATE legend_days SET end_trophies = 5030")
+    assert await shown() is None  # where the battles lead
+    await db.execute("UPDATE legend_days SET end_trophies = 5012")
+    assert await shown() == "ℹ️ Only part of this day was recorded for **Al\\*ce**."
+    embed, _ = await cog.render_legend_view(NS(db=db), None, "day", TAG, YESTERDAY)
+    assert embed.description.startswith("ℹ️ Only part of this day was recorded for **Al\\*ce**.\n")
+    await db.execute("UPDATE legend_days SET start_trophies = 0, end_trophies = 97")
+    assert await shown() is None  # a league below Legend I: that's the week's count
+    await db.execute("UPDATE legend_days SET start_trophies = 4990, end_trophies = 5012")
+    # Followed on the next day too, or not over yet: the bot saw all of it.
+    await db.execute("INSERT INTO legend_days SELECT player_tag, ?, 's', 5000, 5000 FROM players", (TODAY,))
+    assert (await shown(), await shown(TODAY)) == (None, None)
+
+
 async def test_legend_logs_button(db, clock, monkeypatch):
     async def fake_view(bot, guild_id, view, tag, day, *, details=False):
         return discord.Embed(title=f"{view} {tag} {day}"), None

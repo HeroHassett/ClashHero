@@ -154,6 +154,17 @@ ONE_TIME_FIXES = (
     "AND o.trophies > legend_day_full_ranks.trophies) "
     "WHERE (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM late_rank_fix)",
     "DROP TABLE late_rank_fix",
+    # The other way round for a player nobody read any more that night, as they had left the clans (no
+    # next day, and no read since the ranking began at 04:44): the ranking knows how their day ended.
+    "UPDATE legend_days SET end_trophies = (SELECT r.trophies FROM legend_day_full_ranks r "
+    "WHERE r.player_tag = legend_days.player_tag AND r.legend_day = legend_days.legend_day) "
+    "WHERE EXISTS (SELECT 1 FROM legend_day_full_ranks r WHERE r.player_tag = legend_days.player_tag "
+    "AND r.legend_day = legend_days.legend_day AND r.trophies IS NOT legend_days.end_trophies) "
+    "AND NOT EXISTS (SELECT 1 FROM legend_days n WHERE n.player_tag = legend_days.player_tag "
+    "AND n.legend_day = date(legend_days.legend_day, '+1 day')) "
+    "AND NOT EXISTS (SELECT 1 FROM snapshot_cache s WHERE s.key = 'player:' || legend_days.player_tag "
+    "AND s.updated_at BETWEEN date(legend_days.legend_day, '+1 day') || 'T04:44' "
+    "AND date(legend_days.legend_day, '+1 day') || 'T05')",
 )
 
 

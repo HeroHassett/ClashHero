@@ -2197,7 +2197,7 @@ class Collector:
     async def _rank_legend_one(self) -> None:
         """Rank every known Legend I player by trophies just before the 05:00 UTC reset and store
         it as that legend day's end-of-day ranking (the API's daily ranking stops at 200)."""
-        now = datetime.now(UTC)
+        now = _utcnow()
         day = legend_day_id(now)
         if self.in_maintenance:  # the reads would fail: no ranking beats a wrong one
             log.warning("Legend I ranking skipped: the Clash API is down")
@@ -2210,8 +2210,21 @@ class Collector:
             self.pace.hold(datetime.now(UTC))  # catching up after the pause isn't falling behind
         if ranked:
             stored = await ranks.store_full_ranking(self.db, day, ranked)
+            await self._end_unread_days(day, ranked, now)
             log.info("Ranked %d Legend I players for legend day %s", stored, day)
             self._cycle_done("legend_ranking", datetime.now(UTC))
+
+    async def _end_unread_days(self, day: str, ranked: list[tuple[str, int, int]], since: datetime) -> None:
+        """End ``day`` at the ranking's count for the players not read ``since`` the ranking began:
+        who leaves the clans during the day fights on, but nobody reads them any more."""
+        counts = {tag: trophies for tag, _, trophies in ranked}
+        for r in await self.db.fetchall("SELECT player_tag FROM legend_days WHERE legend_day = ?", (day,)):
+            tag, seen = r["player_tag"], self._player_seen.get(r["player_tag"])
+            if tag in counts and (seen is None or seen < since):
+                await self.db.execute(
+                    "UPDATE legend_days SET end_trophies = ? WHERE player_tag = ? AND legend_day = ?",
+                    (counts[tag], tag, day),
+                )
 
     async def build_legend_ranking(self, now: datetime) -> list[tuple[str, int, int]]:
         """(tag, rank, trophies) for every candidate still in Legend I, read before the reset."""

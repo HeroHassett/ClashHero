@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import pytest
-from test_collector import FakeHttp, battle, player_obj, setup  # noqa: F401
+from test_collector import FakeHttp, battle, clock, player_obj, setup  # noqa: F401
 
 from clashhero.repos import ranks
 from clashhero.repos.legends import day_stats
@@ -253,6 +253,31 @@ async def test_the_days_ranking_follows_its_last_battles(setup):  # noqa: F811
         await col._poll_player("#A", now)
     assert await _end(bot, "2026-11-07") == 4972
     assert await ranks.eod_trophies(bot.db, "#A", "2026-11-07") == 4972
+    assert await ranks.eod_rank(bot.db, "#A", "2026-11-07") == 2
+
+
+async def test_a_day_nobody_follows_to_its_end_ends_as_ranked(setup, clock, monkeypatch):  # noqa: F811
+    """#A leaves the clans at 14:00 with 5100, and nobody reads them any more. The ranking does, just
+    before the reset. #B is read all along: their own count is newer than the ranking's."""
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    alice, bob = ranked_player(5100), ranked_player(4900)
+    bob.tag = "#B"
+    coc.players = {"#A": alice, "#B": bob}
+    await col._poll_player("#A", at(7, 14))
+    await col._poll_player("#B", at(8, 4, 43))
+
+    async def ranking(now):
+        bob.trophies = 4940
+        await col._poll_player("#B", at(8, 4, 50))
+        return [("#X", 1, 5050), ("#A", 2, 5030), ("#B", 3, 4900)]
+
+    monkeypatch.setattr(col, "build_legend_ranking", ranking)
+    clock.now = at(8, 4, 44)
+    await col._rank_legend_one()
+    ends = await bot.db.fetchall("SELECT player_tag, end_trophies FROM legend_days ORDER BY player_tag")
+    assert [tuple(r) for r in ends] == [("#A", 5030), ("#B", 4940)]
+    assert await ranks.eod_trophies(bot.db, "#A", "2026-11-07") == 5030
     assert await ranks.eod_rank(bot.db, "#A", "2026-11-07") == 2
 
 

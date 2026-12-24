@@ -431,6 +431,14 @@ def _trophies_now(player, nights: Mapping[str, int]) -> int | None:
     return player["trophies"] if player is not None else None
 
 
+async def _trophies_today(bot, tag: str, player) -> int | None:
+    """The player's trophies on the current day: as last read, else as last night's ranking had them."""
+    night = legend_day_id(_now() - timedelta(days=1))
+    nights = await ranks.eod_trophies_by_day(bot.db, tag, night, night)
+    trophies = _trophies_now(player, nights)
+    return trophies if trophies is not None else nights.get(night)
+
+
 async def _season_image(
     bot,
     tag: str,
@@ -616,8 +624,8 @@ async def _day_reply(
             eod_rank = await ranks.eod_rank(
                 bot.db, tag, (date.fromisoformat(day) - timedelta(days=1)).isoformat()
             )
-            if player is not None and player["trophies"] is not None:
-                trophies = player["trophies"]
+            if (total := await _trophies_today(bot, tag, player)) is not None:
+                trophies = total
         else:
             eod = trophies
             eod_rank = await ranks.eod_rank(bot.db, tag, day)
@@ -868,9 +876,9 @@ async def _logs_day_view(bot, tag: str, day: str, guild_id: int | None) -> disco
     end = row["end_trophies"] if row else None
     today = day == legend_day_id(_now())
     trophies = end if end is not None else start
-    if today and player is not None and player["trophies"] is not None:
-        trophies = player["trophies"]
-    return E.legends_today_embed(
+    if today and (total := await _trophies_today(bot, tag, player)) is not None:
+        trophies = total
+    embed = E.legends_today_embed(
         author=f"{league or 'Legend League'} · {'Today' if today else _day_label(day)}",
         trophies=trophies,
         attacks=stats.hits("attack"),
@@ -882,6 +890,9 @@ async def _logs_day_view(bot, tag: str, day: str, guild_id: int | None) -> disco
         estimate=is_legend_one(league),
         **common,
     )
+    if note := await _cut_short_note(bot, tag, day):
+        embed.description = f"{note}\n{embed.description}"
+    return embed
 
 
 async def _logs_season_view(
@@ -1020,7 +1031,17 @@ class DayCard:
 async def stored_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
     """A tracked player's day from ClashHero's records."""
     embed, file = await _day_reply(bot, tag, day, guild_id)
-    return DayCard(embed, file, weekly=_is_weekly(await repo.player_league(bot.db, tag)))
+    note = await _cut_short_note(bot, tag, day)
+    return DayCard(embed, file, note, weekly=_is_weekly(await repo.player_league(bot.db, tag)))
+
+
+async def _cut_short_note(bot, tag: str, day: str) -> str | None:
+    """The line above a day whose battles don't add up to its end, because the player left the linked
+    clans before it was over; None for any other."""
+    if day == legend_day_id(_now()) or not await repo.day_cut_short(bot.db, tag, day):
+        return None
+    name = discord.utils.escape_markdown(await _player_name(bot, tag))
+    return f"ℹ️ Only part of this day was recorded for **{name}**."
 
 
 def _net(stats: repo.DayStats) -> int:
@@ -1559,8 +1580,9 @@ class AltSelectView(ExpiringView):
     command the message is edited to show exactly that, anyone else gets it as a private reply
     (a shared message never changes under other people). ``accounts``: linked-account rows
     (``player_tag``, ``name``, ``town_hall``) or (tag, name) pairs; ``current``: the account
-    shown first. ``buttons(tag)``: the account's own buttons, under the menu. Only the menu
-    greys out at the timeout: the day card buttons are persistent and keep working."""
+    shown first. ``buttons(tag)``: the account's own buttons, under the menu; ``note(tag)``: the
+    line above its card, if it has one. Only the menu greys out at the timeout: the day card
+    buttons are persistent and keep working."""
 
     def __init__(
         self,
@@ -1569,11 +1591,12 @@ class AltSelectView(ExpiringView):
         render,
         buttons: Callable[[str], Awaitable[list[discord.ui.Item]]] | None = None,
         current: str | None = None,
+        note: Callable[[str], Awaitable[str | None]] | None = None,
         timeout: float = 600,
     ) -> None:
         super().__init__(timeout=timeout)
         self.owner_id = owner_id
-        self.render, self.buttons = render, buttons
+        self.render, self.buttons, self.note = render, buttons, note
         self.accounts = _account_rows(accounts)
         select = discord.ui.Select(
             placeholder="Switch account", options=account_options(self.accounts, current)
@@ -1607,13 +1630,18 @@ class AltSelectView(ExpiringView):
                 self.remove_item(item)
             for item in await self.buttons(tag):
                 self.add_item(item)
-        await interaction.response.edit_message(embed=embed, attachments=[file] if file else [], view=self)
+        note = await self.note(tag) if self.note is not None else None
+        await interaction.response.edit_message(
+            content=note, embed=embed, attachments=[file] if file else [], view=self
+        )
 
     async def _private_copy(self, interaction: discord.Interaction, tag: str) -> None:
         """Someone else's pick: that account's reply, privately, with its own buttons."""
         await interaction.response.defer(ephemeral=True, thinking=True)
         embed, file = await self.render(tag)
         reply: dict[str, Any] = {"ephemeral": True}
+        if self.note is not None and (note := await self.note(tag)):
+            reply["content"] = note
         if embed is not None:
             reply["embed"] = add_maintenance_notice(interaction.client, embed)
         if file is not None:
@@ -2100,6 +2128,9 @@ class Legends(BaseCog):
             weekly = _is_weekly(await repo.player_league(self.db, t))
             return day_card_items(t, day, DayCard(None, None, weekly=weekly))
 
+        async def note(t: str) -> str | None:
+            return await _cut_short_note(self.bot, t, day)
+
         await interaction.response.defer()
         card = await stored_day_card(self.bot, tag, day, gid)
         if card.embed is not None:
@@ -2109,7 +2140,9 @@ class Legends(BaseCog):
         if not player:
             links = await self.db.get_links((user or interaction.user).id)
             if len(links) > 1:
-                view = switcher = AltSelectView(interaction.user.id, links, render, buttons, current=tag)
+                view = switcher = AltSelectView(
+                    interaction.user.id, links, render, buttons, current=tag, note=note
+                )
                 for item in day_card_items(tag, day, card):
                     view.add_item(item)
         sent = await interaction.followup.send(**card_message(card, view))
