@@ -10,7 +10,7 @@ import asyncio
 import io
 import logging
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -20,7 +20,7 @@ import discord
 from discord import app_commands
 
 from clashhero.cogs import _war_views as war_views
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import NOT_RESPONDING, BaseCog
 from clashhero.cogs._war_embeds import (
     CWL_STAT_TITLES,
     attacks_embed,
@@ -55,10 +55,11 @@ from clashhero.services.emojis import war_league_key
 from clashhero.utils.cwl_leagues import place_medals, zone
 from clashhero.utils.fmt import (
     MISSING,
+    STORED_NOTICE,
     guild_color,
+    maintenance_notice,
     make_embed,
     player_link,
-    stored_notice,
 )
 from clashhero.utils.resolve import (
     ResolveError,
@@ -74,6 +75,9 @@ from clashhero.utils.style import ICONS, header
 log = logging.getLogger(__name__)
 
 NOT_STARTED = ("preparation", "notInWar", "None")
+# In place of our war in a round: all of its wars loaded and none is ours, as in a group with an odd
+# number of clans.
+FREE_DAY = object()
 USER_OPTION = "Show the clan this user's linked accounts are in"
 SEASON_OPTION = "A CWL season, like November 2026 (default: the latest one with battles)"
 
@@ -159,12 +163,17 @@ async def cwl_season_autocomplete(
     return choices[:25]
 
 
-def current_round(rounds: Sequence[Sequence[dict]]) -> int:
-    """Latest round (1-based) with a war that has started, 0 before the first battle day."""
-    return max(
-        (i + 1 for i, wars in enumerate(rounds) if any(w.get("state") not in NOT_STARTED for w in wars)),
-        default=0,
-    )
+def current_round(rounds: Sequence[Sequence[dict]]) -> int | None:
+    """Latest round (1-based) with a war that has started, 0 before the first battle day. ``rounds``:
+    the wars that loaded of each round announced so far; a round is announced once the one before is
+    on battle day. None when nothing of the newest one loaded and it can have started."""
+    if not rounds:
+        return 0
+    *_, before, newest = [[], *rounds]
+    if newest:
+        started = any(w.get("state") not in NOT_STARTED for w in newest)
+        return len(rounds) if started else len(rounds) - 1
+    return len(rounds) - 1 if any(w.get("state") == "inWar" for w in before) else None
 
 
 def cwl_movement(rounds: Sequence[Sequence[dict]]) -> dict[str, str]:
@@ -243,8 +252,8 @@ def pick_round(
     rounds: Sequence[tuple[int, Any | None]], round_no: int | None, *, prefer_prep: bool
 ) -> tuple[int, Any]:
     """(round, our war) to show. ``rounds``: (round number, our war, or None when it couldn't be
-    loaded) for every round that has started, oldest first. ``round_no`` when given; else the
-    newest round when ``prefer_prep`` (the one in preparation while there is one: what a lineup
+    loaded) for every round of ours that has started, oldest first. ``round_no`` when given; else
+    the newest round when ``prefer_prep`` (the one in preparation while there is one: what a lineup
     is for), else the newest round whose battle has started."""
     if round_no:
         for r, w in rounds:
@@ -256,6 +265,8 @@ def pick_round(
                 return r, w
         if not rounds:
             raise ResolveError("No CWL round has started yet.")
+        if round_no < rounds[-1][0]:
+            raise ResolveError(f"This clan has no opponent in CWL round {round_no}.")
         so_far = f"{rounds[0][0]}–{rounds[-1][0]}" if len(rounds) > 1 else str(rounds[0][0])
         raise ResolveError(f"Round {round_no} hasn't started yet. Rounds so far: {so_far}.")
     wars = [(r, w) for r, w in rounds if w is not None]
@@ -316,7 +327,9 @@ class CWL(BaseCog):
 
     @staticmethod
     def _round_tags(group: Any) -> list[list[str]]:
-        return [[t for t in rnd if t and t != "#0"] for rnd in (group.rounds or [])]
+        """The war tags of each round announced so far."""
+        rounds = [[t for t in rnd if t and t != "#0"] for rnd in (group.rounds or [])]
+        return [tags for tags in rounds if tags]
 
     async def _round_wars(self, clan_tag: str, tags: list[str]) -> list[Any]:
         """The wars that load. One the game doesn't answer for is left out, whatever the error (the
@@ -361,8 +374,9 @@ class CWL(BaseCog):
         self.bot.remove_dynamic_items(*CWL_ITEMS)
 
     async def _round_war(self, clan_tag: str, season: str, round_no: int, tags: list[str]) -> Any | None:
-        """Our war in one round. Which war tag is ours, and finished wars, are remembered, so
-        after the first look only the rounds still in play are fetched again."""
+        """Our war in one round, None when it didn't load, FREE_DAY when there is none. Which war tag
+        is ours, and finished wars, are remembered, so after the first look only the rounds still in
+        play are fetched again."""
         key = (clan_tag, season, round_no)
         war_tag = self._our_tags.get(key)
         if war_tag not in tags:  # none yet, or from the month's CWL before this one
@@ -373,14 +387,10 @@ class CWL(BaseCog):
                     return self._ended[war_tag]
                 war = await self.coc.get_league_war(war_tag)
             else:
-                war = next(
-                    (
-                        w
-                        for w in await self._round_wars(clan_tag, tags)
-                        if clan_tag in (w.clan.tag, w.opponent.tag)
-                    ),
-                    None,
-                )
+                wars = await self._round_wars(clan_tag, tags)
+                war = next((w for w in wars if clan_tag in (w.clan.tag, w.opponent.tag)), None)
+                if war is None and len(wars) == len(tags):
+                    return FREE_DAY
         except Exception as e:  # this round is left out; the others still show
             if not isinstance(e, coc.ClashOfClansException) and not unreachable(e):
                 raise
@@ -411,18 +421,24 @@ class CWL(BaseCog):
         return season
 
     async def _season_wars(self, clan_tag: str, group: Any) -> list[tuple[int, Any | None]]:
-        """(round number, our war or None when it couldn't be loaded) for every round that has
-        started, oldest first. A round that doesn't load is the bot's own copy, if it has one."""
+        """(round number, our war or None when it couldn't be loaded) for every round of ours that
+        has started, oldest first. A round that doesn't load is the bot's own copy, if it has one."""
         season = self._sync_season(group)
-        rounds = [(r, tags) for r, tags in enumerate(self._round_tags(group), 1) if tags]
-        wars = await asyncio.gather(*(self._round_war(clan_tag, season, r, tags) for r, tags in rounds))
-        if any(w is None for w in wars):
-            rows = await war_repo.stored_cwl_rounds(self.db, clan_tag, season)
-            by_tag = {row["war_tag"]: row for row in rows if row["war_tag"]}
-            for i, (_, tags) in enumerate(rounds):
-                if wars[i] is None and (row := next((by_tag[t] for t in tags if t in by_tag), None)):
-                    wars[i] = await war_repo.stored_war_object(self.db, row)
-        return [(r, w) for (r, _), w in zip(rounds, wars, strict=True)]
+        tags = dict(enumerate(self._round_tags(group), 1))
+        wars = await asyncio.gather(*(self._round_war(clan_tag, season, r, t) for r, t in tags.items()))
+        rounds = {r: w for r, w in zip(tags, wars, strict=True) if w is not FREE_DAY}
+        gone = {r: tags[r] for r, w in rounds.items() if w is None}
+        return list((rounds | await self._own_copies(clan_tag, season, gone)).items())
+
+    async def _own_copies(
+        self, clan_tag: str, season: str | None, rounds: Mapping[int, Sequence[str]]
+    ) -> dict[int, Any]:
+        """The bot's own copy of our war in these rounds (number: war tags), of those it has."""
+        if not rounds:
+            return {}
+        rows = await war_repo.stored_cwl_rounds(self.db, clan_tag, season)
+        ours = {r: next((row for row in rows if row["war_tag"] in tags), None) for r, tags in rounds.items()}
+        return {r: await war_repo.stored_war_object(self.db, row) for r, row in ours.items() if row}
 
     async def _current_group(self, clan_tag: str, season: str | None, run: str) -> tuple[Any, str | None]:
         """The clan's league group and its season ("YYYY-MM"). ``season`` (from a button): the
@@ -453,7 +469,7 @@ class CWL(BaseCog):
         self, clan_tag: str, season: str | None, run: str
     ) -> tuple[list[tuple[int, Any | None]], str | None, Any]:
         """(rounds as for :meth:`_season_wars`, the season, the league group). While the API is
-        down: the rounds the bot stored this season, and no group (None)."""
+        down: the bot's own copies of this season's rounds, and no group (None)."""
         try:
             group, group_season = await self._current_group(clan_tag, season, run)
             return await self._season_wars(clan_tag, group), group_season, group
@@ -464,8 +480,8 @@ class CWL(BaseCog):
             rows = await war_repo.stored_cwl_rounds(self.db, clan_tag, key)
             if not rows:
                 raise
-            wars = [(r["cwl_round"], await war_repo.stored_war_object(self.db, r)) for r in rows]
-            return wars, key, None
+            wars = {r["cwl_round"]: await war_repo.stored_war_object(self.db, r) for r in rows}
+            return [(n, wars.get(n)) for n in range(1, max(wars) + 1)], key, None
 
     async def round_war(
         self,
@@ -536,10 +552,9 @@ class CWL(BaseCog):
         if state_value(war) == "preparation":  # its attacks are the round on its battle day
             attacks_round = pick_round(rounds, None, prefer_prep=False)[0]
         view = cwl_page_view(page, clan_tag, group_season, r, round_options(wars, clan_tag, r), attacks_round)
-        notice = stored_notice(self.bot, bool(getattr(war, "stored", False)))
-        if not notice and not round_no:
-            notice = not_loaded_notice(rounds, r, war, prefer_prep=prefer_prep)
-        return with_notice(e, notice), view
+        notice = None if round_no else not_loaded_notice(rounds, r, war, prefer_prep=prefer_prep)
+        stored = STORED_NOTICE if getattr(war, "stored", False) else None
+        return with_notice(e, maintenance_notice(self.bot) or notice or stored), view
 
     # ------------------------------------------------------------------ live views
 
@@ -598,12 +613,16 @@ class CWL(BaseCog):
             clan_tag, season, "Run `/cwl stats` for this season's standings."
         )
         wars = await self._group_wars(clan_tag, group)
+        if wars.asked and wars.missing == wars.asked:
+            raise ResolveError(NOT_RESPONDING)
         rows, by_round = wars.standings, wars.by_round
-        round_no, rounds = current_round(by_round), group.number_of_rounds or 7
+        ours, not_loaded = await self._our_rounds(clan_tag, group, by_round)
+        round_no, rounds = current_round(ours), group.number_of_rounds or 7
         round_label = f"{round_no or 1}/{rounds}{'' if round_no else ' in preparation'}"
         no_place = ""
         if wars.missing:
-            no_place = missing_wars_line(wars.missing, wars.asked, "the places may be wrong")
+            so = "the places may be wrong" if wars.fought else "there are no places to show"
+            no_place = missing_wars_line(wars.missing, wars.asked, so)
         elif not wars.fought:
             first = next(iter(wars.wars), [])  # nobody has a star: round 1
             no_place = no_stars_line(
@@ -631,10 +650,10 @@ class CWL(BaseCog):
             ranked=wars.fought,
         )
         name, badge = self._group_badge(group, clan_tag)
-        ours = cwl_round_results(by_round, clan_tag)
-        if ours:
+        results = cwl_round_results(ours, clan_tag, not_loaded)
+        if results:
             title = f"{escape(name or clan_tag)} by round"
-            description += "\n\n" + "\n".join([header(title, "war"), *ours])
+            description += "\n\n" + "\n".join([header(title, "war"), *results])
         e = await make_embed(
             self.bot, guild_id, title=f"CWL standings · {season_title(group.season)}", description=description
         )
@@ -669,6 +688,23 @@ class CWL(BaseCog):
         standings = war_repo.cwl_standings(self._with_every_clan(wars, group))
         return GroupWars(standings, by_round, wars_by_round, len(round_of), len(round_of) - len(wars))
 
+    async def _our_rounds(
+        self, clan_tag: str, group: Any, by_round: Sequence[Sequence[dict]]
+    ) -> tuple[list[Sequence[dict]], list[int]]:
+        """(``by_round`` with the bot's own copy of our wars that didn't load, the numbers of the rounds
+        it has none of)."""
+        gone = {
+            r: tags
+            for r, (tags, wars) in enumerate(zip(self._round_tags(group), by_round, strict=True), 1)
+            if len(wars) < len(tags) and not any(_our_side(w, clan_tag) for w in wars)
+        }
+        copies = await self._own_copies(clan_tag, cwl_season_key(getattr(group, "season", None)), gone)
+        rounds = [
+            [*wars, war_to_standing_row(copies[r])] if r in copies else wars
+            for r, wars in enumerate(by_round, 1)
+        ]
+        return rounds, [r for r in gone if r not in copies]
+
     @staticmethod
     def _with_every_clan(wars: list[dict], group: Any) -> list[dict]:
         """``wars`` plus a placeholder per group clan, so every clan shows even before its first war."""
@@ -691,7 +727,7 @@ class CWL(BaseCog):
             group = await self._group(clan_tag)
             self._sync_season(group)
             round_tags = self._round_tags(group)[:round_no]
-            if round_no < 1 or len(round_tags) < round_no or not all(round_tags):
+            if round_no < 1 or len(round_tags) < round_no:
                 return ""
             needed = [t for rnd in round_tags for t in rnd]
             rows_by_tag = {t: self._place_rows[t] for t in needed if t in self._place_rows}

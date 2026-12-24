@@ -479,6 +479,31 @@ async def test_two_rounds_that_dont_load_are_both_named(cwl_cog):
     assert e.author.name.startswith("⚠️ Rounds 2 and 3 couldn't be loaded right now, so this is round 1.")
 
 
+async def test_a_missing_round_is_named_over_the_bots_copy_of_the_one_before(cwl_cog):
+    """That this isn't the round that's on matters more than where the copy comes from."""
+    cog, coc = cwl_cog
+    await store_round(cog.db, 1, "#W1", opponent="First", state="warEnded")
+    for tag in ("#W1", "#W3"):
+        coc.war_errors[tag] = coc_lib.GatewayError(504, "gateway")
+    e, _ = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title == "CWL round 1 vs First"
+    assert e.author.name.startswith("⚠️ Round 2 couldn't be loaded right now, so this is round 1.")
+
+
+async def test_a_round_without_an_opponent_isnt_called_one_that_doesnt_load(cwl_cog):
+    """In a group with an odd number of clans one of them sits out each round."""
+    cog, coc = cwl_cog
+    coc.wars["#W3"] = make_war("inWar", ours="#C5", theirs="#C6", war_tag="#W3")
+    e, view = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title == "CWL round 1 vs Them#W1" and e.author.name == "Us"
+    assert [o.value for o in view.children[-1].item.options] == ["1", "3"]
+    with pytest.raises(ResolveError, match="This clan has no opponent in CWL round 2."):
+        await cog.render_page(1, "#2QQ", "overview", 2)
+    coc.war_errors["#W4"] = coc_lib.NotFound(404, "notFound")  # it can be that one
+    with pytest.raises(ResolveError, match="Couldn't load round 2"):
+        await cog.render_page(1, "#2QQ", "overview", 2)
+
+
 async def test_a_second_cwl_in_the_same_month_shows_its_own_rounds(cwl_cog):
     """The game held one in June 2026: same month, same round numbers, other wars."""
     cog, coc = cwl_cog
