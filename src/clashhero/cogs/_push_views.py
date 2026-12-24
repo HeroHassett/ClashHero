@@ -463,15 +463,19 @@ async def read_form(bot, guild, event: PushEvent, text: FormText, now: datetime)
         repeated = [name for tag, name in listed if tag in typed.repeated]
         entrants = [Entrant(tag, name) for tag, name in listed]
     r = await read(bot, event, now, entrants)
-    warnings = _warnings(bot, guild, r, repeated, new=event.id is None)
+    warnings = _warnings(bot, guild, r, repeated, now, new=event.id is None)
     return Setup(event, text, tuple(listed), tuple(problems), tuple(warnings)), r
 
 
-def _warnings(bot, guild, r: Reading, repeated: Sequence[str], *, new: bool) -> list[str]:
+def _warnings(bot, guild, r: Reading, repeated: Sequence[str], now: datetime, *, new: bool) -> list[str]:
     """What's worth a second look, though it can be right."""
     event, facts = r.event, r.facts
     out = posts.upside_down_lines(event)
     if new and facts.entrants:
+        # Someone who was never read (None) may well be in it.
+        elsewhere = all(e.legend_one is False and e.rank is None for e in facts.entrants)
+        if elsewhere and now < event.season.end:
+            out.append("None of these players is in Legend I, so nobody has a place or a prize yet.")
         if repeated:
             out.append(f"Listed twice, counted once: {names_text(repeated, 200)}.")
         if away := [e.name for e in facts.entrants if not e.in_clan]:
@@ -513,7 +517,7 @@ class PushForm(discord.ui.Modal):
             required=False,
             max_length=PRIZES_MAX,
             default=text.clan_prizes,
-            placeholder="1st $50\n2nd $40\n5th-10th $10",
+            placeholder="1st $50\n2nd $40\n3rd: Gold Pass\n4th-10th $10",
         )
         self.rank_prizes = discord.ui.TextInput(
             style=long,
@@ -532,7 +536,7 @@ class PushForm(discord.ui.Modal):
             ("Prizes by global rank", "One per line. They add up with the ones above.", self.rank_prizes),
             ("Players", "One per line: a tag, or a clan member's name", self.players),
             ("Days in the clan", "Daily resets (05:00 UTC) a player must be there for", self.days),
-            ("Note", "Shown with the rules (optional)", self.note),
+            ("Note", "Shown with the rules (optional). A preview comes next.", self.note),
         ):
             if item is not None:
                 self.add_item(discord.ui.Label(text=label, description=description, component=item))
@@ -563,12 +567,13 @@ class PushForm(discord.ui.Modal):
 
 async def show_preview(interaction: discord.Interaction, event: PushEvent, text: FormText) -> None:
     """The post as it would look, and what to fix or check before it goes out."""
-    now = _now()
-    setup, r = await read_form(interaction.client, interaction.guild, event, text, now)
+    bot, now = interaction.client, _now()
+    setup, r = await read_form(bot, interaction.guild, event, text, now)
     checks = posts.checks_embed(
         r.event,
         r.facts,
         r.standings,
+        old=None if event.id is None else await repo.get_event(bot.db, event.guild_id, event.id),
         problems=setup.problems,
         warnings=setup.warnings,
         color=r.color,

@@ -17,6 +17,7 @@ from clashhero.cogs import _push_views as views
 from clashhero.cogs import push_events as cog_mod
 from clashhero.repos import push_events as repo
 from clashhero.repos.push_rules import resets
+from clashhero.repos.push_text import read_prizes
 from clashhero.utils import checks
 from clashhero.utils.checks import MissingManagerRole
 from clashhero.utils.fmt import ts
@@ -282,6 +283,17 @@ async def test_create_opens_a_form_filled_in_with_the_clans_members(world):
     assert form.title == "Push event · Nov 30 – Dec 28, 2026"
 
 
+async def test_the_form_shows_how_to_write_prizes_and_that_a_preview_comes_next(world):
+    form = await world.form()
+    places = read_prizes(form.clan_prizes.placeholder, ranks=False)
+    ranks = read_prizes(form.rank_prizes.placeholder, ranks=True)
+    assert places.brackets and ranks.brackets and not (places.problems or ranks.problems)
+    assert any(b.last > b.first for b in places.brackets)  # one prize for several places
+    assert any(part.text for b in places.brackets for part in b.prize)  # and one that isn't money
+    assert form.children[-1].description.endswith("A preview comes next.")
+    assert all(len(label.description) <= 100 for label in form.children)
+
+
 async def test_the_forms_name_the_season_and_fit_discord(world):
     """With two events open, a leader has to see which one they're changing."""
     event = (await world.form(season="next")).event
@@ -390,6 +402,24 @@ async def test_the_preview_warns_about_what_looks_odd(world):
     assert "3 of the season's 28" in shown  # Dec 1-3: before the bot read the clan
     assert "Everyone can read <#200>" in shown
     assert not button(view, "Post it").disabled  # warnings don't stop it
+
+
+async def test_the_preview_says_when_nobody_on_the_list_is_in_legend_one(world):
+    """Otherwise it reads as if they only had to stay long enough."""
+    told = "None of these players is in Legend I, so nobody has a place or a prize yet."
+    it, view = await world.preview(players="Dan")
+    assert told in said(it) and "can still reach" not in said(it)
+    assert not button(view, "Post it").disabled
+    later = await world.form(season="next")
+    assert told in said(await world.submit(later, clan_prizes=PRIZES, players="Dan"))
+    assert told not in said((await world.preview(players="Dan\nAlice"))[0])
+    # Someone the bot has never read may well be.
+    world.bot.coc.get_player = lambda tag: _answer(NS(name="Newbie"))
+    assert told not in said((await world.preview(players="Dan\n#PYL"))[0])
+    # Once the season is over it's the final ranking that counts.
+    await world.end_season()
+    over = await world.form(season="last")
+    assert told not in said(await world.submit(over, clan_prizes=PRIZES, players="Dan"))
 
 
 async def test_the_preview_says_who_would_win_but_isnt_on_the_list(world):
@@ -1910,7 +1940,10 @@ async def test_the_form_opens_with_what_was_last_saved(world):
 async def test_the_preview_of_an_edit_knows_the_event_is_public(world):
     await world.create()
     shown = said(await world.submit((await world.run("edit")).response.last("modal")["modal"]))
-    assert "Nothing has changed yet" in shown and "Nothing has been posted" not in shown
+    assert "**Save** updates the standings in <#100>." in shown and "**Post it**" not in shown
+    other = world.bot.channels[300] = Channel(300)
+    shown = said(await world.submit((await world.run("edit", other)).response.last("modal")["modal"]))
+    assert "**Save** moves the standings from <#100> to <#300>." in shown
 
 
 async def test_an_edit_that_wasnt_saved_isnt_the_next_events_draft(world):

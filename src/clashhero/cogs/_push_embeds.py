@@ -981,21 +981,40 @@ def cwl_embed(
 # ------------------------------------------------------------------ the preview
 
 
+def _on_press(event: PushEvent, facts: Facts, old: PushEvent | None) -> str:
+    """Where the button under the preview posts. ``old``: the event as it's saved, for an edit."""
+    here, leaders = f"<#{event.channel_id}>", f"<#{event.leaders_channel_id}>"
+    if event.id is None:
+        when = "" if facts.official else " after the season"
+        return f"**Post it** puts the standings in {here}; the leaders' results go to {leaders}{when}."
+    old = old or event  # deleted since the form was opened: saving will say so
+    if old.message_id is None:
+        does = f"posts the standings in {here} again"
+    elif old.channel_id != event.channel_id:
+        does = f"moves the standings from <#{old.channel_id}> to {here}"
+    else:
+        does = f"updates the standings in {here}"
+    if old.leaders_channel_id != event.leaders_channel_id:
+        does += f"; the leaders' results go to {leaders} instead of <#{old.leaders_channel_id}>"
+    return f"**Save** {does}."
+
+
 def checks_embed(
     event: PushEvent,
     facts: Facts,
     standings: Standings,
     *,
+    old: PushEvent | None = None,
     problems: Sequence[str],
     warnings: Sequence[str],
     color: discord.Color,
     now: datetime,
 ) -> discord.Embed:
-    """What to check before the event is posted, shown under the post itself: what couldn't be read,
-    what looks odd, and what the prizes would have come to at the last reset."""
+    """What to check before the event is posted, shown under the post itself: where it goes, what
+    couldn't be read, what looks odd, and what the prizes would have come to at the last reset."""
     new, over = event.id is None, now >= event.season.end
     e = discord.Embed(title=f"Check before you {'post' if new else 'save'}", color=color)
-    lines = [f"Only you can see this. Nothing has {'been posted' if new else 'changed'} yet."]
+    lines = [f"Only you can see this. {_on_press(event, facts, old)}"]
     if not over:
         last, days = last_join(event.season, event.days_required), plural(event.days_required, "day")
         if last and now >= last:
@@ -1019,6 +1038,7 @@ def checks_embed(
             name = "By the bot's own numbers"
         else:
             name = "If the season had ended at the last reset"
-            text += f" This counts {_can_still(event)}." if event.days_required else ""
+            # Without any ranked player it isn't the days that nobody wins for.
+            text += f" This counts {_can_still(event)}." if event.days_required and standings.lines else ""
         e.add_field(name=name, value=text[:1024], inline=False)
     return e
