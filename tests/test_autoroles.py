@@ -525,6 +525,20 @@ async def test_a_role_moved_above_the_bots_own_later_is_named(db, as_manager, co
     assert (await run(command, **options)).split("\n")[-1] == MOVED
 
 
+@pytest.mark.parametrize(
+    ("command", "options"), [("refresh", {"everyone": True}), ("refresh", {}), ("list", {})]
+)
+async def test_without_autoroles_the_answer_says_how_to_start(db, as_manager, command, options):
+    start = "No autoroles yet. Start with `/autorole clan-roles` or `/autorole town-hall`."
+    run = RoleCommands(db, Server())
+    if command == "refresh":  # "0 added" would look as if it had worked
+        with pytest.raises(ResolveError) as said:
+            await run(command, **options)
+        assert str(said.value) == start
+    else:
+        assert await run(command) == start
+
+
 async def test_everyone_saved_as_a_role_earlier_is_left_alone(db):
     """It could be picked before; Discord refuses to take it from anybody."""
     server = Server()

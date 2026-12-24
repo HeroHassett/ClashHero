@@ -825,6 +825,28 @@ async def test_setup_clan_offers_the_panel_for_the_clan_just_linked(db):
     assert sent["view"].origin is it
 
 
+async def test_setup_clan_says_when_the_clan_was_linked_before(db):
+    """And offers its logs as long as it has none."""
+    await db.add_guild_clan(1, BRAVO)
+    [(_, answer)] = (await linked(db)).followup.sent
+    assert answer["embed"].description.splitlines() == [
+        "✅ **Bravo** is already linked to this server.",
+        "Next: `/logs panel` to pick the logs you want.",
+    ]
+    assert button(answer["view"], "Set up logs")
+
+
+async def test_setup_clan_offers_no_logs_to_a_clan_that_has_some(db):
+    await db.add_guild_clan(1, BRAVO)
+    await db.set_clan_log(1, BRAVO, "donations", CLAN_LOG)
+    [(_, answer)] = (await linked(db, channel=text_channel(HERE))).followup.sent
+    assert answer["embed"].description == (
+        f"✅ **Bravo** is already linked to this server. Default clan for <#{HERE}>."
+    )
+    assert "view" not in answer
+    assert await db.get_channel_clan(HERE) == BRAVO
+
+
 async def test_the_set_up_button_checks_the_role_again(db):
     answered = await linked(db)
     [(_, answer)] = answered.followup.sent

@@ -52,7 +52,6 @@ def last_updated(col, now):
         in_maintenance=False,
         maintenance_since=None,
         last_success=col.last_success,
-        now=now,
         failing=col.failing_items(now),
     )
     return dict(fields)["Last updated"]

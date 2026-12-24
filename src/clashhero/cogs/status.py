@@ -20,7 +20,7 @@ from clashhero import __version__
 from clashhero.cogs._base import BaseCog, keep_running
 from clashhero.events import MaintenanceChanged
 from clashhero.services.pace import PaceMonitor
-from clashhero.utils.fmt import duration, make_embed, ts
+from clashhero.utils.fmt import duration, guild_color, ts
 from clashhero.utils.style import ICONS, SEP
 
 log = logging.getLogger(__name__)
@@ -64,7 +64,6 @@ def status_fields(
     in_maintenance: bool,
     maintenance_since: datetime | None,
     last_success: dict[str, datetime],
-    now: datetime,
     pace: PaceMonitor | None = None,
     outage: bool = False,
     refused: bool = False,
@@ -74,11 +73,7 @@ def status_fields(
     when quiet players are read less often than every cycle, and one when collection is falling
     behind; ``failing`` (kind: how many) one for the data that can't be processed."""
     if in_maintenance:
-        since = (
-            f" since {ts(maintenance_since)} ({duration((now - maintenance_since).total_seconds())})"
-            if maintenance_since
-            else ""
-        )
+        since = f" since {ts(maintenance_since)}" if maintenance_since else ""
         down = "⚠️ **Not responding**" if outage else "🛠️ **Down for maintenance**"
         api = f"{down}{since}. ClashHero resumes automatically when it's back."
         if refused:
@@ -165,14 +160,15 @@ class Status(BaseCog):
     async def status(self, interaction: discord.Interaction) -> None:
         now = datetime.now(UTC)
         c = self.collector
-        e = await make_embed(self.bot, interaction.guild_id, title="ClashHero status")
+        # Without the notice other pages have during maintenance: the first field says it.
+        color = await guild_color(self.bot, interaction.guild_id)
+        e = discord.Embed(title="ClashHero status", color=color)
         for name, value in status_fields(
             in_maintenance=c.in_maintenance,
             outage=getattr(c, "outage", False),
             refused=getattr(c, "refused", False),
             maintenance_since=c.maintenance_since,
             last_success=c.last_success,
-            now=now,
             pace=c.pace,
             failing=c.failing_items(now),
         ):

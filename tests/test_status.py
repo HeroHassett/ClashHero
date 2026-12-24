@@ -7,9 +7,10 @@ import pytest
 from test_collector import NOW, setup  # noqa: F401
 
 from clashhero.cogs._log_embeds import maintenance_embed
-from clashhero.cogs.status import presence_for, status_fields, tracking_text
+from clashhero.cogs.status import Status, presence_for, status_fields, tracking_text
 from clashhero.services.pace import CycleStats, PaceMonitor
 from clashhero.utils.fmt import duration, maintenance_notice, make_embed
+from clashhero.utils.style import GOLD
 
 
 def test_duration():
@@ -35,15 +36,35 @@ def test_status_fields():
             in_maintenance=True,
             maintenance_since=now - timedelta(minutes=72),
             last_success={"clans": now},
-            now=now,
         )
     )
-    assert "maintenance" in fields["Clash of Clans API"] and "1h 12m" in fields["Clash of Clans API"]
+    assert fields["Clash of Clans API"] == (  # Discord writes the time as "1 hour ago"
+        f"🛠️ **Down for maintenance** since <t:{int(now.timestamp()) - 72 * 60}:R>. "
+        "ClashHero resumes automatically when it's back."
+    )
     assert "waiting for first update" in fields["Last updated"]
     assert fields["Last updated"].split("\n")[0] == f"🏰 Clans & donations: <t:{int(now.timestamp())}:R>"
     assert fields["Last updated"].split("\n")[2] == "⚔️ Wars & CWL: waiting for first update"
-    fields = dict(status_fields(in_maintenance=False, maintenance_since=None, last_success={}, now=now))
+    fields = dict(status_fields(in_maintenance=False, maintenance_since=None, last_success={}))
     assert fields["Clash of Clans API"] == "✅ Online"
+
+
+async def test_status_says_once_that_the_api_is_down(db):
+    """The notice other pages have on top would repeat the first field."""
+    since = datetime(2026, 11, 8, 9, 30, tzinfo=UTC)
+    collector = NS(
+        in_maintenance=True, maintenance_since=since, last_success={}, pace=None, failing_items=lambda now: {}
+    )
+    cog = Status(NS(db=db, collector=collector, guilds=[], latency=0.05))
+    sent = []
+
+    async def send_message(*, embed, ephemeral):
+        sent.append(embed)
+
+    await cog.status.callback(cog, NS(guild_id=1, response=NS(send_message=send_message)))
+    [embed] = sent
+    assert embed.author.name is None and "Down for maintenance" in embed.fields[0].value
+    assert embed.title == "ClashHero status" and embed.color == GOLD
 
 
 async def test_embeds_carry_a_notice_during_maintenance(db):
@@ -94,12 +115,10 @@ def test_tracking_text():
 def test_status_shows_stretching_and_falling_behind():
     now = datetime(2026, 11, 8, 12, tzinfo=UTC)
     pace = PaceMonitor(600)
-    plain = dict(
-        status_fields(in_maintenance=False, maintenance_since=None, last_success={}, now=now, pace=pace)
-    )
+    plain = dict(status_fields(in_maintenance=False, maintenance_since=None, last_success={}, pace=pace))
     assert len(plain["Last updated"].split("\n")) == 4
     pace.record(CycleStats("players", 10, 60, oldest_read_age=660), now)
-    lines = dict(
-        status_fields(in_maintenance=False, maintenance_since=None, last_success={}, now=now, pace=pace)
-    )["Last updated"].split("\n")
+    lines = dict(status_fields(in_maintenance=False, maintenance_since=None, last_success={}, pace=pace))[
+        "Last updated"
+    ].split("\n")
     assert lines[4:] == ["⏱️ Quiet players every ~11 min", "⚠️ Falling behind: add API keys or a bigger server"]

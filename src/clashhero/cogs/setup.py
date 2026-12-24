@@ -76,17 +76,29 @@ def everybody_warning(options: Sequence[str]) -> str:
 
 
 def clan_linked_text(
-    name: str, tag: str, channel_mention: str | None = None, *, bot_manager: bool = True
+    name: str,
+    tag: str,
+    channel_mention: str | None = None,
+    *,
+    bot_manager: bool = True,
+    before: bool = False,
+    has_logs: bool = False,
 ) -> str:
-    """Confirmation for /setup clan: what was linked and the next step. A clan leader who isn't a
-    ``bot_manager`` can't set logs, so they're told who can."""
+    """Confirmation for /setup clan: what was linked (or that it was ``before``) and, while the clan
+    has no logs, the next step. A clan leader who isn't a ``bot_manager`` can't set logs, so they're
+    told who can."""
     default = f" Default clan for {channel_mention}." if channel_mention else ""
+    linked = f"Linked **{escape_markdown(name)}** `{tag}` to this server."
+    if before:
+        linked = f"**{escape_markdown(name)}** is already linked to this server."
+    if has_logs:
+        return linked + default
     then = (
         "`/logs panel` to pick the logs you want."
         if bot_manager
         else "a bot manager can pick its logs with `/logs panel`."
     )
-    return f"Linked **{escape_markdown(name)}** `{tag}` to this server.{default}\nNext: {then}"
+    return f"{linked}{default}\nNext: {then}"
 
 
 def _ordered(kinds: set[str], order: dict[str, str]) -> list[str]:
@@ -222,16 +234,21 @@ class Setup(BaseCog):
                 "You need Manage Server, the Bot Manager role, or a verified Leader/Co-Leader "
                 "account in that clan (`/verify`)."
             )
+        before = clan.tag in await self.db.get_guild_clans(interaction.guild_id)
+        has_logs = any(r["clan_tag"] == clan.tag for r in await self.db.get_clan_logs(interaction.guild_id))
         await self.db.add_guild_clan(interaction.guild_id, clan.tag)
         if channel is not None:
             await self.db.set_channel_clan(channel.id, interaction.guild_id, clan.tag)
         await self.collector.refresh_clan_now(clan.tag)
         mention = channel.mention if channel else None
-        embed = ok_embed(clan_linked_text(clan.name, clan.tag, mention, bot_manager=bot_manager))
+        text = clan_linked_text(
+            clan.name, clan.tag, mention, bot_manager=bot_manager, before=before, has_logs=has_logs
+        )
+        embed = ok_embed(text)
         badge = getattr(getattr(clan, "badge", None), "url", None)
         if badge:
             embed.set_thumbnail(url=badge)
-        if not bot_manager:  # logs are for bot managers: the button would only refuse them
+        if has_logs or not bot_manager:  # logs are for bot managers: the button would only refuse them
             await interaction.followup.send(embed=embed)
             return
         view = SetUpLogs(clan.tag)
@@ -366,13 +383,10 @@ class Setup(BaseCog):
         order: int = 0,
     ) -> None:
         tag = await resolve_clan(interaction, clan)
-        await self.db.set_clan_category(
-            interaction.guild_id, tag, category.strip() if category else None, order
-        )
+        name = (category or "").strip() or None
+        await self.db.set_clan_category(interaction.guild_id, tag, name, order)
         msg = (
-            f"`{tag}` is now in **{escape_markdown(category.strip())}**"
-            if category
-            else f"Cleared the category for `{tag}`"
+            f"`{tag}` is now in **{escape_markdown(name)}**" if name else f"Cleared the category for `{tag}`"
         )
         await interaction.response.send_message(embed=ok_embed(msg + "."), ephemeral=True)
 

@@ -281,9 +281,7 @@ def test_outage_texts():
     )
     status, activity = presence_for(True, 3, 1, 0, outage=True)
     assert status is discord.Status.idle and activity.name == "⚠️ Clash API not responding"
-    fields = dict(
-        status_fields(in_maintenance=True, outage=True, maintenance_since=since, last_success={}, now=since)
-    )
+    fields = dict(status_fields(in_maintenance=True, outage=True, maintenance_since=since, last_success={}))
     assert fields["Clash of Clans API"].startswith("⚠️ **Not responding**")
     assert maintenance_embed(True, since, outage=True).title == "⚠️ Clash of Clans API isn't responding"
     back = maintenance_embed(False, since + timedelta(minutes=25), since, outage=True)
@@ -307,11 +305,10 @@ def test_refused_key_texts():
             refused=True,
             maintenance_since=since,
             last_success={},
-            now=since + timedelta(minutes=25),
         )
     )
     assert fields["Clash of Clans API"] == (
-        f"⚠️ **Refusing the bot's key** since <t:{int(since.timestamp())}:R> (25m). "
+        f"⚠️ **Refusing the bot's key** since <t:{int(since.timestamp())}:R>. "
         "Nothing updates until the bot's owner fixes it."
     )
     started = maintenance_embed(True, since, outage=True, refused=True)
