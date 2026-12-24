@@ -14,6 +14,7 @@ LAYOUT = (DOCS / "_layouts" / "default.html").read_text()
 STYLE = (DOCS / "assets" / "css" / "style.css").read_text()
 SEARCH = (DOCS / "_includes" / "command-search.html").read_text()
 HOME = (DOCS / "index.html").read_text()
+README = (ROOT / "README.md").read_text()
 PAGES = sorted(p for p in DOCS.iterdir() if p.suffix in (".html", ".md"))
 NOT_FOUND = DOCS / "404.html"  # what GitHub Pages shows for a wrong address
 LEGAL = {DOCS / "privacy-policy.md", DOCS / "terms-of-service.md"}
@@ -123,6 +124,13 @@ def test_the_menu_is_there_on_a_phone_too():
     assert rules and not any("display: none" in rule for rule in rules)
 
 
+def test_a_link_to_a_heading_stops_below_the_bar():
+    """The bar stays at the top of the screen, over the page: 65 pixels high, and 104 with the second row
+    on a phone. Measure it again in a browser when it changes."""
+    assert "scroll-padding-top: calc(var(--bar) + 8px);" in STYLE
+    assert re.findall(r"--bar: (\d+)px", STYLE) == ["65", "104"]
+
+
 def test_the_small_print_is_light_enough_to_read():
     color = re.search(r"^\.disclaimer \{ color: (#\w{6});", STYLE, re.MULTILINE)[1]
     ground = re.search(r"--bg-2: (#\w{6});", STYLE)[1]
@@ -133,6 +141,11 @@ def test_the_first_steps_are_the_same_as_in_help():
     steps = HOME.split('<div class="steps">')[1].split("</section>")[0]
     named = [name for name in re.findall(r"<code>/([a-z ]+)</code>", steps) if name in dict(GET_STARTED)]
     assert named == [name for name, _ in GET_STARTED]
+
+
+def test_the_note_on_private_channels_is_the_same_as_in_the_readme():
+    [note] = re.findall(r'<p class="steps-note">(.+)</p>', HOME)
+    assert re.sub("</?code>", "`", note) in " ".join(README.split())
 
 
 def test_the_pages_are_spelled_the_american_way():
@@ -155,6 +168,12 @@ def test_signup_is_written_as_in_the_command():
     """/roster signup, so no "sign-up" on the pages or in the bot."""
     for file in (*GUIDES, *(ROOT / "src").rglob("*.py")):
         assert "sign-up" not in file.read_text().lower(), file.name
+
+
+def test_the_search_leaves_only_what_fits():
+    """The commands with every word typed, and the topics that have one."""
+    assert "row.hidden = !words.every(word => text.includes(word));" in SEARCH
+    assert "for (const part of parts) part.hidden = !here;" in SEARCH
 
 
 def test_the_search_finds_a_word_with_or_without_its_hyphen():
