@@ -49,6 +49,7 @@ _ICON_FALLBACKS = {
     "time": "⏱️",
     "trophy": "🏆",
     "clan": "🏰",
+    "super_troops": "💪",
     "rushed": "⚠️",
     "warning": "⚠️",
     "done": "✅",
@@ -74,6 +75,7 @@ _GAME_ICONS = {
     "time": "ui_stopwatch",
     "trophy": "res_trophy",
     "clan": "ui_castle",
+    "super_troops": "super_barbarian",
 }
 
 

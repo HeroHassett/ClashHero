@@ -8,10 +8,19 @@ from discord.ext import commands
 
 from clashhero.cogs._base import BaseCog, ExpiringView, add_maintenance_notice
 from clashhero.cogs._info_embeds import ArmySummary, army_link, army_param, summarize_army, unit_icon
-from clashhero.commands_doc import SECTION_TITLES
-from clashhero.constants import SUPERCELL_DISCLAIMER
+from clashhero.commands_doc import (
+    COMMON,
+    GET_STARTED,
+    GET_STARTED_TITLE,
+    SECTION_ABOUT,
+    for_managers,
+    sections,
+    server_only,
+)
+from clashhero.constants import COMMANDS_URL, SUPERCELL_DISCLAIMER
+from clashhero.utils.checks import has_permission
 from clashhero.utils.fmt import chunk_lines, guild_color, make_embed
-from clashhero.utils.style import SEP, embed_pages, list_embeds
+from clashhero.utils.style import ICONS, SEP, embed_pages, list_embeds
 
 
 def _unit(name: str) -> str:
@@ -92,74 +101,106 @@ class Army(BaseCog):
 
     # ------------------------------------------------------------------ help
 
-    @app_commands.command(name="help", description="Overview of every ClashHero command")
+    @app_commands.command(name="help", description="Where to start, and every ClashHero command by topic")
     async def help(self, interaction: discord.Interaction) -> None:
-        categories = command_catalog(self.bot)
-        e = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title="ClashHero help",
-            description="Pick a category below to see its commands.\n\n"
-            + "\n".join(f"**{cat}**{SEP}{_count(cmds)}" for cat, cmds in categories.items()),
-        )
+        topics = sections(self.bot)
+        e = await make_embed(self.bot, interaction.guild_id, title="ClashHero help")
+        if start := await start_here(interaction):
+            heading, lines = start
+            e.add_field(name=heading, value="\n".join(lines), inline=False)
+        here = {c.qualified_name for cmds in topics.values() for c in cmds if _works_here(interaction, c)}
+        common = [_step(self.bot, name, text) for name, text in COMMON if name in here]
+        e.add_field(name="What do you want to do?", value="\n".join(common), inline=False)
+        rest = "Pick a topic below."
+        if interaction.guild_id is None:
+            rest += " Commands you can't tap here only work in a server."
+        e.add_field(name="Everything else", value=rest, inline=False)
         e.set_footer(text=SUPERCELL_DISCLAIMER)
-        view = HelpView(self.bot, categories)
+        view = HelpView(self.bot, topics)
         await interaction.response.send_message(embed=e, view=view, ephemeral=True)
         await view.remember(interaction)
+
+
+def command_link(bot: commands.Bot, name: str) -> str:
+    """The command ``name`` ("setup clan") as Discord shows it to tap; as text while its id isn't known."""
+    root = getattr(bot, "command_ids", {}).get(name.split(" ")[0])
+    return f"</{name}:{root}>" if root else f"`/{name}`"
+
+
+def _step(bot: commands.Bot, name: str, text: str) -> str:
+    return f"{command_link(bot, name)}{SEP}{text}"
+
+
+def _works_here(interaction: discord.Interaction, cmd: app_commands.Command) -> bool:
+    return interaction.guild_id is not None or not server_only(cmd)
+
+
+async def start_here(interaction: discord.Interaction) -> tuple[str, list[str]] | None:
+    """The first page's heading and lines for whoever still has something to set up: the server while no
+    clan is linked to it, their own account."""
+    bot, gid = interaction.client, interaction.guild_id
+    new_server = gid is not None and not await bot.db.get_guild_clans(gid)
+    if new_server and await has_permission(interaction):
+        return GET_STARTED_TITLE, [f"{i}. {_step(bot, *step)}" for i, step in enumerate(GET_STARTED, 1)]
+    lines = [_step(bot, "setup clan", "a manager links your clan first")] if new_server else []
+    if not await bot.db.get_linked_tags(interaction.user.id):
+        lines.append(_step(bot, "link create", "link your account"))
+    return ("Start here", lines) if lines else None
 
 
 def _count(cmds: list) -> str:
     return f"{len(cmds)} command{'s' if len(cmds) != 1 else ''}"
 
 
-def command_catalog(bot: commands.Bot) -> dict[str, list[tuple[str, str]]]:
-    """{section title: [(qualified command name, description)]} for every loaded app command,
-    titled and ordered as on the website's Commands page (``commands_doc``)."""
-    out: dict[str, list[tuple[str, str]]] = {}
-    for cog_name, cog in bot.cogs.items():
-        cmds = []
-        for cmd in cog.walk_app_commands():
-            if isinstance(cmd, app_commands.Group):
-                continue
-            cmds.append((f"/{cmd.qualified_name}", cmd.description))
-        if cmds:
-            out.setdefault(SECTION_TITLES.get(cog_name, cog_name), []).extend(cmds)
-    order = list(SECTION_TITLES.values())
-    titles = sorted(out, key=lambda t: (order.index(t) if t in order else len(order), t))
-    return {t: sorted(out[t]) for t in titles}
+def topic_icon(title: str) -> str:
+    icon = SECTION_ABOUT.get(title, ("", ""))[0]
+    return ICONS.get(icon, icon)
+
+
+def topic_about(title: str) -> str:
+    return SECTION_ABOUT.get(title, ("", ""))[1]
 
 
 MENU_SIZE = 25  # options in a select menu
+MENUS = 4  # a message has five rows, and the link to the website needs one
 
 
 class HelpView(ExpiringView):
-    """The /help category menu (a second one past 25 categories), the one shown ticked; greyed
-    out once it times out."""
+    """The /help topic menu (a second one past 25 topics), the topic shown ticked, and a link to every
+    command on the website. The menu is greyed out once it times out; the link keeps working."""
 
-    def __init__(self, bot: commands.Bot, categories: dict[str, list[tuple[str, str]]]) -> None:
+    def __init__(self, bot: commands.Bot, topics: dict[str, list[app_commands.Command]]) -> None:
         super().__init__(timeout=300)
         self.bot = bot
-        self.categories = categories
-        names = list(categories)
+        self.topics = topics
+        names = list(topics)
         self.selects: list[discord.ui.Select] = []
-        for i in range(0, min(len(names), MENU_SIZE * 5), MENU_SIZE):
+        for i in range(0, min(len(names), MENU_SIZE * MENUS), MENU_SIZE):
             part = names[i : i + MENU_SIZE]
             select = discord.ui.Select(
-                placeholder="Choose a category"
+                placeholder="Choose a topic"
                 + (f" ({i + 1}–{i + len(part)})" if len(names) > MENU_SIZE else ""),
                 options=self._options(part, None),
             )
             select.callback = self._make_callback(select)
             self.add_item(select)
             self.selects.append(select)
-        self.select = self.selects[0] if self.selects else None
+        self.add_item(
+            discord.ui.Button(
+                label="All commands on the website", style=discord.ButtonStyle.link, url=COMMANDS_URL
+            )
+        )
+
+    def expiring_items(self) -> list[discord.ui.Item]:
+        return list(self.selects)
 
     def _options(self, names: list[str], chosen: str | None) -> list[discord.SelectOption]:
         return [
             discord.SelectOption(
                 label=name[:100],
                 value=name[:100],
-                description=_count(self.categories[name]),
+                description=topic_about(name) or _count(self.topics[name]),
+                emoji=topic_icon(name) or None,
                 default=name == chosen,
             )
             for name in names
@@ -171,16 +212,31 @@ class HelpView(ExpiringView):
 
         return callback
 
-    def page(self, chosen: str, color: discord.Color | None = None) -> list[discord.Embed]:
-        """The chosen category's commands, every one (in more embeds when they don't fit one)."""
-        lines = [f"`{name}`{SEP}{desc}" for name, desc in self.categories.get(chosen, [])]
-        return list_embeds(f"Help · {chosen}", lines, color=color, empty="No commands here.")
+    def page(
+        self, chosen: str, color: discord.Color | None = None, *, in_server: bool = True
+    ) -> list[discord.Embed]:
+        """The chosen topic's commands, every one (in more embeds when they don't fit one): what everybody
+        can use, then what only managers can. Those that don't work where it's read are plain text."""
+
+        def line(cmd: app_commands.Command) -> str:
+            name = cmd.qualified_name
+            here = in_server or not server_only(cmd)
+            return f"{command_link(self.bot, name) if here else f'`/{name}`'}{SEP}{cmd.description}"
+
+        lines = [about] if (about := topic_about(chosen)) else []
+        cmds = self.topics.get(chosen, [])
+        for heading, managers in (("Everyone", False), (f"{ICONS['lock']} Managers", True)):
+            if part := [line(c) for c in cmds if for_managers(c) == managers]:
+                lines += ["", f"**{heading}**", *part]
+        title = f"{topic_icon(chosen)} {chosen}".strip()
+        return list_embeds(title, lines, color=color, empty="No commands here.")
 
     async def show(self, interaction: discord.Interaction, chosen: str) -> None:
-        for select in self.selects:  # tick the chosen category, untick the rest
+        for select in self.selects:  # tick the chosen topic, untick the rest
             select.options = self._options([o.value for o in select.options], chosen)
         color = await guild_color(self.bot, interaction.guild_id)
-        embeds = [add_maintenance_notice(self.bot, e) for e in self.page(chosen, color)]
+        pages = self.page(chosen, color, in_server=interaction.guild_id is not None)
+        embeds = [add_maintenance_notice(self.bot, e) for e in pages]
         await interaction.response.edit_message(embeds=embed_pages(embeds)[0], view=self)
 
 

@@ -53,6 +53,7 @@ def manager(scope: Scope = "bot"):
             return True
         raise MissingManagerRole(scope)
 
+    predicate.managers_only = True  # /help and the website's Commands page mark these commands
     return app_commands.check(predicate)
 
 

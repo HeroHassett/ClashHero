@@ -1,18 +1,39 @@
+import re
 from pathlib import Path
 
 from clashhero.commands_doc import build
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def heading_id(title):
+    """The id the website and GitHub give a heading: lowercase, hyphens for spaces, no other signs."""
+    return re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
+
 
 async def test_commands_page_is_up_to_date():
-    page = Path(__file__).resolve().parents[1] / "docs" / "commands.md"
+    page = ROOT / "docs" / "commands.md"
     assert page.read_text() == await build(), (
         "docs/commands.md is out of date: run `uv run python -m clashhero.commands_doc`"
     )
 
 
+async def test_every_topic_can_be_reached_from_the_top_of_the_page():
+    page = await build()
+    topics = re.findall(r"^## (.+)$", page, re.MULTILINE)
+    links = re.findall(r"^- \[(.+)\]\(#(.+)\)$", page, re.MULTILINE)
+    assert links == [(t, heading_id(t)) for t in topics]
+
+
+async def test_commands_for_managers_have_a_lock():
+    page = await build()
+    assert re.search(r"^\| `/roster create .*` \| 🔒 ", page, re.MULTILINE)
+    assert re.search(r"^\| `/roster signup .*` \| (?!🔒)", page, re.MULTILINE)
+
+
 async def test_renamed_options_show_their_discord_name():
     page = await build()
-    assert "`/autoboard create board schedule [channel] [clans] [time] " in page  # renamed from `at`
+    assert "`/autoboard create <board> <schedule> [channel] [clans] [time] " in page  # renamed from `at`
     assert "[cwl_seasons] [scoring] [apply]`" in page  # /roster suggest, renamed from `preset`
 
 
@@ -21,5 +42,5 @@ async def test_bases_commands_are_listed():
     assert "| `/bases panel [clan]` |" in page
     assert "| `/bases usage [clan] [season]` |" in page
     assert "| `/bases list [town_hall] [type] [unused_only] [clan]` |" in page
-    assert "| `/bases use name [war_round] [player] [clan]` |" in page
-    assert "| `/bases unuse name [war_round] [clan]` |" in page
+    assert "| `/bases use <name> [war_round] [player] [clan]` |" in page
+    assert "| `/bases unuse <name> [war_round] [clan]` |" in page

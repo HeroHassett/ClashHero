@@ -72,6 +72,7 @@ class ClashHeroBot(commands.AutoShardedBot):
             key_names=config.coc_key_name, key_count=config.coc_key_count, raw_attribute=True
         )
         self.collector = Collector(self)
+        self.command_ids: dict[str, int] = {}  # first word -> id at Discord, for commands to tap (/help)
         self.tree.on_error = send_error
 
     async def setup_hook(self) -> None:
@@ -92,6 +93,7 @@ class ClashHeroBot(commands.AutoShardedBot):
         else:
             synced = await self.tree.sync()
             log.info("Synced %d global commands", len(synced))
+        self.command_ids = {command.name: command.id for command in synced}
 
     clash_ready = False  # signed in to the Clash API: the collector may start
     _login_task: asyncio.Task | None = None
