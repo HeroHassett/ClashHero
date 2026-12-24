@@ -43,6 +43,7 @@ class War:
         self.start = prep + length
         self.end = self.start + timedelta(hours=24)
         self.log_end = self.end  # the end time its war log entry shows
+        self.clan = CLAN
         self.opponent, self.war_tag, self.flipped = opponent, war_tag, flipped
         self.ours = [("#A1", "Ann", 16, 1), ("#A2", "Bob", 15, 2), ("#A3", "Cid", 14, 3)]
         self.theirs = [("#Z1", "Zed", 16, 1), ("#Z2", "Yul", 15, 2), ("#Z3", "Xia", 14, 3)]
@@ -95,7 +96,7 @@ class War:
         }
 
     def json(self, now: datetime) -> dict:
-        ours, theirs = self._side(now, CLAN, self.ours), self._side(now, self.opponent, self.theirs)
+        ours, theirs = self._side(now, self.clan, self.ours), self._side(now, self.opponent, self.theirs)
         data = {
             "state": self.state(now),
             "teamSize": 3,
@@ -135,6 +136,7 @@ class FakeAPI:
         self.war: War | None = None  # what /currentwar shows (None: not in a war)
         self.log: list[War] = []  # the war log, newest first
         self.rounds: list[War] = []  # this CWL season's rounds, one war each for #C
+        self.others: list[War] = []  # the group's other wars, listed before #C's in their round
         self.calls: Counter[str] = Counter()
         self.failing: set[str] = set()  # endpoints answering with a gateway error
         self.maintenance: set[str] = set()  # endpoints answering "in maintenance"
@@ -164,11 +166,18 @@ class FakeAPI:
         self._call("leaguegroup")
         if not self.rounds:
             raise coc.NotFound(404, {"reason": "notFound"})
-        # A round's war tags are listed once its preparation starts; later rounds show "#0".
-        tags = [[w.war_tag] if self.now >= w.prep else ["#0"] for w in self.rounds]
+        # A round's war tags are listed once its preparation starts; later rounds show "#0". On round
+        # 1's preparation day, and in the minutes between two battle days, the group is in preparation.
+        tags = [
+            [*(o.war_tag for o in self.others if o.prep == w.prep), w.war_tag]
+            if self.now >= w.prep
+            else ["#0"]
+            for w in self.rounds
+        ]
+        on = any(w.start <= self.now < w.end for w in self.rounds)
         return {
-            "state": "ended" if self.now >= self.rounds[-1].end else "inWar",
-            "season": "2026-12",
+            "state": "ended" if self.now >= self.rounds[-1].end else "inWar" if on else "preparation",
+            "season": f"{self.rounds[0].prep:%Y-%m-%d}",
             "clans": [
                 {
                     "tag": CLAN,
@@ -185,7 +194,8 @@ class FakeAPI:
 
     async def get_cwl_wars(self, war_tag, **kwargs):
         self._call(war_tag)
-        war = self.replaced.get(war_tag) or next((w for w in self.rounds if w.war_tag == war_tag), None)
+        wars = [*self.rounds, *self.others]
+        war = self.replaced.get(war_tag) or next((w for w in wars if w.war_tag == war_tag), None)
         if war is None:
             raise coc.NotFound(404, {"reason": "notFound"})
         return war.json(self.as_of.get(war_tag, self.now))

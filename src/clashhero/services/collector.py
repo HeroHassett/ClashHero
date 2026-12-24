@@ -309,7 +309,9 @@ class Collector:
         cfg = bot.config
         self._clans: dict[str, ClanSnap] = {}
         self._players: dict[str, PlayerSnap] = {}
-        self._cwl_rounds_checked: dict[str, tuple[str, int]] = {}  # clan -> (season, round) answered
+        # clan -> (season, round, whether a regular war was on) answered
+        self._cwl_rounds_checked: dict[str, tuple[str, int, bool]] = {}
+        self._first_rounds: dict[str, str] = {}  # clan -> the war tag of its round 1 in preparation
         self._reread_rounds: set[int] = set()  # rounds closed blind, read again by war tag this run
         self._battle_cursors: dict[str, Cursor] = {}
         self._battlelog_fetched: dict[str, datetime] = {}
@@ -1673,7 +1675,10 @@ class Collector:
         async with self.db.batch():
             war_row, old_state, is_new = await self._upsert_war(clan_tag, war, prep, group)
             await self._store_war_members(war_row["id"], war, clan_tag)
-            new_attacks = await self._store_war_attacks(war_row, war, now, silent=is_new)
+            # What was attacked before the first look at a CWL round's battle day isn't news. Round 1
+            # is stored by then, in preparation; the others aren't.
+            first_look = is_new or (war.is_cwl and old_state == "preparation")
+            new_attacks = await self._store_war_attacks(war_row, war, now, silent=first_look)
             war_row = dict(await self.db.fetchone("SELECT * FROM wars WHERE id = ?", (war_row["id"],)))
             seen = []
             if len(new_attacks) > 1 and not quiet:
@@ -1825,6 +1830,14 @@ class Collector:
             "map_position = excluded.map_position",
             rows,
         )
+        # A CWL lineup can change until battle day: whoever was taken out by then wasn't in the round.
+        for side, is_opp in ((ours, 0), (theirs, 1)):
+            if tags := [m.tag for m in side.members or []]:
+                await self.db.execute(
+                    "DELETE FROM war_members WHERE war_id = ? AND is_opponent = ? "
+                    f"AND player_tag NOT IN ({', '.join('?' * len(tags))})",
+                    (war_id, is_opp, *tags),
+                )
 
     async def _store_war_attacks(self, war_row, war: Any, now: datetime, *, silent: bool):
         war_id = war_row["id"]
@@ -1897,16 +1910,15 @@ class Collector:
 
     async def fetch_cwl_preparation(self, clan_tag: str) -> ev.CWLRoundPrepared | None:
         """The CWL round now in preparation as an event, or None. No dedupe, no dispatch, nothing stored."""
-        round_no = await self._cwl_round_count(clan_tag)
+        _, round_no = await self._running_group(clan_tag)
         return (await self._prepared_round(clan_tag, round_no))[0] if round_no else None
 
-    async def _cwl_round_count(self, clan_tag: str) -> int:
-        """Rounds with war tags in the clan's league group; 0 when there is no usable group."""
-        group = await self._guarded(self.coc.get_league_group(clan_tag))
-        if group is None or str(getattr(group, "state", None)) not in ("preparation", "inWar"):
-            return 0
-        await self._record_group_league(clan_tag, group)
-        return len(group.rounds or [])
+    async def _running_group(self, clan_tag: str) -> tuple[Any, int]:
+        """(the clan's league group, its rounds with war tags); (None, 0) when there is no usable group."""
+        group = await self._cwl_group(clan_tag)
+        if str(getattr(group, "state", None)) not in ("preparation", "inWar"):
+            return None, 0
+        return group, len(group.rounds or [])
 
     async def _prepared_round(self, clan_tag: str, round_no: int) -> tuple[ev.CWLRoundPrepared | None, bool]:
         """(event, settled): settled is False when the lookup failed (an API error, or no war found
@@ -1949,32 +1961,53 @@ class Collector:
         return event, True
 
     async def _poll_cwl_preparation(self, clan_tag: str) -> None:
-        """Dispatch each round's preparation once when it starts. Looked up: clans with base layouts
-        on, with a league recorded for this CWL season, or not in a regular war (clans in CWL never
-        are; round 1's preparation has no recorded league yet). No league-group call for the rest."""
-        if (
-            await season_league(self.db, clan_tag, cwl_season_id()) is None
-            and clan_tag not in await cwl_bases.enabled_clan_tags(self.db)
-            and await self.db.fetchone(
+        """Dispatch each round's preparation once when it starts, and keep round 1 stored through its
+        preparation day. Looked up: clans with base layouts on, with a league recorded for this CWL
+        season, or not in a regular war (clans in CWL never are; round 1's preparation has no recorded
+        league yet). No league-group call for the rest."""
+        regular_war = bool(
+            await self.db.fetchone(
                 "SELECT 1 FROM wars WHERE clan_tag = ? AND war_type IN ('random', 'friendly') "
                 "AND state IN ('preparation', 'inWar') LIMIT 1",
                 (clan_tag,),
             )
+        )
+        if (
+            regular_war
+            and await season_league(self.db, clan_tag, cwl_season_id()) is None
+            and clan_tag not in await cwl_bases.enabled_clan_tags(self.db)
         ):
             return
-        round_no = await self._cwl_round_count(clan_tag)
-        key = (cwl_season_id(), round_no)
-        if not round_no or self._cwl_rounds_checked.get(clan_tag) == key:
+        group, round_no = await self._running_group(clan_tag)
+        if not round_no:
             return
-        event, settled = await self._prepared_round(clan_tag, round_no)
-        if not settled:
-            return  # an API error or an incomplete war: look again next cycle
-        # Remember a negative answer too: the war lookup costs several calls, so it only
-        # runs again when the round count or season changes.
-        self._cwl_rounds_checked[clan_tag] = key
-        if event is None:
+        key = (cwl_season_id(), round_no, regular_war)
+        if self._cwl_rounds_checked.get(clan_tag) != key:
+            event, settled = await self._prepared_round(clan_tag, round_no)
+            if not settled:
+                return  # an API error or an incomplete war: look again next cycle
+            # Remember a negative answer too: the war lookup costs several calls, so it only
+            # runs again when the round count or season changes, or a regular war ends.
+            self._cwl_rounds_checked[clan_tag] = key
+            self._first_rounds.pop(clan_tag, None)
+            if event is not None:
+                self.dispatch(event)
+                if round_no == 1:
+                    self._first_rounds[clan_tag] = event.war_tag
+        if round_no == 1 and not regular_war and clan_tag in self._first_rounds:
+            await self._store_first_round(clan_tag, self._first_rounds[clan_tag], group)
+
+    async def _store_first_round(self, clan_tag: str, war_tag: str, group: Any) -> None:
+        """Store round 1 as it stands on its preparation day, as a regular war in preparation is: no
+        round is on that it would hide. Quietly, since its post comes with the event; only the live
+        messages are redrawn. Once its battle day is on, the war poll stores it and announces that."""
+        war = await self._guarded(self.coc.get_league_war(war_tag))
+        if war is None or str(getattr(war.state, "value", war.state)) != "preparation":
             return
-        self.dispatch(event)
+        war_id = await self._store_war(clan_tag, war, _utcnow(), group, quiet=True)
+        if war_id is not None:
+            row = await self.db.fetchone("SELECT * FROM wars WHERE id = ?", (war_id,))
+            self.dispatch(ev.WarUpdated(clan_tag, dict(row)))
 
     # ------------------------------------------------------------------ rankings
 
