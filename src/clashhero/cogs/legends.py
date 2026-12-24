@@ -61,6 +61,7 @@ from clashhero.utils.fmt import (
 )
 from clashhero.utils.ranked import (
     LEGEND_ONE,
+    LEGEND_ONE_LOWEST,
     daily_attack_cap,
     is_legend_one,
     is_tracked_ranked,
@@ -340,7 +341,9 @@ def season_card(
         )
     ends = [p.end for p in points if p.end is not None]
     trophies = ends[-1] if ends else None
-    if today is not None and trophies_now is not None:
+    if today is None:
+        league = _past_league(league, trophies)
+    elif trophies_now is not None:
         trophies = trophies_now
     rank, rank_day = (rank_now, None) if today is not None and rank_now is not None else (None, None)
     if rank is None:
@@ -436,6 +439,15 @@ async def _season_nights(bot, tag: str, window: Window) -> tuple[dict[str, int],
     nightly rankings."""
     span = window.start.date().isoformat(), (window.end.date() - timedelta(days=1)).isoformat()
     return await ranks.eod_ranks(bot.db, tag, *span), await ranks.eod_trophies_by_day(bot.db, tag, *span)
+
+
+def _past_league(league: str | None, trophies: int | None) -> str | None:
+    """The league beside the ``trophies`` a past season ended with: ``league``, the player's now, if they
+    can be from it. Else Legend League I when the player has dropped out of it since, and None when they
+    have come up to it, as nobody knows which weekly league they were in before."""
+    if trophies is None or is_legend_one(league) == (trophies >= LEGEND_ONE_LOWEST):
+        return league
+    return None if is_legend_one(league) else LEGEND_ONE
 
 
 def _trophies_now(player, nights: Mapping[str, int]) -> int | None:
@@ -930,11 +942,12 @@ async def _logs_season_view(
         recorded = {d.day: d.end if d.end is not None else d.start for d in summary.days}
         known = {day: end for day, end in {**day_ends, **recorded}.items() if end is not None}
         trophies = known[max(known)] if known else None
+    league = await repo.player_league(bot.db, tag)
     return E.season_logs_embed(
         name=name,
         tag=tag,
         town_hall=player["town_hall"] if player else None,
-        league=await repo.player_league(bot.db, tag),
+        league=league if today is not None else _past_league(league, trophies),
         trophies=trophies,
         window=window,
         summary=summary,

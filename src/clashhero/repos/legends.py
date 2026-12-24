@@ -520,9 +520,10 @@ async def player_league(db: Database, player_tag: str, legend_day: str | None = 
     """The player's league now, or on ``legend_day``, as far as it's known: the one they were last read in,
     but Legend League I when a nightly ranking has them after that, as nobody else is in it."""
     return await db.fetchval(
-        "SELECT CASE WHEN EXISTS (SELECT 1 FROM legend_day_full_ranks r WHERE r.player_tag = p.player_tag "
-        "AND r.legend_day >= date(p.updated_at, '-5 hours') AND r.legend_day <= COALESCE(?2, r.legend_day)) "
-        "THEN ?3 ELSE p.league END FROM players p WHERE p.player_tag = ?1",
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM legend_day_full_ranks r WHERE r.player_tag = ?1 "
+        "AND r.legend_day >= COALESCE(date(p.updated_at, '-5 hours'), '') "
+        "AND r.legend_day <= COALESCE(?2, r.legend_day)) THEN ?3 ELSE p.league END "
+        "FROM (SELECT 1) LEFT JOIN players p ON p.player_tag = ?1",
         (player_tag, legend_day, LEGEND_ONE),
     )
 

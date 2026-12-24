@@ -263,6 +263,16 @@ async def test_a_player_clashhero_has_never_seen(db, drawn, monkeypatch):
         assert embed.title == TAG and trophies_in(embed) is None and not made_up(embed), view
 
 
+async def test_a_player_only_the_ranking_knows_is_in_its_league(db, drawn, monkeypatch):
+    """ClashHero has never read them itself."""
+    monkeypatch.setattr(EMOJIS, "_by_name", {"lt_legend_league_i": "<:one:1>"})
+    now_is(monkeypatch, f"{TODAY}T10:25")
+    await ranks.store_full_ranking(db, "2026-12-23", [(TAG, 1553, 5231)])
+    for view in ("day", "season"):
+        assert "<:one:1> **5,231** trophies" in (await page(db, view)).description
+        assert drawn["season"].league == "Legend League I"
+
+
 async def test_armies_of_a_day_nobody_recorded(left, drawn):
     for kind in ("def", "att"):
         embed = await page(left, kind, "2026-12-20")
