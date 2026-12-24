@@ -90,6 +90,37 @@ async def test_repairing_twice_changes_nothing_more(db):
     assert await night(db, WED) == repaired
 
 
+async def test_a_rank_from_before_the_last_battles_follows_the_days_end(db):
+    """The ranking read ME at 4892; two attacks came before the reset, and the next day began there."""
+    await store_night(db, WED, A=5100, IDLE=5000, B=4950, ME=4892, C=4800)
+    await follow(db, "ME", WED, 5100, 4972, *[-26] * 8, 40, 40)
+    await follow(db, "ME", THU, 4972, 4980, 8)
+    await repair(db)
+    assert (await night(db, WED))["ME"] == (2, 4972)
+    assert (await night(db, WED))["B"] == (3 - 1, 4950)  # the others stay as read, without the idle one
+
+
+async def test_a_day_that_ended_under_the_weekly_floor_counts_as_certain_too(db):
+    sun, mon = "2026-12-13", "2026-12-14"
+    await store_night(db, sun, A=5100, B=4990, C=4970, ME=4940)
+    await follow(db, "ME", sun, 4900, 4980, 40, 40)
+    await follow(db, "ME", mon, 5000, 5000)
+    await repair(db)
+    assert (await night(db, sun))["ME"] == (3, 4980)
+
+
+async def test_an_end_the_next_day_doesnt_confirm_leaves_the_rank_alone(db):
+    await store_night(db, WED, A=5100, ME=5030, B=5010)
+    await follow(db, "ME", WED, 5000, 5040, 40)
+    await follow(db, "ME", THU, 5030, 5070, 40)  # began at the ranking's number
+    await store_night(db, FRI, A=5100, ME=5060, B=5010)
+    await follow(db, "ME", FRI, 5000, 5020, 40)  # its battles lead elsewhere
+    await follow(db, "ME", SAT, 5020, 5020)
+    await repair(db)
+    assert (await night(db, WED))["ME"] == (2, 5030)
+    assert (await night(db, FRI))["ME"] == (2, 5060)
+
+
 async def test_the_two_nights_read_at_the_wrong_time_go(db):
     """December 1 and 2 were read in the morning. They still tell who had played by then."""
     for day in ("2026-11-30", "2026-12-01", "2026-12-02"):

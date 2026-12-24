@@ -948,6 +948,8 @@ class Collector:
             else:
                 await self._ensure_name(new, now)
             await self._update_legend_day(new, now)
+            if crossing.prev_day is not None:
+                await self._settle_rank(tag, crossing.prev_day)
             self._players[tag] = new
             self._player_seen[tag] = now
             self._active.discard(tag)
@@ -2181,6 +2183,16 @@ class Collector:
         url = f"/leagues/{LEGEND_LEAGUE_ID}/seasons{path}"
         route = coc.http.Route("GET", self.coc.http.base_url, url)
         return await self._guarded(self.coc.http.request(route, lookup_cache=False))
+
+    async def _settle_rank(self, tag: str, day: str) -> None:
+        """Rank ``day``, which just ended, by the player's trophies at its end. The ranking takes a
+        few minutes: battles fought after it read the player may be known before it's stored, so
+        nothing new comes with the first read after the reset."""
+        end = await self.db.fetchval(
+            "SELECT end_trophies FROM legend_days WHERE player_tag = ? AND legend_day = ?", (tag, day)
+        )
+        if end is not None:
+            await ranks.follow_day_end(self.db, tag, day, end)
 
     async def _rank_legend_one(self) -> None:
         """Rank every known Legend I player by trophies just before the 05:00 UTC reset and store
