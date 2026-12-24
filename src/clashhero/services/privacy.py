@@ -20,6 +20,7 @@ from clashhero.db import Database
 
 USER_COLUMNS = ("discord_user_id", "user_id")
 CREATOR_COLUMNS = ("created_by", "added_by", "assigned_by", "updated_by")
+MADE_BY = " (created by you)"  # after a table's name: records someone set up, not ones about them
 
 # Retention windows (keep in sync with docs/privacy-policy.md).
 ACTIVITY_DAYS = 90
@@ -43,33 +44,50 @@ class PurgeReport:
         return sum(self.rows.values())
 
 
+async def _table_columns(db: Database) -> dict[str, set[str]]:
+    tables = await db.fetchall(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    )
+    return {t[0]: {r[1] for r in await db.fetchall(f"PRAGMA table_info({t[0]})")} for t in tables}
+
+
 async def _tables_with_column(db: Database, column: str) -> list[str]:
-    tables = [
-        r[0]
-        for r in await db.fetchall(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-        )
-    ]
+    return [t for t, columns in (await _table_columns(db)).items() if column in columns]
+
+
+async def people_tables(db: Database) -> list[tuple[str, list[str], list[str]]]:
+    """The tables that name Discord users: (table, its columns for who a record is about, its
+    columns for who set it up)."""
     out = []
-    for t in tables:
-        cols = {r[1] for r in await db.fetchall(f"PRAGMA table_info({t})")}
-        if column in cols:
-            out.append(t)
-    return sorted(out)
+    for table, columns in (await _table_columns(db)).items():
+        about = [c for c in USER_COLUMNS if c in columns]
+        made = [c for c in CREATOR_COLUMNS if c in columns]
+        if about or made:
+            out.append((table, about, made))
+    return out
+
+
+def _names_user(columns: list[str]) -> str:
+    """SQL: any of the columns holds the user (bound once per column). Never NULL."""
+    return f"({' OR '.join(f'{c} IS ?' for c in columns) or '0'})"
 
 
 # ------------------------------------------------------------------ users
 
 
 async def user_data_summary(db: Database, user_id: int) -> dict[str, int]:
-    """Row counts per table that identify this Discord user (for /privacy mydata)."""
+    """How many records of each table name this Discord user (for /privacy mydata): ``flags`` are
+    about them, ``flags`` + :data:`MADE_BY` are others they set up. A record counts once however
+    often it names them, so the sum is what :func:`purge_user` reports."""
     out: dict[str, int] = {}
-    for column in USER_COLUMNS + CREATOR_COLUMNS:
-        for table in await _tables_with_column(db, column):
-            n = await db.fetchval(f"SELECT COUNT(*) FROM {table} WHERE {column} = ?", (user_id,), 0)
+    for table, about, made in await people_tables(db):
+        for key, where, columns in (
+            (table, _names_user(about), about),
+            (table + MADE_BY, f"{_names_user(made)} AND NOT {_names_user(about)}", made + about),
+        ):
+            n = await db.fetchval(f"SELECT COUNT(*) FROM {table} WHERE {where}", (user_id,) * len(columns), 0)
             if n:
-                key = table if column in USER_COLUMNS else f"{table} (created by you)"
-                out[key] = out.get(key, 0) + n
+                out[key] = n
     return out
 
 
@@ -81,14 +99,16 @@ async def purge_user(db: Database, user_id: int) -> PurgeReport:
     """
     report = PurgeReport()
     async with db.batch():
-        for column in USER_COLUMNS:
-            for table in await _tables_with_column(db, column):
-                n = await db.execute_rowcount(f"DELETE FROM {table} WHERE {column} = ?", (user_id,))
-                report.add(table, n)
-        for column in CREATOR_COLUMNS:
-            for table in await _tables_with_column(db, column):
+        for table, about, made in await people_tables(db):
+            if about:
                 n = await db.execute_rowcount(
-                    f"UPDATE {table} SET {column} = 0 WHERE {column} = ?", (user_id,)
+                    f"DELETE FROM {table} WHERE {_names_user(about)}", (user_id,) * len(about)
+                )
+                report.add(table, n)
+            if made:  # all columns at once: a record that names them twice is still one
+                zeros = ", ".join(f"{c} = CASE WHEN {c} = ? THEN 0 ELSE {c} END" for c in made)
+                n = await db.execute_rowcount(
+                    f"UPDATE {table} SET {zeros} WHERE {_names_user(made)}", (user_id,) * (2 * len(made))
                 )
                 report.add(f"{table} (anonymised)", n)
     return report

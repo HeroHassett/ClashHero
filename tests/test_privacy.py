@@ -1,7 +1,9 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace as NS
 
+from clashhero.cogs.privacy import RECORD_NAMES, Privacy
 from clashhero.repos import cwl_bases, push_events
 from clashhero.repos.push_rules import SKIP, PushEvent
 from clashhero.services import privacy
@@ -163,11 +165,110 @@ async def test_retention(db):
 def test_record_lines_align_counts():
     from clashhero.cogs.privacy import record_lines
 
-    assert record_lines({"links": 3, "flags (created by you)": 1200}) == [
-        "`1,200` flags (created by you)",
-        "`    3` links",
+    assert record_lines({"flags (created by you)": 1200, "reminders (created by you)": 1}) == [
+        "`    1` reminder you set up",
+        "`1,200` flags you gave",
     ]
     assert record_lines({}) == []
+
+
+async def mydata(db):
+    """The fields of user 42's /privacy mydata: {heading: lines}."""
+    sent = []
+
+    async def send_message(**kw):
+        sent.append(kw["embed"])
+
+    cog = Privacy(NS(db=db))
+    it = NS(user=NS(id=42), guild_id=1, response=NS(send_message=send_message))
+    await cog.mydata.callback(cog, it)
+    return {f.name: f.value.split("\n") for f in sent[0].fields}
+
+
+FOR_SERVERS = "What you set up for servers (stays there without your name if you delete your data)"
+
+
+async def test_mydata_names_records_in_words(db):
+    await db.link_player("#P", 42)
+    event = await seed_push_event(db, 1, by=42)
+    await push_events.update_event(db, event, 42, NOW, note="Good luck")
+    for player, user in (("#P", 42), ("#Q", 42), ("#R", 7)):
+        await db.execute(
+            "INSERT INTO legend_subscriptions (guild_id, user_id, player_tag, created_by) "
+            "VALUES (1, ?, ?, 42)",
+            (user, player),
+        )
+    await cwl_bases.save_settings(db, 1, "#C", cwl_bases.CwlBaseSettings(), by=42)
+    fields = await mydata(db)
+    assert list(fields) == ["Linked Clash accounts (1)", "Also stored about you", FOR_SERVERS]
+    assert fields["Also stored about you"] == ["`2` ranked battle alerts"]
+    assert fields[FOR_SERVERS] == [
+        "`1` alert you set up",
+        "`1` CWL base setup you changed last",
+        "`1` push event you set up or changed last",
+        "`2` push event players you added or decided about",
+    ]
+
+
+async def test_mydata_of_someone_with_only_linked_accounts(db):
+    await db.link_player("#P", 42)
+    fields = await mydata(db)
+    assert list(fields) == ["Linked Clash accounts (1)", "Also stored about you"]
+    assert fields["Also stored about you"] == ["Nothing else stored."]
+
+
+async def test_mydata_of_someone_new(db):
+    assert await mydata(db) == {"Stored about you": ["Nothing stored."]}
+
+
+async def test_mydata_shows_no_name_of_a_table_it_does_not_know(db):
+    await db.execute("CREATE TABLE new_feature (user_id INTEGER, created_by INTEGER)")
+    await db.execute("CREATE TABLE new_feature_2 (created_by INTEGER)")
+    await db.execute("INSERT INTO new_feature VALUES (42, 42), (42, 7), (7, 42)")
+    await db.execute("INSERT INTO new_feature_2 VALUES (42)")
+    assert await mydata(db) == {
+        "Stored about you": ["`2` other records"],
+        FOR_SERVERS: ["`2` other settings"],
+    }
+
+
+async def test_every_record_about_someone_has_words(db):
+    """For a new table: give what it stores a name in RECORD_NAMES (cogs/privacy.py)."""
+    keys = set()
+    for table, about, made in await privacy.people_tables(db):
+        keys |= {table} if about else set()
+        keys |= {table + privacy.MADE_BY} if made else set()
+    assert keys - {"player_links"} == set(RECORD_NAMES)  # linked accounts have their own list
+
+
+async def test_a_record_that_names_someone_twice_counts_once(db):
+    """An event they created and edited, an alert they set up for themselves and a target they
+    claimed: the same count in /privacy mydata and after /privacy delete."""
+    event = await seed_push_event(db, 1, by=42)  # with two players
+    await push_events.update_event(db, event, 42, NOW, note="Good luck")
+    await db.execute(
+        "INSERT INTO legend_subscriptions (guild_id, user_id, player_tag, created_by) "
+        "VALUES (1, 42, '#P', 42)"
+    )
+    war = await db.execute(
+        "INSERT INTO wars (clan_tag, war_type, state, preparation_start) "
+        "VALUES ('#C', 'random', 'inWar', 'x')"
+    )
+    await db.execute(
+        "INSERT INTO war_calls (guild_id, war_id, position, user_id, assigned_by) "
+        "VALUES (1, ?, 1, 42, 42), (1, ?, 2, NULL, 42)",
+        (war, war),
+    )
+    summary = await privacy.user_data_summary(db, 42)
+    assert summary == {
+        "legend_subscriptions": 1,
+        "war_calls": 1,
+        "push_event_players (created by you)": 2,
+        "push_events (created by you)": 1,
+        "war_calls (created by you)": 1,
+    }
+    assert (await privacy.purge_user(db, 42)).total == sum(summary.values()) == 6
+    assert tuple(await db.fetchone("SELECT created_by, updated_by FROM push_events")) == (0, 0)
 
 
 def test_account_line(monkeypatch):
