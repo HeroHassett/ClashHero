@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from datetime import UTC, datetime
 
 import discord
@@ -26,10 +27,46 @@ from clashhero.utils.style import SEP, chip, chip_width, ok_embed
 log = logging.getLogger(__name__)
 
 
+# What /privacy mydata calls the records of a table, one and several: those about the person, then
+# those they set up for a server.
+_MADE = privacy.MADE_BY
+_CLAIMED = ("claimed war target", "claimed war targets")
+_CLAIMED_FOR = ("war target you claimed for someone else", "war targets you claimed for someone else")
+RECORD_NAMES = {
+    "legend_subscriptions": ("ranked battle alert", "ranked battle alerts"),
+    "roster_members": ("roster sign-up", "roster sign-ups"),
+    "war_calls": _CLAIMED,
+    "war_callers": _CLAIMED,
+    "autorole_pending_removals": ("role waiting to be removed", "roles waiting to be removed"),
+    "reminders" + _MADE: ("reminder you set up", "reminders you set up"),
+    "flags" + _MADE: ("flag you gave", "flags you gave"),
+    "war_bases" + _MADE: ("base you added", "bases you added"),
+    "autoboards" + _MADE: ("scheduled leaderboard you set up", "scheduled leaderboards you set up"),
+    "legend_subscriptions" + _MADE: ("alert you set up", "alerts you set up"),
+    "war_calls" + _MADE: _CLAIMED_FOR,
+    "war_callers" + _MADE: _CLAIMED_FOR,
+    "cwl_base_settings" + _MADE: ("CWL base setup you changed last", "CWL base setups you changed last"),
+    "push_events" + _MADE: (
+        "push event you set up or changed last",
+        "push events you set up or changed last",
+    ),
+    "push_event_players" + _MADE: (
+        "push event player you added or decided about",
+        "push event players you added or decided about",
+    ),
+}
+_OTHER, _OTHER_MADE = ("other record", "other records"), ("other setting", "other settings")
+
+
 def record_lines(summary: dict[str, int]) -> list[str]:
-    """/privacy mydata rows: a right-aligned count chip, then the table name."""
-    width = chip_width(f"{n:,}" for n in summary.values())
-    return [f"{chip(f'{n:,}', width)} {name}" for name, n in sorted(summary.items())]
+    """/privacy mydata rows, in the order of :data:`RECORD_NAMES`: a right-aligned count chip, then
+    what it counts."""
+    counts: Counter[tuple[str, str]] = Counter()
+    for table in [t for t in RECORD_NAMES if t in summary] + [t for t in summary if t not in RECORD_NAMES]:
+        other = _OTHER_MADE if table.endswith(_MADE) else _OTHER
+        counts[RECORD_NAMES.get(table, other)] += summary[table]
+    width = chip_width(f"{n:,}" for n in counts.values())
+    return [f"{chip(f'{n:,}', width)} {one if n == 1 else many}" for (one, many), n in counts.items()]
 
 
 def account_line(r) -> str:
@@ -104,12 +141,22 @@ class Privacy(BaseCog):
                 value=fit_lines([account_line(r) for r in links]),
                 inline=False,
             )
-        e.add_field(
-            name="Records linked to your Discord ID",
-            value=fit_lines(record_lines(summary)) if summary else "Nothing stored.",
-            inline=False,
-        )
-        e.set_footer(text="Use /privacy delete to remove all of it.")
+        made = {t: n for t, n in summary.items() if t.endswith(_MADE)}
+        about = {t: n for t, n in summary.items() if t not in made and t != "player_links"}  # listed above
+        if about or not made:
+            nothing = "Nothing else stored." if links else "Nothing stored."
+            e.add_field(
+                name="Also stored about you" if links else "Stored about you",
+                value=fit_lines(record_lines(about)) if about else nothing,
+                inline=False,
+            )
+        if made:
+            e.add_field(
+                name="What you set up for servers (stays there without your name if you delete your data)",
+                value=fit_lines(record_lines(made)),
+                inline=False,
+            )
+        e.set_footer(text="Use /privacy delete to delete your data.")
         await interaction.response.send_message(embed=e, ephemeral=True)
 
     @privacy_group.command(name="delete", description="Delete all data linked to your Discord account")
