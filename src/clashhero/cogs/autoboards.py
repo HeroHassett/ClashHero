@@ -33,7 +33,7 @@ from clashhero.repos import capital, legends, stats, war
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import MISSING, clip, guild_color, make_embed, signed, ts
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
-from clashhero.utils.seasons import Window, game_season, latest_clan_games, legend_day_id
+from clashhero.utils.seasons import Window, game_season, latest_clan_games, legend_day_id, season_label
 from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
@@ -76,6 +76,14 @@ def _day_label(day: str) -> str:
     return f"{d:%b} {d.day}"
 
 
+def _day_heading(day: str) -> str:
+    return _heading("legend", f"Legend day {_day_label(day)}")
+
+
+def _final_heading(icon: str, ref: datetime) -> str:
+    return _heading(icon, f"Final standings{SEP}{season_label(game_season(ref))}")
+
+
 def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
     """A per-clan table: the values, then the clan's whole name last; lines fit a phone if that allows."""
     headers = [*headers, "CLAN"]
@@ -114,9 +122,22 @@ async def _donations(db: Database, tags: Sequence[str], names: dict[str, str], r
 
 
 async def _trophies(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
-    body = ""
+    """The trophies now, or for a day that's over the ones it ended with."""
+    day = legend_day_id(ref)
+    if day == legend_day_id():
+        return await _trophy_tables(db, tags)
+    return await _trophy_tables(db, tags, day, _day_heading(day))
+
+
+async def _final_trophies(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
+    return await _trophy_tables(db, tags, legend_day_id(ref), _final_heading("trophy", ref))
+
+
+async def _trophy_tables(db: Database, tags: Sequence[str], day: str | None = None, heading: str = "") -> str:
+    """The clans' totals (of more than one) and the top players: now, or at the end of ``day``."""
+    body = heading
     if len(tags) > 1:
-        per_clan = await stats.clan_trophy_summary(db, tags)
+        per_clan = await stats.clan_trophy_summary(db, tags, day)
         body += clan_table(
             [
                 (r["members"], f"{r['total'] or 0:,}", round(r["average"] or 0), r["name"] or r["clan_tag"])
@@ -125,21 +146,19 @@ async def _trophies(db: Database, tags: Sequence[str], names: dict[str, str], re
             ["MEM", "TOTAL", "AVG"],
         )
         body += "\n"
-    top = await stats.top_trophy_players(db, tags, TOP)
-    return (
-        body
-        + _heading("trophy", "Top players")
-        + player_table(
-            [(i, r["trophies"] or 0, r["town_hall"] or MISSING, r["name"]) for i, r in enumerate(top, 1)],
-            ["#", "CUPS", "TH"],
-        )
+    if len(tags) > 1 or not heading:
+        body += _heading("trophy", "Top players")
+    top = await stats.top_trophy_players(db, tags, TOP, day)
+    return body + player_table(
+        [(i, r["trophies"] or 0, r["town_hall"] or MISSING, r["name"]) for i, r in enumerate(top, 1)],
+        ["#", "CUPS", "TH"],
     )
 
 
 async def _legends(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     day = legend_day_id(ref)
     entries = await legends.board_entries(db, await legends.legend_members(db, tags), day)
-    head = _heading("legend", f"Legend day {_day_label(day)}")
+    head = _day_heading(day)
     if not entries:
         return head + "No ranked players in these clans yet."
     rows = [
@@ -147,6 +166,20 @@ async def _legends(db: Database, tags: Sequence[str], names: dict[str, str], ref
         for i, e in enumerate(entries[:TOP], 1)
     ]
     return head + player_table(rows, ["#", "CUPS", "OFF", "DEF", "NET"])
+
+
+async def _final_legends(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
+    """The trophies the season ended with. Offense, defense and net would only be its last day's, and
+    a player without that day stored has no final trophies here: the ones now are of the new season."""
+    day = legend_day_id(ref)
+    ends = await legends.day_ends(db, day, await legends.legend_members(db, tags))
+    entries = await legends.board_entries(db, list(ends), day)
+    head = _final_heading("legend", ref)
+    if not entries:
+        return head + "No final trophies recorded in these clans."
+    return head + player_table(
+        [(i, e.trophies, e.name) for i, e in enumerate(entries[:TOP], 1)], ["#", "CUPS"]
+    )
 
 
 async def _war_stats(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
@@ -300,13 +333,23 @@ RENDERERS: dict[str, Renderer] = {
     "capital": _capital,
     "activity": _activity,
 }
+# For a season that's over (the other boards show that season's totals either way).
+FINAL_RENDERERS: dict[str, Renderer] = {"trophies": _final_trophies, "legends": _final_legends}
 
 
 async def render_body(
-    db: Database, board_type: str, tags: Sequence[str], names: dict[str, str], ref: datetime
+    db: Database,
+    board_type: str,
+    tags: Sequence[str],
+    names: dict[str, str],
+    ref: datetime,
+    *,
+    final: bool = False,
 ) -> str:
-    """The embed description for a board (≤ 4096 chars, never cut inside a table)."""
-    return fit_body(await RENDERERS[board_type](db, tags, names, ref))
+    """The embed description for a board (≤ 4096 chars, never cut inside a table). ``final``: it's
+    about the season that ended with ``ref``, not just that day."""
+    render = (FINAL_RENDERERS if final else {}).get(board_type) or RENDERERS[board_type]
+    return fit_body(await render(db, tags, names, ref))
 
 
 def clans_label(names: Sequence[str], limit: int = FOOTER_CLANS) -> str:
@@ -361,7 +404,9 @@ class Autoboards(BaseCog):
             return None
         clan_rows = {r["clan_tag"]: r for r in await self.db.get_guild_clan_rows(row["guild_id"])}
         names = {t: r["name"] or t for t, r in clan_rows.items()}
-        body = await render_body(self.db, row["board_type"], tags, names, ref)
+        # Posted by hand, a season-end board is about today: the season isn't over.
+        final = row["schedule"] == "season_end" and game_season(ref).end <= now
+        body = await render_body(self.db, row["board_type"], tags, names, ref, final=final)
         title = repo.BOARD_TYPES.get(row["board_type"], row["board_type"])
         if row["board_type"] == "clan_games":
             title += f" {month_label(latest_clan_games(ref).id)}"

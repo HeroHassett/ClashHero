@@ -5,6 +5,7 @@ from clashhero.cogs import _legend_embeds as E
 from clashhero.repos import legends as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import clan_link, player_link
+from clashhero.utils.seasons import legend_day_id
 
 DAY = "2026-11-07"
 SEASON = "2026-11-30"
@@ -120,6 +121,30 @@ async def test_board_limit_and_tags(db, monkeypatch):
     assert await repo.board_remove(db, 1, "#A")
     assert not await repo.board_remove(db, 1, "#A")
     assert await repo.all_tracked_tags(db) == {"#B"}
+
+
+async def test_a_finished_days_board_has_the_trophies_the_day_ended_with(db):
+    await insert_player(db, "#A", "Amy", 4960)
+    await insert_player(db, "#B", "Bob", 5000)
+    await db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+        "VALUES ('#A', ?, ?, 5600, 5611)",
+        (DAY, SEASON),
+    )
+    entries = await repo.board_entries(db, ["#A", "#B"], DAY)
+    # nothing is stored of Bob's day: his trophies now
+    assert [(e.name, e.trophies) for e in entries] == [("Amy", 5611), ("Bob", 5000)]
+
+
+async def test_todays_board_has_the_trophies_now(db):
+    today = legend_day_id()
+    await insert_player(db, "#A", "Amy", 4960)
+    await db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+        "VALUES ('#A', ?, 'x', 5000, 4930)",
+        (today,),
+    )
+    assert [e.trophies for e in await repo.board_entries(db, ["#A"], today)] == [4960]
 
 
 async def test_board_entries_and_clan_day(db):
