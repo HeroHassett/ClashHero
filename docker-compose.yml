@@ -5,6 +5,12 @@ services:
   clashhero:
     build: .
     restart: unless-stopped
+    # Keeps the newest 50 MB of the log.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     env_file: .env
     environment:
       DATABASE_PATH: /app/data/clashhero.db
