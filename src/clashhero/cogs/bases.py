@@ -264,7 +264,10 @@ class Bases(BaseCog):
 
     # ------------------------------------------------------------------ registry
 
-    @bases.command(name="panel", description="Add, browse, edit and post bases from buttons (private)")
+    @bases.command(
+        name="panel",
+        description="Your base library and each CWL round's bases, with buttons (only you see it)",
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.describe(clan="Whose fresh bases to count (default: the server's first clan)")
     @manager()

@@ -31,6 +31,14 @@ async def test_commands_for_managers_have_a_lock():
     assert re.search(r"^\| `/roster signup .*` \| (?!🔒)", page, re.MULTILINE)
 
 
+async def test_every_command_named_in_the_guides_exists():
+    """Written out in full: `/live` alone is a group of commands, not one to use."""
+    commands = set(re.findall(r"^\| `/([a-z -]+?)(?: [<\[].*)?` \|", await build(), re.MULTILINE))
+    for guide in ("README.md", "docs/index.html", "docs/self-hosting.md"):
+        named = re.findall(r"(?:`|<code>)/([a-z][a-z -]*)(?:`|</code>)", (ROOT / guide).read_text())
+        assert named and set(named) <= commands, (guide, set(named) - commands)
+
+
 async def test_renamed_options_show_their_discord_name():
     page = await build()
     assert "`/autoboard create <board> <schedule> [channel] [clans] [time] " in page  # renamed from `at`

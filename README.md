@@ -38,11 +38,13 @@ and season logs with a season-so-far chart, live leaderboards and global ranking
 rank. The standings update every day, and when the season ends leaders get who finished where, who
 won what and who didn't qualify.
 
-**War and CWL.** Hit rates by Town Hall difference, missed attacks, defense holds, target calling,
-CWL standings and round-by-round history for every member.
+**War and CWL.** The result of every war and CWL round with the best attackers and who missed, a
+post when a CWL round's preparation starts, standings with promotion, demotion and projected medals,
+target calling, hit rates by Town Hall difference, defense holds and every member's history.
 
 **CWL rosters.** Sign-up buttons, groups and eligibility rules, with lineups suggested from your
-members' real war and CWL hit rates. Automatic reminders for anyone who hasn't signed up.
+members' real war and CWL hit rates. You decide what counts most, every suggestion says why, and
+players you lock stay where they are. Automatic reminders for anyone who hasn't signed up.
 
 **Live logs.** Joins and leaves (and where members went next), donations, role changes, upgrades,
 super troop boosts, war attacks, raids, Clan Games and clan setting changes, posted as they happen.
@@ -53,37 +55,43 @@ ends, filtered by Town Hall, clan role and war type.
 **Capital and Clan Games.** Raid weekend summaries, capital gold contributions and Clan Games
 progress, tracked automatically.
 
-**Bases.** A base library with copy links and voting, and a record of which layouts you've already
-used in this month's CWL, round by round.
+**Bases.** A base library with copy links and voting. In CWL, ClashHero picks every player a base
+they haven't used yet for each round, sends it by DM or in a channel, reminds anyone who hasn't set
+it and swaps it after a 3-star. Leaders can change any pick first. Turn it on under **Settings** in
+`/bases panel`.
 
-**Autoroles and moderation.** Roles by clan role, Town Hall, league and war lineup, nicknames from
-templates, and ban or weighted strike records that alert you when a flagged player joins.
+**Autoroles and moderation.** Roles by clan role, Town Hall, league and war lineup that change as
+soon as someone joins, leaves or is promoted, nicknames from templates, and ban or weighted strike
+records that alert you when a flagged player joins.
 
-**Boards and exports.** Leaderboards posted daily, weekly or at season end, a personal `/todo` for
-every member, and CSV exports of members, wars, CWL, capital and more.
+**Boards and exports.** Leaderboards posted daily, weekly or at season end, or kept up to date in
+one message, a personal `/todo` for every member, and CSV exports of members, wars, CWL, capital and
+more.
 
 ## Getting started
 
 1. **[Add ClashHero](https://discord.com/oauth2/authorize?client_id=1568779035805356042&scope=bot+applications.commands&permissions=403164224)**
    to your server.
 2. **Connect your clan** with `/setup clan` and your clan tag. Tracking starts right away.
-3. **Turn on what you want**, for example `/logs panel` for log channels, `/live` for
-   auto-updating war and Clan Games messages, or `/reminders create` for attack pings.
+3. **Turn on what you want**, for example `/logs panel` for log channels, `/live war` for a war
+   message that keeps itself up to date, or `/reminders create` for attack pings.
 4. **Have members link their accounts** with `/link create` and their player tag, then try
    `/todo` and `/help`.
 
 Commands that change server settings need **Manage Server**, or a manager role you choose with
-`/config roles`.
+`/config roles`. To let ClashHero post in a private channel, add it to that channel, or to its
+category, in the channel's permissions. Run `/debug` in that channel to see what's missing.
 
 ## Good to know
 
 - Detailed history (wars, Clan Games, activity) starts from the moment ClashHero begins tracking
   a clan or player. Donations are the exception: for the running season, ClashHero takes the
   members' numbers from the game.
-- Ranked trophies per battle are worked out from each player's battle log. When an attack and a
-  defense land between two checks (about a minute apart), the split between them can be
-  approximate.
-- Global rankings cover the top 200 players the API returns.
+- Ranked trophies per battle are worked out from the stars and destruction in each player's battle
+  log. For the few battles missing there, ClashHero goes by the trophy change and marks them.
+- `/top players` shows the top 200, all the game publishes while a season is running. Legend cards
+  and logs also show ranks beyond that, which ClashHero works out itself once a day from the Legend
+  League I players it knows.
 - During Clash of Clans maintenance, ClashHero says so and picks up again on its own. `/status`
   shows whether everything is running.
 
