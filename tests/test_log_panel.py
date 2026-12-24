@@ -17,6 +17,7 @@ from clashhero.cogs import setup as setup_cog
 from clashhero.cogs._log_panel import BUTTON_ICONS, CLAN_GROUPS, LOGS, SERVER_LOGS, USUAL_LOGS
 from clashhero.cogs.logs import Logs, log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
+from clashhero.repos import reminders
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils import checks
 from clashhero.utils.checks import MissingManagerRole
@@ -128,10 +129,13 @@ def page(it):
     return it.response.last("edit")["embeds"][0]
 
 
+NEXT = "\nNext: `/reminders create` pings members who still have attacks left."
+
+
 def said(it):
-    """The line a click put under the page, or None."""
+    """The line a click put under the page, or None. Without what comes next (its own test is below)."""
     embeds = it.response.last("edit")["embeds"]
-    return embeds[1].description if len(embeds) == 2 else None
+    return embeds[1].description.removesuffix(NEXT) if len(embeds) == 2 else None
 
 
 def where(embed):
@@ -392,6 +396,33 @@ async def test_switch_on_for_all_clans(db):
     assert [c[0] for c in it.response.calls] == ["edit"] and it.followup.sent == []
     # The line belongs to the press: the next pick shows the page alone.
     assert said(await tick(panel, "war_state")) is None
+
+
+async def test_after_the_logs_come_the_reminders(db):
+    """While the server has none."""
+    await reminders.create_reminder(db, 2, "clan_war", [ALPHA], 3600, "Attack!", HERE, False, MANAGER)
+    await link(db, ALPHA)
+    panel, _ = await open_panel(server_bot(db))
+    await tick(panel, "war_state")
+
+    async def answer(label):
+        return (await press(panel, label)).response.last("edit")["embeds"][1].description
+
+    assert (await answer("Switch on")).endswith(f"for **Alpha**.{NEXT}")
+    assert NEXT not in await answer("Switch off")
+    await pick_channel(panel, 999)
+    assert NEXT not in await answer("Switch on")  # refused: there is no such channel
+    await pick_channel(panel, WAR_LOG)
+    await reminders.create_reminder(db, 1, "clan_war", [ALPHA], 3600, "Attack!", HERE, False, MANAGER)
+    assert (await answer("Switch on")).endswith("for **Alpha**.")
+
+
+async def test_without_a_clan_nothing_leads_to_reminders(db):
+    panel, _ = await open_panel(server_bot(db))
+    await tick(panel, *SERVER_LOGS)
+    it = await press(panel, "Switch on")
+    assert it.response.last("edit")["embeds"][1].description.startswith("✅")
+    assert NEXT not in it.response.last("edit")["embeds"][1].description
 
 
 async def test_switch_on_for_one_clan_leaves_the_others(db):

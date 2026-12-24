@@ -12,6 +12,7 @@ from clashhero.bot import ClashHeroBot, discover_extensions
 from clashhero.cogs import army
 from clashhero.config import Config
 from clashhero.constants import COMMANDS_URL
+from clashhero.repos import reminders
 from clashhero.utils.style import embed_pages
 
 ME = 7
@@ -82,18 +83,116 @@ async def test_a_manager_of_a_new_server_gets_the_steps_to_set_it_up(bot):
     assert "Start here" not in page
 
 
-async def test_the_steps_are_gone_once_a_clan_is_linked(bot):
-    await bot.db.add_guild_clan(1, "#2PP")
-    await bot.db.link_player("#PYY", ME)
-    assert list(await first_page(bot, manager=True)) == ["What do you want to do?", "Everything else"]
+NEXT = "Next steps for your server"
+SET_UP = ["What do you want to do?", "Everything else"]  # the page when there is nothing left to do
 
 
-@pytest.mark.parametrize("manager", [True, False])
-async def test_who_hasnt_linked_an_account_starts_with_that(bot, manager):
+async def add_members(bot, clan, n, *, linked=0):
+    """A clan of ``n``, the first ``linked`` of them with a Discord user."""
+    for i in range(n):
+        tag = f"{clan}{i}"
+        await bot.db.execute(
+            "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, 'x', ?, 'x')",
+            (tag, clan),
+        )
+        if i < linked:
+            await bot.db.link_player(tag, 100 + i)
+
+
+async def add_log(bot):
+    await bot.db.set_clan_log(1, "#2PP", "war_state", 5)
+
+
+async def add_server_log(bot):
+    await bot.db.set_server_log(1, "welcome", 5)
+
+
+async def add_live_message(bot):
+    await bot.db.upsert_live_message(1, "war_embed", "#2PP", 5)
+
+
+async def add_reminder(bot):
+    await reminders.create_reminder(bot.db, 1, "clan_war", ["#2PP"], 3600, "Attack!", 5, False, ME)
+
+
+async def test_with_a_clan_a_manager_sees_what_is_left_to_set_up(bot):
     await bot.db.add_guild_clan(1, "#2PP")
-    assert named((await first_page(bot, manager=manager))["Start here"]) == ["link create"]
+    await bot.db.add_guild_clan(1, "#2QQ")
+    await add_members(bot, "#2PP", 20, linked=2)
+    await add_members(bot, "#2QQ", 4, linked=1)
+    await add_members(bot, "#2RR", 5, linked=5)  # not a clan of this server
     await bot.db.link_player("#PYY", ME)
-    assert "Start here" not in await first_page(bot, manager=manager)
+    page = await first_page(bot, manager=True)
+    assert list(page) == [NEXT, *SET_UP]
+    assert page[NEXT] == [
+        "`/logs panel` · post joins, donations and wars in a channel",
+        "`/reminders create` · ping members with attacks left",
+        "`/link create` · members link their accounts (**3** of 24 so far)",
+    ]
+
+
+@pytest.mark.parametrize("posts", [add_log, add_server_log, add_live_message])
+async def test_the_next_steps_go_away_as_they_are_done(bot, posts):
+    await bot.db.add_guild_clan(1, "#2PP")
+    await add_members(bot, "#2PP", 3)
+    await bot.db.link_player("#PYY", ME)
+    await posts(bot)
+    assert named((await first_page(bot, manager=True))[NEXT]) == ["reminders create", "link create"]
+    await add_reminder(bot)
+    assert list(await first_page(bot, manager=True)) == SET_UP
+
+
+async def test_a_reminder_before_any_log(bot):
+    await bot.db.add_guild_clan(1, "#2PP")
+    await add_members(bot, "#2PP", 3)
+    await bot.db.link_player("#PYY", ME)
+    await add_reminder(bot)
+    assert named((await first_page(bot, manager=True))[NEXT]) == ["logs panel", "link create"]
+
+
+async def test_a_manager_without_an_account_reads_that_among_the_next_steps(bot):
+    await bot.db.add_guild_clan(1, "#2PP")
+    await add_members(bot, "#2PP", 44, linked=1)
+    page = await first_page(bot, manager=True)
+    assert list(page) == [NEXT, *SET_UP]
+    assert page[NEXT][-1] == (
+        "`/link create` · link your account, and ask your members to (**1** of 44 so far)"
+    )
+    await add_log(bot)
+    await add_reminder(bot)
+    page = await first_page(bot, manager=True)
+    assert page["Start here"] == ["`/link create` · link your account"] and NEXT not in page
+
+
+async def test_no_members_are_counted_before_the_first_look_at_a_clan(bot):
+    await bot.db.add_guild_clan(1, "#2PP")
+    await bot.db.link_player("#PYY", ME)
+    assert (await first_page(bot, manager=True))[NEXT][-1] == "`/link create` · members link their accounts"
+
+
+async def test_when_all_members_are_linked_that_step_is_done(bot):
+    await bot.db.add_guild_clan(1, "#2PP")
+    await add_members(bot, "#2PP", 2, linked=2)
+    assert (await first_page(bot, manager=True))[NEXT][-1] == "`/link create` · link your account"
+    await bot.db.link_player("#PYY", ME)
+    assert named((await first_page(bot, manager=True))[NEXT]) == ["logs panel", "reminders create"]
+
+
+async def test_other_servers_logs_and_reminders_dont_count(bot):
+    await bot.db.add_guild_clan(1, "#2PP")
+    await bot.db.set_clan_log(2, "#2PP", "war_state", 5)
+    await reminders.create_reminder(bot.db, 2, "clan_war", ["#2PP"], 3600, "Attack!", 5, False, ME)
+    steps = named((await first_page(bot, manager=True))[NEXT])
+    assert steps == ["logs panel", "reminders create", "link create"]
+
+
+async def test_a_member_who_hasnt_linked_an_account_starts_with_that(bot):
+    """And sees nothing about what a manager still has to do."""
+    await bot.db.add_guild_clan(1, "#2PP")
+    page = await first_page(bot)
+    assert named(page["Start here"]) == ["link create"] and NEXT not in page
+    await bot.db.link_player("#PYY", ME)
+    assert list(await first_page(bot)) == SET_UP
 
 
 async def test_a_member_of_a_new_server_learns_that_a_manager_links_the_clan(bot):

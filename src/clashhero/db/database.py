@@ -518,6 +518,17 @@ class Database:
         rows = await self.fetchall(f"SELECT * FROM player_links WHERE player_tag IN ({q})", tags)
         return {r["player_tag"]: r for r in rows}
 
+    async def count_linked(self, clan_tags: Iterable[str]) -> tuple[int, int]:
+        """How many of these clans' members are linked to a Discord user, and how many members there are."""
+        tags = list(clan_tags)
+        row = await self.fetchone(
+            "SELECT COUNT(l.player_tag), COUNT(*) FROM players p "
+            "LEFT JOIN player_links l ON l.player_tag = p.player_tag "
+            f"WHERE p.clan_tag IN ({','.join('?' * len(tags))})",
+            tags,
+        )
+        return row[0], row[1]
+
     async def all_linked_tags(self) -> list[str]:
         return [r["player_tag"] for r in await self.fetchall("SELECT player_tag FROM player_links")]
 
