@@ -890,7 +890,7 @@ def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSu
             else f"{_arrow('up')} none missed"
         )
         lines = [f"{used} · {gone}"]
-        if summary.opp_possible:
+        if summary.opp_possible and summary.opp_used is not None:
             lines.append(f"Theirs **{summary.opp_used}**/{summary.opp_possible}")
         e.add_field(name="Attacks", value="\n".join(lines), inline=False)
     if summary.triples is not None:

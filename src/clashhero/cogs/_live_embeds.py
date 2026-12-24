@@ -203,9 +203,11 @@ def war_embed(
     if war.get("state") != "preparation":
         star, sword = star_icon(), EMOJIS.get("ui_sword", "⚔️")
         for side, name in (("clan", ours), ("opponent", opponent)):
-            score = f"{star} **{war.get(f'{side}_stars') or 0}** · {war.get(f'{side}_destruction') or 0:.2f}%"
-            used = f"{sword} **{war.get(f'{side}_attacks') or 0}**/{size * per} attacks"
-            e.add_field(name=_truncate(escape_markdown(name), 256), value=f"{score}\n{used}")
+            value = f"{star} **{war.get(f'{side}_stars') or 0}** · {war.get(f'{side}_destruction') or 0:.2f}%"
+            used = war.get(f"{side}_attacks", 0)
+            if used is not None:  # None: the bot missed the end, and the war log doesn't count theirs
+                value += f"\n{sword} **{used}**/{size * per} attacks"
+            e.add_field(name=_truncate(escape_markdown(name), 256), value=value)
     e.add_field(name="Our lineup", value=th_breakdown(members, False)[:1024], inline=False)
     e.add_field(name="Their lineup", value=th_breakdown(members, True)[:1024], inline=False)
     recent = sorted(attacks, key=lambda a: -a["attack_order"])[:8]

@@ -308,6 +308,27 @@ async def test_missed_end_is_finished_from_the_war_log(world):
     assert world.api.log_limits == [50]  # the latest wars are enough
 
 
+async def test_a_missed_end_leaves_the_enemys_attack_count_unknown(world):
+    """The war log has the final score, but not how many attacks the enemy used: the count of the
+    bot's last look isn't posted beside it."""
+    now = world.now
+    war = regular_war(now - timedelta(minutes=8))
+    war.attack(war.end - timedelta(minutes=2), "#Z2", "#A2", 3)  # also after the bot's last look
+    world.api.war = war
+    await world.poll(war.end - timedelta(minutes=10))
+    world.api.war = None
+    world.api.log = [war]
+    world.posts.clear()
+    await world.poll(now)
+
+    row = await world.db.fetchone("SELECT * FROM wars WHERE opponent_tag = '#O'")
+    assert (row["opponent_stars"], row["opponent_attacks"]) == (4, None)
+    [(log_type, post)] = world.posts
+    assert log_type == "war_state" and "**Victory**" in post.description
+    [attacks] = [f.value for f in post.fields if f.name == "Attacks"]
+    assert "**4**/6 used" in attacks and "Theirs" not in attacks
+
+
 async def test_attacks_never_seen_arent_counted_as_missed(world):
     now = world.now
     seen = regular_war(now - timedelta(days=3))  # a war whose end the bot saw: Cid really missed

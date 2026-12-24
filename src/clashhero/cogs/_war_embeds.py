@@ -731,11 +731,14 @@ def still_to_attack_line(
     return f"{head} · still to attack: {names}{more}"
 
 
-def attacks_used_line(stars: Sequence[int], total: int) -> str:
+def attacks_used_line(stars: Sequence[int], total: int, counted: int = 0) -> str:
     """``⚔️ **14**/15 attacks used · ★★★ **10** · ★★ **4**``: the attacks made (``stars``, one per
-    attack) out of ``total``, and how many took three, two, one and no stars."""
+    attack) out of ``total``, and how many took three, two, one and no stars. When the war itself
+    ``counted`` more, its count, and how many of them the bot saw."""
     counts = Counter(stars)
-    used = f"{ICONS['war']} **{len(stars)}**/{total} attacks used"
+    used = f"{ICONS['war']} **{max(counted, len(stars))}**/{total} attacks used"
+    if counted > len(stars):
+        used += f", the bot saw **{len(stars)}** of them"
     return SEP.join([used, *(f"{war_stars(n)} **{counts[n]}**" for n in (3, 2, 1, 0) if counts[n])])
 
 
@@ -831,7 +834,8 @@ def stored_remaining_embed(
     head = [f"{war_label(war)} vs **{escape(war.get('opponent_name'))}** · {when}"]
     per = attacks_per(war)
     if state != "preparation":
-        head.append(attacks_used_line(stars, (war.get("team_size") or 0) * per))
+        total = (war.get("team_size") or 0) * per
+        head.append(attacks_used_line(stars, total, war.get("clan_attacks") or 0))
     if state == "warEnded" and not war.get("all_seen"):
         unsure = "The bot didn't see every attack in this war, so it can't tell who missed."
         head.append(f"{ICONS['warning']} {unsure}")

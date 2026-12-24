@@ -106,7 +106,7 @@ class WarSummary:
     used: int
     possible: int
     missed: int
-    opp_used: int
+    opp_used: int | None  # None when a war finished from the war log doesn't say
     opp_possible: int
     triples: int | None  # None when our attack record is incomplete
     opp_triples: int | None  # None when theirs is incomplete
@@ -142,9 +142,9 @@ def summarize_war(
     mine = [a for a in attacks if not a["is_opponent"]]
     opp = [a for a in attacks if a["is_opponent"]]
     clan_attacks = war.get("clan_attacks") or 0
-    opp_attacks = war.get("opponent_attacks") or 0
+    opp_attacks = war.get("opponent_attacks")
     complete = len(mine) >= clan_attacks
-    opp_complete = len(opp) >= opp_attacks
+    opp_used = None if opp_attacks is None else max(len(opp), opp_attacks)
     used = len(mine) if complete else clan_attacks
 
     top: tuple[TopAttacker, ...] = ()
@@ -176,10 +176,10 @@ def summarize_war(
         used=used,
         possible=possible,
         missed=max(possible - used, 0),
-        opp_used=max(len(opp), opp_attacks),
+        opp_used=opp_used,
         opp_possible=opp_possible,
         triples=_triples(mine) if complete else None,
-        opp_triples=_triples(opp) if opp_complete else None,
+        opp_triples=_triples(opp) if opp_used == len(opp) else None,
         top=top,
     )
 

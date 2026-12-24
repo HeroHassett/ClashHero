@@ -108,6 +108,8 @@ async def test_a_stored_war_whose_attacks_werent_all_seen_names_nobody(db):
     war_id = await store_war(db, members=LINEUP, attacks=[("#A", 3)], seen=False)
     e, _ = await cog_for(db, None).render_stored(1, war_id)
     assert "didn't see every attack" in e.description and "Bob" not in e.description
+    # The war log's count of our attacks, not only of those the bot saw.
+    assert "**2**/6 attacks used, the bot saw **1** of them · ★★★ **1**" in e.description
 
 
 # ------------------------------------------------------------------ who has left the clan
