@@ -4,6 +4,7 @@ import discord
 
 from clashhero.cogs import _live_embeds as L
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils.seasons import Window, latest_clan_games
 
 
 def code_lines(text: str) -> list[str]:
@@ -114,14 +115,15 @@ def test_clan_games_embed():
         {"player_tag": "#A", "name": "A", "points": 4000},
         {"player_tag": "#B", "name": None, "points": 3600},
     ]
-    end = datetime.now(UTC) + timedelta(days=2)
-    e = L.clan_games_embed("Clan", rows, end, window_start=end - timedelta(days=6), clan_tag="#C")
-    assert e.title == "Clan Games" and e.author.name == "Clan"
+    now = datetime.now(UTC)
+    running = Window("2026-12", now - timedelta(days=4), now + timedelta(days=2))
+    e = L.clan_games_embed("Clan", rows, running, clan_tag="#C")
+    assert e.title == "Clan Games December 2026" and e.author.name == "Clan"
     head, board = e.description.split("\n\n")
     assert head.split("\n")[0] == "**7,600** clan points · tier **2**/6"
     assert "**4,400** to tier 3" in head and "Ends <t:" in head
     assert code_lines(board) == ["#  POINTS  PLAYER", "1   4,000  A ✅", "2   3,600  #B"]  # name last
-    soon = L.clan_games_embed("Clan", [], end, window_start=end - timedelta(hours=1))
+    soon = L.clan_games_embed("Clan", [], Window("2027-01", now + timedelta(days=1), now + timedelta(days=7)))
     assert "Starts <t:" in soon.description and "No points recorded yet." in soon.description
 
 
@@ -131,6 +133,10 @@ def test_games_summary_lines():
         "**60,000** clan points · tier **6**/6",
         "▲ All 6 reward tiers unlocked",
     ]
+
+
+def test_the_bar_is_only_full_when_the_tier_is_reached():
+    assert L.games_summary_lines(49_850)[1] == "▰▰▰▰▰▰▰▰▰▰▰▱ **150** to tier 6"
 
 
 def test_fit_table_cuts_rows_to_the_limit():
@@ -243,6 +249,11 @@ async def test_render_reads_database_rows(db):
         "VALUES (?, 1, '#A', '#X', 3, 100, 1, 3, 1, 0, 'x')",
         (war_id,),
     )
+    await db.execute(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES (?, '#A', '#C', 1200, 'x')",
+        (latest_clan_games().id,),
+    )
     live = Live(NS(db=db))
     e = await live.render("war_embed", "#C")
     assert e.title == "War vs Opp" and e.author.name == "Main" and e.thumbnail.url == "https://badge/o.png"
@@ -251,7 +262,8 @@ async def test_render_reads_database_rows(db):
     cwl = await live.render("cwl_embed", "#C")
     assert cwl.title == "Not in war" and cwl.author.icon_url == "https://badge/c.png"
     games = await live.render("clan_games", "#C")
-    assert games.author.name == "Main" and "clan points" in games.description
+    assert games.author.name == "Main" and "**1,200** clan points" in games.description
+    assert "1,200  Alice" in games.description
     seen = await live.render("last_seen", "#C")
     assert "Alice" in seen.description and seen.author.name == "Main"
     clan = await live.render("clan_embed", "#C", {"description": "Hi"})

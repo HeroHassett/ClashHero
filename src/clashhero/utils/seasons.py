@@ -23,6 +23,7 @@ RESET_TIME = time(5, 0, tzinfo=UTC)
 SEASON_LENGTH = timedelta(days=28)
 DEFAULT_SEASON_ANCHOR = datetime(2026, 11, 2, 5, tzinfo=UTC)
 WEEK = timedelta(days=7)
+CLAN_GAMES_LENGTH = timedelta(days=6)
 
 
 def season_anchor() -> datetime:
@@ -144,4 +145,22 @@ def clan_games(now: datetime | None = None) -> Window:
     """This month's Clan Games window (may be in the future or past relative to ``now``)."""
     now = now or utcnow()
     start = datetime(now.year, now.month, 22, 8, tzinfo=UTC)
-    return Window(id=f"{now.year:04d}-{now.month:02d}", start=start, end=start + timedelta(days=6))
+    return Window(id=f"{now.year:04d}-{now.month:02d}", start=start, end=start + CLAN_GAMES_LENGTH)
+
+
+def clan_games_by_id(games_id: str) -> Window:
+    """The Clan Games of a month ("2026-12")."""
+    year, month = map(int, games_id.split("-"))
+    return clan_games(datetime(year, month, 1, tzinfo=UTC))
+
+
+def latest_clan_games(at: datetime | None = None) -> Window:
+    """The newest Clan Games that had started at ``at``: last month's until the 22nd, 08:00 UTC."""
+    at = at or utcnow()
+    games = clan_games(at)
+    return games if games.start <= at else clan_games(at.replace(day=1) - timedelta(days=1))
+
+
+def next_clan_games(games: Window) -> Window:
+    """The Clan Games after ``games``."""
+    return clan_games(games.end + timedelta(days=7))  # they end on the 28th: a week on is next month

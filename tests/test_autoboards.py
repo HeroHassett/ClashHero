@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
 
 import discord
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from clashhero.cogs import autoboards as cog
 from clashhero.repos import autoboards as repo
 from clashhero.repos.autoboards import Schedule
+from clashhero.utils.fmt import ts
 from clashhero.utils.seasons import game_season, legend_day_bounds
 
 ANCHOR = datetime(2026, 11, 2, 5, tzinfo=UTC)  # a Monday season start
@@ -89,6 +91,21 @@ def test_season_end_waits_for_final_polls():
     ref = repo.reference_time(s, slot, at(30, 5, 5))
     assert ref < at(30, 5) and game_season(ref, ANCHOR).id == "2026-11-02"
     assert repo.next_post_time(s, at(7), last, ANCHOR) == at(30, 5, 5)
+
+
+def test_a_clan_games_board_ends_with_the_clan_games():
+    s = Schedule("season_end", clan_games=True)
+    december = at(28, 8, month=12)
+    assert s.describe() == "When the Clan Games end"
+    assert repo.previous_slot(s, at(24, month=12)) == at(28, 8)  # November's
+    assert repo.next_slot(s, at(24, month=12)) == december
+    assert repo.previous_slot(s, december) == december
+    assert repo.next_slot(s, december) == datetime(2027, 1, 28, 8, tzinfo=UTC)
+    last = repo.initial_last_run(s, at(24, month=12))
+    assert repo.next_post_time(s, at(24, month=12), last) == at(28, 8, 5, month=12)
+    assert repo.due_slot(s, at(28, 5, 5, month=12), last) is None  # only the season has ended
+    assert repo.due_slot(s, at(28, 8, 4, month=12), last) is None
+    assert repo.due_slot(s, at(28, 8, 5, month=12), last) == december
 
 
 def test_legend_reset_created_just_after_reset_still_posts():
@@ -300,6 +317,53 @@ async def test_run_fixed_board_posts_once(db):
     assert embed.title == repo.BOARD_TYPES["donations"] and "Alpha, Beta" in embed.footer.text
     assert embed.author.name is None  # several clans: no single badge
     assert "**Top donors**" in embed.description
+
+
+async def test_a_clan_games_board_posts_the_final_result(db):
+    await _seed(db, game_season(at(24, month=12)).id)
+    ch = _Channel()
+    boards = cog.Autoboards(_Bot(db, {100: ch}))
+    season_end = Schedule("season_end")  # as boards made before this rule are stored
+    bid = await repo.create_board(db, 1, "clan_games", None, 100, season_end, 9, at(24, month=12))
+    row = await repo.get_board(db, 1, bid)
+    await db.execute(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES ('2026-12', '#P1', '#C1', 3900, 'x')"
+    )
+    assert await boards.run_board(row, at(28, 5, 6, month=12)) is None  # three hours to go
+    await db.execute("UPDATE clan_games_points SET points = 4200")
+    assert await boards.run_board(row, at(28, 8, 5, month=12)) == "ok"
+    [embed] = [sent["embed"] for sent in ch.sent]
+    assert embed.title == "Clan Games December 2026" and "4,200" in embed.description
+    assert "Next Clan Games start" in embed.description
+    assert embed.footer.text.endswith(" · When the Clan Games end")
+    row = await repo.get_board(db, 1, bid)
+    assert await boards.run_board(row, at(28, 8, 6, month=12)) is None
+
+
+async def test_creating_a_clan_games_board_says_when_it_posts(db, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at(24, 12, month=12)
+
+    monkeypatch.setattr(cog, "datetime", Clock)
+    monkeypatch.setattr(cog, "check_can_post", lambda *a: None)
+    await _seed(db, game_season(at(24, month=12)).id)
+    channel = NS(id=100)
+    monkeypatch.setattr(cog.discord.abc, "Messageable", NS)
+    for board, when, nxt in (
+        ("clan_games", "When the Clan Games end", at(28, 8, 5, month=12)),
+        ("donations", "At season end", at(28, 5, 5, month=12)),
+    ):
+        inter = NS(client=NS(db=db), guild_id=1, user=NS(id=9), channel=channel, response=AsyncMock())
+        inter.followup = AsyncMock()
+        choice = NS(name=repo.BOARD_TYPES[board], value=board)
+        await cog.Autoboards.create.callback(
+            cog.Autoboards(inter.client), inter, choice, NS(name="At season end", value="season_end")
+        )
+        text = inter.followup.send.call_args.kwargs["embed"].description
+        assert f"**{choice.name}** · {when} → <#100>.\nNext post {ts(nxt)}." in text
 
 
 async def test_run_live_board_edits_and_reposts(db):

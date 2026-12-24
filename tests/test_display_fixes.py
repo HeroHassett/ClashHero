@@ -11,7 +11,9 @@ import pytest
 
 from clashhero.cogs import _live_embeds as L
 from clashhero.cogs import _war_embeds as W
+from clashhero.utils.fmt import ts
 from clashhero.utils.resolve import ResolveError, clans_autocomplete
+from clashhero.utils.seasons import clan_games_by_id
 
 # ------------------------------------------------------------------ fakes
 
@@ -154,41 +156,77 @@ async def test_live_list_pages_instead_of_cutting(db):
     assert all(msg["ephemeral"] for msg in reply.sent)
 
 
-async def test_live_clan_games_cap_clears_when_run_again_without_one(db):
+async def test_live_clan_games_cap_clears_when_run_again_without_one(db, monkeypatch):
     import json
 
     from clashhero.cogs.live import Live, board_cap
-    from clashhero.utils.seasons import clan_games
+    from clashhero.utils import seasons
 
+    # While Clan Games run: between two, a cap is for the next ones, which aren't shown yet.
+    for module in (seasons, L):
+        monkeypatch.setattr(module, "utcnow", lambda: datetime(2026, 12, 24, tzinfo=UTC))
     await _live_setup(db)
     here = Channel(10)
     inter, bot, _ = interaction(db, [here], channel=here)
     live = Live(bot)
-    await Live.live_games.callback(live, inter, None, None, 5000)
-    assert "cap **5,000** per player" in here.sent[-1]["embeds"][0].description
+    await Live.live_games.callback(live, inter, None, None, 12000)
+    assert "cap **12,000** per player" in here.sent[-1]["embeds"][0].description
     await Live.live_games.callback(live, inter, None, None, None)  # again, without a cap
     options = json.loads((await live._row(1, "clan_games", "#C"))["options"])
     assert options["cap"] is None and "cap" not in here.edits[-1][1]["embeds"][0].description
     # A cap holds for the Clan Games it was given for only; a board stored without one keeps it.
-    now = clan_games().id
-    assert board_cap({"cap": 5000, "games_id": now}, now) == 5000
-    assert board_cap({"cap": 5000, "games_id": "2020-01"}, now) is None
-    assert board_cap({"cap": 5000}, now) == 5000 and board_cap(None, now) is None
+    now = seasons.clan_games().id
+    assert board_cap({"cap": 12000, "games_id": now}, now) == 12000
+    assert board_cap({"cap": 12000, "games_id": "2020-01"}, now) is None
+    assert board_cap({"cap": 12000}, now) == 12000 and board_cap(None, now) is None
+
+
+CAP_NOTE = (
+    f" The cap is for the next Clan Games, which start {ts(datetime(2027, 1, 22, 8, tzinfo=UTC), 'D')}."
+)
+
+
+@pytest.mark.parametrize(
+    ("now", "cap", "note"),
+    [
+        (datetime(2027, 1, 2, tzinfo=UTC), 12000, CAP_NOTE),  # December's result is still up
+        (datetime(2027, 1, 2, tzinfo=UTC), None, ""),
+        (datetime(2026, 12, 24, tzinfo=UTC), 12000, ""),
+    ],
+)
+async def test_a_cap_given_between_two_clan_games_says_when_it_counts(db, monkeypatch, now, cap, note):
+    from clashhero.cogs.live import Live
+    from clashhero.utils import seasons
+
+    monkeypatch.setattr(seasons, "utcnow", lambda: now)
+    await _live_setup(db)
+    here = Channel(10)
+    inter, bot, reply = interaction(db, [here], channel=here)
+    await Live.live_games.callback(Live(bot), inter, None, None, cap)
+    assert reply.sent[-1]["embed"].description.endswith(f" posted in <#10>.{note}")
 
 
 async def test_live_clan_games_uses_the_raised_cap():
     rows = [
-        {"player_tag": "#A", "name": "A", "points": 5000},
+        {"player_tag": "#A", "name": "A", "points": 12000},
         {"player_tag": "#B", "name": "B", "points": 4500},
     ]
-    e = L.clan_games_embed("Clan", rows, datetime.now(UTC) + timedelta(days=1), cap=5000)
-    assert "**9,500** clan points" in e.description and "cap **5,000** per player" in e.description
-    assert "A ✅" in e.description and "B ✅" not in e.description
-    # Without a cap given it's the usual 4,000, whatever someone's stored total says.
-    usual = L.clan_games_embed("Clan", rows, datetime.now(UTC))
-    assert "cap" not in usual.description and "**8,000** clan points" in usual.description
-    assert "A ✅" in usual.description and "B ✅" in usual.description
-    assert L.games_cap(10000) == 10000 and L.games_cap() == 4000 and L.games_total(rows, 4000) == 8000
+    e = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"), cap=12000)
+    assert "**16,500** clan points" in e.description and "cap **12,000** per player" in e.description
+    # Without a cap given it's the usual 10,000, whatever someone's stored total says.
+    usual = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"))
+    assert "cap" not in usual.description and "**14,500** clan points" in usual.description
+    assert L.games_cap(12000) == 12000 and L.games_cap() == 10000 and L.games_total(rows, 4000) == 8000
+
+
+def test_the_check_mark_is_for_the_personal_goal_whatever_the_cap():
+    rows = [
+        {"player_tag": "#A", "name": "A", "points": 4000},
+        {"player_tag": "#B", "name": "B", "points": 3900},
+    ]
+    for cap in (None, 12000):
+        e = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"), cap=cap)
+        assert "A ✅" in e.description and "B ✅" not in e.description
 
 
 # ------------------------------------------------------------------ S11, S13, S5 /bases

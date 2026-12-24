@@ -17,23 +17,31 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, refresh_button
 from clashhero.cogs._info_embeds import fit, sym, with_icon
-from clashhero.cogs._live_embeds import games_cap
+from clashhero.cogs._live_embeds import games_cap, games_dates_lines
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
-from clashhero.cogs._war_embeds import TYPE_NAMES, WAR_TYPE_CHOICES, cwl_season_label, fit_body, rank_table
+from clashhero.cogs._war_embeds import (
+    CLAN_NAME_WIDTH,
+    TYPE_NAMES,
+    WAR_TYPE_CHOICES,
+    cwl_season_label,
+    fit_body,
+    name_room,
+    rank_table,
+)
 from clashhero.cogs._war_views import answer_click
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals
 from clashhero.repos import stats
 from clashhero.repos import war as war_repo
-from clashhero.repos.capital import GAMES_TIERS
+from clashhero.repos.capital import GAMES_GOAL, GAMES_TIERS
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, clan_link, clip, make_embed, ts
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import (
     Window,
-    clan_games,
     cwl_season_id,
     cwl_season_key,
     game_season,
+    latest_clan_games,
     previous_game_season,
     season_label,
 )
@@ -67,9 +75,11 @@ def section(title: str) -> str:
 
 
 def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
-    """A per-clan table, the clan's name in the LAST column (nothing can be lined up after a name
-    in Discord's code font)."""
-    return rank_table(rows, [*headers, "CLAN"], limit=TABLE_LIMIT, name_width=NAME_WIDTH)
+    """A per-clan table, the clan's whole name in the LAST column (nothing can be lined up after a
+    name in Discord's code font); lines fit a phone if that allows."""
+    headers = [*headers, "CLAN"]
+    room = name_room(rows, headers, NAME_WIDTH, CLAN_NAME_WIDTH)
+    return rank_table(rows, headers, limit=TABLE_LIMIT, name_width=room)
 
 
 def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
@@ -199,12 +209,13 @@ def cwl_status_body(clans: Sequence[tuple[str, str, bool | None, str]]) -> str:
     return "\n\n".join([head, *blocks])
 
 
-def best_field(title: str, rows: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
-    """/summary best, one category: its icon and name, then the top players with their values
-    right-aligned in chips so the column lines up."""
+def best_field(title: str, rows: Sequence[Mapping[str, Any]], when: str = "") -> tuple[str, str]:
+    """/summary best, one category: its icon and name (and ``when`` its numbers are from, if not the
+    season), then the top players with their values right-aligned in chips so the column lines up."""
     value = "\n".join(f"`{r['value']:>7,}` {escape_markdown(clip(r['name'] or MISSING, 18))}" for r in rows)
     value = value or MISSING
-    return with_icon(sym(BEST_ICONS.get(title, "")), title), fit(value, 1024, "\n")
+    heading = f"{title} ({when})" if when else title
+    return with_icon(sym(BEST_ICONS.get(title, "")), heading), fit(value, 1024, "\n")
 
 
 def missed_by_clan(rows: Sequence) -> dict[str, dict[str, int]]:
@@ -617,7 +628,7 @@ class Summary(BaseCog):
     async def _page_clan_games(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
     ) -> discord.Embed:
-        games = clan_games(datetime.now(UTC))
+        games = latest_clan_games()
         players = await stats.clan_games_players(self.db, tags, games.id)
         cap = games_cap()
         per_clan = games_by_clan(players, cap)
@@ -627,19 +638,19 @@ class Summary(BaseCog):
                     f"{d['points']:,}",
                     f"{d['tier']}/{len(GAMES_TIERS)}",
                     d["players"],
-                    d["maxed"],
+                    d["goal"],
                     names.get(t, t),
                 )
                 for t, d in per_clan
             ],
-            ["POINTS", "TIER", "PLAYERS", "MAXED"],
+            ["POINTS", "TIER", "PLR", "4K+"],
         )
         body += section("Top scorers") + player_table(
             [(i + 1, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:15])], ["#", "PTS"]
         )
-        body += (
-            f"\n{ICONS['time']} {ts(games.start, 'D')} → {ts(games.end, 'D')} · cap **{cap:,}** per player"
-        )
+        dates = games_dates_lines(games)
+        dates[0] += f"{SEP}up to **{cap:,}** count per player"
+        body += "\n" + "\n".join(dates)
         title = with_icon(sym("ui_clan_games"), f"Clan Games · {cwl_season_label(games.id)}")
         return await self._embed(guild_id, title, body)
 
@@ -658,7 +669,7 @@ class Summary(BaseCog):
                 )
                 for r in rows
             ],
-            ["LOOT", "ATK", "PLAYERS", "DIST"],
+            ["LOOT", "ATK", "PLR", "DIST"],
         )
         return await self._embed(
             guild_id, with_icon(sym("res_capital_gold"), "Capital raids (latest weekend)"), body
@@ -694,25 +705,28 @@ class Summary(BaseCog):
             ("Attack wins", await stats.top_season_players(self.db, tags, w.id, "attack_wins", 5)),
             ("Activity", await stats.top_season_players(self.db, tags, w.id, "activity", 5)),
         ]
-        games = clan_games(datetime.now(UTC))
-        cg = await stats.clan_games_players(self.db, tags, games.id, 5)
-        sections.append(("Clan Games", [{"name": r["name"], "value": r["points"]} for r in cg]))
         for title, rows in sections:
             name, value = best_field(title, rows)
             e.add_field(name=name, value=value)
+        # Clan Games go by calendar months, so a season can end between two: name the month.
+        games = latest_clan_games(w.end if season == "previous" else None)
+        cg = await stats.clan_games_players(self.db, tags, games.id, 5)
+        scores = [{"name": r["name"], "value": r["points"]} for r in cg]
+        name, value = best_field("Clan Games", scores, f"{games.start:%b}")
+        e.add_field(name=name, value=value)
         e.set_footer(text=season_footer(w))
         return e
 
 
 def games_by_clan(rows: Sequence[Mapping[str, Any]], cap: int) -> list[tuple[str, dict[str, int]]]:
-    """[(clan tag, {points, tier, players, maxed})] from Clan Games player rows, most points
-    first: each player counts up to ``cap``."""
+    """[(clan tag, {points, tier, players, goal})] from Clan Games player rows, most points
+    first: each player counts up to ``cap``; ``goal`` is how many reached the personal goal."""
     out: dict[str, dict[str, int]] = {}
     for r in rows:
-        d = out.setdefault(r["clan_tag"], {"points": 0, "players": 0, "maxed": 0})
+        d = out.setdefault(r["clan_tag"], {"points": 0, "players": 0, "goal": 0})
         d["points"] += min(r["points"], cap)
         d["players"] += 1
-        d["maxed"] += r["points"] >= cap
+        d["goal"] += r["points"] >= GAMES_GOAL
     for d in out.values():
         d["tier"] = sum(1 for t in GAMES_TIERS if d["points"] >= t)
     return sorted(out.items(), key=lambda kv: -kv[1]["points"])

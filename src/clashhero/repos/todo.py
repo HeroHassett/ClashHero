@@ -11,11 +11,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from clashhero.db.database import Database, Row
+from clashhero.repos.capital import GAMES_GOAL
 from clashhero.repos.war import attacks_per
 from clashhero.utils.ranked import daily_attack_cap, is_tracked_ranked, weekly_attack_cap
 from clashhero.utils.seasons import clan_games, legend_day_bounds, legend_day_id, ranked_week
 
-GAMES_CAP = 4000
 RAID_BASE_ATTACKS = 5
 KIND_ORDER = ("war", "cwl", "ranked", "raid", "games")
 
@@ -214,9 +214,9 @@ async def raid_items(
 
 
 async def games_items(
-    db: Database, players: Mapping[str, Mapping[str, Any]], now: datetime, cap: int = GAMES_CAP
+    db: Database, players: Mapping[str, Mapping[str, Any]], now: datetime
 ) -> dict[str, list[TodoItem]]:
-    """Clan Games points below the cap while the games are running (players in a clan only)."""
+    """Clan Games points below the personal goal while the games are running (players in a clan only)."""
     window = clan_games(now)
     tags = [t for t, p in players.items() if p["clan_tag"]]
     if not window.contains(now) or not tags:
@@ -231,7 +231,7 @@ async def games_items(
     }
     out: dict[str, list[TodoItem]] = {}
     for tag in tags:
-        item = TodoItem("games", "", points.get(tag, 0), cap, window.end)
+        item = TodoItem("games", "", points.get(tag, 0), GAMES_GOAL, window.end)
         if item.pending:
             out[tag] = [item]
     return out

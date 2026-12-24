@@ -50,15 +50,14 @@ def test_games_tiers_and_cap():
     assert cr.games_tier(0) == (0, 3000)
     assert cr.games_tier(7500) == (2, 12000)
     assert cr.games_tier(60000) == (6, None)
-    s = cr.summarize_games(
-        [
-            {"player_tag": "#A", "name": "A", "points": 5000},
-            {"player_tag": "#B", "name": "B", "points": 1000},
-        ],
-        cap=4000,
-    )
-    assert s.total == 5000 and s.tier == 1 and s.next_tier_at == 7500
-    assert s.rows[0]["maxed"] and not s.rows[1]["maxed"]
+    rows = [
+        {"player_tag": "#A", "name": "A", "points": 10450},
+        {"player_tag": "#B", "name": "B", "points": 1000},
+    ]
+    s = cr.summarize_games(rows)
+    assert s.total == 11000 and s.tier == 2 and s.next_tier_at == 12000  # 10,450 counts as 10,000
+    assert s.rows[0]["goal"] and not s.rows[1]["goal"]
+    assert cr.summarize_games(rows, cap=5000).total == 6000
 
 
 async def test_clan_games_rows(db):
@@ -202,15 +201,14 @@ def test_games_embed_text():
 
     s = cr.summarize_games(
         [
-            {"player_tag": "#A", "name": "A", "points": 5000},
+            {"player_tag": "#A", "name": "A", "points": 4000},
             {"player_tag": "#B", "name": "B", "points": 1000},
-        ],
-        cap=4000,
+        ]
     )
     text = games_embed_text(s, "Ends soon")
     head, board = text.split("\n\n")
     assert head == "**5,000** clan points · tier **1**/6\n▰▰▰▰▰▱▱▱▱▱▱▱ **2,500** to tier 2\nEnds soon"
-    assert "  5,000  A ✅" in board and "B ✅" not in board  # the mark goes after the name, last
+    assert "  4,000  A ✅" in board and "B ✅" not in board  # the mark goes after the name, last
     assert month_label("2026-11") == "November 2026" and month_label("soon") == "soon"
 
 
@@ -224,26 +222,38 @@ async def test_clangames_command(db):
         "VALUES ('2026-10', '#A', '#C', 4000, 'x')"
     )
     inter, bot = interaction(db, guild_id=1)
-    await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", 4000, True)
+    await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", None, True)
     e = inter.response.sent[0]["embed"]
     assert e.title == "Clan Games October 2026" and e.author.name == "Main"
     assert e.description.startswith("**4,000** clan points · tier **1**/6\n")
-    assert (e.fields[0].name, e.fields[0].value) == ("▼ No points yet (2)", "Bob, Dan")
+    assert (e.fields[0].name, e.fields[0].value) == (
+        "▼ No points recorded (2 of today's members)",
+        "Bob, Dan",
+    )
 
 
-async def test_clangames_cap_is_4000_unless_given(db):
+async def test_clangames_counts_each_player_up_to_10000_unless_a_cap_is_given(db):
     from clashhero.cogs.clangames import ClanGames
 
     await seed_raid(db)
     await add_clan(db)
     await db.execute(
         "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
-        "VALUES ('2026-10', '#A', '#C', 4300, 'x'), ('2026-10', '#B', '#C', 1000, 'x')"
+        "VALUES ('2026-10', '#A', '#C', 10450, 'x'), ('2026-10', '#B', '#C', 1000, 'x')"
     )
     inter, bot = interaction(db, guild_id=1)
     await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", None, False)
     usual = inter.response.sent[0]["embed"].description
-    assert usual.startswith("**5,000** clan points") and "cap **" not in usual  # 4,300 counts as 4,000
-    await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", 5000, False)
+    assert usual.startswith("**11,000** clan points") and "cap **" not in usual  # 10,450 counts as 10,000
+    await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", 12000, False)
     raised = inter.response.sent[1]["embed"].description
-    assert raised.startswith("**5,300** clan points") and "cap **5,000** per player" in raised
+    assert raised.startswith("**11,450** clan points") and "cap **12,000** per player" in raised
+
+
+def test_a_raised_cap_can_be_given():
+    from clashhero.cogs.clangames import ClanGames
+    from clashhero.cogs.live import Live
+
+    for command in (ClanGames.clangames, Live.live_games):
+        cap = next(p for p in command.parameters if p.name == "cap")
+        assert "(default 10000)" in cap.description and cap.max_value > cr.GAMES_PLAYER_CAP

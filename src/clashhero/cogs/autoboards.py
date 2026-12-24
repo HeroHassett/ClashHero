@@ -16,9 +16,16 @@ from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, send_embeds
-from clashhero.cogs._live_embeds import games_cap
-from clashhero.cogs._log_embeds import arrow, clan_author, star_icon
-from clashhero.cogs._war_embeds import DEFAULT_TYPE_LABEL, TYPE_NAMES, fit_body, rank_table
+from clashhero.cogs._live_embeds import games_cap, games_dates_lines
+from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
+from clashhero.cogs._war_embeds import (
+    CLAN_NAME_WIDTH,
+    DEFAULT_TYPE_LABEL,
+    TYPE_NAMES,
+    fit_body,
+    name_room,
+    rank_table,
+)
 from clashhero.cogs.bases import check_can_post
 from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
@@ -26,7 +33,7 @@ from clashhero.repos import capital, legends, stats, war
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import MISSING, clip, guild_color, make_embed, signed, ts
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
-from clashhero.utils.seasons import Window, clan_games, game_season, legend_day_id
+from clashhero.utils.seasons import Window, game_season, latest_clan_games, legend_day_id
 from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
@@ -70,8 +77,10 @@ def _day_label(day: str) -> str:
 
 
 def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
-    """A per-clan table: the values, then the clan's name last."""
-    return rank_table(rows, [*headers, "CLAN"], limit=CLAN_TABLE_LIMIT, name_width=NAME_WIDTH)
+    """A per-clan table: the values, then the clan's whole name last; lines fit a phone if that allows."""
+    headers = [*headers, "CLAN"]
+    room = name_room(rows, headers, NAME_WIDTH, CLAN_NAME_WIDTH)
+    return rank_table(rows, headers, limit=CLAN_TABLE_LIMIT, name_width=room)
 
 
 def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
@@ -212,21 +221,21 @@ async def _war_results(db: Database, tags: Sequence[str], names: dict[str, str],
 
 
 async def _clan_games(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
-    games = clan_games(ref)
-    body = f"{ICONS['games']} Clan Games {ts(games.start, 'D')} → {ts(games.end, 'D')}\n"
+    games = latest_clan_games(ref)
+    body = "\n".join(games_dates_lines(games, ref)) + "\n"
     by_clan = {t: await capital.clan_games_rows(db, t, games.id) for t in tags}
     cap = games_cap()
     per_clan = []
     for t, rows in by_clan.items():
         if rows:
             s = capital.summarize_games(rows, cap)
-            maxed = sum(1 for r in s.rows if r["maxed"])
-            per_clan.append((s.total, s.tier, len(rows), maxed, names.get(t, t)))
+            goal = sum(1 for r in s.rows if r["goal"])
+            per_clan.append((s.total, s.tier, len(rows), goal, names.get(t, t)))
     per_clan.sort(key=lambda x: -x[0])
     tiers = len(capital.GAMES_TIERS)
     body += clan_table(
-        [(f"{total:,}", f"{tier}/{tiers}", players, maxed, n) for total, tier, players, maxed, n in per_clan],
-        ["POINTS", "TIER", "PLAYERS", "MAXED"],
+        [(f"{total:,}", f"{tier}/{tiers}", players, goal, n) for total, tier, players, goal, n in per_clan],
+        ["POINTS", "TIER", "PLR", "4K+"],
     )
     top = await stats.clan_games_players(db, tags, games.id, TOP)
     return (
@@ -353,10 +362,13 @@ class Autoboards(BaseCog):
         clan_rows = {r["clan_tag"]: r for r in await self.db.get_guild_clan_rows(row["guild_id"])}
         names = {t: r["name"] or t for t, r in clan_rows.items()}
         body = await render_body(self.db, row["board_type"], tags, names, ref)
+        title = repo.BOARD_TYPES.get(row["board_type"], row["board_type"])
+        if row["board_type"] == "clan_games":
+            title += f" {month_label(latest_clan_games(ref).id)}"
         e = await make_embed(
             self.bot,
             row["guild_id"],
-            title=repo.BOARD_TYPES.get(row["board_type"], row["board_type"]),
+            title=title,
             description=body,
             timestamp=now,
         )
@@ -479,6 +491,7 @@ class Autoboards(BaseCog):
             minute,
             weekday.value if weekday is not None and kind == "weekly" else None,
             (interval or repo.DEFAULT_LIVE_MINUTES) if kind == "live" else None,
+            clan_games=board.value == "clan_games",
         )
         if await repo.count_boards(self.db, gid) >= repo.MAX_BOARDS_PER_GUILD:
             raise ResolveError(

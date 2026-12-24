@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 from clashhero.db import Database
+from clashhero.repos.autoboards import from_iso
 
-# Default per-player Clan Games cap; some months raise it (e.g. 5000) — pass ``cap`` to override.
-GAMES_PLAYER_CAP = 4000
+# How many points of one player count for the clan (10,000 since December 2025). Pass ``cap`` for
+# Clan Games that raise it.
+GAMES_PLAYER_CAP = 10_000
+# The personal goal: it unlocks the extra reward, and reminders and check marks go by it.
+GAMES_GOAL = 4_000
 # Cumulative clan points needed for each reward tier.
 GAMES_TIERS = (3000, 7500, 12000, 18000, 30000, 50000)
 
@@ -77,7 +82,7 @@ async def capital_contributions(db: Database, clan_tag: str, season_id: str) -> 
 
 @dataclass
 class GamesSummary:
-    rows: list[dict]  # player_tag, name, points, counted, maxed
+    rows: list[dict]  # player_tag, name, points, counted, goal (reached the personal goal)
     total: int  # clan points (each player's contribution capped)
     tier: int  # reward tiers unlocked (0-6)
     next_tier_at: int | None  # points needed for the next tier, None when maxed
@@ -93,7 +98,7 @@ def summarize_games(rows: Sequence[dict], cap: int = GAMES_PLAYER_CAP) -> GamesS
     out = []
     for r in rows:
         counted = min(r["points"], cap)
-        out.append({**r, "counted": counted, "maxed": r["points"] >= cap})
+        out.append({**r, "counted": counted, "goal": r["points"] >= GAMES_GOAL})
     out.sort(key=lambda r: (-r["points"], r["name"]))
     total = sum(r["counted"] for r in out)
     tier, nxt = games_tier(total)
@@ -108,6 +113,32 @@ async def clan_games_rows(db: Database, clan_tag: str, games_id: str) -> list[di
         (games_id, clan_tag),
     )
     return [dict(r) for r in rows]
+
+
+async def clan_games_months(db: Database, clan_tags: Sequence[str]) -> list[str]:
+    """The months ("2026-12") with recorded Clan Games points for any of the clans, newest first."""
+    marks = ",".join("?" * len(clan_tags))
+    rows = await db.fetchall(
+        f"SELECT DISTINCT games_id FROM clan_games_points WHERE clan_tag IN ({marks}) ORDER BY games_id DESC",
+        tuple(clan_tags),
+    )
+    return [r["games_id"] for r in rows]
+
+
+async def games_counted_since(db: Database, clan_tag: str, games_id: str) -> datetime | None:
+    """Since when the clan's points in a month's Clan Games are counted: since a server added the clan
+    (None: no server has it). Removing a clan and adding it again gives it a later date, but its
+    earlier points stay, so a join or leave the bot saw before that in the same month goes first."""
+    added = from_iso(
+        await db.fetchval("SELECT MIN(added_at) FROM guild_clans WHERE clan_tag = ?", (clan_tag,))
+    )
+    seen = from_iso(
+        await db.fetchval(
+            "SELECT MIN(occurred_at) FROM clan_membership_events WHERE clan_tag = ? AND occurred_at >= ?",
+            (clan_tag, games_id),
+        )
+    )
+    return min(added, seen) if added and seen else added
 
 
 async def clan_games_missing(db: Database, clan_tag: str, games_id: str) -> list[dict]:

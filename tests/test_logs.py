@@ -538,7 +538,7 @@ def test_clan_posts(monkeypatch):
     )
     assert games.title == "<:cg:5> Clan Games progress" and games.author.name == "Aurora"
     assert games.description.split("\n") == [
-        f"<:th16:6> **+300** [Al]({player_link('#A')}) · 4,000/4,000 <:up:1>",  # maxed
+        f"<:th16:6> **+300** [Al]({player_link('#A')}) · 4,000 <:up:1>",  # goal reached
         f"**+50** [Bo]({player_link('#B')}) · 900/4,000",
     ]
 

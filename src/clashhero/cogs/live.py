@@ -16,11 +16,12 @@ from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._war_embeds import with_notice
 from clashhero.cogs.bases import check_can_post
 from clashhero.constants import LIVE_KINDS
+from clashhero.repos.capital import games_counted_since
 from clashhero.services.outbox import update_live_message
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import guild_color, maintenance_notice
+from clashhero.utils.fmt import guild_color, maintenance_notice, ts
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
-from clashhero.utils.seasons import clan_games
+from clashhero.utils.seasons import clan_games, latest_clan_games
 from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
@@ -116,16 +117,16 @@ class Live(BaseCog):
             names = {m["player_tag"]: m["name"] for m in members}
             return L.war_embed(war, name, members, attacks, names, **badge)
         if kind == "clan_games":
-            window = clan_games()
+            games = latest_clan_games()
             rows = await self.db.fetchall(
                 "SELECT g.player_tag, g.points, p.name FROM clan_games_points g "
                 "LEFT JOIN players p ON p.player_tag = g.player_tag "
                 "WHERE g.games_id = ? AND g.clan_tag = ?",
-                (window.id, clan_tag),
+                (games.id, clan_tag),
             )
-            return L.clan_games_embed(
-                name, rows, window.end, window_start=window.start, cap=board_cap(options, window.id), **badge
-            )
+            since = await games_counted_since(self.db, clan_tag, games.id)
+            cap = board_cap(options, games.id)
+            return L.clan_games_embed(name, rows, games, cap=cap, since=since, **badge)
         if kind == "last_seen":
             rows = await self.db.fetchall(
                 "SELECT p.name, p.last_seen, "
@@ -215,6 +216,7 @@ class Live(BaseCog):
         clan: str | None,
         channel: discord.TextChannel | None,
         options: dict | None = None,
+        note: str = "",
     ) -> None:
         tag = await resolve_clan(interaction, clan)
         target = channel or interaction.channel
@@ -231,9 +233,8 @@ class Live(BaseCog):
         await self.refresh_row(await self._row(interaction.guild_id, kind, tag))
         label = clan_label(await self._clan_name(tag), tag)
         verb = "updated" if keep else "posted"
-        await interaction.followup.send(
-            embed=ok_embed(f"Live **{LIVE_KINDS[kind]}** for {label} {verb} in {target.mention}.")
-        )
+        text = f"Live **{LIVE_KINDS[kind]}** for {label} {verb} in {target.mention}."
+        await interaction.followup.send(embed=ok_embed(f"{text} {note}" if note else text))
 
     @live.command(name="war", description="Live embed of the clan's current war")
     @app_commands.autocomplete(clan=clan_autocomplete)
@@ -258,7 +259,7 @@ class Live(BaseCog):
         await self._create(interaction, "cwl_embed", clan, channel)
 
     @live.command(name="clan-games", description="Live Clan Games leaderboard")
-    @app_commands.describe(cap="Per-player points cap when this Clan Games raises it (default 4000)")
+    @app_commands.describe(cap="Per-player points cap when this Clan Games raises it (default 10000)")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
     async def live_games(
@@ -266,10 +267,13 @@ class Live(BaseCog):
         interaction: discord.Interaction,
         clan: str | None = None,
         channel: discord.TextChannel | None = None,
-        cap: app_commands.Range[int, 1000, 10000] | None = None,
+        cap: app_commands.Range[int, 1000, L.MAX_GAMES_CAP] | None = None,
     ) -> None:
         # Always stored, no cap included, so running it again without one clears an earlier cap.
-        await self._create(interaction, "clan_games", clan, channel, board_options(cap))
+        options, note = board_options(cap), ""
+        if cap and board_cap(options, latest_clan_games().id) is None:  # the last result is still up
+            note = f"The cap is for the next Clan Games, which start {ts(clan_games().start, 'D')}."
+        await self._create(interaction, "clan_games", clan, channel, options, note)
 
     @live.command(name="last-seen", description="Live last-seen / activity board")
     @app_commands.autocomplete(clan=clan_autocomplete)
