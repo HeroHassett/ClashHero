@@ -21,7 +21,6 @@ from clashhero.cogs._war_embeds import (
     TOP_PLAYERS,
     WAR_TYPE_CHOICES,
     AccountWar,
-    _when,
     accounts_remaining_embed,
     attack_rank_table,
     attack_totals,
@@ -132,13 +131,6 @@ class War(BaseCog):
                 raise  # nothing current to show: a war that ended long ago isn't "the current war"
             return await war_repo.stored_war_object(self.db, row), True
 
-    async def _outside(self, w: Any, clan_tag: str) -> set[str]:
-        """Who of our lineup had left the clan when the war ended, or is outside it while it's on."""
-        ours, _ = war_sides(w, clan_tag)
-        ended = _when(w.end_time) if state_value(w) == "warEnded" else None
-        tags = [m.tag for m in ours.members]
-        return await war_repo.outside_clan(self.db, clan_tag, tags, ended.isoformat() if ended else None)
-
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(*WAR_ITEMS)
 
@@ -169,7 +161,8 @@ class War(BaseCog):
         if page == "overview":
             e = war_overview_embed(w, clan_tag, color)
         elif page == "attacks":
-            e = attacks_embed(w, clan_tag, color, outside=await self._outside(w, clan_tag))
+            outside = await war_views.lineup_outside(self.db, w, clan_tag)
+            e = attacks_embed(w, clan_tag, color, outside=outside)
         else:
             tags = [m.tag for side in (w.clan, w.opponent) for m in side.members]
             heroes = {} if stored else await war_views.HEROES.get(self.coc, tags)  # no API to ask
@@ -223,7 +216,8 @@ class War(BaseCog):
         links = await self.db.links_for_tags([m["tag"] for m, _ in left]) if mention else {}
         title = "Missed attacks" if state == "warEnded" else "Remaining attacks"
         e = await make_embed(self.bot, guild_id, title=title)
-        remaining_embed(e, w, clan_tag, left, links, label=label, outside=await self._outside(w, clan_tag))
+        outside = await war_views.lineup_outside(self.db, w, clan_tag)
+        remaining_embed(e, w, clan_tag, left, links, label=label, outside=outside)
         if stored and maintenance_notice(self.bot) is None:  # make_embed shows an outage itself
             with_notice(e, STORED_NOTICE)
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it

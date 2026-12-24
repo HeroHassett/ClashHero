@@ -33,7 +33,9 @@ import coc
 import discord
 
 from clashhero.cogs._base import owns_message, refresh_button, send_error
-from clashhero.cogs._war_embeds import LIVE_WORDS, RESULT_WORDS, state_value, war_sides
+from clashhero.cogs._war_embeds import LIVE_WORDS, RESULT_WORDS, _when, state_value, war_sides
+from clashhero.db import Database
+from clashhero.repos import war as war_repo
 from clashhero.repos.war import war_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_hero_total
@@ -193,6 +195,17 @@ class HeroTotals:
 
 
 HEROES = HeroTotals()
+
+
+# ------------------------------------------------------------------ who is outside the clan
+
+
+async def lineup_outside(db: Database, war: Any, clan_tag: str) -> set[str]:
+    """Who of our lineup had left the clan when the war ended, or is outside it while it's on."""
+    ours, _ = war_sides(war, clan_tag)
+    ended = _when(war.end_time) if state_value(war) == "warEnded" else None
+    tags = [m.tag for m in ours.members]
+    return await war_repo.outside_clan(db, clan_tag, tags, ended.isoformat() if ended else None)
 
 
 # ------------------------------------------------------------------ answering a click

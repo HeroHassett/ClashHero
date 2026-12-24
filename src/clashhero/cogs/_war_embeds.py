@@ -724,15 +724,22 @@ def attacks_embed(
 
 
 def still_to_attack_line(
-    round_no: int, end_time: str | None, left: Sequence[tuple[Mapping[str, Any], int]]
+    round_no: int,
+    end_time: str | None,
+    left: Sequence[tuple[Mapping[str, Any], int]],
+    outside: Collection[str] = (),
 ) -> str:
-    """``⏱️ **Round 3** ends in 2 hours · still to attack: **6.** Sam`` (the first ten, then how
-    many more), or ``· everyone has attacked``."""
+    """``⏱️ **Round 3** ends in 2 hours · still to attack: **6.** Sam`` (the first ten, those
+    ``outside`` the clan marked, then how many more), or ``· everyone has attacked``."""
     ends = f" ends {ts(end_time)}" if end_time else ""
     head = _join(ICONS["time"], f"**Round {round_no}**{ends}" if round_no else f"This round{ends}")
     if not left:
         return f"{head} · everyone has attacked"
-    names = ", ".join(f"**{m['map_position']}.** {escape(m['name'])}" for m, _ in left[:10])
+    names = ", ".join(
+        f"**{m['map_position']}.** {escape(m['name'])}"
+        + (outside_note(ended=False, brackets=True) if m.get("tag") in outside else "")
+        for m, _ in left[:10]
+    )
     more = f" and {len(left) - 10} more" if len(left) > 10 else ""
     return f"{head} · still to attack: {names}{more}"
 

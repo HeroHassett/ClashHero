@@ -268,8 +268,11 @@ def test_the_still_to_attack_line_leaves_the_table_room():
     rows = [
         CWLMemberStats(f"#P{i}", f"A very long member name {i}", 17, rounds=7, attacks=7) for i in range(90)
     ]
-    left = [({"map_position": i, "name": "A *very* long_member_name__"}, 1) for i in range(1, 16)]
-    description, _ = cwl_stat_page(rows, "attacks", note=still_to_attack_line(3, END.isoformat(), left))
+    left = [
+        ({"tag": f"#P{i}", "map_position": i, "name": "A *very* long_member_name__"}, 1) for i in range(1, 16)
+    ]
+    note = still_to_attack_line(3, END.isoformat(), left, outside={r.tag for r in rows})
+    description, _ = cwl_stat_page(rows, "attacks", note=note)
     assert len(description) <= 4096 and description.endswith("more")
 
 
@@ -293,6 +296,20 @@ async def test_cwl_attacks_says_who_is_still_to_attack_this_round(db):
     assert view.children[1].item.label == "Round 3 attacks"
     stars, _ = await cog.render_season_page(1, A, "stars", "2026-11")
     assert "still to attack" not in stars.description  # the attacks page only
+
+
+async def test_cwl_attacks_says_who_of_them_is_outside_the_clan(db):
+    await add_cwl_season(db)
+    await add_battle_day(db, attacked=())
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, ?, 'x')",
+        [("#2PQ", "Pat", None), ("#2PR", "Sam", A)],
+    )
+    cog = CWL(fake_interaction(db).client)
+    e, _ = await cog.render_season_page(1, A, "attacks", "2026-11")
+    assert e.description.split("\n")[1].endswith(
+        " · still to attack: **1.** Pat (outside the clan), **2.** Sam"
+    )
 
 
 async def test_cwl_attacks_when_everyone_has_attacked_this_round(db):
