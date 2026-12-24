@@ -73,6 +73,18 @@ def test_limits_include_the_levels_of_2026(client, town_hall, unit, now, before)
     assert limits(client, town_hall, unit) == (now, before, False)
 
 
+def test_squads_can_only_be_upgraded_at_town_hall_19(client):
+    """The API says their max is 3 for everybody."""
+    for town_hall in (8, 18):
+        squad = read(client, "#2PP", town_hall, api_max=3, Barch_Squad=1)["Barch Squad"]
+        assert (squad.max_for_th, squad.remaining, squad.approximate) == (1, 0, False)
+    squad = read(client, "#2PP", 19, api_max=3, Barch_Squad=1)["Barch Squad"]
+    assert (squad.max_for_th, squad.max_for_prev_th, squad.approximate) == (3, 1, False)
+    # The same once coc.py's data ends at Town Hall 19: today the newest one's max is the API's.
+    squad = units.unit_level("Barch Squad", "squads", 1, 3, None, 19, 19)
+    assert (squad.max_for_th, squad.max_for_prev_th, squad.approximate) == (3, 1, False)
+
+
 def test_a_unit_that_was_locked_before_isnt_called_unknown(client):
     from clashhero.cogs._info_embeds import rush_report
 

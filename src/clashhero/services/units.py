@@ -11,7 +11,7 @@ from typing import Any
 
 from coc import PETS_ORDER, SEASONAL_SPELL_ORDER, SEASONAL_TROOP_ORDER, SIEGE_MACHINE_ORDER, SUPER_TROOP_ORDER
 
-from clashhero.services.army import kind_names
+from clashhero.services.army import SQUADS, kind_names
 
 log = logging.getLogger(__name__)
 
@@ -175,6 +175,8 @@ NEWER_UNITS: dict[str, dict[int, int]] = {
     "Heroic Spell": {17: 2, 18: 3},
     "Sky Wagon": {17: 2, 18: 4},
     "Greedy Raven": {18: 10},
+    # A squad comes with each Town Hall from 8 on, and only Town Hall 19 can upgrade them.
+    **{squad: {8 + i: 1, 19: 3} for i, (squad, _) in enumerate(SQUADS)},
 }
 _NEWER = NEWER_LEVELS | NEWER_UNITS
 # What players show about the limits above, until the bot restarts (see _learn_limit).
