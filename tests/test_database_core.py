@@ -173,6 +173,21 @@ async def test_live_messages(db):
     assert rows[0]["message_id"] == 777
 
 
+async def test_a_failed_start_closes_the_connection(monkeypatch):
+    """Left open, its thread keeps the program (or the test run) from ending."""
+    from clashhero.db import Database
+
+    monkeypatch.setattr(Database, "_schema_scripts", staticmethod(lambda: ["CREATE TABLE broken ("]))
+    db = Database(":memory:")
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            await db.connect()
+        with pytest.raises(RuntimeError, match="not connected"):
+            await db.fetchval("SELECT 1")
+    finally:
+        await db.close()
+
+
 async def test_columns_added_to_existing_database(tmp_path):
     import aiosqlite
 
