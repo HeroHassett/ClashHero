@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -160,6 +161,33 @@ async def test_retention(db):
     report = await privacy.purge_old_data(db, NOW)
     assert report.rows["activity"] == 1 and report.rows["wars"] == 1 and report.rows["players"] == 1
     assert await db.fetchval("SELECT COUNT(*) FROM players") == 1
+
+
+async def test_about_leads_to_the_website_and_the_commands(db):
+    """Also in a copy of the bot whose terms, privacy policy and support addresses aren't set."""
+    from clashhero.cogs.privacy import Privacy
+    from clashhero.config import Config
+
+    sent = []
+
+    async def send_message(**kwargs):
+        sent.append(kwargs)
+
+    config = Config("-", "-", "-", "-", Path(":memory:"), None, 60, 60, 120, 600, "INFO")
+    cog = Privacy(NS(db=db, config=config, guilds=[]))
+    await cog.about.callback(cog, NS(guild_id=1, response=NS(send_message=send_message)))
+    site = "https://herohassett.github.io/ClashHero/"
+    links = {button.label: button.url for button in sent[0]["view"].children}
+    assert links == {"Website": site, "All commands": f"{site}commands"}
+
+
+def test_the_website_address_is_where_the_docs_are_published():
+    from clashhero.constants import COMMANDS_URL, WEBSITE_URL
+
+    docs = POLICY.parent
+    site = dict(re.findall(r"^(url|baseurl): (\S+)$", (docs / "_config.yml").read_text(), re.MULTILINE))
+    assert WEBSITE_URL == f"{site['url']}{site['baseurl']}/"
+    assert (docs / f"{COMMANDS_URL.removeprefix(WEBSITE_URL)}.md").is_file()
 
 
 def test_record_lines_align_counts():
