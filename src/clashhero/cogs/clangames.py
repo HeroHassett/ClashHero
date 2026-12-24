@@ -125,6 +125,19 @@ class ClanGames(BaseCog):
                 value=fit_names(names) if names else f"{arrow('up')} Everyone has scored",
                 inline=False,
             )
+            others = await cap_repo.clan_games_elsewhere(self.db, tag, games.id)
+            for heading, known in (("Points for another clan", True), ("Points, clan not known", False)):
+                names = [
+                    f"{discord.utils.escape_markdown(m['name'] or m['player_tag'])} ({m['points']:,})"
+                    for m in others
+                    if bool(m["clan_tag"]) == known
+                ]
+                if names:
+                    e.add_field(
+                        name=icon_text(EMOJIS.get("ui_clan_games"), f"{heading} ({len(names)})"),
+                        value=fit_names(names),
+                        inline=False,
+                    )
         await interaction.response.send_message(embed=e)
 
 

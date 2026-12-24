@@ -11,6 +11,7 @@ from discord import app_commands
 
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._info_embeds import rows_from
+from clashhero.cogs._log_embeds import month_label
 from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.cwl import season_title
 from clashhero.cogs.info import SEASON_CHOICES, season_window
@@ -173,13 +174,11 @@ def _parse(raw: str) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-async def export_clangames(
-    db: Database, tags: Sequence[str], window: Window, games: Window | None = None
-) -> Export:
-    games = games or games_window("current")
+async def export_clangames(db: Database, tags: Sequence[str], window: Window) -> Export:
+    """``window``: the Clan Games, see :func:`games_window`."""
     cols = ["games_id", "clan_tag", "player_tag", "name", "points", "updated_at"]
-    rows = await stats.clan_games_players(db, tags, games.id)
-    return f"clan-games-{games.id}.csv", to_csv(cols, rows_from(rows, cols))
+    rows = await stats.clan_games_players(db, tags, window.id)
+    return f"clan-games-{window.id}.csv", to_csv(cols, rows_from(rows, cols))
 
 
 def user_namer(guild: discord.Guild | None) -> Callable[[int], str]:
@@ -235,8 +234,11 @@ EXPORTERS: dict[str, Callable[..., Awaitable[Export]]] = {
 
 
 async def period(db: Database, kind: str, tags: Sequence[str], window: Window) -> str | None:
-    """What a file covers, for the reply: the season, or for the raids the weekends in it (like a war,
-    a weekend belongs to the season it starts in: the last one ends two hours after the season)."""
+    """What a file covers, for the reply: the season, the month of the Clan Games, or for the raids the
+    weekends in the season (like a war, a weekend belongs to the season it starts in: the last one ends
+    two hours after the season)."""
+    if kind == "clangames":
+        return month_label(window.id)
     if kind == "capital" and (rows := await stats.raid_member_rows(db, tags, window.start, window.end)):
         starts = [_parse(r["start_time"]) for r in rows]
         first, last = min(starts), max(starts)
@@ -274,12 +276,13 @@ class Exports(BaseCog, name="Export"):
     ) -> None:
         tags = await resolve_clans(interaction, clans)
         await interaction.response.defer(ephemeral=True)
-        window = season_window(season)
+        if kind == "clangames":
+            window = games_window(season.value if season else None)
+        else:
+            window = season_window(season)
         fn, what = EXPORTERS[kind], DESCRIPTIONS[kind]
         if kind == "users":
             filename, data = await fn(self.db, tags, window, user_namer(interaction.guild))
-        elif kind == "clangames":
-            filename, data = await fn(self.db, tags, window, games_window(season.value if season else None))
         elif kind == "cwl":
             month = await cwl_month(self.db, tags, season.value if season else None)
             filename, data = await fn(self.db, tags, window, month)
