@@ -280,17 +280,57 @@ def test_posted_winners_are_linked_from_the_standings():
     assert "https://discord.com/channels/9/100/555" in e.description
 
 
-def test_the_rules_name_the_days_the_last_reset_the_note_and_the_cwl_check():
-    e = standings(event(note="Active players only.", cwl_check=True), facts(ALICE))
-    rules = field(e, "Rules")
-    assert "**14**" in rules and ts(SEASON.end, "f") in rules
-    assert "Active players only." in rules
-    assert "The leaders also check December's and January's CWL" in rules
-    none = field(standings(event(days_required=0), facts(ALICE)), "Rules")
-    assert "**0**" not in none and ts(SEASON.end, "f") in none and "CWL" not in none
-    checked = field(standings(event(cwl_check=True, cwl_sent=True), facts(ALICE)), "Rules")
-    assert "CWL" not in checked  # over: it can't cost anyone a prize any more
-    assert "**1** daily reset (" in field(standings(event(days_required=1), facts(ALICE)), "Rules")
+def rules(ev, now=MID):
+    fx = facts(ALICE, as_of=None if now < SEASON.start + timedelta(days=1) else MID)
+    points = field(standings(ev, fx, now), "Rules").split("\n")
+    assert all(p.startswith("- ") for p in points)
+    return [p[2:] for p in points]
+
+
+def test_the_rules_list_all_a_player_has_to_know():
+    assert rules(event(cwl_check=True), SEASON.start) == [
+        "Places go by trophies when the season ends. Only Legend League I counts.",
+        f"Be in the clan for **14** daily resets (05:00 UTC), and at the last one, {ts(SEASON.end, 'f')}.",
+        f"New to the clan? Join before {ts(resets(SEASON)[-14], 'f')}, and ask a leader to add you.",
+        "Players who don't qualify are skipped, and everyone below moves up a place.",
+        "A missed attack in December's or January's CWL, on any of your accounts, can still cost a prize.",
+        "Prizes are paid after January's CWL.",
+        "The leaders have the final say and hand out the prizes.",
+    ]
+
+
+def test_the_rules_leave_out_what_doesnt_apply():
+    assert rules(event(days_required=0, clan_prizes=()), SEASON.start) == [
+        "Prizes go by global rank when the season ends. Only Legend League I counts.",
+        f"Be in the clan at the season's last daily reset, {ts(SEASON.end, 'f')}.",
+        "Players who don't qualify are skipped.",
+        "The leaders have the final say and hand out the prizes.",
+    ]
+    checked = rules(event(cwl_check=True, cwl_sent=True))
+    assert not [p for p in checked if "CWL" in p]  # over: it can't cost anyone a prize any more
+    assert "for **1** daily reset (05:00 UTC)" in rules(event(days_required=1))[1]
+
+
+def test_newcomers_read_until_when_joining_is_worth_it():
+    last = resets(SEASON)[-14]
+    for now, there in ((last - timedelta(minutes=1), True), (last, False), (OVER, False)):
+        assert any("New to the clan?" in p for p in rules(event(), now)) is there
+
+
+def test_the_rules_of_a_season_with_one_cwl():
+    november = game_season(datetime(2026, 11, 10, tzinfo=UTC))
+    points = rules(event(season=november, cwl_check=True))
+    assert "A missed attack in December's CWL, on any of your accounts, can still cost a prize." in points
+    assert "Prizes are paid after December's CWL." in points
+
+
+def test_the_leaders_note_has_a_section_of_its_own():
+    """In one field with the rules, the longest note would come close to Discord's limit."""
+    e = standings(event(cwl_check=True, note="x" * 500), facts(ALICE, as_of=None), SEASON.start)
+    names = [f.name for f in e.fields]
+    assert names.index("Note from the leaders") == names.index("Rules") + 1
+    assert field(e, "Note from the leaders") == "x" * 500 and "x" * 9 not in field(e, "Rules")
+    assert field(standings(event(), facts(ALICE)), "Note from the leaders") is None
 
 
 def test_moving_up_is_only_said_where_places_win_prizes():
@@ -1040,6 +1080,20 @@ def test_the_preview_says_what_to_fix_and_what_it_would_cost():
     assert "Someone new to the clan can't reach 14 days any more." in text_of(e)
     early = checks(ev, fx, SEASON.start + timedelta(days=3))
     assert "To reach 14 days, someone new has to join the clan before <t:" in text_of(early)
+
+
+def test_the_preview_says_that_new_members_have_to_be_added():
+    """Leaders would expect it to happen by itself."""
+    told = "New members aren't in the event until you add them with `/pushevent add`."
+    last = resets(SEASON)[-14]
+    for days, now, there in (
+        (14, last - timedelta(minutes=1), True),
+        (14, last, False),  # nobody new can win any more
+        (0, last, True),
+        (0, OVER, False),
+    ):
+        e = checks(event(id=None, days_required=days), facts(ALICE), now)
+        assert (told in e.description) is there
 
 
 def test_the_preview_of_an_edit_knows_the_event_is_public():

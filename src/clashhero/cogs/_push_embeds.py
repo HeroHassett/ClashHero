@@ -146,16 +146,19 @@ def upside_down_lines(event: PushEvent) -> list[str]:
     ]
 
 
-def _cwls(event: PushEvent) -> str:
+def _cwls(event: PushEvent, last: str = "and") -> str:
     """``December's and January's CWL``: the ones a winner must play."""
-    return " and ".join(f"{_month(m)}'s" for m in cwl_months(event.season)) + " CWL"
+    return f" {last} ".join(f"{_month(m)}'s" for m in cwl_months(event.season)) + " CWL"
 
 
-def _cwl_line(event: PushEvent) -> list[str]:
-    """The CWLs that can still cost a prize, until the leaders have the last one's check."""
+def _cwl_lines(event: PushEvent) -> list[str]:
+    """What the CWLs can still change, until the leaders have the last one's check."""
     if not event.cwl_check or event.cwl_sent:
         return []
-    return [f"The leaders also check {_cwls(event)}: a missed attack there can still cost a prize."]
+    return [
+        f"A missed attack in {_cwls(event, 'or')}, on any of your accounts, can still cost a prize.",
+        f"Prizes are paid after {_month(cwl_months(event.season)[-1])}'s CWL.",
+    ]
 
 
 def pay_note(event: PushEvent, standings: Standings, now: datetime) -> str:
@@ -259,15 +262,21 @@ def _table(event: PushEvent, facts: Facts, lines: Sequence[Line], *, prizes: boo
     return rank_table(rows, [*heads, "NAME"], limit=limit, name_width=min(NAME_WIDTH, room), gap=1)
 
 
-def _rules(event: PushEvent) -> str:
+def _rules(event: PushEvent, now: datetime) -> str:
+    """What a player has to know, a point each, without those that don't apply."""
+    goes_by = "Places go by trophies" if event.clan_prizes else "Prizes go by global rank"
     last = ts(event.season.end, "f")
     if event.days_required:
         days = f"**{event.days_required}** daily reset{'s' * (event.days_required > 1)} (05:00 UTC)"
-        stay = f"In the clan for {days}, and at the last one, {last}."
+        stay = f"Be in the clan for {days}, and at the last one, {last}."
     else:
-        stay = f"In the clan at the season's last daily reset, {last}."
-    lines = [stay, f"Players who don't qualify are {skipped(event)}.", *_cwl_line(event)]
-    return "\n".join([*lines, event.note] if event.note else lines)
+        stay = f"Be in the clan at the season's last daily reset, {last}."
+    points = [f"{goes_by} when the season ends. Only Legend League I counts.", stay]
+    if (join := last_join(event.season, event.days_required)) and now < join:
+        points.append(f"New to the clan? Join before {ts(join, 'f')}, and ask a leader to add you.")
+    points += [f"Players who don't qualify are {skipped(event)}.", *_cwl_lines(event)]
+    points.append("The leaders have the final say and hand out the prizes.")
+    return "\n".join(f"- {p}" for p in points)
 
 
 def _out_lines(facts: Facts, standings: Standings) -> list[str]:
@@ -325,7 +334,9 @@ def standings_embed(
     ):
         if brackets:
             e.add_field(name=name, value=clip_lines(prize_lines(brackets, ranks=ranks)))
-    e.add_field(name="Rules", value=_rules(event), inline=False)
+    e.add_field(name="Rules", value=_rules(event, now), inline=False)
+    if event.note:
+        e.add_field(name="Note from the leaders", value=event.note, inline=False)
     if facts.as_of is None:
         who = _names(standings.unranked, 1000) or "Nobody yet"
         e.add_field(name=f"Players ({len(standings.unranked)})", value=who, inline=False)
@@ -396,7 +407,7 @@ def winners_embeds(
     """The public list of who won what. Every winner is on it: a long list gets shorter lines and
     more embeds, always within one message."""
     embeds: list[discord.Embed] = []
-    after = _cwl_line(event) if standings.winners else []
+    after = _cwl_lines(event) if standings.winners else []
     if event.winners_changed_at:
         after.append(f"-# Updated {ts(event.winners_changed_at, 'f')}")
     if after:
@@ -859,12 +870,14 @@ def checks_embed(
     new, over = event.id is None, now >= event.season.end
     e = discord.Embed(title=f"Check before you {'post' if new else 'save'}", color=color)
     lines = [f"Only you can see this. Nothing has {'been posted' if new else 'changed'} yet."]
-    if (last := last_join(event.season, event.days_required)) is not None and not over:
-        days = plural(event.days_required, "day")
-        if now < last:
-            lines.append(f"To reach {days}, someone new has to join the clan before {ts(last, 'f')}.")
-        else:
+    if not over:
+        last, days = last_join(event.season, event.days_required), plural(event.days_required, "day")
+        if last and now >= last:
             lines.append(f"Someone new to the clan can't reach {days} any more.")
+        else:
+            if last:
+                lines.append(f"To reach {days}, someone new has to join the clan before {ts(last, 'f')}.")
+            lines.append("New members aren't in the event until you add them with `/pushevent add`.")
     e.description = "\n".join(lines)
     if problems:
         e.add_field(name=f"Fix first ({len(problems)})", value=clip_lines(problems, 900), inline=False)
