@@ -895,7 +895,8 @@ class Rosters(BaseCog):
                 target = self.bot.get_channel(saved) or await self.bot.fetch_channel(saved)
             except (discord.NotFound, discord.Forbidden) as e:
                 raise ResolveError(f"I can't see <#{saved}> any more. Pick another channel.") from e
-        check_can_post(interaction, target, embeds=False, check_user=channel is not None)
+        picked = channel is not None or target is None  # named, or "here"
+        check_can_post(interaction, target, embeds=False, check_user=picked)
         channel_id = target.id if target else interaction.channel_id
         fields: dict = {"channel_id": channel_id}
         if hours_before_start is not None:
