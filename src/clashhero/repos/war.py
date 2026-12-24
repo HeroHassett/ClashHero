@@ -123,6 +123,12 @@ def attacks_per(war: Mapping[str, Any]) -> int:
 ATTACKS_PER_SQL = "COALESCE(NULLIF(w.attacks_per_member, 0), CASE w.war_type WHEN 'cwl' THEN 1 ELSE 2 END)"
 
 
+def end_unseen(war: Mapping[str, Any]) -> bool:
+    """Whether a stored war ended while the bot wasn't looking and no war log told how (a friendly
+    war, or a private log): its score and attacks are only those of the bot's last look."""
+    return war.get("state") == "warEnded" and war.get("result") is None
+
+
 def _triples(attacks: Iterable[Mapping[str, Any]]) -> int:
     return sum(a["stars"] == 3 for a in attacks)
 
@@ -464,7 +470,8 @@ def _stored_time(raw: str | None) -> datetime | None:
 async def stored_war_object(db: Database, war: Mapping[str, Any]) -> SimpleNamespace:
     """A stored war shaped like coc.py's ClanWar, as the war pages read it: both clans with their
     lineups, the attacks, the state and timers. For showing the war while the API is down.
-    ``all_seen``: False for an ended war with attacks of ours the bot may not have seen."""
+    ``all_seen``: False for an ended war with attacks of ours the bot may not have seen;
+    ``end_unseen``: see :func:`end_unseen` (its attack counts are None then)."""
     members = await db.fetchall(
         "SELECT * FROM war_members WHERE war_id = ? ORDER BY map_position", (war["id"],)
     )
@@ -488,7 +495,7 @@ async def stored_war_object(db: Database, war: Mapping[str, Any]) -> SimpleNames
         badge = war.get(f"{prefix}_badge_url")
         tag = war.get("opponent_tag") if opponent else war["clan_tag"]
         seen = [a for a in attacks if a.is_opponent == opponent]
-        counted = war.get(f"{prefix}_attacks", 0)  # None: the war log didn't say
+        counted = None if end_unseen(war) else war.get(f"{prefix}_attacks", 0)  # or the war log didn't say
         return SimpleNamespace(
             tag=tag,
             name=war.get(f"{prefix}_name") or tag or "?",
@@ -524,6 +531,8 @@ async def stored_war_object(db: Database, war: Mapping[str, Any]) -> SimpleNames
         end_time=_stored_time(war.get("end_time")),
         attacks=attacks,
         stored=True,
+        result=war.get("result"),
+        end_unseen=end_unseen(war),
         all_seen=war["state"] != "warEnded"
         or (war.get("result") is not None and ours.attacks_used == len(ours.attacks)),
     )
