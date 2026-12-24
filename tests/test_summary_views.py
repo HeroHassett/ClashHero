@@ -127,6 +127,61 @@ async def test_cwl_status_one_clan_failing_doesnt_sink_the_rest(db):
     assert [c.custom_id for c in view.children] == ["sm:cwl:-:*"]
 
 
+async def stored_round(db, tag, season, n, state="warEnded", result=None):
+    await db.execute(
+        "INSERT INTO wars (clan_tag, war_type, cwl_season, cwl_round, state, result, preparation_start, "
+        "end_time) VALUES (?, 'cwl', ?, ?, ?, ?, ?, ?)",
+        (tag, season, n, state, result, f"{season}-{n}", END),
+    )
+
+
+async def cwl_status(db, pine, quartz):
+    """The page's lines when these are the two clans' league groups."""
+    groups = {"#2PP": pine, "#2QQ": quartz}
+    for tag, name in (("#2PP", "Pine"), ("#2QQ", "Quartz")):
+        await db.add_guild_clan(1, tag)
+        await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
+    cog = await summary_cog(db, groups)
+    interaction, _, _ = guild_interaction(db, cog)
+    e, _ = await cog.render_page(interaction, "cwl-status", None, None)
+    return [line for line in e.description.split("\n") if line and "Unranked" not in line]
+
+
+async def test_cwl_status_each_clan_has_its_own_seasons_record(db, monkeypatch):
+    """Around the 1st one clan has spun and another still has last month's group. Both have rounds of
+    both months here, so one of them was wrong whichever month was read last."""
+    monkeypatch.setattr(S, "cwl_season_id", lambda: "2026-12")
+    for tag in ("#2PP", "#2QQ"):
+        await stored_round(db, tag, "2026-12", 1, result="win")
+        await stored_round(db, tag, "2027-01", 1, result="lose")
+    await db.execute(
+        "UPDATE wars SET state = 'preparation' WHERE clan_tag = '#2QQ' AND cwl_season = '2027-01'"
+    )
+    old, new = group("ended", 7), group("preparation", 1)
+    old.season, new.season = "2026-12", "2027-01"
+    assert (await cwl_status(db, old, new))[1:] == [
+        "✅ **Pine** · Season over · 1 won",
+        "✅ **Quartz** · Round 1 in preparation",
+    ]
+
+
+async def test_cwl_status_after_the_season_when_the_game_has_no_group(db):
+    for n in range(1, 8):
+        await stored_round(db, "#2PP", SEASON, n, result="win")
+    gone = coc_lib.NotFound(404, "notFound")
+    head, played, absent = await cwl_status(db, gone, gone)
+    assert head.endswith("**1** of 2 clans in CWL this season")
+    assert played == "✅ **Pine** · Season over · 7 won"
+    assert absent == "❌ **Quartz** · Not in CWL this season"
+
+
+def test_cwl_status_without_a_group_on_a_battle_day():
+    stored = [rnd(1), rnd(2, "inWar", None)]
+    for none in (None, group("groupNotFound", 0)):
+        assert S.cwl_status_text(none, stored) == (True, f"Round 2 battle day · ends {ts(END)} · 1 won")
+        assert S.cwl_status_text(none, [rnd(1, "preparation", None)])[0] is False
+
+
 def test_war_pages_carry_the_war_type_in_their_refresh_id():
     assert S.summary_id("war-results", "current", None, "cwl") == "sm:res:c:*:c"
     assert S.summary_id("missed-wars", "previous", ["#2PP"], "all") == "sm:mis:p:2PP:a"
