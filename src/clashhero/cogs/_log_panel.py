@@ -89,11 +89,14 @@ BUTTON_ICONS = {
     "switch_off": ("ui_arrow_down", "➖"),
     "usual": ("", "☑️"),
     "swap": ("", "📜"),
+    "put_back": ("", "↩️"),
 }
 
 ALL_CLANS, MORE_CLANS = "all", "more"  # the clan menu's options that aren't a clan's tag
 CLANS_PER_PAGE = MAX_OPTIONS - 2  # of the clan menu, when they don't all fit beside "All clans"
 LOG_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
+MOVED_SHOWN = 8  # logs that a press moved, named one by one
+LogKey = tuple[str | None, str]  # a clan's tag (None: one of the server's own logs), and the log type
 NO_CLANS = "No clans are linked to this server yet. Use `/setup clan` first, then pick their logs here."
 
 
@@ -125,6 +128,19 @@ def _share(on: int, clans: int) -> str:
     """For how many of the clans a log is on: short, as a phone breaks a longer line in two. The
     small print spells it out."""
     return chip(f"{on}/{clans}")
+
+
+def moved_lines(moved: Mapping[LogKey, tuple[int, int]]) -> list[str]:
+    """Where the logs a press ``moved`` posted before it: a line for each log type."""
+    before: dict[str, dict[int, None]] = {}
+    for (_, kind), (old, _) in moved.items():
+        before.setdefault(kind, {})[old] = None
+    lines = []
+    for kind, channels in before.items():
+        named = ", ".join(f"<#{c}>" for c in channels) if len(channels) <= 3 else f"{len(channels)} channels"
+        lines.append(f"{log_icon(kind)} {log_name(kind)}: {named}")
+    more = len(lines) - MOVED_SHOWN
+    return [*lines[:MOVED_SHOWN], f"… and {more} more"] if more > 0 else lines
 
 
 def start_channel(channel: Any) -> int | None:
@@ -218,8 +234,10 @@ class _ChannelSelect(discord.ui.ChannelSelect):
 
 class LogPanel(EphemeralView):
     """``/logs panel``: where each log of a clan (or of all clans) posts, menus for the clan, the logs
-    and the channel, and buttons that switch the ticked logs on or off. Another button swaps the page
-    for the server's own logs and back. Private, for bot managers; every control checks again."""
+    and the channel, and buttons that switch the ticked logs on or off. Logs that posted in another
+    channel move with Switch on: the answer names them, and one more button puts them back. Another
+    button swaps the page for the server's own logs and back. Private, for bot managers; every control
+    checks again."""
 
     def __init__(
         self,
@@ -239,6 +257,9 @@ class LogPanel(EphemeralView):
         self.clans: list[Any] = []
         self.clan_logs: dict[tuple[str, str], int] = {}  # (clan tag, log type) -> channel
         self.server_logs: dict[str, int] = {}  # log type -> channel
+        # What the last Switch on moved: the channel before and the one since, for the clans' logs
+        # (False) and for the server's own (True).
+        self.moved: dict[bool, dict[LogKey, tuple[int, int]]] = {False: {}, True: {}}
         self.asked: set[int] = set()  # channels Discord was asked about
         self.closed: dict[int, str] = {}  # log channels that take no posts, and why
         self.first_clan: int | None = None  # the clan menu starts here (None: where the clan shown is)
@@ -297,13 +318,20 @@ class LogPanel(EphemeralView):
             if len(tags) == 1:
                 self.clan_tag = tags[0]
             self.server = not tags
-        rows = await db.get_clan_logs(self.guild_id)
-        self.clan_logs = {(r["clan_tag"], r["log_type"]): r["channel_id"] for r in rows}
-        rows = await db.fetchall("SELECT * FROM server_logs WHERE guild_id = ?", (self.guild_id,))
-        self.server_logs = {r["log_type"]: r["channel_id"] for r in rows}
+        self.clan_logs = await self._stored(server=False)
+        self.server_logs = {kind: c for (_, kind), c in (await self._stored(server=True)).items()}
         await self._check_channels()
         self._draw()
         return unlinked
+
+    async def _stored(self, *, server: bool) -> dict[LogKey, int]:
+        """The channel of each log that's on: of the clans' logs, or of the server's own."""
+        db = self.bot.db
+        if server:
+            rows = await db.fetchall("SELECT * FROM server_logs WHERE guild_id = ?", (self.guild_id,))
+            return {(None, r["log_type"]): r["channel_id"] for r in rows}
+        rows = await db.get_clan_logs(self.guild_id)
+        return {(r["clan_tag"], r["log_type"]): r["channel_id"] for r in rows}
 
     async def _check_channels(self) -> None:
         """Find out which log channels take no posts, as it is now. Only what Discord said about one
@@ -360,6 +388,8 @@ class LogPanel(EphemeralView):
         if self.clans:
             self.swap.label = "Clan logs" if self.server else "Server logs"
             items.append(self.swap)
+        if self.moved[self.server]:
+            items.append(self.put_back)
         self.log_select.refresh(self.kinds, self.ticked)
         self.channel_select.refresh(self.channel_id)
         self.clear_items()
@@ -432,6 +462,31 @@ class LogPanel(EphemeralView):
         self.server = not self.server
         await self.show(interaction)
 
+    @discord.ui.button(label="Put those back", style=discord.ButtonStyle.secondary, row=4)
+    async def put_back(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        """The way back from the last Switch on that moved logs, for as long as the panel is there."""
+        await require(interaction)
+        server, db = self.server, self.bot.db
+        moved = self.moved[server]
+        async with db.batch():
+            now = await self._stored(server=server)
+            changed = {key for key, channels in moved.items() if now.get(key) not in channels}
+            for (tag, kind), (old, _) in moved.items():
+                if (tag, kind) in changed:
+                    continue
+                if tag is None:
+                    await db.set_server_log(self.guild_id, kind, old)
+                else:
+                    await db.set_clan_logs(self.guild_id, [tag], [kind], old)
+        self.moved[server] = {}
+        if changed and len(changed) == len(moved):
+            result = fail_embed("Somebody changed them since, so they stay as they are.")
+        elif changed:
+            result = ok_embed("Put back, but for those that somebody changed since: they stay as they are.")
+        else:
+            result = ok_embed("Put back: they post in the same channels as before.")
+        await self.show(interaction, result)
+
     async def _press(self, interaction: discord.Interaction, *, on: bool) -> None:
         await require(interaction)
         try:
@@ -443,16 +498,18 @@ class LogPanel(EphemeralView):
     async def _switch(self, interaction: discord.Interaction, on: bool) -> str:
         """Switch the ticked logs on in the picked channel, or off, for the clans shown: all of them
         or none. Only those are written, so what another manager changed stays. Returns what
-        happened."""
-        db = self.bot.db
+        happened, and which logs posted in another channel until now."""
+        db, server = self.bot.db, self.server
         kinds = [kind for kind in self.kinds if kind in self.ticked]
         clans = self.clans_shown  # looked up now: the next click may turn the page while this one waits
         if not kinds:
             raise ResolveError("Tick the logs in the menu first.")
         channel = self._post_channel(interaction) if on else None
         channel_id = channel.id if channel else None
-        if self.server:
+        tags: list[str | None] = [None]
+        if server:
             async with db.batch():
+                before = await self._stored(server=True)
                 for kind in kinds:
                     await db.set_server_log(self.guild_id, kind, channel_id)
             what, who = bold_count(len(kinds), "server log"), ""
@@ -460,7 +517,9 @@ class LogPanel(EphemeralView):
             async with db.batch():  # so that none is unlinked between this look and the change
                 linked = await db.get_guild_clans(self.guild_id)
                 clans = [c for c in clans if c["clan_tag"] in linked]
-                await db.set_clan_logs(self.guild_id, [c["clan_tag"] for c in clans], kinds, channel_id)
+                tags = [c["clan_tag"] for c in clans]
+                before = await self._stored(server=False)
+                await db.set_clan_logs(self.guild_id, tags, kinds, channel_id)
             if not clans:
                 self.ticked.clear()  # as in reload: the page is about other clans now
                 raise ResolveError("None of those clans is linked to this server any more.")
@@ -468,9 +527,23 @@ class LogPanel(EphemeralView):
         if channel is None:
             return f"{what} {'is' if len(kinds) == 1 else 'are'} now off{who}."
         text = f"{what} now {'posts' if len(kinds) == 1 else 'post'} in {channel.mention}{who}."
+        more = []
         if self.clans and not (await overview.set_up(db, self.guild_id)).reminders:
-            text += "\nNext: `/reminders create` pings members who still have attacks left."
-        return text
+            more = ["Next: `/reminders create` pings members who still have attacks left."]
+        # Where nothing arrived is no channel to go back to.
+        moved = {
+            key: (before[key], channel_id)
+            for key in ((tag, kind) for kind in kinds for tag in tags)
+            if key in before and before[key] != channel_id and before[key] not in self.closed
+        }
+        if not moved:
+            return "\n".join([text, *more])
+        self.moved[server] = moved
+        all_of_them = len({kind for _, kind in moved}) == len(kinds)
+        until_now = "Until now:" if all_of_them else "Some posted elsewhere until now:"
+        if more:
+            more = ["", *more]
+        return "\n".join([text, "", until_now, *moved_lines(moved), *more])
 
     def _post_channel(self, interaction: discord.Interaction) -> Any:
         """The picked channel; refused when the bot couldn't post in it."""
