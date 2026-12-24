@@ -171,10 +171,9 @@ VIEWS = {"heroes": "Hero levels", "war-pref": "War preferences", "join-date": "J
 
 
 @pytest.mark.parametrize("view", VIEWS)
-async def test_a_view_of_an_untracked_clan_says_why_it_only_has_dashes(db, view):
-    note = f"-# {VIEWS[view]} are only known for clans ClashHero tracks."
-    page = await run(db, Game(), "clan_members", NS(value=view))
-    assert page.description.splitlines()[-1] == note
+async def test_a_view_the_game_has_no_data_for_says_so_instead_of_listing_dashes(db, view):
+    note = f"{VIEWS[view]} are only known for clans ClashHero tracks."
+    assert (await run(db, Game(), "clan_members", NS(value=view))).description == note
     await db.add_guild_clan(1, CLAN)
     assert note not in (await run(db, Game(), "clan_members", NS(value=view))).description
 
