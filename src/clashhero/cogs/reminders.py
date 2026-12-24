@@ -12,6 +12,7 @@ from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
+from clashhero.cogs._log_embeds import outside_note
 from clashhero.repos import reminders as R
 from clashhero.services.outbox import send_to_channel
 from clashhero.utils.checks import manager
@@ -143,10 +144,11 @@ def build_messages(
         unlinked: list[str] = []
         for p in pending:
             uid = links.get(p.player_tag)
+            entry = f"{_plain(p.name)} {p.detail}" + (outside_note(ended=False) if p.outside else "")
             if uid is not None and allowed_user(uid):
-                by_user.setdefault(uid, []).append(f"{_plain(p.name)} {p.detail}")
+                by_user.setdefault(uid, []).append(entry)
             elif uid is None:
-                unlinked.append(f"{_plain(p.name)} {p.detail}")
+                unlinked.append(entry)
         for uid, accts in by_user.items():
             body.append(f"<@{uid}> " + ", ".join(accts))
         if unlinked:

@@ -4,7 +4,7 @@ so they're easy to test. Colors may be overridden per subscription by outbox.sen
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -1017,21 +1017,41 @@ def missed_attacks(
     return sorted(out, key=lambda x: x[0]["map_position"] or 0)
 
 
+def outside_note(*, ended: bool) -> str:
+    """After the name of someone who had left the clan when the war ended, or who is outside it
+    while the war is on (most come back and attack)."""
+    return f" · {'left' if ended else 'outside'} the clan"
+
+
+def outside_count(n: int, *, ended: bool) -> str:
+    """`` (**4** had left the clan)`` after the number of players, nothing for none."""
+    return f" (**{n}** {'had left' if ended else 'outside'} the clan)" if n else ""
+
+
 def missed_attacks_embed(
     war: Mapping[str, Any],
     missed: Sequence[tuple[Mapping[str, Any], int]],
     per_member: int,
     *,
     at: datetime | None = None,
+    outside: Collection[str] = (),
 ) -> discord.Embed:
     """Who didn't use all their attacks, grouped by how many they missed: map position, Town Hall
-    and linked name. Everyone is listed (names lose their links when that's what it takes)."""
+    and linked name, with a note (and a count) of those who had left the clan (``outside``).
+    Everyone is listed (names lose their links when that's what it takes)."""
+    gone = sum(m.get("player_tag") in outside for m, _ in missed)
 
     def build() -> discord.Embed:
         e = discord.Embed(title="Missed attacks", color=RED if missed else GREEN)
         clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
         if not missed:
             e.description = f"{_arrow('up')} Everyone used all their attacks."
+        elif gone and len(missed) > 1:
+            total = sum(per_member - used for _, used in missed)
+            e.description = (
+                f"{_arrow('down')} **{total}** attacks missed · **{len(missed)}** players"
+                + outside_count(gone, ended=True)
+            )
         return _war_footer(e, war, war_label(war), at)
 
     def sections(linked: bool) -> list[Section]:
@@ -1043,6 +1063,7 @@ def missed_attacks_embed(
             pos = f"**{m['map_position']}.**" if m.get("map_position") else ""
             by_missing.setdefault(per_member - used, []).append(
                 " ".join(x for x in (pos, th_icon(m.get("town_hall")), who) if x)
+                + (outside_note(ended=True) if tag in outside else "")
             )
         return [
             (f"{_arrow('down')} {n} {'attack' if n == 1 else 'attacks'} missed", by_missing[n])
