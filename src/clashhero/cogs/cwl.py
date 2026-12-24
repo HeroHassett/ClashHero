@@ -107,6 +107,7 @@ def war_to_standing_row(war: Any) -> dict:
         "opp_attacks": war.opponent.attacks_used,
         "team_size": war.team_size,
         "state": state_value(war),
+        "end_unseen": getattr(war, "end_unseen", False),  # only the bot's own copy of a war
     }
 
 
