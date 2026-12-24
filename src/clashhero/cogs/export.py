@@ -162,18 +162,9 @@ async def export_missed(db: Database, tags: Sequence[str], window: Window) -> Ex
     return f"missed-attacks-{window.id}.csv", to_csv(cols, rows_from(rows, cols))
 
 
-async def raid_rows(db: Database, tags: Sequence[str], window: Window) -> list:
-    """Raid weekends that ended in the season (a weekend can start up to 3 days before it)."""
-    return [
-        r
-        for r in await stats.raid_member_rows(db, tags, window.start - RAID_WEEKEND)
-        if _parse(r["start_time"]) + RAID_WEEKEND <= window.end
-    ]
-
-
 async def export_capital(db: Database, tags: Sequence[str], window: Window) -> Export:
     cols = ["clan_tag", "start_time", "player_tag", "name", "attacks", "attack_limit", "loot"]
-    rows = await raid_rows(db, tags, window)
+    rows = await stats.raid_member_rows(db, tags, window.start, window.end)
     return f"capital-raids-{window.id}.csv", to_csv(cols, rows_from(rows, cols))
 
 
@@ -244,9 +235,9 @@ EXPORTERS: dict[str, Callable[..., Awaitable[Export]]] = {
 
 
 async def period(db: Database, kind: str, tags: Sequence[str], window: Window) -> str | None:
-    """What a file covers, for the reply: the season, or for the raids the weekends in it (a weekend
-    belongs to the season it ends in, so the season's own dates would name the wrong ones)."""
-    if kind == "capital" and (rows := await raid_rows(db, tags, window)):
+    """What a file covers, for the reply: the season, or for the raids the weekends in it (like a war,
+    a weekend belongs to the season it starts in: the last one ends two hours after the season)."""
+    if kind == "capital" and (rows := await stats.raid_member_rows(db, tags, window.start, window.end)):
         starts = [_parse(r["start_time"]) for r in rows]
         first, last = min(starts), max(starts)
         return f"weekend{'s' if first != last else ''} {day_range(first, last + RAID_WEEKEND)}"

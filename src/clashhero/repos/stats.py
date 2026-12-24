@@ -337,11 +337,14 @@ async def latest_raids(db: Database, clan_tags: Sequence[str]) -> list[Row]:
     )
 
 
-async def raid_member_rows(db: Database, clan_tags: Sequence[str], since: datetime) -> list[Row]:
+async def raid_member_rows(
+    db: Database, clan_tags: Sequence[str], start: datetime, end: datetime
+) -> list[Row]:
+    """Who raided in the weekends that started in the period, newest weekend first."""
     return await db.fetchall(
-        f"SELECT * FROM raid_members WHERE clan_tag IN ({_in(clan_tags)}) AND start_time >= ? "
-        f"ORDER BY start_time DESC, loot DESC",
-        (*clan_tags, _iso(since)),
+        f"SELECT * FROM raid_members WHERE clan_tag IN ({_in(clan_tags)}) "
+        f"AND start_time >= ? AND start_time < ? ORDER BY start_time DESC, loot DESC",
+        (*clan_tags, _iso(start), _iso(end)),
     )
 
 
