@@ -39,16 +39,18 @@ async def quick_clock(monkeypatch):
     stands still while the database works. Returns that clock (seconds)."""
     loop = asyncio.get_running_loop()
     real_time, real_select = loop.time, loop._selector.select
-    execute = aiosqlite.Connection._execute
     skipped, working = 0.0, 0
 
-    async def counted(self, *args, **kw):
-        nonlocal working
-        working += 1
-        try:
-            return await execute(self, *args, **kw)
-        finally:
-            working -= 1
+    def counted(call):
+        async def counting(*args, **kw):
+            nonlocal working
+            working += 1
+            try:
+                return await call(*args, **kw)
+            finally:
+                working -= 1
+
+        return counting
 
     def select(timeout=None):
         nonlocal skipped
@@ -59,7 +61,8 @@ async def quick_clock(monkeypatch):
             skipped += timeout
         return events
 
-    monkeypatch.setattr(aiosqlite.Connection, "_execute", counted)
+    for name in ("_execute", "close"):
+        monkeypatch.setattr(aiosqlite.Connection, name, counted(getattr(aiosqlite.Connection, name)))
     monkeypatch.setattr(loop, "time", lambda: real_time() + skipped)
     monkeypatch.setattr(loop._selector, "select", select)
     return loop.time

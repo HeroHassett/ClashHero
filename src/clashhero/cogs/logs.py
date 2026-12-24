@@ -46,6 +46,7 @@ log = logging.getLogger(__name__)
 MOVE_WINDOW = timedelta(minutes=15)
 PLAYER_FETCH_TIMEOUT = 10  # seconds, for the full profile a join post shows
 PLACE_TIMEOUT = 20  # seconds a CWL round's result post waits for the clan's place
+UNLOAD_SECONDS = 4  # for the collected posts when the bot stops
 
 
 @dataclass
@@ -195,6 +196,7 @@ class Logs(BaseCog):
         # player_tag -> (move, seen_at): a move seen before the old clan's poll noticed the leave
         self._early_moves: dict[str, tuple[ev.PlayerClanChanged, datetime]] = {}
         self._clan_names: dict[str, str] = {}
+        self._flushing = asyncio.Lock()
 
     async def cog_load(self) -> None:
         # Leavers drop out of the collector's player set; keep them polled for a while so a
@@ -203,7 +205,14 @@ class Logs(BaseCog):
         self.flush_batches.start()
 
     async def cog_unload(self) -> None:
-        self.flush_batches.cancel()
+        """Send what was collected so far: it's stored as seen, so nothing would after a restart."""
+        try:
+            async with asyncio.timeout(UNLOAD_SECONDS):
+                await self.flush_batches()
+        except TimeoutError:
+            log.warning("The last log posts didn't go out before stopping")
+        finally:
+            self.flush_batches.cancel()
 
     # ------------------------------------------------------------------ commands
 
@@ -316,7 +325,8 @@ class Logs(BaseCog):
     @keep_running
     @tasks.loop(seconds=60)
     async def flush_batches(self) -> None:
-        await self.flush_now()
+        async with self._flushing:  # when the bot stops, the batch on its way goes out first
+            await self.flush_now()
 
     async def flush_now(self) -> None:
         """Post what was collected, every clan's at the same time."""
