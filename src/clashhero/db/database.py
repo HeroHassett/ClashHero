@@ -503,6 +503,15 @@ class Database:
         )
         return {r["player_tag"]: r["discord_user_id"] for r in rows}
 
+    async def link_rows(self, tags: Iterable[str]) -> dict[str, Row]:
+        """Like :meth:`links_for_tags`, but the whole link of each account: also whether it's verified."""
+        tags = list(tags)
+        if not tags:
+            return {}
+        q = ",".join("?" * len(tags))
+        rows = await self.fetchall(f"SELECT * FROM player_links WHERE player_tag IN ({q})", tags)
+        return {r["player_tag"]: r for r in rows}
+
     async def all_linked_tags(self) -> list[str]:
         return [r["player_tag"] for r in await self.fetchall("SELECT player_tag FROM player_links")]
 

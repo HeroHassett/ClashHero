@@ -590,6 +590,50 @@ async def test_profile_names_a_clan_no_server_has_added(db, snapshot, clan):
     assert embed.description.endswith(f"🏆 **5,000** · {clan}")
 
 
+async def link_list(db):
+    """The one embed of /link list for Clan (#CC)."""
+    cog, interaction, _ = make(db, 1)
+    await db.add_guild_clan(5, "#2CC")
+    await cog.link_list.callback(cog, interaction, "#2CC")
+    [answer] = interaction.response.sent
+    [embed] = answer["embeds"]
+    return embed
+
+
+async def test_link_list_counts_each_group_once(db):
+    await link_accounts(db, 2, clan_tag="#2CC")
+    await db.store_player_row("#JJ2", {"name": "Zoe", "town_hall": 12, "clan_tag": "#2CC"}, "x")
+    embed = await link_list(db)
+    assert [x for x in embed.description.split("\n") if "linked" in x.lower()] == [
+        "🔗 **Linked** (2)",
+        "❌ **Not linked** (1)",
+    ]
+
+
+async def test_link_list_explains_the_check_mark_when_it_shows_one(db):
+    first, _ = await link_accounts(db, 2, clan_tag="#2CC")
+    embed = await link_list(db)
+    assert "✅" not in embed.description and "footer" not in embed.to_dict()
+    await db.link_player(first, 1, verified=True)
+    embed = await link_list(db)
+    assert embed.description.count("✅") == 1 and f"({first}) ✅ →" in embed.description
+    assert embed.footer.text == "✅ verified with /verify"
+
+
+async def test_link_list_reads_the_links_of_a_whole_clan_at_once(db, monkeypatch):
+    await link_accounts(db, 30, clan_tag="#2CC")
+    asked = []
+    fetchall = db.fetchall
+
+    async def counted(sql, *args):
+        asked.append(sql)
+        return await fetchall(sql, *args)
+
+    monkeypatch.setattr(db, "fetchall", counted)
+    await link_list(db)
+    assert len([sql for sql in asked if "player_links" in sql]) == 1
+
+
 async def test_whois_reads_untracked_players_from_the_api(db):
     p = api_player("#2PP", "Fresh", 15, clan={"tag": "#2QQ", "name": "Clan", "badgeUrls": {}}, role="admin")
     cog, interaction, sent = make(db, 1, {"#2PP": p})
