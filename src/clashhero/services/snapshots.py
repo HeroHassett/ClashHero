@@ -315,26 +315,41 @@ def _split(kind: str, total: int, n: int) -> list[InferredBattle]:
     return [InferredBattle(kind, sign * (base + (1 if i < rem else 0))) for i in range(n)]
 
 
-def has_activity(old: PlayerSnap, new: PlayerSnap) -> bool:
-    """Any change that implies the player was online since the last poll."""
-    fields = (
-        "name",
-        "exp_level",
-        "attack_wins",
-        "war_stars",
-        "games_points",
-        "capital_contributions",
-        "donations",
-        "heroes_total",
-        "town_hall",
-        "builder_hall",
-        "builder_trophies",
-        "war_opted_in",
-    )
-    if any(getattr(old, f) != getattr(new, f) for f in fields):
+# What only rises when the player is online. The attack win counter starts again with a new season (below
+# Legend I every week), and a Builder Base count falls when others attack: only a rise says something.
+_PLAYED = (
+    "exp_level",
+    "town_hall",
+    "builder_hall",
+    "heroes_total",
+    "attack_wins",
+    "war_stars",
+    "games_points",
+    "capital_contributions",
+    "builder_trophies",
+)
+
+
+def has_activity(
+    old: PlayerSnap, new: PlayerSnap, *, attacked: bool | None = None, across_reset: bool = False
+) -> bool:
+    """Whether a change between two reads of a player shows that they were online since the first.
+
+    Donating and joining a clan aren't looked at here: the clan's own read notes them. Leaving one can
+    be a kick, and leaves the war preference unknown. ``attacked``: whether their battle log shows an
+    attack since the first read (None: it wasn't read). Only without the log does a trophy gain count,
+    and only in Legend I: below, defenses gain trophies too. Not across a daily reset
+    (``across_reset``): Monday's lifts whoever is under 5000."""
+    if old.name != new.name:
         return True
-    # Trophy gains need the player online; losses can be defenses while offline.
-    return new.trophies > old.trophies
+    if None not in (old.war_opted_in, new.war_opted_in) and old.war_opted_in != new.war_opted_in:
+        return True
+    if any(getattr(new, counter) > getattr(old, counter) for counter in _PLAYED):
+        return True
+    if attacked is not None:
+        return attacked
+    legend = is_legend_one(old.league) and is_legend_one(new.league)
+    return legend and not across_reset and new.trophies > old.trophies
 
 
 # ------------------------------------------------------------------ units and clan settings

@@ -55,20 +55,16 @@ async def run_workers(
 
 
 def looks_active(old: MemberSnap, new: MemberSnap, *, across_reset: bool) -> bool:
-    """Whether a change in a member's clan entry means they were online since the last clan read.
+    """Whether a change in a member's clan entry may mean they were online since the last clan read.
 
-    Trophies down (a defense), donations received, league and role can all change while the
-    player is offline, so they don't count. A trophy rise doesn't count across a legend-day reset
-    either, because resets move trophies too.
+    Trophies down (a defense, in the Builder Base too), donations received, league and role can all
+    change while the player is offline, so they don't count. A trophy rise doesn't count across a
+    legend-day reset either, because resets move trophies too. Below Legend I it can be a defense: the
+    read this leads to finds out (see snapshots.has_activity).
     """
-    if (old.name, old.exp_level, old.town_hall, old.builder_trophies) != (
-        new.name,
-        new.exp_level,
-        new.town_hall,
-        new.builder_trophies,
-    ):
+    if (old.name, old.exp_level, old.town_hall) != (new.name, new.exp_level, new.town_hall):
         return True
-    if new.donations > old.donations:
+    if new.donations > old.donations or new.builder_trophies > old.builder_trophies:
         return True
     return new.trophies > old.trophies and not across_reset
 
