@@ -128,6 +128,12 @@ ONE_TIME_FIXES = (
     "WHERE trophies < 5000 AND legend_day IN (SELECT legend_day FROM idle_count_fix)",
     "DROP TABLE idle_rank_fix",
     "DROP TABLE idle_count_fix",
+    # The rankings of December 1 and 2 were read in the morning, hours before those days' ends. They
+    # go only now: until here they told who had played by then.
+    "DELETE FROM legend_day_full_ranks WHERE legend_day IN ('2026-12-01', '2026-12-02')",
+    # The API's top 200 of those days would take their place, but until then the last list of a day was
+    # read hours before its end too, except on November 8.
+    "DELETE FROM legend_day_ranks WHERE legend_day < '2026-12-03' AND legend_day != '2026-11-08'",
 )
 
 
