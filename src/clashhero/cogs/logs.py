@@ -44,7 +44,7 @@ from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clan_link, guild_color
 from clashhero.utils.resolve import clan_autocomplete, parse_color, resolve_clan
 from clashhero.utils.seasons import clan_games, game_season
-from clashhero.utils.style import embed_pages, ok_embed  # noqa: F401  (embed_pages: also used by setup)
+from clashhero.utils.style import embed_pages, ok_embed
 
 log = logging.getLogger(__name__)
 

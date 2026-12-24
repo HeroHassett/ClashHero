@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import chain
 from typing import Any
@@ -26,7 +28,8 @@ from clashhero.cogs._base import (
 )
 from clashhero.cogs._info_embeds import plural
 from clashhero.cogs._log_panel import SetUpLogs
-from clashhero.cogs.logs import embed_pages, log_field_name
+from clashhero.cogs._war_embeds import bold_count
+from clashhero.cogs.logs import log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
 from clashhero.repos import overview
 from clashhero.utils.checks import has_permission, manager
@@ -191,60 +194,95 @@ def _ordered(kinds: set[str], order: dict[str, str]) -> list[str]:
     return sorted(kinds, key=lambda k: (known.index(k) if k in known else len(known), k))
 
 
+NO_LOGS = "📜 No logs yet: `/logs panel`"
+NO_REMINDERS = "🔔 No reminders yet: `/reminders create`"
+
+
+def _logs_line(logs: Sequence) -> str:
+    """The logs that are on; when that's most of them, the ones that are off."""
+    on = _ordered({r["log_type"] for r in logs}, CLAN_LOG_TYPES)
+    off = [k for k in CLAN_LOG_TYPES if k not in on]
+    if not off:
+        return f"📜 All {bold_count(len(on), 'log')}"
+    few = len(on) < len(off)
+    names = ", ".join(log_field_name(k) for k in (on if few else off))
+    return f"📜 {bold_count(len(on), 'log')}{': ' if few else ', all except '}{names}"
+
+
+def _live_line(live: Sequence) -> str:
+    kinds = _ordered({r["kind"] for r in live}, LIVE_KINDS)
+    return "📡 Live: " + ", ".join(LIVE_KINDS.get(k, k) for k in kinds) if kinds else ""
+
+
+def _count_line(icon: str, rows: Sequence, word: str, rest: str = "") -> str:
+    return f"{icon} {bold_count(len(rows), word)}{rest}" if rows else ""
+
+
 def setup_list_embeds(
     rows: Sequence,
-    logs: Sequence,
-    live: Sequence,
+    there: overview.SetUp,
     channels: Sequence,
-    server_logs: Sequence,
     color,
-    closed: Mapping[int, str] | None = None,
+    closed: Mapping[tuple[int, bool], str] | None = None,
 ) -> list[discord.Embed]:
     """/setup list: an embed per clan with its badge beside its name (linked to it in game), its
-    alias and category, the channels it's the default clan for, its logs and live messages; then
-    the server's own logs. Each says what's wrong with the ``closed`` ones of its channels."""
-    closed, embeds = closed or {}, []
+    alias and category, the channels it's the default clan for and what is on for it; then what is on
+    for the whole server, and the server's own logs. Each says what's wrong with its ``closed``
+    channels: (channel, whether the post has embeds) -> why. How to start with logs or reminders is
+    said for the clans without them, or once when no clan has any."""
+    embeds = []
+
+    def add(e: discord.Embed, lines: list[str], posts: Iterable[overview.Post]) -> None:
+        places = dict.fromkeys((p.channel_id, p.embeds) for p in posts)
+        why = {place[0]: closed[place] for place in places if closed and place in closed}
+        e.description = "\n".join([*filter(None, lines), *closed_lines(why)])[:4000]
+        embeds.append(e)
+
     for r in rows:
         tag = r["clan_tag"]
+        its = there.of(tag)
         e = discord.Embed(color=color)
         e.set_author(name=f"{r['name'] or tag} ({tag})", url=clan_link(tag), icon_url=r["badge_url"] or None)
-        lines = []
         meta = [
             f"Alias {chip(r['alias'])}" if r["alias"] else "",
             f"Category **{escape_markdown(r['category'])}**" if r["category"] else "",
         ]
-        if any(meta):
-            lines.append(SEP.join(x for x in meta if x))
         chans = [f"<#{c['channel_id']}>" for c in channels if c["clan_tag"] == tag]
-        if chans:
-            lines.append(f"📍 Default clan in {', '.join(chans)}")
-        clan_logs = _ordered({lg["log_type"] for lg in logs if lg["clan_tag"] == tag}, CLAN_LOG_TYPES)
-        if clan_logs:
-            lines.append(f"📜 **{len(clan_logs)}** logs: " + ", ".join(log_field_name(k) for k in clan_logs))
-        else:
-            lines.append("📜 No logs yet: `/logs panel`")
-        clan_live = _ordered({lv["kind"] for lv in live if lv["scope"] == tag}, LIVE_KINDS)
-        if clan_live:
-            lines.append("📡 Live: " + ", ".join(LIVE_KINDS.get(k, k) for k in clan_live))
-        used = [lg["channel_id"] for lg in logs if lg["clan_tag"] == tag]
-        used += [lv["channel_id"] for lv in live if lv["scope"] == tag]
-        lines += closed_lines(closed, used)
-        e.description = "\n".join(lines)[:4000]
-        embeds.append(e)
+        lines = [
+            SEP.join(x for x in meta if x),
+            f"📍 Default clan in {', '.join(chans)}" if chans else "",
+            _logs_line(its.logs) if its.logs else NO_LOGS if there.logs else "",
+            _live_line(its.live),
+            _count_line("🔔", its.reminders, "reminder") or (NO_REMINDERS if there.reminders else ""),
+            _count_line("📅", its.boards, "scheduled board"),
+            _count_line("📋", its.rosters, "roster"),
+            "🧱 CWL base layouts" if its.cwl_bases else "",
+        ]
+        add(e, lines, its.posts())
     if not rows:
         embeds.append(
             discord.Embed(
                 title="Server setup", description="No clans linked yet. Use `/setup clan`.", color=color
             )
         )
-    if server_logs:
-        kinds = {s["log_type"]: s for s in server_logs}
+    whole = replace(there.of(""), server_logs=[])
+    lines = [
+        NO_LOGS if rows and not there.logs else "",
+        _live_line(whole.live),
+        NO_REMINDERS if rows and not there.reminders else "",
+        _count_line("📅", whole.boards, "scheduled board", " for all clans"),
+        _count_line("🏷️", there.autoroles, "autorole"),
+    ]
+    if any(lines):
+        add(discord.Embed(title="Whole server", color=color), lines, whole.posts())
+    if there.server_logs:
+        kinds = {r["log_type"]: r for r in there.server_logs}
         lines = [
             f"{log_field_name(k, SERVER_LOG_TYPES)} → <#{kinds[k]['channel_id']}>"
             for k in _ordered(set(kinds), SERVER_LOG_TYPES)
         ]
-        lines += closed_lines(closed, (s["channel_id"] for s in server_logs))
-        embeds.append(discord.Embed(title="Server logs", description="\n".join(lines)[:4000], color=color))
+        posts = [overview.Post(r["channel_id"], "server log") for r in there.server_logs]
+        add(discord.Embed(title="Server logs", color=color), lines, posts)
     return embeds
 
 
@@ -345,7 +383,7 @@ class Setup(BaseCog):
         tag = await resolve_clan(interaction, clan)
         row = await self.db.get_clan_row(tag)
         # Looked up before the clan is gone: the answer says what its removal ends and changes.
-        stopped = (await overview.set_up(self.db, interaction.guild_id)).only_for(tag)
+        stopped = (await overview.set_up(self.db, interaction.guild_id)).ends_with(tag)
         roles = await self.bot.get_cog("Autoroles").without_clan(interaction.guild, tag)
         await self.db.remove_guild_clan(interaction.guild_id, tag)
         label = f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
@@ -383,17 +421,19 @@ class Setup(BaseCog):
     async def setup_list(self, interaction: discord.Interaction) -> None:
         gid = interaction.guild_id
         rows = await self.db.get_guild_clan_rows(gid)
-        logs = await self.db.get_clan_logs(gid)
-        live = await self.db.fetchall("SELECT * FROM live_messages WHERE guild_id = ?", (gid,))
+        there = await overview.set_up(self.db, gid)
         channels = await self.db.fetchall("SELECT * FROM channel_clans WHERE guild_id = ?", (gid,))
-        server_logs = await self.db.fetchall("SELECT * FROM server_logs WHERE guild_id = ?", (gid,))
-        closed = await closed_channels(self.bot, [r["channel_id"] for r in (*logs, *live, *server_logs)])
+        posts = there.posts()
+        with_embeds, text = await asyncio.gather(
+            closed_channels(self.bot, [p.channel_id for p in posts if p.embeds]),
+            closed_channels(self.bot, [p.channel_id for p in posts if not p.embeds], embeds=False),
+        )
+        closed = {(c, True): why for c, why in with_embeds.items()}
+        closed |= {(c, False): why for c, why in text.items()}
         color = await guild_color(self.bot, gid)
-        embeds = setup_list_embeds(rows, logs, live, channels, server_logs, color, closed)
-        pages = embed_pages(embeds)
-        await interaction.response.send_message(embeds=pages[0], ephemeral=True)
-        for page in pages[1:]:
-            await interaction.followup.send(embeds=page, ephemeral=True)
+        await send_embeds(
+            interaction, setup_list_embeds(rows, there, channels, color, closed), ephemeral=True
+        )
 
     # ------------------------------------------------------------------ /alias
 
@@ -568,7 +608,7 @@ class Setup(BaseCog):
     async def _everywhere(self, guild: discord.Guild, *, say_again: bool) -> list[tuple[str, list[str]]]:
         """The parts of /debug on all channels the bot posts in and all roles it gives, for managers."""
         there = await overview.set_up(self.db, guild.id)
-        posts = await overview.posts(self.db, guild.id, there, datetime.now(UTC))
+        posts = there.posts() + await overview.other_posts(self.db, guild.id, datetime.now(UTC))
         out = []
         if posts:
             rights = await rights_in(self.bot, [p.channel_id for p in posts])
