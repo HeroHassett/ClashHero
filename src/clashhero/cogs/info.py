@@ -228,7 +228,7 @@ class Info(BaseCog):
             except Exception as e:
                 if not (rows and api_down(e)):
                     raise
-                saved = saved_line(min(r["updated_at"] for r in rows))
+                saved = saved_line(self.bot, min(r["updated_at"] for r in rows))
         name, badge = await self._clan_name_badge(clan_tag)
         return Members(rows, name, badge, tracked, saved)
 
