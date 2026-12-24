@@ -196,6 +196,26 @@ async def test_a_war_role_that_is_still_looked_after_isnt_left_to_you(db, other)
     assert await remove_clan(db, "#2PP", server) == "✅ Unlinked `#2PP`. Its war role has stopped."
 
 
+# ------------------------------------------------------------------ /category set
+
+
+@pytest.mark.parametrize("typed", [None, "   "])
+async def test_an_empty_category_takes_the_clan_out_of_its_category(db, typed):
+    await db.add_guild_clan(1, "#2PP")
+    await db.set_clan_category(1, "#2PP", "Main", 0)
+    sent = []
+
+    async def send_message(*, embed, ephemeral):
+        sent.append(embed.description)
+
+    cog = Setup(NS(db=db))
+    asked = NS(client=cog.bot, guild_id=1, channel_id=None, response=NS(send_message=send_message))
+    await cog.category_set.callback(cog, asked, "#2PP", typed)
+    assert sent == ["✅ Cleared the category for `#2PP`."]
+    [row] = await db.get_guild_clan_rows(1)
+    assert row["category"] is None
+
+
 # ------------------------------------------------------------------ /config roles
 
 

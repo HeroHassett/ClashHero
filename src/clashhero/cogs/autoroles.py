@@ -57,6 +57,7 @@ KIND_CHOICES = [
 KIND_LABEL = {c.value: c.name for c in KIND_CHOICES}
 DEFAULT_LEAGUES = list(LEAGUE_TIERS)  # ranked tiers, from utils/ranked.py
 
+NO_AUTOROLES = "No autoroles yet. Start with `/autorole clan-roles` or `/autorole town-hall`."
 NO_NICKNAMES = "I need the Manage Nicknames permission to set nicknames."
 REFRESH = "`/autorole refresh everyone:True`"  # without the option it updates only who runs it
 
@@ -712,7 +713,7 @@ class Autoroles(BaseCog):
             "Autoroles",
             list_sections(ctx.mappings, clan_names, ctx.settings, removed),
             color=await guild_color(self.bot, interaction.guild_id),
-            description=blocked if ctx.mappings else "No autoroles configured.",
+            description=blocked if ctx.mappings else NO_AUTOROLES,
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
@@ -742,22 +743,23 @@ class Autoroles(BaseCog):
     async def refresh(
         self, interaction: discord.Interaction, user: discord.Member | None = None, everyone: bool = False
     ) -> None:
+        target = user or interaction.user
         if everyone:
             await require(interaction, "bot")
-            await interaction.response.defer(ephemeral=True)
-            r = await self.sync_guild(interaction.guild)
-            notes = self._refresh_notes(interaction.guild, await self.context(interaction.guild_id))
-            await interaction.followup.send(embed=refresh_embed(r, None, notes))
-            return
-        target = user or interaction.user
-        if target.id != interaction.user.id:
+        elif target.id != interaction.user.id:
             await require(interaction, "links")
-        await interaction.response.defer(ephemeral=True)
         ctx = await self.context(interaction.guild_id)
-        accounts = (await repo.accounts_by_user(self.db, [target.id])).get(target.id, [])
-        r = await self.sync_member(target, ctx, accounts)
+        if not ctx.mappings and not ctx.settings["nick_enabled"]:  # "0 added" would look like it worked
+            raise ResolveError(NO_AUTOROLES)
+        await interaction.response.defer(ephemeral=True)
+        if everyone:
+            r = await self.sync_guild(interaction.guild)
+        else:
+            accounts = (await repo.accounts_by_user(self.db, [target.id])).get(target.id, [])
+            r = await self.sync_member(target, ctx, accounts)
         notes = self._refresh_notes(interaction.guild, ctx)
-        await interaction.followup.send(embed=refresh_embed(r, target.mention, notes))
+        who = None if everyone else target.mention
+        await interaction.followup.send(embed=refresh_embed(r, who, notes))
 
     @autorole.command(name="config", description="Autorole behavior settings")
     @app_commands.describe(
