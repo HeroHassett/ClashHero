@@ -1198,22 +1198,16 @@ def raid_summary_embed(
     at: datetime | None = None,
 ) -> discord.Embed:
     """A raid weekend's totals with their icons, then the raiders by loot."""
+    from clashhero.cogs._war_embeds import bold_count  # _war_embeds imports this module
+
     gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
-
-    def stat(icon: str, value: Any, label: str) -> str:
-        shown = f"{value:,}" if isinstance(value, int) else str(value)
-        return " ".join(x for x in (icon, f"**{shown}**", label) if x)
-
+    attacks = bold_count(_get(season, "attack_count", 0), "attack")
+    districts = bold_count(_get(season, "districts_destroyed", 0), "district")
     lines = [
-        stat(gold, _get(season, "total_loot", 0), "Capital Gold looted"),
-        " · ".join(
-            (
-                stat(sword, _get(season, "attack_count", 0), "attacks"),
-                stat("", _get(season, "districts_destroyed", 0), "districts destroyed"),
-            )
-        ),
+        f"{gold} **{_get(season, 'total_loot', 0):,}** Capital Gold looted".strip(),
+        f"{sword} {attacks} · {districts} destroyed".strip(),
+        *raid_medal_lines(season),
     ]
-    lines += raid_medal_lines(season)
     ranked = sorted(members, key=lambda m: -(m["loot"] or 0))
 
     def raiders(icons: bool) -> list[str]:
