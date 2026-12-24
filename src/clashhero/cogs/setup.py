@@ -25,6 +25,12 @@ ROLE_OPTIONS = {
     "links_manager": "links_manager_role",
     "flags_manager": "flags_manager_role",
 }
+MANAGERS_MAY = {  # what each of them allows
+    "bot_manager": "change everything in ClashHero",
+    "roster_manager": "manage rosters",
+    "links_manager": "link and unlink other people's accounts",
+    "flags_manager": "manage bans and strikes",
+}
 
 # What /debug checks: (permission, its name in Discord, what needs it; None: every post). The Add to
 # Discord links (README, website) ask for exactly these; a test keeps them in step.
@@ -57,6 +63,16 @@ def missing_permissions(
         return "All good ✅"
     these = "this permission" if len(missing) == 1 else "these permissions"
     return "\n".join(["Missing:", *missing, f"Give the ClashHero role {these} in {where}."])
+
+
+def everybody_warning(options: Sequence[str]) -> str:
+    """What it means that @everyone has these manager roles now."""
+    most = ["bot_manager"] if "bot_manager" in options else options
+    may = and_list([MANAGERS_MAY[o] for o in most])
+    return (
+        f"{ICONS['warning']} That's everybody in this server: every member can now {may}. "
+        "Undo it with `/config roles clear`."
+    )
 
 
 def clan_linked_text(
@@ -394,14 +410,19 @@ class Setup(BaseCog):
             "links_manager": links_manager,
             "flags_manager": flags_manager,
         }
-        changed = []
+        changed, everybody = [], []
         for opt, role in given.items():
             if role is not None:
                 await self.db.set_guild_setting(gid, ROLE_OPTIONS[opt], role.id)
-                changed.append(f"{opt.replace('_', ' ')} → {role.mention}")
+                name = "@everyone" if role.is_default() else role.mention
+                changed.append(f"{opt.replace('_', ' ')} → {name}")
+                if role.is_default() and not (clear and clear.value == opt):
+                    everybody.append(opt)
         if clear is not None:
             await self.db.set_guild_setting(gid, ROLE_OPTIONS[clear.value], None)
             changed.append(f"{clear.name} cleared")
+        if everybody:
+            changed.append(everybody_warning(everybody))
         embed = (
             ok_embed("Manager roles updated.\n" + "\n".join(changed))
             if changed
@@ -428,10 +449,10 @@ class Setup(BaseCog):
         s = await self.db.get_guild_settings(interaction.guild_id)
         embed = await make_embed(self.bot, interaction.guild_id, title="Configuration")
         for opt, col in ROLE_OPTIONS.items():
-            embed.add_field(
-                name=opt.replace("_", " ").title(),
-                value=f"<@&{s[col]}>" if s[col] else "—",
-            )
+            role = f"<@&{s[col]}>" if s[col] else "—"
+            if s[col] == interaction.guild_id:  # the id of @everyone is the server's
+                role = "@everyone (everybody)"
+            embed.add_field(name=opt.replace("_", " ").title(), value=role)
         color = s["embed_color"]
         embed.add_field(name="Embed color", value=f"#{color:06X}" if color is not None else "default")
         await interaction.response.send_message(embed=embed, ephemeral=True)

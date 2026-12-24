@@ -196,6 +196,65 @@ async def test_a_war_role_that_is_still_looked_after_isnt_left_to_you(db, other)
     assert await remove_clan(db, "#2PP", server) == "✅ Unlinked `#2PP`. Its war role has stopped."
 
 
+# ------------------------------------------------------------------ /config roles
+
+
+def a_role(role_id):
+    """A role of server 1. The one with the server's id is @everyone."""
+    return NS(id=role_id, mention=f"<@&{role_id}>", is_default=lambda: role_id == 1)
+
+
+async def config(db, command, **options) -> discord.Embed:
+    """The answer of /config roles or /config show on server 1."""
+    sent = []
+
+    async def send_message(*, embed, ephemeral):
+        sent.append(embed)
+
+    cog = Setup(NS(db=db))
+    asked = NS(guild_id=1, response=NS(send_message=send_message))
+    await getattr(cog, command).callback(cog, asked, **options)
+    return sent[0]
+
+
+@pytest.mark.parametrize(
+    ("option", "may"),
+    [
+        ("bot_manager", "change everything in ClashHero"),
+        ("roster_manager", "manage rosters"),
+        ("links_manager", "link and unlink other people's accounts"),
+        ("flags_manager", "manage bans and strikes"),
+    ],
+)
+async def test_everyone_as_a_manager_role_is_kept_and_says_what_it_means(db, option, may):
+    answer = await config(db, "config_roles", **{option: a_role(1)})
+    assert answer.description.split("\n") == [
+        "✅ Manager roles updated.",
+        f"{option.replace('_', ' ')} → @everyone",
+        f"⚠️ That's everybody in this server: every member can now {may}. Undo it with `/config roles clear`.",
+    ]
+    shown = {f.name: f.value for f in (await config(db, "config_show")).fields}
+    assert shown.pop(option.replace("_", " ").title()) == "@everyone (everybody)"
+    assert "everybody" not in str(shown)
+
+
+async def test_a_managers_role_like_any_other_gets_no_warning(db):
+    answer = await config(db, "config_roles", bot_manager=a_role(60), roster_manager=a_role(61))
+    assert answer.description.split("\n")[1:] == ["bot manager → <@&60>", "roster manager → <@&61>"]
+    assert (await config(db, "config_show")).fields[0].value == "<@&60>"
+
+
+async def test_everyone_in_several_manager_roles_is_one_warning(db):
+    answer = await config(db, "config_roles", roster_manager=a_role(1), flags_manager=a_role(1))
+    assert answer.description.count("That's everybody") == 1
+    assert "every member can now manage rosters and manage bans and strikes." in answer.description
+    answer = await config(db, "config_roles", bot_manager=a_role(1), flags_manager=a_role(1))
+    assert "every member can now change everything in ClashHero." in answer.description
+    cleared = NS(name="bot manager", value="bot_manager")
+    answer = await config(db, "config_roles", bot_manager=a_role(1), clear=cleared)
+    assert "everybody" not in answer.description  # and nobody has it now
+
+
 async def debug_fields(db, in_channel, in_server):
     """/debug's answer in #logs, as {field name: its lines}, for a bot with these permissions."""
     sent = []
