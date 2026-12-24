@@ -12,6 +12,7 @@ DOCS = ROOT / "docs"
 CONFIG = (DOCS / "_config.yml").read_text()
 LAYOUT = (DOCS / "_layouts" / "default.html").read_text()
 STYLE = (DOCS / "assets" / "css" / "style.css").read_text()
+SEARCH = (DOCS / "_includes" / "command-search.html").read_text()
 HOME = (DOCS / "index.html").read_text()
 PAGES = sorted(p for p in DOCS.iterdir() if p.suffix in (".html", ".md"))
 NOT_FOUND = DOCS / "404.html"  # what GitHub Pages shows for a wrong address
@@ -136,11 +137,15 @@ def test_signup_is_written_as_in_the_command():
         assert "sign-up" not in file.read_text().lower(), file.name
 
 
+def test_the_search_finds_a_word_with_or_without_its_hyphen():
+    """The page says "signup" and "autorole", and people also type "sign-up" and "auto-role"."""
+    assert ".replaceAll('-', '')" in SEARCH
+
+
 async def test_the_search_box_finds_what_it_needs_on_the_commands_page():
     """Its script goes by these pieces of the page; without them there's no box, or it hides too little."""
-    script = (DOCS / "_includes" / "command-search.html").read_text()
     page = await build()
-    assert "'.topics'" in script and re.search(r'^\*\*.+\*\*\n\n<div class="topics">$', page, re.MULTILINE)
+    assert "'.topics'" in SEARCH and re.search(r'^\*\*.+\*\*\n\n<div class="topics">$', page, re.MULTILINE)
     assert all("\n| --- | --- |\n" in topic for topic in page.split("\n## ")[1:])
     assert re.search(r"path: commands\.md \}\n.*search: true", CONFIG)
     assert "{% if page.search %}{% include command-search.html %}{% endif %}" in LAYOUT
