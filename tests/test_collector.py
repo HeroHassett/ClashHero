@@ -962,6 +962,7 @@ async def test_the_nightly_ranking_pause_isnt_falling_behind(setup, monkeypatch)
         return []
 
     monkeypatch.setattr(col, "build_legend_ranking", ranking)
+    monkeypatch.setattr("clashhero.services.collector.LEGEND_RANK_TAKES", timedelta(0))  # at any hour
     await col._rank_legend_one()
     assert not col.pace.behind
     after = CycleStats("players", 5, 60, oldest_read_age=1200, not_reached=1)

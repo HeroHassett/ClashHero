@@ -5,7 +5,7 @@ import asyncio
 import gc
 import importlib
 import sqlite3
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
@@ -31,6 +31,7 @@ from clashhero.bot import discover_extensions
 from clashhero.cogs import _base
 from clashhero.cogs import legends as legends_cog
 from clashhero.cogs.status import status_fields
+from clashhero.repos import ranks
 from clashhero.services import collector as C
 
 # ------------------------------------------------------------------ answers that can't be processed
@@ -359,3 +360,75 @@ async def test_a_database_problem_at_the_start_doesnt_keep_collection_off(setup,
         loop.start = lambda: started.append(1)
     await col.start()
     assert len(started) == len(col._loops) and "disk I/O error" in caplog.text
+
+
+# ------------------------------------------------------------------ the nightly Legend I ranking
+
+
+class SlowApi:
+    """Answers each read of a player after ``seconds`` on the clock."""
+
+    base_url = "https://api.example"
+
+    def __init__(self, clock, seconds):
+        self.clock, self.seconds, self.reads = clock, seconds, 0
+
+    async def request(self, route):
+        self.reads += 1
+        self.clock.tick(self.seconds)
+        return {"trophies": 6000 - self.reads, "leagueTier": {"name": "Legend I"}}
+
+
+async def ranking_night(col, clock, start, down_until=None):
+    """December 7 ends at 05:00 UTC. What the ranking's job does when the bot starts at ``start``: it
+    runs at each of its times, or right after the run before when that took longer (discord.py)."""
+    clock.now = since = datetime.combine(datetime(2026, 12, 8), start, tzinfo=UTC)
+    await col.db.executemany(
+        "INSERT INTO player_ranks (player_tag, rank, trophies, fetched_at) VALUES (?, 1, 1, 'x')",
+        [(f"#P{i}",) for i in range(100)],
+    )
+    for at in col.legend_rank_loop.time:
+        due = datetime.combine(since.date(), at)
+        if due >= since:
+            clock.now = max(clock.now, due)
+            col.in_maintenance = down_until is not None and clock.now.time() < down_until
+            await col._rank_legend_one()
+    return await ranks.eod_ranks(col.db, "#P7", "2026-12-07", "2026-12-08"), await col.db.fetchval(
+        "SELECT COUNT(*) FROM legend_day_full_ranks"
+    )
+
+
+async def test_a_ranking_cut_short_isnt_stored(setup, monkeypatch, caplog):  # noqa: F811
+    """Every player who's left out moves those below up a place."""
+    _, api, col = setup
+    clock = Clock(monkeypatch)
+    api.http = SlowApi(clock, 20)
+    assert await ranking_night(col, clock, time(4, 30)) == ({}, 0)
+    assert "Legend I ranking skipped: 54 of 100 players couldn't be read before the reset" in caplog.text
+    assert api.http.reads == 46  # and with the reset this close it isn't tried again
+
+
+@pytest.mark.parametrize("start", [time(4, 30), time(4, 46, 30), time(4, 50)])
+async def test_a_restart_while_the_ranking_is_due_doesnt_cost_the_day(setup, monkeypatch, start):  # noqa: F811
+    _, api, col = setup
+    clock = Clock(monkeypatch)
+    api.http = SlowApi(clock, 5)
+    ranked, count = await ranking_night(col, clock, start)
+    assert list(ranked) == ["2026-12-07"] and count == 100
+    assert api.http.reads == 100  # once a night
+
+
+async def test_a_ranking_isnt_begun_without_time_to_finish(setup, monkeypatch):  # noqa: F811
+    _, api, col = setup
+    clock = Clock(monkeypatch)
+    api.http = SlowApi(clock, 5)
+    assert await ranking_night(col, clock, time(4, 50, 1)) == ({}, 0)
+    assert api.http.reads == 0
+
+
+async def test_the_ranking_waits_for_the_api_to_come_back(setup, monkeypatch):  # noqa: F811
+    _, api, col = setup
+    clock = Clock(monkeypatch)
+    api.http = SlowApi(clock, 5)
+    ranked, count = await ranking_night(col, clock, time(4, 30), down_until=time(4, 47))
+    assert list(ranked) == ["2026-12-07"] and count == 100
