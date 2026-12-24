@@ -106,7 +106,7 @@ async def test_the_other_rounds_are_only_stored_once_they_start(world):
 
 
 async def test_round_ones_preparation_and_battle_day_are_posted_once_each(world):
-    for hours in (1, 2, 23):
+    for hours in (0.05, 1, 2, 23):  # the first within the minutes in which a war's start is still news
         await world.cycle(PREP + hours * HOUR)
     begins = PREP + timedelta(days=1)
     for minutes in (1, 3, 5):
