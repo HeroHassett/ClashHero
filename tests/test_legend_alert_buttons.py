@@ -489,6 +489,78 @@ async def test_partial_battle_log_says_so(db, clock, drawn):
     assert msg["content"] == "ℹ️ Only part of this day is still in **덴컨**'s battle log."
 
 
+def log_of(days):
+    """A log with so many attacks and as many defenses on each day (from 06:00, one of each an hour)."""
+    return [
+        api_battle(f"{day}T{6 + i:02d}:00", attack=attack)
+        for day, n in days.items()
+        for i in range(n)
+        for attack in (True, False)
+    ]
+
+
+async def test_a_cut_off_day_says_so(db, clock, drawn):
+    """The API lists the last 16 attacks and 16 defenses: two whole days, but only a part of the one
+    before when there are battles since."""
+
+    async def notes(log, *days):
+        bot = NS(db=db, coc=fake_coc(log_of(log)))
+        return [(await cog.live_day_card(bot, OPP, day, None)).note for day in days]
+
+    assert await notes({TODAY: 8, YESTERDAY: 8}, TODAY, YESTERDAY) == [None, None]
+    log = {TODAY: 6, YESTERDAY: 8, "2026-11-28": 2}
+    assert await notes(log, YESTERDAY, "2026-11-28") == [
+        None,
+        "ℹ️ Only part of this day is still in **덴컨**'s battle log.",
+    ]
+
+
+@pytest.fixture
+def week_card(monkeypatch):
+    """What each weekly card was drawn from."""
+    seen = []
+
+    async def no_icon():
+        return None
+
+    real = cards.render_ranked_week
+    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
+    monkeypatch.setattr(cards, "render_ranked_week", lambda **kw: seen.append(kw) or real(**kw))
+    return seen
+
+
+async def live_week(db, items, trophies):
+    bot = NS(db=db, coc=fake_coc(items, league="Legend League II", trophies=trophies))
+    return await cog.live_day_card(bot, OPP, TODAY, None)
+
+
+def ranked_items(attacks, defenses, day=TODAY):
+    """3-star attacks (+40) and defenses against 86% with 2 stars (+12) below Legend League I."""
+    log = [api_battle(f"{day}T06:{i:02d}", kind="ranked") for i in range(attacks)]
+    return log + [
+        api_battle(f"{day}T07:{i:02d}", kind="ranked", attack=False, stars=2, pct=86) for i in range(defenses)
+    ]
+
+
+async def test_a_cut_off_week_has_the_real_total_and_says_so(db, clock, week_card):
+    """28 attacks and 20 defenses made 1,360 trophies. The log still has 16 and 16 of them, which read
+    "Total: 832" as if that were all."""
+    card = await live_week(db, ranked_items(16, 16), trophies=1360)
+    assert week_card[-1]["trophies"] == 1360
+    assert card.note == "ℹ️ Only part of this week is still in **덴컨**'s battle log."
+
+
+async def test_a_whole_week_needs_no_note(db, clock, week_card):
+    card = await live_week(db, ranked_items(10, 6), trophies=472)
+    assert week_card[-1]["trophies"] == 472 and card.note is None
+
+
+async def test_16_attacks_that_make_the_total_are_all_of_them(db, clock, week_card):
+    """The log can't tell whether it had a 17th, the player's trophies can."""
+    card = await live_week(db, ranked_items(16, 3), trophies=676)
+    assert week_card[-1]["trophies"] == 676 and card.note is None
+
+
 async def test_live_weekly_opponent(db, clock, monkeypatch):
     async def no_icon():
         return None

@@ -39,6 +39,7 @@ LATEST_BATTLES = 8
 NAME_WIDTH = 15  # display columns for a player's name in a table (names go last, so they never misalign)
 TABLE_LIMIT = 4000  # characters of table in an embed description (Discord allows 4,096)
 NO_RANKING = "The game has no ranking for this location."
+BATTLES_MISSING = "ℹ️ Some battles of this week are missing here."
 
 
 def sym(name: str, fallback: str) -> str:
@@ -196,12 +197,15 @@ def week_embed(
     days: Sequence[WeekDay],
     weekly_cap: int | None,
     color: discord.Color | None = None,
+    missing: int = 0,
     cut_short: Collection[str] = (),
 ) -> discord.Embed:
     """A ranked week (Monday 05:00 UTC to Monday): the player as the title, the league (its icon)
     and the week's dates, one table row per legend day (dashes for battles nobody recorded, and
     for a day still to come), then the attacks, defenses and net with green up / red down arrows.
-    ``cut_short``: days recorded only in part, their end marked * and explained in the footer."""
+    ``missing``: the trophies of battles that aren't in ``days``; the net counts them, and a line
+    says so. ``cut_short``: days recorded only in part, their end marked * and explained in the
+    footer."""
     rows, att, dfn, offense, defense = [], 0, 0, 0, 0
     for d in days:
         s = d.stats
@@ -230,13 +234,15 @@ def week_embed(
     else:
         head = f"**Ranked week of {span}**"
     e.description = head + "\n" + table(rows, ["Day", "Start", "End", "Att", "Def", "Net"])
+    if missing:
+        e.description += f"\n{BATTLES_MISSING}"
     if not any(d.stats.tracked for d in days):  # nothing to add up
         e.set_footer(text="days reset 05:00 UTC")
         return e
     attacks = f"{att}/{weekly_cap}" if weekly_cap else str(att)
     e.add_field(name="Attacks", value=f"**{attacks}** · {_trophies(offense)}")
     e.add_field(name="Defenses", value=f"**{dfn}** · {_trophies(defense)}")
-    e.add_field(name="Net", value=_trophies(offense + defense))
+    e.add_field(name="Net", value=_trophies(offense + defense + missing))
     hits = [h for d in days for h in _day_hits(d.stats)]
     footer = [source_note(hits), "days reset 05:00 UTC"]
     if any(d.day in cut_short for d in days):
@@ -859,6 +865,7 @@ def legends_today_embed(
     estimate: bool = False,
     league: str | None = None,
     weekly: bool = False,
+    missing: int = 0,
     tracked: bool = True,
     note: str | None = None,
 ) -> discord.Embed:
@@ -866,7 +873,7 @@ def legends_today_embed(
     each attack and defense as a line (the newest kept when it's too long, with "… N earlier").
     Each list's heading has its total with a green up / red down arrow. When nobody recorded the day
     (or week), it isn't ``tracked``: only its trophies, as far as they're known. ``weekly``: a weekly
-    tournament, below Legend League I."""
+    tournament, below Legend League I; ``missing`` as in :func:`week_embed`."""
     e = _player_embed(name, tag, color)
     e.set_author(name=author.upper())
     e.timestamp = now or datetime.now().astimezone()
@@ -887,6 +894,7 @@ def legends_today_embed(
 
     def build() -> str:
         parts = [
+            *([BATTLES_MISSING] if missing else []),
             *head,
             summary,
             a_head,
@@ -906,7 +914,7 @@ def legends_today_embed(
     e.description = text
     hits = [*attacks, *defenses]
     source = f" · {source_note(hits)}" if hits and not all(h.detailed or h.autofill for h in hits) else ""
-    e.set_footer(text=f"{footer} · Net {net_change(sum(a_values) + sum(d_values))}{source}")
+    e.set_footer(text=f"{footer} · Net {net_change(sum(a_values) + sum(d_values) + missing)}{source}")
     return e
 
 
