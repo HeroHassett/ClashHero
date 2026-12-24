@@ -11,6 +11,7 @@ from typing import Any
 from clashhero.db.database import Database, Row
 from clashhero.repos.roster_weights import ScoringSetting, encode
 from clashhero.utils.csv_file import to_csv
+from clashhero.utils.ranked import trophy_order
 from clashhero.utils.tags import is_valid_tag, normalize_tag
 
 CATEGORIES = ("cwl", "war", "esports", "trophy")
@@ -173,11 +174,14 @@ def sort_members(members: Sequence[Mapping[str, Any]], sort_by: str) -> list[Map
     def heroes(m):
         return m["heroes_total"] or 0
 
+    def trophies(m):
+        return trophy_order(_get(m, "league"), _get(m, "trophies"))
+
     keys = {
         "th_heroes": lambda m: (-th(m), -heroes(m), (m["name"] or "").lower()),
         "th": lambda m: (-th(m), (m["name"] or "").lower()),
         "heroes": lambda m: (-heroes(m), (m["name"] or "").lower()),
-        "trophies": lambda m: (-(_get(m, "trophies") or 0), (m["name"] or "").lower()),
+        "trophies": lambda m: (*trophies(m), (m["name"] or "").lower()),
         "name": lambda m: ((m["name"] or "").lower(),),
         "signup_time": lambda m: (m["signed_up_at"],),
     }
@@ -536,7 +540,7 @@ async def list_members(db: Database, roster_id: int) -> list[Row]:
         "SELECT m.roster_id, m.player_tag, m.group_id, m.signed_up_at, m.placed_by_manager, m.locked, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id, "
         "COALESCE(p.name, m.name) AS name, COALESCE(p.town_hall, m.town_hall) AS town_hall, "
-        "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.trophies, p.clan_tag, "
+        "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.trophies, p.league, p.clan_tag, "
         "g.name AS group_name, g.position AS group_position, g.managers_only, "
         "CASE WHEN c.clan_tag IS NULL OR p.player_tag IS NULL THEN NULL "
         "     WHEN p.clan_tag = r.clan_tag THEN 1 ELSE 0 END AS in_clan, "

@@ -374,13 +374,15 @@ def rank_table(
     named: bool = True,
     empty: str = NO_ROWS,
     gap: int = 2,
+    groups: Sequence[str] = (),
 ) -> str:
     """Table in a code block: uppercase header, ``gap`` spaces between columns, values right-aligned
     so digits line up (columns in ``left`` left-aligned), and the name LAST, unpadded and clipped
     to ``name_width`` columns, so a name drawn wider or narrower than it measures can't push other
     columns out of line (``named=False``: a table without names, every column aligned). Rows that
     would take it past ``limit`` characters are left off, with "… and N more" under the block.
-    Without rows it's the ``empty`` sentence: bare column heads look broken."""
+    Without rows it's the ``empty`` sentence: bare column heads look broken. ``groups``: each row's,
+    named on a line above the group's first row."""
     if not rows:
         return empty
     if named:
@@ -404,6 +406,8 @@ def rank_table(
     size = len(lines[0]) + len("```\n\n```")
     for shown, r in enumerate(cells):
         text = line(r)
+        if groups and (not shown or groups[shown] != groups[shown - 1]):
+            text = f"{groups[shown]}\n{text}"
         if size + 1 + len(text) + len(more(len(cells) - shown - 1)) > limit:
             return "```\n" + "\n".join(lines) + "\n```" + more(len(cells) - shown)
         lines.append(text)

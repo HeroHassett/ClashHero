@@ -221,7 +221,8 @@ async def test_board_tables_put_the_name_last(db, board):
     body = await boards.render_body(db, board, tags, names, now)
     for head, *_ in code_blocks(body):
         assert head.rstrip().endswith(("CLAN", "NAME")), (board, head)
-    assert_names_last(body.replace("CLAN\n", "NAME\n"), "NAME", list(names.values()) + FANCY)
+    rows = body.replace("\nLegend League I\n", "\n")  # the line above the players of the league
+    assert_names_last(rows.replace("CLAN\n", "NAME\n"), "NAME", list(names.values()) + FANCY)
     assert "Legend day 20" not in body  # a "Nov 30" label, not an ISO date
 
 

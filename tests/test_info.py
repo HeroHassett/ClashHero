@@ -443,9 +443,9 @@ async def test_member_tables_show_dashes_not_question_marks(db):
     cog = info_cog(db)
     rows = [
         {"player_tag": "#A", "name": "青竹_`x`", "town_hall": None, "trophies": None, "clan_role": None,
-         "heroes_total": None, "war_opted_in": None},
+         "heroes_total": None, "war_opted_in": None, "league": None},
         {"player_tag": "#B", "name": "Bo", "town_hall": 15, "trophies": 4000, "clan_role": "admin",
-         "heroes_total": 200, "war_opted_in": 1},
+         "heroes_total": 200, "war_opted_in": 1, "league": "Legend League I"},
     ]  # fmt: skip
     for mode in ("th", "trophies", "role", "heroes", "war-pref", "join-date"):
         body = await cog._members_table("#C", [dict(r) for r in rows], mode)
@@ -454,7 +454,7 @@ async def test_member_tables_show_dashes_not_question_marks(db):
         lines = body.splitlines()
         assert lines[1].split()[-1] == "NAME", mode  # names last
     th = await cog._members_table("#C", [dict(r) for r in rows], "th")
-    assert th.splitlines()[3].startswith("15 ") and th.splitlines()[4].startswith("—  ")
+    assert th.splitlines()[2:6:2] == ["Town Hall 15", "Town Hall —"]
 
 
 async def test_activity_title_stays_under_the_title_limit(db):

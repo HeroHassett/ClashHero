@@ -26,6 +26,7 @@ from clashhero.cogs._info_embeds import (
     fit,
     history_blocks,
     membership_lines,
+    number,
     pack_blocks,
     player_account_id,
     player_page_id,
@@ -40,6 +41,7 @@ from clashhero.cogs._info_embeds import (
     upgrades_blocks,
 )
 from clashhero.cogs._log_embeds import arrow, clan_author
+from clashhero.cogs._war_embeds import rank_table
 from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
 from clashhero.repos import ranks, stats
 from clashhero.services import cards
@@ -57,7 +59,7 @@ from clashhero.utils.fmt import (
     role_name,
     table,
 )
-from clashhero.utils.ranked import league_name
+from clashhero.utils.ranked import league_groups, league_name, short_league, trophy_order
 from clashhero.utils.resolve import (
     clan_autocomplete,
     player_autocomplete,
@@ -284,11 +286,10 @@ class Info(BaseCog):
             return MISSING if value is None else value
 
         if mode == "trophies":
-            rows.sort(key=lambda r: r["trophies"] or 0, reverse=True)
-            return table(
-                [(i + 1, known(r["trophies"]), name(r)) for i, r in enumerate(rows)],
-                ["#", "CUPS", "NAME"],
-            )
+            rows.sort(key=lambda r: trophy_order(r["league"], r["trophies"]))
+            lines = [(i, number(r["trophies"]), r["name"]) for i, r in enumerate(rows, 1)]
+            groups = league_groups([r["league"] for r in rows])
+            return rank_table(lines, ["#", "CUPS", "NAME"], groups=groups)
         if mode == "role":
             rows.sort(key=lambda r: (-ROLE_RANK.get(r["clan_role"] or "", 0), r["name"] or ""))
             return table([(role_name(r["clan_role"]), name(r)) for r in rows], ["ROLE", "NAME"])
@@ -311,11 +312,10 @@ class Info(BaseCog):
             rows.sort(key=lambda r: joins.get(r["player_tag"]) or "", reverse=True)
             body = table([(ago(joins.get(r["player_tag"]), now), name(r)) for r in rows], ["JOINED", "NAME"])
             return body + "\n-# Join dates are only known for joins observed by the bot."
-        rows.sort(key=lambda r: (-(r["town_hall"] or 0), -(r["trophies"] or 0)))
-        return table(
-            [(th(r), known(r["trophies"]), name(r)) for r in rows],
-            ["TH", "CUPS", "NAME"],
-        )
+        rows.sort(key=lambda r: (-(r["town_hall"] or 0), *trophy_order(r["league"], r["trophies"])))
+        lines = [(number(r["trophies"]), short_league(r["league"] or MISSING), r["name"]) for r in rows]
+        groups = [f"Town Hall {th(r)}" for r in rows]
+        return rank_table(lines, ["CUPS", "LEAGUE", "NAME"], left=[1], groups=groups)
 
     @clan.command(name="compo", description="Town Hall composition of a clan")
     @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")

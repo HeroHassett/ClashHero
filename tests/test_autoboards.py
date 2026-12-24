@@ -204,7 +204,7 @@ async def test_render_every_board_type(db):
     single = await cog.render_body(db, "donations", ["#C1"], names, now)
     assert "Bob" not in single and "CLAN" not in single
     assert "Ann" in await cog.render_body(db, "capital", tags, names, now)
-    assert "5300" in await cog.render_body(db, "trophies", tags, names, now)
+    assert "5,300" in await cog.render_body(db, "trophies", tags, names, now)
     legends = await cog.render_body(db, "legends", tags, names, now)
     assert "Ann" in legends and "Bob" not in legends  # only ranked-tracked players
     assert "No war attacks" in await cog.render_body(db, "war_stats", tags, names, now)
@@ -537,15 +537,15 @@ async def test_the_season_end_trophies_board_has_the_final_trophies(db):
     body = await _posted_after_the_season(db, "trophies", "season_end")
     assert body.startswith("🏆 **Final standings · Nov 2 – Nov 30, 2026**\n")
     # Beta's total: Cid's final trophies and Bob's current ones
-    assert _rows(body)[:2] == [["2", "9,520", "4760", "Beta"], ["1", "5,611", "5611", "Alpha"]]
-    top = [["1", "5611", "16", "Ann"], ["2", "5420", "17", "Cid"], ["3", "4100", "15", "Bob"]]
+    assert _rows(body)[:2] == [["2", "9,520", "4,760", "Beta"], ["1", "5,611", "5,611", "Alpha"]]
+    top = [["1", "5,611", "16", "Ann"], ["2", "5,420", "17", "Cid"], ["3", "4,100", "15", "Bob"]]
     assert _rows(body)[2:] == top
 
 
 async def test_a_single_clans_final_trophies_need_one_heading(db):
     body = await _posted_after_the_season(db, "trophies", "season_end", ["#C1"])
     assert body.count("**") == 2 and "Final standings" in body
-    assert _rows(body) == [["1", "5611", "16", "Ann"]]
+    assert _rows(body) == [["1", "5,611", "16", "Ann"]]
 
 
 async def test_the_daily_reset_board_shows_the_day_that_ended(db):
@@ -560,7 +560,7 @@ async def test_the_daily_reset_board_shows_the_day_that_ended(db):
 
 async def test_the_daily_reset_trophies_board_says_which_day_it_is_about(db):
     body = await _posted_after_the_season(db, "trophies", "legend_reset", ["#C1"])
-    assert "**Legend day Nov 29**" in body and _rows(body) == [["1", "5611", "16", "Ann"]]
+    assert "**Legend day Nov 29**" in body and _rows(body) == [["1", "5,611", "16", "Ann"]]
 
 
 async def test_final_standings_leave_out_who_wasnt_seen_on_the_last_day(db):
@@ -624,4 +624,5 @@ async def test_a_season_end_board_posted_by_hand_shows_today(db, board):
     boards = cog.Autoboards(_Bot(db, {}))
     bid = await repo.create_board(db, 1, board, None, 100, Schedule("season_end"), 9, now)
     body = (await boards.build_embed(await repo.get_board(db, 1, bid), now, now)).description
-    assert "Final standings" not in body and "5300" in body  # as the player's other pages say
+    assert "Final standings" not in body
+    assert "5300" in body.replace(",", "")  # as the player's other pages say

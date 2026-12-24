@@ -11,7 +11,7 @@ from typing import Any
 import discord
 from discord.utils import escape_markdown
 
-from clashhero.cogs._info_embeds import progress_bar
+from clashhero.cogs._info_embeds import number, progress_bar
 from clashhero.cogs._log_embeds import (
     arrow,
     clan_author,
@@ -26,6 +26,7 @@ from clashhero.repos.capital import GAMES_GOAL, GAMES_PLAYER_CAP, GAMES_TIERS
 from clashhero.repos.war import attacks_per, end_unseen
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, plain_text, ts
+from clashhero.utils.ranked import league_groups
 from clashhero.utils.seasons import Window, next_clan_games, utcnow
 from clashhero.utils.style import GOLD as STYLE_GOLD
 from clashhero.utils.style import ICONS, SEP
@@ -92,6 +93,17 @@ def fit_table(
     cut to the first rows that fit ``limit`` characters, with "… and N more" under the code block
     when rows were left out."""
     return rank_table(rows, headers, limit=limit, name_width=name_width, left=left, named=named)
+
+
+def trophy_table(players: Sequence[Mapping[str, Any]], limit: int) -> str:
+    """Players in the order of ``ranked.trophy_order``, each league named above its players: 173 in
+    Legend League III is more than 862 in Electro League 33. (As a column it would make the lines wider
+    than most phones.)"""
+    rows = [
+        (i, number(p["trophies"]), p["town_hall"] or MISSING, p["name"]) for i, p in enumerate(players, 1)
+    ]
+    groups = league_groups([p["league"] for p in players])
+    return rank_table(rows, ["#", "CUPS", "TH", "NAME"], limit=limit, groups=groups)
 
 
 def fit_names(names: Sequence[str], limit: int = 1024) -> str:

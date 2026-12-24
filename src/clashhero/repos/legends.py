@@ -18,11 +18,13 @@ from clashhero.utils.ranked import (
     daily_attack_cap,
     is_legend_one,
     is_tracked_ranked,
+    trophy_order,
     weekly_attack_cap,
 )
 from clashhero.utils.seasons import (
     Window,
     game_season,
+    in_ranked_week,
     legend_day_bounds,
     legend_day_id,
     ranked_week,
@@ -342,11 +344,12 @@ class BoardEntry:
     town_hall: int | None
     trophies: int
     stats: DayStats
+    league: str | None = None
 
 
 def sort_board(entries: Iterable[BoardEntry]) -> list[BoardEntry]:
-    """Highest trophies first; ties broken by today's net, then name."""
-    return sorted(entries, key=lambda e: (-e.trophies, -e.stats.net, e.name.lower()))
+    """Highest league first, then trophies; ties broken by today's net, then name."""
+    return sorted(entries, key=lambda e: (*trophy_order(e.league, e.trophies), -e.stats.net, e.name.lower()))
 
 
 # ------------------------------------------------------------------ subscriptions
@@ -703,7 +706,7 @@ async def day_ends(db: Database, legend_day: str, tags: Sequence[str]) -> dict[s
 async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> list[BoardEntry]:
     """BoardEntry for each tag we have player data for, sorted for display. The trophies of a day
     that's over are the ones it ended with (the current ones are after its reset, but all there is for
-    a player without that day stored)."""
+    a player without that day stored). In an earlier week than this one no league is known."""
     if not tags:
         return []
     ends = await day_ends(db, legend_day, tags) if legend_day != legend_day_id() else {}
@@ -724,6 +727,7 @@ async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> l
             p["town_hall"],
             ends.get(p["player_tag"], p["trophies"] or 0),
             stats.get(p["player_tag"], DayStats(p["player_tag"])),
+            p["league"] if in_ranked_week(legend_day) else None,
         )
         for p in players
     )
@@ -838,7 +842,7 @@ async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[di
     """Per-member day summary for a clan: start/end trophies, offense, defense, net.
     Members are players currently in the clan with a legend_days row for that day."""
     rows = await db.fetchall(
-        "SELECT p.player_tag, p.name, d.start_trophies, d.end_trophies FROM players p "
+        "SELECT p.player_tag, p.name, p.league, d.start_trophies, d.end_trophies FROM players p "
         "JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ? "
         "WHERE p.clan_tag = ?",
         (legend_day, clan_tag),
@@ -852,6 +856,7 @@ async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[di
             dict(
                 player_tag=r["player_tag"],
                 name=r["name"],
+                league=r["league"] if in_ranked_week(legend_day) else None,
                 start=r["start_trophies"],
                 end=r["end_trophies"],
                 offense=s.offense,
@@ -862,5 +867,5 @@ async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[di
                 triples=s.triples if has_details(s.hits("attack")) else None,
             )
         )
-    out.sort(key=lambda x: -(x["end"] or 0))
+    out.sort(key=lambda x: trophy_order(x["league"], x["end"]))
     return out
