@@ -3478,16 +3478,20 @@ def _activity_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Activ
 
 
 def _activity_tile(canvas, draw, left: float, width: float, label: str, value: str, aside: str | None):
-    """A stat panel: a tracked label over a big value, with ``aside`` in small text after it."""
+    """A stat panel: a tracked label (with ``aside`` on the right, smaller when it's long) over a
+    big value."""
     box = (_px(left), _px(ACT_TILES_TOP), _px(left + width), _px(ACT_TILES_TOP + ACT_TILE_H))
     _panel(canvas, box, _px(RADIUS), _row_fill(box[2] - box[0], box[3] - box[1]), BORDER, _px(1))
-    _tracked(draw, _px(left + 18), _px(ACT_TILES_TOP + 28), label, _inter(12, 700), DIM, _px(1.6), "left")
+    lb, font, gap = _px(ACT_TILES_TOP + 28), _inter(12, 700), _px(1.6)
+    _tracked(draw, _px(left + 18), lb, label, font, DIM, gap, "left")
+    if aside:
+        right = _px(left + width - 18)
+        room = right - _px(left + 18 + 10) - sum(font.getlength(c) + gap for c in label)
+        size = next((n for n in range(13, 8, -1) if _inter(n, 700).getlength(aside) <= room), 8)
+        draw.text((right, lb), aside, font=_inter(size, 700), fill=MUTED, anchor="rs")
     font = _inter(30, 700)
     base = _baseline(font, _px(ACT_TILES_TOP + 58))
     draw.text((_px(left + 18), base), value, font=font, fill=TEXT, anchor="ls")
-    if aside:
-        vx = _px(left + 18) + font.getlength(value) + _px(10)
-        draw.text((vx, base), aside, font=_inter(15, 500), fill=MUTED, anchor="ls")
 
 
 def _activity_bars(draw: ImageDraw.ImageDraw, buckets: Sequence[int], peak: int | None) -> None:
