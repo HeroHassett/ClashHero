@@ -210,7 +210,7 @@ def sample_clan(**extra):
     from types import SimpleNamespace as NS
 
     fields = dict(
-        name="Aurora", tag="#2J8", level=25, member_count=48, type="inviteOnly",
+        name="Meadow", tag="#2J8", level=25, member_count=48, type="inviteOnly",
         war_league=NS(name="Gold League I"), capital_league=NS(name="Gold League II"),
         location=NS(name="United States", country_code="US"), war_wins=120, war_losses=30,
         war_ties=5, war_win_streak=3, public_war_log=True, war_frequency="always",
@@ -290,9 +290,9 @@ def test_clan_heading_with_badge_and_maintenance():
     from clashhero.cogs.info import clan_heading
     from clashhero.utils.fmt import clan_link
 
-    e = clan_heading(discord.Embed(description="body"), "Aurora", "#2J8", "https://badge")
+    e = clan_heading(discord.Embed(description="body"), "Meadow", "#2J8", "https://badge")
     assert (e.author.name, e.author.url, e.author.icon_url) == (
-        "Aurora (#2J8)",
+        "Meadow (#2J8)",
         clan_link("#2J8"),
         "https://badge",
     )
@@ -300,11 +300,11 @@ def test_clan_heading_with_badge_and_maintenance():
     assert clan_heading(discord.Embed(), None, "#2J8", None).author.name == "#2J8"  # untracked clan
     # make_embed's maintenance notice moves from the author line to the top of the description.
     notice = discord.Embed(description="```\ntable\n```").set_author(name="🛠️ maintenance")
-    clan_heading(notice, "Aurora", "#2J8", None)
-    assert notice.author.name == "Aurora (#2J8)"
+    clan_heading(notice, "Meadow", "#2J8", None)
+    assert notice.author.name == "Meadow (#2J8)"
     assert notice.description == "-# 🛠️ maintenance\n```\ntable\n```"
     full = discord.Embed(description="x" * 4090).set_author(name="🛠️ maintenance")
-    assert clan_heading(full, "Aurora", "#2J8", None).author.name == "🛠️ maintenance"  # no room to move
+    assert clan_heading(full, "Meadow", "#2J8", None).author.name == "🛠️ maintenance"  # no room to move
 
 
 def test_membership_lines_and_donation_totals(monkeypatch):
@@ -314,14 +314,14 @@ def test_membership_lines_and_donation_totals(monkeypatch):
     row = {
         "kind": "join",
         "clan_tag": "#C",
-        "clan_name": "Au_rora",
+        "clan_name": "Mea_dow",
         "occurred_at": "2026-11-01T00:00:00+00:00",
     }
     unnamed = {**row, "kind": "leave", "clan_tag": "#D", "clan_name": None}
     assert membership_lines([row, unnamed, row]) == [
-        f"▲ Joined **[Au\\_rora]({clan_link('#C')})** <t:1793491200:d>",
+        f"▲ Joined **[Mea\\_dow]({clan_link('#C')})** <t:1793491200:d>",
         f"▼ Left **[#D]({clan_link('#D')})** <t:1793491200:d>",
-        "▲ Joined **Au\\_rora** <t:1793491200:d>",  # linked above
+        "▲ Joined **Mea\\_dow** <t:1793491200:d>",  # linked above
     ]
     icons(monkeypatch, "ui_arrow_up_blue", "ui_arrow_down")
     assert donation_totals(12345, 678) == (
@@ -330,7 +330,7 @@ def test_membership_lines_and_donation_totals(monkeypatch):
 
 
 WAR = {
-    "opponent_name": "VN_PRO",
+    "opponent_name": "Red_Rocks",
     "opponent_tag": "#OPP",
     "team_size": 15,
     "war_type": "cwl",
@@ -350,30 +350,30 @@ def test_war_block(monkeypatch):
     from clashhero.utils.fmt import clan_link
 
     icons(monkeypatch, "ui_sword", "ui_war_star", "ui_stopwatch", "ui_arrow_up", "ui_arrow_down")
-    assert war_block("Aurora", WAR) == [
-        f"**Aurora** vs **[VN\\_PRO]({clan_link('#OPP')})**",
+    assert war_block("Meadow", WAR) == [
+        f"**Meadow** vs **[Red\\_Rocks]({clan_link('#OPP')})**",
         "<:ui_sword:1> CWL round 3 · 15 vs 15",
         "<:ui_arrow_up:1> <:ui_war_star:1> **42** – **39** · 95.3% – 90.1%",  # ahead: green ▲
         "<:ui_stopwatch:1> Battle day · ends <t:1794355200:R>",
     ]
-    behind = war_block("Aurora", {**WAR, "clan_stars": 30})
+    behind = war_block("Meadow", {**WAR, "clan_stars": 30})
     assert behind[2].startswith("<:ui_arrow_down:1> ")
-    level = war_block("Aurora", {**WAR, "opponent_stars": 42, "opponent_destruction": 95.33})
+    level = war_block("Meadow", {**WAR, "opponent_stars": 42, "opponent_destruction": 95.33})
     assert level[2].startswith("<:ui_war_star:1> ")  # level: no arrow
-    prep = war_block("Aurora", {**WAR, "state": "preparation", "war_type": "random", "opponent_tag": None})
+    prep = war_block("Meadow", {**WAR, "state": "preparation", "war_type": "random", "opponent_tag": None})
     assert prep == [
-        "**Aurora** vs **VN\\_PRO**",
+        "**Meadow** vs **Red\\_Rocks**",
         "<:ui_sword:1> War · 15 vs 15",
         "<:ui_stopwatch:1> Preparation · battle day starts <t:1794268800:R>",
     ]
-    assert war_block("Au_rora", None) == ["**Au\\_rora** · not in war"]
+    assert war_block("Mea_dow", None) == ["**Mea\\_dow** · not in war"]
 
 
 def test_cwl_and_best_blocks(monkeypatch):
     from clashhero.cogs.summary import best_field, cwl_status_body, section
 
-    clans = [("Au_rora", "Gold League I", True, "Season over")]
-    assert cwl_status_body(clans).split("\n")[2:] == ["**Gold League I**", "✅ **Au\\_rora** · Season over"]
+    clans = [("Mea_dow", "Gold League I", True, "Season over")]
+    assert cwl_status_body(clans).split("\n")[2:] == ["**Gold League I**", "✅ **Mea\\_dow** · Season over"]
     icons(monkeypatch, "cwl_gold_i", "ui_donate_troops")
     assert cwl_status_body(clans).split("\n")[2] == "<:cwl_gold_i:1> **Gold League I**"
     assert best_field("Donations", [{"name": "A_b", "value": 1234}]) == (

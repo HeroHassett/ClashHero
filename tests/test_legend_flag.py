@@ -31,12 +31,12 @@ def open_rgb(data: bytes) -> Image.Image:
 
 
 def day_card(**kw) -> bytes:
-    args = dict(player_name="JoNico", day=DAY, today=True, trophies=4931, cap=8, attacks=[], defenses=[])
+    args = dict(player_name="Alice", day=DAY, today=True, trophies=4931, cap=8, attacks=[], defenses=[])
     return cards.render_legend_day(**{**args, **kw})
 
 
 def week_card(**kw) -> bytes:
-    args = dict(player_name="JoNico", trophies=975, cap=30, attacks=[], defenses=[])
+    args = dict(player_name="Alice", trophies=975, cap=30, attacks=[], defenses=[])
     return cards.render_ranked_week(**{**args, **kw})
 
 
@@ -84,7 +84,7 @@ def test_light_flags_keep_an_outline_and_their_shape():
 async def _setup(db, monkeypatch, league="Legend I"):
     await db.execute(
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) "
-        "VALUES (?, 'JoNico', 17, 4931, ?, NULL, 'x')",
+        "VALUES (?, 'Alice', 17, 4931, ?, NULL, 'x')",
         (TAG, league),
     )
     await db.execute(
@@ -140,7 +140,7 @@ async def test_the_flag_stays_after_the_player_leaves_their_countrys_top_200(db,
     await ranks.store_country_rankings(
         db, US, [{"tag": TAG, "rank": 199, "trophies": 5100}], NOW - timedelta(days=9)
     )
-    await ranks.store_country_rankings(db, US, [{"tag": "#2YJCU9PCV", "rank": 1, "trophies": 6100}], NOW)
+    await ranks.store_country_rankings(db, US, [{"tag": "#90LLPPQQ8", "rank": 1, "trophies": 6100}], NOW)
     assert await ranks.country_rank(db, TAG, NOW) is None  # out of the top 200 now
     embed, file = await cog._day_reply(NS(db=db), TAG, day, None)
     assert embed is None and file.filename == "legend-day.png"

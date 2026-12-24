@@ -164,7 +164,7 @@ async def test_has_day_data(db):
 
 # ------------------------------------------------------------------ day card buttons
 
-TAG, OPP = "#82G0GPLRV", "#8QGVGYV80"
+TAG, OPP = "#80PPLLQQ2", "#8QQLLGGR0"
 NOW = datetime(2026, 11, 30, 18, tzinfo=UTC)  # a Monday: a new ranked week started at 05:00
 TODAY, YESTERDAY = "2026-11-30", "2026-11-29"
 
@@ -260,10 +260,10 @@ def test_day_card_items():
     def row(card, shown=TODAY, tag=TAG):
         return [i.custom_id for i in cog.day_card_items(tag, shown, card, TODAY)]
 
-    assert row(cog.DayCard(None, None)) == [f"lg:dc:82G0GPLRV:{YESTERDAY}", "lg:logs:82G0GPLRV"]
-    assert row(cog.DayCard(None, None), shown=YESTERDAY)[0] == f"lg:dc:82G0GPLRV:{TODAY}"
-    assert row(cog.DayCard(None, None, weekly=True)) == ["lg:dc:82G0GPLRV:2026-11-23", "lg:logs:82G0GPLRV"]
-    assert row(cog.DayCard(None, None, live=True)) == [f"lg:dcl:82G0GPLRV:{YESTERDAY}"]  # no season history
+    assert row(cog.DayCard(None, None)) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", "lg:logs:80PPLLQQ2"]
+    assert row(cog.DayCard(None, None), shown=YESTERDAY)[0] == f"lg:dc:80PPLLQQ2:{TODAY}"
+    assert row(cog.DayCard(None, None, weekly=True)) == ["lg:dc:80PPLLQQ2:2026-11-23", "lg:logs:80PPLLQQ2"]
+    assert row(cog.DayCard(None, None, live=True)) == [f"lg:dcl:80PPLLQQ2:{YESTERDAY}"]  # no season history
     assert row(cog.DayCard(None, None, live=True, weekly=True)) == []  # the log can't reach last week
     assert row(cog.DayCard(None, None), tag="#A") == []  # not a real tag: no buttons rather than an error
     assert cog.day_card_view(TAG, TODAY, cog.DayCard(None, None, live=True, weekly=True), TODAY) is None
@@ -295,7 +295,7 @@ async def test_legend_day_button_replies_privately(db, clock, drawn):
     assert inter.response.deferred == {"ephemeral": True, "thinking": True}
     [msg] = inter.followup.sent
     assert msg["ephemeral"] and msg["file"].filename == "legend-day.png"
-    assert ids(msg["view"]) == [f"lg:dc:82G0GPLRV:{YESTERDAY}", "lg:logs:82G0GPLRV"]
+    assert ids(msg["view"]) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", "lg:logs:80PPLLQQ2"]
     assert (drawn[-1]["player_name"], drawn[-1]["today"]) == ("Hero", True)
 
 
@@ -307,7 +307,7 @@ async def test_toggle_switches_a_private_reply_in_place(db, clock, drawn):
     [edit] = inter.edits
     assert edit["attachments"][0].filename == "legend-day.png"
     assert edit["content"] is None and edit["embed"] is None
-    assert ids(edit["view"])[0] == f"lg:dc:82G0GPLRV:{TODAY}"  # and back to today
+    assert ids(edit["view"])[0] == f"lg:dc:80PPLLQQ2:{TODAY}"  # and back to today
     assert (drawn[-1]["day"], drawn[-1]["today"]) == (YESTERDAY, False)
 
 
@@ -371,7 +371,7 @@ async def test_legend_logs_button(db, clock, monkeypatch):
     [msg] = inter.followup.sent
     # Opens where /legends logs does: the season's history, with today a click away.
     assert msg["ephemeral"] and msg["embed"].title == f"season {TAG} {TODAY}"
-    assert ids(msg["view"])[:2] == [f"lg:v:day:82G0GPLRV:{TODAY}", f"lg:v:season:82G0GPLRV:{TODAY}"]
+    assert ids(msg["view"])[:2] == [f"lg:v:day:80PPLLQQ2:{TODAY}", f"lg:v:season:80PPLLQQ2:{TODAY}"]
 
 
 # ------------------------------------------------------------------ Opponent Day
@@ -425,7 +425,7 @@ async def test_opponent_day_reads_untracked_players_live(db, clock, drawn):
     assert (kw["player_name"], kw["today"], kw["trophies"]) == ("덴컨", True, 5035)
     assert [b.trophies for b in kw["attacks"]] == [12] and [b.trophies for b in kw["defenses"]] == [-40]
     assert kw["eod"] == 5035 - (12 - 40)  # what the day started from, worked out from its battles
-    assert ids(msg["view"]) == [f"lg:dcl:8QGVGYV80:{YESTERDAY}"]  # Yesterday, but no Legend Logs
+    assert ids(msg["view"]) == [f"lg:dcl:8QQLLGGR0:{YESTERDAY}"]  # Yesterday, but no Legend Logs
     for table in ("players", "legend_events", "legend_days"):
         assert await db.fetchval(f"SELECT COUNT(*) FROM {table}") == 0  # nothing about them is stored
 
@@ -439,7 +439,7 @@ async def test_live_yesterday(db, clock, drawn):
     assert [b.trophies for b in kw["attacks"]] == [26]
     assert kw["eod"] == kw["trophies"] == 5035 - 12  # yesterday ended where today started
     assert kw["bod"] == 5035 - 12 - 26
-    assert ids(inter.edits[0]["view"]) == [f"lg:dcl:8QGVGYV80:{TODAY}"]
+    assert ids(inter.edits[0]["view"]) == [f"lg:dcl:8QQLLGGR0:{TODAY}"]
 
 
 def short_day_items(day=YESTERDAY, before="2026-11-28"):
@@ -506,7 +506,7 @@ async def test_opponent_day_uses_records_when_tracked(db, clock, drawn):
     await cog.OpponentDayButton(OPP, TODAY).callback(inter)
     [msg] = inter.followup.sent
     assert drawn[-1]["player_name"] == "Tracked"
-    assert ids(msg["view"])[-1] == "lg:logs:8QGVGYV80"
+    assert ids(msg["view"])[-1] == "lg:logs:8QQLLGGR0"
 
 
 async def test_opponent_day_during_maintenance(db, clock):
@@ -575,7 +575,7 @@ async def test_reminder_dm_when_attacks_are_left(db, sent):
     assert lines[1] == "⚔️ **3** of **8** attacks left"
     assert dm.embed.title == f"Hero ({TAG})"
     assert dm.file.filename == "legend-day.png" and dm.embed.image.url == "attachment://legend-day.png"
-    assert ids(dm.view) == [f"lg:dc:82G0GPLRV:{YESTERDAY}", "lg:logs:82G0GPLRV"]
+    assert ids(dm.view) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", "lg:logs:80PPLLQQ2"]
 
 
 async def test_reminder_goes_out_once(db, sent):

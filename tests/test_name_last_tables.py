@@ -23,9 +23,9 @@ from clashhero.utils.seasons import clan_games_by_id, game_season, latest_clan_g
 
 RTL = "‮"
 FANCY = [
-    "Xc✨Hassan",
+    "Bo✨Butter",
     "Ｈ Ｉ Ｍ Ａ Ｗ Ａ Ｒ Ｉ",
-    "☝PROKING☝",
+    "☝POINTER☝",
     "abc```def",
     f"{RTL}Reversed",
     "江上叶落",
@@ -64,7 +64,7 @@ def test_fancy_names_are_made_safe_for_code():
     assert cell_text("Ｈ Ｉ Ｍ Ａ Ｗ Ａ Ｒ Ｉ") == "H I M A W A R I"
     assert cell_text(f"{RTL}Reversed") == "Reversed"
     assert cell_text("abc```def") == "abc'''def"
-    assert cell_text("☝PROKING☝") == "☝PROKING☝"
+    assert cell_text("☝POINTER☝") == "☝POINTER☝"
 
 
 def test_cwl_standings_clan_last():
@@ -74,7 +74,7 @@ def test_cwl_standings_clan_last():
     ]
     text = W.standings_table(rows)
     assert assert_names_last(text, "CLAN") == len(FANCY)
-    assert code_blocks(text)[0][1] == "1  130  900%  3-1-0  Xc✨Hassan"  # stars with the win bonus
+    assert code_blocks(text)[0][1] == "1  130  900%  3-1-0  Bo✨Butter"  # stars with the win bonus
 
 
 def _member(i: int, name: str, th: int) -> NS:
@@ -96,7 +96,7 @@ def test_war_lineup_one_table_per_clan_names_last():
     e = W.lineup_embed(_war(FANCY, len(FANCY)), "#US", discord.Color.red(), label="CWL round 2")
     ours, theirs = code_blocks(e.description)
     assert ours[0] == "#  TH  ★  NAME" and theirs[0] == "#  TH  ★    NAME"  # nobody hit us yet
-    assert ours[1] == "1  17     Xc✨Hassan" and ours[5] == "5  17     Reversed"
+    assert ours[1] == "1  17     Bo✨Butter" and ours[5] == "5  17     Reversed"
     assert theirs[2] == "2  16  ★★☆  👨‍👩‍👧‍👦Family"  # our best attack on their #2
     assert assert_names_last(e.description, "NAME") == 2 * len(FANCY)
     assert e.title == "CWL round 2 lineup vs Them"
@@ -172,7 +172,7 @@ def test_clan_games_and_last_seen_names_last():
     rows = [{"player_tag": f"#P{i}", "name": n, "points": 4000 - 100 * i} for i, n in enumerate(FANCY)]
     games = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"))
     assert assert_names_last(games.description, "PLAYER") == len(FANCY)
-    assert "Xc✨Hassan ✅" in games.description  # the cap mark after the name, nothing after it
+    assert "Bo✨Butter ✅" in games.description  # the cap mark after the name, nothing after it
     seen = [{"name": n, "last_seen": None, "day": 1, "week": 2} for n in FANCY]
     assert assert_names_last(L.last_seen_embed("Clan", seen).description, "NAME") == len(FANCY)
 

@@ -27,18 +27,18 @@ def logged(kind, trophies, stars, pct, name):
 
 
 ATTACKS = [
-    logged("attack", 28, 2, 86, "메롱하다"),
-    logged("attack", 40, 3, 100, "GT EDUARDO ^_^"),
+    logged("attack", 28, 2, 86, "푸른하늘"),
+    logged("attack", 40, 3, 100, "BIG BANANA ^_^"),
     Hit("attack", 29),  # inferred from a trophy change
     logged("attack", 40, 3, 100, "江上✨叶落 with a name far too long to fit"),
 ]
-DEFENSES = [logged("defense", -40, 3, 100, "lost_messiboy"), Hit("defense", -25, autofill=True)]
+DEFENSES = [logged("defense", -40, 3, 100, "lost_umbrella"), Hit("defense", -25, autofill=True)]
 
 
 def today_embed(**kw):
     args = dict(
         author="Legend I · Today",
-        name="STUTS",
+        name="Alice",
         tag=TAG,
         town_hall=18,
         trophies=5252,
@@ -63,7 +63,7 @@ def code_blocks(text: str) -> list[list[str]]:
 def test_today_embed_layout():
     e = today_embed()
     assert e.author.name == "LEGEND I · TODAY"
-    assert e.title == f"STUTS ({TAG})" and e.url.endswith("2PQ8VLYC0")
+    assert e.title == f"Alice ({TAG})" and e.url.endswith("2PQ8VLYC0")
     first = e.description.split("\n")[0]
     assert first == "Town Hall 18 · **5,252** trophies"  # no emojis uploaded: plain text
     summary, attacks, defenses = code_blocks(e.description)
@@ -83,8 +83,8 @@ def test_today_embed_layout():
 
 def test_battle_lines_stay_aligned_with_cjk_names():
     lines = E.battle_lines(ATTACKS)
-    assert lines[0] == "+28  ★★☆   86%  메롱하다"
-    assert lines[1] == "+40  ★★★  100%  GT EDUARDO ^_^"
+    assert lines[0] == "+28  ★★☆   86%  푸른하늘"
+    assert lines[1] == "+40  ★★★  100%  BIG BANANA ^_^"
     starts = {line.index(h.opponent_name[:3]) for line, h in zip(lines, ATTACKS, strict=True) if h.detailed}
     assert starts == {16}  # every name starts in the same column
     long = lines[3]

@@ -50,12 +50,12 @@ def test_cwl_status_other_states():
 def test_cwl_status_groups_clans_by_league_best_first():
     body = S.cwl_status_body(
         [
-            ("Acadia", "Crystal League II", True, "Round 7 of 7"),
-            ("Esports", "Unranked", False, "Not in CWL this season"),
-            ("Pineapple", "Titan League I", True, "Round 4 battle day"),
-            ("Chaos", "Champion League III", True, "Season over"),
-            ("Titans", "Champion League III", None, "War log private"),
-            ("Voodoo", "Master League I", True, "Round 7 battle day"),
+            ("Harbor", "Crystal League II", True, "Round 7 of 7"),
+            ("Juniors", "Unranked", False, "Not in CWL this season"),
+            ("Sunflower", "Titan League I", True, "Round 4 battle day"),
+            ("Comets", "Champion League III", True, "Season over"),
+            ("Thistle", "Champion League III", None, "War log private"),
+            ("Maple", "Master League I", True, "Round 7 battle day"),
         ]
     )
     headers = [line for line in body.split("\n") if line.startswith("**")]
@@ -66,10 +66,10 @@ def test_cwl_status_groups_clans_by_league_best_first():
         "**Crystal League II**",
         "**Unranked**",
     ]
-    assert "✅ **Pineapple** · Round 4 battle day" in body
-    assert "❌ **Esports** · Not in CWL this season" in body
-    assert "⚠️ **Titans** · War log private" in body
-    assert body.index("Chaos") < body.index("Titans")  # by name within a league
+    assert "✅ **Sunflower** · Round 4 battle day" in body
+    assert "❌ **Juniors** · Not in CWL this season" in body
+    assert "⚠️ **Thistle** · War log private" in body
+    assert body.index("Comets") < body.index("Thistle")  # by name within a league
 
 
 def test_summary_refresh_ids_round_trip():

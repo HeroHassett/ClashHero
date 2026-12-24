@@ -1656,7 +1656,7 @@ def cwl_place_line(
 
 def cwl_next_round_line(round_no: int, war: Any, clan_tag: str) -> str:
     """Our war in a round: the opponent, when its battle day starts (or, on battle day, ends) and
-    both lineups' Town Halls: ``⚔️ Round 4 vs noah clan · battle day in 9 hours · <th19> 15 vs
+    both lineups' Town Halls: ``⚔️ Round 4 vs Rivals · battle day in 9 hours · <th19> 15 vs
     <th19> 15``."""
     ours, theirs = war_sides(war, clan_tag)
     if state_value(war) == "preparation":
