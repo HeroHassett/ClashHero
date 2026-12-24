@@ -14,6 +14,7 @@ from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, i
 from clashhero.cogs._log_embeds import arrow, raid_medal_lines
 from clashhero.cogs._war_embeds import resolve_player_tags
 from clashhero.repos import capital as cap_repo
+from clashhero.repos.autoboards import from_iso
 from clashhero.services.collector import api_down
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import make_embed, player_link, saved_line, ts
@@ -168,11 +169,23 @@ class Capital(BaseCog):
         clan_row_header(e, clan_row, tag)
         if missing:
             names = [discord.utils.escape_markdown(m["name"]) for m in missing]
-            label = "Not raided yet" if summary["state"] == "ongoing" else "Didn't raid"
+            label, note = "Not raided yet", ""
+            if summary["state"] != "ongoing":
+                label, note = "Didn't raid", await self._incomplete_note(tag, summary)
             e.add_field(
-                name=f"{arrow('down')} {label} ({len(missing)})", value=fit_names(names), inline=False
+                name=f"{arrow('down')} {label} ({len(missing)})",
+                value=fit_names(names, 1024 - len(note)) + note,
+                inline=False,
             )
         await interaction.followup.send(embed=e)
+
+    async def _incomplete_note(self, tag: str, weekend: Mapping[str, Any]) -> str:
+        """The line under who didn't raid in a weekend that ended before the clan was added: who left
+        in between isn't known."""
+        since = await cap_repo.counted_since(self.db, tag, from_iso(weekend["start_time"]))
+        if since is None or since <= from_iso(weekend["end_time"]):
+            return ""
+        return f"\n-# ClashHero has tracked this clan since {ts(since, 'D')}, so this list may be incomplete."
 
     @capital.command(name="contributions", description="Capital gold contributed per member this season")
     @app_commands.choices(season=SEASON_CHOICES)
@@ -195,7 +208,7 @@ class Capital(BaseCog):
             _stat(gold, total, f"Capital Gold contributed by {givers}"),
             icon_text(EMOJIS.get("ui_stopwatch"), f"Season {'ended' if ended else 'ends'} {ts(s.end)}"),
         ]
-        since = await cap_repo.gold_counted_since(self.db, tag, s.start)
+        since = await cap_repo.counted_since(self.db, tag, s.start)
         if since is not None and s.start < since < s.end:
             lines.append(f"-# Counted since {ts(since, 'D')}, when ClashHero started tracking this clan.")
         head = "\n".join(lines)
