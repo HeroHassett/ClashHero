@@ -150,8 +150,9 @@ def clip(text: str, width: int, *, ellipsis: str = "…") -> str:
 
 def plain_text(text: str | None) -> str:
     """Text somebody typed, shown just as they typed it: no formatting, and no link that hides
-    where it leads. (``escape_markdown`` alone breaks up only the first link on a line.)"""
-    return escape_markdown(text or "").replace("](", "]\\(")
+    where it leads. (``escape_markdown`` alone breaks up only the first link on a line, and leaves
+    the formatting after it.)"""
+    return "]\\(".join(escape_markdown(part) for part in (text or "").split("]("))
 
 
 def typed_text(text: str) -> str:
