@@ -35,6 +35,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 from clashhero.services.army import Army, ArmyUsage, HeroLoadout, HeroUsage, Unit
 from clashhero.services.icons import font_dir
+from clashhero.utils.fmt import defense_change, signed
 
 log = logging.getLogger(__name__)
 
@@ -1820,12 +1821,21 @@ def _band(canvas: Image.Image, draw: ImageDraw.ImageDraw, y0: float) -> None:
 
 
 def _band_totals(
-    canvas, draw, trophy: _TrophyIcon, y0: float, offense: int | None, defense: int | None
+    canvas,
+    draw,
+    trophy: _TrophyIcon,
+    y0: float,
+    offense: int | None,
+    defense: int | None,
+    gains: bool = False,
 ) -> None:
     """The banner's lower line: the darker "Attacks" and "Defenses" panels with their totals, a dash
-    when nobody recorded the battles."""
+    when nobody recorded the battles. ``gains``: defenses earn trophies, below Legend League I."""
     sy0, sy1 = y0 + SUB_Y[0], y0 + SUB_Y[1]
-    for (cx0, cx1), label, value in zip(SUB_COLS, ("Attacks", "Defenses"), (offense, defense), strict=True):
+    totals = ("\u2014", "\u2014")
+    if offense is not None and defense is not None:
+        totals = signed(offense), defense_change(defense, gains=gains)
+    for (cx0, cx1), label, value in zip(SUB_COLS, ("Attacks", "Defenses"), totals, strict=True):
         w, h = _px(cx1 - cx0), _px(sy1 - sy0)
         fill = _gradient((w, h), ((0.0, GW_SUB_TOP), (1.0, GW_SUB_FOOT)), vertical=True)
         canvas.paste(fill, (_px(cx0), _px(sy0)), _rounded_mask(w, h, _px(7)))
@@ -1833,8 +1843,7 @@ def _band_totals(
         _game_text(draw, _px(cx0 + 6), cy, label, 17)
         icon_cx = cx1 - 25.5
         trophy.draw(canvas, draw, _px(icon_cx), cy, 27)
-        text = f"{value:+d}" if value is not None else "\u2014"
-        _game_text(draw, _px(icon_cx - 20), cy, text, 14.5, anchor="r")
+        _game_text(draw, _px(icon_cx - 20), cy, value, 14.5, anchor="r")
 
 
 # -------------------------------------------------------------- Legend I: the list view
@@ -2021,7 +2030,8 @@ def _day_slot(canvas, draw, trophy: _TrophyIcon, box, kind: str, battle: ArmyBat
     x0, y0 = box[0], box[1]
     cy = _px(y0 + 16)
     trophy.draw(canvas, draw, _px(x0 + 440.5), _px(y0 + 17), 27)
-    _game_text(draw, _px(x0 + 418), cy, f"{battle.trophies:+d}", 14, anchor="r")
+    change = signed(battle.trophies) if kind == "attack" else defense_change(battle.trophies)
+    _game_text(draw, _px(x0 + 418), cy, change, 14, anchor="r")
     name_x = _px(x0 + 6)
     label = "Attack" if kind == "attack" else "Defense"
     if battle.autofill:  # as in the game: "Auto Defense", a little indented, no stars or %
@@ -2165,7 +2175,7 @@ def _week_band(
     if not runs:
         runs, name_size = _fit_game("?", 18, 18, room)
     _game_text(draw, lx, cy, runs, name_size)
-    _band_totals(canvas, draw, trophy, y0, offense, defense)
+    _band_totals(canvas, draw, trophy, y0, offense, defense, gains=True)
 
 
 def _grid_tile(canvas, draw, trophy: _TrophyIcon, box, kind: str, battle: ArmyBattle | None) -> None:
@@ -2227,8 +2237,9 @@ def star_counts(stars: Iterable[int | None]) -> StarCounts:
 class SeasonPoint:
     """One legend day of the season: end-of-day trophies (today: trophies now; None when nobody
     knows them), the day's net (None without battles), trophies won and lost (``defense`` is
-    signed), battles fought, the global rank at the end of the day (None when unknown), and whether
-    the day was ``tracked``: if not, nobody knows its battles."""
+    signed), battles fought, the global rank at the end of the day (None when unknown), whether the
+    day was a weekly tournament's (below Legend League I), where defenses earn trophies, and whether
+    it was ``tracked``: if not, nobody knows its battles."""
 
     day: date
     end: int | None = None
@@ -2238,7 +2249,13 @@ class SeasonPoint:
     attacks: int = 0
     defenses: int = 0
     rank: int | None = None
+    weekly: bool = False
     tracked: bool = True
+
+    @property
+    def defense_text(self) -> str:
+        """``−120`` or ``+45``; without any, ``−0`` in Legend League I and ``+0`` below it."""
+        return _signed(self.defense) if self.defense else "+0" if self.weekly else "−0"
 
 
 MAX_DETAIL_HEROES = 4
@@ -2621,7 +2638,7 @@ def _today_tile(draw: ImageDraw.ImageDraw, card: SeasonCard, x0: float) -> None:
     bold, font = _inter(13, 700), _inter(13, 500)
     lines = (
         (point.attacks if point else 0, "attacks", offense, _signed(offense) if offense else "+0"),
-        (point.defenses if point else 0, "defenses", defense, _signed(defense) if defense else "−0"),
+        (point.defenses if point else 0, "defenses", defense, point.defense_text if point else "−0"),
     )
     for k, (n, noun, trophies, text) in enumerate(lines):
         base = _px(STATS_Y + 56 + k * 22)
@@ -2894,8 +2911,8 @@ def _day_strip(draw: ImageDraw.ImageDraw, card: SeasonCard, x_at, col: float) ->
         if p.tracked and (p.end is not None or p.attacks or p.defenses):
             net, y = p.offense + p.defense, _px(ry + 48)
             draw.text((_px(cx), y), _signed(net), font=net_font, fill=_sign_color(net), anchor="ms")
-            lost = f"+{p.defense}" if p.defense > 0 else f"−{-p.defense}"
-            draw.text((_px(cx), _px(ry + 66)), f"+{p.offense}/{lost}", font=small, fill=MUTED, anchor="ms")
+            both = f"+{p.offense}/{p.defense_text}"
+            draw.text((_px(cx), _px(ry + 66)), both, font=small, fill=MUTED, anchor="ms")
             draw.text((_px(cx), _px(ry + 84)), f"{p.attacks}/{p.defenses}", font=tiny, fill=DIM, anchor="ms")
         else:
             draw.text((_px(cx), _px(ry + 48)), "—", font=net_font, fill=DIM, anchor="ms")
