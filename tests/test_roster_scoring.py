@@ -179,6 +179,17 @@ async def test_another_clans_new_cwl_doesnt_push_out_the_last_one_of_these_playe
     assert seasons == ["2027-01", "2026-12"]
 
 
+async def test_a_cwl_a_player_was_only_an_opponent_in_isnt_one_of_theirs(db):
+    """Their attacks there aren't counted, so it would push out a CWL that is."""
+    s = Seeder(db)
+    await s.member(await s.war("cwl", "2026-12", prep="2026-12-02"), "#ACE")
+    january = await s.war("cwl", "2027-01", prep="2027-01-02", clan="#OTHER")
+    await s.member(january, "#ACE", opponent=1)
+    now = datetime(2027, 1, 12, tzinfo=UTC)
+    _, seasons = await S.load_histories(db, ["#ACE"], cwl_seasons=1, now=now)
+    assert seasons == ["2026-12"]
+
+
 async def test_load_histories_empty_db(db):
     hist, seasons = await S.load_histories(db, ["#A"], now=NOW)
     assert hist == {} and seasons == []

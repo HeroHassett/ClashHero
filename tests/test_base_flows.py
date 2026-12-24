@@ -1339,6 +1339,16 @@ async def test_usage_shows_the_last_cwl_with_bases_until_the_new_one_has_some(db
     assert title == "Base usage · CWL Jan 2027" and "no bases" not in text
 
 
+async def test_another_servers_bases_dont_choose_the_season_shown(db, monkeypatch):
+    """Both servers have Alpha, and the other one has already used a base for it in January."""
+    usage = await new_year_usage(db, monkeypatch)
+    (theirs,) = await add_bases(db, "Theirs", guild=2)
+    await base_repo.record_usage(db, theirs, "2027-01", 1, "#P1", ALPHA)
+    for options in ({}, {"clan": ALPHA}):
+        title, text = await usage(**options)
+        assert title == "Base usage · CWL Dec 2026" and "Theirs" not in text
+
+
 async def test_usage_of_a_picked_season(db, monkeypatch):
     usage = await new_year_usage(db, monkeypatch)
     title, text = await usage(season="November 2026")
