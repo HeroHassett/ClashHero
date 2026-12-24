@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
@@ -23,7 +24,7 @@ from clashhero.repos import rosters as repo
 from clashhero.utils.checks import has_permission, manager, require
 from clashhero.utils.fmt import guild_color, make_embed, ts
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
-from clashhero.utils.style import SEP, chip, chip_width, fail_embed, list_embeds, ok_embed
+from clashhero.utils.style import ICONS, SEP, chip, chip_width, fail_embed, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -55,20 +56,36 @@ AUTOPING_OFF_CHOICES = [
 ]
 
 
+CLOCK_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%d %I%p", "%Y-%m-%d %I:%M%p")  # 8:00, 6pm, 6:30pm
+
+
+def _read_time(text: str) -> datetime:
+    """The moment a typed time means; ValueError when it isn't one."""
+    if text.isdecimal():
+        if len(text) != 10:  # a date or an hour typed as one number, not seconds since 1970
+            raise ValueError(text)
+        return datetime.fromtimestamp(int(text), UTC)
+    clock = re.sub(r"\s+(?=[ap]m$)", "", text, flags=re.IGNORECASE)
+    for fmt in CLOCK_FORMATS:
+        try:
+            return datetime.strptime(clock, fmt)
+        except ValueError:
+            continue
+    return datetime.fromisoformat(text)
+
+
 def parse_time(raw: str | None) -> str | None:
     """'YYYY-MM-DD HH:MM' (UTC unless it says otherwise) or a unix timestamp -> ISO string in UTC."""
     if not raw:
         return None
     raw = raw.strip()
     try:
-        if raw.isdigit():
-            return datetime.fromtimestamp(int(raw), UTC).isoformat()
-        dt = datetime.fromisoformat(raw)
-    except ValueError as e:
+        dt = _read_time(raw)
+        return (dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)).isoformat()
+    except (ValueError, OverflowError) as e:
         raise ResolveError(
-            f"Couldn't read time `{raw}`. Use `YYYY-MM-DD HH:MM` (UTC) or a unix timestamp."
+            f"Couldn't read time `{raw}`. Use `2027-01-03 18:00` (UTC) or a unix timestamp."
         ) from e
-    return (dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)).isoformat()
 
 
 def parse_color(raw: str | None) -> int | None:
@@ -87,6 +104,15 @@ def is_clear(raw: str | None) -> bool:
     return raw is not None and raw.strip().lower() in CLEAR_WORDS
 
 
+def check_start(start_time: str | None, now: datetime) -> None:
+    start = repo.as_dt(start_time)
+    if start is not None and start <= now:
+        raise ResolveError(
+            f"That start time ({ts(start_time, 'f')}) has already passed. Check the year, or leave the "
+            "start time empty if the CWL is already running."
+        )
+
+
 def check_deadline(end_time: str | None, now: datetime) -> None:
     end = repo.as_dt(end_time)
     if end is not None and end <= now:
@@ -94,6 +120,27 @@ def check_deadline(end_time: str | None, now: datetime) -> None:
             f"That signup deadline ({ts(end_time, 'f')}) has already passed. Use `/roster close` to "
             "close signups now."
         )
+
+
+def check_ping_time(roster, kind: str, now: datetime) -> None:
+    """Refuse an auto-ping before a start or signup deadline that has passed: it would never go out."""
+    at = repo.as_dt(roster[f"{kind}_time"])
+    if at is None or at > now:
+        return
+    name = f"**{md_name(roster['name'])}**"
+    over = f"Signups for {name} have already closed" if kind == "end" else f"{name} has already started"
+    raise ResolveError(
+        f"{over} ({ts(at, 'f')}), so no ping can go out before that. Set a new "
+        f"{'deadline' if kind == 'end' else 'start'} first with `/roster edit {kind}_time`."
+    )
+
+
+def times_line(start_time: str | None, end_time: str | None) -> str | None:
+    """The times just set, read back as dates (so a slip in one shows), or None without any."""
+    times = [f"Starts {ts(start_time, 'f')}"] if start_time else []
+    if end_time:
+        times.append(f"{'signups' if times else 'Signups'} close {ts(end_time, 'f')}")
+    return f"{ICONS['time']} {SEP.join(times)}" if times else None
 
 
 def roster_count(r) -> str:
@@ -315,8 +362,10 @@ class Rosters(BaseCog):
         error = repo.th_limits_error(min_th, max_th)
         if error:
             raise ResolveError(error)
-        end = parse_time(end_time)
-        check_deadline(end, datetime.now(UTC))
+        now = datetime.now(UTC)
+        start, end = parse_time(start_time), parse_time(end_time)
+        check_start(start, now)
+        check_deadline(end, now)
         cat = category.value if category else "cwl"
         rid = await repo.create_roster(
             self.db,
@@ -334,12 +383,14 @@ class Rosters(BaseCog):
             allow_group_selection=int(allow_group_selection),
             role_id=roster_role.id if roster_role else None,
             sort_by=sort_by.value if sort_by else "th_heroes",
-            start_time=parse_time(start_time),
+            start_time=start,
             end_time=end,
             color=parse_color(color),
             scoring_preset=preset.value if preset else None,
         )
         lines = [f"Created roster **{md_name(name)}** `#{rid}`. Post it with `/roster post`."]
+        if times := times_line(start, end):
+            lines.append(times)
         groups = await repo.list_groups(self.db, rid)
         lines.append("Groups: " + SEP.join(group_label(g) for g in groups))
         lines.append(scoring_line(await repo.get_roster(self.db, rid)))
@@ -445,6 +496,7 @@ class Rosters(BaseCog):
             fields["sort_by"] = sort_by.value
         if start_time:
             fields["start_time"] = None if is_clear(start_time) else parse_time(start_time)
+            check_start(fields["start_time"], now)
         if end_time:
             fields["end_time"] = None if is_clear(end_time) else parse_time(end_time)
             check_deadline(fields["end_time"], now)
@@ -459,6 +511,8 @@ class Rosters(BaseCog):
         await repo.update_roster(self.db, row["id"], **fields)
         await views.refresh_post(self.bot, row["id"])
         lines = [f"Updated roster **{md_name(fields.get('name', row['name']))}**."]
+        if times := times_line(fields.get("start_time"), fields.get("end_time")):
+            lines.append(times)
         if preset:
             lines.append(scoring_line(await repo.get_roster(self.db, row["id"])))
         if fields.get("end_time") and row["closed"]:
@@ -827,6 +881,11 @@ class Rosters(BaseCog):
         row = await get_roster_or_fail(interaction, roster)
         if hours_before_end is None and hours_before_start is None:
             raise ResolveError("Give `hours_before_end` and/or `hours_before_start`.")
+        now = datetime.now(UTC)
+        if hours_before_end:
+            check_ping_time(row, "end", now)
+        if hours_before_start:
+            check_ping_time(row, "start", now)
         if channel is not None:
             check_user_can_post(channel, interaction.user)
         channel_id = (
@@ -852,7 +911,7 @@ class Rosters(BaseCog):
             lines.append("⚠️ This roster has no start time yet; set one with `/roster edit start_time`.")
         if row["closed"]:
             lines.append("🔒 The roster is closed, so nothing is sent until it's opened again.")
-        elif repo.autoping_due(updated, datetime.now(UTC)):
+        elif repo.autoping_due(updated, now):
             lines.append(
                 f"🔔 That window is already open: the first ping goes out within {LOOP_MINUTES} minutes."
             )
