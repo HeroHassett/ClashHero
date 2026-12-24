@@ -226,8 +226,8 @@ def chunk_lines(lines: Sequence[str], limit: int = 4000) -> list[str]:
 async def guild_color(client, guild_id: int | None) -> discord.Color:
     if guild_id is None:
         return discord.Color(DEFAULT_EMBED_COLOR)
-    s = await client.db.get_guild_settings(guild_id)
-    return discord.Color(s["embed_color"] or DEFAULT_EMBED_COLOR)
+    chosen = (await client.db.get_guild_settings(guild_id))["embed_color"]
+    return discord.Color(DEFAULT_EMBED_COLOR if chosen is None else chosen)  # black is 0
 
 
 def maintenance_notice(client) -> str | None:

@@ -15,7 +15,7 @@ import discord
 import pytest
 
 from clashhero import cogs, commands_doc
-from clashhero.cogs import _base, autoboards, bases, logs, rosters
+from clashhero.cogs import _base, autoboards, bases, rosters
 from clashhero.cogs import army as army_cog
 from clashhero.cogs import legends as cog
 from clashhero.cogs import reminders as rem
@@ -28,7 +28,7 @@ from clashhero.repos.autoroles import Mapping
 from clashhero.repos.legends import BoardEntry, DayStats
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.ranked import LEAGUE_TIERS
-from clashhero.utils.resolve import ResolveError, parse_tag, resolve_player
+from clashhero.utils.resolve import ResolveError, parse_color, parse_tag, resolve_player
 
 
 class Response:
@@ -632,8 +632,7 @@ PAGE = "x" * 5900
     [
         parse_tag,
         rosters.parse_time,
-        rosters.parse_color,
-        logs.parse_color,
+        lambda text: parse_color(text, "gold"),
         rem.Reminders._roles,
         lambda text: rem.Reminders._duration("war", text),
     ],

@@ -41,8 +41,8 @@ from clashhero.repos.war import (
 from clashhero.services import emojis
 from clashhero.services.outbox import FAILURES, send_all, send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import clan_link, guild_color, typed_text
-from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
+from clashhero.utils.fmt import clan_link, guild_color
+from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, resolve_clan
 from clashhero.utils.seasons import clan_games, game_season
 from clashhero.utils.style import embed_pages, ok_embed  # noqa: F401  (embed_pages: also used by setup)
 
@@ -70,15 +70,6 @@ CLAN_LOG_CHOICES = [app_commands.Choice(name=label[:100], value=key) for key, la
 SERVER_LOG_CHOICES = [
     app_commands.Choice(name=label[:100], value=key) for key, label in SERVER_LOG_TYPES.items()
 ]
-
-
-def parse_color(raw: str | None) -> int | None:
-    if not raw:
-        return None
-    try:
-        return int(raw.strip().lstrip("#").removeprefix("0x"), 16) & 0xFFFFFF
-    except ValueError as e:
-        raise ResolveError(f"`{typed_text(raw)}` isn't a hex color like `#00ff88`.") from e
 
 
 def check_can_post(channel, me) -> None:
@@ -264,7 +255,7 @@ class Logs(BaseCog):
             log_type.value,
             target.id,
             ping_role.id if ping_role else None,
-            parse_color(color),
+            parse_color(color, "the log's own colors"),
         )
         ping = f", pinging {ping_role.mention}" if ping_role else ""
         await interaction.response.send_message(
