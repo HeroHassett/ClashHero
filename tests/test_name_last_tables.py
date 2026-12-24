@@ -14,6 +14,7 @@ import pytest
 from clashhero.cogs import _live_embeds as L
 from clashhero.cogs import _war_embeds as W
 from clashhero.cogs import autoboards as boards
+from clashhero.cogs import capital
 from clashhero.cogs.capital import history_text, raid_weekend_text
 from clashhero.cogs.todo import inactive_table
 from clashhero.repos.war import AttackSummary, CWLMemberStats, Standing
@@ -135,7 +136,8 @@ def test_stats_and_cwl_tables_names_last():
     assert assert_names_last(W.cwl_member_table(members, missed=True), "NAME") == len(FANCY)
 
 
-def test_capital_tables_names_last():
+def test_capital_tables_names_last(monkeypatch):
+    monkeypatch.setattr(capital, "utcnow", lambda: datetime(2026, 12, 1, tzinfo=UTC))
     summary = {
         "state": "ended",
         "start_time": "2026-11-27T07:00:00+00:00",
@@ -156,6 +158,8 @@ def test_capital_tables_names_last():
     several = history_text(rows, one_player=False)
     assert assert_names_last(several, "PLAYER") == len(FANCY)
     assert code_blocks(several)[0][1].startswith("Nov 27  ")  # a date label, not 2026-11-27
+    monkeypatch.setattr(capital, "utcnow", lambda: datetime(2027, 1, 1, tzinfo=UTC))
+    assert code_blocks(history_text(rows, one_player=False))[0][1].startswith("Nov 27 2026  ")
 
 
 def test_capital_raid_fits_fifty_raiders():
