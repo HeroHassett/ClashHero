@@ -467,6 +467,18 @@ async def test_history_counts(db):
     assert await S.history_counts(db, [], seasons, since) == (0, 0)
 
 
+async def test_wars_in_preparation_arent_history(db):
+    """Nobody could attack in them yet, so the suggestion doesn't stand on them."""
+    await seed(db)
+    seasons = await S.recent_cwl_seasons(db, 3)
+    since = NOW - timedelta(days=S.WAR_LOOKBACK_DAYS)
+    before = await S.history_counts(db, ["#ACE"], seasons, since)
+    s = Seeder(db)
+    await s.member(await s.war("cwl", "2026-11", prep="2026-11-03", state="preparation"), "#ACE")
+    await s.member(await s.war("random", prep="2026-11-07", state="preparation"), "#ACE")
+    assert await S.history_counts(db, ["#ACE"], seasons, since) == before
+
+
 def test_locked_signups_stay_eligible():
     roster = {"min_th": 14, "max_th": None, "min_heroes": None, "allow_unlinked": 0, "allow_multi_signup": 0}
     pinned = cand("#PIN", th=12, signed_up=True, locked=True, group_id=1, group="Confirmed")
