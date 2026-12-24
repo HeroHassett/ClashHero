@@ -126,10 +126,12 @@ class War:
 
 
 class FakeAPI:
-    """The Clash API's war endpoints for #C at a settable time, in place of coc.py's HTTP layer."""
+    """The Clash API's war endpoints for #C at a settable time, in place of coc.py's HTTP layer, and
+    the clan with its member list."""
 
     def __init__(self, now: datetime):
         self.now = now
+        self.members = {"#A1": "Ann", "#A2": "Bob", "#A3": "Cid"}  # who is in #C
         self.war: War | None = None  # what /currentwar shows (None: not in a war)
         self.log: list[War] = []  # the war log, newest first
         self.rounds: list[War] = []  # this CWL season's rounds, one war each for #C
@@ -147,6 +149,12 @@ class FakeAPI:
             raise coc.GatewayError(504, {"reason": "gateway"})
         if name in self.maintenance:
             raise coc.Maintenance(503, {"reason": "inMaintenance"})
+
+    async def get_clan(self, tag, **kwargs):
+        self._call("clan")
+        entry = {"role": "member", "townHallLevel": 16, "trophies": 5000, "builderBaseTrophies": 0}
+        members = [{"tag": t, "name": n, **entry} for t, n in self.members.items()]
+        return {"tag": CLAN, "name": "Us", "clanLevel": 10, "badgeUrls": {}, "memberList": members}
 
     async def get_clan_current_war(self, tag, **kwargs):
         self._call("currentwar")
@@ -256,7 +264,11 @@ async def world(db, posts):
         await col._poll_war(CLAN, at)
         await bot.settle()
 
-    return NS(now=now, db=db, api=api, bot=bot, col=col, poll=poll, posts=posts)
+    async def poll_clan(at: datetime) -> None:
+        await col._poll_clan(CLAN, at)
+        await bot.settle()
+
+    return NS(now=now, db=db, api=api, bot=bot, col=col, poll=poll, poll_clan=poll_clan, posts=posts)
 
 
 def regular_war(end: datetime) -> War:
@@ -349,6 +361,30 @@ async def test_attacks_never_seen_arent_counted_as_missed(world):
     assert [(r["name"], r["opponent_name"], r["missed"]) for r in rows] == [("Cid", "Clan OLD", 2)]
     assert (await war_repo.player_war_history(world.db, ["#A2"])).offense.missed == 0  # Bob
     assert (await war_repo.player_war_history(world.db, ["#A3"])).offense.missed == 2  # Cid
+
+
+@pytest.mark.parametrize(
+    ("back", "clan_first", "marked"),
+    [(True, True, False), (True, False, False), (False, True, True), (False, False, False)],
+)
+async def test_the_missed_attacks_post_marks_only_who_is_known_to_have_left(world, back, clan_first, marked):
+    """Cid leaves on battle day. Then the bot is down until ten minutes after the war's end, and
+    can't know whether he came back in time. It reads the war or the clan first: there's no order."""
+    end = world.now - timedelta(minutes=10)
+    world.api.war = regular_war(end)
+    for at in (end - timedelta(hours=8), end - timedelta(hours=5)):
+        await world.poll_clan(at)
+        await world.poll(at)
+        world.api.members.pop("#A3", None)
+    if back:
+        world.api.members["#A3"] = "Cid"
+    world.posts.clear()
+    if clan_first:
+        await world.poll_clan(world.now)
+    await world.poll(world.now)
+    [post] = [e for log_type, e in world.posts if log_type == "war_missed"]
+    [missed] = [f.value for f in post.fields]
+    assert "Cid" in missed and missed.endswith(" · left the clan") == marked
 
 
 async def test_war_that_ended_days_ago_is_finished_quietly(world):
