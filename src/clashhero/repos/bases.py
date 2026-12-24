@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -26,8 +27,16 @@ def filter_bases(rows: Iterable[Mapping[str, Any]], current: str, limit: int = 2
     return out[:limit]
 
 
+# The in-game share link of a base. The host must be exactly the game's: a longer name or a "user@host"
+# only looks like it. Spaces and brackets would end the [Copy base](link) of a list early.
+_COPY_LINK = re.compile(
+    r"https://link\.clashofclans\.com(/[^?\s()<>]*)?\?([^\s()<>]*&)?action=OpenLayout(&[^\s()<>]*)?"
+)
+
+
 def is_copy_link(link: str | None) -> bool:
-    return bool(link) and link.startswith(("https://", "http://"))
+    """Whether the link opens a base in the game, so "Copy base" does what it says."""
+    return _COPY_LINK.fullmatch(link or "") is not None
 
 
 async def add_base(

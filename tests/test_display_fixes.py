@@ -314,15 +314,15 @@ async def test_bases_list_pages_and_labels_the_season(db):
     from clashhero.repos import bases as repo
 
     for i in range(150):
-        await repo.add_base(
-            db, 1, f"Base_{i:03d} " + "x" * 30, 17, added_by=9, link="https://link.clashofclans.com/x"
-        )
+        link = f"https://link.clashofclans.com/en?action=OpenLayout&id={i}"
+        await repo.add_base(db, 1, f"Base_{i:03d} " + "x" * 30, 17, added_by=9, link=link)
     inter, bot, reply = interaction(db)
     await Bases.list_.callback(Bases(bot), inter, None, None, False)
     embeds = [e for msg in reply.sent for e in msg["embeds"]]
     assert len(embeds) > 1 and sum(e.description.count("\n") + 1 for e in embeds) == 150
     assert "CWL 20" not in embeds[0].title and embeds[0].title.startswith("War bases · CWL ")
     assert "Base\\_000" in embeds[0].description  # names are escaped
+    assert sum(e.description.count("[Copy base](https://") for e in embeds) == 150
 
 
 # ------------------------------------------------------------------ S15, S16 /export
