@@ -414,6 +414,7 @@ def test_history_view_days_only_the_nightly_ranking_knows():
 
 
 RESET_KEY = "↺ beginning of day trophies reset to 5000"
+PART_KEY = "* only part of this day was recorded"
 
 
 def _days(*spans: tuple[str, int, int]) -> list[dict]:
@@ -448,6 +449,23 @@ def test_history_view_weekly_reset_after_a_day_only_the_ranking_knows():
     assert "↺" not in history(summary=summary, ends={"2026-11-08": 5000}).description
 
 
+def test_history_view_marks_a_day_recorded_only_in_part():
+    """The battles on record don't lead to its FINAL: marked * in that box and explained in the footer."""
+    days = _days(("2026-11-06", 4980, 4985), ("2026-11-07", 4985, 4969))
+    e = history(summary=repo.build_season(days, []), cut_short={"2026-11-07"})
+    assert [row[4] for row in table_cells(e)[1:]] == [f"{NBSP * 2}4985{NBSP}", f"{NBSP}*4969{NBSP}"]
+    assert e.footer.text == f"Day 6/28 (2 Nov – 30 Nov 2026) · {PART_KEY}"
+
+
+def test_history_view_both_marks_on_one_day():
+    """A Monday after a week that ended under 5000, on which the player left: the column stays as wide."""
+    days = _days(("2026-11-08", 4980, 4969), ("2026-11-09", 5000, 5070))
+    e = history(summary=repo.build_season(days, []), cut_short={"2026-11-09"})
+    assert table_cells(e)[2][4] == f"*↺5070{NBSP}"
+    assert len({display_width(row[4]) for row in table_cells(e)}) == 1
+    assert e.footer.text.endswith(f" · {RESET_KEY} · {PART_KEY}")
+
+
 def test_history_view_no_reset_for_a_week_that_ended_at_5000_or_more():
     """The weekly reset only lifts a week that ended under 5000: one that ended at or above it
     carries on as it was."""
@@ -476,8 +494,8 @@ def test_history_view_no_mark_on_the_season_start():
     assert e.footer.text == "Day 6/28 (2 Nov – 30 Nov 2026)"
 
 
-def test_history_view_reset_key_only_for_a_shown_reset():
-    """The footer's key only when a marked day is in the table (the oldest days may be left off)."""
+def test_history_view_keys_only_for_shown_marks():
+    """The footer's keys only when a marked day is in the table (the oldest days may be left off)."""
     days = [
         {
             "player_tag": TAG,
@@ -488,9 +506,9 @@ def test_history_view_reset_key_only_for_a_shown_reset():
         for i in range(28)
     ]
     days[6]["end_trophies"], days[7]["start_trophies"] = 4990, 5000  # 11/09: a weekly reset
-    e = history(summary=repo.build_season(days, []), limit=700)
+    e = history(summary=repo.build_season(days, []), cut_short={"2026-11-09"}, limit=700)
     assert "11/09" not in [row[0] for row in table_rows(e)]
-    assert "↺" not in e.description and "↺" not in e.footer.text
+    assert "↺" not in e.description and "↺" not in e.footer.text and "*" not in e.footer.text
     e = history(summary=repo.build_season(days[:9], []))
     assert "↺" in e.description and "↺" in e.footer.text
 

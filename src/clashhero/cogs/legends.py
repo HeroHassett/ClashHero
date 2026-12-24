@@ -944,6 +944,7 @@ async def _logs_season_view(
         ranks=day_ranks,
         ends=day_ends,
         rank_now=await ranks.current_rank(bot.db, tag, now) if today is not None else None,
+        cut_short=await repo.days_cut_short(bot.db, tag, window.id, legend_day_id(now)),
     )
 
 
@@ -1062,7 +1063,7 @@ async def _day_note(bot, tag: str, day: str) -> str | None:
         return None if _tracked(days) else "ℹ️ No battles recorded for this week."
     if not await repo.has_day_data(bot.db, tag, day):
         return "ℹ️ No battles recorded for this day."
-    if day == legend_day_id(_now()) or not await repo.day_cut_short(bot.db, tag, day):
+    if day not in await repo.days_cut_short(bot.db, tag, day, legend_day_id(_now())):
         return None
     name = discord.utils.escape_markdown(await _player_name(bot, tag))
     return f"ℹ️ Only part of this day was recorded for **{name}**."
@@ -2223,6 +2224,7 @@ class Legends(BaseCog):
             days=days,
             weekly_cap=weekly_attack_cap(league),
             color=await guild_color(self.bot, interaction.guild_id),
+            cut_short=await repo.days_cut_short(self.db, tag, week.id, legend_day_id(_now())),
         )
         add_maintenance_notice(self.bot, embed)
         file = None

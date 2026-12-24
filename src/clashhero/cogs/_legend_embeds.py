@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -185,10 +185,12 @@ def week_embed(
     days: Sequence[WeekDay],
     weekly_cap: int | None,
     color: discord.Color | None = None,
+    cut_short: Collection[str] = (),
 ) -> discord.Embed:
     """A ranked week (Monday 05:00 UTC to Monday): the player as the title, the league (its icon)
     and the week's dates, one table row per legend day (dashes for battles nobody recorded, and
-    for a day still to come), then the attacks, defenses and net with green up / red down arrows."""
+    for a day still to come), then the attacks, defenses and net with green up / red down arrows.
+    ``cut_short``: days recorded only in part, their end marked * and explained in the footer."""
     rows, att, dfn, offense, defense = [], 0, 0, 0, 0
     for d in days:
         s = d.stats
@@ -203,7 +205,7 @@ def week_embed(
             [
                 _date(d.day),
                 _cell(d.start),
-                _cell(d.end),
+                _cell(d.end) + (PART_MARK if d.day in cut_short else ""),
                 f"{len(s.attacks)} ({signed(s.offense)})",
                 f"{len(s.defenses)} ({defense_change(s.defense)})",
                 net_change(s.net),
@@ -225,7 +227,10 @@ def week_embed(
     e.add_field(name="Defenses", value=f"**{dfn}** · {_trophies(defense)}")
     e.add_field(name="Net", value=_trophies(offense + defense))
     hits = [h for d in days for h in _day_hits(d.stats)]
-    e.set_footer(text=f"{source_note(hits)} · days reset 05:00 UTC")
+    footer = [source_note(hits), "days reset 05:00 UTC"]
+    if any(d.day in cut_short for d in days):
+        footer.append(PART_KEY)
+    e.set_footer(text=SEP.join(footer))
     return e
 
 
@@ -905,6 +910,8 @@ def _table_date(day: str) -> str:
 NBSP = "\xa0"  # pads a table box: a plain space can be collapsed or broken at
 RESET_MARK = "↺"  # a day the weekly reset began at 5000
 RESET_KEY = f"{RESET_MARK} beginning of day trophies reset to {LEGEND_RESET_TROPHIES}"
+PART_MARK = "*"  # a day recorded only in part: its battles don't lead to its end
+PART_KEY = f"{PART_MARK} only part of this day was recorded"
 
 
 def weekly_resets(summary: SeasonSummary, ends: Mapping[str, int] | None = None) -> set[str]:
@@ -931,6 +938,7 @@ def season_table(
     *,
     today: str | None = None,
     rank_now: int | None = None,
+    cut_short: Collection[str] = (),
 ) -> list[str]:
     """``DATE ATK DEF +/- FINAL RANK`` rows, each value in its own inline-code box so the table
     reads in rows and columns: one per tracked day, the attack and defense totals with their
@@ -939,7 +947,8 @@ def season_table(
     ``today``'s row, ``rank_now``). A day only in ``ends`` (the trophies in the nightly rankings)
     has no battles: nobody knows them. A column's boxes are padded to one width and the values
     right-aligned; a day the weekly reset set to 5000 (:func:`weekly_resets`) has ↺ just before
-    its FINAL value, in the padding, so the column stays as wide."""
+    its FINAL value and one recorded only in part (``cut_short``) has *, in the padding, so the
+    column stays as wide."""
     ranks, ends = ranks or {}, ends or {}
     resets = weekly_resets(summary, ends)
     tracked = {d.day: d for d in summary.days}
@@ -957,14 +966,14 @@ def season_table(
             ]
         rows.append([_table_date(day), *battles, _cell(end), f"#{rank}" if rank else MISSING])
     widths = [max(display_width(r[i]) for r in rows) for i in range(len(rows[0]))]
-    marked = [False, *(day in resets for day in days)]
+    marks = [PART_MARK * (day in cut_short) + RESET_MARK * (day in resets) for day in days]
     out = []
-    for row, mark in zip(rows, marked, strict=True):
+    for row, mark in zip(rows, ["", *marks], strict=True):
         boxes = []
         for i, c in enumerate(row):
             fill = NBSP * (1 + widths[i] - display_width(c))
-            if mark and i == 4:
-                fill = fill[:-1] + RESET_MARK
+            if i == 4:
+                fill = fill[len(mark) :] + mark
             boxes.append(f"`{fill}{c}{NBSP}`")
         out.append(" ".join(boxes))
     return out
@@ -986,12 +995,13 @@ def season_logs_embed(
     ranks: Mapping[str, int] | None = None,
     ends: Mapping[str, int] | None = None,
     rank_now: int | None = None,
+    cut_short: Collection[str] = (),
 ) -> discord.Embed:
     """The /legends logs history view: the player's line, the attacks and defenses won, and a
-    day-by-day table (the newest days kept when it's too long), and the ↺ key in the footer when a
-    weekly reset is shown. ``today``: the day's index in the season while it runs, None once it's over;
+    day-by-day table (the newest days kept when it's too long), with the keys to the marks shown in
+    the footer. ``today``: the day's index in the season while it runs, None once it's over;
     ``ranks``: end-of-day global ranks by legend day; ``ends``: the trophies in the same rankings, for the
-    days that aren't recorded; ``rank_now``: today's live rank."""
+    days that aren't recorded; ``rank_now``: today's live rank; ``cut_short``: days recorded only in part."""
     e = _player_embed(name, tag, color)
     line = _profile_line(town_hall, league, trophies)
     span = season_span(window)
@@ -1006,8 +1016,8 @@ def season_logs_embed(
     head = [line] if line else []
     head += [f"**Legend Season Logs ({span})**", won]
     today_day = (window.start.date() + timedelta(days=today)).isoformat() if today is not None else None
-    rows = season_table(summary, window, ranks, ends, today=today_day, rank_now=rank_now)
-    marked = False
+    rows = season_table(summary, window, ranks, ends, today=today_day, rank_now=rank_now, cut_short=cut_short)
+    shown: list[str] = []
     if len(rows) == 1:
         e.description = "\n".join([*head, "No legend days recorded for this season."])
     else:
@@ -1018,11 +1028,12 @@ def season_logs_embed(
                 break
             dropped += 1
         e.description = text
-        marked = any(RESET_MARK in row for row in body[dropped:])
+        shown = body[dropped:]
     days = (window.end.date() - window.start.date()).days
-    footer = f"Day {today + 1 if today is not None else days}/{days} ({span})"
-    if marked:
-        footer += f"{SEP}{RESET_KEY}"
-    e.set_footer(text=footer)
+    footer = [f"Day {today + 1 if today is not None else days}/{days} ({span})"]
+    for mark, key in ((RESET_MARK, RESET_KEY), (PART_MARK, PART_KEY)):
+        if any(mark in row for row in shown):
+            footer.append(key)
+    e.set_footer(text=SEP.join(footer))
     e.timestamp = now or datetime.now().astimezone()
     return e

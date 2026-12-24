@@ -617,20 +617,20 @@ async def has_day_data(db: Database, player_tag: str, legend_day: str) -> bool:
     )
 
 
-async def day_cut_short(db: Database, player_tag: str, legend_day: str) -> bool:
-    """Whether ClashHero followed the player for only part of a Legend I day that's over: nothing is
-    recorded of the next one, and the end (from the nightly ranking) isn't where the recorded battles
-    lead. (In the leagues below, a day's trophies are the week's count.)"""
-    return bool(
-        await db.fetchval(
-            "SELECT 1 FROM legend_days d WHERE d.player_tag = ?1 AND d.legend_day = ?2 "
-            "AND d.end_trophies >= ?3 AND d.end_trophies != d.start_trophies + "
-            "(SELECT COALESCE(SUM(e.trophies), 0) FROM legend_events e WHERE e.player_tag = ?1 "
-            "AND e.legend_day = ?2) AND NOT EXISTS (SELECT 1 FROM legend_days n "
-            "WHERE n.player_tag = ?1 AND n.legend_day = date(?2, '+1 day'))",
-            (player_tag, legend_day, LEGEND_ONE_LOWEST),
-        )
+async def days_cut_short(db: Database, player_tag: str, first: str, before: str) -> set[str]:
+    """The Legend I days from ``first`` to the one ``before`` (at most today, which isn't over) that
+    ClashHero followed the player for only part of: nothing is recorded of the next day, and the end
+    (from the nightly ranking) isn't where the recorded battles lead. (In the leagues below, a day's
+    trophies are the week's count.)"""
+    rows = await db.fetchall(
+        "SELECT d.legend_day FROM legend_days d WHERE d.player_tag = ?1 AND d.legend_day >= ?2 "
+        "AND d.legend_day < ?3 AND d.end_trophies >= ?4 AND d.end_trophies != d.start_trophies + "
+        "(SELECT COALESCE(SUM(e.trophies), 0) FROM legend_events e WHERE e.player_tag = ?1 "
+        "AND e.legend_day = d.legend_day) AND NOT EXISTS (SELECT 1 FROM legend_days n "
+        "WHERE n.player_tag = ?1 AND n.legend_day = date(d.legend_day, '+1 day'))",
+        (player_tag, first, before, LEGEND_ONE_LOWEST),
     )
+    return {r["legend_day"] for r in rows}
 
 
 async def season_summary(db: Database, player_tag: str, season_id: str) -> SeasonSummary:
