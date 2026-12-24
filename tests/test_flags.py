@@ -8,7 +8,7 @@ import pytest
 from clashhero.cogs import flags as cog
 from clashhero.db import Database
 from clashhero.repos import flags as repo
-from clashhero.utils.fmt import player_link
+from clashhero.utils.fmt import player_link, ts
 
 NOW = datetime(2026, 11, 7, tzinfo=UTC)
 
@@ -153,6 +153,21 @@ def test_flag_line_shows_weight():
     expiring = cog.flag_line({**base, "reason": None, "expires_at": NOW.isoformat()})
     assert "missed war" not in expiring and expiring.endswith(":R>") and " · expires <t:" in expiring
     assert len(expiring.split("\n")) == 2
+
+
+def test_a_flag_leaves_out_who_gave_it_once_they_deleted_their_data():
+    flag = {
+        "id": 3,
+        "flag_type": "strike",
+        "weight": 1,
+        "player_tag": "#P1",
+        "name": "Al",
+        "reason": None,
+        "created_by": 0,
+        "created_at": NOW.isoformat(),
+        "expires_at": None,
+    }
+    assert cog.flag_line(flag).split("\n")[1] == f"-# {ts(NOW.isoformat(), 'd')}"
 
 
 def test_flags_summary_counts_bans_and_strikes():
