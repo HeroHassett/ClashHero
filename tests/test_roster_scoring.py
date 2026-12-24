@@ -137,6 +137,13 @@ async def seed(db):
     await s.attack(theirs, "#ACE", 0, opponent=1)
 
 
+async def test_a_cwl_round_in_preparation_isnt_one_of_the_seasons(db):
+    s = Seeder(db)
+    await s.war("cwl", "2026-10", prep="2026-10-02")
+    await s.war("cwl", "2026-11", prep="2026-11-02", state="preparation")
+    assert await S.recent_cwl_seasons(db, 3) == ["2026-10"]  # nobody could attack yet
+
+
 async def test_load_histories_from_seeded_wars(db):
     av = S.attack_value
     await seed(db)

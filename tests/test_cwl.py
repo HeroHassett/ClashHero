@@ -3,6 +3,7 @@ from types import SimpleNamespace as NS
 
 from PIL import Image
 
+from clashhero.cogs import cwl as cwl_mod
 from clashhero.cogs.cwl import CWL, current_round, cwl_movement, projected_wins, season_title
 from clashhero.repos import war as war_repo
 from clashhero.services import cards
@@ -291,7 +292,8 @@ async def add_cwl_season(db):
             )
 
 
-async def test_season_tables_show_the_clan_and_a_summary(db):
+async def test_season_tables_show_the_clan_and_a_summary(db, monkeypatch):
+    monkeypatch.setattr(cwl_mod, "cwl_season_id", lambda: "2026-11")
     await add_cwl_season(db)
     interaction = fake_interaction(db)
     cog = CWL(interaction.client)

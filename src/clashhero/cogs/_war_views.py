@@ -40,7 +40,7 @@ from clashhero.repos.war import war_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_hero_total
 from clashhero.utils.resolve import ResolveError, resolve_clan, tag_or_none
-from clashhero.utils.seasons import cwl_season_id, cwl_season_key
+from clashhero.utils.seasons import cwl_season_key
 from clashhero.utils.style import SEP
 
 log = logging.getLogger(__name__)
@@ -554,13 +554,14 @@ def _picked(item: discord.ui.Select, interaction: discord.Interaction) -> str | 
 
 
 async def _season_page(interaction: discord.Interaction, page: str, tag: str, season: str | None) -> Page:
-    """A /cwl stats or /cwl stars page. Season stats only for a clan still linked to the server,
-    as /cwl stars itself (the standings come from the game, for any clan)."""
+    """A /cwl stats or /cwl stars page (``season``: None for the latest). Season stats only for a
+    clan still linked to the server, as /cwl stars itself (the standings come from the game, for
+    any clan)."""
     cog = _cog(interaction, "CWL")
     if page == "stats":
         return await cog.render_standings(interaction.guild_id, tag, season=season)
     await resolve_clan(interaction, tag)  # says so if the server dropped the clan
-    return await cog.render_season_page(interaction.guild_id, tag, page, season or cwl_season_id())
+    return await cog.render_season_page(interaction.guild_id, tag, page, season)
 
 
 class SeasonRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=SEASON_REFRESH_TEMPLATE):

@@ -11,6 +11,7 @@ from test_cwl import A, add_cwl_season, fake_interaction
 from test_war_buttons import LeagueCoc, WarCoc, code_blocks, ids
 
 from clashhero.cogs import _war_views as V
+from clashhero.cogs import cwl as cwl_mod
 from clashhero.cogs._war_embeds import attacks_embed
 from clashhero.cogs.cwl import CWL
 from clashhero.repos import war as war_repo
@@ -285,7 +286,8 @@ async def test_round_in_battle_lists_who_is_still_to_attack(db):
     assert [(m["map_position"], m["name"], left) for m, left in battle.left] == [(2, "Sam", 1)]
 
 
-async def test_cwl_attacks_says_who_is_still_to_attack_this_round(db):
+async def test_cwl_attacks_says_who_is_still_to_attack_this_round(db, monkeypatch):
+    monkeypatch.setattr(cwl_mod, "cwl_season_id", lambda: "2026-11")
     await add_cwl_season(db)
     await add_battle_day(db)
     cog = CWL(fake_interaction(db).client)
@@ -298,7 +300,8 @@ async def test_cwl_attacks_says_who_is_still_to_attack_this_round(db):
     assert "still to attack" not in stars.description  # the attacks page only
 
 
-async def test_cwl_attacks_says_who_of_them_is_outside_the_clan(db):
+async def test_cwl_attacks_says_who_of_them_is_outside_the_clan(db, monkeypatch):
+    monkeypatch.setattr(cwl_mod, "cwl_season_id", lambda: "2026-11")
     await add_cwl_season(db)
     await add_battle_day(db, attacked=())
     await db.executemany(
@@ -312,7 +315,8 @@ async def test_cwl_attacks_says_who_of_them_is_outside_the_clan(db):
     )
 
 
-async def test_cwl_attacks_when_everyone_has_attacked_this_round(db):
+async def test_cwl_attacks_when_everyone_has_attacked_this_round(db, monkeypatch):
+    monkeypatch.setattr(cwl_mod, "cwl_season_id", lambda: "2026-11")
     await add_cwl_season(db)
     await add_battle_day(db, attacked=("#2PQ", "#2PR"))
     cog = CWL(fake_interaction(db).client)

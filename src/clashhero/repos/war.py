@@ -970,8 +970,12 @@ async def cwl_round_in_battle(
 
 
 async def cwl_seasons(db: Database, clan_tags: Sequence[str] | None = None) -> list[str]:
-    """Seasons ("YYYY-MM") with a stored CWL war, newest first: of these clans, else of any."""
-    sql = "SELECT DISTINCT cwl_season FROM wars WHERE war_type = 'cwl' AND cwl_season IS NOT NULL"
+    """Seasons ("YYYY-MM") with a stored CWL round that has reached its battle day, newest first:
+    of these clans, else of any. The first is the clans' latest CWL, the second the one before."""
+    sql = (
+        "SELECT DISTINCT cwl_season FROM wars "
+        "WHERE war_type = 'cwl' AND cwl_season IS NOT NULL AND state != 'preparation'"
+    )
     params: list[str] = []
     if clan_tags is not None:
         if not clan_tags:

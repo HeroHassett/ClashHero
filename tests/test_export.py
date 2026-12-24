@@ -1,6 +1,6 @@
 import csv
 import io
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
@@ -108,3 +108,100 @@ async def test_all_exporters_run_on_empty_db(db):
     for kind, fn in EXPORTERS.items():
         name, data = await fn(db, ["#C"], WINDOW)
         assert name.endswith(".csv") and parse(data)[0], kind
+
+
+# ------------------------------------------------------------------ /export cwl
+
+
+async def add_cwl(db, first_battle, rounds=7, *, clan="#C", state="warEnded"):
+    """A CWL of ``clan`` whose round 1 battle day starts at ``first_battle``: Ann attacks once a round."""
+    for n in range(rounds):
+        prep = first_battle + timedelta(days=n - 1)
+        war_id = await db.execute(
+            "INSERT INTO wars (clan_tag, opponent_tag, opponent_name, war_type, cwl_season, cwl_round, "
+            "state, team_size, attacks_per_member, preparation_start) "
+            "VALUES (?, '#O', 'Opp', 'cwl', ?, ?, ?, 15, 1, ?)",
+            (clan, f"{first_battle:%Y-%m}", n + 1, state, prep.isoformat()),
+        )
+        await db.execute(
+            "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+            "VALUES (?, '#A', 'Ann', 17, 1, 0)",
+            (war_id,),
+        )
+        if state != "preparation":
+            await db.execute(
+                "INSERT INTO war_attacks (war_id, attack_order, attacker_tag, defender_tag, stars, "
+                "destruction, is_fresh, new_stars, attacker_th, defender_th, is_opponent, seen_at) "
+                "VALUES (?, 1, '#A', '#X', 3, 100.0, 1, 3, 17, 17, 0, 'x')",
+                (war_id,),
+            )
+
+
+async def cwl_export(db, monkeypatch, now, choice=None):
+    """/export cwl run at ``now``: (what it says, the file's name, the rounds in it)."""
+    monkeypatch.setattr(seasons, "utcnow", lambda: now)
+    sent = []
+
+    async def defer(**kwargs):
+        pass
+
+    async def send(content, **kwargs):
+        sent.append((content, kwargs["file"]))
+
+    bot = NS(db=db)
+    interaction = NS(client=bot, guild_id=1, guild=None, response=NS(defer=defer), followup=NS(send=send))
+    season = Choice(name="?", value=choice) if choice else None
+    await Exports.cmd_cwl.callback(Exports(bot), interaction, None, season)
+    [(text, file)] = sent
+    header, *rows = parse(file.fp.read())
+    return text, file.filename, [r[header.index("cwl_round")] for r in rows]
+
+
+def utc(*when):
+    return datetime(*when, tzinfo=UTC)
+
+
+SEVEN = ["1", "2", "3", "4", "5", "6", "7"]
+
+
+@pytest.mark.parametrize("now", [utc(2026, 12, 24, 12), utc(2026, 12, 28, 6), utc(2027, 1, 1, 0, 1)])
+async def test_cwl_export_is_the_latest_cwl_until_the_next_one_starts(db, monkeypatch, now):
+    await db.add_guild_clan(1, "#C")
+    await add_cwl(db, utc(2026, 11, 3, 8))
+    await add_cwl(db, utc(2026, 12, 4, 8))
+    december = ("CWL attacks of December 2026 · **7** rows", "cwl-attacks-2026-12.csv", SEVEN)
+    november = ("CWL attacks of November 2026 · **7** rows", "cwl-attacks-2026-11.csv", SEVEN)
+    assert await cwl_export(db, monkeypatch, now) == december
+    assert await cwl_export(db, monkeypatch, now, "current") == december
+    assert await cwl_export(db, monkeypatch, now, "previous") == november
+
+
+async def test_cwl_export_moves_on_with_round_ones_battle_day(db, monkeypatch):
+    await db.add_guild_clan(1, "#C")
+    await add_cwl(db, utc(2026, 12, 4, 8))
+    await add_cwl(db, utc(2027, 1, 4, 8), rounds=1, state="preparation")
+    _, name, rounds = await cwl_export(db, monkeypatch, utc(2027, 1, 3, 12))
+    assert (name, rounds) == ("cwl-attacks-2026-12.csv", SEVEN)  # nobody can attack yet
+    await db.execute("DELETE FROM wars WHERE state = 'preparation'")
+    await add_cwl(db, utc(2027, 1, 4, 8), rounds=1, state="inWar")
+    _, name, rounds = await cwl_export(db, monkeypatch, utc(2027, 1, 4, 12))
+    assert (name, rounds) == ("cwl-attacks-2027-01.csv", ["1"])
+    _, name, rounds = await cwl_export(db, monkeypatch, utc(2027, 1, 4, 12), "previous")
+    assert (name, rounds) == ("cwl-attacks-2026-12.csv", SEVEN)
+
+
+async def test_cwl_export_keeps_a_cwl_whole_when_the_season_ends_during_it(db, monkeypatch):
+    await db.add_guild_clan(1, "#C")
+    await add_cwl(db, utc(2027, 8, 4, 8))  # a 28-day season ends on August 9, 05:00
+    _, name, rounds = await cwl_export(db, monkeypatch, utc(2027, 8, 11, 12))
+    assert (name, rounds) == ("cwl-attacks-2027-08.csv", SEVEN)
+
+
+async def test_cwl_export_without_a_cwl_is_empty(db, monkeypatch):
+    await db.add_guild_clan(1, "#C")
+    now = utc(2026, 12, 24, 12)
+    empty = ("CWL attacks of December 2026 · **0** rows", "cwl-attacks-2026-12.csv", [])
+    assert await cwl_export(db, monkeypatch, now) == empty
+    await add_cwl(db, utc(2026, 12, 4, 8))
+    before = ("CWL attacks of November 2026 · **0** rows", "cwl-attacks-2026-11.csv", [])
+    assert await cwl_export(db, monkeypatch, now, "previous") == before

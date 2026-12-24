@@ -44,6 +44,7 @@ from clashhero.cogs._war_embeds import (
 )
 from clashhero.cogs._war_views import CWL_ITEMS, cwl_page_view, round_options
 from clashhero.repos import war as war_repo
+from clashhero.repos.push_events import cwl_over
 from clashhero.services import cards, icons
 from clashhero.services.collector import api_down
 from clashhero.services.emojis import war_league_key
@@ -62,19 +63,20 @@ from clashhero.utils.resolve import (
     resolve_clan_for,
     tag_or_none,
 )
-from clashhero.utils.seasons import cwl_season_id, cwl_season_key
+from clashhero.utils.seasons import cwl_season_id, cwl_season_key, utcnow
 from clashhero.utils.style import ICONS, header
 
 log = logging.getLogger(__name__)
 
 NOT_STARTED = ("preparation", "notInWar", "None")
 USER_OPTION = "Show the clan this user's linked accounts are in"
-SEASON_OPTION = "A CWL season, like November 2026 (default: this season)"
+SEASON_OPTION = "A CWL season, like November 2026 (default: the latest one with battles)"
 
 
-def _season(raw: str | None) -> str:
+def _season(raw: str | None) -> str | None:
+    """The season typed in a command, None when it was left out."""
     if not raw:
-        return cwl_season_id()
+        return None
     key = cwl_season_key(raw)
     if key is None:
         raise ResolveError("Season must look like `2026-11` or `November 2026`.")
@@ -119,6 +121,13 @@ def season_title(season: str | None) -> str:
     """``2026-11`` (or the API's ``2026-11-03``) -> ``November 2026``."""
     key = cwl_season_key(season)
     return datetime.strptime(key, "%Y-%m").strftime("%B %Y") if key else season or MISSING
+
+
+def nothing_newer_line(month: str) -> str:
+    """Over an older season's page: why it isn't ``month``'s ("yet" only while that CWL can still
+    be played)."""
+    rest = "has been played yet" if utcnow() < cwl_over(month) else "is recorded"
+    return f"{ICONS['time']} No round of {season_title(month)} {rest}."
 
 
 async def cwl_season_autocomplete(
@@ -799,11 +808,15 @@ class CWL(BaseCog):
     # ------------------------------------------------------------------ season stats (DB)
 
     async def render_season_page(
-        self, guild_id: int | None, clan_tag: str, stat: str, season: str
+        self, guild_id: int | None, clan_tag: str, stat: str, season: str | None
     ) -> tuple[discord.Embed, discord.ui.View]:
         """The clan's CWL season ranked by ``stat`` (a /cwl stars page), with 🔄, the stat menu
-        and the clan menu. The attacks page also says who's still to attack in the round on its
-        battle day, with a button to that round's Attacks page."""
+        and the clan menu. ``season``: None for the clan's latest CWL with battles. The attacks
+        page also says who's still to attack in the round on its battle day, with a button to that
+        round's Attacks page."""
+        month = cwl_season_id()
+        latest = next(iter(await war_repo.cwl_seasons(self.db, [clan_tag])), month)
+        season = season or latest
         rows = await war_repo.cwl_member_stats(self.db, clan_tag, season)
         title = f"{CWL_STAT_TITLES.get(stat, CWL_STAT_TITLES['stars'])} · {season_title(season)}"
         battle = await war_repo.cwl_round_in_battle(self.db, clan_tag, season) if stat == "attacks" else None
@@ -813,6 +826,8 @@ class CWL(BaseCog):
             note = still_to_attack_line(battle.round_no, battle.end_time, battle.left, outside)
         if rows:
             description, footer = cwl_stat_page(rows, stat, note=note)
+            if season == latest < month:
+                description = f"{nothing_newer_line(month)}\n{description}"
         else:
             description, footer = "No CWL data recorded for this season.", None
         e = await make_embed(self.bot, guild_id, title=title, description=description)
@@ -867,14 +882,15 @@ class CWL(BaseCog):
         season: str | None = None,
     ) -> None:
         tags = await resolve_player_tags(interaction, player, user)
-        rows = await war_repo.player_cwl_history(self.db, tags, _season(season) if season else None)
+        season = _season(season)
+        rows = await war_repo.player_cwl_history(self.db, tags, season)
         if len(tags) == 1:
             latest = {r["player_tag"]: r["name"] for r in reversed(rows)}  # rows are newest first
             names = latest or await war_repo.player_names(self.db, tags)
             title, url = f"{escape(names.get(tags[0], tags[0]))} ({tags[0]})", player_link(tags[0])
         else:
             title, url = f"{escape((user or interaction.user).display_name)} ({len(tags)} accounts)", None
-        which = season_title(_season(season)) if season else "every recorded season"
+        which = season_title(season) if season else "every recorded season"
         e = await make_embed(
             self.bot,
             interaction.guild_id,

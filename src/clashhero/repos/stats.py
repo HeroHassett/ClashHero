@@ -225,21 +225,30 @@ async def wars_rows(db: Database, clan_tags: Sequence[str], start: datetime, end
     )
 
 
-async def attack_rows(
-    db: Database, clan_tags: Sequence[str], start: datetime, end: datetime, *, cwl_only: bool = False
+async def attack_rows(db: Database, clan_tags: Sequence[str], start: datetime, end: datetime) -> list[Row]:
+    """Our clans' attacks (not the opponent's) in the wars of a time window, with names and war
+    context."""
+    window = "w.preparation_start >= ? AND w.preparation_start < ?"
+    return await _attack_rows(db, clan_tags, window, (_iso(start), _iso(end)))
+
+
+async def cwl_attack_rows(db: Database, clan_tags: Sequence[str], season: str) -> list[Row]:
+    """As :func:`attack_rows`, for a whole CWL ("YYYY-MM"), whichever 28-day season its rounds are in."""
+    return await _attack_rows(db, clan_tags, "w.war_type = 'cwl' AND w.cwl_season = ?", (season,))
+
+
+async def _attack_rows(
+    db: Database, clan_tags: Sequence[str], where: str, params: Sequence[str]
 ) -> list[Row]:
-    """Our clans' attacks (not the opponent's) with names and war context."""
-    cwl = "AND w.war_type = 'cwl'" if cwl_only else ""
     return await db.fetchall(
         f"SELECT w.clan_tag, w.war_type, w.opponent_name, w.cwl_season, w.cwl_round, "
         f"w.preparation_start, a.*, am.name AS attacker_name, dm.name AS defender_name "
         f"FROM war_attacks a JOIN wars w ON w.id = a.war_id "
         f"LEFT JOIN war_members am ON am.war_id = a.war_id AND am.player_tag = a.attacker_tag "
         f"LEFT JOIN war_members dm ON dm.war_id = a.war_id AND dm.player_tag = a.defender_tag "
-        f"WHERE a.is_opponent = 0 AND w.clan_tag IN ({_in(clan_tags)}) {cwl} "
-        f"AND w.preparation_start >= ? AND w.preparation_start < ? "
+        f"WHERE a.is_opponent = 0 AND w.clan_tag IN ({_in(clan_tags)}) AND {where} "
         f"ORDER BY w.preparation_start, a.attack_order",
-        (*clan_tags, _iso(start), _iso(end)),
+        (*clan_tags, *params),
     )
 
 

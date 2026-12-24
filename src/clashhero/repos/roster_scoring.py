@@ -479,8 +479,8 @@ def pick(
 
 
 async def recent_cwl_seasons(db: Database, count: int, tags: Sequence[str] | None = None) -> list[str]:
-    """The ``count`` most recent CWL seasons with recorded wars, newest first; with ``tags``, only those
-    with one of these players in our lineup."""
+    """The ``count`` most recent CWL seasons with a recorded round that has reached its battle day, newest
+    first; with ``tags``, only those with one of these players in our lineup."""
     lineup = ""
     if tags is not None:
         lineup = (
@@ -489,7 +489,7 @@ async def recent_cwl_seasons(db: Database, count: int, tags: Sequence[str] | Non
         )
     rows = await db.fetchall(
         "SELECT DISTINCT cwl_season FROM wars WHERE war_type = 'cwl' AND cwl_season IS NOT NULL "
-        f"{lineup}ORDER BY cwl_season DESC LIMIT ?",
+        f"AND state != 'preparation' {lineup}ORDER BY cwl_season DESC LIMIT ?",
         (*(tags or ()), count),
     )
     return [r["cwl_season"] for r in rows]
