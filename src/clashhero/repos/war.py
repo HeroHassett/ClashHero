@@ -1061,10 +1061,11 @@ async def cwl_member_stats(db: Database, clan_tag: str, season: str) -> list[CWL
 async def player_cwl_history(
     db: Database, player_tags: Sequence[str], season: str | None = None
 ) -> list[dict]:
-    """One row per CWL war the player was in, newest first: season, round, clan name, opponent,
-    the attack (with ``target_pos``, the enemy base's map position), how often their base was
-    attacked and the stars those attacks scored (as :func:`cwl_member_stats` counts them), and
-    ``all_seen`` (1 when the bot saw every attack of ours, so a missing one was really missed)."""
+    """One row per CWL war the player was in (from its battle day on), newest first: season, round,
+    clan name, opponent, the attack (with ``target_pos``, the enemy base's map position), how often
+    their base was attacked and the stars those attacks scored (as :func:`cwl_member_stats` counts
+    them), and ``all_seen`` (1 when the bot saw every attack of ours, so a missing one was really
+    missed)."""
     if not player_tags:
         return []
     q = ",".join("?" * len(player_tags))
@@ -1073,7 +1074,8 @@ async def player_cwl_history(
         f"CASE WHEN {ALL_ATTACKS_SEEN} THEN 1 ELSE 0 END AS all_seen, "
         "c.name AS clan_name, m.player_tag, m.name, m.town_hall, m.map_position FROM war_members m "
         "JOIN wars w ON w.id = m.war_id LEFT JOIN clans c ON c.clan_tag = w.clan_tag "
-        f"WHERE w.war_type = 'cwl' AND m.is_opponent = 0 AND m.player_tag IN ({q})"
+        "WHERE w.war_type = 'cwl' AND w.state != 'preparation' AND m.is_opponent = 0 "
+        f"AND m.player_tag IN ({q})"
     )
     params: list[Any] = list(player_tags)
     if season:

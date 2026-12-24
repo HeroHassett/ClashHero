@@ -1009,3 +1009,16 @@ async def test_a_war_without_its_attack_count_uses_the_game_rule(db):
     assert [(m["player_tag"], m["allowed"]) for m in await wr.missed_attacks(db, regular)] == [("#B", 2)]
     rows = await stats.missed_attacks(db, ["#C"], NOW - timedelta(days=30), NOW)
     assert [(r["player_tag"], r["missed"]) for r in rows] == [("#B", 2), ("#Z", 2)]
+
+
+async def test_a_round_in_preparation_isnt_a_war_played(db):
+    """Round 1 is stored on its preparation day. Until battle day it's no war in a player's record,
+    and its month no CWL season."""
+    w = await add_war(db, war_type="cwl", season="2027-01", rnd=1, per=1, state="preparation")
+    await add_member(db, w, "#A", "Alice", 16, 1)
+    assert (await wr.player_war_history(db, ["#A"])).wars == 0
+    assert await wr.player_cwl_history(db, ["#A"]) == []
+    assert await wr.cwl_member_stats(db, "#C", "2027-01") == [] and await wr.cwl_seasons(db, ["#C"]) == []
+    await db.execute("UPDATE wars SET state = 'inWar'")
+    assert (await wr.player_war_history(db, ["#A"])).wars == 1
+    assert [r["cwl_round"] for r in await wr.player_cwl_history(db, ["#A"])] == [1]
