@@ -16,16 +16,19 @@ from test_roster_flows import FakeGuild
 
 from clashhero.cogs import _cwl_base_rounds as rounds
 from clashhero.cogs import _push_views, _roster_views, flags
+from clashhero.cogs import autoboards as autoboards_cog
 from clashhero.cogs import legends as legends_cog
 from clashhero.cogs import logs as logs_cog
 from clashhero.cogs import reminders as reminders_cog
 from clashhero.cogs import rosters as rosters_cog
 from clashhero.events import DonationsChanged, LegendBattle, MaintenanceChanged, PlayerClanChanged
+from clashhero.repos import autoboards as autoboards_repo
 from clashhero.repos import cwl_bases
 from clashhero.repos import legends as legends_repo
 from clashhero.repos import reminders as R
 from clashhero.repos import rosters as rosters_repo
 from clashhero.services import outbox
+from clashhero.utils.seasons import game_season
 
 HERE, THERE = 5, 6  # channels
 
@@ -486,7 +489,7 @@ def clock(quick_clock, monkeypatch):
 
     clock = Clock()
     clock.set(START)
-    for module in (outbox, reminders_cog, legends_cog, rounds):
+    for module in (outbox, reminders_cog, legends_cog, autoboards_cog, rounds):
         monkeypatch.setattr(module, "_now", clock)
     return clock
 
@@ -674,6 +677,94 @@ async def test_a_surprise_in_one_place_doesnt_cost_the_others_their_legend_alert
     app.faults = [ValueError("a surprise"), ValueError("another")]
     await asyncio.gather(legends.on_clash_legend_battle(battle()), return_exceptions=True)
     assert sum(len(place.posts) for place in app.places.values()) == 1
+
+
+# ------------------------------------------------------------------ scheduled boards
+
+
+async def board(db, clock, schedule, channel=HERE):
+    await db.add_guild_clan(1, "#C")
+    await autoboards_repo.create_board(
+        db, 1, "donations", None, channel, schedule, 9, clock() - timedelta(hours=1)
+    )
+
+
+async def test_a_board_discord_couldnt_take_is_posted_once_it_can(db, clock, quick_clock):
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    await board(db, clock, autoboards_repo.Schedule("daily", 12, 0))
+    app.away = quick_clock() + 1800
+    await every_minute(clock, 45, lambda: cog.board_loop.coro(cog))
+    assert len(app.place(HERE).posts) == 1 and app.place(HERE).posts[0].at - app.away < 80
+
+
+async def test_a_board_cut_off_by_a_restart_is_due_again(db, clock, quick_clock):
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    await board(db, clock, autoboards_repo.Schedule("daily", 12, 0))
+    app.faults = ["no answer"]
+    posting = asyncio.create_task(cog.board_loop.coro(cog))
+    await asyncio.sleep(1)
+    posting.cancel()  # as when the bot stops
+    await asyncio.gather(posting, return_exceptions=True)
+    await cog.board_loop.coro(cog)
+    assert len(app.place(HERE).posts) == 1
+
+
+async def test_a_live_board_catches_up_as_soon_as_discord_is_back(db, clock, quick_clock):
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    await board(db, clock, autoboards_repo.Schedule("live", interval_minutes=1440))
+    await cog.board_loop.coro(cog)
+    clock.set(START + timedelta(days=1))
+    app.away = quick_clock() + 300
+    await every_minute(clock, 20, lambda: cog.board_loop.coro(cog))
+    [edited] = app.place(HERE).edits
+    assert edited - app.away < 80 and len(app.place(HERE).posts) == 1
+
+
+async def test_a_season_board_waits_for_the_final_numbers_after_an_outage(db, clock, quick_clock):
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    season_end = game_season(START).end
+    clock.set(season_end)
+    back = season_end + timedelta(minutes=95)
+    app.collector = NS(in_maintenance=False, fresh_for=lambda *loops: clock() >= back)
+    await board(db, clock, autoboards_repo.Schedule("season_end"))
+    await every_minute(clock, 90, lambda: cog.board_loop.coro(cog))
+    assert app.place(HERE).posts == []
+    await every_minute(clock, 30, lambda: cog.board_loop.coro(cog))
+    assert len(app.place(HERE).posts) == 1
+
+
+async def test_a_board_whose_window_closes_during_an_outage_shows_what_there_is(db, clock, quick_clock):
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    app.collector = NS(in_maintenance=True, maintenance_since=START, fresh_for=lambda *loops: False)
+    await board(db, clock, autoboards_repo.Schedule("daily", 12, 0))
+    began = quick_clock()
+    await every_minute(clock, 180, lambda: cog.board_loop.coro(cog))
+    [post] = app.place(HERE).posts
+    assert 114 <= (post.at - began) / 60 < 120  # two hours is how late a daily board may be
+    assert "maintenance" in post.sent["embed"].author.name
+
+
+async def test_a_board_waits_only_for_the_numbers_it_shows(db, clock, quick_clock):
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    app.collector = NS(in_maintenance=False, fresh_for=lambda *loops: "wars" not in loops)
+    await board(db, clock, autoboards_repo.Schedule("daily", 12, 0))
+    await cog.board_loop.coro(cog)
+    assert len(app.place(HERE).posts) == 1
+
+
+async def test_a_live_board_goes_on_during_an_outage(db, clock, quick_clock):
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    app.collector = NS(in_maintenance=True, maintenance_since=START, fresh_for=lambda *loops: False)
+    await board(db, clock, autoboards_repo.Schedule("live", interval_minutes=10))
+    await every_minute(clock, 15, lambda: cog.board_loop.coro(cog))
+    assert len(app.place(HERE).posts) == 1 and len(app.place(HERE).edits) == 1
 
 
 # ------------------------------------------------------------------ roster pings

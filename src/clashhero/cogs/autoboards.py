@@ -30,8 +30,19 @@ from clashhero.cogs._war_embeds import (
 from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
 from clashhero.repos import capital, legends, stats, war
+from clashhero.services.outbox import FAILURES, Undelivered, discord_down, send_to_channel
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import MISSING, NO_ROWS, clip, guild_color, make_embed, signed, ts, typed_text
+from clashhero.utils.fmt import (
+    MISSING,
+    NO_ROWS,
+    clip,
+    data_fresh,
+    guild_color,
+    make_embed,
+    signed,
+    ts,
+    typed_text,
+)
 from clashhero.utils.ranked import league_groups
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import (
@@ -59,6 +70,10 @@ WEEKDAY_CHOICES = [app_commands.Choice(name=name, value=i) for i, name in enumer
 # ------------------------------------------------------------------ board bodies (DB only)
 # Every table puts the name (player or CLAN) in the last column: a name can't be lined up exactly
 # in Discord's code font, so nothing may come after it.
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 
 def _pct(x: float) -> str:
@@ -380,6 +395,11 @@ async def render_body(
     return fit_body(await render(db, tags, names, ref))
 
 
+def board_loops(board_type: str) -> tuple[str, ...]:
+    """The collector loops that a board's numbers come from."""
+    return ("wars",) if board_type.startswith("war") else ("clans", "players")
+
+
 def clans_label(names: Sequence[str], limit: int = FOOTER_CLANS) -> str:
     """The clans' names for a footer, ``Alpha, Beta and 12 more`` past ``limit`` characters (a
     message's embeds hold 6,000 characters in all and the description may take 4,096)."""
@@ -463,55 +483,69 @@ class Autoboards(BaseCog):
         except discord.NotFound:
             return None
 
-    async def deliver(self, row, embed: discord.Embed) -> str:
-        """Post (fixed) or edit-or-repost (live). Returns "ok", "failed", or "gone" (the channel no
-        longer exists, so the board was removed)."""
+    async def deliver(self, row, embed: discord.Embed, slot: datetime) -> str:
+        """Post (fixed) or edit-or-repost (live). Returns "ok", "failed", "later" (Discord couldn't
+        take it now), or "gone" (the channel no longer exists, so the board was removed)."""
+        live = row["schedule"] == "live"
         try:
             ch = await self._channel(row["channel_id"])
-        except (discord.Forbidden, discord.HTTPException) as e:
-            log.warning("Autoboard %s: can't access channel %s: %s", row["id"], row["channel_id"], e)
+            if ch is None:
+                log.info("Autoboard %s: channel %s is gone; removing board", row["id"], row["channel_id"])
+                await repo.delete_board_by_id(self.db, row["id"])
+                return "gone"
+            if live and row["message_id"]:
+                try:
+                    await ch.get_partial_message(row["message_id"]).edit(embed=embed)  # type: ignore[attr-defined]
+                    return "ok"
+                except discord.NotFound:
+                    pass  # deleted: repost below
+            msg = await send_to_channel(
+                self.bot,
+                row["channel_id"],
+                embed=embed,
+                what=f"board #{row['id']} (server {row['guild_id']})",
+                once=f"board {row['id']} {row['message_id'] if live else slot}",
+            )
+        except Undelivered:
+            return "later"
+        except FAILURES as e:
+            log.warning("Autoboard %s: channel %s: %s", row["id"], row["channel_id"], e)
+            return "later" if discord_down(e) else "failed"
+        if msg is None:
             return "failed"
-        if ch is None:
-            log.info("Autoboard %s: channel %s is gone; removing board", row["id"], row["channel_id"])
-            await repo.delete_board_by_id(self.db, row["id"])
-            return "gone"
-        if row["schedule"] == "live" and row["message_id"]:
-            try:
-                await ch.get_partial_message(row["message_id"]).edit(embed=embed)  # type: ignore[attr-defined]
-                return "ok"
-            except discord.NotFound:
-                pass  # deleted: repost below
-            except (discord.Forbidden, discord.HTTPException) as e:
-                log.warning("Autoboard %s: edit failed: %s", row["id"], e)
-                return "failed"
-        try:
-            msg = await ch.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-        except (discord.Forbidden, discord.HTTPException) as e:
-            log.warning("Autoboard %s: send to %s failed: %s", row["id"], row["channel_id"], e)
-            return "failed"
-        if row["schedule"] == "live":
+        if live:
             await repo.set_message_id(self.db, row["id"], msg.id)
         return "ok"
 
     async def run_board(self, row, now: datetime) -> str | None:
         """Post a board if it's due, claiming the slot first so it's posted once. Returns the
-        delivery status, or None if nothing was due."""
+        delivery status, or None if nothing was due or the board waits for fresh data."""
         schedule = repo.Schedule.from_row(row)
         slot = repo.due_slot(schedule, now, repo.from_iso(row["last_run"]))
-        if slot is None or not await repo.claim_run(self.db, row["id"], row["last_run"], slot):
+        if slot is None:
             return None
-        embed = await self.build_embed(row, repo.reference_time(schedule, slot, now), now)
-        if embed is None:
-            log.info("Autoboard %s: no clans to show", row["id"])
-            return "failed"
-        return await self.deliver(row, embed)
+        if repo.can_wait(schedule, slot, now) and not data_fresh(self.bot, *board_loops(row["board_type"])):
+            return None  # its numbers are from before an outage
+        if not await repo.claim_run(self.db, row["id"], row["last_run"], slot):
+            return None
+        status = "later"
+        try:
+            embed = await self.build_embed(row, repo.reference_time(schedule, slot, now), now)
+            if embed is None:
+                log.info("Autoboard %s: no clans to show", row["id"])
+                status = "failed"
+            else:
+                status = await self.deliver(row, embed, slot)
+        finally:
+            if status == "later":  # also when the bot stops now: the board is due again
+                await repo.release_run(self.db, row["id"], slot, row["last_run"])
+        return status
 
     @tasks.loop(minutes=1)
     async def board_loop(self) -> None:
-        now = datetime.now(UTC)
         for row in await repo.all_boards(self.db):
             try:
-                await self.run_board(row, now)
+                await self.run_board(row, _now())  # one that Discord can't take holds up those after it
             except Exception:
                 log.exception("Autoboard %s failed", row["id"])
 
@@ -667,9 +701,11 @@ class Autoboards(BaseCog):
         embed = await self.build_embed(row, now, now)
         if embed is None:
             raise ResolveError("None of this board's clans are linked to the server any more.")
-        status = await self.deliver(row, embed)
+        status = await self.deliver(row, embed, now)
         if status == "gone":
             raise ResolveError(f"Board `#{board_id}`'s channel no longer exists, so the board was removed.")
+        if status == "later":
+            raise ResolveError("Discord couldn't take the post just now. Try again in a minute.")
         if status != "ok":
             raise ResolveError(f"Couldn't post in <#{row['channel_id']}>. Check my permissions there.")
         await interaction.followup.send(
