@@ -150,10 +150,13 @@ copy that signs in from another IP replaces the live bot's keys with keys for it
 two keep taking the keys from each other.
 
 **Discord.** Discord requires verification for bots in more than 100 servers, and you can apply from
-75 servers on, in the Developer Portal. Verified bots also need approval to keep the Server Members
-intent: ClashHero uses it for autoroles (clan role, Town Hall, league and war roles from linked
-accounts), nicknames and roster roles. Sharding is automatic: the bot opens as many shards as
-Discord recommends, about one per 1,000 servers.
+75 servers on, in the Developer Portal. The Server Members intent needs its own approval. Since June
+2026 that starts when more than 10,000 different people can see the bot, counted over all its
+servers. Discord then gives you 90 days to apply in the Developer Portal, asks why you store data,
+for how long and how it is protected, and wants the application renewed every year. Bots that don't
+apply lose the intent: ClashHero uses it for autoroles (clan role, Town Hall, league and war roles
+from linked accounts), nicknames and roster roles. Sharding is automatic: the bot opens as many
+shards as Discord recommends, about one per 1,000 servers.
 
 ## Game icons
 
