@@ -14,9 +14,10 @@ Tournament rules (adjust here if Supercell changes them):
 - In every tier below Legend I, defenses *gain* trophies (+0 to +40).
 - Defenses a player didn't receive by the daily reset are auto-filled by the game ("Auto Defense"
   in the battle log; the API's battle log doesn't list them). In Legend I each costs the average of
-  that day's and the previous day's defenses, truncated (Dec 2026: -26.87 -> -26, -31.67 -> -31);
-  elsewhere the tournament average. A day without attacks gets none. The fill comes first, then a
-  Monday reset's floor or season reset, so the day ends below 5000 and the next begins at 5000.
+  that day's and the previous day's defenses, a held one counting as 0, truncated (Dec 2026: -26.87
+  -> -26, -31.67 -> -31); elsewhere the tournament average. A day without any battle gets none, and
+  now and then the game doesn't fill one in. The fill comes first, then a Monday reset's floor or
+  season reset, so the day ends below 5000 and the next begins at 5000.
 - Every other tier runs weekly tournaments (Monday 05:00 UTC to Monday 05:00 UTC).
 - Battles per weekly tournament: tiers 1-6: 6, 7-12: 8, 13-18: 10, 19-27: 12, Dragon 28-30: 14,
   Electro 31-33: 18, Legend III: 24, Legend II: 30 (Legend I: 8 per day instead).
@@ -154,11 +155,6 @@ def auto_defense_trophies(defenses: Sequence[int]) -> int | None:
     total = sum(defenses)
     each = abs(total) // len(defenses)
     return -each if total < 0 else each
-
-
-def defenses_gain(name: str | None) -> bool:
-    """True for tiers where a defense gains trophies (every tracked tier below Legend I)."""
-    return is_tracked_ranked(name) and not is_legend_one(name)
 
 
 def weekly_attack_cap(name: str | None) -> int | None:

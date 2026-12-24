@@ -285,7 +285,7 @@ def infer_battles(old: PlayerSnap, new: PlayerSnap) -> list[InferredBattle]:
 
     The API has no battle log, so this is a heuristic (same approach as other legend
     trackers): trophy gains are attacks, losses are defenses. Multiple battles between polls
-    are split using the attack/defense win counters when they moved by more than one.
+    are split using the attack win counter when it moved by more than one.
     Implausibly large jumps (tournament resets, promotions) produce nothing.
     """
     if not (is_ranked_tracked_league(old.league) and is_ranked_tracked_league(new.league)):
@@ -294,18 +294,13 @@ def infer_battles(old: PlayerSnap, new: PlayerSnap) -> list[InferredBattle]:
     if abs(delta) > MAX_PLAUSIBLE_DELTA:
         return []
     att = max(0, new.attack_wins - old.attack_wins)
-    dfn = max(0, new.defense_wins - old.defense_wins)
     if delta > 0:
         return _split("attack", delta, max(att, 1))  # below Legend I this may be a defense: unknowable
     if delta < 0 and not is_legend_one(new.league):
         return []  # outside Legend I trophies only drop at resets, never in battle
     if delta < 0:
         return _split("defense", delta, max(1, math.ceil(-delta / MAX_TROPHIES_PER_BATTLE)))
-    if att:  # trophies unchanged but an attack registered (e.g. 0-trophy hit)
-        return [InferredBattle("attack", 0) for _ in range(att)]
-    if dfn:  # successful defense for 0 trophies
-        return [InferredBattle("defense", 0) for _ in range(dfn)]
-    return []
+    return []  # the counters move for normal battles as well, so without trophies they say nothing
 
 
 def _split(kind: str, total: int, n: int) -> list[InferredBattle]:

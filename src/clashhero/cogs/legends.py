@@ -1881,11 +1881,12 @@ class Legends(BaseCog):
         now = _now()
         start, _ = legend_day_bounds(now)
         since_reset = now - start
-        # Wait for the final polls of the day to land; don't backfill old days after downtime. If
-        # the API was down over the reset, the post waits for it, then has an hour from its return.
+        # Wait for the day's auto defenses (the API shows them up to 12 minutes after the reset); don't
+        # backfill old days after downtime. If the API was down over the reset, the post waits for it,
+        # then has an hour from its return.
         back = getattr(getattr(self.bot, "collector", None), "back_at", None)
         held = isinstance(back, datetime) and back > start and now - back < timedelta(hours=1)
-        if since_reset < timedelta(minutes=3) or (since_reset > timedelta(hours=3) and not held):
+        if since_reset < timedelta(minutes=15) or (since_reset > timedelta(hours=3) and not held):
             return
         prev_day = (start - timedelta(days=1)).date().isoformat()
         self._daily_missing = {key: v for key, v in self._daily_missing.items() if key[1] == prev_day}

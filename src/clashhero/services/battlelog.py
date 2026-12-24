@@ -5,8 +5,8 @@ opponent, stars, destruction, loot and the attacking army's share code. coc.py 4
 it, so :func:`fetch_battles` calls it directly.
 
 ``battleType`` values seen: ``legend`` (Legend I), ``ranked`` (other ranked tiers) and
-``homeVillage`` (regular multiplayer). It does not include the trophy change per battle, so the
-collector splits the trophy delta it observes between polls across the new ranked battles.
+``homeVillage`` (regular multiplayer). It does not include the trophy change per battle: that
+follows from the stars and the destruction (:func:`rule_trophies`).
 """
 
 from __future__ import annotations
@@ -14,24 +14,28 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
 import coc
 
+from clashhero.utils.seasons import battle_day_id
+
 log = logging.getLogger(__name__)
 
-BATTLE_LOG_SIZE = 50  # battles the API returns (checked 2026-11-30); a full log may be cut off
+# What the API returns at most; the battles before those are gone.
+BATTLE_LOG_SIZE = 50  # of every type (checked 2026-11-30)
+LOG_BATTLES_PER_SIDE = 16  # ranked attacks, and as many defenses (checked 2026-12-24, over 200 logs)
 
 RANKED_TYPES = frozenset({"legend", "ranked"})
 KNOWN_TYPES = RANKED_TYPES | {"homeVillage"}
 # If trophies move but no ranked battle shows up within this window (e.g. a new battle type after
 # a game update), the collector falls back to inferring the battle from the trophy change.
 PENDING_TIMEOUT = timedelta(minutes=30)
-# A battle is dated by its start, lasts up to 3 minutes and can take the API a few more to show: one
-# that began this long before a read of the player may still be missing from it.
+# A battle is dated by its end and can take the API some minutes to show: one that ended this long
+# before a read of the player may still be missing from it.
 BATTLE_LAG = timedelta(minutes=10)
 
 _warned_types: set[str] = set()
@@ -39,7 +43,7 @@ _warned_types: set[str] = set()
 
 def note_unknown_types(battles: Iterable[Battle]) -> set[str]:
     """Log each battle type this version doesn't recognise, once. Returns the new ones."""
-    new = {b.battle_type for b in battles if b.battle_type not in KNOWN_TYPES} - _warned_types
+    new = {b.battle_type for b in battles if b.unknown} - _warned_types
     for t in sorted(new):
         log.warning(
             "Unknown battle log type %r; it isn't treated as ranked. "
@@ -71,12 +75,23 @@ class Battle:
         return self.battle_type in RANKED_TYPES
 
     @property
+    def unknown(self) -> bool:
+        """Whether its type is new to this version: after a game update it may well be a ranked one."""
+        return self.battle_type not in KNOWN_TYPES
+
+    @property
     def kind(self) -> str:
         return "attack" if self.attack else "defense"
 
     @property
     def occurred_at(self) -> datetime:
+        """When it ended."""
         return parse_timestamp(self.timestamp)
+
+    @property
+    def legend_day(self) -> str:
+        """The legend day it counts for."""
+        return battle_day_id(self.occurred_at, weekly=self.battle_type == "ranked")
 
 
 def parse_timestamp(raw: str) -> datetime:
@@ -122,31 +137,47 @@ async def fetch_battles(client: coc.Client, tag: str) -> tuple[list[Battle], int
     return parse_battles(items), len(items)
 
 
-def log_reaches(battles: Sequence[Battle], start: datetime, items: int) -> bool:
-    """Whether a battle log read with ``items`` entries still covers everything since ``start``:
-    the API returned fewer than it keeps (nothing was cut off), or its oldest battle is older."""
-    if items < BATTLE_LOG_SIZE:
-        return True
-    return bool(battles) and min(b.occurred_at for b in battles) < start
+def log_reaches(
+    battles: Sequence[Battle],
+    start: datetime,
+    items: int,
+    end: datetime | None = None,
+    cap: int | None = None,
+) -> bool:
+    """Whether a battle log read with ``items`` entries still has every ranked battle since ``start``:
+    a full log, or a full side of it (attacks, defenses), only goes back to its oldest battle. With
+    ``end`` and ``cap``, whether it has those of a day: a side with ``cap`` battles that day has all."""
+    log_cut = items >= BATTLE_LOG_SIZE and not any(b.occurred_at < start for b in battles)
+    for attack in (True, False):
+        side = [b.occurred_at for b in battles if b.ranked and b.attack == attack]
+        if end is not None and cap and sum(start <= at < end for at in side) >= cap:
+            continue
+        if log_cut or (len(side) >= LOG_BATTLES_PER_SIDE and min(side) >= start):
+            return False
+    return True
 
 
 @dataclass
 class Cursor:
     """What we've already processed for a player: newest timestamp seen, the battle keys at that
-    timestamp, and trophy change observed while no new battle was visible yet."""
+    timestamp, the trophy change no battle explains yet, and how far their legend days are worked
+    out (services.legend_days)."""
 
     timestamp: str | None = None
     keys: list[str] = field(default_factory=list)
     pending_delta: int = 0
-    pending_since: str | None = None  # ISO time the pending change was first seen
+    pending_since: str | None = None  # ISO time that change was first seen
+    settled_day: str | None = None  # the last legend day whose start the trophy count confirmed
+    first_day: str | None = None  # the first day kept at the first look: the log had cut the ones before
+    first_look: str | None = None  # ISO time of that look
+
+    @property
+    def blank(self) -> bool:
+        """Whether this player's days haven't been looked at yet."""
+        return self.timestamp is None and self.settled_day is None
 
     def to_json(self) -> dict:
-        return {
-            "timestamp": self.timestamp,
-            "keys": self.keys,
-            "pending_delta": self.pending_delta,
-            "pending_since": self.pending_since,
-        }
+        return asdict(self)
 
     @classmethod
     def from_json(cls, d: dict | None) -> Cursor:
@@ -156,6 +187,9 @@ class Cursor:
             list(d.get("keys") or []),
             int(d.get("pending_delta") or 0),
             d.get("pending_since"),
+            d.get("settled_day"),
+            d.get("first_day"),
+            d.get("first_look"),
         )
 
 
@@ -170,7 +204,7 @@ def take_new(battles: Sequence[Battle], cursor: Cursor | None) -> tuple[list[Bat
     newest = max(b.timestamp for b in battles)
     keys_at_newest = sorted(b.key for b in battles if b.timestamp == newest)
     if cursor is None or cursor.timestamp is None:
-        return [], Cursor(newest, keys_at_newest, cursor.pending_delta if cursor else 0)
+        return [], replace(cursor or Cursor(), timestamp=newest, keys=keys_at_newest)
     fresh = [
         b
         for b in battles
@@ -181,7 +215,7 @@ def take_new(battles: Sequence[Battle], cursor: Cursor | None) -> tuple[list[Bat
         return fresh, cursor
     if newest == cursor.timestamp:
         keys_at_newest = sorted(set(cursor.keys) | set(keys_at_newest))
-    return fresh, Cursor(newest, keys_at_newest, cursor.pending_delta, cursor.pending_since)
+    return fresh, replace(cursor, timestamp=newest, keys=keys_at_newest)
 
 
 def battles_since(battles: Iterable[Battle], read: datetime) -> list[Battle]:
@@ -190,34 +224,24 @@ def battles_since(battles: Iterable[Battle], read: datetime) -> list[Battle]:
     return [b for b in battles if b.occurred_at >= read - BATTLE_LAG]
 
 
-def _even_split(total: int, n: int) -> list[int]:
+def starts_over(battles: Sequence[Battle], cursor: Cursor | None) -> bool:
+    """Whether the log can't be read on from ``cursor``: nobody read it before, it was empty then although
+    there had been battles, or it was cut after the newest battle known, so the ones in between are lost."""
+    if cursor is None or cursor.blank:
+        return True
+    if cursor.timestamp is None:
+        looked = cursor.first_look
+        return bool(looked) and any(b.occurred_at < datetime.fromisoformat(looked) for b in battles)
+    return not log_reaches(battles, parse_timestamp(cursor.timestamp) + timedelta(seconds=1), len(battles))
+
+
+def even_split(total: int, n: int) -> list[int]:
+    """``total`` trophies over ``n`` battles, as evenly as whole numbers allow."""
     if n <= 0:
         return []
     sign = 1 if total >= 0 else -1
     base, rem = divmod(abs(total), n)
     return [sign * (base + (1 if i < rem else 0)) for i in range(n)]
-
-
-def assign_trophies(battles: Sequence[Battle], delta: int, *, defenses_gain: bool = False) -> list[int]:
-    """Split an observed trophy change across ``battles`` (ranked, oldest first).
-
-    In Legend I attacks gain and defenses lose, so gains go to attacks and losses to defenses.
-    Below Legend I both attacks and defenses gain, so a gain is shared across all of them.
-    When several battles land between two polls only the net change is known, so the split is
-    approximate.
-    """
-    if defenses_gain:
-        return _even_split(max(delta, 0), len(battles)) if battles else []
-    att = [i for i, b in enumerate(battles) if b.attack]
-    dfn = [i for i, b in enumerate(battles) if not b.attack]
-    out = [0] * len(battles)
-    gains = _even_split(max(delta, 0), len(att)) if att else []
-    losses = _even_split(min(delta, 0), len(dfn)) if dfn else []
-    for i, v in zip(att, gains, strict=True):
-        out[i] = v
-    for i, v in zip(dfn, losses, strict=True):
-        out[i] = v
-    return out
 
 
 def army_link(share_code: str | None) -> str | None:
@@ -235,7 +259,8 @@ def army_link(share_code: str | None) -> str | None:
 #   1★: 5 at 1%, +1 for every full 9% above that (88% = 14, 99% = 15)
 # Checked against the game's battle log: 2★ 69/83/86/92/97/99% = 22/27/28/30/31/32 and
 # 1★ 56/88% = 11/14. (A share of destruction such as 0.32 x 92% = 29 is a trophy off in places.)
-# In Legend I the defender loses what the attacker earns; 0★ is unknown there.
+# In Legend I the defender loses what the attacker earns, and nothing at 0★. What a 0★ attack earns
+# there isn't known (1 trophy at 15% and at 19%): the trophy count tells.
 RANKED_BATTLE_TROPHIES = 40
 
 
@@ -260,8 +285,12 @@ RANKED_ZERO_STAR_RATE = 0.08
 
 def legend_trophies(b: Battle) -> int | None:
     """Signed trophies for a Legend I battle (+ attack, - defense), or None when unknown
-    (other battle types, or 0-star battles)."""
-    value = attack_trophies(b.stars, b.destruction) if b.battle_type == "legend" else None
+    (other battle types, or 0-star attacks)."""
+    if b.battle_type != "legend":
+        return None
+    if b.stars == 0 and not b.attack:
+        return 0
+    value = attack_trophies(b.stars, b.destruction)
     if value is None:
         return None
     return value if b.attack else -value
@@ -283,35 +312,6 @@ def ranked_trophies(b: Battle) -> int | None:
 def rule_trophies(b: Battle) -> int | None:
     """Trophies from the stars/destruction rule (Legend I or the tiers below), or None."""
     return legend_trophies(b) if b.battle_type == "legend" else ranked_trophies(b)
-
-
-def battle_trophies(
-    battles: Sequence[Battle], fresh_keys: set[str], delta: int, *, defenses_gain: bool = False
-) -> list[int]:
-    """Trophies for each battle (oldest first).
-
-    Legend I and lower-tier ranked battles use the stars/destruction rule. For the rest, the
-    observed trophy change ``delta`` (minus what the Legend I rule already explains) is split
-    across the battles that are new since the last read; older backfilled battles with no rule
-    get 0. Lower-tier ranked battles all have the rule, so they never need ``delta``.
-    """
-    known = [rule_trophies(b) for b in battles]
-    out = [k or 0 for k in known]
-    open_idx = [
-        i for i, (b, k) in enumerate(zip(battles, known, strict=True)) if k is None and b.key in fresh_keys
-    ]
-    if open_idx:
-        explained = sum(
-            k
-            for b, k in zip(battles, known, strict=True)
-            if k is not None and b.key in fresh_keys and b.battle_type == "legend"
-        )
-        split = assign_trophies(
-            [battles[i] for i in open_idx], delta - explained, defenses_gain=defenses_gain
-        )
-        for i, v in zip(open_idx, split, strict=True):
-            out[i] = v
-    return out
 
 
 def estimate_legend_result(trophies: int) -> tuple[int, int] | None:

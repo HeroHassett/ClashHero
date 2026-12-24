@@ -9,7 +9,6 @@ from test_collector import FakeHttp, battle, clock, player_obj, setup  # noqa: F
 
 from clashhero.repos import ranks
 from clashhero.repos.legends import day_stats
-from clashhero.services.battlelog import assign_trophies, parse_battles
 from clashhero.services.collector import crossing_between
 from clashhero.utils.ranked import auto_defense_trophies
 
@@ -36,17 +35,6 @@ def test_crossings():
     c = crossing_between(at(8, 23), at(9, 5, 1))  # Sunday -> Monday: weekly reset
     assert (c.day, c.week, c.prev_day) == (True, True, "2026-11-08")
     assert crossing_between(at(6, 12), at(9, 12)).prev_day is None  # several days: no single day
-
-
-def test_defenses_gain_below_legend_one():
-    b = parse_battles(
-        [
-            battle("20261107T120000.000Z", kind="ranked"),
-            battle("20261107T120100.000Z", attack=False, kind="ranked"),
-        ]
-    )
-    assert assign_trophies(b, 50, defenses_gain=True) == [25, 25]
-    assert assign_trophies(b, 50) == [50, 0]  # Legend I: gains only go to attacks
 
 
 @pytest.mark.parametrize(
@@ -177,7 +165,7 @@ async def test_late_weekly_floor_keeps_the_days_auto_defenses(setup):  # noqa: F
 
 async def test_weekly_reset_above_the_floor_takes_the_exact_fill(setup):  # noqa: F811
     """A player still over 5000 after the fill isn't lifted by the floor, so the count shows the
-    fill's exact cost, which wins over the formula."""
+    fill's exact cost, which wins over the formula (once no late battle can explain the difference)."""
     bot, coc, col = setup
     coc.http = FakeHttp()
     coc.http.items = week_end_log()
@@ -185,6 +173,7 @@ async def test_weekly_reset_above_the_floor_takes_the_exact_fill(setup):  # noqa
     await col._poll_player("#A", at(8, 23, 59))
     coc.player = ranked_player(5200 - 53)
     await col._poll_player("#A", at(9, 5, 1))
+    await col._poll_player("#A", at(9, 5, 32))
     assert await autofills(bot) == [-27, -26]
     assert await _end(bot, "2026-11-08") == 5147
     assert await _start(bot, "2026-11-09") == 5147
@@ -269,6 +258,7 @@ async def test_a_day_nobody_follows_to_its_end_ends_as_ranked(setup, clock, monk
 
     async def ranking(now):
         bob.trophies = 4940
+        coc.http.items = [battle("20261108T044900.000Z")]
         await col._poll_player("#B", at(8, 4, 50))
         return [("#X", 1, 5050), ("#A", 2, 5030), ("#B", 3, 4900)]
 
@@ -536,11 +526,11 @@ async def test_auto_defenses_count_the_real_ones_read_with_them(setup):  # noqa:
     await col._poll_player("#A", at(6, 12, 30))
     log += _hits(6, 14, 6, attack=False, opp="E")
     coc.http.items = list(reversed(log))
-    coc.player = ranked_player(5335 - 240 - 35)
+    coc.player = ranked_player(5335 - 240 - 40)
     await col._poll_player("#A", at(7, 5, 1))
-    assert await autofills(bot, "2026-11-06") == [-35]
-    assert await _day(bot, "2026-11-06") == (0, 0, 8, -315)
-    assert await _end(bot, "2026-11-06") == await _start(bot, "2026-11-07") == 5060
+    assert await autofills(bot, "2026-11-06") == [-40]
+    assert await _day(bot, "2026-11-06") == (0, 0, 8, -320)
+    assert await _end(bot, "2026-11-06") == await _start(bot, "2026-11-07") == 5055
     last = "SELECT trophies_after FROM legend_events WHERE battle_type = 'legend' ORDER BY occurred_at DESC"
     assert await bot.db.fetchval(last) == 5095  # before the fill, not after it
 
@@ -628,7 +618,7 @@ async def test_an_unreadable_change_is_never_auto_defenses(setup):  # noqa: F811
 async def test_a_guess_goes_once_the_day_has_all_its_battles(setup):  # noqa: F811
     bot, coc, col = setup
     coc.http = FakeHttp()
-    log = _hits(7, 5, 7, attack=False, opp="D")
+    log = _hits(7, 6, 7, attack=False, opp="D")
     coc.http.items = list(reversed(log))
     coc.player = ranked_player(5000)
     await col._poll_player("#A", at(7, 12, 30))
@@ -646,7 +636,7 @@ async def test_a_guess_goes_once_the_day_has_all_its_battles(setup):  # noqa: F8
 async def test_no_guess_on_a_full_day(setup):  # noqa: F811
     bot, coc, col = setup
     coc.http = FakeHttp()
-    coc.http.items = list(reversed(_hits(7, 5, 8, attack=False, opp="D")))
+    coc.http.items = list(reversed(_hits(7, 6, 8, attack=False, opp="D")))
     coc.player = ranked_player(5000)
     await col._poll_player("#A", at(7, 13, 30))
     coc.player = ranked_player(4970)

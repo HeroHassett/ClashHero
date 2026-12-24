@@ -27,19 +27,19 @@ def battle(when: str, *, attack=True, stars=3, pct=100, kind="legend", opp="#OPP
 
 def test_live_day_stats_filters_by_day_and_type():
     battles = [
-        battle("2026-11-30T04:59", stars=2, pct=80),  # the day before (resets 05:00 UTC)
-        battle("2026-11-30T05:01", stars=2, pct=80),  # 16 + 30 // 3 = 26
+        battle("2026-11-30T05:01", stars=2, pct=80),  # begun before the reset (05:00 UTC): the day before's
+        battle("2026-11-30T05:08", stars=2, pct=80),  # 16 + 30 // 3 = 26
         battle("2026-11-30T09:00", attack=False, stars=1, pct=71),  # 5 + 70 // 9 = 12
         battle("2026-11-30T10:00", kind="homeVillage"),  # not ranked
         battle("2026-11-30T11:00", attack=False, stars=0, pct=40),  # 0 stars: unknown -> 0
-        battle("2026-12-01T04:30", name="Late"),
+        battle("2026-12-01T05:01", name="Late"),
     ]
     stats = repo.live_day_stats("#ME", list(reversed(battles)), "2026-11-30")
     assert stats.player_tag == "#ME" and stats.cap == 8
     assert stats.attacks == [26, 40] and stats.defenses == [-12, 0]
     first = stats.hits("attack")[0]
     assert (first.stars, first.destruction, first.opponent_tag, first.opponent_th) == (2, 80, "#OPP", 18)
-    assert first.occurred_at.startswith("2026-11-30T05:01")
+    assert first.occurred_at.startswith("2026-11-30T05:08")
     assert stats.hits("attack")[1].opponent_name == "Late"
     assert repo.live_day_stats("#ME", battles, "2026-11-28").attacks == []
 

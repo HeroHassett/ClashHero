@@ -140,6 +140,20 @@ async def test_trophies_without_a_known_battle_fall_back_to_inference(setup):  #
     assert (e.kind, e.trophies, e.from_battle_log) == ("attack", 30, False)
 
 
+async def test_trophies_are_told_when_the_battle_log_has_a_new_format(setup):  # noqa: F811
+    bot, coc, col = setup
+    coc.http = FakeHttp()
+    coc.http.items = [battle("20261107T110000.000Z")]
+    coc.player = legend_player(5000)
+    await col._poll_player("#A", NOW)
+    coc.http.items = [{"endTime": 1793707200, "mode": "legend"}]  # nothing this version can read
+    coc.player = legend_player(5030)
+    for minutes in (1, 12, 45):
+        await col._poll_player("#A", NOW + timedelta(minutes=minutes))
+    (e,) = [e for n, e in bot.events if n == "clash_legend_battle"]
+    assert (e.kind, e.trophies, e.from_battle_log) == ("attack", 30, False)
+
+
 class StaticUnit:
     def __init__(self, maxes):
         self.maxes = maxes
