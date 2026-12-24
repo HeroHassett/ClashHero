@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -1269,11 +1270,11 @@ def test_check_can_post_refuses_a_channel_the_bot_cant_post_in():
 # ------------------------------------------------------------------ CWL round preparation and lineup log
 
 
-async def store_cwl_round(db, round_no, members, season="2026-12"):
+async def store_cwl_round(db, round_no, members, season="2026-12", day=None):
     war_id = await db.execute(
         "INSERT INTO wars (clan_tag, preparation_start, opponent_tag, opponent_name, war_type, cwl_season, "
         "cwl_round, state, team_size) VALUES ('#C', ?, '#O', 'Opp', 'cwl', ?, ?, 'warEnded', ?)",
-        (f"2026-12-{round_no:02d}T08:00:00+00:00", season, round_no, len(members)),
+        (f"2026-12-{day or round_no:02d}T08:00:00+00:00", season, round_no, len(members)),
     )
     await db.executemany(
         "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
@@ -1396,6 +1397,50 @@ async def test_unchanged_lineup_posts_no_lineup_log(cog, sent, db):
     await store_cwl_round(db, 1, [A, B, C3])
     await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, C3]))
     assert set(by_type(sent)) == {"war_state"}
+
+
+async def test_a_second_cwl_in_the_same_month_posts_its_preparations_once(cog, sent, db):
+    """The game held one in June 2026: the first CWL's marks don't silence it."""
+    await cwl_targets(db)
+    now = datetime.now(UTC)
+    await db.execute(
+        "INSERT INTO cwl_round_posts (clan_tag, season, round_no, kind, posted_at) "
+        "VALUES ('#C', '2026-12', 1, 'prep', ?)",
+        ((now - timedelta(days=14)).isoformat(),),
+    )
+    event = replace(prepared_event(1, [A, B, C3]), war_tag="#N1", locks_at=now + timedelta(hours=20))
+    await cog.on_clash_cwl_round_prepared(event)
+    await cog.on_clash_cwl_round_prepared(event)
+    assert [c[2] for c in sent] == ["war_state"]
+
+
+async def test_a_preparation_marked_as_posted_by_the_month_stays_posted(cog, sent, db):
+    """Marks made by the version before: an update during a CWL posts nothing again."""
+    await cwl_targets(db)
+    now = datetime.now(UTC)
+    await db.execute(
+        "INSERT INTO cwl_round_posts (clan_tag, season, round_no, kind, posted_at) "
+        "VALUES ('#C', '2026-12', 1, 'prep', ?)",
+        ((now - timedelta(hours=4)).isoformat(),),
+    )
+    event = replace(prepared_event(1, [A, B, C3]), locks_at=now + timedelta(hours=20))
+    await cog.on_clash_cwl_round_prepared(event)
+    assert sent == []
+
+
+async def test_lineup_changes_compare_with_the_round_before_in_the_same_cwl(cog, sent, db):
+    """Not with the round of that number in a CWL held earlier in the month."""
+    await cwl_targets(db)
+    await store_cwl_round(db, 1, [D, B, C3])  # prepared December 1
+    event = prepared_event(2, [A, B, C3])
+    event = replace(event, war_tag="#N2", locks_at=datetime(2026, 12, 19, 8, tzinfo=UTC))
+    await cog.on_clash_cwl_round_prepared(event)  # the second CWL's round 1 was never stored
+    assert set(by_type(sent)) == {"war_state"}
+    await store_cwl_round(db, 1, [A, B, D], day=17)
+    await cog.on_clash_cwl_round_prepared(event)
+    names = {f.name: f.value for f in by_type(sent)["cwl_lineup_change"].fields}
+    assert "Cara" in next(v for k, v in names.items() if "Added" in k)
+    assert "Dan" in next(v for k, v in names.items() if "Removed" in k)
 
 
 async def test_posts_only_to_their_own_targets(cog, sent, db):

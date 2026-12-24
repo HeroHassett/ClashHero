@@ -364,6 +364,8 @@ class CWL(BaseCog):
         after the first look only the rounds still in play are fetched again."""
         key = (clan_tag, season, round_no)
         war_tag = self._our_tags.get(key)
+        if war_tag not in tags:  # none yet, or from the month's CWL before this one
+            war_tag = None
         try:
             if war_tag:
                 if war_tag in self._ended:

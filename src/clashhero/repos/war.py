@@ -398,13 +398,25 @@ async def latest_stored_war(db: Database, clan_tag: str) -> dict | None:
     return dict(row) if row else None
 
 
+# A CWL takes eight days (round 1's preparation, then seven battle days), and the game has held two
+# in one month: what is older than that belongs to the CWL before.
+CWL_LENGTH = timedelta(days=8)
+
+
 async def stored_cwl_rounds(db: Database, clan_tag: str, season: str) -> list[dict]:
-    """The clan's stored rounds of a CWL season ("YYYY-MM"), round by round."""
+    """The clan's stored rounds of a CWL season ("YYYY-MM"), round by round; of the latest CWL when
+    the month had two."""
     rows = await db.fetchall(
-        "SELECT * FROM wars WHERE clan_tag = ? AND war_type = 'cwl' AND cwl_season = ? ORDER BY cwl_round",
+        "SELECT * FROM wars WHERE clan_tag = ? AND war_type = 'cwl' AND cwl_season = ? "
+        "AND cwl_round IS NOT NULL ORDER BY preparation_start",
         (clan_tag, season),
     )
-    return [dict(r) for r in rows if r["cwl_round"]]
+    out: list[dict] = []
+    for r in rows:
+        if out and r["cwl_round"] <= out[-1]["cwl_round"]:
+            out = []  # the rounds start over
+        out.append(dict(r))
+    return out
 
 
 async def record_season_league(db: Database, clan_tag: str, season: str, league: str) -> None:
@@ -424,24 +436,30 @@ async def season_league(db: Database, clan_tag: str, season: str) -> str | None:
     return row["league"] if row else None
 
 
-async def mark_round_post(db: Database, clan_tag: str, season: str, round_no: int, kind: str) -> bool:
-    """Record that a CWL round's post of this kind went out; True only the first time."""
+async def mark_round_post(
+    db: Database, clan_tag: str, season: str, round_no: int, kind: str, *, since: datetime
+) -> bool:
+    """Record that a CWL round's post of this kind went out; True only the first time. A mark from
+    before ``since`` is that of the month's CWL before this one."""
     added = await db.execute_rowcount(
-        "INSERT OR IGNORE INTO cwl_round_posts (clan_tag, season, round_no, kind, posted_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (clan_tag, season, round_no, kind, datetime.now(UTC).isoformat()),
+        "INSERT INTO cwl_round_posts (clan_tag, season, round_no, kind, posted_at) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT (clan_tag, season, round_no, kind) DO UPDATE SET posted_at = excluded.posted_at "
+        "WHERE posted_at < ?",
+        (clan_tag, season, round_no, kind, datetime.now(UTC).isoformat(), since.isoformat()),
     )
     return added > 0
 
 
 async def round_lineup(
-    db: Database, clan_tag: str, season: str, round_no: int
+    db: Database, clan_tag: str, season: str, round_no: int, *, since: datetime
 ) -> list[tuple[str, str, int | None]] | None:
     """Our members of a stored CWL round (tag, name, Town Hall) in map order; None when the round
-    isn't stored or has no members."""
+    isn't stored or has no members. One from before ``since`` is a round of the month's CWL before
+    this one."""
     war = await db.fetchone(
-        "SELECT id FROM wars WHERE clan_tag = ? AND war_type = 'cwl' AND cwl_season = ? AND cwl_round = ?",
-        (clan_tag, season, round_no),
+        "SELECT id FROM wars WHERE clan_tag = ? AND war_type = 'cwl' AND cwl_season = ? AND cwl_round = ? "
+        "AND preparation_start >= ? ORDER BY preparation_start DESC LIMIT 1",
+        (clan_tag, season, round_no, since.isoformat()),
     )
     if war is None:
         return None
