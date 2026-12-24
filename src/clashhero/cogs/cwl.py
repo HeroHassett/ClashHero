@@ -154,21 +154,24 @@ def current_round(rounds: Sequence[Sequence[dict]]) -> int:
 
 
 def cwl_movement(rounds: Sequence[Sequence[dict]]) -> dict[str, str]:
-    """'up' / 'down' / 'same' per clan tag: its rank after the latest finished round against its
-    rank one round earlier (cwl_standings order). Clans missing from either are left out; with
-    fewer than two finished rounds there is nothing to compare."""
+    """'up' / 'down' / 'same' per clan tag (cwl_standings order): while a round is being fought, its
+    rank now against its rank when the round before ended, so the arrow fits the live place it
+    stands next to; between rounds, its rank after the latest finished round against its rank one
+    round earlier. Clans missing from either are left out; empty with no earlier standing."""
     finished = [
         i for i, wars in enumerate(rounds) if wars and all(w.get("state") == "warEnded" for w in wars)
     ]
-    if not finished or finished[-1] < 1:
+    ended = finished[-1] + 1 if finished else 0  # rounds up to the latest finished one
+    fighting = any(w.get("state") not in NOT_STARTED for wars in rounds[ended:] for w in wars)
+    upto, earlier = (len(rounds), ended) if fighting else (ended, ended - 1)
+    if earlier < 1:
         return {}
-    last = finished[-1]
 
     def ranks(upto: int) -> dict[str, int]:
         wars = [w for rnd in rounds[:upto] for w in rnd]
         return {s.tag: i for i, s in enumerate(war_repo.cwl_standings(wars))}
 
-    now, before = ranks(last + 1), ranks(last)
+    now, before = ranks(upto), ranks(earlier)
     out = {}
     for tag, rank in now.items():
         if tag in before:
