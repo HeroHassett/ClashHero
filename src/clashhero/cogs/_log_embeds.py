@@ -140,9 +140,11 @@ def _fitted(
 
 
 def _described(build: Callable[[], discord.Embed], variants: Sequence[Sequence[str]], name: str = CONTINUED):
-    """``build()`` with the first variant of lines that fits whole: in the description, any
-    overflow in fields after it (named ``name``); the last variant cut to fit when none does."""
-    for lines in variants:
+    """``build()`` with the first variant of lines that fits the description. If none does, the first
+    that fits with its overflow in fields after it (named ``name``), which leaves a gap in the list; the
+    last variant cut to fit when none does."""
+    whole = [v for v in variants if len(chunk_lines(v, DESCRIPTION_CHARS)) == 1]
+    for lines in [*whole, *variants]:
         e = build()
         head = chunk_lines(lines, DESCRIPTION_CHARS)
         e.description = head[0].rstrip("\n")
