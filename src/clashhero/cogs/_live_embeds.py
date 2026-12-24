@@ -351,6 +351,7 @@ def clan_games_embed(
     badge_url: str | None = None,
     cap: int | None = None,
     since: datetime | None = None,
+    color: discord.Color = STYLE_GOLD,
 ) -> discord.Embed:
     """The live Clan Games board; ``since``: since when the clan's points are counted."""
     when = [games_window_line(games), games_since_line(games, since)]
@@ -367,7 +368,7 @@ def clan_games_embed(
     e = discord.Embed(
         title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games {month_label(games.id)}"),
         description=text,
-        color=GOLD,
+        color=color,
     )
     clan_author(e, clan_name, clan_tag, badge_url)
     e.timestamp = datetime.now(UTC)
@@ -383,6 +384,7 @@ def last_seen_embed(
     *,
     clan_tag: str | None = None,
     badge_url: str | None = None,
+    color: discord.Color = STYLE_GOLD,
 ) -> discord.Embed:
     """rows: name, last_seen (iso or None), day (activity count 24h), week (7d)."""
 
@@ -393,7 +395,7 @@ def last_seen_embed(
     for r in sorted(rows, key=key, reverse=True):
         lines.append((_ago(r["last_seen"]), f"{r['day'] or 0:,}", f"{r['week'] or 0:,}", r["name"]))
     body = fit_table(lines, ["SEEN", "24H", "7D", "NAME"], 4000) if lines else "No members tracked yet."
-    e = discord.Embed(title=icon_text(EMOJIS.get("ui_stopwatch"), "Last seen"), description=body, color=BLUE)
+    e = discord.Embed(title=icon_text(EMOJIS.get("ui_stopwatch"), "Last seen"), description=body, color=color)
     clan_author(e, clan_name, clan_tag, badge_url)
     e.set_footer(
         text="Estimated from observed activity. 24H, 7D: times seen active in the last day and week. "

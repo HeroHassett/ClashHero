@@ -94,7 +94,7 @@ class Live(BaseCog):
         self, kind: str, clan_tag: str, options: dict | None = None, *, guild_id: int | None = None
     ) -> discord.Embed:
         """The live embed, with the API maintenance notice while the API is down. ``guild_id``: the
-        server it's for, whose embed colour the clan embed takes."""
+        server it's for, whose embed colour it takes (a war's shows how it stands)."""
         embed = await self._render(kind, clan_tag, options, guild_id)
         return with_notice(embed, maintenance_notice(self.bot))
 
@@ -115,6 +115,7 @@ class Live(BaseCog):
                 attacks = await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war["id"],))
             names = {m["player_tag"]: m["name"] for m in members}
             return L.war_embed(war, name, members, attacks, names, **badge)
+        color = await guild_color(self.bot, guild_id)
         if kind == "clan_games":
             games = latest_clan_games()
             rows = await self.db.fetchall(
@@ -125,7 +126,7 @@ class Live(BaseCog):
             )
             since = await games_counted_since(self.db, clan_tag, games.id)
             cap = board_cap(options, games.id)
-            return L.clan_games_embed(name, rows, games, cap=cap, since=since, **badge)
+            return L.clan_games_embed(name, rows, games, cap=cap, since=since, color=color, **badge)
         if kind == "last_seen":
             rows = await self.db.fetchall(
                 "SELECT p.name, p.last_seen, "
@@ -136,10 +137,9 @@ class Live(BaseCog):
                 "FROM players p WHERE p.clan_tag = ?",
                 (clan_tag,),
             )
-            return L.last_seen_embed(name, rows, **badge)
+            return L.last_seen_embed(name, rows, color=color, **badge)
         if kind == "clan_embed":
             members = await self.db.clan_member_rows(clan_tag)
-            color = await guild_color(self.bot, guild_id)
             return L.clan_showcase_embed(clan, members, (options or {}).get("description"), color)
         raise ValueError(kind)
 
