@@ -103,20 +103,8 @@ class Army(BaseCog):
 
     @app_commands.command(name="help", description="Where to start, and every ClashHero command by topic")
     async def help(self, interaction: discord.Interaction) -> None:
-        topics = sections(self.bot)
-        e = await make_embed(self.bot, interaction.guild_id, title="ClashHero help")
-        if start := await start_here(interaction):
-            heading, lines = start
-            e.add_field(name=heading, value="\n".join(lines), inline=False)
-        here = {c.qualified_name for cmds in topics.values() for c in cmds if _works_here(interaction, c)}
-        common = [_step(self.bot, name, text) for name, text in COMMON if name in here]
-        e.add_field(name="What do you want to do?", value="\n".join(common), inline=False)
-        rest = "Pick a topic below."
-        if interaction.guild_id is None:
-            rest += " Commands you can't tap here only work in a server."
-        e.add_field(name="Everything else", value=rest, inline=False)
-        e.set_footer(text=SUPERCELL_DISCLAIMER)
-        view = HelpView(self.bot, topics)
+        view = HelpView(self.bot, sections(self.bot))
+        e = await first_page(interaction, view.topics)
         await interaction.response.send_message(embed=e, view=view, ephemeral=True)
         await view.remember(interaction)
 
@@ -133,6 +121,25 @@ def _step(bot: commands.Bot, name: str, text: str) -> str:
 
 def _works_here(interaction: discord.Interaction, cmd: app_commands.Command) -> bool:
     return interaction.guild_id is not None or not server_only(cmd)
+
+
+async def first_page(
+    interaction: discord.Interaction, topics: dict[str, list[app_commands.Command]]
+) -> discord.Embed:
+    """What whoever reads it still has to set up, then the commands people mostly come for."""
+    bot, gid = interaction.client, interaction.guild_id
+    e = await make_embed(bot, gid, title="ClashHero help")
+    if start := await start_here(interaction):
+        heading, lines = start
+        e.add_field(name=heading, value="\n".join(lines), inline=False)
+    here = {c.qualified_name for cmds in topics.values() for c in cmds if _works_here(interaction, c)}
+    common = [_step(bot, name, text) for name, text in COMMON if name in here]
+    e.add_field(name="What do you want to do?", value="\n".join(common), inline=False)
+    rest = "Pick a topic below."
+    if gid is None:
+        rest += " Commands you can't tap here only work in a server."
+    e.add_field(name="Everything else", value=rest, inline=False)
+    return e.set_footer(text=SUPERCELL_DISCLAIMER)
 
 
 async def start_here(interaction: discord.Interaction) -> tuple[str, list[str]] | None:
@@ -162,12 +169,13 @@ def topic_about(title: str) -> str:
 
 
 MENU_SIZE = 25  # options in a select menu
-MENUS = 4  # a message has five rows, and the link to the website needs one
+MENUS = 4  # a message has five rows, and the buttons need one
 
 
 class HelpView(ExpiringView):
-    """The /help topic menu (a second one past 25 topics), the topic shown ticked, and a link to every
-    command on the website. The menu is greyed out once it times out; the link keeps working."""
+    """The /help topic menu (a second one past 25 topics), the topic shown ticked with a button back to
+    the first page, and a link to every command on the website. The menu and the button are greyed out
+    once it times out; the link keeps working."""
 
     def __init__(self, bot: commands.Bot, topics: dict[str, list[app_commands.Command]]) -> None:
         super().__init__(timeout=300)
@@ -183,16 +191,27 @@ class HelpView(ExpiringView):
                 options=self._options(part, None),
             )
             select.callback = self._make_callback(select)
-            self.add_item(select)
             self.selects.append(select)
-        self.add_item(
-            discord.ui.Button(
-                label="All commands on the website", style=discord.ButtonStyle.link, url=COMMANDS_URL
-            )
+        self.back = discord.ui.Button(label="Back to start")
+        self.back.callback = self.start
+        self.website = discord.ui.Button(
+            label="All commands on the website", style=discord.ButtonStyle.link, url=COMMANDS_URL
         )
+        self._draw(None)
+
+    def _draw(self, chosen: str | None) -> None:
+        """Put the controls of the page shown on the view: the chosen topic ticked and the way back, or
+        neither on the first page (None)."""
+        self.clear_items()
+        for select in self.selects:
+            select.options = self._options([o.value for o in select.options], chosen)
+            self.add_item(select)
+        if chosen is not None:
+            self.add_item(self.back)
+        self.add_item(self.website)
 
     def expiring_items(self) -> list[discord.ui.Item]:
-        return list(self.selects)
+        return [*self.selects, self.back]
 
     def _options(self, names: list[str], chosen: str | None) -> list[discord.SelectOption]:
         return [
@@ -232,12 +251,16 @@ class HelpView(ExpiringView):
         return list_embeds(title, lines, color=color, empty="No commands here.")
 
     async def show(self, interaction: discord.Interaction, chosen: str) -> None:
-        for select in self.selects:  # tick the chosen topic, untick the rest
-            select.options = self._options([o.value for o in select.options], chosen)
+        self._draw(chosen)
         color = await guild_color(self.bot, interaction.guild_id)
         pages = self.page(chosen, color, in_server=interaction.guild_id is not None)
         embeds = [add_maintenance_notice(self.bot, e) for e in pages]
         await interaction.response.edit_message(embeds=embed_pages(embeds)[0], view=self)
+
+    async def start(self, interaction: discord.Interaction) -> None:
+        """The first page again, as /help would show it now."""
+        self._draw(None)
+        await interaction.response.edit_message(embed=await first_page(interaction, self.topics), view=self)
 
 
 async def setup(bot) -> None:
