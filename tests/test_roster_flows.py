@@ -947,6 +947,17 @@ async def test_autoping_checks_the_rosters_own_channel_too(db):
     assert "in <#80>" in it.followup.sent[-1][1]["embed"].description
 
 
+async def test_autoping_here_is_a_channel_you_picked(db):
+    """No channel named and the roster isn't posted anywhere: the pings go where the command was run."""
+    rid = await make(db, end_time=FUTURE)
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    it.permissions = discord.Permissions(view_channel=True)
+    with pytest.raises(ResolveError, match="You can't send messages here"):
+        await cog.autoping_set.callback(cog, it, str(rid), hours_before_end=2)
+    assert (await repo.get_roster(db, rid))["autoping_end_hours"] is None
+
+
 async def test_autoping_says_when_the_clan_is_gone(db):
     """A roster outlives its clan on the server; its pings wait until the clan is added again."""
     rid = await make(db, end_time=FUTURE)
