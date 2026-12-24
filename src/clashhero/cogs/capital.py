@@ -158,8 +158,10 @@ class Capital(BaseCog):
         clan_row_header(e, clan_row, tag)
         if missing:
             names = [discord.utils.escape_markdown(m["name"]) for m in missing]
-            label = f"{arrow('down')} Didn't raid ({len(missing)})"
-            e.add_field(name=label, value=fit_names(names), inline=False)
+            label = "Not raided yet" if summary["state"] == "ongoing" else "Didn't raid"
+            e.add_field(
+                name=f"{arrow('down')} {label} ({len(missing)})", value=fit_names(names), inline=False
+            )
         await interaction.followup.send(embed=e)
 
     @capital.command(name="contributions", description="Capital gold contributed per member this season")

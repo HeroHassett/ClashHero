@@ -40,6 +40,7 @@ from clashhero.utils.seasons import (
     Window,
     cwl_season_id,
     cwl_season_key,
+    day_range,
     game_season,
     latest_clan_games,
     previous_game_season,
@@ -659,22 +660,26 @@ class Summary(BaseCog):
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
     ) -> discord.Embed:
         rows = await stats.latest_raids(self.db, tags)
-        body = clan_table(
-            [
-                (
-                    f"{r['total_loot'] or 0:,}",
-                    r["member_attacks"] or 0,
-                    r["participants"],
-                    r["districts_destroyed"] or 0,
-                    r["clan_name"] or r["clan_tag"],
-                )
-                for r in rows
-            ],
-            ["LOOT", "ATK", "PLR", "DIST"],
-        )
-        return await self._embed(
-            guild_id, with_icon(sym("res_capital_gold"), "Capital raids (latest weekend)"), body
-        )
+        data = [
+            (
+                f"{r['total_loot'] or 0:,}",
+                r["member_attacks"] or 0,
+                r["participants"],
+                r["districts_destroyed"] or 0,
+                r["clan_name"] or r["clan_tag"],
+            )
+            for r in rows
+        ]
+        title, head = "Capital raids", ""
+        if rows:  # the same weekend for every clan, who hasn't raided in it (yet) at the end
+            raided = {r["clan_tag"] for r in rows}
+            data += [("0", MISSING, MISSING, MISSING, names.get(t, t)) for t in tags if t not in raided]
+            start, end = (datetime.fromisoformat(rows[0][k]) for k in ("start_time", "end_time"))
+            title += f" · {day_range(start, end)}"
+            if end > datetime.now(UTC):
+                head = f"{ICONS['time']} Ends {ts(end)}\n"
+        body = head + clan_table(data, ["LOOT", "ATK", "PLR", "DIST"])
+        return await self._embed(guild_id, with_icon(sym("res_capital_gold"), title), body)
 
     async def _page_activity(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None

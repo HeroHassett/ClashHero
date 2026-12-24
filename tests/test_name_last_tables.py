@@ -247,7 +247,8 @@ async def _seed_big_clans(db) -> tuple[list[str], dict[str, str]]:
     )
     await db.executemany(
         "INSERT INTO raid_seasons (clan_tag, start_time, end_time, state, total_loot, attack_count, "
-        "districts_destroyed) VALUES (?, 's', 'e', 'ended', 1234567, 300, 96)",
+        "districts_destroyed) VALUES (?, '2026-12-18T07:00:00+00:00', '2026-12-21T07:00:00+00:00', "
+        "'ended', 1234567, 300, 96)",
         [(tag,) for tag in tags],
     )
     return tags, dict.fromkeys(tags, "Fifteen Letters")
