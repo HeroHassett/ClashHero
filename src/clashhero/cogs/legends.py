@@ -219,9 +219,10 @@ def check_alert_edit(sub: Any, changes: Mapping[str, Any], guild_id: int | None)
 
 
 async def _can_manage_sub(interaction: discord.Interaction, sub) -> bool:
+    """Managers look after the alerts in their server's channels, not after those to people's DMs."""
     if interaction.user.id in (sub["user_id"], sub["created_by"]):
         return True
-    if interaction.guild_id and interaction.guild_id == sub["guild_id"]:
+    if sub["channel_id"] and interaction.guild_id and interaction.guild_id == sub["guild_id"]:
         return await has_permission(interaction, "bot")
     return False
 
@@ -1875,6 +1876,12 @@ class Legends(BaseCog):
         subs = await repo.subscriptions_for_player(self.db, tag)
         return [s for s in subs if await _can_manage_sub(interaction, s)]
 
+    async def _check_room(self, interaction: discord.Interaction) -> None:
+        """Refuse one more alert in this server's channels when it has enough. Those to people's DMs
+        don't count: its managers couldn't remove them to make room."""
+        if len(await repo.list_subscriptions(self.db, guild_id=interaction.guild_id)) >= SUBS_PER_GUILD:
+            raise ResolveError(f"This server already has {SUBS_PER_GUILD} alerts.")
+
     @track.command(name="add", description="Get an alert after every ranked attack/defense of a player")
     @app_commands.describe(
         player="Player tag",
@@ -1913,10 +1920,8 @@ class Legends(BaseCog):
             raise ResolveError("Only managers can set a ping role.")
         if not (attacks or defenses or reminder):
             raise ResolveError("Turn on at least one of attacks, defenses or the reminder.")
-        if interaction.guild_id is not None:
-            existing = await repo.list_subscriptions(self.db, guild_id=interaction.guild_id)
-            if len(existing) >= SUBS_PER_GUILD:
-                raise ResolveError(f"This server already has {SUBS_PER_GUILD} alerts.")
+        if to_channel:
+            await self._check_room(interaction)
         await interaction.response.defer(ephemeral=True)
         p = await self.coc.get_player(tag)
         await repo.add_subscription(
@@ -1963,7 +1968,9 @@ class Legends(BaseCog):
         row = await self.db.get_player_row(tag)
         return _who(row["name"] if row else None, tag)
 
-    @track.command(name="list", description="List your alerts (managers also see this server's)")
+    @track.command(
+        name="list", description="List your alerts (managers also see those in this server's channels)"
+    )
     async def track_list(self, interaction: discord.Interaction) -> None:
         gid = interaction.guild_id if await has_permission(interaction) else None
         subs = await repo.list_subscriptions(self.db, user_id=interaction.user.id, guild_id=gid)
@@ -2019,6 +2026,8 @@ class Legends(BaseCog):
             raise ResolveError("Nothing to change.")
         for s in subs:  # the same rules as /track add
             check_alert_edit(s, changes, interaction.guild_id)
+            if channel is not None and not s["channel_id"]:  # so far to the person's DMs
+                await self._check_room(interaction)
         for s in subs:
             try:
                 await repo.update_subscription(self.db, s["id"], **changes)
