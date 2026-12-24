@@ -111,16 +111,20 @@ def _season_name(season_id: str) -> str:
     return season_label(window) if window else season_id
 
 
-def _profile_line(town_hall: int | None, league: str | None, trophies: int | None) -> str:
+def _profile_line(
+    town_hall: int | None, league: str | None, trophies: int | None, day: str | None = None
+) -> str:
     """The player's Town Hall and trophies with their game icons (plain words until they're
-    uploaded): ``{th} Town Hall 18 · {league} **5,252** trophies``."""
+    uploaded): ``{th} Town Hall 18 · {league} **5,252** trophies``, then ``on Dec 23`` when that's the
+    ``day`` they were last known."""
     parts = []
     if town_hall:
         th = EMOJIS.town_hall(town_hall)
         parts.append(f"{th} Town Hall {town_hall}" if th else f"Town Hall {town_hall}")
     if trophies is not None:
         icon = EMOJIS.league(league) or sym("res_trophy", "")
-        parts.append(f"{icon} **{trophies:,}** trophies".strip())
+        when = f" on {_date(day)}" if day else ""
+        parts.append(f"{icon} **{trophies:,}** trophies{when}".strip())
     return SEP.join(parts)
 
 
@@ -866,18 +870,20 @@ def legends_today_embed(
     league: str | None = None,
     weekly: bool = False,
     missing: int = 0,
+    trophies_day: str | None = None,
     tracked: bool = True,
     note: str | None = None,
 ) -> discord.Embed:
     """The /legends logs "today" view: the player's line (below ``note``), a summary block, then
     each attack and defense as a line (the newest kept when it's too long, with "… N earlier").
-    Each list's heading has its total with a green up / red down arrow. When nobody recorded the day
-    (or week), it isn't ``tracked``: only its trophies, as far as they're known. ``weekly``: a weekly
-    tournament, below Legend League I; ``missing`` as in :func:`week_embed`."""
+    Each list's heading has its total with a green up / red down arrow. When nobody recorded the day,
+    it isn't ``tracked``: only its trophies, as far as they're known. ``weekly``: a weekly tournament,
+    below Legend League I; ``missing`` as in :func:`week_embed`; ``trophies_day`` as in
+    :func:`season_logs_embed`."""
     e = _player_embed(name, tag, color)
     e.set_author(name=author.upper())
     e.timestamp = now or datetime.now().astimezone()
-    head = [line for line in (note, _profile_line(town_hall, league, trophies)) if line]
+    head = [line for line in (note, _profile_line(town_hall, league, trophies, trophies_day)) if line]
     if not tracked:
         change = [f"```\nTROPHIES  {start} → {end}\n```"] if start is not None else []
         e.description = "\n".join(head + change)
@@ -1025,15 +1031,17 @@ def season_logs_embed(
     ranks: Mapping[str, int] | None = None,
     ends: Mapping[str, int] | None = None,
     rank_now: int | None = None,
+    trophies_day: str | None = None,
     cut_short: Collection[str] = (),
 ) -> discord.Embed:
     """The /legends logs history view: the player's line, the attacks and defenses won, and a
     day-by-day table (the newest days kept when it's too long), with the keys to the marks shown in
     the footer. ``today``: the day's index in the season while it runs, None once it's over;
     ``ranks``: end-of-day global ranks by legend day; ``ends``: the trophies in the same rankings, for the
-    days that aren't recorded; ``rank_now``: today's live rank; ``cut_short``: days recorded only in part."""
+    days that aren't recorded; ``rank_now``: today's live rank; ``trophies_day``: the day ``trophies`` are
+    from, when they couldn't be read today; ``cut_short``: days recorded only in part."""
     e = _player_embed(name, tag, color)
-    line = _profile_line(town_hall, league, trophies)
+    line = _profile_line(town_hall, league, trophies, trophies_day)
     span = season_span(window)
     attacks_won = sum(1 for h in summary.attack_hits if h.stars is not None and h.stars >= 1)
     defenses_won = sum(1 for h in summary.defense_hits if h.stars == 0 and not h.autofill)

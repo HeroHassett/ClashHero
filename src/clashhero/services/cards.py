@@ -1867,6 +1867,7 @@ def render_legend_day(
     bod_rank: int | None = None,
     tracked: bool = True,
     eod_estimated: bool = False,
+    bod_estimated: bool = False,
 ) -> bytes:
     """PNG of a legend day as the game's Legend League battle log (list view).
 
@@ -1879,7 +1880,8 @@ def render_legend_day(
     cup is drawn without it); ``flag``: the player's country flag (image bytes), top left;
     ``bod``: a past day's trophies at the beginning of the day, shown as "BOD" on the right (today
     shows the "Total" there; the date is already in the band), with ``bod_rank``, the global rank
-    at the end of the day before; ``tracked``: False when nobody recorded the day's battles."""
+    at the end of the day before; ``bod_estimated`` as ``eod_estimated``; ``tracked``: False when
+    nobody recorded the day's battles."""
     with _RENDER_LOCK:
         battles = list(attacks), list(defenses)
         image = _render_day(
@@ -1898,10 +1900,15 @@ def render_legend_day(
             bod_rank,
             tracked,
             eod_estimated,
+            bod_estimated,
         )
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return buf.getvalue()
+
+
+def _approx(trophies: int, estimated: bool) -> str:
+    return f"~{trophies}" if estimated else str(trophies)
 
 
 def _render_day(
@@ -1921,6 +1928,7 @@ def _render_day(
     bod_rank: int | None = None,
     tracked: bool = True,
     eod_estimated: bool = False,
+    bod_estimated: bool = False,
 ) -> Image.Image:
     rows = legend_day_rows(len(attacks), len(defenses), cap)
     height = legend_day_height(rows)
@@ -1938,10 +1946,8 @@ def _render_day(
     if today:
         right = ("Total:", str(trophies) if trophies is not None else "\u2014")
     else:  # the date is in the band; the right shows where the day began
-        right = ("BOD:", str(bod) if bod is not None else "\u2014")
-    left = str(eod) if eod is not None else None
-    if left and eod_estimated:
-        left = f"~{left}"
+        right = ("BOD:", _approx(bod, bod_estimated) if bod is not None else "\u2014")
+    left = _approx(eod, eod_estimated) if eod is not None else None
     _day_player_bar(
         canvas, draw, trophy, player_name, rank, right, left, eod_rank, None if today else bod_rank
     )
@@ -2299,7 +2305,8 @@ class SeasonDetails:
 class SeasonCard:
     """What the season card shows. ``days``: every legend day of the season window, in order;
     ``today``: the index of today in ``days`` while the season runs, None once it's over;
-    ``trophies``: now (or final); ``rank``: the global rank, live when ``rank_day`` is None, else
+    ``trophies``: now (or final); ``trophies_day``: the day they're from when they couldn't be read
+    today, which is then left out; ``rank``: the global rank, live when ``rank_day`` is None, else
     at the end of that day; ``cap``: battles a day (None for tiers without a daily cap). The
     per-day averages are over the days with battles of that kind (``attack_days``,
     ``defense_days``; ``net_days`` with either). ``auto_defenses``: how many of ``defenses`` the
@@ -2311,6 +2318,7 @@ class SeasonCard:
     days: tuple[SeasonPoint, ...]
     today: int | None = None
     trophies: int | None = None
+    trophies_day: date | None = None
     league: str | None = None
     rank: int | None = None
     rank_day: date | None = None
@@ -2333,7 +2341,9 @@ class SeasonCard:
     @property
     def shown(self) -> tuple[SeasonPoint, ...]:
         """The days the chart and the day strip show: the season so far (all of it once over)."""
-        return self.days if self.today is None else self.days[: self.today + 1]
+        if self.today is None:
+            return self.days
+        return self.days[: self.today + (self.trophies_day is None)]
 
     @property
     def peak(self) -> int | None:
@@ -2555,6 +2565,8 @@ def _season_trophies(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Seaso
     row, not on the rank's."""
     right = _px(WIDTH - PAD)
     label = "CURRENT TROPHIES" if card.today is not None else "FINAL TROPHIES"
+    if (day := card.trophies_day) is not None:
+        label = f"TROPHIES ON {day:%b} {day.day}".upper()
     label_font = _inter(12, 700)
     _tracked(draw, right, _px(HEADER_TOP + 18), label, label_font, DIM, _px(1.6), "right")
     left = right - sum(label_font.getlength(c) for c in label) - _px(1.6) * (len(label) - 1)
@@ -2593,10 +2605,11 @@ def _fmt_avg(value: float | None) -> str:
 
 def _season_stats(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> None:
     """Average offense, defense and net a day (each over the days with battles of that kind),
-    and today so far (the last day, once the season is over)."""
+    and today so far (the last day, once the season is over; no tile when today couldn't be read)."""
     y0, y1 = STATS_Y, STATS_Y + STATS_H
-    w = (WIDTH - 2 * PAD - 3 * STAT_GAP - TODAY_TILE_W) / 3
-    for i in range(4):
+    today_w = 0 if card.trophies_day is not None else STAT_GAP + TODAY_TILE_W
+    w = (WIDTH - 2 * PAD - 2 * STAT_GAP - today_w) / 3
+    for i in range(4 if today_w else 3):
         x0 = PAD + i * (w + STAT_GAP)
         x1 = x0 + (w if i < 3 else TODAY_TILE_W)
         box = (_px(x0), _px(y0), _px(x1), _px(y1))
@@ -2621,7 +2634,8 @@ def _season_stats(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCa
             fill=DIM,
             anchor="ls",
         )
-    _today_tile(draw, card, PAD + 3 * (w + STAT_GAP))
+    if today_w:
+        _today_tile(draw, card, PAD + 3 * (w + STAT_GAP))
 
 
 def _today_tile(draw: ImageDraw.ImageDraw, card: SeasonCard, x0: float) -> None:

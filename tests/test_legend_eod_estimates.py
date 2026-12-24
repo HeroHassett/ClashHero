@@ -7,8 +7,10 @@ import re
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
+import coc
 import pytest
 from PIL import Image, ImageDraw
+from test_legend_not_followed import Api
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -301,8 +303,9 @@ async def test_today_of_a_player_who_left_yesterday(db, monkeypatch, spy):
     await db.execute("UPDATE players SET trophies = 5180, updated_at = ?", (f"{PREV}T14:00:00+00:00",))
     await cog._day_reply(NS(db=db), TAG, DAY, None)
     assert (spy["day"]["eod"], spy["day"]["trophies"]) == (5062, 5062)
-    embed = await cog._logs_day_view(NS(db=db), TAG, DAY, None)
-    assert "**5,062** trophies" in embed.description.replace("\xa0", " ")
+    bot = NS(db=db, coc=Api(error=coc.Maintenance()))
+    embed, _ = await cog.render_legend_view(bot, None, "season", TAG, DAY)
+    assert "**5,062** trophies on Nov 6" in embed.description.replace("\xa0", " ")
 
 
 # ------------------------------------------------------------------ C. the season history view

@@ -468,11 +468,11 @@ async def test_account_switcher_options_and_private_copies(monkeypatch):
     other = interaction(2, message=shared_message(1))
     view.select._values = ["#P03"]
     await view._on_select(other)
-    assert other.response.edits == [] and other.response.deferred[0]["ephemeral"]
+    assert other.edits == [] and other.response.deferred[0]["ephemeral"]
     assert other.followup.sent[0]["ephemeral"] and other.followup.sent[0]["embed"].title == "#P03"
     mine = interaction(1, message=shared_message(1))
     await view._on_select(mine)
-    assert mine.response.edits[0]["embed"].title == "#P03"
+    assert mine.edits[0]["embed"].title == "#P03"
     assert [o.value for o in view.select.options if o.default] == ["#P03"]  # ticked
 
 

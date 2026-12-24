@@ -1,12 +1,15 @@
-"""The legend pages of a player who has left the linked clans: nobody reads them any more, so only the nightly
-rankings know how they go on. Every page shows the same count, and nothing nobody knows."""
+"""The legend pages of a player who has left the linked clans while the Clash API is down (else they're read
+live, see test_legend_not_followed): only the nightly rankings know how they went on. Every page shows the
+same count, and nothing nobody knows."""
 
 import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
+import coc
 import pytest
+from test_legend_not_followed import Api
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -78,8 +81,12 @@ def drawn(monkeypatch):
     return seen
 
 
+def bot_without_api(db):
+    return NS(db=db, coc=Api(error=coc.Maintenance()))
+
+
 async def page(db, view: str, day: str = TODAY):
-    embed, _ = await cog.render_legend_view(NS(db=db), None, view, TAG, day)
+    embed, _ = await cog.render_legend_view(bot_without_api(db), None, view, TAG, day)
     return embed
 
 
@@ -90,12 +97,13 @@ def trophies_in(embed) -> int | None:
 
 
 async def counts(db, drawn, day: str = TODAY) -> set[int | None]:
-    """The player's trophies now: on /legends logs, in the text of both pages and on the card under each, and
-    on today's card."""
+    """The player's trophies now: on /legends logs, in the text of the season page and on the card under both
+    pages, and on today's card."""
     out = set()
     for view in ("day", "season"):
-        out.add(trophies_in(await page(db, view, day)))
+        embed = await page(db, view, day)
         out.add(drawn["season"].trophies)
+    out.add(trophies_in(embed))
     await cog._day_reply(NS(db=db), TAG, day, None)
     return out | {drawn["day"].trophies}
 
@@ -151,12 +159,13 @@ async def test_a_count_from_the_ranking_stands_beside_its_league(back_in_legend_
     """Only players in Legend League I are in the nightly ranking."""
     icons = {"lt_legend_league_i": "<:one:1>", "lt_legend_league_ii": "<:two:2>"}
     monkeypatch.setattr(EMOJIS, "_by_name", icons)
-    for view in ("day", "season"):
-        embed = await page(back_in_legend_one, view)
+    for view, day in (("day", "2026-12-23"), ("season", TODAY)):
+        embed = await page(back_in_legend_one, view, day)
         assert "<:one:1> **5,081** trophies" in embed.description
         assert "<:two:2>" not in embed.description
         assert (drawn["season"].league, drawn["season"].trophies) == ("Legend League I", 5081)
-    assert (await page(back_in_legend_one, "day")).author.name == "LEGEND LEAGUE I · TODAY"
+    embed = await page(back_in_legend_one, "day", "2026-12-23")
+    assert embed.footer.text.startswith("LEGEND LEAGUE I · DEC 23")  # its place above has the notice
 
 
 async def test_days_only_the_ranking_knows_are_legend_one_days(back_in_legend_one, drawn):
@@ -167,7 +176,7 @@ async def test_days_only_the_ranking_knows_are_legend_one_days(back_in_legend_on
         card = await cog.stored_day_card(bot, TAG, day, None)
         assert (card.weekly, list(drawn)) == (weekly, ["week" if weekly else "day"]), day
     embed = await page(back_in_legend_one, "day", "2026-12-18")
-    assert embed.author.name.startswith("LEGEND LEAGUE II · WEEK")
+    assert embed.footer.text.startswith("LEGEND LEAGUE II · WEEK")
 
 
 @pytest.mark.parametrize(
@@ -183,6 +192,7 @@ async def test_a_new_read_tells_the_league_again(back_in_legend_one, last_read, 
 # ------------------------------------------------------------------ days nobody recorded
 
 NO_BATTLES, NO_BATTLES_WEEK = "No battles recorded for this day.", "No battles recorded for this week."
+NO_RECORD = "ClashHero has no record of **Alice**"
 
 
 def made_up(embed) -> list[str]:
@@ -201,7 +211,7 @@ async def test_a_day_only_the_ranking_knows(left, drawn):
     embed = await page(left, "day", "2026-12-20")
     assert trophies_in(embed) == 4910 and "5032 → 4910" in embed.description
     assert embed.description.count(NO_BATTLES) == 1 and not made_up(embed)
-    assert embed.footer.text == "Dec 20"
+    assert embed.footer.text == "LEGEND LEAGUE I · DEC 20 · Dec 20"
 
 
 @pytest.mark.parametrize(
@@ -235,8 +245,7 @@ async def test_today_of_a_player_nobody_reads(left, drawn):
     day = drawn["day"]
     assert (day.eod, day.eod_rank, day.trophies) == (5324, 606, 5324)
     assert (day.tracked, card.note) == (False, f"ℹ️ {NO_BATTLES}")
-    embed = await page(left, "day")
-    assert trophies_in(embed) == 5324 and NO_BATTLES in embed.description and not made_up(embed)
+    assert (await page(left, "day")).description.startswith(f"{NO_RECORD} on Dec 24.")
 
 
 async def test_today_of_a_new_member(left, drawn):
@@ -253,24 +262,16 @@ async def test_a_day_nobody_knows(left, drawn):
     assert (day.bod, day.bod_rank, day.eod, day.eod_rank, day.tracked) == (None, None, None, None, False)
     assert card.note == f"ℹ️ {NO_BATTLES}"
     embed = await page(left, "day", "2026-12-10")
-    assert trophies_in(embed) is None and NO_BATTLES in embed.description and not made_up(embed)
+    assert embed.description.startswith(f"{NO_RECORD} on Dec 10.")
 
 
-async def test_a_player_clashhero_has_never_seen(db, drawn, monkeypatch):
-    now_is(monkeypatch, f"{TODAY}T10:25")
-    for view in ("day", "season", "def", "att"):
-        embed = await page(db, view)
-        assert embed.title == TAG and trophies_in(embed) is None and not made_up(embed), view
-
-
-async def test_a_player_only_the_ranking_knows_is_in_its_league(db, drawn, monkeypatch):
-    """ClashHero has never read them itself."""
-    monkeypatch.setattr(EMOJIS, "_by_name", {"lt_legend_league_i": "<:one:1>"})
+async def test_a_player_only_the_ranking_knows(db, drawn, monkeypatch):
+    """ClashHero has never read them itself, so it doesn't even know their name."""
     now_is(monkeypatch, f"{TODAY}T10:25")
     await ranks.store_full_ranking(db, "2026-12-23", [(TAG, 1553, 5231)])
-    for view in ("day", "season"):
-        assert "<:one:1> **5,231** trophies" in (await page(db, view)).description
-        assert drawn["season"].league == "Legend League I"
+    for view in ("day", "season", "def", "att"):
+        with pytest.raises(coc.Maintenance):
+            await page(db, view)
 
 
 async def test_armies_of_a_day_nobody_recorded(left, drawn):
@@ -299,13 +300,13 @@ async def test_a_week_nobody_recorded(left_in_a_weekly_league, drawn):
     week = drawn["week"]
     assert (week.trophies, week.tracked, card.note) == (None, False, f"ℹ️ {NO_BATTLES_WEEK}")
     embed = await page(bot.db, "day")
-    assert trophies_in(embed) is None and NO_BATTLES_WEEK in embed.description and not made_up(embed)
-    assert embed.footer.text == "Dec 21 – Dec 28"
+    assert embed.description.startswith(f"{NO_RECORD} in the week of Dec 21.")
 
 
 async def test_no_battles_yet_is_not_the_same_as_none_recorded(left_in_a_weekly_league, drawn):
     """A player ClashHero follows has a day on record from the first minutes on, also without a battle."""
     db = left_in_a_weekly_league
+    await db.execute("UPDATE players SET updated_at = ?", (f"{TODAY}T10:24:00+00:00",))
     await recorded(db, TODAY, 0, 0)
     card = await cog.stored_day_card(NS(db=db), TAG, TODAY, None)
     assert (drawn["week"].trophies, drawn["week"].tracked, card.note) == (0, True, None)
@@ -364,7 +365,8 @@ async def test_the_tables_mark_the_day_a_player_left(left):
             response=NS(defer=AsyncMock()),
             followup=NS(send=AsyncMock(side_effect=lambda **kw: sent.append(kw["embed"]))),
         )
-        await cog.Legends.legends_week.callback(cog.Legends(NS(db=left)), interaction, TAG, None, weeks_ago)
+        legends = cog.Legends(bot_without_api(left))
+        await cog.Legends.legends_week.callback(legends, interaction, TAG, None, weeks_ago)
         return sent[0]
 
     embed = await week(3)

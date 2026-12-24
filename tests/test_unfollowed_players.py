@@ -18,6 +18,7 @@ COMMANDS = [
     "capital history",
     "clan history",
 ]
+FROM_RECORDS = COMMANDS[1:]  # /legends logs reads them from the game: tests/test_legend_not_followed.py
 ALICE, NOBODY = "#9LL8QQ2", "#9LL8QQ8"
 FOLLOWED = ALPHA + "0"  # in a linked clan
 NO_RECORD = (
@@ -73,7 +74,7 @@ async def test_a_tag_nobody_has_is_refused_like_everywhere(server, command):  # 
     assert text(page) == "❌ No player has that tag in Clash of Clans. Check it for typos."
 
 
-@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("command", FROM_RECORDS)
 async def test_somebody_it_does_not_follow_has_a_name(server, command):  # noqa: F811
     game = server.bot.coc = Game()
     page = await look_up(server, command, ALICE)
@@ -82,7 +83,7 @@ async def test_somebody_it_does_not_follow_has_a_name(server, command):  # noqa:
     assert not page.private and game.asked == [ALICE]
 
 
-@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("command", FROM_RECORDS)
 async def test_a_followed_player_without_data_keeps_the_page(server, command):  # noqa: F811
     game = server.bot.coc = Game()
     page = await look_up(server, command, FOLLOWED)
@@ -90,7 +91,7 @@ async def test_a_followed_player_without_data_keeps_the_page(server, command):  
     assert not game.asked
 
 
-@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("command", FROM_RECORDS)
 async def test_the_page_stays_while_the_game_is_down(server, command):  # noqa: F811
     server.bot.coc = Game(maintenance())
     page = await look_up(server, command, NOBODY)

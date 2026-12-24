@@ -93,6 +93,7 @@ async def joined_midweek(db):
     await add_day(db, MON, 938, 938, defenses=[12, 12, 12, 12, 9])
     await add_day(db, TUE, 938, 938, attacks=[36] * 16, defenses=[7])
     await add_day(db, WED, 938, 995, defenses=[20, 20, 17])
+    await add_day(db, THU, 995, 995)
     await add_player(db, 995)
 
 
@@ -308,4 +309,4 @@ async def test_the_season_page_has_no_end_where_battles_are_missing(db, monkeypa
     await joined_midweek(db)
     monkeypatch.setattr(cog, "_now", lambda: NOW)
     embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, THU)
-    assert finals(embed) == {"12/21": "—", "12/22": "938", "12/23": "995"}
+    assert finals(embed) == {"12/21": "—", "12/22": "938", "12/23": "995", "12/24": "995"}

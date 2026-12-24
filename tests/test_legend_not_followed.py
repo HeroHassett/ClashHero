@@ -1,0 +1,627 @@
+"""Players ClashHero doesn't follow: somebody who left the linked clans, or was never in one. Their stored
+profile is old or missing, so what a page says about now is read from the game, or it says of when it is."""
+
+from datetime import UTC, datetime
+from types import SimpleNamespace as NS
+
+import coc
+import pytest
+from PIL import ImageDraw
+from test_legend_alert_buttons import api_battle, click, drawn, ids, log_of, week_card  # noqa: F401
+from test_legend_day_card import _interaction
+
+from clashhero.cogs import legends as cog
+from clashhero.repos import ranks
+from clashhero.services import cards
+from clashhero.utils.fmt import STORED_NOTICE
+from clashhero.utils.resolve import ResolveError
+
+TAG, OTHER = "#2PQ8VLYC0", "#8QQLLGGR0"
+NOW = datetime(2026, 12, 24, 10, 25, tzinfo=UTC)  # a Thursday; the season runs from Nov 30 to Dec 28
+TODAY, YESTERDAY, LEFT = "2026-12-24", "2026-12-23", "2026-12-10"
+SEASON = "2026-11-30"
+LEFT_AT = f"{LEFT}T14:00:00+00:00"
+A_MOMENT_AGO = "2026-12-24T10:24:30+00:00"
+NO_RECORD = "ClashHero has no record of **Alice** {}. It follows members of linked clans and linked accounts."
+
+
+class Api:
+    """The game's API with one player and their battle log. ``error``: what every read raises."""
+
+    base_url = "https://api.test/v1"
+
+    def __init__(self, items=(), *, trophies=5341, league="Legend League I", name="Alice", error=None):
+        self.items, self.error, self.reads = list(items), error, 0
+        self.player = NS(
+            tag=TAG,
+            name=name,
+            town_hall=18,
+            trophies=trophies,
+            clan=NS(tag="#2PY0", name="New Clan"),
+            _raw_data={"leagueTier": {"name": league}},
+        )
+        self.http = self
+
+    async def _answer(self, what):
+        self.reads += 1
+        if self.error is not None:
+            raise self.error
+        return what
+
+    async def get_player(self, tag):
+        return await self._answer(self.player)
+
+    async def request(self, route):
+        return await self._answer({"items": self.items})
+
+    async def get_clan(self, tag):
+        return NS(name="New Clan", badge=None)
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+
+
+@pytest.fixture
+def season(monkeypatch):
+    """What each season card was drawn from; the real picture is still made."""
+    seen = []
+    real = cards.render_legend_season
+    monkeypatch.setattr(cards, "render_legend_season", lambda c: seen.append(c) or real(c))
+    return seen
+
+
+@pytest.fixture
+def texts(monkeypatch):
+    """Every text that's drawn on a card."""
+    seen = []
+    draw = ImageDraw.ImageDraw.text
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda *a, **kw: seen.append(a[2]) or draw(*a, **kw))
+    return seen
+
+
+async def store_player(db, *, trophies=5206, read=LEFT_AT, league="Legend League I", tag=TAG, name="Alice"):
+    await db.execute(
+        "INSERT OR IGNORE INTO clans (clan_tag, name, updated_at) VALUES ('#2PQ', 'Old Clan', 'x')"
+    )
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) "
+        "VALUES (?, ?, 17, ?, ?, '#2PQ', ?)",
+        (tag, name, trophies, league, read),
+    )
+    await db.execute("INSERT INTO player_names VALUES (?, ?, '2026-11-01T12:00:00+00:00')", (tag, name))
+
+
+async def store_day(db, day, start, end, attacks=(), defenses=(), battle_type="legend", tag=TAG):
+    await db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (tag, day, SEASON, start, end),
+    )
+    for i, (kind, t) in enumerate([("attack", t) for t in attacks] + [("defense", t) for t in defenses]):
+        await db.execute(
+            "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+            "occurred_at, battle_type, stars, destruction) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 2, 80)",
+            (tag, day, SEASON, kind, t, f"{day}T06:{i:02d}:00+00:00", battle_type),
+        )
+
+
+@pytest.fixture
+async def left(db):
+    """Alice left the linked clans on Dec 10, at 5,206 trophies and halfway through that day. ClashHero's
+    own ranking has had her every night since, last at 5,324."""
+    await store_player(db)
+    await store_day(db, "2026-12-09", 5100, 5180, attacks=[40, 40])
+    await store_day(db, LEFT, 5180, 5206, attacks=[26])
+    await ranks.store_full_ranking(db, "2026-12-22", [(TAG, 700, 5300)])
+    await ranks.store_full_ranking(db, YESTERDAY, [(TAG, 606, 5324)])
+    return db
+
+
+def today_log(attacks=2, defenses=2):
+    """Today's battles (+40 and -12 each) after a whole day of them yesterday."""
+    log = [api_battle(f"{TODAY}T06:{i:02d}") for i in range(attacks)]
+    log += [api_battle(f"{TODAY}T07:{i:02d}", attack=False, stars=1, pct=71) for i in range(defenses)]
+    return log + log_of({YESTERDAY: 8, "2026-12-22": 2})
+
+
+async def logs(db, api, view="season", day=TODAY, tag=TAG):
+    embed, _ = await cog.render_legend_view(NS(db=db, coc=api), None, view, tag, day)
+    return embed
+
+
+def trophies_line(embed):
+    return next(line for line in embed.description.splitlines() if "trophies" in line)
+
+
+# ------------------------------------------------------------------ /legends logs: what's called current
+
+
+async def test_the_season_page_has_the_trophies_of_now(left, season):
+    embed = await logs(left, Api(today_log(), trophies=5380))
+    [card] = season
+    assert (card.trophies, card.trophies_day) == (5380, None)
+    assert card.days[card.today].end == 5380
+    assert "**5,380** trophies" in trophies_line(embed) and "Town Hall 18" in trophies_line(embed)
+
+
+async def test_the_season_page_has_the_battles_of_today(left, season):
+    """It said "Today so far 0/8" for somebody nobody had looked at for two weeks."""
+    await logs(left, Api(today_log(attacks=2, defenses=2), trophies=5380))
+    today = season[0].days[season[0].today]
+    assert (today.attacks, today.offense, today.defenses, today.defense) == (2, 80, 2, -24)
+
+
+async def test_the_season_page_has_the_clan_they_are_in_now(left, season):
+    await logs(left, Api(today_log()))
+    assert season[0].clan_name == "New Clan"
+
+
+async def test_followed_players_are_not_read_again(db, season):
+    await store_player(db, read=A_MOMENT_AGO)
+    await store_day(db, TODAY, 5180, 5206, attacks=[26])
+    api = Api()
+    embed = await logs(db, api)
+    assert api.reads == 0
+    assert (season[0].trophies, season[0].clan_name) == (5206, "Old Clan")
+    assert "**5,206** trophies" in trophies_line(embed)
+
+
+async def test_without_the_api_the_trophies_are_those_of_the_last_ranking(left, season):
+    """5,206 stood beside #606, which belongs to last night's 5,324."""
+    embed = await logs(left, Api(error=coc.Maintenance()))
+    [card] = season
+    assert (card.trophies, card.trophies_day.isoformat()) == (5324, YESTERDAY)
+    assert (card.rank, card.rank_day.isoformat()) == (606, YESTERDAY)
+    assert "**5,324** trophies on Dec 23" in trophies_line(embed)
+
+
+async def test_a_profile_newer_than_the_last_ranking(left, season):
+    await left.execute("UPDATE players SET updated_at = '2026-12-24T04:50:00+00:00', trophies = 5333")
+    await left.execute("DELETE FROM legend_day_full_ranks WHERE legend_day = ?", (YESTERDAY,))
+    embed = await logs(left, Api(error=TimeoutError()))
+    [card] = season
+    assert (card.trophies, card.trophies_day.isoformat(), card.rank) == (5333, YESTERDAY, None)
+    assert "**5,333** trophies on Dec 23" in trophies_line(embed)
+
+
+async def test_an_api_break_during_the_day_changes_nothing(db, season):
+    """Followed players' last read is from today, and nobody can play during maintenance."""
+    await store_player(db, read="2026-12-24T09:00:00+00:00")
+    await store_day(db, TODAY, 5180, 5206, attacks=[26])
+    await logs(db, Api(error=coc.Maintenance()))
+    [card] = season
+    assert (card.trophies, card.trophies_day) == (5206, None)
+    assert card.shown[-1].attacks == 1
+
+
+async def test_the_last_known_trophies_are_on_the_chart(left, season):
+    """The season's peak, 5,206, was below the trophies in the headline."""
+    await logs(left, Api(error=coc.Maintenance()))
+    [card] = season
+    assert (card.shown[-1].day.isoformat(), card.shown[-1].end, card.peak) == (YESTERDAY, 5324, 5324)
+
+
+async def test_a_day_known_only_from_the_ranking_has_no_battles(left, season, texts):
+    """Nobody knows what Dec 23 brought: the card said 0, from 0 attacks and 0 defenses."""
+    await logs(left, Api(error=coc.Maintenance()))
+    assert "5,324" in texts and "+26/−0" in texts  # Dec 23's trophies, and the battles of Dec 10
+    assert "+0/−0" not in texts and "0/0" not in texts
+
+
+async def test_trophies_of_today_without_its_battles(db, season, texts):
+    """Read this morning, in a league whose battles ClashHero doesn't record."""
+    await store_player(db, read="2026-12-24T09:00:00+00:00", league="Crystal League 12", trophies=300)
+    await logs(db, Api(error=coc.Maintenance()))
+    assert (season[0].trophies, season[0].trophies_day) == (300, None)
+    assert "300" in texts and "attacks" not in texts and "0/0" not in texts
+
+
+async def test_a_day_nobody_could_read_is_left_out(left, season, monkeypatch):
+    labels = []
+    real = cards._tracked
+    monkeypatch.setattr(cards, "_tracked", lambda *a: labels.append(a[3]) or real(*a))
+    await logs(left, Api(error=coc.Maintenance()))
+    assert season[0].shown[-1].day.isoformat() == YESTERDAY
+    assert "TROPHIES ON DEC 23" in labels and "CURRENT TROPHIES" not in labels
+    assert not {"TODAY SO FAR", "LAST DAY"} & set(labels)
+
+    await logs(left, Api(today_log()))
+    assert "CURRENT TROPHIES" in labels and "TODAY SO FAR" in labels
+
+
+async def test_known_maintenance_is_not_asked_again(left, season):
+    api = Api()
+    collector = NS(in_maintenance=True, maintenance_since=None, outage=False)
+    embed, _ = await cog.render_legend_view(
+        NS(db=left, coc=api, collector=collector), None, "season", TAG, TODAY
+    )
+    assert api.reads == 0
+    assert embed.author.name.startswith("🛠️ Clash of Clans API maintenance")
+    assert season[0].trophies == 5324
+
+
+async def test_an_account_that_is_gone(left, season):
+    """The API did answer: there's no such player any more."""
+    embed = await logs(left, Api(error=coc.NotFound(NS(status=404), {})))
+    assert embed.author.name != STORED_NOTICE
+    assert "**5,324** trophies on Dec 23" in trophies_line(embed)
+
+
+async def test_a_season_that_is_over_keeps_its_final_trophies(left, season):
+    await logs(left, Api(today_log()), day="2026-11-29")
+    assert season[0].trophies != 5341 and season[0].today is None
+
+
+async def test_the_season_page_of_a_player_never_seen(db, season):
+    embed = await logs(db, Api(today_log(), name="Zoe"))
+    assert embed.title == f"Zoe ({TAG})"
+    assert (season[0].player_name, season[0].trophies) == ("Zoe", 5341)
+
+
+async def test_a_player_never_seen_while_the_api_is_down(db):
+    with pytest.raises(coc.Maintenance):
+        await logs(db, Api(error=coc.Maintenance()))
+
+
+# ------------------------------------------------------------------ /legends logs: Today
+
+
+async def test_today_is_read_live(left):
+    embed = await logs(left, Api(today_log(), trophies=5380), "day")
+    assert "No attacks yet" not in embed.description
+    assert "**Attacks 2/8**" in embed.description and "**Defenses 2/8**" in embed.description
+    assert "**5,380** trophies" in trophies_line(embed)
+
+
+async def test_today_when_nobody_can_say(left):
+    """It said "Attacks 0/8, No attacks yet"."""
+    embed = await logs(left, Api(error=TimeoutError()), "day")
+    assert embed.author.name == STORED_NOTICE
+    assert embed.description == NO_RECORD.format("on Dec 24")
+
+
+async def test_todays_week_below_legend_one(db, season):
+    """Left on Tuesday: Monday from ClashHero's records, the rest from the battle log, which no longer has
+    Monday. The total is the player's trophies."""
+    await store_player(db, trophies=100, read="2026-12-22T14:00:00+00:00", league="Legend League II")
+    await store_day(db, "2026-12-21", 0, 80, attacks=[40, 40], battle_type="ranked")
+    log = [api_battle(f"{TODAY}T06:{i:02d}", kind="ranked") for i in range(16)]
+    embed = await logs(db, Api(log, trophies=720, league="Legend League II"), "day")
+    assert "**Attacks 18/30**" in embed.description and "**720** trophies" in trophies_line(embed)
+    assert season[0].days[season[0].today].attacks == 16
+
+
+async def test_an_older_week_when_nobody_can_say(db):
+    """Their total is from Tuesday, when they were last read."""
+    await store_player(db, trophies=80, read="2026-12-22T14:00:00+00:00", league="Legend League II")
+    await store_day(db, "2026-12-21", 0, 80, attacks=[40, 40], battle_type="ranked")
+    embed = await logs(db, Api(error=TimeoutError()), "day")
+    assert embed.author.name == STORED_NOTICE
+    assert "**80** trophies on Dec 22" in trophies_line(embed)
+
+
+async def test_an_earlier_day_says_when_the_api_did_not_answer(db):
+    """Followed since yesterday, so only the battle log could have Tuesday."""
+    await store_player(db, read=A_MOMENT_AGO)
+    await store_day(db, YESTERDAY, 5180, 5206, attacks=[26])
+    await store_day(db, TODAY, 5206, 5206)
+    embed = await logs(db, Api(error=TimeoutError()), "day", "2026-12-22")
+    assert embed.author.name == STORED_NOTICE
+
+
+# ------------------------------------------------------------------ /legends armies and /legends week
+
+
+async def test_armies_are_read_live(left):
+    for day, count in ((TODAY, "**2/8** defenses"), (YESTERDAY, "**8/8** defenses")):
+        embed = await logs(left, Api(today_log()), "def", day)
+        assert count in embed.description
+
+
+async def week(db, api, weeks_ago=0):
+    inter = _interaction(db)
+    await cog.Legends.legends_week.callback(cog.Legends(NS(db=db, coc=api)), inter, TAG, None, weeks_ago)
+    [msg] = inter.followup.sent
+    return msg
+
+
+async def test_the_week_below_legend_one_is_read_live(db, week_card):  # noqa: F811
+    log = [api_battle(f"{day}T06:00", kind="ranked") for day in ("2026-12-21", "2026-12-22", TODAY)]
+    embed = (await week(db, Api(log, trophies=120, league="Legend League II", name="Zoe")))["embed"]
+    assert embed.title == f"Zoe ({TAG})" and embed.fields[0].value.startswith("**3/30**")
+    rows = [line.split() for line in embed.description.splitlines() if line.startswith("Dec")]
+    assert [row[2:4] for row in rows[:4]] == [["0", "40"], ["40", "80"], ["80", "80"], ["80", "120"]]
+    assert week_card[-1]["trophies"] == 120
+
+
+async def test_the_week_in_legend_one_has_the_battles_of_today(left):
+    embed = (await week(left, Api(today_log(), trophies=5380)))["embed"]
+    row = next(line for line in embed.description.splitlines() if line.startswith("Dec 24"))
+    assert row.split()[2:] == ["5324", "5380", "2", "(+80)", "2", "(-24)", "+56"]
+
+
+async def test_the_week_in_a_league_without_records(db, week_card):  # noqa: F811
+    """ClashHero reads them every few minutes, but doesn't track battles that far down."""
+    await store_player(db, trophies=300, read=A_MOMENT_AGO, league="Golem League 10")
+    log = [api_battle(f"{TODAY}T0{hour}:00", kind="ranked") for hour in (6, 7)]
+    embed = (await week(db, Api(log, trophies=80, league="Golem League 10")))["embed"]
+    assert embed.fields[0].value.startswith("**2") and week_card[-1]["trophies"] == 80
+
+
+async def test_a_week_nobody_recorded(db):
+    api = Api(today_log())
+    msg = await week(db, api, weeks_ago=2)
+    assert "file" not in msg
+    assert msg["embed"].description == NO_RECORD.format("in the week of Dec 7")
+
+
+# ------------------------------------------------------------------ a day the log only has part of
+
+
+def cut_log(kind="legend"):
+    """The last 16 attacks and 16 defenses, as the API has them: 6 of each are from the 22nd."""
+    return log_of({TODAY: 2, YESTERDAY: 8, "2026-12-22": 6}, kind=kind)
+
+
+async def test_the_week_leaves_out_a_day_the_log_only_has_part_of(left):
+    """Its end is in the nightly ranking."""
+    embed = (await week(left, Api(cut_log())))["embed"]
+    rows = {line[:6]: line.split()[2:] for line in embed.description.splitlines() if line.startswith("Dec")}
+    assert rows["Dec 22"] == ["—", "5300", "—", "—", "—"] and rows["Dec 23"][2] == "8"
+
+
+async def test_the_armies_of_a_day_the_log_only_has_part_of(left):
+    embed = await logs(left, Api(cut_log()), "def", "2026-12-22")
+    assert "**6/8** defenses" in embed.description
+    assert embed.description.endswith("ℹ️ Only part of this day is still in **Alice**'s battle log.")
+    embed = await logs(left, Api(cut_log()), "def", YESTERDAY)
+    assert "ℹ️" not in embed.description
+
+
+async def test_the_battles_of_a_day_the_log_only_has_part_of(left):
+    embed = await logs(left, Api(cut_log()), "day", "2026-12-22")
+    assert embed.description.startswith("ℹ️ Only part of this day is still in **Alice**'s battle log.\n")
+    assert "Attacks 6/8" in embed.description
+
+
+async def test_a_day_recorded_in_part_is_whole_with_the_log(db):
+    """They left yesterday at noon. The nightly ranking has the end of the day, the log all its battles."""
+    await store_player(db, read=f"{YESTERDAY}T12:00:00+00:00")
+    await store_day(db, YESTERDAY, 5000, 5224, attacks=[40])
+    embed = await logs(db, Api(error=TimeoutError()), "day", YESTERDAY)
+    assert embed.description.startswith("ℹ️ Only part of this day was recorded for **Alice**.\n")
+    assert "ℹ️" not in (await logs(db, Api(today_log()), "day", YESTERDAY)).description
+
+
+async def test_last_weeks_total_with_only_part_of_it_in_the_log(db, week_card):  # noqa: F811
+    log = log_of({TODAY: 4, "2026-12-20": 8, "2026-12-19": 4}, kind="ranked")
+    api = Api(log, trophies=160, league="Legend League II")
+    embed = (await week(db, api, weeks_ago=1))["embed"]
+    assert embed.description.endswith("ℹ️ Only part of this week is still in **Alice**'s battle log.")
+    embed = await logs(db, api, "day", "2026-12-20")
+    assert embed.description.startswith("ℹ️ Only part of this week is still in **Alice**'s battle log.\n")
+    embed = (await week(db, api))["embed"]
+    assert "ℹ️" not in embed.description  # this week's battles are all there
+
+
+async def test_the_season_page_leaves_out_a_day_the_log_only_has_part_of(db, season):
+    await logs(db, Api(cut_log("ranked"), trophies=900, league="Legend League II"))
+    played = [p.day.isoformat() for p in season[0].days if p.attacks]
+    assert played == [YESTERDAY, TODAY]
+
+
+# ------------------------------------------------------------------ /legends day
+
+
+async def day_command(db, api, days_ago=0, player=TAG, user=1):
+    inter = _interaction(db)
+    inter.client = NS(db=db, coc=api)
+    legends = cog.Legends(NS(db=db, coc=api))
+    await cog.Legends.legends_day.callback(legends, inter, player, None, days_ago)
+    [msg] = inter.followup.sent
+    return msg
+
+
+async def test_the_day_of_somebody_who_left_is_read_live(left, drawn):  # noqa: F811
+    """The card said 0 attacks, 0 defenses and Total: 5206."""
+    msg = await day_command(left, Api(today_log(), trophies=5380))
+    card = drawn[-1]
+    assert (card["player_name"], card["trophies"], card["today"]) == ("Alice", 5380, True)
+    assert (len(card["attacks"]), len(card["defenses"])) == (2, 2)
+    assert "content" not in msg
+
+
+async def test_somebody_who_left_this_morning(db, drawn):  # noqa: F811
+    """The profile was read after today's reset, but not since."""
+    await store_player(db, read="2026-12-24T05:30:00+00:00")
+    await store_day(db, TODAY, 5206, None)
+    await day_command(db, Api(today_log()))
+    assert len(drawn[-1]["attacks"]) == 2
+
+
+async def test_a_player_never_seen_has_a_name(db, drawn):  # noqa: F811
+    msg = await day_command(db, Api(today_log(), name="Zoe"))
+    assert (drawn[-1]["player_name"], drawn[-1]["trophies"]) == ("Zoe", 5341)
+    assert ids(msg["view"]) == [f"lg:dcl:{TAG[1:]}:{YESTERDAY}"]  # there's no season history
+
+
+async def test_a_day_followed_to_its_end_needs_no_read(left, drawn):  # noqa: F811
+    api = Api()
+    msg = await day_command(left, api, days_ago=15)
+    assert api.reads == 0
+    assert (drawn[-1]["day"], len(drawn[-1]["attacks"])) == ("2026-12-09", 2)
+    assert ids(msg["view"])[-1] == f"lg:logs:{TAG[1:]}"
+
+
+async def test_the_day_they_left_while_the_log_has_it(db, drawn):  # noqa: F811
+    await store_player(db, read="2026-12-23T12:00:00+00:00")
+    await store_day(db, YESTERDAY, 5180, 5206, attacks=[26])
+    await day_command(db, Api(today_log()), days_ago=1)
+    assert (len(drawn[-1]["attacks"]), len(drawn[-1]["defenses"])) == (8, 8)
+
+
+async def test_the_day_they_left_once_the_log_has_lost_it(left, drawn):  # noqa: F811
+    await day_command(left, Api(today_log()), days_ago=14)
+    assert (drawn[-1]["day"], len(drawn[-1]["attacks"])) == (LEFT, 1)
+
+
+async def test_a_day_nobody_recorded(left, drawn):  # noqa: F811
+    msg = await day_command(left, Api(today_log()), days_ago=9)
+    assert not drawn and "file" not in msg
+    assert msg["embed"].description == NO_RECORD.format("on Dec 15")
+    assert ids(msg["view"]) == [f"lg:dcl:{TAG[1:]}:{TODAY}", f"lg:logs:{TAG[1:]}"]
+
+
+async def test_a_day_only_the_ranking_knows(left, drawn):  # noqa: F811
+    """The battle log has lost Dec 22."""
+    msg = await day_command(left, Api(log_of({TODAY: 8, YESTERDAY: 8})), days_ago=2)
+    assert (drawn[-1]["eod"], drawn[-1]["eod_rank"], drawn[-1]["tracked"]) == (5300, 700, False)
+    assert msg["content"] == "ℹ️ No battles recorded for this day."
+
+
+async def test_an_idle_day_the_log_still_has(left, drawn):  # noqa: F811
+    """No battles, but the log goes back further: they had the day off."""
+    await day_command(left, Api(log_of({"2026-12-20": 3})), days_ago=1)
+    assert (drawn[-1]["day"], drawn[-1]["attacks"]) == (YESTERDAY, [])
+
+
+async def test_a_quiet_day_right_after_a_battle(db):
+    """What yesterday began and ended with isn't settled yet; that nothing happened is."""
+    log = [api_battle("2026-12-24T10:20"), *log_of({"2026-12-20": 3})]
+    embed = await logs(db, Api(log), "att", YESTERDAY)
+    assert "**0/8** attacks" in embed.description
+
+
+async def test_a_weekly_card_keeps_the_buttons_to_their_history(left, week_card):  # noqa: F811
+    msg = await day_command(
+        left, Api([api_battle(f"{TODAY}T06:00", kind="ranked")], league="Legend League II")
+    )
+    assert [b.item.label for b in msg["view"].children] == ["Last Week", "Legend Logs"]
+
+
+async def test_last_week_with_only_part_of_it_in_the_log(db, week_card):  # noqa: F811
+    log = [
+        api_battle(f"2026-12-{day}T{hour:02d}:00", kind="ranked") for day in (18, 22) for hour in range(6, 14)
+    ]
+    msg = await day_command(db, Api(log, trophies=320, league="Legend League II"), days_ago=7)
+    assert week_card[-1]["trophies"] is None and len(week_card[-1]["attacks"]) == 8
+    assert msg["content"] == "ℹ️ Only part of this week is still in **Alice**'s battle log."
+
+
+async def test_the_stored_card_says_how_old_it_is_while_the_api_is_down(db, drawn):  # noqa: F811
+    await store_player(db, read="2026-12-24T09:00:00+00:00")
+    await store_day(db, TODAY, 5180, 5206, attacks=[26])
+    msg = await day_command(db, Api(error=TimeoutError()))
+    read = int(datetime(2026, 12, 24, 9, tzinfo=UTC).timestamp())
+    assert msg["content"] == (
+        f"⚠️ The Clash of Clans API didn't answer: shown from the bot's records, last read <t:{read}:R>"
+    )
+    assert (len(drawn[-1]["attacks"]), drawn[-1]["trophies"]) == (1, 5206)
+
+
+async def test_a_day_after_the_last_read_while_the_api_is_down(left, drawn):  # noqa: F811
+    """An empty card would say they haven't fought today, which nobody knows."""
+    with pytest.raises(coc.Maintenance):
+        await day_command(left, Api(error=coc.Maintenance()))
+    assert not drawn
+
+
+async def test_the_day_of_a_player_never_seen_while_the_api_is_down(db):
+    with pytest.raises(coc.Maintenance):
+        await day_command(db, Api(error=coc.Maintenance()))
+
+
+async def test_the_day_of_an_account_that_is_gone(left, drawn):  # noqa: F811
+    msg = await day_command(left, Api(error=coc.NotFound(NS(status=404), {})), days_ago=14)
+    assert "content" not in msg and drawn[-1]["day"] == LEFT
+
+
+async def test_a_tag_that_does_not_exist(db):
+    with pytest.raises((coc.NotFound, ResolveError)):
+        await day_command(db, Api(error=coc.NotFound(NS(status=404), {})))
+
+
+async def test_the_account_menu_chooses_the_same_way(left, drawn):  # noqa: F811
+    await store_player(left, tag=OTHER, name="Bob", read=A_MOMENT_AGO, trophies=4900)
+    await store_day(left, TODAY, 4900, None, tag=OTHER)
+    await left.link_player(OTHER, 1)
+    await left.link_player(TAG, 1)
+    api = Api(today_log(), trophies=5380)
+    view = (await day_command(left, api, player=None))["view"]
+    assert api.reads == 0 and drawn[-1]["player_name"] == "Bob"
+
+    switch = click(NS(db=left, coc=api), private=True)
+    switch.user = NS(id=1)
+    view.select._values = [TAG]
+    await view._on_select(switch)
+    assert (drawn[-1]["player_name"], drawn[-1]["trophies"], len(drawn[-1]["attacks"])) == ("Alice", 5380, 2)
+    [edit] = switch.edits
+    assert ids(edit["view"])[1:] == [f"lg:dcl:{TAG[1:]}:{YESTERDAY}", f"lg:logs:{TAG[1:]}"]
+
+
+async def test_the_account_menu_changes_the_line_above_the_card(db, drawn):  # noqa: F811
+    await store_player(db, tag=OTHER, name="Bob", read=A_MOMENT_AGO, trophies=4900)
+    await store_day(db, TODAY, 4900, None, tag=OTHER)
+    await store_player(db, read="2026-12-24T09:00:00+00:00")
+    await store_day(db, TODAY, 5180, 5206, attacks=[26])
+    await db.link_player(OTHER, 1)
+    await db.link_player(TAG, 1)
+    api = Api(error=TimeoutError())
+    msg = await day_command(db, api, player=None)
+    assert "content" not in msg and drawn[-1]["player_name"] == "Bob"
+
+    switch = click(NS(db=db, coc=api), private=True)
+    switch.user = NS(id=1)
+    for tag in (TAG, OTHER):
+        msg["view"].select._values = [tag]
+        await msg["view"]._on_select(switch)
+    assert switch.edits[0]["content"].startswith("⚠️ The Clash of Clans API didn't answer")
+    assert switch.edits[1]["content"] is None
+
+
+async def test_the_alert_buttons_choose_the_same_way(left, drawn):  # noqa: F811
+    for button in (cog.LegendDayButton, cog.OpponentDayButton, cog.DayCardToggle):
+        await button(TAG, TODAY).callback(click(NS(db=left, coc=Api(today_log(), trophies=5380))))
+        assert (drawn[-1]["trophies"], len(drawn[-1]["attacks"])) == (5380, 2)
+
+
+# ------------------------------------------------------------------ which kind of day it was
+
+
+async def test_the_last_day_before_a_promotion_is_a_week(db, week_card):  # noqa: F811
+    """In Legend League I since Monday; Sunday was the end of a weekly tournament."""
+    log = [api_battle("2026-12-20T06:00", kind="ranked"), api_battle("2026-12-19T06:00", kind="ranked")]
+    await day_command(db, Api([api_battle("2026-12-21T09:00"), *log]), days_ago=4)
+    assert week_card[-1]["trophies"] == 80  # the trophies of now belong to another league
+
+
+async def test_the_last_day_before_a_demotion_is_a_legend_day(db, drawn):  # noqa: F811
+    log = [api_battle("2026-12-21T09:00", kind="ranked"), *log_of({"2026-12-20": 8, "2026-12-19": 1})]
+    await day_command(db, Api(log, trophies=40, league="Legend League II"), days_ago=4)
+    assert (drawn[-1]["day"], len(drawn[-1]["attacks"])) == ("2026-12-20", 8)
+
+
+async def test_a_battle_that_ended_after_mondays_reset(db, monkeypatch, drawn):  # noqa: F811
+    """It was still last week's: this week, promoted, they are in Legend League I."""
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 21, 6, tzinfo=UTC))
+    log = [api_battle("2026-12-21T05:02", kind="ranked"), api_battle("2026-12-20T06:00", kind="ranked")]
+    await day_command(db, Api(log, trophies=5000))
+    assert (drawn[-1]["day"], drawn[-1]["attacks"]) == ("2026-12-21", [])
+
+
+async def test_the_first_day_after_a_promotion_has_7_battles(db, monkeypatch, drawn):  # noqa: F811
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 22, 18, tzinfo=UTC))
+    log = [*log_of({"2026-12-21": 7}), api_battle("2026-12-20T06:00", kind="ranked")]
+    await day_command(db, Api(log, trophies=5000), days_ago=1)
+    assert drawn[-1]["cap"] == 7
+    assert not any(b.autofill for b in drawn[-1]["defenses"])  # none was missing
+
+
+async def test_a_first_day_after_a_promotion_with_8_battles(db, monkeypatch, drawn):  # noqa: F811
+    """The game doesn't always shorten it."""
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 22, 18, tzinfo=UTC))
+    log = [*log_of({"2026-12-21": 8}), api_battle("2026-12-20T06:00", kind="ranked")]
+    await day_command(db, Api(log, trophies=5000), days_ago=1)
+    assert drawn[-1]["cap"] == 8

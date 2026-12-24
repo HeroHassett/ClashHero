@@ -3,7 +3,9 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
+import coc
 import pytest
+from test_legend_not_followed import Api
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -118,11 +120,16 @@ async def pages(db, monkeypatch):
     monkeypatch.setattr(cog, "_now", lambda: NOW)
     await db.execute(
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, updated_at) "
-        "VALUES (?, 'Amy', 17, 5110, 'Legend League I', 'x')",
+        "VALUES (?, 'Amy', 17, 5110, 'Legend League I', '2026-12-12T17:59:00+00:00')",
         (TAG,),
     )
     await finish(db, 7199, 5025)
     return seen
+
+
+def bot_of(db):
+    """While the API is down, so that a page has only what's stored."""
+    return NS(db=db, coc=Api(error=coc.Maintenance()))
 
 
 @pytest.mark.parametrize("followed", [True, False])
@@ -132,7 +139,7 @@ async def test_last_seasons_page_ends_with_the_official_final(db, pages, followe
         await days(db, LAST_SEASON, d1129=5031)
         await days(db, SEASON, d1130=5040)
     await ranks.store_full_ranking(db, LAST_DAY, [(TAG, 7010, 5031)])
-    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, LAST_DAY)
+    embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
     [card] = pages
     assert (card.trophies, card.rank, card.days[-1].end, card.days[-1].rank) == (5025, 7199, 5025, 7199)
     assert card.peak == 5025
@@ -169,7 +176,7 @@ async def test_last_seasons_trophies_stand_beside_their_league(
             "'2026-11-11T09:00:00+00:00', ?)",
             (TAG, LAST_SEASON, recorded, "legend" if recorded > 5000 else "ranked"),
         )
-    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, LAST_DAY)
+    embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
     assert embed.description.split("\n")[0].endswith(head)
     assert pages[-1].league == on_card
 
@@ -178,7 +185,7 @@ async def test_the_running_seasons_trophies_stand_beside_the_league_now(db, page
     """Even an idle account's 5,000 trophies in a weekly league: the game says so."""
     monkeypatch.setattr(EMOJIS, "_by_name", {"lt_legend_league_ii": "<:two:2>"})
     await db.execute("UPDATE players SET trophies = 5000, league = 'Legend League II'")
-    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, "2026-12-12")
+    embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, "2026-12-12")
     assert embed.description.split("\n")[0].endswith("<:two:2> **5,000** trophies")
     assert pages[-1].league == "Legend League II"
 

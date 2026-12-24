@@ -256,6 +256,13 @@ def ids(view):
     return [c.custom_id for c in view.children] if view else []
 
 
+async def no_answer(tag):
+    raise coc.Maintenance()
+
+
+NO_API = NS(get_player=no_answer, http=None)
+
+
 async def add_player(db, tag=TAG, name="Hero", league="Legend League I", day=TODAY):
     await db.execute(
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, updated_at) "
@@ -334,7 +341,7 @@ async def test_toggle_switches_a_private_reply_in_place(db, clock, drawn):
 
 async def test_toggle_on_a_shared_message_answers_privately(db, clock, drawn):
     """On a reminder or a public /legends day the message stays as everyone else sees it."""
-    await add_player(db)
+    await add_player(db, day=YESTERDAY)
     inter = click(NS(db=db), private=False)
     await cog.DayCardToggle(TAG, YESTERDAY).callback(inter)
     assert not inter.edits
@@ -357,7 +364,7 @@ async def test_a_day_recorded_only_in_part_says_so(db, clock, drawn):
     assert await shown() is None  # where the battles lead
     await db.execute("UPDATE legend_days SET end_trophies = 5012")
     assert await shown() == "ℹ️ Only part of this day was recorded for **Al\\*ce**."
-    embed, _ = await cog.render_legend_view(NS(db=db), None, "day", TAG, YESTERDAY)
+    embed, _ = await cog.render_legend_view(NS(db=db, coc=NO_API), None, "day", TAG, YESTERDAY)
     assert embed.description.startswith("ℹ️ Only part of this day was recorded for **Al\\*ce**.\n")
     await db.execute("UPDATE legend_days SET start_trophies = 0, end_trophies = 97")
     assert await shown() is None  # a league below Legend I: that's the week's count
@@ -510,10 +517,10 @@ async def test_partial_battle_log_says_so(db, clock, drawn):
     assert msg["content"] == "ℹ️ Only part of this day is still in **덴컨**'s battle log."
 
 
-def log_of(days):
+def log_of(days, kind="legend"):
     """A log with so many attacks and as many defenses on each day (from 06:00, one of each an hour)."""
     return [
-        api_battle(f"{day}T{6 + i:02d}:00", attack=attack)
+        api_battle(f"{day}T{6 + i:02d}:00", attack=attack, kind=kind)
         for day, n in days.items()
         for i in range(n)
         for attack in (True, False)
@@ -604,10 +611,7 @@ async def test_opponent_day_uses_records_when_tracked(db, clock, drawn):
 
 
 async def test_opponent_day_during_maintenance(db, clock):
-    async def down(tag):
-        raise coc.Maintenance()
-
-    inter = click(NS(db=db, coc=NS(get_player=down, http=None)))
+    inter = click(NS(db=db, coc=NO_API))
     await cog.OpponentDayButton(OPP, TODAY).callback(inter)
     [msg] = inter.followup.sent
     assert msg["ephemeral"] and "maintenance" in msg["embed"].description
