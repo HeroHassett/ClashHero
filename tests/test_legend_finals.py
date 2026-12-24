@@ -11,6 +11,7 @@ from clashhero.repos import legends as repo
 from clashhero.repos import ranks
 from clashhero.services import cards
 from clashhero.services import icons as unit_icons
+from clashhero.services.emojis import EMOJIS
 
 TAG = "#2PQ8VLYC0"
 LAST_SEASON, SEASON = "2026-11-02", "2026-11-30"
@@ -138,6 +139,41 @@ async def test_last_seasons_page_ends_with_the_official_final(db, pages, followe
     lines = embed.description.replace(NBSP, "").split("\n")
     assert "**5,025** trophies" in lines[0]
     assert lines[-1].endswith("`5025` `#7199`")
+
+
+@pytest.mark.parametrize(
+    ("league", "recorded", "head", "on_card"),
+    [
+        ("Legend League II", None, "<:one:1> **5,025** trophies", "Legend League I"),  # the official final
+        (None, None, "<:one:1> **5,025** trophies", "Legend League I"),
+        ("Legend League II", 5060, "<:one:1> **5,060** trophies", "Legend League I"),
+        ("Legend League II", 1234, "<:two:2> **1,234** trophies", "Legend League II"),
+        # A weekly count, but nobody knows of which league.
+        ("Legend League I", 1234, "<:trophy:3> **1,234** trophies", None),
+    ],
+)
+async def test_last_seasons_trophies_stand_beside_their_league(
+    db, pages, monkeypatch, league, recorded, head, on_card
+):
+    """The player may have changed league since."""
+    icons = {"lt_legend_league_i": "<:one:1>", "lt_legend_league_ii": "<:two:2>", "res_trophy": "<:trophy:3>"}
+    monkeypatch.setattr(EMOJIS, "_by_name", icons)
+    await db.execute("UPDATE players SET trophies = 97, league = ?", (league,))
+    if recorded:
+        await db.execute("DELETE FROM season_finishes")
+        await days(db, LAST_SEASON, d1111=recorded)
+    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, LAST_DAY)
+    assert embed.description.split("\n")[0].endswith(head)
+    assert pages[-1].league == on_card
+
+
+async def test_the_running_seasons_trophies_stand_beside_the_league_now(db, pages, monkeypatch):
+    """Even an idle account's 5,000 trophies in a weekly league: the game says so."""
+    monkeypatch.setattr(EMOJIS, "_by_name", {"lt_legend_league_ii": "<:two:2>"})
+    await db.execute("UPDATE players SET trophies = 5000, league = 'Legend League II'")
+    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, "2026-12-12")
+    assert embed.description.split("\n")[0].endswith("<:two:2> **5,000** trophies")
+    assert pages[-1].league == "Legend League II"
 
 
 async def test_the_last_days_card_has_the_official_end_and_rank(db, pages):
