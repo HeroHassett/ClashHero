@@ -89,7 +89,8 @@ from clashhero.utils.style import SEP, fail_embed, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
-SUBS_PER_GUILD = 100
+SUBS_PER_GUILD = 100  # alerts in its channels
+SUBS_PER_USER = 100  # alerts to their DMs
 BOARD_KIND = "legend_board"
 PAGE_SIZE = 25
 MAX_BUTTON_URL = 512  # Discord's limit for a link button URL
@@ -1876,11 +1877,19 @@ class Legends(BaseCog):
         subs = await repo.subscriptions_for_player(self.db, tag)
         return [s for s in subs if await _can_manage_sub(interaction, s)]
 
-    async def _check_room(self, interaction: discord.Interaction) -> None:
-        """Refuse one more alert in this server's channels when it has enough. Those to people's DMs
-        don't count: its managers couldn't remove them to make room."""
-        if len(await repo.list_subscriptions(self.db, guild_id=interaction.guild_id)) >= SUBS_PER_GUILD:
-            raise ResolveError(f"This server already has {SUBS_PER_GUILD} alerts.")
+    async def _check_room(self, interaction: discord.Interaction, *, dms: bool = False) -> None:
+        """Refuse one more alert when there are enough: each makes the bot read its player in every
+        cycle. Those to people's DMs count for the person, not for the server, whose managers couldn't
+        remove them to make room."""
+        if dms:
+            own = await repo.list_subscriptions(self.db, user_id=interaction.user.id)
+            if sum(not s["channel_id"] for s in own) >= SUBS_PER_USER:
+                raise ResolveError(f"You already have {SUBS_PER_USER} alerts to your DMs. Remove one first.")
+        elif len(await repo.list_subscriptions(self.db, guild_id=interaction.guild_id)) >= SUBS_PER_GUILD:
+            raise ResolveError(
+                f"This server's channels already have {SUBS_PER_GUILD} alerts. "
+                "You can still get alerts by DM."
+            )
 
     @track.command(name="add", description="Get an alert after every ranked attack/defense of a player")
     @app_commands.describe(
@@ -1920,8 +1929,9 @@ class Legends(BaseCog):
             raise ResolveError("Only managers can set a ping role.")
         if not (attacks or defenses or reminder):
             raise ResolveError("Turn on at least one of attacks, defenses or the reminder.")
-        if to_channel:
-            await self._check_room(interaction)
+        existing = await repo.subscriptions_for_player(self.db, tag)
+        if (interaction.user.id, channel_id) not in [(s["user_id"], s["channel_id"]) for s in existing]:
+            await self._check_room(interaction, dms=not to_channel)  # else it only changes that one
         await interaction.response.defer(ephemeral=True)
         p = await self.coc.get_player(tag)
         await repo.add_subscription(

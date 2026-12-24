@@ -145,8 +145,8 @@ async def track(db, monkeypatch):
 
     legends = cog.Legends(NS(db=db, coc=NS(get_player=get_player)))
 
-    async def run(command, who, *args, **options):
-        """What the command answers."""
+    async def run(command, who, *args, server=1, **options):
+        """What the command answers; ``server`` None: in a direct message with the bot."""
         sent = []
 
         async def send(**kw):
@@ -156,7 +156,8 @@ async def track(db, monkeypatch):
             pass
 
         reply = NS(send_message=send, send=send, defer=defer, is_done=lambda: False)
-        interaction = NS(client=legends.bot, guild_id=1, user=NS(id=who), response=reply, followup=reply)
+        where = {"guild_id": server, "response": reply, "followup": reply}
+        interaction = NS(client=legends.bot, user=NS(id=who), **where)
         await getattr(cog.Legends, f"track_{command}").callback(legends, interaction, *args, **options)
         return "\n".join(e.description for e in sent)
 
@@ -206,15 +207,39 @@ async def test_alerts_to_dms_take_no_place_from_the_servers(track, db, monkeypat
     """Nobody but their owner can remove them, so they mustn't fill up the server's list."""
     monkeypatch.setattr(cog, "SUBS_PER_GUILD", 2)
     await track.run("add", MANAGER, BOB, channel=NS(id=8))
-    with pytest.raises(ResolveError, match="This server already has 2 alerts"):
-        await track.run("add", MANAGER, CAT, channel=NS(id=8))
+    full = "This server's channels already have 2 alerts. You can still get alerts by DM."
+    with pytest.raises(ResolveError, match=full):
+        await track.run("add", ALICE, CAT, channel=NS(id=8))
     await track.run("add", ALICE, CAT)
     assert await alerts_left(db, CAT) == [(ALICE, 0, 1), (MANAGER, 0, 1)]
 
 
+async def test_everybody_gets_alerts_to_their_dms_for_a_limited_number_of_players(track, db, monkeypatch):
+    """The bot reads every player who has an alert in every cycle, so nobody can add any number of
+    them, in a server or in a direct message with the bot. Alice has two."""
+    monkeypatch.setattr(cog, "SUBS_PER_USER", 2)
+    for server in (1, None):
+        with pytest.raises(ResolveError, match="You already have 2 alerts to your DMs. Remove one first."):
+            await track.run("add", ALICE, CAT, server=server)
+    assert await alerts_left(db, CAT) == [(MANAGER, 0, 1)]
+    await track.run("add", ALICE, CAT, channel=NS(id=7))  # one of the server's
+    assert await alerts_left(db, CAT) == [(ALICE, 7, 1), (MANAGER, 0, 1)]
+    await track.run("add", MANAGER, BOB)  # others have places of their own
+    assert await alerts_left(db, BOB) == [(ALICE, 0, 1), (MANAGER, 0, 1)]
+
+
+async def test_an_alert_can_be_added_again_to_change_it_when_there_are_enough(track, db, monkeypatch):
+    monkeypatch.setattr(cog, "SUBS_PER_USER", 2)
+    monkeypatch.setattr(cog, "SUBS_PER_GUILD", 1)
+    await track.run("add", ALICE, BOB, attacks=False)
+    assert await alerts_left(db, BOB) == [(ALICE, 0, 0)]
+    await track.run("add", ALICE, AMY, channel=NS(id=7), attacks=False)
+    assert await alerts_left(db, AMY) == [(ALICE, 0, 1), (ALICE, 7, 0)]
+
+
 async def test_an_alert_moved_from_dms_to_a_channel_needs_a_place_there(track, db, monkeypatch):
     monkeypatch.setattr(cog, "SUBS_PER_GUILD", 1)
-    with pytest.raises(ResolveError, match="This server already has 1 alerts"):
+    with pytest.raises(ResolveError, match="This server's channels already have 1 alerts"):
         await track.run("edit", ALICE, BOB, channel=NS(id=8))
     assert await alerts_left(db, BOB) == [(ALICE, 0, 1)]
     await track.run("edit", MANAGER, AMY, channel=NS(id=8))  # from #general: the server has it already
