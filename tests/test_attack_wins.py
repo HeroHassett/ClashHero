@@ -85,6 +85,7 @@ async def test_the_card_shows_the_attacks_won_this_season(db, counter, stars, co
 async def test_the_card_shows_the_defenses_without_a_star(db, stars, shown):
     await battles(db, stars, kind="defense")
     assert await season_line(db, "Defense Won", defense_wins=85) == f"🛡️ **Defense Won** {shown}"
+    assert await season_line(db, "Attacks Won") == "🗡️ **Attacks Won** —"  # the stars were somebody else's
 
 
 async def test_only_this_seasons_battles_count(db):
@@ -99,6 +100,7 @@ async def test_the_best_attackers_have_won_the_most_battles(db):
     await battles(db, [3, 3], tag=BOB)
     await member(db, CAROL, "Carol", "#C")
     assert await best(db, "#C") == [("Alice", 5), ("Bob", 4)]
+    assert await stats.top_attackers(db, ["#C"], SEASON.id, 1) == [{"name": "Alice", "value": 5}]
 
 
 async def test_the_best_attackers_have_the_number_of_their_card(db):
@@ -171,6 +173,17 @@ async def test_who_left_keeps_what_they_won_in_the_clan(db):
     await battles(db, [2], at=back)
     await moved(db, ALICE, "leave", "#C", gone)
     await battles(db, [3, 3, 3], at=gone)
+    assert await exported(db, "#C") == {("Alice", "#C"): "2"}
+
+
+async def test_wins_in_a_clan_that_was_removed_count_for_the_one_they_are_in_now(db):
+    """Like those of everybody who came from a clan the bot doesn't follow."""
+    move = START + timedelta(days=5)
+    await member(db, ALICE, "Alice", "#X", now_in="#C", followed=False)
+    await member(db, ALICE, "Alice", "#C")
+    await battles(db, [3, 3])
+    await moved(db, ALICE, "leave", "#X", move)
+    await moved(db, ALICE, "join", "#C", move)
     assert await exported(db, "#C") == {("Alice", "#C"): "2"}
 
 

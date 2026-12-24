@@ -406,6 +406,26 @@ async def test_the_capital_board_says_since_when_new_clans_are_counted(db, days,
     assert [line for line in body if line.startswith("-#")] == lines and body[1 : 1 + len(lines)] == lines
 
 
+@pytest.fixture
+def best_lines(db, monkeypatch):
+    """The small print of /summary best on December 24, with some gold recorded in one season."""
+    from clashhero.cogs.summary import Summary
+
+    monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: dec(24, 10))
+
+    async def lines(days, season, recorded):
+        await added_on(db, days)
+        await db.execute(
+            "INSERT OR REPLACE INTO season_stats (season_id, player_tag, clan_tag, capital_gold) "
+            "VALUES (?, '#A', '#C', 900)",
+            (recorded,),
+        )
+        cog = Summary(SimpleNamespace(db=db, coc=None))
+        return ((await cog._page_best(1, list(days), NAMES, season)).description or "").splitlines()
+
+    return lines
+
+
 @pytest.mark.parametrize(
     ("days", "current", "previous"),
     [
@@ -423,24 +443,17 @@ async def test_the_capital_board_says_since_when_new_clans_are_counted(db, days,
         ({"#C": EARLIER}, [], []),
     ],
 )
-async def test_the_best_performers_say_since_when_new_clans_are_counted(
-    db, monkeypatch, days, current, previous
-):
-    from clashhero.cogs.summary import Summary
+async def test_the_best_performers_say_since_when_new_clans_are_counted(best_lines, days, current, previous):
+    assert await best_lines(days, "current", "2026-11-30") == current
+    nothing = "Nothing recorded in the season Nov 2 – Nov 30, 2026."
+    assert await best_lines(days, "previous", "2026-11-30") == [nothing, *previous]
 
-    monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: dec(24, 10))
-    await added_on(db, days)
-    await db.execute(
-        "INSERT INTO season_stats (season_id, player_tag, clan_tag, capital_gold) "
-        "VALUES ('2026-11-30', '#A', '#C', 900)"
-    )
 
-    async def lines(season):
-        cog = Summary(SimpleNamespace(db=db, coc=None))
-        return ((await cog._page_best(1, list(days), NAMES, season)).description or "").splitlines()
-
-    assert await lines("current") == current
-    assert await lines("previous") == ["Nothing recorded in the season Nov 2 – Nov 30, 2026.", *previous]
+async def test_the_best_of_last_season_say_which_numbers_cover_it_all(best_lines):
+    added = datetime(2026, 11, 10, tzinfo=UTC)  # during that season
+    assert (await best_lines({"#C": added}, "previous", "2026-11-30"))[1:] == [since_line(added)]
+    assert await best_lines({"#C": added}, "previous", "2026-11-02") == [since_line(added), WHOLE]
+    assert await best_lines({"#C": dec(10)}, "previous", "2026-11-02") == [after_line(dec(10))]
 
 
 def test_games_embed_text():
