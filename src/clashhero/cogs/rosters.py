@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 
 LOOP_MINUTES = 5
 DEFAULT_SUGGEST_SIZE = 15
+MAX_MIN_HEROES = 1000  # a maxed account has 510 hero levels (Dec 2026), and updates add more
 CLEAR_WORDS = frozenset({"none", "clear", "off", "-"})
 
 CATEGORY_CHOICES = [
@@ -339,7 +340,7 @@ class Rosters(BaseCog):
         max_members: app_commands.Range[int, 1, 65] = 65,
         min_th: app_commands.Range[int, 1, 20] | None = None,
         max_th: app_commands.Range[int, 1, 20] | None = None,
-        min_heroes: app_commands.Range[int, 0, 500] | None = None,
+        min_heroes: app_commands.Range[int, 0, MAX_MIN_HEROES] | None = None,
         max_accounts_per_user: app_commands.Range[int, 1, 25] | None = None,
         allow_unlinked: bool = False,
         allow_multi_signup: bool = False,
@@ -440,7 +441,7 @@ class Rosters(BaseCog):
         max_members: app_commands.Range[int, 1, 65] | None = None,
         min_th: app_commands.Range[int, 0, 20] | None = None,
         max_th: app_commands.Range[int, 0, 20] | None = None,
-        min_heroes: app_commands.Range[int, 0, 500] | None = None,
+        min_heroes: app_commands.Range[int, 0, MAX_MIN_HEROES] | None = None,
         max_accounts_per_user: app_commands.Range[int, 0, 25] | None = None,
         allow_unlinked: bool | None = None,
         allow_multi_signup: bool | None = None,
