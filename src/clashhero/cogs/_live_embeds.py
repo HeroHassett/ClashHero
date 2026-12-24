@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import discord
@@ -294,6 +294,28 @@ def games_since_line(games: Window, since: datetime | None) -> str:
     if since < games.end:
         return f"-# Counted since {ts(since, 'f')}, when ClashHero started tracking this clan."
     return f"-# ClashHero started tracking this clan on {ts(since, 'D')}, after these games."
+
+
+def since_lines(season: Window, since: Mapping[str, datetime | None], names: Mapping[str, str]) -> list[str]:
+    """Small print for the clans (``since`` by tag) that were only added after the season began, so what
+    came before isn't counted: a line for each day, which names the clans unless it's all of them."""
+    days: dict[date | None, list[str]] = {}  # None: after the season
+    for at, tag in sorted((at, tag) for tag, at in since.items() if at is not None and at > season.start):
+        days.setdefault(at.date() if at < season.end else None, []).append(tag)
+    lines = []
+    for day, tags in days.items():
+        when, every = ts(since[tags[0]], "D"), len(tags) == len(since)
+        who = fit_names([escape_markdown(names.get(t) or t) for t in tags], 200)
+        if every:
+            who = "this clan" if len(tags) == 1 else "these clans"
+        if day is None:
+            on = f" on {when}," if len(tags) == 1 else ""
+            lines.append(f"-# ClashHero started tracking {who}{on} after this season.")
+        elif every:
+            lines.append(f"-# Counted since {when}, when ClashHero started tracking {who}.")
+        else:
+            lines.append(f"-# {who}: counted since {when}")
+    return lines
 
 
 def no_games_points(games: Window) -> str:

@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 
 from clashhero.cogs._base import BaseCog
-from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text
+from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text, since_lines
 from clashhero.cogs._log_embeds import arrow, raid_medal_lines
 from clashhero.cogs._war_embeds import bold_count, resolve_player_tags
 from clashhero.repos import capital as cap_repo
@@ -203,21 +203,22 @@ class Capital(BaseCog):
         gold = EMOJIS.get("res_capital_gold")
         ended = s.end <= utcnow()
         givers = f"**{len(rows)}** member{'s' * (len(rows) != 1)}"
-        lines = [
-            _stat(gold, total, f"Capital Gold contributed by {givers}"),
+        when = [
             icon_text(EMOJIS.get("ui_stopwatch"), f"Season {'ended' if ended else 'ends'} {ts(s.end)}"),
+            *since_lines(s, {tag: await cap_repo.counted_since(self.db, tag, s.start)}, {}),
         ]
-        since = await cap_repo.counted_since(self.db, tag, s.start)
-        if since is not None and s.start < since < s.end:
-            lines.append(f"-# Counted since {ts(since, 'D')}, when ClashHero started tracking this clan.")
-        head = "\n".join(lines)
-        body = fit_table(data, ["#", "GOLD", "PLAYER"], 4090 - len(head)) if data else ""
+        if ended and not rows:  # the bot may not have been there yet: no total of 0
+            text = "\n".join(["ClashHero has no contributions recorded for this season.", *when])
+        else:
+            head = "\n".join([_stat(gold, total, f"Capital Gold contributed by {givers}"), *when])
+            body = fit_table(data, ["#", "GOLD", "PLAYER"], 4090 - len(head)) if data else ""
+            text = f"{head}\n\n{body or 'No contributions recorded yet.'}"
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(
             self.bot,
             interaction.guild_id,
             title=icon_text(gold, "Capital Gold contributions"),
-            description=f"{head}\n\n{body or 'No contributions recorded yet.'}",
+            description=text,
         )
         e.set_footer(text=f"Season {season_label(s)}")
         clan_row_header(e, clan_row, tag)

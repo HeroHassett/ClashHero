@@ -16,7 +16,7 @@ from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
-from clashhero.cogs._live_embeds import games_cap, games_dates_lines, trophy_table
+from clashhero.cogs._live_embeds import games_cap, games_dates_lines, since_lines, trophy_table
 from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
 from clashhero.cogs._war_embeds import (
     CLAN_NAME_WIDTH,
@@ -304,7 +304,8 @@ async def _clan_games(db: Database, tags: Sequence[str], names: dict[str, str], 
 
 async def _capital(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     w = game_season(ref)
-    body = _season_line(w)
+    since = {t: await capital.counted_since(db, t, w.start) for t in tags}
+    body = _season_line(w) + "".join(f"{line}\n" for line in since_lines(w, since, names))
     top = await stats.top_season_players(db, tags, w.id, "capital_gold", TOP)
     if not top:
         return body + f"No capital gold contributions recorded {season_reach(w, ref)}."
