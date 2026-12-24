@@ -421,6 +421,11 @@ def _winner_cut(x: Line) -> str:
     return f"{ordinal(x.place or 0)} {md_name(x.entrant.name)}{SEP}{clip(_prize(won(x)), 35)}"
 
 
+def cwl_noted(event: PushEvent, standings: Standings) -> bool:
+    """Whether the winners' post says what a missed CWL attack can still cost."""
+    return bool(standings.winners and _cwl_lines(event))
+
+
 def winners_embeds(
     event: PushEvent, standings: Standings, clan: Clan, *, color: discord.Color
 ) -> list[discord.Embed]:
@@ -428,7 +433,7 @@ def winners_embeds(
     profiles, then gets shorter lines and more embeds, always within one message."""
     embeds: list[discord.Embed] = []
     hello = ["Congratulations to the winners, and thank you to everyone who pushed!", ""]
-    after = _cwl_lines(event) if standings.winners else []
+    after = _cwl_lines(event) if cwl_noted(event, standings) else []
     if event.winners_changed_at:
         after.append(f"-# Updated {ts(event.winners_changed_at, 'f')}")
     if after:
@@ -485,6 +490,20 @@ def winners_changes(posted: str | None, standings: Standings) -> list[str]:
         elif (old[tag]["place"], old[tag]["prize"]) != (x.place, prize_text(won(x))):
             out.append(f"{_name(x.entrant)} {was[tag]} → {now}")
     return out
+
+
+def winners_due(event: PushEvent, standings: Standings) -> list[str]:
+    """What **Update winners** would do to the winners' post; nothing when it's up to date."""
+    due, note = [], cwl_noted(event, standings)
+    if winners_key(event.posted) != winners_key(winners_json(standings)):
+        due.append("corrects the post")
+    noted = event.cwl_noted
+    if noted is None:  # posted by a version that didn't record it, so before the CWL check
+        noted = event.cwl_check and event.posted != "[]"
+    if noted != note:
+        change = "adds the CWL note" if note else "takes the CWL note off"
+        due.append(change if due else f"{change} {'to ' if note else ''}the post")
+    return due
 
 
 # ------------------------------------------------------------------ the leaders' views
@@ -779,6 +798,33 @@ def _basis(event: PushEvent, facts: Facts, now: datetime) -> list[str]:
     return lines
 
 
+def _winners_post(event: PushEvent, facts: Facts, standings: Standings, now: datetime) -> list[str]:
+    """Whether the winners are posted and where, and what the button below the results would do."""
+    why = blocked(event, facts, now)
+    if event.posted is None:
+        if why == "season":
+            return [
+                "**Post winners** works once the season is over and the game has published its final ranking."
+            ]
+        if why:
+            return []  # the reason is in _basis()
+        if not standings.winners:
+            return [f"**Post winners** posts in <#{event.channel_id}> that nobody won."]
+        return [f"The winners aren't posted yet. **Post winners** puts them in <#{event.channel_id}>."]
+    due = winners_due(event, standings)
+    text = f"[The winners]({_winners_url(event)}) are posted in <#{event.winners_channel_id}>"
+    if winners_key(event.posted) != winners_key(winners_json(standings)):
+        what = "places or prizes" if winners_changes(event.posted, standings) else "trophies or ranks"
+        text += f", but {what} have changed since"
+    elif not due:
+        text += ", and nothing has changed since"
+    if why:
+        return [f"{text}."]
+    if due:
+        return [f"{text}.", f"**Update winners** {and_list(due)}."]
+    return [f"{text}.", "If the post was deleted, **Update winners** sends it again."]
+
+
 def results_embeds(
     event: PushEvent,
     facts: Facts,
@@ -792,9 +838,8 @@ def results_embeds(
     """Everything the leaders need, on as many embeds as it takes: who wins what, who to decide on,
     who isn't counted and why, and who isn't in the event."""
     changes = winners_changes(event.posted, standings)
-    changed = [*changes, "**Update winners** changes the public post."] if changes else []
     sections = [
-        (CHANGED, changed),
+        (CHANGED, changes),
         (CORRECTED, _corrected(event, standings, changes)),
         *_everyone(event, facts, standings, now),
         _others(event, facts),
@@ -802,6 +847,7 @@ def results_embeds(
     ]
     total = f"{ICONS['trophy']} {_payout(standings)[1]}." if facts.as_of else ""
     head = [*_basis(event, facts, now), total, *_forgotten_lines(event, facts)]
+    head += _winners_post(event, facts, standings, now)
     head.append(pay_note(event, standings, now) if facts.official else "")
     embeds = section_embeds(
         f"Push event results{SEP}{season_label(event.season)}",

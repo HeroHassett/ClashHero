@@ -11,7 +11,7 @@ from types import SimpleNamespace as NS
 import coc
 import discord
 import pytest
-from test_roster_flows import FakeBot, FakeChannel, FakeGuild, FakeInteraction
+from test_roster_flows import FakeBot, FakeChannel, FakeFollowup, FakeGuild, FakeInteraction, FakeMessage
 
 from clashhero.cogs import _push_views as views
 from clashhero.cogs import push_events as cog_mod
@@ -72,6 +72,19 @@ class Channel(FakeChannel):
 
 class Guild(FakeGuild):
     me, default_role = NS(id=999), "everyone"
+
+
+class Followup(FakeFollowup):
+    """Keeps the messages it sent: those of a private page are edited later."""
+
+    def __init__(self):
+        super().__init__()
+        self.messages = []
+
+    async def send(self, content=None, **kw):
+        await super().send(content, **kw)
+        self.messages.append(FakeMessage(None, len(self.messages)))
+        return self.messages[-1]
 
 
 class Bot(FakeBot):
@@ -158,6 +171,7 @@ class World:
 
     def act(self, user=LEADER, guild=None, **options):
         it = FakeInteraction(self.bot, user, guild=guild or Guild(), namespace=NS(**options))
+        it.followup = Followup()
 
         async def send_modal(modal):
             it.response.calls.append(("modal", None, {"modal": modal}))
@@ -1258,6 +1272,119 @@ async def test_posting_the_winners_and_updating_them(world):
     assert "Alice" not in shows(winners) and "missed CWL" not in shows(winners)
     assert [w["name"] for w in json.loads((await world.event(eid)).posted)] == ["Bob", "Cara"]
     assert len(world.post.sent) == 2  # the standings and the winners: edited, not sent again
+
+
+def page_now(opened, pressed):
+    """What the messages of a results page show after its button was pressed, from the top down."""
+    *above, last = zip(opened.followup.sent, opened.followup.messages, strict=True)
+    shown = [m.edits[-1] if m.edits else kw for (_, kw), m in above if not m.deleted]
+    shown.append(pressed.original_edits[-1] if pressed.original_edits else last[0][1])
+    return ["\n".join(map(text, embeds(kw))) for kw in shown]
+
+
+async def test_the_page_shows_what_its_button_did(world):
+    await world.create()
+    await world.end_season()
+    first = await world.run("results")
+    post = button(last_view(first), "Post winners")
+    assert post.style is discord.ButtonStyle.success and "aren't posted yet" in said(first)
+    (page,) = page_now(first, await world.press(last_view(first), "Post winners"))
+    assert "are posted in <#100>, and nothing has changed since." in page and "aren't posted" not in page
+    assert (post.label, post.style, post.disabled) == ("Update winners", discord.ButtonStyle.secondary, False)
+    # The leaders skip someone: the page says what has changed, until its button is pressed.
+    await world.run("decide", "#PQ0", "skip")
+    opened = await world.run("results")
+    view = last_view(opened)
+    assert button(view, "Update winners").style is discord.ButtonStyle.success
+    assert "Changed since the winners were posted" in said(opened)
+    (page,) = page_now(opened, await world.press(view, "Update winners"))
+    assert "Changed since the winners were posted" not in page and "nothing has changed since" in page
+    assert button(view, "Update winners").style is discord.ButtonStyle.secondary
+
+
+def _pages(world, monkeypatch, count):
+    """The results take this many messages: the same embeds on each."""
+    monkeypatch.setattr(views, "embed_pages", lambda embeds: [embeds] * count)
+
+
+@pytest.mark.parametrize("before, after", [(3, 3), (3, 2), (2, 1)])
+async def test_every_message_of_the_page_shows_what_its_button_did(world, monkeypatch, before, after):
+    await world.create()
+    await world.end_season()
+    _pages(world, monkeypatch, before)
+    opened = await world.run("results")
+    _pages(world, monkeypatch, after)
+    pressed = await world.press(last_view(opened), "Post winners")
+    shown = page_now(opened, pressed)
+    assert len(shown) == after and all("nothing has changed since" in page for page in shown)
+    assert [m.deleted for m in opened.followup.messages] == [True] * (before - after) + [False] * after
+    assert pressed.original_edits[-1]["view"] is last_view(opened)  # the button stays under the last one
+    assert len(pressed.followup.sent) == 1  # only the answer
+
+
+@pytest.mark.parametrize("before", [1, 2])
+async def test_a_page_that_cant_be_redrawn_is_sent_again(world, monkeypatch, before):
+    """A new message can't go above the button's, and one of an old page can't be edited any more."""
+    await world.create()
+    await world.end_season()
+    _pages(world, monkeypatch, before)
+    opened = await world.run("results")
+    _refuse_edits(opened.followup.messages[0])
+    _pages(world, monkeypatch, 2)
+    pressed = await world.press(last_view(opened), "Post winners")
+    *pages, answer = ["\n".join(map(text, embeds(kw))) for _, kw in pressed.followup.sent]
+    assert len(pages) == 2 and all("nothing has changed since" in page for page in pages)
+    assert "Posted the winners in <#100>." in answer
+    assert button(last_view(pressed), "Update winners")
+
+
+async def test_updating_winners_who_havent_changed_says_so(world):
+    eid = await world.create()
+    await world.end_season()
+    await world.press(last_view(await world.run("results")), "Post winners")
+    again = said(await world.press(last_view(await world.run("results")), "Update winners"))
+    assert "The winners' post in <#100> is up to date." in again and "Updated the winners" not in again
+    await world.post.messages[(await world.event(eid)).winners_message_id].delete()
+    again = said(await world.press(last_view(await world.run("results")), "Update winners"))
+    assert "Posted the winners in <#100> again." in again and "up to date" not in again
+
+
+async def test_the_page_offers_to_take_the_cwl_note_off_once(world):
+    eid = await world.create()
+    await world.end_season()
+    await world.tick()
+    await world.press(last_view(await world.run("results")), "Post winners")
+    assert (await world.event(eid)).cwl_noted is True
+    await world.tick(repo.cwl_check_at(SEASON))
+    offer = "**Update winners** takes the CWL note off the post."
+    opened = await world.run("results")
+    assert offer in said(opened)
+    assert button(last_view(opened), "Update winners").style is discord.ButtonStyle.success
+    pressed = await world.press(last_view(opened), "Update winners")
+    assert "Updated the winners in <#100>." in said(pressed) and offer not in page_now(opened, pressed)[0]
+    views._STATES.clear()  # a restart: what the post says has to be in the database
+    assert offer not in said(await world.run("results"))
+
+
+async def test_an_event_of_the_version_before_keeps_its_posts(world):
+    """After an update its posts are edited, never sent a second time."""
+    eid = await world.create()
+    await world.end_season()
+    await world.tick()
+    await world.press(last_view(await world.run("results")), "Post winners")
+    sent = (len(world.post.sent), len(world.leaders.sent))
+    await world.db.execute("ALTER TABLE push_events DROP COLUMN cwl_noted")
+    await world.db._add_missing_columns()
+    views._STATES.clear()
+    event = await world.event(eid)
+    assert event.cwl_noted is None and event.posted
+    await world.tick(OVER + timedelta(hours=1))
+    assert (len(world.post.sent), len(world.leaders.sent)) == sent
+    assert "nothing has changed since" in said(await world.run("results"))
+    await world.run("decide", "#PQ0", "skip")
+    await world.press(last_view(await world.run("results")), "Update winners")
+    assert (len(world.post.sent), len(world.leaders.sent)) == sent
+    assert "Alice" not in shows(world.post.messages[event.winners_message_id])
 
 
 async def test_a_list_that_changed_since_it_was_shown_is_shown_again_first(world):
