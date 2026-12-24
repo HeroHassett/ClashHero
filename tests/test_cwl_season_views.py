@@ -3,6 +3,7 @@ menu, clan menu and 🔄 under /cwl stars and /cwl attacks, and our rounds and �
 
 import io
 import re
+from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import discord
@@ -17,6 +18,7 @@ from clashhero.cogs.cwl import CWL, _season, season_title
 from clashhero.repos import war as war_repo
 from clashhero.repos.war import CWLMemberStats as M
 from clashhero.services import cards
+from clashhero.utils import seasons
 from clashhero.utils.resolve import ResolveError, resolve_clan_for
 from clashhero.utils.seasons import cwl_season_key
 
@@ -81,6 +83,12 @@ async def test_recorded_seasons_newest_first(db):
     assert await war_repo.cwl_seasons(db) == ["2026-11", "2026-10"]
 
 
+async def test_a_round_in_preparation_isnt_a_recorded_season(db):
+    await add_cwl_season(db)
+    await add_round(db, "2026-12", "preparation")
+    assert await war_repo.cwl_seasons(db, [A]) == ["2026-11"]
+
+
 def season_interaction(db, clan=None, **namespace):
     interaction = fake_interaction(db)
     interaction.namespace = NS(clan=clan, **namespace)
@@ -114,6 +122,109 @@ async def test_season_typed_as_a_month_name_works_in_the_command(db):
     interaction = fake_interaction(db)
     await CWL.stars_.callback(CWL(interaction.client), interaction, A, season="November 2026")
     assert interaction.response.sent[0]["embed"].title == "CWL stars · November 2026"
+
+
+# ------------------------------------------------------------------ the season shown when none is picked
+
+
+def at(monkeypatch, *when):
+    """Move the clock the CWL pages read."""
+    now = datetime(*when, tzinfo=UTC)
+    monkeypatch.setattr(seasons, "utcnow", lambda: now)
+    monkeypatch.setattr(cwl_mod, "utcnow", lambda: now)
+
+
+async def add_round(db, season, state, round_no=1):
+    """A stored CWL round of clan A with Pat in the lineup."""
+    war_id = await db.execute(
+        "INSERT INTO wars (clan_tag, opponent_tag, opponent_name, war_type, cwl_season, cwl_round, state, "
+        "team_size, attacks_per_member, preparation_start) VALUES (?, ?, 'Opp', 'cwl', ?, ?, ?, 1, 1, ?)",
+        (A, B, season, round_no, state, f"{season}-0{round_no}T00:00:00+00:00"),
+    )
+    await db.execute(
+        "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+        "VALUES (?, '#2PQ', 'Pat', 17, 1, 0)",
+        (war_id,),
+    )
+
+
+async def pages_without_a_season(db):
+    """/cwl stars and /cwl attacks without the season option: (title, first line, 🔄's id) each."""
+    interaction = fake_interaction(db)
+    cog = CWL(interaction.client)
+    await CWL.stars_.callback(cog, interaction, A)
+    await CWL.attacks.callback(cog, interaction, A)
+    return [
+        (m["embed"].title, m["embed"].description.split("\n")[0], ids(m["view"])[0])
+        for m in interaction.response.sent
+    ]
+
+
+async def test_without_a_season_the_last_cwl_shows_until_a_round_is_fought(db, monkeypatch):
+    await add_cwl_season(db)  # November 2026 for clan A
+    at(monkeypatch, 2026, 12, 1, 0, 1)
+    line = "⏱️ No round of December 2026 has been played yet."
+    november = [
+        ("CWL stars · November 2026", line, "cs:r:stars:2PP:2611"),
+        ("CWL attacks · November 2026", line, "cs:r:attacks:2PP:2611"),
+    ]
+    assert await pages_without_a_season(db) == november
+    await add_round(db, "2026-12", "preparation")  # nobody can attack yet
+    assert await pages_without_a_season(db) == november
+
+
+async def test_without_a_season_this_month_shows_from_round_ones_battle_day(db, monkeypatch):
+    await add_cwl_season(db)
+    at(monkeypatch, 2026, 12, 4, 9)
+    await add_round(db, "2026-12", "inWar")
+    stars, attacks = await pages_without_a_season(db)
+    assert stars == (
+        "CWL stars · December 2026",
+        "★ **0** stars · ★★★ **0** triples · **0%** destruction",
+        "cs:r:stars:2PP:2612",
+    )
+    assert attacks[:2] == ("CWL attacks · December 2026", "⚔️ **0**/1 attacks used")
+
+
+async def test_a_month_the_clan_skipped_isnt_called_yet_to_come(db, monkeypatch):
+    await add_cwl_season(db)
+    at(monkeypatch, 2026, 12, 20)
+    stars, _ = await pages_without_a_season(db)
+    assert stars[:2] == ("CWL stars · November 2026", "⏱️ No round of December 2026 is recorded.")
+
+
+async def test_a_clan_without_any_cwl_still_gets_this_month(db, monkeypatch):
+    await db.add_guild_clan(1, A)
+    at(monkeypatch, 2026, 12, 2)
+    assert await pages_without_a_season(db) == [
+        ("CWL stars · December 2026", "No CWL data recorded for this season.", "cs:r:stars:2PP:2612"),
+        ("CWL attacks · December 2026", "No CWL data recorded for this season.", "cs:r:attacks:2PP:2612"),
+    ]
+
+
+async def test_a_picked_season_is_never_replaced(db, monkeypatch):
+    await add_cwl_season(db)
+    await add_round(db, "2026-10", "warEnded")
+    at(monkeypatch, 2026, 12, 2)
+    interaction = fake_interaction(db)
+    cog = CWL(interaction.client)
+    await CWL.stars_.callback(cog, interaction, A, season="December 2026")
+    await CWL.stars_.callback(cog, interaction, A, season="October 2026")
+    empty, october = (m["embed"] for m in interaction.response.sent)
+    assert empty.title == "CWL stars · December 2026"
+    assert empty.description == "No CWL data recorded for this season."
+    assert october.title == "CWL stars · October 2026"
+    assert "No round of" not in october.description
+
+
+async def test_missed_this_season_opens_the_last_cwl_with_battles(db, monkeypatch):
+    await add_cwl_season(db)
+    at(monkeypatch, 2026, 12, 2)
+    cog = CWL(fake_interaction(db).client)
+    interaction, _, sent = clicker(cog)
+    await V.SeasonMissedButton(A, cwl=True).callback(interaction)
+    assert sent[0]["embed"].title == "CWL attacks · November 2026"
+    assert "▼ **1** missed" in sent[0]["embed"].description
 
 
 # ------------------------------------------------------------------ the user option

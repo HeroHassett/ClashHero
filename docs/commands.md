@@ -373,7 +373,7 @@ Spreadsheets of members, wars, CWL and more
 | `/export attacks [clans] [season]` | 🔒 Every war attack made by your clans in the season |
 | `/export capital [clans] [season]` | 🔒 Capital raid participation |
 | `/export clangames [clans] [games]` | 🔒 Clan Games points |
-| `/export cwl [clans] [season]` | 🔒 CWL attacks in the season |
+| `/export cwl [clans] [season]` | 🔒 Your clans' attacks in the latest CWL, or the one before |
 | `/export missed [clans] [season]` | 🔒 Missed war attacks in the season |
 | `/export season [clans] [season]` | 🔒 Seasonal member stats (donations, capital gold, activity) |
 | `/export users [clans]` | 🔒 Discord users and their linked accounts |

@@ -13,12 +13,14 @@ from discord import app_commands
 
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._info_embeds import rows_from
+from clashhero.cogs.cwl import season_title
 from clashhero.cogs.info import SEASON_CHOICES, season_window
 from clashhero.db.database import Database
 from clashhero.repos import stats
+from clashhero.repos.war import cwl_seasons
 from clashhero.utils.checks import manager
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
-from clashhero.utils.seasons import Window, day_range, latest_clan_games, season_label
+from clashhero.utils.seasons import Window, cwl_season_id, day_range, latest_clan_games, season_label
 from clashhero.utils.style import SEP
 
 Export = tuple[str, bytes]
@@ -33,6 +35,10 @@ SEASON_KINDS = ("season", "wars", "attacks", "missed", "capital")  # exports of 
 GAMES_CHOICES = [
     app_commands.Choice(name="Latest Clan Games", value="current"),
     app_commands.Choice(name="The Clan Games before", value="previous"),
+]
+CWL_CHOICES = [
+    app_commands.Choice(name="Latest CWL", value="current"),
+    app_commands.Choice(name="The CWL before", value="previous"),
 ]
 
 
@@ -61,6 +67,18 @@ def games_window(choice: str | None, now: datetime | None = None) -> Window:
     """The latest Clan Games that have started (``current``), or the ones before (``previous``)."""
     latest = latest_clan_games(now)
     return latest_clan_games(latest.start - timedelta(seconds=1)) if choice == "previous" else latest
+
+
+async def cwl_month(db: Database, tags: Sequence[str], choice: str | None) -> str:
+    """The clans' latest recorded CWL with battles (``current``, "YYYY-MM"), or the one before
+    (``previous``)."""
+    seasons = await cwl_seasons(db, tags) or [cwl_season_id()]
+    if choice != "previous":
+        return seasons[0]
+    if len(seasons) > 1:
+        return seasons[1]
+    first = datetime.strptime(seasons[0], "%Y-%m").replace(tzinfo=UTC)
+    return cwl_season_id(first - timedelta(days=1))
 
 
 async def export_members(db: Database, tags: Sequence[str], window: Window) -> Export:
@@ -156,10 +174,11 @@ async def export_attacks(db: Database, tags: Sequence[str], window: Window) -> E
     return f"attacks-{window.id}.csv", to_csv(_ATTACK_COLS, rows_from(rows, _ATTACK_COLS))
 
 
-async def export_cwl(db: Database, tags: Sequence[str], window: Window) -> Export:
-    rows = await stats.attack_rows(db, tags, window.start, window.end, cwl_only=True)
+async def export_cwl(db: Database, tags: Sequence[str], window: Window, month: str | None = None) -> Export:
+    month = month or await cwl_month(db, tags, "current")
+    rows = await stats.cwl_attack_rows(db, tags, month)
     cols = ["cwl_season", *_ATTACK_COLS]
-    return "cwl-attacks.csv", to_csv(cols, rows_from(rows, cols))
+    return f"cwl-attacks-{month}.csv", to_csv(cols, rows_from(rows, cols))
 
 
 async def export_missed(db: Database, tags: Sequence[str], window: Window) -> Export:
@@ -264,7 +283,7 @@ DESCRIPTIONS = {
     "season": "Seasonal member stats (donations, capital gold, activity)",
     "wars": "Wars in the season with results",
     "attacks": "Every war attack made by your clans in the season",
-    "cwl": "CWL attacks in the season",
+    "cwl": "Your clans' attacks in the latest CWL, or the one before",
     "missed": "Missed war attacks in the season",
     "capital": "Capital raid participation",
     "clangames": "Clan Games points",
@@ -290,15 +309,19 @@ class Exports(BaseCog, name="Export"):
         tags = await resolve_clans(interaction, clans)
         await interaction.response.defer(ephemeral=True)
         window = season_window(season)
-        fn = EXPORTERS[kind]
+        fn, what = EXPORTERS[kind], DESCRIPTIONS[kind]
         if kind == "users":
             filename, data = await fn(self.db, tags, window, user_namer(interaction.guild))
         elif kind == "clangames":
             filename, data = await fn(self.db, tags, window, games_window(season.value if season else None))
+        elif kind == "cwl":
+            month = await cwl_month(self.db, tags, season.value if season else None)
+            filename, data = await fn(self.db, tags, window, month)
+            what = f"CWL attacks of {season_title(month)}"
         else:
             filename, data = await fn(self.db, tags, window)
         lines = data.count(b"\n") - 1
-        about = [DESCRIPTIONS[kind], await period(self.db, kind, tags, window), f"**{max(lines, 0):,}** rows"]
+        about = [what, await period(self.db, kind, tags, window), f"**{max(lines, 0):,}** rows"]
         await interaction.followup.send(
             SEP.join(filter(None, about)),
             file=discord.File(io.BytesIO(data), filename=filename),
@@ -353,8 +376,8 @@ class Exports(BaseCog, name="Export"):
 
     @export.command(name="cwl", description=DESCRIPTIONS["cwl"])
     @manager("bot")
-    @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.choices(season=CWL_CHOICES)
+    @app_commands.describe(clans=_CLANS_HELP, season="Which CWL (default: the latest)")
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_cwl(
         self,
