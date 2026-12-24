@@ -12,7 +12,7 @@ from clashhero.db.database import Database, Row
 from clashhero.repos.roster_weights import ScoringSetting, encode
 from clashhero.utils.csv_file import to_csv
 from clashhero.utils.ranked import trophy_order
-from clashhero.utils.tags import is_valid_tag, normalize_tag
+from clashhero.utils.tags import is_valid_tag, normalize_tag, player_links_to_tags
 
 CATEGORIES = ("cwl", "war", "esports", "trophy")
 # (name, managers only) for a new roster's groups. Self signups go to the first group players
@@ -105,10 +105,10 @@ _TOKEN = re.compile(r"[#A-Za-z0-9]+")
 
 
 def parse_tags(text: str) -> list[str]:
-    """Extract valid player tags from free text ("#ABC, def | #GHI", newline lists, etc.).
-    Keeps first-seen order and drops duplicates/invalid tokens."""
+    """Extract valid player tags from free text ("#ABC, def | #GHI", newline lists, the game's links
+    to players, etc.). Keeps first-seen order and drops duplicates/invalid tokens."""
     out: list[str] = []
-    for token in _TOKEN.findall(text or ""):
+    for token in _TOKEN.findall(player_links_to_tags(text or "")):
         tag = normalize_tag(token)
         if is_valid_tag(tag) and len(tag) >= 4 and tag not in out:
             out.append(tag)

@@ -206,7 +206,7 @@ class Setup(BaseCog):
         clan_tag: str,
         channel: discord.TextChannel | None = None,
     ) -> None:
-        tag = parse_tag(clan_tag)
+        tag = parse_tag(clan_tag, "clan")
         await interaction.response.defer(ephemeral=True)
         clan = await self.coc.get_clan(tag)
         bot_manager = await has_permission(interaction, "bot")

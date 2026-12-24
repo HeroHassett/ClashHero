@@ -35,6 +35,7 @@ from clashhero.utils.seasons import (
     season_label,
 )
 from clashhero.utils.style import SEP, ok_embed
+from clashhero.utils.tags import player_links_to_tags
 
 log = logging.getLogger(__name__)
 
@@ -309,6 +310,7 @@ class PushEvents(BaseCog):
         found = await pick_event(interaction, event)
         await interaction.response.defer(ephemeral=True, thinking=True)
         # Beside a tag, a comma is always between two players. Otherwise it can be part of a name.
+        players = player_links_to_tags(players)
         lines = players.replace(",", "\n") if "#" in players else players
         typed = read_players(lines, await views.clan_members(self.db, found.clan_tag))
         already = {e.tag for e in await repo.entrants(self.db, found.id)}

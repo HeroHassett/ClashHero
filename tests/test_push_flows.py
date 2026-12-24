@@ -21,7 +21,7 @@ from clashhero.repos.push_rules import resets
 from clashhero.repos.push_text import read_prizes
 from clashhero.utils import checks
 from clashhero.utils.checks import MissingManagerRole
-from clashhero.utils.fmt import ts
+from clashhero.utils.fmt import player_link, ts
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import game_season, legend_day_id
 
@@ -1691,6 +1691,12 @@ async def test_adding_and_removing_players(world):
     assert "Cara" not in shows(message)
     with pytest.raises(ResolveError, match="nobody"):
         await world.run("add", "nobody at all")
+
+
+async def test_a_link_from_the_game_stands_for_its_player_beside_a_name(world):
+    await world.create(players="Alice")
+    it = await world.run("add", f"{player_link('#PQ2')}, Cara")
+    assert "**Bob**" in said(it) and "**Cara**" in said(it)
 
 
 async def _save_edit(world, *channels, typed=None, **options):

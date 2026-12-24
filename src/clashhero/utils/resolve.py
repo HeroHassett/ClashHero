@@ -4,7 +4,7 @@ Clan input accepts a tag, an alias, or nothing (falls back to the channel's defa
 to the server's only clan); with a ``user`` instead, the clan their linked accounts are in.
 Player input accepts a tag, a player's name, an @mention (that
 user's default account), or nothing (the caller's default linked account); commands also have a
-separate ``user`` option.
+separate ``user`` option. Wherever a tag is taken, so is the game's own link to that clan or player.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 
 from clashhero.utils.fmt import clip, typed_text
-from clashhero.utils.tags import is_valid_tag, normalize_tag
+from clashhero.utils.tags import is_valid_tag, linked_tag, normalize_tag
 
 PLAYER_CLAN_TIMEOUT = 2.0  # a command must answer within 3 seconds
 
@@ -31,10 +31,26 @@ class RoundNotLoaded(ResolveError):
     """The clan is in that CWL round, but the game didn't answer for it."""
 
 
-def parse_tag(raw: str) -> str:
-    tag = normalize_tag(raw)
+class WrongKind(ResolveError):
+    """A link to a player where a clan belongs, or the other way round."""
+
+    def __init__(self, tag: str, kind: str, wanted: str) -> None:
+        super().__init__(f"That link leads to a {kind}, not a {wanted}. {give_tag(wanted)}")
+        self.tag, self.wanted = tag, wanted
+
+
+def give_tag(kind: str) -> str:
+    """What to do about a wrong tag, for the end of an answer."""
+    return f"Give the {kind}'s tag (like `#2PP0JCCL`)."
+
+
+def parse_tag(raw: str, kind: str = "player") -> str:
+    """The tag somebody typed for a ``kind`` ("clan" or "player")."""
+    linked, tag = linked_tag(raw) or (kind, normalize_tag(raw))
     if not is_valid_tag(tag):
-        raise ResolveError(f"`{typed_text(raw)}` doesn't look like a valid tag.")
+        raise ResolveError(f"`{typed_text(raw)}` isn't a {kind} tag. {give_tag(kind)}")
+    if linked != kind:
+        raise WrongKind(tag, linked, kind)
     return tag
 
 
@@ -48,9 +64,11 @@ def like_pattern(text: str) -> str:
 
 
 def tag_or_none(raw: str) -> str | None:
-    """``raw`` as a player/clan tag when it is one (spaces inside are ignored), else None. Names
-    made only of tag letters ("Lucy", "Guy") pass too: without a leading ``#``, look for a player
-    of that name first (see ``resolve_player``)."""
+    """``raw`` as a player/clan tag when it is one (spaces inside are ignored) or the game's link to
+    one, else None. Names made only of tag letters ("Lucy", "Guy") pass too: without a leading ``#``,
+    look for a player of that name first (see ``resolve_player``)."""
+    if linked := linked_tag(raw):
+        return linked[1]
     tag = normalize_tag(re.sub(r"\s+", "", raw))
     return tag if is_valid_tag(tag) else None
 
@@ -66,7 +84,7 @@ async def resolve_clan(
             aliased = await db.clan_by_alias(gid, raw)
             if aliased:
                 return aliased
-        tag = parse_tag(raw)
+        tag = parse_tag(raw, "clan")
         if must_be_tracked and gid is not None and tag not in await db.get_guild_clans(gid):
             raise ResolveError(f"`{tag}` isn't linked to this server. Use `/setup clan`.")
         return tag
@@ -221,9 +239,9 @@ async def resolve_player(
             raise ResolveError("Pick a player or a user, not two different users.")
         return await _default_account(interaction, user_id)
     if raw.startswith("#"):
-        tag = tag_or_none(raw)
-        if tag is None:
-            raise ResolveError(f"`{typed_text(raw)}` doesn't look like a valid tag.")
+        tag = tag_or_none(raw) or parse_tag(raw)
+    elif linked_tag(raw):
+        tag = parse_tag(raw)
     else:  # a name first: "Lucy" or "Guy" are also valid tags
         tag = await _tag_for_name(interaction, raw, user.id if user else None, own_first)
     if user is not None and tag not in await interaction.client.db.get_linked_tags(user.id):

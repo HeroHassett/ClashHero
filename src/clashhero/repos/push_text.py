@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from clashhero.repos.push_rules import Bracket, Part, Prize
-from clashhero.utils.tags import is_valid_tag, normalize_tag
+from clashhero.utils.tags import is_valid_tag, normalize_tag, player_links_to_tags
 
 MAX_DAYS = 28  # a season's daily resets
 CLAN_PLACES = 50  # a clan has no more members
@@ -353,14 +353,15 @@ _LIST_MARKS = tuple(map(re.compile, (r"^[-–—•·*▪●◦‣>]+ ?", r"^#?\
 
 def read_players(text: str, members: Mapping[str, str]) -> PlayersRead:
     """The players listed in ``text``, one per line: tags (the rest of their line is ignored, unless it
-    names someone else between commas), or the exact names of ``members`` (tag → name). A bare word is
-    never taken for a tag: "Lucy" has only letters a tag can have."""
+    names someone else between commas), the game's links to players, or the exact names of ``members``
+    (tag → name). A bare word is never taken for a tag: "Lucy" has only letters a tag can have."""
     called: dict[str, list[str]] = {}
     for tag, name in members.items():
         called.setdefault(_fold(name), []).append(tag)
     players: dict[str, str | None] = {}
     repeated: dict[str, None] = {}  # keeps the order, unlike a set
     problems = []
+    text = player_links_to_tags(text)
     for line in filter(_fold, map(str.strip, text.splitlines())):  # without those that look empty
         tags, problem = (_read_tags if _TAG.search(line) else _read_names)(line, called)
         if problem:
