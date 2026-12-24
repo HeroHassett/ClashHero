@@ -41,11 +41,13 @@ from clashhero.utils.resolve import (
     like_pattern,
     linked_autocomplete,
     no_accounts,
-    parse_tag,
     player_autocomplete,
     player_choice_label,
     resolve_clan,
     resolve_player,
+    resolve_typed_player,
+    to_link_autocomplete,
+    to_verify_autocomplete,
 )
 from clashhero.utils.style import SEP, header, list_embeds, ok_embed
 
@@ -53,7 +55,7 @@ log = logging.getLogger(__name__)
 
 MAX_ACCOUNTS = 25
 SPACED_ACCOUNTS = 8  # /profile sets this many apart with blank lines; a longer list stays compact
-TAG_OPTION = "Player tag (in game: tap your name on your profile to copy it)"
+TAG_OPTION = "Player name or tag (in game: tap your name on your profile to copy the tag)"
 NO_CLAN = "Not in a clan"
 
 
@@ -280,6 +282,7 @@ class Accounts(BaseCog):
         user="Link it to someone else (Links Managers)",
         is_default="Make it the default account",
     )
+    @app_commands.autocomplete(player_tag=to_link_autocomplete)
     async def link_create(
         self,
         interaction: discord.Interaction,
@@ -288,7 +291,7 @@ class Accounts(BaseCog):
         is_default: bool = False,
     ) -> None:
         target = user or interaction.user
-        tag = parse_tag(player_tag)
+        tag = await resolve_typed_player(interaction, player_tag)
         is_manager = await has_permission(interaction, "links")
         if target.id != interaction.user.id and not is_manager:
             raise app_commands.CheckFailure(
@@ -328,25 +331,24 @@ class Accounts(BaseCog):
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         """The caller's linked accounts; for Links Managers also accounts linked by members of
-        the server's clans."""
+        the server's clans, except those of people who have left the server: a manager can't
+        unlink them (see ``_may_manage_link``)."""
         choices = await linked_autocomplete(interaction, current)
-        if (
-            len(choices) >= 25
-            or interaction.guild_id is None
-            or not await has_permission(interaction, "links")
-        ):
+        guild = interaction.guild
+        if len(choices) >= 25 or guild is None or not await has_permission(interaction, "links"):
             return choices
         seen = {c.value for c in choices}
         typed = current.strip()
         rows = await self.db.fetchall(
-            "SELECT p.player_tag, p.name, p.town_hall FROM players p "
+            "SELECT p.player_tag, p.name, p.town_hall, l.discord_user_id FROM players p "
             "JOIN player_links l ON l.player_tag = p.player_tag WHERE p.clan_tag IN "
             "(SELECT clan_tag FROM guild_clans WHERE guild_id = ?) AND "
-            "(p.name LIKE ? ESCAPE '\\' OR p.player_tag LIKE ? ESCAPE '\\') ORDER BY p.name LIMIT 50",
-            (interaction.guild_id, like_pattern(typed), like_pattern(typed.upper())),
+            "(p.name LIKE ? ESCAPE '\\' OR p.player_tag LIKE ? ESCAPE '\\') ORDER BY p.name",
+            (guild.id, like_pattern(typed), like_pattern(typed.upper())),
         )
         for r in rows:
-            if r["player_tag"] not in seen:
+            left = guild.chunked and guild.get_member(r["discord_user_id"]) is None
+            if r["player_tag"] not in seen and not left:
                 seen.add(r["player_tag"])
                 label = player_choice_label(r["name"], r["town_hall"], r["player_tag"])
                 choices.append(app_commands.Choice(name=label, value=r["player_tag"]))
@@ -358,7 +360,7 @@ class Accounts(BaseCog):
     )
     @app_commands.autocomplete(player_tag=_delete_autocomplete)
     async def link_delete(self, interaction: discord.Interaction, player_tag: str) -> None:
-        tag = parse_tag(player_tag)
+        tag = await resolve_typed_player(interaction, player_tag)
         link = await self.db.get_link(tag)
         if link is None:
             raise ResolveError(f"`{tag}` isn't linked.")
@@ -381,7 +383,7 @@ class Accounts(BaseCog):
     @app_commands.describe(player_tag="One of your linked accounts")
     @app_commands.autocomplete(player_tag=linked_autocomplete)
     async def link_default(self, interaction: discord.Interaction, player_tag: str) -> None:
-        tag = parse_tag(player_tag)
+        tag = await resolve_typed_player(interaction, player_tag)
         if tag not in await self.db.get_linked_tags(interaction.user.id):
             raise ResolveError(f"`{tag}` isn't linked to you.")
         await self.db.set_default_account(interaction.user.id, tag)
@@ -421,11 +423,12 @@ class Accounts(BaseCog):
 
     @app_commands.command(name="verify", description="Verify you own an account with its API token")
     @app_commands.describe(
-        player_tag="Your player tag",
+        player_tag="Your player name or tag",
         token="In-game: Settings → More Settings → API Token (one-time)",
     )
+    @app_commands.autocomplete(player_tag=to_verify_autocomplete)
     async def verify(self, interaction: discord.Interaction, player_tag: str, token: str) -> None:
-        tag = parse_tag(player_tag)
+        tag = await resolve_typed_player(interaction, player_tag)
         await self._check_room(interaction.user.id, tag)
         await interaction.response.defer(ephemeral=True)
         ok = await self.coc.verify_player_token(tag, token.strip())

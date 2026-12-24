@@ -227,6 +227,14 @@ async def resolve_player(
     return tag
 
 
+async def resolve_typed_player(interaction: discord.Interaction, raw: str) -> str:
+    """A player's tag or name, for the commands that change a link: there an @mention or an empty
+    text can't stand for somebody's default account, as it does in :func:`resolve_player`."""
+    if not raw.strip() or _MENTION.fullmatch(raw.strip()):
+        return parse_tag(raw)  # refused as what it is: no tag
+    return await resolve_player(interaction, raw)
+
+
 async def resolve_user_tags(interaction: discord.Interaction, user: discord.abc.User) -> list[str]:
     return await interaction.client.db.get_linked_tags(user.id)
 
@@ -288,6 +296,24 @@ def _choices_from(rows: Any, typed: str, seen: set[str]) -> list[app_commands.Ch
     return out
 
 
+async def _members_matching(
+    interaction: discord.Interaction, current: str, *, unlinked: bool = False
+) -> list[Any]:
+    """Members of this server's clans with ``current`` in their name or tag, by name (``unlinked``:
+    only those nobody has linked). Nobody in a direct message."""
+    if interaction.guild_id is None:
+        return []
+    typed = current.strip()
+    return await interaction.client.db.fetchall(
+        "SELECT player_tag, name, town_hall FROM players WHERE clan_tag IN "
+        "(SELECT clan_tag FROM guild_clans WHERE guild_id = ?) AND "
+        "(name LIKE ? ESCAPE '\\' OR player_tag LIKE ? ESCAPE '\\') "
+        + ("AND player_tag NOT IN (SELECT player_tag FROM player_links) " if unlinked else "")
+        + "ORDER BY name LIMIT 50",
+        (interaction.guild_id, like_pattern(typed), like_pattern(typed.upper())),
+    )
+
+
 async def player_autocomplete(
     interaction: discord.Interaction, current: str
 ) -> list[app_commands.Choice[str]]:
@@ -301,14 +327,8 @@ async def player_autocomplete(
     out = _choices_from(await db.get_links(chosen_id or interaction.user.id), typed, seen)
     if chosen_id is not None:
         return out[:25]
-    if interaction.guild_id is not None and len(out) < 25:
-        members = await db.fetchall(
-            "SELECT player_tag, name, town_hall FROM players WHERE clan_tag IN "
-            "(SELECT clan_tag FROM guild_clans WHERE guild_id = ?) AND "
-            "(name LIKE ? ESCAPE '\\' OR player_tag LIKE ? ESCAPE '\\') ORDER BY name LIMIT 50",
-            (interaction.guild_id, like_pattern(current.strip()), like_pattern(current.strip().upper())),
-        )
-        out += _choices_from(members, typed, seen)
+    if len(out) < 25:
+        out += _choices_from(await _members_matching(interaction, current), typed, seen)
     return out[:25]
 
 
@@ -318,3 +338,24 @@ async def linked_autocomplete(
     """Only the caller's linked accounts (for /link default and /link delete)."""
     rows = await interaction.client.db.get_links(interaction.user.id)
     return _choices_from(rows, current.strip().casefold(), set())[:25]
+
+
+async def to_link_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """For /link create: members of this server's clans whom nobody has linked yet."""
+    rows = await _members_matching(interaction, current, unlinked=True)
+    return _choices_from(rows, current.strip().casefold(), set())[:25]
+
+
+async def to_verify_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """For /verify: the caller's accounts that aren't verified yet, then the members of this
+    server's clans, also those somebody else has linked: that's how their owner takes them back."""
+    typed = current.strip().casefold()
+    mine = await interaction.client.db.get_links(interaction.user.id)
+    seen = {r["player_tag"] for r in mine if r["verified"]}
+    out = _choices_from(mine, typed, seen)
+    out += _choices_from(await _members_matching(interaction, current), typed, seen)
+    return out[:25]
