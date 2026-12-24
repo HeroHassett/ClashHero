@@ -56,6 +56,24 @@ def test_cell_text():
     assert fmt.cell_text("VM Jack™") == "VM Jack™"  # only letter styles are folded
 
 
+@pytest.mark.parametrize(
+    ("typed", "shown"),
+    [
+        ("5 ★ *clan* __join__", r"5 ★ \*clan\* \_\_join\_\_"),
+        ("[Free gems](https://a.example)", r"\[Free gems]\(https://a.example)"),
+        # every link, not only the first one on the line
+        (
+            "[x](https://a.example) [Appeal](https://b.example)",
+            r"\[x]\(https://a.example) [Appeal]\(https://b.example)",
+        ),
+        ("https://a.example/a_b", "https://a.example/a_b"),  # still opens, and shows where it leads
+        (None, ""),
+    ],
+)
+def test_plain_text_is_shown_as_typed(typed, shown):
+    assert fmt.plain_text(typed) == shown
+
+
 def test_table_escapes_backticks():
     text = fmt.table([["a```b", 1]], ["NAME", "N"])
     assert text.count("```") == 2 and "a'''b" in text
