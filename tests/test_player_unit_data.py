@@ -20,6 +20,7 @@ from clashhero.cogs._info_embeds import (
     units_blocks,
     upgrades_blocks,
 )
+from clashhero.utils.fmt import duration
 
 
 @pytest.fixture
@@ -57,31 +58,32 @@ def test_static_data_stops_at_th18(client):
 
 
 def test_th19_maxes_come_from_the_api(client):
-    # coc.py's data stops at TH18: its "TH19 max" for the Barbarian King is the TH18 max (105).
+    # coc.py's data stops at TH18: its "TH19 max" for the Barbarian King is its TH18 max (105).
     king = client.get_hero("Barbarian King", 1)
     assert king.get_max_level_for_townhall(19) == king.get_max_level_for_townhall(18) == 105
     p = player(
         client,
         19,
-        troops=[unit("Archer", 13, 14), unit("Barch Squad", 1, 3)],
-        heroes=[unit("Barbarian King", 105, 110), unit("Dragon Duke", 10, 25)],
+        troops=[unit("Archer", 13, 15), unit("Barch Squad", 1, 3)],
+        heroes=[unit("Barbarian King", 105, 115), unit("Brand New Hero", 10, 25)],
     )
     units = by_name(unit_levels(p))
     bk = units["Barbarian King"]
     # The newest Town Hall reaches the game's overall max, so it isn't shown as maxed or as "~".
-    assert (bk.max_for_th, bk.max_for_prev_th, bk.approximate) == (110, 105, False)
-    assert bk.cost is None  # levels 106-110 aren't in the data: unknown, not guessed
+    assert (bk.max_for_th, bk.max_for_prev_th, bk.approximate) == (115, 110, False)
+    assert bk.cost is None  # levels 106-115 aren't in the data: unknown, not guessed
     archer = units["Archer"]
-    assert (archer.max_for_th, archer.max_for_prev_th, archer.approximate) == (14, 13, False)
-    # Units coc.py doesn't know at all: exact max from the API, previous max unknown.
-    duke = units["Dragon Duke"]
-    assert (duke.max_for_th, duke.max_for_prev_th, duke.approximate, duke.known) == (25, None, False, False)
+    assert (archer.max_for_th, archer.max_for_prev_th, archer.approximate) == (15, 14, False)
+    # Units nobody knows yet: exact max from the API, previous max unknown.
+    new = units["Brand New Hero"]
+    assert (new.max_for_th, new.max_for_prev_th, new.approximate, new.known) == (25, None, False, False)
     assert units["Barch Squad"].category == "squads"
     # Rushed vs TH18: known units are counted, only the unknown hero is skipped.
     report = rush_report(units.values())
+    assert [u.name for u in report.rushed] == ["Archer", "Barbarian King"]
     assert report.skipped == 1
     page = "\n".join(line for block in upgrades_blocks(list(units.values()), 19) for line in block)
-    assert "Barbarian King 105/110" in page and "~" not in page.replace(UNKNOWN_NOTE, "")
+    assert "Barbarian King 105/115" in page and "~" not in page.replace(UNKNOWN_NOTE, "")
 
 
 def test_maxed_th19_player_is_not_called_maxed_early(client):
@@ -138,6 +140,9 @@ def test_remaining_cost_sums_each_step(client):
     assert remaining_cost(archer, 3, 3) == UpgradeCost()
     assert remaining_cost(archer, 13, 14) is None  # level 14 isn't in the data
     assert remaining_cost(None, 1, 3) is None
+    # One new level doesn't make the cost of the levels before it unknown.
+    known = remaining_cost(archer, 11, 13)
+    assert remaining_cost(archer, 11, 14) == UpgradeCost(known.seconds, known.resources, partial=True)
     gauntlet = client.get_equipment("Giant Gauntlet", 1)
     ores = remaining_cost(gauntlet, 1, 3)
     assert ores == UpgradeCost(0, (("shiny_ore", 360), ("glowy_ore", 20)))
@@ -171,6 +176,17 @@ def test_unknown_costs_say_unknown():
     assert cost_lines(todo) == ["👑 **Heroes** unknown"]
     known = [UnitLevel("Archer", "troops", 1, 2, None, cost=UpgradeCost(90_000, (("Elixir", 1_500_000),)))]
     assert cost_lines(known) == ["🧪 **Lab** 1d 1h · 🟣 1.5M"]
+
+
+def test_a_cost_that_lacks_the_newest_level_counts_as_far_as_its_known(client):
+    p = player(client, 18, troops=[unit("Archer", 11, 15), unit("Giant", 13, 15)])
+    units = unit_levels(p)
+    archer = by_name(units)["Archer"]
+    assert archer.max_for_th == 14 and archer.cost.partial  # the data has levels 12 and 13, not 14
+    total = by_name(units)["Giant"].cost + archer.cost
+    (lab,) = cost_lines(units)
+    assert lab == f"🧪 **Lab** {duration(total.seconds)} · 🟣 {total.resources[0][1] / 1e6:.0f}M · +1 unknown"
+    assert f"-# {UNKNOWN_NOTE}" in upgrades_blocks(units, 18)[-1]
 
 
 def test_chip_grid_icons_line_up_levels(monkeypatch):
