@@ -1015,7 +1015,12 @@ def history_embed(
 ) -> discord.Embed:
     """A player's (or a user's accounts') war record: "Name (#TAG)" linked to the profile as the
     title (one account), offense and defense side by side, the three-star rate overall, on first
-    hits and by Town Hall difference, then the latest attacks."""
+    hits and by Town Hall difference, then the latest attacks. One sentence without a war."""
+
+    def average(text: str, n: int) -> str:
+        """``text`` in bold, a dash for the average of nothing: a zero would read as a bad result."""
+        return f"**{text if n else '–'}**"
+
     o, d = h.offense, h.defense
     e = discord.Embed(
         title=_cut(f"{escape(name)} ({tag})" if tag else escape(name), 256),
@@ -1023,18 +1028,21 @@ def history_embed(
         description=f"{ICONS['war']} **War history** · {kind_label} · {label} · {bold_count(h.wars, 'war')}",
         color=color,
     )
+    if not h.wars:
+        e.description = f"{ICONS['war']} **War history**\n{no_history_text(kind_label, label)}"
+        return e
     offense = [f"{ICONS['war']} {bold_count(o.attacks, 'attack')}"]
     if o.missed:
         offense.append(f"{arrow('down')} **{o.missed}** missed")
     offense += [
-        f"{star_icon()} **{o.avg_stars:.2f}** avg stars",
-        f"**{o.avg_destruction:.1f}%** avg destruction",
+        f"{star_icon()} {average(f'{o.avg_stars:.2f}', o.attacks)} avg stars",
+        f"{average(f'{o.avg_destruction:.1f}%', o.attacks)} avg destruction",
     ]
     e.add_field(name="Offense", value="\n".join(offense))
     defense = [
-        f"{ICONS['defense']} **{d.defenses}** times attacked",
-        f"**{pct(d.hold_rate)}** held, not tripled",
-        f"{star_icon()} **{d.avg_stars:.2f}** avg stars allowed",
+        f"{ICONS['defense']} attacked {bold_count(d.defenses, 'time')}",
+        f"{average(pct(d.hold_rate), d.defenses)} held, not tripled",
+        f"{star_icon()} {average(f'{d.avg_stars:.2f}', d.defenses)} avg stars allowed",
     ]
     e.add_field(name="Defense", value="\n".join(defense))
     e.add_field(name="Three-star rate", value=triple_rate_lines(o), inline=False)
@@ -1043,6 +1051,15 @@ def history_embed(
         for i, part in enumerate(recent):
             e.add_field(name="Recent attacks" if i == 0 else BLANK, value=part, inline=False)
     return e
+
+
+def no_history_text(kind_label: str, period: str) -> str:
+    """``No regular wars or CWL recorded in the last 90 days.``, for the war type and period picked."""
+    wars = {DEFAULT_TYPE_LABEL: "regular wars or CWL", "All wars": "wars", "CWL": "CWL wars"}.get(
+        kind_label, kind_label.lower()
+    )
+    when = "yet" if period == "all time" else f"in the {period}" if period.endswith("days") else period
+    return f"No {wars} recorded {when}."
 
 
 def triple_rate_lines(o: AttackSummary) -> str:

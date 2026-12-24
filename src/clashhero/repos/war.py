@@ -340,6 +340,13 @@ ALL_ATTACKS_SEEN = (
     "(SELECT COUNT(*) FROM war_attacks seen WHERE seen.war_id = w.id AND seen.is_opponent = 0))"
 )
 
+# Wars that were fought, for every count of wars: not one still in preparation, nor one stored as
+# ended without a result or a single attack (the bot stopped following the clan before its battle).
+WAR_FOUGHT = (
+    "(w.state != 'preparation' AND (w.state != 'warEnded' OR w.result IS NOT NULL "
+    "OR EXISTS (SELECT 1 FROM war_attacks seen WHERE seen.war_id = w.id)))"
+)
+
 
 # A pseudo war type for the commands' default: regular wars and CWL, no friendlies.
 COMPETITIVE = "competitive"
@@ -739,8 +746,7 @@ async def count_wars(
     if not clan_tags:
         return 0
     sql = (
-        "SELECT COUNT(*) FROM wars w WHERE w.state != 'preparation' "
-        f"AND w.clan_tag IN ({','.join('?' * len(clan_tags))})"
+        f"SELECT COUNT(*) FROM wars w WHERE {WAR_FOUGHT} AND w.clan_tag IN ({','.join('?' * len(clan_tags))})"
     )
     params: list[Any] = list(clan_tags)
     if since:
@@ -843,7 +849,7 @@ async def player_war_history(
     missed = await _missed_counts(db, player_tags=player_tags, since=since, until=until, war_type=war_type)
     sql = (
         "SELECT COUNT(DISTINCT m.war_id) FROM war_members m JOIN wars w ON w.id = m.war_id "
-        f"WHERE m.is_opponent = 0 AND m.player_tag IN ({','.join('?' * len(player_tags))})"
+        f"WHERE {WAR_FOUGHT} AND m.is_opponent = 0 AND m.player_tag IN ({','.join('?' * len(player_tags))})"
     )
     params: list[Any] = list(player_tags)
     if since:
