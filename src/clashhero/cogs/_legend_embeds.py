@@ -331,8 +331,8 @@ def reminder_embed(
     as a relative Discord timestamp) and how many attacks are still to do, with game icons. One that
     trouble held up says how long is left by then."""
     period = "ranked week" if weekly else "legend day"
-    minutes = int((ends_at - now).total_seconds() // 60)
-    time_left = "1 hour" if minutes >= 45 else f"{minutes} minutes"
+    minutes = max(1, round((ends_at - now).total_seconds() / 60))  # as Discord counts beside it
+    time_left = "1 hour" if minutes >= 45 else f"{minutes} minute{'' if minutes == 1 else 's'}"
     e = _player_embed(name, tag, color)
     e.description = "\n".join(
         (

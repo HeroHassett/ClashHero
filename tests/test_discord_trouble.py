@@ -15,7 +15,7 @@ from test_push_flows import OVER, world
 from test_roster_flows import FakeGuild
 
 from clashhero.cogs import _cwl_base_rounds as rounds
-from clashhero.cogs import _push_views, _roster_views, flags
+from clashhero.cogs import _legend_embeds, _push_views, _roster_views, flags
 from clashhero.cogs import autoboards as autoboards_cog
 from clashhero.cogs import legends as legends_cog
 from clashhero.cogs import logs as logs_cog
@@ -630,7 +630,24 @@ async def test_a_legend_reminder_discord_couldnt_take_arrives_while_theres_time(
     [by_dm], [in_channel] = app.place(1).posts, app.place(HERE).posts
     assert by_dm.at - app.away < 80 and in_channel.at - app.away < 80
     assert "**1 hour left**" not in by_dm.sent["embed"].description
-    assert "**29 minutes left**" in by_dm.sent["embed"].description
+    assert "**30 minutes left**" in by_dm.sent["embed"].description
+
+
+@pytest.mark.parametrize(
+    "seconds, said",
+    [(3600, "1 hour"), (2690, "1 hour"), (1775, "30 minutes"), (80, "1 minute"), (20, "1 minute")],
+)
+def test_a_late_reminder_counts_the_minutes_as_discord_does_beside_it(seconds, said):
+    embed = _legend_embeds.reminder_embed(
+        name="Alice",
+        tag="#A",
+        left=3,
+        cap=8,
+        ends_at=RESET,
+        now=RESET - timedelta(seconds=seconds),
+        weekly=False,
+    )
+    assert f"**{said} left**" in embed.description
 
 
 async def test_the_daily_summary_goes_again_only_where_discord_couldnt_take_it(db, clock, legends):
