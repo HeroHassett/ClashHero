@@ -59,7 +59,9 @@ def flag_line(r, *, player: bool = True) -> str:
     if r["reason"]:
         reason = r["reason"] if len(r["reason"]) <= 300 else clip(r["reason"], 300)
         lines.append(f"> {plain_text(reason)}")
-    meta = f"by <@{r['created_by']}> {ts(r['created_at'], 'd')}"
+    meta = ts(r["created_at"], "d")
+    if r["created_by"]:  # 0 once they asked for their data to be deleted
+        meta = f"by <@{r['created_by']}> {meta}"
     if r["expires_at"]:
         meta += f" · expires {ts(r['expires_at'], 'R')}"
     lines.append(f"-# {meta}")

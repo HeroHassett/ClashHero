@@ -184,7 +184,8 @@ def render_base_card(
         embed.set_image(url=f"attachment://{image_name}")
     elif _get(base, "image_url"):
         embed.set_image(url=base["image_url"])
-    embed.add_field(name="Added by", value=f"<@{base['added_by']}>")
+    if base["added_by"]:  # 0 once they asked for their data to be deleted
+        embed.add_field(name="Added by", value=f"<@{base['added_by']}>")
     return embed
 
 

@@ -118,6 +118,11 @@ def test_base_list_and_usage_lines():
     assert usage_line({**use, "war_round": 3, "player_tag": None}).startswith("`R3` `TH17` **Box** · — · ")
 
 
+def test_a_base_card_leaves_out_who_added_it_once_they_deleted_their_data():
+    base = {"town_hall": 16, "name": "Ring", "type": "war", "notes": None, "image_url": None, "added_by": 0}
+    assert render_base_card(base, discord.Color.blue()).fields == []
+
+
 def test_lines_and_card_use_town_hall_icons(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
