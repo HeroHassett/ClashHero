@@ -219,10 +219,11 @@ class ClashHeroBot(commands.AutoShardedBot):
 
     async def _sync_emojis(self) -> None:
         """Load ClashHero's app emojis and upload missing official icons (league tiers, labels)
-        and the arrows the bot draws itself."""
+        and the arrows the bot draws itself; then delete the number pictures it no longer uses."""
         try:
             await emojis.sync_official(self)
             await emojis.sync_drawn(self)
+            await emojis.drop_old_numbers(self)
         except Exception:
             log.warning("Emoji sync failed; messages fall back to text", exc_info=True)
 
