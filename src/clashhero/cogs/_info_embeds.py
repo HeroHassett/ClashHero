@@ -831,15 +831,33 @@ def _enum(v: Any) -> str:
 # ------------------------------------------------------------------ clan history
 
 
-def membership_line(row: Any) -> str:
-    """A join (green ▲) or leave (red ▼): the clan, linked, and when."""
+MOVES_SHOWN = 20  # joins and leaves listed for a player; the older ones are only counted
+
+
+def clan_once(name: str | None, tag: str, linked: set[str]) -> str:
+    """A clan's name (its tag while the name isn't known), linked the first time it's on a page:
+    ``linked`` are the clans that already were."""
+    text = escape_markdown(name) if name else tag
+    if tag in linked:
+        return text
+    linked.add(tag)
+    return f"[{text}]({clan_link(tag)})"
+
+
+def membership_lines(events: Sequence[Any], linked: set[str] | None = None) -> list[str]:
+    """Joins (green ▲) and leaves (red ▼), newest first, each short enough for one line on a
+    phone: the clan and the day. Then how many older ones there are. ``linked``: see clan_once."""
     from clashhero.cogs._log_embeds import arrow
 
-    joined = row["kind"] == "join"
-    tag = row["clan_tag"]
-    clan = f"[{escape_markdown(row['clan_name']) if row['clan_name'] else tag}]({clan_link(tag)})"
-    verb = "Joined" if joined else "Left"
-    return f"{arrow('up' if joined else 'down')} {verb} **{clan}** {ts(row['occurred_at'], 'f')}"
+    linked = set() if linked is None else linked
+    lines = []
+    for r in events[:MOVES_SHOWN]:
+        icon, verb = (arrow("up"), "Joined") if r["kind"] == "join" else (arrow("down"), "Left")
+        clan = clan_once(r["clan_name"], r["clan_tag"], linked)
+        lines.append(f"{icon} {verb} **{clan}** {ts(r['occurred_at'], 'd')}")
+    if len(events) > MOVES_SHOWN:
+        lines.append(f"-# and {plural(len(events) - MOVES_SHOWN, 'earlier one')}")
+    return lines
 
 
 def season_name(season_id: str) -> str:
@@ -854,34 +872,35 @@ def history_blocks(
     seasons: Sequence[Any],
 ) -> list[list[str]]:
     """/player Clan History page: the clan they're in now (``current`` is (name, tag, role) from
-    the API), the joins and leaves ClashHero saw in tracked clans (newest first), and the clans
-    they were seen in each season (``seasons``: rows of season_id, clan_tag, clan_name)."""
+    the API), the clans they were seen in each season (``seasons``: rows of season_id, clan_tag,
+    clan_name), and the joins and leaves ClashHero saw in tracked clans (newest first)."""
+    linked: set[str] = set()
+    now, names = "Not in a clan", {}
     if current:
         name, tag, role = current
-        now = f"[{escape_markdown(name or tag)}]({clan_link(tag)})"
+        now, names = clan_once(name, tag, linked), {tag: name}
         if role:
             now += f" ({role_name(role)})"
-    else:
-        now = "Not in a clan"
     blocks = [[header("Clan History", "clan"), _stat(ICONS["clan"], "Now", now)]]
-    if events:
-        blocks.append([header("Joins and leaves", "time"), *(membership_line(r) for r in events)])
-    by_season: dict[str, list[str]] = {}
+    by_season: dict[str, list[tuple[str | None, str]]] = {}
     for r in seasons:
         tag = r["clan_tag"]
-        by_season.setdefault(r["season_id"], []).append(
-            f"[{escape_markdown(r['clan_name']) if r['clan_name'] else tag}]({clan_link(tag)})"
-        )
+        by_season.setdefault(r["season_id"], []).append((r["clan_name"] or names.get(tag), tag))
     if by_season:
-        blocks.append(
-            [
-                header("Seasons", "trophy"),
-                *(f"**{season_name(sid)}** {SEP.join(clans)}" for sid, clans in by_season.items()),
-            ]
-        )
+        lines = []
+        for season_id, clans in by_season.items():
+            named = SEP.join(clan_once(name, tag, linked) for name, tag in clans if name)
+            # Clans that aren't tracked have no name here, so they're only counted.
+            rest = sum(not name for name, _ in clans)
+            if named and rest:  # with no-break spaces, so a phone doesn't split it
+                named += " " + f"and {plural(rest, 'other clan')}".replace(" ", "\xa0")
+            lines.append(f"**{season_name(season_id)}** {named or plural(rest, 'clan')}")
+        blocks.append([header("Seasons", "trophy"), *lines])
+    if events:
+        blocks.append([header("Joins and leaves", "time"), *membership_lines(events, linked)])
     if len(blocks) == 1:
         blocks[0].append("ClashHero hasn't seen this player in a tracked clan yet.")
-    blocks.append(["-# Only clans ClashHero tracks: joins and leaves it saw, and clans per season."])
+    blocks.append(["-# Joins and leaves are only seen in clans ClashHero tracks."])
     return blocks
 
 

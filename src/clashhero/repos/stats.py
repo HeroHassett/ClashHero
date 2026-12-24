@@ -31,10 +31,11 @@ async def join_dates(db: Database, clan_tag: str) -> dict[str, str]:
 
 
 async def membership_history(db: Database, player_tag: str) -> list[Row]:
+    """All of a player's joins and leaves, newest first."""
     return await db.fetchall(
         "SELECT e.*, c.name AS clan_name FROM clan_membership_events e "
         "LEFT JOIN clans c ON c.clan_tag = e.clan_tag WHERE e.player_tag = ? "
-        "ORDER BY e.occurred_at DESC LIMIT 50",
+        "ORDER BY e.occurred_at DESC",
         (player_tag,),
     )
 

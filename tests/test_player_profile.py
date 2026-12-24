@@ -9,6 +9,7 @@ import coc
 from clashhero.cogs._info_embeds import (
     builder_base_line,
     history_blocks,
+    pack_blocks,
     profile_text,
     safe_cell,
     season_donations,
@@ -92,39 +93,66 @@ def test_season_name():
     assert season_name("2026-10-05") == "Oct 5 – Nov 2, 2026"  # also ends in November
 
 
+def event(kind, day="2026-11-20", tag="#C1", name="Al_pha"):
+    return {"kind": kind, "clan_tag": tag, "clan_name": name, "occurred_at": f"{day}T00:00:00+00:00"}
+
+
+def seen(season_id, tag, name=None):
+    return {"season_id": season_id, "clan_tag": tag, "clan_name": name}
+
+
+def rest(text):
+    """The end of a season's line, which a phone moves to the next line as a whole."""
+    return " " + text.replace(" ", "\xa0")
+
+
 def test_history_blocks():
-    events = [
-        {
-            "kind": "leave",
-            "clan_tag": "#C1",
-            "clan_name": "Al_pha",
-            "occurred_at": "2026-11-20T00:00:00+00:00",
-        },
-        {
-            "kind": "join",
-            "clan_tag": "#C1",
-            "clan_name": "Al_pha",
-            "occurred_at": "2026-11-03T00:00:00+00:00",
-        },
-    ]
+    events = [event("leave"), event("join", "2026-11-03")]
     seasons = [
-        {"season_id": "2026-11-02", "clan_tag": "#C1", "clan_name": "Al_pha"},
-        {"season_id": "2026-11-02", "clan_tag": "#C2", "clan_name": None},
-        {"season_id": "2026-10-05", "clan_tag": "#C2", "clan_name": None},
+        seen("2026-11-02", "#C1", "Al_pha"),
+        seen("2026-11-02", "#C5", "Beta"),
+        seen("2026-11-02", "#C2"),
+        seen("2026-10-05", "#C2"),
+        seen("2026-10-05", "#C4"),
     ]
-    blocks = history_blocks(("Now_Clan", "#C3", "coLeader"), events, seasons)
-    assert blocks[0][1] == f"🏰 **Now** [Now\\_Clan]({clan_link('#C3')}) (Co-Leader)"
-    assert blocks[1][1].startswith(f"▼ Left **[Al\\_pha]({clan_link('#C1')})** <t:")
-    assert blocks[1][2].startswith("▲ Joined ")
-    assert blocks[2][1:] == [
-        f"**Nov 2 – Nov 30, 2026** [Al\\_pha]({clan_link('#C1')}) · [#C2]({clan_link('#C2')})",
-        f"**Oct 5 – Nov 2, 2026** [#C2]({clan_link('#C2')})",
+    top, by_season, moves, note = history_blocks(("Now_Clan", "#C3", "coLeader"), events, seasons)
+    assert top[1] == f"🏰 **Now** [Now\\_Clan]({clan_link('#C3')}) (Co-Leader)"
+    # A clan that isn't tracked has no name here: it's only counted.
+    assert by_season[1:] == [
+        f"**Nov 2 – Nov 30, 2026** [Al\\_pha]({clan_link('#C1')}) · [Beta]({clan_link('#C5')})"
+        + rest("and 1 other clan"),
+        "**Oct 5 – Nov 2, 2026** 2 clans",
     ]
+    # The short date, and no second link to the same clan: each fits on one line of a phone.
+    assert moves[1:] == ["▼ Left **Al\\_pha** <t:1795132800:d>", "▲ Joined **Al\\_pha** <t:1793664000:d>"]
+    assert note == ["-# Joins and leaves are only seen in clans ClashHero tracks."]
     empty = history_blocks(None, [], [])
     assert empty[0][1:] == [
         "🏰 **Now** Not in a clan",
         "ClashHero hasn't seen this player in a tracked clan yet.",
     ]
+
+
+def test_history_names_the_clan_the_player_is_in_now():
+    """Its name comes from the API, also when the clan isn't tracked."""
+    seasons = [seen("2026-11-02", "#C2"), seen("2026-11-02", "#C3")]
+    _, by_season, _ = history_blocks(("Now_Clan", "#C3", None), [], seasons)
+    assert by_season[1:] == ["**Nov 2 – Nov 30, 2026** Now\\_Clan" + rest("and 1 other clan")]
+
+
+def test_history_of_a_player_who_hops_between_clans():
+    """Their joins and leaves used to fill the page, so the seasons were cut off."""
+    events = [event("leave" if i % 2 else "join") for i in range(121)]
+    seasons = [seen("2026-11-02", f"#C{i}", "Al_pha" if i == 1 else None) for i in range(1, 28)]
+    [page] = pack_blocks(history_blocks(None, events, seasons))
+    named = f"**Nov 2 – Nov 30, 2026** [Al\\_pha]({clan_link('#C1')})"
+    assert named + rest("and 26 other clans") + "\n" in page
+    assert page.count("Joined **") == page.count("Left **") == 10
+    assert "\n-# and 101 earlier ones\n" in page and "not shown" not in page
+    assert page.count("](") == 1  # the clan is linked once, not on every line
+    twenty_one = history_blocks(None, events[:21], [])[1]
+    assert twenty_one[-1] == "-# and 1 earlier one"
+    assert "earlier" not in "\n".join(history_blocks(None, events[:20], [])[1])
 
 
 def test_csv_cells_cannot_run_as_formulas():
