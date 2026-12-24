@@ -45,7 +45,7 @@ from clashhero.services import cards, country_flags
 from clashhero.services import icons as unit_icons
 from clashhero.services.army import common_army, hero_usage, kind_names, parse_army
 from clashhero.services.battlelog import Battle, army_link, estimate_legend_result, fetch_battles, log_reaches
-from clashhero.services.collector import LEGEND_RANK_TIME
+from clashhero.services.collector import LEGEND_RANK_TIMES
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import (
     NOT_SENT,
@@ -467,7 +467,7 @@ def _trophies_now(player, nights: Mapping[str, int]) -> int | None:
     now = _now()
     since = game_season(now).start  # which starts everyone at 5000: a count from before it is over
     if night := max((day for day in nights if day < legend_day_id(now)), default=None):
-        since = datetime.combine(date.fromisoformat(night) + timedelta(days=1), LEGEND_RANK_TIME)
+        since = datetime.combine(date.fromisoformat(night) + timedelta(days=1), LEGEND_RANK_TIMES[0])
     if player is None or player["updated_at"] < since.isoformat():
         return None
     return player["trophies"]

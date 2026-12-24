@@ -123,8 +123,10 @@ FINISH_SAME = 100  # as many first places the same, trophies and all: still the 
 FINISH_WAIT = timedelta(days=7)  # a ranking that never looked complete is then stored as it is
 LEGEND_LEAGUE_ID = 29000022  # the API's Legend League, whose seasons hold final rankings
 MAX_SEASON_PAGES = 200  # 1000 players a page; a season had about 12k
-# ClashHero's own daily Legend I ranking: read every known Legend I player just before the reset.
-LEGEND_RANK_TIME = dtime(4, 44, tzinfo=UTC)  # ~12k players took about 9 minutes
+# ClashHero's own daily Legend I ranking: read every known Legend I player just before the reset. The
+# times after the first are for a night on which it couldn't run then: a restart, or the API was down.
+LEGEND_RANK_TIMES = [dtime(4, minute, tzinfo=UTC) for minute in range(44, 51)]
+LEGEND_RANK_TAKES = timedelta(minutes=9)  # for ~12k players: it isn't begun with less time left
 LEGEND_RANK_CONCURRENCY = 10  # its own limit, so regular polling keeps going meanwhile
 LEGEND_RANK_STOP_BEFORE_RESET = timedelta(seconds=30)  # never read post-reset trophies
 # Share of each player cycle spent on due and quiet reads; followed and Legend I players are always
@@ -415,7 +417,7 @@ class Collector:
         self.rank_loop = tasks.loop(seconds=RANK_POLL_SECONDS)(self._poll_ranks)
         self.country_rank_loop = tasks.loop(seconds=COUNTRY_RANK_POLL_SECONDS)(self._poll_country_ranks)
         self.season_finish_loop = tasks.loop(seconds=SEASON_FINISH_POLL_SECONDS)(self._poll_season_finishes)
-        self.legend_rank_loop = tasks.loop(time=LEGEND_RANK_TIME)(self._rank_legend_one)
+        self.legend_rank_loop = tasks.loop(time=LEGEND_RANK_TIMES)(self._rank_legend_one)
         self._loops = (
             self.clan_loop,
             self.player_loop,
@@ -2380,8 +2382,10 @@ class Collector:
         it as that legend day's end-of-day ranking (the API's daily ranking stops at 200)."""
         now = _utcnow()
         day = legend_day_id(now)
+        if legend_day_bounds(now)[1] - now < LEGEND_RANK_TAKES or await ranks.has_full_ranking(self.db, day):
+            return
         if self.in_maintenance:  # the reads would fail: no ranking beats a wrong one
-            log.warning("Legend I ranking skipped: the Clash API is down")
+            log.warning("Legend I ranking has to wait: the Clash API is down")
             return
         self.ranking_running = True  # quiet player reads pause, leaving the API to the ranking
         try:
@@ -2410,7 +2414,7 @@ class Collector:
     async def build_legend_ranking(self, now: datetime) -> list[tuple[str, int, int]]:
         """(tag, rank, trophies) for every candidate still in Legend I, read before the reset."""
         # Stop before the reset: a time budget measured on the wall clock from now on.
-        stop_at = datetime.now(UTC) + (legend_day_bounds(now)[1] - LEGEND_RANK_STOP_BEFORE_RESET - now)
+        stop_at = _utcnow() + (legend_day_bounds(now)[1] - LEGEND_RANK_STOP_BEFORE_RESET - now)
         since = legend_day_id(now - timedelta(days=14))
         candidates = await ranks.legend_one_candidates(self.db, since)
         base = self.coc.http.base_url
@@ -2424,10 +2428,10 @@ class Collector:
 
         async def one(tag: str, until: datetime = first_stop) -> None:
             nonlocal aborted
-            if aborted or datetime.now(UTC) >= until:
+            if aborted or _utcnow() >= until:
                 return
             async with sem:
-                if aborted or datetime.now(UTC) >= until:
+                if aborted or _utcnow() >= until:
                     return
                 read.add(tag)
                 try:
@@ -2452,16 +2456,16 @@ class Collector:
         if aborted:
             log.warning("Legend I ranking skipped: the API is in maintenance")
             return []
-        # A player left out moves everyone below them up a place: past a few, store nothing.
-        if len(failed) > max(2, len(candidates) // 100):
+        # A player left out, without an answer or without time to ask, moves everyone below them up a
+        # place: past a few, store nothing.
+        left_out = len(failed) + len(candidates) - len(read)
+        if left_out > max(2, len(candidates) // 100):
             log.warning(
-                "Legend I ranking skipped: %d of %d players couldn't be read", len(failed), len(candidates)
+                "Legend I ranking skipped: %d of %d players couldn't be read before the reset",
+                left_out,
+                len(candidates),
             )
             return []
-        if missed := len(candidates) - len(read):
-            log.warning(
-                "Legend I ranking: %d of %d candidates not read before the reset", missed, len(candidates)
-            )
         return ranks.competition_ranks(found.items())
 
     # ------------------------------------------------------------------ capital raids
