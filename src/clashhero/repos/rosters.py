@@ -753,11 +753,14 @@ async def set_autoping(
 
 
 async def autoping_rosters(db: Database) -> list[Row]:
-    """Open rosters with an auto-ping configured for a time they actually have."""
+    """Open rosters with an auto-ping configured for a time they actually have, of clans the
+    server (still) has."""
     return await db.fetchall(
-        "SELECT * FROM rosters WHERE closed = 0 AND ("
-        "(autoping_start_hours IS NOT NULL AND start_time IS NOT NULL) OR "
-        "(autoping_end_hours IS NOT NULL AND end_time IS NOT NULL))"
+        "SELECT r.* FROM rosters r "
+        "JOIN guild_clans c ON c.guild_id = r.guild_id AND c.clan_tag = r.clan_tag "
+        "WHERE r.closed = 0 AND ("
+        "(r.autoping_start_hours IS NOT NULL AND r.start_time IS NOT NULL) OR "
+        "(r.autoping_end_hours IS NOT NULL AND r.end_time IS NOT NULL))"
     )
 
 

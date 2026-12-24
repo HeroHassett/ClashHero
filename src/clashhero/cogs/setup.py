@@ -222,11 +222,10 @@ class Setup(BaseCog):
         bases_on = (await cwl_bases.get_settings(self.db, interaction.guild_id, tag)).enabled
         await self.db.remove_guild_clan(interaction.guild_id, tag)  # turns those off too
         label = f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
-        text = f"Unlinked {label} and removed its logs and live messages."
+        stopped = "logs, live messages, reminders and war role"
         if bases_on:
-            text = (
-                f"Unlinked {label}, removed its logs and live messages, and turned off its CWL base layouts."
-            )
+            stopped = "logs, live messages, reminders, war role and CWL base layouts"
+        text = f"Unlinked {label}. Its {stopped} have stopped."
         await interaction.response.send_message(embed=ok_embed(text), ephemeral=True)
         if bases_on:
             # Imported here: that module pulls in the bases cog and its views.

@@ -947,6 +947,18 @@ async def test_autoping_checks_the_rosters_own_channel_too(db):
     assert "in <#80>" in it.followup.sent[-1][1]["embed"].description
 
 
+async def test_autoping_says_when_the_clan_is_gone(db):
+    """A roster outlives its clan on the server; its pings wait until the clan is added again."""
+    rid = await make(db, end_time=FUTURE)
+    bot = FakeBot(db, [FakeChannel(99)])
+    gone = "clan was taken off this server, so nothing is sent"
+    it = await set_autoping(bot, rid)
+    assert gone in it.followup.sent[-1][1]["embed"].description
+    await db.add_guild_clan(1, "#C")
+    it = await set_autoping(bot, rid)
+    assert gone not in it.followup.sent[-1][1]["embed"].description
+
+
 async def test_unregistered_ping_follows_signup_rules(db):
     await add_player(db, "#MAIN", th=16, link=1)
     await add_player(db, "#ALT", th=9, link=1)  # user 1's other account is below the minimum

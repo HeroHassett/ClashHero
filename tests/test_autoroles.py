@@ -122,6 +122,7 @@ def test_parse_band():
 
 
 async def test_storage(db):
+    await db.add_guild_clan(1, "#C")
     await repo.set_mapping(db, 1, "town_hall", "", "16", 5)
     await repo.set_mapping(db, 1, "town_hall", "", "16", 6)
     await repo.set_mapping(db, 1, "war", "#C", "war", 7)
@@ -686,3 +687,18 @@ async def test_one_member_discord_refuses_doesnt_stop_the_war_role_of_the_others
     await repo.set_mapping(db, 1, "war", "#C", "war", MEMBER)
     await cog.on_clash_war_state(await a_war(db, state, "#A10", "#A11", "#A12"))
     assert [role_ids(m) for m in server.members] == [list(before), after, after]
+
+
+# ------------------------------------------------------------------ a clan taken off the server
+
+
+async def test_the_war_role_stops_with_the_clan_and_comes_back_with_it(db):
+    server, cog = await three_members(db)
+    await repo.set_mapping(db, 1, "war", "#C", "war", MEMBER)
+    started = await a_war(db, "inWar", "#A11")
+    await db.remove_guild_clan(1, "#C")
+    await cog.on_clash_war_state(started)
+    assert role_ids(server.get_member(11)) == []
+    await db.add_guild_clan(1, "#C")
+    await cog.on_clash_war_state(started)
+    assert role_ids(server.get_member(11)) == [MEMBER]

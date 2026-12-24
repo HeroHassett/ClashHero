@@ -915,6 +915,8 @@ class Rosters(BaseCog):
             lines.append("⚠️ This roster has no start time yet; set one with `/roster edit start_time`.")
         if row["closed"]:
             lines.append("🔒 The roster is closed, so nothing is sent until it's opened again.")
+        elif row["clan_tag"] not in await self.db.get_guild_clans(row["guild_id"]):
+            lines.append("⚠️ The clan was taken off this server, so nothing is sent until it's added again.")
         elif repo.autoping_due(updated, now):
             lines.append(
                 f"🔔 That window is already open: the first ping goes out within {LOOP_MINUTES} minutes."
