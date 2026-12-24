@@ -21,7 +21,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, check_can_give, role_problems, section_embeds, send_embeds
 from clashhero.cogs._log_embeds import arrow
-from clashhero.constants import ROLE_RANK
+from clashhero.constants import MAX_TOWN_HALL, ROLE_RANK
 from clashhero.events import MemberJoined, MemberLeft, RoleChanged, WarStateChanged
 from clashhero.repos import autoroles as repo
 from clashhero.repos.autoroles import Account, Mapping
@@ -541,7 +541,7 @@ class Autoroles(BaseCog):
     async def town_hall(
         self,
         interaction: discord.Interaction,
-        level: app_commands.Range[int, 1, 20],
+        level: app_commands.Range[int, 1, MAX_TOWN_HALL],
         role: discord.Role | None = None,
     ) -> None:
         check_can_give(interaction, role)

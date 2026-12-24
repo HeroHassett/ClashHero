@@ -67,6 +67,11 @@ WAR_FREQUENCY_LABELS = {
 ROLE_NAMES = {"leader": "Leader", "coLeader": "Co-Leader", "admin": "Elder", "member": "Member"}
 ROLE_RANK = {"leader": 4, "coLeader": 3, "admin": 2, "member": 1}
 
+# The newest Town Hall in the game. Options that take one accept one more, so the next can be picked
+# from its first day. The rest of a game update: docs/self-hosting.md, "What to change after a game update".
+NEWEST_TOWN_HALL = 19
+MAX_TOWN_HALL = NEWEST_TOWN_HALL + 1
+
 DEFAULT_EMBED_COLOR = 0xE5AC52  # the gold of the logo and cards; red already means a loss or an error
 
 WEBSITE_URL = "https://herohassett.github.io/ClashHero/"  # docs/, as published

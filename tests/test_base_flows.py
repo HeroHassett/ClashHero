@@ -33,6 +33,7 @@ from clashhero.cogs import bases as bases_cog
 from clashhero.cogs import cwl_bases as cwl_cog
 from clashhero.cogs._base_views import settings_embed
 from clashhero.cogs.bases import MAX_IMAGE_BYTES, Bases, render_base_card
+from clashhero.constants import NEWEST_TOWN_HALL
 from clashhero.repos import bases as base_repo
 from clashhero.repos import cwl_bases
 from clashhero.services import privacy
@@ -284,10 +285,10 @@ async def test_add_base_through_form_stores_image_and_cc_troops(db, monkeypatch)
     assert kw["ephemeral"] is True
     flow = kw["view"]
     assert isinstance(flow, views.AddBaseFlow)
-    # Highest Town Hall first; 19 when the game data doesn't know a higher one.
-    assert [o.value for o in flow.th_select.options] == [str(th) for th in range(19, 0, -1)]
-    monkeypatch.setattr(views, "static_top_town_hall", lambda client: 20)
-    assert views.AddBaseFlow(panel).th_select.options[0].value == "20"
+    # Highest Town Hall first; the newest one we know when the game data doesn't know a higher one.
+    assert [o.value for o in flow.th_select.options] == [str(th) for th in range(NEWEST_TOWN_HALL, 0, -1)]
+    monkeypatch.setattr(views, "static_top_town_hall", lambda client: NEWEST_TOWN_HALL + 1)
+    assert views.AddBaseFlow(panel).th_select.options[0].value == str(NEWEST_TOWN_HALL + 1)
 
     pick = act(bot)
     flow.th_select._values = ["16"]

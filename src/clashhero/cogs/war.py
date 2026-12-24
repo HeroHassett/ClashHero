@@ -50,6 +50,7 @@ from clashhero.cogs._war_embeds import (
     with_notice,
 )
 from clashhero.cogs._war_views import WAR_ITEMS, accounts_view, remaining_view, war_page_view
+from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import war as war_repo
 from clashhero.services.collector import api_down
 from clashhero.utils.checks import has_permission, require
@@ -651,7 +652,7 @@ class War(BaseCog):
         clans: str | None = None,
         period: app_commands.Choice[str] | None = None,
         war_type: app_commands.Choice[str] | None = None,
-        town_hall: app_commands.Range[int, 1, 20] | None = None,
+        town_hall: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
         min_attacks: app_commands.Range[int, 1, 100] | None = None,
     ) -> None:
         tags = await resolve_clans(interaction, clans)
@@ -698,7 +699,7 @@ class War(BaseCog):
         clans: str | None = None,
         period: app_commands.Choice[str] | None = None,
         war_type: app_commands.Choice[str] | None = None,
-        town_hall: app_commands.Range[int, 1, 20] | None = None,
+        town_hall: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
     ) -> None:
         tags = await resolve_clans(interaction, clans)
         since, until, label = period_bounds(period.value if period else None)

@@ -23,6 +23,7 @@ from clashhero.cogs._base import check_can_post, send_error
 from clashhero.cogs._log_embeds import star_icon
 from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs._war_embeds import bold_count, cwl_season_label, plural
+from clashhero.constants import NEWEST_TOWN_HALL
 from clashhero.repos import bases as base_repo
 from clashhero.repos import cwl_bases as cwl_repo
 from clashhero.repos.cwl_bases import CwlBaseSettings
@@ -498,7 +499,6 @@ def change_embed(change: Any) -> discord.Embed:
 
 # ------------------------------------------------------------------ the base library panel
 
-FALLBACK_TOP_TH = 19  # the newest Town Hall in the game when this was written
 NAME_MAX = 60  # characters of a base name (as /bases add)
 CC_TROOPS_MAX = 200  # characters of a base's clan castle troops
 NOTES_MAX = 500  # characters of a base's notes (as /bases add)
@@ -520,7 +520,7 @@ PANEL_ICONS = {
 def top_town_hall(client: Any) -> int:
     """The highest Town Hall a base can be for: the newest one coc.py's game data knows, but
     never below the newest one in the game when this was written (the game data lags behind)."""
-    return max(static_top_town_hall(getattr(client, "coc", None)) or 0, FALLBACK_TOP_TH)
+    return max(static_top_town_hall(getattr(client, "coc", None)) or 0, NEWEST_TOWN_HALL)
 
 
 def _md(name: str | None) -> str:
