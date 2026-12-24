@@ -1692,6 +1692,7 @@ class EphemeralView(ExpiringView):
     def origin(self, interaction: discord.Interaction | None) -> None:
         self._origin = interaction
         if interaction is not None:
+            self._client = interaction.client
             self.message = UpdatedReply(interaction)
             self.message_expires = getattr(interaction, "expires_at", None)
             self._schedule_cutoff()
