@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, send_embeds
+from clashhero.cogs._base import BaseCog, closed_channels, send_embeds
 from clashhero.cogs._log_panel import SetUpLogs
 from clashhero.cogs.logs import embed_pages, log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
@@ -89,12 +89,18 @@ def _ordered(kinds: set[str], order: dict[str, str]) -> list[str]:
 
 
 def setup_list_embeds(
-    rows: Sequence, logs: Sequence, live: Sequence, channels: Sequence, server_logs: Sequence, color
+    rows: Sequence,
+    logs: Sequence,
+    live: Sequence,
+    channels: Sequence,
+    server_logs: Sequence,
+    color,
+    closed: Mapping[int, str] | None = None,
 ) -> list[discord.Embed]:
     """/setup list: an embed per clan with its badge beside its name (linked to it in game), its
     alias and category, the channels it's the default clan for, its logs and live messages; then
-    the server's own logs."""
-    embeds = []
+    the server's own logs. Each says what's wrong with the ``closed`` ones of its channels."""
+    closed, embeds = closed or {}, []
     for r in rows:
         tag = r["clan_tag"]
         e = discord.Embed(color=color)
@@ -117,6 +123,9 @@ def setup_list_embeds(
         clan_live = _ordered({lv["kind"] for lv in live if lv["scope"] == tag}, LIVE_KINDS)
         if clan_live:
             lines.append("📡 Live: " + ", ".join(LIVE_KINDS.get(k, k) for k in clan_live))
+        used = {lg["channel_id"] for lg in logs if lg["clan_tag"] == tag}
+        used |= {lv["channel_id"] for lv in live if lv["scope"] == tag}
+        lines += [line for c, line in closed.items() if c in used]
         e.description = "\n".join(lines)[:4000]
         embeds.append(e)
     if not rows:
@@ -131,6 +140,8 @@ def setup_list_embeds(
             f"{log_field_name(k, SERVER_LOG_TYPES)} → <#{kinds[k]['channel_id']}>"
             for k in _ordered(set(kinds), SERVER_LOG_TYPES)
         ]
+        used = {s["channel_id"] for s in server_logs}
+        lines += [line for c, line in closed.items() if c in used]
         embeds.append(discord.Embed(title="Server logs", description="\n".join(lines)[:4000], color=color))
     return embeds
 
@@ -288,7 +299,9 @@ class Setup(BaseCog):
         live = await self.db.fetchall("SELECT * FROM live_messages WHERE guild_id = ?", (gid,))
         channels = await self.db.fetchall("SELECT * FROM channel_clans WHERE guild_id = ?", (gid,))
         server_logs = await self.db.fetchall("SELECT * FROM server_logs WHERE guild_id = ?", (gid,))
-        embeds = setup_list_embeds(rows, logs, live, channels, server_logs, await guild_color(self.bot, gid))
+        closed = await closed_channels(self.bot, [r["channel_id"] for r in (*logs, *live, *server_logs)])
+        color = await guild_color(self.bot, gid)
+        embeds = setup_list_embeds(rows, logs, live, channels, server_logs, color, closed)
         pages = embed_pages(embeds)
         await interaction.response.send_message(embeds=pages[0], ephemeral=True)
         for page in pages[1:]:

@@ -21,6 +21,7 @@ from clashhero.cogs._base import (
     check_can_give,
     check_can_post,
     check_user_can_post,
+    closed_channels,
     error_message,
     keep_running,
     send_embeds,
@@ -608,11 +609,14 @@ class Rosters(BaseCog):
             self.db, interaction.guild_id, tag, category.value if category else None
         )
         width = chip_width(roster_count(r) for r in rows)
+        pinged = [r["autoping_channel_id"] or r["channel_id"] for r in rows if repo.describe_autoping(r)]
+        closed = await closed_channels(self.bot, filter(None, pinged), embeds=False, what="No auto-ping")
         embeds = list_embeds(
             "Rosters",
             [roster_list_line(r, width) for r in rows],
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No rosters yet. Use `/roster create`.",
+            notes=closed.values(),
         )
         if rows:
             for e in embeds:

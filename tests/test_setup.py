@@ -26,11 +26,11 @@ def test_setup_list_embeds_one_per_clan_with_badge():
         {"clan_tag": "#B", "name": None, "badge_url": None, "alias": None, "category": None},
     ]
     logs = [
-        {"clan_tag": "#A", "log_type": "war_attacks"},
-        {"clan_tag": "#A", "log_type": "donations"},
-        {"clan_tag": "#A", "log_type": "donations"},  # two channels: listed once
+        {"clan_tag": "#A", "log_type": "war_attacks", "channel_id": 1},
+        {"clan_tag": "#A", "log_type": "donations", "channel_id": 1},
+        {"clan_tag": "#A", "log_type": "donations", "channel_id": 2},  # two channels: listed once
     ]
-    live = [{"scope": "#A", "kind": "war_embed"}]
+    live = [{"scope": "#A", "kind": "war_embed", "channel_id": 3}]
     channels = [{"clan_tag": "#A", "channel_id": 5}]
     server = [{"log_type": "roster_change", "channel_id": 7}, {"log_type": "flag_alert", "channel_id": 8}]
     embeds = setup_list_embeds(rows, logs, live, channels, server, discord.Color.blue())

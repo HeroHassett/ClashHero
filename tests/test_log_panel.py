@@ -12,7 +12,7 @@ import pytest
 from test_base_flows import MANAGER, PostChannel, ServerGuild, act, button, buttons, managers
 from test_roster_flows import FakeBot, FakeFollowup
 
-from clashhero.cogs import _log_panel as panel_mod
+from clashhero.cogs import _base
 from clashhero.cogs import setup as setup_cog
 from clashhero.cogs._log_panel import BUTTON_ICONS, CLAN_GROUPS, LOGS, SERVER_LOGS, USUAL_LOGS
 from clashhero.cogs.logs import Logs, log_field_name
@@ -72,7 +72,7 @@ class Followup(FakeFollowup):
 
 def text_channel(cid, perms=None, kind=discord.ChannelType.text):
     channel = PostChannel(cid, perms)
-    channel.type = kind
+    channel.type, channel.guild = kind, ServerGuild()
     return channel
 
 
@@ -217,12 +217,29 @@ async def test_a_log_whose_channel_was_deleted_is_marked(db):
     embed = it.response.last("send")["embed"]
     logs = where(embed)
     assert logs["War start / end"] == "⚠️ <#13>" and logs["Member join / leave"] == "<#12>"
-    assert "whose channel is gone" in embed.description
+    lines = embed.description.splitlines()
+    at = lines.index("⚠️ Nothing arrives in <#13>: deleted, or hidden from me.")
+    assert "pick another channel and press **Switch on**" in lines[at + 1]
     # Moved to a channel that's there, the warning goes; Discord is asked about a channel only once.
     await tick(panel, "war_state")
     embed = page(await press(panel, "Switch on"))
-    assert where(embed)["War start / end"] == "<#10>" and "is gone" not in embed.description
+    assert where(embed)["War start / end"] == "<#10>" and "⚠️" not in embed.description
     assert bot.asked == [GONE]
+
+
+async def test_a_log_whose_channel_was_closed_to_the_bot_is_marked_until_its_open_again(db):
+    await link(db, ALPHA)
+    await db.set_clan_log(1, ALPHA, "war_state", WAR_LOG)
+    bot = server_bot(db)
+    channel = bot.get_channel(WAR_LOG)
+    channel.perms = discord.Permissions(view_channel=True, embed_links=True)
+    panel, it = await open_panel(bot)
+    embed = it.response.last("send")["embed"]
+    assert where(embed)["War start / end"] == "⚠️ <#11>"
+    assert "⚠️ Nothing arrives in <#11>: I need Send Messages." in embed.description.splitlines()
+    channel.perms = discord.Permissions.all()
+    embed = page(await tick(panel, "war_state"))
+    assert where(embed)["War start / end"] == "<#11>" and "⚠️" not in embed.description
 
 
 async def test_a_thread_the_bot_was_taken_out_of_is_marked_too(db):
@@ -230,7 +247,8 @@ async def test_a_thread_the_bot_was_taken_out_of_is_marked_too(db):
     await db.set_clan_log(1, ALPHA, "war_state", 14)  # it's there, but closed to the bot: no post arrives
     _, it = await open_panel(Bot(db, text_channel(HERE), closed=(14,)))
     embed = it.response.last("send")["embed"]
-    assert where(embed)["War start / end"] == "⚠️ <#14>" and "whose channel is gone" in embed.description
+    assert where(embed)["War start / end"] == "⚠️ <#14>"
+    assert "⚠️ Nothing arrives in <#14>: deleted, or hidden from me." in embed.description.splitlines()
 
 
 async def test_an_archived_thread_isnt_marked_as_deleted(db):
@@ -238,11 +256,11 @@ async def test_an_archived_thread_isnt_marked_as_deleted(db):
     await db.set_clan_log(1, ALPHA, "war_state", 14)  # /logs clan used in a thread
     _, it = await open_panel(Bot(db, text_channel(HERE), archived=(14,)))
     embed = it.response.last("send")["embed"]
-    assert where(embed)["War start / end"] == "<#14>" and "is gone" not in embed.description
+    assert where(embed)["War start / end"] == "<#14>" and "⚠️" not in embed.description
 
 
 async def test_the_page_opens_when_discord_is_slow_about_a_channel(db, monkeypatch):
-    monkeypatch.setattr(panel_mod, "ASK_TIMEOUT", 0.01)
+    monkeypatch.setattr(_base, "ASK_TIMEOUT", 0.01)
     await link(db, ALPHA)
     await db.set_clan_log(1, ALPHA, "war_state", 14)
     bot = server_bot(db)
@@ -755,10 +773,11 @@ async def test_the_fullest_page_is_within_discords_limits(db, monkeypatch):
     await link(db, *tags)
     channels = [text_channel(big + i) for i in range(2)]
     for i, tag in enumerate(tags[1:]):
-        await db.set_clan_logs(1, [tag], CLAN_LOG_TYPES, big + i % 3)  # one of the three is gone
+        await db.set_clan_logs(1, [tag], CLAN_LOG_TYPES, big + (i % 3 if i < 80 else i))  # most are gone
     panel, it = await open_panel(Bot(db, *channels), channel=channels[0])
     embed = it.response.last("send")["embed"]
-    assert where(embed)["War start / end"] == "⚠️ 3 channels `98/99`"
+    assert where(embed)["War start / end"] == "⚠️ 21 channels `98/99`"
+    assert "⚠️ The same goes for **14** more channels." in embed.description.splitlines()
     assert len(embed.description) <= 4096
     rows = panel.to_components()
     assert len(rows) == 4 and all(len(row["components"]) <= 5 for row in rows)

@@ -31,6 +31,7 @@ from clashhero.cogs._base import (
     ExpiringView,
     add_maintenance_notice,
     check_user_can_post,
+    closed_channels,
     keep_running,
     send_embeds,
     send_error,
@@ -2126,11 +2127,13 @@ class Legends(BaseCog):
         gid = interaction.guild_id if await has_permission(interaction) else None
         subs = await repo.list_subscriptions(self.db, user_id=interaction.user.id, guild_id=gid)
         lines = [alert_line(s, "DM" if s["channel_id"] == 0 else f"<#{s['channel_id']}>") for s in subs]
+        closed = await closed_channels(self.bot, [s["channel_id"] for s in subs if s["channel_id"]])
         embeds = list_embeds(
             f"Legend alerts ({len(subs)})" if subs else "Legend alerts",
             lines,
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No alerts set up. Use `/track add`.",
+            notes=closed.values(),
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
