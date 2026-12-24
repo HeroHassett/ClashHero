@@ -174,7 +174,7 @@ def test_upgrades_page():
     assert "`Minion 12/13`\n" in text  # not rushed: no R
     assert "`Giant Gauntlet 5/27`\n" in text  # equipment: no R
     assert "`Brand New Troop  2/~5`\n⏱️ 2 upgrades · 6 levels · 80% done" in text  # 25/31 levels
-    assert blocks[-2] == ["▰▰▰▰▰▰▰▰▱▱▱▱ **72.3%** of TH17 max levels"]  # overall % at the bottom
+    assert blocks[-2] == ["▰▰▰▰▰▰▰▰▱▱▱▱ **72.3%** of max levels"]  # overall % at the bottom
     assert "`R` rushed: below the TH16 max" in blocks[-1][0]
     maxed = upgrades_blocks([UnitLevel("Barbarian", "troops", 13, 13, 12)], 17)
     assert "Everything is maxed for TH17" in maxed[0][1]
@@ -321,7 +321,7 @@ def points(row):
 
 @pytest.mark.parametrize(("level", "max_level"), [(9, 9), (15, 15), (115, 115)])
 def test_no_row_of_icons_is_wider_than_a_phone(monkeypatch, level, max_level):
-    """An embed has 259 points for text on a phone 375 wide: on a wider row Discord wraps the last
+    """An embed has 244 points for text on a phone 360 wide: on a wider row Discord wraps the last
     level to the next line, away from its icon."""
     units = newest_account(level, max_level)
     upload_icons(monkeypatch, units)
@@ -330,7 +330,7 @@ def test_no_row_of_icons_is_wider_than_a_phone(monkeypatch, level, max_level):
         rows = [line for block in blocks for line in block if line.startswith("<")]
         assert rows
         for row in rows:
-            assert points(row) <= 259, row
+            assert points(row) <= 244, row
 
 
 def test_short_levels_still_take_four_icons_a_row(monkeypatch):

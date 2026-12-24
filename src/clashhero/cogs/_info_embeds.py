@@ -179,9 +179,9 @@ FIELD_LIMIT = 1024  # embed field value
 # maintenance notice.
 MESSAGE_BUDGET = 5600
 GRID_COLUMNS = 52  # monospace columns a row of chips may take (fits a desktop embed)
-# Widths in Discord's app, in points: an embed's text on a small phone (375 wide), an icon, the
+# Widths in Discord's app, in points: an embed's text on a small phone (360 wide), an icon, the
 # edges of a code box, one of its letters, and a space.
-PHONE_POINTS = 259
+PHONE_POINTS = 244
 ICON_POINTS, BOX_POINTS, LETTER_POINTS, SPACE_POINTS = 18, 7.3, 7.2, 3.6
 MORE_NOT_SHOWN = "-# … more not shown (too long for one Discord message)"
 _ICON_NAME = re.compile(r"<a?:(\w+):\d+>")
@@ -540,7 +540,7 @@ def upgrades_blocks(
     blocks.append(
         [
             f"{progress_bar(prog.done, prog.total)} **{percent(prog.done, prog.total, empty=100)}**"
-            f" of TH{town_hall} max levels"
+            " of max levels"
         ]
     )
     notes = []

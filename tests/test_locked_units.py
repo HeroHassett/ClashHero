@@ -109,7 +109,7 @@ def test_a_page_with_locked_units_doesnt_say_every_unit():
     assert upgrades_blocks(maxed, 17)[0][1] == "Everything is maxed for TH17. 🎉"
 
 
-@pytest.mark.parametrize(("count", "shown", "rest"), [(12, 12, ""), (13, 10, " +3"), (28, 10, " +18")])
+@pytest.mark.parametrize(("count", "shown", "rest"), [(11, 11, ""), (12, 9, " +3"), (28, 9, " +19")])
 def test_the_icons_stay_on_one_line_of_a_phone(monkeypatch, count, shown, rest):
     missing = [UnitLevel(f"Unit {i}", "troops", 0, None, None) for i in range(count)]
     icons = {slug(u.name): f"<:{slug(u.name)}:{i}>" for i, u in enumerate(missing)}
@@ -117,8 +117,8 @@ def test_the_icons_stay_on_one_line_of_a_phone(monkeypatch, count, shown, rest):
     title, row = rushed_blocks(UNITS, 17, missing)[-1]
     assert title.endswith(f"· {count} units")
     assert row == " ".join(list(icons.values())[:shown]) + rest
-    # 18 points an icon, 3.6 a space, about 9 a letter: a phone 375 wide has 259 for text.
-    assert 18 * shown + 3.6 * (shown - 1) + 9 * len(rest) <= 259
+    # 18 points an icon, 3.6 a space, about 9 a letter: a phone 360 wide has 244 for text.
+    assert 18 * shown + 3.6 * (shown - 1) + 9 * len(rest) <= 244
 
 
 async def test_rushed_counts_what_the_town_hall_before_allowed(client, db):
