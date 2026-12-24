@@ -36,6 +36,7 @@ from clashhero import events as ev
 from clashhero.repos import cwl_bases, cwl_stars, ranks
 from clashhero.repos.war import record_season_league, score_after, season_league, war_ranks, war_result
 from clashhero.services.battlelog import (
+    BATTLE_LAG,
     PENDING_TIMEOUT,
     Battle,
     Cursor,
@@ -94,8 +95,9 @@ RANK_POLL_SECONDS = 30 * 60  # global top-200 ranking (current and end-of-day ra
 COUNTRY_RANK_POLL_SECONDS = 3 * 60 * 60  # every country's top 200 (flags and local ranks)
 # From this long after a season began, the game's donation counters hold no more of the last one's.
 DONATIONS_RESTARTED = timedelta(hours=12)
-# What a player gained by their first read after changing clans still counts for the clan they were in
-# at the read before, if that was at most this long ago.
+# Who is in another clan than at a read at most this long ago has just moved: joining shows that they're
+# online, and what they gained in between still counts for the clan they left. Who is in the same clan
+# was in it all that time.
 CLAN_CHANGE_WINDOW = timedelta(minutes=10)
 # Auto defenses can reach the API's trophy count a while after the 05:00 UTC reset.
 LATE_AUTOFILL_WINDOW = timedelta(hours=2)
@@ -233,6 +235,12 @@ def gain_is_this_season(seen: datetime | None, now: datetime) -> bool:
     return seen is not None and seen >= game_season(now).start - timedelta(hours=1)
 
 
+def minutes_ago(read: datetime | None, now: datetime) -> bool:
+    """Whether a read (None: not known) was at most CLAN_CHANGE_WINDOW ago. After a longer gap, such as
+    the bot being off, a clan change since may be days old, and there may have been several."""
+    return read is not None and now - read <= CLAN_CHANGE_WINDOW
+
+
 def finish_problem(
     players: Sequence[tuple[int, str, int]], last: Sequence[tuple[int, str, int]], age: timedelta
 ) -> str | None:
@@ -305,9 +313,10 @@ class Collector:
         self._reread_rounds: set[int] = set()  # rounds closed blind, read again by war tag this run
         self._battle_cursors: dict[str, Cursor] = {}
         self._battlelog_fetched: dict[str, datetime] = {}
-        # Below Dragon League 28: trophy rises whose battle isn't in the log yet, as (the player's last
-        # read before the rise, the read that showed it).
+        # Below Dragon League 28: trophy rises that an attack may still explain, as (the player's last read
+        # before them, the read that showed the last one), and until when each player's attacks have counted.
         self._rises: dict[str, tuple[datetime, datetime]] = {}
+        self._attack_counted: dict[str, datetime] = {}
         self._player_seen: dict[str, datetime] = {}  # when each player's snapshot was taken
         self._player_sources: dict[str, PlayerSource] = {}
         self._saved: dict[str, bytes] = {}  # digest of each snapshot as last written
@@ -703,7 +712,8 @@ class Collector:
                 "VALUES (?, ?, 'join', ?, ?)",
                 (new.tag, m.tag, _iso(now), _iso(last_read)),
             )
-            await self._record_activity(m.tag, new.tag, now)
+            if minutes_ago(last_read, now):
+                await self._record_activity(m.tag, new.tag, now)
             events.append(ev.MemberJoined(new.tag, new.name, m, count))
             if same_season and (m.donations or m.received):
                 # Their counters restarted as they joined: all of this was since the clan's last read.
@@ -883,12 +893,15 @@ class Collector:
             None  # (ranked battles in log, keys new since last read)
         )
         first_look = False  # no earlier read of this player's battle log: everything is backfill
-        attacked: bool | None = None  # since the last read, by the battle log (None: it wasn't read)
+        attacked: bool | None = None  # since the last read, by the battle log (None: it can't tell)
         if self._wants_battlelog(tag, old, new, now):
             battles = await self._fetch_battlelog(tag)
             if battles is not None:
                 self._battlelog_fetched[tag] = now
+                self._rises.pop(tag, None)  # here the log is followed: attacks count without it
                 prev = self._battle_cursors.get(tag)
+                if old is not None and not is_tracked_ranked(old.league):
+                    prev = None  # from an earlier stay up here: what they did below since is no news
                 first_look = prev is None or prev.timestamp is None
                 fresh, cursor = take_new(battles, prev)
                 self._battle_cursors[tag] = cursor
@@ -898,12 +911,15 @@ class Collector:
                     attacked = any(b.attack for b in battles_since(battles, seen))
                 else:
                     attacked = any(b.attack for b in fresh)
-        elif old is not None and seen is not None and not is_tracked_ranked(new.league):
+        elif is_tracked_ranked(new.league):
+            attacked = False  # if they did, the log's next read, minutes from now, tells
+        elif old is not None and seen is not None:
             attacked = await self._attack_behind_rise(old, new, now, seen)
         async with self.db.batch():
             await self._store_player(new, now)
             if logged is not None:
-                await self._sync_battles(old, new, *logged, now, crossing, first_look=first_look)
+                late = await self._sync_battles(old, new, *logged, now, crossing, first_look=first_look)
+                attacked = attacked or late
             if old is not None:
                 await self._apply_player_diff(
                     old,
@@ -938,21 +954,31 @@ class Collector:
 
     async def _attack_behind_rise(
         self, old: PlayerSnap, new: PlayerSnap, now: datetime, seen: datetime
-    ) -> bool:
+    ) -> bool | None:
         """Below Dragon League 28, where battles aren't followed: whether the player's trophies rose
-        since the last read (``seen``) because they attacked. Defenses gain trophies there too, so the
-        battle log is read for it, if nothing else shows them online. While it doesn't have the battle
-        yet, it's read again with the next reads of the player."""
+        since the last read (``seen``) because they attacked (None: nothing to look up). Defenses gain
+        trophies there too, so the battle log is read for it, if nothing else shows them online. It's
+        read again with the next reads of the player while an attack may still be missing from it."""
         rise = self._rises.pop(new.tag, None)
+        if has_activity(old, new):
+            self._attack_counted[new.tag] = now  # one sign of life is enough for all until now
+            return None
+        # Each week starts at 0 and only goes up: a lower count was won in a new week.
+        if new.trophies not in (0, old.trophies):
+            rise = (rise[0] if rise else seen, now)
         if rise is None:
-            # Each week starts at 0 and only goes up: a lower count was won in a new week.
-            if new.trophies in (0, old.trophies) or has_activity(old, new):
-                return False
-            rise = (seen, now)
+            return None
         battles = battles_since(await self._fetch_battlelog(new.tag) or (), rise[0])
-        if not any(b.ranked for b in battles) and now - rise[1] < PENDING_TIMEOUT:
+        # When a defense follows an attack within minutes, the look back finds that attack again.
+        counted = self._attack_counted.get(new.tag)
+        attacks = [
+            b.occurred_at for b in battles if b.attack and (counted is None or b.occurred_at > counted)
+        ]
+        if attacks:
+            self._attack_counted[new.tag] = max(attacks)
+        elif now - rise[1] < BATTLE_LAG:
             self._rises[new.tag] = rise
-        return any(b.attack for b in battles)
+        return bool(attacks)
 
     async def _fetch_battlelog(self, tag: str) -> list[Battle] | None:
         if getattr(self.coc, "http", None) is None:
@@ -1098,8 +1124,9 @@ class Collector:
             await self._bump_season(new.tag, gained_in, now, attack_wins=wins)
 
         played = has_activity(old, new, attacked=attacked, across_reset=crossing.day)
-        if not played and (new.donations > old.donations or clan not in (None, old.clan_tag)):
-            # They donated or joined a clan. A tracked clan's own read notes that: once is enough.
+        joined = clan not in (None, old.clan_tag) and minutes_ago(seen, now)
+        if not played and (joined or new.donations > old.donations):
+            # A tracked clan's own read notes joins and donations too: once is enough.
             played = not (clan and await self.db.guilds_for_clan(clan))
         if played:
             await self._record_activity(new.tag, clan, now)
@@ -1156,7 +1183,7 @@ class Collector:
         crossing: Crossing = NO_CROSSING,
         *,
         first_look: bool = False,
-    ) -> None:
+    ) -> bool:
         """Make legend_events match the player's battle log for the current season.
 
         Records every ranked battle in the log that isn't stored yet (backfilling the last ~2 days
@@ -1168,9 +1195,10 @@ class Collector:
         settled once the battles are stored: after a gap in polling, one read can bring the end of
         the day before the reset together with the start of the new one.
 
-        Defenses can reach the log late, after newer battles (so they aren't "fresh"). Such a late
-        battle explains the trophy change carried for it, or replaces the guess recorded from that
-        change; either way it's counted once. On ``first_look`` everything is backfill instead.
+        Battles can reach the log late, after newer ones (so they aren't "fresh"). Such a late battle
+        explains the trophy change carried for it, or replaces the guess recorded from that change;
+        either way it's counted once. On ``first_look`` everything is backfill instead. Returns whether
+        a late one is an attack.
         """
         cursor = self._battle_cursors[new.tag]
         season_start = game_season(now).start
@@ -1263,6 +1291,7 @@ class Collector:
                     await self._record_inferred(replace(new, trophies=new.trophies - residual), new, now)
         else:
             cursor.pending_delta, cursor.pending_since = 0, None
+        return any(b.attack for b in missing if b.key in late_keys)
 
     async def _store_battles(
         self,

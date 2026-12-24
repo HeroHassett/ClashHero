@@ -146,6 +146,7 @@ def test_a_trophy_gain_alone_only_tells_of_an_attack_in_legend_one():
 def test_the_battle_log_decides_when_it_was_read():
     old = player(league="Legend League I", trophies=4949)
     assert not has_activity(old, replace(old, trophies=5000), attacked=False)
+    assert not has_activity(old, replace(old, attack_wins=11), attacked=False)  # it will show that too
     lower = player(league="Legend League III", trophies=300)
     assert has_activity(lower, lower, attacked=True)
 
