@@ -110,7 +110,9 @@ async def test_every_view_of_the_members_is_the_same_kind_of_table(db, clan, vie
         f"VALUES ('{CLAN}', ?, 'join', ?)",
         [(tag, at.isoformat()) for tag, at in joined],
     )
-    assert table_lines(await page(db, "members", NS(value=view))) == lines
+    embed = await page(db, "members", NS(value=view))
+    assert table_lines(embed) == lines
+    assert ("only known for joins observed by the bot" in embed.description) == (view == "join-date")
 
 
 async def test_last_seen_is_the_same_kind_of_table(db, clan):

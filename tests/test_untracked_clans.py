@@ -123,6 +123,8 @@ async def test_saved_members_are_shown_as_such_when_the_game_cant_be_asked(db, s
         page = await run(db, Game(down), command)
         assert page.description.startswith(f"{saved_from(SAVED)}\n"), command
         assert "Carol" in page.description or "**1**" in page.description
+    heroes = await run(db, Game(down), "clan_members", NS(value="heroes"))
+    assert "300  Carol" in heroes.description  # the bot knew more of her than the game tells
 
 
 async def test_saved_members_are_as_old_as_the_oldest_of_them(db, stored):

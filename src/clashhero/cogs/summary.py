@@ -754,7 +754,7 @@ class Summary(BaseCog):
         if any(rows for title, rows in sections if title != "Donations") or cg or season == "previous":
             since = {t: await counted_since(self.db, t, w.start) for t in tags}
             lines += since_lines(w, since, names)
-            if lines and season != "previous":
+            if e.fields and any(at and w.start < at < w.end for at in since.values()):
                 lines.append("-# Donations cover the whole season.")
         e.description = "\n".join(lines) or None
         e.set_footer(text=season_footer(w))
