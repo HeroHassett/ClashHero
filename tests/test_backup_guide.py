@@ -13,7 +13,8 @@ import pytest
 import clashhero
 from clashhero.db import Database
 
-GUIDE = Path(__file__).resolve().parents[1] / "docs" / "self-hosting.md"
+ROOT = Path(__file__).resolve().parents[1]
+GUIDE = ROOT / "docs" / "self-hosting.md"
 OLD, NEW = "#2PP", "#8QQ"  # an account linked before the backup, one linked after it
 
 # A bot that links an account and is killed right after, so that its newest changes stay in the
@@ -91,3 +92,13 @@ async def test_restoring_without_a_backup_in_place_changes_nothing(commands, bot
     killed_bot(bot_folder, NEW)
     assert run(commands[1], bot_folder).returncode != 0
     assert await linked(bot_folder / "data/clashhero.db") == {NEW}
+
+
+def test_git_leaves_out_the_backup_in_the_project_folder(tmp_path):
+    """It holds members' Discord IDs: in a public fork, `git add .` would publish them."""
+    [name] = re.findall(r"^docker compose cp clashhero:/app/data/(\S+) \.$", GUIDE.read_text(), re.MULTILINE)
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    shutil.copy(ROOT / ".gitignore", tmp_path)
+    (tmp_path / name).touch()
+    found = subprocess.run(["git", "status", "--short"], cwd=tmp_path, capture_output=True, text=True)
+    assert found.stdout == "?? .gitignore\n"
