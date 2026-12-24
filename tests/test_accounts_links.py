@@ -4,6 +4,7 @@ found from what someone types."""
 from types import SimpleNamespace as NS
 
 import coc
+import discord
 import pytest
 
 from clashhero.cogs import accounts as accounts_mod
@@ -112,6 +113,9 @@ class Guild:
     def get_member(self, uid):
         return NS(id=uid) if uid in self.members else None
 
+    async def fetch_member(self, uid):
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
+
 
 def make(db, user_id=1, players=None, *, token_ok=True, guild=None):
     players = players or {}
@@ -205,6 +209,28 @@ async def test_links_manager_cant_take_accounts_from_other_servers(db, monkeypat
         await cog.link_delete.callback(cog, interaction, "#2PP")
     assert interaction.response.deferred == {"ephemeral": True}
     assert (await db.get_link("#2PP"))["discord_user_id"] == 99
+
+
+def person(uid):
+    return NS(id=uid, mention=f"<@{uid}>")
+
+
+async def test_links_manager_links_an_account_for_a_member(db, monkeypatch):
+    as_links_manager(monkeypatch)
+    cog, interaction, sent = make(db, 1, {"#2PP": api_player()}, guild=Guild(members=[1, 20]))
+    await cog.link_create.callback(cog, interaction, "#2PP", user=person(20))
+    assert (await db.get_link("#2PP"))["discord_user_id"] == 20
+    assert "to <@20>." in sent[0]["embed"].description
+
+
+async def test_links_manager_cant_link_accounts_for_someone_outside_the_server(db, monkeypatch):
+    """Links count in every server, so a stranger's list isn't theirs to fill."""
+    as_links_manager(monkeypatch)
+    cog, interaction, _ = make(db, 1, {"#2PP": api_player()}, guild=Guild(members=[1]))
+    with pytest.raises(ResolveError) as e:
+        await cog.link_create.callback(cog, interaction, "#2PP", user=person(20))
+    assert str(e.value) == "<@20> isn't in this server. They can use `/link create` themselves."
+    assert await db.get_link("#2PP") is None
 
 
 async def test_verified_links_move_only_through_verify(db, monkeypatch):
