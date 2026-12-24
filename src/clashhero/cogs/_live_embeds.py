@@ -310,7 +310,7 @@ def since_lines(season: Window, since: Mapping[str, datetime | None], names: Map
             who = "this clan" if len(tags) == 1 else "these clans"
         if day is None:
             on = f" on {when}," if len(tags) == 1 else ""
-            lines.append(f"-# ClashHero started tracking {who}{on} after this season.")
+            lines.append(f"-# ClashHero started tracking {who}{on} after that season.")
         elif every:
             lines.append(f"-# Counted since {when}, when ClashHero started tracking {who}.")
         else:

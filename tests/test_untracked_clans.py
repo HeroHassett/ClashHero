@@ -90,10 +90,10 @@ class Game:
         return [weekend][:limit]
 
 
-async def run(db, game: Game, command: str, *options):
+async def run(db, game: Game, command: str, *options, collector=None):
     """The embed a command answers with for the clan."""
     inter, bot = interaction(db, 1)
-    bot.coc = game
+    bot.coc, bot.collector = game, collector
     cog = Capital(bot) if command == "raids" else Info(bot)
     await getattr(cog, command).callback(cog, inter, CLAN, *options)
     [reply] = inter.followup.sent
@@ -137,6 +137,19 @@ async def test_a_saved_raid_weekend_is_shown_as_such_when_the_game_cant_be_asked
     assert page.description.startswith(saved_from("2026-11-30T07:00:00+00:00"))
     assert "**1,111** Capital Gold looted" in page.description
     assert not page.fields  # Carol may not have been a member
+
+
+@pytest.mark.parametrize(
+    ("command", "at"),
+    [("clan_members", SAVED), ("clan_compo", SAVED), ("raids", "2026-11-30T07:00:00+00:00")],
+)
+async def test_during_maintenance_the_saved_line_only_says_from_when_it_is(db, stored, command, at):
+    """The maintenance line above it already says that the game can't be asked."""
+    maintenance = NS(in_maintenance=True, maintenance_since=None)
+    page = await run(db, Game(TimeoutError()), command, collector=maintenance)
+    lines = [page.author.name, *page.description.split("\n")]
+    saved = lines.index(f"-# Saved data from {ts(at)}.")
+    assert "Clash of Clans API maintenance" in lines[saved - 1]
 
 
 async def test_a_weekend_that_was_saved_before_its_end_isnt_from_the_future(db, stored):

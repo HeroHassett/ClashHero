@@ -275,15 +275,15 @@ async def test_who_raided_for_another_clan_isnt_listed(db, clan, weeks_back, sta
     assert not any("Dan" in field.value for field in (await raids_page(db, weeks_back)).fields)
 
 
-async def test_a_weekend_from_before_the_clan_was_added_says_that_the_list_may_be_incomplete(db, clan):
-    """The bot can't know who left between its end and then."""
+async def test_a_weekend_from_before_the_clan_was_added_says_whose_list_it_is(db, clan):
+    """The bot can't know who joined or left between its end and then."""
     from clashhero.utils.fmt import ts
 
     await db.execute("UPDATE guild_clans SET added_at = '2026-11-03 12:00:00'")
     [field] = (await raids_page(db, weeks_back=1)).fields
     assert field.value.split("\n") == [
         "Alice, Bob, Dan",
-        f"-# ClashHero has tracked this clan since {ts(nov(3), 'D')}, so this list may be incomplete.",
+        f"-# Members as of {ts(nov(3), 'D')}, when ClashHero started tracking this clan.",
     ]
     assert "-#" not in (await raids_page(db)).fields[0].value
 
@@ -324,7 +324,7 @@ def since_line(day, clans="this clan"):
 def after_line(day, clans="this clan"):
     from clashhero.utils.fmt import ts
 
-    return f"-# ClashHero started tracking {clans} on {ts(day, 'D')}, after this season."
+    return f"-# ClashHero started tracking {clans} on {ts(day, 'D')}, after that season."
 
 
 LAST = SimpleNamespace(value="last")  # /capital contributions season:Last season
@@ -339,7 +339,8 @@ async def test_contributions_say_since_when_a_new_clan_is_counted(counted_since)
 
 async def test_a_season_from_before_the_clan_was_added_has_no_total_of_zero(counted_since):
     head, ended, _ = await counted_since(dec(22), LAST, word="")
-    assert head == "ClashHero has no contributions recorded for this season." and "Season ended " in ended
+    assert head == "ClashHero has no contributions recorded in the season Nov 2 – Nov 30, 2026."
+    assert "Season ended " in ended
     # This season goes on.
     assert (await counted_since(dec(22), word=""))[-1] == "No contributions recorded yet."
 
@@ -417,7 +418,7 @@ async def test_the_capital_board_says_since_when_new_clans_are_counted(db, days,
         (
             {"#C": dec(10), "#2": dec(12)},
             [counted("Main", dec(10)), counted("Se\\_cond", dec(12)), WHOLE],
-            ["-# ClashHero started tracking these clans after this season."],
+            ["-# ClashHero started tracking these clans after that season."],
         ),
         ({"#C": EARLIER}, [], []),
     ],
