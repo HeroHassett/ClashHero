@@ -17,7 +17,16 @@ from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
 from clashhero.repos.capital import GAMES_GOAL
 from clashhero.repos.war import WarSummary, attacks_per
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import MISSING, chunk_lines, clan_link, duration, player_link, role_name, ts
+from clashhero.utils.fmt import (
+    MISSING,
+    chunk_lines,
+    clan_link,
+    duration,
+    plain_text,
+    player_link,
+    role_name,
+    ts,
+)
 from clashhero.utils.ranked import league_name, tier_number
 from clashhero.utils.style import ICONS
 
@@ -759,7 +768,7 @@ def setting_value(setting: str, value: Any) -> str:
 def _quoted_description(text: Any, limit: int = 400) -> str:
     if not text:
         return "*(empty)*"
-    return discord.utils.escape_markdown(_truncate(str(text).strip(), limit)) or "*(empty)*"
+    return plain_text(_truncate(str(text).strip(), limit)) or "*(empty)*"
 
 
 def clan_settings_embed(

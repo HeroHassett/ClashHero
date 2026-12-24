@@ -25,7 +25,7 @@ from clashhero.cogs._war_embeds import rank_table
 from clashhero.repos.capital import GAMES_GOAL, GAMES_PLAYER_CAP, GAMES_TIERS
 from clashhero.repos.war import attacks_per
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, ts
+from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, plain_text, ts
 from clashhero.utils.seasons import Window, next_clan_games, utcnow
 from clashhero.utils.style import GOLD as STYLE_GOLD
 from clashhero.utils.style import ICONS, SEP
@@ -388,7 +388,7 @@ def clan_showcase_embed(
     e = discord.Embed(
         title=_truncate(f"{escape_markdown(clan['name'] or MISSING)} ({clan['clan_tag']})", 256),
         url=clan_link(clan["clan_tag"]),
-        description=_truncate(description, 4096) if description else None,
+        description=_truncate(plain_text(description), 4096) or None,
         color=color,
     )
     if clan["badge_url"]:

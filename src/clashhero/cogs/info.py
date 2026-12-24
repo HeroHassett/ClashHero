@@ -44,7 +44,17 @@ from clashhero.repos import ranks, stats
 from clashhero.services import cards
 from clashhero.services.country_flags import flag_emoji
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, make_embed, player_link, role_name, table
+from clashhero.utils.fmt import (
+    MISSING,
+    cell_text,
+    clan_link,
+    clip,
+    make_embed,
+    plain_text,
+    player_link,
+    role_name,
+    table,
+)
 from clashhero.utils.ranked import league_name
 from clashhero.utils.resolve import (
     clan_autocomplete,
@@ -225,7 +235,7 @@ class Info(BaseCog):
             interaction.guild_id,
             title=clip(f"{escape_markdown(c.name)} ({c.tag})", 256),
             url=clan_link(c.tag),
-            description=(c.description or "")[:1000] or None,
+            description=plain_text(c.description)[:1000] or None,
         )
         badge = badge_of(c)
         if badge:
