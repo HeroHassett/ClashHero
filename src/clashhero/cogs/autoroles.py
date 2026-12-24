@@ -264,16 +264,18 @@ class Autoroles(BaseCog):
                 result.removed = len(remove_roles)
                 for r in remove_roles:
                     await repo.clear_removal(self.db, guild.id, member.id, r.id)
-        except discord.Forbidden:
-            log.info("Missing permission to edit roles for %s in %s", member, guild)
+        except discord.HTTPException as e:  # one member's trouble mustn't stop the others
+            log.info("Couldn't change the roles of member %s in server %s: %s", member.id, guild.id, e)
         nick = self.nickname_for(member, accounts, ctx)
         if nick and nick != member.nick and member.id != guild.owner_id:
             if member.top_role < guild.me.top_role:
                 try:
                     await member.edit(nick=nick, reason="ClashHero nickname")
                     result.nick_changed = True
-                except discord.Forbidden:
-                    pass
+                except discord.HTTPException as e:
+                    log.info(
+                        "Couldn't set the nickname of member %s in server %s: %s", member.id, guild.id, e
+                    )
         return result
 
     async def sync_guild(self, guild: discord.Guild) -> SyncResult:
@@ -375,16 +377,16 @@ class Autoroles(BaseCog):
             role = guild.get_role(row["role_id"]) if guild else None
             if role is None or role_problems(guild, [role]):
                 continue
-            try:
-                for member in list(role.members):
-                    if member.id not in lineup_users:
-                        await member.remove_roles(role, reason="ClashHero war role")
-                for uid in lineup_users:
-                    member = guild.get_member(uid)
-                    if member and role not in member.roles:
-                        await member.add_roles(role, reason="ClashHero war role")
-            except discord.Forbidden:
-                log.info("Missing permission for war role in %s", guild)
+            changes = [(m, m.remove_roles) for m in role.members if m.id not in lineup_users]
+            lineup = [m for uid in lineup_users if (m := guild.get_member(uid)) is not None]
+            changes += [(m, m.add_roles) for m in lineup if role not in m.roles]
+            for member, change in changes:
+                try:
+                    await change(role, reason="ClashHero war role")
+                except discord.HTTPException as e:  # one member's trouble mustn't stop the others
+                    log.info(
+                        "Couldn't change the war role of member %s in server %s: %s", member.id, guild.id, e
+                    )
 
     # ------------------------------------------------------------------ /autorole config
 

@@ -4,6 +4,7 @@ import discord
 import pytest
 
 from clashhero.cogs import autoroles as cog_mod
+from clashhero.events import WarStateChanged
 from clashhero.repos import autoroles as repo
 from clashhero.repos.autoroles import Account, Mapping
 from clashhero.utils.resolve import ResolveError
@@ -603,3 +604,73 @@ async def test_a_war_role_says_who_will_lose_it(db):
         "next war starts."
     )
     assert await run("wars", clan=CLAN) == f"✅ War role for `{CLAN}` → removed."
+
+
+# ------------------------------------------------------------------ one member's trouble
+
+
+def left_the_server():
+    """What Discord answers when somebody left in the middle of the round."""
+    return discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
+
+
+async def three_members(db):
+    """Users 10, 11 and 12, each with a linked account in the clan; Discord refuses every change
+    to the first."""
+    server = Server()
+    server.add(10, refused=left_the_server())
+    server.add(11)
+    server.add(12)
+    await db.add_guild_clan(1, "#C")
+    for user_id in (10, 11, 12):
+        await db.link_player(f"#A{user_id}", user_id)
+        await db.execute(
+            "INSERT INTO players (player_tag, name, town_hall, clan_tag, updated_at) "
+            "VALUES (?, ?, 18, '#C', 'x')",
+            (f"#A{user_id}", f"Player {user_id}"),
+        )
+    return server, cog_mod.Autoroles(NS(db=db, get_guild=lambda gid: server))
+
+
+async def test_one_member_discord_refuses_doesnt_stop_the_roles_of_the_others(db, caplog):
+    server, cog = await three_members(db)
+    await repo.set_mapping(db, 1, "town_hall", "", "18", MEMBER)
+    with caplog.at_level("INFO"):
+        result = await cog.sync_guild(server)
+    assert [role_ids(m) for m in server.members] == [[], [MEMBER], [MEMBER]]
+    assert result.added == 2
+    assert "Couldn't change the roles of member 10 in server 1" in caplog.text
+    assert "alex" not in caplog.text  # ids, no names
+
+
+async def test_one_member_discord_refuses_doesnt_stop_the_nicknames_of_the_others(db, caplog):
+    server, cog = await three_members(db)
+    await repo.update_settings(db, 1, nick_enabled=1, family_format="{NAME}")
+    with caplog.at_level("INFO"):
+        await cog.sync_guild(server)
+    assert [m.nick for m in server.members] == [None, "Player 11", "Player 12"]
+    assert "Couldn't set the nickname of member 10 in server 1" in caplog.text
+
+
+async def a_war(db, state, *player_tags):
+    """A war of clan #C with these players in the lineup, as the event about ``state``."""
+    war_id = await db.execute(
+        "INSERT INTO wars (clan_tag, preparation_start, war_type, state) VALUES ('#C', 'x', 'random', ?)",
+        (state,),
+    )
+    for tag in player_tags:
+        await db.execute(
+            "INSERT INTO war_members (war_id, player_tag, name, is_opponent) VALUES (?, ?, 'x', 0)",
+            (war_id, tag),
+        )
+    return WarStateChanged("#C", {"id": war_id}, "preparation", state)
+
+
+@pytest.mark.parametrize(("state", "before", "after"), [("inWar", (), [MEMBER]), ("warEnded", (MEMBER,), [])])
+async def test_one_member_discord_refuses_doesnt_stop_the_war_role_of_the_others(db, state, before, after):
+    server, cog = await three_members(db)
+    for m in server.members:
+        m.roles = [server.roles[rid] for rid in before]
+    await repo.set_mapping(db, 1, "war", "#C", "war", MEMBER)
+    await cog.on_clash_war_state(await a_war(db, state, "#A10", "#A11", "#A12"))
+    assert [role_ids(m) for m in server.members] == [list(before), after, after]
