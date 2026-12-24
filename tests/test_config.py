@@ -48,6 +48,12 @@ def test_missing_clash_credentials():
         Config.from_env()
 
 
+def test_missing_credentials_recommend_the_developer_login_as_the_guide_does():
+    """A key of your own stops working when your internet address changes (docs/self-hosting.md)."""
+    with pytest.raises(ConfigError, match=r"COC_EMAIL and COC_PASSWORD .*recommended.* COC_API_TOKENS"):
+        Config.from_env()
+
+
 def test_email_without_password_is_rejected(monkeypatch):
     monkeypatch.setenv("COC_EMAIL", "me@example.com")
     with pytest.raises(ConfigError):

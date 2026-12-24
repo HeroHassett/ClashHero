@@ -79,9 +79,9 @@ class Config:
         password = os.getenv("COC_PASSWORD", "").strip()
         if not tokens and not (email and password):
             raise ConfigError(
-                "Set COC_API_TOKENS to your Clash of Clans API key (recommended), or set both "
-                "COC_EMAIL and COC_PASSWORD for your developer.clashofclans.com account. "
-                "See .env.example."
+                "Set COC_EMAIL and COC_PASSWORD for your developer.clashofclans.com account "
+                "(recommended: the bot makes its own API key), or COC_API_TOKENS to a key of your "
+                "own. See .env.example."
             )
         key_count = len(tokens) or _int_setting("COC_KEY_COUNT", 1, 1, 10)
         if tokens:
