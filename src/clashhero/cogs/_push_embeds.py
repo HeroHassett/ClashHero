@@ -69,6 +69,7 @@ UNREAD_AFTER = timedelta(hours=1)  # the clan is read every minute or two: longe
 CHANGED = "Changed since the winners were posted"
 CORRECTED = "Changed since the first results"
 NAMED = 3  # who would win but isn't in the event: more are only counted at the top
+FULL_LISTS = "The full lists are in `/pushevent results`."
 
 # A CWL month, what's known of it per tag, the winners' other accounts per tag, and each clan they
 # played for with how many of its wars the bot saw, and how many there were.
@@ -157,9 +158,9 @@ def upside_down_lines(event: PushEvent) -> list[str]:
     ]
 
 
-def _cwls(event: PushEvent, last: str = "and") -> str:
-    """``December's and January's CWL``: the ones a winner must play."""
-    return f" {last} ".join(f"{_month(m)}'s" for m in cwl_months(event.season)) + " CWL"
+def _cwls(event: PushEvent) -> str:
+    """``December's or January's CWL``: the ones in which a winner mustn't miss an attack."""
+    return " or ".join(f"{_month(m)}'s" for m in cwl_months(event.season)) + " CWL"
 
 
 def _cwl_lines(event: PushEvent) -> list[str]:
@@ -167,7 +168,7 @@ def _cwl_lines(event: PushEvent) -> list[str]:
     if not event.cwl_check or event.cwl_sent:
         return []
     return [
-        f"A missed attack in {_cwls(event, 'or')}, on any of your accounts, can still cost a prize.",
+        f"A missed attack in {_cwls(event)}, on any of your accounts, can still cost a prize.",
         f"Prizes are paid after {_month(cwl_months(event.season)[-1])}'s CWL.",
     ]
 
@@ -695,6 +696,18 @@ def _next(event: PushEvent, facts: Facts, standings: Standings, now: datetime) -
     return [f"{n}. {step}" for n, step in enumerate(steps, 1)] if len(steps) > 1 else steps
 
 
+def _one_embed(
+    title: str, sections: Callable[[int], list[tuple[str, list[str]]]], color: discord.Color, head: str
+) -> discord.Embed:
+    """For a post that has to be a single embed. ``sections``: the headed lists, given how many
+    characters each may have, which is less and less until they all fit."""
+    for most in range(MAX_MESSAGE_CHARS, 0, -100):
+        e, *more = section_embeds(title, sections(most), color=color, description=head)
+        if not more:
+            break
+    return e
+
+
 def leaders_embed(
     event: PushEvent, facts: Facts, standings: Standings, clan: Clan, *, color: discord.Color, now: datetime
 ) -> discord.Embed:
@@ -712,17 +725,17 @@ def leaders_embed(
         if event.results_before and not (corrected or changes):
             head.append("The winners are the same as in the first results again.")
     head += [*_forgotten_lines(event, facts), *_dropped_lines(facts)]
-    sections = [(CHANGED, changes), (CORRECTED, corrected), *_everyone(event, facts, standings, now)]
-    lists = [(name, entries) for name, entries in sections if entries]
-    title = f"Push event results{SEP}{season_label(event.season)}"
-    for most in range(MAX_MESSAGE_CHARS, 0, -100):
+    everything = [(CHANGED, changes), (CORRECTED, corrected), *_everyone(event, facts, standings, now)]
+    lists = [(name, entries) for name, entries in everything if entries]
+    steps = _next(event, facts, standings, now)
+    unnamed = len(outside(event, facts).winners) > NAMED
+
+    def sections(most: int) -> list[tuple[str, list[str]]]:
         shown = [(name, clip_items(entries, most)) for name, entries in lists]
-        steps = _next(event, facts, standings, now)
-        if shown != lists or len(outside(event, facts).winners) > NAMED:
-            steps.append("The full lists are in `/pushevent results`.")
-        e, *more = section_embeds(title, [("Next", steps), *shown], color=color, description="\n".join(head))
-        if not more:
-            break
+        return [("Next", steps if shown == lists and not unnamed else [*steps, FULL_LISTS]), *shown]
+
+    title = f"Push event results{SEP}{season_label(event.season)}"
+    e = _one_embed(title, sections, color, "\n".join(head))
     return clan_author(e, clan.name, clan.tag, clan.badge_url)
 
 
@@ -804,83 +817,119 @@ def results_embeds(
 # ------------------------------------------------------------------ the CWL check
 
 
-def _cwl_month(
-    standings: Standings, records: Mapping[str, CwlRecord], others: Mapping[str, Sequence[OtherAccount]]
-) -> list[tuple[str, list[str]]]:
-    """One CWL of the winners: misses on their own and linked accounts, wars the bot didn't see in
-    full, who it didn't see play, and who is fine."""
-    missed, unsure, unseen, clean = [], [], [], []
+def _accounts(e: Entrant, cwl: Sequence[CwlMonth]) -> list[tuple[str, str]]:
+    """The accounts of a winner that count, each as (tag, how to name it): their own first, then those
+    linked to the same Discord user."""
+    linked = {other.tag: other for _, _, others, _ in cwl for other in others.get(e.tag, ())}
+    return [(e.tag, _name(e))] + [
+        (tag, f"{_name(e)}'s account **{md_name(o.name)}**" + ("" if o.verified else " (link not verified)"))
+        for tag, o in linked.items()
+    ]
+
+
+def _cwl_missed(standings: Standings, cwl: Sequence[CwlMonth]) -> list[list[str]]:
+    """The winners who missed an attack: for each of them, a line per account."""
+    out = []
     for x in standings.winners:
-        e = x.entrant
-        accounts = [(_name(e), records.get(e.tag))]
-        for other in others.get(e.tag, ()):
-            link = "" if other.verified else " (link not verified)"
-            whose = f"{_name(e)}'s account **{md_name(other.name)}**{link}"
-            accounts.append((whose, records.get(other.tag)))
-        for who, r in accounts:
-            if r is not None and r.missed:
-                missed.append(f"{who} missed {r.missed} of {r.rounds}")
-            if r is not None and r.unsure:
-                unsure.append(f"{who}: {r.unsure} of {r.rounds}")
-        own = records.get(e.tag)
-        if own is None or not own.rounds:
-            unseen.append(e.name)
-        elif not any(r is not None and (r.missed or r.unsure) for _, r in accounts):
-            clean.append(e.name)
-    away = [names_text(unseen, 500), "They may have played in a clan the bot doesn't read."] if unseen else []
-    return [
-        ("missed attacks", missed),
-        ("wars not seen in full", unsure),
-        ("not seen in a lineup", away),
-        ("no missed attacks", [names_text(clean, 500)] if clean else []),
-    ]
+        lines = []
+        for tag, who in _accounts(x.entrant, cwl):
+            missed = [(m, r) for m, records, _, _ in cwl if (r := records.get(tag)) and r.missed]
+            if missed:
+                months = ", ".join(f"{_month(m)}: {r.missed} of {r.rounds}" for m, r in missed)
+                lines.append(f"{who}{SEP}{months}")
+        if lines:
+            out.append(lines)
+    return out
 
 
-def _cwl_wars_missing(clans: Sequence[tuple[str, int, int]]) -> tuple[str, list[str]]:
-    """That the bot never saw some of a clan's wars: a miss there would look like none."""
-    return "wars not seen", [
-        f"The bot saw {seen} of the {wars} wars of **{md_name(name)}**, so a missed attack in the rest "
-        "isn't known."
-        for name, seen, wars in clans
-        if seen < wars
-    ]
+def _cwl_played(x: Line, records: Mapping[str, CwlRecord]) -> bool:
+    own = records.get(x.entrant.tag)
+    return own is not None and own.rounds > 0
+
+
+def _cwl_unknown(standings: Standings, cwl: Sequence[CwlMonth]) -> list[str]:
+    """Where a missed attack could hide from the bot."""
+    never, in_part, away = [], [], []
+    for month, records, _, clans in cwl:
+        name = _month(month)
+        never += [
+            f"{name}: the bot saw only {seen} of the {wars} wars of **{md_name(clan)}**."
+            for clan, seen, wars in clans
+            if seen < wars
+        ]
+        unsure = [
+            f"{who} ({r.unsure} of {r.rounds})"
+            for x in standings.winners
+            for tag, who in _accounts(x.entrant, cwl)
+            if (r := records.get(tag)) and r.unsure
+        ]
+        if unsure:
+            in_part.append(f"{name}, wars not seen in full: {names_text(unsure, 500, bold=False)}")
+        if unseen := [x.entrant for x in standings.winners if not _cwl_played(x, records)]:
+            away.append(f"{name}, not in a lineup the bot saw: {_names(unseen, 500)}")
+    if away:
+        away.append("They may have played in a clan the bot doesn't read.")
+    alone = [x.entrant for x in standings.winners if len(_accounts(x.entrant, cwl)) == 1]
+    others = [f"The bot knows no other account of {_names(alone, 800)}."] if cwl and alone else []
+    return [*never, *in_part, *away, *others]
+
+
+def _cwl_clean(standings: Standings, cwl: Sequence[CwlMonth]) -> list[str]:
+    """Who attacked in every war, month by month, going by what the bot saw."""
+    out = []
+    for month, records, _, _ in cwl:
+        fine = [
+            x.entrant
+            for x in standings.winners
+            if _cwl_played(x, records)
+            and not any(
+                r.missed or r.unsure for tag, _ in _accounts(x.entrant, cwl) if (r := records.get(tag))
+            )
+        ]
+        if fine:
+            out.append(f"{_month(month)}: {_names(fine, 500)}")
+    return out
 
 
 def _cwl_sections(standings: Standings, cwl: Sequence[CwlMonth]) -> list[tuple[str, list[str]]]:
-    """What leaders should know about the winners' CWL, for them to judge."""
-    out = [
-        (f"{_month(month)}'s CWL: {label}", lines)
-        for month, records, others, seen in cwl
-        for label, lines in [_cwl_wars_missing(seen), *_cwl_month(standings, records, others)]
-        if lines
+    """What leaders should know about the winners' CWLs, for them to judge: first what can cost a prize."""
+    sections = [
+        (
+            f"{ICONS['warning']} Missed CWL attacks",
+            [x for lines in _cwl_missed(standings, cwl) for x in lines],
+        ),
+        ("CWL: not known", _cwl_unknown(standings, cwl)),
+        ("CWL: no missed attacks", _cwl_clean(standings, cwl)),
     ]
-    known = {tag for _, _, others, _ in cwl for tag, accounts in others.items() if accounts}
-    alone = [x.entrant for x in standings.winners if x.entrant.tag not in known]
-    if out and alone:
-        some = f"{len(alone)} of {plural(len(standings.winners), 'player')}"
-        text = f"Not known for {some}, with no other account linked in the bot: {_names(alone, 800)}."
-        out.append(("Winners' other accounts", [text]))
-    return out
+    return [(name, lines) for name, lines in sections if lines]
 
 
 def cwl_embed(
     event: PushEvent, standings: Standings, clan: Clan, cwl: Sequence[CwlMonth], *, color: discord.Color
 ) -> discord.Embed:
     """The leaders' post after the CWL that follows the season. It only flags: leaders decide."""
-    e = _post("Push event CWL check", event, clan, color)
-    e.description = (
-        f"How the winners did in {_cwls(event)}, as far as the bot saw it. Nobody is skipped for this "
-        "unless you decide."
-    )
-    sections = _cwl_sections(standings, cwl)
-    for name, lines in sections:
-        e.add_field(name=name, value=clip_lines(lines, min(1000, 5000 // len(sections))), inline=False)
+    missed, cwls = len(_cwl_missed(standings, cwl)), _cwls(event)
+    if missed:
+        head = (
+            f"**{missed} of {plural(len(standings.winners), 'winner')}** missed an attack in {cwls}, as far "
+            "as the bot saw it.\nNobody is skipped for this unless you decide."
+        )
+    elif _cwl_unknown(standings, cwl):
+        head = "The bot saw no missed attack, but it didn't see everything."
+    else:
+        head = f"As far as the bot saw it, none of the winners missed an attack in {cwls}."
     button = "Update winners" if event.posted else "Post winners"
-    text = f"Skip someone with `/pushevent decide`, then press **{button}** in `/pushevent results`."
+    after = f"Skip someone with `/pushevent decide`, then press **{button}** in `/pushevent results`."
     if event.posted:
-        text += " Press it even if you skip nobody: that takes the CWL note off the winners' post."
-    e.add_field(name="Next", value=text, inline=False)
-    return e
+        after += " Press it even if you skip nobody: that takes the CWL note off the winners' post."
+    lists = _cwl_sections(standings, cwl)
+
+    def sections(most: int) -> list[tuple[str, list[str]]]:
+        shown = [(name, clip_items(lines, most)) for name, lines in lists]
+        return [*shown, ("Next", [after] if shown == lists else [after, FULL_LISTS])]
+
+    title = f"Push event CWL check{SEP}{season_label(event.season)}"
+    return clan_author(_one_embed(title, sections, color, head), clan.name, clan.tag, clan.badge_url)
 
 
 # ------------------------------------------------------------------ the preview

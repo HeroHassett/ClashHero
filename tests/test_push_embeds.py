@@ -1062,40 +1062,78 @@ def test_a_deleted_leaders_id_isnt_mentioned():
     assert "<@0>" not in text and "Skip" in text
 
 
-def test_the_cwl_check_flags_misses_other_accounts_and_who_wasnt_seen():
+MISSES = f"{posts.ICONS['warning']} Missed CWL attacks"
+
+
+def test_the_cwl_check_starts_with_who_missed_an_attack():
     ev, _, done = final(ALICE, BOB, CARA, ev=event(cwl_check=True))
     december = {
         "#A": CwlRecord("#A", 7, 0, 2),
-        "#B": CwlRecord("#B", 7, 0, 0),
+        "#B": CwlRecord("#B", 7, 1, 0),
         "#C": CwlRecord("#C", 7, 0, 0),
     }
     january = {
         "#A": CwlRecord("#A", 7, 0, 0),
-        "#B": CwlRecord("#B", 7, 1, 0),
+        "#B": CwlRecord("#B", 7, 2, 0),
         "#A2": CwlRecord("#A2", 6, 2, 1),
     }
     others = {"#A": [OtherAccount("#A2", "Alice Two", False)]}
+    seen = [("Test Clan", 4, 7), ("Other", 7, 7)]
     e = posts.cwl_embed(
-        ev, done, CLAN, [("2026-12", december, others, []), ("2027-01", january, others, [])], color=COLOR
+        ev, done, CLAN, [("2026-12", december, others, seen), ("2027-01", january, others, [])], color=COLOR
     )
-    assert e.title.startswith("Push event CWL check")
-    assert field(e, "December's CWL: wars not seen in full") == "**Alice**: 2 of 7"
-    assert field(e, "December's CWL: no missed attacks") == "**Bob**, **Cara**"
-    missed = field(e, "January's CWL: missed attacks")
-    assert "**Bob** missed 1 of 7" in missed
-    assert "**Alice**'s account **Alice Two** (link not verified) missed 2 of 6" in missed
-    assert "**Cara**" in field(e, "January's CWL: not seen in a lineup")
-    assert field(e, "January's CWL: no missed attacks") is None  # Alice's other account missed
-    assert field(e, "Winners' other accounts") == (
-        "Not known for 2 of 3 players, with no other account linked in the bot: **Bob**, **Cara**."
-    )
-
-
-def test_the_cwl_check_names_the_season_and_the_cwls():
-    ev, fx = event(cwl_check=True), facts(player("#A", "Alice", 219, 5414))
-    e = posts.cwl_embed(ev, evaluate(ev, fx), CLAN, [], color=COLOR)
     assert e.title == "Push event CWL check · Nov 30 – Dec 28, 2026"
-    assert "How the winners did in December's and January's CWL, as far as the bot saw it." in e.description
+    assert e.description == (  # a miss of another account counts for its owner
+        "**2 of 3 winners** missed an attack in December's or January's CWL, as far as the bot saw it.\n"
+        "Nobody is skipped for this unless you decide."
+    )
+    assert [f.name for f in e.fields] == [MISSES, "CWL: not known", "CWL: no missed attacks", "Next"]
+    assert field(e, MISSES).split("\n") == [
+        "**Alice**'s account **Alice Two** (link not verified) · January: 2 of 6",
+        "**Bob** · December: 1 of 7, January: 2 of 7",
+    ]
+    assert field(e, "CWL: not known").split("\n") == [
+        "December: the bot saw only 4 of the 7 wars of **Test Clan**.",
+        "December, wars not seen in full: **Alice** (2 of 7)",
+        "January, wars not seen in full: **Alice**'s account **Alice Two** (link not verified) (1 of 6)",
+        "January, not in a lineup the bot saw: **Cara**",
+        "They may have played in a clan the bot doesn't read.",
+        "The bot knows no other account of **Bob**, **Cara**.",
+    ]
+    assert field(e, "CWL: no missed attacks") == "December: **Cara**"
+
+
+FINE = {"#A": CwlRecord("#A", 7, 0, 0), "#A2": CwlRecord("#A2", 7, 0, 0)}
+
+
+@pytest.mark.parametrize(
+    "records, others, clans",
+    [
+        (FINE, True, [("Test Clan", 6, 7)]),  # some wars never seen
+        ({**FINE, "#A2": CwlRecord("#A2", 7, 0, 1)}, True, []),  # some not in full
+        ({**FINE, "#A": CwlRecord("#A")}, True, []),  # in no lineup
+        (FINE, False, []),  # no other account known
+    ],
+)
+def test_no_missed_attack_isnt_an_all_clear_when_the_bot_didnt_see_everything(records, others, clans):
+    ev, _, done = final(ALICE, ev=event(cwl_check=True))
+    known = {"#A": [OtherAccount("#A2", "Alice Two", True)] if others else []}
+    months = [("2026-12", FINE, known, []), ("2027-01", records, known, clans)]
+    e = posts.cwl_embed(ev, done, CLAN, months, color=COLOR)
+    assert e.description == "The bot saw no missed attack, but it didn't see everything."
+    assert field(e, MISSES) is None and field(e, "CWL: not known")
+
+
+def test_the_cwl_check_says_when_nobody_missed_an_attack():
+    ev, _, done = final(ALICE, ev=event(cwl_check=True))
+    known = {"#A": [OtherAccount("#A2", "Alice Two", True)]}
+    months = [("2026-12", FINE, known, [("Test Clan", 5, 5)]), ("2027-01", FINE, known, [])]
+    e = posts.cwl_embed(ev, done, CLAN, months, color=COLOR)
+    assert e.description == (
+        "As far as the bot saw it, none of the winners missed an attack in December's or January's CWL."
+    )
+    assert [f.name for f in e.fields] == ["CWL: no missed attacks", "Next"]
+    assert field(e, "CWL: no missed attacks") == "December: **Alice**\nJanuary: **Alice**"
 
 
 def test_the_cwl_check_says_what_to_press():
@@ -1115,9 +1153,36 @@ def test_the_cwl_check_fits_an_embed():
     many = [player(f"#P{i}", f"_{'W' * 13}{i:02}_", 100 + i, 5400 - i) for i in range(75)]
     ev, _, done = final(*many, ev=event(cwl_check=True, clan_prizes=(Bracket(1, 50, money(10)),)))
     bad = {f"#P{i}": CwlRecord(f"#P{i}", 7, i % 3, i % 2) for i in range(70)}
+    bad |= {f"#Q{i}": CwlRecord(f"#Q{i}", 7, 1, 1) for i in range(70)}
+    others = {f"#P{i}": [OtherAccount(f"#Q{i}", f"_{'M' * 13}{i:02}_", False)] for i in range(70)}
     seen = [("_" + "W" * 13 + "_", 4, 7)] * 3
-    e = posts.cwl_embed(ev, done, CLAN, [("2026-12", bad, {}, seen), ("2027-01", bad, {}, seen)], color=COLOR)
-    assert len(e) <= 6000 and all(len(f.value) <= 1024 for f in e.fields)
+    for known in ({}, others):
+        months = [("2026-12", bad, known, seen), ("2027-01", bad, known, seen)]
+        e = posts.cwl_embed(ev, done, CLAN, months, color=COLOR)
+        assert len(e) <= 6000 and all(len(f.value) <= 1024 for f in e.fields)
+        assert e.fields[-1].name == "Next" and "Skip someone with" in e.fields[-1].value
+        assert "The full lists are in `/pushevent results`." in e.fields[-1].value
+
+
+def test_the_cwl_check_of_many_winners_keeps_every_kind_of_fact():
+    """One long list mustn't push out the next: each says something else about who may lose a prize."""
+    many = [player(f"#P{i}", f"{'W' * 13}{i:02}", 100 + i, 5400 - i) for i in range(50)]
+    ev, _, done = final(*many, ev=event(cwl_check=True, clan_prizes=(Bracket(1, 50, money(10)),)))
+    december = {f"#P{i}": CwlRecord(f"#P{i}", 7, int(i < 20), int(20 <= i < 30)) for i in range(40)}
+    months = [("2026-12", december, {}, [("Test Clan", 4, 7)]), ("2027-01", {}, {}, [])]
+    text = text_of(posts.cwl_embed(ev, done, CLAN, months, color=COLOR))
+    assert all(f"**{'W' * 13}{i:02}** · December: 1 of 7" in text for i in range(20))
+    for fact in (
+        "**20 of 50 winners** missed",
+        "December: the bot saw only 4 of the 7 wars of **Test Clan**.",
+        "December, wars not seen in full: **WWWWWWWWWWWWW20** (1 of 7), ",
+        "December, not in a lineup the bot saw: **WWWWWWWWWWWWW40**, ",
+        "January, not in a lineup the bot saw: **WWWWWWWWWWWWW00**, ",
+        "They may have played in a clan the bot doesn't read.",
+        "The bot knows no other account of **WWWWWWWWWWWWW00**, ",
+        "December: **WWWWWWWWWWWWW30**, ",
+    ):
+        assert fact in text, fact
 
 
 # ------------------------------------------------------------------ what was posted, and changes since
