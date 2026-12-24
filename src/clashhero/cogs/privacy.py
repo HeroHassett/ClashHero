@@ -1,7 +1,7 @@
 """/privacy (see or delete your data), /about, and automatic data cleanup.
 
-- Leaving a server deletes that server's data immediately. If the bot was removed while it was
-  offline, the server is noticed at startup and purged after a grace period.
+- Leaving a server deletes that server's data immediately, or at the next start if the bot was
+  offline then. If most servers seem gone at once, it waits a week in case that's a mistake.
 - A daily job applies the retention windows in services/privacy.py.
 """
 

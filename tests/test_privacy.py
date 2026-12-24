@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 from clashhero.cogs.privacy import RECORD_NAMES, Privacy
-from clashhero.repos import cwl_bases, push_events
+from clashhero.repos import autoroles, cwl_bases, push_events, ranks
 from clashhero.repos.push_rules import SKIP, PushEvent
 from clashhero.services import privacy
 from clashhero.utils.seasons import season_by_id
@@ -188,6 +188,67 @@ def test_the_website_address_is_where_the_docs_are_published():
     site = dict(re.findall(r"^(url|baseurl): (\S+)$", (docs / "_config.yml").read_text(), re.MULTILINE))
     assert WEBSITE_URL == f"{site['url']}{site['baseurl']}/"
     assert (docs / f"{COMMANDS_URL.removeprefix(WEBSITE_URL)}.md").is_file()
+
+
+async def test_retention_deletes_old_daily_ranks_and_promotions(db):
+    """400 days before NOW is 2025-10-03."""
+    for day in ("2025-10-02", "2025-10-03", "2026-11-06"):
+        await db.execute("INSERT INTO legend_day_ranks VALUES ('#P', ?, 1, 5000)", (day,))
+        await db.execute("INSERT INTO legend_promotions (player_tag, legend_day) VALUES ('#P', ?)", (day,))
+    report = await privacy.purge_old_data(db, NOW)
+    assert (report.rows["legend_day_ranks"], report.rows["legend_promotions"]) == (1, 1)
+    for table in ("legend_day_ranks", "legend_promotions"):
+        days = [r[0] for r in await db.fetchall(f"SELECT legend_day FROM {table} ORDER BY 1")]
+        assert days == ["2025-10-03", "2026-11-06"]
+
+
+async def test_retention_deletes_old_daily_rankings_when_no_new_one_comes(db):
+    """Storing a ranking drops the days it makes too old; this is for when none is stored any more.
+    62 days before NOW is 2026-09-06."""
+    for day in ("2026-09-05", "2026-09-06", "2026-11-06"):
+        await db.execute("INSERT INTO legend_day_full_ranks VALUES ('#P', ?, 1, 5000)", (day,))
+    assert (await privacy.purge_old_data(db, NOW)).rows == {"legend_day_full_ranks": 1}
+    days = [r[0] for r in await db.fetchall("SELECT legend_day FROM legend_day_full_ranks ORDER BY 1")]
+    assert days == ["2026-09-06", "2026-11-06"]
+
+
+async def read_country_board(db, country, days_ago, *tags):
+    location = {"id": ord(country[0]), "name": country, "countryCode": country[:2].upper()}
+    items = [{"tag": tag, "rank": i + 1, "trophies": 5000} for i, tag in enumerate(tags)]
+    await ranks.store_country_rankings(db, location, items, NOW - timedelta(days=days_ago))
+
+
+async def country_board_tags(db):
+    return [r[0] for r in await db.fetchall("SELECT player_tag FROM player_country_ranks ORDER BY 1")]
+
+
+async def test_retention_deletes_country_boards_the_game_stopped_publishing(db):
+    await read_country_board(db, "Andorra", 31, "#A")
+    await read_country_board(db, "Belize", 30, "#B")
+    await read_country_board(db, "Canada", 0, "#C")
+    await read_country_board(db, "Andorra", 0)  # nobody is on it any more: nothing replaces the last one
+    assert await country_board_tags(db) == ["#A", "#B", "#C"]
+    assert (await privacy.purge_old_data(db, NOW)).rows == {"player_country_ranks": 1}
+    assert await country_board_tags(db) == ["#B", "#C"]
+
+
+async def test_retention_keeps_country_boards_that_are_only_late(db):
+    """The game couldn't be reached for weeks: every board is as old as the others."""
+    await read_country_board(db, "Andorra", 60, "#A")
+    await read_country_board(db, "Canada", 59, "#C")
+    await privacy.purge_old_data(db, NOW)
+    assert await country_board_tags(db) == ["#A", "#C"]
+
+
+async def test_retention_forgets_roles_that_should_long_be_gone(db):
+    """Nothing takes the note away when the person has left the server or the role was deleted. A
+    server that updates its roles by hand may get to the others weeks later."""
+    for user, due in ((1, -91), (2, -89), (3, 30)):
+        when = (NOW + timedelta(days=due)).isoformat()
+        await autoroles.schedule_removal(db, 5, user, 9, when)
+    assert (await privacy.purge_old_data(db, NOW)).rows == {"autorole_pending_removals": 1}
+    users = await db.fetchall("SELECT user_id FROM autorole_pending_removals ORDER BY user_id")
+    assert [r["user_id"] for r in users] == [2, 3]
 
 
 def test_record_lines_align_counts():
