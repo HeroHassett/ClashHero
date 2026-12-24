@@ -1,0 +1,147 @@
+"""How a season ended: the game's final ranking, on every page that shows a season's end."""
+
+from datetime import UTC, datetime
+from types import SimpleNamespace as NS
+
+import pytest
+
+from clashhero.cogs import _legend_embeds as E
+from clashhero.cogs import legends as cog
+from clashhero.repos import legends as repo
+from clashhero.repos import ranks
+from clashhero.services import cards
+from clashhero.services import icons as unit_icons
+
+TAG = "#2PQ8VLYC0"
+LAST_SEASON, SEASON = "2026-11-02", "2026-11-30"
+LAST_DAY = "2026-11-29"  # of last season
+NOW = datetime(2026, 12, 12, 18, tzinfo=UTC)
+NBSP = "\xa0"
+
+
+async def finish(db, rank, trophies, season="v2-2026-11-23T05:00:00Z", tag=TAG):
+    """A place in the game's final ranking, whose id is the start of the season's last week."""
+    await db.execute(
+        "INSERT INTO season_finishes (season_id, player_tag, rank, trophies) VALUES (?, ?, ?, ?)",
+        (season, tag, rank, trophies),
+    )
+
+
+async def days(db, season, **ends):
+    """Recorded days: ``d1108=4980`` is November 8."""
+    for day, end in ends.items():
+        await db.execute(
+            "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+            "VALUES (?, ?, ?, 5000, ?)",
+            (TAG, f"2026-{day[1:3]}-{day[3:]}", season, end),
+        )
+
+
+async def history(db) -> list[tuple]:
+    keys = ("season_id", "final_trophies", "official", "peak_trophies", "days")
+    return [tuple(s[k] for k in keys) for s in await repo.player_seasons(db, TAG)]
+
+
+async def test_history_has_the_official_final(db):
+    """The bot last saw them on Nov 11, weeks before the season's end."""
+    await days(db, LAST_SEASON, d1108=4980, d1111=4952)
+    assert await history(db) == [(LAST_SEASON, 4952, False, 4980, 2)]
+    await finish(db, 7199, 5025)
+    await finish(db, 90, 5700, season="v2-2026-10-26T05:00:00Z")  # the season before
+    await finish(db, 1, 6000, tag="#2YYLQ")
+    assert await history(db) == [(LAST_SEASON, 5025, True, 5025, 2)]  # the peak can't be lower
+
+
+async def test_history_of_the_running_season(db):
+    await days(db, LAST_SEASON, d1129=5010)
+    await days(db, SEASON, d1201=5210, d1212=5110)
+    await finish(db, 7199, 5025)
+    assert await history(db) == [(SEASON, 5110, False, 5210, 2), (LAST_SEASON, 5025, True, 5025, 1)]
+
+
+async def test_history_of_a_player_who_changed_league(db):
+    """The leagues below Legend I count each week from 0: those days are neither the end nor the peak of a
+    season they were in Legend I for."""
+    await days(db, SEASON, d1130=5094, d1201=4894, d1207=0, d1212=97)
+    assert await history(db) == [(SEASON, 4894, False, 5094, 4)]
+    await db.execute("DELETE FROM legend_days WHERE legend_day < '2026-12-07'")
+    assert await history(db) == [(SEASON, 97, False, 97, 2)]
+
+
+async def test_history_goes_on_with_the_nightly_ranking(db):
+    """They left the linked clans after Dec 4."""
+    await days(db, SEASON, d1203=5250, d1204=5206)
+    for day, trophies in (
+        ("2026-11-28", 5600),
+        ("2026-12-04", 5199),
+        ("2026-12-10", 5331),
+        ("2026-12-11", 5324),
+    ):
+        await ranks.store_full_ranking(db, day, [(TAG, 538, trophies)])
+    assert await history(db) == [(SEASON, 5324, False, 5331, 2)]
+
+
+def test_history_marks_what_isnt_official():
+    seasons = [
+        dict(season_id=SEASON, final_trophies=5110, official=False, peak_trophies=5210, days=12, attacks=90),
+        dict(
+            season_id=LAST_SEASON, final_trophies=5025, official=True, peak_trophies=5025, days=8, attacks=60
+        ),
+        dict(
+            season_id="2026-10-05", final_trophies=None, official=False, peak_trophies=None, days=1, attacks=0
+        ),
+    ]
+    e = E.history_embed(name="Amy", tag=TAG, seasons=seasons, best_trophies=None, names=[])
+    lines = e.description.split("\n")
+    assert lines[2].split()[:3] == ["Season", "Final", "Peak"]
+    assert lines[4:7] == [
+        "Nov 30 – Dec 28, 2026 ~5110 5210 12   90",
+        "Nov 2 – Nov 30, 2026   5025 5025 8    60",
+        "Oct 5 – Nov 2, 2026    —    —    1    0",
+    ]
+    assert e.footer.text == "~ last count recorded, not the game's official final"
+
+
+@pytest.fixture
+async def pages(db, monkeypatch):
+    """The data of every season card and day card drawn."""
+    seen = []
+
+    async def no_icon():
+        return None
+
+    season, day = cards.render_legend_season, cards.render_legend_day
+    monkeypatch.setattr(cards, "render_legend_season", lambda card: (seen.append(card), season(card))[1])
+    monkeypatch.setattr(cards, "render_legend_day", lambda **kw: (seen.append(NS(**kw)), day(**kw))[1])
+    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, updated_at) "
+        "VALUES (?, 'Amy', 17, 5110, 'Legend League I', 'x')",
+        (TAG,),
+    )
+    await finish(db, 7199, 5025)
+    return seen
+
+
+@pytest.mark.parametrize("followed", [True, False])
+async def test_last_seasons_page_ends_with_the_official_final(db, pages, followed):
+    await days(db, LAST_SEASON, d1111=4952, **({"d1129": 5031} if followed else {}))
+    await ranks.store_full_ranking(db, LAST_DAY, [(TAG, 7010, 5031)])
+    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, LAST_DAY)
+    [card] = pages
+    assert (card.trophies, card.rank, card.days[-1].end, card.days[-1].rank) == (5025, 7199, 5025, 7199)
+    assert card.peak == 5025
+    lines = embed.description.replace(NBSP, "").split("\n")
+    assert "**5,025** trophies" in lines[0]
+    assert lines[-1].endswith("`5025` `#7199`")
+
+
+async def test_the_last_days_card_has_the_official_end_and_rank(db, pages):
+    await days(db, LAST_SEASON, d1129=5031)
+    await ranks.store_full_ranking(db, LAST_DAY, [(TAG, 7010, 5031)])
+    await cog._day_reply(NS(db=db), TAG, LAST_DAY, None)
+    assert (pages[-1].eod, pages[-1].eod_rank) == (5025, 7199)
+    await days(db, SEASON, d1130=5040)
+    await cog._day_reply(NS(db=db), TAG, SEASON, None)  # the day after: where it began has that rank
+    assert (pages[-1].bod, pages[-1].bod_rank) == (5000, 7199)

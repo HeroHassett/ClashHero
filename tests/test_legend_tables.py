@@ -162,7 +162,11 @@ def test_no_none_question_marks_or_iso_dates():
         weekly_cap=None,
     )
     assert "Nov 23" in week.description and "11-23" not in week.description and "-  " not in week.description
-    seasons = [dict(season_id="2026-11-02", final_trophies=None, peak_trophies=None, days=3, attacks=0)]
+    seasons = [
+        dict(
+            season_id="2026-11-02", final_trophies=None, official=False, peak_trophies=None, days=3, attacks=0
+        )
+    ]
     hist = E.history_embed(name="A", tag="#A", seasons=seasons, best_trophies=None, names=["a", "b"])
     assert "Nov 2 – Nov 30, 2026" in hist.description and "?" not in hist.description
     battle = dict(

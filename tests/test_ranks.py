@@ -402,6 +402,20 @@ async def test_full_ranking_wins_over_the_top_200(db):
     assert await ranks.eod_rank(db, "#B", "2026-11-07") is None
 
 
+async def test_a_seasons_last_day_has_the_games_final_ranking(db):
+    """Its id is the start of the season's last week. It wins over the ranking read before the reset."""
+    first, last = "2026-11-28", "2026-11-29"
+    for day in (first, last):
+        await ranks.store_full_ranking(db, day, [("#A", 7010, 5031)])
+    finals = [{"tag": "#A", "rank": 7199, "trophies": 5025}, {"tag": "#B", "rank": 12000, "trophies": 4700}]
+    await ranks.store_season_finishes(db, "v2-2026-11-23T05:00:00Z", finals)
+    assert (await ranks.eod_rank(db, "#A", last), await ranks.eod_trophies(db, "#A", last)) == (7199, 5025)
+    assert (await ranks.eod_rank(db, "#A", first), await ranks.eod_trophies(db, "#A", first)) == (7010, 5031)
+    assert await ranks.eod_ranks(db, "#A", first, last) == {first: 7010, last: 7199}
+    assert await ranks.eod_trophies_by_day(db, "#A", first, last) == {first: 5031, last: 5025}
+    assert await ranks.eod_ranks(db, "#B", "2026-11-02", "2026-12-31") == {last: 12000}  # nothing else known
+
+
 async def test_trophies_of_every_night_ranked(db):
     await ranks.store_rankings(db, items(("#A", 150), ("#B", 160)), "2026-12-02", NOW)
     await ranks.store_full_ranking(db, "2026-12-02", [("#A", 149, 6015)])

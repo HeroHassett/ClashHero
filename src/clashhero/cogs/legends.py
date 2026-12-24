@@ -1119,6 +1119,8 @@ async def _live_day_end(
     defenses the game fills then: they come off, and the end takes its place among the others."""
     eod = await ranks.eod_trophies(bot.db, tag, day)
     rank = await ranks.eod_rank(bot.db, tag, day)
+    if day in await ranks.final_trophies(bot.db, tag):  # the game's own count, with everything off
+        return eod, rank
     filled = repo.live_day_stats(tag, battles, day, cap=cap, ended=True).hits("defense")
     fill = sum(h.trophies for h in filled if h.autofill)
     if eod is None or not fill:

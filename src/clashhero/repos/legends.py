@@ -18,7 +18,13 @@ from clashhero.utils.ranked import (
     is_tracked_ranked,
     weekly_attack_cap,
 )
-from clashhero.utils.seasons import Window, legend_day_bounds, legend_day_id, ranked_week
+from clashhero.utils.seasons import (
+    Window,
+    legend_day_bounds,
+    legend_day_id,
+    ranked_week,
+    season_by_id,
+)
 
 BATTLES_PER_DAY = 8
 MAX_HIT = 40
@@ -555,10 +561,17 @@ async def day_stats(db: Database, player_tag: str, legend_day: str) -> DayStats:
     return stats
 
 
+# The recorded days. A season's last one ended with the trophies in the game's final ranking, once that's
+# stored (its id is the start of the season's last week).
+_DAYS = (
+    "SELECT d.player_tag, d.legend_day, d.season_id, d.start_trophies, "
+    "COALESCE(f.trophies, d.end_trophies) AS end_trophies FROM legend_days d LEFT JOIN season_finishes f "
+    "ON f.player_tag = d.player_tag AND substr(f.season_id, 4, 10) = date(d.legend_day, '-6 days') "
+)
+
+
 async def legend_day_row(db: Database, player_tag: str, legend_day: str) -> Row | None:
-    return await db.fetchone(
-        "SELECT * FROM legend_days WHERE player_tag = ? AND legend_day = ?", (player_tag, legend_day)
-    )
+    return await db.fetchone(f"{_DAYS}WHERE d.player_tag = ? AND d.legend_day = ?", (player_tag, legend_day))
 
 
 async def has_day_data(db: Database, player_tag: str, legend_day: str) -> bool:
@@ -591,8 +604,7 @@ async def day_cut_short(db: Database, player_tag: str, legend_day: str) -> bool:
 
 async def season_summary(db: Database, player_tag: str, season_id: str) -> SeasonSummary:
     days = await db.fetchall(
-        "SELECT * FROM legend_days WHERE player_tag = ? AND season_id = ? ORDER BY legend_day",
-        (player_tag, season_id),
+        f"{_DAYS}WHERE d.player_tag = ? AND d.season_id = ? ORDER BY d.legend_day", (player_tag, season_id)
     )
     events = await db.fetchall(
         "SELECT * FROM legend_events WHERE player_tag = ? AND season_id = ? ORDER BY occurred_at, id",
@@ -601,18 +613,41 @@ async def season_summary(db: Database, player_tag: str, season_id: str) -> Seaso
     return build_season(days, events)
 
 
-async def player_seasons(db: Database, player_tag: str) -> list[Row]:
-    """One row per season: final (latest day's end) trophies, days tracked, battles."""
-    return await db.fetchall(
-        "SELECT d.season_id, COUNT(*) AS days, "
-        "(SELECT end_trophies FROM legend_days x WHERE x.player_tag = d.player_tag "
-        " AND x.season_id = d.season_id ORDER BY legend_day DESC LIMIT 1) AS final_trophies, "
-        "MAX(d.end_trophies) AS peak_trophies, "
-        "(SELECT COUNT(*) FROM legend_events e WHERE e.player_tag = d.player_tag "
-        " AND e.season_id = d.season_id AND e.kind = 'attack') AS attacks "
-        "FROM legend_days d WHERE d.player_tag = ? GROUP BY d.season_id ORDER BY d.season_id DESC",
+async def player_seasons(db: Database, player_tag: str) -> list[dict[str, Any]]:
+    """The player's seasons with a recorded day, newest first: days recorded, attacks, final and peak
+    trophies. The final is the one in the game's final ranking (``official``), else the last end of a
+    day on record, the nightly rankings' included. A season with days in Legend I counts only those:
+    the leagues below it count each week from 0."""
+    recorded = await db.fetchall(
+        "SELECT season_id, legend_day, end_trophies FROM legend_days WHERE player_tag = ?", (player_tag,)
+    )
+    attacks = await db.fetchall(
+        "SELECT season_id, COUNT(*) AS n FROM legend_events WHERE player_tag = ? AND kind = 'attack' "
+        "GROUP BY season_id",
         (player_tag,),
     )
+    hits = {r["season_id"]: r["n"] for r in attacks}
+    finals = await ranks.final_trophies(db, player_tag)
+    out = []
+    for season_id in sorted({r["season_id"] for r in recorded}, reverse=True):
+        window = season_by_id(season_id)
+        last_day = legend_day_id(window.end - timedelta(seconds=1))
+        days = {r["legend_day"]: r["end_trophies"] for r in recorded if r["season_id"] == season_id}
+        ends = await ranks.eod_trophies_by_day(db, player_tag, window.id, last_day)
+        ends |= {day: end for day, end in days.items() if end is not None and day not in finals}
+        counts = [end for _, end in sorted(ends.items())]
+        counts = [end for end in counts if end >= LEGEND_ONE_LOWEST] or counts
+        out.append(
+            {
+                "season_id": season_id,
+                "days": len(days),
+                "attacks": hits.get(season_id, 0),
+                "final_trophies": counts[-1] if counts else None,
+                "official": last_day in finals,
+                "peak_trophies": max(counts, default=None),
+            }
+        )
+    return out
 
 
 async def seasons_for_player(db: Database, player_tag: str) -> list[str]:

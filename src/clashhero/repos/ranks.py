@@ -61,8 +61,13 @@ async def current_rank(db: Database, tag: str, now: datetime | None = None) -> i
 
 
 # The rankings a day ended with, the best one last: the API's top 200 (the last fetch before the reset),
-# then ClashHero's own of all of Legend I.
-_EOD_RANKINGS = ("legend_day_ranks", "legend_day_full_ranks")
+# ClashHero's own of all of Legend I, and for a season's last day the game's final one, whose id is the
+# start of the season's last week.
+_FINALS = (
+    "(SELECT player_tag, date(substr(season_id, 4, 10), '+6 days') AS legend_day, rank, trophies "
+    "FROM season_finishes)"
+)
+_EOD_RANKINGS = ("legend_day_ranks", "legend_day_full_ranks", _FINALS)
 
 
 async def eod_rank(db: Database, tag: str, legend_day: str) -> int | None:
@@ -98,6 +103,12 @@ async def _by_day(db: Database, column: str, tag: str, first_day: str, last_day:
         )
         out.update({r["legend_day"]: r[column] for r in rows})
     return out
+
+
+async def final_trophies(db: Database, tag: str) -> dict[str, int]:
+    """The player's trophies in the game's final rankings, by each season's last legend day."""
+    rows = await db.fetchall(f"SELECT legend_day, trophies FROM {_FINALS} WHERE player_tag = ?", (tag,))
+    return {r["legend_day"]: r["trophies"] for r in rows}
 
 
 # ------------------------------------------------------------------ country leaderboards
