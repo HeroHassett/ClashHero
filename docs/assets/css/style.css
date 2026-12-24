@@ -156,11 +156,13 @@ code {
 
 /* ---------------------------------------------------------------- text pages */
 .doc main { padding: 48px 0 72px; }
-.prose { max-width: 860px; margin: 0 auto; }
+.prose { max-width: 860px; margin: 0 auto; overflow-wrap: break-word; }
 .prose h1 { font: 800 clamp(30px, 4.5vw, 44px)/1.15 var(--heading); margin: 0 0 12px; color: var(--gold-light); }
 .prose h2 { font: 700 26px/1.25 var(--heading); margin: 48px 0 14px; padding-top: 8px; border-top: 1px solid var(--border); }
 .prose h3 { font: 700 19px var(--heading); margin: 28px 0 8px; }
 .prose p, .prose li { color: #d9d2c6; }
+.prose h2 { scroll-margin-top: 72px; } /* a link to a heading stops below the header */
+.prose pre code { display: block; padding: 14px 16px; overflow-x: auto; } /* long lines scroll in their box, not the page */
 .prose ul { padding-left: 22px; }
 .prose li { margin: 4px 0; }
 .prose hr { border: 0; border-top: 1px solid var(--border); margin: 40px 0 20px; }
