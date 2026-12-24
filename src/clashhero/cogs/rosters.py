@@ -1132,7 +1132,7 @@ class _Confirm(views.EphemeralView):
         except Exception as e:
             text = error_message(e)
             if text is None:
-                log.exception("Roster confirmation failed")
+                log.exception("%s: the confirmed action failed", self.confirm.label)
                 text = "Something went wrong. It's been logged; try again in a moment."
             embed = fail_embed(text)
         await interaction.edit_original_response(content=None, embed=embed, view=None)

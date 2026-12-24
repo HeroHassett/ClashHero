@@ -42,7 +42,9 @@ CREATE TABLE IF NOT EXISTS player_countries (
 );
 
 -- Final global rankings of finished Legend I seasons (GET /leagues/{legend}/seasons/{id}): every
--- ranked player's finishing rank and trophies. Fetched once per season, after it ends.
+-- ranked player's finishing rank and trophies. Stored once two looks in a row agree on a complete
+-- list, and replaced if the game corrects it within two days of the season's end. One that never
+-- looks complete is stored as it is after a week.
 CREATE TABLE IF NOT EXISTS season_finishes (
     season_id  TEXT    NOT NULL,  -- the API's id, e.g. "v2-2026-10-26T05:00:00Z"
     player_tag TEXT    NOT NULL,

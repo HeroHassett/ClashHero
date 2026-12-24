@@ -187,6 +187,7 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
         ("legend_days", "DELETE FROM legend_days WHERE legend_day < ?", (hist[:10],)),
         ("clan_membership_events", "DELETE FROM clan_membership_events WHERE occurred_at < ?", (hist,)),
         ("season_stats", "DELETE FROM season_stats WHERE season_id < ?", (hist[:10],)),
+        ("push_events", "DELETE FROM push_events WHERE season_id < ?", (hist[:10],)),  # and their players
         ("clan_games_points", "DELETE FROM clan_games_points WHERE games_id < ?", (hist_month,)),
         ("cwl_star_marks", "DELETE FROM cwl_star_marks WHERE month < ?", (hist_month,)),
         ("raid_members", "DELETE FROM raid_members WHERE start_time < ?", (hist,)),
@@ -198,7 +199,14 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
             (hist,),
         ),
         ("base_usages", "DELETE FROM base_usages WHERE used_at < ?", (hist,)),
-        ("snapshot_cache", "DELETE FROM snapshot_cache WHERE updated_at < ?", (iso(SNAPSHOT_DAYS),)),
+        (
+            # A linked clan's next read and a push event's standings rest on the clan's last member list.
+            "snapshot_cache",
+            "DELETE FROM snapshot_cache WHERE key NOT IN (SELECT 'clan:' || clan_tag FROM guild_clans) "
+            "AND updated_at < CASE WHEN key IN (SELECT 'clan:' || clan_tag FROM push_events) "
+            "THEN ? ELSE ? END",
+            (iso(STALE_PLAYER_DAYS), iso(SNAPSHOT_DAYS)),
+        ),
         (
             "legend_reminders_sent",
             "DELETE FROM legend_reminders_sent WHERE period < ?",

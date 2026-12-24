@@ -1,0 +1,939 @@
+"""The posts of a push event (cogs/_push_embeds.py): made-up facts in, embeds out."""
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import discord
+import pytest
+
+from clashhero.cogs import _push_embeds as posts
+from clashhero.cogs._war_embeds import PHONE_WIDTH
+from clashhero.repos.push_events import CwlRecord, OtherAccount, cwl_check_at
+from clashhero.repos.push_rules import (
+    COUNT,
+    SKIP,
+    Bracket,
+    Entrant,
+    Facts,
+    Move,
+    Part,
+    PushEvent,
+    evaluate,
+    resets,
+)
+from clashhero.utils.fmt import display_width, ts
+from clashhero.utils.seasons import game_season
+
+SEASON = game_season(datetime(2026, 12, 10, tzinfo=UTC))  # Nov 30 – Dec 28, 2026
+MID = datetime(2026, 12, 24, 5, tzinfo=UTC)
+OVER = SEASON.end + timedelta(hours=2)
+COLOR = discord.Color(0xD4AF37)
+CLAN = posts.Clan("#CLAN", "Test *Clan*", "https://example.com/badge.png")
+
+
+def money(n):
+    return (Part("$", n * 100),)
+
+
+PLACES = (
+    Bracket(1, 1, money(50)),
+    Bracket(2, 2, money(40)),
+    Bracket(3, 3, money(30)),
+    Bracket(4, 4, money(20)),
+    Bracket(5, 10, money(10)),
+)
+RANKS = (
+    Bracket(1, 100, money(25)),
+    Bracket(1, 250, money(20)),
+    Bracket(1, 500, money(15)),
+    Bracket(1, 1000, money(10)),
+)
+
+
+def event(**kw):
+    base = dict(
+        id=1,
+        guild_id=9,
+        clan_tag="#CLAN",
+        season=SEASON,
+        days_required=14,
+        clan_prizes=PLACES,
+        rank_prizes=RANKS,
+        channel_id=100,
+        leaders_channel_id=200,
+        cwl_check=False,
+    )
+    return PushEvent(**{**base, **kw})
+
+
+def player(tag, name, rank, trophies, *, joined=None, left=None, **kw):
+    """In the clan all season, or from ``joined`` / until ``left``."""
+    moves = [Move(True, joined)] if joined else []
+    moves += [Move(False, left)] if left else []
+    base = dict(rank=rank, trophies=trophies, legend_one=rank is not None, in_clan=left is None)
+    return Entrant(tag, name, tuple(moves), **{**base, **kw})
+
+
+def facts(*players, as_of=MID, official=False, known_from=SEASON.start, known_until=None, **kw):
+    return Facts(
+        as_of, official, known_from, known_until or (as_of or MID) + timedelta(minutes=9), (), players, **kw
+    )
+
+
+ALICE = player("#A", "Alice", 219, 5414)
+BOB = player("#B", "Bob", 551, 5333)
+CARA = player("#C", "Cara", 1367, 5244)
+LATE = player("#L", "Late", 300, 5400, joined=datetime(2026, 12, 21, tzinfo=UTC))  # 4 resets, 4 to come
+GONE = player("#G", "Gone", 900, 5290, left=datetime(2026, 12, 23, tzinfo=UTC))
+LOW = Entrant("#LOW", "Low League", in_clan=True, legend_one=False)
+MISSED = Entrant("#M", "Unread", in_clan=True, legend_one=True)
+
+
+def standings(ev, fx, now=MID + timedelta(hours=1)):
+    return posts.standings_embed(ev, fx, evaluate(ev, fx), CLAN, color=COLOR, now=now)
+
+
+def leaders(ev, fx, done, now=OVER):
+    return posts.leaders_embed(ev, fx, done, CLAN, color=COLOR, now=now)
+
+
+def results(ev, fx, done, now=OVER, **kw):
+    return posts.results_embeds(ev, fx, done, CLAN, color=COLOR, now=now, **kw)
+
+
+def checks(ev, fx, now, problems=(), warnings=()):
+    done = evaluate(ev, fx)
+    return posts.checks_embed(ev, fx, done, problems=problems, warnings=warnings, color=COLOR, now=now)
+
+
+def table(embed):
+    return embed.description.split("```")[1].strip("\n").split("\n")
+
+
+def field(embed, name):
+    return next((f.value for f in embed.fields if f.name.startswith(name)), None)
+
+
+def text_of(embeds):
+    embeds = embeds if isinstance(embeds, list) else [embeds]
+    return "\n".join(
+        x
+        for e in embeds
+        for x in (e.title, e.description, *(y for f in e.fields for y in (f.name, f.value)))
+        if x
+    )
+
+
+# ------------------------------------------------------------------ the public standings
+
+
+def test_standings_table_has_place_trophies_rank_days_and_prize():
+    e = standings(event(), facts(BOB, ALICE, CARA))
+    head, *rows = table(e)
+    assert head.split() == ["#", "CUPS", "RANK", "DAYS", "PRIZE", "NAME"]
+    assert [r.split() for r in rows] == [
+        ["1", "5414", "219", "24", "$70", "Alice"],  # $50 for 1st + $20 for the Top 250
+        ["2", "5333", "551", "24", "$50", "Bob"],
+        ["3", "5244", "1367", "24", "$30", "Cara"],
+    ]
+    assert e.author.name == "Test *Clan*" and e.author.icon_url == CLAN.badge_url
+    assert "Nov 30 – Dec 28, 2026" in e.title
+    assert ts(SEASON.end) in e.description and ts(MID, "f") in e.description
+
+
+def test_standings_list_the_prizes_as_they_will_be_paid():
+    nested = (Bracket(1, 10, money(10)), Bracket(1, 1, money(50)))
+    e = standings(event(clan_prizes=nested), facts(ALICE))
+    assert field(e, "Clan place").split("\n") == ["1st **$50**", "2nd–10th **$10** each"]
+    assert field(e, "Global rank").split("\n") == [
+        "Top 100 **$25** each",
+        "101–250 **$20** each",
+        "251–500 **$15** each",
+        "501–1,000 **$10** each",
+    ]
+    one = standings(event(clan_prizes=(), rank_prizes=(Bracket(1, 1, money(99)),)), facts(ALICE))
+    assert field(one, "Global rank") == "#1 **$99**"
+
+
+def test_a_long_list_of_prizes_is_whole_as_far_as_discord_allows():
+    many = tuple(Bracket(i, i, money(100 + i)) for i in range(1, 41))
+    prizes = field(standings(event(clan_prizes=many), facts(ALICE)), "Clan place")
+    assert "40th **$140**" in prizes and " more" not in prizes
+
+
+def test_an_event_without_rank_prizes_leaves_out_the_rank_column():
+    e = standings(event(rank_prizes=()), facts(ALICE, BOB))
+    assert table(e)[0].split() == ["#", "CUPS", "DAYS", "PRIZE", "NAME"]
+    assert field(e, "Global rank") is None
+    assert "add up" not in e.footer.text
+
+
+def test_players_who_are_out_are_listed_with_the_reason_not_in_the_table():
+    e = standings(event(), facts(ALICE, BOB, LATE, GONE, LOW, MISSED))
+    assert [r.split()[-1] for r in table(e)[1:]] == ["Alice", "Bob"]
+    out = field(e, "Not counted")
+    assert "Not enough days in the clan: **Late** 8 at most" in out
+    assert f"Not in the clan at the {ts(MID, 'd')} reset: **Gone**" in out
+    rest = field(e, "No rank")
+    assert "Not in Legend I: **Low League**" in rest
+    assert "In Legend I, but not in the last ranking: **Unread**" in rest
+    unknown = standings(event(), facts(ALICE, Entrant("#U", "New")))
+    assert field(unknown, "No rank") == "Not read yet: **New**"  # so nobody claims to know their league
+
+
+def test_many_skipped_players_are_named_as_far_as_there_is_room():
+    skipped = [player(f"#S{i}", f"Skipped {i:02}", 500 + i, 5300 - i, decision=SKIP) for i in range(40)]
+    out = field(standings(event(), facts(ALICE, *skipped)), "Not counted")
+    assert "**Skipped 39**" in out  # one reason: it has all the room
+    late = [player(f"#L{i}", f"Late {i:02}", 600 + i, 5200, joined=MID) for i in range(40)]
+    out = field(standings(event(), facts(ALICE, *skipped, *late)), "Not counted")
+    assert len(out) <= 1024 and out.count(" more") == 2
+
+
+def test_someone_the_leaders_counted_is_named_without_the_reason():
+    counted = player("#L", "Late", 300, 5400, joined=LATE.moves[0].at, decision=COUNT, reason="on holiday")
+    e = standings(event(), facts(ALICE, counted, as_of=SEASON.end, official=True), OVER)
+    assert "Counted by the leaders: **Late**" in e.description and "holiday" not in text_of(e)
+    assert "Counted by" not in standings(event(), facts(ALICE)).description
+
+
+def test_a_leaders_reason_never_shows_in_public():
+    skipped = player("#B", "Bob", 551, 5333, decision=SKIP, reason="missed CWL hits on an alt", decided_by=77)
+    ev = event()
+    fx = facts(ALICE, skipped, as_of=SEASON.end, official=True)
+    public = [standings(ev, fx, OVER), *posts.winners_embeds(ev, evaluate(ev, fx), CLAN, color=COLOR)]
+    assert "missed CWL" not in text_of(public) and "77" not in text_of(public)
+    assert "Skipped by the leaders: **Bob**" in field(public[0], "Not counted")
+
+
+def test_an_undecided_player_keeps_their_place_with_a_question_mark():
+    # The bot began reading the clan on Dec 12, so Cara's first eleven resets can't be told.
+    known = datetime(2026, 12, 12, tzinfo=UTC)
+    cara = player("#C", "Cara", 219, 5414, joined=datetime(2026, 12, 16, 12, tzinfo=UTC))
+    dan = player("#D", "Dan", 1367, 5244)
+    e = standings(event(), facts(cara, dan, known_from=known))
+    first, second = table(e)[1:]
+    assert first.split() == ["1", "5414", "219", "8", "?", "Cara"]
+    assert second.split() == ["2", "5244", "1367", "13", "$40", "Dan"]
+    assert "? " in e.description and "leaders" in e.description
+    assert ts(known, "d") in e.description  # why DAYS is lower than players expect
+
+
+def test_before_the_first_standings_it_says_so_and_lists_the_players():
+    first, second = resets(SEASON)[:2]
+    e = standings(event(), facts(ALICE, BOB, as_of=None), SEASON.start - timedelta(days=2))
+    assert "```" not in e.description
+    assert ts(SEASON.start, "f") in e.description
+    assert f"First standings after the {ts(first, 'f')} reset." in e.description
+    assert "**Alice**, **Bob**" in field(e, "Players (2)")
+    assert "DAYS" not in e.footer.text  # there's no table to explain
+    # Set up during the season: the next reset, also in the minutes it takes to count.
+    for now, reset in ((first - timedelta(hours=1), first), (first + timedelta(minutes=4), first)):
+        assert ts(reset, "f") in standings(event(), facts(ALICE, as_of=None), now).description
+    late = standings(event(), facts(ALICE, as_of=None), first + timedelta(minutes=5))
+    assert ts(second, "f") in late.description
+    neither = standings(event(rank_prizes=()), facts(ALICE, as_of=None), SEASON.start)
+    assert neither.footer.text is None
+
+
+def test_after_the_season_no_places_or_prizes_until_the_official_ranking_is_in():
+    fx = facts(ALICE, BOB, as_of=SEASON.end)
+    e = standings(event(), fx, OVER)
+    assert table(e)[0].split() == ["CUPS", "RANK", "DAYS", "NAME"]
+    assert "$70" not in e.description
+    assert "season is over" in e.description and "final ranking" in e.description
+    done = standings(event(), facts(ALICE, BOB, as_of=SEASON.end, official=True), OVER)
+    assert table(done)[1].split() == ["1", "5414", "219", "28", "$70", "Alice"]
+    assert "official ranking" in done.description
+
+
+def test_posted_winners_are_linked_from_the_standings():
+    ev = event(winners_channel_id=100, winners_message_id=555, posted="[]")
+    e = standings(ev, facts(ALICE, as_of=SEASON.end, official=True), OVER)
+    assert "https://discord.com/channels/9/100/555" in e.description
+
+
+def test_the_rules_name_the_days_the_last_reset_the_note_and_the_cwl_check():
+    e = standings(event(note="Active players only.", cwl_check=True), facts(ALICE))
+    rules = field(e, "Rules")
+    assert "**14**" in rules and ts(SEASON.end, "f") in rules
+    assert "Active players only." in rules
+    assert "The leaders also check December's and January's CWL" in rules
+    none = field(standings(event(days_required=0), facts(ALICE)), "Rules")
+    assert "**0**" not in none and ts(SEASON.end, "f") in none and "CWL" not in none
+    checked = field(standings(event(cwl_check=True, cwl_sent=True), facts(ALICE)), "Rules")
+    assert "CWL" not in checked  # over: it can't cost anyone a prize any more
+    assert "**1** daily reset (" in field(standings(event(days_required=1), facts(ALICE)), "Rules")
+
+
+def test_moving_up_is_only_said_where_places_win_prizes():
+    known = dict(known_from=LATE_START)
+    e = standings(event(), facts(UNSURE, **known))
+    assert "everyone below moves up a place" in field(e, "Rules")
+    assert "? The leaders still have to decide. If a player is skipped, everyone below moves up a place." in (
+        e.description
+    )
+    ranks_only = event(clan_prizes=())
+    e = standings(ranks_only, facts(UNSURE, **known))
+    assert "? The leaders still have to decide." in e.description and "moves up" not in text_of(e)
+    _, fx, done = final(UNSURE, ev=ranks_only, **known)
+    assert "moves up" not in text_of(leaders(ranks_only, fx, done))
+
+
+def test_standings_only_say_what_applies():
+    e = standings(event(), facts(ALICE, known_from=SEASON.start - timedelta(days=30)))
+    assert "has read this clan since" not in e.description
+    assert e.footer.text.endswith("DAYS: daily resets in the clan so far")
+    assert "Nobody in the event qualifies so far." in standings(event(), facts(LATE)).description
+    e = standings(event(), facts(LATE, LOW, as_of=SEASON.end, official=True), OVER)
+    assert "Nobody in the event qualified." in e.description and "DAYS" not in e.footer.text
+    assert field(e, "No rank") == "Not in the game's final ranking: **Low League**"
+    e = standings(event(), facts(ALICE, as_of=SEASON.end, official=True), OVER)
+    assert e.footer.text.endswith("DAYS: daily resets in the clan")
+    moved = event(channel_id=300, winners_channel_id=100, winners_message_id=555, posted="[]")
+    e = standings(moved, facts(ALICE, as_of=SEASON.end, official=True), OVER)
+    assert "https://discord.com/channels/9/100/555" in e.description
+
+
+def test_the_same_facts_make_the_same_post():
+    args = (event(), facts(ALICE, BOB, LATE))
+    first = standings(*args, now=MID + timedelta(minutes=10)).to_dict()
+    assert first == standings(*args, now=MID + timedelta(hours=20)).to_dict()
+
+
+@pytest.mark.parametrize("ranks", [RANKS, ()])
+def test_the_table_fits_a_phone_and_the_embed_fits_discord(ranks):
+    big = [
+        player(f"#P{i}", f"{'MW' * 6}{i:03}", 9000 + i * 40, 5200 - i, joined=SEASON.start) for i in range(75)
+    ]
+    long_note = "x" * 500
+    prizes = tuple(Bracket(i, i, (Part("$", 1000000), Part(text="Gold Pass"))) for i in range(1, 30))
+    ev = event(note=long_note, cwl_check=True, clan_prizes=prizes, rank_prizes=ranks)
+    e = standings(ev, facts(*big, *[Entrant(f"#N{i}", "N" * 15) for i in range(40)]))
+    assert all(display_width(r) <= PHONE_WIDTH for r in table(e))
+    assert len(e) <= 6000 and len(e.description) <= 4096
+    assert all(len(f.value) <= 1024 for f in e.fields)
+
+
+def test_names_cant_break_the_layout():
+    odd = player("#A", "**`x`**\u202e_y_", 219, 5414)
+    e = standings(event(), facts(odd, player("#G", "||z||", 900, 5290, left=MID - timedelta(days=1))))
+    assert e.description.count("```") == 2
+    assert "\u202e" not in text_of(e)
+    assert "||z||" not in field(e, "Not counted")
+
+
+def test_a_prize_that_isnt_money_is_shown_as_typed():
+    ev = event(clan_prizes=(Bracket(1, 1, (Part("$", 5000), Part(text="Gold *Pass*"))),), rank_prizes=())
+    e = standings(ev, facts(ALICE))
+    assert field(e, "Clan place") == r"1st **$50 + Gold \*Pass\***"
+    assert table(e)[1].split()[3].startswith("$50")
+
+
+def test_an_amount_gives_up_its_commas_before_its_digits():
+    big = event(clan_prizes=(Bracket(1, 1, (Part("$", 1_250_000),)),), rank_prizes=())
+    crowd = [player(f"#P{i}", f"P{i}", 12000 + i, 5200 - i) for i in range(12)]
+    assert " $12,500  P0" in table(standings(big, facts(*crowd)))[1]  # there's room
+    coded = event(clan_prizes=(Bracket(1, 1, (Part("USD", 125_000),)),), rank_prizes=())
+    assert " 1,250 USD  P0" in table(standings(coded, facts(*crowd)))[1]
+    ranked = event(clan_prizes=big.clan_prizes)
+    assert " $12500  P0" in table(standings(ranked, facts(*crowd)))[1]
+
+
+# ------------------------------------------------------------------ the winners
+
+
+def final(*players, ev=None, **kw):
+    ev = ev or event()
+    fx = facts(*players, as_of=SEASON.end, official=True, **kw)
+    return ev, fx, evaluate(ev, fx)
+
+
+def test_winners_post_names_place_trophies_rank_and_prize():
+    ev, _, done = final(ALICE, BOB, CARA, LATE, ev=event(cwl_check=True))
+    (e,) = posts.winners_embeds(ev, done, CLAN, color=COLOR)
+    assert "winners" in e.title and "Nov 30 – Dec 28, 2026" in e.title
+    winners, _, cwl = e.description.partition("\n\n")  # a gap, so the CWL line isn't the last winner's
+    assert winners.split("\n")[:2] == ["🥇 **Alice** · **$70**", "-# 🏆 5,414 · global #219 · #A"]
+    assert "Late" not in winners and "January" in cwl
+
+
+def test_a_rank_prize_below_the_paid_places_is_in_the_winners_post():
+    many = [player(f"#P{i}", f"P{i}", 600 + i, 5400 - i) for i in range(12)]
+    ev, _, done = final(*many)
+    (e,) = posts.winners_embeds(ev, done, CLAN, color=COLOR)
+    assert "12th" in e.description and "**P11**" in e.description
+
+
+def test_no_winner_is_ever_cut_from_the_winners_post():
+    many = [player(f"#PPPPPPPP{i}", f"_{'W' * 13}{i:02}_", 100 + i, 5400 - i) for i in range(75)]
+    ev, _, done = final(*many, ev=event(cwl_check=True, clan_prizes=(Bracket(1, 50, money(1000)),)))
+    embeds = posts.winners_embeds(ev, done, CLAN, color=COLOR)
+    assert sum(len(e) for e in embeds) <= 6000 and len(embeds) <= 10
+    text = text_of(embeds)
+    assert all(f"{'W' * 13}{i:02}" in text for i in range(75))
+    assert "January" in text
+
+
+def test_no_winners_says_so():
+    ev, _, done = final(LATE, ev=event(cwl_check=True))
+    (e,) = posts.winners_embeds(ev, done, CLAN, color=COLOR)
+    assert e.description == "Nobody who qualifies finished on a prize."  # and no CWL can change that
+
+
+def test_public_posts_never_name_a_discord_user():
+    alice = player("#A", "Alice", 219, 5414, linked_to=42)
+    skipped = player("#B", "Bob", 551, 5333, linked_to=43, decision=SKIP, decided_by=77)
+    ev, fx, done = final(alice, skipped)
+    assert "<@" not in text_of([standings(ev, fx, OVER), *posts.winners_embeds(ev, done, CLAN, color=COLOR)])
+
+
+def test_the_winners_are_who_gets_a_prize_with_medals_for_the_first_three():
+    dan, eve = player("#D", "Dan", 1500, 5200), player("#E", "Eve", 1600, 5100)
+    ev, _, done = final(ALICE, BOB, CARA, dan, eve, ev=event(clan_prizes=PLACES[:4], rank_prizes=()))
+    (e,) = posts.winners_embeds(ev, done, CLAN, color=COLOR)
+    assert [x for x in e.description.split("\n") if not x.startswith("-#")] == [
+        "🥇 **Alice** · **$50**",
+        "🥈 **Bob** · **$40**",
+        "🥉 **Cara** · **$30**",
+        "**4th** **Dan** · **$20**",
+    ]
+    assert "Eve" not in posts.winners_json(done)
+
+
+def test_a_long_winners_post_still_says_each_place_and_prize():
+    for extra in ((), (Part(text="a signed poster"),)):  # one line per winner, then the shortest one
+        many = [player(f"#PPPPPPPP{i}", f"{'W' * 13}{i:02}", 100 + i, 5400 - i) for i in range(75)]
+        prizes = tuple(Bracket(i, i, (*money(1000 + i), *extra)) for i in range(1, 76))
+        ev, _, done = final(*many, ev=event(clan_prizes=prizes, rank_prizes=()))
+        embeds = posts.winners_embeds(ev, done, CLAN, color=COLOR)
+        lines = "\n".join(e.description for e in embeds).split("\n")
+        assert len(lines) == 75
+        for i, line in enumerate(lines[3:], 4):
+            assert line.strip("*").startswith(posts.ordinal(i)) and f"${1000 + i:,}" in line, line
+
+
+def test_a_long_winners_post_drops_the_finishes_before_it_cuts_a_prize():
+    many = [player(f"#PPPPPPPP{i}", f"Warrior{i:02}", 900 + i, 5400 - i) for i in range(50)]
+    prize = (*money(10), Part(text="Discord Nitro for one month"), Part(text="a custom role in our Discord"))
+    ranks = (Bracket(1, 1000, (*money(5), Part(text="Gold Pass"))),)
+    ev, _, done = final(*many, ev=event(clan_prizes=(Bracket(1, 50, prize),), rank_prizes=ranks))
+    text = text_of(posts.winners_embeds(ev, done, CLAN, color=COLOR))
+    assert "5,400" not in text  # all of it wouldn't fit
+    assert text.count("a custom role in our Discord + Gold Pass") == 50, text[:300]
+
+
+def test_the_winners_fit_one_message_whatever_the_prizes():
+    many = [player(f"#PPPPPPPP{i}", f"{'_' * 13}{i:02}", 100 + i, 5400 - i) for i in range(75)]
+    for thing in ("a signed poster of the whole clan " * 9, "_*" * 150):
+        prize = (Part(text=thing),)
+        prizes = dict(clan_prizes=(Bracket(1, 50, prize),), rank_prizes=(Bracket(1, 1000, prize),))
+        ev, _, done = final(*many, ev=event(cwl_check=True, winners_changed_at=OVER, **prizes))
+        embeds = posts.winners_embeds(ev, done, CLAN, color=COLOR)
+        assert sum(len(e) for e in embeds) <= 5800 and "75th " in embeds[-1].description
+
+
+def test_a_changed_list_of_winners_says_so():
+    ev, _, done = final(ALICE)
+    assert "Updated" not in text_of(posts.winners_embeds(ev, done, CLAN, color=COLOR))
+    ev = event(winners_changed_at=OVER)
+    (e,) = posts.winners_embeds(ev, done, CLAN, color=COLOR)
+    assert e.description.endswith(f"\n\n-# Updated {ts(OVER, 'f')}")
+
+
+def test_the_winners_stop_warning_about_a_cwl_that_was_checked():
+    ev, _, done = final(ALICE, ev=event(cwl_check=True, cwl_sent=True))
+    assert "CWL" not in text_of(posts.winners_embeds(ev, done, CLAN, color=COLOR))
+
+
+# ------------------------------------------------------------------ the leaders' views
+
+UNSURE = player("#U", "Unsure", 700, 5350, joined=datetime(2026, 12, 19, tzinfo=UTC))
+LATE_START = datetime(2026, 12, 12, tzinfo=UTC)
+
+
+def test_leaders_post_adds_up_the_total_and_names_who_to_decide():
+    linked = player("#A", "Alice", 219, 5414, linked_to=42)
+    ev, fx, done = final(linked, UNSURE, CARA, GONE, LOW, known_from=LATE_START)
+    e = leaders(ev, fx, done)
+    text = text_of(e)
+    assert "<@42>" in text and "**$70** ($50 + $20)" in text
+    first, last = (ts(datetime(2026, 12, day, 5, tzinfo=UTC), "d") for day in (1, 11))
+    assert field(e, "Undecided (1)").split("\n") == [
+        f"The bot wasn't reading the clan at 11 daily resets ({first} – {last}). Ask the players or another "
+        "leader who was there then.",
+        "**Unsure** · would be 2nd, **$50** · 10 days seen, 11 not known, 14 needed · 5,350 · "
+        "global #700 · #U",
+        "Decide with `/pushevent decide`. `/clan history` only shows the joins and leaves the bot saw. "
+        "If a player is skipped, everyone below moves up a place.",
+    ]
+    assert field(e, "Next").startswith(
+        "Decide with `/pushevent decide`, then post the winners from `/pushevent results`."
+    )
+
+
+def test_leaders_are_told_which_days_the_bot_cant_know():
+    """They have to ask someone, and an outage is in no list of joins and leaves."""
+
+    def at(day, hour):
+        return datetime(2026, 12, day, hour, tzinfo=UTC)
+
+    def reset(day):
+        return ts(at(day, 5), "d")
+
+    def asked(*players, off, **kw):
+        """The first line, with the bot off from 04:00 to 06:00 on those days."""
+        ev, fx, _ = final(*players, **kw)
+        fx = replace(fx, gaps=tuple((at(day, 4), at(day, 6)) for day in off))
+        return field(leaders(ev, fx, evaluate(ev, fx)), "Undecided (").split("\n")[0]
+
+    # Seen for the first time after the outage: they may have joined before the reset.
+    line = asked(player("#J", "Joined", 219, 5414, joined=at(15, 6)), CARA, off=(15,))
+    assert f"wasn't reading the clan at 1 daily reset ({reset(15)}). Ask" in line
+    line = asked(UNSURE, CARA, off=(14, 16, 17), known_from=LATE_START)
+    when = f"{reset(1)} – {reset(11)}, {reset(14)}, {reset(16)} – {reset(17)}"
+    assert f"at 14 daily resets ({when})." in line
+
+
+def test_undecided_because_of_the_last_reset_says_so_with_every_number():
+    ev, fx, done = final(ALICE, known_until=SEASON.end - timedelta(hours=1))
+    unread, line = field(leaders(ev, fx, done), "Undecided (1)").split("\n")[:2]
+    assert f"at 1 daily reset ({ts(SEASON.end, 'd')})" in unread
+    why = f"not known if they were there at the {ts(SEASON.end, 'd')} reset (27 days seen, 1 not known"
+    assert why + ", 14 needed)" in line
+    ev, fx, done = final(ALICE, known_until=SEASON.end - timedelta(hours=1), ev=event(days_required=0))
+    assert why + ")" in field(leaders(ev, fx, done), "Undecided (1)")
+
+
+def test_leaders_are_only_asked_to_decide_what_changes_a_prize():
+    def post(*prizes, **kw):
+        ev = event(clan_prizes=prizes, rank_prizes=(), **kw)
+        ev, fx, done = final(ALICE, UNSURE, player("#C", "Cara", 900, 5000), known_from=LATE_START, ev=ev)
+        return leaders(ev, fx, done)
+
+    first = post(Bracket(1, 1, money(50)))
+    who, note = field(first, "Undecided (1)").split("\n")
+    assert "**Unsure** · would be 2nd, no prize" in who
+    assert note == "Whether they count or not, the same players win the same prizes."
+    assert field(first, "Next").startswith("Check them, then post the winners from `/pushevent results`.")
+    third = post(Bracket(3, 3, money(50)))
+    assert "`/pushevent decide`" in field(third, "Undecided (1)") and "decide" in field(third, "Next")
+    # Also when a list is up already: it can't be trusted before they decide.
+    posted = dict(posted="[]", winners_channel_id=100, winners_message_id=55)
+    assert "then update the winners from" in field(post(Bracket(3, 3, money(50)), **posted), "Next")
+
+
+def test_during_the_season_a_player_can_only_be_skipped():
+    ev, fx = event(), facts(ALICE, UNSURE, known_from=LATE_START)
+    text = text_of(results(ev, fx, evaluate(ev, fx), MID + timedelta(hours=1)))
+    assert "You can skip them with `/pushevent decide` now, and count them once the season is over." in text
+
+
+def test_a_question_mark_is_for_a_prize_that_isnt_sure():
+    ev = event(clan_prizes=PLACES[:1], rank_prizes=())
+    e = standings(ev, facts(ALICE, UNSURE, known_from=LATE_START))
+    assert table(e)[2].split()[3:] == ["–", "Unsure"] and "still have to decide" not in e.description
+
+
+def test_leaders_post_says_where_everyone_finished():
+    ev = event(clan_prizes=PLACES[:1], rank_prizes=())
+    _, fx, done = final(ALICE, BOB, CARA, LATE, GONE, LOW, ev=ev)
+    e = leaders(ev, fx, done)
+    assert field(e, "Winners (1)") == "**1st** **Alice** · **$50** · 5,414 · global #219 · #A"
+    assert field(e, "No prize (2)").split("\n") == [
+        "**2nd** **Bob** · 5,333 · global #551 · #B",
+        "**3rd** **Cara** · 5,244 · global #1,367 · #C",
+    ]
+    assert field(e, "Not counted (2)").split("\n") == [
+        "**Late** · 8 of 14 days · 5,400 · global #300 · #L",
+        f"**Gone** · not in the clan at the {ts(SEASON.end, 'd')} reset · 5,290 · global #900 · #G",
+    ]
+    assert field(e, "No rank (1)") == "Not in the game's final ranking: **Low League**"
+    assert e.fields[-1].name == "Next" and "full lists" not in e.fields[-1].value
+
+
+def test_leaders_post_fits_one_embed_however_many_players():
+    """It's one message, edited in place. The longest lists are cut, and it says where they're whole."""
+
+    def named(i, rank, **kw):
+        name = f"_{'W' * 13}{i:02}_"
+        kw.update(linked_to=10**18 + i, link_verified=True)
+        return player(f"#PPPPPPPP{i:02}", name, rank, rank and 5400 - i, **kw)
+
+    for paid, whole in ((10, True), (50, False)):
+        many = [named(i, 100 + i) for i in range(50)]
+        many += [named(i, 100 + i, left=datetime(2026, 12, 23, tzinfo=UTC)) for i in range(50, 60)]
+        many += [named(i, None) for i in range(60, 75)]
+        prizes = (Bracket(1, paid, money(1000)),) if paid else ()
+        ev, fx, done = final(*many, ev=event(clan_prizes=prizes, rank_prizes=RANKS[:1]))
+        e = leaders(ev, fx, done)
+        assert len(e) <= 6000 and len(e.fields) <= 25 and all(len(f.value) <= 1024 for f in e.fields)
+        text = text_of(e)
+        assert "**1st**" in text and "Not counted (10)" in text and "No rank (15)" in text
+        assert (" more" not in text) == ("full lists" not in e.fields[-1].value) == whole
+
+
+def test_leaders_total_leaves_out_the_undecided():
+    ev, fx, done = final(ALICE, UNSURE, CARA, known_from=LATE_START)
+    text = text_of(leaders(ev, fx, done))
+    # Alice $70 + Cara $30; Unsure's $50 only if they're counted.
+    assert "**$100** to 2 players, plus 1 undecided." in text
+
+
+def test_nobody_wins():
+    ev, fx, done = final(LATE)
+    e = leaders(ev, fx, done)
+    assert "Nobody wins a prize." in e.description
+    assert field(e, "Next") == "`/pushevent results` can post that nobody won."
+    ev, fx, done = final(UNSURE, known_from=LATE_START)
+    assert "No winners yet, plus 1 undecided." in leaders(ev, fx, done).description
+
+
+def test_leaders_are_told_when_to_pay():
+    def next_step(now=OVER, *players, **kw):
+        ev, fx, done = final(*(players or (ALICE,)), ev=event(**kw))
+        assert text_of(results(ev, fx, done, now)).count("pay after that") == (
+            field(leaders(ev, fx, done, now), "Next").count("pay after that")
+        )
+        return field(leaders(ev, fx, done, now), "Next")
+
+    checked = f"The bot checks January's CWL on {ts(cwl_check_at(SEASON), 'D')} and posts it in <#200>"
+    assert f"{checked}: pay after that." in next_step(cwl_check=True)
+    assert "pay" not in next_step(cwl_check=True, cwl_sent=True)
+    assert "pay" not in next_step(OVER, LATE, cwl_check=True)  # there's nobody to pay
+    # Without that check, the game may still correct its ranking for a while.
+    settled = SEASON.end + timedelta(days=2)
+    assert f"correct its ranking until {ts(settled, 'f')}: pay after that." in next_step()
+    assert "pay" not in next_step(settled)
+    mid = facts(ALICE)
+    assert "pay" not in text_of(results(event(), mid, evaluate(event(), mid), MID + timedelta(hours=1)))
+
+
+def test_results_explain_every_player():
+    counted = player(
+        "#B", "Bob", 551, 5333, decision=COUNT, reason="was on holiday", decided_by=77, decided_at=OVER
+    )
+    skipped = player(
+        "#S", "Skip", 560, 5330, decision=SKIP, reason="missed CWL", decided_by=78, decided_at=OVER
+    )
+    ev, fx, done = final(ALICE, counted, skipped, LATE, GONE, LOW)
+    text = text_of(results(ev, fx, done, outside=[("#Z", "Zed", 5169)]))
+    assert "was on holiday" in text and "<@77>" in text
+    assert "missed CWL" in text and "<@78>" in text
+    assert "**Late**" in text and "8 of 14 days" in text
+    assert "**Zed** · 5,169 · #Z" in text and "/pushevent add" in text
+    assert "**Low League**" in text
+
+
+def test_leaders_see_when_the_posted_winners_no_longer_match():
+    _, _, before = final(ALICE, BOB)
+    posted = dict(posted=posts.winners_json(before), winners_channel_id=100, winners_message_id=55)
+
+    def views(*players):
+        ev, fx, done = final(*players, ev=event(**posted))
+        return leaders(ev, fx, done), text_of(results(ev, fx, done))
+
+    label = "Changed since the winners were posted"
+    post, private = views(ALICE, BOB)
+    assert field(post, label) is None and label not in private
+    assert "/100/55" in field(post, "Next") and "Check them" not in text_of(post)
+    post, private = views(player("#A", "Alice", 219, 5414, decision=SKIP), BOB)
+    assert "**Alice** no longer wins" in field(post, label) and "**Alice** no longer wins" in private
+    assert "**Update winners**" in field(post, "Next") and "**Update winners**" in private
+
+
+def test_results_sent_again_say_why():
+    ev, fx, done = final(ALICE)
+    assert "Sent again" not in leaders(ev, fx, done).description
+    again = leaders(event(results_changed_at=OVER), fx, done).description
+    why = "the winners changed. The game corrected its ranking, or the bot could read the clan again."
+    assert f"Sent again {ts(OVER, 'f')}: {why}" in again
+
+
+def test_results_say_what_the_numbers_are_based_on():
+    ev = event()
+
+    def said(fx, now=OVER, ev=ev):
+        return text_of(results(ev, fx, evaluate(ev, fx), now))
+
+    mid, soon = facts(ALICE), MID + timedelta(hours=1)
+    basis = f"**If it ended now**, as of the {ts(MID, 'f')} reset"
+    assert f"{basis}, counting players who can still reach 14 days." in said(mid, soon)
+    assert f"{basis}." in said(mid, soon, event(days_required=0))
+    text = said(facts(ALICE, as_of=SEASON.end))
+    assert "Not final" in text and "$70" in text
+    assert "official" in said(facts(ALICE, as_of=SEASON.end, official=True))
+    nothing = facts(ALICE, as_of=None)
+    assert f"First standings after the {ts(resets(SEASON)[0], 'f')} reset." in said(nothing, SEASON.start)
+    assert "Not final" in said(nothing)  # never read, and the season is over
+
+
+def test_leaders_hear_who_the_final_ranking_lacks():
+    """A finish the game left out by mistake is money someone should have won."""
+    ev, fx, done = final(ALICE, BOB, player("#D", "Dan", None, None), dropped=("#D",))
+    warning = "Missing from the final ranking, though they were in Legend I on the last day: **Dan**."
+    assert warning in leaders(ev, fx, done).description and warning in text_of(results(ev, fx, done))
+
+
+def test_a_decision_about_someone_without_a_rank_is_listed():
+    who = dict(rank=None, trophies=None, decided_by=77)
+    dan = player("#D", "Dan", decision=COUNT, reason="was there", **who)
+    eve = player("#E", "Eve", decision=SKIP, **{**who, "decided_by": 0})
+    text = text_of(results(*final(ALICE, dan, eve)))
+    assert "**Dan** · counted by <@77>: was there" in text and "**Eve** · skipped by a leader" in text
+
+
+def test_results_say_when_the_clan_isnt_being_read():
+    """No longer linked to a server, say: the standings stand still, and leaders must learn why."""
+    ev = event(message_id=1)
+
+    def said(fx, now):
+        return text_of(results(ev, fx, evaluate(ev, fx), now))
+
+    later = MID + timedelta(days=2)
+    stale = facts(ALICE, known_until=MID + timedelta(hours=3))
+    assert ts(stale.known_until) in said(stale, later) and "`/setup clan`" in said(stale, later)
+    fresh = facts(ALICE, known_until=later - timedelta(minutes=4))
+    assert "`/setup clan`" not in said(fresh, later)
+    # Once the clan was read after the season's last reset, no later read matters.
+    over = facts(ALICE, as_of=SEASON.end, official=True, known_until=OVER)
+    assert "`/setup clan`" not in said(over, OVER + timedelta(days=9))
+
+
+def test_results_have_every_player_and_where_they_finished():
+    ev = event(clan_prizes=PLACES[:1], rank_prizes=())
+    everyone = (ALICE, BOB, CARA, LATE, GONE, LOW)
+    _, fx, done = final(*everyone, ev=ev)
+    shown = results(ev, fx, done)
+    text = text_of(shown)
+    assert all(f"**{e.name}**" in text for e in everyone)
+    rest = "\n".join(f.value for e in shown for f in e.fields if f.name == "No prize (2)")
+    assert rest.split("\n") == [
+        "**2nd** **Bob** · 5,333 · global #551 · #B",
+        "**3rd** **Cara** · 5,244 · global #1,367 · #C",
+    ]
+
+
+def test_results_name_everyone_without_a_rank():
+    many = [player(f"#{i}", f"Player {i}", None, None, legend_one=i % 2 == 0) for i in range(60)]
+    fx = facts(ALICE, *many)
+    text = text_of(results(event(), fx, evaluate(event(), fx), MID + timedelta(hours=1)))
+    assert all(f"**{e.name}**" in text for e in many) and " more" not in text
+    assert "Not in Legend I: **Player 1**" in text
+    assert "In Legend I, but not in the last ranking: **Player 0**" in text
+
+
+def test_leaders_read_the_prize_or_the_reason_right_after_the_name():
+    linked = player("#A", "Alice", 219, 5414, linked_to=42, link_verified=True)
+    ev, fx, done = final(linked, LATE)
+    won = "**1st** **Alice** · **$70** ($50 + $20) · 5,414 · global #219 · #A · <@42>\n"
+    text = text_of(results(ev, fx, done))
+    assert won in text and "**Late** · 8 of 14 days · 5,400 · global #300 · #L" in text
+    assert won in text_of(leaders(ev, fx, done))
+
+
+def test_who_to_pay_says_when_nobody_proved_the_account_is_theirs():
+    ev, fx, done = final(player("#A", "Alice", 219, 5414, linked_to=42))
+    for shown in (leaders(ev, fx, done), results(ev, fx, done)):
+        assert "#A · <@42> (link not verified)" in text_of(shown)
+
+
+def test_results_leave_out_what_there_is_nothing_to_say_about():
+    ev, fx, done = final(ALICE)
+    text = text_of(results(ev, fx, done))
+    assert "Winners (1)" in text and "(0)" not in text and "—" not in text
+
+
+def test_results_say_what_the_winners_post_is_waiting_for():
+    ev, fx, done = final(ALICE, UNSURE, CARA, known_from=LATE_START, ev=event(message_id=1))
+    text = text_of(results(ev, fx, done))
+    assert "Decide on the undecided players first" in text and "post is gone" not in text
+    assert text.count("**Unsure**") == 1  # undecided, so not under "No prize" as well
+    assert "`/pushevent edit` brings it back" in text_of(results(event(), fx, done))  # no message
+
+
+def test_results_that_arent_in_the_leaders_channel_yet_say_so():
+    ev, fx, done = final(ALICE)
+    late = "These results aren't in <#200> yet."
+    assert late in text_of(results(ev, fx, done))
+    assert late not in text_of(results(event(results_shown="[]"), fx, done))
+    waiting = facts(ALICE, as_of=SEASON.end)  # no final ranking: they can't be there yet
+    assert late not in text_of(results(ev, waiting, evaluate(ev, waiting)))
+
+
+def test_a_deleted_leaders_id_isnt_mentioned():
+    skipped = player("#S", "Skip", 560, 5330, decision=SKIP, decided_by=0, decided_at=OVER)
+    ev, fx, done = final(ALICE, skipped)
+    text = text_of(results(ev, fx, done))
+    assert "<@0>" not in text and "Skip" in text
+
+
+def test_the_cwl_check_flags_misses_other_accounts_and_who_wasnt_seen():
+    ev, _, done = final(ALICE, BOB, CARA, ev=event(cwl_check=True))
+    december = {
+        "#A": CwlRecord("#A", 7, 0, 2),
+        "#B": CwlRecord("#B", 7, 0, 0),
+        "#C": CwlRecord("#C", 7, 0, 0),
+    }
+    january = {
+        "#A": CwlRecord("#A", 7, 0, 0),
+        "#B": CwlRecord("#B", 7, 1, 0),
+        "#A2": CwlRecord("#A2", 6, 2, 1),
+    }
+    others = {"#A": [OtherAccount("#A2", "Alice Two", False)]}
+    e = posts.cwl_embed(
+        ev, done, CLAN, [("2026-12", december, others, []), ("2027-01", january, others, [])], color=COLOR
+    )
+    assert e.title.startswith("Push event CWL check")
+    assert field(e, "December's CWL: wars not seen in full") == "**Alice**: 2 of 7"
+    assert field(e, "December's CWL: no missed attacks") == "**Bob**, **Cara**"
+    missed = field(e, "January's CWL: missed attacks")
+    assert "**Bob** missed 1 of 7" in missed
+    assert "**Alice**'s account **Alice Two** (link not verified) missed 2 of 6" in missed
+    assert "**Cara**" in field(e, "January's CWL: not seen in a lineup")
+    assert field(e, "January's CWL: no missed attacks") is None  # Alice's other account missed
+    assert field(e, "Winners' other accounts") == (
+        "Not known for 2 of 3 players, with no other account linked in the bot: **Bob**, **Cara**."
+    )
+
+
+def test_the_cwl_check_names_the_season_and_the_cwls():
+    ev, fx = event(cwl_check=True), facts(player("#A", "Alice", 219, 5414))
+    e = posts.cwl_embed(ev, evaluate(ev, fx), CLAN, [], color=COLOR)
+    assert e.title == "Push event CWL check · Nov 30 – Dec 28, 2026"
+    assert "How the winners did in December's and January's CWL, as far as the bot saw it." in e.description
+
+
+def test_the_cwl_check_says_what_to_press():
+    ev, _, done = final(ALICE, ev=event(cwl_check=True))
+    january = [("2027-01", {"#A": CwlRecord("#A", 7, 1, 0)}, {}, [])]
+    e = posts.cwl_embed(ev, done, CLAN, january, color=COLOR)
+    assert field(e, "Next") == (
+        "Skip someone with `/pushevent decide`, then press **Post winners** in `/pushevent results`."
+    )
+    e = posts.cwl_embed(event(cwl_check=True, posted="[]"), done, CLAN, january, color=COLOR)
+    assert "press **Update winners** in `/pushevent results`. Press it even if you skip nobody" in (
+        field(e, "Next")
+    )
+
+
+def test_the_cwl_check_fits_an_embed():
+    many = [player(f"#P{i}", f"_{'W' * 13}{i:02}_", 100 + i, 5400 - i) for i in range(75)]
+    ev, _, done = final(*many, ev=event(cwl_check=True, clan_prizes=(Bracket(1, 50, money(10)),)))
+    bad = {f"#P{i}": CwlRecord(f"#P{i}", 7, i % 3, i % 2) for i in range(70)}
+    seen = [("_" + "W" * 13 + "_", 4)] * 3
+    e = posts.cwl_embed(ev, done, CLAN, [("2026-12", bad, {}, seen), ("2027-01", bad, {}, seen)], color=COLOR)
+    assert len(e) <= 6000 and all(len(f.value) <= 1024 for f in e.fields)
+
+
+# ------------------------------------------------------------------ what was posted, and changes since
+
+
+def test_changes_since_the_winners_were_posted():
+    ev, _, before = final(ALICE, BOB, CARA)
+    posted = posts.winners_json(before)
+    assert posts.winners_changes(posted, before) == []
+    skipped = player("#A", "Alice", 219, 5414, decision=SKIP)
+    _, _, after = final(skipped, BOB, CARA)
+    changes = posts.winners_changes(posted, after)
+    assert changes == [
+        "**Alice** no longer wins (was 1st, $70)",
+        "**Bob** 2nd, $50 → 1st, **$60**",
+        "**Cara** 3rd, $30 → 2nd, **$40**",
+    ]
+    _, _, more = final(ALICE, BOB, CARA, player("#D", "Dan", 2000, 5200))
+    assert posts.winners_changes(posted, more) == ["**Dan** is new: 4th, **$20**"]
+
+
+def test_what_makes_another_list_of_winners():
+    def key(name="Alice", rank=219, trophies=5414, **kw):
+        _, _, done = final(player("#A", name, rank, trophies), ev=event(**kw))
+        return posts.winners_key(posts.winners_json(done))
+
+    assert key() == key(name="New Name")
+    others = (key(rank=220), key(trophies=5415), key(clan_prizes=(Bracket(1, 1, money(60)),)))
+    assert key() not in others
+
+
+def test_a_changed_prize_or_place_alone_is_a_change():
+    ev, fx, before = final(ALICE, BOB)
+    raised = evaluate(event(clan_prizes=(Bracket(1, 1, money(60)), *PLACES[1:])), fx)
+    assert posts.winners_changes(posts.winners_json(before), raised) == ["**Alice** 1st, $70 → 1st, **$80**"]
+    # The same prize for everyone: with Alice skipped, Bob moves up but wins as much as before.
+    flat = event(clan_prizes=(Bracket(1, 5, money(10)),), rank_prizes=())
+    _, _, before = final(ALICE, BOB, ev=flat)
+    _, _, after = final(player("#A", "Alice", 219, 5414, decision=SKIP), BOB, ev=flat)
+    assert "**Bob** 2nd, $10 → 1st, **$10**" in posts.winners_changes(posts.winners_json(before), after)
+
+
+def test_a_new_name_alone_isnt_a_change():
+    _, _, before = final(ALICE)
+    _, _, after = final(player("#A", "Alice 2.0", 219, 5414))
+    assert posts.winners_changes(posts.winners_json(before), after) == []
+
+
+# ------------------------------------------------------------------ the preview
+
+
+def test_the_preview_says_what_to_fix_and_what_it_would_cost():
+    ev = event(id=None)
+    fx = facts(ALICE, BOB, UNSURE, known_from=LATE_START)
+    problems, warnings = ["“1st 50”: say what 50 is, like $50."], ["Listed twice: **Bob**."]
+    e = checks(ev, fx, MID + timedelta(hours=1), problems, warnings)
+    assert e.title == "Check before you post" and "Nothing has been posted yet." in e.description
+    assert "1st 50" in field(e, "Fix first")
+    assert "Listed twice" in field(e, "Worth a look")
+    money_line = field(e, "If the season had ended")
+    assert "**$110**" in money_line and "2 players" in money_line and "**Unsure**" in money_line
+    assert money_line.endswith("This counts players who can still reach 14 days.")
+    assert "Someone new to the clan can't reach 14 days any more." in text_of(e)
+    early = checks(ev, fx, SEASON.start + timedelta(days=3))
+    assert "To reach 14 days, someone new has to join the clan before <t:" in text_of(early)
+
+
+def test_the_preview_of_an_edit_knows_the_event_is_public():
+    e = checks(event(), facts(ALICE), MID)
+    assert e.title == "Check before you save" and "Nothing has changed yet." in e.description
+
+
+def test_the_preview_after_the_season_shows_the_result():
+    e = checks(event(id=None), facts(ALICE, as_of=SEASON.end, official=True), OVER)
+    assert field(e, "Result") == "**$70** to 1 player." and "reach" not in text_of(e)
+    e = checks(event(id=None), facts(ALICE, as_of=SEASON.end), OVER)
+    assert field(e, "By the bot's own numbers") == "**$70** to 1 player." and "reach" not in text_of(e)
+
+
+def test_numbers_from_before_the_seasons_last_day_say_so():
+    """The last nightly ranking was missed, and the game's own isn't out yet."""
+    ev, day = event(), SEASON.end - timedelta(days=1)
+    for as_of, told in ((day, True), (SEASON.end, False)):
+        fx = facts(ALICE, as_of=as_of)
+        for e in (standings(ev, fx, now=OVER), results(ev, fx, evaluate(ev, fx))[0]):
+            assert "the bot's own numbers" in e.description
+            assert (f"the bot's own numbers, as of the {ts(day, 'f')} reset" in e.description) is told
+
+
+def test_the_preview_copes_with_prizes_as_long_as_they_can_be_typed():
+    prizes = tuple(Bracket(i, i, (Part(text=f"{i} " + "x" * 290),)) for i in range(1, 5))
+    everyone = [player(f"#P{i}", f"P{i}", 2000 + i, 5400 - i) for i in range(4)]
+    e = checks(event(id=None, clan_prizes=prizes), facts(*everyone), MID)
+    assert all(len(f.value) <= 1024 for f in e.fields)
+
+
+def test_the_preview_names_the_last_moment_to_join():
+    early = SEASON.start + timedelta(days=3)
+    ev = event(id=None)
+    fx = facts(ALICE, as_of=early)
+    e = checks(ev, fx, early)
+    assert ts(resets(SEASON)[-14], "f") in text_of(e)
+    assert field(e, "Fix first") is None and field(e, "Worth a look") is None
+
+
+def test_the_preview_and_the_post_fit_one_message_together():
+    big = [player(f"#P{i}", "M" * 15, 100 + i, 5400 - i) for i in range(75)]
+    ev = event(id=None, note="n" * 500)
+    fx = facts(*big)
+    below = checks(ev, fx, MID, [f"“line {i} {'x' * 80}” isn't a prize." for i in range(40)], ["w" * 900] * 3)
+    post = posts.standings_embed(ev, fx, evaluate(ev, fx), CLAN, color=COLOR, now=MID, room=5800 - len(below))
+    assert len(post) + len(below) <= 5800
+    assert all(len(f.value) <= 1024 for e in (post, below) for f in e.fields)

@@ -2,8 +2,10 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from clashhero.repos import cwl_bases
+from clashhero.repos import cwl_bases, push_events
+from clashhero.repos.push_rules import SKIP, PushEvent
 from clashhero.services import privacy
+from clashhero.utils.seasons import season_by_id
 
 POLICY = Path(__file__).resolve().parents[1] / "docs" / "privacy-policy.md"
 
@@ -265,3 +267,67 @@ async def test_policy_says_how_long_cwl_base_settings_are_kept(db):
     kept = row.split("|")[2]
     assert "delete" not in kept and "Until the bot is removed from the server" in kept
     assert "turning the feature off keeps them" in kept
+
+
+async def seed_push_event(db, guild_id, *, season="2026-10-05", by=7) -> int:
+    """A push event with two players, both added by ``by``."""
+    event = PushEvent(None, guild_id, "#C", season_by_id(season), 14, (), (), 10, 11)
+    return await push_events.create_event(db, event, [("#P1", "Ann"), ("#P2", "Ben")], by, NOW)
+
+
+async def test_retention_deletes_old_push_events(db):
+    """Kept as long as the season's other records: HISTORY_DAYS (400) before NOW is 2025-10-03."""
+    assert await db.fetchval("PRAGMA foreign_keys") == 1  # the cascade below is real
+    await seed_push_event(db, 1, season="2025-09-08")
+    kept = [await seed_push_event(db, 1, season=s) for s in ("2025-10-06", "2026-10-05")]
+    report = await privacy.purge_old_data(db, NOW)
+    assert report.rows["push_events"] == 1
+    assert [r["id"] for r in await db.fetchall("SELECT id FROM push_events ORDER BY id")] == kept
+    players = await db.fetchall("SELECT event_id FROM push_event_players ORDER BY event_id")
+    assert [r["event_id"] for r in players] == [kept[0], kept[0], kept[1], kept[1]]
+    # The older one's season began 400 days before Nov 10: it goes the day after.
+    for day, left in ((10, kept), (11, kept[1:])):
+        await privacy.purge_old_data(db, NOW.replace(day=day))
+        assert [r["id"] for r in await db.fetchall("SELECT id FROM push_events ORDER BY id")] == left
+
+
+async def test_the_cleanup_keeps_the_member_lists_push_events_need(db):
+    """A clan's next read is compared with its last member list. Without one nobody can tell that the clan
+    wasn't read for a month, and whoever is in it now passes for someone who always was."""
+    await db.add_guild_clan(1, "#L")  # linked, so it's read again when the bot is back
+    await seed_push_event(db, 1)  # #C isn't linked any more: no read ever replaces its list
+    for key in ("clan:#C", "clan:#D", "clan:#L", "player:#P1"):
+        await db.save_snapshot(key, {}, NOW.isoformat())
+
+    async def kept(days):
+        await privacy.purge_old_data(db, NOW + timedelta(days=days))
+        return [r["key"] for r in await db.fetchall("SELECT key FROM snapshot_cache ORDER BY key")]
+
+    assert await kept(30) == ["clan:#C", "clan:#D", "clan:#L", "player:#P1"]
+    assert await kept(31) == ["clan:#C", "clan:#L"]
+    assert await kept(180) == ["clan:#C", "clan:#L"]
+    assert await kept(181) == ["clan:#L"]  # as everything cached about players nobody tracks any more
+
+
+async def test_purge_guild_removes_push_events(db):
+    await seed_push_event(db, 1)
+    kept = await seed_push_event(db, 2)
+    await privacy.purge_guild(db, 1)
+    assert [e.id for e in await push_events.list_events(db)] == [kept]
+    players = await db.fetchall("SELECT event_id FROM push_event_players")
+    assert [r["event_id"] for r in players] == [kept, kept]
+
+
+async def test_purge_user_anonymises_push_events(db):
+    """The event and the decisions are the server's and stay; who made them doesn't."""
+    mine, theirs = await seed_push_event(db, 1, by=42), await seed_push_event(db, 2, by=7)
+    await push_events.update_event(db, theirs, 42, NOW, note="Good luck")
+    await push_events.decide(db, theirs, "#P1", SKIP, "Missed CWL", 42, NOW)
+    await privacy.purge_user(db, 42)
+    rows = await db.fetchall("SELECT created_by, updated_by FROM push_events ORDER BY id")
+    assert [tuple(r) for r in rows] == [(0, None), (7, 0)]
+    rows = await db.fetchall("SELECT event_id, updated_by FROM push_event_players ORDER BY rowid")
+    assert [tuple(r) for r in rows] == [(mine, 0), (mine, 0), (theirs, 0), (theirs, 7)]
+    assert await privacy.user_data_summary(db, 42) == {}
+    ann = (await push_events.entrants(db, theirs))[0]
+    assert (ann.decision, ann.reason, ann.decided_by) == (SKIP, "Missed CWL", 0)

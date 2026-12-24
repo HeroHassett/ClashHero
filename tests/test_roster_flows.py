@@ -58,12 +58,16 @@ class FakeMessage:
         self.edits = []
         self.deleted = False
 
-    async def edit(self, **kw):
+    def _check(self):
         if self.missing or self.deleted:
             raise discord.NotFound(NS(status=404, reason="Not Found"), "gone")
+
+    async def edit(self, **kw):
+        self._check()
         self.edits.append(kw)
 
     async def delete(self):
+        self._check()
         self.deleted = True
 
 

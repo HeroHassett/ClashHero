@@ -34,6 +34,10 @@ destruction and army used. Alerts by DM or in a channel, with one-tap views of y
 opponent's, and a reminder an hour before the day ends if you still have attacks left. Day, week
 and season logs with a season-so-far chart, live leaderboards and global rankings.
 
+**Push events.** Offer prizes for your clan's best season finishes, by place in the clan or global
+rank. The standings update every day, and when the season ends leaders get who finished where, who
+won what and who didn't qualify.
+
 **War and CWL.** Hit rates by Town Hall difference, missed attacks, defense holds, target calling,
 CWL standings and round-by-round history for every member.
 
