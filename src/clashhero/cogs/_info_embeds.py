@@ -46,7 +46,7 @@ from clashhero.services.units import (  # noqa: F401 (re-exported for the player
     unit_levels,
     upgrade_progress,
 )
-from clashhero.utils.fmt import MISSING, clan_link, duration, pad, role_name, ts
+from clashhero.utils.fmt import MISSING, clan_link, display_width, duration, pad, role_name, ts
 from clashhero.utils.ranked import LEGEND_ONE, league_name
 from clashhero.utils.seasons import season_by_id, season_label
 from clashhero.utils.style import ICONS, SEP, bar, chip, chip_width, grid, header, summary
@@ -346,6 +346,15 @@ def shorten_icons(blocks: Sequence[Sequence[str]], budget: int) -> Sequence[Sequ
     return [[rest_of_name.sub(r"\1", line) for line in block] for block in blocks]
 
 
+def row_width(row: str) -> float:
+    """About how wide Discord's app draws a row of text and icons, in points: a little more than it
+    is, rather than less."""
+    text = _ICON_NAME.sub("", row.replace("**", ""))
+    spaces = text.count(" ") + text.count("\xa0")
+    letters = display_width(text) - spaces
+    return ICON_POINTS * len(_ICON_NAME.findall(row)) + LETTER_POINTS * letters + SPACE_POINTS * spaces
+
+
 def not_shown(pieces: Sequence[str]) -> str:
     """The note in place of ``pieces``: how many units they had, when they had any."""
     units = sum(len(_LEVEL_CHIP.findall(piece)) for piece in pieces)
@@ -424,38 +433,33 @@ def resource_text(resource: str, amount: int) -> str:
     return f"{icon} {compact(amount)}"
 
 
-def cost_unknown(u: UnitLevel) -> bool:
-    """The game data doesn't have the time and cost of every level the unit has left."""
-    return u.cost is None or u.cost.partial
-
-
-def cost_parts(units: Sequence[UnitLevel]) -> list[str]:
-    """Time, then resources, left for ``units``, then how many of them have levels without a known
-    cost ("+2 unknown"; just "unknown" when none is known)."""
+def cost_rows(place: str, units: Sequence[UnitLevel]) -> list[str]:
+    """What ``units`` still take in one ``place``: time, resources, and how many of their levels have
+    no known cost ("+2 levels unknown"; just "unknown" when none has one). When that's too wide for a
+    phone, which would part an icon from its amount, the resources get a row of their own."""
     known = [u.cost for u in units if u.cost is not None]
-    unknown = sum(cost_unknown(u) for u in units)
-    parts = []
-    if known:
-        total = sum(known, UpgradeCost())
-        if total.seconds:
-            parts.append(duration(total.seconds))
-        amounts = dict(total.resources)
-        order = [r for r in _RESOURCE_ORDER if r in amounts]
-        order += [r for r in amounts if r not in _RESOURCE_ORDER]
-        parts += [resource_text(r, amounts[r]) for r in order if amounts[r]]
-    if unknown:
-        parts.append(f"+{unknown} unknown" if known else "unknown")
-    return parts or [MISSING]
+    total = sum(known, UpgradeCost())
+    amounts = dict(total.resources)
+    order = [r for r in _RESOURCE_ORDER if r in amounts]
+    order += [r for r in amounts if r not in _RESOURCE_ORDER]
+    time = [duration(total.seconds)] if total.seconds else []
+    resources = [resource_text(r, amounts[r]) for r in order if amounts[r]]
+    levels = sum(u.unknown_levels for u in units)
+    unknown = [f"+{plural(levels, 'level')} unknown" if known else "unknown"] if levels else []
+    unknown = [text.replace(" ", "\xa0") for text in unknown]  # moves to the next row as a whole
+    row = f"{place} {SEP.join([*time, *resources, *unknown] or [MISSING])}"
+    if not resources or row_width(row) <= PHONE_POINTS:
+        return [row]
+    return [f"{place} {SEP.join([*time, *unknown])}".rstrip(), SEP.join(resources)]
 
 
 def cost_lines(pending: Sequence[UnitLevel]) -> list[str]:
-    """One line per place upgrades happen (lab, heroes, pets, ...): time and resources left."""
+    """What's left in each place upgrades happen (lab, heroes, pets, ...)."""
     lines = []
     for title, icon, categories in UPGRADE_BUCKETS:
         todo = [u for u in pending if u.category in categories]
         if todo:
-            icon_text = ICONS[icon] if icon in ICONS else icon
-            lines.append(with_icon(icon_text, f"**{title}** {SEP.join(cost_parts(todo))}"))
+            lines += cost_rows(with_icon(ICONS.get(icon, icon), f"**{title}**"), todo)
     return lines
 
 
@@ -544,7 +548,7 @@ def upgrades_blocks(
         notes.append(f"`R` rushed: below the TH{town_hall - 1} max")
     if any(u.approximate for u in pending):
         notes.append(APPROX_NOTE)
-    if any(cost_unknown(u) for u in pending):
+    if any(u.unknown_levels for u in pending):
         notes.append(UNKNOWN_NOTE)
     notes.append(BASE_COST_NOTE)
     blocks.append([f"-# {note}" for note in notes])

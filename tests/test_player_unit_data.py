@@ -141,8 +141,9 @@ def test_remaining_cost_sums_each_step(client):
     assert remaining_cost(archer, 13, 14) is None  # level 14 isn't in the data
     assert remaining_cost(None, 1, 3) is None
     # One new level doesn't make the cost of the levels before it unknown.
-    known = remaining_cost(archer, 11, 13)
-    assert remaining_cost(archer, 11, 14) == UpgradeCost(known.seconds, known.resources, partial=True)
+    known, newer = remaining_cost(archer, 11, 13), remaining_cost(archer, 11, 14)
+    assert newer == UpgradeCost(known.seconds, known.resources, unknown=1)
+    assert (known + newer + newer).unknown == 2
     gauntlet = client.get_equipment("Giant Gauntlet", 1)
     ores = remaining_cost(gauntlet, 1, 3)
     assert ores == UpgradeCost(0, (("shiny_ore", 360), ("glowy_ore", 20)))
@@ -160,13 +161,14 @@ def test_upgrade_page_shows_time_and_cost(client, monkeypatch):
     )
     units = unit_levels(p)
     lines = cost_lines([u for u in units if u.remaining])
-    assert [line.split("**")[1] for line in lines] == ["Lab", "Heroes", "Equipment"]
-    assert lines[0].startswith("🧪 **Lab** ") and "🟣 " in lines[0] and "⚫ " in lines[0]  # Elixir and DE
-    assert lines[1].endswith(" · +1 unknown")  # the hero coc.py doesn't know
-    assert lines[2].startswith("🛡️ **Equipment** Shiny ")  # ores, no time (equipment is instant)
+    lab, heroes, dark_elixir, equipment, ores = lines
+    assert lab.startswith("🧪 **Lab** ") and "🟣 " in lab and "⚫ " in lab  # Elixir and Dark Elixir
+    assert heroes.startswith("👑 **Heroes** ") and dark_elixir.startswith("⚫ ")
+    assert heroes.endswith(" · +9\xa0levels\xa0unknown")  # the hero coc.py doesn't know
+    assert equipment == "🛡️ **Equipment**" and ores.startswith("Shiny ")  # no time: it's instant
     monkeypatch.setattr(EMOJIS, "_by_name", {"res_elixir": "<:res_elixir:1>", "res_shiny_ore": "<:o:2>"})
     lines = cost_lines([u for u in units if u.remaining])
-    assert "<:res_elixir:1> " in lines[0] and "<:o:2> " in lines[2]
+    assert "<:res_elixir:1> " in lines[0] and "<:o:2> " in lines[-1]
     notes = upgrades_blocks(units, 10)[-1]
     assert f"-# {UNKNOWN_NOTE}" in notes and notes[-1] == f"-# {BASE_COST_NOTE}"
 
@@ -182,11 +184,35 @@ def test_a_cost_that_lacks_the_newest_level_counts_as_far_as_its_known(client):
     p = player(client, 18, troops=[unit("Archer", 11, 15), unit("Giant", 13, 15)])
     units = unit_levels(p)
     archer = by_name(units)["Archer"]
-    assert archer.max_for_th == 14 and archer.cost.partial  # the data has levels 12 and 13, not 14
+    assert archer.max_for_th == 14 and archer.cost.unknown == 1  # the data has levels 12 and 13, not 14
     total = by_name(units)["Giant"].cost + archer.cost
-    (lab,) = cost_lines(units)
-    assert lab == f"🧪 **Lab** {duration(total.seconds)} · 🟣 {total.resources[0][1] / 1e6:.0f}M · +1 unknown"
+    lab = " · ".join(cost_lines(units))
+    assert lab.startswith(f"🧪 **Lab** {duration(total.seconds)} · ")
+    assert f"🟣 {total.resources[0][1] / 1e6:.0f}M" in lab and "+1\xa0level\xa0unknown" in lab
     assert f"-# {UNKNOWN_NOTE}" in upgrades_blocks(units, 18)[-1]
+
+
+def test_unknown_costs_are_counted_in_levels(client):
+    """The page's note explains them as levels, and one hero can have many."""
+    # Town Hall 18 allows levels 110, 110 and 85, and the data ends at 105, 105 and 80.
+    heroes = [unit("Barbarian King", 104, 115), unit("Archer Queen", 104, 115), unit("Grand Warden", 82, 90)]
+    lines = cost_lines(unit_levels(player(client, 18, heroes=heroes)))
+    assert lines[0].endswith(" · +13\xa0levels\xa0unknown")
+
+
+def test_costs_too_wide_for_a_phone_show_the_resources_below():
+    """A phone would end the row between an icon and its amount, or inside "+37 levels unknown"."""
+
+    def lab(unknown):
+        elixir, dark_elixir = ("Elixir", 277_500_000), ("Dark Elixir", 2_500_000)
+        cost = UpgradeCost(287 * 86400 + 16 * 3600, (elixir, dark_elixir), unknown)
+        return cost_lines([UnitLevel("Archer", "troops", 1, 50, None, cost=cost)])
+
+    assert lab(0) == ["🧪 **Lab** 287d 16h · 🟣 277.5M · ⚫ 2.5M"]
+    assert lab(37) == ["🧪 **Lab** 287d 16h · +37\xa0levels\xa0unknown", "🟣 277.5M · ⚫ 2.5M"]
+    ores = UpgradeCost(0, (("shiny_ore", 710_220), ("glowy_ore", 49_720), ("starry_ore", 2_320)))
+    gauntlet = UnitLevel("Giant Gauntlet", "equipment", 1, 27, None, cost=ores)
+    assert cost_lines([gauntlet]) == ["🛡️ **Equipment**", "Shiny 710,220 · Glowy 49,720 · Starry 2,320"]
 
 
 def test_chip_grid_icons_line_up_levels(monkeypatch):

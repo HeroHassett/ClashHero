@@ -47,13 +47,13 @@ class UpgradeCost:
 
     seconds: int = 0
     resources: tuple[tuple[str, int], ...] = ()  # (resource, amount): "Elixir", "shiny_ore", ...
-    partial: bool = False  # the newest levels aren't in it: the data doesn't have them
+    unknown: int = 0  # how many levels aren't in it: the data doesn't have the newest ones
 
     def __add__(self, other: UpgradeCost) -> UpgradeCost:
         totals = dict(self.resources)
         for resource, amount in other.resources:
             totals[resource] = totals.get(resource, 0) + amount
-        return UpgradeCost(self.seconds + other.seconds, tuple(totals.items()), self.partial or other.partial)
+        return UpgradeCost(self.seconds + other.seconds, tuple(totals.items()), self.unknown + other.unknown)
 
 
 @dataclass(frozen=True)
@@ -70,6 +70,11 @@ class UnitLevel:
     @property
     def remaining(self) -> int:
         return max(0, (self.max_for_th or 0) - self.level)
+
+    @property
+    def unknown_levels(self) -> int:
+        """How many of the remaining levels have no known time and cost."""
+        return self.remaining if self.cost is None else self.cost.unknown
 
     @property
     def is_rushed(self) -> bool:
@@ -317,8 +322,8 @@ def _level_rows(static: Any) -> dict[int, dict]:
 
 def remaining_cost(static: Any, level: int, target: int | None) -> UpgradeCost | None:
     """Time and resources from ``level`` up to ``target``, from coc.py's game data: as far as it
-    goes when the newest levels are missing there (``partial``; they're unknown, never guessed), and
-    None when it has none of the steps."""
+    goes when the newest levels are missing there (they're counted as ``unknown``, never guessed),
+    and None when it has none of the steps."""
     if target is None:
         return None
     if level >= target:
@@ -346,7 +351,7 @@ def remaining_cost(static: Any, level: int, target: int | None) -> UpgradeCost |
             if not resource:
                 return None
             totals[resource] = totals.get(resource, 0) + int(cost)
-    return UpgradeCost(seconds, tuple(totals.items()), partial=newest < target)
+    return UpgradeCost(seconds, tuple(totals.items()), unknown=max(0, target - newest))
 
 
 def unit_level(
