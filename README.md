@@ -56,9 +56,9 @@ ends, filtered by Town Hall, clan role and war type.
 progress, tracked automatically.
 
 **Bases.** A base library with copy links and voting. In CWL, ClashHero picks every player a base
-they haven't used yet for each round, sends it by DM or in a channel, reminds anyone who hasn't set
-it and swaps it after a 3-star. Leaders can change any pick first. Turn it on under **Settings** in
-`/bases panel`.
+they haven't used yet for each round, sends it by DM or in a channel and reminds anyone who hasn't
+set it. If you prefer, only players who were 3-starred get a new one. Leaders can change any pick
+first. Turn it on under **Settings** in `/bases panel`.
 
 **Autoroles and moderation.** Roles by clan role, Town Hall, league and war lineup that change as
 soon as someone joins, leaves or is promoted, nicknames from templates, and ban or weighted strike
