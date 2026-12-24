@@ -1,8 +1,11 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from clashhero.cogs.todo import account_block, item_line, ping_lines, todo_pages
 from clashhero.repos import todo as T
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils.resolve import ResolveError
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)  # Saturday: raid weekend on, Clan Games off
 GAMES_NOW = datetime(2026, 11, 24, 12, tzinfo=UTC)  # Clan Games running, war/raid above are over
@@ -271,6 +274,24 @@ async def test_todo_command(db, monkeypatch):
     user.display_name = "__mr_x__"
     await todo_mod.Todo.todo.callback(todo_mod.Todo(bot), inter, None)
     assert sent.messages[-1]["embed"].title == "To-do · \\_\\_mr\\_x\\_\\_"  # as they wrote it
+
+
+@pytest.mark.parametrize(
+    ("asked_about", "answer"),
+    [
+        (7, "You have no linked accounts. Use `/link create` first."),
+        (20, "<@20> has no linked accounts."),
+    ],
+)
+async def test_todo_hints_at_linking_only_for_yourself(db, asked_about, answer):
+    from types import SimpleNamespace as NS
+
+    from clashhero.cogs.todo import Todo
+
+    you, target = (NS(id=uid, mention=f"<@{uid}>") for uid in (7, asked_about))
+    with pytest.raises(ResolveError) as e:
+        await Todo.todo.callback(Todo(NS(db=db)), NS(user=you), target)
+    assert str(e.value) == answer
 
 
 async def test_a_war_without_its_attack_count_uses_the_game_rule(db):

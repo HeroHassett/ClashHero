@@ -17,7 +17,7 @@ from clashhero.repos import todo as T
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import MISSING, chunk_lines, make_embed, plain_text, role_name, ts
-from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
+from clashhero.utils.resolve import ResolveError, clan_autocomplete, no_accounts, resolve_clan
 from clashhero.utils.seasons import utcnow
 from clashhero.utils.style import ICONS, fail_embed, ok_embed
 
@@ -112,8 +112,7 @@ class Todo(BaseCog):
         target = user or interaction.user
         tags = await self.db.get_linked_tags(target.id)
         if not tags:
-            who = "You have" if target.id == interaction.user.id else f"{target.mention} has"
-            raise ResolveError(f"{who} no linked accounts. Use `/link create` first.")
+            raise ResolveError(no_accounts(interaction, target.id, "Use `/link create` first."))
         accounts = await T.account_todos(self.db, tags, utcnow())
         left = sum(1 for a in accounts if not a.all_done)
         summary = (
