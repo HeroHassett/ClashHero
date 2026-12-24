@@ -468,13 +468,18 @@ def cwl_check_at(season: Window) -> datetime:
     return cwl_over(cwl_months(season)[-1])
 
 
+CWL_WARS = 7  # a clan plays in a CWL, where the bot didn't note it: 5 in a group of six clans
+
+
 async def cwl_wars_seen(
     db: Database, clan_tag: str, tags: Collection[str], month: str
-) -> list[tuple[str, int]]:
-    """(name, wars seen) of the event's clan and of every clan these players were in a lineup of in that
-    CWL: not the wars from before the clan was added, nor any that came and went while the bot was away."""
+) -> list[tuple[str, int, int]]:
+    """(name, wars seen, wars in all) of the event's clan and of every clan these players were in a
+    lineup of in that CWL: not seen are those from before the clan was added, and any that came and went
+    while the bot was away."""
     rows = await db.fetchall(
-        "SELECT COALESCE(c.name, w.clan_tag) AS name, COUNT(*) AS seen FROM wars w "
+        "SELECT COALESCE(c.name, w.clan_tag) AS name, COUNT(*) AS seen, "
+        "MAX(w.cwl_round_count) AS wars FROM wars w "
         "LEFT JOIN clans c ON c.clan_tag = w.clan_tag "
         "WHERE w.war_type = 'cwl' AND w.state = 'warEnded' AND w.cwl_season = ? AND (w.clan_tag = ? "
         "OR w.clan_tag IN (SELECT x.clan_tag FROM war_members m JOIN wars x ON x.id = m.war_id "
@@ -482,7 +487,7 @@ async def cwl_wars_seen(
         f"AND m.player_tag IN ({_marks(tags)}))) GROUP BY w.clan_tag ORDER BY 1",
         (month, clan_tag, month, *tags),
     )
-    return [(r["name"], r["seen"]) for r in rows]
+    return [(r["name"], r["seen"], r["wars"] or CWL_WARS) for r in rows]
 
 
 async def cwl_records(db: Database, tags: Collection[str], months: Collection[str]) -> dict[str, CwlRecord]:

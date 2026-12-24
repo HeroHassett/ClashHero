@@ -56,12 +56,11 @@ MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
 UNREAD_AFTER = timedelta(hours=1)  # the clan is read every minute or two: longer means trouble
 CHANGED = "Changed since the winners were posted"
 CORRECTED = "Changed since the first results"
-CWL_WARS = 7  # a clan plays in a CWL
 
-# A CWL month, what's known of it per tag, the winners' other accounts per tag, and how many wars the
-# bot saw of each clan they played for.
+# A CWL month, what's known of it per tag, the winners' other accounts per tag, and each clan they
+# played for with how many of its wars the bot saw, and how many there were.
 CwlMonth = tuple[
-    str, Mapping[str, CwlRecord], Mapping[str, Sequence[OtherAccount]], Sequence[tuple[str, int]]
+    str, Mapping[str, CwlRecord], Mapping[str, Sequence[OtherAccount]], Sequence[tuple[str, int, int]]
 ]
 
 
@@ -722,13 +721,13 @@ def _cwl_month(
     ]
 
 
-def _cwl_wars_missing(clans: Sequence[tuple[str, int]]) -> tuple[str, list[str]]:
+def _cwl_wars_missing(clans: Sequence[tuple[str, int, int]]) -> tuple[str, list[str]]:
     """That the bot never saw some of a clan's wars: a miss there would look like none."""
     return "wars not seen", [
-        f"The bot saw {seen} of the {CWL_WARS} wars of **{md_name(name)}**, so a missed attack in the rest "
+        f"The bot saw {seen} of the {wars} wars of **{md_name(name)}**, so a missed attack in the rest "
         "isn't known."
-        for name, seen in clans
-        if seen < CWL_WARS
+        for name, seen, wars in clans
+        if seen < wars
     ]
 
 

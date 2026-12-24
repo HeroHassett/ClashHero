@@ -1102,6 +1102,18 @@ async def test_cwl_wars_the_bot_never_saw_are_said(world, seen):
     assert "The bot saw 1 of the 7 wars of **Other**, so" in shown
 
 
+@pytest.mark.parametrize("seen", [3, 5])
+async def test_a_cwl_of_six_clans_has_five_wars(world, seen):
+    for day in range(1, 1 + seen):
+        await _cwl_war(world.db, f"2026-12-{day:02}", CLAN, attacked=["#PQ0", "#PQ2", "#PQ8"])
+    await world.db.execute("UPDATE wars SET cwl_round_count = 5")
+    await world.create()
+    await world.end_season()
+    shown = said(await world.run("results"))
+    assert ("The bot saw 3 of the 5 wars of **Test Clan**, so" in shown) is (seen == 3)
+    assert ("wars of **Test Clan**" in shown) is (seen == 3)
+
+
 async def test_the_cwl_check_waits_until_the_wars_are_read_again(world):
     """The bot comes back an hour after the check was due: the last war is still stored as running."""
     await world.create()
