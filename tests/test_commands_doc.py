@@ -39,6 +39,14 @@ async def test_every_command_named_in_the_guides_exists():
         assert named and set(named) <= commands, (guide, set(named) - commands)
 
 
+def test_links_to_a_heading_in_the_guides_lead_to_one():
+    for page in (ROOT / "CONTRIBUTING.md", ROOT / "README.md", ROOT / "docs" / "self-hosting.md"):
+        for path, anchor in re.findall(r"\]\(([\w./-]*)#([\w-]+)\)", page.read_text()):
+            text = (page.parent / path if path else page).read_text()
+            headings = re.findall(r"^#+ (.+)$", text, re.MULTILINE)
+            assert anchor in map(heading_id, headings), (page.name, path, anchor)
+
+
 async def test_renamed_options_show_their_discord_name():
     page = await build()
     assert "`/autoboard create <board> <schedule> [channel] [clans] [time] " in page  # renamed from `at`
