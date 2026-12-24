@@ -180,6 +180,17 @@ async def test_the_attacks_page_marks_who_is_outside_the_clan(db):
     assert line_of(e, "Alice · ").endswith("Alice · 1 left")
 
 
+async def test_the_attacks_page_of_a_cwl_round_marks_them_too(db):
+    await db.add_guild_clan(1, "#2QQ")
+    await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES ('#B', 'Bob', 'x')")
+    await membership(db, ("#2QQ", "#A", "leave", "2026-12-05T08:00:00+00:00"))
+    cwl = cwl_war_cog(db).bot.get_cog("CWL")
+    e, _ = await cwl.render_page(1, "#2QQ", "attacks")  # round 2, on its battle day
+    assert line_of(e, "Bob").endswith("Bob · outside the clan") and "clan" not in line_of(e, "Alice")
+    e, _ = await cwl.render_page(1, "#2QQ", "attacks", 1)  # round 1 ended on December 5 at 09:00
+    assert line_of(e, "Alice").endswith("Alice · left the clan") and "clan" not in line_of(e, "Bob")
+
+
 async def test_nobody_is_marked_in_a_clan_the_bot_doesnt_follow(db):
     """/war remaining takes any clan by its tag; where the bot doesn't look, what it has is old."""
     await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES ('#A', 'Alice', 'x')")

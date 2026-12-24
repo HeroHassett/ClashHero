@@ -455,7 +455,8 @@ class CWL(BaseCog):
         if page == "overview":
             e = war_overview_embed(war, clan_tag, color, label=label)
         elif page == "attacks":
-            e = attacks_embed(war, clan_tag, color, label=label)
+            outside = await war_views.lineup_outside(self.db, war, clan_tag)
+            e = attacks_embed(war, clan_tag, color, label=label, outside=outside)
         else:
             tags = [m.tag for side in (war.clan, war.opponent) for m in side.members]
             heroes = {} if stored else await war_views.HEROES.get(self.coc, tags)  # no API to ask
@@ -803,7 +804,10 @@ class CWL(BaseCog):
         rows = await war_repo.cwl_member_stats(self.db, clan_tag, season)
         title = f"{CWL_STAT_TITLES.get(stat, CWL_STAT_TITLES['stars'])} · {season_title(season)}"
         battle = await war_repo.cwl_round_in_battle(self.db, clan_tag, season) if stat == "attacks" else None
-        note = still_to_attack_line(battle.round_no, battle.end_time, battle.left) if battle else ""
+        note = ""
+        if battle:
+            outside = await war_repo.outside_clan(self.db, clan_tag, [m["tag"] for m, _ in battle.left])
+            note = still_to_attack_line(battle.round_no, battle.end_time, battle.left, outside)
         if rows:
             description, footer = cwl_stat_page(rows, stat, note=note)
         else:
