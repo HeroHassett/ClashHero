@@ -521,3 +521,70 @@ async def test_purge_user_anonymises_push_events(db):
     assert await privacy.user_data_summary(db, 42) == {}
     ann = (await push_events.entrants(db, theirs))[0]
     assert (ann.decision, ann.reason, ann.decided_by) == (SKIP, "Missed CWL", 0)
+
+
+# What section 4 of the policy says about each table: its lines, and the tables each one covers.
+HISTORY = "War, raid, legend, Clan Games, season, CWL star and membership history"
+CWL_BASES = "CWL base layouts handed out each round, and base usage history"
+PUSH_EVENTS = "Push events, with their players, decisions and posted winners"
+ACTIVITY = "Activity estimates (last seen, hourly activity)"
+PLAYERS = "Cached data on players who are not linked and no longer tracked"
+IN_THE_POLICY = {
+    "Linked accounts and alerts sent to your DMs": "player_links legend_subscriptions legend_reminders_sent",
+    "Alerts posted in a server's channels, roster signups": "legend_subscriptions legend_reminders_sent "
+    "roster_members",
+    "Server settings and server-created content (rosters, flags, reminders, bases)": "guild_settings "
+    "guild_clans channel_clans clan_logs server_logs live_messages autoboards autoroles autorole_settings "
+    "reminders reminder_sent reminder_config rosters roster_groups flags war_bases base_settings "
+    "legend_board_players",
+    "CWL base layout settings for a clan": "cwl_base_settings",
+    CWL_BASES: "cwl_base_rounds cwl_base_assignments base_usages",
+    "Base images": "base_images",
+    PUSH_EVENTS: "push_events push_event_players",
+    ACTIVITY: "activity",
+    HISTORY: "wars war_members war_attacks raid_seasons raid_members legend_events legend_days "
+    "legend_promotions clan_games_points season_stats cwl_star_marks clan_membership_events",
+    PLAYERS: "players player_names snapshot_cache",
+}
+NOT_IN_THE_POLICY_YET = (
+    "player_ranks player_country_ranks player_countries season_finishes legend_day_ranks "
+    "legend_day_full_ranks war_calls war_callers autorole_pending_removals"
+)
+NOT_ABOUT_PEOPLE = "clans cwl_season_leagues cwl_round_posts legend_daily_posted guild_departures"
+
+
+def kept_for() -> dict[str, str]:
+    """The table in section 4 of the policy: what is kept, and for how long."""
+    section = POLICY.read_text().split("\n## 4. ")[1].split("\n## ")[0]
+    rows = [line.strip("| ").split(" | ") for line in section.splitlines() if line.startswith("| ")]
+    return dict(rows[2:])  # after the headings and the line below them
+
+
+async def test_the_policy_covers_every_table(db):
+    """Make sure the policy says what a new table holds and for how long, then list the table here."""
+    columns = await privacy._table_columns(db)
+    listed = " ".join([*IN_THE_POLICY.values(), NOT_IN_THE_POLICY_YET, NOT_ABOUT_PEOPLE])
+    assert set(columns) == set(listed.split())
+    assert set(kept_for()) == set(IN_THE_POLICY)
+    people = {"player_tag", *privacy.USER_COLUMNS, *privacy.CREATOR_COLUMNS}
+    assert [table for table in NOT_ABOUT_PEOPLE.split() if people & columns[table]] == []
+
+
+async def test_the_policy_was_checked_for_everything_kept_about_players_and_links(db):
+    """Most new facts about people go into these two tables: when a column is added, check that section
+    1 of the policy covers it."""
+    columns = await privacy._table_columns(db)
+    assert columns["player_links"] == {"player_tag", "discord_user_id", "is_default", "verified", "linked_at"}
+    assert columns["players"] == set(
+        "player_tag name town_hall exp_level trophies best_trophies league war_stars attack_wins "
+        "defense_wins war_opted_in clan_tag clan_role heroes_total hero_pct rushed_pct cwl_stars_total "
+        "builder_hall builder_trophies builder_league last_seen updated_at".split()
+    )
+
+
+def test_the_policy_names_the_periods_the_clean_up_uses():
+    kept = kept_for()
+    assert kept[ACTIVITY] == f"{privacy.ACTIVITY_DAYS} days"
+    assert privacy.HISTORY_DAYS // 30 == 13
+    assert [line for line in (HISTORY, CWL_BASES, PUSH_EVENTS) if "About 13 months" not in kept[line]] == []
+    assert kept[PLAYERS].startswith(f"{privacy.STALE_PLAYER_DAYS} days after")
