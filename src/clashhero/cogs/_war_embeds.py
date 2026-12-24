@@ -468,9 +468,7 @@ def war_overview_embed(
     if state == "preparation":
         lines = [f"**Preparation day** · {size}", f"Battle day starts {ts(_when(war.start_time))}"]
     else:
-        result = getattr(war, "result", None) or war_result(
-            ours.stars, theirs.stars, ours.destruction, theirs.destruction
-        )
+        result = war_result(ours.stars, theirs.stars, ours.destruction, theirs.destruction)
         ended = f"Ended {ts(_when(war.end_time))}"
         if state == "inWar":
             ends = f"{LIVE_WORDS[result]} · ends {ts(_when(war.end_time))}"

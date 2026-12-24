@@ -531,7 +531,6 @@ async def stored_war_object(db: Database, war: Mapping[str, Any]) -> SimpleNames
         end_time=_stored_time(war.get("end_time")),
         attacks=attacks,
         stored=True,
-        result=war.get("result"),
         end_unseen=end_unseen(war),
         all_seen=war["state"] != "warEnded"
         or (war.get("result") is not None and ours.attacks_used == len(ours.attacks)),
