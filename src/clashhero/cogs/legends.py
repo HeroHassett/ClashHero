@@ -819,6 +819,14 @@ async def _legend_day_trophies(db, tag: str, day: str) -> tuple[int | None, int 
     return _of_legend_one(start), _of_legend_one(end)
 
 
+async def _clan_day(bot, clan_tag: str, day: str) -> list[dict]:
+    """A clan's recorded day by member, with the trophies that their own pages show for it."""
+    rows = await repo.clan_day_rows(bot.db, clan_tag, day)
+    for r in rows:
+        r["start"], r["end"] = await _day_trophies(bot, r["player_tag"], day, r["weekly"])
+    return sorted(rows, key=lambda r: trophy_order(r["league"], r["end"]))
+
+
 def _legend_days(days: Sequence[repo.WeekDay | repo.SeasonDay]) -> list:
     """The days of a week in Legend I, as recorded."""
     return [dataclasses.replace(d, start=_of_legend_one(d.start), end=_of_legend_one(d.end)) for d in days]
@@ -2440,7 +2448,7 @@ class Legends(BaseCog):
         missing = self._daily_missing.pop((clan_tag, day), None)  # None: nobody has it yet
         await repo.mark_daily_posted(self.db, clan_tag, day)
         try:
-            rows = await repo.clan_day_rows(self.db, clan_tag, day)
+            rows = await _clan_day(self.bot, clan_tag, day)
             clan = await self.db.get_clan_row(clan_tag)
             embed = E.clan_day_embed(
                 clan_name=clan["name"] if clan else clan_tag,
