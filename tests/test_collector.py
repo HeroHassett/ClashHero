@@ -287,6 +287,39 @@ def attack(order, stars, attacker="#A", defender="#X", fresh=False):
     )
 
 
+SCORE = [f"{side}_{what}" for side in ("clan", "opponent") for what in ("stars", "destruction", "attacks")]
+
+
+async def test_attacks_found_in_one_check_each_carry_the_score_they_left(setup):
+    """Three attacks between two checks, by both sides: each post's score is true for its attack,
+    not the one after the last of them."""
+    bot, coc, col = setup
+    coc.war = war_obj("inWar", [])
+    await col._poll_war("#C", NOW)
+    war = war_obj("inWar", [attack(1, 2), attack(2, 3, attacker="#X", defender="#A"), attack(3, 3)])
+    for side, used in ((war.opponent, 2), (war.clan, 1)):  # ours, theirs
+        side.stars, side.destruction, side.attacks_used = 3, 100.0, used
+    coc.war = war
+    await col._poll_war("#C", NOW)
+    wars = [e.war for n, e in bot.events if n == "clash_war_attack"]
+    assert [[w[key] for key in SCORE] for w in wars] == [
+        [2, 60.0, 1, 0, 0.0, 0],
+        [2, 60.0, 1, 3, 100.0, 1],
+        [3, 100.0, 2, 3, 100.0, 1],
+    ]
+    assert wars[-1] == dict(await bot.db.fetchone("SELECT * FROM wars"))
+
+
+async def test_a_single_new_attack_keeps_the_games_score(setup):
+    bot, coc, col = setup
+    coc.war = war_obj("inWar", [])
+    await col._poll_war("#C", NOW)
+    coc.war = war_obj("inWar", [attack(1, 2)])  # the API says 50%, its attack says 60%
+    await col._poll_war("#C", NOW)
+    [e] = [e for n, e in bot.events if n == "clash_war_attack"]
+    assert (e.war["clan_stars"], e.war["clan_destruction"], e.war["clan_attacks"]) == (2, 50.0, 1)
+
+
 async def test_another_clans_failed_poll_doesnt_repeat_this_clans_events(setup):
     """War polls run side by side: one clan's poll failing must not undo another's writes after
     that clan's events went out (they'd all be posted again on the next poll)."""

@@ -34,7 +34,7 @@ from discord.ext import tasks
 
 from clashhero import events as ev
 from clashhero.repos import cwl_bases, cwl_stars, ranks
-from clashhero.repos.war import record_season_league, season_league, war_ranks, war_result
+from clashhero.repos.war import record_season_league, score_after, season_league, war_ranks, war_result
 from clashhero.services.battlelog import (
     PENDING_TIMEOUT,
     Battle,
@@ -1538,10 +1538,16 @@ class Collector:
             await self._store_war_members(war_row["id"], war, clan_tag)
             new_attacks = await self._store_war_attacks(war_row, war, now, silent=is_new)
             war_row = dict(await self.db.fetchone("SELECT * FROM wars WHERE id = ?", (war_row["id"],)))
+            seen = []
+            if len(new_attacks) > 1 and not quiet:
+                seen = await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war_row["id"],))
         if quiet:
             return war_row["id"]
-        for attack, att_name, def_name in new_attacks:
-            self.dispatch(ev.WarAttackMade(clan_tag, war_row, attack, att_name, def_name))
+        for i, (attack, att_name, def_name) in enumerate(new_attacks, 1):
+            at_the_time = war_row  # the last one's score is the game's own
+            if i < len(new_attacks):
+                at_the_time = war_row | score_after(seen, attack["attack_order"], war_row["team_size"])
+            self.dispatch(ev.WarAttackMade(clan_tag, at_the_time, attack, att_name, def_name))
         if old_state != war_row["state"]:
             self.dispatch(ev.WarStateChanged(clan_tag, war_row, old_state, war_row["state"]))
         self.dispatch(ev.WarUpdated(clan_tag, war_row))
