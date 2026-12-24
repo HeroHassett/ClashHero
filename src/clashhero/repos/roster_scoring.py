@@ -586,7 +586,7 @@ async def history_counts(
     db: Database, tags: Iterable[str], seasons: Sequence[str], since: datetime
 ) -> tuple[int, int]:
     """(CWL wars, regular wars) on record in the scoring windows with any of ``tags`` in our
-    lineup: how much history the suggestion stands on."""
+    lineup, those still in preparation left out: how much history the suggestion stands on."""
     tags = sorted(set(tags))
     if not tags:
         return 0, 0
@@ -595,7 +595,8 @@ async def history_counts(
     for chunk in _chunks(tags):
         rows = await db.fetchall(
             "SELECT DISTINCT w.id, w.war_type FROM war_members m JOIN wars w ON w.id = m.war_id "
-            f"WHERE m.is_opponent = 0 AND m.player_tag IN ({', '.join('?' * len(chunk))}) AND {window}",
+            "WHERE m.is_opponent = 0 AND w.state != 'preparation' "
+            f"AND m.player_tag IN ({', '.join('?' * len(chunk))}) AND {window}",
             (*chunk, *window_params),
         )
         wars.update({r["id"]: r["war_type"] for r in rows})

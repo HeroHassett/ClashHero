@@ -453,6 +453,8 @@ async def test_history_counts(db):
     since = NOW - timedelta(days=S.WAR_LOOKBACK_DAYS)
     # CWL: 09, 10, the dip, the live 11 war; regular: the random war and the ongoing one (#MISS)
     assert await S.history_counts(db, ["#ACE", "#MISS"], seasons, since) == (4, 2)
+    prep = await Seeder(db).war("random", prep="2026-11-07", state="preparation")
+    await Seeder(db).member(prep, "#ACE")  # a war that hasn't started is no history yet
     assert await S.history_counts(db, ["#ACE"], seasons, since) == (4, 1)  # not the opponent war
     assert await S.history_counts(db, ["#NOBODY"], seasons, since) == (0, 0)
     assert await S.history_counts(db, [], seasons, since) == (0, 0)

@@ -459,7 +459,7 @@ async def test_history_embed(db, seeded):
     assert [f.name for f in e.fields] == ["Offense", "Defense", "Three-star rate", "Recent attacks"]
     assert offense.split("\n") == ["⚔️ **2** attacks", "★ **2.50** avg stars", "**90.0%** avg destruction"]
     assert defense.split("\n") == [
-        "🛡️ **1** times attacked",
+        "🛡️ attacked **1** time",
         "**100%** held, not tripled",
         "★ **1.00** avg stars allowed",
     ]
@@ -473,6 +473,58 @@ async def test_history_embed(db, seeded):
     assert recent.split("\n") == ["★★☆ **80%** TH16 → TH16 vs Opp", "★★★ **100%** TH16 → TH17 vs Opp"]
     several = history_embed("Ann (2 accounts)", "all time", h, discord.Color.blue())
     assert (several.title, several.url) == ("Ann (2 accounts)", None)
+
+
+async def test_a_war_that_hasnt_started_is_no_war_fought(db, seeded):
+    prep = await add_war(db, state="preparation", days_ago=0, opp="Next")
+    await add_member(db, prep, "#A", "Alice", 16, 1)
+    assert (await wr.player_war_history(db, ["#A"])).wars == 1
+
+
+async def test_a_war_the_bot_saw_nothing_of_isnt_counted(db, seeded):
+    """It stopped following the clan before the battle: stored as ended, without a result or an attack."""
+    unseen = await add_war(db, days_ago=3, opp="Unseen")
+    await db.execute("UPDATE wars SET result = NULL WHERE id = ?", (unseen,))
+    await add_member(db, unseen, "#A", "Alice", 16, 1)
+    assert (await wr.player_war_history(db, ["#A"])).wars == 1
+    assert await wr.count_wars(db, ["#C"]) == 1
+    await add_attack(db, unseen, 1, "#A", "#X", 3, 100.0, 16, 17)  # it saw this much of it
+    assert (await wr.player_war_history(db, ["#A"])).wars == 2
+    assert await wr.count_wars(db, ["#C"]) == 2
+
+
+async def test_history_shows_dashes_for_averages_of_nothing(db):
+    w = await add_war(db)
+    await add_member(db, w, "#B", "Bob", 15, 1)  # never attacked, and nobody attacked him
+    h = await wr.player_war_history(db, ["#B"])
+    e = history_embed("Bob", "all time", h, discord.Color.blue())
+    offense, defense, *_ = (f.value for f in e.fields)
+    assert offense.split("\n") == [
+        "⚔️ **0** attacks",
+        "▼ **2** missed",
+        "★ **–** avg stars",
+        "**–** avg destruction",
+    ]
+    assert defense.split("\n") == [
+        "🛡️ attacked **0** times",
+        "**–** held, not tripled",
+        "★ **–** avg stars allowed",
+    ]
+
+
+def test_history_without_a_war_is_one_sentence():
+    none = wr.PlayerWarHistory(
+        wars=0, offense=wr.summarize_attacks([]), defense=wr.summarize_defenses([]), recent=[]
+    )
+    for kind, period, text in (
+        ("Regular wars and CWL", "last 90 days", "No regular wars or CWL recorded in the last 90 days."),
+        ("Regular wars", "last 7 days", "No regular wars recorded in the last 7 days."),
+        ("CWL", "this season", "No CWL wars recorded this season."),
+        ("Friendly wars", "last season", "No friendly wars recorded last season."),
+        ("All wars", "all time", "No wars recorded yet."),
+    ):
+        e = history_embed("Ann", period, none, discord.Color.blue(), kind_label=kind)
+        assert (e.description, e.fields) == (f"⚔️ **War history**\n{text}", [])
 
 
 async def test_history_embed_icons(db, seeded, monkeypatch):
@@ -723,7 +775,7 @@ async def test_history_for_last_season_leaves_out_this_season(db):
     assert e.description == "⚔️ **War history** · Regular wars and CWL · last season · **1** war"
     offense, defense = e.fields[0].value, e.fields[1].value
     assert offense.split("\n")[0] == "⚔️ **2** attacks" and "missed" not in offense
-    assert defense.split("\n")[0] == "🛡️ **0** times attacked"
+    assert defense.split("\n")[0] == "🛡️ attacked **0** times"
     assert "vs This" not in e.fields[3].value
 
 
