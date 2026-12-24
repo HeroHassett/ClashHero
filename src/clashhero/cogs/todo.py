@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from typing import Any
 
 import discord
@@ -12,8 +13,9 @@ from clashhero.cogs._base import BaseCog
 from clashhero.cogs._info_embeds import ago
 from clashhero.cogs._live_embeds import clan_row_header
 from clashhero.cogs._log_embeds import player_ref, th_icon
-from clashhero.cogs._war_embeds import rank_table
+from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH, name_room, rank_table
 from clashhero.repos import todo as T
+from clashhero.repos.capital import counted_since
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import MISSING, chunk_lines, make_embed, plain_text, role_name, ts
@@ -83,13 +85,17 @@ def todo_pages(accounts: Sequence[T.AccountTodo], limit: int = PAGE_LIMIT) -> li
 
 
 def inactive_table(rows: Sequence[Mapping[str, Any]], now, limit: int = 3600) -> str:
-    """Last seen, Town Hall, role, then the name LAST (a name can't be lined up exactly in
-    Discord's code font, so nothing comes after it)."""
+    """Last seen (left out when nobody was), Town Hall, role, then the name LAST (a name can't be lined
+    up exactly in Discord's code font, so nothing comes after it). It fits a small phone."""
     data = [
         (ago(r["last_seen"], now), r["town_hall"] or MISSING, role_name(r["clan_role"]), r["name"])
         for r in rows
     ]
-    return rank_table(data, ["SEEN", "TH", "ROLE", "NAME"], limit=limit, left=(0, 2))
+    heads, left = ["SEEN", "TH", "ROLE", "NAME"], (0, 2)
+    if not any(r["last_seen"] for r in rows):
+        data, heads, left = [r[1:] for r in data], heads[1:], (1,)
+    room = name_room(data, heads, gap=1, width=SMALL_PHONE_WIDTH)
+    return rank_table(data, heads, limit=limit, name_width=room, left=left, gap=1)
 
 
 def ping_lines(rows: Sequence[Mapping[str, Any]], links: Mapping[str, int]) -> tuple[list[str], int]:
@@ -162,27 +168,40 @@ class Todo(BaseCog):
         members = await T.clan_member_activity(self.db, tag)
         if not members:
             raise ResolveError(f"No member data for {clan_name} yet. Try again in a few minutes.")
-        rows = T.pick_inactive(members, now, days)
+        start = now - timedelta(days=days)
+        tracked = await counted_since(self.db, tag, start)
+        rows = T.pick_inactive(members, now, days, tracked)
+        # Followed for less time than that: only what happened since then can be told.
+        began = ts(tracked, "D") if tracked is not None and tracked > start else None
+        period = f"since {began}, when ClashHero started tracking this clan" if began else ""
         if not rows:
+            seen = period or f"in the last {_plural(days, 'day')}"
             await interaction.response.send_message(
-                embed=ok_embed(
-                    f"Everyone in **{clan_name}** has been seen in the last {_plural(days, 'day')}."
-                )
+                embed=ok_embed(f"Everyone in **{clan_name}** has been seen {seen}.")
             )
+            return
+        if began and now - tracked < timedelta(days=1):
+            text = f"ClashHero started tracking **{clan_name}** {ts(tracked)}"
+            embed = await make_embed(
+                self.bot, interaction.guild_id, description=f"{text}, so it can't tell yet who's inactive."
+            )
+            await interaction.response.send_message(embed=embed)
             return
         body = inactive_table(rows[:MAX_ROWS], now)
         more = f" (showing {MAX_ROWS})" if len(rows) > MAX_ROWS else ""
-        head = f"**{len(rows)}** of {_plural(len(members), 'member')} not seen for **{days}+** days{more}"
+        head = f"**{len(rows)}** of {_plural(len(members), 'member')} not seen "
+        head += f"{period}{more}." if began else f"for **{days}+** days{more}"
         embed = await make_embed(
             self.bot,
             interaction.guild_id,
-            title=f"Inactive {days}+ days",
+            title="Not seen yet" if began else f"Inactive {days}+ days",
             description=f"{head}\n{body}",
         )
         clan_row_header(embed, clan_row, tag)
-        embed.set_footer(
-            text="Last seen is estimated from observed activity. — means not seen since tracking began."
-        )
+        footer = "Last seen is estimated from observed activity."
+        if any(r["last_seen"] for r in rows):  # else the table has no such column
+            footer += " — means not seen since tracking began."
+        embed.set_footer(text=footer)
         if not ping:
             await interaction.response.send_message(embed=embed)
             return
@@ -195,7 +214,7 @@ class Todo(BaseCog):
                 ]
             )
             return
-        head = f"Not seen in {clan_name} for {days}+ days:"
+        head = f"Not seen in {clan_name} {f'since {began}' if began else f'for {days}+ days'}:"
         if unlinked:
             lines.append(f"({unlinked} more not linked)")
         chunks = chunk_lines([head, *lines], limit=1900)

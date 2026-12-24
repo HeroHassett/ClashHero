@@ -41,7 +41,7 @@ def code_blocks(text: str) -> list[list[str]]:
     return [b.strip("\n").split("\n") for b in text.split("```")[1::2]]
 
 
-def assert_names_last(text: str, last: str, names=FANCY) -> int:
+def assert_names_last(text: str, last: str, names=FANCY, gap: int = 2) -> int:
     """Each table's header ends with ``last`` and every row ends with a name starting in that
     column, everything before it plain single-width text. Returns how many rows were checked."""
     allowed = {cell_text(n) for n in names}
@@ -52,7 +52,7 @@ def assert_names_last(text: str, last: str, names=FANCY) -> int:
         for row in rows:
             before, name = row[:col], row[col:]
             assert display_width(before) == len(before), row  # no wide character before the name
-            assert before == "" or before.endswith("  "), row  # the name starts its own column
+            assert before == "" or before.endswith(" " * gap), row  # the name starts its own column
             name = name.removesuffix(" ✅")
             assert any(name == n or (name.endswith("…") and n.startswith(name[:-1])) for n in allowed), row
             assert "`" not in name and not BIDI.search(name) and "Ｈ" not in name
@@ -183,9 +183,12 @@ def test_inactive_table_names_last():
         {"last_seen": None, "town_hall": None if i == 0 else 16, "clan_role": "member", "name": n}
         for i, n in enumerate(FANCY)
     ]
-    text = inactive_table(rows, now)
-    assert assert_names_last(text, "NAME") == len(FANCY)
-    assert "?" not in text  # an unknown Town Hall shows as —
+    for seen, heads in ((None, "TH ROLE   NAME"), ("2026-11-01T00:00:00+00:00", "SEEN TH ROLE   NAME")):
+        rows[-1]["last_seen"] = seen
+        text = inactive_table(rows, now)
+        assert code_blocks(text)[0][0] == heads
+        assert assert_names_last(text, "NAME", gap=1) == len(FANCY)
+        assert "?" not in text  # an unknown Town Hall shows as —
 
 
 # ------------------------------------------------------------------ boards and summaries (DB)
