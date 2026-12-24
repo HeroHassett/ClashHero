@@ -39,7 +39,7 @@ from clashhero.repos.push_rules import (
 )
 from clashhero.repos.push_text import read_days, read_players, read_prizes
 from clashhero.services.collector import api_down
-from clashhero.services.outbox import send_to_channel
+from clashhero.services.outbox import FAILURES, SHORT_PATIENCE, Undelivered, send_to_channel
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import guild_color, ts
 from clashhero.utils.resolve import ResolveError
@@ -51,7 +51,7 @@ log = logging.getLogger(__name__)
 MAX_PLAYERS = 75
 PRIZES_MAX, NOTE_MAX, PLAYERS_MAX = 600, 500, 4000  # characters
 DEFAULT_DAYS = 14
-RETRY_AFTER = timedelta(hours=1)  # after a post that couldn't be sent
+RETRY_AFTER = timedelta(hours=1)  # after a post that was refused
 DRAFTS = 100  # filled-in forms kept in memory
 GONE = "That push event no longer exists."
 
@@ -67,7 +67,7 @@ class _State:
     def __init__(self) -> None:
         self.locks: dict[int, asyncio.Lock] = {}
         self.shown: dict[tuple[int, str], tuple[int, str]] = {}  # (event, post) -> message, content
-        self.retry: dict[tuple[int, str], datetime] = {}  # when a post that failed may go out again
+        self.retry: dict[tuple[int, str], datetime] = {}  # when a refused post may go out again
         self.drafts: dict[tuple[int, int, str, str], FormText] = {}
 
 
@@ -139,23 +139,30 @@ def _content(embeds: Sequence[discord.Embed]) -> str:
 
 
 async def _send(
-    bot, key: tuple[int, str], channel_id: int, embeds: list[discord.Embed]
+    bot, key: tuple[int, str], channel_id: int, embeds: list[discord.Embed], *, once: str | None = None
 ) -> discord.Message | None:
     """Post ``embeds``, remembering what the message shows; None when it couldn't be sent."""
-    message = await send_to_channel(bot, channel_id, embeds=embeds)
+    what = f"{key[1]} post of push event {key[0]}"
+    message = await send_to_channel(
+        bot, channel_id, embeds=embeds, what=what, once=once, patience=SHORT_PATIENCE
+    )
     if message is not None:
         _state().shown[key] = (message.id, _content(embeds))
     return message
 
 
 async def _send_or_wait(
-    bot, key: tuple[int, str], channel_id: int, embeds: list[discord.Embed], now: datetime
+    bot, key: tuple[int, str], channel_id: int, embeds: list[discord.Embed], now: datetime, news: str = ""
 ) -> discord.Message | None:
-    """``_send`` for what's due by itself: after a failure, the next try is an hour later."""
+    """``_send`` for what's due by itself: once refused, the next try is an hour later; what Discord
+    couldn't take is tried again on the next round. ``news``: tells two posts of one kind apart."""
     retry = _state().retry
     if now < retry.get(key, now):
         return None
-    message = await _send(bot, key, channel_id, embeds)
+    try:
+        message = await _send(bot, key, channel_id, embeds, once=f"push {key} {news}")
+    except Undelivered:
+        return None
     if message is None:
         retry[key] = now + RETRY_AFTER
     else:
@@ -185,7 +192,7 @@ async def _edit(
         await channel.get_partial_message(message_id).edit(embeds=embeds)
     except lost:
         return False
-    except discord.HTTPException as e:
+    except FAILURES as e:
         log.warning("Couldn't edit the %s post of push event %s: %s", key[1], key[0], e)
         return None
     shown[key] = (message_id, content)
@@ -255,8 +262,8 @@ async def show_results(bot, r: Reading, now: datetime) -> None:
             # Always the first ones: the posts in between are gone, and what they said changed with them.
             before = event.results_before or event.results_shown
             state |= {"results_changed_at": now, "results_before": before}
-        embeds = post(replace(event, **state))
-        message = await _send_or_wait(bot, key, event.leaders_channel_id, embeds, now)
+        embeds, news = post(replace(event, **state)), f"{event.results_shown} {winners}"
+        message = await _send_or_wait(bot, key, event.leaders_channel_id, embeds, now, news)
         if message is not None:
             await repo.set_state(bot.db, event.id, leaders_message_id=message.id, **state)
             await _delete(bot, event.leaders_channel_id, event.leaders_message_id)

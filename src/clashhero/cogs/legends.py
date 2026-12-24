@@ -46,7 +46,15 @@ from clashhero.services.army import common_army, hero_usage, kind_names, parse_a
 from clashhero.services.battlelog import Battle, army_link, estimate_legend_result, fetch_battles, log_reaches
 from clashhero.services.collector import LEGEND_RANK_TIME
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.outbox import send_clan_log, send_dm, send_to_channel, update_live_message
+from clashhero.services.outbox import (
+    NOT_SENT,
+    Undelivered,
+    send_all,
+    send_clan_log,
+    send_dm,
+    send_to_channel,
+    update_live_message,
+)
 from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import (
     MISSING,
@@ -1767,6 +1775,8 @@ class Legends(BaseCog):
     def __init__(self, bot) -> None:
         super().__init__(bot)
         self._locations: list[Any] | None = None
+        # (clan tag, legend day) -> the channels Discord couldn't take that day's summary for yet
+        self._daily_missing: dict[tuple[str, str], list[int]] = {}
 
     async def cog_load(self) -> None:
         self.collector.register_player_source(self._tracked_tags)
@@ -1813,12 +1823,14 @@ class Legends(BaseCog):
             battle_type=event.battle_type,
             **await self._clan_footer(event.clan_tag),
         )
+        posts = []
         if event.clan_tag:
-            await send_clan_log(self.bot, event.clan_tag, "legend_battles", embed, view=alert_view(event))
+            view = alert_view(event)
+            posts.append(send_clan_log(self.bot, event.clan_tag, "legend_battles", embed, view=view))
         for sub in await repo.subscriptions_for_player(self.db, event.player_tag):
-            if not (sub["attacks"] if event.kind == "attack" else sub["defenses"]):
-                continue
-            await self._deliver(sub, embed, event)
+            if sub["attacks"] if event.kind == "attack" else sub["defenses"]:
+                posts.append(self._deliver(sub, embed, event))
+        await send_all(posts)
 
     async def _clan_footer(self, clan_tag: str | None) -> dict[str, Any]:
         """The clan's name and badge for an alert's footer (nothing without a clan)."""
@@ -1834,7 +1846,9 @@ class Legends(BaseCog):
             await send_dm(self.bot, sub["user_id"], embed=embed, view=view, what="legend alert")
             return
         ping = f"<@&{sub['ping_role_id']}>" if kind == "defense" and sub["ping_role_id"] else None
-        await send_to_channel(self.bot, sub["channel_id"], content=ping, embed=embed, view=view)
+        await send_to_channel(
+            self.bot, sub["channel_id"], content=ping, embed=embed, view=view, what="legend alert"
+        )
 
     # -------------------------------------------------------------- background loops
 
@@ -1874,36 +1888,60 @@ class Legends(BaseCog):
         if since_reset < timedelta(minutes=3) or (since_reset > timedelta(hours=3) and not held):
             return
         prev_day = (start - timedelta(days=1)).date().isoformat()
+        self._daily_missing = {key: v for key, v in self._daily_missing.items() if key[1] == prev_day}
         for clan_tag in await repo.clans_with_daily_log(self.db):
-            if await repo.daily_posted(self.db, clan_tag, prev_day):
+            key = (clan_tag, prev_day)
+            if key not in self._daily_missing and await repo.daily_posted(self.db, *key):
                 continue
-            rows = await repo.clan_day_rows(self.db, clan_tag, prev_day)
-            clan = await self.db.get_clan_row(clan_tag)
-            embed = E.clan_day_embed(
-                clan_name=clan["name"] if clan else clan_tag,
-                clan_tag=clan_tag,
-                day=prev_day,
-                rows=rows,
-                color=discord.Color.gold(),
-                badge_url=clan["badge_url"] if clan else None,
+            try:
+                await self._post_daily(clan_tag, prev_day)
+            except Undelivered:
+                pass  # next minute again
+            except Exception:
+                log.exception("Daily legend summary failed for %s", clan_tag)
+
+    async def _post_daily(self, clan_tag: str, day: str) -> None:
+        """Post a clan's summary of the legend day, once in each server that follows it. Where
+        Discord couldn't take it, it goes out on a later round."""
+        rows = await repo.clan_day_rows(self.db, clan_tag, day)
+        clan = await self.db.get_clan_row(clan_tag)
+        embed = E.clan_day_embed(
+            clan_name=clan["name"] if clan else clan_tag,
+            clan_tag=clan_tag,
+            day=day,
+            rows=rows,
+            color=discord.Color.gold(),
+            badge_url=clan["badge_url"] if clan else None,
+        )
+        missing = self._daily_missing.pop((clan_tag, day), None)  # None: nobody has it yet
+        await repo.mark_daily_posted(self.db, clan_tag, day)
+        try:
+            await send_clan_log(
+                self.bot, clan_tag, "legend_daily", embed, once=f"legend day {day}", only=missing
             )
-            await send_clan_log(self.bot, clan_tag, "legend_daily", embed)
-            await repo.mark_daily_posted(self.db, clan_tag, prev_day)
+        except NOT_SENT as e:
+            if isinstance(e, Undelivered) and (missing or e.posts):  # some servers have it
+                self._daily_missing[clan_tag, day] = e.channels
+            elif missing is None:  # due again, for all of them
+                await repo.unmark_daily_posted(self.db, clan_tag, day)
+            raise
 
     @tasks.loop(minutes=1)
     async def reminder_loop(self) -> None:
         if not data_fresh(self.bot, "players"):  # stored attacks may be behind: nobody is reminded on them
             return
-        now = _now()
         for sub in await repo.reminder_subscriptions(self.db):
             try:
-                await self._remind(sub, now)
+                await self._remind(sub, _now())  # one that Discord can't take holds up those after it
+            except Undelivered:
+                pass  # next minute again
             except Exception:
                 log.exception("Legend reminder failed for subscription %s", sub["id"])
 
     async def _remind(self, sub, now: datetime) -> bool:
         """Send ``sub``'s one-hour reminder if one is due and the player has attacks left; True
-        when it went out. Recorded before sending, so a crash or restart never sends it twice."""
+        when it went out. Recorded before sending, so a crash or restart never sends it twice; one
+        that Discord couldn't take is due again."""
         window = repo.reminder_window(now, sub["league"])
         if window is None or await repo.reminder_sent(self.db, sub["id"], window.period):
             return False
@@ -1916,7 +1954,6 @@ class Legends(BaseCog):
             done, cap = len(stats.attacks), stats.cap
         if not cap or done >= cap:
             return False
-        await repo.mark_reminder_sent(self.db, sub["id"], window.period)
         day = legend_day_id(now)
         card = await stored_day_card(self.bot, tag, day, sub["guild_id"])
         embed = E.reminder_embed(
@@ -1925,26 +1962,27 @@ class Legends(BaseCog):
             left=cap - done,
             cap=cap,
             ends_at=window.ends_at,
+            now=now,
             weekly=window.weekly,
             color=await guild_color(self.bot, sub["guild_id"]),
         )
         if card.file is not None:
             embed.set_image(url=f"attachment://{card.file.filename}")
         view = day_card_view(tag, day, card, today=day)  # the reminder's day, not the clock's
-        if sub["channel_id"] == 0:
-            await send_dm(
-                self.bot, sub["user_id"], embed=embed, view=view, file=card.file, what="legend reminder"
-            )
-        else:  # the player's linked Discord account, if any (not the subscriber or a ping role)
-            linked = (await self.db.links_for_tags([tag])).get(tag)
-            await send_to_channel(
-                self.bot,
-                sub["channel_id"],
-                content=f"<@{linked}>" if linked else None,
-                embed=embed,
-                file=card.file,
-                view=view,
-            )
+        # The player's linked Discord account, if any, is mentioned (not the subscriber or a ping role).
+        linked = (await self.db.links_for_tags([tag])).get(tag)
+        post = {"embed": embed, "view": view, "file": card.file, "what": "legend reminder"}
+        post |= {"once": f"legend reminder {sub['id']} {window.period}", "until": window.ends_at}
+        await repo.mark_reminder_sent(self.db, sub["id"], window.period)
+        try:
+            if sub["channel_id"] == 0:
+                await send_dm(self.bot, sub["user_id"], **post)
+            else:
+                ping = f"<@{linked}>" if linked else None
+                await send_to_channel(self.bot, sub["channel_id"], content=ping, **post)
+        except NOT_SENT:
+            await repo.unmark_reminder_sent(self.db, sub["id"], window.period)
+            raise
         return True
 
     @board_loop.before_loop

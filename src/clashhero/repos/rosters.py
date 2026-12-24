@@ -747,7 +747,8 @@ async def autoping_rosters(db: Database) -> list[Row]:
     )
 
 
-async def mark_autoping_sent(db: Database, roster_id: int, kind: str, when: str) -> None:
+async def mark_autoping_sent(db: Database, roster_id: int, kind: str, when: str | None) -> None:
+    """``when``: the start or end time that has been pinged for."""
     if kind not in AUTOPING_KINDS:
         raise ValueError(f"Unknown auto-ping kind {kind!r}")
     await update_roster(db, roster_id, **{f"autoping_{kind}_sent": when})

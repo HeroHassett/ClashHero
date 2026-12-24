@@ -93,8 +93,8 @@ RESET = datetime(2026, 12, 1, 5, tzinfo=UTC)  # a Tuesday: legend day reset, not
         (timedelta(minutes=61), False),
         (timedelta(minutes=60), True),
         (timedelta(minutes=50), True),
-        (timedelta(minutes=45), False),
-        (timedelta(minutes=10), False),
+        (timedelta(minutes=10), True),  # late, after trouble: there's still time for an attack
+        (timedelta(minutes=5), False),
     ],
 )
 def test_reminder_window_legend_one(before, due):
@@ -540,7 +540,7 @@ class Sent:
     def __init__(self, monkeypatch):
         self.dms, self.posts = [], []
 
-        async def dm(bot, user_id, *, embed, view=None, file=None, what="message"):
+        async def dm(bot, user_id, *, embed, view=None, file=None, what="message", **kw):
             self.dms.append(NS(user_id=user_id, embed=embed, view=view, file=file, what=what))
             return True
 

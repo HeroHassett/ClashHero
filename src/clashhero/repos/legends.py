@@ -222,7 +222,7 @@ def _fill_defenses(stats: DayStats, battles: Sequence[Battle], day: str, cap: in
 # ------------------------------------------------------------------ one-hour reminders
 
 REMINDER_LEAD = timedelta(hours=1)  # reminders go out this long before the day (or week) ends
-REMINDER_GRACE = timedelta(minutes=15)  # ... or up to this much later, e.g. after a restart
+REMINDER_GRACE = timedelta(minutes=55)  # ... or late, after trouble: while there's time for an attack
 
 
 @dataclass(frozen=True)
@@ -235,7 +235,7 @@ class ReminderWindow:
 def reminder_window(now: datetime, league: str | None) -> ReminderWindow | None:
     """The period a one-hour reminder is due for at ``now``, or None. Legend I attacks reset
     daily (05:00 UTC), the tracked tiers below it weekly (Monday 05:00 UTC); the reminder is due
-    from an hour before the reset until 45 minutes before it."""
+    from an hour before the reset until 5 minutes before it."""
     if not is_tracked_ranked(league):
         return None
     if is_legend_one(league):
@@ -433,6 +433,11 @@ async def mark_reminder_sent(db: Database, sub_id: int, period: str) -> None:
     await db.execute(
         "INSERT OR IGNORE INTO legend_reminders_sent (sub_id, period) VALUES (?, ?)", (sub_id, period)
     )
+
+
+async def unmark_reminder_sent(db: Database, sub_id: int, period: str) -> None:
+    """It didn't go out after all: it's due again."""
+    await db.execute("DELETE FROM legend_reminders_sent WHERE sub_id = ? AND period = ?", (sub_id, period))
 
 
 async def list_subscriptions(
@@ -835,6 +840,13 @@ async def mark_daily_posted(db: Database, clan_tag: str, legend_day: str) -> Non
     await db.execute(
         "INSERT OR IGNORE INTO legend_daily_posted (clan_tag, legend_day) VALUES (?, ?)",
         (clan_tag, legend_day),
+    )
+
+
+async def unmark_daily_posted(db: Database, clan_tag: str, legend_day: str) -> None:
+    """It didn't go out after all: it's due again."""
+    await db.execute(
+        "DELETE FROM legend_daily_posted WHERE clan_tag = ? AND legend_day = ?", (clan_tag, legend_day)
     )
 
 

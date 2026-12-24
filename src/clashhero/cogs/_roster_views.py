@@ -962,7 +962,8 @@ async def unregistered_targets(db, roster) -> set[int]:
 
 
 async def send_autoping(bot, roster, kind: str, when: str) -> int:
-    """Ping unregistered members for one auto-ping window. Returns how many users were pinged."""
+    """Ping unregistered members for one auto-ping window. Returns how many users were pinged.
+    Raises ``Undelivered`` while Discord can't take the first message (the others only add names)."""
     channel_id = roster["autoping_channel_id"] or roster["channel_id"]
     if not channel_id:
         return 0
@@ -971,8 +972,16 @@ async def send_autoping(bot, roster, kind: str, when: str) -> int:
     users = await unregistered_targets(bot.db, roster)
     if not users:
         return 0
-    for chunk in ping_chunks(autoping_header(roster, kind, when), users):
-        await send_to_channel(bot, channel_id, content=chunk, allowed_mentions=ROSTER_PING_MENTIONS)
+    for n, chunk in enumerate(ping_chunks(autoping_header(roster, kind, when), users)):
+        await send_to_channel(
+            bot,
+            channel_id,
+            content=chunk,
+            allowed_mentions=ROSTER_PING_MENTIONS,
+            what=f"auto-ping of roster {roster['id']} (server {roster['guild_id']})",
+            once=None if n else f"roster {roster['id']} {kind} {when}",
+            until=repo.as_dt(when),
+        )
     return len(users)
 
 

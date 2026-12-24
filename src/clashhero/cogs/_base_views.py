@@ -309,7 +309,7 @@ class RoundButton(
             await interaction.followup.send(embed=fail_embed(rounds.locked_text(rnd)), ephemeral=True)
             await rounds.refresh_panel(bot, rnd["id"])
             return
-        if report.sent or report.undelivered:
+        if report.sent or report.undelivered or report.held_up:
             color = await guild_color(bot, rnd["guild_id"])
             embed = discord.Embed(
                 description=rounds.send_summary(rnd, report, interaction.user.id), color=color
@@ -489,6 +489,11 @@ def change_embed(change: Any) -> discord.Embed:
         return ok_embed(
             f"Sent **{base}** to **{who}** {VIA_TEXTS[change.via]}. The **Base set ✅** button on "
             "their old base's message no longer works."
+        )
+    if change.outcome == "later":
+        return fail_embed(
+            f"**{who}** now has **{base}**, but Discord can't take the message right now. I keep trying "
+            "until the round locks."
         )
     return fail_embed(
         f"**{who}** now has **{base}**, but it reached nobody (no DM and no post in the clan's "

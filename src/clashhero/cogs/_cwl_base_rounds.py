@@ -42,7 +42,7 @@ from clashhero.repos.base_rounds import (
     is_swap_round,
     pick_fresh,
 )
-from clashhero.services.outbox import is_member, send_dm, send_to_channel
+from clashhero.services.outbox import FAILURES, Undelivered, is_member, send_dm, send_to_channel
 from clashhero.utils.checks import has_permission
 from clashhero.utils.fmt import guild_color, ts
 from clashhero.utils.resolve import ResolveError
@@ -58,6 +58,7 @@ REPLACED = "This base was replaced; use your newer message."
 ROUND_GONE = "This round's bases were deleted."
 HELD = ("sent", "set", "kept")  # a base the player was given or kept
 GIVEN = ("sent", "set")  # a new base the player was given
+LATER = "later"  # ``delivered_via`` of a draft that Discord couldn't take: ``tick`` sends it again
 KEPT_REASONS = ("kept", "unknown", "paused")  # drafted as ``kept``: paused is a swap with nothing fresh
 WARN_BEFORE_LOCK = timedelta(minutes=30)
 REMIND_BEFORE_LOCK = timedelta(hours=4)
@@ -74,6 +75,11 @@ REASON_TEXTS = {
 _locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[object, asyncio.Lock]] = (
     weakref.WeakKeyDictionary()
 )
+
+
+# Per event loop too: rounds with a panel or a notice that Discord couldn't take, for ``tick`` to post
+# (after a restart the collector announces the round again).
+_unpublished: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, set[int]] = weakref.WeakKeyDictionary()
 
 
 def _lock(key: object) -> asyncio.Lock:
@@ -243,16 +249,22 @@ async def _draft_round(db, round_id: int, guild_id: int, event: CWLRoundPrepared
 
 async def publish_round(bot, round_id: int) -> None:
     """Post what a drafted round still owes the clan's channel: its panel (unless it has one) and
-    the out-of-fresh notices not posted yet. Whatever fails to post is tried again next time."""
+    the out-of-fresh notices not posted yet. Whatever fails to post is tried again next time, and
+    within a minute when it was Discord's fault."""
     db = bot.db
+    unpublished = _unpublished.setdefault(asyncio.get_running_loop(), set())
+    unpublished.discard(round_id)
     rnd = await repo.get_round(db, round_id)
-    if rnd is None:
+    if rnd is None or is_locked(rnd):
         return
     settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
     if not settings.channel_id:
         return
     if not rnd["panel_message_id"]:
-        await post_panel(bot, round_id)
+        try:
+            await post_panel(bot, round_id)
+        except Undelivered:
+            unpublished.add(round_id)
     pending = [int(th) for th in (rnd["pending_notices"] or "").split(",") if th]
     if not pending:
         return
@@ -267,7 +279,13 @@ async def publish_round(bot, round_id: int) -> None:
         notice = discord.Embed(
             description=f"{ICONS['warning']} {out_of_fresh_text(th, without[th])}", color=color
         )
-        if await send_to_channel(bot, settings.channel_id, embed=notice) is None:
+        once = f"cwl round {round_id} out of TH{th}"
+        try:
+            posted = await send_to_channel(bot, settings.channel_id, embed=notice, once=once)
+        except Undelivered:
+            posted = None
+            unpublished.add(round_id)
+        if posted is None:
             left.append(th)
     await _update_round(db, round_id, pending_notices=",".join(map(str, left)) or None)
 
@@ -300,7 +318,8 @@ async def post_panel(bot, round_id: int) -> None:
     if not settings.channel_id:
         return
     embed, view = await _panel(bot, rnd, settings)
-    msg = await send_to_channel(bot, settings.channel_id, embed=embed, view=view)
+    once = f"cwl round {round_id} panel"
+    msg = await send_to_channel(bot, settings.channel_id, embed=embed, view=view, once=once)
     if msg is not None:
         await _update_round(bot.db, round_id, panel_channel_id=settings.channel_id, panel_message_id=msg.id)
 
@@ -319,7 +338,7 @@ async def refresh_panel(bot, round_id: int) -> None:
         await channel.get_partial_message(rnd["panel_message_id"]).edit(embed=embed, view=view)
     except discord.NotFound:
         await _update_round(bot.db, round_id, panel_channel_id=None, panel_message_id=None)
-    except discord.HTTPException as e:
+    except FAILURES as e:
         log.warning("Could not update the CWL base round panel %s: %s", round_id, e)
 
 
@@ -417,6 +436,7 @@ class SendReport:
     unlinked: list[str] = field(default_factory=list)  # no linked Discord account
     outsiders: list[str] = field(default_factory=list)  # linked to someone who isn't in this server
     undelivered: list[str] = field(default_factory=list)  # reached nobody: still to send (draft)
+    held_up: list[str] = field(default_factory=list)  # Discord couldn't take it: sent again by itself
     locked: bool = False  # nothing was sent: the round had locked
 
 
@@ -451,11 +471,13 @@ async def _deliver(
     *,
     now: datetime | None = None,
     reminder: bool = False,
+    once: str = "",
 ) -> str:
     """Send one player their base per the delivery setting; returns how it went out (dm,
-    channel, both or none). A failed DM, or a player with no linked account in this server, goes
-    to the channel; "none" means it reached nobody. ``now`` (default: the clock) sets the deadline
-    line. ``reminder``: the base again, as their reminder to set it."""
+    channel, both, none or LATER). A failed DM, or a player with no linked account in this server,
+    goes to the channel; "none" means it reached nobody, LATER that Discord couldn't take it now.
+    ``now`` (default: the clock) sets the deadline line. ``reminder``: the base again, as their
+    reminder to set it. ``once``: tells apart two times the same base is meant to go out."""
     name = a["player_name"] or a["player_tag"]
     link = await bot.db.get_link(a["player_tag"])
     user_id = link["discord_user_id"] if link else None
@@ -475,31 +497,53 @@ async def _deliver(
     def message() -> tuple[discord.Embed, discord.ui.View, discord.File | None]:
         return assignment_message(base, a, rnd, reason_text=text, now=now, color=color, image=image)
 
-    dm = dm_failed = False
+    what = "CWL base reminder" if reminder else "CWL base"
+    post = {
+        "what": f"{what} of {a['player_tag']}",
+        "once": f"{what} {a['id']} {base['id']} {once}",
+        "until": parse_time(rnd["locks_at"]),
+    }
+    dm = dm_failed = held_up = False
     if outsider:
         report.outsiders.append(name)
     elif user_id is None:
         report.unlinked.append(name)
     elif settings.delivery in ("dm", "both"):
         embed, view, file = message()
-        what = "CWL base reminder" if reminder else "CWL base"
-        dm = await send_dm(bot, user_id, embed=embed, view=view, file=file, what=what)
-        dm_failed = not dm
+        try:
+            dm = await send_dm(bot, user_id, embed=embed, view=view, file=file, **post)
+            dm_failed = not dm
+        except Undelivered:
+            held_up = True
     posted = False
-    if settings.channel_id and (settings.delivery in ("channel", "both") or not dm):
+    if settings.channel_id and (settings.delivery in ("channel", "both") or not (dm or held_up)):
         embed, view, file = message()
         content = _channel_text(
             name, user_id, rnd["round_no"], dm_failed=dm_failed, outsider=outsider, reminder=reminder
         )
-        msg = await send_to_channel(
-            bot, settings.channel_id, content=content, embed=embed, view=view, file=file
-        )
-        posted = msg is not None
+        try:
+            msg = await send_to_channel(
+                bot, settings.channel_id, content=content, embed=embed, view=view, file=file, **post
+            )
+            posted = msg is not None
+        except Undelivered:
+            held_up = True
     if dm_failed and posted:
         report.dm_failed.append(name)
     if not (dm or posted):
-        report.undelivered.append(name)
-    return "both" if dm and posted else "dm" if dm else "channel" if posted else "none"
+        (report.held_up if held_up else report.undelivered).append(name)
+        return LATER if held_up else "none"
+    return "both" if dm and posted else "dm" if dm else "channel"
+
+
+async def _save_delivery(db, assignment_id: int, via: str, now: datetime) -> bool:
+    """Record what ``_deliver`` did with a drafted base. False when it reached nobody: it stays a
+    draft, to send again (``tick`` does that for LATER)."""
+    if via in ("none", LATER):
+        await repo.update_assignment(db, assignment_id, delivered_via=via if via == LATER else None)
+        return False
+    await repo.update_assignment(db, assignment_id, status="sent", sent_at=now.isoformat(), delivered_via=via)
+    return True
 
 
 def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> str:
@@ -532,16 +576,24 @@ def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> 
             f"{ICONS['warning']} Still to send (no DM and no post here): {names}. Check that I can "
             "post here with Embed Links and Attach Files, then send again."
         )
+    if report.held_up:
+        names = ", ".join(escape_markdown(n) for n in report.held_up)
+        lines.append(
+            f"{ICONS['time']} Discord can't take these right now, so I keep trying until the round "
+            f"locks: {names}."
+        )
     return "\n".join(lines)
 
 
-async def send_round(bot, round_id: int, *, by: int | None) -> SendReport:
+async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = False) -> SendReport:
     """Send every drafted base (``kept`` ones never) and mark each ``sent`` as it goes out; one
     that reached nobody stays a draft and is reported as undelivered. Then mark the round sent,
     update its panel and post a summary in the clan's channel. Nothing is sent once the round has
     locked, as it is when this send gets its turn (``report.locked``). ``by``: the leader who sent
     it, which sends whatever drafts are left even after an earlier send, or None when it goes by
-    itself, which only sends a round not sent yet (a leader may have sent it meanwhile)."""
+    itself, which only sends a round not sent yet (a leader may have sent it meanwhile).
+    ``held_up``: send only the bases that Discord couldn't take before, whether or not the rest of
+    the round has gone out."""
     db = bot.db
     report = SendReport()
     async with _lock(("send", round_id)):
@@ -551,27 +603,25 @@ async def send_round(bot, round_id: int, *, by: int | None) -> SendReport:
         if is_locked(rnd):
             report.locked = True
             return report
-        if by is None and rnd["sent_at"]:
+        if by is None and rnd["sent_at"] and not held_up:
             return report
         settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
         color = await guild_color(bot, rnd["guild_id"])
         for a in await repo.assignments(db, round_id):
             if a["status"] != "draft" or a["base_id"] is None:
                 continue
+            if held_up and a["delivered_via"] != LATER:
+                continue
             base = await base_repo.get_base(db, a["base_id"])
             if base is None:
                 continue
             via = await _deliver(bot, rnd, a, base, settings, color, report)
-            if via == "none":
-                continue  # reached nobody: it stays a draft, to send again
-            await repo.update_assignment(
-                db, a["id"], status="sent", sent_at=_now().isoformat(), delivered_via=via
+            report.sent += await _save_delivery(db, a["id"], via, _now())
+        if not held_up:
+            await db.execute(
+                "UPDATE cwl_base_rounds SET sent_at = COALESCE(sent_at, ?) WHERE id = ?",
+                (_now().isoformat(), round_id),
             )
-            report.sent += 1
-        await db.execute(
-            "UPDATE cwl_base_rounds SET sent_at = COALESCE(sent_at, ?) WHERE id = ?",
-            (_now().isoformat(), round_id),
-        )
     await refresh_panel(bot, round_id)
     if settings.channel_id and (report.sent or report.undelivered):
         summary = discord.Embed(description=send_summary(rnd, report, by), color=color)
@@ -627,7 +677,8 @@ async def change_choices(db, rnd: Mapping[str, Any], row: Mapping[str, Any]) -> 
 class BaseChange:
     """What a leader's base change did. ``outcome``: ``same`` (the player had it already),
     ``draft`` (saved, to go out with the round), ``sent`` (sent at once, ``via`` dm, channel or
-    both) or ``undelivered`` (sent at once but it reached nobody: kept as a draft to send again)."""
+    both), ``undelivered`` (sent at once but it reached nobody: kept as a draft to send again) or
+    LATER (Discord couldn't take it: ``tick`` sends it again)."""
 
     player: str
     base: str
@@ -677,14 +728,14 @@ async def change_base(bot, round_id: int, assignment_id: int, base_id: int) -> B
             await repo.update_assignment(db, a["id"], **pick, **unsent)
             settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
             color = await guild_color(bot, rnd["guild_id"])
-            via = await _deliver(bot, rnd, {**a, **pick, **unsent}, base, settings, color, SendReport())
-            if via == "none":
-                change = BaseChange(player, base["name"], "undelivered")
-            else:
-                await repo.update_assignment(
-                    db, a["id"], status="sent", sent_at=_now().isoformat(), delivered_via=via
-                )
+            row, now = {**a, **pick, **unsent}, _now()  # changed back, a base goes out a second time
+            via = await _deliver(
+                bot, rnd, row, base, settings, color, SendReport(), now=now, once=now.isoformat()
+            )
+            if await _save_delivery(db, a["id"], via, _now()):
                 change = BaseChange(player, base["name"], "sent", via)
+            else:
+                change = BaseChange(player, base["name"], LATER if via == LATER else "undelivered")
     await refresh_panel(bot, round_id)
     return change
 
@@ -892,6 +943,18 @@ async def _rounds_to_send(db, now: datetime) -> list[Mapping[str, Any]]:
     return [r for r in rows if _auto_send_due(r, r["auto_send_after_minutes"], now)]
 
 
+async def _rounds_held_up(db, now: datetime) -> list[Mapping[str, Any]]:
+    """Rounds of clans that are on, not locked, with a base that Discord couldn't take."""
+    rows = await db.fetchall(
+        "SELECT r.* FROM cwl_base_rounds r "
+        "JOIN cwl_base_settings s ON s.guild_id = r.guild_id AND s.clan_tag = r.clan_tag "
+        "WHERE s.enabled = 1 AND r.recorded_at IS NULL AND EXISTS (SELECT 1 FROM cwl_base_assignments a "
+        "WHERE a.round_id = r.id AND a.status = 'draft' AND a.delivered_via = ?)",
+        (LATER,),
+    )
+    return [r for r in rows if _before_lock(r["locks_at"], now)]
+
+
 async def _rows_to_remind(db, now: datetime) -> list[Mapping[str, Any]]:
     """Bases sent and not marked set, not reminded yet, of clans with reminders on, now due."""
     rows = await db.fetchall(
@@ -907,7 +970,8 @@ async def _rows_to_remind(db, now: datetime) -> list[Mapping[str, Any]]:
 async def _remind(bot, assignment_id: int, now: datetime) -> bool:
     """Send the player their base again as their one reminder to set it, by the same delivery,
     if it's still due once it's this round's turn to send. It's marked reminded first, so it's
-    never sent twice, even if sending fails. Returns True when a reminder went out."""
+    never sent twice; one that Discord couldn't take is due again. Returns True when a reminder went
+    out."""
     db = bot.db
     a = await repo.get_assignment(db, assignment_id)
     if a is None:
@@ -930,23 +994,36 @@ async def _remind(bot, assignment_id: int, now: datetime) -> bool:
             return False
         settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
         color = await guild_color(bot, rnd["guild_id"])
-        via = await _deliver(bot, rnd, a, base, settings, color, SendReport(), now=now, reminder=True)
+        try:
+            via = await _deliver(bot, rnd, a, base, settings, color, SendReport(), now=now, reminder=True)
+        except asyncio.CancelledError:  # the bot is stopping
+            await repo.update_assignment(db, assignment_id, reminded_at=None)
+            raise
+        if via == LATER:
+            await repo.update_assignment(db, assignment_id, reminded_at=None)
     if via == "none":
         log.info("The CWL base reminder for %s reached nobody", a["player_tag"])
-    return True
+    return via != LATER
 
 
 async def tick(bot, now: datetime) -> None:
     """Run once a minute, from stored times only, so a restart neither skips nor repeats
     anything: send each round whose auto-send time has come, then remind each player who hasn't
-    marked their base set, 4 hours before their round locks. A failure is logged and the rest
-    carry on."""
+    marked their base set, 4 hours before their round locks. What Discord couldn't take is posted
+    and sent again. A failure is logged and the rest carry on."""
     db = bot.db
-    for rnd in await _rounds_to_send(db, now):
+    for round_id in list(_unpublished.get(asyncio.get_running_loop(), ())):
         try:
-            await send_round(bot, rnd["id"], by=None)
+            await publish_round(bot, round_id)
         except Exception:
-            log.exception("Auto-sending CWL base round %s failed", rnd["id"])
+            log.exception("Posting the panel of CWL base round %s failed", round_id)
+    due = [(rnd["id"], True) for rnd in await _rounds_held_up(db, now)]
+    due += [(rnd["id"], False) for rnd in await _rounds_to_send(db, now)]
+    for round_id, held_up in due:
+        try:
+            await send_round(bot, round_id, by=None, held_up=held_up)
+        except Exception:
+            log.exception("Auto-sending CWL base round %s failed", round_id)
     for a in await _rows_to_remind(db, now):
         try:
             await _remind(bot, a["id"], now)
@@ -1058,8 +1135,7 @@ async def _three_star_swap(
     await repo.update_assignment(db, row["id"], **swap, status="draft")
     report = SendReport()
     via = await _deliver(bot, rnd, {**row, **swap}, base, settings, color, report, now=now)
-    if via != "none":
-        await repo.update_assignment(db, row["id"], status="sent", sent_at=now.isoformat(), delivered_via=via)
+    await _save_delivery(db, row["id"], via, now)
     await refresh_panel(bot, rnd["id"])
     if report.undelivered and settings.channel_id:
         summary = discord.Embed(description=send_summary(rnd, report, None), color=color)

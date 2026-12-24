@@ -1,5 +1,7 @@
+import asyncio
 import sys
 
+import aiosqlite
 import pytest
 
 from clashhero import cogs
@@ -29,3 +31,35 @@ async def db():
     await d.connect()
     yield d
     await d.close()
+
+
+@pytest.fixture
+async def quick_clock(monkeypatch):
+    """The event loop's clock jumps over waiting, so that what takes hours is tested in no time. It
+    stands still while the database works. Returns that clock (seconds)."""
+    loop = asyncio.get_running_loop()
+    real_time, real_select = loop.time, loop._selector.select
+    execute = aiosqlite.Connection._execute
+    skipped, working = 0.0, 0
+
+    async def counted(self, *args, **kw):
+        nonlocal working
+        working += 1
+        try:
+            return await execute(self, *args, **kw)
+        finally:
+            working -= 1
+
+    def select(timeout=None):
+        nonlocal skipped
+        if not timeout or working:
+            return real_select(timeout)
+        events = real_select(0)
+        if not events:
+            skipped += timeout
+        return events
+
+    monkeypatch.setattr(aiosqlite.Connection, "_execute", counted)
+    monkeypatch.setattr(loop, "time", lambda: real_time() + skipped)
+    monkeypatch.setattr(loop._selector, "select", select)
+    return loop.time
