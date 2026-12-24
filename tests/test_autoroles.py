@@ -67,6 +67,18 @@ def test_only_verified_clan_roles():
     assert 2 not in roles and 3 not in roles
 
 
+def test_family_leaders_are_verified_when_the_setting_is_on():
+    """The setting is there to keep the leaders' channels for people who proved who they are."""
+    leader = acc(role="leader")
+    assert 45 in repo.desired_roles([leader], {"#C"}, MAPS)
+    assert 45 not in repo.desired_roles([leader], {"#C"}, MAPS, only_verified_clan_roles=True)
+    # Their verified account in the family counts, not another one that isn't a leader's.
+    proven = acc(role="coLeader", verified=True)
+    assert 45 in repo.desired_roles([leader, proven], {"#C"}, MAPS, only_verified_clan_roles=True)
+    other = acc(tag="#B", verified=True)
+    assert 45 not in repo.desired_roles([leader, other], {"#C"}, MAPS, only_verified_clan_roles=True)
+
+
 def test_no_accounts_no_roles():
     assert repo.desired_roles([], {"#C"}, MAPS) == set()
 
