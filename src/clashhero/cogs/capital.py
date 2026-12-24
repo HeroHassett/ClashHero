@@ -14,8 +14,9 @@ from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, i
 from clashhero.cogs._log_embeds import arrow, raid_medal_lines
 from clashhero.cogs._war_embeds import resolve_player_tags
 from clashhero.repos import capital as cap_repo
+from clashhero.services.collector import api_down
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import make_embed, player_link, ts
+from clashhero.utils.fmt import make_embed, player_link, saved_line, ts
 from clashhero.utils.resolve import clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.seasons import game_season, previous_game_season, season_label, utcnow
 
@@ -58,6 +59,30 @@ def raid_weekend_text(summary: Mapping[str, Any], members: Sequence[Mapping[str,
         for i, m in enumerate(members, 1)
     ]
     return f"{head}\n\n{fit_table(data, ['#', 'HITS', 'LOOT', 'PLAYER'], 4090 - len(head))}"
+
+
+def read_weekend(entry: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """A raid weekend from the game's log as it would be stored: its totals, and its raiders by loot."""
+    summary = {
+        "start_time": entry.start_time.time.isoformat(),
+        "end_time": entry.end_time.time.isoformat(),
+        "state": str(getattr(entry.state, "value", entry.state)),
+        "total_loot": entry.total_loot,
+        "attack_count": entry.attack_count,
+        "districts_destroyed": entry.destroyed_district_count,
+        "offensive_reward": entry.offensive_reward,
+        "defensive_reward": entry.defensive_reward,
+    }
+    members = [
+        {
+            "name": m.name,
+            "attacks": m.attack_count,
+            "attack_limit": m.attack_limit + (m.bonus_attack_limit or 0),
+            "loot": m.capital_resources_looted,
+        }
+        for m in entry.members or []
+    ]
+    return summary, sorted(members, key=lambda m: -m["loot"])
 
 
 def weekend_label(start: str, now: datetime | None = None) -> str:
@@ -111,46 +136,34 @@ class Capital(BaseCog):
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
         weekend = await cap_repo.raid_weekend(self.db, tag, weeks_back)
-        if weekend is not None:
-            members = await cap_repo.raid_members(self.db, tag, weekend["start_time"])
-            missing = await cap_repo.raid_non_participants(self.db, tag, weekend["start_time"])
-            summary = dict(weekend)
-        else:  # not collected yet (clan just added): read the API directly
-            log = await self.coc.get_raid_log(tag, limit=weeks_back + 1)
-            entries = list(log)
-            if len(entries) <= weeks_back:
-                await interaction.followup.send("No raid weekend found.")
-                return
-            entry = entries[weeks_back]
-            summary = {
-                "start_time": entry.start_time.time.isoformat(),
-                "end_time": entry.end_time.time.isoformat(),
-                "state": str(getattr(entry.state, "value", entry.state)),
-                "total_loot": entry.total_loot,
-                "attack_count": entry.attack_count,
-                "districts_destroyed": entry.destroyed_district_count,
-                "offensive_reward": entry.offensive_reward,
-                "defensive_reward": entry.defensive_reward,
-            }
-            members = sorted(
-                (
-                    {
-                        "name": m.name,
-                        "attacks": m.attack_count,
-                        "attack_limit": m.attack_limit + (m.bonus_attack_limit or 0),
-                        "loot": m.capital_resources_looted,
-                    }
-                    for m in entry.members or []
-                ),
-                key=lambda m: -m["loot"],
-            )
-            missing = []
+        tracked = tag in await self.db.all_clan_tags()
+        saved, entry = None, None
+        if weekend is None or not tracked:  # not collected yet, or not any more: ask the game
+            try:
+                log = list(await self.coc.get_raid_log(tag, limit=weeks_back + 1))
+            except Exception as e:
+                if weekend is None or not api_down(e):
+                    raise
+                saved = saved_line(weekend["end_time" if weekend["state"] == "ended" else "start_time"])
+            else:
+                if len(log) <= weeks_back:
+                    await interaction.followup.send("No raid weekend found.")
+                    return
+                entry = log[weeks_back]
+        missing = []
+        if entry is not None:
+            summary, members = read_weekend(entry)
+        else:
+            summary, members = weekend, await cap_repo.raid_members(self.db, tag, weekend["start_time"])
+            if tracked:  # else the stored members aren't the clan's
+                missing = await cap_repo.raid_non_participants(self.db, tag, weekend["start_time"])
+        text = raid_weekend_text(summary, members)
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(
             self.bot,
             interaction.guild_id,
             title=icon_text(EMOJIS.get("res_capital_gold"), "Raid weekend"),
-            description=raid_weekend_text(summary, members),
+            description=f"{saved}\n{text}" if saved else text,
         )
         clan_row_header(e, clan_row, tag)
         if missing:
