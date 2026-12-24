@@ -1,14 +1,18 @@
 """CWL season pages: the API's dated season, the season picker, the ``user`` option, the stat
 menu, clan menu and 🔄 under /cwl stars and /cwl attacks, and our rounds and 🔄 on /cwl stats."""
 
+import asyncio
 import io
 import re
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
+import aiohttp
+import coc as coc_lib
 import discord
 import pytest
-from test_cwl import A, B, C, D, add_cwl_season, fake_interaction, run_stats
+from coc.iterators import LeagueWarIterator
+from test_cwl import A, B, C, D, FakeCoc, add_cwl_season, coc_war, fake_interaction, run_stats, war
 from test_war_buttons import LeagueCoc, click, code_blocks
 
 import clashhero.cogs.cwl as cwl_mod
@@ -646,6 +650,148 @@ async def test_stats_refresh_from_an_old_season_says_it_is_over(db):
     cog = CWL(interaction.client)
     with pytest.raises(ResolveError, match="from the October 2026 CWL season, which is over"):
         await cog.render_standings(1, A, season="2026-10")
+
+
+# ------------------------------------------------------------------ no place before anybody has a star
+
+BATTLE_DAY = datetime(2026, 11, 5, 9, tzinfo=UTC)
+STAMP = f"<t:{int(BATTLE_DAY.timestamp())}:R>"
+
+
+def in_round_one(state, us=(0, 0.0)):
+    """The test group in round 1, B against A and D against C: nobody has attacked, except us with
+    ``us`` (stars, destruction)."""
+    coc = FakeCoc()
+    rows = [war(B, A, 0, us[0], 0.0, us[1], state=state), war(D, C, 0, 0, 0.0, 0.0, state=state)]
+    coc.wars = {f"#W0{i}": coc_war(w, f"#W0{i}") for i, w in enumerate(rows)}
+    for w in coc.wars.values():
+        w.start_time = w.end_time = BATTLE_DAY
+        w.clan.members = w.opponent.members = []
+    coc.group.rounds = [["#W00", "#W01"]]
+    coc.group.clans.reverse()
+    return coc
+
+
+async def stats_page(db, monkeypatch, coc):
+    """/cwl stats of the group ``coc`` serves: (the description's lines, what its picture was drawn
+    from, None without a picture)."""
+    drawn = []
+
+    async def no_badges(urls):
+        return dict.fromkeys(urls)
+
+    monkeypatch.setattr(cards, "fetch_badges", no_badges)
+    monkeypatch.setattr(cards, "render_cwl_standings", lambda **kwargs: drawn.append(kwargs) or b"png")
+    interaction = fake_interaction(db)
+    interaction.client.coc = coc
+    await CWL.stats.callback(CWL(interaction.client), interaction, A)
+    [msg] = interaction.followup.sent
+    assert ("file" in msg) == bool(drawn)
+    return msg["embed"].description.split("\n"), drawn[0] if drawn else None
+
+
+async def members_page(db, coc):
+    interaction = fake_interaction(db)
+    interaction.client.coc = coc
+    e, _ = await CWL(interaction.client).render_members(1, A)
+    return e.description.split("\n")
+
+
+BY_NAME = ["```", "CLAN", *(f"Clan {t}" for t in sorted((A, B, C, D))), "```"]
+
+
+async def test_no_place_spot_or_medals_before_the_first_battle_day(db, monkeypatch):
+    lines, picture = await stats_page(db, monkeypatch, in_round_one("preparation"))
+    assert lines == [
+        "**Crystal League I** · Round **1**/7 in preparation",
+        f"⏱️ Battle day starts {STAMP}. Everyone starts at 0 stars.",
+        *BY_NAME,
+        "▲ top 2 promoted · ▼ bottom 2 demoted",
+        "",
+        f"⚔️ **Clan {A} by round**",
+        f"⏱️ **Round 1** · Preparation vs **Clan {B}**",
+    ]
+    assert picture["round_label"] == "1/7 in preparation" and picture["medals"] is None
+    assert [(r.rank, r.zone, r.name) for r in picture["rows"]] == [(None, None, n) for n in BY_NAME[2:-1]]
+
+
+async def test_no_place_on_battle_day_until_somebody_has_a_star(db, monkeypatch):
+    coc = in_round_one("inWar")
+    lines, picture = await stats_page(db, monkeypatch, coc)
+    assert lines[:2] == [
+        "**Crystal League I** · Round **1**/7",
+        f"⏱️ Battle day ends {STAMP}. Nobody has a star yet.",
+    ]
+    assert lines[2:9] == BY_NAME
+    assert picture["round_label"] == "1/7" and picture["medals"] is None
+    assert {r.rank for r in picture["rows"]} == {None}
+    assert not any(" of 4" in line for line in await members_page(db, coc))
+
+
+@pytest.mark.parametrize("us", [(1, 40.0), (0, 12.0)])
+async def test_the_first_star_or_destruction_brings_the_places(db, monkeypatch, us):
+    coc = in_round_one("inWar", us)
+    lines, picture = await stats_page(db, monkeypatch, coc)
+    assert lines[1].startswith(f"**Clan {A}** · **1st** of 4 · ▲ promotion spot · ★ **{us[0]}** star")
+    assert any("medals for 1st" in line for line in lines)
+    assert [r.rank for r in picture["rows"]] == [1, 2, 3, 4] and picture["medals"]
+    assert (await members_page(db, coc))[0].startswith("🏆 **1st** of 4 · ▲ promotion spot")
+
+
+# ------------------------------------------------------------------ a war of the group doesn't load
+
+
+class PatchyCoc(FakeCoc):
+    """The test group, its wars read through the library's own iterator, with an error for some."""
+
+    def __init__(self, errors):
+        super().__init__()
+        self.errors, self.loop = errors, asyncio.get_running_loop()
+        for w in self.wars.values():
+            w.start_time = w.end_time = BATTLE_DAY
+            w.clan.members = w.opponent.members = []
+
+    def get_league_wars(self, tags):
+        return LeagueWarIterator(self, tags)
+
+    async def get_league_war(self, tag, **kwargs):
+        if tag in self.errors:
+            raise self.errors[tag]
+        return self.wars[tag]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        coc_lib.NotFound(404, "notFound"),
+        coc_lib.Maintenance(503, "inMaintenance"),
+        coc_lib.GatewayError(504, "gateway"),
+        aiohttp.ClientConnectionError("dropped"),
+    ],
+    ids=["not found", "maintenance", "server error", "dropped connection"],
+)
+async def test_a_war_that_doesnt_load_takes_the_places_away(db, monkeypatch, error):
+    lines, picture = await stats_page(db, monkeypatch, PatchyCoc({"#W11": error}))  # another pair's war
+    assert lines[1] == (
+        "⚠️ The game didn't answer for 1 of 6 wars, so the places may be wrong. Try again in a minute."
+    )
+    assert lines[3].split() == ["#", "★", "DEST", "W-L-T", "CLAN"]  # the table stays
+    text = "\n".join(lines)
+    assert " of 4" not in text and "spot" not in text and "medals" not in text
+    assert text.endswith("**100.00%**–0.00%")  # and so do our rounds
+    assert picture is None
+    first, second, *_ = await members_page(db, PatchyCoc({"#W11": error}))
+    assert first == (
+        "⚠️ The game didn't answer for 1 of 6 wars, so our place is left out. Try again in a minute."
+    )
+    assert second.startswith(f"⚔️ **Round 3** vs Clan {D}")
+
+
+async def test_standings_when_no_war_loads(db, monkeypatch):
+    errors = dict.fromkeys(FakeCoc().wars, coc_lib.Maintenance(503, "inMaintenance"))
+    lines, picture = await stats_page(db, monkeypatch, PatchyCoc(errors))
+    assert lines[1].startswith("⚠️ The game didn't answer for 6 of 6 wars")
+    assert lines[2:9] == BY_NAME and picture is None
 
 
 def test_our_rounds_in_preparation():

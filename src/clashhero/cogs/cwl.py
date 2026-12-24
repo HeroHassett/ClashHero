@@ -11,6 +11,7 @@ import io
 import logging
 from collections import OrderedDict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -33,6 +34,8 @@ from clashhero.cogs._war_embeds import (
     fill_cwl_history,
     lineup_embed,
     matchup_embed,
+    missing_wars_line,
+    no_stars_line,
     resolve_player_tags,
     set_clan,
     side_badge,
@@ -46,7 +49,7 @@ from clashhero.cogs._war_views import CWL_ITEMS, cwl_page_view, round_options
 from clashhero.repos import war as war_repo
 from clashhero.repos.push_events import cwl_over
 from clashhero.services import cards, icons
-from clashhero.services.collector import api_down
+from clashhero.services.collector import api_down, unreachable
 from clashhero.services.emojis import war_league_key
 from clashhero.utils.cwl_leagues import place_medals, zone
 from clashhero.utils.fmt import (
@@ -266,6 +269,22 @@ def pick_round(
     return started[-1] if started else wars[-1]
 
 
+@dataclass(frozen=True)
+class GroupWars:
+    """Every war of a CWL group so far, as far as the game gave them."""
+
+    standings: list[war_repo.Standing]
+    by_round: list[list[dict]]  # each round's wars, as standing rows
+    wars: list[list[Any]]  # each round's wars, as the API's
+    asked: int
+    missing: int  # how many of those asked for didn't load
+
+    @property
+    def fought(self) -> bool:
+        """Whether anybody has a star or some destruction: until then every place is a tie at 0."""
+        return any(s.total_stars or s.destruction for s in self.standings)
+
+
 class CWL(BaseCog):
     cwl = app_commands.Group(name="cwl", description="Clan War League rounds, standings and stats")
 
@@ -285,9 +304,19 @@ class CWL(BaseCog):
         return [[t for t in rnd if t and t != "#0"] for rnd in (group.rounds or [])]
 
     async def _round_wars(self, clan_tag: str, tags: list[str]) -> list[Any]:
-        if not tags:
-            return []
-        return [w async for w in self.coc.get_league_wars(tags)]
+        """The wars that load. One the game doesn't answer for is left out, whatever the error (the
+        library itself only skips some), so it doesn't take the others with it."""
+
+        async def load(tag: str) -> list[Any]:
+            try:
+                return [w async for w in self.coc.get_league_wars([tag])]
+            except Exception as e:
+                if not isinstance(e, coc.ClashOfClansException) and not unreachable(e):
+                    raise
+                log.warning("Couldn't load CWL war %s of %s: %r", tag, clan_tag, e)
+                return []
+
+        return [w for wars in await asyncio.gather(*map(load, tags)) for w in wars]
 
     async def _with_clan(self, e: discord.Embed, clan_tag: str) -> discord.Embed:
         """The clan (badge and name, from the collector's copy) on ``e``."""
@@ -539,10 +568,20 @@ class CWL(BaseCog):
         group, group_season = await self._current_group(
             clan_tag, season, "Run `/cwl stats` for this season's standings."
         )
-        rows, by_round, _ = await self._group_wars(clan_tag, group)
-        round_no, rounds = max(current_round(by_round), 1), group.number_of_rounds or 7
-        round_label = f"{round_no}/{rounds}"
-        movement = cwl_movement(by_round)
+        wars = await self._group_wars(clan_tag, group)
+        rows, by_round = wars.standings, wars.by_round
+        round_no, rounds = current_round(by_round), group.number_of_rounds or 7
+        round_label = f"{round_no or 1}/{rounds}{'' if round_no else ' in preparation'}"
+        no_place = ""
+        if wars.missing:
+            no_place = missing_wars_line(wars.missing, wars.asked, "the places may be wrong")
+        elif not wars.fought:
+            first = next(iter(wars.wars), [])  # nobody has a star: round 1
+            no_place = no_stars_line(
+                next((w for w in first if clan_tag in (w.clan.tag, w.opponent.tag)), None)
+            )
+        if not wars.fought:
+            rows = sorted(rows, key=lambda s: s.name.casefold())
         final = group_ended(group)
         try:
             league = await self._season_league(clan_tag, group_season, running=not final)
@@ -555,10 +594,12 @@ class CWL(BaseCog):
             round_no=round_no,
             rounds=rounds,
             league=league,
-            movement=movement,
+            movement=cwl_movement(by_round),
             final=final,
             war_size=our_war_size(by_round, clan_tag),
             wins=projected_wins(by_round, clan_tag),
+            no_place=no_place,
+            ranked=wars.fought,
         )
         name, badge = self._group_badge(group, clan_tag)
         ours = cwl_round_results(by_round, clan_tag)
@@ -573,29 +614,31 @@ class CWL(BaseCog):
         view = war_views.cwl_standings_view(
             clan_tag, group_season, await self._clan_options(guild_id, clan_tag)
         )
-        card = await self._standings_card(group, clan_tag, rows, round_label, league, final)
+        card = None
+        if not wars.missing:
+            card = await self._standings_card(
+                group, clan_tag, rows, round_label, league, final, ranked=wars.fought
+            )
         if card is None:
             return e, view, []
         e.set_image(url="attachment://cwl.png")
         return e, view, [discord.File(io.BytesIO(card), filename="cwl.png")]
 
-    async def _group_wars(
-        self, clan_tag: str, group: Any
-    ) -> tuple[list[war_repo.Standing], list[list[dict]], list[list[Any]]]:
-        """Every war in the group so far: the standings, and the wars of each round (as standing
-        rows, and as the API's wars)."""
+    async def _group_wars(self, clan_tag: str, group: Any) -> GroupWars:
+        """Every war in the group so far."""
         round_tags = self._round_tags(group)
         round_of = {t: i for i, rnd in enumerate(round_tags) for t in rnd}
         by_round: list[list[dict]] = [[] for _ in round_tags]
         wars_by_round: list[list[Any]] = [[] for _ in round_tags]
         wars = []
-        for w in await self._round_wars(clan_tag, [t for rnd in round_tags for t in rnd]):
+        for w in await self._round_wars(clan_tag, list(round_of)):
             row = war_to_standing_row(w)
             wars.append(row)
             if (i := round_of.get(getattr(w, "war_tag", None))) is not None:
                 by_round[i].append(row)
                 wars_by_round[i].append(w)
-        return war_repo.cwl_standings(self._with_every_clan(wars, group)), by_round, wars_by_round
+        standings = war_repo.cwl_standings(self._with_every_clan(wars, group))
+        return GroupWars(standings, by_round, wars_by_round, len(round_of), len(round_of) - len(wars))
 
     @staticmethod
     def _with_every_clan(wars: list[dict], group: Any) -> list[dict]:
@@ -678,8 +721,11 @@ class CWL(BaseCog):
         round_label: str,
         league: str | None,
         final: bool = False,
+        *,
+        ranked: bool = True,
     ) -> bytes | None:
-        """The standings as a PNG image, or None if it can't be drawn (the text embed still goes out)."""
+        """The standings as a PNG image, or None if it can't be drawn (the text embed still goes
+        out). ``ranked``: False while nobody has fought: no places, zones or medals."""
         try:
             badge_urls = {}
             for c in group.clans:
@@ -690,8 +736,8 @@ class CWL(BaseCog):
             league_icon = (await icons.fetch_icons([key])).get(key) if key else None
             card_rows = [
                 cards.CardRow(
-                    rank=i + 1,
-                    zone=zone(league, i + 1, len(rows)),
+                    rank=i + 1 if ranked else None,
+                    zone=zone(league, i + 1, len(rows)) if ranked else None,
                     name=s.name,
                     badge=badges.get(badge_urls.get(s.tag) or ""),
                     stars=s.total_stars,
@@ -701,7 +747,7 @@ class CWL(BaseCog):
                 for i, s in enumerate(rows)
             ]
             place = next((i + 1 for i, s in enumerate(rows) if s.tag == clan_tag), None)
-            medals = place_medals(league, place) if place else None
+            medals = place_medals(league, place) if ranked and place else None
             return await asyncio.to_thread(
                 cards.render_cwl_standings,
                 season=season_title(group.season),
@@ -722,27 +768,25 @@ class CWL(BaseCog):
     ) -> tuple[discord.Embed, discord.ui.View]:
         """The CWL group's Town Halls in one table (strongest clan first), our place and our war
         in the next round, with 🔄, a button to that round's lineup and the roster menu.
-        ``season``: as for :meth:`render_page`. Without the group's wars (an API error) the table
-        still goes out."""
+        ``season``: as for :meth:`render_page`. When some of the group's wars don't load, a line
+        says so in place of our place."""
         group, group_season = await self._current_group(
             clan_tag, season, "Run `/cwl members` for this season's group."
         )
-        lines, next_round = [], None
-        try:
-            rows, by_round, wars = await self._group_wars(clan_tag, group)
-        except coc.ClashOfClansException as e:
-            log.warning("Couldn't load the CWL wars of %s's group: %s", clan_tag, e)
-        else:
-            if current_round(by_round) >= 1:  # before any battle, every place is a tie at 0
-                try:
-                    league = await self._season_league(clan_tag, group_season, running=not group_ended(group))
-                except Exception:  # the place still goes out without zones
-                    log.exception("Couldn't look up the war league of %s", clan_tag)
-                    league = None
-                lines.append(cwl_place_line(rows, clan_tag, cwl_movement(by_round), league))
-            next_round = our_next_round(wars, clan_tag)
-            if next_round:
-                lines.append(cwl_next_round_line(*next_round, clan_tag))
+        lines = []
+        wars = await self._group_wars(clan_tag, group)
+        if wars.missing:
+            lines.append(missing_wars_line(wars.missing, wars.asked, "our place is left out"))
+        elif wars.fought:
+            try:
+                league = await self._season_league(clan_tag, group_season, running=not group_ended(group))
+            except Exception:  # the place still goes out without zones
+                log.exception("Couldn't look up the war league of %s", clan_tag)
+                league = None
+            lines.append(cwl_place_line(wars.standings, clan_tag, cwl_movement(wars.by_round), league))
+        next_round = our_next_round(wars.wars, clan_tag)
+        if next_round:
+            lines.append(cwl_next_round_line(*next_round, clan_tag))
         head = "\n".join(line for line in lines if line)
         table = cwl_th_table(group.clans, clan_tag)
         e = await make_embed(
