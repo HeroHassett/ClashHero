@@ -73,6 +73,7 @@ class PushEvent:
     winners_channel_id: int | None = None
     winners_message_id: int | None = None
     posted: str | None = None  # the winners as last posted (JSON)
+    cwl_noted: bool | None = None  # their post warns of missed CWL attacks (None: not recorded)
     winners_changed_at: datetime | None = None  # when other winners last replaced those
     results_shown: str | None = None  # the winners in the leaders' post (JSON); None: not sent yet
     results_changed_at: datetime | None = None  # when a corrected ranking last changed those

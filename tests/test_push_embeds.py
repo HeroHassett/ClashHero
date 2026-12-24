@@ -20,6 +20,7 @@ from clashhero.repos.push_rules import (
     Move,
     Part,
     PushEvent,
+    blocked,
     evaluate,
     prize_text,
     resets,
@@ -1053,6 +1054,85 @@ def test_results_that_arent_in_the_leaders_channel_yet_say_so():
     assert late not in text_of(results(event(results_shown="[]"), fx, done))
     waiting = facts(ALICE, as_of=SEASON.end)  # no final ranking: they can't be there yet
     assert late not in text_of(results(ev, waiting, evaluate(ev, waiting)))
+
+
+def test_the_results_say_why_the_winners_cant_be_posted_yet():
+    """The button is only greyed out: every reason of ``blocked`` has to be on the page."""
+    wait = "**Post winners** works once the season is over and the game has published its final ranking."
+    undecided = final(ALICE, UNSURE, CARA, known_from=LATE_START)[1]
+    for fx, now, why, said in (
+        (facts(ALICE), MID + timedelta(hours=1), "season", wait),
+        (facts(ALICE, as_of=None), SEASON.start - timedelta(days=1), "season", wait),
+        (facts(ALICE, as_of=SEASON.end), OVER, "ranking", "The winners can't be posted from them."),
+        (undecided, OVER, "undecided", "Decide on them first with `/pushevent decide`."),
+    ):
+        assert blocked(event(), fx, now) == why
+        head = results(event(), fx, evaluate(event(), fx), now)[0].description
+        assert said in head and head.count("**Post winners**") == (said == wait), why
+
+
+def test_the_results_say_where_the_winners_would_go():
+    ev, fx, done = final(ALICE)
+    head = results(ev, fx, done)[0].description.split("\n")
+    assert "The winners aren't posted yet. **Post winners** puts them in <#100>." in head
+    ev, fx, done = final(LATE)
+    head = results(ev, fx, done)[0].description.split("\n")
+    assert "**Post winners** posts in <#100> that nobody won." in head
+
+
+def winners_post(*players, before=(ALICE, BOB), known_from=SEASON.start, **kw):
+    """What the results say about the winners' post, which was sent for ``before``."""
+    posted = posts.winners_json(final(*before)[2])
+    ids = dict(channel_id=300, winners_channel_id=100, winners_message_id=55)
+    ev = event(**{**ids, "posted": posted, "cwl_check": True, **kw})
+    ev, fx, done = final(*players, ev=ev, known_from=known_from)
+    lines = results(ev, fx, done)[0].description.split("\n")
+    return [line for line in lines if "winners" in line]
+
+
+def test_the_results_say_where_the_winners_are_and_what_the_button_would_do():
+    where = "[The winners](https://discord.com/channels/9/100/55) are posted in <#100>"
+    assert winners_post(ALICE, BOB, cwl_noted=True) == [
+        f"{where}, and nothing has changed since.",
+        "If the post was deleted, **Update winners** sends it again.",
+    ]
+    skipped = player("#A", "Alice", 219, 5414, decision=SKIP)
+    assert winners_post(skipped, BOB, cwl_noted=True) == [
+        f"{where}, but places or prizes have changed since.",
+        "**Update winners** corrects the post.",
+    ]
+    corrected = player("#A", "Alice", 220, 5413)  # the game's ranking, without a new place or prize
+    assert winners_post(corrected, BOB, cwl_noted=True) == [
+        f"{where}, but trophies or ranks have changed since.",
+        "**Update winners** corrects the post.",
+    ]
+    # The leaders have the CWL check, but the post still says that a miss can cost a prize.
+    assert winners_post(ALICE, BOB, cwl_noted=True, cwl_sent=True) == [
+        f"{where}.",
+        "**Update winners** takes the CWL note off the post.",
+    ]
+    assert winners_post(skipped, BOB, cwl_noted=True, cwl_sent=True) == [
+        f"{where}, but places or prizes have changed since.",
+        "**Update winners** corrects the post and takes the CWL note off.",
+    ]
+    assert winners_post(ALICE, BOB, cwl_noted=False, cwl_sent=True)[0].endswith("nothing has changed since.")
+    # The CWL check was turned on or off after the winners were posted.
+    assert winners_post(ALICE, BOB, cwl_noted=False)[1] == "**Update winners** adds the CWL note to the post."
+    off = winners_post(ALICE, BOB, cwl_noted=True, cwl_check=False)
+    assert off[1] == "**Update winners** takes the CWL note off the post."
+
+
+def test_winners_posted_before_the_bot_kept_whether_they_have_the_cwl_note():
+    assert "nothing has changed since" in winners_post(ALICE, BOB)[0]
+    assert "takes the CWL note off" in winners_post(ALICE, BOB, cwl_sent=True)[1]
+    nobody = winners_post(LATE, before=(LATE,), cwl_sent=True)  # a post that never had it
+    assert "nothing has changed since" in nobody[0]
+
+
+def test_posted_winners_that_wait_for_a_decision_dont_offer_the_button():
+    head = "\n".join(winners_post(ALICE, UNSURE, BOB, known_from=LATE_START))
+    assert "are posted in <#100>, but places or prizes have changed since." in head
+    assert "Update winners" not in head
 
 
 def test_a_deleted_leaders_id_isnt_mentioned():

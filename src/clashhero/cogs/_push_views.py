@@ -334,6 +334,7 @@ async def _post_winners(bot, r: Reading, now: datetime) -> tuple[int, int | None
         winners_channel_id=channel_id,
         winners_message_id=message_id,
         posted=winners,
+        cwl_noted=posts.cwl_noted(event, r.standings),
         winners_changed_at=event.winners_changed_at,
     )
     return channel_id, message_id, "" if channel_id == old[0] else await _delete(bot, *old)
@@ -765,26 +766,23 @@ async def _save_changes(bot, setup: Setup, by: int, now: datetime) -> str:
 # ------------------------------------------------------------------ results
 
 
+async def _results(bot, r: Reading, now: datetime, notice: str | None = None) -> list[list[discord.Embed]]:
+    """The leaders' results: the embeds of each message they take."""
+    cwl = await cwl_flags(bot.db, r, now)
+    embeds = posts.results_embeds(r.event, r.facts, r.standings, r.clan, color=r.color, now=now, cwl=cwl)
+    if notice:
+        embeds.insert(0, discord.Embed(description=f"{ICONS['warning']} {notice}", color=r.color))
+    return embed_pages(embeds)
+
+
 async def send_results(
     interaction: discord.Interaction, r: Reading, now: datetime, *, notice: str | None = None
 ) -> None:
-    """The leaders' private results, with the button that posts the winners under the last page."""
-    db = interaction.client.db
-    embeds = posts.results_embeds(
-        r.event,
-        r.facts,
-        r.standings,
-        r.clan,
-        color=r.color,
-        now=now,
-        cwl=await cwl_flags(db, r, now),
-    )
-    if notice:
-        embeds.insert(0, discord.Embed(description=f"{ICONS['warning']} {notice}", color=r.color))
+    """The leaders' private results, with the button that posts the winners under the last message."""
     view = ResultsView(r, now)
-    *first, last = embed_pages(embeds)
-    for page in first:
-        await interaction.followup.send(embeds=page, ephemeral=True)
+    *above, last = await _results(interaction.client, r, now, notice)
+    for page in above:
+        view.above.append(await interaction.followup.send(embeds=page, ephemeral=True, wait=True))
     sent = await interaction.followup.send(embeds=last, view=view, ephemeral=True, wait=True)
     await view.remember(interaction, sent)
 
@@ -794,16 +792,49 @@ class ResultsView(EphemeralView):
 
     def __init__(self, r: Reading, now: datetime) -> None:
         super().__init__(timeout=840)
-        self.event_id, self.seen = r.event.id, posts.winners_json(r.standings)
+        self.event_id = r.event.id
+        self.above: list[discord.Message] = []  # the results' other messages, from the top down
+        self._show(r, now)
+
+    def _show(self, r: Reading, now: datetime) -> None:
+        """Make the button fit the results it's under: green only when it changes something."""
+        self.seen = posts.winners_json(r.standings)
         self.post.label = "Update winners" if r.event.posted else "Post winners"
         self.post.disabled = blocked(r.event, r.facts, now) is not None
+        due = r.event.posted is None or posts.winners_due(r.event, r.standings)
+        green = due and not self.post.disabled
+        self.post.style = discord.ButtonStyle.success if green else discord.ButtonStyle.secondary
+
+    async def _redraw(self, interaction: discord.Interaction, r: Reading, now: datetime) -> None:
+        """Show how things are after a press: on every message of the results, or on new ones."""
+        *above, last = await _results(interaction.client, r, now)
+        if not await self._edit_above(above):
+            await send_results(interaction, r, now)
+            return
+        self._show(r, now)
+        await interaction.edit_original_response(embeds=last, view=self)
+
+    async def _edit_above(self, pages: list[list[discord.Embed]]) -> bool:
+        """Put ``pages`` on the messages above the button's. False when they can't show them."""
+        spare = len(self.above) - len(pages)
+        if spare < 0:
+            return False  # a new message would go below the button
+        extra, self.above = self.above[:spare], self.above[spare:]
+        try:
+            for message in extra:
+                await message.delete()
+            for message, page in zip(self.above, pages, strict=True):
+                await message.edit(embeds=page)
+        except discord.HTTPException:  # Discord takes changes of a private message for 15 minutes only
+            return False
+        return True
 
     @discord.ui.button(label="Post winners", style=discord.ButtonStyle.success)
     async def post(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await require(interaction)
         await interaction.response.defer()
         bot, now = interaction.client, _now()
-        where = None
+        where, due = None, []
         async with event_lock(self.event_id):
             event = await repo.get_event(bot.db, interaction.guild_id, self.event_id)
             if event is None:
@@ -812,6 +843,7 @@ class ResultsView(EphemeralView):
             r = await read(bot, event, now)
             same = posts.winners_key(posts.winners_json(r.standings)) == posts.winners_key(self.seen)
             if same and blocked(event, r.facts, now) is None:
+                due = posts.winners_due(event, r.standings) if event.posted else []
                 where = await _post_winners(bot, r, now)
         if where is None:
             notice = (
@@ -825,14 +857,18 @@ class ResultsView(EphemeralView):
             text += "." if event.posted else ", or pick another channel with `/pushevent edit`."
             await interaction.followup.send(embed=fail_embed(text), ephemeral=True)
             return
-        await keep_up(bot, event, now)  # the standings link to the winners
-        button.label = "Update winners"
-        await interaction.edit_original_response(view=self)
-        lines = [
-            f"{'Updated' if event.posted else 'Posted'} the winners in <#{channel_id}>.",
-            left,
-            posts.pay_note(event, r.standings, now),
-        ]
+        after = await keep_up(bot, event, now)  # the standings link to the winners
+        if after is not None:
+            await self._redraw(interaction, after, now)
+        if event.posted is None:
+            text = f"Posted the winners in <#{channel_id}>."
+        elif due:
+            text = f"Updated the winners in <#{channel_id}>."
+        elif message_id != event.winners_message_id:  # it had been deleted
+            text = f"Posted the winners in <#{channel_id}> again."
+        else:
+            text = f"The winners' post in <#{channel_id}> is up to date."
+        lines = [text, left, posts.pay_note(event, r.standings, now)]
         await interaction.followup.send(embed=done(event, "\n".join(filter(None, lines))), ephemeral=True)
 
 
