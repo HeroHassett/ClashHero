@@ -77,6 +77,25 @@ async def capital_contributions(db: Database, clan_tag: str, season_id: str) -> 
     return [dict(r) for r in rows]
 
 
+async def gold_counted_since(db: Database, clan_tag: str, season_start: datetime) -> datetime | None:
+    """Since when a clan's gold of a season is counted: since the clan was added (None: no server has
+    it). A clan that was removed and added again keeps its earlier gold. Joins and leaves are only seen
+    in a tracked clan: if there are any from that season before it was added, the first one ever seen
+    tells since when."""
+    added = from_iso(
+        await db.fetchval("SELECT MIN(added_at) FROM guild_clans WHERE clan_tag = ?", (clan_tag,))
+    )
+    if added is None:
+        return None
+    moves = await db.fetchone(
+        "SELECT MIN(occurred_at) AS first, MAX(occurred_at) AS last FROM clan_membership_events "
+        "WHERE clan_tag = ? AND occurred_at < ?",
+        (clan_tag, added.isoformat()),
+    )
+    first, last = from_iso(moves["first"]), from_iso(moves["last"])
+    return first if last is not None and last >= season_start else added
+
+
 # ------------------------------------------------------------------ clan games
 
 
