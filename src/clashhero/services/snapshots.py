@@ -315,14 +315,13 @@ def _split(kind: str, total: int, n: int) -> list[InferredBattle]:
     return [InferredBattle(kind, sign * (base + (1 if i < rem else 0))) for i in range(n)]
 
 
-# What only rises when the player is online. The attack win counter starts again with a new season (below
-# Legend I every week), and a Builder Base count falls when others attack: only a rise says something.
+# What only rises when the player is online. A Builder Base count falls when others attack: only a rise
+# says something.
 _PLAYED = (
     "exp_level",
     "town_hall",
     "builder_hall",
     "heroes_total",
-    "attack_wins",
     "war_stars",
     "games_points",
     "capital_contributions",
@@ -336,10 +335,10 @@ def has_activity(
     """Whether a change between two reads of a player shows that they were online since the first.
 
     Donating and joining a clan aren't looked at here: the clan's own read notes them. Leaving one can
-    be a kick, and leaves the war preference unknown. ``attacked``: whether their battle log shows an
-    attack since the first read (None: it wasn't read). Only without the log does a trophy gain count,
-    and only in Legend I: below, defenses gain trophies too. Not across a daily reset
-    (``across_reset``): Monday's lifts whoever is under 5000."""
+    be a kick, and leaves the war preference unknown. ``attacked``: whether their battle log shows a new
+    attack (None: it can't tell). It decides alone, as it may show an attack minutes after the win
+    counter does. Without it a win counts, and in Legend I a trophy gain: below, defenses gain trophies
+    too. A gain across a daily reset (``across_reset``) doesn't: Monday's lifts whoever is under 5000."""
     if old.name != new.name:
         return True
     if None not in (old.war_opted_in, new.war_opted_in) and old.war_opted_in != new.war_opted_in:
@@ -348,6 +347,8 @@ def has_activity(
         return True
     if attacked is not None:
         return attacked
+    if new.attack_wins > old.attack_wins:
+        return True
     legend = is_legend_one(old.league) and is_legend_one(new.league)
     return legend and not across_reset and new.trophies > old.trophies
 
