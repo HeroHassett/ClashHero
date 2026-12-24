@@ -67,6 +67,9 @@ tier_key = _key  # for matching a stored tier name against a live one
 
 LEGEND_ONE = "Legend League I"
 LEGEND_RESET_TROPHIES = 5000  # Legend I's season reset, and its weekly floor
+# The least a week in Legend I can end with: every one of its 7 x 8 defenses lost by 40. The weekly
+# counts of the leagues below start at 0 and stay under it, so a day's trophies tell the two apart.
+LEGEND_ONE_LOWEST = LEGEND_RESET_TROPHIES - 7 * 8 * 40
 MIN_TRACKED_TIER = _TIER_INDEX["dragon league 28"]
 DAILY_ATTACK_CAP = {"legend i": 8}
 WEEKLY_ATTACK_CAP = {"legend ii": 30, "legend iii": 24}

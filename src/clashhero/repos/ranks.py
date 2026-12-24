@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from clashhero.db.database import Database
+from clashhero.utils.seasons import Window
 
 # A rank older than this is treated as unknown (the bot was down, or the API stopped answering).
 MAX_RANK_AGE = timedelta(hours=2)
@@ -218,6 +219,15 @@ async def store_season_finishes(db: Database, season_id: str, items: Iterable[Ma
             rows.values(),
         )
     return len(rows)
+
+
+async def final_ranking_id(db: Database, season: Window) -> str | None:
+    """The id of the season's final ranking, if it's stored. The game names a season's list after the
+    start of its last week ("v2-2026-12-21T05:00:00Z"): it's the one whose date the season contains."""
+    first, end = (f"v2-{t:%Y-%m-%dT%H:%M:%SZ}" for t in (season.start, season.end))
+    return await db.fetchval(
+        "SELECT MAX(season_id) FROM season_finishes WHERE season_id >= ? AND season_id < ?", (first, end)
+    )
 
 
 async def best_finish(db: Database, tag: str) -> Finish | None:

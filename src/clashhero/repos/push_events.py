@@ -25,6 +25,7 @@ from clashhero.repos.push_rules import (
     PushEvent,
     resets,
 )
+from clashhero.repos.ranks import final_ranking_id
 from clashhero.repos.war import ALL_ATTACKS_SEEN, ATTACKS_PER_SQL
 from clashhero.utils.ranked import is_legend_one
 from clashhero.utils.seasons import Window, cwl_season_id, legend_day_id, season_by_id
@@ -302,15 +303,6 @@ def _marks(values: Collection[Any]) -> str:
     return ",".join("?" * len(values))
 
 
-async def _official_list(db: Database, season: Window) -> str | None:
-    """The id of the season's final ranking, if it's stored. The game names a season's list after the
-    start of its last week ("v2-2026-12-21T05:00:00Z"): it's the one whose date the season contains."""
-    first, end = (f"v2-{t:%Y-%m-%dT%H:%M:%SZ}" for t in (season.start, season.end))
-    return await db.fetchval(
-        "SELECT MAX(season_id) FROM season_finishes WHERE season_id >= ? AND season_id < ?", (first, end)
-    )
-
-
 def _day_ending(reset: datetime) -> str:
     """The legend day that ends at a daily reset."""
     return legend_day_id(reset - timedelta(seconds=1))
@@ -384,7 +376,7 @@ async def load_facts(db: Database, event: PushEvent, players: Sequence[Entrant],
         known_from = min((t for t in starts if t), default=now)
         moves, gaps = await _moves(db, event.clan_tag, known_from)
 
-        official = await _official_list(db, season) if now >= season.end else None
+        official = await final_ranking_id(db, season) if now >= season.end else None
         as_of = await _as_of(db, season, now, known_from, known_until, official)
         ranking: dict[str, tuple[int, int]] = {}
         dropped: tuple[str, ...] = ()
