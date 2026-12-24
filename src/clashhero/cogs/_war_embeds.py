@@ -416,12 +416,18 @@ def rank_table(
 
 
 def name_room(
-    rows: Sequence[Sequence[object]], headers: Sequence[str], most: int = NAME_WIDTH, least: int = 10
+    rows: Sequence[Sequence[object]],
+    headers: Sequence[str],
+    most: int = NAME_WIDTH,
+    least: int = 10,
+    *,
+    gap: int = 2,
+    width: int = PHONE_WIDTH,
 ) -> int:
-    """How wide the name (last column) of a ``rank_table`` may be so that every line fits a phone:
-    what the other columns leave of ``PHONE_WIDTH``, at most ``most`` and at least ``least``."""
+    """How wide the name (last column) of a ``rank_table`` with this ``gap`` may be so that every line
+    fits a phone: what the other columns leave of ``width``, at most ``most`` and at least ``least``."""
     others = (max(display_width(str(r[i])) for r in (headers, *rows)) for i in range(len(headers) - 1))
-    return max(least, min(most, PHONE_WIDTH - sum(w + 2 for w in others)))
+    return max(least, min(most, width - sum(w + gap for w in others)))
 
 
 def _text(value: object) -> str | None:
