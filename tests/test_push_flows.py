@@ -1134,14 +1134,18 @@ async def test_missed_cwl_attacks_reach_the_leaders(world):
     await world.create()
     await world.end_season()
     december = said(await world.run("results"))
-    assert "December's CWL: no missed attacks" in december and "January's CWL:" not in december
+    assert (
+        "\nDecember: " in december.split("CWL: no missed attacks")[1]
+        and "January" not in (december.split("CWL: not known")[1])
+    )
     await world.tick()
     await world.tick(repo.cwl_check_at(SEASON))
     post = text(embeds(world.leaders.sent[-1][1])[0])
+    assert "**2 of 3 winners** missed an attack in December's or January's CWL" in post
     for shown in (post, said(await world.run("results"))):
-        assert "**Bob** missed 1 of 1" in shown
-        assert "**Alice**'s account **Alice Two** (link not verified) missed 1 of 1" in shown
-        assert "**Cara**" in shown.split("January's CWL: no missed attacks")[1]
+        assert "**Bob** · January: 1 of 1" in shown
+        assert "**Alice**'s account **Alice Two** (link not verified) · January: 1 of 1" in shown
+        assert "\nJanuary: **Cara**" in shown.split("CWL: no missed attacks")[1]
     await _save_edit(world, cwl_check=False)
     assert "CWL:" not in said(await world.run("results"))
 
@@ -1156,10 +1160,9 @@ async def test_cwl_wars_the_bot_never_saw_are_said(world, seen):
     await world.create()
     await world.end_season()
     shown = said(await world.run("results"))
-    line = f"The bot saw {seen} of the 7 wars of **Test Clan**, so a missed attack in the rest isn't known."
-    assert (line in shown) is (seen == 4)
+    assert (f"December: the bot saw only {seen} of the 7 wars of **Test Clan**." in shown) is (seen == 4)
     # Alice's one war for another clan: six more of its wars may hold a miss of hers.
-    assert "The bot saw 1 of the 7 wars of **Other**, so" in shown
+    assert "December: the bot saw only 1 of the 7 wars of **Other**." in shown
 
 
 @pytest.mark.parametrize("seen", [3, 5])
@@ -1170,7 +1173,7 @@ async def test_a_cwl_of_six_clans_has_five_wars(world, seen):
     await world.create()
     await world.end_season()
     shown = said(await world.run("results"))
-    assert ("The bot saw 3 of the 5 wars of **Test Clan**, so" in shown) is (seen == 3)
+    assert ("the bot saw only 3 of the 5 wars of **Test Clan**." in shown) is (seen == 3)
     assert ("wars of **Test Clan**" in shown) is (seen == 3)
 
 
@@ -1188,7 +1191,7 @@ async def test_the_cwl_check_waits_until_the_wars_are_read_again(world):
     await world.db.execute("UPDATE wars SET state = 'warEnded'")
     world.bot.collector.last_success["wars"] = back
     await world.tick(back + timedelta(minutes=5))
-    assert "**Bob** missed 1 of 1" in text(embeds(world.leaders.sent[-1][1])[0])
+    assert "**Bob** · January: 1 of 1" in text(embeds(world.leaders.sent[-1][1])[0])
 
 
 @pytest.mark.parametrize("prizes, official", [(RANKS, False), ("Top 10 $5", True)])
@@ -1208,8 +1211,8 @@ async def test_a_cwl_that_is_still_going_isnt_judged_yet(world):
     for now, there in ((datetime(2027, 1, 1, 12, tzinfo=UTC), False), (repo.cwl_check_at(SEASON), True)):
         world.at(now)
         shown = said(await world.run("results"))
-        assert "December's CWL: no missed attacks" in shown
-        assert ("January's CWL:" in shown) is there
+        assert "\nDecember: **Alice**" in shown.split("CWL: no missed attacks")[1]
+        assert ("January, not in a lineup the bot saw: **Alice**" in shown) is there
 
 
 async def test_the_cwl_post_names_the_button_that_is_there(world):
