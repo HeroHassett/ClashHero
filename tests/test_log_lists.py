@@ -99,6 +99,15 @@ def test_clan_games_lists_all_fifty(icons):
     assert within_limits(e) and listed(e).count("· 1,2") == 50 and "more" not in listed(e)
 
 
+@pytest.mark.parametrize(("players", "links"), [(20, 20), (40, 0)])
+def test_the_clan_games_list_is_in_one_piece(icons, players, links):
+    """A field going on with the list leaves a gap in it: rather none of the names is a link."""
+    entries = [E.GamesProgress(name(i), tag(i), 300, 1200 + i, 17) for i in range(players)]
+    e = E.clan_games_progress_embed("Clan", entries, clan_tag="#C")
+    assert not e.fields and e.description.count("· 1,2") == players
+    assert e.description.count("](https://link.clashofclans.com") == links
+
+
 def test_no_none_or_question_marks(icons):
     first = E.clan_attribute_embed("Clan", "#C", "capital_league", None, "Gold League I")
     assert first.description == "Capital League: **Gold League I**"  # nothing before: no "was"
