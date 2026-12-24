@@ -951,6 +951,8 @@ def round_options(wars: Sequence[tuple[int, Any]], clan_tag: str, shown: int) ->
         emoji = None
         if state == "preparation":
             parts = ["Preparation", vs]
+        elif getattr(war, "end_unseen", False):  # a stored round, as the bot saw it last
+            parts = ["War ended", vs, f"last seen {ours.stars}–{theirs.stars}"]
         else:
             result = war_result(ours.stars, theirs.stars, ours.destruction, theirs.destruction)
             score = f"{ours.stars}–{theirs.stars}"

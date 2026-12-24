@@ -112,6 +112,16 @@ async def test_a_stored_war_whose_attacks_werent_all_seen_names_nobody(db):
     assert "**2**/6 attacks used, the bot saw **1** of them · ★★★ **1**" in e.description
 
 
+async def test_a_stored_war_that_ended_unseen(db):
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, members=LINEUP, attacks=[("#A", 3), ("#B", 2)])
+    await db.execute("UPDATE wars SET result = NULL")
+    e, _ = await cog_for(db, None).render_stored(1, war_id)
+    assert "⚔️ **2** attacks seen · ★★★ **1** · ★★☆ **1**\n" in e.description
+    assert "didn't see the end of this war, so it can't tell who missed" in e.description
+    assert "/6" not in e.description and "Bob" not in e.description
+
+
 # ------------------------------------------------------------------ who has left the clan
 
 

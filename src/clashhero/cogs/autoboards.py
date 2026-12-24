@@ -225,14 +225,18 @@ def result_icon(result: str | None) -> str:
 
 
 def recent_war_line(r, clan: str) -> str:
-    """``▲ **Alpha** vs Rivals · ★ **5**–3 · 90.0%–60.0%`` (and CWL or Friendly when it was)."""
+    """``▲ **Alpha** vs Rivals · ★ **5**–3 · 90.0%–60.0%`` (and CWL or Friendly when it was); without
+    a score when the bot missed the war's end and no war log told how it went."""
     kind = {"cwl": "CWL", "friendly": "Friendly"}.get(r["war_type"])
     opponent = r["opponent_name"]
     vs = f" vs {escape_markdown(clip(opponent, 20))}" if opponent else ""
-    parts = [
-        f"{result_icon(r['result'])} **{escape_markdown(clan)}**{vs}",
+    score = [
         f"{star_icon()} **{r['clan_stars'] or 0}**–{r['opponent_stars'] or 0}",
         f"{r['clan_destruction'] or 0:.1f}%–{r['opponent_destruction'] or 0:.1f}%",
+    ]
+    parts = [
+        f"{result_icon(r['result'])} **{escape_markdown(clan)}**{vs}",
+        *(score if r["result"] else ["final score not known"]),
     ]
     return SEP.join([*parts, kind] if kind else parts)
 

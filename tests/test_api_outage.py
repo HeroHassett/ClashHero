@@ -343,6 +343,26 @@ async def test_the_stored_copy_of_a_war_whose_end_the_bot_missed(db):
         assert "can't tell who missed" in text and "Bob" not in text
 
 
+async def test_the_stored_copy_of_a_war_that_ended_unseen(db):
+    """No war log told how it went either (a friendly war, or a private log): no winner, and the score
+    and attacks are named as what the bot saw last."""
+    await store_full_war(db, state="warEnded")  # we were ahead by then
+    cog = war_bot(db, maintenance())
+    e, _ = await cog.render_page(1, "#2QQ", "overview")
+    assert e.description.startswith("**War ended** · 2 vs 2\nEnded <t:")
+    assert e.description.endswith("The bot didn't see the end: this is the last score it saw.")
+    assert [f.value for f in e.fields] == [
+        "★ **3** · 50.00%\n\nTH17 **2**",
+        "★ **1** · 20.00%\n\nTH17 **2**",
+    ]
+    attacks, _ = await cog.render_page(1, "#2QQ", "attacks")
+    _, remaining, _ = await cog.render_remaining(1, "#2QQ", mention=False)
+    for e in (attacks, remaining):
+        text = "\n".join([e.description, *(f.value for f in e.fields)])
+        assert "⚔️ **1** attack seen · ★★★ **1**\n" in text and "used" not in text
+        assert "didn't see the end of this war, so it can't tell who missed" in text and "Bob" not in text
+
+
 async def test_a_single_failed_read_still_says_where_the_page_came_from(db):
     await store_full_war(db)
     cog = war_bot(db, gateway_error(), flagged=False)

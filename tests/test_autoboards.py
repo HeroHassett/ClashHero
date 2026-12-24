@@ -281,6 +281,10 @@ def test_recent_war_line_marks_result_and_kind(monkeypatch):
         "<:ui_arrow_down:2> **Alpha** vs Rivals · <:ui_war_star:3> **20**–25 · 80.0%–90.5% · CWL"
     )
     assert cog.recent_war_line({**war, "result": "tie", "war_type": "random"}, "A").startswith("➖ **A**")
+    # The bot missed the end, and no war log told it: what it saw last isn't the final score.
+    assert cog.recent_war_line({**war, "result": None}, "A") == (
+        "• **A** vs Rivals · final score not known · CWL"
+    )
 
 
 # ------------------------------------------------------------------ posting

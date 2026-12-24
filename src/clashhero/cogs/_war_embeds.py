@@ -37,6 +37,7 @@ from clashhero.repos.war import (
     PlayerWarHistory,
     Standing,
     attacks_per,
+    end_unseen,
     remaining_attacks,
     th_spread,
     war_ranks,
@@ -458,13 +459,17 @@ def war_overview_embed(
     if state == "preparation":
         lines = [f"**Preparation day** · {size}", f"Battle day starts {ts(_when(war.start_time))}"]
     else:
-        result = war_result(ours.stars, theirs.stars, ours.destruction, theirs.destruction)
+        result = getattr(war, "result", None) or war_result(
+            ours.stars, theirs.stars, ours.destruction, theirs.destruction
+        )
+        ended = f"Ended {ts(_when(war.end_time))}"
         if state == "inWar":
             ends = f"{LIVE_WORDS[result]} · ends {ts(_when(war.end_time))}"
             lines = [f"**Battle day** · {size}", _join(result_arrow(result), ends)]
+        elif getattr(war, "end_unseen", False):
+            lines = [f"**War ended** · {size}", ended, last_score_line()]
         else:
-            head = f"**{RESULT_WORDS[result]}** · {size}"
-            lines = [_join(result_arrow(result), head), f"Ended {ts(_when(war.end_time))}"]
+            lines = [_join(result_arrow(result), f"**{RESULT_WORDS[result]}** · {size}"), ended]
     title = f"{label or ('CWL' if is_cwl else 'War')} vs {escape(theirs.name)}"
     e = discord.Embed(
         title=_cut(title, 256),
@@ -478,13 +483,11 @@ def war_overview_embed(
     for side, town_halls in zip((ours, theirs), th_columns(ours.members, theirs.members), strict=True):
         rows = []
         if state != "preparation":
-            used = f"{ICONS['war']} **{side.attacks_used}**/{total} attacks"
-            rows += [
-                f"{star_icon()} **{side.stars}** · {side.destruction:.2f}%",
-                # Unknown for a stored war whose end the bot missed: the empty line keeps both
-                # clans' Town Halls side by side.
-                "" if side.attacks_used is None else used,
-            ]
+            rows.append(f"{star_icon()} **{side.stars}** · {side.destruction:.2f}%")
+            if side.attacks_used is not None:  # None: a stored war whose end the bot missed
+                rows.append(f"{ICONS['war']} **{side.attacks_used}**/{total} attacks")
+            elif ours.attacks_used is not None:
+                rows.append("")  # so that both clans' Town Halls stay side by side
         if rows and town_halls:
             rows.append("")  # a blank line between the score and the Town Halls
         e.add_field(name=_cut(escape(side.name), 256), value=fit_lines([*rows, *town_halls]) or "—")
@@ -675,12 +678,13 @@ def attacks_embed(
         (a for a in getattr(war, "attacks", None) or [] if a.attacker_tag in our_pos),
         key=lambda a: (our_pos[a.attacker_tag], getattr(a, "order", None) or 0),
     )
-    battle = state == "inWar"
+    battle, unseen = state == "inWar", getattr(war, "end_unseen", False)
+    counted = getattr(ours, "attacks_used", None)
     head = [
         f"**Battle day** · ends {ts(_when(war.end_time))}"
         if battle
         else f"**Ended** {ts(_when(war.end_time))}",
-        attacks_used_line([a.stars for a in made], war.team_size * per, getattr(ours, "attacks_used", None)),
+        attacks_used_line([a.stars for a in made], war.team_size * per, counted, end_unseen=unseen),
     ]
     members = [
         {"tag": m.tag, "name": m.name, "map_position": our_pos[m.tag], "town_hall": m.town_hall}
@@ -688,7 +692,7 @@ def attacks_embed(
     ]
     left = remaining_attacks(members, [{"attacker_tag": a.attacker_tag} for a in made], per)
     if not getattr(war, "all_seen", True):
-        head.append(cant_tell_line())
+        head.append(cant_tell_line(end_unseen=unseen))
         left = []
     elif not left:
         head.append(f"{ICONS['done']} {'Everyone has attacked.' if battle else 'No missed attacks.'}")
@@ -744,20 +748,32 @@ def still_to_attack_line(
     return f"{head} · still to attack: {names}{more}"
 
 
-def attacks_used_line(stars: Sequence[int], total: int, counted: int | None = None) -> str:
+def attacks_used_line(
+    stars: Sequence[int], total: int, counted: int | None = None, *, end_unseen: bool = False
+) -> str:
     """``⚔️ **14**/15 attacks used · ★★★ **10** · ★★ **4**``: the attacks made (``stars``, one per
     attack) out of ``total``, and how many took three, two, one and no stars. When the war itself
-    ``counted`` more, its count, and how many of them the bot saw."""
+    ``counted`` more, its count, and how many of them the bot saw. ``end_unseen``: only how many it
+    saw, as more may have followed."""
     counts, made = Counter(stars), max(counted or 0, len(stars))
-    used = f"{ICONS['war']} **{made}**/{total} attacks used"
-    if made > len(stars):
-        used += f", the bot saw **{len(stars)}** of them"
+    if end_unseen:
+        used = f"{ICONS['war']} {bold_count(len(stars), 'attack')} seen"
+    else:
+        used = f"{ICONS['war']} **{made}**/{total} attacks used"
+        if made > len(stars):
+            used += f", the bot saw **{len(stars)}** of them"
     return SEP.join([used, *(f"{war_stars(n)} **{counts[n]}**" for n in (3, 2, 1, 0) if counts[n])])
 
 
-def cant_tell_line() -> str:
-    """In place of who missed, for an ended war with attacks the bot didn't see."""
-    return f"{ICONS['warning']} The bot didn't see every attack in this war, so it can't tell who missed."
+def cant_tell_line(*, end_unseen: bool = False) -> str:
+    """In place of who missed, for an ended war with attacks the bot didn't see (or may not have)."""
+    what = "the end of" if end_unseen else "every attack in"
+    return f"{ICONS['warning']} The bot didn't see {what} this war, so it can't tell who missed."
+
+
+def last_score_line() -> str:
+    """Over the score of a war that ended unseen (``repos.war.end_unseen``)."""
+    return f"{ICONS['warning']} The bot didn't see the end: this is the last score it saw."
 
 
 def _who_is_left(
@@ -814,7 +830,7 @@ def remaining_embed(
     is_cwl = bool(getattr(war, "is_cwl", False))
     per = getattr(war, "attacks_per_member", None) or (1 if is_cwl else 2)
     label = label or ("CWL" if is_cwl else "War")
-    state = state_value(war)
+    state, unseen = state_value(war), getattr(war, "end_unseen", False)
     if state == "preparation":
         when = f"battle day starts {ts(_when(war.start_time))}"
     elif state == "inWar":
@@ -825,11 +841,12 @@ def remaining_embed(
     if state != "preparation":
         our_tags = {m.tag for m in ours.members}
         stars = [a.stars for a in getattr(war, "attacks", None) or [] if a.attacker_tag in our_tags]
-        head.append(attacks_used_line(stars, war.team_size * per, getattr(ours, "attacks_used", None)))
+        counted = getattr(ours, "attacks_used", None)
+        head.append(attacks_used_line(stars, war.team_size * per, counted, end_unseen=unseen))
     if getattr(war, "all_seen", True):
         sections = _who_is_left(head, state, left, mentions or {}, outside)
     else:
-        sections = [("\n".join([*head, cant_tell_line()]), [])]
+        sections = [("\n".join([*head, cant_tell_line(end_unseen=unseen)]), [])]
     e.description = fit_sections(sections, DESCRIPTION_LIMIT - 96)
     set_clan(e, ours.name, ours.tag, side_badge(ours))
     return e
@@ -856,9 +873,10 @@ def stored_remaining_embed(
     per = attacks_per(war)
     if state != "preparation":
         total = (war.get("team_size") or 0) * per
-        head.append(attacks_used_line(stars, total, war.get("clan_attacks")))
+        head.append(attacks_used_line(stars, total, war.get("clan_attacks"), end_unseen=end_unseen(war)))
     if state == "warEnded" and not war.get("all_seen"):
-        sections: list[tuple[str, list[str]]] = [("\n".join([*head, cant_tell_line()]), [])]
+        head.append(cant_tell_line(end_unseen=end_unseen(war)))
+        sections: list[tuple[str, list[str]]] = [("\n".join(head), [])]
     else:
         sections = _who_is_left(head, state, left, {}, outside)
     e.description = fit_sections(sections, DESCRIPTION_LIMIT - 96)

@@ -14,6 +14,7 @@ import pytest
 
 from clashhero.cogs import _war_views as V
 from clashhero.cogs._war_embeds import lineup_embed, matchup_embed
+from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_hero_total
 from clashhero.utils.resolve import ResolveError
 
@@ -268,6 +269,18 @@ def test_round_menu_describes_every_round():
         "Battle day · Losing · vs Them#W3 · 17–20",
         "Preparation · vs Them#W5",
     ]
+
+
+def test_round_menu_names_no_winner_of_a_round_that_ended_unseen(monkeypatch):
+    monkeypatch.setattr(EMOJIS, "_by_name", {"ui_arrow_up": f"<:ui_arrow_up:{10**18}>"})
+    seen, unseen = (make_war("warEnded", stars=(30, 25)) for _ in range(2))
+    unseen.end_unseen = True  # a stored round: the score is from the bot's last look
+    options = V.round_options([(1, seen), (2, unseen)], "#2QQ", shown=1)
+    assert [o.description for o in options] == [
+        "Victory · vs Them · 30–25",
+        "War ended · vs Them · last seen 30–25",
+    ]
+    assert [bool(o.emoji) for o in options] == [True, False]
 
 
 def test_cwl_view_has_the_pages_and_the_round_menu():

@@ -21,9 +21,9 @@ from clashhero.cogs._log_embeds import (
     war_label,
     war_stars,
 )
-from clashhero.cogs._war_embeds import rank_table
+from clashhero.cogs._war_embeds import last_score_line, rank_table
 from clashhero.repos.capital import GAMES_GOAL, GAMES_PLAYER_CAP, GAMES_TIERS
-from clashhero.repos.war import attacks_per
+from clashhero.repos.war import attacks_per, end_unseen
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, plain_text, ts
 from clashhero.utils.seasons import Window, next_clan_games, utcnow
@@ -133,6 +133,8 @@ def _war_status(war: Mapping[str, Any], size: int) -> tuple[list[str], discord.C
     lines = [icon_text(mark, f"**{word}** · {teams}")]
     if war.get("end_time"):
         lines.append(f"Ended {ts(war['end_time'])}")
+    if end_unseen(war):
+        lines.append(last_score_line())
     return lines, {"win": GREEN, "lose": RED}.get(result, GREY)
 
 
@@ -205,7 +207,8 @@ def war_embed(
         for side, name in (("clan", ours), ("opponent", opponent)):
             value = f"{star} **{war.get(f'{side}_stars') or 0}** · {war.get(f'{side}_destruction') or 0:.2f}%"
             used = war.get(f"{side}_attacks", 0)
-            if used is not None:  # None: the bot missed the end, and the war log doesn't count theirs
+            # The bot missed the end: the war log doesn't count theirs (None), or doesn't have the war.
+            if used is not None and not end_unseen(war):
                 value += f"\n{sword} **{used}**/{size * per} attacks"
             e.add_field(name=_truncate(escape_markdown(name), 256), value=value)
     e.add_field(name="Our lineup", value=th_breakdown(members, False)[:1024], inline=False)

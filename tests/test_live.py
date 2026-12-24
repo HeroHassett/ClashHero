@@ -83,6 +83,16 @@ def test_war_embed_leaves_out_an_attack_count_nobody_knows():
     assert none_yet.fields[1].value.endswith("**0**/2 attacks")
 
 
+def test_war_embed_of_a_war_that_ended_unseen():
+    """The bot missed its end and no war log told how it went: a friendly war, or a private log."""
+    ended = {**WAR, "state": "warEnded", "result": None}
+    e = L.war_embed(ended, "Clan", MEMBERS, ATTACKS, NAMES)
+    assert e.description.startswith("**War ended** · 2 vs 2\nEnded <t:")
+    assert e.description.endswith("⚠️ The bot didn't see the end: this is the last score it saw.")
+    # Without the attack counts: more attacks may have followed.
+    assert [f.value for f in e.fields[:2]] == ["★ **3** · 50.00%", "★ **2** · 40.00%"]
+
+
 def test_war_embed_with_game_icons(monkeypatch):
     big = 10**18
     icons = {
