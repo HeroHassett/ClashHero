@@ -41,7 +41,7 @@ from clashhero.repos.war import (
 from clashhero.services import emojis
 from clashhero.services.outbox import FAILURES, send_all, send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import clan_link, guild_color
+from clashhero.utils.fmt import clan_link, guild_color, shown_name
 from clashhero.utils.resolve import clan_autocomplete, parse_color, resolve_clan
 from clashhero.utils.seasons import clan_games, game_season
 from clashhero.utils.style import embed_pages, ok_embed
@@ -231,7 +231,9 @@ class Logs(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan)
         row = await self.db.get_clan_row(tag)
-        label = f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
+        label = (
+            f"**{escape_markdown(shown_name(row['name']))}** `{tag}`" if row and row["name"] else f"`{tag}`"
+        )
         if disable:
             await self.db.set_clan_log(interaction.guild_id, tag, log_type.value, None)
             await interaction.response.send_message(
@@ -435,7 +437,12 @@ class Logs(BaseCog):
                 town_hall = row["town_hall"] if row else None
             entries.append(
                 E.Donation(
-                    name, donated, received, town_hall=town_hall, in_clan=snap is None or member is not None
+                    name,
+                    donated,
+                    received,
+                    town_hall=town_hall,
+                    in_clan=snap is None or member is not None,
+                    tag=tag,
                 )
             )
         numbers = {

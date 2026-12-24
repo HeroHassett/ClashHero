@@ -29,7 +29,7 @@ from clashhero.repos import reminders as R
 from clashhero.repos.capital import GAMES_GOAL
 from clashhero.services.outbox import NOT_SENT, Undelivered, send_to_channel
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import clip, data_fresh, guild_color, ts, typed_text
+from clashhero.utils.fmt import clip, data_fresh, guild_color, shown_name, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import clan_games
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, list_embeds, ok_embed
@@ -121,7 +121,7 @@ def reminder_block(r, names: Mapping[str, str] | None = None, removed: Collectio
 
 def _plain(text: str) -> str:
     """A name as plain text in a message: no markdown, no mentions."""
-    return discord.utils.escape_mentions(escape_markdown(text or ""))
+    return discord.utils.escape_mentions(escape_markdown(shown_name(text)))
 
 
 def _split_list(line: str, limit: int) -> list[str]:

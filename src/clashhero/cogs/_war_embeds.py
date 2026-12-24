@@ -52,9 +52,11 @@ from clashhero.utils.fmt import (
     cell_text,
     clan_link,
     display_width,
+    name_and_tag,
     pad,
     plain_text,
     player_link,
+    shown_name,
     ts,
 )
 from clashhero.utils.resolve import resolve_player
@@ -175,8 +177,9 @@ def ordinal(n: int) -> str:
     return f"{n}{suffix}"
 
 
-def escape(text: str | None) -> str:
-    return discord.utils.escape_markdown(text) if text else MISSING
+def escape(name: str | None, fallback: str = MISSING) -> str:
+    """A player's or clan's name for a line of text, markdown escaped (see ``shown_name``)."""
+    return discord.utils.escape_markdown(shown_name(name, fallback))
 
 
 def _cut(text: str, limit: int) -> str:
@@ -737,7 +740,7 @@ def attacks_embed(
     if left:
         word = "left" if battle else "missed"
         lines = [
-            _join(f"**{m['map_position']}.**", th_icon(m.get("town_hall")), escape(m["name"]))
+            _join(f"**{m['map_position']}.**", th_icon(m.get("town_hall")), escape(m["name"], m["tag"]))
             + (f" · {n} {word}" if per > 1 else "")
             + (outside_note(ended=not battle) if m["tag"] in outside else "")
             for m, n in left
@@ -825,7 +828,8 @@ def _who_is_left(
     groups: dict[int, list[str]] = {}
     for m, n in left:
         user = f"<@{mentions[m['tag']]}>" if m["tag"] in mentions else ""
-        line = _join(f"**{m['map_position']}.**", th_icon(m.get("town_hall")), escape(m["name"]), user)
+        who = escape(m["name"], m["tag"])
+        line = _join(f"**{m['map_position']}.**", th_icon(m.get("town_hall")), who, user)
         line += outside_note(ended=missed) if m["tag"] in outside else ""
         groups.setdefault(n, []).append(line)
     sections = [("\n".join(head), [])]
@@ -956,7 +960,9 @@ ACCOUNT_SECTIONS = (
 
 
 def _account_line(a: AccountWar) -> str:
-    who = _join(f"**{a.position}.**" if a.position else "", th_icon(a.town_hall), f"**{escape(a.name)}**")
+    who = _join(
+        f"**{a.position}.**" if a.position else "", th_icon(a.town_hall), f"**{escape(a.name, a.tag)}**"
+    )
     clan = f" ({escape(a.clan)})" if a.clan else ""
     war = f"{a.label} vs **{escape(a.opponent)}**{clan}"
     if a.state == "left":
@@ -1085,7 +1091,7 @@ def history_embed(
 
     o, d = h.offense, h.defense
     e = discord.Embed(
-        title=_cut(f"{escape(name)} ({tag})" if tag else escape(name), 256),
+        title=_cut(name_and_tag(name, tag) if tag else escape(name), 256),
         url=player_link(tag) if tag else None,
         description=f"{ICONS['war']} **War history** · {kind_label} · {label} · {bold_count(h.wars, 'war')}",
         color=color,

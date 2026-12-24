@@ -17,7 +17,7 @@ from clashhero.repos import capital as cap_repo
 from clashhero.repos.autoboards import from_iso
 from clashhero.services.collector import api_down
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import make_embed, player_link, saved_line, ts
+from clashhero.utils.fmt import make_embed, name_and_tag, player_link, saved_line, ts
 from clashhero.utils.resolve import clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.seasons import game_season, previous_game_season, season_label, season_reach, utcnow
 
@@ -237,7 +237,7 @@ class Capital(BaseCog):
         one = len({r["player_tag"] for r in rows}) == 1
         if one:  # one player: "Name (#TAG)" linked to their profile
             name, tag = rows[0]["name"], rows[0]["player_tag"]
-            title, url = f"{discord.utils.escape_markdown(name)} ({tag})", player_link(tag)
+            title, url = name_and_tag(name, tag), player_link(tag)
         else:
             title, url = "Raid history", None
         e = await make_embed(

@@ -22,9 +22,11 @@ from clashhero.utils.fmt import (
     chunk_lines,
     clan_link,
     duration,
+    name_and_tag,
     plain_text,
     player_link,
     role_name,
+    shown_name,
     ts,
 )
 from clashhero.utils.ranked import league_name, tier_number
@@ -178,9 +180,10 @@ def th_icon(level: int | None) -> str:
     return EMOJIS.town_hall(level) or f"TH{level}"
 
 
-def player_ref(name: str, tag: str) -> str:
-    """The player's name as a link to their in-game profile."""
-    return f"[{escape_markdown(name)}]({player_link(tag)})"
+def player_ref(name: str | None, tag: str, linked: bool = True) -> str:
+    """The player's name (their tag, when it shows nothing) as a link to their in-game profile."""
+    shown = escape_markdown(shown_name(name, tag))
+    return f"[{shown}]({player_link(tag)})" if linked else shown
 
 
 def war_stars(stars: int, new: int | None = None) -> str:
@@ -323,7 +326,7 @@ def _member_embed(member: Any, lines: Sequence[str], color: discord.Color) -> di
 def player_embed(name: str, tag: str, lines: Sequence[str], color: discord.Color) -> discord.Embed:
     """A post about one player: "Name (#TAG)" as the title, linked to their in-game profile."""
     return discord.Embed(
-        title=_truncate(f"{escape_markdown(name)} ({tag})", 256),
+        title=_truncate(name_and_tag(name, tag), 256),
         url=player_link(tag),
         description="\n".join(x for x in lines if x),
         color=color,
@@ -396,7 +399,7 @@ def with_new_clan(
 ) -> discord.Embed:
     """A posted leave, once we know where the player went: "Joined <clan>" under "Left <clan>"."""
     e = embed.copy()
-    text = f"{e.footer.text or ''}\nJoined {new_clan_name or new_clan_tag} ({new_clan_tag})"
+    text = f"{e.footer.text or ''}\nJoined {shown_name(new_clan_name, new_clan_tag)} ({new_clan_tag})"
     if own_clan:
         text += " · one of this server's clans"
     e.set_footer(text=text.strip(), icon_url=e.footer.icon_url)
@@ -414,8 +417,8 @@ def clan_move_embed(
     at: datetime | None = None,
 ) -> discord.Embed:
     """Follow-up to a leave: where the player went. ``own_clan`` marks one of the server's clans."""
-    new = f"[{escape_markdown(new_clan_name or new_clan_tag)}]({clan_link(new_clan_tag)})"
-    lines = [f"Left **{escape_markdown(old_clan_name)}** · now in **{new}** `{new_clan_tag}`"]
+    new = f"[{escape_markdown(shown_name(new_clan_name, new_clan_tag))}]({clan_link(new_clan_tag)})"
+    lines = [f"Left **{escape_markdown(shown_name(old_clan_name))}** · now in **{new}** `{new_clan_tag}`"]
     if own_clan:
         lines.append(f"{_arrow('up')} That's one of this server's clans.")
     e = player_embed(name, tag, lines, GREEN if own_clan else GREY)
@@ -448,7 +451,7 @@ def role_change_embed(
     if town_hall:
         lines.append(" ".join(_member_head(town_hall, league, trophies or 0)))
     e = discord.Embed(
-        title=f"{escape_markdown(name)} ({tag})",
+        title=name_and_tag(name, tag),
         url=player_link(tag),
         description="\n".join(lines),
         color=GREEN if promoted else RED,
@@ -481,7 +484,9 @@ def _player_post(
 
 
 def name_change_embed(tag: str, old: str, new: str, ctx: PlayerContext | None = None) -> discord.Embed:
-    return _player_post(new, tag, [f"Changed their name from **{escape_markdown(old)}**"], BLUE, ctx)
+    return _player_post(
+        new, tag, [f"Changed their name from **{escape_markdown(shown_name(old))}**"], BLUE, ctx
+    )
 
 
 def town_hall_embed(
@@ -532,6 +537,7 @@ class Donation:
     received: int
     town_hall: int | None = None
     in_clan: bool = True
+    tag: str = MISSING
 
 
 def donations_embed(
@@ -552,7 +558,7 @@ def donations_embed(
     def line(d: Donation, amount: int, kind: str) -> str:
         th = EMOJIS.town_hall(d.town_hall) if d.town_hall else ""
         number = numbers.get(kind, {}).get(amount) or f"**{amount:,}**"
-        name = escape_markdown(d.name)
+        name = player_ref(d.name, d.tag, linked=False)
         return " ".join(x for x in (th, number, name if d.in_clan else f"~~{name}~~") if x)
 
     sections = []
@@ -564,7 +570,7 @@ def donations_embed(
         if rows:
             sections.append((f"{arrow} **{label}**", [line(d, amount(d), kind) for d in rows]))
     e = discord.Embed(
-        title=_truncate(f"{escape_markdown(clan_name)} ({clan_tag})", 256),
+        title=_truncate(name_and_tag(clan_name, clan_tag), 256),
         url=clan_link(clan_tag),
         description=_fit_sections(sections, 4000),
         color=BLUE,
@@ -622,7 +628,7 @@ def clan_games_progress_embed(
         out = []
         for p in sorted(entries, key=lambda x: (-x.points, x.name.lower())):
             total = f"{p.total:,}" + (f" {_arrow('up')}" if p.total >= GAMES_GOAL else f"/{GAMES_GOAL:,}")
-            name = player_ref(p.name, p.tag) if linked else escape_markdown(p.name)
+            name = player_ref(p.name, p.tag, linked)
             out.append(
                 " ".join(x for x in (th_icon(p.town_hall), f"**+{p.points:,}**", name, f"· {total}") if x)
             )
@@ -866,7 +872,7 @@ def war_attack_embed(
     icon = EMOJIS.get("ui_sword", "⚔️") if ours else EMOJIS.get("ui_shield", "🛡️")
 
     def side(name: str, tag: str | None, pos: Any, th: Any) -> str:
-        who = player_ref(name, tag) if tag else f"**{escape_markdown(name)}**"
+        who = player_ref(name, tag) if tag else f"**{escape_markdown(shown_name(name))}**"
         return " ".join(x for x in (f"**{pos}.**" if pos else "", who, th_icon(th)) if x)
 
     hitter = side(attacker, attack.get("attacker_tag"), attack.get("attacker_pos"), attack.get("attacker_th"))
@@ -1078,7 +1084,7 @@ def missed_attacks_embed(
         for m, used in missed:
             name = m.get("name") or m.get("player_tag") or MISSING
             tag = m.get("player_tag")
-            who = player_ref(name, tag) if linked and tag else escape_markdown(name)
+            who = player_ref(name, tag or MISSING, linked and bool(tag))
             pos = f"**{m['map_position']}.**" if m.get("map_position") else ""
             by_missing.setdefault(per_member - used, []).append(
                 " ".join(x for x in (pos, th_icon(m.get("town_hall")), who) if x)
@@ -1135,7 +1141,7 @@ def cwl_lineup_embed(
                         x
                         for x in (
                             th_icon(p.town_hall),
-                            player_ref(p.name, p.tag) if linked else escape_markdown(p.name),
+                            player_ref(p.name, p.tag, linked),
                         )
                         if x
                     )
@@ -1180,7 +1186,7 @@ def raid_attack_embed(
     ]
     if tag:
         return _player_post(name, tag, lines, BLUE, ctx)
-    return discord.Embed(title=escape_markdown(name), description="\n".join(lines), color=BLUE)
+    return discord.Embed(title=escape_markdown(shown_name(name)), description="\n".join(lines), color=BLUE)
 
 
 def raid_medal_lines(season: Mapping[str, Any]) -> list[str]:
@@ -1225,7 +1231,7 @@ def raid_summary_embed(
                 x
                 for x in (
                     f"**{i}.**",
-                    escape_markdown(m["name"] or MISSING),
+                    escape_markdown(shown_name(m["name"])),
                     "·",
                     gold if icons else "",
                     f"**{m['loot'] or 0:,}**",
@@ -1329,7 +1335,7 @@ def cwl_prep_embed(
         rows = []
         for arrow_name, players in (("up", added), ("down", removed)):
             for p in players:
-                who = player_ref(p.name, p.tag) if linked else escape_markdown(p.name)
+                who = player_ref(p.name, p.tag, linked)
                 rows.append(" ".join(x for x in (_arrow(arrow_name), th_icon(p.town_hall), who) if x))
         return [(f"Lineup changes from round {event.round_no - 1}", rows)] if rows else []
 

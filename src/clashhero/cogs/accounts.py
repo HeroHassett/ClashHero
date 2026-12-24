@@ -32,6 +32,7 @@ from clashhero.utils.fmt import (
     guild_color,
     maintenance_notice,
     make_embed,
+    name_and_tag,
     player_link,
     role_name,
     ts,
@@ -125,9 +126,7 @@ def link_list_lines(members, links: Mapping[str, Any]) -> list[str]:
     linked, unlinked = [], []
     for m in members:
         who = " ".join(
-            x
-            for x in (th_icon(_field(m, "town_hall")), f"{escape_markdown(m['name'])} ({m['player_tag']})")
-            if x
+            x for x in (th_icon(_field(m, "town_hall")), name_and_tag(m["name"], m["player_tag"])) if x
         )
         link = links.get(m["player_tag"])
         if link:  # the arrow stays with the person when a phone wraps the row
@@ -252,7 +251,7 @@ def linked_post(
     if previous:
         lines.append(f"Moved from <@{previous}>")
     lines.append(_profile_line(player.town_hall, league_name(player), player.trophies))
-    return f"{escape_markdown(player.name)} ({player.tag})", lines
+    return name_and_tag(player.name, player.tag), lines
 
 
 class Accounts(BaseCog):
@@ -589,11 +588,10 @@ class Accounts(BaseCog):
                 raise
             failed = e
         info = whois_player(fetched) if fetched is not None else (dict(row) if row else None)
-        name = escape_markdown(info["name"]) if info and info["name"] else None
         embed = await make_embed(
             self.bot,
             interaction.guild_id,
-            title=f"{name} ({tag})" if name else tag,
+            title=name_and_tag(info["name"] if info else None, tag),
             url=player_link(tag),
         )
         if failed:

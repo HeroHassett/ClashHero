@@ -77,6 +77,8 @@ _NARROW_EMOJI = frozenset(
 )
 # Right-to-left and other direction controls: invisible, but they reverse the rest of the line.
 _BIDI_CONTROLS = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_LEFT_TO_RIGHT = "\u200e"  # one of them, for the end of a name written from right to left
+_BLANK_LETTERS = frozenset("\u115f\u1160\u2800\u3164\uffa0")  # drawn as nothing, though not spaces
 
 
 def _is_skin_tone(cp: int) -> bool:
@@ -149,6 +151,28 @@ def clip(text: str, width: int, *, ellipsis: str = "…") -> str:
     return out + ellipsis if room >= 0 else ""
 
 
+def _shows_nothing(text: str) -> bool:
+    return all(ch.isspace() or ch in _BLANK_LETTERS or _zero_width(ch) for ch in text)
+
+
+def shown_name(name: str | None, fallback: str = MISSING) -> str:
+    """A player's or clan's name for a line of text that goes on after it. Direction controls are
+    removed (they turn the rest of the line around), and an invisible mark after an Arabic or Hebrew
+    name keeps a number that follows on its right. The letters stay as they are. ``fallback`` (the
+    tag, where it's known) stands in for a name that shows nothing."""
+    name = _BIDI_CONTROLS.sub("", name or "")
+    if _shows_nothing(name):
+        return fallback
+    right_to_left = any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in name)
+    return name + _LEFT_TO_RIGHT if right_to_left else name
+
+
+def name_and_tag(name: str | None, tag: str) -> str:
+    """``Alice (#2PP0)``, markdown escaped; the tag alone without a name to show."""
+    shown = shown_name(name, tag)
+    return tag if shown == tag else f"{escape_markdown(shown)} ({tag})"
+
+
 def and_list(parts: Sequence[str]) -> str:
     """``a``, ``a and b`` or ``a, b and c``."""
     *most, last = parts
@@ -176,10 +200,12 @@ def cell_text(text: str | None, width: int | None = None) -> str:
     mathematical "font" letters (𝓕𝓪𝓷𝓬𝔂, 𝐁𝐨𝐥𝐝) read as their plain letters, which the code
     font can draw at a predictable width; direction controls are removed (they reverse the rest
     of the line); backticks become ' so they can't close the code block; clipped to ``width``
-    columns when given. Empty text becomes MISSING."""
+    columns when given. Text that shows nothing becomes MISSING."""
     s = (text or "").translate(_FULLWIDTH)
     s = "".join(unicodedata.normalize("NFKC", ch) if 0x1D400 <= ord(ch) <= 0x1D7FF else ch for ch in s)
-    s = _BIDI_CONTROLS.sub("", s).replace("`", "'").strip() or MISSING
+    s = _BIDI_CONTROLS.sub("", s).replace("`", "'").strip()
+    if _shows_nothing(s):
+        return MISSING
     return clip(s, width) if width is not None else s
 
 

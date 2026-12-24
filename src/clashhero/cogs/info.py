@@ -62,6 +62,7 @@ from clashhero.utils.fmt import (
     clan_link,
     clip,
     make_embed,
+    name_and_tag,
     plain_text,
     player_link,
     role_name,
@@ -267,7 +268,7 @@ class Info(BaseCog):
         e = await make_embed(
             self.bot,
             interaction.guild_id,
-            title=clip(f"{escape_markdown(c.name)} ({c.tag})", 256),
+            title=clip(name_and_tag(c.name, c.tag), 256),
             url=clan_link(c.tag),
             description=plain_text(c.description)[:1000] or None,
         )
@@ -497,7 +498,7 @@ class Info(BaseCog):
         e = await make_embed(
             self.bot,
             interaction.guild_id,
-            title=f"{escape_markdown(known['name'])} ({tag})" if known else tag,
+            title=name_and_tag(known["name"] if known else None, tag),
             url=player_link(tag),
             description="\n".join(lines),
         )
@@ -567,7 +568,7 @@ async def render_player_page(
     p = await client.coc.get_player(tag)
     db = client.db
     link = await db.get_link(p.tag)
-    title, url = f"{escape_markdown(p.name)} ({p.tag})", player_link(p.tag)
+    title, url = name_and_tag(p.name, p.tag), player_link(p.tag)
     if page == "profile":
         row = await db.get_player_row(p.tag)
         season = game_season().id
