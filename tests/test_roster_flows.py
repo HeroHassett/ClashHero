@@ -1456,23 +1456,18 @@ async def test_suggest_why_menu_answers_privately(db, monkeypatch):
     assert any(isinstance(c, discord.ui.Select) for c in confirm.children)
 
 
-@pytest.mark.parametrize(
-    "now, stars",
-    [
-        # December's CWL counts for both; January's only for who has stars in it already
-        (datetime(2027, 1, 3, 6, tzinfo=UTC), {"#A": ["2026-12"], "#B": ["2027-01", "2026-12"]}),
-        # over: no stars means #A didn't play it
-        (datetime(2027, 1, 20, tzinfo=UTC), {"#A": ["2027-01", "2026-12"], "#B": ["2027-01", "2026-12"]}),
-    ],
-)
-async def test_a_cwl_nobody_could_have_stars_in_yet_isnt_listed_as_none(db, now, stars):
+async def cwl_stars_behind_why(db, now):
+    """The CWL stars /roster suggest lists behind "Why?" with cwl_seasons:1. Only December's CWL is on
+    record, with #A in the lineup; both won 15 stars that month, and #B 6 more in January."""
     from clashhero.repos import cwl_stars
     from clashhero.repos.roster_weights import preset_setting
 
     for tag, january in (("#A", 40), ("#B", 46)):
         await add_player(db, tag, link=7)
-        for seen, value in (("2026-11-20", 25), ("2026-12-20", 40), ("2027-01-02", january)):
-            await cwl_stars.record(db, tag, value, datetime.fromisoformat(seen))
+        marks = (("2026-11-20", 25), ("2026-12-20", 40), ("2027-01-02", january), ("2027-02-01", january))
+        for seen, value in marks:
+            if (at := datetime.fromisoformat(f"{seen}T00:00+00:00")) <= now:
+                await cwl_stars.record(db, tag, value, at)
     war = await db.execute(
         "INSERT INTO wars (clan_tag, war_type, cwl_season, state, preparation_start) "
         "VALUES ('#2PP', 'cwl', '2026-12', 'warEnded', '2026-12-02T09:00:00+00:00')"
@@ -1490,7 +1485,27 @@ async def test_a_cwl_nobody_could_have_stars_in_yet_isnt_listed_as_none(db, now,
         setting=preset_setting("cwl_first"),
         now=now,
     )
-    assert {t: [month for month, _ in listed] for t, listed in result.elsewhere.items()} == stars
+    return result.elsewhere
+
+
+@pytest.mark.parametrize(
+    "now, stars",
+    [
+        # December's CWL counts for both; January's only for who has stars in it already
+        (datetime(2027, 1, 3, 6, tzinfo=UTC), {"#A": ["2026-12"], "#B": ["2027-01", "2026-12"]}),
+        # over: no stars means #A didn't play it
+        (datetime(2027, 1, 20, tzinfo=UTC), {"#A": ["2027-01", "2026-12"], "#B": ["2027-01", "2026-12"]}),
+    ],
+)
+async def test_a_cwl_nobody_could_have_stars_in_yet_isnt_listed_as_none(db, now, stars):
+    listed = await cwl_stars_behind_why(db, now)
+    assert {t: [month for month, _ in found] for t, found in listed.items()} == stars
+
+
+async def test_stars_from_a_cwl_we_have_no_lineup_of_are_listed(db):
+    """January was played in a clan the bot doesn't follow: only the in-game achievement knows."""
+    listed = await cwl_stars_behind_why(db, datetime(2027, 2, 1, 9, tzinfo=UTC))
+    assert listed["#B"] == [("2027-01", 6), ("2026-12", 15)]
 
 
 async def test_create_and_edit_take_a_scoring_preset(db):

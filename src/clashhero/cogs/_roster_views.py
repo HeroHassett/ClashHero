@@ -1584,11 +1584,24 @@ async def build_suggestion(
     conf_gid, sub_gid = await repo.find_suggestion_groups(db, roster["id"])
     confirmed, subs = scoring.pick(ranked, size, substitutes, confirmed_gid=conf_gid, substitute_gid=sub_gid)
     shown = suggestion_order(ranked, confirmed, subs)[:SUGGEST_MAX_ROWS]
+    # The stars won in any clan: in the last CWLs, also those we have no lineup of, and in the ones the
+    # score rests on. This month's comes on top while it's on, for who has stars in it already.
     month = cwl_season_id(now)
-    elsewhere = await cwl_stars.season_stars(db, [s.candidate.tag for s in shown], [month, *seasons])
-    if now < cwl_over(month):  # no stars yet: they may still play it
+    playing = now < cwl_over(month)
+    months = {*recent_months(now, cwl_seasons + playing), *seasons}
+    elsewhere = await cwl_stars.season_stars(db, [s.candidate.tag for s in shown], months)
+    if playing:
         elsewhere = {t: [(m, n) for m, n in stars if n or m != month] for t, stars in elsewhere.items()}
     return Suggestion(ranked, excluded, confirmed, subs, setting, seasons, counts, elsewhere)
+
+
+def recent_months(now: datetime, count: int) -> list[str]:
+    """The ``count`` most recent calendar months (UTC) as "YYYY-MM", newest first."""
+    year, month, out = now.year, now.month, []
+    for _ in range(max(0, count)):
+        out.append(f"{year}-{month:02d}")
+        year, month = (year - 1, 12) if month == 1 else (year, month - 1)
+    return out
 
 
 def season_names(seasons: Iterable[str]) -> str:
