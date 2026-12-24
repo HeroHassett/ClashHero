@@ -132,8 +132,8 @@ def test_raid_weekend_text():
         "total_loot": 50000,
         "attack_count": 30,
         "districts_destroyed": 12,
-        "offensive_reward": 1200,
-        "defensive_reward": 400,
+        "offensive_reward": 216,  # for each attack
+        "defensive_reward": 350,
     }
     members = [{"name": "Alice", "attacks": 6, "attack_limit": 6, "loot": 30000}]
     head, board = raid_weekend_text(summary, members).split("\n\n")
@@ -141,7 +141,8 @@ def test_raid_weekend_text():
         f"**Ended** · {ts(summary['start_time'], 'd')} – {ts(summary['end_time'], 'd')}",
         "**50,000** Capital Gold looted",
         "**30** attacks · **12** districts destroyed",
-        "**1,200** offense medals · **400** defense medals",
+        "**216** medals per attack · **350** for defense",
+        "**1,646** with all 6 attacks",
     ]
     assert board.startswith("```") and "30,000" in board and "6/6" in board
     ongoing = raid_weekend_text(

@@ -14,7 +14,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._info_embeds import rush_report, unit_levels
 from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
-from clashhero.repos.capital import GAMES_GOAL
+from clashhero.repos.capital import GAMES_GOAL, RAID_ATTACKS
 from clashhero.repos.war import WarSummary, attacks_per
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import (
@@ -1174,6 +1174,20 @@ def raid_attack_embed(
     return discord.Embed(title=escape_markdown(name), description="\n".join(lines), color=BLUE)
 
 
+def raid_medal_lines(season: Mapping[str, Any]) -> list[str]:
+    """What the weekend pays a member. The game gives the raid medals of one attack, and those for
+    defense on top; both are 0 until the weekend is fully counted, then there's nothing to say."""
+    per_attack, defense = _get(season, "offensive_reward", 0), _get(season, "defensive_reward", 0)
+    if not (per_attack or defense):
+        return []
+    lines = (
+        f"**{per_attack:,}** medals per attack · **{defense:,}** for defense",
+        f"**{per_attack * RAID_ATTACKS + defense:,}** with all {RAID_ATTACKS} attacks",
+    )
+    medal = EMOJIS.get("res_raid_medal")
+    return [f"{medal} {line}" if medal else line for line in lines]
+
+
 def raid_summary_embed(
     clan_name: str,
     season: Mapping[str, Any],
@@ -1184,8 +1198,7 @@ def raid_summary_embed(
     at: datetime | None = None,
 ) -> discord.Embed:
     """A raid weekend's totals with their icons, then the raiders by loot."""
-    gold, medal = EMOJIS.get("res_capital_gold"), EMOJIS.get("res_raid_medal")
-    sword = EMOJIS.get("ui_sword")
+    gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
 
     def stat(icon: str, value: Any, label: str) -> str:
         shown = f"{value:,}" if isinstance(value, int) else str(value)
@@ -1200,16 +1213,7 @@ def raid_summary_embed(
             )
         ),
     ]
-    medals = [  # the rewards are only known once the weekend is fully counted
-        stat(icon, value, label)
-        for icon, key, label in (
-            (medal, "offensive_reward", "offense medals"),
-            ("", "defensive_reward", "defense medals"),
-        )
-        if (value := _get(season, key)) is not None
-    ]
-    if medals:
-        lines.append(" · ".join(medals))
+    lines += raid_medal_lines(season)
     ranked = sorted(members, key=lambda m: -(m["loot"] or 0))
 
     def raiders(icons: bool) -> list[str]:

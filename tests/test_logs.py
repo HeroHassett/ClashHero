@@ -623,13 +623,18 @@ def test_clan_posts(monkeypatch):
             "total_loot": 1_234_567,
             "attack_count": 150,
             "districts_destroyed": 50,
-            "offensive_reward": 1200,
-            "defensive_reward": 300,
+            "offensive_reward": 216,  # for each attack
+            "defensive_reward": 350,
         },
         [{"name": "Al", "loot": 24_000, "attacks": 6, "attack_limit": 6}],
         clan_tag="#C",
     )
-    assert summary.description.split("\n")[0] == "<:gold:7> **1,234,567** Capital Gold looted"
+    assert summary.description.split("\n") == [
+        "<:gold:7> **1,234,567** Capital Gold looted",
+        "**150** attacks · **50** districts destroyed",
+        "<:medal:8> **216** medals per attack · **350** for defense",
+        "<:medal:8> **1,646** with all 6 attacks",
+    ]
     assert summary.fields[0].value == "**1.** Al · <:gold:7> **24,000** · 6/6"
 
 
