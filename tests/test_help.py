@@ -111,6 +111,8 @@ async def test_a_direct_message_offers_what_works_there(bot):
     }
     assert "todo" in common and not server_only & set(common)
     assert server_only & {name for name, _ in doc.COMMON}  # some were left out
+    assert "can't tap" in page["Everything else"][0]  # as in the topics, where they are listed
+    assert "can't tap" not in (await first_page(bot))["Everything else"][0]
 
 
 # ------------------------------------------------------------------ the topics
@@ -153,6 +155,7 @@ async def test_the_topics_menu_says_what_each_is_for(bot):
     view = army.HelpView(bot, doc.sections(bot))
     options = {o.value: o for select in view.selects for o in select.options}
     assert options["Logs"].description == doc.SECTION_ABOUT["Logs"][1] and str(options["Logs"].emoji) == "📜"
+    assert view.page("Logs")[0].title == "📜 Logs"
 
 
 async def test_a_topic_nobody_described_yet_still_works():
@@ -189,6 +192,46 @@ async def test_every_page_fits_one_message(bot):
     assert len(embed) <= 6000 and all(len(f.value) <= 1024 for f in embed.fields)
 
 
+# ------------------------------------------------------------------ and back
+
+
+def way_back(view):
+    """The buttons that aren't the link to the website."""
+    return [b for b in view.children if isinstance(b, discord.ui.Button) and not b.url]
+
+
+async def test_a_topic_leads_back_to_the_first_page(bot):
+    """Somebody setting up a server reads about a topic between two steps."""
+    it = interaction(bot, manager=True)
+    await army.Army.help.callback(bot.get_cog("Army"), it)
+    first, view = it.sent[0]["embed"], it.sent[0]["view"]
+    assert not way_back(view)  # it's there already
+    for _ in range(2):  # there and back, as often as they like
+        await view.show(it, "Server setup")
+        [back] = way_back(it.edits[-1]["view"])
+        await back.callback(it)
+        assert it.edits[-1]["embed"] == first and it.edits[-1]["view"] is view
+        assert not way_back(view)
+        assert not any(o.default for select in view.selects for o in select.options)
+
+
+async def test_the_way_back_drops_the_steps_done_meanwhile(bot):
+    it, view = interaction(bot, manager=True), army.HelpView(bot, doc.sections(bot))
+    await bot.db.link_player("#PYY", ME)
+    await view.show(it, "Server setup")
+    await bot.db.add_guild_clan(1, "#2PP")
+    await way_back(view)[0].callback(it)
+    assert doc.GET_STARTED_TITLE not in [f.name for f in it.edits[-1]["embed"].fields]
+
+
+async def test_the_way_back_is_greyed_out_with_the_menu(bot):
+    view = army.HelpView(bot, doc.sections(bot))
+    await view.show(interaction(bot), "Logs")
+    [back] = way_back(view)
+    await view.on_timeout()
+    assert back.disabled and all(select.disabled for select in view.selects)
+
+
 # ------------------------------------------------------------------ links
 
 
@@ -200,8 +243,11 @@ async def test_commands_can_be_tapped_once_their_ids_are_known(bot):
     assert steps[0].startswith("1. </setup clan:42> · ") and steps[1].startswith("2. `/logs panel` · ")
 
 
-async def test_the_link_to_the_website_outlives_the_menu(bot):
+@pytest.mark.parametrize("topic", [None, "Logs"])  # on the first page and on a topic's
+async def test_the_link_to_the_website_outlives_the_menu(bot, topic):
     view = army.HelpView(bot, doc.sections(bot))
+    if topic:
+        await view.show(interaction(bot), topic)
     await view.on_timeout()
     [link] = [item for item in view.children if getattr(item, "url", None)]
     assert link.url == COMMANDS_URL and not link.disabled
