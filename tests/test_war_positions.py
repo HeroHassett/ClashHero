@@ -1,4 +1,4 @@
-"""CWL map positions: the API numbers a CWL lineup with gaps (PineappleSxpres's round 4 side was
+"""CWL map positions: the API numbers a CWL lineup with gaps (one clan's round 4 side was
 1, 2, 3, 5, 6, 7, 9, 10, 12-17, 22). Every view shows them 1-N, as the game does."""
 
 from types import SimpleNamespace as NS

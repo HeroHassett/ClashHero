@@ -67,7 +67,7 @@ def build(days, *, season=SEASON, start=5000, skip=(), lower=False, inferred=())
     return repo.build_season(day_rows, events), trophies
 
 
-def card_for(summary, *, season=SEASON, now=NOW, name="JoNico", trophies_now=None, **kw):
+def card_for(summary, *, season=SEASON, now=NOW, name="Alice", trophies_now=None, **kw):
     return cog.season_card(
         name=name,
         tag=TAG,
@@ -236,7 +236,7 @@ def test_render_is_a_png_of_the_expected_size(days, kw, now):
     assert im.format == "PNG" and im.size == (cards.WIDTH, cards.season_height(card))
 
 
-@pytest.mark.parametrize("name", ["龍の騎士 JoNico", "قراف Night Owl", "전설의 용사", "⚡🔥", ""])
+@pytest.mark.parametrize("name", ["龍の騎士 Alice", "قراف Night Owl", "전설의 용사", "⚡🔥", ""])
 def test_cjk_arabic_and_undrawable_names(name):
     summary, trophies = build(3)
     card = card_for(summary, name=name, trophies_now=trophies)

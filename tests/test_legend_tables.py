@@ -9,9 +9,9 @@ from clashhero.cogs import legends as cog
 from clashhero.repos.legends import BoardEntry, DayStats, Hit, SeasonDay, SeasonSummary, WeekDay
 from clashhero.utils.fmt import display_width
 
-SPARKLE = "Xc✨Hassan"
+SPARKLE = "Bo✨Butter"
 FULLWIDTH = "Ｈ Ｉ Ｍ Ａ Ｗ Ａ Ｒ Ｉ"
-POINTING = "☝PROKING☝"
+POINTING = "☝POINTER☝"
 BACKTICKS = "evil```name"
 RTL = "‮evil"  # a right-to-left override: would reverse the rest of the line
 NAMES = [SPARKLE, FULLWIDTH, POINTING, BACKTICKS, RTL, "Bob"]
@@ -102,14 +102,14 @@ def test_clan_day_summary_names_last_and_no_none():
 
 def test_top_players_and_clans_put_names_last():
     players = [
-        NS(tag="#A", rank=1, name=SPARKLE, trophies=6000, clan=NS(name="Ãʟɪᴇɴ - x 厶")),
+        NS(tag="#A", rank=1, name=SPARKLE, trophies=6000, clan=NS(name="Õʟɪᴠᴇ - x 厶")),
         NS(tag="#B", rank=2, name=FULLWIDTH, trophies=5990, clan=None),
         NS(tag="#C", rank=3, name=BACKTICKS, trophies=5980, clan=NS(name="a```b")),
     ]
     e = E.top_players_embed(title="t", players=players, page=0, pages=1, highlight={"#B"})
     rows = code_rows(e.description)
     assert rows[0].split()[:2] == ["#", "Cups"] and rows[0].endswith("Player · Clan")
-    assert rows[2].endswith(f"{SPARKLE} · Ãʟɪᴇɴ - x 厶") and rows[3].startswith("★2")
+    assert rows[2].endswith(f"{SPARKLE} · Õʟɪᴠᴇ - x 厶") and rows[3].startswith("★2")
     assert rows[3].endswith("H I M A W A R I") and rows[4].endswith("evil'''name · a'''b")
     clans = [NS(tag="#A", rank=1, name=FULLWIDTH, points=50000, member_count=50)]
     c = E.top_clans_embed(title="t", clans=clans, page=0, pages=1, highlight={"#A"})

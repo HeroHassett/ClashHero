@@ -21,8 +21,8 @@ FAMILY = "👨‍👩‍👧‍👦"
     [
         ("HeroHassett", 11),
         ("江上叶落", 8),  # wide
-        ("Xc✨Hassan", 10),  # ✨ is a wide emoji
-        ("☝PROKING☝", 11),  # drawn as colour emoji on phones
+        ("Bo✨Butter", 10),  # ✨ is a wide emoji
+        ("☝POINTER☝", 11),  # drawn as colour emoji on phones
         ("❤️Love", 6),  # heart + emoji variation selector
         ("👍🏽ok", 4),  # skin tone joins the emoji
         (FAMILY, 2),  # one emoji made of four
@@ -53,7 +53,7 @@ def test_cell_text():
     assert fmt.cell_text("‮evil`name") == "evil'name"
     assert fmt.cell_text("江上✨叶落", 7) == "江上✨…"
     assert fmt.cell_text(None) == fmt.cell_text("  ") == fmt.MISSING
-    assert fmt.cell_text("VM Jack™") == "VM Jack™"  # only letter styles are folded
+    assert fmt.cell_text("Old Jack™") == "Old Jack™"  # only letter styles are folded
 
 
 @pytest.mark.parametrize(

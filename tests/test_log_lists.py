@@ -7,7 +7,7 @@ from clashhero.cogs import _log_embeds as E
 from clashhero.services.emojis import EMOJIS
 
 ID = "1301234567890123456"  # app emoji ids are 19 digits: the real length of each icon
-FANCY = ["Xc✨Hassan", "Ｈ Ｉ Ｍ Ａ Ｗ Ａ Ｒ Ｉ", "☝PROKING☝", "a```b", "*_King_*", "‮rtl"]
+FANCY = ["Bo✨Butter", "Ｈ Ｉ Ｍ Ａ Ｗ Ａ Ｒ Ｉ", "☝POINTER☝", "a```b", "*_King_*", "‮rtl"]
 WAR = {"id": 1, "war_type": "random", "clan_name": "Clan", "clan_tag": "#C", "opponent_name": "Opp"}
 
 

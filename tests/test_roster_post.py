@@ -20,9 +20,9 @@ GAME_ICONS = (
     | {"cwl_champion_i": "<:cwl_champion_i:1234567890123456789>"}
 )
 NAMES = [
-    "THE POWERHOUSE",
+    "THE GREENHOUSE",
     "Ｈ Ｉ Ｍ Ａ Ｗ Ａ Ｒ Ｉ",
-    "タコス厶厶厶厶厶厶厶厶厶厶厶厶",
+    "すいか厶厶厶厶厶厶厶厶厶厶厶厶",
     "🔥🔥Fire🔥🔥",
     "`back`tick`",
     "‮RTL‬name",
@@ -48,7 +48,7 @@ def roster(**kw):
     base = {
         "id": 12345,
         "name": "CWL December",
-        "clan_tag": "#2LQYLVQ82",
+        "clan_tag": "#2UUVVJJC0",
         "category": "cwl",
         "max_members": 65,
         "min_th": 14,
@@ -92,7 +92,7 @@ def render(r, groups, ms, **kw):
         r,
         groups,
         ms,
-        "PineappleSxpres",
+        "SunflowerFields",
         discord.Color.blue(),
         badge_url="https://b/x.png",
         war_league="Champion League I",
@@ -131,7 +131,7 @@ SCENARIOS = {
     "65 over 5 groups": (roster(), CWL_GROUPS, members(65, CWL_GROUPS)),
     "65 in one group": (roster(category="war"), CWL_GROUPS[:1], members(65, CWL_GROUPS[:1])),
     "65 ungrouped": (roster(), [], members(65, [])),
-    "65 CJK names": (roster(), CWL_GROUPS, members(65, CWL_GROUPS, names=["厶" * 15, "タコス" * 5])),
+    "65 CJK names": (roster(), CWL_GROUPS, members(65, CWL_GROUPS, names=["厶" * 15, "すいか" * 5])),
     "65 worst case": (
         roster(name="N" * 60),
         [{"id": i, "name": "G" * 47 + f" {i:02}"} for i in range(1, 21)],
@@ -181,8 +181,8 @@ def test_roster_post_layout(monkeypatch):
     ms[1]["in_clan"], ms[1]["left_clan"] = 0, 1
     ms[3]["in_clan"], ms[3]["left_clan"] = 0, 0
     e = render(roster(), CWL_GROUPS[:2], ms)
-    assert e.author.name == "PineappleSxpres (#2LQYLVQ82)" and e.author.icon_url == "https://b/x.png"
-    assert e.title == "CWL December" and e.url and "2LQYLVQ82" in e.url
+    assert e.author.name == "SunflowerFields (#2UUVVJJC0)" and e.author.icon_url == "https://b/x.png"
+    assert e.title == "CWL December" and e.url and "2UUVVJJC0" in e.url
     info, *sections = e.description.split("\n\n")
     lines = info.split("\n")
     assert lines[0] == (
@@ -244,7 +244,7 @@ def test_not_participating_signups_are_listed_but_not_counted():
 def test_roster_post_names_are_safe_and_last():
     w = views._Widths(num=2, th=4, trophies=4, heroes=3, tag=11)
     row = {
-        "player_tag": "#9PQ8GCCUP",
+        "player_tag": "#9PPLLRRQ8",
         "town_hall": 19,
         "heroes_total": 400,
         "trophies": 5233,
@@ -253,7 +253,7 @@ def test_roster_post_names_are_safe_and_last():
     plain = views.Detail(mentions=False, heroes=False, th_icon=False, game_trophy=False)
     assert (
         views.member_row(1, {**row, "name": "Ｈ Ｉ Ｍ"}, w, plain)
-        == "` 1` `TH19` 🏆`5233` `#9PQ8GCCUP ` H I M"
+        == "` 1` `TH19` 🏆`5233` `#9PPLLRRQ8 ` H I M"
     )
     assert views.member_row(1, {**row, "name": "`a`b"}, w, plain).endswith("'a'b")
     assert views.member_row(1, {**row, "name": "‮evil"}, w, plain).endswith(" evil")
@@ -307,7 +307,7 @@ def test_roster_post_info_states():
     war = render(roster(category="war"), [], [])
     assert war.description.startswith("⚔️ War · `0/65` signed up")
     no_league = views.render_roster_embed(roster(), [], [], None, discord.Color.blue(), now=NOW)
-    assert no_league.description.startswith("🏆 CWL") and no_league.author.name == "#2LQYLVQ82"
+    assert no_league.description.startswith("🏆 CWL") and no_league.author.name == "#2UUVVJJC0"
     assert "Updated" not in no_league.description
     assert "Nobody has signed up yet." in no_league.description
     assert (

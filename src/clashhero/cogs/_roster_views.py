@@ -1037,7 +1037,7 @@ def _widths(sections: Sequence[tuple[str, Sequence[Mapping[str, Any]]]]) -> _Wid
 
 
 def member_row(n: int, m: Mapping[str, Any], w: _Widths, detail: Detail = DETAIL_LEVELS[0]) -> str:
-    """`` ` 1` <TH> 🏆`5233` 👑` 480` `#9PQ8GCCUP` NAME <@user>``: numbers in fixed-width chips and
+    """`` ` 1` <TH> 🏆`5233` 👑` 480` `#9PPLLRRQ8` NAME <@user>``: numbers in fixed-width chips and
     the name last, so wide or emoji names can't push the columns out of line."""
     th = m["town_hall"]
     th_txt = (EMOJIS.town_hall(th) if detail.th_icon and th else "") or chip(_th_text(th), w.th)

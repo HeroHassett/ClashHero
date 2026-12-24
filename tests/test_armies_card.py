@@ -37,7 +37,7 @@ def open_png(data: bytes) -> Image.Image:
 
 def battle(code=DEFENSE, trophies=-32, **kw) -> cards.ArmyBattle:
     base = dict(
-        opponent="Hoyalouis",
+        opponent="Carol",
         opponent_th=17,
         occurred_at="2026-11-07T10:00:00+00:00",
         stars=2,

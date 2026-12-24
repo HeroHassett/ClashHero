@@ -120,7 +120,7 @@ def test_estimated_rows_on_the_day_card():
 
 
 def test_bar_shows_eod_and_ranks():
-    kw = dict(player_name="JoNico", day=DAY, today=True, trophies=4931, cap=8, attacks=[], defenses=[])
+    kw = dict(player_name="Alice", day=DAY, today=True, trophies=4931, cap=8, attacks=[], defenses=[])
     plain = open_png(cards.render_legend_day(**kw)).convert("RGB")
     full = open_png(cards.render_legend_day(**kw, rank=7418, eod=5062, eod_rank=2451)).convert("RGB")
     no_rank = open_png(cards.render_legend_day(**kw, rank=7418, eod=5062)).convert("RGB")
@@ -155,7 +155,7 @@ def test_long_names_still_fit():
 async def _setup(db, monkeypatch, league="Legend I"):
     await db.execute(
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) "
-        "VALUES (?, 'JoNico', 17, 4931, ?, NULL, 'x')",
+        "VALUES (?, 'Alice', 17, 4931, ?, NULL, 'x')",
         (TAG, league),
     )
     for day, start, end in ((PREV, 5100, 5062), (DAY, 5062, 4931)):
@@ -339,7 +339,7 @@ def _summary():
 
 def history(**kw):
     args = dict(
-        name="K!NG ALVARO",
+        name="K!NG ALFRED",
         tag=TAG,
         town_hall=18,
         league="Legend I",
@@ -367,7 +367,7 @@ def table_rows(e) -> list[list[str]]:
 
 def test_history_view_layout():
     e = history()
-    assert e.title == f"K!NG ALVARO ({TAG})" and e.url.endswith("2PQ8VLYC0")
+    assert e.title == f"K!NG ALFRED ({TAG})" and e.url.endswith("2PQ8VLYC0")
     lines = e.description.split("\n")
     assert lines[0] == "Town Hall 18 · **4,949** trophies"  # plain text until the emojis are uploaded
     assert lines[1] == "**Legend Season Logs (2 Nov – 30 Nov 2026)**"
@@ -554,7 +554,7 @@ def test_season_span_across_years():
 def _card(**kw):
     days = tuple(cards.SeasonPoint(datetime(2026, 11, 2 + i).date()) for i in range(28))
     base = cards.SeasonCard(
-        player_name="K!NG ALVARO", player_tag=TAG, season="Nov 2 – Nov 30, 2026", days=days
+        player_name="K!NG ALFRED", player_tag=TAG, season="Nov 2 – Nov 30, 2026", days=days
     )
     return dataclasses.replace(base, **kw)
 
@@ -644,4 +644,4 @@ async def test_the_season_view_shows_the_clan(db, monkeypatch):
     embed, file = await cog.render_legend_view(NS(db=db), None, "season", TAG, DAY)
     assert file.filename == "legend-season.png" and seen["card"].clan_name == "KiNG oF ClAn"
     assert seen["card"].clan_badge == badge_png()
-    assert embed.title == f"JoNico ({TAG})"
+    assert embed.title == f"Alice ({TAG})"
