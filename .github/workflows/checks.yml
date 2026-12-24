@@ -59,8 +59,8 @@ jobs:
 
       - name: Ruff lint
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: ruff check src tests
+        run: ruff check .
 
       - name: Ruff format
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: ruff format --check src tests
+        run: ruff format --check .

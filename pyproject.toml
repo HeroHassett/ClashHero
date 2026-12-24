@@ -5,8 +5,8 @@ description = "Discord bot that reduces the managerial overhead of running Clash
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "discord.py>=2.4",
-    "coc.py>=3.6",
+    "discord.py>=2.7",
+    "coc.py>=4.0",
     "aiosqlite>=0.20",
     "python-dotenv>=1.0",
     "pillow>=11",
