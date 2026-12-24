@@ -334,10 +334,11 @@ def test_no_row_of_icons_is_wider_than_a_phone(monkeypatch, level, max_level):
 
 
 def test_short_levels_still_take_four_icons_a_row(monkeypatch):
-    units = [UnitLevel(n, "troops", 1, 4, 3) for n in ("Yeti", "Druid", "Furnace")]
+    units = [UnitLevel(n, "troops", 1, 4, 3) for n in ("Giant", "Wizard", "Yeti")]
     units.append(UnitLevel("Thrower", "troops", 4, 4, 3))
     upload_icons(monkeypatch, units)
-    assert len(units_blocks(units, 17)[1]) == 2  # the section's title and one row
+    title, *rows = units_blocks(units, 17)[1]
+    assert title.endswith("**Troops** · 1/4 maxed") and len(rows) == 1
 
 
 def test_pack_blocks_splits_under_limits():

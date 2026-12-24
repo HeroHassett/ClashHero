@@ -266,8 +266,8 @@ async def test_levels_come_from_the_players_stored_profile(db, monkeypatch):
 
 
 async def test_pets_newer_than_coc_py_still_get_their_level(db):
-    """coc.py 4.0 doesn't know the Greedy Raven as a pet, so the stored profile files it under
-    troops: its level is still the pet's."""
+    """coc.py 4.0 doesn't know the Greedy Raven as a pet, and older versions of ClashHero stored it
+    as a troop: its level is still the pet's."""
     units = {"Troop:Greedy Raven": 10, "Troop:Barbarian": 12, "Pet:Unicorn": 15, "Spell:Rage Spell": 6}
     await db.save_snapshot(f"player:{TAG}", {"tag": TAG, "units": units}, NOW.isoformat())
     assert await cog._unit_levels(db, TAG) == {"Greedy Raven": 10, "Unicorn": 15}

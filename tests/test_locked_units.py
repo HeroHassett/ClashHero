@@ -42,8 +42,11 @@ def test_units_the_town_hall_allows_and_the_player_lacks(client):
 
 
 def test_units_newer_than_the_game_data_count_from_the_town_hall_that_unlocks_them(client):
-    newer = {"Dragon Duke": "heroes", "Angry Spell": "spells", "Ruin Witch": "troops", "Sky Wagon": "sieges"}
-    assert newer.items() <= locked(client, 17).items()
+    newer = {"Dragon Duke": "heroes", "Angry Spell": "spells", "Ruin Witch": "troops"}
+    assert newer.items() <= locked(client, 16).items()
+    newest = {"Heroic Spell": "spells", "Sky Wagon": "sieges"}
+    assert not newest.keys() & locked(client, 16).keys()
+    assert newest.items() <= locked(client, 17).items()
     assert "Greedy Raven" not in locked(client, 17)
     assert locked(client, 18)["Greedy Raven"] == "pets"
 
