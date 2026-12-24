@@ -195,7 +195,7 @@ async def test_no_ended_war_stored_yet(db):
         await cog_for(db, None).render_last_missed(1, "#2QQ")
 
 
-@pytest.mark.parametrize(("name", "clan"), [("Pine_apple", r"**Pine\_apple**"), (None, "`#2QQ`")])
+@pytest.mark.parametrize(("name", "clan"), [("Red_Rocks", r"**Red\_Rocks**"), (None, "`#2QQ`")])
 async def test_refusals_name_the_clan(db, name, clan):
     if name:  # a clan the bot knows
         await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2QQ', ?, '')", (name,))
@@ -230,8 +230,8 @@ def test_war_choice_names_say_which_war():
     live = {**row, "war_type": "random", "state": "inWar", "opponent_name": "R" * 120}
     name = war_choice_name(live)
     assert name.startswith("War vs RRR") and name.endswith("· on now") and len(name) <= 100
-    prep = {**row, "war_type": "random", "state": "preparation"}
-    assert war_choice_name(prep, with_clan=True) == "War vs Rivals · in preparation · Pineapple"
+    prep = {**row, "war_type": "random", "state": "preparation", "clan_name": "Us"}
+    assert war_choice_name(prep, with_clan=True) == "War vs Rivals · in preparation · Us"
 
 
 async def test_war_autocomplete_offers_the_picked_clans_wars(db):
