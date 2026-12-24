@@ -12,7 +12,7 @@ from discord.ext import commands, tasks
 
 from clashhero import events as ev
 from clashhero.cogs import _live_embeds as L
-from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
+from clashhero.cogs._base import BaseCog, check_can_post, keep_running, send_embeds
 from clashhero.cogs._war_embeds import with_notice
 from clashhero.constants import LIVE_KINDS
 from clashhero.repos.capital import GAMES_PLAYER_CAP, games_counted_since
@@ -176,10 +176,12 @@ class Live(BaseCog):
         for kind in ("war_embed", "cwl_embed", "clan_games", "last_seen", "clan_embed"):
             await self.refresh_kind(kind)
 
+    @keep_running
     @tasks.loop(minutes=10)
     async def games_loop(self) -> None:
         await self.refresh_kind("clan_games")
 
+    @keep_running
     @tasks.loop(minutes=30)
     async def slow_loop(self) -> None:
         await self.refresh_kind("last_seen")

@@ -31,6 +31,7 @@ from clashhero.cogs._base import (
     ExpiringView,
     add_maintenance_notice,
     check_user_can_post,
+    keep_running,
     send_embeds,
     send_error,
 )
@@ -1853,6 +1854,7 @@ class Legends(BaseCog):
 
     # -------------------------------------------------------------- background loops
 
+    @keep_running
     @tasks.loop(minutes=2)
     async def board_loop(self) -> None:
         for row in await self.db.live_messages(BOARD_KIND):
@@ -1875,6 +1877,7 @@ class Legends(BaseCog):
         add_maintenance_notice(self.bot, embed)
         await update_live_message(self.bot, row, embeds=[embed], view=board_view(gid, entries))
 
+    @keep_running
     @tasks.loop(minutes=1)
     async def daily_loop(self) -> None:
         if not data_fresh(self.bot, "players"):  # the day's last battles may not be in: next minute
@@ -1927,6 +1930,7 @@ class Legends(BaseCog):
                 await repo.unmark_daily_posted(self.db, clan_tag, day)
             raise
 
+    @keep_running
     @tasks.loop(minutes=1)
     async def reminder_loop(self) -> None:
         if not data_fresh(self.bot, "players"):  # stored attacks may be behind: nobody is reminded on them

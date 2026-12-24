@@ -11,7 +11,7 @@ from discord import app_commands
 from discord.ext import tasks
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
+from clashhero.cogs._base import BaseCog, check_can_post, keep_running, send_embeds
 from clashhero.cogs._log_embeds import outside_note
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import capital as cap_repo
@@ -274,6 +274,7 @@ class Reminders(BaseCog):
             )
         return bool(msgs)
 
+    @keep_running
     @tasks.loop(minutes=1)
     async def reminder_loop(self) -> None:
         if getattr(getattr(self.bot, "collector", None), "in_maintenance", False):

@@ -14,7 +14,7 @@ from discord.ext import commands, tasks
 
 from clashhero import events as ev
 from clashhero.cogs import _cwl_base_rounds as rounds
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, keep_running
 from clashhero.cogs._base_views import DYNAMIC_ITEMS
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,7 @@ class CwlBases(BaseCog):
 
     # ------------------------------------------------------------------ the minute loop
 
+    @keep_running
     @tasks.loop(minutes=1)
     async def tick_loop(self) -> None:
         try:

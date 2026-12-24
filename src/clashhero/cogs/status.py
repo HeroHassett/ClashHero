@@ -17,7 +17,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from clashhero import __version__
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, keep_running
 from clashhero.events import MaintenanceChanged
 from clashhero.services.pace import PaceMonitor
 from clashhero.utils.fmt import duration, make_embed, ts
@@ -144,6 +144,7 @@ class Status(BaseCog):
         except Exception:  # not connected yet, or rate limited; the loop retries
             log.debug("Couldn't update presence", exc_info=True)
 
+    @keep_running
     @tasks.loop(minutes=5)
     async def presence_loop(self) -> None:
         await self.refresh_presence(rotate=True)

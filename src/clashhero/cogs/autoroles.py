@@ -19,7 +19,14 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, check_can_give, role_problems, section_embeds, send_embeds
+from clashhero.cogs._base import (
+    BaseCog,
+    check_can_give,
+    keep_running,
+    role_problems,
+    section_embeds,
+    send_embeds,
+)
 from clashhero.cogs._log_embeds import arrow
 from clashhero.constants import MAX_TOWN_HALL, ROLE_RANK
 from clashhero.events import MemberJoined, MemberLeft, RoleChanged, WarStateChanged
@@ -366,6 +373,7 @@ class Autoroles(BaseCog):
                 lines.append(f"{who} {role.mention} until you remove it.")
         return [f"{ICONS['warning']} {line}" for line in lines]
 
+    @keep_running
     @tasks.loop(minutes=10)
     async def sync_loop(self) -> None:
         for guild in self.bot.guilds:
