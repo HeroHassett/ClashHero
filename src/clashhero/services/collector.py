@@ -59,7 +59,6 @@ from clashhero.services.snapshots import (
     MAX_TROPHIES_PER_BATTLE,
     ClanSnap,
     PlayerSnap,
-    counter_delta,
     diff_clan,
     diff_settings,
     diff_units,
@@ -95,6 +94,9 @@ RANK_POLL_SECONDS = 30 * 60  # global top-200 ranking (current and end-of-day ra
 COUNTRY_RANK_POLL_SECONDS = 3 * 60 * 60  # every country's top 200 (flags and local ranks)
 # From this long after a season began, the game's donation counters hold no more of the last one's.
 DONATIONS_RESTARTED = timedelta(hours=12)
+# What a player gained by their first read after changing clans still counts for the clan they were in
+# at the read before, if that was at most this long ago.
+CLAN_CHANGE_WINDOW = timedelta(minutes=10)
 # Auto defenses can reach the API's trophy count a while after the 05:00 UTC reset.
 LATE_AUTOFILL_WINDOW = timedelta(hours=2)
 RESET_TROPHIES = LEGEND_RESET_TROPHIES  # Legend I's season reset and weekly floor
@@ -221,6 +223,14 @@ def games_gain_is_this_event(seen: datetime | None, games: Window) -> bool:
         return False
     previous = clan_games(games.start.replace(day=1) - timedelta(days=1))
     return seen >= previous.end
+
+
+def gain_is_this_season(seen: datetime | None, now: datetime) -> bool:
+    """Whether to count what a player gained since their snapshot from ``seen`` (capital gold, attack
+    wins) for the season: not if that snapshot is from more than an hour before the season began (the
+    bot was off, or nobody followed the player), or from an unknown time. Part of the gain may then be
+    last season's, and it can't be split."""
+    return seen is not None and seen >= game_season(now).start - timedelta(hours=1)
 
 
 def finish_problem(
@@ -1042,6 +1052,10 @@ class Collector:
             self.dispatch(ev.WarPreferenceChanged(clan, new.tag, new.name, bool(new.war_opted_in)))
 
         games_delta = new.games_points - old.games_points
+        gold = new.capital_contributions - old.capital_contributions
+        wins = new.attack_wins - old.attack_wins
+        gained = max(games_delta, gold, wins) > 0
+        gained_in = await self._clan_of_gain(old, new, now, seen) if gained else None
         if games_delta > 0:
             games = clan_games(now)
             games_id = games.id if now >= games.start else None
@@ -1050,28 +1064,38 @@ class Collector:
                     "Skipped %s's Clan Games gain of %d: it may span an earlier event", new.tag, games_delta
                 )
             elif games_id:
+                # The game lets a player take part for one clan only, so the first one known stays.
                 await self.db.execute(
                     "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, "
                     "updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (games_id, player_tag) DO "
-                    "UPDATE SET points = points + excluded.points, clan_tag = excluded.clan_tag, "
+                    "UPDATE SET points = points + excluded.points, "
+                    "clan_tag = CASE clan_tag WHEN '' THEN excluded.clan_tag ELSE clan_tag END, "
                     "updated_at = excluded.updated_at",
-                    (games_id, new.tag, clan or "", games_delta, _iso(now)),
+                    (games_id, new.tag, gained_in or "", games_delta, _iso(now)),
                 )
-                total = await self.db.fetchval(
-                    "SELECT points FROM clan_games_points WHERE games_id = ? AND player_tag = ?",
+                row = await self.db.fetchone(
+                    "SELECT clan_tag, points FROM clan_games_points WHERE games_id = ? AND player_tag = ?",
                     (games_id, new.tag),
-                    0,
                 )
-                self.dispatch(ev.ClanGamesProgress(clan, new.tag, new.name, games_delta, total))
+                self.dispatch(
+                    ev.ClanGamesProgress(
+                        row["clan_tag"] or None, new.tag, new.name, games_delta, row["points"]
+                    )
+                )
 
-        cap = counter_delta(old.capital_contributions, new.capital_contributions)
-        if cap > 0 and new.capital_contributions >= old.capital_contributions:
-            await self._bump_season(new.tag, clan, now, capital_gold=cap)
-            self.dispatch(ev.CapitalContribution(clan, new.tag, new.name, cap))
-
-        wins = new.attack_wins - old.attack_wins
+        if max(gold, wins) > 0 and not gain_is_this_season(seen, now):
+            log.debug(
+                "Skipped %s's gain of %d Capital Gold and %d attack wins: it may be last season's",
+                new.tag,
+                max(gold, 0),
+                max(wins, 0),
+            )
+            gold = wins = 0
+        if gold > 0:
+            await self._bump_season(new.tag, gained_in, now, capital_gold=gold)
+            self.dispatch(ev.CapitalContribution(gained_in, new.tag, new.name, gold))
         if wins > 0:
-            await self._bump_season(new.tag, clan, now, attack_wins=wins)
+            await self._bump_season(new.tag, gained_in, now, attack_wins=wins)
 
         played = has_activity(old, new, attacked=attacked, across_reset=crossing.day)
         if not played and (new.donations > old.donations or clan not in (None, old.clan_tag)):
@@ -1084,6 +1108,24 @@ class Collector:
             # Battle log unavailable this poll: infer from the trophy change. Changes across a
             # reset are autofill or reset adjustments, not battles, so they're skipped here.
             await self._record_inferred(old, new, now)
+
+    async def _clan_of_gain(
+        self, old: PlayerSnap, new: PlayerSnap, now: datetime, seen: datetime | None
+    ) -> str | None:
+        """The clan that what a player gained since their last read (``seen``) counts for: the one they
+        were in all that time. If they changed clans, the one of that read if it was minutes ago; else
+        none, as they may have gained it anywhere."""
+        if seen is None:
+            return None
+        if new.clan_tag is not None and new.clan_tag == old.clan_tag:
+            came_back = await self.db.fetchval(
+                "SELECT 1 FROM clan_membership_events WHERE player_tag = ? AND clan_tag = ? "
+                "AND kind = 'join' AND occurred_at > ? LIMIT 1",
+                (new.tag, new.clan_tag, _iso(seen)),
+            )
+            if not came_back:
+                return new.clan_tag
+        return old.clan_tag if now - seen <= CLAN_CHANGE_WINDOW else None
 
     async def _record_inferred(self, old: PlayerSnap, new: PlayerSnap, now: datetime) -> None:
         clan = new.clan_tag

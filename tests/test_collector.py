@@ -1507,3 +1507,126 @@ async def test_last_seasons_donations_arent_taken_over_when_the_game_resets_them
         await clan_with(col, coc, [alice, bob], SEASON_START + timedelta(hours=hours))
     assert await donated(bot.db, "2026-11-30") == (5, 0)
     assert await donated(bot.db, "2026-11-30", "#B") == (0, 0)
+
+
+# ------------------------------------------------------------------ whose season, whose clan
+
+
+def giver(gold=0, wins=0, points=0, clan="#C", **kw):
+    """Alice with lifetime counts: capital gold given, attacks won, Clan Games points."""
+    return player_obj(
+        clan_capital_contributions=1000 + gold,
+        attack_wins=100 + wins,
+        achievements=[NS(name="Games Champion", value=10000 + points)],
+        clan=NS(tag=clan) if clan else None,
+        **kw,
+    )
+
+
+async def booked(db, column):
+    """Alice's stored gold or wins, by season and clan ("": none)."""
+    rows = await db.fetchall(
+        f"SELECT season_id, clan_tag, {column} FROM season_stats WHERE player_tag = '#A' AND {column} > 0"
+    )
+    return {(r["season_id"], r["clan_tag"]): r[column] for r in rows}
+
+
+def posts(bot, name):
+    """(clan, amount) of each event the logs post about."""
+    return [
+        (e.clan_tag, e.points if name == "clash_clan_games" else e.amount) for n, e in bot.events if n == name
+    ]
+
+
+async def test_gains_from_before_the_season_arent_booked_or_posted(setup):
+    """The bot was off for weeks: which part of a gain is from this season can't be told."""
+    bot, coc, col = setup
+    await read_player(col, coc, datetime(2026, 11, 11, tzinfo=UTC), giver())
+    back = SEASON_START + timedelta(hours=10)
+    await read_player(col, coc, back, giver(gold=100_000, wins=150))
+    assert await booked(bot.db, "capital_gold") == await booked(bot.db, "attack_wins") == {}
+    assert posts(bot, "clash_capital_contribution") == []
+    await read_player(col, coc, back + MINUTE, giver(gold=100_500, wins=151))
+    assert await booked(bot.db, "capital_gold") == {("2026-11-30", "#C"): 500}
+    assert await booked(bot.db, "attack_wins") == {("2026-11-30", "#C"): 1}
+
+
+async def test_gains_around_the_season_start_count(setup):
+    bot, coc, col = setup
+    await read_player(col, coc, SEASON_START - 5 * MINUTE, giver())
+    await read_player(col, coc, SEASON_START + MINUTE, giver(gold=500, wins=1))
+    assert await booked(bot.db, "capital_gold") == {("2026-11-30", "#C"): 500}
+    assert await booked(bot.db, "attack_wins") == {("2026-11-30", "#C"): 1}
+    assert posts(bot, "clash_capital_contribution") == [("#C", 500)]
+
+
+async def test_a_member_who_stayed_gets_everything_since_the_last_read(setup):
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#A", "Alice")], NOW - 5 * MINUTE)
+    await read_player(col, coc, NOW, giver())
+    await read_player(col, coc, NOW + timedelta(hours=9), giver(gold=60_000, wins=5))
+    assert await booked(bot.db, "capital_gold") == {("2026-11-02", "#C"): 60_000}
+    assert await booked(bot.db, "attack_wins") == {("2026-11-02", "#C"): 5}
+
+
+@pytest.mark.parametrize("last_read_in", ["#C", None, "#D"])
+async def test_what_a_member_gained_while_away_counts_for_no_clan(setup, last_read_in):
+    """Alice left for some days and came back: she gave and won it for another clan, or alone."""
+    bot, coc, col = setup
+    bob = m("#B", "Bob")
+    await clan_with(col, coc, [m("#A", "Alice"), bob], NOW - 5 * MINUTE)
+    await clan_with(col, coc, [bob], NOW + MINUTE)
+    await read_player(col, coc, NOW if last_read_in == "#C" else NOW + 2 * MINUTE, giver(clan=last_read_in))
+    back = NOW + timedelta(days=3)
+    await clan_with(col, coc, [m("#A", "Alice"), bob], back)
+    await read_player(col, coc, back + MINUTE, giver(gold=60_000, wins=5))
+    assert await booked(bot.db, "capital_gold") == {("2026-11-02", ""): 60_000}
+    assert await booked(bot.db, "attack_wins") == {("2026-11-02", ""): 5}
+    assert posts(bot, "clash_capital_contribution") == [(None, 60_000)]  # no clan: nobody is told
+
+
+@pytest.mark.parametrize("now_in", [None, "#D"])
+async def test_what_a_member_gained_just_before_leaving_counts_for_the_old_clan(setup, now_in):
+    bot, coc, col = setup
+    await read_player(col, coc, NOW, giver())
+    await read_player(col, coc, NOW + 5 * MINUTE, giver(gold=500, wins=1, clan=now_in))
+    assert await booked(bot.db, "capital_gold") == {("2026-11-02", "#C"): 500}
+    assert await booked(bot.db, "attack_wins") == {("2026-11-02", "#C"): 1}
+    assert posts(bot, "clash_capital_contribution") == [("#C", 500)]
+
+
+GAMES = datetime(2026, 11, 24, 12, tzinfo=UTC)  # November's run from the 22nd to the 28th
+HOUR = 60 * MINUTE
+
+
+@pytest.mark.parametrize(
+    ("reads", "stored"),
+    [
+        ([(0 * MINUTE, 0, "#D"), (MINUTE, 4000, "#C")], ("#D", 4000)),  # earned in D, then moved
+        ([(0 * MINUTE, 0, "#D"), (HOUR, 4000, "#C")], ("", 4000)),  # who knows where
+        ([(0 * MINUTE, 0, "#C"), (HOUR, 3800, "#C"), (HOUR + MINUTE, 4200, None)], ("#C", 4200)),
+        ([(0 * MINUTE, 0, "#C"), (HOUR, 3800, "#C"), (HOUR + MINUTE, 4200, "#D")], ("#C", 4200)),
+        ([(0 * MINUTE, 0, "#C"), (HOUR, 3800, "#C"), (9 * HOUR, 4200, None)], ("#C", 4200)),
+        ([(0 * MINUTE, 0, None), (HOUR, 400, "#C"), (2 * HOUR, 1200, "#C")], ("#C", 1200)),
+    ],
+)
+async def test_clan_games_points_count_for_the_clan_they_were_earned_in(setup, reads, stored):
+    """The game lets a player take part for one clan only: its row keeps the first one known."""
+    bot, coc, col = setup
+    for after, points, clan in reads:
+        await read_player(col, coc, GAMES + after, giver(points=points, clan=clan))
+    row = await bot.db.fetchone("SELECT clan_tag, points FROM clan_games_points")
+    assert tuple(row) == stored
+    assert {clan for clan, _ in posts(bot, "clash_clan_games")} <= {stored[0], None}
+
+
+async def test_clan_games_points_earned_while_away_count_for_no_clan(setup):
+    bot, coc, col = setup
+    bob = m("#B", "Bob")
+    await clan_with(col, coc, [m("#A", "Alice"), bob], GAMES - 5 * MINUTE)
+    await read_player(col, coc, GAMES, giver())
+    await clan_with(col, coc, [bob], GAMES + MINUTE)
+    await clan_with(col, coc, [m("#A", "Alice"), bob], GAMES + 9 * HOUR)
+    await read_player(col, coc, GAMES + 9 * HOUR + MINUTE, giver(points=4000))
+    assert tuple(await bot.db.fetchone("SELECT clan_tag, points FROM clan_games_points")) == ("", 4000)
+    assert posts(bot, "clash_clan_games") == [(None, 4000)]
