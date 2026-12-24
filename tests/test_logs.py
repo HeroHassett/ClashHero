@@ -202,7 +202,7 @@ def test_embed_builders_smoke():
         E.name_change_embed("#A", "Old", "New"),
         E.town_hall_embed("Alice", "#A", 15, 16),
         E.war_preference_embed("Alice", "#A", False),
-        E.league_change_embed("Alice", "#A", None, "Legend League", 5000),
+        E.league_change_embed("Alice", "#A", None, "Legend League"),
         E.donations_embed("Clan", "#C", [E.Donation("Alice", 20, 0), E.Donation("Bob", 0, 15)]),
         E.clan_games_progress_embed("Clan", [E.GamesProgress("Alice", "#A", 200, 1200)]),
         E.war_attack_embed(WAR, attack, "Alice", "Xeno"),
@@ -452,22 +452,24 @@ def test_player_posts(monkeypatch):
     assert "<:th17:1>" in renamed.description  # Town Hall and trophies from the stored profile
     assert (renamed.footer.text, renamed.footer.icon_url, renamed.timestamp) == ("Meadow", "b", at)
     th = E.town_hall_embed("Al", "#A", 17, 18, ctx)
-    assert th.description.split("\n")[:2] == [
-        "<:up:3> Upgraded to **Town Hall 18** · was 17",
-        "<:th17:1> → <:th18:2>",
+    assert th.description.split("\n") == [  # as the league post says it, and once
+        "<:up:3> Upgraded to <:th18:2> **Town Hall 18**",
+        "was <:th17:1> Town Hall 17",
     ]
-    assert th.description.count("<:th17:1>") == 1  # the profile line doesn't repeat the old Town Hall
     assert E.war_preference_embed("Al", "#A", True, ctx).description.startswith("<:up:3> Opted **in**")
     out = E.war_preference_embed("Al", "#A", False)
     assert (
         out.description == "<:down:4> Opted **out** of war" and out.color == E.RED and out.footer.text is None
     )
-    up = E.league_change_embed("Al", "#A", "Legend II", "Legend I", 5000, ctx)
-    assert up.description.startswith("<:up:3> Promoted to **Legend I**") and up.color == E.GREEN
-    assert "was Legend II" in up.description and "**5,000**" in up.description
-    down = E.league_change_embed("Al", "#A", "Legend I", "Legend II", 4800)
+    up = E.league_change_embed("Al", "#A", "Legend II", "Legend I", ctx)
+    assert up.color == E.GREEN and up.description.split("\n") == [
+        "<:up:3> Promoted to **Legend I**",
+        "was Legend II",
+        "<:th17:1>**17**",  # no trophies: after the weekly change they're 0 for everybody
+    ]
+    down = E.league_change_embed("Al", "#A", "Legend I", "Legend II")
     assert down.description.startswith("<:down:4> Dropped to") and down.color == E.RED
-    assert E.league_change_embed("Al", "#A", None, "Legend I", 5000).description.startswith("Now in")
+    assert E.league_change_embed("Al", "#A", None, "Legend I").description.startswith("Now in")
 
 
 async def test_player_logs_post_with_context_and_a_profile_button(cog, sent, db):
@@ -1131,6 +1133,16 @@ async def test_join_uses_the_full_profile(cog, sent, db):
     assert embed.title == "Al\\_ice (#A)"
     assert "**110**" in embed.description and "Battle Machine" not in embed.description
     assert "**3,221**" in embed.description
+
+
+@pytest.mark.parametrize(
+    ("percent", "said"),
+    [(0.0, "✅ not rushed"), (0.004, "✅ not rushed"), (0.0051, "⚠️ **0.01%** rushed")],
+)
+def test_the_join_post_warns_only_about_a_rushed_base(percent, said):
+    """By the number people see: "0.00% rushed" never comes with a warning."""
+    stats = replace(STATS, rushed=percent)
+    assert E.member_join_embed("Meadow", M, 30, stats).description.endswith(f"**3,221** {said}")
 
 
 def test_join_and_leave_lines():

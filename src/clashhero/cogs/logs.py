@@ -699,9 +699,7 @@ class Logs(BaseCog):
             e.clan_tag,
             "league_change",
             e.player_tag,
-            lambda ctx: E.league_change_embed(
-                e.name, e.player_tag, e.old_league, e.new_league, e.trophies, ctx
-            ),
+            lambda ctx: E.league_change_embed(e.name, e.player_tag, e.old_league, e.new_league, ctx),
         )
 
     # ------------------------------------------------------------------ war listeners
