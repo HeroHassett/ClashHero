@@ -150,7 +150,7 @@ async def test_a_ping_role_is_picked_or_removed_not_both(bot):
     assert await stored(bot) == []
 
 
-async def test_a_server_log_says_too_that_nothing_is_posted_right_away(bot):
+async def test_a_server_log_says_the_same(bot):
     it = bot.asked()
     welcome = NS(name="Account linked (welcome)", value="welcome")
     await Logs.logs_server.callback(Logs(bot), it, welcome)
@@ -158,6 +158,10 @@ async def test_a_server_log_says_too_that_nothing_is_posted_right_away(bot):
         "✅ **Account linked (welcome)** will post in <#10>.\n"
         "Nothing is posted right away: posts start with the next matching event."
     )
+    it = bot.asked()
+    await Logs.logs_server.callback(Logs(bot), it, welcome, PostChannel(WAR_LOG))
+    moved = it.response.last("send")["embed"].description.splitlines()[0]
+    assert moved == "✅ **Account linked (welcome)** now posts in <#11> (before: <#10>)."
 
 
 # ------------------------------------------------------------------ a role to ping

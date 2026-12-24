@@ -43,7 +43,7 @@ from clashhero.services import emojis
 from clashhero.services.outbox import FAILURES, send_all, send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clan_link, guild_color, shown_name
-from clashhero.utils.resolve import clan_autocomplete, parse_color, resolve_clan
+from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, resolve_clan
 from clashhero.utils.seasons import clan_games, game_season
 from clashhero.utils.style import embed_pages, ok_embed
 
@@ -74,6 +74,15 @@ SERVER_LOG_CHOICES = [
 
 
 NOTHING_YET = "Nothing is posted right away: posts start with the next matching event"
+
+
+def posts_now(channel: Any, old: int | None) -> str:
+    """Where a log posts from now on, and the channel it posted in before (``old``, None: it was off)."""
+    if old is None:
+        return f"will post in {channel.mention}"
+    before = f" (before: <#{old}>)" if old != channel.id else ""
+    return f"now posts in {channel.mention}{before}"
+
 
 # Field names for /logs list where the description is too long for a grid cell.
 LOG_FIELD_NAMES = {
@@ -266,9 +275,7 @@ class Logs(BaseCog):
             target = channel or interaction.channel
             check_can_post(interaction, target, check_user=False)
             channel_id = target.id
-            posts = f"{'now posts' if old else 'will post'} in {target.mention}"
-            if old and old["channel_id"] != channel_id:
-                posts += f" (before: <#{old['channel_id']}>)"
+            posts = posts_now(target, old and old["channel_id"])
             notes = [f"{NOTHING_YET} in the game (a join or leave shows up about a minute after it happens)."]
         role = ping_role or (ping_id and interaction.guild and interaction.guild.get_role(ping_id))
         if role and (cant_ping := check_can_ping(interaction, role, target)):
@@ -299,9 +306,11 @@ class Logs(BaseCog):
             return
         target = channel or interaction.channel
         check_can_post(interaction, target, check_user=False)
+        old = await self.db.server_log_channel(interaction.guild_id, log_type.value)
         await self.db.set_server_log(interaction.guild_id, log_type.value, target.id)
+        posts = posts_now(target, old)
         await interaction.response.send_message(
-            embed=ok_embed(f"**{log_type.name}** will post in {target.mention}.\n{NOTHING_YET}."),
+            embed=ok_embed(f"**{log_type.name}** {posts}.\n{NOTHING_YET}."),
             ephemeral=True,
         )
 
