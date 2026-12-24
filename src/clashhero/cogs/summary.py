@@ -29,6 +29,7 @@ from clashhero.cogs._war_embeds import (
     no_results_text,
     nobody_missed_text,
     rank_table,
+    wars_left_out_line,
 )
 from clashhero.cogs._war_views import answer_click
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals
@@ -588,9 +589,9 @@ class Summary(BaseCog):
     ) -> discord.Embed:
         w = _window(season)
         rows = await stats.missed_attacks(self.db, tags, w.start, w.end, war_type=war_type)
+        ended, seen = await stats.finished_wars(self.db, tags, w.start, w.end, war_type=war_type)
         title, footer = f"{arrow('down')} Missed attacks", type_footer(war_type, season_footer(w))
         if not rows:
-            ended, seen = await stats.finished_wars(self.db, tags, w.start, w.end, war_type=war_type)
             return await self._embed(guild_id, title, nobody_missed_text(w, war_type, ended, seen), footer)
         per_clan = missed_by_clan(rows)
         body = clan_table(
@@ -603,6 +604,8 @@ class Summary(BaseCog):
         body += section("Players") + player_table(
             [(m, wars, n) for n, _, m, wars in missed_by_player(rows)], ["MISSED", "WARS"]
         )
+        if ended > seen:
+            body += "\n" + wars_left_out_line(ended - seen)
         return await self._embed(guild_id, title, body, footer)
 
     async def _page_cwl_status(

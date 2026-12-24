@@ -113,8 +113,17 @@ def nobody_missed_text(season: Window, war_type: str, ended: int, seen: int) -> 
         return f"No finished {WAR_KINDS[war_type]}s recorded {_season_wars(season)}."
     wars = f"{bold_count(seen or ended, f'finished {WAR_KINDS[war_type]}')} {_season_wars(season)}"
     if seen:
-        return f"{arrow('up')} No missed attacks in {wars}."
+        text = f"{arrow('up')} No missed attacks in {wars}."
+        return f"{text}\n{wars_left_out_line(ended - seen)}" if ended > seen else text
     return f"{ICONS['warning']} The bot didn't see every attack in {wars}, so it can't tell who missed."
+
+
+def wars_left_out_line(n: int) -> str:
+    """Under a season's missed attacks: how many finished wars aren't in there."""
+    return (
+        f"{ICONS['warning']} {bold_count(n, 'more finished war')} {'isn' if n == 1 else 'aren'}'t counted: "
+        "the bot didn't see every attack there, so it can't tell who missed."
+    )
 
 
 RESULT_WORDS = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}
