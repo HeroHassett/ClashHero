@@ -176,7 +176,7 @@ def hit_chunks(hits: Sequence[Hit], limit: int = 1024, max_chunks: int | None = 
 def source_note(hits: Sequence[Hit]) -> str:
     """Where the battles come from. The game's auto defenses have no details, but nobody guessed them."""
     detailed = sum(1 for h in hits if h.detailed)
-    if hits and all(h.detailed or h.autofill for h in hits):
+    if all(h.detailed or h.autofill for h in hits):
         return "from the battle log"
     if detailed:
         return "some battles inferred from trophy changes"
@@ -821,15 +821,16 @@ def summary_block(
     start: int | None,
     end: int | None,
     weekly: bool = False,
+    missing: int = 0,
 ) -> str:
     """The ATTACK / DEFENSE / NET / TROPHIES block, in aligned columns (``weekly``: below Legend
-    League I, where defenses earn trophies)."""
+    League I, where defenses earn trophies; ``missing`` as in :func:`week_embed`)."""
     a = [h.trophies for h in attacks]
     d = [h.trophies for h in defenses]
     rows = [
         ("ATTACK", signed(sum(a)), count(a, cap)),
         ("DEFENSE", defense_change(sum(d), gains=weekly), count(d, cap)),
-        ("NET", net_change(sum(a) + sum(d)), ""),
+        ("NET", net_change(sum(a) + sum(d) + missing), ""),
     ]
     if start is not None:
         rows.append(("TROPHIES", str(start), f"→ {end if end is not None else start}"))
@@ -893,7 +894,7 @@ def legends_today_embed(
     d_values = [h.trophies for h in defenses]
     a_head = f"{kind_icon('attack')} **Attacks {count(a_values, cap)}** · {_trophies(sum(a_values))}"
     d_head = f"{kind_icon('defense')} **Defenses {count(d_values, cap)}** · {_trophies(sum(d_values))}"
-    summary = "```\n" + summary_block(attacks, defenses, cap, start, end, weekly) + "\n```"
+    summary = "```\n" + summary_block(attacks, defenses, cap, start, end, weekly, missing) + "\n```"
     a_lines = battle_lines(attacks, estimate=estimate)
     d_lines = battle_lines(defenses, estimate=estimate)
     dropped = [0, 0]
