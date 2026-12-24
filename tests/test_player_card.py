@@ -90,7 +90,8 @@ async def test_history_page(db):
     )
     [e], view = await render_player_page(client(db, {"#2PP": card_player()}), None, "#2PP", "history")
     assert e.description.startswith("🏰 **Clan History**\n🏰 **Now** [Best](")
-    assert "Joined **[Alpha](" in e.description and "**Nov 2 – Nov 30, 2026** [Alpha](" in e.description
+    assert "**Nov 2 – Nov 30, 2026** [Alpha](" in e.description
+    assert "Joined **Alpha** <t:1793664000:d>" in e.description  # linked once, above
     assert e.footer.text == "Clan History · TH18"
     history = [c.item for c in view.children if isinstance(c, PlayerPageButton)][5]
     assert history.label == "Clan History" and history.disabled
@@ -237,7 +238,8 @@ async def test_long_history_stays_within_discord_limits(db):
     embeds, _ = await render_player_page(client(db, {"#2PP": card_player()}), None, "#2PP", "history")
     assert len(embeds) <= 10 and sum(len(e) for e in embeds) <= 6000
     assert all(len(e.description) <= 4096 for e in embeds)
-    assert embeds[-1].description.endswith("(too long for one Discord message)")  # says what's left out
+    text = "\n".join(e.description for e in embeds)
+    assert "and 40 earlier ones" in text and "too long" not in text  # nothing is cut off
 
 
 async def test_profile_keeps_the_country_of_a_player_out_of_its_top_200(db):
