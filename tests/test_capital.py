@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from clashhero.repos import capital as cr
 
 
@@ -196,6 +198,29 @@ async def test_raids_and_history_commands(db):
     e = inter.response.sent[0]["embed"]
     assert e.title == "Alice (#A)" and e.url.endswith("tag=A")
     assert e.description.startswith("**30,000** Capital Gold looted in **1** raid weekend\n")
+
+
+async def test_contributions_say_since_when_a_new_clan_is_counted(db, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from clashhero.cogs.capital import Capital
+    from clashhero.utils.fmt import ts
+
+    for module in ("utils.seasons", "cogs.capital"):  # the season runs from Nov 30 to Dec 28
+        monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: datetime(2026, 12, 24, 10, tzinfo=UTC))
+    await add_clan(db)
+
+    async def page(added, season=None):
+        await db.execute("UPDATE guild_clans SET added_at = ?", (added.isoformat(),))
+        inter, bot = interaction(db, guild_id=1)
+        await Capital.contributions.callback(Capital(bot), inter, None, season)
+        return inter.response.sent[0]["embed"].description.split("\n")
+
+    added = datetime(2026, 12, 22, 17, tzinfo=UTC)
+    line = f"-# Counted since {ts(added, 'D')}, when ClashHero started tracking this clan."
+    assert line in await page(added)
+    assert line not in await page(added, NS(value="last"))  # nothing was counted then
+    assert not any("tracking" in shown for shown in await page(datetime(2026, 11, 20, tzinfo=UTC)))
 
 
 def test_games_embed_text():
