@@ -759,17 +759,22 @@ async def final_standings(db: Database, clan_tags: Sequence[str], season: Window
 
 
 async def top_today(
-    db: Database, legend_day: str, mode: str, min_battles: int = 0, limit: int = 25
+    db: Database, legend_day: str, mode: str, min_battles: int = 0, limit: int = 25, *, weekly: bool = False
 ) -> list[Row]:
-    """Best offense (most gained) or best defense (least lost) among tracked players today."""
+    """Best offense (most gained) or best defense (least lost) today among tracked players in Legend
+    League I, or (``weekly``) in the leagues below: there all of a week's attacks can be played in one
+    day, and a defense earns trophies. The type of a battle worked out from the trophies isn't known,
+    so what the day started with says it."""
     kind = "attack" if mode == "offense" else "defense"
-    # Offense: most gained. Defense totals are <= 0, so "least lost" is also DESC.
+    # Offense: most gained. Defense totals are <= 0 in Legend League I, so "least lost" is also DESC.
     return await db.fetchall(
         "SELECT e.player_tag, p.name, p.trophies, SUM(e.trophies) AS total, COUNT(*) AS battles "
         "FROM legend_events e LEFT JOIN players p ON p.player_tag = e.player_tag "
-        "WHERE e.legend_day = ? AND e.kind = ? GROUP BY e.player_tag HAVING COUNT(*) >= ? "
-        "ORDER BY total DESC, battles DESC LIMIT ?",
-        (legend_day, kind, min_battles, limit),
+        "LEFT JOIN legend_days d ON d.player_tag = e.player_tag AND d.legend_day = e.legend_day "
+        "WHERE e.legend_day = ? AND e.kind = ? "
+        "AND COALESCE(e.battle_type = 'ranked', d.start_trophies < ?, 0) = ? "
+        "GROUP BY e.player_tag HAVING COUNT(*) >= ? ORDER BY total DESC, battles DESC LIMIT ?",
+        (legend_day, kind, LEGEND_ONE_LOWEST, weekly, min_battles, limit),
     )
 
 
