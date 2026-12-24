@@ -157,6 +157,18 @@ async def clan_games_months(db: Database, clan_tags: Sequence[str]) -> list[str]
     return [r["games_id"] for r in rows]
 
 
+async def clan_games_elsewhere(db: Database, clan_tag: str, games_id: str) -> list[dict]:
+    """Current members whose points this month aren't the clan's (the game counts a player's points for one
+    clan only), most first. ``clan_tag``: whose they are, "" when that isn't known."""
+    rows = await db.fetchall(
+        "SELECT p.player_tag, p.name, g.points, g.clan_tag FROM players p JOIN clan_games_points g "
+        "ON g.player_tag = p.player_tag AND g.games_id = ? WHERE p.clan_tag = ? AND g.clan_tag != ? "
+        "ORDER BY g.points DESC, p.name",
+        (games_id, clan_tag, clan_tag),
+    )
+    return [dict(r) for r in rows]
+
+
 async def clan_games_missing(db: Database, clan_tag: str, games_id: str) -> list[dict]:
     """Current members with no recorded Clan Games points this month."""
     rows = await db.fetchall(

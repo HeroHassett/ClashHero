@@ -92,6 +92,13 @@ async def test_an_export_says_which_season_it_is(db, monkeypatch, kind, file):
     assert " · Nov 30 – Dec 28, 2026 · " in text and name == f"{file}-2026-11-30.csv"
 
 
+async def test_the_clan_games_export_says_which_month_it_is(db, monkeypatch):
+    text, name = await exported(db, monkeypatch, "clangames", "current")
+    assert text == "Clan Games points · December 2026 · **0** rows" and name == "clan-games-2026-12.csv"
+    text, name = await exported(db, monkeypatch, "clangames", "previous")
+    assert text == "Clan Games points · November 2026 · **0** rows" and name == "clan-games-2026-11.csv"
+
+
 async def raided(db, *days):
     await db.executemany(
         "INSERT INTO raid_members (clan_tag, start_time, player_tag, name, attacks, attack_limit, loot) "
