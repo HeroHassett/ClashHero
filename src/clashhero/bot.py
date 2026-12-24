@@ -47,9 +47,11 @@ class _NotSignedIn:
 
 def discover_extensions() -> list[str]:
     """Every module in clashhero.cogs not starting with an underscore."""
-    return sorted(
-        f"{cogs.__name__}.{m.name}" for m in pkgutil.iter_modules(cogs.__path__) if not m.name.startswith("_")
-    )
+    names = sorted(m.name for m in pkgutil.iter_modules(cogs.__path__) if not m.name.startswith("_"))
+    for name in names:
+        if not name.isidentifier():  # "boosts 2.py": a file sync's copy; loading both would stop the bot
+            log.warning("Skipped cogs/%s.py: not a valid module name, probably a stray copy", name)
+    return [f"{cogs.__name__}.{name}" for name in names if name.isidentifier()]
 
 
 class ClashHeroBot(commands.AutoShardedBot):
