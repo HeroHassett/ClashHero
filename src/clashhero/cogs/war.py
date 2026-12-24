@@ -637,7 +637,7 @@ class War(BaseCog):
         if everyone:  # the totals count them all, whoever a minimum or the table's length leaves out
             lines.append(attack_totals(everyone))
         if any(t not in shown for t, _ in idle):
-            lines.append(never_attacked_line(idle, names))
+            lines.append(never_attacked_line(idle, names, town_hall))
         if top:
             lines.append(attack_rank_table(top, names))
         elif everyone:

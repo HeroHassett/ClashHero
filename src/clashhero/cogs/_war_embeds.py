@@ -1200,14 +1200,19 @@ def attack_totals(rows: Sequence[tuple[str, AttackSummary]]) -> str:
 NEVER_ATTACKED_NAMES = 5
 
 
-def never_attacked_line(idle: Sequence[tuple[str, AttackSummary]], names: Mapping[str, str]) -> str:
+def never_attacked_line(
+    idle: Sequence[tuple[str, AttackSummary]], names: Mapping[str, str], town_hall: int | None = None
+) -> str:
     """``▼ **6** players never attacked (**28** of the missed attacks): Bob **10**, Cy **6**``, the
-    most missed first, for those the table under the totals stops before."""
+    most missed first, for those the table under the totals stops before. ``town_hall``: the one
+    picked, as they may have attacked at another."""
     worst = sorted(((names.get(t, t), s.missed) for t, s in idle), key=lambda x: (-x[1], x[0].casefold()))
-    listed = ", ".join(f"{escape(name)} **{missed}**" for name, missed in worst[:NEVER_ATTACKED_NAMES])
+    # A no-break space, so that a phone doesn't put a number in front of the next name.
+    listed = ", ".join(f"{escape(name)}\u00a0**{missed}**" for name, missed in worst[:NEVER_ATTACKED_NAMES])
+    at = f" at TH{town_hall}" if town_hall else ""
     more = f" and {len(worst) - NEVER_ATTACKED_NAMES} more" if len(worst) > NEVER_ATTACKED_NAMES else ""
     return (
-        f"{arrow('down')} {bold_count(len(worst), 'player')} never attacked "
+        f"{arrow('down')} {bold_count(len(worst), 'player')} never attacked{at} "
         f"(**{sum(missed for _, missed in worst)}** of the missed attacks): {listed}{more}"
     )
 

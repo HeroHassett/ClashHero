@@ -911,11 +911,23 @@ async def test_the_worst_of_those_who_never_attacked_are_named_when_the_table_st
     e = await _run_command(db, "stats_attacks", period=NS(value="all"))
     totals, _, table = e.description.partition("```")
     assert "**40** attacks · ▼ **48** missed" in totals  # 40 with one attack left, 8 never made
-    assert (
-        "▼ **3** players never attacked (**8** of the missed attacks): Cy\\_1 **4**, Bob **2**, Dee **2**"
-        in totals
-    )
+    # A no-break space between a name and its number: they stay on one line on a phone.
+    named = "Cy\\_1\u00a0**4**, Bob\u00a0**2**, Dee\u00a0**2**"
+    assert f"▼ **3** players never attacked (**8** of the missed attacks): {named}\n" in totals
     assert "Bob" not in table and "top 40 of 43 players" in e.footer.text
+
+
+async def test_with_a_town_hall_picked_the_line_says_never_attacked_at_that_one(db):
+    first, second = await add_war(db, days_ago=5), await add_war(db, days_ago=2, opp="Second")
+    for i in range(1, 41):
+        await add_member(db, second, f"#A{i}", f"Player {i}", 16, i)
+        await add_attack(db, second, i, f"#A{i}", "#X", 3, 100.0, 16, 16)
+    await add_member(db, first, "#Z", "Zed", 15, 1)
+    await add_attack(db, first, 1, "#Z", "#X", 3, 100.0, 15, 15)
+    await add_member(db, second, "#Z", "Zed", 16, 41)  # upgraded, and missed that war
+    e = await _run_command(db, "stats_attacks", period=NS(value="all"), town_hall=16)
+    line = "▼ **1** player never attacked at TH16 (**2** of the missed attacks): Zed\u00a0**2**\n"
+    assert line in e.description
 
 
 async def test_the_town_hall_filter_counts_that_town_halls_missed_attacks(db):
