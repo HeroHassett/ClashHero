@@ -533,7 +533,8 @@ async def render_player_page(
     title, url = f"{escape_markdown(p.name)} ({p.tag})", player_link(p.tag)
     if page == "profile":
         row = await db.get_player_row(p.tag)
-        totals = await stats.player_season_totals(db, p.tag, game_season().id)
+        season = game_season().id
+        totals = await stats.player_season_totals(db, p.tag, season)
         tracked = None
         if totals and totals["donations"] is not None:
             tracked = (totals["donations"] or 0, totals["received"] or 0)
@@ -544,6 +545,7 @@ async def render_player_page(
             verified=bool(link and link["verified"]),
             last_seen=row["last_seen"] if row else None,
             season=tracked,
+            wins=await stats.player_season_wins(db, p.tag, season),
             names=names,
             country=await ranks.player_country(db, p.tag),
             best_finish=await ranks.best_finish(db, p.tag),

@@ -20,6 +20,16 @@ def _iso(dt: datetime) -> str:
 # ------------------------------------------------------------------ members
 
 
+def in_clan_at(clan: str, at: str) -> str:
+    """SQL: whether the player ``p`` was in a clan at some time. Their first join or leave there since
+    tells (before a leave they were in it); if the bot saw none they were where they are now."""
+    return (
+        "COALESCE((SELECT m.kind = 'leave' FROM clan_membership_events m WHERE m.player_tag = p.player_tag "
+        f"AND m.clan_tag = {clan} AND m.occurred_at > {at} ORDER BY m.occurred_at, m.id LIMIT 1), "
+        f"p.clan_tag IS {clan})"
+    )
+
+
 async def join_dates(db: Database, clan_tag: str) -> dict[str, str]:
     """Most recent observed join time per player for a clan."""
     rows = await db.fetchall(
@@ -86,6 +96,28 @@ async def player_season_totals(db: Database, player_tag: str, season_id: str) ->
     )
 
 
+# The ranked attacks the player of a season_stats row (s) won in that season, in whatever clan (NULL: not
+# known): by the stored battles, or what the bot saw the game's counter gain when that's more, as not every
+# battle is stored. The counter itself is no season number: it stays at 0 for most, restarts every week
+# below Legend League I and runs on for seasons in it.
+_SEASON_WINS = (
+    "(SELECT MAX(won) FROM (SELECT SUM(stars > 0) AS won FROM legend_events WHERE player_tag = s.player_tag "
+    "AND season_id = s.season_id AND kind = 'attack' UNION ALL SELECT NULLIF(SUM(attack_wins), 0) "
+    "FROM season_stats WHERE player_tag = s.player_tag AND season_id = s.season_id))"
+)
+
+
+async def player_season_wins(db: Database, player_tag: str, season_id: str) -> tuple[int | None, int | None]:
+    """The ranked attacks and defenses a player won in a season (None: not known)."""
+    row = await db.fetchone(
+        f"SELECT {_SEASON_WINS} AS attacks, (SELECT SUM(stars = 0) FROM legend_events "
+        f"WHERE player_tag = s.player_tag AND season_id = s.season_id AND kind = 'defense') AS defenses "
+        f"FROM (SELECT ? AS player_tag, ? AS season_id) s",
+        (player_tag, season_id),
+    )
+    return row["attacks"], row["defenses"]
+
+
 async def season_totals_by_clan(db: Database, clan_tags: Sequence[str], season_id: str) -> list[Row]:
     return await db.fetchall(
         f"SELECT clan_tag, SUM(donations) AS donations, SUM(received) AS received, "
@@ -101,9 +133,10 @@ async def top_season_players(
 ) -> list[Row]:
     if column not in {"donations", "received", "capital_gold", "attack_wins", "activity"}:
         raise ValueError(column)
+    value = _SEASON_WINS if column == "attack_wins" else f"SUM(s.{column})"
     return await db.fetchall(
         f"SELECT s.player_tag, COALESCE(p.name, s.player_tag) AS name, s.clan_tag, "
-        f"SUM(s.{column}) AS value FROM season_stats s "
+        f"{value} AS value FROM season_stats s "
         f"LEFT JOIN players p ON p.player_tag = s.player_tag "
         f"WHERE s.season_id = ? AND s.clan_tag IN ({_in(clan_tags)}) "
         f"GROUP BY s.player_tag HAVING value > 0 ORDER BY value DESC LIMIT ?",
@@ -112,11 +145,21 @@ async def top_season_players(
 
 
 async def season_stats_rows(db: Database, clan_tags: Sequence[str], season_id: str) -> list[Row]:
+    """What each member did in each of the clans in a season. ``attack_wins`` (None: not known) add up to
+    the number on their card: a member of several of the clans has in each what they won while in it, and
+    where that's the most also what they won on visits elsewhere."""
     return await db.fetchall(
-        f"SELECT s.*, COALESCE(p.name, s.player_tag) AS name, p.town_hall "
+        f"WITH r AS (SELECT s.*, COALESCE(p.name, s.player_tag) AS name, p.town_hall, {_SEASON_WINS} AS won, "
+        f"(SELECT COALESCE(SUM(e.stars > 0), 0) FROM legend_events e WHERE e.player_tag = s.player_tag "
+        f"AND e.season_id = s.season_id AND e.kind = 'attack' "
+        f"AND {in_clan_at('s.clan_tag', 'e.occurred_at')}) AS here "
         f"FROM season_stats s LEFT JOIN players p ON p.player_tag = s.player_tag "
-        f"WHERE s.season_id = ? AND s.clan_tag IN ({_in(clan_tags)}) "
-        f"ORDER BY s.clan_tag, s.donations DESC",
+        f"WHERE s.season_id = ? AND s.clan_tag IN ({_in(clan_tags)})) "
+        f"SELECT season_id, player_tag, clan_tag, name, town_hall, donations, received, capital_gold, "
+        f"activity, CASE WHEN won IS NULL THEN NULL WHEN ROW_NUMBER() OVER most = 1 "
+        f"THEN won - SUM(here) OVER (PARTITION BY player_tag) + here ELSE here END AS attack_wins "
+        f"FROM r WINDOW most AS (PARTITION BY player_tag ORDER BY here DESC, activity DESC) "
+        f"ORDER BY clan_tag, donations DESC",
         (season_id, *clan_tags),
     )
 
