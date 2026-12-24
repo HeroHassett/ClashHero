@@ -9,6 +9,7 @@ from types import SimpleNamespace as NS
 import coc
 import discord
 import pytest
+from test_autoroles import LEADER, Server
 
 from clashhero.cogs import _roster_views as views
 from clashhero.cogs import rosters as cog_mod
@@ -1674,6 +1675,23 @@ async def test_create_and_edit_take_a_scoring_preset(db):
     await cog.edit.callback(cog, it, str(top["id"]), preset=strength)
     assert "Scoring · Strength first" in it.followup.sent[-1][1]["embed"].description
     assert scoring_setting(await repo.get_roster(db, top["id"])).label == "Strength first"
+
+
+async def test_a_roster_role_the_bot_cant_give_is_refused(db):
+    """Players would read "Signed up" and never get the role."""
+    await db.add_guild_clan(1, "#2PP")
+    cog = cog_mod.Rosters(FakeBot(db))
+    server = Server()
+    leader = server.get_role(LEADER)  # above the bot's own role
+    with pytest.raises(ResolveError, match="above my own role"):
+        await cog.create.callback(
+            cog, FakeInteraction(cog.bot, guild=server), "#2PP", "Main", roster_role=leader
+        )
+    assert await repo.get_roster_by_name(db, 1, "Main") is None
+    rid = await make(db, "Main")
+    with pytest.raises(ResolveError, match="above my own role"):
+        await cog.edit.callback(cog, FakeInteraction(cog.bot, guild=server), str(rid), roster_role=leader)
+    assert (await repo.get_roster(db, rid))["role_id"] is None
 
 
 async def test_scoring_panel_saves_each_change_and_logs_it(db, monkeypatch):

@@ -16,7 +16,14 @@ from discord import app_commands
 from discord.ext import tasks
 
 from clashhero.cogs import _roster_views as views
-from clashhero.cogs._base import BaseCog, check_can_post, check_user_can_post, error_message, send_embeds
+from clashhero.cogs._base import (
+    BaseCog,
+    check_can_give,
+    check_can_post,
+    check_user_can_post,
+    error_message,
+    send_embeds,
+)
 from clashhero.cogs._roster_views import md_name
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights
@@ -355,6 +362,7 @@ class Rosters(BaseCog):
         start, end = parse_time(start_time), parse_time(end_time)
         check_not_passed("start time", start, now, "leave the start time empty if it's already running")
         check_not_passed("signup deadline", end, now, "leave the deadline empty")
+        check_can_give(interaction, roster_role)
         cat = category.value if category else "cwl"
         rid = await repo.create_roster(
             self.db,
@@ -478,6 +486,7 @@ class Rosters(BaseCog):
             if val is not None:
                 fields[key] = int(val)
         if roster_role:
+            check_can_give(interaction, roster_role)
             fields["role_id"] = roster_role.id
         if remove_role:
             fields["role_id"] = None

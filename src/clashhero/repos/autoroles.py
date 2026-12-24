@@ -169,6 +169,12 @@ async def linked_users(db: Database, player_tag: str) -> list[int]:
     return [r["discord_user_id"] for r in rows]
 
 
+async def users_with_links(db: Database) -> set[int]:
+    """Every Discord user with a linked account."""
+    rows = await db.fetchall("SELECT DISTINCT discord_user_id FROM player_links")
+    return {r["discord_user_id"] for r in rows}
+
+
 async def accounts_by_user(db: Database, user_ids: Iterable[int] | None = None) -> dict[int, list[Account]]:
     sql = (
         "SELECT l.player_tag, l.discord_user_id, l.verified, l.is_default, p.name, p.clan_tag, "
