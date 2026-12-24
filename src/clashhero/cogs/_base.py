@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Self
 
+import aiohttp
 import coc
 import discord
 from discord import app_commands
@@ -18,7 +19,7 @@ from discord.ext import commands, tasks
 from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
 from clashhero.services.outbox import FAILURES
 from clashhero.utils.fmt import MISSING, chunk_lines, maintenance_notice
-from clashhero.utils.resolve import ResolveError, parse_tag
+from clashhero.utils.resolve import ResolveError, WrongKind, give_tag, parse_tag, tag_or_none
 from clashhero.utils.style import ICONS, SEP, embed_pages, fail_embed
 
 if TYPE_CHECKING:
@@ -129,6 +130,45 @@ async def _drop_public_placeholder(interaction: discord.Interaction) -> None:
         pass
 
 
+# What a question to the game can fail with (a timeout is an OSError too).
+API_ERRORS = (coc.ClashOfClansException, aiohttp.ClientError, OSError)
+# The options that take a tag, and what it has to be the tag of.
+TAG_OPTIONS = {"clan": "clan", "clan_tag": "clan", "player": "player", "player_tag": "player"}
+
+
+def _typed_tag(interaction: discord.Interaction) -> tuple[str, str] | None:
+    """The tag somebody typed in a command, and what it has to be the tag of."""
+    typed = getattr(interaction, "namespace", None)
+    for option, wanted in TAG_OPTIONS.items():
+        if tag := tag_or_none(getattr(typed, option, None) or ""):
+            return tag, wanted
+    return None
+
+
+async def _about_typed_tag(interaction: discord.Interaction, error: BaseException) -> str | None:
+    """What is wrong with the tag somebody typed, when the game doesn't know it as what the command
+    needs: it's often a player's tag where a clan's belongs, or the other way round, so the game is
+    asked for that once. None for any other error, and when no tag was typed."""
+    original = getattr(error, "original", error)
+    typed = _typed_tag(interaction) if isinstance(original, coc.NotFound) else None
+    if isinstance(original, WrongKind):
+        typed = original.tag, original.wanted
+    if typed is None:
+        return None
+    tag, wanted = typed
+    if not interaction.response.is_done():  # the question may take longer than Discord waits
+        await interaction.response.defer(ephemeral=True)
+    kind = "player" if wanted == "clan" else "clan"
+    try:
+        found = await getattr(interaction.client.coc, f"get_{kind}")(tag)
+    except API_ERRORS:
+        if isinstance(original, WrongKind):
+            return None
+        return f"No {wanted} has that tag in Clash of Clans. Check it for typos."
+    name = discord.utils.escape_markdown(found.name)
+    return f"`{tag}` is the {kind} **{name}**, not a {wanted}. {give_tag(wanted)}"
+
+
 async def send_error(interaction: discord.Interaction, error: BaseException) -> None:
     """The friendly error reply, always private (only whoever ran the command or clicked sees it)."""
     msg = error_message(error, interaction.client)
@@ -136,8 +176,8 @@ async def send_error(interaction: discord.Interaction, error: BaseException) -> 
     if msg is None:
         log.error("Unhandled error in /%s", name, exc_info=error)
         msg = "Something went wrong running that command. It's been logged; try again in a moment."
-    embed = fail_embed(msg)
     try:
+        embed = fail_embed(await _about_typed_tag(interaction, error) or msg)
         if interaction.response.is_done():
             await _drop_public_placeholder(interaction)
             await interaction.followup.send(embed=embed, ephemeral=True)

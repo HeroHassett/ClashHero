@@ -795,7 +795,7 @@ async def test_resolve_player_from_mentions_names_and_tags(db):
         await resolve_player(i, "twin")
     with pytest.raises(ResolveError, match="isn't a player tag"):
         await resolve_player(i, "Nobody Here")
-    with pytest.raises(ResolveError, match="valid tag"):
+    with pytest.raises(ResolveError, match="`#hello` isn't a player tag"):
         await resolve_player(i, "#hello")
     with pytest.raises(ResolveError, match="no linked accounts"):
         await resolve_player(i, "<@123456789012345678>")
