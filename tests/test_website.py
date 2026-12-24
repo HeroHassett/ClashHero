@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from PIL import Image
+
 from clashhero.commands_doc import GET_STARTED
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,6 +13,7 @@ LAYOUT = (DOCS / "_layouts" / "default.html").read_text()
 STYLE = (DOCS / "assets" / "css" / "style.css").read_text()
 HOME = (DOCS / "index.html").read_text()
 PAGES = sorted(p for p in DOCS.iterdir() if p.suffix in (".html", ".md"))
+NOT_FOUND = DOCS / "404.html"  # what GitHub Pages shows for a wrong address
 LEGAL = {DOCS / "privacy-policy.md", DOCS / "terms-of-service.md"}
 GUIDES = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", *(p for p in PAGES if p not in LEGAL)]
 
@@ -26,9 +29,24 @@ def page_at(address):
     return next((p for p in PAGES if p.stem == name), None)
 
 
+def pictures():
+    """(where it's named, the <img> tag, the files in it) for the website and the README."""
+    website = [(page, DOCS) for page in (*PAGES, DOCS / "_layouts" / "default.html")]
+    for page, folder in [(ROOT / "README.md", ROOT), *website]:
+        for tag in re.findall(r"<img [^>]+>", page.read_text()):
+            names = re.findall(r"[\w/-]+\.(?:webp|jpg|png)", tag)
+            yield page.name, tag, [folder / name.lstrip("/") for name in names]
+
+
+def luminance(color):
+    parts = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in parts)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
 def test_every_page_can_be_reached_from_every_other():
     linked = {page_at(address.partition("#")[0]) for address in links(LAYOUT)}
-    assert linked == set(PAGES)
+    assert linked == set(PAGES) - {NOT_FOUND}
 
 
 def test_links_between_the_pages_lead_somewhere():
@@ -43,9 +61,38 @@ def test_links_between_the_pages_lead_somewhere():
             assert (page.parent / path).is_file(), (page.name, path)
 
 
+def test_a_wrong_address_shows_a_page_with_ways_on():
+    page = NOT_FOUND.read_text()
+    assert "permalink: /404.html\n" in page and len(links(page)) >= 3
+
+
+def test_every_picture_is_there_and_described():
+    for where, tag, files in pictures():
+        assert files and all(f.is_file() for f in files), (where, tag)
+        [description] = re.findall(r'alt="([^"]*)"', tag)
+        # The logo stands next to the name: read out as well, it would only say the same twice.
+        assert description or files[0].stem == "logo-256", (where, tag)
+
+
+def test_pictures_have_the_size_the_page_says():
+    """A page keeps a picture's place free by its shape, and picks one of several files by their widths."""
+    for where, tag, files in pictures():
+        if size := re.search(r'width="(\d+)" height="(\d+)"', tag):
+            width, height = Image.open(files[0]).size
+            assert abs(width / height - int(size[1]) / int(size[2])) < 0.01, (where, tag)
+        for name, width in re.findall(r"'/([^']+)' \| relative_url \}\} (\d+)w", tag):
+            assert Image.open(DOCS / name).width == int(width), (where, name)
+
+
 def test_the_menu_is_there_on_a_phone_too():
     rules = re.findall(r"^\s*\.nav-links \{([^}]*)\}", STYLE, re.MULTILINE)
     assert rules and not any("display: none" in rule for rule in rules)
+
+
+def test_the_small_print_is_light_enough_to_read():
+    color = re.search(r"^\.disclaimer \{ color: (#\w{6});", STYLE, re.MULTILINE)[1]
+    ground = re.search(r"--bg-2: (#\w{6});", STYLE)[1]
+    assert (luminance(color) + 0.05) / (luminance(ground) + 0.05) >= 4.5
 
 
 def test_the_first_steps_are_the_same_as_in_help():
