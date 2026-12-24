@@ -943,7 +943,7 @@ async def _send_view(
 # shared message never changes under other people.
 BUTTON_EMOJIS = {
     "army": (("ui_donate_troops",), "🪖"),
-    "day": (("lt_legend_i",), "🏅"),
+    "day": (("lt_legend_league_i",), "🏅"),
     "opponent": (("ui_sword",), "⚔️"),
     "toggle": (("ui_stopwatch",), "⏱️"),
     "logs": (("ui_clan_games",), "📈"),

@@ -11,7 +11,7 @@ Everything that shows an emoji goes through :data:`EMOJIS` and falls back to pla
 emoji isn't uploaded, so missing icons never break a message.
 
 Naming (2-32 chars, lowercase letters, digits, underscores):
-- league tier ``Legend I`` -> ``lt_legend_i``; label ``Clan Wars`` -> ``lbl_clan_wars``
+- league tier ``Legend League I`` -> ``lt_legend_league_i``; label ``Clan Wars`` -> ``lbl_clan_wars``
 - clan leagues (game art): war league ``Titan League I`` -> ``cwl_titan_i``, ``Legend League`` ->
   ``cwl_legend``; capital league ``Gold League II`` -> ``capital_gold_ii``
 - units: slug of the in-game name (``barbarian_king``, ``rage_spell``, ``l_a_s_s_i``)
@@ -90,6 +90,12 @@ def file_key(path: Path) -> str:
     return town_hall_key(m.group(1)) if m else slug(stem)
 
 
+# The game renamed these leagues in Nov 2026: a bot that ran before has their icons under the old names, one
+# set up since only under the new ones, and players stored before still have the old league name.
+_NEW_NAMES = {f"lt_legend_{n}": f"lt_legend_league_{n}" for n in ("i", "ii", "iii")}
+_OLD_NAMES = {new: old for old, new in _NEW_NAMES.items()}
+
+
 class EmojiRegistry:
     """name -> rendered emoji (``<:name:id>``). Empty strings for anything not uploaded."""
 
@@ -111,7 +117,9 @@ class EmojiRegistry:
         return name in self._by_name
 
     def get(self, name: str, fallback: str = "") -> str:
-        return self._by_name.get(name, fallback)
+        """The emoji ``name``; for a renamed league the newest icon there is, asked for by either name."""
+        name = _NEW_NAMES.get(name, name)
+        return self._by_name.get(name) or self._by_name.get(_OLD_NAMES.get(name, name), fallback)
 
     def emoji_id(self, name: str) -> int | None:
         """The Discord ID of the uploaded emoji ``name``, or None."""

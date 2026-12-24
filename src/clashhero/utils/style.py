@@ -67,7 +67,7 @@ _GAME_ICONS = {
     "troops": "ui_donate_troops",
     "war": "ui_sword",
     "cwl": "ui_cwl_star",
-    "legend": "lt_legend_i",
+    "legend": "lt_legend_league_i",
     "defense": "ui_shield",
     "capital": "res_capital_gold",
     "games": "ui_clan_games",
