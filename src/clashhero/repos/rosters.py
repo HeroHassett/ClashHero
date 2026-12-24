@@ -3,8 +3,6 @@ signup deadlines, auto-ping windows)."""
 
 from __future__ import annotations
 
-import csv
-import io
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -12,6 +10,7 @@ from typing import Any
 
 from clashhero.db.database import Database, Row
 from clashhero.repos.roster_weights import ScoringSetting, encode
+from clashhero.utils.csv_file import to_csv
 from clashhero.utils.tags import is_valid_tag, normalize_tag
 
 CATEGORIES = ("cwl", "war", "esports", "trophy")
@@ -185,42 +184,22 @@ def sort_members(members: Sequence[Mapping[str, Any]], sort_by: str) -> list[Map
     return sorted(members, key=keys.get(sort_by, keys["th_heroes"]))
 
 
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
-
-
-def csv_cell(value: Any) -> Any:
-    """``value`` for a CSV cell: None as empty, and text a spreadsheet would run as a formula
-    (a player or group name starting with =, +, -, @, tab or CR) quoted with a leading '.
-    Numbers are left alone."""
-    if value is None:
-        return ""
-    if isinstance(value, str) and value.startswith(_FORMULA_START):
-        return "'" + value
-    return value
-
-
-def members_csv(members: Sequence[Mapping[str, Any]]) -> str:
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(
-        ["player_tag", "name", "town_hall", "heroes_total", "group", "discord_user_id", "signed_up_at"]
+def members_csv(members: Sequence[Mapping[str, Any]]) -> bytes:
+    return to_csv(
+        ["player_tag", "name", "town_hall", "heroes_total", "group", "discord_user_id", "signed_up_at"],
+        [
+            (
+                m["player_tag"],
+                m["name"],
+                m["town_hall"] or "",
+                m["heroes_total"] or "",
+                m["group_name"],
+                m["user_id"] or "",
+                m["signed_up_at"],
+            )
+            for m in members
+        ],
     )
-    for m in members:
-        w.writerow(
-            [
-                csv_cell(c)
-                for c in (
-                    m["player_tag"],
-                    m["name"] or "",
-                    m["town_hall"] or "",
-                    m["heroes_total"] or "",
-                    m["group_name"] or "",
-                    m["user_id"] or "",
-                    m["signed_up_at"],
-                )
-            ]
-        )
-    return buf.getvalue()
 
 
 def as_dt(value: str | datetime | None) -> datetime | None:

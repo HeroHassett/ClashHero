@@ -614,7 +614,7 @@ class Rosters(BaseCog):
     async def export(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         members = repo.sort_members(await repo.list_members(self.db, row["id"]), row["sort_by"])
-        data = repo.members_csv(members).encode()
+        data = repo.members_csv(members)
         file = discord.File(io.BytesIO(data), filename=f"roster-{row['id']}.csv")
         await interaction.response.send_message(
             embed=ok_embed(f"Exported **{md_name(row['name'])}**: **{len(members)}** member(s)."),

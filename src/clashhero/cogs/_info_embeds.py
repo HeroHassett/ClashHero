@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import math
 import re
 from collections import Counter
@@ -917,32 +915,6 @@ def history_blocks(
 
 
 # ------------------------------------------------------------------ CSV
-
-
-# Text starting with one of these is run as a formula by Excel and Google Sheets.
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
-
-
-def safe_cell(value: Any) -> Any:
-    """``value`` for a CSV cell: None as empty, and text a spreadsheet would run as a formula
-    (a player named ``=HYPERLINK(...)``) quoted with a leading '. Numbers are left alone, so
-    negative numbers stay numbers. (cogs/export.py has the same rule; it imports this module.)"""
-    if value is None:
-        return ""
-    if isinstance(value, str) and value.startswith(_FORMULA_START):
-        return "'" + value
-    return value
-
-
-def to_csv(headers: Sequence[str], rows: Iterable[Sequence[Any]]) -> bytes:
-    """A CSV file (UTF-8 with a BOM so Excel reads player names right) safe to open in a
-    spreadsheet."""
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow([safe_cell(h) for h in headers])
-    for r in rows:
-        w.writerow([safe_cell(v) for v in r])
-    return buf.getvalue().encode("utf-8-sig")
 
 
 def rows_from(records: Iterable[Any], columns: Sequence[str]) -> list[list[Any]]:

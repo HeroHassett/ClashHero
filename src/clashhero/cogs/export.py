@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import csv
 import io
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 import discord
 from discord import app_commands
@@ -19,15 +17,12 @@ from clashhero.db.database import Database
 from clashhero.repos import stats
 from clashhero.repos.war import cwl_seasons
 from clashhero.utils.checks import manager
+from clashhero.utils.csv_file import to_csv
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import Window, cwl_season_id, day_range, latest_clan_games, season_label
 from clashhero.utils.style import SEP
 
 Export = tuple[str, bytes]
-
-# A cell starting with one of these is run as a formula by Excel, LibreOffice and Google Sheets
-# (a player could name themselves "=HYPERLINK(...)").
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 RAID_WEEKEND = timedelta(days=3)
 SEASON_KINDS = ("season", "wars", "attacks", "missed", "capital")  # exports of a 28-day season
@@ -40,27 +35,6 @@ CWL_CHOICES = [
     app_commands.Choice(name="Latest CWL", value="current"),
     app_commands.Choice(name="The CWL before", value="previous"),
 ]
-
-
-def safe_cell(value: Any) -> Any:
-    """``value`` for a CSV cell: None as empty, and text that a spreadsheet would run as a
-    formula quoted with a leading ' (numbers are left alone, so negative numbers stay numbers)."""
-    if value is None:
-        return ""
-    if isinstance(value, str) and value.startswith(_FORMULA_START):
-        return "'" + value
-    return value
-
-
-def to_csv(headers: Sequence[str], rows: Iterable[Sequence[Any]]) -> bytes:
-    """A CSV file (UTF-8 with a BOM so Excel reads player names right) safe to open in a
-    spreadsheet."""
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(headers)
-    for r in rows:
-        w.writerow([safe_cell(v) for v in r])
-    return buf.getvalue().encode("utf-8-sig")
 
 
 def games_window(choice: str | None, now: datetime | None = None) -> Window:

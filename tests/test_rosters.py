@@ -143,7 +143,7 @@ def test_sort_and_csv_and_embed():
     assert [r["player_tag"] for r in repo.sort_members(rows, "th_heroes")] == ["#B", "#A"]
     assert [r["player_tag"] for r in repo.sort_members(rows, "heroes")] == ["#A", "#B"]
     assert [r["player_tag"] for r in repo.sort_members(rows, "signup_time")] == ["#B", "#A"]
-    csv = repo.members_csv(rows)
+    csv = repo.members_csv(rows).decode("utf-8-sig")
     assert csv.splitlines()[0].startswith("player_tag,name") and "#B,a,16" in csv
     roster = {
         "id": 3,
