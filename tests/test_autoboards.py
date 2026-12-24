@@ -240,6 +240,25 @@ async def test_render_war_boards(db):
     assert "100%" in results
 
 
+async def test_the_hit_rate_board_before_anybody_attacked(db):
+    """The season's first war can end without an attack: no rate of nothing, and no empty table."""
+    now = datetime.now(UTC)
+    season = game_season(now)
+    await _seed(db, season.id)
+    war_id = await db.execute(
+        "INSERT INTO wars (clan_tag, opponent_name, war_type, state, team_size, attacks_per_member, "
+        "preparation_start, result) VALUES ('#C1', 'Rivals', 'random', 'warEnded', 2, 2, ?, 'lose')",
+        ((season.start + timedelta(hours=1)).isoformat(),),
+    )
+    await db.executemany(
+        "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+        "VALUES (?, ?, ?, 16, ?, 0)",
+        [(war_id, "#P1", "Ann", 1), (war_id, "#P2", "Bob", 2)],
+    )
+    body = await cog.render_body(db, "war_stats", ["#C1"], {"#C1": "Alpha"}, now)
+    assert body.splitlines()[2:] == ["⚔️ Nobody has attacked yet · ▼ **4** missed"]
+
+
 async def test_boards_with_nothing_to_count_yet_say_what_and_since_when(db):
     """The first days of a season: one sentence, never bare column heads (or tables of zeros)."""
     now = datetime.now(UTC)
