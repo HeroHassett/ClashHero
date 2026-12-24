@@ -319,6 +319,18 @@ def chip_grid(
     return grid(chips, per_row)
 
 
+def locked_block(locked: Iterable[UnitLevel]) -> list[str]:
+    """The section for units the player hasn't unlocked: how many, and one line of their icons (as
+    many as fit on a phone, then the number of the rest). Their names until the icons are uploaded."""
+    units = [u for _, members in group_units(locked) for u in members]
+    icons = [unit_icon(u.name) for u in units]
+    cells, sep = (icons, " ") if all(icons) else ([escape_markdown(unit_label(u)) for u in units], SEP)
+    room = int((PHONE_POINTS + SPACE_POINTS) // (ICON_POINTS + SPACE_POINTS))
+    if len(cells) > room:  # the number takes the room of two icons
+        cells = [*cells[: room - 2], f"+{len(cells) - (room - 2)}"]
+    return [header("Not unlocked yet", "lock", f"· {plural(len(units), 'unit')}"), sep.join(cells)]
+
+
 def shorten_icons(blocks: Sequence[Sequence[str]], budget: int) -> Sequence[Sequence[str]]:
     """``blocks`` with the names in their icons cut, only as far as they need to be to fit in
     ``budget`` characters. Discord finds an icon by its number, not by this name (it needs 2
@@ -472,15 +484,21 @@ def units_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]:
     return blocks
 
 
-def upgrades_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]:
+def upgrades_blocks(
+    units: Sequence[UnitLevel], town_hall: int, locked: Sequence[UnitLevel] = ()
+) -> list[list[str]]:
     """/player upgrades: units below their max at the player's Town Hall, per section, with the
-    time and resources left for each place upgrades happen (lab, heroes, pets, ...)."""
+    time and resources left for each place upgrades happen (lab, heroes, pets, ...), and the units
+    they haven't unlocked (``locked``), which no number counts."""
     icon = th_header_icon(town_hall, "⬆️")
     if not units:
         return [[header("Upgrades", icon, f"at TH{town_hall}"), NO_UNITS]]
     pending, prog = upgrade_progress(units)
+    still_locked = [locked_block(locked)] if locked else []
     if not pending:
-        return [[header("Upgrades", icon, f"at TH{town_hall}"), f"Everything is maxed for TH{town_hall}. 🎉"]]
+        what = "Every unlocked unit" if locked else "Everything"
+        top = [header("Upgrades", icon, f"at TH{town_hall}"), f"{what} is maxed for TH{town_hall}. 🎉"]
+        return [top, *still_locked]
     levels_left = sum(u.remaining for u in pending)
     blocks = [
         [
@@ -514,6 +532,7 @@ def upgrades_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str
                 ),
             ]
         )
+    blocks += still_locked
     blocks.append(
         [
             f"{progress_bar(prog.done, prog.total)} **{percent(prog.done, prog.total, empty=100)}**"
@@ -558,8 +577,11 @@ def rush_report(units: Iterable[UnitLevel]) -> RushReport:
     return RushReport(lab, heroes, overall, rushed, skipped)
 
 
-def rushed_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]:
-    """/player rushed: units below the previous Town Hall's max, with rushed percentages."""
+def rushed_blocks(
+    units: Sequence[UnitLevel], town_hall: int, locked: Sequence[UnitLevel] = ()
+) -> list[list[str]]:
+    """/player rushed: units below the previous Town Hall's max, with rushed percentages, and the
+    units they could have unlocked there (``locked``), which no percentage counts."""
     if not units:
         return [[header("Rushed", th_header_icon(town_hall, "rushed"), f"at TH{town_hall}"), NO_UNITS]]
     r = rush_report(units)
@@ -580,7 +602,7 @@ def rushed_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]
     else:
         top = [header("Not rushed", "done", "🎉")]
         if prev >= 1:
-            top.append(f"Every unit is at least TH{prev} max.")
+            top.append(f"Every {'unlocked ' if locked else ''}unit is at least TH{prev} max.")
     top.append(EQUIPMENT_NOTE)
     if r.skipped:
         top.append(f"-# {plural(r.skipped, 'unit')} skipped (TH{prev} max not known yet).")
@@ -588,6 +610,8 @@ def rushed_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]
     for group, members in group_units(r.rushed):
         cells = [(unit_label(u), f"{u.level}/{u.max_for_prev_th}", "") for u in members]
         blocks.append([group_header(group, f"· {len(members)} rushed"), *chip_grid(cells)])
+    if locked:
+        blocks.append(locked_block(locked))
     return blocks
 
 
