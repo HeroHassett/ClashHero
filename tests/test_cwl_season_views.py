@@ -978,6 +978,19 @@ async def test_our_rounds_that_dont_load_are_the_bots_copy_or_named(db, monkeypa
     assert picture is None and lines[: lines.index("```", 3)] == before[: before.index("```", 3)]
 
 
+async def test_our_round_whose_end_the_bot_missed_claims_no_result(db, monkeypatch):
+    """Its copy has only the score of the bot's last look, and no count of the attacks."""
+    coc = PatchyCoc({"#W10": coc_lib.GatewayError(504, "gateway")})
+    await store_our_war(db, 2, "#W10", C, "warEnded", (1, 3))
+    await db.execute("UPDATE wars SET result = NULL")
+    lines, _ = await stats_page(db, monkeypatch, coc)
+    n = next(i for i, line in enumerate(lines) if "**Round 2**" in line)
+    assert lines[n : n + 2] == [
+        f"⚠️ **Round 2** · Ended vs **Clan {C}**, last score the bot saw:",
+        "★ **1**–3 · **30.00%**–100.00%",
+    ]
+
+
 async def test_a_round_without_an_opponent_isnt_in_our_rounds(db, monkeypatch):
     coc = FakeCoc()
     del coc.wars["#W10"]  # round 2: only B against D

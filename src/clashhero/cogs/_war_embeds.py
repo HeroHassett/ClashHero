@@ -1421,7 +1421,8 @@ def cwl_round_results(
     """Our war in each round (``rounds``: each round's wars, as cwl standings rows). Two lines a
     round: a green or red arrow for a round won or lost (or being won or lost on its battle day),
     the result and the opponent; then stars, attacks and destruction, ours first and bold. A
-    round still in preparation is one line, and so is one of ``not_loaded``."""
+    round still in preparation is one line, and so is one of ``not_loaded``. The bot's own copy of a
+    round whose end it missed (``end_unseen``) names no result and no attacks."""
     lines = []
     for n, wars in enumerate(rounds, 1):
         w = next((w for w in wars if clan_tag in (w.get("clan_tag"), w.get("opp_tag"))), None)
@@ -1437,14 +1438,19 @@ def cwl_round_results(
             continue
         stars = [w.get(f"{side}_stars") or 0 for side in (us, them)]
         dest = [w.get(f"{side}_destruction") or 0.0 for side in (us, them)]
+        score = f"{star_icon()} **{stars[0]}**–{stars[1]}"
+        percent = f"**{dest[0]:.2f}%**–{dest[1]:.2f}%"
+        if w.get("end_unseen"):
+            head = f"**Round {n}** · Ended {opponent}, last score the bot saw:"
+            lines += [_join(ICONS["warning"], head), f"{score} · {percent}"]
+            continue
         attacks = [w.get(f"{side}_attacks") or 0 for side in (us, them)]
         result = war_result(stars[0], stars[1], dest[0], dest[1])
         word = f"Battle day · {LIVE_WORDS[result]}" if state == "inWar" else RESULT_WORDS[result]
         lines.append(_join(result_arrow(result), f"**Round {n}** · {word} {opponent}"))
         lines.append(
-            f"{star_icon()} **{stars[0]}**–{stars[1]}"
-            f" · {ICONS['war']} **{attacks[0]}**–{attacks[1]} of {w.get('team_size') or 0} attacks"
-            f" · **{dest[0]:.2f}%**–{dest[1]:.2f}%"
+            f"{score} · {ICONS['war']} **{attacks[0]}**–{attacks[1]} of {w.get('team_size') or 0} attacks"
+            f" · {percent}"
         )
     return lines
 
