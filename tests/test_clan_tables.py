@@ -170,6 +170,7 @@ def test_shares_are_rounded_to_the_nearest_percent():
 
 async def test_one_member_is_one_member(db, clan):
     await db.execute("DELETE FROM players WHERE player_tag != '#2QQ'")
+    await db.execute("UPDATE guild_clans SET added_at = ?", ((NOW - timedelta(days=30)).isoformat(),))
     assert (await page(db, "compo")).footer.text == "1 member · average TH 9.00"
     interaction, sent = command_interaction(db)
     await Todo.inactive.callback(Todo(interaction.client), interaction, CLAN)
