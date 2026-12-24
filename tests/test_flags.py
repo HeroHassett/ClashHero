@@ -318,7 +318,7 @@ async def test_a_flag_never_messages_someone_outside_the_server(db, verified):
 
 
 HIDDEN_LINK = "[x](https://a.example) [Appeal here](https://b.example)"
-SHOWN = r"\[x]\(https://a.example) [Appeal here]\(https://b.example)"
+SHOWN = r"[x]\(https://a.example) [Appeal here]\(https://b.example)"
 
 
 async def test_a_reason_cant_hide_a_link_in_the_message(db):

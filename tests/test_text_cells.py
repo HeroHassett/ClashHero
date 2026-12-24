@@ -60,12 +60,14 @@ def test_cell_text():
     ("typed", "shown"),
     [
         ("5 ★ *clan* __join__", r"5 ★ \*clan\* \_\_join\_\_"),
-        ("[Free gems](https://a.example)", r"\[Free gems]\(https://a.example)"),
+        ("[Free gems](https://a.example)", r"[Free gems]\(https://a.example)"),
         # every link, not only the first one on the line
         (
             "[x](https://a.example) [Appeal](https://b.example)",
-            r"\[x]\(https://a.example) [Appeal]\(https://b.example)",
+            r"[x]\(https://a.example) [Appeal]\(https://b.example)",
         ),
+        ("[x](https://a.example) **b** (c)", r"[x]\(https://a.example) \*\*b\*\* (c)"),
+        ("[**x**](https://a.example)", r"[\*\*x\*\*]\(https://a.example)"),
         ("https://a.example/a_b", "https://a.example/a_b"),  # still opens, and shows where it leads
         (None, ""),
     ],
