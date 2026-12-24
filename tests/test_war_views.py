@@ -624,6 +624,14 @@ def test_calls_embed():
     assert empty.title == "War calls vs Them" and empty.description.startswith("No bases claimed yet")
 
 
+def test_a_note_cant_hide_a_link_in_the_calls():
+    """Any member can write one, and everybody sees the list."""
+    note = "[loot](https://a.example) [gems](https://evil.example)"
+    callers = [{"position": 1, "player_tag": None, "user_id": 5, "note": note}]
+    e = calls_embed(discord.Embed(), {"clan_tag": "#C", "war_type": "random"}, callers, {}, {}, {})
+    assert "gems" in e.description and "](" not in e.description
+
+
 def test_fit_helpers():
     lines = ["a" * 10, "b" * 10, "c" * 10]
     assert fit_more(lines, 32) == "\n".join(lines)

@@ -473,6 +473,27 @@ class War(BaseCog):
             )
         return w
 
+    async def _check_claim(self, interaction: discord.Interaction, w: dict, position: int) -> None:
+        """Refuse a base with three stars, or one somebody else claimed: only they, whoever claimed
+        it for them or a manager may change that. A claim ends with their attack, since nobody can
+        attack the same base twice in a war."""
+        enemies = await war_repo.war_members(self.db, w["id"], opponent=True)
+        base = {m["player_tag"] for m in enemies if m["map_position"] == position}
+        hits = [a for a in await war_repo.war_attacks(self.db, w["id"]) if a["defender_tag"] in base]
+        if any(a["stars"] == 3 for a in hits):
+            raise ResolveError(f"Base {position} already has three stars.")
+        callers = await war_repo.get_callers(self.db, interaction.guild_id, w["id"])
+        claim = next((c for c in callers if c["position"] == position), None)
+        if claim is None or interaction.user.id in (claim["user_id"], claim["assigned_by"]):
+            return
+        if any(a["attacker_tag"] == claim["player_tag"] for a in hits):
+            return
+        if not await has_permission(interaction, "bot"):
+            who = f"<@{claim['user_id']}>" if claim["user_id"] else "someone else"
+            raise ResolveError(
+                f"Base {position} is already claimed by {who}. They or a manager can clear it."
+            )
+
     @caller.command(name="assign", description="Claim an enemy base in the current war")
     @app_commands.describe(
         position="Enemy map position", player="Your attacking account (default: your main)"
@@ -483,12 +504,13 @@ class War(BaseCog):
         interaction: discord.Interaction,
         position: app_commands.Range[int, 1, 50],
         player: str | None = None,
-        note: str | None = None,
+        note: app_commands.Range[str, 1, 200] | None = None,
         clan: str | None = None,
     ) -> None:
         w = await self._caller_war(interaction, clan)
         if position > (w["team_size"] or 50):
             raise ResolveError(f"This war only has {w['team_size']} bases.")
+        await self._check_claim(interaction, w, position)
         if player:
             tag = await resolve_player(interaction, player)
         else:

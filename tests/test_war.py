@@ -14,6 +14,7 @@ from clashhero.cogs._war_embeds import (
 from clashhero.repos import war as wr
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import clan_link, player_link
+from clashhero.utils.resolve import ResolveError
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 
@@ -591,6 +592,85 @@ async def test_calls_show_the_clan_from_the_clan_row_for_old_wars(db, seeded):
     assert e.title == "War calls vs Opp"
     assert e.description == "**2.** TH16 Yan ★★☆ → **Alice** <@5>"  # Alice took 2★ on Yan
     assert e.footer.text == "1 of 2 bases claimed"
+
+
+# ------------------------------------------------------------------ /caller assign
+
+
+@pytest.fixture
+async def battle_day(db):
+    """Battle day of clan #C: two bases a side, no attacks yet. Alice is user 5, Bob user 6, and
+    user 7 claimed base 1 for Alice."""
+    await db.add_guild_clan(1, "#C")
+    w = await add_war(db, state="inWar")
+    await add_member(db, w, "#A", "Alice", 16, 1)
+    await add_member(db, w, "#B", "Bob", 15, 2)
+    await add_member(db, w, "#X", "Xeno", 17, 1, opp=True)
+    await add_member(db, w, "#Y", "Yan", 16, 2, opp=True)
+    await db.link_player("#A", 5)
+    await db.link_player("#B", 6)
+    await wr.set_caller(db, 1, w, 1, player_tag="#A", user_id=5, note="first hit", assigned_by=7)
+    return w
+
+
+async def claim(db, user_id, position=1):
+    from clashhero.cogs.war import War
+
+    cog, interaction, _ = interaction_for(db)
+    interaction.user = NS(id=user_id)
+    await War.caller_assign.callback(cog, interaction, position)
+
+
+async def claims(db, war_id):
+    return [(c["position"], c["user_id"]) for c in await wr.get_callers(db, 1, war_id)]
+
+
+async def test_a_claimed_base_cant_be_claimed_by_someone_else(db, battle_day):
+    with pytest.raises(ResolveError, match="Base 1 is already claimed by <@5>. They or a manager can clear"):
+        await claim(db, 6)
+    [kept] = await wr.get_callers(db, 1, battle_day)
+    assert (kept["user_id"], kept["note"]) == (5, "first hit")
+    await claim(db, 6, position=2)  # a free one can
+    assert await claims(db, battle_day) == [(1, 5), (2, 6)]
+
+
+@pytest.mark.parametrize("user_id", [5, 7])
+async def test_whoever_holds_or_made_a_claim_can_change_it(db, battle_day, user_id):
+    await claim(db, user_id)
+    [changed] = await wr.get_callers(db, 1, battle_day)
+    assert (changed["user_id"], changed["note"]) == (user_id, None)
+
+
+async def test_a_manager_can_change_any_claim(db, battle_day, monkeypatch):
+    from clashhero.cogs import war
+
+    async def manager(interaction, scope="bot"):
+        return scope == "bot"
+
+    monkeypatch.setattr(war, "has_permission", manager)
+    await claim(db, 6)
+    assert await claims(db, battle_day) == [(1, 6)]
+
+
+async def test_a_claim_ends_with_its_attack(db, battle_day):
+    """Nobody can attack the same base twice in a war: once Alice has, it's free for a cleanup."""
+    await add_attack(db, battle_day, 1, "#A", "#X", 2, 80.0, 16, 17)
+    await claim(db, 6)
+    assert await claims(db, battle_day) == [(1, 6)]
+
+
+async def test_a_base_with_three_stars_cant_be_claimed(db, battle_day):
+    await add_attack(db, battle_day, 1, "#A", "#Y", 3, 100.0, 16, 16)
+    with pytest.raises(ResolveError, match="Base 2 already has three stars."):
+        await claim(db, 6, position=2)
+    assert await claims(db, battle_day) == [(1, 5)]
+
+
+def test_a_note_leaves_room_for_the_other_claims():
+    from clashhero.cogs.war import War
+
+    [note] = [p for p in War.caller_assign.parameters if p.name == "note"]
+    assert (note.required, note.max_value) == (False, 200)
 
 
 async def test_history_for_last_season_leaves_out_this_season(db):

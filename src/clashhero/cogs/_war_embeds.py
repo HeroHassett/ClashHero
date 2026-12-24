@@ -35,7 +35,16 @@ from clashhero.repos.war import (
 )
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.cwl_leagues import bonuses, league_rules, place_medals, zone
-from clashhero.utils.fmt import MISSING, cell_text, clan_link, display_width, pad, player_link, ts
+from clashhero.utils.fmt import (
+    MISSING,
+    cell_text,
+    clan_link,
+    display_width,
+    pad,
+    plain_text,
+    player_link,
+    ts,
+)
 from clashhero.utils.resolve import resolve_player
 from clashhero.utils.seasons import game_season, previous_game_season
 from clashhero.utils.style import ICONS, SEP, chip, chip_width
@@ -920,7 +929,7 @@ def calls_embed(
         got = best.get(enemy["player_tag"], 0) if enemy else 0
         who = f"**{escape(names[c['player_tag']])}**" if names.get(c["player_tag"] or "") else ""
         who = _join(who, f"<@{c['user_id']}>" if c["user_id"] else "")
-        note = f" · _{escape(c['note'])}_" if c["note"] else ""
+        note = f" · _{plain_text(c['note'])}_" if c["note"] else ""
         lines.append(_join(f"**{c['position']}.**", base, war_stars(got) if got else "", "→", who) + note)
     e.description = (
         fit_more(lines, DESCRIPTION_LIMIT - 96) if lines else "No bases claimed yet. Use `/caller assign`."
