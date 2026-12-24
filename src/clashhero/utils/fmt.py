@@ -148,6 +148,12 @@ def clip(text: str, width: int, *, ellipsis: str = "…") -> str:
     return out + ellipsis if room >= 0 else ""
 
 
+def and_list(parts: Sequence[str]) -> str:
+    """``a``, ``a and b`` or ``a, b and c``."""
+    *most, last = parts
+    return f"{', '.join(most)} and {last}" if most else last
+
+
 def plain_text(text: str | None) -> str:
     """Text somebody typed, shown just as they typed it: no formatting, and no link that hides
     where it leads. (``escape_markdown`` alone breaks up only the first link on a line, and leaves
