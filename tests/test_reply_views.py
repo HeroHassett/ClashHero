@@ -3,13 +3,18 @@ buttons beside them keep working everywhere), buttons on a shared message answer
 anyone but the person who ran the command, long lists are paged instead of cut, and alerts can't be
 edited into a state /track add refuses."""
 
+import ast
 import asyncio
+import importlib
+import inspect
+import pkgutil
 from datetime import timedelta
 from types import SimpleNamespace as NS
 
 import discord
 import pytest
 
+from clashhero import cogs
 from clashhero.cogs import _base
 from clashhero.cogs import army as army_cog
 from clashhero.cogs import legends as cog
@@ -392,6 +397,45 @@ async def test_a_view_that_cant_keep_its_persistent_button_says_so(caplog):
     assert not caplog.records
 
 
+# ------------------------------------------------------------------ names a view can't use
+
+
+def attributes_set(cls: type) -> set[str]:
+    """Every attribute a class sets itself, in its body or on ``self`` in its methods."""
+    body = ast.parse(inspect.getsource(cls)).body[0]
+    names = {
+        target.id
+        for node in body.body
+        for target in getattr(node, "targets", [getattr(node, "target", None)])
+        if isinstance(target, ast.Name)
+    }
+    return names | {
+        node.attr
+        for node in ast.walk(body)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.ctx, ast.Store)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    }
+
+
+def every_view(cls: type) -> set[type]:
+    return {cls}.union(*(every_view(sub) for sub in cls.__subclasses__()))
+
+
+def test_no_view_uses_a_name_its_base_class_needs():
+    """The base classes keep the message a view is on in ``message`` and so on: a view storing its own
+    text there would post the inside of the bot instead of it."""
+    for module in pkgutil.iter_modules(cogs.__path__):
+        importlib.import_module(f"{cogs.__name__}.{module.name}")
+    bases = {_base.ExpiringView, EphemeralView}
+    reserved = set().union(*map(attributes_set, bases))
+    assert {"message", "message_expires", "channel_message", "_client", "_origin"} <= reserved
+    views = [v for v in every_view(_base.ExpiringView) - bases if v.__module__.startswith(cogs.__name__)]
+    assert len(views) > 15
+    assert {v.__name__: used for v in views if (used := attributes_set(v) & reserved)} == {}
+
+
 # ------------------------------------------------------------------ shared messages
 
 
@@ -532,6 +576,43 @@ def test_alert_channels_must_be_open_to_the_caller():
     _base.check_user_can_post(closed, NS(id=1, guild=None))  # not in a server: nothing to check
     open_ = NS(mention="#general", permissions_for=lambda who: NS(view_channel=True, send_messages=True))
     _base.check_user_can_post(open_, NS(id=1, guild=NS()))
+
+
+def used_in(channel, *, person, bot):
+    """A command used in ``channel``, with what the person and the bot may do there."""
+    return NS(channel=channel, permissions=perms(*person), app_permissions=perms(*bot))
+
+
+def perms(*names):
+    return discord.Permissions(**dict.fromkeys(names, True))
+
+
+WRITER = ("view_channel", "send_messages", "embed_links")
+
+
+def test_plain_text_posts_need_no_embed_links():
+    here = used_in(NS(), person=WRITER, bot=("view_channel", "send_messages"))
+    _base.check_can_post(here, None, embeds=False)
+    with pytest.raises(ResolveError, match="I need View Channel, Send Messages and Embed Links here."):
+        _base.check_can_post(here, None)
+
+
+def test_a_thread_has_its_own_permission_to_write():
+    """Send Messages does nothing in a thread: Send Messages in Threads is what counts there."""
+    thread = discord.Thread.__new__(discord.Thread)
+    writer = ("view_channel", "send_messages_in_threads", "embed_links")
+    _base.check_can_post(used_in(thread, person=writer, bot=writer), None)
+    with pytest.raises(ResolveError, match="You can't send messages here"):
+        _base.check_can_post(used_in(thread, person=WRITER, bot=writer), None)
+    with pytest.raises(ResolveError, match="I need View Channel, Send Messages in Threads and Embed Links"):
+        _base.check_can_post(used_in(thread, person=writer, bot=WRITER), None)
+
+
+def test_a_channel_nobody_picked_is_only_checked_for_the_bot():
+    here = used_in(NS(), person=("view_channel",), bot=WRITER)
+    _base.check_can_post(here, None, check_user=False)
+    with pytest.raises(ResolveError, match="You can't send messages here"):
+        _base.check_can_post(here, None)
 
 
 # ------------------------------------------------------------------ lists paged, never cut

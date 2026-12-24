@@ -13,7 +13,7 @@ import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, send_embeds
+from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
 from clashhero.cogs._base_views import CC_TROOPS_MAX, LibraryPanel
 from clashhero.cogs._log_embeds import player_ref, star_icon
 from clashhero.cogs._war_embeds import cwl_season_label
@@ -30,27 +30,6 @@ from clashhero.utils.style import ICONS, SEP, chip, chip_width, list_embeds, ok_
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # what any server may upload
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 LINK_ERROR = "The link should be the in-game share link (https://link.clashofclans.com/...)."
-
-
-def check_can_post(
-    interaction: discord.Interaction, channel: discord.abc.GuildChannel | None, *, files: bool = False
-) -> None:
-    """Raise unless both the caller and the bot can see ``channel`` (default: where the command
-    was run) and post there, so a command can't be used to post where its caller can't."""
-    if channel is None:
-        mine, bots = interaction.permissions, interaction.app_permissions
-        where = "here"
-    else:
-        user, me = interaction.user, interaction.guild.me if interaction.guild else None
-        mine = channel.permissions_for(user) if isinstance(user, discord.Member) else None
-        bots = channel.permissions_for(me) if me is not None else None
-        where = f"in {channel.mention}"
-    if mine is not None and not (mine.view_channel and mine.send_messages):
-        raise ResolveError(f"You can't send messages {where}, so I won't post there for you.")
-    if bots is not None and not (bots.view_channel and bots.send_messages and bots.embed_links):
-        raise ResolveError(f"I need View Channel, Send Messages and Embed Links {where}.")
-    if files and bots is not None and not bots.attach_files:
-        raise ResolveError(f"I need Attach Files {where} to post the base's screenshot.")
 
 
 async def read_image(image: discord.Attachment) -> tuple[str, bytes]:

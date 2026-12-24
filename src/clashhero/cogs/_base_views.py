@@ -19,7 +19,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS, th_emoji
-from clashhero.cogs._base import send_error
+from clashhero.cogs._base import check_can_post, send_error
 from clashhero.cogs._log_embeds import star_icon
 from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs._war_embeds import bold_count, cwl_season_label, plural
@@ -1054,8 +1054,6 @@ class SettingsView(EphemeralView):
 
     async def pick_channel(self, interaction: discord.Interaction) -> None:
         """A channel the bot can post base messages in (with their screenshots)."""
-        from clashhero.cogs.bases import check_can_post
-
         await require(interaction)
         channel = interaction.client.get_channel(self.channel_select.values[0].id)
         try:
@@ -1494,7 +1492,7 @@ class PostPicker(EphemeralView):
         return discord.Embed(description=f"📨 Where should I post **{_md(self.name)}**?", color=self.color)
 
     async def pick(self, interaction: discord.Interaction) -> None:
-        from clashhero.cogs.bases import check_can_post, load_image, post_base
+        from clashhero.cogs.bases import load_image, post_base
 
         await require(interaction)
         db = interaction.client.db

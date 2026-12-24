@@ -882,6 +882,9 @@ async def _log_change(bot, guild: discord.Guild, roster, actor, verb: str, names
 
 # ------------------------------------------------------------------ pings
 
+# Only the roster's players: never a role or @everyone typed into the message.
+ROSTER_PING_MENTIONS = discord.AllowedMentions(everyone=False, roles=False, users=True)
+
 
 def ping_chunks(header: str, users: Iterable[int], limit: int = 1900) -> list[str]:
     """Header followed by user mentions, split into messages under ``limit`` characters (a header
@@ -965,7 +968,7 @@ async def send_autoping(bot, roster, kind: str, when: str) -> int:
     if not users:
         return 0
     for chunk in ping_chunks(autoping_header(roster, kind, when), users):
-        await send_to_channel(bot, channel_id, content=chunk)
+        await send_to_channel(bot, channel_id, content=chunk, allowed_mentions=ROSTER_PING_MENTIONS)
     return len(users)
 
 

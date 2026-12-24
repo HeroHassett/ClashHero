@@ -92,13 +92,17 @@ async def send_to_channel(
     embeds: list[discord.Embed] | None = None,
     view: discord.ui.View | None = None,
     file: discord.File | None = None,
+    allowed_mentions: discord.AllowedMentions | None = None,
 ) -> discord.Message | None:
+    """Post in a channel. ``content`` may ping people and roles (never @everyone), unless
+    ``allowed_mentions`` says otherwise."""
     ch = await _channel(bot, channel_id)
     if ch is None:
         return None
     kwargs = {
         "content": content,
-        "allowed_mentions": discord.AllowedMentions(everyone=False, roles=True, users=True),
+        "allowed_mentions": allowed_mentions
+        or discord.AllowedMentions(everyone=False, roles=True, users=True),
     }
     if embeds:
         kwargs["embeds"] = embeds

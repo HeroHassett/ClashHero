@@ -14,6 +14,7 @@ from clashhero.cogs import _roster_views as views
 from clashhero.cogs import rosters as cog_mod
 from clashhero.repos import rosters as repo
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils.checks import MissingManagerRole
 from clashhero.utils.fmt import ts
 from clashhero.utils.resolve import ResolveError
 
@@ -37,11 +38,15 @@ class FakeMember:
         self.roles.remove(role)
 
 
+BOT = 999
+
+
 class FakeGuild:
     def __init__(self, gid=1, roles=()):
         self.id = gid
         self.roles = {rid: NS(id=rid) for rid in roles}
         self.members = {}
+        self.me = FakeMember(BOT)
 
     def get_role(self, rid):
         return self.roles.get(rid)
@@ -73,11 +78,17 @@ class FakeMessage:
 
 
 class FakeChannel:
-    def __init__(self, cid):
+    def __init__(self, cid, closed_to=()):
         self.id = cid
         self.mention = f"<#{cid}>"
         self.messages = {}
         self.sent = []
+        self.closed_to = set(closed_to)  # who can see it but not write there
+
+    def permissions_for(self, member):
+        perms = discord.Permissions.all()
+        perms.send_messages = member.id not in self.closed_to
+        return perms
 
     async def send(self, content=None, **kw):
         msg = FakeMessage(self, 5000 + len(self.messages))
@@ -146,9 +157,20 @@ class FakeInteraction:
         self.message = message
         self.command = None
         self.original_edits = []
+        self.permissions = self.app_permissions = discord.Permissions.all()  # in this channel
 
     async def edit_original_response(self, **kw):
         self.original_edits.append(kw)
+
+
+@pytest.fixture
+def still_manager(monkeypatch):
+    """Whoever presses the button is (still) a roster manager."""
+
+    async def allowed(interaction, scope="bot"):
+        return None
+
+    monkeypatch.setattr(cog_mod, "require", allowed)
 
 
 def text_of(embed: discord.Embed) -> str:
@@ -898,7 +920,62 @@ async def test_unregistered_ping_follows_signup_rules(db):
     assert cog_mod.Rosters.ping._params["message"].max_value == 1500  # R10
 
 
-async def test_confirm_ping_sends_chunks_and_answers_errors(db):
+async def ask_to_ping(db, channel, **options):
+    """/roster ping for a roster only user 7 signed up on, up to its question."""
+    await add_player(db, "#A", link=7)
+    rid = await make(db, "CWL January")
+    bot = FakeBot(db, [channel])
+    await views.signup(bot, FakeGuild(), await repo.get_roster(db, rid), ["#A"], actor=actor())
+    cog = cog_mod.Rosters(bot)
+    it = FakeInteraction(bot, channel=channel)
+    await cog.ping.callback(cog, it, str(rid), **options)
+    return it.response.last("send")
+
+
+@pytest.mark.parametrize(
+    ("typed", "header"),
+    [
+        ("Please sign up before Friday!", "**CWL January**: Please sign up before Friday!"),
+        (None, "**CWL January**"),
+    ],
+)
+async def test_roster_ping_posts_what_was_typed(db, still_manager, typed, header):
+    """From the command through the click, as a leader does it."""
+    channel = FakeChannel(5)
+    question = await ask_to_ping(db, channel, message=typed)
+    await question["view"].confirm.callback(FakeInteraction(FakeBot(db), channel=channel))
+    assert [content for content, _ in channel.sent] == [f"{header}\n<@7>"]
+
+
+@pytest.mark.parametrize(("typed", "shown"), [("Sign up!", "\n\nYour message:\nSign up!"), (None, "")])
+async def test_the_ping_question_shows_the_typed_message(db, typed, shown):
+    question = await ask_to_ping(db, FakeChannel(5), message=typed)
+    asked = "Ping **1** user(s) (**everyone**) for **CWL January**?"
+    assert question["embed"].description == asked + shown
+
+
+async def test_the_ping_button_asks_for_the_role_again(db):
+    """Someone who lost the role in the meantime pings nobody, and the question stays usable."""
+    channel = FakeChannel(5)
+    view = (await ask_to_ping(db, channel))["view"]
+    with pytest.raises(MissingManagerRole):
+        await view.confirm.callback(FakeInteraction(FakeBot(db), channel=channel))
+    assert channel.sent == [] and not view.is_finished()
+
+
+async def test_roster_ping_checks_the_channel_before_it_asks(db):
+    it = FakeInteraction(FakeBot(db), channel=FakeChannel(5))
+    it.app_permissions = discord.Permissions(view_channel=True)
+    await add_player(db, "#A", link=7)
+    rid = await make(db)
+    await views.signup(it.client, it.guild, await repo.get_roster(db, rid), ["#A"], actor=actor())
+    cog = cog_mod.Rosters(it.client)
+    with pytest.raises(ResolveError, match=r"^I need View Channel and Send Messages here\.$"):
+        await cog.ping.callback(cog, it, str(rid))
+    assert it.response.calls == []
+
+
+async def test_confirm_ping_sends_chunks_and_answers_errors(db, still_manager):
     channel = FakeChannel(5)
     bot = FakeBot(db)
     view = cog_mod._ConfirmPing("CWL*", set(range(10**17, 10**17 + 150)), "x" * 1500)
@@ -918,7 +995,7 @@ async def test_confirm_ping_sends_chunks_and_answers_errors(db):
     assert it.response.last("edit")["embed"].description == "❌ Cancelled."
 
 
-async def test_roster_ping_pings_only_the_signed_up_players(db):
+async def test_roster_ping_pings_only_the_signed_up_players(db, still_manager):
     """A role or @everyone typed into the ping's message is shown but never pings: only the
     roster's players are mentioned (the bot can ping roles nobody else can)."""
     channel = FakeChannel(5)
@@ -928,6 +1005,19 @@ async def test_roster_ping_pings_only_the_signed_up_players(db):
     mentions = kw["allowed_mentions"]
     assert (mentions.everyone, mentions.roles, mentions.users) == (False, False, True)
     assert "<@11>" in content
+
+
+async def test_the_automatic_ping_pings_only_players_too(db):
+    await add_player(db, "#A", link=7)
+    rid = await make(db, end_time=FUTURE)
+    await repo.set_autoping(db, rid, channel_id=80, end_hours=2, message="@everyone <@&42> sign up")
+    channel = FakeChannel(80)
+    roster = await repo.get_roster(db, rid)
+    assert await views.send_autoping(FakeBot(db, [channel]), roster, "end", FUTURE) == 1
+    [(content, kw)] = channel.sent
+    mentions = kw["allowed_mentions"]
+    assert (mentions.everyone, mentions.roles, mentions.users) == (False, False, True)
+    assert "@everyone <@&42> sign up" in content and "<@7>" in content
 
 
 # ------------------------------------------------------------------ clear and delete (R17, R18)

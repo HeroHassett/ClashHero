@@ -12,9 +12,8 @@ from discord.ext import commands, tasks
 
 from clashhero import events as ev
 from clashhero.cogs import _live_embeds as L
-from clashhero.cogs._base import BaseCog, send_embeds
+from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
 from clashhero.cogs._war_embeds import with_notice
-from clashhero.cogs.bases import check_can_post
 from clashhero.constants import LIVE_KINDS
 from clashhero.repos.capital import games_counted_since
 from clashhero.services.outbox import update_live_message
