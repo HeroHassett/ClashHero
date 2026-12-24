@@ -878,6 +878,15 @@ async def test_stats_attacks_counts_and_lists_players_who_never_attacked(db, see
     assert "never attacked" not in totals  # the table shows him
 
 
+async def test_players_with_equal_numbers_keep_their_order(db):
+    """Not the order of a Python set, which is another one after every restart."""
+    war = await add_war(db)
+    tags = [f"#{c}" for c in "GQCYPJRLV"]
+    for pos, tag in enumerate(tags, 1):
+        await add_member(db, war, tag, f"P{pos}", 16, pos)  # none of them attacked
+    assert [t for t, _ in await wr.attack_leaderboard(db, ["#C"])] == sorted(tags)
+
+
 async def test_a_typed_minimum_hides_players_from_the_table_not_from_the_totals(db, seeded):
     e = await _run_command(db, "stats_attacks", period=NS(value="all"), min_attacks=2)
     totals, _, table = e.description.partition("```")
