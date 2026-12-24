@@ -16,7 +16,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 from clashhero.cogs import _roster_views as views
-from clashhero.cogs._base import BaseCog, check_user_can_post, error_message, send_embeds
+from clashhero.cogs._base import BaseCog, check_can_post, check_user_can_post, error_message, send_embeds
 from clashhero.cogs._roster_views import md_name
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights
@@ -743,12 +743,15 @@ class Rosters(BaseCog):
         if not users:
             await interaction.response.send_message(embed=fail_embed("Nobody to ping."), ephemeral=True)
             return
+        check_can_post(interaction, None, embeds=False, check_user=False)
         label = f"group **{md_name(group)}**" if gid else f"**{option}**"
+        question = f"Ping **{len(users)}** user(s) ({label}) for **{md_name(row['name'])}**?"
+        if message:
+            question += f"\n\nYour message:\n{message}"
         view = _ConfirmPing(row["name"], users, message)
         await interaction.response.send_message(
             embed=discord.Embed(
-                description=f"Ping **{len(users)}** user(s) ({label}) for **{md_name(row['name'])}**?",
-                color=await guild_color(self.bot, interaction.guild_id),
+                description=question, color=await guild_color(self.bot, interaction.guild_id)
             ),
             view=view,
             ephemeral=True,
@@ -1193,21 +1196,19 @@ class _Confirm(views.EphemeralView):
         await interaction.response.edit_message(content=None, embed=fail_embed("Cancelled."), view=None)
 
 
-ROSTER_PING_MENTIONS = discord.AllowedMentions(everyone=False, roles=False, users=True)
-
-
 class _ConfirmPing(views.EphemeralView):
-    def __init__(self, roster_name: str, users: set[int], message: str | None) -> None:
+    def __init__(self, roster_name: str, users: set[int], typed: str | None) -> None:
         super().__init__(timeout=120)
         self.roster_name = roster_name
         self.users = sorted(users)
-        self.message = message
+        self.typed = typed  # not "message": that's the Discord message the view is on
 
     @discord.ui.button(label="Send ping", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await require(interaction, "roster")
         self.stop()
         name = md_name(self.roster_name)
-        header = f"**{name}**" + (f": {self.message}" if self.message else "")
+        header = f"**{name}**" + (f": {self.typed}" if self.typed else "")
         chunks = views.ping_chunks(header, self.users)
         await interaction.response.edit_message(
             content=None,
@@ -1215,8 +1216,7 @@ class _ConfirmPing(views.EphemeralView):
             view=None,
         )
         for chunk in chunks:
-            # Only the roster's players: never a role or @everyone typed into the message.
-            await interaction.channel.send(chunk, allowed_mentions=ROSTER_PING_MENTIONS)
+            await interaction.channel.send(chunk, allowed_mentions=views.ROSTER_PING_MENTIONS)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

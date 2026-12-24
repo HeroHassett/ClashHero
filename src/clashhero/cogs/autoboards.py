@@ -15,7 +15,7 @@ from discord import app_commands
 from discord.ext import tasks
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, send_embeds
+from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
 from clashhero.cogs._live_embeds import games_cap, games_dates_lines
 from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
 from clashhero.cogs._war_embeds import (
@@ -26,7 +26,6 @@ from clashhero.cogs._war_embeds import (
     name_room,
     rank_table,
 )
-from clashhero.cogs.bases import check_can_post
 from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
 from clashhero.repos import capital, legends, stats, war

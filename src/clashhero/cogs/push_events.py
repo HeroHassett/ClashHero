@@ -17,9 +17,8 @@ from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs import _push_views as views
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, check_can_post
 from clashhero.cogs._roster_views import clip_lines, md_name, names_text
-from clashhero.cogs.bases import check_can_post
 from clashhero.cogs.rosters import _ask
 from clashhero.repos import push_events as repo
 from clashhero.repos.push_rules import COUNT, SKIP, Entrant, PushEvent

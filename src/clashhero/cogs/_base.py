@@ -17,7 +17,7 @@ from discord.ext import commands
 
 from clashhero.services.collector import ClashNotSignedIn, unreachable
 from clashhero.utils.fmt import MISSING, chunk_lines, maintenance_notice
-from clashhero.utils.resolve import parse_tag
+from clashhero.utils.resolve import ResolveError, parse_tag
 from clashhero.utils.style import SEP, embed_pages, fail_embed
 
 if TYPE_CHECKING:
@@ -204,6 +204,41 @@ def check_user_can_post(channel: Any, user: Any) -> None:
         raise app_commands.AppCommandError(
             f"You can't post in {channel.mention} yourself, so I won't post there for you."
         )
+
+
+def check_can_post(
+    interaction: discord.Interaction,
+    channel: discord.abc.GuildChannel | discord.Thread | None,
+    *,
+    embeds: bool = True,
+    files: bool = False,
+    check_user: bool = True,
+) -> None:
+    """Raise unless both the caller and the bot can see ``channel`` (default: where the command
+    was run) and post there, so a command can't be used to post where its caller can't, and never
+    confirms posts that couldn't arrive. ``embeds=False``: the posts are plain text.
+    ``check_user=False``: the caller didn't pick the channel, so only the bot's rights count."""
+    if channel is None:
+        mine, bots = interaction.permissions, interaction.app_permissions
+        where = "here"
+    else:
+        user, me = interaction.user, interaction.guild.me if interaction.guild else None
+        mine = channel.permissions_for(user) if isinstance(user, discord.Member) else None
+        bots = channel.permissions_for(me) if me is not None else None
+        where = f"in {channel.mention}"
+    if isinstance(channel or interaction.channel, discord.Thread):  # Send Messages does nothing there
+        write, write_name = "send_messages_in_threads", "Send Messages in Threads"
+    else:
+        write, write_name = "send_messages", "Send Messages"
+    if check_user and mine is not None and not (mine.view_channel and getattr(mine, write)):
+        raise ResolveError(f"You can't send messages {where}, so I won't post there for you.")
+    if bots is None:
+        return
+    if not (bots.view_channel and getattr(bots, write) and (bots.embed_links or not embeds)):
+        needs = f"View Channel, {write_name} and Embed Links" if embeds else f"View Channel and {write_name}"
+        raise ResolveError(f"I need {needs} {where}.")
+    if files and not bots.attach_files:
+        raise ResolveError(f"I need Attach Files {where} to post the base's screenshot.")
 
 
 TOKEN_MARGIN = timedelta(minutes=1)  # grey out a view this long before the token editing it runs out
