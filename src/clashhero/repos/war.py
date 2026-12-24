@@ -795,7 +795,7 @@ async def attack_leaderboard(
         missed[r["player_tag"]] += r["missed"]
         halls[r["player_tag"]] = r["town_hall"]
     out = []
-    for tag in set(by_player) | {t for t, n in missed.items() if n}:
+    for tag in sorted({*by_player, *(t for t, n in missed.items() if n)}):
         s = summarize_attacks(by_player.get(tag, []), missed.get(tag, 0))
         s.town_hall = s.town_hall or halls.get(tag)  # never attacked: from their latest lineup
         out.append((tag, s))
