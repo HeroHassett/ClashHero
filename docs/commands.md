@@ -287,7 +287,7 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | Command | What it does |
 | --- | --- |
 | `/export attacks [clans] [season]` | Every war attack made by your clans in the season |
-| `/export capital [clans] [season]` | Capital raid participation (season) |
+| `/export capital [clans] [season]` | Capital raid participation |
 | `/export clangames [clans] [games]` | Clan Games points |
 | `/export cwl [clans] [season]` | CWL attacks in the season |
 | `/export members [clans]` | Current members of your clans |
