@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from clashhero.commands_doc import GET_STARTED
+from clashhero.commands_doc import GET_STARTED, build
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
@@ -134,3 +134,13 @@ def test_signup_is_written_as_in_the_command():
     """/roster signup, so no "sign-up" on the pages or in the bot."""
     for file in (*GUIDES, *(ROOT / "src").rglob("*.py")):
         assert "sign-up" not in file.read_text().lower(), file.name
+
+
+async def test_the_search_box_finds_what_it_needs_on_the_commands_page():
+    """Its script goes by these pieces of the page; without them there's no box, or it hides too little."""
+    script = (DOCS / "_includes" / "command-search.html").read_text()
+    page = await build()
+    assert "'.topics'" in script and re.search(r'^\*\*.+\*\*\n\n<div class="topics">$', page, re.MULTILINE)
+    assert all("\n| --- | --- |\n" in topic for topic in page.split("\n## ")[1:])
+    assert re.search(r"path: commands\.md \}\n.*search: true", CONFIG)
+    assert "{% if page.search %}{% include command-search.html %}{% endif %}" in LAYOUT
