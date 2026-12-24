@@ -387,6 +387,66 @@ async def test_verify_says_whom_it_took_the_account_from(db):
     assert await verify(db) == f"✅ {al()} is verified and linked to you (moved from <@99>)."
 
 
+@pytest.fixture
+def posts(monkeypatch):
+    """What the "Account linked" log posts, without the line about the player."""
+    lines = []
+
+    async def send_server_log(bot, guild_id, log_type, embed):
+        assert log_type == "welcome"
+        lines.append(embed.description.splitlines()[:-1])
+
+    monkeypatch.setattr(accounts_mod, "send_server_log", send_server_log)
+    return lines
+
+
+async def test_the_log_says_who_linked_an_account(db, posts):
+    await link(db)
+    assert posts == [["🔗 Linked to <@1>"]]
+
+
+async def test_the_log_says_whom_a_manager_moved_an_account_from(db, posts, monkeypatch):
+    as_links_manager(monkeypatch)
+    await db.link_player("#2PP", 99)
+    await link(db, target=person(20))
+    assert posts == [["🔗 Linked to <@20>", "Moved from <@99>"]]
+
+
+async def test_the_log_says_that_an_account_was_verified(db, posts):
+    await verify(db)
+    assert posts == [["✅ Verified by <@1>"]]
+
+
+async def test_the_log_says_when_a_linked_account_is_verified(db, posts):
+    await db.link_player("#2PP", 1)
+    await verify(db)
+    assert posts == [["✅ Verified by <@1>"]]
+
+
+async def test_the_log_says_whom_a_verified_account_was_taken_from(db, posts):
+    await db.link_player("#2PP", 99, verified=True)
+    await verify(db)
+    assert posts == [["✅ Verified by <@1>", "Moved from <@99>"]]
+
+
+async def test_the_log_posts_nothing_when_nothing_changed(db, posts):
+    await db.link_player("#2PP", 1, verified=True)
+    await link(db)
+    await verify(db)
+    assert posts == []
+
+
+async def test_roles_are_updated_also_when_nothing_changed(db):
+    """Linking again is how a member gets the roles they lost."""
+    await db.link_player("#2PP", 1, verified=True)
+    events = []
+    for command, more in (("link_create", ()), ("verify", ("token",))):
+        cog, interaction, _ = make(db, 1, {"#2PP": api_player()}, guild=Guild(members=[1]))
+        cog.bot.dispatch = lambda *event: events.append(event)
+        await getattr(cog, command).callback(cog, interaction, "#2PP", *more)
+    assert events == [("clashhero_account_linked", 5, 1, "#2PP")] * 2
+
+
 async def unlink(db, tag, user_id=1):
     cog, interaction, sent = make(db, user_id, guild=Guild(members=[1, 20, 99]))
     await cog.link_delete.callback(cog, interaction, tag)
