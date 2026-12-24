@@ -24,7 +24,14 @@ from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs._base import BaseCog
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
-from clashhero.repos.war import attacks_per, mark_round_post, outside_clan, round_lineup, summarize_war
+from clashhero.repos.war import (
+    CWL_LENGTH,
+    attacks_per,
+    mark_round_post,
+    outside_clan,
+    round_lineup,
+    summarize_war,
+)
 from clashhero.services import emojis
 from clashhero.services.outbox import send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
@@ -737,9 +744,12 @@ class Logs(BaseCog):
     @commands.Cog.listener()
     async def on_clash_cwl_round_prepared(self, e: ev.CWLRoundPrepared) -> None:
         """A CWL round's preparation: the matchup post, and who joined or left the lineup since the
-        round before. Each goes out once per clan, season and round, even across restarts."""
+        round before. Each goes out once per clan, CWL and round, even across restarts."""
+        since = e.locks_at - CWL_LENGTH
         previous = (
-            await round_lineup(self.db, e.clan_tag, e.season, e.round_no - 1) if e.round_no > 1 else None
+            await round_lineup(self.db, e.clan_tag, e.season, e.round_no - 1, since=since)
+            if e.round_no > 1
+            else None
         )
         added: list[E.LineupPlayer] = []
         removed: list[E.LineupPlayer] = []
@@ -752,7 +762,7 @@ class Logs(BaseCog):
         at = datetime.now(UTC)
         try:
             if await self.db.clan_log_targets(e.clan_tag, "war_state") and await mark_round_post(
-                self.db, e.clan_tag, e.season, e.round_no, "prep"
+                self.db, e.clan_tag, e.season, e.round_no, "prep", since=since
             ):
                 embed = E.cwl_prep_embed(
                     e, clan_name=name, clan_badge_url=badge, added=added, removed=removed, at=at
@@ -764,7 +774,7 @@ class Logs(BaseCog):
             if (
                 (added or removed)
                 and await self.db.clan_log_targets(e.clan_tag, "cwl_lineup_change")
-                and await mark_round_post(self.db, e.clan_tag, e.season, e.round_no, "lineup")
+                and await mark_round_post(self.db, e.clan_tag, e.season, e.round_no, "lineup", since=since)
             ):
                 embed = E.cwl_lineup_embed(
                     e.round_no, added, removed, clan_name=name, clan_tag=e.clan_tag, badge_url=badge, at=at

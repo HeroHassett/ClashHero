@@ -479,6 +479,18 @@ async def test_two_rounds_that_dont_load_are_both_named(cwl_cog):
     assert e.author.name.startswith("⚠️ Rounds 2 and 3 couldn't be loaded right now, so this is round 1.")
 
 
+async def test_a_second_cwl_in_the_same_month_shows_its_own_rounds(cwl_cog):
+    """The game held one in June 2026: same month, same round numbers, other wars."""
+    cog, coc = cwl_cog
+    await cog.render_page(1, "#2QQ", "overview")
+    coc.group.season = "2026-12-17"
+    coc.group.rounds = [["#N1", "#N2"], ["#0", "#0"]]
+    coc.wars["#N1"] = make_war("preparation", war_tag="#N1")
+    coc.wars["#N2"] = make_war("preparation", ours="#C3", theirs="#C4", war_tag="#N2")
+    e, _ = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title == "CWL round 1 vs Them#N1"
+
+
 async def test_a_round_that_ends_between_views_shows_its_result(cwl_cog):
     cog, coc = cwl_cog
     await cog.render_page(1, "#2QQ", "overview", 2)

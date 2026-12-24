@@ -384,6 +384,19 @@ async def test_cwl_pages_show_the_stored_rounds_while_the_api_is_down(db):
     assert "CWL round 1 vs **First** · ended" in e.description
 
 
+async def test_the_stored_rounds_are_those_of_the_months_latest_cwl(db):
+    """The game held two CWLs in June 2026."""
+    for rnd in (1, 2, 3):
+        prep = f"2098-12-0{rnd}T08:00"
+        await store_full_war(db, state="warEnded", war_type="cwl", rnd=rnd, opp="Old", prep=prep)
+    await store_full_war(db, state="warEnded", war_type="cwl", rnd=1, opp="First", prep="2099-01-01T08:00")
+    await store_full_war(db, war_type="cwl", rnd=2, opp="Second", prep="2099-01-02T08:00")
+    cog = war_bot(db, maintenance())
+    e, view = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title.startswith("CWL round 2 vs Second")
+    assert [o.value for o in view.children[-1].item.options] == ["1", "2"]
+
+
 async def test_with_no_stored_war_the_outage_error_stands(db):
     import pytest
 
