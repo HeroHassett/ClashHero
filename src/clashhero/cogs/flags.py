@@ -16,7 +16,7 @@ from clashhero.cogs._log_embeds import clan_author, player_embed, player_ref
 from clashhero.events import MemberJoined
 from clashhero.repos import flags as repo
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.outbox import is_member, send_dm, send_server_log
+from clashhero.services.outbox import SHORT_PATIENCE, is_member, send_all, send_dm, send_server_log
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clip, guild_color, plain_text, player_link, ts
 from clashhero.utils.resolve import (
@@ -189,7 +189,7 @@ async def dm_users(bot, user_ids: Iterable[int], embed: discord.Embed) -> tuple[
     """DM each user. Returns (delivered, failed) user ids; failures are logged, never raised."""
     sent, failed = [], []
     for uid in user_ids:
-        delivered = await send_dm(bot, uid, embed=embed, what="flag notice")
+        delivered = await send_dm(bot, uid, embed=embed, what="flag notice", patience=SHORT_PATIENCE)
         (sent if delivered else failed).append(uid)
     return sent, failed
 
@@ -357,21 +357,25 @@ class Flags(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_member_join(self, event: MemberJoined) -> None:
+        guilds = await self.db.guilds_for_clan(event.clan_tag)
+        await send_all(self._alert(guild_id, event) for guild_id in guilds)
+
+    async def _alert(self, guild_id: int, event: MemberJoined) -> None:
+        """Tell a server when the player who joined has a flag there."""
         now = datetime.now(UTC)
-        for guild_id in await self.db.guilds_for_clan(event.clan_tag):
-            active = await repo.active_flags(self.db, guild_id, event.member.tag, now)
-            if not active:
-                continue
-            clan = await self.db.get_clan_row(event.clan_tag)
-            embed = flag_alert_embed(
-                event.member,
-                event.clan_name,
-                event.clan_tag,
-                active,
-                badge_url=clan["badge_url"] if clan else None,
-                at=now,
-            )
-            await send_server_log(self.bot, guild_id, "flag_alert", embed)
+        active = await repo.active_flags(self.db, guild_id, event.member.tag, now)
+        if not active:
+            return
+        clan = await self.db.get_clan_row(event.clan_tag)
+        embed = flag_alert_embed(
+            event.member,
+            event.clan_name,
+            event.clan_tag,
+            active,
+            badge_url=clan["badge_url"] if clan else None,
+            at=now,
+        )
+        await send_server_log(self.bot, guild_id, "flag_alert", embed)
 
 
 async def setup(bot) -> None:

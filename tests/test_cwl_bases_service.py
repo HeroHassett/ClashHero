@@ -68,7 +68,7 @@ class FakeDMs:
         self.calls = []
         self.closed = set(closed)
 
-    async def __call__(self, bot, user_id, *, embed, view=None, file=None, what="message"):
+    async def __call__(self, bot, user_id, *, embed, view=None, file=None, **kw):
         self.calls.append(NS(user_id=user_id, embed=embed, view=view, file=file))
         return user_id not in self.closed
 

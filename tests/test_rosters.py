@@ -547,11 +547,12 @@ def test_ping_chunks_and_embed_line():
     assert "🔔 Auto-ping unregistered members 6h before signups close" in e.description
 
 
-async def test_run_autopings_pings_unregistered_once(db):
+async def test_run_autopings_pings_unregistered_once(db, monkeypatch):
     from datetime import UTC, datetime
     from types import SimpleNamespace as NS
 
     from clashhero.cogs.rosters import Rosters
+    from clashhero.services import outbox
 
     sent = []
 
@@ -575,6 +576,7 @@ async def test_run_autopings_pings_unregistered_once(db):
 
     cog = Rosters(fake_bot(db, {77: channel}))
     now = datetime(2026, 11, 7, 12, tzinfo=UTC)
+    monkeypatch.setattr(outbox, "_now", lambda: now)  # nothing is posted once signups are closed
     assert await cog.run_autopings(now) == 1
     assert len(sent) == 1
     assert "Signups for **CWL** close" in sent[0] and "<@2>" in sent[0]

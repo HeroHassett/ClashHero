@@ -16,7 +16,7 @@ from clashhero.cogs._log_embeds import outside_note
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import capital as cap_repo
 from clashhero.repos import reminders as R
-from clashhero.services.outbox import send_to_channel
+from clashhero.services.outbox import NOT_SENT, Undelivered, send_to_channel
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clip, data_fresh, guild_color, typed_text
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
@@ -65,6 +65,10 @@ FILTER_HELP = {
     "games_below": "Clan Games reminders: only ping members below this many points",
     "raid_min_left": "Raid reminders: only ping members with at least this many attacks left",
 }
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 
 def _dt(iso: str | None) -> datetime | None:
@@ -243,7 +247,12 @@ class Reminders(BaseCog):
         message: str,
         sections: list[tuple[str, list[R.Pending]]],
         include_list: bool,
+        *,
+        once: str,
+        until: datetime,
     ) -> bool:
+        """``once`` names the reminder, ``until`` is when it's over (see ``send_to_channel``). When it
+        takes several messages the first decides whether it went out: nobody is pinged twice."""
         tags = [p.player_tag for _, pending in sections for p in pending]
         links = await self.db.links_for_tags(tags)
         msgs = build_messages(
@@ -254,15 +263,21 @@ class Reminders(BaseCog):
             await self._role_filter(guild_id, type_),
             icon=type_icon(type_),
         )
-        for text in msgs:
-            await send_to_channel(self.bot, channel_id, content=text)
+        for n, text in enumerate(msgs):
+            await send_to_channel(
+                self.bot,
+                channel_id,
+                content=text,
+                what=f"{type_} reminder (server {guild_id})",
+                once=None if n else once,
+                until=until,
+            )
         return bool(msgs)
 
     @tasks.loop(minutes=1)
     async def reminder_loop(self) -> None:
         if getattr(getattr(self.bot, "collector", None), "in_maintenance", False):
             return  # the API is down: stored attacks may be behind; a reminder waits (before the end)
-        now = datetime.now(UTC)
         linked = await R.server_clans(self.db)
         for rem in await R.all_reminders(self.db):
             if not data_fresh(self.bot, *REMINDER_LOOPS.get(rem["type"], ())):
@@ -271,6 +286,7 @@ class Reminders(BaseCog):
             for clan_tag in rem["clans"].split():
                 if (rem["guild_id"], clan_tag) not in linked:
                     continue  # taken off the server: goes on if it's added again
+                now = _now()  # for each: one that Discord can't take holds up those after it
                 try:
                     event = await self._active_event(rem["type"], clan_tag, now, filters.war_type)
                     if event is None:
@@ -286,14 +302,22 @@ class Reminders(BaseCog):
                     await R.mark_sent(self.db, rem["id"], key)
                     if not pending and not rem["exclude_participant_list"]:
                         continue
-                    await self._send(
-                        rem["guild_id"],
-                        rem["type"],
-                        rem["channel_id"],
-                        rem["message"],
-                        [(await self._clan_name(clan_tag), pending)],
-                        include_list=not rem["exclude_participant_list"],
-                    )
+                    try:
+                        await self._send(
+                            rem["guild_id"],
+                            rem["type"],
+                            rem["channel_id"],
+                            rem["message"],
+                            [(await self._clan_name(clan_tag), pending)],
+                            include_list=not rem["exclude_participant_list"],
+                            once=f"reminder {rem['id']} {key}",
+                            until=end,
+                        )
+                    except NOT_SENT:  # due again next minute, or once the bot is back
+                        await R.unmark_sent(self.db, rem["id"], key)
+                        raise
+                except Undelivered:
+                    pass
                 except Exception:
                     log.exception("Reminder %s failed for %s", rem["id"], clan_tag)
 

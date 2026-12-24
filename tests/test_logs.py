@@ -1170,8 +1170,8 @@ async def test_failed_edit_posts_the_move_instead(cog, sent, db):
     cog._left["#A"].posts[0][1].fail = True
     sent.clear()
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", "#OLD", "#X", "X"))
-    assert [(c[0], c[1]) for c in sent] == [("channel", 100), ("edit", 200)]
-    assert "now in" in sent[0][3].description
+    assert sorted((c[0], c[1]) for c in sent) == [("channel", 100), ("edit", 200)]
+    assert "now in" in next(c[3] for c in sent if c[0] == "channel").description
 
 
 async def test_move_seen_before_the_leave_goes_into_the_leave_post(cog, sent, db):

@@ -323,16 +323,20 @@ def reminder_embed(
     left: int,
     cap: int,
     ends_at: datetime,
+    now: datetime,
     weekly: bool,
     color: discord.Color | None = None,
 ) -> discord.Embed:
     """The one-hour reminder: "Name (#TAG)" linked as the title, then how long is left (the reset
-    as a relative Discord timestamp) and how many attacks are still to do, with game icons."""
+    as a relative Discord timestamp) and how many attacks are still to do, with game icons. One that
+    trouble held up says how long is left by then."""
     period = "ranked week" if weekly else "legend day"
+    minutes = int((ends_at - now).total_seconds() // 60)
+    time_left = "1 hour" if minutes >= 45 else f"{minutes} minutes"
     e = _player_embed(name, tag, color)
     e.description = "\n".join(
         (
-            f"{sym('ui_stopwatch', '⏱️')} **1 hour left** in the {period} · resets {ts(ends_at, 'R')}",
+            f"{sym('ui_stopwatch', '⏱️')} **{time_left} left** in the {period} · resets {ts(ends_at, 'R')}",
             f"{kind_icon('attack')} **{left}** of **{cap}** attacks left",
         )
     )

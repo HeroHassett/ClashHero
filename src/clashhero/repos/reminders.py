@@ -306,6 +306,13 @@ async def mark_sent(db: Database, reminder_id: int, event_key: str) -> None:
     )
 
 
+async def unmark_sent(db: Database, reminder_id: int, event_key: str) -> None:
+    """It didn't go out after all: it's due again."""
+    await db.execute(
+        "DELETE FROM reminder_sent WHERE reminder_id = ? AND event_key = ?", (reminder_id, event_key)
+    )
+
+
 async def set_config(db: Database, guild_id: int, type_: str, role_id: int | None, mode: str) -> None:
     if role_id is None:
         await db.execute("DELETE FROM reminder_config WHERE guild_id = ? AND type = ?", (guild_id, type_))

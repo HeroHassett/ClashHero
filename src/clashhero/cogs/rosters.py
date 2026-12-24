@@ -29,6 +29,7 @@ from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights
 from clashhero.repos import rosters as repo
+from clashhero.services.outbox import NOT_SENT, Undelivered
 from clashhero.utils.checks import has_permission, manager, require
 from clashhero.utils.fmt import guild_color, make_embed, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
@@ -293,13 +294,20 @@ class Rosters(BaseCog):
 
     async def run_autopings(self, now: datetime) -> int:
         """Send every auto-ping whose window is open (DB only). Each window is marked before
-        sending so it fires once even if sending fails. Returns users pinged."""
+        sending so it fires once; one that Discord couldn't take is due again. Returns users pinged."""
         pinged = 0
         for roster in await repo.autoping_rosters(self.db):
             for kind, when in repo.autoping_due(roster, now):
+                before = roster[f"autoping_{kind}_sent"]
                 try:
                     await repo.mark_autoping_sent(self.db, roster["id"], kind, when)
-                    pinged += await views.send_autoping(self.bot, roster, kind, when)
+                    try:
+                        pinged += await views.send_autoping(self.bot, roster, kind, when)
+                    except NOT_SENT:
+                        await repo.mark_autoping_sent(self.db, roster["id"], kind, before)
+                        raise
+                except Undelivered:
+                    pass
                 except Exception:
                     log.exception("Auto-ping (%s) failed for roster %s", kind, roster["id"])
         return pinged

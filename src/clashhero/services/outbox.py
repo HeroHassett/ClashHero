@@ -1,18 +1,28 @@
 """Sending to configured log channels and DMs, and maintaining live (auto-edited) messages.
 
-Posts to one channel (or DMs to one user) go out one at a time. When Discord rate-limits a post,
-for example during the burst of alerts after a restart, the post waits and tries again instead of
-being dropped.
+Posts to one channel (or DMs to one user) go out one at a time. A post that Discord can't take right
+now waits and tries again: when the bot is rate-limited, for example during the burst of alerts after
+a restart, and when Discord has trouble of its own (errors, no answer, no connection). Such trouble
+holds a post up for about two minutes at most, so a long outage doesn't end in a flood of old news.
+
+A post that goes out once (``once``: a reminder, a summary) must not get lost that way: it's given up
+within seconds with ``Undelivered``, and whoever sends it tries again later, while it's still of use.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import math
+import secrets
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 
+import aiohttp
 import discord
 
 if TYPE_CHECKING:
@@ -22,32 +32,76 @@ log = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-# Seconds to wait before each further attempt when Discord rate-limits a post. discord.py already
-# retries a 429 a few times on its own; these come after that (and for rate limits it doesn't
-# retry, like opening DMs too fast). Discord's own Retry-After wins when it asks for longer.
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+# Seconds to wait before each further attempt at a post. discord.py already retries a 429 and some
+# errors a few times on its own; these come after that (and for rate limits it doesn't retry, like
+# opening DMs too fast). Discord's own Retry-After wins when it asks for longer.
 RETRY_DELAYS = (2, 5, 15, 30, 60)
+PATIENCE = 120  # seconds Discord's own trouble may hold up a post
+SHORT_PATIENCE = 10  # the same when its sender comes back with it, or somebody waits for the answer
+TRY_SECONDS = 60  # a try without an answer by then has failed
+OWN_TRIES = 25  # seconds discord.py goes on by itself with a try that Discord answers with an error
+AT_ONCE = 25  # tries at the same time: Discord takes 50 requests a second, and shuts out who keeps on
 # Rate limits Discord reports with an error code rather than (or as well as) a 429: slowmode, the
 # channel write limit, opening direct messages too fast.
 RATE_LIMIT_CODES = frozenset({20016, 20028, 40003})
-
-# One lock per destination, per event loop (tests run several loops).
-_lanes: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[object, asyncio.Lock]] = (
-    weakref.WeakKeyDictionary()
-)
+# What a request to Discord fails with; all but the first mean that it got no answer.
+FAILURES = (discord.DiscordException, aiohttp.ClientError, OSError)  # OSError: also TimeoutError
 
 
-def _lane(key: object) -> asyncio.Lock:
-    locks = _lanes.setdefault(asyncio.get_running_loop(), {})
-    lock = locks.get(key)
-    if lock is None:
-        lock = locks[key] = asyncio.Lock()
-    return lock
+class Undelivered(Exception):
+    """Discord couldn't take a ``once`` post now. ``channels``: the ones it's still missing in;
+    ``posts``: how many others have it."""
+
+    def __init__(self, channels: Sequence[int] = (), posts: int = 0) -> None:
+        super().__init__("Discord couldn't take the post")
+        self.channels, self.posts = list(channels), posts
 
 
-def _retry_after(e: discord.HTTPException) -> float | None:
+# A post was ticked off before it was sent, and didn't go out: Discord couldn't take it, or the bot is
+# stopping. Whoever sent it takes the tick back, so that it's due again.
+NOT_SENT = (Undelivered, asyncio.CancelledError)
+
+
+@dataclass
+class _Lane:
+    """One destination: its posts go out one at a time."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    failing: bool = False  # Discord couldn't take the last try
+    refusal_logged: date | None = None
+
+
+class _Lanes(dict[tuple[str, int], _Lane]):
+    """Every destination so far, and the tries that may be made at the same time."""
+
+    def __init__(self) -> None:
+        self.tries = asyncio.Semaphore(AT_ONCE)
+
+    def __missing__(self, key: tuple[str, int]) -> _Lane:
+        lane = self[key] = _Lane()
+        return lane
+
+
+# Per event loop (tests run several loops).
+_loops: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Lanes] = weakref.WeakKeyDictionary()
+
+
+def _lanes() -> _Lanes:
+    loop = asyncio.get_running_loop()
+    if loop not in _loops:
+        _loops[loop] = _Lanes()
+    return _loops[loop]
+
+
+def _retry_after(e: Exception) -> float | None:
     """Seconds Discord asked us to wait if ``e`` is a rate limit (0 when it didn't say), or None
     for any other error."""
-    if e.status != 429 and e.code not in RATE_LIMIT_CODES:
+    if not isinstance(e, discord.HTTPException) or (e.status != 429 and e.code not in RATE_LIMIT_CODES):
         return None
     try:
         return max(0.0, float(e.response.headers.get("Retry-After") or 0))
@@ -55,32 +109,113 @@ def _retry_after(e: discord.HTTPException) -> float | None:
         return 0.0
 
 
-async def _one_at_a_time(key: object, where: str, send: Callable[[], Awaitable[T]]) -> T:
-    """Run ``send()`` alone for ``key``, trying again while Discord rate-limits it. Any other
-    error, or a rate limit that outlasts every retry, is raised."""
-    async with _lane(key):
-        for delay in RETRY_DELAYS:
-            try:
-                return await send()
-            except discord.HTTPException as e:
-                asked = _retry_after(e)
-                if asked is None:
-                    raise
-                wait = max(delay, asked)
-                log.info("Rate limited sending to %s; trying again in %.0fs", where, wait)
-                await asyncio.sleep(wait)
-        return await send()
+def discord_down(e: Exception) -> bool:
+    """Whether a request failed because of Discord or the connection to it, not because of what was
+    asked for."""
+    if isinstance(e, discord.HTTPException):
+        return e.status >= 500
+    return not isinstance(e, discord.DiscordException)
 
 
-async def _channel(bot: ClashHeroBot, channel_id: int) -> discord.abc.Messageable | None:
-    ch = bot.get_channel(channel_id)
-    if ch is None:
-        try:
-            ch = await bot.fetch_channel(channel_id)
-        except (discord.NotFound, discord.Forbidden) as e:
-            log.warning("Log channel %s can't be reached: %s", channel_id, e)
-            return None
-    return ch  # type: ignore[return-value]
+async def _one_at_a_time(
+    key: tuple[str, int],
+    send: Callable[[], Awaitable[T]],
+    *,
+    patience: float = PATIENCE,
+    until: datetime | None = None,
+) -> T:
+    """Run ``send()`` alone for ``key``. While Discord rate-limits it, every further attempt is made,
+    as late as Discord asks for; while Discord itself has trouble, only those within ``patience``
+    seconds from now. None is made from ``until`` on. Any other error, and the last one, is raised."""
+    clock = asyncio.get_running_loop().time
+    give_up = clock() + patience
+    over = clock() + (until - _now()).total_seconds() if until else math.inf
+    lanes = _lanes()
+    lane = lanes[key]
+    delays = iter(RETRY_DELAYS)
+
+    def too_late(at: float) -> bool:
+        return at >= give_up or at >= over - (OWN_TRIES if lane.failing else 0)
+
+    async with lane.lock:
+        if not lane.failing:
+            give_up = clock() + patience  # so far it only waited for the posts before it
+        while True:
+            async with lanes.tries:
+                if too_late(clock()):
+                    lane.failing = lane.failing or clock() >= give_up  # nobody gets an answer
+                    raise TimeoutError("held up for too long by other posts")
+                try:
+                    async with asyncio.timeout(TRY_SECONDS):
+                        # Shielded: broken off while it waits for a global rate limit to pass, discord.py
+                        # would hold back every request from then on. If it arrives after all, the next
+                        # try has the same nonce.
+                        result = await asyncio.shield(send())
+                except FAILURES as e:
+                    asked = _retry_after(e)
+                    known, lane.failing = lane.failing, asked is None and discord_down(e)
+                    delay = next(delays, None)
+                    if delay is None or (asked is None and not lane.failing):
+                        raise
+                    wait = max(delay, asked or 0)
+                    if asked is not None:
+                        give_up += wait
+                    if too_late(clock() + wait):
+                        raise
+                    level = logging.DEBUG if known else logging.INFO  # once for each time it has trouble
+                    log.log(
+                        level, "Couldn't send to %s %s (%s); trying again in %.0fs", *key, _reason(e), wait
+                    )
+                else:
+                    lane.failing = False
+                    return result
+            await asyncio.sleep(wait)
+
+
+def _reason(e: Exception) -> str:
+    return str(e) or type(e).__name__
+
+
+def _nonce(key: tuple[str, int], once: str | None) -> str:
+    """What Discord knows a post by: within a few minutes it posts one nonce once, even if the answer
+    to an earlier try got lost. A ``once`` post keeps its nonce when its sender comes back with it."""
+    return secrets.token_hex(8) if once is None else hashlib.sha256(f"{key} {once}".encode()).hexdigest()[:16]
+
+
+def _log_failure(key: tuple[str, int], what: str, e: Exception) -> None:
+    """Log a post that's lost. A channel that refuses posts does so for a while: once a day is enough."""
+    level = logging.WARNING
+    if _retry_after(e) is None and not discord_down(e):
+        lane, today = _lanes()[key], _now().date()
+        if key[0] == "user":  # their direct messages are closed: nobody here can change that
+            level = logging.INFO
+        elif lane.refusal_logged == today:
+            level = logging.DEBUG
+        lane.refusal_logged = today
+    log.log(level, "Could not send the %s to %s %s: %s", what, *key, _reason(e))
+
+
+async def _post(
+    key: tuple[str, int],
+    what: str,
+    send: Callable[[str], Awaitable[T]],
+    once: str | None,
+    until: datetime | None,
+    patience: float,
+) -> T | None:
+    """``send(nonce)``, as often as it takes; None (and logged) when it can't be delivered."""
+    nonce, known = _nonce(key, once), _lanes()[key].failing
+    if once is not None:
+        patience = SHORT_PATIENCE
+    try:
+        return await _one_at_a_time(key, lambda: send(nonce), patience=patience, until=until)
+    except FAILURES as e:
+        if once is not None and (_retry_after(e) is not None or discord_down(e)):
+            level = logging.DEBUG if known else logging.INFO
+            log.log(level, "Couldn't send the %s to %s %s (%s); trying again later", what, *key, _reason(e))
+            raise Undelivered([key[1]]) from e
+        _log_failure(key, what, e)
+        return None
 
 
 async def send_to_channel(
@@ -93,12 +228,16 @@ async def send_to_channel(
     view: discord.ui.View | None = None,
     file: discord.File | None = None,
     allowed_mentions: discord.AllowedMentions | None = None,
+    what: str = "post",
+    once: str | None = None,
+    until: datetime | None = None,
+    patience: float = PATIENCE,
 ) -> discord.Message | None:
-    """Post in a channel. ``content`` may ping people and roles (never @everyone), unless
-    ``allowed_mentions`` says otherwise."""
-    ch = await _channel(bot, channel_id)
-    if ch is None:
-        return None
+    """Post to a channel. None (and logged as ``what``) when it can't be delivered. ``content`` may
+    ping people and roles (never @everyone), unless ``allowed_mentions`` says otherwise. ``once``:
+    names a post that goes out once; ``Undelivered`` is raised while Discord can't take it.
+    ``until``: when it's of no use any more. ``patience``: SHORT_PATIENCE when somebody waits for
+    the answer."""
     kwargs = {
         "content": content,
         "allowed_mentions": allowed_mentions
@@ -113,16 +252,13 @@ async def send_to_channel(
     if file is not None:
         kwargs["file"] = file
 
-    async def post() -> discord.Message:
+    async def post(nonce: str) -> discord.Message:
+        ch = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
         if file is not None:
             file.reset()  # a failed attempt may have read it already
-        return await ch.send(**kwargs)
+        return await ch.send(nonce=nonce, **kwargs)  # type: ignore[union-attr]
 
-    try:
-        return await _one_at_a_time(("channel", channel_id), f"channel {channel_id}", post)
-    except (discord.Forbidden, discord.HTTPException) as e:
-        log.warning("Could not send to channel %s: %s", channel_id, e)
-        return None
+    return await _post(("channel", channel_id), what, post, once, until, patience)
 
 
 async def is_member(guild: discord.Guild | None, user_id: int) -> bool:
@@ -148,24 +284,23 @@ async def send_dm(
     view: discord.ui.View | None = None,
     file: discord.File | None = None,
     what: str = "message",
+    once: str | None = None,
+    until: datetime | None = None,
+    patience: float = PATIENCE,
 ) -> bool:
-    """DM a user, retried like a channel post while Discord rate-limits it. False (and logged)
-    when it can't be delivered: DMs closed, unknown user, or still rate-limited after retrying."""
+    """DM a user, tried again like a channel post (the same options too). False (and logged) when it
+    can't be delivered: DMs closed, unknown user, or Discord couldn't take it."""
 
-    async def post() -> discord.Message:
+    async def post(nonce: str) -> bool:
+        user = bot.get_user(user_id) or await bot.fetch_user(user_id)
         kwargs: dict[str, Any] = {"embed": embed, "view": view}
         if file is not None:
             file.reset()  # a failed attempt may have read it already
             kwargs["file"] = file
-        return await user.send(**kwargs)
+        await user.send(nonce=nonce, **kwargs)
+        return True
 
-    try:
-        user = bot.get_user(user_id) or await bot.fetch_user(user_id)
-        await _one_at_a_time(("dm", user_id), f"user {user_id}", post)
-    except (discord.Forbidden, discord.NotFound, discord.HTTPException) as e:
-        log.info("Could not DM %s to %s: %s", what, user_id, e)
-        return False
-    return True
+    return bool(await _post(("user", user_id), what, post, once, until, patience))
 
 
 async def send_clan_log(
@@ -176,27 +311,59 @@ async def send_clan_log(
     *,
     content: str | None = None,
     view: discord.ui.View | None = None,
+    once: str | None = None,
+    until: datetime | None = None,
+    only: Collection[int] | None = None,
 ) -> list[tuple[Any, discord.Message, discord.Embed]]:
-    """Send ``embed`` to every channel subscribed to ``log_type`` for ``clan_tag``.
-    Applies each subscription's color override and ping role. Returns (subscription, message,
-    embed as sent) for each post that went out, so a caller can edit them later."""
-    posts = []
-    for target in await bot.db.clan_log_targets(clan_tag, log_type):
+    """Send ``embed`` to every channel subscribed to ``log_type`` for ``clan_tag``, all at the same
+    time: no server waits for trouble in another's. Applies each subscription's color override and
+    ping role. Returns (subscription, message, embed as sent) for each post that went out, so a
+    caller can edit them later. ``once`` and ``until``: as ``send_to_channel``; when Discord couldn't
+    take it for some channels, ``Undelivered`` names them, for ``only`` in the next attempt."""
+
+    async def send(target: Any) -> tuple[Any, discord.Message, discord.Embed] | None:
         e = embed.copy()
         if target["color"] is not None:
             e.color = discord.Color(target["color"])
         ping = f"<@&{target['ping_role_id']}>" if target["ping_role_id"] else None
         text = " ".join(x for x in (ping, content) if x) or None
-        msg = await send_to_channel(bot, target["channel_id"], content=text, embed=e, view=view)
-        if msg is not None:
-            posts.append((target, msg, e))
+        what = f"{log_type} log of {clan_tag} (server {target['guild_id']})"
+        try:
+            msg = await send_to_channel(
+                bot, target["channel_id"], content=text, embed=e, view=view, what=what, once=once, until=until
+            )
+        except Undelivered as missed:
+            missing.extend(missed.channels)
+        except Exception:
+            log.exception("Couldn't send the %s", what)
+        else:
+            return (target, msg, e) if msg is not None else None
+        return None
+
+    targets = await bot.db.clan_log_targets(clan_tag, log_type)
+    missing: list[int] = []
+    sent = await asyncio.gather(*(send(t) for t in targets if only is None or t["channel_id"] in only))
+    posts = [post for post in sent if post is not None]
+    if missing:
+        raise Undelivered(missing, len(posts))
     return posts
+
+
+async def send_all(posts: Iterable[Awaitable[Any]]) -> None:
+    """Send posts for different places at the same time: trouble with one neither holds up the others
+    nor costs them theirs."""
+    for result in await asyncio.gather(*posts, return_exceptions=True):
+        if isinstance(result, Exception):
+            log.error("A post failed", exc_info=result)
 
 
 async def send_server_log(bot: ClashHeroBot, guild_id: int, log_type: str, embed: discord.Embed):
     channel_id = await bot.db.server_log_channel(guild_id, log_type)
     if channel_id:
-        await send_to_channel(bot, channel_id, embed=embed)
+        what = f"{log_type} log (server {guild_id})"
+        # Whoever changed the roster gets their answer after this.
+        patience = SHORT_PATIENCE if log_type == "roster_change" else PATIENCE
+        await send_to_channel(bot, channel_id, embed=embed, what=what, patience=patience)
 
 
 async def update_live_message(
@@ -208,23 +375,35 @@ async def update_live_message(
 ) -> None:
     """Edit the live message described by a ``live_messages`` row, reposting it if it was
     deleted. Removes the row if the channel is gone."""
-    ch = await _channel(bot, row["channel_id"])
-    if ch is None:
-        await bot.db.delete_live_message(row["guild_id"], row["kind"], row["scope"])
-        return
-    if row["message_id"]:
-        try:
-            msg = ch.get_partial_message(row["message_id"])  # type: ignore[attr-defined]
-            await msg.edit(embeds=embeds, view=view)
-            return
-        except discord.NotFound:
-            pass
-        except (discord.Forbidden, discord.HTTPException) as e:
-            log.warning("Live message edit failed: %s", e)
-            return
+    channel_id, message_id = row["channel_id"], row["message_id"]
+    key = ("channel", channel_id)
+    what = f"live {row['kind']} of {row['scope'] or 'the server'} (server {row['guild_id']})"
+    nonce = _nonce(key, f"{what} after {message_id}")  # so that a repost whose answer got lost is found
+
+    async def show() -> int | None:
+        """The message that shows ``embeds`` now, or None when the channel is gone."""
+        ch = bot.get_channel(channel_id)
+        if ch is None:
+            try:
+                ch = await bot.fetch_channel(channel_id)
+            except (discord.NotFound, discord.Forbidden) as e:
+                log.warning("Live message channel %s can't be reached: %s", channel_id, e)
+                return None
+        if message_id:
+            try:
+                await ch.get_partial_message(message_id).edit(embeds=embeds, view=view)  # type: ignore[union-attr]
+                return message_id
+            except discord.NotFound:
+                pass
+        return (await ch.send(embeds=embeds, view=view, nonce=nonce)).id  # type: ignore[union-attr]
+
     try:
-        msg = await ch.send(embeds=embeds, view=view)
-    except (discord.Forbidden, discord.HTTPException) as e:
-        log.warning("Live message send failed: %s", e)
+        shown = await _one_at_a_time(key, show, patience=SHORT_PATIENCE)
+    except FAILURES as e:  # it stays as it is until its next update
+        if not discord_down(e):
+            _log_failure(key, what, e)
         return
-    await bot.db.set_live_message_id(row["guild_id"], row["kind"], row["scope"], msg.id)
+    if shown is None:
+        await bot.db.delete_live_message(row["guild_id"], row["kind"], row["scope"])
+    elif shown != message_id:
+        await bot.db.set_live_message_id(row["guild_id"], row["kind"], row["scope"], shown)
