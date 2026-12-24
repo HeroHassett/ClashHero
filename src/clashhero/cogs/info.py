@@ -285,11 +285,12 @@ class Info(BaseCog):
         await interaction.response.defer()
         members = await self._members(tag)
         mode = view.value if view else "th"
-        parts = [members.saved, await self._members_table(tag, members.rows, mode)]
         if mode in TRACKED_ONLY and not (members.tracked or members.saved):
-            parts.append(f"-# {TRACKED_ONLY[mode]} are only known for clans ClashHero tracks.")
-        elif mode == "join-date":
-            parts.append("-# Join dates are only known for joins observed by the bot.")
+            parts = [f"{TRACKED_ONLY[mode]} are only known for clans ClashHero tracks."]
+        else:
+            parts = [members.saved, await self._members_table(tag, members.rows, mode)]
+            if mode == "join-date":
+                parts.append("-# Join dates are only known for joins observed by the bot.")
         label = next((c.name for c in MEMBER_VIEWS if c.value == mode), "Town Hall")
         e = await make_embed(
             self.bot,
