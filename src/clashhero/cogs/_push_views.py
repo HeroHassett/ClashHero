@@ -39,7 +39,7 @@ from clashhero.repos.push_rules import (
 )
 from clashhero.repos.push_text import read_days, read_players, read_prizes
 from clashhero.services.collector import api_down
-from clashhero.services.outbox import FAILURES, SHORT_PATIENCE, Undelivered, send_to_channel
+from clashhero.services.outbox import FAILURES, SHORT_PATIENCE, Undelivered, not_updated, send_to_channel
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import guild_color, ts
 from clashhero.utils.resolve import ResolveError
@@ -193,7 +193,7 @@ async def _edit(
     except lost:
         return False
     except FAILURES as e:
-        log.warning("Couldn't edit the %s post of push event %s: %s", key[1], key[0], e)
+        not_updated(channel_id, f"{key[1]} post of push event {key[0]}", e)
         return None
     shown[key] = (message_id, content)
     return True

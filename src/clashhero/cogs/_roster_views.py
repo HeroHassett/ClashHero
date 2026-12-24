@@ -36,7 +36,7 @@ from clashhero.repos import roster_weights as weights_mod
 from clashhero.repos import rosters as repo
 from clashhero.repos.push_events import cwl_over
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.outbox import send_server_log, send_to_channel
+from clashhero.services.outbox import FAILURES, not_updated, send_server_log, send_to_channel
 from clashhero.services.snapshots import PlayerSnap
 from clashhero.utils.checks import has_permission, require
 from clashhero.utils.fmt import (
@@ -1403,8 +1403,9 @@ async def refresh_post(
             await repo.update_roster(bot.db, roster_id, channel_id=None, message_id=None)
             signatures.pop(roster_id, None)
             return False
-        except (discord.Forbidden, discord.HTTPException) as e:
-            log.warning("Roster post refresh failed: %s", e)
+        except FAILURES as e:
+            what = f"post of roster {roster_id} (server {roster['guild_id']})"
+            not_updated(roster["channel_id"], what, e)
             return False
         signatures[roster_id] = sig
         return True

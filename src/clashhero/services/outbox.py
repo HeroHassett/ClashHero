@@ -195,6 +195,13 @@ def _log_failure(key: tuple[str, int], what: str, e: Exception) -> None:
     log.log(level, "Could not send the %s to %s %s: %s", what, *key, _reason(e))
 
 
+def not_updated(channel_id: int, what: str, e: Exception) -> None:
+    """A message couldn't be edited, and that's tried again by itself: Discord's own trouble needs no
+    line in the log, a channel that refuses it one a day."""
+    if not discord_down(e):
+        _log_failure(("channel", channel_id), what, e)
+
+
 async def _post(
     key: tuple[str, int],
     what: str,
@@ -400,8 +407,7 @@ async def update_live_message(
     try:
         shown = await _one_at_a_time(key, show, patience=SHORT_PATIENCE)
     except FAILURES as e:  # it stays as it is until its next update
-        if not discord_down(e):
-            _log_failure(key, what, e)
+        not_updated(channel_id, what, e)
         return
     if shown is None:
         await bot.db.delete_live_message(row["guild_id"], row["kind"], row["scope"])

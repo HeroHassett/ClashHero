@@ -442,6 +442,27 @@ async def test_a_long_outage_doesnt_fill_the_log(db, quick_clock, caplog):
     assert len(caplog.records) < 4 and "reminder" in caplog.text and "503" in caplog.text
 
 
+@pytest.mark.parametrize(("error", "lines"), [(refused, 1), (trouble, 0)], ids=["refused", "away"])
+async def test_a_post_that_cant_be_kept_up_to_date_doesnt_fill_the_log(
+    db, clock, quick_clock, caplog, roster, error, lines
+):
+    app = App(db, quick_clock)
+    boards = autoboards_cog.Autoboards(app)
+    await board(db, clock, autoboards_repo.Schedule("live", interval_minutes=15), channel=11)
+    await boards.board_loop.coro(boards)
+    await rosters_repo.update_roster(db, roster, channel_id=12, message_id=7)
+    for channel, keep_up in (
+        (11, lambda: boards.board_loop.coro(boards)),
+        (12, lambda: _roster_views.refresh_posts(app, clock())),
+        (13, lambda: _push_views._edit(app, (1, "standings"), 13, 7, [news()])),
+    ):
+        caplog.clear()
+        app.faults = [error() for _ in range(99)]
+        await every_minute(clock, 45, keep_up, step=5)
+        assert len(app.faults) <= 97 and not app.place(channel).edits
+        assert len(caplog.records) == lines, caplog.text
+
+
 # ------------------------------------------------------------------ live messages
 
 
