@@ -1055,8 +1055,10 @@ async def stored_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayC
 
 async def _cut_short_note(bot, tag: str, day: str) -> str | None:
     """The line above a day whose battles don't add up to its end, because the player left the linked
-    clans before it was over; None for any other."""
-    if day == legend_day_id(_now()) or not await repo.day_cut_short(bot.db, tag, day):
+    clans before it was over; None for any other, and below Legend I, where the card shows a week."""
+    if day == legend_day_id(_now()) or _is_weekly(await repo.player_league(bot.db, tag)):
+        return None
+    if not await repo.day_cut_short(bot.db, tag, day):
         return None
     name = discord.utils.escape_markdown(await _player_name(bot, tag))
     return f"ℹ️ Only part of this day was recorded for **{name}**."

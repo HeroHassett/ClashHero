@@ -346,6 +346,14 @@ async def test_a_day_recorded_only_in_part_says_so(db, clock, drawn):
     assert (await shown(), await shown(TODAY)) == (None, None)
 
 
+async def test_a_week_has_no_note_about_one_of_its_days(db, clock):
+    """#TAG fell out of Legend I since: its card has the whole week, no day the note could mean."""
+    await add_player(db, league="Legend League II", day=YESTERDAY)
+    await db.execute("UPDATE legend_days SET end_trophies = 5012")
+    card = await cog.stored_day_card(NS(db=db), TAG, YESTERDAY, None)
+    assert (card.weekly, card.note) == (True, None)
+
+
 async def test_legend_logs_button(db, clock, monkeypatch):
     async def fake_view(bot, guild_id, view, tag, day, *, details=False):
         return discord.Embed(title=f"{view} {tag} {day}"), None
