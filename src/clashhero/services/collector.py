@@ -93,6 +93,8 @@ log = logging.getLogger(__name__)
 
 RANK_POLL_SECONDS = 30 * 60  # global top-200 ranking (current and end-of-day ranks)
 COUNTRY_RANK_POLL_SECONDS = 3 * 60 * 60  # every country's top 200 (flags and local ranks)
+# From this long after a season began, the game's donation counters hold no more of the last one's.
+DONATIONS_RESTARTED = timedelta(hours=12)
 # Auto defenses can reach the API's trophy count a while after the 05:00 UTC reset.
 LATE_AUTOFILL_WINDOW = timedelta(hours=2)
 RESET_TROPHIES = LEGEND_RESET_TROPHIES  # Legend I's season reset and weekly floor
@@ -610,6 +612,7 @@ class Collector:
             now = read_time(now, answered)
             await self._store_clan(clan, new, now)
             events = await self._apply_clan_diff(old, new, now, last_read) if old is not None else []
+            await self._catch_up_donations(new, now)
             await self._save_snapshot(f"clan:{tag}", new.to_json(), now)
         # Only now that it's stored: if that failed, the next read finds the same changes again.
         self._clans[tag] = new
@@ -683,6 +686,7 @@ class Collector:
         events: list[ev.ClashEvent] = []
         d = diff_clan(old, new)
         count = len(new.members)
+        same_season = last_read is not None and last_read >= game_season(now).start
         for m in d.joined:
             await self.db.execute(
                 "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at, last_read) "
@@ -691,6 +695,10 @@ class Collector:
             )
             await self._record_activity(m.tag, new.tag, now)
             events.append(ev.MemberJoined(new.tag, new.name, m, count))
+            if same_season and (m.donations or m.received):
+                # Their counters restarted as they joined: all of this was since the clan's last read.
+                await self._bump_season(m.tag, new.tag, now, donations=m.donations, received=m.received)
+                events.append(ev.DonationsChanged(new.tag, new.name, m.tag, m.name, m.donations, m.received))
         for m in d.left:
             await self.db.execute(
                 "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at, last_read) "
@@ -715,6 +723,26 @@ class Collector:
         if settings:
             events.append(ev.ClanSettingsChanged(new.tag, new.name, tuple(settings)))
         return events
+
+    async def _catch_up_donations(self, clan: ClanSnap, now: datetime) -> None:
+        """Raise the members' stored donations of this season to the game's own counts, which start with
+        the season and with each stay in a clan: so they can't be too high, and know what was given
+        before the clan was added or while the bot was off. When isn't known, so nobody is told and
+        nobody counts as seen for it."""
+        season = game_season(now)
+        if now - season.start < DONATIONS_RESTARTED:
+            return
+        await self.db.executemany(
+            "INSERT INTO season_stats (season_id, player_tag, clan_tag, donations, received) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT (season_id, player_tag, clan_tag) DO UPDATE SET "
+            "donations = MAX(donations, excluded.donations), received = MAX(received, excluded.received) "
+            "WHERE excluded.donations > donations OR excluded.received > received",
+            [
+                (season.id, m.tag, clan.tag, m.donations, m.received)
+                for m in clan.members.values()
+                if m.donations or m.received
+            ],
+        )
 
     # ------------------------------------------------------------------ players
 

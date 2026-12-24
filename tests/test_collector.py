@@ -150,7 +150,7 @@ async def test_clan_poll_baseline_then_events(setup):
     names = sorted(n for n, _ in bot.events)
     assert names == ["clash_donations", "clash_member_join", "clash_member_leave", "clash_role_change"]
     row = await bot.db.fetchone("SELECT * FROM season_stats WHERE player_tag = '#B'")
-    assert row["donations"] == 15
+    assert row["donations"] == 20
     assert (await bot.db.get_player_row("#A"))["clan_tag"] is None
     assert (await bot.db.get_clan_row("#C"))["member_count"] == 2
 
@@ -1440,3 +1440,70 @@ async def test_joining_a_clan_nobody_tracks_counts(setup):
     await read_player(col, coc, NOW, alone)
     await read_player(col, coc, NOW + MINUTE, player_obj(clan=NS(tag="#X")))
     assert await seen(bot.db) == (NOW + MINUTE, 1)
+
+
+# ------------------------------------------------------------------ season donations
+
+
+async def donated(db, season_id, tag="#A"):
+    """(donated, received) stored for a member of #C in a season."""
+    row = await db.fetchone(
+        "SELECT donations, received FROM season_stats "
+        "WHERE season_id = ? AND player_tag = ? AND clan_tag = '#C'",
+        (season_id, tag),
+    )
+    return (row["donations"], row["received"]) if row else (0, 0)
+
+
+async def test_the_first_read_of_a_clan_takes_over_the_games_donation_counts(setup):
+    """The clan was added in the middle of the season: the game knows what was given before."""
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#A", "Alice", donations=1200, received=300)])
+    assert await donated(bot.db, "2026-11-02") == (1200, 300)
+    assert (bot.events, await seen(bot.db)) == ([], (None, 0))  # nothing new to tell
+    await clan_with(col, coc, [m("#A", "Alice", donations=1250, received=300)], NOW + MINUTE)
+    assert await donated(bot.db, "2026-11-02") == (1250, 300)
+
+
+async def test_what_a_joiner_gave_before_the_first_read_with_them_counts(setup):
+    bot, coc, col = setup
+    await clan_with(col, coc, [m("#B", "Bob")])
+    await clan_with(col, coc, [m("#B", "Bob", received=80), m("#A", "Alice", donations=80)], NOW + MINUTE)
+    assert await donated(bot.db, "2026-11-02") == (80, 0)
+    given = {e.player_tag: (e.donated, e.received) for n, e in bot.events if n == "clash_donations"}
+    assert given == {"#A": (80, 0), "#B": (0, 80)}
+    assert await seen(bot.db) == (NOW + MINUTE, 1)
+
+
+async def test_donations_of_several_stays_add_up(setup):
+    """The game's own count starts again each time somebody joins."""
+    bot, coc, col = setup
+    bob = m("#B", "Bob")
+    stays = ([bob, m("#A", "Alice", donations=100)], [bob], [bob, m("#A", "Alice", donations=20)])
+    for minute, members in enumerate(stays):
+        await clan_with(col, coc, members, NOW + minute * MINUTE)
+    assert await donated(bot.db, "2026-11-02") == (120, 0)
+
+
+async def test_an_outage_over_a_season_change_loses_no_donations(setup):
+    bot, coc, col = setup
+    last_season = [m("#A", "Alice", donations=50, received=64)]
+    await clan_with(col, coc, last_season, SEASON_START - timedelta(hours=9))
+    back = [m("#A", "Alice", donations=150, received=192), m("#B", "Bob", donations=30)]  # Bob is new
+    await clan_with(col, coc, back, SEASON_START + timedelta(hours=12))
+    assert await donated(bot.db, "2026-11-30") == (150, 192)
+    assert await donated(bot.db, "2026-11-30", "#B") == (30, 0)
+
+
+async def test_last_seasons_donations_arent_taken_over_when_the_game_resets_them_late(setup):
+    """The game's counts are only trusted from 12 hours into a season on."""
+    bot, coc, col = setup
+    alice, bob = m("#A", "Alice", donations=1200, received=300), m("#B", "Bob", donations=900)
+    await clan_with(col, coc, [alice], SEASON_START - MINUTE)
+    for minutes in (1, 60):  # not reset yet; Bob has just joined
+        await clan_with(col, coc, [alice, bob], SEASON_START + minutes * MINUTE)
+    alice, bob = m("#A", "Alice", donations=5), m("#B", "Bob")
+    for hours in (2, 12):
+        await clan_with(col, coc, [alice, bob], SEASON_START + timedelta(hours=hours))
+    assert await donated(bot.db, "2026-11-30") == (5, 0)
+    assert await donated(bot.db, "2026-11-30", "#B") == (0, 0)

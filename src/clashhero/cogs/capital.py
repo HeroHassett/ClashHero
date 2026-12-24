@@ -14,6 +14,7 @@ from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, i
 from clashhero.cogs._log_embeds import arrow
 from clashhero.cogs._war_embeds import resolve_player_tags
 from clashhero.repos import capital as cap_repo
+from clashhero.repos.push_events import history_start
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import make_embed, player_link, ts
 from clashhero.utils.resolve import clan_autocomplete, player_autocomplete, resolve_clan
@@ -181,12 +182,14 @@ class Capital(BaseCog):
         gold = EMOJIS.get("res_capital_gold")
         ended = s.end <= utcnow()
         givers = f"**{len(rows)}** member{'s' * (len(rows) != 1)}"
-        head = "\n".join(
-            [
-                _stat(gold, total, f"Capital Gold contributed by {givers}"),
-                icon_text(EMOJIS.get("ui_stopwatch"), f"Season {'ended' if ended else 'ends'} {ts(s.end)}"),
-            ]
-        )
+        lines = [
+            _stat(gold, total, f"Capital Gold contributed by {givers}"),
+            icon_text(EMOJIS.get("ui_stopwatch"), f"Season {'ended' if ended else 'ends'} {ts(s.end)}"),
+        ]
+        since = await history_start(self.db, tag)
+        if since is not None and s.start < since < s.end:
+            lines.append(f"-# Counted since {ts(since, 'D')}, when ClashHero started tracking this clan.")
+        head = "\n".join(lines)
         body = fit_table(data, ["#", "GOLD", "PLAYER"], 4090 - len(head)) if data else ""
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(
