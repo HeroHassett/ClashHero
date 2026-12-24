@@ -241,6 +241,13 @@ async def test_every_topic_says_what_it_is_for(bot):
         assert icon and 0 < len(about) <= 60, title  # a menu's description on a phone
 
 
+async def test_what_belongs_together_is_one_topic(bot):
+    topics = {title: [c.qualified_name for c in cmds] for title, cmds in doc.sections(bot).items()}
+    about = ["about", "help", "privacy delete", "privacy mydata", "status"]
+    assert topics["About, status and privacy"] == about
+    assert topics["Armies and super troops"] == ["army link", "boosts"]
+
+
 async def test_the_commands_picked_by_hand_exist(bot):
     names = {c.qualified_name for cmds in doc.sections(bot).values() for c in cmds}
     picked = {*doc.FIRST, *doc.LEADERS_TOO, *(name for name, _ in doc.GET_STARTED + doc.COMMON)}

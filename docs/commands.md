@@ -34,15 +34,13 @@ matching role set with `/config roles`.
 <li><a href="#clan-games">Clan Games</a></li>
 <li><a href="#clan-and-player-info">Clan and player info</a></li>
 <li><a href="#family-summaries">Family summaries</a></li>
-<li><a href="#super-troop-boosts">Super troop boosts</a></li>
-<li><a href="#armies-and-help">Armies and help</a></li>
+<li><a href="#armies-and-super-troops">Armies and super troops</a></li>
 <li><a href="#rosters">Rosters</a></li>
 <li><a href="#bases">Bases</a></li>
 <li><a href="#bans-and-strikes">Bans and strikes</a></li>
 <li><a href="#autoroles-and-nicknames">Autoroles and nicknames</a></li>
 <li><a href="#exports">Exports</a></li>
-<li><a href="#privacy-and-about">Privacy and about</a></li>
-<li><a href="#bot-status">Bot status</a></li>
+<li><a href="#about-status-and-privacy">About, status and privacy</a></li>
 </ul>
 </div>
 
@@ -264,22 +262,14 @@ All your clans side by side
 | `/summary war-results [season] [clans] [war_type]` | Season war wins/losses per clan |
 | `/summary wars [clans]` | Current war status for every clan |
 
-## Super troop boosts
+## Armies and super troops
 
-Who has which super troop active
-
-| Command | What it does |
-| --- | --- |
-| `/boosts [clan]` | Show which clan members have super troops boosted |
-
-## Armies and help
-
-See what's in an army link
+What's in an army link, and who has a super troop active
 
 | Command | What it does |
 | --- | --- |
 | `/army link <link> [name]` | Show the troops, spells, heroes and CC in an army link |
-| `/help` | Where to start, and every ClashHero command by topic |
+| `/boosts [clan]` | Show which clan members have super troops boosted |
 
 ## Rosters
 
@@ -379,22 +369,16 @@ Spreadsheets of members, wars, CWL and more
 | `/export users [clans]` | 🔒 Discord users and their linked accounts |
 | `/export wars [clans] [season]` | 🔒 Wars in the season with results |
 
-## Privacy and about
+## About, status and privacy
 
-See or delete the data stored about you
+Is everything running? See or delete the data about you
 
 | Command | What it does |
 | --- | --- |
 | `/about` | About ClashHero, its terms and privacy policy |
+| `/help` | Where to start, and every ClashHero command by topic |
 | `/privacy delete` | Delete all data linked to your Discord account |
 | `/privacy mydata` | See what ClashHero stores that is linked to you |
-
-## Bot status
-
-Is everything running?
-
-| Command | What it does |
-| --- | --- |
 | `/status` | Clash API status, data freshness and what's tracked |
 
 
