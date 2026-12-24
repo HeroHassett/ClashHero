@@ -1019,6 +1019,8 @@ async def test_a_round_in_preparation_isnt_a_war_played(db):
     assert (await wr.player_war_history(db, ["#A"])).wars == 0
     assert await wr.player_cwl_history(db, ["#A"]) == []
     assert await wr.cwl_member_stats(db, "#C", "2027-01") == [] and await wr.cwl_seasons(db, ["#C"]) == []
+    stored = (await wr.cwl_season_rounds(db, ["#C"], "2027-01"))["#C"]
+    assert wr.recorded_rounds(stored, over=False) == ([], [])
     await db.execute("UPDATE wars SET state = 'inWar'")
     assert (await wr.player_war_history(db, ["#A"])).wars == 1
     assert [r["cwl_round"] for r in await wr.player_cwl_history(db, ["#A"])] == [1]

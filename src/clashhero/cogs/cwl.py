@@ -36,6 +36,7 @@ from clashhero.cogs._war_embeds import (
     matchup_embed,
     missing_wars_line,
     no_stars_line,
+    recorded_rounds_text,
     resolve_player_tags,
     set_clan,
     side_badge,
@@ -892,11 +893,13 @@ class CWL(BaseCog):
         rows = await war_repo.cwl_member_stats(self.db, clan_tag, season)
         title = f"{CWL_STAT_TITLES.get(stat, CWL_STAT_TITLES['stars'])} · {season_title(season)}"
         battle = await war_repo.cwl_round_in_battle(self.db, clan_tag, season) if stat == "attacks" else None
-        note = ""
+        left = ""
         if battle:
             outside = await war_repo.outside_clan(self.db, clan_tag, [m["tag"] for m, _ in battle.left])
-            note = still_to_attack_line(battle.round_no, battle.end_time, battle.left, outside)
+            left = still_to_attack_line(battle.round_no, battle.end_time, battle.left, outside)
         if rows:
+            recorded = (await self._recorded_rounds([clan_tag], season)).get(clan_tag, "")
+            note = "\n".join(x for x in (recorded, left) if x)
             description, footer = cwl_stat_page(rows, stat, note=note)
             if season == latest < month:
                 description = f"{nothing_newer_line(month)}\n{description}"
@@ -909,6 +912,16 @@ class CWL(BaseCog):
         clans = await self._clan_options(guild_id, clan_tag)
         view = war_views.cwl_stat_view(stat, clan_tag, season, clans, battle.round_no if battle else None)
         return await self._with_clan(e, clan_tag), view
+
+    async def _recorded_rounds(self, clan_tags: Sequence[str], season: str) -> dict[str, str]:
+        """The line over a CWL season's numbers of each clan with rounds fought without the bot: which
+        ones they come from."""
+        stored = await war_repo.cwl_season_rounds(self.db, clan_tags, season)
+        texts = {
+            tag: recorded_rounds_text(rounds, over=war_repo.cwl_is_over(rounds, utcnow()))
+            for tag, rounds in stored.items()
+        }
+        return {tag: f"{ICONS['warning']} {text}" for tag, text in texts.items() if text}
 
     @cwl.command(
         name="attacks",
@@ -970,7 +983,12 @@ class CWL(BaseCog):
             url=url,
             description=f"{ICONS['cwl']} **CWL history** · {which}",
         )
-        await interaction.response.send_message(embed=fill_cwl_history(e, rows))
+        notes = {}
+        for month in {r["cwl_season"] for r in rows}:
+            clans = sorted({r["clan_tag"] for r in rows if r["cwl_season"] == month})
+            for clan_tag, line in (await self._recorded_rounds(clans, month)).items():
+                notes[month, clan_tag] = line
+        await interaction.response.send_message(embed=fill_cwl_history(e, rows, notes))
 
 
 async def setup(bot) -> None:
