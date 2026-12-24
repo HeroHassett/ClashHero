@@ -42,7 +42,14 @@ from clashhero.repos.base_rounds import (
     is_swap_round,
     pick_fresh,
 )
-from clashhero.services.outbox import FAILURES, Undelivered, is_member, send_dm, send_to_channel
+from clashhero.services.outbox import (
+    FAILURES,
+    Undelivered,
+    is_member,
+    not_updated,
+    send_dm,
+    send_to_channel,
+)
 from clashhero.utils.checks import has_permission
 from clashhero.utils.fmt import guild_color, ts
 from clashhero.utils.resolve import ResolveError
@@ -339,7 +346,8 @@ async def refresh_panel(bot, round_id: int) -> None:
     except discord.NotFound:
         await _update_round(bot.db, round_id, panel_channel_id=None, panel_message_id=None)
     except FAILURES as e:
-        log.warning("Could not update the CWL base round panel %s: %s", round_id, e)
+        what = f"panel of CWL base round {round_id} (server {rnd['guild_id']})"
+        not_updated(rnd["panel_channel_id"], what, e)
 
 
 # ------------------------------------------------------------------ sending

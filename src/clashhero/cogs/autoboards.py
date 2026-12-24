@@ -30,7 +30,7 @@ from clashhero.cogs._war_embeds import (
 from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
 from clashhero.repos import capital, legends, stats, war
-from clashhero.services.outbox import FAILURES, Undelivered, discord_down, send_to_channel
+from clashhero.services.outbox import FAILURES, Undelivered, discord_down, not_updated, send_to_channel
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import (
     MISSING,
@@ -487,6 +487,7 @@ class Autoboards(BaseCog):
         """Post (fixed) or edit-or-repost (live). Returns "ok", "failed", "later" (Discord couldn't
         take it now), or "gone" (the channel no longer exists, so the board was removed)."""
         live = row["schedule"] == "live"
+        what = f"board #{row['id']} (server {row['guild_id']})"
         try:
             ch = await self._channel(row["channel_id"])
             if ch is None:
@@ -503,13 +504,13 @@ class Autoboards(BaseCog):
                 self.bot,
                 row["channel_id"],
                 embed=embed,
-                what=f"board #{row['id']} (server {row['guild_id']})",
+                what=what,
                 once=f"board {row['id']} {row['message_id'] if live else slot}",
             )
         except Undelivered:
             return "later"
         except FAILURES as e:
-            log.warning("Autoboard %s: channel %s: %s", row["id"], row["channel_id"], e)
+            not_updated(row["channel_id"], what, e)
             return "later" if discord_down(e) else "failed"
         if msg is None:
             return "failed"
