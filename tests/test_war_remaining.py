@@ -1,13 +1,14 @@
 """/war remaining: the attacks used and their stars, who's left (battle day only for pings), who
 missed (the last war, or any stored war picked from a list), and the round menu during CWL."""
 
+import asyncio
 import re
 from types import SimpleNamespace as NS
 
 import coc as coc_lib
 import discord
 import pytest
-from test_war_buttons import WarCoc, ids, regular_war
+from test_war_buttons import WarCoc, ids, regular_war, store_round
 
 from clashhero.cogs import _war_views as V
 from clashhero.cogs.war import War
@@ -398,8 +399,6 @@ async def test_remaining_buttons_under_a_regular_war(db):
 
 
 def cwl_war_cog(db):
-    import asyncio
-
     from test_war_buttons import LeagueCoc
 
     from clashhero.cogs.cwl import CWL
@@ -504,6 +503,88 @@ async def test_during_cwl_the_live_round_shows_even_when_its_league_war_cant_be_
     cog.bot.coc.war_errors["#W3"] = coc_lib.GatewayError(504, "gateway")
     _, e, _ = await cog.render_remaining(1, "#2QQ", mention=False)
     assert e.title == "Remaining attacks" and e.description.startswith("CWL round 2 vs **Them#W3**")
+
+
+def no_current_war(cog):
+    """What the library answers during round 1's preparation day, in the minutes between two rounds,
+    and when the round on battle day doesn't load."""
+    cog.bot.coc.get_current_war = lambda tag: asyncio.sleep(0, None)
+    return cog
+
+
+async def test_remaining_on_round_ones_preparation_day_shows_the_round(db):
+    await db.link_player("#B", 77)
+    cog = no_current_war(cwl_war_cog(db))
+    cog.bot.coc.group.rounds = [["#W5", "#W6"], ["#0", "#0"]]
+    pings, e, view = await cog.render_remaining(1, "#2QQ", mention=True)
+    assert pings == []
+    assert e.description.startswith("CWL round 1 vs **Them#W5** · battle day starts")
+    assert "Nobody can attack until battle day starts." in e.description
+    assert ids(view) == ["wv:left:2QQ"]
+
+
+async def test_remaining_between_two_rounds_says_who_missed_the_last_one(db):
+    cog = no_current_war(cwl_war_cog(db))
+    cog.bot.coc.wars["#W3"].state = "warEnded"  # round 3's battle day starts in a few minutes
+    _, e, _ = await cog.render_remaining(1, "#2QQ", mention=False)
+    assert e.title == "Missed attacks"
+    assert e.description.startswith("CWL round 2 vs **Them#W3** · ended")
+
+
+async def test_remaining_names_a_round_that_doesnt_load(db):
+    cog = no_current_war(cwl_war_cog(db))
+    cog.bot.coc.war_errors["#W3"] = coc_lib.NotFound(404, "notFound")
+    _, e, _ = await cog.render_remaining(1, "#2QQ", mention=False)
+    assert e.description.startswith("CWL round 1 vs **Them#W1** · ended")
+    assert e.author.name.startswith("⚠️ Round 2 couldn't be loaded right now, so this is round 1.")
+    await store_round(db, 2, "#W3", opponent="Rivals")
+    _, e, _ = await cog.render_remaining(1, "#2QQ", mention=False)
+    assert e.description.startswith("CWL round 2 vs **Rivals** · ends")
+    assert e.author.name.endswith("shown from the bot's records")
+
+
+async def test_remaining_outside_a_war_and_cwl_still_says_so(db):
+    cog = no_current_war(cwl_war_cog(db))
+    cog.bot.coc.group_error = coc_lib.NotFound(404, "notFound")
+    with pytest.raises(ResolveError, match="isn't in a war right now"):
+        await cog.render_remaining(1, "#2QQ", mention=False)
+
+
+async def test_an_accounts_war_is_the_cwl_round_when_there_is_no_current_war(db):
+    """Round 1's preparation day and the minutes between two rounds."""
+    alice = account("#A", "Alice", 19, "#2QQ")
+
+    async def page(change):
+        cog = no_current_war(cwl_war_cog(db))
+        cog.bot.coc.get_player = lambda tag: asyncio.sleep(0, alice)
+        change(cog.bot.coc)
+        e, _ = await cog.render_accounts(1, ["#A"], user_id=77)
+        return e.description
+
+    text = await page(lambda coc: setattr(coc.group, "rounds", [["#W5", "#W6"], ["#0", "#0"]]))
+    assert text.split("\n")[1] == "Nobody can attack until battle day starts."
+    assert "**Battle day not started**" in text
+    assert "CWL vs **Them#W5** (Clan#2QQ) · battle day starts" in text
+    text = await page(lambda coc: setattr(coc.wars["#W3"], "state", "warEnded"))
+    assert "**War over**" in text and "CWL vs **Them#W3**" in text
+
+
+async def test_an_accounts_round_that_doesnt_load_isnt_replaced_by_the_one_before(db):
+    cog = no_current_war(cwl_war_cog(db))
+    coc = cog.bot.coc
+    alice = account("#A", "Alice", 19, "#2QQ")
+    coc.get_player = lambda tag: asyncio.sleep(0, alice)
+    coc.war_errors["#W3"] = coc_lib.NotFound(404, "notFound")
+    e, _ = await cog.render_accounts(1, ["#A"], user_id=77)
+    assert "its war couldn't be read right now" in e.description and "Them" not in e.description
+    coc.war_errors = dict.fromkeys(coc.wars, coc_lib.NotFound(404, "notFound"))
+    cog.bot.get_cog("CWL")._our_tags.clear()
+    cog.bot.get_cog("CWL")._ended.clear()
+    e, _ = await cog.render_accounts(1, ["#A"], user_id=77)
+    assert "its war couldn't be read right now" in e.description
+    coc.group_error = coc_lib.NotFound(404, "notFound")
+    e, _ = await cog.render_accounts(1, ["#A"], user_id=77)
+    assert "not in a war" in e.description
 
 
 async def test_the_war_option_only_reads_this_servers_wars(db):

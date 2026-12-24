@@ -63,6 +63,7 @@ from clashhero.utils.fmt import (
 )
 from clashhero.utils.resolve import (
     ResolveError,
+    RoundNotLoaded,
     clan_autocomplete,
     clans_autocomplete,
     player_autocomplete,
@@ -152,6 +153,8 @@ class War(BaseCog):
                 raise
             try:
                 return await cwl.render_page(guild_id, clan_tag, page)
+            except RoundNotLoaded:  # in a war, but it can't be read
+                raise
             except (ResolveError, coc.ClashOfClansException):
                 raise not_in_war from None
         cwl = self.bot.get_cog("CWL") if getattr(w, "is_cwl", False) else None
@@ -173,6 +176,20 @@ class War(BaseCog):
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         return with_notice(e, stored_notice(self.bot, stored)), war_page_view(page, clan_tag)
 
+    async def _cwl_war(self, clan_tag: str) -> tuple[Any, ...] | None:
+        """The clan's CWL round (as ``CWL.round_war`` gives it) when coc.py has no current war for
+        it: during round 1's preparation day, in the minutes between two rounds, or when the round
+        didn't load. None when the clan isn't in CWL either."""
+        cwl = self.bot.get_cog("CWL")
+        if cwl is None:
+            return None
+        try:
+            return await cwl.round_war(clan_tag)
+        except RoundNotLoaded:
+            raise
+        except (ResolveError, coc.ClashOfClansException):
+            return None
+
     async def render_remaining(
         self,
         guild_id: int | None,
@@ -187,13 +204,21 @@ class War(BaseCog):
         the menu. With ``mention`` on battle day, each player's linked Discord user is named in the
         embed (that never notifies) and returned in ``pings``."""
         w, label, r, group_season, rounds, stored = None, None, None, None, [], False
+        cwl_round, notice = None, None
         if round_no is None:
-            w, stored = await self._war_or_stored(clan_tag)
+            try:
+                w, stored = await self._war_or_stored(clan_tag)
+            except ResolveError:
+                cwl_round = await self._cwl_war(clan_tag)
+                if cwl_round is None:
+                    raise
         if round_no is not None or getattr(w, "is_cwl", False):
             cwl = self.bot.get_cog("CWL")
             if cwl is None:
                 raise ResolveError("CWL rounds can't be read right now. Try again soon.")
-            r, w, group_season, rounds = await cwl.round_war(clan_tag, round_no, season=season, live=w)
+            cwl_round = await cwl.round_war(clan_tag, round_no, season=season, live=w)
+        if cwl_round:
+            r, w, group_season, rounds, notice = cwl_round
             label = f"CWL round {r}"
         ours, _ = war_sides(w, clan_tag)
         state = state_value(w)
@@ -218,8 +243,8 @@ class War(BaseCog):
         e = await make_embed(self.bot, guild_id, title=title)
         outside = await war_views.lineup_outside(self.db, w, clan_tag)
         remaining_embed(e, w, clan_tag, left, links, label=label, outside=outside)
-        if stored and maintenance_notice(self.bot) is None:  # make_embed shows an outage itself
-            with_notice(e, STORED_NOTICE)
+        if maintenance_notice(self.bot) is None:  # make_embed shows an outage itself
+            with_notice(e, STORED_NOTICE if stored else notice)
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         pings = list(dict.fromkeys(f"<@{links[m['tag']]}>" for m, _ in left if m["tag"] in links))
         server = guild_id is not None and clan_tag in await self.db.get_guild_clans(guild_id)
@@ -251,12 +276,20 @@ class War(BaseCog):
         clans = list(dict.fromkeys(p.clan.tag for p in players if p and p.clan))
 
         async def current(clan: str) -> Any:
+            unread = "its war couldn't be read right now"
             try:
-                return await self.coc.get_current_war(clan)
+                w = await self.coc.get_current_war(clan)
+                if w is not None and state_value(w) != "notInWar":
+                    return w
+                cwl_round = await self._cwl_war(clan)
             except coc.PrivateWarLog:
                 return "war log is private"
-            except coc.ClashOfClansException:
-                return "its war couldn't be read right now"
+            except (RoundNotLoaded, coc.ClashOfClansException):
+                return unread
+            if cwl_round is None:
+                return None
+            _, w, _, _, not_loaded = cwl_round
+            return unread if not_loaded or getattr(w, "stored", False) else w
 
         wars = dict(zip(clans, await asyncio.gather(*(current(c) for c in clans)), strict=True))
         out = []

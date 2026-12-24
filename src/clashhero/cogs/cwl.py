@@ -61,6 +61,7 @@ from clashhero.utils.fmt import (
 )
 from clashhero.utils.resolve import (
     ResolveError,
+    RoundNotLoaded,
     clan_autocomplete,
     player_autocomplete,
     resolve_clan_for,
@@ -248,7 +249,7 @@ def pick_round(
         for r, w in rounds:
             if r == round_no:
                 if w is None:
-                    raise ResolveError(
+                    raise RoundNotLoaded(
                         f"Couldn't load round {r} from Clash of Clans right now. Try again soon."
                     )
                 return r, w
@@ -259,7 +260,7 @@ def pick_round(
     wars = [(r, w) for r, w in rounds if w is not None]
     if not wars:
         if rounds:
-            raise ResolveError(
+            raise RoundNotLoaded(
                 "Couldn't load this clan's CWL rounds from Clash of Clans right now. Try again soon."
             )
         raise ResolveError("No CWL round has started yet.")
@@ -267,6 +268,19 @@ def pick_round(
         return wars[-1]
     started = [(r, w) for r, w in wars if state_value(w) != "preparation"]
     return started[-1] if started else wars[-1]
+
+
+def not_loaded_notice(
+    rounds: Sequence[tuple[int, Any | None]], shown: int, war: Any, *, prefer_prep: bool
+) -> str | None:
+    """The notice over a page that opened on round ``shown`` (:func:`pick_round`) because a newer
+    one didn't load. None when it's the round to show anyway: while it's being fought the next one
+    can only be in preparation."""
+    newer = [str(r) for r, w in rounds if w is None and r > shown]
+    if not newer or (not prefer_prep and state_value(war) == "inWar"):
+        return None
+    which = f"Round{'s' if len(newer) > 1 else ''} {' and '.join(newer)}"
+    return f"⚠️ {which} couldn't be loaded right now, so this is round {shown}. Try again in a minute."
 
 
 @dataclass(frozen=True)
@@ -364,8 +378,10 @@ class CWL(BaseCog):
                     ),
                     None,
                 )
-        except coc.ClashOfClansException as e:  # this round is left out; the others still show
-            log.warning("Couldn't load CWL round %d of %s: %s", round_no, clan_tag, e)
+        except Exception as e:  # this round is left out; the others still show
+            if not isinstance(e, coc.ClashOfClansException) and not unreachable(e):
+                raise
+            log.warning("Couldn't load CWL round %d of %s: %r", round_no, clan_tag, e)
             return None
         if war is None:
             return None
@@ -393,10 +409,16 @@ class CWL(BaseCog):
 
     async def _season_wars(self, clan_tag: str, group: Any) -> list[tuple[int, Any | None]]:
         """(round number, our war or None when it couldn't be loaded) for every round that has
-        started, oldest first."""
+        started, oldest first. A round that doesn't load is the bot's own copy, if it has one."""
         season = self._sync_season(group)
         rounds = [(r, tags) for r, tags in enumerate(self._round_tags(group), 1) if tags]
         wars = await asyncio.gather(*(self._round_war(clan_tag, season, r, tags) for r, tags in rounds))
+        if any(w is None for w in wars):
+            rows = await war_repo.stored_cwl_rounds(self.db, clan_tag, season)
+            by_tag = {row["war_tag"]: row for row in rows if row["war_tag"]}
+            for i, (_, tags) in enumerate(rounds):
+                if wars[i] is None and (row := next((by_tag[t] for t in tags if t in by_tag), None)):
+                    wars[i] = await war_repo.stored_war_object(self.db, row)
         return [(r, w) for (r, _), w in zip(rounds, wars, strict=True)]
 
     async def _current_group(self, clan_tag: str, season: str | None, run: str) -> tuple[Any, str | None]:
@@ -449,11 +471,11 @@ class CWL(BaseCog):
         *,
         season: str | None = None,
         live: Any = None,
-    ) -> tuple[int, Any, str | None, list[discord.SelectOption]]:
-        """(round, our war in it, the season, the round menu's options) for /war remaining:
-        ``round_no``, else ``live`` (the clan's current war: its round found by its war tag), else
-        the newest round whose battle has started. ``season`` (from a button): the season the
-        message was about."""
+    ) -> tuple[int, Any, str | None, list[discord.SelectOption], str | None]:
+        """(round, our war in it, the season, the round menu's options, the notice when a newer
+        round didn't load) for /war remaining: ``round_no``, else ``live`` (the clan's current war:
+        its round found by its war tag), else the newest round whose battle has started.
+        ``season`` (from a button): the season the message was about."""
         rounds, group_season, group = await self._rounds(
             clan_tag, season, "Run `/war remaining` for this season's rounds."
         )
@@ -469,8 +491,9 @@ class CWL(BaseCog):
             r, war = live_round, live
         else:
             r, war = pick_round(rounds, round_no, prefer_prep=False)
+        notice = None if round_no else not_loaded_notice(rounds, r, war, prefer_prep=False)
         wars = [(n, w) for n, w in rounds if w is not None]
-        return r, war, group_season, round_options(wars, clan_tag, r)
+        return r, war, group_season, round_options(wars, clan_tag, r), notice
 
     async def render_page(
         self,
@@ -488,8 +511,8 @@ class CWL(BaseCog):
         rounds, group_season, group = await self._rounds(
             clan_tag, season, "Run `/cwl round` for this season's rounds."
         )
-        stored = group is None
-        r, war = pick_round(rounds, round_no, prefer_prep=page in ("lineup", "matchup"))
+        prefer_prep = page in ("lineup", "matchup")
+        r, war = pick_round(rounds, round_no, prefer_prep=prefer_prep)
         wars = [(n, w) for n, w in rounds if w is not None]
         color = await guild_color(self.bot, guild_id)
         label = f"CWL round {r}"
@@ -500,7 +523,7 @@ class CWL(BaseCog):
             e = attacks_embed(war, clan_tag, color, label=label, outside=outside)
         else:
             tags = [m.tag for side in (war.clan, war.opponent) for m in side.members]
-            heroes = {} if stored else await war_views.HEROES.get(self.coc, tags)  # no API to ask
+            heroes = {} if group is None else await war_views.HEROES.get(self.coc, tags)  # no API to ask
             if page == "lineup":
                 e = lineup_embed(war, clan_tag, color, label=label, heroes=heroes or None)
             else:
@@ -510,7 +533,10 @@ class CWL(BaseCog):
         if state_value(war) == "preparation":  # its attacks are the round on its battle day
             attacks_round = pick_round(rounds, None, prefer_prep=False)[0]
         view = cwl_page_view(page, clan_tag, group_season, r, round_options(wars, clan_tag, r), attacks_round)
-        return with_notice(e, stored_notice(self.bot, stored)), view
+        notice = stored_notice(self.bot, bool(getattr(war, "stored", False)))
+        if not notice and not round_no:
+            notice = not_loaded_notice(rounds, r, war, prefer_prep=prefer_prep)
+        return with_notice(e, notice), view
 
     # ------------------------------------------------------------------ live views
 

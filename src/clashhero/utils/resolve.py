@@ -27,6 +27,10 @@ class ResolveError(app_commands.AppCommandError):
     pass
 
 
+class RoundNotLoaded(ResolveError):
+    """The clan is in that CWL round, but the game didn't answer for it."""
+
+
 def parse_tag(raw: str) -> str:
     tag = normalize_tag(raw)
     if not is_valid_tag(tag):
