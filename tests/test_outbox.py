@@ -142,6 +142,34 @@ async def test_dms_that_cannot_be_delivered_report_false():
     assert closed.attempts == 1
 
 
+class Server:
+    """Knows the members in ``cached``; Discord also knows the ones in ``others``."""
+
+    def __init__(self, cached=(), others=()):
+        self.cached, self.others = set(cached), set(others)
+
+    def get_member(self, uid):
+        return NS(id=uid) if uid in self.cached else None
+
+    async def fetch_member(self, uid):
+        if uid not in self.others:
+            raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
+        return NS(id=uid)
+
+
+@pytest.mark.parametrize(
+    ("server", "member"),
+    [
+        (Server(cached=[1]), True),
+        (Server(others=[1]), True),  # not in the bot's list (yet), but Discord says so
+        (Server(cached=[2], others=[3]), False),
+        (None, False),  # a server the bot isn't in
+    ],
+)
+async def test_is_member_asks_discord_when_its_own_list_does_not_know(server, member):
+    assert await outbox.is_member(server, 1) is member
+
+
 async def test_a_burst_of_dms_to_one_user_all_arrive():
     user = User(dms_too_fast(), dms_too_fast(), pause=0.01)
     bot = DMBot({1: user})

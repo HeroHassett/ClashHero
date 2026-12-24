@@ -42,7 +42,7 @@ from clashhero.repos.base_rounds import (
     is_swap_round,
     pick_fresh,
 )
-from clashhero.services.outbox import send_dm, send_to_channel
+from clashhero.services.outbox import is_member, send_dm, send_to_channel
 from clashhero.utils.checks import has_permission
 from clashhero.utils.fmt import guild_color, ts
 from clashhero.utils.resolve import ResolveError
@@ -409,24 +409,32 @@ def assignment_message(
 
 @dataclass
 class SendReport:
-    """Player names by outcome. ``unlinked`` is a fact about the player; the others say where
-    their base went."""
+    """Player names by outcome. ``unlinked`` and ``outsiders`` are facts about the player; the
+    others say where their base went."""
 
     sent: int = 0
     dm_failed: list[str] = field(default_factory=list)  # DM failed, pinged in the channel instead
     unlinked: list[str] = field(default_factory=list)  # no linked Discord account
+    outsiders: list[str] = field(default_factory=list)  # linked to someone who isn't in this server
     undelivered: list[str] = field(default_factory=list)  # reached nobody: still to send (draft)
     locked: bool = False  # nothing was sent: the round had locked
 
 
 def _channel_text(
-    name: str, user_id: int | None, round_no: int, *, dm_failed: bool, reminder: bool = False
+    name: str,
+    user_id: int | None,
+    round_no: int,
+    *,
+    dm_failed: bool,
+    outsider: bool = False,
+    reminder: bool = False,
 ) -> str:
     what = f"your base for CWL round {round_no}"
     if reminder:
         what = f"a reminder to set {what}"
     if user_id is None:
-        return f"**{escape_markdown(name)}**, here's {what} (not linked to Discord)."
+        why = "the linked Discord user isn't in this server" if outsider else "not linked to Discord"
+        return f"**{escape_markdown(name)}**, here's {what} ({why})."
     if dm_failed:
         return f"<@{user_id}> I couldn't DM you, so here's {what}."
     return f"<@{user_id}> here's {what}."
@@ -445,12 +453,21 @@ async def _deliver(
     reminder: bool = False,
 ) -> str:
     """Send one player their base per the delivery setting; returns how it went out (dm,
-    channel, both or none). A failed DM, or a player with no linked account, goes to the channel;
-    "none" means it reached nobody. ``now`` (default: the clock) sets the deadline line.
-    ``reminder``: the base again, as their reminder to set it."""
+    channel, both or none). A failed DM, or a player with no linked account in this server, goes
+    to the channel; "none" means it reached nobody. ``now`` (default: the clock) sets the deadline
+    line. ``reminder``: the base again, as their reminder to set it."""
     name = a["player_name"] or a["player_tag"]
     link = await bot.db.get_link(a["player_tag"])
     user_id = link["discord_user_id"] if link else None
+    # Anyone, an opponent too, can link an account nobody has linked yet: only a member of this
+    # server, or someone who proved the account is theirs, gets to see its base.
+    outsider = (
+        user_id is not None
+        and not link["verified"]
+        and not await is_member(bot.get_guild(rnd["guild_id"]), user_id)
+    )
+    if outsider:
+        user_id = None
     image = await load_image(bot.db, base["id"])
     text = reminder_text() if reminder else reason_text(a)
     now = now or _now()
@@ -459,7 +476,9 @@ async def _deliver(
         return assignment_message(base, a, rnd, reason_text=text, now=now, color=color, image=image)
 
     dm = dm_failed = False
-    if user_id is None:
+    if outsider:
+        report.outsiders.append(name)
+    elif user_id is None:
         report.unlinked.append(name)
     elif settings.delivery in ("dm", "both"):
         embed, view, file = message()
@@ -469,7 +488,9 @@ async def _deliver(
     posted = False
     if settings.channel_id and (settings.delivery in ("channel", "both") or not dm):
         embed, view, file = message()
-        content = _channel_text(name, user_id, rnd["round_no"], dm_failed=dm_failed, reminder=reminder)
+        content = _channel_text(
+            name, user_id, rnd["round_no"], dm_failed=dm_failed, outsider=outsider, reminder=reminder
+        )
         msg = await send_to_channel(
             bot, settings.channel_id, content=content, embed=embed, view=view, file=file
         )
@@ -498,6 +519,12 @@ def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> 
         lines.append(
             f"{ICONS['warning']} Not linked to Discord: {names}. Tell them their base, "
             "or ask them to link with `/link create`."
+        )
+    if report.outsiders:
+        names = ", ".join(escape_markdown(n) for n in report.outsiders)
+        lines.append(
+            f"{ICONS['warning']} Linked to someone who isn't in this server, so not sent to them: {names}. "
+            "Tell them their base; if the link is wrong, they can take it back with `/verify`."
         )
     if report.undelivered:
         names = ", ".join(escape_markdown(n) for n in report.undelivered)

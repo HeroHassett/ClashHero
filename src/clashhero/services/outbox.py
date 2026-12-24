@@ -125,6 +125,21 @@ async def send_to_channel(
         return None
 
 
+async def is_member(guild: discord.Guild | None, user_id: int) -> bool:
+    """Whether the user is in the server now: its member list first, then Discord itself. Links
+    count in every server, and anyone can make a server and add any clan to it, so check this
+    before a server's leaders or its plans reach the person an account is linked to."""
+    if guild is None:
+        return False
+    if guild.get_member(user_id) is not None:
+        return True
+    try:
+        await guild.fetch_member(user_id)
+    except discord.HTTPException:
+        return False
+    return True
+
+
 async def send_dm(
     bot: ClashHeroBot,
     user_id: int,
