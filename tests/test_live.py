@@ -75,6 +75,14 @@ def test_war_embed_states():
     assert idle.title == "Not in war" and idle.author.name == "Clan" and idle.author.url.endswith("tag=C")
 
 
+def test_war_embed_leaves_out_an_attack_count_nobody_knows():
+    ended = {**WAR, "state": "warEnded", "result": "win", "opponent_attacks": None}
+    ours, theirs = L.war_embed(ended, "Clan", MEMBERS, [], {}).fields[:2]
+    assert ours.value.endswith("**1**/2 attacks") and theirs.value == "★ **2** · 40.00%"
+    none_yet = L.war_embed({**WAR, "opponent_attacks": 0}, "Clan", MEMBERS, [], {})
+    assert none_yet.fields[1].value.endswith("**0**/2 attacks")
+
+
 def test_war_embed_with_game_icons(monkeypatch):
     big = 10**18
     icons = {

@@ -1600,6 +1600,7 @@ class Collector:
                 clan_attacks=ours.attacks_used or row["clan_attacks"],
                 opponent_stars=theirs.stars,
                 opponent_destruction=theirs.destruction,
+                opponent_attacks=theirs.attacks_used,  # None: the war log doesn't count theirs
                 result=getattr(entry.result, "value", None)
                 or war_result(ours.stars, theirs.stars, ours.destruction, theirs.destruction),
             )

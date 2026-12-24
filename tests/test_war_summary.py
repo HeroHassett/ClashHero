@@ -115,6 +115,13 @@ def test_an_incomplete_opponent_record_leaves_out_their_triples():
     assert s.triples == 1  # our side is complete
 
 
+def test_the_enemys_attacks_and_triples_are_unknown_when_the_war_log_ended_the_war():
+    attacks = [attack(1, "#A", 3), attack(2, "#X", 3, opp=True)]
+    s = summarize_war(war(clan_attacks=1, opponent_attacks=None), [member("#A", "Alice", 1)], attacks)
+    assert (s.opp_used, s.opp_triples) == (None, None)
+    assert (s.used, s.triples) == (1, 1)
+
+
 def test_score_after_an_attack_counts_the_best_hit_on_each_base():
     def hit(order, base, stars, dest, opp=False):
         return {**attack(order, "#Q", stars, dest=dest, opp=opp), "defender_tag": base}
