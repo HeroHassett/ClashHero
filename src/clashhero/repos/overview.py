@@ -11,6 +11,16 @@ from clashhero.repos import autoboards, autoroles, bases, cwl_bases, legends, pu
 
 
 @dataclass(frozen=True)
+class Post:
+    """Something the bot posts in a channel by itself, or keeps up to date there."""
+
+    channel_id: int
+    what: str  # "log", to count ("3 logs"); one that ends in s is a word for all of them
+    embeds: bool = True  # False: plain text
+    files: bool = False  # with a picture
+
+
+@dataclass(frozen=True)
 class SetUp:
     clans: list[str]  # linked to the server, in display order
     logs: list[Row]
@@ -23,19 +33,55 @@ class SetUp:
     cwl_bases: list[Row]  # the settings of the clans whose CWL base layouts are on
     autoroles: list[Row]
 
-    def only_for(self, tag: str) -> list[str]:
-        """What there is for this one clan, so what stops when it's taken off the server."""
-        boards = [autoboards.board_clans(r) or self.clans for r in self.boards]
-        there = {
-            "logs": any(r["clan_tag"] == tag for r in self.logs),
-            "live messages": any(r["scope"] == tag for r in self.live),
-            "scheduled boards": any([t for t in self.clans if t in shown] == [tag] for shown in boards),
-            "reminders": any(tag in r["clans"].split() for r in self.reminders),
-            "roster pings": any(r["clan_tag"] == tag for r in self.pinging),
-            "war role": any((r["kind"], r["scope"]) == ("war", tag) for r in self.autoroles),
-            "CWL base layouts": any(r["clan_tag"] == tag for r in self.cwl_bases),
+    def of(self, tag: str) -> SetUp:
+        """The part of it for one clan, or with "" what isn't for clans one by one: the server's own
+        logs, a board for all clans."""
+        return SetUp(
+            clans=[t for t in self.clans if t == tag],
+            logs=[r for r in self.logs if r["clan_tag"] == tag],
+            server_logs=[] if tag else self.server_logs,
+            live=[r for r in self.live if r["scope"] == tag],
+            reminders=[r for r in self.reminders if tag in r["clans"].split()],
+            boards=[r for r in self.boards if tag in (autoboards.board_clans(r) or [""])],
+            rosters=[r for r in self.rosters if r["clan_tag"] == tag],
+            pinging=[r for r in self.pinging if r["clan_tag"] == tag],
+            cwl_bases=[r for r in self.cwl_bases if r["clan_tag"] == tag],
+            autoroles=[r for r in self.autoroles if r["scope"] == tag],
+        )
+
+    def ends_with(self, tag: str) -> list[str]:
+        """What stops when this clan is taken off the server."""
+        its = self.of(tag)
+        # A board goes on for the other clans it shows.
+        shown = [autoboards.board_clans(r) or self.clans for r in self.boards]
+        stops = {
+            "logs": its.logs,
+            "live messages": its.live,
+            "scheduled boards": [b for b in shown if [t for t in self.clans if t in b] == [tag]],
+            "reminders": its.reminders,
+            "roster pings": its.pinging,
+            "war role": [r for r in its.autoroles if r["kind"] == "war"],
+            "CWL base layouts": its.cwl_bases,
         }
-        return [name for name, on in there.items() if on]
+        return [name for name, there in stops.items() if there]
+
+    def posts(self) -> list[Post]:
+        """What all this posts by itself, and where."""
+        rosters = [r for r in self.rosters if r["message_id"]]
+        out = [
+            *(Post(r["channel_id"], "log") for r in self.logs),
+            *(Post(r["channel_id"], "server log") for r in self.server_logs),
+            *(Post(r["channel_id"], "live message") for r in self.live),
+            *(Post(r["channel_id"], "reminder", embeds=False) for r in self.reminders),
+            *(Post(r["channel_id"], "scheduled board") for r in self.boards),
+            *(Post(r["channel_id"], "roster") for r in rosters),
+            *(
+                Post(r["autoping_channel_id"] or r["channel_id"], "roster ping", embeds=False)
+                for r in self.pinging
+            ),
+            *(Post(r["channel_id"], "CWL bases", files=True) for r in self.cwl_bases),
+        ]
+        return [p for p in out if p.channel_id]
 
 
 async def set_up(db: Database, guild_id: int) -> SetUp:
@@ -53,33 +99,13 @@ async def set_up(db: Database, guild_id: int) -> SetUp:
     )
 
 
-@dataclass(frozen=True)
-class Post:
-    """Something the bot posts in a channel by itself, or keeps up to date there."""
-
-    channel_id: int
-    what: str  # "log", to count ("3 logs"); one that ends in s is a word for all of them
-    embeds: bool = True  # False: plain text
-    files: bool = False  # with a picture
-
-
-async def posts(db: Database, guild_id: int, s: SetUp, now: datetime) -> list[Post]:
-    """Everything the bot posts by itself in the channels of a server that has this set up."""
+async def other_posts(db: Database, guild_id: int, now: datetime) -> list[Post]:
+    """What else the bot posts by itself in a server: what single commands and people start."""
+    alerts = await legends.list_subscriptions(db, guild_id=guild_id)
     events = await push_events.list_events(db, guild_id, open_at=now)
-    out = [
-        *(Post(r["channel_id"], "log") for r in s.logs),
-        *(Post(r["channel_id"], "server log") for r in s.server_logs),
-        *(Post(r["channel_id"], "live message") for r in s.live),
-        *(Post(r["channel_id"], "reminder", embeds=False) for r in s.reminders),
-        *(Post(r["channel_id"], "scheduled board") for r in s.boards),
-        *(Post(r["channel_id"], "roster") for r in s.rosters if r["message_id"]),
-        *(Post(r["autoping_channel_id"] or r["channel_id"], "roster ping", embeds=False) for r in s.pinging),
+    return [
         *(Post(r["channel_id"], "base layout", files=r["picture"]) for r in await bases.posted(db, guild_id)),
-        *(Post(r["channel_id"], "CWL bases", files=True) for r in s.cwl_bases),
-        *(
-            Post(r["channel_id"], "legend alert")
-            for r in await legends.list_subscriptions(db, guild_id=guild_id)
-        ),
+        *(Post(r["channel_id"], "legend alert") for r in alerts if r["channel_id"]),  # else by message
         # Once in each channel: the standings and the winners mostly share one.
         *(
             Post(c, "push event")
@@ -87,4 +113,3 @@ async def posts(db: Database, guild_id: int, s: SetUp, now: datetime) -> list[Po
             for c in {e.channel_id, e.leaders_channel_id, e.winners_channel_id or e.channel_id}
         ),
     ]
-    return [p for p in out if p.channel_id]  # an alert by direct message has channel 0

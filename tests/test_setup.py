@@ -1,5 +1,5 @@
 import re
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -7,11 +7,17 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from test_autoroles import ELDER, MEMBER, Server, role_ids
+from test_channel_checks import without
+from test_closed_channels import CLOSED, Bot, Channel
+from test_roster_flows import FUTURE, FakeInteraction
 
 from clashhero.cogs.autoroles import Autoroles
 from clashhero.cogs.setup import CHANNEL_PERMS, GUILD_PERMS, Setup, setup_list_embeds
-from clashhero.repos import autoboards, autoroles, cwl_bases, reminders, rosters
+from clashhero.constants import CLAN_LOG_TYPES
+from clashhero.repos import autoboards, autoroles, cwl_bases, overview, reminders, rosters
 from clashhero.utils.fmt import clan_link
+
+NOTHING = overview.SetUp(*[[] for _ in fields(overview.SetUp)])
 
 
 def test_setup_list_embeds_one_per_clan_with_badge():
@@ -33,8 +39,8 @@ def test_setup_list_embeds_one_per_clan_with_badge():
     live = [{"scope": "#A", "kind": "war_embed", "channel_id": 3}]
     channels = [{"clan_tag": "#A", "channel_id": 5}]
     server = [{"log_type": "roster_change", "channel_id": 7}, {"log_type": "flag_alert", "channel_id": 8}]
-    embeds = setup_list_embeds(rows, logs, live, channels, server, discord.Color.blue())
-    a, b, srv = embeds
+    there = replace(NOTHING, clans=["#A", "#B"], logs=logs, live=live, server_logs=server)
+    a, b, whole, srv = setup_list_embeds(rows, there, channels, discord.Color.blue())
     assert a.author.name == "Alpha (#A)" and a.author.icon_url == "https://b/a.png"
     assert a.author.url == clan_link("#A")
     assert a.description.split("\n") == [
@@ -45,13 +51,156 @@ def test_setup_list_embeds_one_per_clan_with_badge():
     ]
     assert b.author.name == "#B (#B)" and b.author.icon_url is None
     assert b.description == "📜 No logs yet: `/logs panel`"
+    assert whole.title == "Whole server"
+    assert whole.description == "🔔 No reminders yet: `/reminders create`"
     assert srv.title == "Server logs"
     assert srv.description == "Flagged player joined → <#8>\nRoster changes → <#7>"
 
 
 def test_setup_list_without_clans():
-    (only,) = setup_list_embeds([], [], [], [], [], None)
+    (only,) = setup_list_embeds([], NOTHING, [], None)
     assert only.title == "Server setup" and "/setup clan" in only.description
+
+
+HERE = 10  # a channel that takes posts
+DAILY = autoboards.Schedule("daily", 18, 0)
+
+
+async def setup_list(db, *clans) -> dict[str, list[str]]:
+    """/setup list in server 1 with these clans linked, as {clan or heading: its lines}."""
+    for tag in clans:
+        await db.add_guild_clan(1, tag)
+    bot = Bot(db, [Channel(HERE), Channel(CLOSED, without("send_messages"))])
+    it = FakeInteraction(bot)
+    await Setup.setup_list.callback(Setup(bot), it)
+    embeds = it.response.last("send")["embeds"]
+    return {(e.title or e.author.name).split(" (")[0]: (e.description or "").splitlines() for e in embeds}
+
+
+async def add_reminder(db, *clans, channel=HERE):
+    return await reminders.create_reminder(db, 1, "clan_war", list(clans), 3600, "Attack!", channel, False, 7)
+
+
+async def add_board(db, *clans, channel=HERE):
+    now = datetime.now(UTC)
+    return await autoboards.create_board(db, 1, "donations", list(clans) or None, channel, DAILY, 7, now)
+
+
+async def test_setup_list_of_a_server_with_nothing_on(db):
+    """What there is to start with is said once, not for each of the clans."""
+    assert await setup_list(db, "#C", "#D") == {
+        "#C": [],
+        "#D": [],
+        "Whole server": ["📜 No logs yet: `/logs panel`", "🔔 No reminders yet: `/reminders create`"],
+    }
+
+
+async def test_setup_list_names_everything_that_is_on(db):
+    for kind in CLAN_LOG_TYPES:
+        await db.set_clan_log(1, "#C", kind, HERE)
+    await db.upsert_live_message(1, "war_embed", "#C", HERE)
+    await db.upsert_live_message(1, "legend_board", "", HERE)
+    for _ in range(2):
+        await add_reminder(db, "#C", "#D")
+    await add_board(db, "#C")
+    await add_board(db)
+    await add_board(db)
+    await rosters.create_roster(db, 1, "#C", "War")
+    on = replace(cwl_bases.CwlBaseSettings(), enabled=True)
+    await cwl_bases.save_settings(db, 1, "#C", on, by=7)
+    await autoroles.set_mapping(db, 1, "town_hall", "", "18", MEMBER)
+    await autoroles.set_mapping(db, 1, "war", "#C", "war", ELDER)
+    assert await setup_list(db, "#C", "#D") == {
+        "#C": [
+            f"📜 All **{len(CLAN_LOG_TYPES)}** logs",
+            "📡 Live: Current war",
+            "🔔 **2** reminders",
+            "📅 **1** scheduled board",
+            "📋 **1** roster",
+            "🧱 CWL base layouts",
+        ],
+        "#D": ["📜 No logs yet: `/logs panel`", "🔔 **2** reminders"],
+        "Whole server": [
+            "📡 Live: Legend leaderboard",
+            "📅 **2** scheduled boards for all clans",
+            "🏷️ **2** autoroles",
+        ],
+    }
+
+
+async def test_setup_list_names_the_logs_that_are_off_when_most_are_on(db):
+    half = len(CLAN_LOG_TYPES) // 2
+    for n, kind in enumerate(CLAN_LOG_TYPES):
+        if kind not in ("legend_battles", "war_attacks"):
+            await db.set_clan_log(1, "#C", kind, HERE)
+        if n < half:
+            await db.set_clan_log(1, "#D", kind, HERE)
+    await db.set_clan_log(1, "#E", "donations", HERE)
+    lines = await setup_list(db, "#C", "#D", "#E")
+    assert lines["#C"] == [
+        f"📜 **{len(CLAN_LOG_TYPES) - 2}** logs, all except Legend battle feed, War attack feed"
+    ]
+    assert lines["#D"][0].startswith(f"📜 **{half}** logs: Clan achievements, Donation log, ")
+    assert lines["#E"] == ["📜 **1** log: Donation log"]
+
+
+async def test_setup_list_with_a_reminder_for_one_clan(db):
+    await add_reminder(db, "#C")
+    assert await setup_list(db, "#C", "#D") == {
+        "#C": ["🔔 **1** reminder"],
+        "#D": ["🔔 No reminders yet: `/reminders create`"],
+        "Whole server": ["📜 No logs yet: `/logs panel`"],
+    }
+
+
+async def test_setup_list_with_a_board_for_some_and_for_all_clans(db):
+    await add_board(db, "#C", "#D")
+    await add_board(db)
+    await db.set_clan_log(1, "#E", "donations", HERE)
+    await add_reminder(db, "#C", "#D", "#E")
+    lines = await setup_list(db, "#C", "#D", "#E")
+    assert lines["#C"][1:] == lines["#D"][1:] == ["🔔 **1** reminder", "📅 **1** scheduled board"]
+    assert lines["#E"] == ["📜 **1** log: Donation log", "🔔 **1** reminder"]
+    assert lines["Whole server"] == ["📅 **1** scheduled board for all clans"]
+
+
+@pytest.mark.parametrize("what", ["reminder", "board", "board for all", "roster", "roster ping", "CWL bases"])
+async def test_setup_list_says_where_nothing_arrives(db, what):
+    if what == "reminder":
+        await add_reminder(db, "#C", channel=CLOSED)
+    elif what.startswith("board"):
+        await add_board(db, *([] if what.endswith("all") else ["#C"]), channel=CLOSED)
+    elif what.startswith("roster"):
+        rid = await rosters.create_roster(db, 1, "#C", "War", start_time=FUTURE)
+        if what == "roster":
+            await rosters.update_roster(db, rid, channel_id=CLOSED, message_id=500)
+        else:
+            await rosters.set_autoping(db, rid, start_hours=2, channel_id=CLOSED)
+    else:
+        on = replace(cwl_bases.CwlBaseSettings(), enabled=True, channel_id=CLOSED)
+        await cwl_bases.save_settings(db, 1, "#C", on, by=7)
+    lines = await setup_list(db, "#C", "#D")
+    there = lines["Whole server" if what == "board for all" else "#C"]
+    assert there[-1] == f"⚠️ Nothing arrives in <#{CLOSED}>: I need Send Messages."
+    assert str(lines).count("Nothing arrives") == 1
+
+
+async def test_setup_list_takes_a_text_channel_for_reminders(db):
+    """They have no embeds; a log in the same channel does."""
+    await add_reminder(db, "#C", channel=CLOSED)
+    await add_reminder(db, "#D", channel=HERE)
+    await db.set_clan_log(1, "#D", "donations", CLOSED)
+
+    async def lines(tag):
+        for c in ("#C", "#D"):
+            await db.add_guild_clan(1, c)
+        bot = Bot(db, [Channel(HERE), Channel(CLOSED, without("embed_links"))])
+        it = FakeInteraction(bot)
+        await Setup.setup_list.callback(Setup(bot), it)
+        return next(e.description for e in it.response.last("send")["embeds"] if tag in (e.author.name or ""))
+
+    assert "Nothing arrives" not in await lines("#C")
+    assert f"⚠️ Nothing arrives in <#{CLOSED}>: I need Embed Links." in await lines("#D")
 
 
 # ------------------------------------------------------------------ /setup remove-clan
