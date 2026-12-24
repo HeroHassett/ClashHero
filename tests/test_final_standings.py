@@ -104,12 +104,12 @@ async def test_who_finished_in_another_league_isnt_listed(clan):
 async def test_the_games_final_ranking_decides_once_its_stored(clan):
     await member(clan, CAROL, "Carol", {"2026-12-20": 5650})
     await member(clan, DAVE, "Dave", {})
-    finishes = ((CAROL, 5703), (ALICE, 5608), (DAVE, 5608))
+    finishes = ((CAROL, 5703), (DAVE, 5608), (ALICE, 5608))
     items = [{"tag": t, "rank": 7001 + i, "trophies": n} for i, (t, n) in enumerate(finishes)]
     await ranks.store_season_finishes(clan, OFFICIAL, items)
     e = await clan_page(clan)
     # Bob isn't in it: he finished in another league. Equal trophies are in the game's order.
-    assert rows(e) == ["1 18 5703 5703 1 Carol", "2 18 5608 5640 2 Alice", "3 18 5608 — — Dave"]
+    assert rows(e) == ["1 18 5703 5703 1 Carol", "2 18 5608 — — Dave", "3 18 5608 5640 2 Alice"]
     assert "700" not in str(e.to_dict())  # no global ranks on this page
 
 
