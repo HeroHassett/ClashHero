@@ -13,9 +13,9 @@ from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._log_panel import SetUpLogs
 from clashhero.cogs.logs import embed_pages, log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
-from clashhero.repos import cwl_bases
+from clashhero.repos import autoboards, autoroles, cwl_bases, reminders, rosters
 from clashhero.utils.checks import has_permission, manager
-from clashhero.utils.fmt import clan_link, guild_color, make_embed
+from clashhero.utils.fmt import and_list, clan_link, guild_color, make_embed
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_tag, resolve_clan
 from clashhero.utils.style import SEP, chip, fail_embed, list_embeds, ok_embed
 
@@ -213,21 +213,41 @@ class Setup(BaseCog):
         view = SetUpLogs(clan.tag)
         await view.remember(interaction, await interaction.followup.send(embed=embed, view=view, wait=True))
 
+    async def _set_up_for(self, gid: int, tag: str) -> list[str]:
+        """What the server has set up for this one clan, so what stops when it's taken off."""
+        db = self.db
+        live = await db.fetchall("SELECT scope FROM live_messages WHERE guild_id = ?", (gid,))
+        clans = await db.get_guild_clans(gid)
+        boards = [autoboards.board_clans(r) or clans for r in await autoboards.guild_boards(db, gid)]
+        pinging = await rosters.autoping_rosters(db)
+        war_roles = await autoroles.guilds_with_war_role(db, tag)
+        there = {
+            "logs": any(r["clan_tag"] == tag for r in await db.get_clan_logs(gid)),
+            "live messages": any(r["scope"] == tag for r in live),
+            "scheduled boards": any([t for t in clans if t in shown] == [tag] for shown in boards),
+            "reminders": any(tag in r["clans"].split() for r in await reminders.list_reminders(db, gid)),
+            "roster pings": any((r["guild_id"], r["clan_tag"]) == (gid, tag) for r in pinging),
+            "war role": any(r["guild_id"] == gid for r in war_roles),
+            "CWL base layouts": (await cwl_bases.get_settings(db, gid, tag)).enabled,
+        }
+        return [name for name, on in there.items() if on]
+
     @setup_group.command(name="remove-clan", description="Unlink a clan and all its features")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
     async def setup_remove(self, interaction: discord.Interaction, clan: str) -> None:
         tag = await resolve_clan(interaction, clan)
         row = await self.db.get_clan_row(tag)
-        bases_on = (await cwl_bases.get_settings(self.db, interaction.guild_id, tag)).enabled
-        await self.db.remove_guild_clan(interaction.guild_id, tag)  # turns those off too
+        # Looked up before the clan is gone: the answer says what its removal ends and changes.
+        stopped = await self._set_up_for(interaction.guild_id, tag)
+        roles = await self.bot.get_cog("Autoroles").without_clan(interaction.guild, tag)
+        await self.db.remove_guild_clan(interaction.guild_id, tag)
         label = f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
-        stopped = "logs, live messages, reminders and war role"
-        if bases_on:
-            stopped = "logs, live messages, reminders, war role and CWL base layouts"
-        text = f"Unlinked {label}. Its {stopped} have stopped."
-        await interaction.response.send_message(embed=ok_embed(text), ephemeral=True)
-        if bases_on:
+        text = f"Unlinked {label}."
+        if stopped:
+            text += f" Its {and_list(stopped)} {'has' if stopped == ['war role'] else 'have'} stopped."
+        await interaction.response.send_message(embed=ok_embed("\n".join([text, *roles])), ephemeral=True)
+        if "CWL base layouts" in stopped:
             # Imported here: that module pulls in the bases cog and its views.
             from clashhero.cogs._cwl_base_rounds import refresh_clan_panels
 

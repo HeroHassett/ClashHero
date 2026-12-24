@@ -1,12 +1,16 @@
 import re
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace as NS
 
 import discord
+import pytest
+from test_autoroles import ELDER, MEMBER, Server, role_ids
 
+from clashhero.cogs.autoroles import Autoroles
 from clashhero.cogs.setup import CHANNEL_PERMS, GUILD_PERMS, Setup, setup_list_embeds
-from clashhero.repos import cwl_bases
+from clashhero.repos import autoboards, autoroles, cwl_bases, reminders, rosters
 from clashhero.utils.fmt import clan_link
 
 
@@ -50,28 +54,146 @@ def test_setup_list_without_clans():
     assert only.title == "Server setup" and "/setup clan" in only.description
 
 
-async def test_removing_a_clan_turns_its_cwl_base_layouts_off(db):
-    await db.add_guild_clan(1, "#2PP")
-    on = replace(cwl_bases.CwlBaseSettings(), enabled=True, channel_id=5)
-    await cwl_bases.save_settings(db, 1, "#2PP", on, by=7)
+# ------------------------------------------------------------------ /setup remove-clan
+
+
+async def remove_clan(db, tag, server=None) -> str:
+    """Runs /setup remove-clan on server 1 and returns the answer."""
+    await db.add_guild_clan(1, tag)
     sent = []
 
-    async def send_message(**kwargs):
-        sent.append(kwargs)
+    async def send_message(embed, **kw):
+        sent.append(embed.description)
 
-    cog = Setup(NS(db=db))
-    interaction = NS(client=cog.bot, guild_id=1, channel_id=None, response=NS(send_message=send_message))
-    await cog.setup_remove.callback(cog, interaction, "#2PP")
+    bot = NS(db=db)
+    roles = Autoroles(bot)
+    bot.get_cog = {"Autoroles": roles}.get
+    cog = Setup(bot)
+    interaction = NS(
+        client=bot,
+        guild=server or Server(),
+        guild_id=1,
+        channel_id=None,
+        response=NS(send_message=send_message),
+    )
+    await cog.setup_remove.callback(cog, interaction, tag)
+    return sent[0]
+
+
+async def set_everything_up(db, guild_id, tag):
+    await db.set_clan_log(guild_id, tag, "donations", 99)
+    await db.upsert_live_message(guild_id, "war_embed", tag, 5)
+    now, daily = datetime.now(UTC), autoboards.Schedule("daily", 18, 0)
+    await autoboards.create_board(db, guild_id, "donations", [tag], 5, daily, 7, now)
+    await reminders.create_reminder(db, guild_id, "war", ["#2RR", tag], 3600, "Go!", 5, False, 7)
+    await rosters.create_roster(db, guild_id, tag, "CWL", start_time="2027-01-01", autoping_start_hours=24)
+    await autoroles.set_mapping(db, guild_id, "war", tag, "war", MEMBER)
+    on = replace(cwl_bases.CwlBaseSettings(), enabled=True, channel_id=5)
+    await cwl_bases.save_settings(db, guild_id, tag, on, by=7)
+
+
+async def test_removing_a_clan_names_what_has_stopped(db):
+    await set_everything_up(db, 1, "#2PP")
+    assert await remove_clan(db, "#2PP") == (
+        "✅ Unlinked `#2PP`. Its logs, live messages, scheduled boards, reminders, roster pings, war role "
+        "and CWL base layouts have stopped."
+    )
     assert not (await cwl_bases.get_settings(db, 1, "#2PP")).enabled
-    assert sent[0]["embed"].description == (
-        "✅ Unlinked `#2PP`. Its logs, live messages, reminders, war role and CWL base layouts have stopped."
-    )
-    # A clan that never had them on isn't told about them.
+
+
+async def test_removing_a_clan_doesnt_name_what_it_never_had(db):
+    await set_everything_up(db, 1, "#2QQ")  # another clan of the server
+    await set_everything_up(db, 2, "#2PP")  # the clan on another server
+    assert await remove_clan(db, "#2PP") == "✅ Unlinked `#2PP`."
+    await autoroles.set_mapping(db, 1, "war", "#2PP", "war", MEMBER)
+    assert await remove_clan(db, "#2PP") == "✅ Unlinked `#2PP`. Its war role has stopped."
+
+
+@pytest.mark.parametrize("clans", [["#2PP", "#2QQ"], None])  # None: every clan of the server
+async def test_a_board_goes_on_with_the_other_clans_and_stops_with_the_last(db, clans):
+    now, daily = datetime.now(UTC), autoboards.Schedule("daily", 18, 0)
+    await autoboards.create_board(db, 1, "donations", clans, 5, daily, 7, now)
     await db.add_guild_clan(1, "#2QQ")
-    await cog.setup_remove.callback(cog, interaction, "#2QQ")
-    assert sent[1]["embed"].description == (
-        "✅ Unlinked `#2QQ`. Its logs, live messages, reminders and war role have stopped."
-    )
+    assert await remove_clan(db, "#2PP") == "✅ Unlinked `#2PP`."
+    assert await remove_clan(db, "#2QQ") == "✅ Unlinked `#2QQ`. Its scheduled boards have stopped."
+
+
+async def family_of_two_clans(db):
+    """Alice (10) is in #2PP, Bob (11) in #2QQ, Carol (12) has an account in both; everybody has
+    @Elder for their Town Hall, the people of #2PP have @Member too. So has a bot."""
+    server = Server()
+    accounts = [(10, "#A", "#2PP"), (11, "#B", "#2QQ"), (12, "#C", "#2PP"), (12, "#D", "#2QQ")]
+    for user_id, tag, clan in accounts:
+        await db.link_player(tag, user_id)
+        await db.execute(
+            "INSERT INTO players (player_tag, name, town_hall, clan_tag, updated_at) "
+            "VALUES (?, 'x', 18, ?, 'x')",
+            (tag, clan),
+        )
+    for user_id, role in ((10, MEMBER), (11, None), (12, MEMBER), (13, MEMBER)):
+        server.add(user_id, ELDER, *([role] if role else []), bot=user_id == 13)
+    await db.add_guild_clan(1, "#2QQ")
+    await autoroles.set_mapping(db, 1, "clan_role", "#2PP", "everyone", MEMBER)
+    await autoroles.set_mapping(db, 1, "town_hall", "", "18", ELDER)
+    return server
+
+
+async def test_removing_a_clan_says_how_many_lose_roles(db):
+    server = await family_of_two_clans(db)
+    answer = await remove_clan(db, "#2PP", server)
+    assert answer.split("\n") == [
+        "✅ Unlinked `#2PP`.",
+        "⚠️ **2** people lose the roles they have through it within 10 minutes.",
+    ]
+    # And so it is.
+    await Autoroles(NS(db=db)).sync_guild(server)
+    assert [role_ids(m) for m in server.members] == [[], [ELDER], [ELDER], [MEMBER, ELDER]]
+
+
+@pytest.mark.parametrize(
+    ("settings", "when"),
+    [
+        ({"removal_delay_hours": 24}, "after **24h**"),
+        ({"auto_update": 0}, "at the next `/autorole refresh everyone:True`"),
+    ],
+)
+async def test_removing_a_clan_says_when_they_lose_them(db, settings, when):
+    server = await family_of_two_clans(db)
+    await autoroles.update_settings(db, 1, **settings)
+    answer = await remove_clan(db, "#2PP", server)
+    assert answer.split("\n")[1:] == [f"⚠️ **2** people lose the roles they have through it {when}."]
+
+
+async def test_removing_a_clan_doesnt_promise_to_take_a_role_the_bot_cant_take(db):
+    server = await family_of_two_clans(db)
+    server.roles[MEMBER].position = 20  # above the bot's own role: Carol keeps it
+    answer = await remove_clan(db, "#2PP", server)
+    assert answer.split("\n")[1:] == [
+        "⚠️ **1** person loses the roles they have through it within 10 minutes."
+    ]
+
+
+async def test_removing_a_clan_says_who_keeps_its_war_role(db):
+    server = Server()
+    for user_id in (10, 11, 12):
+        server.add(user_id, MEMBER, bot=user_id == 12)
+    await autoroles.set_mapping(db, 1, "war", "#2PP", "war", MEMBER)
+    answer = await remove_clan(db, "#2PP", server)
+    assert answer.split("\n") == [
+        "✅ Unlinked `#2PP`. Its war role has stopped.",
+        "⚠️ **2** people keep <@&50> until you remove it.",
+    ]
+
+
+@pytest.mark.parametrize("other", [("war", "#2QQ", "war"), ("town_hall", "", "18")])
+async def test_a_war_role_that_is_still_looked_after_isnt_left_to_you(db, other):
+    """The next war of another clan, or the next update, takes it from people who shouldn't have it."""
+    server = Server()
+    server.add(10, MEMBER)
+    await db.add_guild_clan(1, "#2QQ")
+    await autoroles.set_mapping(db, 1, "war", "#2PP", "war", MEMBER)
+    await autoroles.set_mapping(db, 1, *other, MEMBER)
+    assert await remove_clan(db, "#2PP", server) == "✅ Unlinked `#2PP`. Its war role has stopped."
 
 
 async def test_debug_names_what_is_missing_and_what_it_is_for(db):

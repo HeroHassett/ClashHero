@@ -10,6 +10,7 @@ war state events instead of the loop.
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -109,10 +110,13 @@ def th_label(level: int, prefix: str = "TH") -> str:
     return f"{icon}**{level}**" if icon else f"{prefix} **{level}**"
 
 
-def mapping_line(m: Mapping, clan_names: dict[str, str]) -> str:
-    """One /autorole list row: what gives the role (with its game icon) → the role."""
+def mapping_line(m: Mapping, clan_names: dict[str, str], removed: Collection[str] = frozenset()) -> str:
+    """One /autorole list row: what gives the role (with its game icon) → the role. A clan the
+    server ``removed`` is marked: its roles aren't given any more."""
     name = clan_names.get(m.scope)
     clan = f"**{escape_markdown(name) if name and name != m.scope else m.scope}**" if m.scope else ""
+    if m.scope in removed:
+        clan += " (removed)"
     if m.kind in ("town_hall", "builder_hall") and m.key.isdigit():
         label = th_label(int(m.key), "TH" if m.kind == "town_hall" else "BH")
     elif m.kind == "league":
@@ -148,7 +152,7 @@ def _mapping_order(m: Mapping) -> tuple[str, int, str]:
 
 
 def list_sections(
-    mappings: list[Mapping], clan_names: dict[str, str], settings
+    mappings: list[Mapping], clan_names: dict[str, str], settings, removed: Collection[str] = frozenset()
 ) -> list[tuple[str, list[str]]]:
     """/autorole list: each kind's mappings (every one of them; a long kind goes on in more
     fields and embeds), then the settings."""
@@ -158,7 +162,7 @@ def list_sections(
     sections = [
         (
             f"{KIND_LABEL.get(kind, kind)} ({len(maps)})",
-            [mapping_line(m, clan_names) for m in sorted(maps, key=_mapping_order)],
+            [mapping_line(m, clan_names, removed) for m in sorted(maps, key=_mapping_order)],
         )
         for kind, maps in groups.items()
     ]
@@ -260,6 +264,16 @@ class Autoroles(BaseCog):
             discord=member.global_name or member.name,
         )
 
+    @staticmethod
+    def _desired(accounts: list[Account], clans: set[str], ctx: GuildContext) -> set[int]:
+        return repo.desired_roles(
+            accounts,
+            clans,
+            ctx.mappings,
+            only_verified_clan_roles=bool(ctx.settings["only_verified_clan_roles"]),
+            allow_non_family=bool(ctx.settings["allow_non_family"]),
+        )
+
     async def sync_member(
         self, member: discord.Member, ctx: GuildContext, accounts: list[Account]
     ) -> SyncResult:
@@ -270,13 +284,7 @@ class Autoroles(BaseCog):
         guild = member.guild
         if not accounts and s["allow_not_linked"]:
             return result
-        desired = repo.desired_roles(
-            accounts,
-            set(ctx.family),
-            ctx.mappings,
-            only_verified_clan_roles=bool(s["only_verified_clan_roles"]),
-            allow_non_family=bool(s["allow_non_family"]),
-        )
+        desired = self._desired(accounts, set(ctx.family), ctx)
         current = {r.id for r in member.roles}
         to_add, to_remove = repo.role_diff(current, desired, ctx.managed)
         await repo.cancel_removals(self.db, guild.id, member.id, desired)
@@ -329,6 +337,34 @@ class Autoroles(BaseCog):
             total.nick_changed |= r.nick_changed
             total.refused += r.refused
         return total
+
+    async def without_clan(self, guild: discord.Guild, clan_tag: str) -> list[str]:
+        """What taking the clan off the server will do to people's roles, for the answer of /setup
+        remove-clan: the next update takes the ones they have through it, but its war role stays
+        with whoever has it, since only the clan's own wars take that one."""
+        ctx = await self.context(guild.id)
+        accounts = await repo.accounts_by_user(self.db)
+        clans = set(ctx.family)
+        rest = clans - {clan_tag}
+        managed = {r.id for r in self._assignable(guild, ctx.managed)}
+
+        def loses(member: discord.Member) -> bool:
+            theirs = accounts.get(member.id, [])
+            lost = self._desired(theirs, clans, ctx) - self._desired(theirs, rest, ctx)
+            return any(r.id in lost and r.id in managed for r in member.roles)
+
+        lines = []
+        if n := sum(loses(m) for m in guild.members if not m.bot):
+            who = f"**{n}** {'person loses' if n == 1 else 'people lose'}"
+            lines.append(f"{who} the roles they have through it {when_lost(ctx.settings)}.")
+        war_roles = {m.scope: m.role_id for m in ctx.mappings if m.kind == "war"}
+        role = guild.get_role(war_roles.get(clan_tag, 0))
+        # The next update, or the next war of another clan, looks after a role that they use too.
+        if role and role.id not in ctx.managed | {war_roles[t] for t in rest if t in war_roles}:
+            if n := sum(not m.bot for m in role.members):
+                who = f"**{n}** {'person keeps' if n == 1 else 'people keep'}"
+                lines.append(f"{who} {role.mention} until you remove it.")
+        return [f"{ICONS['warning']} {line}" for line in lines]
 
     @tasks.loop(minutes=10)
     async def sync_loop(self) -> None:
@@ -659,10 +695,14 @@ class Autoroles(BaseCog):
     async def list_(self, interaction: discord.Interaction) -> None:
         ctx = await self.context(interaction.guild_id)
         clan_names = {t: r["name"] or r["alias"] or t for t, r in ctx.family.items()}
+        removed = {m.scope for m in ctx.mappings if m.scope} - clan_names.keys()
+        for tag in removed:
+            clan = await self.db.get_clan_row(tag)
+            clan_names[tag] = clan["name"] if clan else tag
         blocked = "\n".join(self._blocked(interaction.guild, ctx)) or None
         embeds = section_embeds(
             "Autoroles",
-            list_sections(ctx.mappings, clan_names, ctx.settings),
+            list_sections(ctx.mappings, clan_names, ctx.settings, removed),
             color=await guild_color(self.bot, interaction.guild_id),
             description=blocked if ctx.mappings else "No autoroles configured.",
         )
