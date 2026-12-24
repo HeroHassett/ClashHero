@@ -20,7 +20,6 @@ from clashhero.cogs._base import (
     BaseCog,
     check_can_give,
     check_can_post,
-    check_user_can_post,
     closed_channels,
     closed_lines,
     error_message,
@@ -571,8 +570,7 @@ class Rosters(BaseCog):
         self, interaction: discord.Interaction, roster: str, channel: discord.TextChannel | None = None
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
-        if channel is not None:
-            check_user_can_post(channel, interaction.user)
+        check_can_post(interaction, channel, check_user=channel is not None)
         target = channel or interaction.channel
         await interaction.response.defer(ephemeral=True, thinking=True)
         await views.post_roster(self.bot, row, target)

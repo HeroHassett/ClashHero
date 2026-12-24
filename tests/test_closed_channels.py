@@ -16,7 +16,7 @@ from clashhero.cogs import _base_views as base_views
 from clashhero.cogs import legends as legends_cog
 from clashhero.cogs.autoboards import Autoboards
 from clashhero.cogs.live import Live
-from clashhero.cogs.logs import Logs, check_can_post
+from clashhero.cogs.logs import Logs
 from clashhero.cogs.reminders import Reminders
 from clashhero.cogs.rosters import Rosters
 from clashhero.cogs.setup import Setup
@@ -202,14 +202,15 @@ async def test_only_the_permission_that_was_taken_away_is_named(bot):
 )
 async def test_a_thread_has_its_own_permission_to_write(db, bot, perms, missing):
     thread = bot.channels[ARCHIVED] = Thread(ARCHIVED, perms)
+    asked = NS(guild=thread.guild, user=None)
     closed = await _base.closed_channels(bot, [ARCHIVED])
     if missing:
         assert closed == {ARCHIVED: "I need Send Messages in Threads"}
         with pytest.raises(ResolveError, match="Send Messages in Threads"):
-            check_can_post(thread, thread.guild.me)
+            _base.check_can_post(asked, thread)
     else:
         assert closed == {}
-        check_can_post(thread, thread.guild.me)
+        _base.check_can_post(asked, thread)
 
 
 async def test_a_list_doesnt_wait_long_for_discord(bot, monkeypatch):

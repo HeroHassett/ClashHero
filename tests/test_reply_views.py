@@ -574,15 +574,6 @@ def test_track_edit_follows_the_add_rules():
         cog.check_alert_edit(sub(guild_id=None), {"channel_id": 3}, 5)
 
 
-def test_alert_channels_must_be_open_to_the_caller():
-    closed = NS(mention="#secret", permissions_for=lambda who: NS(view_channel=True, send_messages=False))
-    with pytest.raises(discord.app_commands.AppCommandError, match="can't post in #secret"):
-        _base.check_user_can_post(closed, NS(id=1, guild=NS()))
-    _base.check_user_can_post(closed, NS(id=1, guild=None))  # not in a server: nothing to check
-    open_ = NS(mention="#general", permissions_for=lambda who: NS(view_channel=True, send_messages=True))
-    _base.check_user_can_post(open_, NS(id=1, guild=NS()))
-
-
 def used_in(channel, *, person, bot):
     """A command used in ``channel``, with what the person and the bot may do there."""
     return NS(channel=channel, permissions=perms(*person), app_permissions=perms(*bot))
@@ -598,7 +589,7 @@ WRITER = ("view_channel", "send_messages", "embed_links")
 def test_plain_text_posts_need_no_embed_links():
     here = used_in(NS(), person=WRITER, bot=("view_channel", "send_messages"))
     _base.check_can_post(here, None, embeds=False)
-    with pytest.raises(ResolveError, match="I need View Channel, Send Messages and Embed Links here."):
+    with pytest.raises(ResolveError, match=r"I can't post here: I'm missing \*\*Embed Links\*\*\."):
         _base.check_can_post(here, None)
 
 
@@ -609,7 +600,7 @@ def test_a_thread_has_its_own_permission_to_write():
     _base.check_can_post(used_in(thread, person=writer, bot=writer), None)
     with pytest.raises(ResolveError, match="You can't send messages here"):
         _base.check_can_post(used_in(thread, person=WRITER, bot=writer), None)
-    with pytest.raises(ResolveError, match="I need View Channel, Send Messages in Threads and Embed Links"):
+    with pytest.raises(ResolveError, match=r"I'm missing \*\*Send Messages in Threads\*\*\."):
         _base.check_can_post(used_in(thread, person=writer, bot=WRITER), None)
 
 

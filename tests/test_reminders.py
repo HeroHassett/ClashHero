@@ -57,7 +57,7 @@ class Posts:
 WAR = NS(name="Clan War", value="war")
 CLOSED = [
     (PERSON, "You can't send messages in <#60>, so I won't post there for you."),
-    (BOT, "I need View Channel and Send Messages in <#60>."),
+    (BOT, "I can't post in <#60>: I'm missing **Send Messages** there."),
 ]
 
 
@@ -411,7 +411,7 @@ async def test_no_reminder_is_created_for_a_closed_channel(db, closed_to, refusa
 async def test_no_reminder_is_created_here_when_here_is_closed(db):
     it = Interaction(db)
     it.app_permissions = discord.Permissions(view_channel=True)
-    with pytest.raises(ResolveError, match="I need View Channel and Send Messages here."):
+    with pytest.raises(ResolveError, match=r"I can't post here: I'm missing \*\*Send Messages\*\*\."):
         await create(db, it)
     assert await R.list_reminders(db, 1) == []
 

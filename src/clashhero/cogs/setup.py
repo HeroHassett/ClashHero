@@ -3,17 +3,32 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from itertools import chain
+from typing import Any
 
 import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, closed_channels, closed_lines, send_embeds
+from clashhero.cogs._base import (
+    POST_PERMISSIONS,
+    BaseCog,
+    closed_channels,
+    closed_lines,
+    missing_to_post,
+    rights_in,
+    role_problems,
+    section_embeds,
+    send_embeds,
+)
+from clashhero.cogs._info_embeds import plural
 from clashhero.cogs._log_panel import SetUpLogs
 from clashhero.cogs.logs import embed_pages, log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
-from clashhero.repos import autoboards, autoroles, cwl_bases, reminders, rosters
+from clashhero.repos import overview
 from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import and_list, clan_link, guild_color, make_embed
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, parse_tag, resolve_clan
@@ -50,9 +65,13 @@ GUILD_PERMS = (
 )
 
 
+def all_good(n: int, what: str) -> str:
+    return f"All {n} {what}s good ✅" if n > 1 else f"{n} {what} good ✅"
+
+
 def missing_permissions(
     perms: discord.Permissions, wanted: Sequence[tuple[str, str, str | None]], where: str
-) -> str:
+) -> list[str]:
     """Each of ``wanted`` the bot lacks with what needs it, and ``where`` to give them; or all good."""
     missing = [
         f"{ICONS['not_done']} **{name}** ({use or 'every post'})"
@@ -60,9 +79,74 @@ def missing_permissions(
         if not getattr(perms, attr)
     ]
     if not missing:
-        return "All good ✅"
+        return ["All good ✅"]
     these = "this permission" if len(missing) == 1 else "these permissions"
-    return "\n".join(["Missing:", *missing, f"Give the ClashHero role {these} in {where}."])
+    return ["Missing:", *missing, f"Give the ClashHero role {these} in {where}."]
+
+
+def missing_here(perms: discord.Permissions, channel: Any) -> list[str]:
+    """What the bot lacks in the channel /debug is used in. While it can't even write there, that one
+    permission is all anybody can tell (see ``missing_to_post``)."""
+    if closed := missing_to_post(perms, channel, embeds=False):
+        return [
+            "Missing:",
+            f"{ICONS['not_done']} **{closed[0]}** (every post)",
+            "Give the ClashHero role this permission in the channel's settings. Then run `/debug` again: "
+            "without it, Discord doesn't show what else is missing.",
+        ]
+    rest = [p for p in CHANNEL_PERMS if p[0] not in ("view_channel", "send_messages")]
+    return missing_permissions(perms, rest, "the channel's settings")
+
+
+def posting_lines(
+    posts: Sequence[overview.Post],
+    rights: Mapping[int, tuple[Any, discord.Permissions] | None],
+    *,
+    say_again: bool = True,
+) -> list[str]:
+    """Where the bot posts: a line for each channel that is closed to some of it, with what's missing and
+    what that stops, then how many are fine. ``rights``: see ``rights_in``. ``say_again=False``: that
+    /debug has to be run again is said already."""
+    channels: dict[int, list[overview.Post]] = {}
+    for post in posts:
+        channels.setdefault(post.channel_id, []).append(post)
+    closed, named = [], set()
+    for channel_id, there in channels.items():
+        if channel_id not in rights:
+            continue
+        if rights[channel_id] is None:
+            stopped, why = there, "deleted, or hidden from me"
+        else:
+            channel, perms = rights[channel_id]
+            missing = [missing_to_post(perms, channel, embeds=p.embeds, files=p.files) for p in there]
+            stopped = [p for p, names in zip(there, missing, strict=True) if names]
+            names = list(dict.fromkeys(chain.from_iterable(missing)))
+            if not names:
+                continue
+            named.update(names)
+            why = f"{and_list([f'**{name}**' for name in names])} missing"
+        counts = Counter(p.what for p in stopped)
+        what = ", ".join(w if w.endswith("s") else plural(n, w) for w, n in counts.items())
+        closed.append(f"{ICONS['not_done']} <#{channel_id}>{SEP}{why}{SEP}{what}")
+    fine, unknown = len(rights) - len(closed), len(channels) - len(rights)
+    if fine == len(channels):
+        return [all_good(fine, "channel")]
+    lines = list(closed)
+    if unknown:
+        lines.append(
+            f"{ICONS['warning']} {plural(unknown, 'channel')} not checked: Discord didn't answer in time."
+        )
+    if fine:
+        lines.append(f"{ICONS['done']} {plural(fine, 'more channel')} fine")
+    if named:
+        fix = "Give the ClashHero role what's missing in that channel's settings, or in its category's."
+        if say_again and named - {POST_PERMISSIONS["embed_links"], POST_PERMISSIONS["attach_files"]}:
+            fix += (
+                " Then run `/debug` again: without View Channel or Send Messages, Discord doesn't show what "
+                "else is missing."
+            )
+        lines.append(fix)
+    return lines
 
 
 def everybody_warning(options: Sequence[str]) -> str:
@@ -254,25 +338,6 @@ class Setup(BaseCog):
         view = SetUpLogs(clan.tag)
         await view.remember(interaction, await interaction.followup.send(embed=embed, view=view, wait=True))
 
-    async def _set_up_for(self, gid: int, tag: str) -> list[str]:
-        """What the server has set up for this one clan, so what stops when it's taken off."""
-        db = self.db
-        live = await db.fetchall("SELECT scope FROM live_messages WHERE guild_id = ?", (gid,))
-        clans = await db.get_guild_clans(gid)
-        boards = [autoboards.board_clans(r) or clans for r in await autoboards.guild_boards(db, gid)]
-        pinging = await rosters.autoping_rosters(db)
-        war_roles = await autoroles.guilds_with_war_role(db, tag)
-        there = {
-            "logs": any(r["clan_tag"] == tag for r in await db.get_clan_logs(gid)),
-            "live messages": any(r["scope"] == tag for r in live),
-            "scheduled boards": any([t for t in clans if t in shown] == [tag] for shown in boards),
-            "reminders": any(tag in r["clans"].split() for r in await reminders.list_reminders(db, gid)),
-            "roster pings": any((r["guild_id"], r["clan_tag"]) == (gid, tag) for r in pinging),
-            "war role": any(r["guild_id"] == gid for r in war_roles),
-            "CWL base layouts": (await cwl_bases.get_settings(db, gid, tag)).enabled,
-        }
-        return [name for name, on in there.items() if on]
-
     @setup_group.command(name="remove-clan", description="Unlink a clan and all its features")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
@@ -280,7 +345,7 @@ class Setup(BaseCog):
         tag = await resolve_clan(interaction, clan)
         row = await self.db.get_clan_row(tag)
         # Looked up before the clan is gone: the answer says what its removal ends and changes.
-        stopped = await self._set_up_for(interaction.guild_id, tag)
+        stopped = (await overview.set_up(self.db, interaction.guild_id)).only_for(tag)
         roles = await self.bot.get_cog("Autoroles").without_clan(interaction.guild, tag)
         await self.db.remove_guild_clan(interaction.guild_id, tag)
         label = f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
@@ -473,31 +538,47 @@ class Setup(BaseCog):
 
     # ------------------------------------------------------------------ /debug
 
-    @app_commands.command(name="debug", description="Check the bot's permissions in this channel")
+    @app_commands.command(
+        name="debug", description="Check the bot's permissions here and everywhere it posts"
+    )
     @app_commands.guild_only()
     async def debug(self, interaction: discord.Interaction) -> None:
-        guild = interaction.guild
-        me = guild.me
-        channel = interaction.channel
-        embed = await make_embed(self.bot, guild.id, title="Permission check")
-        embed.add_field(
-            name=f"In #{channel.name}" if getattr(channel, "name", None) else "In this channel",
-            value=missing_permissions(channel.permissions_for(me), CHANNEL_PERMS, "the channel's settings"),
-            inline=False,
-        )
-        embed.add_field(
-            name="Server-wide",
-            value=missing_permissions(
-                me.guild_permissions, GUILD_PERMS, "the server's settings, under Roles"
+        guild, me, channel = interaction.guild, interaction.guild.me, interaction.channel
+        here = channel.permissions_for(me)
+        sections = [
+            (
+                f"In #{channel.name}" if getattr(channel, "name", None) else "In this channel",
+                missing_here(here, channel),
             ),
-            inline=False,
-        )
-        embed.add_field(
-            name="Top role",
-            value=f"{me.top_role.mention}\nThe bot can only manage roles below its own top role.",
-            inline=False,
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+            (
+                "Server-wide",
+                missing_permissions(me.guild_permissions, GUILD_PERMS, "the server's settings, under Roles"),
+            ),
+        ]
+        if await has_permission(interaction):
+            can_write = not missing_to_post(here, channel, embeds=False)
+            sections += await self._everywhere(guild, say_again=can_write)
+        else:  # the channels may be private, so members only see what the bot can do here
+            top = f"{me.top_role.mention}\nThe bot can only manage roles below its own top role."
+            sections.append(("Top role", [top]))
+        color = await guild_color(self.bot, guild.id)
+        embeds = section_embeds("Permission check", sections, color=color)
+        await send_embeds(interaction, embeds, ephemeral=True, notice=True)
+
+    async def _everywhere(self, guild: discord.Guild, *, say_again: bool) -> list[tuple[str, list[str]]]:
+        """The parts of /debug on all channels the bot posts in and all roles it gives, for managers."""
+        there = await overview.set_up(self.db, guild.id)
+        posts = await overview.posts(self.db, guild.id, there, datetime.now(UTC))
+        out = []
+        if posts:
+            rights = await rights_in(self.bot, [p.channel_id for p in posts])
+            out.append(("Where ClashHero posts", posting_lines(posts, rights, say_again=say_again)))
+        ids = {r["role_id"] for r in (*there.autoroles, *there.rosters)} - {None}
+        roles = [role for i in sorted(ids) if (role := guild.get_role(i))]
+        if roles and guild.me.guild_permissions.manage_roles:  # else that's what is missing server-wide
+            problems = [f"{ICONS['not_done']} {line}" for line in role_problems(guild, roles)]
+            out.append(("Roles it gives", problems or [all_good(len(roles), "role")]))
+        return out
 
 
 async def setup(bot) -> None:

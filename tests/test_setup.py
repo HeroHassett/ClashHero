@@ -276,7 +276,8 @@ async def test_everyone_in_several_manager_roles_is_one_warning(db):
 
 
 async def debug_fields(db, in_channel, in_server):
-    """/debug's answer in #logs, as {field name: its lines}, for a bot with these permissions."""
+    """/debug's answer to a member in #logs, as {field name: its lines}, for a bot with these permissions.
+    What managers see beside that is in test_debug.py."""
     sent = []
 
     async def send_message(**kwargs):
@@ -285,9 +286,11 @@ async def debug_fields(db, in_channel, in_server):
     me = NS(guild_permissions=in_server, top_role=NS(mention="<@&1>"))
     channel = NS(name="logs", permissions_for=lambda member: in_channel)
     cog = Setup(NS(db=db))
-    interaction = NS(guild=NS(id=1, me=me), channel=channel, response=NS(send_message=send_message))
+    response = NS(send_message=send_message, is_done=lambda: False)
+    interaction = NS(guild=NS(id=1, me=me), channel=channel, user=None, response=response)
     await cog.debug.callback(cog, interaction)
-    return {f.name: f.value.split("\n") for f in sent[0]["embed"].fields}
+    assert sent[0]["ephemeral"] is True
+    return {f.name: f.value.split("\n") for f in sent[0]["embeds"][0].fields}
 
 
 async def test_debug_names_what_is_missing_and_what_it_is_for(db):
@@ -318,10 +321,8 @@ async def test_debug_names_what_is_missing_and_what_it_is_for(db):
 
 async def test_debug_in_a_channel_the_bot_cant_use_at_all(db):
     fields = await debug_fields(db, discord.Permissions.none(), discord.Permissions.all())
-    first, *missing, fix = fields["In #logs"]
-    assert first == "Missing:"
-    assert fix == "Give the ClashHero role these permissions in the channel's settings."
-    assert len(missing) == len(CHANNEL_PERMS) and missing[0] == "❌ **View Channel** (every post)"
+    assert fields["In #logs"][:2] == ["Missing:", "❌ **View Channel** (every post)"]
+    assert "**" not in fields["In #logs"][2]  # Discord doesn't tell about the others
     assert fields["Server-wide"] == ["All good ✅"]
 
 

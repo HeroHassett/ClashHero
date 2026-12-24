@@ -686,7 +686,7 @@ async def test_post_from_the_panel_checks_the_channel(db, monkeypatch):
     picker = kw["view"]
     where = act(bot, guild=ServerGuild())
     picker.channel_select._values = [NS(id=61)]
-    with pytest.raises(ResolveError, match="I need View Channel.* Give the ClashHero role those permissions"):
+    with pytest.raises(ResolveError, match=r"I'm missing \*\*View Channel\*\* there"):
         await picker.channel_select.callback(where)
     assert locked.sent == []
 
@@ -1164,7 +1164,7 @@ async def test_settings_save_each_toggle(db, monkeypatch):
         f"Channel: **<#{CLAN_CHANNEL}>** → **<#61>**",
     )
     it = await change(view.channel_select, NS(id=62))
-    assert "I need View Channel" in it.response.last("edit")["embeds"][0].description
+    assert "I'm missing **View Channel** there" in it.response.last("edit")["embeds"][0].description
     assert (await cwl_bases.get_settings(db, 1, "#C")).channel_id == 61
     assert [v.id for v in view.channel_select.default_values] == [61]  # the menu shows the saved one
 

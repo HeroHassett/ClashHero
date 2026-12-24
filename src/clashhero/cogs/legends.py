@@ -30,7 +30,7 @@ from clashhero.cogs._base import (
     BaseCog,
     ExpiringView,
     add_maintenance_notice,
-    check_user_can_post,
+    check_can_post,
     closed_channels,
     closed_lines,
     keep_running,
@@ -39,7 +39,6 @@ from clashhero.cogs._base import (
 )
 from clashhero.cogs._info_embeds import summarize_army
 from clashhero.cogs.army import army_embed_fields
-from clashhero.cogs.logs import check_can_post
 from clashhero.events import LegendBattle
 from clashhero.repos import legends as repo
 from clashhero.repos import ranks
@@ -228,13 +227,6 @@ def fit_lines(lines: Sequence[str], limit: int) -> str:
         if len(text) <= limit:
             return text
     return f"{len(lines)} alerts"
-
-
-def _check_channel(interaction: discord.Interaction, channel: Any) -> None:
-    """Refuse a channel for alerts or the live leaderboard that the caller can't post in themselves,
-    or ClashHero can't post in."""
-    check_user_can_post(channel, interaction.user)
-    check_can_post(channel, interaction.guild and interaction.guild.me)
 
 
 def check_alert_edit(sub: Any, changes: Mapping[str, Any], guild_id: int | None) -> None:
@@ -2069,7 +2061,7 @@ class Legends(BaseCog):
             if interaction.guild_id is None:
                 raise ResolveError("Channel alerts can only be set up inside a server.")
             target = channel or interaction.channel
-            _check_channel(interaction, target)
+            check_can_post(interaction, target)
             channel_id = target.id  # type: ignore[union-attr]
         if ping_role and not to_channel:
             raise ResolveError("A ping role only applies to channel alerts.")
@@ -2168,7 +2160,7 @@ class Legends(BaseCog):
         if channel is not None:
             if interaction.guild_id is None:
                 raise ResolveError("Channel alerts can only be set up inside a server.")
-            _check_channel(interaction, channel)
+            check_can_post(interaction, channel)
         changes: dict[str, Any] = {}
         if attacks is not None:
             changes["attacks"] = int(attacks)
@@ -2435,7 +2427,7 @@ class Legends(BaseCog):
     @legendboard.command(name="setchannel", description="Post the live legend leaderboard in a channel")
     @manager()
     async def board_setchannel(self, interaction: discord.Interaction, channel: discord.TextChannel) -> None:
-        _check_channel(interaction, channel)  # before the old board goes
+        check_can_post(interaction, channel)  # before the old board goes
         old = await self._board_row(interaction.guild_id)
         if old and old["message_id"] and old["channel_id"] != channel.id:
             ch = self.bot.get_channel(old["channel_id"])

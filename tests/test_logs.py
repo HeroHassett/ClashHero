@@ -16,7 +16,6 @@ from clashhero.repos.war import TopAttacker, WarSummary, summarize_war
 from clashhero.services.collector import Collector
 from clashhero.services.snapshots import MemberSnap
 from clashhero.utils.fmt import player_link
-from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import Window
 
 M = MemberSnap(
@@ -1289,22 +1288,6 @@ def test_log_list_pages_stay_within_discord_limits():
     pages = embed_pages(embeds)
     assert [e for page in pages for e in page] == embeds and len(pages) > 1
     assert all(len(page) <= 10 and sum(len(e) for e in page) <= 6000 for page in pages)
-
-
-def test_check_can_post_refuses_a_channel_the_bot_cant_post_in():
-    class Channel:
-        mention = "#bots"
-
-        def __init__(self, perms):
-            self.perms = perms
-
-        def permissions_for(self, member):
-            return self.perms
-
-    logs_mod.check_can_post(Channel(discord.Permissions.all()), object())  # fine
-    logs_mod.check_can_post(Channel(discord.Permissions.none()), None)  # no member info: allowed
-    with pytest.raises(ResolveError, match="View Channel, Send Messages, Embed Links"):
-        logs_mod.check_can_post(Channel(discord.Permissions.none()), object())
 
 
 # ------------------------------------------------------------------ CWL round preparation and lineup log
