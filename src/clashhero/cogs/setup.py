@@ -17,7 +17,7 @@ from clashhero.repos import autoboards, autoroles, cwl_bases, reminders, rosters
 from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import and_list, clan_link, guild_color, make_embed
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_tag, resolve_clan
-from clashhero.utils.style import SEP, chip, fail_embed, list_embeds, ok_embed
+from clashhero.utils.style import ICONS, SEP, chip, fail_embed, list_embeds, ok_embed
 
 ROLE_OPTIONS = {
     "bot_manager": "bot_manager_role",
@@ -44,12 +44,19 @@ GUILD_PERMS = (
 )
 
 
-def missing_permissions(perms: discord.Permissions, wanted: Sequence[tuple[str, str, str | None]]) -> str:
-    """``**Attach Files** (image cards), ...`` for each of ``wanted`` the bot lacks, or all good."""
+def missing_permissions(
+    perms: discord.Permissions, wanted: Sequence[tuple[str, str, str | None]], where: str
+) -> str:
+    """Each of ``wanted`` the bot lacks with what needs it, and ``where`` to give them; or all good."""
     missing = [
-        f"**{name}**" + (f" ({use})" if use else "") for attr, name, use in wanted if not getattr(perms, attr)
+        f"{ICONS['not_done']} **{name}** ({use or 'every post'})"
+        for attr, name, use in wanted
+        if not getattr(perms, attr)
     ]
-    return ", ".join(missing) if missing else "All good ✅"
+    if not missing:
+        return "All good ✅"
+    these = "this permission" if len(missing) == 1 else "these permissions"
+    return "\n".join(["Missing:", *missing, f"Give the ClashHero role {these} in {where}."])
 
 
 def parse_hex_color(raw: str) -> int:
@@ -435,14 +442,21 @@ class Setup(BaseCog):
         embed = await make_embed(self.bot, guild.id, title="Permission check")
         embed.add_field(
             name=f"In #{channel.name}" if getattr(channel, "name", None) else "In this channel",
-            value=missing_permissions(channel.permissions_for(me), CHANNEL_PERMS),
+            value=missing_permissions(channel.permissions_for(me), CHANNEL_PERMS, "the channel's settings"),
             inline=False,
         )
         embed.add_field(
-            name="Server-wide", value=missing_permissions(me.guild_permissions, GUILD_PERMS), inline=False
+            name="Server-wide",
+            value=missing_permissions(
+                me.guild_permissions, GUILD_PERMS, "the server's settings, under Roles"
+            ),
+            inline=False,
         )
-        embed.add_field(name="Top role", value=me.top_role.mention, inline=False)
-        embed.set_footer(text="The bot can only manage roles below its own top role.")
+        embed.add_field(
+            name="Top role",
+            value=f"{me.top_role.mention}\nThe bot can only manage roles below its own top role.",
+            inline=False,
+        )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 

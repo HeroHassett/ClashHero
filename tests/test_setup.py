@@ -196,14 +196,25 @@ async def test_a_war_role_that_is_still_looked_after_isnt_left_to_you(db, other)
     assert await remove_clan(db, "#2PP", server) == "✅ Unlinked `#2PP`. Its war role has stopped."
 
 
-async def test_debug_names_what_is_missing_and_what_it_is_for(db):
-    """The bot is missing Attach Files in the channel and Manage Nicknames in the server: /debug says
-    so by their names in Discord, with what needs them, and asks for nothing the bot doesn't use."""
+async def debug_fields(db, in_channel, in_server):
+    """/debug's answer in #logs, as {field name: its lines}, for a bot with these permissions."""
     sent = []
 
     async def send_message(**kwargs):
         sent.append(kwargs)
 
+    me = NS(guild_permissions=in_server, top_role=NS(mention="<@&1>"))
+    channel = NS(name="logs", permissions_for=lambda member: in_channel)
+    cog = Setup(NS(db=db))
+    interaction = NS(guild=NS(id=1, me=me), channel=channel, response=NS(send_message=send_message))
+    await cog.debug.callback(cog, interaction)
+    return {f.name: f.value.split("\n") for f in sent[0]["embed"].fields}
+
+
+async def test_debug_names_what_is_missing_and_what_it_is_for(db):
+    """The bot is missing Attach Files in the channel and Manage Nicknames in the server: /debug says
+    that they are missing, by their names in Discord, with what needs them and where to give them, and
+    asks for nothing the bot doesn't use."""
     in_channel = discord.Permissions(
         view_channel=True,
         send_messages=True,
@@ -213,14 +224,31 @@ async def test_debug_names_what_is_missing_and_what_it_is_for(db):
         use_external_emojis=True,
         mention_everyone=True,
     )
-    me = NS(guild_permissions=discord.Permissions(manage_roles=True), top_role=NS(mention="<@&1>"))
-    channel = NS(name="logs", permissions_for=lambda member: in_channel)
-    cog = Setup(NS(db=db))
-    interaction = NS(guild=NS(id=1, me=me), channel=channel, response=NS(send_message=send_message))
-    await cog.debug.callback(cog, interaction)
-    fields = {f.name: f.value for f in sent[0]["embed"].fields}
-    assert fields["In #logs"] == "**Attach Files** (image cards)"
-    assert fields["Server-wide"] == "**Manage Nicknames** (nicknames)"
+    fields = await debug_fields(db, in_channel, discord.Permissions(manage_roles=True))
+    assert fields["In #logs"] == [
+        "Missing:",
+        "❌ **Attach Files** (image cards)",
+        "Give the ClashHero role this permission in the channel's settings.",
+    ]
+    assert fields["Server-wide"] == [
+        "Missing:",
+        "❌ **Manage Nicknames** (nicknames)",
+        "Give the ClashHero role this permission in the server's settings, under Roles.",
+    ]
+
+
+async def test_debug_in_a_channel_the_bot_cant_use_at_all(db):
+    fields = await debug_fields(db, discord.Permissions.none(), discord.Permissions.all())
+    first, *missing, fix = fields["In #logs"]
+    assert first == "Missing:"
+    assert fix == "Give the ClashHero role these permissions in the channel's settings."
+    assert len(missing) == len(CHANNEL_PERMS) and missing[0] == "❌ **View Channel** (every post)"
+    assert fields["Server-wide"] == ["All good ✅"]
+
+
+async def test_debug_explains_the_top_role_beside_it(db):
+    fields = await debug_fields(db, discord.Permissions.all(), discord.Permissions.all())
+    assert fields["Top role"] == ["<@&1>", "The bot can only manage roles below its own top role."]
 
 
 def test_the_invite_asks_for_exactly_what_debug_checks():
