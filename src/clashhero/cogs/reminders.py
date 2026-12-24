@@ -15,7 +15,7 @@ from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
 from clashhero.repos import reminders as R
 from clashhero.services.outbox import send_to_channel
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import clip, data_fresh, guild_color
+from clashhero.utils.fmt import clip, data_fresh, guild_color, typed_text
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import clan_games
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, list_embeds, ok_embed
@@ -302,7 +302,7 @@ class Reminders(BaseCog):
         try:
             d = R.parse_duration(raw)
         except ValueError as e:
-            raise ResolveError(f"`{raw}` isn't a duration. Use e.g. `2h`, `1h30m`, `1d`.") from e
+            raise ResolveError(f"`{typed_text(raw)}` isn't a duration. Use e.g. `2h`, `1h30m`, `1d`.") from e
         if d < R.MIN_DURATION:
             raise ResolveError("Reminders must be at least 15 minutes before the end.")
         if d > R.MAX_DURATION[type_]:
@@ -315,7 +315,8 @@ class Reminders(BaseCog):
             return R.parse_roles(raw)
         except ValueError as e:
             raise ResolveError(
-                f"`{raw}` isn't a list of clan roles. Use e.g. `member, elder` or `co-leader leader`."
+                f"`{typed_text(raw)}` isn't a list of clan roles. Use e.g. `member, elder` or "
+                "`co-leader leader`."
             ) from e
 
     @staticmethod

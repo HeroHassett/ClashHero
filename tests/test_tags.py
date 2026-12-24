@@ -9,3 +9,4 @@ def test_normalize():
 def test_valid():
     assert is_valid_tag("#2PPQLRJ")
     assert not is_valid_tag("#ABC")
+    assert not is_valid_tag("#" + "2" * 5000)  # no tag, so an answer never repeats all of it

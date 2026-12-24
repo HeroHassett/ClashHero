@@ -527,7 +527,7 @@ class Autoroles(BaseCog):
         self,
         interaction: discord.Interaction,
         role: discord.Role | None = None,
-        league: str | None = None,
+        league: app_commands.Range[str, 1, 100] | None = None,
         min_trophies: int | None = None,
         max_trophies: int | None = None,
     ) -> None:
@@ -554,7 +554,10 @@ class Autoroles(BaseCog):
     @app_commands.autocomplete(league=_builder_league_autocomplete)
     @manager()
     async def builder_leagues(
-        self, interaction: discord.Interaction, league: str, role: discord.Role | None = None
+        self,
+        interaction: discord.Interaction,
+        league: app_commands.Range[str, 1, 100],
+        role: discord.Role | None = None,
     ) -> None:
         check_can_give(interaction, role)
         await self._set(interaction, "builder_league", "", league.strip().lower(), role)

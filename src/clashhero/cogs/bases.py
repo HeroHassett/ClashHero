@@ -22,7 +22,7 @@ from clashhero.db.database import Database
 from clashhero.repos import bases as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import MISSING, guild_color, player_link, ts
+from clashhero.utils.fmt import MISSING, guild_color, player_link, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import ICONS, SEP, chip, chip_width, list_embeds, ok_embed
@@ -84,7 +84,7 @@ def _name(name: str) -> str:
 async def get_base_or_fail(interaction: discord.Interaction, name: str):
     row = await repo.get_base_by_name(interaction.client.db, interaction.guild_id, name)
     if row is None:
-        raise ResolveError(f"No base named **{_name(name)}**.")
+        raise ResolveError(f"No base named **{_name(typed_text(name))}**.")
     return row
 
 

@@ -56,6 +56,7 @@ from clashhero.utils.fmt import (
     guild_color,
     net_change,
     ts,
+    typed_text,
 )
 from clashhero.utils.ranked import (
     daily_attack_cap,
@@ -2389,7 +2390,7 @@ class Legends(BaseCog):
             return int(raw), loc.name if loc else raw
         loc = await self.coc.get_location_named(raw)
         if loc is None:
-            raise ResolveError(f"Unknown location `{raw}`.")
+            raise ResolveError(f"Unknown location `{typed_text(raw)}`.")
         return loc.id, loc.name
 
     async def _family_tags(self, guild_id: int | None) -> tuple[set[str], set[str]]:

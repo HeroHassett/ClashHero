@@ -28,7 +28,7 @@ from clashhero.repos.war import attacks_per, mark_round_post, round_lineup, summ
 from clashhero.services import emojis
 from clashhero.services.outbox import send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import clan_link, guild_color
+from clashhero.utils.fmt import clan_link, guild_color, typed_text
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.seasons import game_season
 from clashhero.utils.style import embed_pages, ok_embed  # noqa: F401  (embed_pages: also used by setup)
@@ -64,7 +64,7 @@ def parse_color(raw: str | None) -> int | None:
     try:
         return int(raw.strip().lstrip("#").removeprefix("0x"), 16) & 0xFFFFFF
     except ValueError as e:
-        raise ResolveError(f"`{raw}` isn't a hex color like `#00ff88`.") from e
+        raise ResolveError(f"`{typed_text(raw)}` isn't a hex color like `#00ff88`.") from e
 
 
 POST_PERMISSIONS = (

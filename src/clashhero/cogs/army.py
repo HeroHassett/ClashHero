@@ -62,7 +62,10 @@ class Army(BaseCog):
     @army.command(name="link", description="Show the troops, spells, heroes and CC in an army link")
     @app_commands.describe(link="In-game 'share army' link", name="Optional name for this army")
     async def army_link_cmd(
-        self, interaction: discord.Interaction, link: str, name: str | None = None
+        self,
+        interaction: discord.Interaction,
+        link: str,
+        name: app_commands.Range[str, 1, 100] | None = None,
     ) -> None:
         try:
             param = army_param(link)

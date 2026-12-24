@@ -17,7 +17,7 @@ import coc
 import discord
 from discord import app_commands
 
-from clashhero.utils.fmt import clip
+from clashhero.utils.fmt import clip, typed_text
 from clashhero.utils.tags import is_valid_tag, normalize_tag
 
 PLAYER_CLAN_TIMEOUT = 2.0  # a command must answer within 3 seconds
@@ -30,7 +30,7 @@ class ResolveError(app_commands.AppCommandError):
 def parse_tag(raw: str) -> str:
     tag = normalize_tag(raw)
     if not is_valid_tag(tag):
-        raise ResolveError(f"`{raw}` doesn't look like a valid tag.")
+        raise ResolveError(f"`{typed_text(raw)}` doesn't look like a valid tag.")
     return tag
 
 
@@ -203,7 +203,7 @@ async def resolve_player(
     if raw.startswith("#"):
         tag = tag_or_none(raw)
         if tag is None:
-            raise ResolveError(f"`{raw}` doesn't look like a valid tag.")
+            raise ResolveError(f"`{typed_text(raw)}` doesn't look like a valid tag.")
     else:  # a name first: "Lucy" or "Guy" are also valid tags
         tag = await _tag_for_name(interaction, raw, user.id if user else None)
     if user is not None and tag not in await interaction.client.db.get_linked_tags(user.id):

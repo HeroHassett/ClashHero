@@ -15,20 +15,20 @@ import discord
 import pytest
 
 from clashhero import cogs
-from clashhero.cogs import _base
+from clashhero.cogs import _base, autoboards, bases, logs, rosters
 from clashhero.cogs import army as army_cog
 from clashhero.cogs import legends as cog
 from clashhero.cogs import reminders as rem
 from clashhero.cogs import setup as setup_cog
 from clashhero.cogs._roster_views import EphemeralView
-from clashhero.cogs.autoroles import list_sections
+from clashhero.cogs.autoroles import Autoroles, list_sections
 from clashhero.cogs.privacy import ConfirmDelete
 from clashhero.repos import reminders as R
 from clashhero.repos.autoroles import Mapping
 from clashhero.repos.legends import BoardEntry, DayStats
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.ranked import LEAGUE_TIERS
-from clashhero.utils.resolve import ResolveError
+from clashhero.utils.resolve import ResolveError, parse_tag, resolve_player
 
 
 class Response:
@@ -613,6 +613,64 @@ def test_a_channel_nobody_picked_is_only_checked_for_the_bot():
     _base.check_can_post(here, None, check_user=False)
     with pytest.raises(ResolveError, match="You can't send messages here"):
         _base.check_can_post(here, None)
+
+
+# ------------------------------------------------------------------ very long typed text
+
+# A whole page pasted into an option, which Discord allows. An answer repeating all of it is over
+# Discord's limit: the person would only see "The application did not respond".
+PAGE = "x" * 5900
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        parse_tag,
+        rosters.parse_time,
+        rosters.parse_color,
+        logs.parse_color,
+        rem.Reminders._roles,
+        lambda text: rem.Reminders._duration("war", text),
+    ],
+)
+def test_an_error_repeats_only_the_start_of_a_long_text(read):
+    with pytest.raises(ResolveError) as e:
+        read(PAGE)
+    assert f"`{PAGE[:99]}…`" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "find",
+    [
+        lambda i: resolve_player(i, f"#{PAGE}"),
+        lambda i: bases.get_base_or_fail(i, PAGE),
+        lambda i: rosters.get_roster_or_fail(i, PAGE),
+        lambda i: rosters.group_or_fail(i, {"id": 1, "name": "CWL"}, PAGE),
+        lambda i: cog.Legends(i.client)._location(PAGE),
+        lambda i: autoboards.Autoboards.create.callback(None, i, NS(), NS(value="daily"), at=PAGE),
+    ],
+)
+async def test_not_found_repeats_only_the_start_of_a_long_text(db, find):
+    async def nothing(name):
+        return None
+
+    i = interaction(client=NS(db=db, coc=NS(get_location_named=nothing)))
+    with pytest.raises(ResolveError) as e:
+        await find(i)
+    assert "xxx…" in str(e.value) and len(str(e.value)) < 200
+
+
+@pytest.mark.parametrize(
+    ("command", "option"),
+    [
+        (army_cog.Army.army_link_cmd, "name"),
+        (setup_cog.Setup.category_set, "category"),
+        (Autoroles.leagues, "league"),
+        (Autoroles.builder_leagues, "league"),
+    ],
+)
+def test_a_text_the_answer_shows_has_a_limit(command, option):
+    assert command._params[option].max_value == 100
 
 
 # ------------------------------------------------------------------ lists paged, never cut
