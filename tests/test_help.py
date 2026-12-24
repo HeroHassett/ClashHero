@@ -1,0 +1,208 @@
+"""/help: where to start, what each topic is for, and who can use a command."""
+
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import discord
+import pytest
+from discord import app_commands
+
+from clashhero import commands_doc as doc
+from clashhero.bot import ClashHeroBot, discover_extensions
+from clashhero.cogs import army
+from clashhero.config import Config
+from clashhero.constants import COMMANDS_URL
+from clashhero.utils.style import embed_pages
+
+ME = 7
+
+
+@pytest.fixture
+async def bot():
+    """The whole bot, offline."""
+    b = ClashHeroBot(Config("-", "-", "-", "-", Path(":memory:"), None, 60, 60, 120, 600, "WARNING"))
+    await b.db.connect()
+    for ext in discover_extensions():
+        await b.load_extension(ext)
+    yield b
+    for name in list(b.cogs):
+        await b.remove_cog(name)
+    await b.db.close()
+
+
+class Person(discord.Member):
+    """A member of a server, with or without Manage Server."""
+
+    __slots__ = ("guild_permissions", "id", "roles")
+
+    def __init__(self, *, manager):
+        self.id, self.roles = ME, []
+        self.guild_permissions = discord.Permissions(manage_guild=manager)
+
+
+def interaction(bot, *, manager=False, in_server=True):
+    it = NS(client=bot, guild_id=1 if in_server else None, sent=[], edits=[])
+    it.user = Person(manager=manager) if in_server else NS(id=ME)
+
+    async def send_message(**kw):
+        it.sent.append(kw)
+
+    async def edit_message(**kw):
+        it.edits.append(kw)
+
+    async def original_response():
+        return NS()
+
+    it.response = NS(send_message=send_message, edit_message=edit_message)
+    it.original_response = original_response
+    return it
+
+
+async def first_page(bot, **who):
+    """/help's first page as {heading: lines}, for a bot that doesn't know its commands' ids."""
+    it = interaction(bot, **who)
+    await army.Army.help.callback(bot.get_cog("Army"), it)
+    return {f.name: f.value.split("\n") for f in it.sent[0]["embed"].fields}
+
+
+def named(lines):
+    """The commands named in ``lines``."""
+    return [line.split("`")[1].removeprefix("/") for line in lines]
+
+
+# ------------------------------------------------------------------ the first page
+
+
+async def test_a_manager_of_a_new_server_gets_the_steps_to_set_it_up(bot):
+    page = await first_page(bot, manager=True)
+    steps = page[doc.GET_STARTED_TITLE]
+    assert [s[:3] for s in steps] == ["1. ", "2. ", "3. ", "4. "]
+    assert named(steps) == ["setup clan", "logs panel", "reminders create", "link create"]
+    assert "Start here" not in page
+
+
+async def test_the_steps_are_gone_once_a_clan_is_linked(bot):
+    await bot.db.add_guild_clan(1, "#2PP")
+    await bot.db.link_player("#PYY", ME)
+    assert list(await first_page(bot, manager=True)) == ["What do you want to do?", "Everything else"]
+
+
+@pytest.mark.parametrize("manager", [True, False])
+async def test_who_hasnt_linked_an_account_starts_with_that(bot, manager):
+    await bot.db.add_guild_clan(1, "#2PP")
+    assert named((await first_page(bot, manager=manager))["Start here"]) == ["link create"]
+    await bot.db.link_player("#PYY", ME)
+    assert "Start here" not in await first_page(bot, manager=manager)
+
+
+async def test_a_member_of_a_new_server_learns_that_a_manager_links_the_clan(bot):
+    start = (await first_page(bot))["Start here"]
+    assert named(start) == ["setup clan", "link create"] and "manager" in start[0]
+    await bot.db.link_player("#PYY", ME)
+    assert named((await first_page(bot))["Start here"]) == ["setup clan"]
+
+
+async def test_a_direct_message_offers_what_works_there(bot):
+    page = await first_page(bot, in_server=False)
+    assert named(page["Start here"]) == ["link create"]  # and nothing about a server's clan
+    common = named(page["What do you want to do?"])
+    server_only = {
+        c.qualified_name for cmds in doc.sections(bot).values() for c in cmds if doc.server_only(c)
+    }
+    assert "todo" in common and not server_only & set(common)
+    assert server_only & {name for name, _ in doc.COMMON}  # some were left out
+
+
+# ------------------------------------------------------------------ the topics
+
+
+async def test_every_topic_says_what_it_is_for(bot):
+    for title in doc.sections(bot):
+        icon, about = doc.SECTION_ABOUT[title]
+        assert icon and 0 < len(about) <= 60, title  # a menu's description on a phone
+
+
+async def test_the_commands_picked_by_hand_exist(bot):
+    names = {c.qualified_name for cmds in doc.sections(bot).values() for c in cmds}
+    picked = {*doc.FIRST, *doc.LEADERS_TOO, *(name for name, _ in doc.GET_STARTED + doc.COMMON)}
+    assert picked <= names, picked - names
+
+
+async def test_a_command_is_for_managers_when_it_refuses_everyone_else(bot):
+    member = interaction(bot)
+
+    async def refused(command):
+        try:
+            return not all([await check(member) for check in command.checks])
+        except app_commands.CheckFailure:
+            return True
+
+    for command in (c for cmds in doc.sections(bot).values() for c in cmds):
+        inside = command.qualified_name in doc.LEADERS_TOO
+        assert doc.for_managers(command) == (await refused(command) or inside), command.qualified_name
+
+
+async def test_a_topic_lists_everyones_commands_before_the_managers(bot):
+    [embed] = army.HelpView(bot, doc.sections(bot)).page("Rosters")
+    everyone, managers = embed.description.split("**🔒 Managers**")
+    assert "**Everyone**" in everyone and "`/roster signup`" in everyone
+    assert "`/roster create`" in managers and "`/roster signup`" not in managers
+
+
+async def test_the_topics_menu_says_what_each_is_for(bot):
+    view = army.HelpView(bot, doc.sections(bot))
+    options = {o.value: o for select in view.selects for o in select.options}
+    assert options["Logs"].description == doc.SECTION_ABOUT["Logs"][1] and str(options["Logs"].emoji) == "📜"
+
+
+async def test_a_topic_nobody_described_yet_still_works():
+    async def callback(interaction: discord.Interaction): ...
+
+    command = app_commands.Command(name="new", description="Does something new", callback=callback)
+    view = army.HelpView(NS(), {"New topic": [command]})
+    [option] = view.selects[0].options
+    assert (option.label, option.description, option.emoji) == ("New topic", "1 command", None)
+    assert "`/new`" in view.page("New topic")[0].description
+
+
+async def test_a_direct_message_shows_which_commands_need_a_server(bot):
+    bot.command_ids = {"legends": 41, "legendboard": 42}
+    it = interaction(bot, in_server=False)
+    await army.HelpView(bot, doc.sections(bot)).show(it, "Legends and ranked")
+    text = it.edits[0]["embeds"][0].description
+    assert "</legends day:41>" in text  # to tap
+    assert "`/legendboard list`" in text  # not in a direct message
+
+
+async def test_every_page_fits_one_message(bot):
+    """With the longest descriptions Discord allows, and tappable names with real ids."""
+    catalog = doc.sections(bot)
+    for command in (c for cmds in catalog.values() for c in cmds):
+        command.description = "x" * 100
+    bot.command_ids = {c.name: 1301234567890123456 for c in bot.tree.get_commands()}
+    view = army.HelpView(bot, catalog)
+    for title in catalog:
+        assert len(embed_pages(view.page(title))) == 1, title
+    it = interaction(bot, manager=True)
+    await army.Army.help.callback(bot.get_cog("Army"), it)
+    embed = it.sent[0]["embed"]
+    assert len(embed) <= 6000 and all(len(f.value) <= 1024 for f in embed.fields)
+
+
+# ------------------------------------------------------------------ links
+
+
+async def test_commands_can_be_tapped_once_their_ids_are_known(bot):
+    bot.command_ids = {"setup": 42}
+    it = interaction(bot, manager=True)
+    await army.Army.help.callback(bot.get_cog("Army"), it)
+    steps = it.sent[0]["embed"].fields[0].value.split("\n")
+    assert steps[0].startswith("1. </setup clan:42> · ") and steps[1].startswith("2. `/logs panel` · ")
+
+
+async def test_the_link_to_the_website_outlives_the_menu(bot):
+    view = army.HelpView(bot, doc.sections(bot))
+    await view.on_timeout()
+    [link] = [item for item in view.children if getattr(item, "url", None)]
+    assert link.url == COMMANDS_URL and not link.disabled
+    assert all(select.disabled for select in view.selects)

@@ -39,6 +39,97 @@ SECTION_TITLES = {
     "Privacy": "Privacy and about",
     "Status": "Bot status",
 }
+# Topic -> (icon: a key of utils.style.ICONS, or an emoji; what it's for in one line, which about 60
+# characters of fit on a phone). Shown by /help and on the Commands page.
+SECTION_ABOUT = {
+    "Server setup": ("⚙️", "Link clans, choose manager roles, check permissions"),
+    "Accounts": ("🔗", "Link and verify accounts, see who owns one"),
+    "Logs": ("📜", "Joins, donations, upgrades and wars, posted as they happen"),
+    "Live messages": ("📡", "One message that keeps itself up to date: clan, war, CWL"),
+    "Reminders": ("🔔", "Ping members who still have attacks left"),
+    "To-do and activity": ("done", "What you still have to do, and who has gone quiet"),
+    "Scheduled boards": ("📅", "Rankings posted every day, week or season"),
+    "Legends and ranked": ("legend", "Legend days and seasons, armies, alerts, leaderboards"),
+    "Push events": ("trophy", "Prizes for the clan's best finishes of a legend season"),
+    "War": ("war", "The current war, target calls, hit rates, past wars"),
+    "Clan War League": ("cwl", "Standings, rounds, stars and missed attacks"),
+    "Clan Capital": ("capital", "Raid weekends and capital gold"),
+    "Clan Games": ("games", "Everyone's points"),
+    "Clan and player info": ("clan", "Clan and player profiles, upgrades, activity, donations"),
+    "Family summaries": ("📊", "All your clans side by side"),
+    "Super troop boosts": ("super_troops", "Who has which super troop active"),
+    "Armies and help": ("troops", "See what's in an army link"),
+    "Rosters": ("📋", "Sign-ups for CWL and wars, suggested lineups, pings"),
+    "Bases": ("🧱", "Your base library, and a new base for each player in CWL"),
+    "Bans and strikes": ("warning", "Notes on players, and a warning when one joins"),
+    "Autoroles and nicknames": ("🏷️", "Roles and nicknames that follow the game"),
+    "Exports": ("📁", "Spreadsheets of members, wars, CWL and more"),
+    "Privacy and about": ("ℹ️", "See or delete the data stored about you"),
+    "Bot status": ("🩺", "Is everything running?"),
+}
+# The commands most people want first; the rest of a topic follows alphabetically.
+FIRST = (
+    "setup clan",
+    "setup list",
+    "debug",
+    "config roles",
+    "link create",
+    "logs panel",
+    "live war",
+    "live clan",
+    "reminders create",
+    "todo",
+    "autoboard create",
+    "legends day",
+    "legends logs",
+    "legends leaderboard",
+    "track add",
+    "pushevent create",
+    "pushevent results",
+    "war current",
+    "war remaining",
+    "stats attacks",
+    "cwl stats",
+    "cwl stars",
+    "capital raids",
+    "clan info",
+    "clan members",
+    "player info",
+    "roster create",
+    "roster post",
+    "roster suggest",
+    "roster show",
+    "roster ping",
+    "bases panel",
+    "flag create",
+    "autorole clan-roles",
+    "autorole town-hall",
+    "autorole refresh",
+    "nickname config",
+    "export members",
+)
+# (command, what it does): what a manager of a new server does first, on the first page of /help and at
+# the top of the Commands page.
+GET_STARTED = (
+    ("setup clan", "link your clan"),
+    ("logs panel", "post joins, donations and wars in a channel"),
+    ("reminders create", "ping members with attacks left"),
+    ("link create", "members link their accounts"),
+)
+GET_STARTED_TITLE = f"Set up your server in {len(GET_STARTED)} steps"
+COMMON = (  # what people mostly come for, on the first page of /help
+    ("todo", "what you still have to do"),
+    ("war remaining", "who hasn't attacked yet"),
+    ("war current", "the war right now"),
+    ("stats attacks", "who triples most"),
+    ("cwl stats", "the CWL standings"),
+    ("roster list", "CWL rosters and sign-ups"),
+    ("legends day", "your legend attacks today"),
+    ("track add", "alerts for legend battles"),
+    ("player info", "look up a player"),
+)
+# These refuse ordinary members inside the command: a clan's own verified leader can use them too.
+LEADERS_TOO = frozenset({"setup clan"})
 
 HEADER = """---
 title: ClashHero Commands
@@ -46,8 +137,9 @@ title: ClashHero Commands
 
 # ClashHero commands
 
-Type `/` in Discord to use these. Options in [brackets] are optional. Commands that change server
-settings need **Manage Server** or the matching manager role set with `/config roles`.
+Type `/` in Discord to use these. `<options>` are needed, `[options]` are not. Times you type are in
+UTC unless the option says otherwise. 🔒 marks commands for managers: they need **Manage Server** or the
+matching role set with `/config roles`.
 
 """
 
@@ -61,26 +153,59 @@ This page is generated from the bot's code, so it always matches what the bot ca
 def _usage(cmd: app_commands.Command) -> str:
     parts = [f"/{cmd.qualified_name}"]
     for p in cmd.parameters:
-        parts.append(p.display_name if p.required else f"[{p.display_name}]")
+        parts.append(f"<{p.display_name}>" if p.required else f"[{p.display_name}]")
     return " ".join(parts)
 
 
-def render(bot) -> str:
-    sections: dict[str, list[tuple[str, str]]] = {}
+def for_managers(cmd: app_commands.Command) -> bool:
+    """Whether ordinary members can't use it."""
+    checked = any(getattr(check, "managers_only", False) for check in cmd.checks)
+    return checked or cmd.qualified_name in LEADERS_TOO
+
+
+def server_only(cmd: app_commands.Command) -> bool:
+    """Whether it can't be used in a direct message. Discord goes by the first word's setting alone."""
+    return (cmd.root_parent or cmd).guild_only
+
+
+def _rank(cmd: app_commands.Command) -> tuple[int, str]:
+    name = cmd.qualified_name
+    return (FIRST.index(name) if name in FIRST else len(FIRST), name)
+
+
+def sections(bot) -> dict[str, list[app_commands.Command]]:
+    """{topic: its commands} for every loaded command, in the order /help and the Commands page list
+    them."""
+    found: dict[str, list[app_commands.Command]] = {}
     for cog_name, cog in bot.cogs.items():
-        rows = [
-            (_usage(cmd), cmd.description)
-            for cmd in cog.walk_app_commands()
-            if isinstance(cmd, app_commands.Command)
-        ]
-        if rows:
-            sections[SECTION_TITLES.get(cog_name, cog_name)] = sorted(rows)
+        cmds = [cmd for cmd in cog.walk_app_commands() if not isinstance(cmd, app_commands.Group)]
+        if cmds:
+            found.setdefault(SECTION_TITLES.get(cog_name, cog_name), []).extend(cmds)
     order = list(SECTION_TITLES.values())
-    out = [HEADER]
-    for title in sorted(sections, key=lambda t: (order.index(t) if t in order else len(order), t)):
-        out.append(f"## {title}\n\n| Command | What it does |\n| --- | --- |\n")
-        for usage, desc in sections[title]:
-            out.append(f"| `{usage}` | {desc.replace('|', '/')} |\n")
+    titles = sorted(found, key=lambda t: (order.index(t) if t in order else len(order), t))
+    return {title: sorted(found[title], key=_rank) for title in titles}
+
+
+def _anchor(title: str) -> str:
+    """The id a heading gets on the website and on GitHub."""
+    return title.lower().replace(" ", "-")
+
+
+def render(bot) -> str:
+    topics = sections(bot)
+    out = [HEADER, f"**{GET_STARTED_TITLE}**\n\n"]
+    out += [f"{i}. `/{name}`: {text}\n" for i, (name, text) in enumerate(GET_STARTED, 1)]
+    # The class is for the website's style sheet; GitHub shows a plain list.
+    out.append('\n<div class="topics" markdown="1">\n\n**All commands by topic**\n\n')
+    out += [f"- [{title}](#{_anchor(title)})\n" for title in topics]
+    out.append("\n</div>\n\n")
+    for title, cmds in topics.items():
+        about = SECTION_ABOUT.get(title, ("", ""))[1]
+        out.append(f"## {title}\n\n" + (f"{about}\n\n" if about else ""))
+        out.append("| Command | What it does |\n| --- | --- |\n")
+        for cmd in cmds:
+            lock = "🔒 " if for_managers(cmd) else ""
+            out.append(f"| `{_usage(cmd)}` | {lock}{cmd.description.replace('|', '/')} |\n")
         out.append("\n")
     out.append(FOOTER)
     return "".join(out).rstrip() + "\n"

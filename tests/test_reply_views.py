@@ -14,7 +14,7 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 
-from clashhero import cogs
+from clashhero import cogs, commands_doc
 from clashhero.cogs import _base, autoboards, bases, logs, rosters
 from clashhero.cogs import army as army_cog
 from clashhero.cogs import legends as cog
@@ -153,7 +153,6 @@ class Message:
 
 async def test_menus_grey_out_when_they_time_out():
     for view in (
-        army_cog.HelpView(NS(), {"War": [("/war current", "x")]}),
         ConfirmDelete(NS(), 1),
         cog.Pager(1, 3, None),
     ):
@@ -511,27 +510,33 @@ def test_leaderboard_menus_list_all_fifty(monkeypatch):
 # ------------------------------------------------------------------ /help
 
 
+def command(name):
+    async def callback(interaction: discord.Interaction): ...
+
+    return discord.app_commands.Command(name=name, description=f"about {name}", callback=callback)
+
+
 class FakeCog:
     def __init__(self, *names):
         self.names = names
 
     def walk_app_commands(self):
-        return [NS(qualified_name=n, description=f"about {n}") for n in self.names]
+        return [command(n) for n in self.names]
 
 
 def test_help_uses_section_titles_in_page_order():
     bot = NS(
         cogs={
-            "War": FakeCog("war current"),
-            "Setup": FakeCog("setup clan"),
-            "Legends": FakeCog("legends day"),
+            "War": FakeCog("war"),
+            "Setup": FakeCog("setup"),
+            "Legends": FakeCog("legends"),
         }
     )
-    assert list(army_cog.command_catalog(bot)) == ["Server setup", "Legends and ranked", "War"]
+    assert list(commands_doc.sections(bot)) == ["Server setup", "Legends and ranked", "War"]
 
 
 async def test_help_ticks_the_chosen_category_and_keeps_every_one():
-    categories = {f"Category {i:02d}": [("/x", "y")] for i in range(30)}
+    categories = {f"Category {i:02d}": [command("x")] for i in range(30)}
     view = army_cog.HelpView(NS(), categories)
     assert [len(s.options) for s in view.selects] == [25, 5]  # none dropped past 25
     i = interaction()
@@ -539,7 +544,7 @@ async def test_help_ticks_the_chosen_category_and_keeps_every_one():
     await view.show(i, "Category 27")
     ticked = [o.value for s in view.selects for o in s.options if o.default]
     assert ticked == ["Category 27"]
-    assert i.response.edits[0]["embeds"][0].title == "Help · Category 27"
+    assert i.response.edits[0]["embeds"][0].title == "Category 27"
 
 
 # ------------------------------------------------------------------ /track edit
