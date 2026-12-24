@@ -239,6 +239,7 @@ async def test_the_account_menus_buttons_follow_the_card(db, drawn):
     await db.link_player(TAG, 1)
     await db.link_player("#2YYLQ", 1)
     msg = await run(db, cog.Legends.legends_day, None, None, 8)
+    await msg["view"].render(TAG)
     items = await msg["view"].buttons(TAG)
     assert [i.item.label for i in items] == ["Today", "Legend Logs"]
 

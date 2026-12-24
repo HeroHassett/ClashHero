@@ -1,7 +1,7 @@
 """Day cards read live, for players ClashHero doesn't follow: what the defenses the game filled in cost
 (the battle log doesn't list them), and what a day began and ended with."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
@@ -189,6 +189,82 @@ async def test_no_auto_defenses_for_battles_the_log_has_lost(db, now, drawn):  #
     assert drawn[-1]["eod"] == 5000
 
 
+# ------------------------------------------------------------------ what a day began with
+
+
+async def test_a_day_adds_up_when_nothing_is_certain(db, now, drawn):  # noqa: F811
+    """An attack after each nightly reading, and a battle a moment ago. The day began with what Monday's
+    reading said, 40 too few, and nothing marked it."""
+    now(f"{WED}T06:10")
+    await nightly_ranking(db, MON, 4960)
+    await nightly_ranking(db, TUE, 4904)
+    late = [api_battle(f"{TUE}T04:52"), api_battle(f"{WED}T04:52")]  # +40 for Monday, +40 for Tuesday
+    tuesday, wednesday = battles(TUE, 8, stars=1, pct=71, hour=7), battles(WED, 1, stars=1, pct=71)
+    await live(db, FULL_LOG + battles(MON, 8) + tuesday + wednesday + late, trophies=4944 - 12)
+    assert (drawn[-1]["bod"], drawn[-1]["bod_estimated"]) == (5000, True)
+    assert (drawn[-1]["eod"], drawn[-1]["eod_estimated"]) == (4944, True)
+
+
+async def test_the_day_of_an_attack_without_a_star(db, now, drawn):  # noqa: F811
+    """What it brought isn't known, so the day's battles don't say exactly what it began with. The reading
+    of the day before does."""
+    tuesday = battles(TUE, 8, stars=1, pct=71) + battles(TUE, 1, attack=True, stars=0, pct=19, hour=20)
+    log = FULL_LOG + battles(MON, 8) + tuesday
+    await live(db, log, trophies=5000 - 96 + 1)
+    assert (drawn[-1]["bod"], drawn[-1]["bod_estimated"]) == (5001, True)
+    await nightly_ranking(db, MON, 5000)
+    await live(db, log, trophies=5000 - 96 + 1)
+    assert (drawn[-1]["bod"], drawn[-1]["bod_estimated"]) == (5000, False)
+
+
+@pytest.mark.parametrize(
+    ("sunday", "ended"),
+    [("2026-12-06", 4990), ("2026-11-29", 5300)],  # below 5000 | the last day of a season
+)
+async def test_a_day_after_a_reset_begins_at_5000(db, now, drawn, sunday, ended):  # noqa: F811
+    """Not where Sunday ended."""
+    monday, tuesday = ((datetime.fromisoformat(sunday) + timedelta(days=n)).date() for n in (1, 2))
+    now(f"{tuesday}T06:10")
+    await nightly_ranking(db, sunday, ended)
+    log = battles(sunday, 8) + battles(monday, 8, stars=1, pct=71, hour=7)
+    log += [api_battle(f"{tuesday}T04:52"), *battles(tuesday, 1, stars=1, pct=71)]
+    older = [api_battle("2026-11-28T04:00", kind="homeVillage")]
+    await live(db, older + log, str(monday), trophies=5000 - 96 + 40 - 12)
+    assert (drawn[-1]["bod"], drawn[-1]["bod_estimated"]) == (5000, False)
+
+
+async def test_a_day_the_log_has_lost_the_beginning_of(db, now, drawn):  # noqa: F811
+    """Nobody can tell whether a battle came after Monday's reading, so Tuesday only likely began there."""
+    now("2026-12-03T18:00")
+    await nightly_ranking(db, MON, 4960)
+    attacks = [*battles(TUE, 8, attack=True), *battles(WED, 8, attack=True)]
+    log = attacks[4:] + battles("2026-12-03", 4, attack=True)  # the last 16
+    card = await live(db, log, trophies=5000 + 12 * 40)
+    assert card.note  # only part of this day is still in the log
+    assert (drawn[-1]["bod"], drawn[-1]["bod_estimated"]) == (4960, True)
+    assert (drawn[-1]["eod"], drawn[-1]["eod_estimated"]) == (5000, False)
+
+
+async def test_two_readings_that_agree_are_certain(db, now, drawn):  # noqa: F811
+    """The log doesn't go back to Monday's reading, and an attack without a star may have brought a trophy.
+    But the count leads to 5001, and that reading was 5000."""
+    await nightly_ranking(db, MON, 5000)
+    tuesday = [*battles(TUE, 7, attack=True), api_battle(f"{TUE}T20:00", stars=0, pct=19)]
+    await live(db, tuesday + battles(WED, 8, attack=True), trophies=5000 + 7 * 40 + 1 + 8 * 40)
+    assert (drawn[-1]["bod"], drawn[-1]["bod_estimated"]) == (5000, False)
+
+
+async def test_a_monday_count_that_is_behind_says_nothing_of_sunday(db, now, drawn):  # noqa: F811
+    """5000 after a defense that isn't counted yet: Monday didn't begin at 5012, nor did Sunday end there."""
+    sunday, monday = "2026-12-06", "2026-12-07"
+    now(f"{monday}T06:10")
+    await nightly_ranking(db, sunday, 4700)
+    log = FULL_LOG + battles(sunday, 8) + [api_battle(f"{monday}T04:52")]  # after the reading
+    log += battles(monday, 1, stars=1, pct=71)
+    await live(db, log, monday, trophies=5000)
+    assert (drawn[-1]["eod"], drawn[-1]["eod_estimated"]) == (4700, True)
+
+
 # ------------------------------------------------------------------ how an estimate looks
 
 
@@ -211,8 +287,10 @@ def test_an_estimate_is_drawn_with_a_tilde(monkeypatch, estimated, mark):
         defenses=[cards.ArmyBattle(-28, autofill=True, estimated=estimated)],
         eod=4952,
         eod_estimated=estimated,
+        bod=5000,
+        bod_estimated=estimated,
     )
-    assert f"{mark}4952" in texts and f"{mark}-28" in texts
+    assert f"{mark}4952" in texts and f"{mark}5000" in texts and f"{mark}-28" in texts
 
 
 @pytest.mark.parametrize(("estimated", "text"), [(True, "~-28"), (False, "-28")])

@@ -255,12 +255,14 @@ class FakeFollowup:
 
 
 def _interaction(db):
+    response = FakeResponse()
     return NS(
         client=NS(db=db),
         guild_id=None,
         user=NS(id=1),
-        response=FakeResponse(),
+        response=response,
         followup=FakeFollowup(),
+        edit_original_response=response.edit_message,
     )
 
 

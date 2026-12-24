@@ -107,6 +107,12 @@ class DayStats:
     defense_hits: list[Hit] = field(default_factory=list)
     weekly: bool = False  # a day below Legend League I, where defenses gain trophies
     tracked: bool = True  # False for a day nobody recorded: that there are no battles means nothing
+    partial: bool = False  # read from a battle log that has lost some of the day's battles
+
+    @property
+    def fought(self) -> int:
+        """How many battles there were, without the auto defenses."""
+        return sum(not h.autofill for h in (*self.hits("attack"), *self.hits("defense")))
 
     def hits(self, kind: str) -> list[Hit]:
         """Battles of ``kind`` with whatever details are known (trophies only when built from
@@ -183,7 +189,7 @@ def live_day_stats(
     at the reset follow: the log doesn't list them. ``lost``: the trophies that went at the reset,
     their exact cost if the count was ``certain``; without it they cost what the rule says."""
     battles = list(battles)
-    stats = DayStats(player_tag, cap=cap)
+    stats = DayStats(player_tag, cap=cap, weekly=cap is None)
     for b in sorted((b for b in battles if b.ranked and b.legend_day == day), key=lambda b: b.timestamp):
         hit = Hit(
             kind=b.kind,
@@ -591,12 +597,12 @@ async def short_days(db: Database, legend_day: str, tags: Sequence[str]) -> set[
     return first - full
 
 
-def _league_then(types: Sequence[str | None], league: str | None) -> tuple[bool, str | None]:
+def league_then(types: Sequence[str | None], league: str | None) -> tuple[bool, str | None]:
     """(weekly, league) of a player who is in ``league`` now, when they fought battles of these types:
     whether that was a weekly tournament (any league below Legend League I) or Legend League I, and
-    which league, as far as it's known: only the one they're in now is stored. Most battles decide,
-    as one that ran past the Monday reset can be the league's before; without any that say (one
-    inferred from a trophy change has no type) it's the league now."""
+    which league, as far as it's known: only the one they're in now is stored. A week has battles of
+    one type (should it ever have both, most of them decide); without any that say (one inferred from
+    a trophy change has no type) it's the league now."""
     told = [t for t in types if t]
     now = league is not None and not is_legend_one(league)
     weekly = told.count("ranked") * 2 > len(told) if told else now
@@ -605,11 +611,13 @@ def _league_then(types: Sequence[str | None], league: str | None) -> tuple[bool,
     return weekly, None if weekly else LEGEND_ONE
 
 
-async def day_kind(db: Database, player_tag: str, legend_day: str) -> tuple[bool, str | None]:
-    """(weekly, league) of a player's legend day, see :func:`_league_then`. The battles of its week say
+async def day_kind(
+    db: Database, player_tag: str, legend_day: str, league: str | None = None
+) -> tuple[bool, str | None]:
+    """(weekly, league) of a player's legend day, see :func:`league_then`. The battles of its week say
     it, as leagues change at the Monday reset, or else a nightly ranking of that week, as only Legend
     League I is ranked; a week without either goes with the nearest battle, or with the league they're in
-    now when none came after it."""
+    now when none came after it (``league``, if it was read since the stored one)."""
 
     async def types(first: str, last: str) -> list[str]:
         rows = await db.fetchall(
@@ -635,7 +643,7 @@ async def day_kind(db: Database, player_tag: str, legend_day: str) -> tuple[bool
             day = date.fromisoformat(legend_day)
             near = min((d for d in (after, before) if d), key=lambda d: abs(date.fromisoformat(d) - day))
             told = await types(near, near)
-    return _league_then(told, await player_league(db, player_tag, legend_day))
+    return league_then(told, league or await player_league(db, player_tag, legend_day))
 
 
 async def day_stats(
@@ -693,14 +701,15 @@ async def day_trophies(db: Database, player_tag: str, legend_day: str) -> tuple[
     return start, end
 
 
-async def has_day_data(db: Database, player_tag: str, legend_day: str) -> bool:
+async def has_day_data(db: Database, player_tag: str, legend_day: str, last_day: str | None = None) -> bool:
     """Whether ClashHero recorded anything for the player on that legend day (a day row or a
-    battle), i.e. whether its stored data can draw the day."""
+    battle), or on any from it to ``last_day``, i.e. whether its stored data can draw it."""
+    days = "WHERE player_tag = ?1 AND legend_day BETWEEN ?2 AND ?3"
     return bool(
         await db.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM legend_days WHERE player_tag = ?1 AND legend_day = ?2) "
-            "OR EXISTS (SELECT 1 FROM legend_events WHERE player_tag = ?1 AND legend_day = ?2)",
-            (player_tag, legend_day),
+            f"SELECT EXISTS (SELECT 1 FROM legend_days {days}) "
+            f"OR EXISTS (SELECT 1 FROM legend_events {days})",
+            (player_tag, legend_day, last_day or legend_day),
         )
     )
 
@@ -810,7 +819,7 @@ async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> l
     first = await short_days(db, legend_day, list(tags))
     for p in players:
         s = stats.setdefault(p["player_tag"], DayStats(p["player_tag"]))
-        s.weekly, league = _league_then(s.battle_types, p["league"])
+        s.weekly, league = league_then(s.battle_types, p["league"])
         s.cap = daily_attack_cap(league, first_day=p["player_tag"] in first)
     return sort_board(
         BoardEntry(
@@ -964,7 +973,7 @@ async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[di
                 net=s.net,
                 attacks=len(s.attacks),
                 defenses=len(s.defenses),
-                weekly=_league_then(s.battle_types, r["league"])[0],
+                weekly=league_then(s.battle_types, r["league"])[0],
                 triples=s.triples if has_details(s.hits("attack")) else None,
             )
         )

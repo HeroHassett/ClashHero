@@ -5,8 +5,10 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace as NS
 
+import coc
 import pytest
 from PIL import Image, ImageDraw
+from test_legend_not_followed import Api
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
@@ -555,10 +557,12 @@ class FakeFollowup:
 
 
 async def run_logs(db, season=None):
+    """What /legends logs says while the API is down."""
+    bot = NS(db=db, coc=Api(error=coc.Maintenance()))
     interaction = NS(
-        client=NS(db=db), guild_id=None, user=NS(id=1), response=FakeResponse(), followup=FakeFollowup()
+        client=bot, guild_id=None, user=NS(id=1), response=FakeResponse(), followup=FakeFollowup()
     )
-    await cog.Legends.legends_logs.callback(cog.Legends(NS(db=db)), interaction, TAG, None, season)
+    await cog.Legends.legends_logs.callback(cog.Legends(bot), interaction, TAG, None, season)
     assert interaction.response.deferred
     [msg] = interaction.followup.sent
     return msg
@@ -612,14 +616,13 @@ async def test_logs_of_a_player_who_left_go_on_with_the_nightly_ranking(season_d
     ]
     card = seen["card"]
     assert (card.trophies, card.rank, card.rank_day) == (5188, 377, date(2026, 11, 5))
-    assert [p.end for p in card.shown] == [5052, 5104, 5150, 5188, None]
+    assert [p.end for p in card.shown] == [5052, 5104, 5150, 5188]
 
 
 @pytest.mark.parametrize(
-    ("last_read", "trophies", "today"),
-    [("2026-11-03T14:00:00+00:00", 5030, None), ("2026-11-04T04:50:00+00:00", 5104, 5104)],
+    ("last_read", "trophies"), [("2026-11-03T14:00:00+00:00", 5030), ("2026-11-04T04:50:00+00:00", 5104)]
 )
-async def test_logs_have_the_newer_count_of_the_last_day(season_db, monkeypatch, last_read, trophies, today):
+async def test_logs_have_the_newer_count_of_the_last_day(season_db, monkeypatch, last_read, trophies):
     """Read at 14:00 for the last time, then they left: they fought on, and the ranking read 5,030 before the
     reset. A player still read has the newer count."""
     seen = {}
@@ -634,9 +637,9 @@ async def test_logs_have_the_newer_count_of_the_last_day(season_db, monkeypatch,
         (TAG,),
     )
     msg = await run_logs(season_db)
-    assert f"**{trophies:,}** trophies" in msg["embed"].description.replace("\xa0", "")
+    assert f"**{trophies:,}** trophies on Nov 3" in msg["embed"].description.replace("\xa0", "")
     assert seen["card"].trophies == trophies
-    assert [p.end for p in seen["card"].shown] == [5052, 5030, today]
+    assert [p.end for p in seen["card"].shown] == [5052, trophies]
 
 
 async def test_logs_fall_back_to_the_text_embed(season_db, monkeypatch, caplog):
