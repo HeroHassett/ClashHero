@@ -288,6 +288,7 @@ OUTAGE_CLEAR_ANSWERS = 3
 OUTAGE_CLEAR_SECONDS = 60
 FAILURES_LOGGED = 5  # failed requests a minute, and tracebacks a cycle, written to the log
 START_RETRY_SECONDS = 30  # between tries to load what was last seen, when the database can't be read
+RAIDS_BACK = 9  # raid weekends before the newest that are read again after an outage, as far as pages go
 LEGEND_RANK_RETRY_SECONDS = 20  # the Legend I ranking keeps this long to read failed players again
 
 # The collector loop a read belongs to, for telling whether that loop's cycle got any answers.
@@ -2484,7 +2485,29 @@ class Collector:
         log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=1))
         if not log_:
             return
-        entry = log_[0]
+        weekends, newest = [log_[0]], _ts(log_[0].start_time)
+        # An older one still stored as ongoing ended while the bot, or the API, was off until the next
+        # began: its final numbers are further down the log, with any weekend missed altogether.
+        unfinished = await self.db.fetchval(
+            "SELECT MIN(start_time) FROM raid_seasons WHERE clan_tag = ? AND state = 'ongoing' "
+            "AND start_time < ?",
+            (clan_tag, _iso(newest)),
+        )
+        if unfinished is not None:
+            weeks = round((newest - datetime.fromisoformat(unfinished)) / timedelta(weeks=1))
+            log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=min(weeks, RAIDS_BACK) + 1))
+            if log_:
+                weekends = [w for w in log_ if _iso(_ts(w.start_time)) >= unfinished]
+        for weekend in weekends:
+            await self._store_raid(clan_tag, weekend)
+        if unfinished is not None and log_:  # one that isn't in the log any more ended as last seen
+            await self.db.execute(
+                "UPDATE raid_seasons SET state = 'ended' WHERE clan_tag = ? AND state = 'ongoing' "
+                "AND start_time < ?",
+                (clan_tag, _iso(newest)),
+            )
+
+    async def _store_raid(self, clan_tag: str, entry: Any) -> None:
         start, end = _iso(_ts(entry.start_time)), _ts(entry.end_time)
         state = str(getattr(entry.state, "value", entry.state))
         async with self.db.batch():
