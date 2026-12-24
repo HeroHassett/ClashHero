@@ -194,6 +194,13 @@ def test_clan_showcase(monkeypatch):
     assert e.fields[3].value == "<:capital_titan_ii:3> Titan League II"
 
 
+def test_clan_showcase_shows_the_description_as_typed():
+    typed = "*** WAR CLAN *** [loot](https://a.example) [gems](https://evil.example)"
+    clan = {"clan_tag": "#C", "name": "Clan", "badge_url": None, "level": 10, "member_count": 2}
+    e = L.clan_showcase_embed({**clan, "war_league": None, "capital_league": None}, [], typed)
+    assert e.description.startswith("\\*\\*\\* WAR CLAN") and "](" not in e.description
+
+
 def test_clan_header_keeps_the_maintenance_notice():
     e = discord.Embed(title="Raid weekend")
     L.clan_header(e, "Clan", "#C", "https://badge/c.png")

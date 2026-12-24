@@ -16,7 +16,7 @@ from clashhero.cogs._war_embeds import rank_table
 from clashhero.repos import todo as T
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import require
-from clashhero.utils.fmt import MISSING, chunk_lines, make_embed, role_name, ts
+from clashhero.utils.fmt import MISSING, chunk_lines, make_embed, plain_text, role_name, ts
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.seasons import utcnow
 from clashhero.utils.style import ICONS, fail_embed, ok_embed
@@ -129,7 +129,7 @@ class Todo(BaseCog):
             embed = await make_embed(
                 self.bot,
                 interaction.guild_id,
-                title=f"To-do · {target.display_name}{suffix}",
+                title=f"To-do · {plain_text(target.display_name)}{suffix}",
                 description=f"{summary}\n\n{page}" if i == 1 else page,
             )
             embeds.append(embed)

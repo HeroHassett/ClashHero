@@ -426,6 +426,16 @@ def command_interaction(db):
     return interaction, sent
 
 
+async def test_a_clans_description_is_shown_as_typed(db):
+    """Any clan can write one in the game: no formatting and no hidden links under the bot's name."""
+    typed = "*** WAR CLAN *** [loot](https://a.example) [gems](https://evil.example)"
+    cog = info_cog(db, sample_clan(description=typed))
+    interaction, sent = command_interaction(db)
+    await cog.clan_info.callback(cog, interaction, "#2J8")
+    shown = sent[0]["embed"].description
+    assert shown.startswith("\\*\\*\\* WAR CLAN") and "](" not in shown
+
+
 async def test_member_tables_show_dashes_not_question_marks(db):
     cog = info_cog(db)
     rows = [

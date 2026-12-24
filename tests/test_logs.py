@@ -592,6 +592,9 @@ def test_clan_settings_embed():
     assert len(embed) <= 6000
     empty = E.clan_settings_embed("Clan", "#C", [("description", "", "Hi")])
     assert empty.fields[0].value == "*(empty)*"
+    typed = "[loot](https://a.example) [gems](https://evil.example)"
+    linked = E.clan_settings_embed("Clan", "#C", [("description", "Hi", typed)])
+    assert "](" not in linked.fields[1].value  # no link hides where it leads
 
 
 def test_clan_move_embed_and_profile_view():

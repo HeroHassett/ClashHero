@@ -268,6 +268,10 @@ async def test_todo_command(db, monkeypatch):
     assert alice.startswith("TH16 **[Alice](") and "war attacks left in **Main**" in alice
     assert eve.startswith("TH10 **[Eve](") and eve.endswith("· ✅ All done")
 
+    user.display_name = "__mr_x__"
+    await todo_mod.Todo.todo.callback(todo_mod.Todo(bot), inter, None)
+    assert sent.messages[-1]["embed"].title == "To-do · \\_\\_mr\\_x\\_\\_"  # as they wrote it
+
 
 async def test_a_war_without_its_attack_count_uses_the_game_rule(db):
     for kind, prep in (("random", "2026-11-06T00:00:00+00:00"), ("cwl", "2026-11-06T01:00:00+00:00")):
