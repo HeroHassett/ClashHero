@@ -1,6 +1,7 @@
 """Legend alert buttons (Legend Day, Opponent Day), day card buttons, live opponent days and the
 one-hour reminder."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -68,10 +69,29 @@ def test_live_day_stats_fill_an_ended_days_missing_defenses():
     assert [h.autofill for h in stats.hits("defense")] == [False] * 6 + [True, True]
     assert stats.hits("defense")[-1].occurred_at.startswith("2026-12-01T04:59:59")
     assert repo.live_day_stats("#ME", short_day(), "2026-11-30").defenses == [-12] * 6  # not over yet
-    idle = [b for b in short_day() if b.kind == "defense"]  # no attacks: not in that day's tournament
-    assert repo.live_day_stats("#ME", idle, "2026-11-30", ended=True).defenses == [-12] * 6
     weekly = repo.live_day_stats("#ME", short_day(), "2026-11-30", cap=None, ended=True)
     assert len(weekly.defenses) == 6
+
+
+def test_a_day_without_attacks_is_filled_too():
+    log = [b for b in short_day() if b.kind == "defense"]
+    assert repo.live_day_stats("#ME", log, "2026-11-30", ended=True).defenses == [-12] * 6 + [-20, -20]
+
+
+def test_a_day_without_any_battle_is_not_filled():
+    assert repo.live_day_stats("#ME", short_day(), "2026-12-01", ended=True).defenses == []
+
+
+def test_a_held_defense_counts_as_0_in_the_average():
+    log = [battle("2026-11-30T06:00", attack=False, stars=0, pct=45), *short_day()[1:]]
+    # 8 x -26, 5 x -12 and the held one: -268 / 14, not -268 / 13 = -20
+    assert repo.live_day_stats("#ME", log, "2026-11-30", ended=True).defenses[-2:] == [-19, -19]
+
+
+def test_defenses_of_a_lower_league_do_not_count_in_the_average():
+    """After a promotion the day before was in Legend League II, where defenses bring trophies."""
+    log = [replace(b, battle_type="ranked") if b.timestamp.startswith("20261129") else b for b in short_day()]
+    assert repo.live_day_stats("#ME", log, "2026-11-30", ended=True).defenses == [-12] * 8
 
 
 def test_log_reaches():
@@ -431,12 +451,13 @@ async def test_opponent_day_reads_untracked_players_live(db, clock, drawn):
         assert await db.fetchval(f"SELECT COUNT(*) FROM {table}") == 0  # nothing about them is stored
 
 
-async def test_live_yesterday(db, clock, drawn):
-    items = [api_battle("2026-11-30T17:00", stars=1, pct=71), api_battle("2026-11-29T20:00", stars=2, pct=80)]
+async def test_live_yesterday(db, monkeypatch, drawn):
+    monkeypatch.setattr(cog, "_now", lambda: NOW + timedelta(days=1))
+    items = [api_battle("2026-12-01T17:00", stars=1, pct=71), api_battle("2026-11-30T20:00", stars=2, pct=80)]
     inter = click(NS(db=db, coc=fake_coc(items)), private=True)
-    await cog.DayCardToggle(OPP, YESTERDAY, live=True).callback(inter)
+    await cog.DayCardToggle(OPP, TODAY, live=True).callback(inter)
     kw = drawn[-1]
-    assert (kw["day"], kw["today"]) == (YESTERDAY, False)
+    assert (kw["day"], kw["today"]) == (TODAY, False)
     assert [b.trophies for b in kw["attacks"]] == [26]
     assert kw["eod"] == kw["trophies"] == 5035 - 12  # yesterday ended where today started
     assert kw["bod"] == 5035 - 12 - 26
@@ -456,13 +477,13 @@ async def test_live_past_day_shows_its_auto_defenses(db, clock, drawn):
     ranking read its count before the reset, so its end loses them and takes its place again, on
     Sunday's card and as EOD on today's."""
     await ranks.store_full_ranking(db, YESTERDAY, [(OPP, 2, 4990), ("#X", 1, 5100), ("#Y", 3, 4970)])
-    await ranks.store_full_ranking(db, "2026-11-28", [(OPP, 7, 4800)])
+    await ranks.store_full_ranking(db, "2026-11-28", [(OPP, 7, 4990 - 80 + 72)])
     inter = click(NS(db=db, coc=fake_coc(short_day_items())), private=True)
     await cog.DayCardToggle(OPP, YESTERDAY, live=True).callback(inter)
     kw = drawn[-1]
     assert [(b.trophies, b.autofill) for b in kw["defenses"]] == [(-12, False)] * 6 + [(-20, True)] * 2
     assert (kw["eod"], kw["eod_rank"]) == (4950, 3)  # 4990 - 40: behind #Y now
-    assert (kw["bod"], kw["bod_rank"]) == (4800, 7)
+    assert (kw["bod"], kw["bod_rank"]) == (4982, 7)
 
     inter = click(NS(db=db, coc=fake_coc(short_day_items())))
     await cog.OpponentDayButton(OPP, TODAY).callback(inter)

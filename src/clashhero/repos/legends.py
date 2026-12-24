@@ -64,6 +64,7 @@ class Hit:
     army_share_code: str | None = None
     autofill: bool = False  # a defense the game filled in at the daily reset (no real battle)
     battle_type: str | None = None  # legend | ranked | autofill; None when inferred from trophies
+    estimated: bool = False  # an auto defense whose cost isn't certain (see live_day_stats)
 
     @property
     def detailed(self) -> bool:
@@ -172,12 +173,15 @@ def live_day_stats(
     cap: int | None = BATTLES_PER_DAY,
     *,
     ended: bool = False,
+    lost: int | None = None,
+    certain: bool = True,
 ) -> DayStats:
     """A legend day read straight from a battle log, for a player ClashHero doesn't track: the
     ranked battles of ``day``, oldest first, with their trophies from the stars/destruction rule
     (0 where the rule can't tell: a 0-star Legend I attack). Nothing is stored. With
     ``ended`` (the day is over) and a daily ``cap`` (Legend I), the defenses the game auto-filled
-    at the reset follow: the log doesn't list them."""
+    at the reset follow: the log doesn't list them. ``lost``: the trophies that went at the reset,
+    their exact cost if the count was ``certain``; without it they cost what the rule says."""
     battles = list(battles)
     stats = DayStats(player_tag, cap=cap)
     for b in sorted((b for b in battles if b.ranked and b.legend_day == day), key=lambda b: b.timestamp):
@@ -198,30 +202,37 @@ def live_day_stats(
         else:
             stats.defenses.append(hit.trophies)
             stats.defense_hits.append(hit)
-    if ended and cap and stats.attacks and len(stats.defenses) < cap:
-        _fill_defenses(stats, battles, day, cap)
+    if ended and cap and (stats.attacks or stats.defenses) and len(stats.defenses) < cap:
+        _fill_defenses(stats, battles, day, cap - len(stats.defenses), lost, certain)
     return stats
 
 
-def _fill_defenses(stats: DayStats, battles: Sequence[Battle], day: str, cap: int) -> None:
-    """Add the auto defenses the game filled at ``day``'s reset, each at what it charges: the
-    average of the day's and the day before's defenses (those the rule can score)."""
-    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-    scored = [
-        t
-        for b in battles
-        if b.ranked
-        and b.kind == "defense"
-        and b.legend_day in (before, day)
-        and (t := rule_trophies(b)) is not None
-    ]
-    each = auto_defense_trophies(scored)
-    if each is None:
+def _fill_defenses(
+    stats: DayStats, battles: Sequence[Battle], day: str, missing: int, lost: int | None, certain: bool
+) -> None:
+    """Add the auto defenses the game filled at ``day``'s reset, each at its share of what they ``lost``
+    (nothing when the game charged none). When that isn't known or can't be right, each is estimated at
+    the rule's average of the day's and the day before's defenses, as many as the log still has."""
+    if lost == 0 and certain:
         return
+    known = lost is not None and -MAX_HIT * missing <= lost < 0 and lost % missing == 0
+    if known:
+        each = lost // missing
+    else:
+        before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+        each = auto_defense_trophies(
+            [
+                rule_trophies(b) or 0  # a held defense counts, as 0
+                for b in battles
+                if b.battle_type == "legend" and b.kind == "defense" and b.legend_day in (before, day)
+            ]
+        )
+        if each is None:
+            return
     at = legend_day_bounds(datetime.fromisoformat(f"{day}T12:00:00+00:00"))[1] - timedelta(seconds=1)
-    for _ in range(cap - len(stats.defenses)):
-        stats.defenses.append(each)
-        stats.defense_hits.append(Hit("defense", each, occurred_at=at.isoformat(), autofill=True))
+    hit = Hit("defense", each, at.isoformat(), autofill=True, estimated=not (known and certain))
+    stats.defenses += [each] * missing
+    stats.defense_hits += [hit] * missing
 
 
 # ------------------------------------------------------------------ one-hour reminders

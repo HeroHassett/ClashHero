@@ -126,10 +126,10 @@ def _profile_line(town_hall: int | None, league: str | None, trophies: int | Non
 
 def _change(h: Hit) -> str:
     """A battle's trophies: ``+40`` for an attack, ``-16`` for a defense (``-0`` when none lost), or
-    ``+12`` for one below Legend League I (``+0`` when none earned)."""
+    ``+12`` for one below Legend League I (``+0`` when none earned). ``~-28``: about that many."""
     if h.kind == "attack":
         return signed(h.trophies)
-    return defense_change(h.trophies, gains=h.battle_type == "ranked")
+    return ("~" if h.estimated else "") + defense_change(h.trophies, gains=h.battle_type == "ranked")
 
 
 def hit_line(h: Hit) -> str:
