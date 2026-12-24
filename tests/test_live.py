@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import discord
+import pytest
 
 from clashhero.cogs import _live_embeds as L
 from clashhero.services.emojis import EMOJIS
@@ -301,8 +302,9 @@ def test_war_board_without_an_attack_count_uses_the_game_rule():
     assert "**1**/4 attacks" in e.fields[0].value  # 2 members x 2 attacks
 
 
-async def test_the_clan_embed_uses_the_servers_colour(db):
-    """The live clan embed follows /config's embed colour like every other reply; gold when unset."""
+@pytest.mark.parametrize("kind", ["clan_embed", "clan_games", "last_seen"])
+async def test_a_live_message_uses_the_servers_colour(db, kind):
+    """It follows /config's embed colour like every other reply; gold when unset."""
     from types import SimpleNamespace as NS
 
     from clashhero.cogs.live import Live
@@ -310,6 +312,6 @@ async def test_the_clan_embed_uses_the_servers_colour(db):
 
     await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'Main', 'x')")
     live = Live(NS(db=db))
-    assert (await live.render("clan_embed", "#C", guild_id=1)).color.value == DEFAULT_EMBED_COLOR
+    assert (await live.render(kind, "#C", guild_id=1)).color.value == DEFAULT_EMBED_COLOR
     await db.set_guild_setting(1, "embed_color", 0x00FF00)
-    assert (await live.render("clan_embed", "#C", guild_id=1)).color.value == 0x00FF00
+    assert (await live.render(kind, "#C", guild_id=1)).color.value == 0x00FF00
