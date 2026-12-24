@@ -748,6 +748,26 @@ async def test_missed_attacks_post_from_stored_rows(cog, sent, db):
     assert "Alice" not in "".join(fields.values())
 
 
+async def test_missed_attacks_post_marks_who_had_left_the_clan(cog, sent, db):
+    await db.add_guild_clan(1, "#C")
+    war = await stored_war(db, ended_ago=timedelta(minutes=2))
+    end = datetime.fromisoformat(war["end_time"])
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES ('#C', ?, ?, ?)",
+        [
+            ("#B", "leave", (end - timedelta(hours=9)).isoformat()),  # back before the end
+            ("#B", "join", (end - timedelta(hours=2)).isoformat()),
+            ("#K", "leave", (end - timedelta(hours=9)).isoformat()),
+        ],
+    )
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
+    missed = {c[2]: c[3] for c in sent}["war_missed"]
+    fields = {f.name: f.value for f in missed.fields}
+    assert fields["▼ 2 attacks missed"].endswith(" · left the clan")  # Cara
+    assert "the clan" not in fields["▼ 1 attack missed"]  # Bob
+    assert missed.description == "▼ **3** attacks missed · **2** players (**1** had left the clan)"
+
+
 async def test_result_post_survives_a_failing_summary(cog, sent, db, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("bad rows")

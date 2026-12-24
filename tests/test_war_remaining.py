@@ -110,6 +110,84 @@ async def test_a_stored_war_whose_attacks_werent_all_seen_names_nobody(db):
     assert "didn't see every attack" in e.description and "Bob" not in e.description
 
 
+# ------------------------------------------------------------------ who has left the clan
+
+
+async def membership(db, *events):
+    """Joins and leaves as the bot noted them, oldest first: (clan, tag, kind, time)."""
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES (?, ?, ?, ?)",
+        events,
+    )
+
+
+def line_of(e, name):
+    text = "\n".join([e.description, *(f.value for f in e.fields)])
+    return next(line for line in text.split("\n") if name in line)
+
+
+async def test_a_stored_war_marks_who_had_left_the_clan_when_it_ended(db):
+    await db.add_guild_clan(1, "#2QQ")
+    await db.add_guild_clan(1, "#ELSE")
+    lineup = [("#A", "Alice", 18), ("#B", "Bob", 17), ("#C", "Cy", 16), ("#D", "Dee", 15), ("#E", "Eve", 14)]
+    war_id = await store_war(db, members=lineup)  # it ended on December 2 at 08:00
+    await membership(
+        db,
+        ("#2QQ", "#A", "leave", "2026-12-01T20:00:00+00:00"),  # left and stayed away
+        ("#2QQ", "#B", "leave", "2026-12-01T10:00:00+00:00"),  # left and came back
+        ("#2QQ", "#B", "join", "2026-12-02T07:00:00+00:00"),
+        ("#ELSE", "#C", "join", "2026-12-01T21:00:00+00:00"),  # moved away: the join noted first
+        ("#2QQ", "#C", "leave", "2026-12-01T21:05:00+00:00"),
+        ("#2QQ", "#D", "join", "2026-12-01T09:00:00+00:00"),  # moved here: the join noted first
+        ("#ELSE", "#D", "leave", "2026-12-01T09:05:00+00:00"),
+        ("#2QQ", "#E", "leave", "2026-12-02T09:00:00+00:00"),  # left after the end
+    )
+    e, _ = await cog_for(db, None).render_stored(1, war_id)
+    marked = [name for _, name, _ in lineup if line_of(e, name).endswith(" · left the clan")]
+    assert marked == ["Alice", "Cy"]
+    assert "▼ **10** attacks missed · **5** players (**2** had left the clan)" in e.description
+
+
+async def test_the_live_war_marks_who_is_outside_the_clan(db):
+    """On battle day by the clan each player is in now; once it's over, by when it ended."""
+    await db.add_guild_clan(1, "#2QQ")
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, ?, 'x')",
+        [("#A", "Alice", None), ("#B", "Bob", "#2QQ")],
+    )
+    await db.link_player("#A", 77)
+    w = regular_war()  # it ends on December 5 at 09:00
+    pings, e, _ = await cog_for(db, w).render_remaining(1, "#2QQ", mention=True)
+    assert line_of(e, "Alice").endswith("<@77> · outside the clan") and "clan" not in line_of(e, "Bob")
+    assert "**3** attacks left · **2** players (**1** outside the clan)" in e.description
+    assert pings == ["<@77>"]  # still pinged: most come back
+    await membership(db, ("#2QQ", "#B", "leave", "2026-12-05T08:00:00+00:00"))
+    w.state = "warEnded"
+    _, e, _ = await cog_for(db, w).render_remaining(1, "#2QQ", mention=False)
+    assert line_of(e, "Bob").endswith(" · left the clan") and "clan" not in line_of(e, "Alice")
+
+
+async def test_the_attacks_page_marks_who_is_outside_the_clan(db):
+    await db.add_guild_clan(1, "#2QQ")
+    await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES ('#B', 'Bob', 'x')")
+    w = regular_war()
+    w.attacks[0].destruction = 100
+    e, _ = await cog_for(db, w).render_page(1, "#2QQ", "attacks")
+    assert e.fields[0].name == "Still to attack (2)"
+    assert line_of(e, "Bob").endswith("Bob · 2 left · outside the clan")
+    assert line_of(e, "Alice · ").endswith("Alice · 1 left")
+
+
+async def test_nobody_is_marked_in_a_clan_the_bot_doesnt_follow(db):
+    """/war remaining takes any clan by its tag; where the bot doesn't look, what it has is old."""
+    await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES ('#A', 'Alice', 'x')")
+    await membership(db, ("#2QQ", "#B", "leave", "2026-12-01T08:00:00+00:00"))
+    w = regular_war()
+    for w.state in ("inWar", "warEnded"):
+        _, e, _ = await cog_for(db, w).render_remaining(1, "#2QQ", mention=False)
+        assert "Alice" in e.description and "Bob" in e.description and "the clan" not in e.description
+
+
 async def test_no_ended_war_stored_yet(db):
     with pytest.raises(ResolveError, match="No ended war"):
         await cog_for(db, None).render_last_missed(1, "#2QQ")

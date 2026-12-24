@@ -561,6 +561,31 @@ async def missed_attacks(db: Database, war_id: int) -> list[dict]:
     return [{**dict(r), "allowed": allowed} for r in rows if r["used"] < allowed]
 
 
+async def outside_clan(
+    db: Database, clan_tag: str, player_tags: Sequence[str], ended: str | None = None
+) -> set[str]:
+    """Which of a war's players weren't in the clan: when it ``ended``, those whose last join or
+    leave of this clan by then was a leave; without an end, those in another clan, or in none, now.
+    Nobody for a clan the bot doesn't follow: what it has on its members is old or missing."""
+    if not player_tags or clan_tag not in await db.all_clan_tags():
+        return set()
+    marks = ",".join("?" * len(player_tags))
+    if ended is None:
+        rows = await db.fetchall(
+            f"SELECT player_tag FROM players WHERE player_tag IN ({marks}) AND clan_tag IS NOT ?",
+            (*player_tags, clan_tag),
+        )
+        return {r["player_tag"] for r in rows}
+    # Of this clan only: when someone moves between two followed clans, the join is often noted
+    # before the leave.
+    rows = await db.fetchall(
+        "SELECT player_tag, kind, MAX(id) FROM clan_membership_events "
+        f"WHERE clan_tag = ? AND occurred_at <= ? AND player_tag IN ({marks}) GROUP BY player_tag",
+        (clan_tag, ended, *player_tags),
+    )
+    return {r["player_tag"] for r in rows if r["kind"] == "leave"}
+
+
 async def _attack_rows(
     db: Database,
     *,

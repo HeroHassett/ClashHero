@@ -24,7 +24,7 @@ from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs._base import BaseCog
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
-from clashhero.repos.war import attacks_per, mark_round_post, round_lineup, summarize_war
+from clashhero.repos.war import attacks_per, mark_round_post, outside_clan, round_lineup, summarize_war
 from clashhero.services import emojis
 from clashhero.services.outbox import send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
@@ -820,8 +820,11 @@ class Logs(BaseCog):
             return
         per = attacks_per(e.war)
         missed = E.missed_attacks(members, attacks, per)
+        tags = [m["player_tag"] for m, _ in missed]
+        gone = await outside_clan(self.db, e.clan_tag, tags, e.war.get("end_time") or now.isoformat())
         log_type = "cwl_missed" if e.war.get("war_type") == "cwl" else "war_missed"
-        await send_clan_log(self.bot, e.clan_tag, log_type, E.missed_attacks_embed(war, missed, per, at=now))
+        embed = E.missed_attacks_embed(war, missed, per, at=now, outside=gone)
+        await send_clan_log(self.bot, e.clan_tag, log_type, embed)
 
     # ------------------------------------------------------------------ capital listeners
 

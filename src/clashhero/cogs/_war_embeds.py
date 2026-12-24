@@ -11,7 +11,7 @@ narrower than two columns), so nothing may follow it on its line."""
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import zip_longest
@@ -20,7 +20,16 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from clashhero.cogs._log_embeds import arrow, clan_author, star_icon, th_icon, war_label, war_stars
+from clashhero.cogs._log_embeds import (
+    arrow,
+    clan_author,
+    outside_count,
+    outside_note,
+    star_icon,
+    th_icon,
+    war_label,
+    war_stars,
+)
 from clashhero.repos.war import (
     AttackSummary,
     CWLMemberStats,
@@ -596,12 +605,17 @@ def matchup_embed(
 
 
 def attacks_embed(
-    war: Any, clan_tag: str, color: discord.Color, *, label: str | None = None
+    war: Any,
+    clan_tag: str,
+    color: discord.Color,
+    *,
+    label: str | None = None,
+    outside: Collection[str] = (),
 ) -> discord.Embed:
     """Our attacks in a war, by map position: the stars (as text), destruction and the enemy base
     hit, name last. Above them the timer, attacks used and how many took three, two, one and no
-    stars; under them who's still to attack (on battle day) or missed (once it's over). Our clan
-    as the author, the opponent's badge as the thumbnail."""
+    stars; under them who's still to attack (on battle day) or missed (once it's over), those
+    ``outside`` the clan marked. Our clan as the author, the opponent's badge as the thumbnail."""
     ours, theirs = war_sides(war, clan_tag)
     state = state_value(war)
     is_cwl = bool(getattr(war, "is_cwl", False))
@@ -663,6 +677,7 @@ def attacks_embed(
         lines = [
             _join(f"**{m['map_position']}.**", th_icon(m.get("town_hall")), escape(m["name"]))
             + (f" · {n} {word}" if per > 1 else "")
+            + (outside_note(ended=not battle) if m["tag"] in outside else "")
             for m, n in left
         ]
         name = "Still to attack" if battle else "Missed"
@@ -697,10 +712,11 @@ def _who_is_left(
     state: str,
     left: Sequence[tuple[Mapping[str, Any], int]],
     mentions: Mapping[str, int],
+    outside: Collection[str] = (),
 ) -> list[tuple[str, list[str]]]:
     """The sections under a /war remaining head: nobody before battle day; on battle day who still
     has attacks, once it's over who missed, grouped by how many (map position, Town Hall icon,
-    name and their Discord user when ``mentions`` has them)."""
+    name, their Discord user when ``mentions`` has them, and a note on those ``outside`` the clan)."""
     missed = state == "warEnded"
     word = "missed" if missed else "left"
     if state == "preparation":
@@ -712,11 +728,13 @@ def _who_is_left(
         return [("\n".join(head), [])]
     total = sum(n for _, n in left)
     icon = arrow("down") if missed else ICONS["time"]
-    head.append(f"{icon} {bold_count(total, 'attack')} {word} · {bold_count(len(left), 'player')}")
+    gone = outside_count(sum(m["tag"] in outside for m, _ in left), ended=missed)
+    head.append(f"{icon} {bold_count(total, 'attack')} {word} · {bold_count(len(left), 'player')}{gone}")
     groups: dict[int, list[str]] = {}
     for m, n in left:
         user = f"<@{mentions[m['tag']]}>" if m["tag"] in mentions else ""
         line = _join(f"**{m['map_position']}.**", th_icon(m.get("town_hall")), escape(m["name"]), user)
+        line += outside_note(ended=missed) if m["tag"] in outside else ""
         groups.setdefault(n, []).append(line)
     sections = [("\n".join(head), [])]
     sections += [
@@ -733,10 +751,12 @@ def remaining_embed(
     mentions: Mapping[str, int] | None = None,
     *,
     label: str | None = None,
+    outside: Collection[str] = (),
 ) -> discord.Embed:
     """Fill ``e`` with who still has attacks in a live war (who missed, once it has ended): the war
     and its timer, the attacks used and their stars, then the players grouped by attacks left.
-    ``left``: (member with tag/name/map_position/town_hall, attacks left)."""
+    ``left``: (member with tag/name/map_position/town_hall, attacks left); ``outside``: the tags of
+    those outside the clan."""
     ours, theirs = war_sides(war, clan_tag)
     is_cwl = bool(getattr(war, "is_cwl", False))
     per = getattr(war, "attacks_per_member", None) or (1 if is_cwl else 2)
@@ -753,7 +773,7 @@ def remaining_embed(
         our_tags = {m.tag for m in ours.members}
         stars = [a.stars for a in getattr(war, "attacks", None) or [] if a.attacker_tag in our_tags]
         head.append(attacks_used_line(stars, war.team_size * per))
-    sections = _who_is_left(head, state, left, mentions or {})
+    sections = _who_is_left(head, state, left, mentions or {}, outside)
     e.description = fit_sections(sections, DESCRIPTION_LIMIT - 96)
     set_clan(e, ours.name, ours.tag, side_badge(ours))
     return e
@@ -764,10 +784,11 @@ def stored_remaining_embed(
     war: Mapping[str, Any],
     left: Sequence[tuple[Mapping[str, Any], int]],
     stars: Sequence[int],
+    outside: Collection[str] = (),
 ) -> discord.Embed:
     """/war remaining for a stored war (a wars row with ``all_seen``): the war, when it ended (or
-    its timer), the attacks used, then who missed (or is left), unless the bot didn't see every
-    attack, when it can't tell."""
+    its timer), the attacks used, then who missed (or is left; those ``outside`` the clan marked),
+    unless the bot didn't see every attack, when it can't tell."""
     state = war.get("state") or "warEnded"
     if state == "preparation":
         when = f"battle day starts {ts(war.get('start_time'))}"
@@ -784,7 +805,7 @@ def stored_remaining_embed(
         head.append(f"{ICONS['warning']} {unsure}")
         sections: list[tuple[str, list[str]]] = [("\n".join(head), [])]
     else:
-        sections = _who_is_left(head, state, left, {})
+        sections = _who_is_left(head, state, left, {}, outside)
     e.description = fit_sections(sections, DESCRIPTION_LIMIT - 96)
     set_clan(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
     return e

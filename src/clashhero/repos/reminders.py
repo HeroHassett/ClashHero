@@ -64,7 +64,8 @@ def is_due(now: datetime, end: datetime, duration_seconds: int, already_sent: bo
 class Pending:
     """Someone who still has something to do. ``detail`` e.g. "1/2" or "1200/4000"; ``done`` and
     ``total`` are the same numbers. ``role`` is the API clan role (member/admin/coLeader/leader)
-    in the event's clan, or None when unknown."""
+    in the event's clan, or None when unknown. ``outside``: in its war, but now in another clan or
+    none."""
 
     player_tag: str
     name: str
@@ -73,6 +74,7 @@ class Pending:
     role: str | None = None
     done: int = 0
     total: int = 0
+    outside: bool = False
 
     @property
     def left(self) -> int:
@@ -343,14 +345,24 @@ async def war_pending(db: Database, war: Row) -> list[Pending]:
     rows = await db.fetchall(
         "SELECT m.player_tag, m.name, m.map_position, COALESCE(m.town_hall, p.town_hall) AS th, "
         "CASE WHEN p.clan_tag = ? THEN p.clan_role END AS role, "
+        "(p.player_tag IS NOT NULL AND p.clan_tag IS NOT ?) AS outside, "
         "(SELECT COUNT(*) FROM war_attacks a WHERE a.war_id = m.war_id "
         " AND a.attacker_tag = m.player_tag) AS used "
         "FROM war_members m LEFT JOIN players p ON p.player_tag = m.player_tag "
         "WHERE m.war_id = ? AND m.is_opponent = 0 ORDER BY m.map_position",
-        (war["clan_tag"], war["id"]),
+        (war["clan_tag"], war["clan_tag"], war["id"]),
     )
     return [
-        Pending(r["player_tag"], r["name"], f"{r['used']}/{per}", r["th"], r["role"], r["used"], per)
+        Pending(
+            r["player_tag"],
+            r["name"],
+            f"{r['used']}/{per}",
+            r["th"],
+            r["role"],
+            r["used"],
+            per,
+            outside=bool(r["outside"]),
+        )
         for r in rows
         if r["used"] < per
     ]

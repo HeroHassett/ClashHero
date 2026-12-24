@@ -286,6 +286,29 @@ async def test_war_type_and_pending_details(db):
     ]
 
 
+async def test_war_reminders_say_who_is_outside_the_clan(db):
+    """They stay in the list, and keep their ping: most come back and attack."""
+    war_id = await db.execute(
+        "INSERT INTO wars (clan_tag, war_type, state, preparation_start, attacks_per_member, end_time) "
+        "VALUES ('#C', 'random', 'inWar', '2026-11-06', 2, '2026-11-08T00:00:00+00:00')"
+    )
+    lineup = [("#A", "Alice"), ("#B", "Bob"), ("#K", "Cara"), ("#N", "New")]
+    await db.executemany(
+        "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+        "VALUES (?, ?, ?, 16, ?, 0)",
+        [(war_id, tag, name, i) for i, (tag, name) in enumerate(lineup, 1)],
+    )
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, ?, 'x')",
+        [("#A", "Alice", "#OTHER"), ("#B", "Bob", None), ("#K", "Cara", "#C")],  # New isn't known yet
+    )
+    pending = await R.war_pending(db, await R.active_war(db, "#C", cwl=False))
+    text = "".join(build_messages("Attack!", [("Clan", pending)], {"#A": 1, "#K": 1}, True))
+    assert "**4** remaining" in text
+    assert "<@1> Alice 0/2 · outside the clan, Cara 0/2\n" in text
+    assert "Not linked: Bob 0/2 · outside the clan, New 0/2\n" in text
+
+
 def test_reminder_block():
     row = {
         "id": 3,
