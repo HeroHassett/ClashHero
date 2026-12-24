@@ -891,6 +891,21 @@ async def test_roster_list_pages_instead_of_cutting(db):
     assert all(len(e.description) <= 4096 for e in embeds)
 
 
+async def test_the_roster_file_shows_names_in_any_script(db):
+    """Excel takes a file for Western text unless it starts with this mark, as the /export files do."""
+    rid = await make(db)
+    await repo.add_member(
+        db, rid, "#A", user_id=7, group_id=None, name="Zoë 名前", town_hall=16, heroes_total=300
+    )
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    await cog.export.callback(cog, it, str(rid))
+    data = it.response.last("send")["file"].fp.read()
+    assert data.startswith(b"\xef\xbb\xbf")
+    header, player = data.decode("utf-8-sig").splitlines()
+    assert header.startswith("player_tag,name,") and player.startswith("#A,Zoë 名前,16,300,")
+
+
 # ------------------------------------------------------------------ autoping (R7, R11)
 
 

@@ -7,9 +7,10 @@ import pytest
 from discord.app_commands import Choice
 from test_info import seed_wars
 
-from clashhero.cogs._info_embeds import rows_from, to_csv
+from clashhero.cogs._info_embeds import rows_from
 from clashhero.cogs.export import EXPORTERS, Exports, export_missed, export_season, export_users
 from clashhero.utils import seasons
+from clashhero.utils.csv_file import to_csv
 from clashhero.utils.seasons import Window
 
 WINDOW = Window("2026-11-30", datetime(2026, 11, 2, 5, tzinfo=UTC), datetime(2026, 11, 30, 5, tzinfo=UTC))

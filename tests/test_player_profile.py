@@ -1,7 +1,5 @@
 """The /player Profile and Clan History pages, as text."""
 
-import csv
-import io
 from types import SimpleNamespace as NS
 
 import coc
@@ -11,10 +9,8 @@ from clashhero.cogs._info_embeds import (
     history_blocks,
     pack_blocks,
     profile_text,
-    safe_cell,
     season_donations,
     season_name,
-    to_csv,
 )
 from clashhero.cogs.info import league_thumbnail
 from clashhero.utils.fmt import clan_link
@@ -153,16 +149,3 @@ def test_history_of_a_player_who_hops_between_clans():
     twenty_one = history_blocks(None, events[:21], [])[1]
     assert twenty_one[-1] == "-# and 1 earlier one"
     assert "earlier" not in "\n".join(history_blocks(None, events[:20], [])[1])
-
-
-def test_csv_cells_cannot_run_as_formulas():
-    assert safe_cell("=HYPERLINK(1)") == "'=HYPERLINK(1)"
-    for start in ("+", "-", "@", "\t", "\r"):
-        assert safe_cell(f"{start}x") == f"'{start}x"
-    assert safe_cell(-5) == -5 and safe_cell(None) == "" and safe_cell("Al") == "Al"
-    data = to_csv(["name", "trophies"], [["=cmd|' /C calc'!A0", -3], ["@Al", None]]).decode("utf-8-sig")
-    assert list(csv.reader(io.StringIO(data))) == [
-        ["name", "trophies"],
-        ["'=cmd|' /C calc'!A0", "-3"],
-        ["'@Al", ""],
-    ]

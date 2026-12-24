@@ -333,7 +333,7 @@ def parse(data: bytes) -> list[list[str]]:
 
 
 def test_csv_cells_cannot_run_as_formulas():
-    from clashhero.cogs.export import to_csv
+    from clashhero.utils.csv_file import to_csv
 
     rows = [['=HYPERLINK("http://x")', "+1", "-cmd", "@SUM(A1)", "\tx", "Ann", -5, None]]
     assert parse(to_csv(list("abcdefgh"), rows))[1] == [
