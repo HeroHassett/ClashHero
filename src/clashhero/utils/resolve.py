@@ -54,6 +54,27 @@ def parse_tag(raw: str, kind: str = "player") -> str:
     return tag
 
 
+CLEAR_WORDS = frozenset({"none", "clear", "off", "-"})  # typed to take an option's value away again
+_COLOR = re.compile(r"(?:#|0x)?([0-9a-f]{6})", re.IGNORECASE)
+
+
+def is_clear(raw: str | None) -> bool:
+    return raw is not None and raw.strip().lower() in CLEAR_WORDS
+
+
+def parse_color(raw: str | None, otherwise: str) -> int | None:
+    """A typed color code (``#FF8800``). None without one, or with a word that takes the color away
+    again: ``otherwise`` says what is used then."""
+    if not raw or is_clear(raw) or raw.strip().lower() == "default":
+        return None
+    code = _COLOR.fullmatch(raw.strip())
+    if code is None:
+        raise ResolveError(
+            f"`{typed_text(raw)}` isn't a color code. Use one like `#FF8800`, or `none` for {otherwise}."
+        )
+    return int(code[1], 16)
+
+
 _MENTION = re.compile(r"<@!?(\d{1,21})>")
 MAX_NAME_MATCHES = 5  # players listed when a name matches several
 

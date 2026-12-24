@@ -16,7 +16,7 @@ from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
 from clashhero.repos import autoboards, autoroles, cwl_bases, reminders, rosters
 from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import and_list, clan_link, guild_color, make_embed
-from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_tag, resolve_clan
+from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, parse_tag, resolve_clan
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, list_embeds, ok_embed
 
 ROLE_OPTIONS = {
@@ -57,15 +57,6 @@ def missing_permissions(
         return "All good ✅"
     these = "this permission" if len(missing) == 1 else "these permissions"
     return "\n".join(["Missing:", *missing, f"Give the ClashHero role {these} in {where}."])
-
-
-def parse_hex_color(raw: str) -> int:
-    value = raw.strip().lstrip("#")
-    if value.lower().startswith("0x"):
-        value = value[2:]
-    if len(value) != 6:
-        raise ValueError(raw)
-    return int(value, 16)
 
 
 def clan_linked_text(
@@ -419,15 +410,17 @@ class Setup(BaseCog):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @config.command(name="color", description="Set the embed color (hex, e.g. #FF8800)")
+    @app_commands.describe(color="Hex color like #FF8800, or 'none' for ClashHero's gold")
     @manager()
     async def config_color(self, interaction: discord.Interaction, color: str) -> None:
-        try:
-            value = parse_hex_color(color)
-        except ValueError as e:
-            raise ResolveError("Use a hex color like `#FF8800`.") from e
+        value = parse_color(color, "ClashHero's gold")
         await self.db.set_guild_setting(interaction.guild_id, "embed_color", value)
-        embed = ok_embed(f"Embed color set to `#{value:06X}`.")
-        embed.color = value  # preview the new color
+        embed = ok_embed(
+            "Embed color is back to ClashHero's gold."
+            if value is None
+            else f"Embed color set to `#{value:06X}`."
+        )
+        embed.color = await guild_color(self.bot, interaction.guild_id)  # preview the new color
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @config.command(name="show", description="Show current bot configuration")

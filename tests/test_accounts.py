@@ -1,7 +1,13 @@
 from types import SimpleNamespace as NS
 
-from clashhero.cogs.accounts import account_block, account_label, link_list_lines, linked_post, whois_fields
-from clashhero.cogs.setup import clan_linked_text, parse_hex_color
+from clashhero.cogs.accounts import (
+    account_block,
+    account_label,
+    link_list_lines,
+    linked_post,
+    whois_fields,
+)
+from clashhero.cogs.setup import clan_linked_text
 from clashhero.utils.fmt import clan_link, player_link
 
 
@@ -9,17 +15,6 @@ def icons(monkeypatch, *names):
     from clashhero.services.emojis import EMOJIS
 
     monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1>" for n in names})
-
-
-def test_parse_hex_color():
-    assert parse_hex_color("#FF8800") == 0xFF8800
-    assert parse_hex_color("0x00ff00") == 0x00FF00
-    try:
-        parse_hex_color("red")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError
 
 
 def linked_to(user_id, *, verified=0):

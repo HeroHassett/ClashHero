@@ -11,7 +11,7 @@ from test_collector import FakeCoc
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs import logs as logs_mod
-from clashhero.cogs.logs import Logs, merge_unit_changes, parse_color
+from clashhero.cogs.logs import Logs, merge_unit_changes
 from clashhero.repos.war import TopAttacker, WarSummary, summarize_war
 from clashhero.services.collector import Collector
 from clashhero.services.snapshots import MemberSnap
@@ -52,14 +52,6 @@ WAR = {
     "result": "win",
     "attacks_per_member": 2,
 }
-
-
-def test_parse_color():
-    assert parse_color("#00ff88") == 0x00FF88
-    assert parse_color("0xFF0000") == 0xFF0000
-    assert parse_color(None) is None
-    with pytest.raises(ResolveError):
-        parse_color("nope")
 
 
 def test_missed_attacks():

@@ -35,7 +35,14 @@ from clashhero.repos import rosters as repo
 from clashhero.services.outbox import NOT_SENT, Undelivered
 from clashhero.utils.checks import has_permission, manager, require
 from clashhero.utils.fmt import guild_color, make_embed, ts, typed_text
-from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
+from clashhero.utils.resolve import (
+    ResolveError,
+    clan_autocomplete,
+    is_clear,
+    parse_color,
+    player_autocomplete,
+    resolve_clan,
+)
 from clashhero.utils.style import ICONS, SEP, chip, chip_width, fail_embed, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
@@ -43,7 +50,7 @@ log = logging.getLogger(__name__)
 LOOP_MINUTES = 5
 DEFAULT_SUGGEST_SIZE = 15
 MAX_MIN_HEROES = 1000  # a maxed account has 510 hero levels (Dec 2026), and updates add more
-CLEAR_WORDS = frozenset({"none", "clear", "off", "-"})
+SERVER_COLOR = "the server's color"  # what a roster without a color of its own has
 
 CATEGORY_CHOICES = [
     app_commands.Choice(name=c.upper() if c != "esports" else "E-Sports", value=c) for c in repo.CATEGORIES
@@ -99,22 +106,6 @@ def parse_time(raw: str | None) -> str | None:
         raise ResolveError(
             f"Couldn't read time `{typed_text(raw)}`. Use `2027-01-03 18:00` (UTC) or a unix timestamp."
         ) from e
-
-
-def parse_color(raw: str | None) -> int | None:
-    if not raw:
-        return None
-    try:
-        value = int(raw.strip().lstrip("#"), 16)
-    except ValueError as e:
-        raise ResolveError(f"`{typed_text(raw)}` isn't a hex color like `#ff8800`.") from e
-    if not 0 <= value <= 0xFFFFFF:
-        raise ResolveError(f"`{typed_text(raw)}` isn't a hex color like `#ff8800`.")
-    return value
-
-
-def is_clear(raw: str | None) -> bool:
-    return raw is not None and raw.strip().lower() in CLEAR_WORDS
 
 
 def check_not_passed(name: str, typed: str | None, now: datetime, otherwise: str) -> None:
@@ -396,7 +387,7 @@ class Rosters(BaseCog):
             sort_by=sort_by.value if sort_by else "th_heroes",
             start_time=start,
             end_time=end,
-            color=parse_color(color),
+            color=parse_color(color, SERVER_COLOR),
             scoring_preset=preset.value if preset else None,
         )
         lines = [f"Created roster **{md_name(name)}** `#{rid}`. Post it with `/roster post`."]
@@ -515,7 +506,7 @@ class Rosters(BaseCog):
             close = "use `/roster close` to close signups now"
             check_not_passed("signup deadline", fields["end_time"], now, close)
         if color:
-            fields["color"] = None if is_clear(color) else parse_color(color)
+            fields["color"] = parse_color(color, SERVER_COLOR)
         if preset:
             fields["scoring_preset"], fields["scoring_weights"] = preset.value, None
         if not fields:
