@@ -18,7 +18,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, section_embeds, send_embeds
+from clashhero.cogs._base import BaseCog, check_can_give, role_problems, section_embeds, send_embeds
 from clashhero.cogs._log_embeds import arrow
 from clashhero.constants import ROLE_RANK
 from clashhero.events import MemberJoined, MemberLeft, RoleChanged, WarStateChanged
@@ -195,13 +195,14 @@ class Autoroles(BaseCog):
         )
 
     def _assignable(self, guild: discord.Guild, role_ids: set[int]) -> list[discord.Role]:
-        me = guild.me
-        out = []
-        for rid in role_ids:
-            role = guild.get_role(rid)
-            if role and not role.managed and role < me.top_role:
-                out.append(role)
-        return out
+        roles = [role for rid in role_ids if (role := guild.get_role(rid)) is not None]
+        return [role for role in roles if not role_problems(guild, [role])]
+
+    def _blocked(self, guild: discord.Guild, ctx: GuildContext) -> list[str]:
+        """What keeps the bot from giving roles that are set up, for the answers of /autorole
+        list and refresh: a role may have been moved above the bot's own since."""
+        roles = [role for m in ctx.mappings if (role := guild.get_role(m.role_id)) is not None]
+        return [f"{ICONS['warning']} {line}" for line in role_problems(guild, roles)]
 
     def nickname_for(self, member: discord.Member, accounts: list[Account], ctx: GuildContext) -> str | None:
         s = ctx.settings
@@ -372,7 +373,7 @@ class Autoroles(BaseCog):
         for row in rows:
             guild = self.bot.get_guild(row["guild_id"])
             role = guild.get_role(row["role_id"]) if guild else None
-            if role is None or role >= guild.me.top_role:
+            if role is None or role_problems(guild, [role]):
                 continue
             try:
                 for member in list(role.members):
@@ -389,6 +390,31 @@ class Autoroles(BaseCog):
 
     async def _set(self, interaction, kind, scope, key, role) -> None:
         await repo.set_mapping(self.db, interaction.guild_id, kind, scope, key, role.id if role else None)
+
+    async def _losing(self, interaction: discord.Interaction, *roles: discord.Role | None) -> str:
+        """A warning line when people without a linked account have one of the roles just set up:
+        the next update takes it from them, unless the server lets them keep theirs."""
+        settings = await repo.get_settings(self.db, interaction.guild_id)
+        if settings["allow_not_linked"]:
+            return ""
+        linked = await repo.users_with_links(self.db)
+        who = []
+        for role in dict.fromkeys(r for r in roles if r is not None):
+            n = sum(not m.bot and m.id not in linked for m in role.members)
+            if n:
+                who.append(f"**{n}** {'person has' if n == 1 else 'people have'} {role.mention}")
+        if not who:
+            return ""
+        people = " and ".join(x for x in (", ".join(who[:-1]), who[-1]) if x)
+        hours = settings["removal_delay_hours"]
+        if settings["auto_update"]:
+            when = f"after **{hours}h**" if hours else "within 10 minutes"
+        else:
+            when = (f"**{hours}h** after" if hours else "at") + " the next `/autorole refresh`"
+        return (
+            f"\n{ICONS['warning']} {people} without a linked account. They lose it {when}. "
+            "To let them keep it, run `/autorole config allow_not_linked:True`."
+        )
 
     @autorole.command(name="clan-roles", description="Roles by in-game clan role")
     @app_commands.autocomplete(clan=clan_autocomplete)
@@ -416,6 +442,7 @@ class Autoroles(BaseCog):
             "member": member,
             "everyone": everyone,
         }
+        check_can_give(interaction, *given.values())
         for key, role in given.items():
             if role is not None:
                 await self._set(interaction, "clan_role", tag, key, role)
@@ -423,9 +450,14 @@ class Autoroles(BaseCog):
             await repo.update_settings(
                 self.db, interaction.guild_id, only_verified_clan_roles=int(only_verified)
             )
+        if (await repo.get_settings(self.db, interaction.guild_id))["auto_update"]:
+            when = "Roles update by themselves every 10 minutes; `/autorole refresh` does it now."
+        else:
+            when = "Auto update is off: run `/autorole refresh` to apply them."
         await interaction.response.send_message(
             embed=ok_embed(
-                f"Clan roles updated for {await self._clan_label(tag)}. Run `/autorole refresh` to apply now."
+                f"Clan roles updated for {await self._clan_label(tag)}. {when}"
+                + await self._losing(interaction, *given.values())
             ),
             ephemeral=True,
         )
@@ -443,9 +475,14 @@ class Autoroles(BaseCog):
         level: app_commands.Range[int, 1, 20],
         role: discord.Role | None = None,
     ) -> None:
+        check_can_give(interaction, role)
         await self._set(interaction, "town_hall", "", str(level), role)
         await interaction.response.send_message(
-            embed=ok_embed(f"{th_label(level)} → {role.mention if role else 'removed'}."), ephemeral=True
+            embed=ok_embed(
+                f"{th_label(level)} → {role.mention if role else 'removed'}."
+                + await self._losing(interaction, role)
+            ),
+            ephemeral=True,
         )
 
     @autorole.command(name="builder-hall", description="Role for a Builder Hall level")
@@ -456,9 +493,13 @@ class Autoroles(BaseCog):
         level: app_commands.Range[int, 1, 15],
         role: discord.Role | None = None,
     ) -> None:
+        check_can_give(interaction, role)
         await self._set(interaction, "builder_hall", "", str(level), role)
         await interaction.response.send_message(
-            embed=ok_embed(f"BH{level} → {role.mention if role else 'removed'}."), ephemeral=True
+            embed=ok_embed(
+                f"BH{level} → {role.mention if role else 'removed'}." + await self._losing(interaction, role)
+            ),
+            ephemeral=True,
         )
 
     async def _league_autocomplete(self, interaction, current: str):
@@ -488,6 +529,7 @@ class Autoroles(BaseCog):
         min_trophies: int | None = None,
         max_trophies: int | None = None,
     ) -> None:
+        check_can_give(interaction, role)
         if min_trophies is not None and max_trophies is not None:
             if min_trophies > max_trophies:
                 raise ResolveError("min_trophies must be ≤ max_trophies.")
@@ -500,7 +542,10 @@ class Autoroles(BaseCog):
         else:
             raise ResolveError("Give a league, or both min_trophies and max_trophies.")
         await interaction.response.send_message(
-            embed=ok_embed(f"{label} → {role.mention if role else 'removed'}."), ephemeral=True
+            embed=ok_embed(
+                f"{label} → {role.mention if role else 'removed'}." + await self._losing(interaction, role)
+            ),
+            ephemeral=True,
         )
 
     @autorole.command(name="builder-leagues", description="Role for a Builder Base league")
@@ -509,9 +554,13 @@ class Autoroles(BaseCog):
     async def builder_leagues(
         self, interaction: discord.Interaction, league: str, role: discord.Role | None = None
     ) -> None:
+        check_can_give(interaction, role)
         await self._set(interaction, "builder_league", "", league.strip().lower(), role)
         await interaction.response.send_message(
-            embed=ok_embed(f"{league} → {role.mention if role else 'removed'}."), ephemeral=True
+            embed=ok_embed(
+                f"{league} → {role.mention if role else 'removed'}." + await self._losing(interaction, role)
+            ),
+            ephemeral=True,
         )
 
     @autorole.command(name="family", description="Family / guest / verified / linked / leader roles")
@@ -542,11 +591,15 @@ class Autoroles(BaseCog):
             "linked": account_linked_role,
             "leaders": family_leaders_role,
         }
+        check_can_give(interaction, *given.values())
         changed = [k for k, r in given.items() if r is not None]
         for k in changed:
             await self._set(interaction, "family", "", k, given[k])
         await interaction.response.send_message(
-            embed=ok_embed(f"Family roles updated: {', '.join(changed)}.")
+            embed=ok_embed(
+                f"Family roles updated: {', '.join(changed)}."
+                + await self._losing(interaction, *given.values())
+            )
             if changed
             else fail_embed("Nothing changed. Pick at least one role."),
             ephemeral=True,
@@ -559,23 +612,23 @@ class Autoroles(BaseCog):
         self, interaction: discord.Interaction, clan: str, role: discord.Role | None = None
     ) -> None:
         tag = await resolve_clan(interaction, clan)
+        check_can_give(interaction, role)
         await self._set(interaction, "war", tag, "war", role)
-        await interaction.response.send_message(
-            embed=ok_embed(
-                f"War role for {await self._clan_label(tag)} → {role.mention if role else 'removed'}."
-            ),
-            ephemeral=True,
-        )
+        text = f"War role for {await self._clan_label(tag)} → {role.mention if role else 'removed'}."
+        if role:
+            text += f" People with {role.mention} who aren't in the lineup lose it when the next war starts."
+        await interaction.response.send_message(embed=ok_embed(text), ephemeral=True)
 
     @autorole.command(name="list", description="Show autorole configuration")
     async def list_(self, interaction: discord.Interaction) -> None:
         ctx = await self.context(interaction.guild_id)
         clan_names = {t: r["name"] or r["alias"] or t for t, r in ctx.family.items()}
+        blocked = "\n".join(self._blocked(interaction.guild, ctx)) or None
         embeds = section_embeds(
             "Autoroles",
             list_sections(ctx.mappings, clan_names, ctx.settings),
             color=await guild_color(self.bot, interaction.guild_id),
-            description=None if ctx.mappings else "No autoroles configured.",
+            description=blocked if ctx.mappings else "No autoroles configured.",
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
@@ -607,7 +660,9 @@ class Autoroles(BaseCog):
             await require(interaction, "bot")
             await interaction.response.defer(ephemeral=True)
             r = await self.sync_guild(interaction.guild)
-            await interaction.followup.send(embed=ok_embed(sync_text(r.added, r.removed, "everyone")))
+            lines = [sync_text(r.added, r.removed, "everyone")]
+            lines += self._blocked(interaction.guild, await self.context(interaction.guild_id))
+            await interaction.followup.send(embed=ok_embed("\n".join(lines)))
             return
         target = user or interaction.user
         if target.id != interaction.user.id:
@@ -616,9 +671,9 @@ class Autoroles(BaseCog):
         ctx = await self.context(interaction.guild_id)
         accounts = (await repo.accounts_by_user(self.db, [target.id])).get(target.id, [])
         r = await self.sync_member(target, ctx, accounts)
-        await interaction.followup.send(
-            embed=ok_embed(sync_text(r.added, r.removed, target.mention, r.nick_changed))
-        )
+        lines = [sync_text(r.added, r.removed, target.mention, r.nick_changed)]
+        lines += self._blocked(interaction.guild, ctx)
+        await interaction.followup.send(embed=ok_embed("\n".join(lines)))
 
     @autorole.command(name="config", description="Autorole behaviour settings")
     @app_commands.describe(

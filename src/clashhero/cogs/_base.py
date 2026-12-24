@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Self
 
@@ -179,6 +179,33 @@ def section_embeds(
         for n, e in enumerate(embeds, 1):
             e.title = f"{title} ({n}/{len(embeds)})"
     return embeds
+
+
+def role_problems(guild: discord.Guild, roles: Iterable[discord.Role]) -> list[str]:
+    """Why the bot can't give people these roles: a line for each reason, naming its roles.
+    Empty when it can give all of them."""
+    me, roles = guild.me, list(dict.fromkeys(roles))
+    never = [r for r in roles if r.is_default() or r.managed or r == me.top_role]
+    others = [r for r in roles if r not in never]
+    lines = []
+    if never:
+        names = ", ".join("@everyone" if r.is_default() else r.mention for r in never)
+        lines.append(f"{names} can't be given to people. Pick another role.")
+    if others and not me.guild_permissions.manage_roles:
+        lines.append("I need the Manage Roles permission to give roles.")
+    elif above := [r for r in others if r > me.top_role]:
+        they, them = ("it's", "it") if len(above) == 1 else ("they're", "them")
+        lines.append(
+            f"I can't give {', '.join(r.mention for r in above)}: {they} above my own role "
+            f"{me.top_role.mention}. Move my role above {them} in Server Settings, Roles, then try again."
+        )
+    return lines
+
+
+def check_can_give(interaction: discord.Interaction, *roles: discord.Role | None) -> None:
+    """Refuse roles the bot could never give people, before any of them is saved."""
+    if problems := role_problems(interaction.guild, [r for r in roles if r is not None]):
+        raise ResolveError("\n".join(problems))
 
 
 def add_maintenance_notice(client: Any, embed: discord.Embed) -> discord.Embed:

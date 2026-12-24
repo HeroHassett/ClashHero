@@ -1,7 +1,12 @@
 from types import SimpleNamespace as NS
 
+import discord
+import pytest
+
+from clashhero.cogs import autoroles as cog_mod
 from clashhero.repos import autoroles as repo
 from clashhero.repos.autoroles import Account, Mapping
+from clashhero.utils.resolve import ResolveError
 
 
 def acc(
@@ -120,24 +125,79 @@ async def test_storage(db):
     assert (await repo.get_settings(db, 1))["removal_delay_hours"] == 5
 
 
-class WarRole:
-    def __init__(self):
-        self.members = []
-
-    def __ge__(self, other):  # below the bot's top role
-        return False
+# ------------------------------------------------------------------ a made-up server
 
 
-class Member:
-    def __init__(self, user_id, role):
-        self.id, self.roles, self.changes = user_id, [role], []
-        role.members.append(self)
+MEMBER, ELDER, INTEGRATION, OWN, LEADER, CO_LEADER = 50, 51, 52, 60, 70, 71
 
-    async def add_roles(self, role, reason=None):
-        self.changes.append("add")
 
-    async def remove_roles(self, role, reason=None):
-        self.changes.append("remove")
+class ServerRole(discord.Role):
+    __slots__ = ()
+
+    @property
+    def members(self):
+        return [m for m in self.guild.members if self in m.roles]
+
+
+class Person:
+    def __init__(self, user_id, server, *role_ids, bot=False, refused=None):
+        self.id, self.guild, self.bot, self.refused = user_id, server, bot, refused
+        self.mention = f"<@{user_id}>"
+        self.roles = [server.get_role(rid) for rid in role_ids]
+        self.nick, self.name, self.global_name = None, "alex", None
+
+    @property
+    def top_role(self):
+        return max([self.guild.get_role(1), *self.roles])
+
+    def _ask_discord(self):
+        if self.refused is not None:
+            raise self.refused
+
+    async def add_roles(self, *roles, reason=None):
+        self._ask_discord()
+        self.roles += [r for r in roles if r not in self.roles]
+
+    async def remove_roles(self, *roles, reason=None):
+        self._ask_discord()
+        self.roles = [r for r in self.roles if r not in roles]
+
+    async def edit(self, *, nick, reason=None):
+        self._ask_discord()
+        self.nick = nick
+
+
+class Server:
+    """Server 1, its roles from the lowest to the highest: @everyone, Member, Elder, another
+    bot's own role, ClashHero's own role, Leader and Co-Leader (both above ClashHero's)."""
+
+    def __init__(self, *, manage_roles=True):
+        self.id, self.owner_id, self.members = 1, 5, []
+        ids = (1, MEMBER, ELDER, INTEGRATION, OWN, LEADER, CO_LEADER)
+        self.roles = {
+            rid: ServerRole(
+                guild=self,
+                state=None,
+                data={"id": rid, "name": f"role {rid}", "position": n, "managed": rid in (INTEGRATION, OWN)},
+            )
+            for n, rid in enumerate(ids)
+        }
+        permissions = discord.Permissions(manage_roles=manage_roles)
+        self.me = NS(id=999, top_role=self.roles[OWN], guild_permissions=permissions)
+
+    def get_role(self, rid):
+        return self.roles.get(rid)
+
+    def get_member(self, uid):
+        return next((m for m in self.members if m.id == uid), None)
+
+    def add(self, user_id, *role_ids, **kw):
+        self.members.append(Person(user_id, self, *role_ids, **kw))
+        return self.members[-1]
+
+
+def role_ids(member):
+    return sorted(r.id for r in member.roles)
 
 
 async def test_war_role_follows_only_the_latest_war(db):
@@ -157,19 +217,19 @@ async def test_war_role_follows_only_the_latest_war(db):
         )
         return dict(await db.fetchone("SELECT * FROM wars WHERE id = ?", (war_id,)))
 
-    await repo.set_mapping(db, 1, "war", "#C", "war", 99)
+    await db.add_guild_clan(1, "#C")
+    await repo.set_mapping(db, 1, "war", "#C", "war", MEMBER)
     await db.link_player("#A", 10)
-    role = WarRole()
-    alice = Member(10, role)
-    guild = NS(get_role=lambda rid: role, get_member=lambda uid: alice, me=NS(top_role=None))
-    cog = Autoroles(NS(db=db, get_guild=lambda gid: guild))
+    server = Server()
+    alice = server.add(10, MEMBER)
+    cog = Autoroles(NS(db=db, get_guild=lambda gid: server))
     old = await war("2026-11-28T10:00:00+00:00", "warEnded")
     current = await war("2026-12-03T10:00:00+00:00", "inWar")
     # The earlier war's end, found late (the bot missed it), after the current war began.
     await cog.on_clash_war_state(WarStateChanged("#C", old, "inWar", "warEnded"))
-    assert alice.changes == []  # Alice is in the current war's lineup: she keeps the role
+    assert role_ids(alice) == [MEMBER]  # Alice is in the current war's lineup: she keeps the role
     await cog.on_clash_war_state(WarStateChanged("#C", {**current, "state": "warEnded"}, "inWar", "warEnded"))
-    assert alice.changes == ["remove"]
+    assert role_ids(alice) == []
 
 
 async def test_pending_removals(db):
@@ -254,41 +314,6 @@ def test_autorole_list_lines(monkeypatch):
 # ------------------------------------------------------------------ instant updates on clan changes
 
 
-class Role:
-    def __init__(self, rid):
-        self.id, self.managed = rid, False
-
-    def __lt__(self, other):  # every role is below the bot's top role
-        return True
-
-
-class GuildMember:
-    def __init__(self, user_id, guild):
-        self.id, self.guild, self.bot = user_id, guild, False
-        self.roles, self.nick, self.name, self.global_name = [], None, "alex", None
-        self.top_role = Role(0)
-
-    async def add_roles(self, *roles, reason=None):
-        self.roles += [r for r in roles if r not in self.roles]
-
-    async def remove_roles(self, *roles, reason=None):
-        self.roles = [r for r in self.roles if r not in roles]
-
-
-class Guild:
-    def __init__(self, gid, user_ids):
-        self.id, self.owner_id = gid, 1
-        self.roles = {rid: Role(rid) for rid in (50, 51)}
-        self.me = NS(top_role=Role(999))
-        self.members = [GuildMember(uid, self) for uid in user_ids]
-
-    def get_role(self, rid):
-        return self.roles.get(rid)
-
-    def get_member(self, uid):
-        return next((m for m in self.members if m.id == uid), None)
-
-
 async def clan_world(db, *, auto_update=True):
     """A server tracking #C, giving role 50 to every member and 51 to its leader; Alex (user 10)
     linked #A. The clan read stores a member's clan and rank before announcing the change."""
@@ -299,9 +324,9 @@ async def clan_world(db, *, auto_update=True):
     await repo.set_mapping(db, 1, "clan_role", "#C", "leader", 51)
     await repo.update_settings(db, 1, auto_update=int(auto_update))
     await db.link_player("#A", 10)
-    guild = Guild(1, [10, 20])
-    cog = Autoroles(NS(db=db, guilds=[guild], get_guild=lambda gid: guild if gid == 1 else None))
-    return cog, guild.get_member(10)
+    server = Server()
+    alex, _ = server.add(10), server.add(20)
+    return Autoroles(NS(db=db, guilds=[server], get_guild=lambda gid: server)), alex
 
 
 async def store_player(db, clan=None, role=None):
@@ -317,10 +342,6 @@ def snap(tag="#A", role="member"):
     from clashhero.services.snapshots import MemberSnap
 
     return MemberSnap(tag, "Alex", role, 16, 5000, None, 0, 0)
-
-
-def role_ids(member):
-    return sorted(r.id for r in member.roles)
 
 
 async def test_joining_leaving_and_promotion_update_roles_at_once(db):
@@ -350,3 +371,235 @@ async def test_clan_changes_leave_others_alone(db):
     cog, alex = await clan_world(db)
     await cog.on_clash_member_join(MemberJoined("#C", "Clan", snap(tag="#UNLINKED"), 31))
     assert role_ids(alex) == []
+
+
+# ------------------------------------------------------------------ setting roles up
+
+
+CLAN = "#C2Y"
+
+
+class RoleCommands:
+    """Runs /autorole commands as the owner of ``server`` (which has the clan) and keeps the
+    answers' texts."""
+
+    def __init__(self, db, server):
+        self.db, self.server, self.answers = db, server, []
+        self.cog = cog_mod.Autoroles(NS(db=db, guilds=[server], get_guild=lambda gid: server))
+
+    async def __call__(self, command, **options):
+        await self.db.add_guild_clan(1, CLAN)
+
+        async def answer(embed=None, embeds=(), **kw):
+            self.answers += [e.description for e in ([embed] if embed else embeds)]
+
+        async def defer(**kw):
+            pass
+
+        interaction = NS(
+            client=NS(db=self.db),
+            guild=self.server,
+            guild_id=1,
+            channel_id=None,
+            user=Person(5, self.server),
+            response=NS(send_message=answer, defer=defer, is_done=lambda: False),
+            followup=NS(send=answer),
+        )
+        await self.cog.autorole.get_command(command).callback(self.cog, interaction, **options)
+        return self.answers[-1]
+
+
+# Every /autorole command that takes a role: (command, the option with the role, other options).
+ROLE_OPTIONS = [
+    ("clan-roles", "leader", {"clan": CLAN}),
+    ("town-hall", "role", {"level": 18}),
+    ("builder-hall", "role", {"level": 10}),
+    ("leagues", "role", {"league": "Legend League I"}),
+    ("leagues", "role", {"min_trophies": 5000, "max_trophies": 5200}),
+    ("builder-leagues", "role", {"league": "Emerald League I"}),
+    ("family", "family_role", {}),
+    ("wars", "role", {"clan": CLAN}),
+]
+
+
+@pytest.mark.parametrize(("command", "option", "others"), ROLE_OPTIONS)
+async def test_a_role_above_the_bots_own_is_refused(db, command, option, others):
+    server = Server()
+    with pytest.raises(ResolveError) as e:
+        await RoleCommands(db, server)(command, **{option: server.roles[LEADER]}, **others)
+    assert str(e.value) == (
+        "I can't give <@&70>: it's above my own role <@&60>. Move my role above it in Server Settings, "
+        "Roles, then try again."
+    )
+    assert await repo.get_mappings(db, 1) == []
+
+
+@pytest.mark.parametrize(("role_id", "name"), [(1, "@everyone"), (INTEGRATION, "<@&52>"), (OWN, "<@&60>")])
+async def test_a_role_nobody_can_be_given_is_refused(db, role_id, name):
+    server = Server()
+    with pytest.raises(ResolveError) as e:
+        await RoleCommands(db, server)("town-hall", level=18, role=server.roles[role_id])
+    assert str(e.value) == f"{name} can't be given to people. Pick another role."
+    assert await repo.get_mappings(db, 1) == []
+
+
+async def test_a_role_is_refused_without_the_permission_to_give_it(db):
+    server = Server(manage_roles=False)
+    with pytest.raises(ResolveError) as e:
+        await RoleCommands(db, server)("town-hall", level=18, role=server.roles[MEMBER])
+    assert str(e.value) == "I need the Manage Roles permission to give roles."
+    assert await repo.get_mappings(db, 1) == []
+
+
+async def test_one_bad_role_of_several_saves_none(db):
+    server = Server()
+    roles = {"member": MEMBER, "leader": LEADER, "co_leader": CO_LEADER, "everyone": 1}
+    with pytest.raises(ResolveError) as e:
+        await RoleCommands(db, server)(
+            "clan-roles", clan=CLAN, **{k: server.roles[rid] for k, rid in roles.items()}
+        )
+    assert str(e.value).split("\n") == [
+        "@everyone can't be given to people. Pick another role.",
+        "I can't give <@&70>, <@&71>: they're above my own role <@&60>. Move my role above them in "
+        "Server Settings, Roles, then try again.",
+    ]
+    assert await repo.get_mappings(db, 1) == []
+
+
+@pytest.mark.parametrize(("command", "option", "others"), ROLE_OPTIONS)
+async def test_a_role_the_bot_can_give_is_saved(db, command, option, others):
+    server = Server()
+    answer = await RoleCommands(db, server)(command, **{option: server.roles[MEMBER]}, **others)
+    assert answer.startswith("✅ ")
+    assert [m["role_id"] for m in await repo.get_mappings(db, 1)] == [MEMBER]
+
+
+MOVED = (
+    "⚠️ I can't give <@&50>: it's above my own role <@&60>. Move my role above it in Server Settings, "
+    "Roles, then try again."
+)
+
+
+@pytest.mark.parametrize(
+    ("command", "options"), [("refresh", {"everyone": True}), ("refresh", {}), ("list", {})]
+)
+async def test_a_role_moved_above_the_bots_own_later_is_named(db, monkeypatch, command, options):
+    async def allowed(interaction, scope="bot"):
+        return None
+
+    monkeypatch.setattr(cog_mod, "require", allowed)
+    server = Server()
+    run = RoleCommands(db, server)
+    await run("wars", clan=CLAN, role=server.roles[MEMBER])
+    await run("town-hall", level=18, role=server.roles[ELDER])
+    assert "can't" not in (await run(command, **options) or "")
+    server.roles[MEMBER].position = 20
+    assert (await run(command, **options)).split("\n")[-1] == MOVED
+
+
+async def test_everyone_saved_as_a_role_earlier_is_left_alone(db):
+    """It could be picked before; Discord refuses to take it from anybody."""
+    server = Server()
+    person = server.add(10, 1, MEMBER)
+    await repo.set_mapping(db, 1, "town_hall", "", "18", 1)
+    await repo.set_mapping(db, 1, "family", "", "family", MEMBER)
+    await RoleCommands(db, server).cog.sync_guild(server)
+    assert role_ids(person) == [1]
+
+
+# ------------------------------------------------------------------ who loses a role just set up
+
+# People who had the role before the bot looked after it and haven't linked an account.
+KEEP = "To let them keep it, run `/autorole config allow_not_linked:True`."
+
+
+async def role_world(db, **settings):
+    """Two people without a linked account have @Member, one with a link and a bot have it too."""
+    server = Server()
+    for user_id in (10, 11, 12):
+        server.add(user_id, MEMBER)
+    server.add(13, MEMBER, bot=True)
+    await db.link_player("#A", 12)
+    if settings:
+        await repo.update_settings(db, 1, **settings)
+    return server, RoleCommands(db, server)
+
+
+@pytest.mark.parametrize(("command", "option", "others"), ROLE_OPTIONS[:-1])
+async def test_setting_a_role_up_says_who_will_lose_it(db, command, option, others):
+    server, run = await role_world(db)
+    answer = await run(command, **{option: server.roles[MEMBER]}, **others)
+    assert answer.split("\n")[-1] == (
+        f"⚠️ **2** people have <@&50> without a linked account. They lose it within 10 minutes. {KEEP}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("settings", "when"),
+    [
+        ({"removal_delay_hours": 24}, "after **24h**"),
+        ({"auto_update": 0}, "at the next `/autorole refresh`"),
+        ({"auto_update": 0, "removal_delay_hours": 24}, "**24h** after the next `/autorole refresh`"),
+    ],
+)
+async def test_the_warning_says_when_they_lose_it(db, settings, when):
+    server, run = await role_world(db, **settings)
+    assert f"They lose it {when}. {KEEP}" in await run("town-hall", level=18, role=server.roles[MEMBER])
+
+
+async def test_no_warning_when_people_without_a_link_keep_their_roles(db):
+    server, run = await role_world(db, allow_not_linked=1)
+    assert "⚠️" not in await run("town-hall", level=18, role=server.roles[MEMBER])
+
+
+async def test_no_warning_when_everybody_with_the_role_is_linked(db):
+    server, run = await role_world(db)
+    assert "⚠️" not in await run("town-hall", level=18, role=server.roles[ELDER])
+
+
+async def test_no_warning_when_a_role_is_taken_off_the_list(db):
+    _, run = await role_world(db)
+    assert "⚠️" not in await run("town-hall", level=18)
+
+
+async def test_the_warning_names_each_role_once(db):
+    server, run = await role_world(db)
+    server.add(14, ELDER)
+    server.roles[LEADER].position = 0  # below the bot's own role
+    server.add(15, LEADER)
+    roles = {"leader": LEADER, "elder": ELDER, "member": MEMBER, "everyone": MEMBER}
+    answer = await run("clan-roles", clan=CLAN, **{k: server.roles[rid] for k, rid in roles.items()})
+    assert answer.split("\n")[-1] == (
+        "⚠️ **1** person has <@&70>, **1** person has <@&51> and **2** people have <@&50> without a linked "
+        f"account. They lose it within 10 minutes. {KEEP}"
+    )
+
+
+async def test_the_people_warned_about_are_the_ones_who_lose_the_role(db):
+    server, run = await role_world(db)
+    await run("family", guest_role=server.roles[MEMBER])
+    await run.cog.sync_guild(server)
+    assert [m.id for m in server.members if role_ids(m) == [MEMBER]] == [12, 13]
+
+
+@pytest.mark.parametrize(
+    ("auto_update", "text"),
+    [
+        (1, "Roles update by themselves every 10 minutes; `/autorole refresh` does it now."),
+        (0, "Auto update is off: run `/autorole refresh` to apply them."),
+    ],
+)
+async def test_clan_roles_says_when_they_are_given(db, auto_update, text):
+    await repo.update_settings(db, 1, auto_update=auto_update)
+    server = Server()
+    answer = await RoleCommands(db, server)("clan-roles", clan=CLAN, member=server.roles[MEMBER])
+    assert answer == f"✅ Clan roles updated for `{CLAN}`. {text}"
+
+
+async def test_a_war_role_says_who_will_lose_it(db):
+    server, run = await role_world(db)
+    assert await run("wars", clan=CLAN, role=server.roles[MEMBER]) == (
+        f"✅ War role for `{CLAN}` → <@&50>. People with <@&50> who aren't in the lineup lose it when the "
+        "next war starts."
+    )
+    assert await run("wars", clan=CLAN) == f"✅ War role for `{CLAN}` → removed."
