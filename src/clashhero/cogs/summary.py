@@ -736,7 +736,7 @@ class Summary(BaseCog):
             ("Donations", await stats.top_season_players(self.db, tags, w.id, "donations", 5)),
             ("War stars (new)", await stats.war_star_leaders(self.db, tags, w.start, w.end, 5)),
             ("Capital gold", await stats.top_season_players(self.db, tags, w.id, "capital_gold", 5)),
-            ("Attack wins", await stats.top_season_players(self.db, tags, w.id, "attack_wins", 5)),
+            ("Attack wins", await stats.top_attackers(self.db, tags, w.id, 5)),
             ("Activity", await stats.top_season_players(self.db, tags, w.id, "activity", 5)),
         ]
         for title, rows in sections:

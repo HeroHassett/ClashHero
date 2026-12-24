@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
+from functools import cache
 
 from clashhero.db.database import Database, Row
 from clashhero.repos.war import ALL_ATTACKS_SEEN, ATTACKS_PER_SQL, COMPETITIVE, type_clause
 from clashhero.utils.ranked import trophy_order
-from clashhero.utils.seasons import in_ranked_week
+from clashhero.utils.seasons import in_ranked_week, season_by_id
 
 
 def _in(values: Sequence[str]) -> str:
@@ -92,32 +95,89 @@ async def clan_donations(db: Database, clan_tag: str, season_id: str) -> list[Ro
 async def player_season_totals(db: Database, player_tag: str, season_id: str) -> Row | None:
     return await db.fetchone(
         "SELECT SUM(donations) AS donations, SUM(received) AS received, "
-        "SUM(capital_gold) AS capital_gold, SUM(attack_wins) AS attack_wins, "
-        "SUM(activity) AS activity FROM season_stats WHERE season_id = ? AND player_tag = ?",
+        "SUM(capital_gold) AS capital_gold, SUM(activity) AS activity "
+        "FROM season_stats WHERE season_id = ? AND player_tag = ?",
         (season_id, player_tag),
     )
 
 
-# The ranked attacks the player of a season_stats row (s) won in that season, in whatever clan (NULL: not
-# known): by the stored battles, or what the bot saw the game's counter gain when that's more, as not every
-# battle is stored. The counter itself is no season number: it stays at 0 for most, restarts every week
-# below Legend League I and runs on for seasons in it.
-_SEASON_WINS = (
-    "(SELECT MAX(won) FROM (SELECT SUM(stars > 0) AS won FROM legend_events WHERE player_tag = s.player_tag "
-    "AND season_id = s.season_id AND kind = 'attack' UNION ALL SELECT NULLIF(SUM(attack_wins), 0) "
-    "FROM season_stats WHERE player_tag = s.player_tag AND season_id = s.season_id))"
-)
+def _whereabouts(moves: Sequence[Row], now_in: str | None) -> Callable[[str], str | None]:
+    """Which clan a player was in at a time (None: not known), by all their joins and leaves in order: the
+    first one they left since, or the one they're in now if none, unless they only joined it since."""
+    times = [m["occurred_at"] for m in moves]
+
+    @cache
+    def after(n: int) -> str | None:
+        """After their first ``n`` moves."""
+        since = [(m["kind"], m["clan_tag"]) for m in moves[n:]]
+        clan = next((tag for kind, tag in since if kind == "leave"), now_in)
+        return None if next((kind for kind, tag in since if tag == clan), None) == "join" else clan
+
+    return lambda at: after(bisect_right(times, at))
+
+
+async def _attack_wins(
+    db: Database, season_id: str, who: str, params: Sequence[str]
+) -> dict[str, Counter[str | None]]:
+    """The ranked attacks that players (``who``: a SELECT of their tags) won in a season, by clan. Those
+    nothing is known of are left out.
+
+    By the stored battles, or what the bot saw the game's counter gain when that's more, as not every battle
+    is stored. The counter itself is no season number: it stays at 0 for most, restarts every week below
+    Legend League I and runs on for seasons in it.
+
+    Each win counts for one clan: the one they were in, as the bot saw them come and go. What they won
+    elsewhere (before they came, or on a visit to a clan it doesn't follow) counts for the clan they're in
+    now, or were in when the season ended."""
+
+    async def by_player(table: str, columns: str, where: str = "TRUE", *more: str) -> dict[str, list[Row]]:
+        rows = defaultdict(list)
+        for r in await db.fetchall(
+            f"SELECT player_tag, {columns} FROM {table} WHERE player_tag IN ({who}) AND {where}",
+            (*params, *more),
+        ):
+            rows[r["player_tag"]].append(r)
+        return rows
+
+    followed = "clan_tag IN (SELECT clan_tag FROM guild_clans)"
+    moves = await by_player(
+        "clan_membership_events", "clan_tag, kind, occurred_at", f"{followed} ORDER BY occurred_at, id"
+    )
+    battles = await by_player(
+        "legend_events",
+        "occurred_at, stars > 0 AS won",
+        "kind = 'attack' AND stars IS NOT NULL AND season_id = ?",
+        season_id,
+    )
+    gains = await by_player(
+        "season_stats",
+        f"CASE WHEN {followed} THEN clan_tag END AS clan_tag, attack_wins",
+        "attack_wins > 0 AND season_id = ?",
+        season_id,
+    )
+    players = await by_player("players", "clan_tag")
+
+    out: dict[str, Counter[str | None]] = {}
+    end = _iso(season_by_id(season_id).end)
+    for tag in {*battles, *gains}:
+        clan_at = _whereabouts(moves[tag], players[tag][0]["clan_tag"] if players[tag] else None)
+        stored = Counter(clan_at(r["occurred_at"]) or clan_at(end) for r in battles[tag] if r["won"])
+        counted: Counter[str | None] = Counter()
+        for r in gains[tag]:
+            counted[r["clan_tag"] or clan_at(end)] += r["attack_wins"]
+        out[tag] = max(stored, counted, key=Counter.total)
+    return out
 
 
 async def player_season_wins(db: Database, player_tag: str, season_id: str) -> tuple[int | None, int | None]:
     """The ranked attacks and defenses a player won in a season (None: not known)."""
-    row = await db.fetchone(
-        f"SELECT {_SEASON_WINS} AS attacks, (SELECT SUM(stars = 0) FROM legend_events "
-        f"WHERE player_tag = s.player_tag AND season_id = s.season_id AND kind = 'defense') AS defenses "
-        f"FROM (SELECT ? AS player_tag, ? AS season_id) s",
+    attacks = (await _attack_wins(db, season_id, "SELECT ?", (player_tag,))).get(player_tag)
+    defenses = await db.fetchval(
+        "SELECT SUM(stars = 0) FROM legend_events "
+        "WHERE player_tag = ? AND season_id = ? AND kind = 'defense'",
         (player_tag, season_id),
     )
-    return row["attacks"], row["defenses"]
+    return None if attacks is None else attacks.total(), defenses
 
 
 async def season_totals_by_clan(db: Database, clan_tags: Sequence[str], season_id: str) -> list[Row]:
@@ -133,12 +193,11 @@ async def season_totals_by_clan(db: Database, clan_tags: Sequence[str], season_i
 async def top_season_players(
     db: Database, clan_tags: Sequence[str], season_id: str, column: str, limit: int = 10
 ) -> list[Row]:
-    if column not in {"donations", "received", "capital_gold", "attack_wins", "activity"}:
+    if column not in {"donations", "received", "capital_gold", "activity"}:
         raise ValueError(column)
-    value = _SEASON_WINS if column == "attack_wins" else f"SUM(s.{column})"
     return await db.fetchall(
         f"SELECT s.player_tag, COALESCE(p.name, s.player_tag) AS name, s.clan_tag, "
-        f"{value} AS value FROM season_stats s "
+        f"SUM(s.{column}) AS value FROM season_stats s "
         f"LEFT JOIN players p ON p.player_tag = s.player_tag "
         f"WHERE s.season_id = ? AND s.clan_tag IN ({_in(clan_tags)}) "
         f"GROUP BY s.player_tag HAVING value > 0 ORDER BY value DESC LIMIT ?",
@@ -146,24 +205,30 @@ async def top_season_players(
     )
 
 
-async def season_stats_rows(db: Database, clan_tags: Sequence[str], season_id: str) -> list[Row]:
-    """What each member did in each of the clans in a season. ``attack_wins`` (None: not known) add up to
-    the number on their card: a member of several of the clans has in each what they won while in it, and
-    where that's the most also what they won on visits elsewhere."""
-    return await db.fetchall(
-        f"WITH r AS (SELECT s.*, COALESCE(p.name, s.player_tag) AS name, p.town_hall, {_SEASON_WINS} AS won, "
-        f"(SELECT COALESCE(SUM(e.stars > 0), 0) FROM legend_events e WHERE e.player_tag = s.player_tag "
-        f"AND e.season_id = s.season_id AND e.kind = 'attack' "
-        f"AND {in_clan_at('s.clan_tag', 'e.occurred_at')}) AS here "
-        f"FROM season_stats s LEFT JOIN players p ON p.player_tag = s.player_tag "
-        f"WHERE s.season_id = ? AND s.clan_tag IN ({_in(clan_tags)})) "
-        f"SELECT season_id, player_tag, clan_tag, name, town_hall, donations, received, capital_gold, "
-        f"activity, CASE WHEN won IS NULL THEN NULL WHEN ROW_NUMBER() OVER most = 1 "
-        f"THEN won - SUM(here) OVER (PARTITION BY player_tag) + here ELSE here END AS attack_wins "
-        f"FROM r WINDOW most AS (PARTITION BY player_tag ORDER BY here DESC, activity DESC) "
-        f"ORDER BY clan_tag, donations DESC",
-        (season_id, *clan_tags),
+async def season_stats_rows(db: Database, clan_tags: Sequence[str], season_id: str) -> list[dict]:
+    """What everyone did in each of these clans in a season (``attack_wins`` None: not known)."""
+    here, params = f"s.season_id = ? AND s.clan_tag IN ({_in(clan_tags)})", (season_id, *clan_tags)
+    rows = await db.fetchall(
+        f"SELECT s.season_id, s.player_tag, s.clan_tag, COALESCE(p.name, s.player_tag) AS name, p.town_hall, "
+        f"s.donations, s.received, s.capital_gold, s.activity FROM season_stats s "
+        f"LEFT JOIN players p ON p.player_tag = s.player_tag "
+        f"WHERE {here} ORDER BY s.clan_tag, s.donations DESC",
+        params,
     )
+    wins = await _attack_wins(db, season_id, f"SELECT s.player_tag FROM season_stats s WHERE {here}", params)
+    out = []
+    for r in rows:
+        won = wins.get(r["player_tag"])
+        out.append({**dict(r), "attack_wins": None if won is None else won[r["clan_tag"]]})
+    return out
+
+
+async def top_attackers(db: Database, clan_tags: Sequence[str], season_id: str, limit: int) -> list[dict]:
+    """Who won the most ranked attacks in these clans in a season."""
+    won: Counter[tuple[str, str]] = Counter()
+    for r in await season_stats_rows(db, clan_tags, season_id):
+        won[r["player_tag"], r["name"]] += r["attack_wins"] or 0
+    return [{"name": name, "value": wins} for (_, name), wins in won.most_common(limit) if wins]
 
 
 # Players and one legend day of theirs, and their trophies at its end: the current ones for who hasn't
