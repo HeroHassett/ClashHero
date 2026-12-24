@@ -23,6 +23,10 @@ from clashhero.utils import ranked
 log = logging.getLogger(__name__)
 
 LOGIN_RETRY_SECONDS = 60  # signing in to the Clash API again while it can't be reached
+# For posts on their way when the bot stops, and for the jobs that this cuts off. With the log cog's
+# UNLOAD_SECONDS that has to stay below the 10 after which Docker kills it.
+FINISH_POSTS_SECONDS = 3
+FINISH_JOBS_SECONDS = 1
 
 
 class _NotSignedIn:
@@ -209,14 +213,26 @@ class ClashHeroBot(commands.AutoShardedBot):
         if self.clash_ready:
             await self.collector.start()  # else once signing in to the Clash API works
 
+    async def _finish(self, kind: str, seconds: float) -> None:
+        """Wait for the tasks whose name begins with ``kind``, but no longer than that."""
+        running = {t for t in asyncio.all_tasks() if t.get_name().startswith(kind)}
+        if running := running - {asyncio.current_task()}:
+            _, late = await asyncio.wait(running, timeout=seconds)
+            for task in late:
+                log.warning("Stopped before this had ended: %s", task.get_name())
+
     async def close(self) -> None:
         # Stop what polls and posts before closing what it uses: the collector, then the cogs'
         # loops and the Discord connection (super().close() unloads the cogs), then the
         # Clash API client and the database.
         self.collector.stop()
+        # What it just found is stored as seen: nothing would post it after the restart.
+        await self._finish("discord.py: on_clash_", FINISH_POSTS_SECONDS)
         if self._login_task is not None and self._login_task is not asyncio.current_task():
             self._login_task.cancel()
         await super().close()
+        # Jobs that were cut off while sending still note in the database that it's due again.
+        await self._finish("discord-ext-tasks: ", FINISH_JOBS_SECONDS)
         if self.coc.http is not None:  # only set once login() succeeded
             await self.coc.close()
         await self.db.close()
