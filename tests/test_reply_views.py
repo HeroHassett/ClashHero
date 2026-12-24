@@ -329,13 +329,32 @@ async def answers_elsewhere(client):
 
 async def test_a_persistent_button_outlives_a_view_that_times_out():
     """discord.py registers a persistent button once, for every message, but takes that back when
-    a view holding one ends: the button then failed everywhere, not just on that view's message."""
+    a view that also has controls of its own ends: the button then failed everywhere, not just on
+    that view's message."""
     view = Mixed(timeout=0.02)
     client = showing(view)
     await view.remember(interaction(client=client), reply_message(private=True))
     assert await view.wait()  # timed out: on_timeout runs next
     await asyncio.sleep(0)
     assert await answers_elsewhere(client)
+
+
+async def test_a_persistent_button_answers_while_its_view_is_still_greying_out():
+    """The edit that greys the view out can take long or lose its connection, so the button is
+    back before that edit starts."""
+    view = Mixed(timeout=0.02)
+    client = showing(view)
+    sent, edits = reply_message(private=True), []
+
+    async def edit(**kw):
+        edits.append(kw)
+        await asyncio.Event().wait()  # never gets there
+
+    sent.edit = edit
+    await view.remember(interaction(client=client), sent)
+    assert await view.wait()
+    await asyncio.sleep(0)
+    assert edits == [{"view": view}] and await answers_elsewhere(client)
 
 
 async def test_a_persistent_button_outlives_a_view_its_own_button_stops():
