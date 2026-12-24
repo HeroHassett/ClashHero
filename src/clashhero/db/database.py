@@ -188,15 +188,19 @@ class Database:
         if isinstance(self.path, Path):
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(self.path)
-        self._conn.row_factory = aiosqlite.Row
-        await self._conn.execute("PRAGMA foreign_keys = ON")
-        await self._conn.execute("PRAGMA journal_mode = WAL")
-        for script in self._schema_scripts():
-            await self._conn.executescript(script)
-        await self._add_missing_columns()
-        await self._conn.executescript(resources.files("clashhero.db").joinpath("fixes.sql").read_text())
-        await self._run_one_time_fixes()
-        await self._conn.commit()
+        try:
+            self._conn.row_factory = aiosqlite.Row
+            await self._conn.execute("PRAGMA foreign_keys = ON")
+            await self._conn.execute("PRAGMA journal_mode = WAL")
+            for script in self._schema_scripts():
+                await self._conn.executescript(script)
+            await self._add_missing_columns()
+            await self._conn.executescript(resources.files("clashhero.db").joinpath("fixes.sql").read_text())
+            await self._run_one_time_fixes()
+            await self._conn.commit()
+        except BaseException:  # left open, its thread would keep the program from ending
+            await self.close()
+            raise
 
     @staticmethod
     def _schema_scripts() -> list[str]:
