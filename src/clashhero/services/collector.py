@@ -1081,7 +1081,7 @@ class Collector:
         gold = new.capital_contributions - old.capital_contributions
         wins = new.attack_wins - old.attack_wins
         gained = max(games_delta, gold, wins) > 0
-        gained_in = await self._clan_of_gain(old, new, now, seen) if gained else None
+        gained_in, sure = await self._clan_of_gain(old, new, now, seen) if gained else (None, False)
         if games_delta > 0:
             games = clan_games(now)
             games_id = games.id if now >= games.start else None
@@ -1090,14 +1090,15 @@ class Collector:
                     "Skipped %s's Clan Games gain of %d: it may span an earlier event", new.tag, games_delta
                 )
             elif games_id:
-                # The game lets a player take part for one clan only, so the first one known stays.
+                # The game lets a player take part for one clan only: all their points are for the one they
+                # surely earned some in. Until then the first one known stays.
                 await self.db.execute(
                     "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, "
                     "updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (games_id, player_tag) DO "
                     "UPDATE SET points = points + excluded.points, "
-                    "clan_tag = CASE clan_tag WHEN '' THEN excluded.clan_tag ELSE clan_tag END, "
+                    "clan_tag = CASE WHEN ? OR clan_tag = '' THEN excluded.clan_tag ELSE clan_tag END, "
                     "updated_at = excluded.updated_at",
-                    (games_id, new.tag, gained_in or "", games_delta, _iso(now)),
+                    (games_id, new.tag, gained_in or "", games_delta, _iso(now), sure),
                 )
                 row = await self.db.fetchone(
                     "SELECT clan_tag, points FROM clan_games_points WHERE games_id = ? AND player_tag = ?",
@@ -1138,12 +1139,14 @@ class Collector:
 
     async def _clan_of_gain(
         self, old: PlayerSnap, new: PlayerSnap, now: datetime, seen: datetime | None
-    ) -> str | None:
-        """The clan that what a player gained since their last read (``seen``) counts for: the one they
-        were in all that time. If they changed clans, the one of that read if it was minutes ago; else
-        none, as they may have gained it anywhere."""
+    ) -> tuple[str | None, bool]:
+        """The clan that what a player gained since their last read (``seen``) counts for, and whether
+        that's sure: the one they were in at both reads, for sure if those were minutes apart. If they
+        changed clans, probably the one of that read if it was minutes ago; else none, as they may have
+        gained it anywhere."""
         if seen is None:
-            return None
+            return None, False
+        recent = minutes_ago(seen, now)
         if new.clan_tag is not None and new.clan_tag == old.clan_tag:
             came_back = await self.db.fetchval(
                 "SELECT 1 FROM clan_membership_events WHERE player_tag = ? AND clan_tag = ? "
@@ -1151,8 +1154,8 @@ class Collector:
                 (new.tag, new.clan_tag, _iso(seen)),
             )
             if not came_back:
-                return new.clan_tag
-        return old.clan_tag if now - seen <= CLAN_CHANGE_WINDOW else None
+                return new.clan_tag, recent
+        return old.clan_tag if recent else None, False
 
     async def _record_inferred(self, old: PlayerSnap, new: PlayerSnap, now: datetime) -> None:
         clan = new.clan_tag
