@@ -4,13 +4,19 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+import pytest
+from test_war import add_war, interaction_for
+
 from clashhero.cogs.privacy import RECORD_NAMES, Privacy
-from clashhero.repos import autoroles, cwl_bases, push_events, ranks
+from clashhero.cogs.war import War
+from clashhero.repos import autoroles, cwl_bases, push_events, ranks, war
 from clashhero.repos.push_rules import SKIP, PushEvent
 from clashhero.services import privacy
+from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import season_by_id
 
-POLICY = Path(__file__).resolve().parents[1] / "docs" / "privacy-policy.md"
+ROOT = Path(__file__).resolve().parents[1]
+POLICY = ROOT / "docs" / "privacy-policy.md"
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 
@@ -599,15 +605,32 @@ def test_the_policy_names_the_periods_the_clean_up_uses():
     assert [line for line in months if "About 13 months" not in kept[line]] == []
     assert kept[DAILY_RANKING] == f"{ranks.FULL_RANK_DAYS} days"
     assert f"about {privacy.COUNTRY_BOARD_DAYS} days" in kept[LEADERBOARDS]
-    assert f"at most {privacy.PENDING_ROLE_DAYS} days" in kept[PENDING_ROLES]
+    assert kept[PENDING_ROLES] == (  # when a moderator takes the role away, the note stays until then
+        f"Until the bot removes the role, at most {privacy.PENDING_ROLE_DAYS} days after the planned date"
+    )
     assert kept[PLAYERS].startswith(f"{privacy.STALE_PLAYER_DAYS} days after")
     assert privacy.DEPARTURE_GRACE_DAYS == 7 and "waits about a week" in " ".join(POLICY.read_text().split())
 
 
 def test_the_log_has_a_fixed_size_as_the_policy_says():
     assert "It has a fixed size" in POLICY.read_text()
-    compose = (POLICY.parents[1] / "docker-compose.yml").read_text()
+    compose = (ROOT / "docker-compose.yml").read_text()
     assert "max-size:" in compose and "max-file:" in compose
+
+
+async def test_target_calls_can_be_cleared_while_the_war_is_on_as_the_policy_says(db):
+    await db.add_guild_clan(1, "#C")
+    war_id = await add_war(db, state="warEnded")
+    cog, interaction, _ = interaction_for(db)  # user 5, who claimed base 2
+    await war.set_caller(db, 1, war_id, 2, player_tag="#A", user_id=5, note=None, assigned_by=5)
+    with pytest.raises(ResolveError, match="No active war"):
+        await War.caller_clear.callback(cog, interaction, 2)
+    assert len(await war.get_callers(db, 1, war_id)) == 1
+    await db.execute("UPDATE wars SET state = 'inWar'")
+    await War.caller_clear.callback(cog, interaction, 2)
+    assert await war.get_callers(db, 1, war_id) == []
+    assert "or until you or a manager clears them while the war is on," in kept_for()[TARGET_CALLS]
+    assert "takes back a target call while the war is on" in " ".join(POLICY.read_text().split())
 
 
 async def test_countries_and_final_rankings_stay_as_the_policy_says(db):

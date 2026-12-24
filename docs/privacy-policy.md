@@ -155,8 +155,8 @@ We never sell, rent or trade data.
 | Linked accounts | Until you or a manager of a server you're in removes the link, someone else verifies the account as theirs, or you delete your data |
 | Alerts sent to your DMs | Until you remove them or delete your data |
 | Alerts posted in a server's channels, roster signups | Until you or the server's managers remove them, you delete your data, or the bot is removed from the server |
-| Target calls (who claimed which base, and the note) | About 13 months, or until you or a manager clears them, you delete your data, or the bot is removed from the server |
-| Roles waiting to be removed | Until the role is removed, at most 90 days after the planned date |
+| Target calls (who claimed which base, and the note) | About 13 months, or until you or a manager clears them while the war is on, you delete your data, or the bot is removed from the server |
+| Roles waiting to be removed | Until the bot removes the role, at most 90 days after the planned date |
 | Server settings and server-created content (rosters, flags, reminders, bases) | Until the server's managers delete it or the bot is removed from the server. This includes expired flags |
 | CWL base layout settings for a clan | Until the bot is removed from the server (turning the feature off keeps them, so it can be turned back on as it was) |
 | CWL base layouts handed out each round, and base usage history | About 13 months, or until the bot is removed from the server |
@@ -186,10 +186,11 @@ clans is deleted later, as the table says. Alerts sent to your DMs are kept eith
   - What is stored about your Clash of Clans accounts also stays: game history, flags, base layouts and
     places in push events. It is deleted as section 4 says.
   - Messages the bot already posted stay in Discord.
-  - If a server removes roles with a delay, the bot notes your Discord ID until those roles are gone.
+  - If a server removes roles with a delay, the bot notes your Discord ID until it has removed them
+    (see section 4).
 - **Remove specific things:** `/link delete` unlinks an account, `/track remove` stops alerts, and
-  `/caller clear` takes back a target call. While signups are open, you can leave a roster with its
-  Opt out button; after that, ask a roster manager.
+  `/caller clear` takes back a target call while the war is on. While signups are open, you can leave
+  a roster with its Opt out button; after that, ask a roster manager.
 - **Other requests**, such as correcting data or removing game history about a player tag you own:
   email **[clashherobot@gmail.com](mailto:clashherobot@gmail.com)**. We respond within 30 days. If the
   bot reads the player again, it saves new data about them.
