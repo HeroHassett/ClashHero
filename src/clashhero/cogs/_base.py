@@ -263,9 +263,15 @@ def check_can_post(
         return
     if not (bots.view_channel and getattr(bots, write) and (bots.embed_links or not embeds)):
         needs = f"View Channel, {write_name} and Embed Links" if embeds else f"View Channel and {write_name}"
-        raise ResolveError(f"I need {needs} {where}.")
+        raise ResolveError(
+            f"I need {needs} {where}. Give the ClashHero role those permissions in the channel settings, "
+            "then try again."
+        )
     if files and not bots.attach_files:
-        raise ResolveError(f"I need Attach Files {where} to post the base's screenshot.")
+        raise ResolveError(
+            f"I need Attach Files {where} to post the base's screenshot. Give the ClashHero role that "
+            "permission in the channel settings, then try again."
+        )
 
 
 TOKEN_MARGIN = timedelta(minutes=1)  # grey out a view this long before the token editing it runs out

@@ -685,7 +685,7 @@ async def test_post_from_the_panel_checks_the_channel(db, monkeypatch):
     picker = kw["view"]
     where = act(bot, guild=ServerGuild())
     picker.channel_select._values = [NS(id=61)]
-    with pytest.raises(ResolveError, match="I need View Channel"):
+    with pytest.raises(ResolveError, match="I need View Channel.* Give the ClashHero role those permissions"):
         await picker.channel_select.callback(where)
     assert locked.sent == []
 
