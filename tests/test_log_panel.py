@@ -340,8 +340,13 @@ async def test_the_usual_ones_are_ticked_by_a_button(db):
     await press(panel, "Pick the usual ones")
     assert ticked(panel) == set(USUAL_LOGS) and len(USUAL_LOGS) == 8
     assert await stored(db) == {}  # only ticked
-    # None of them is one the menu says posts a lot.
-    assert not [k for k in USUAL_LOGS if "a lot" in LOGS[k][2]]
+
+
+def test_the_join_log_says_that_it_can_be_a_lot():
+    """In a big clan it posts as often as the war attack feed. Nearly every clan wants it all the
+    same: it's the only one of the usual ones that says so."""
+    assert LOGS["join_leave"][2].startswith("Can be a lot: each join and leave")
+    assert [k for k in USUAL_LOGS if "a lot" in LOGS[k][2]] == ["join_leave"]
 
 
 def test_every_log_type_has_a_group_an_icon_and_a_short_description():

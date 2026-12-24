@@ -31,7 +31,7 @@ from clashhero.utils.style import ICONS, chip, fail_embed, ok_embed
 # cut it sooner, so how often comes first.
 CLAN_GROUPS: dict[str, dict[str, tuple[str, str, str]]] = {
     "Members": {
-        "join_leave": ("ui_castle", "🚪", "Each join and leave, and the clan they went to"),
+        "join_leave": ("ui_castle", "🚪", "Can be a lot: each join and leave, and the clan they went to"),
         "role_change": ("ui_arrow_up", "🔼", "Each promotion and demotion"),
         "name_change": ("", "✏️", "Each time a member changes their name"),
         "town_hall": ("th19", "🏠", "Each time a member reaches a new Town Hall"),
@@ -71,7 +71,7 @@ SERVER_LOGS: dict[str, tuple[str, str, str]] = {
     "welcome": ("", "🔗", "Each time a Clash account is linked or verified"),
 }
 LOGS = {kind: about for group in (*CLAN_GROUPS.values(), SERVER_LOGS) for kind, about in group.items()}
-# What **Pick the usual ones** ticks: useful to most clans, and quiet.
+# What **Pick the usual ones** ticks: what nearly every clan wants, and quiet but for the join log.
 USUAL_LOGS = (
     "join_leave",
     "role_change",
