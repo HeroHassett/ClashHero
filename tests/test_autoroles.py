@@ -858,3 +858,21 @@ async def test_the_war_role_stops_with_the_clan_and_comes_back_with_it(db):
     await db.add_guild_clan(1, "#C")
     await cog.on_clash_war_state(started)
     assert role_ids(server.get_member(11)) == [MEMBER]
+
+
+async def test_the_list_marks_the_roles_of_a_removed_clan(db):
+    for tag, name in ((CLAN, "Alpha"), ("#C8P", "Bravo")):
+        await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
+    # Alpha is on the server; Bravo and a clan the bot never read aren't any more.
+    for tag in (CLAN, "#C8P", "#C9Q"):
+        await repo.set_mapping(db, 1, "clan_role", tag, "everyone", MEMBER)
+    await repo.set_mapping(db, 1, "war", "#C8P", "war", ELDER)
+    run = RoleCommands(db, Server())
+    await run("list")
+    fields = {f.name: f.value for e in run.embeds for f in e.fields}
+    assert fields["Clan roles (3)"].split("\n") == [
+        "**Alpha** · Everyone → <@&50>",
+        "**Bravo** (removed) · Everyone → <@&50>",
+        "**#C9Q** (removed) · Everyone → <@&50>",
+    ]
+    assert fields["War lineup (1)"] == "⚔️ **Bravo** (removed) → <@&51>"
