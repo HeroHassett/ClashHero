@@ -28,7 +28,7 @@ async def night(db, legend_day) -> dict[str, tuple[int, int]]:
     return {r["player_tag"][1:]: (r["rank"], r["trophies"]) for r in rows}
 
 
-async def follow(db, tag, legend_day, start, end, *battles, at="12:00"):
+async def follow(db, tag, legend_day, start, end, *battles, at="12:00", battle_type="legend"):
     """A day ClashHero followed: its start, its end and its battles' trophies."""
     await db.execute(
         "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
@@ -36,10 +36,11 @@ async def follow(db, tag, legend_day, start, end, *battles, at="12:00"):
         (f"#{tag}", legend_day, start, end),
     )
     for t in battles:
+        kind = "attack" if t > 0 else "defense"
         await db.execute(
             "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
-            "occurred_at, battle_type) VALUES (?, ?, '2026-11-30', ?, ?, 0, ?, 'legend')",
-            (f"#{tag}", legend_day, "attack" if t > 0 else "defense", t, f"{legend_day}T{at}:00+00:00"),
+            "occurred_at, battle_type) VALUES (?, ?, '2026-11-30', ?, ?, 0, ?, ?)",
+            (f"#{tag}", legend_day, kind, t, f"{legend_day}T{at}:00+00:00", battle_type),
         )
 
 
@@ -77,6 +78,14 @@ async def test_a_followed_player_who_fought_keeps_the_rank_at_5000(db):
     await store_night(db, WED, A=5100, ME=5000, IDLE=5000, B=4990)
     await repair(db)
     assert await night(db, WED) == {"A": (1, 5100), "ME": (2, 5000), "IDLE": (0, 5000), "B": (3, 4990)}
+
+
+async def test_a_weekly_leagues_battles_dont_keep_the_rank_at_5000(db):
+    """UP came to Legend League I on Monday and hasn't fought there yet."""
+    await follow(db, "UP", SAT, 0, 40, 40, battle_type="ranked")
+    await store_night(db, "2026-12-14", A=5100, UP=5000, B=4990)
+    await repair(db)
+    assert await night(db, "2026-12-14") == {"A": (1, 5100), "UP": (0, 5000), "B": (2, 4990)}
 
 
 async def test_repairing_twice_changes_nothing_more(db):
