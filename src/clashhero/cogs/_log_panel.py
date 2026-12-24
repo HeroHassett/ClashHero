@@ -335,11 +335,8 @@ class LogPanel(EphemeralView):
         if some:
             lines.append(f"-# {_share(some, clans)}: on for {some} of {clans} clans.")
         lines.append("-# Posts start with the next matching event.")
-        if not self.server:  # /logs clan resets what's left out: the channel to the one it's used in
-            lines.append(
-                "-# For a ping role or another color, use `/logs clan` and pick the log's channel again: "
-                "it sets all three at once."
-            )
+        if not self.server:
+            lines.append("-# For a ping role or another color, use `/logs clan`.")
         e = discord.Embed(
             title="Server logs" if self.server else "Clan logs",
             description="\n".join(lines),

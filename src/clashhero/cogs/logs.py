@@ -24,6 +24,7 @@ from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs._base import (
     BaseCog,
+    check_can_ping,
     check_can_post,
     closed_channels,
     closed_lines,
@@ -71,6 +72,8 @@ SERVER_LOG_CHOICES = [
     app_commands.Choice(name=label[:100], value=key) for key, label in SERVER_LOG_TYPES.items()
 ]
 
+
+NOTHING_YET = "Nothing is posted right away: posts start with the next matching event"
 
 # Field names for /logs list where the description is too long for a grid cell.
 LOG_FIELD_NAMES = {
@@ -211,8 +214,9 @@ class Logs(BaseCog):
     @app_commands.describe(
         clan="Clan tag or alias",
         log_type="Which log",
-        channel="Channel to post in (omit with disable=True to turn off)",
+        channel="Channel to post in (default: this one; a new ping role or color alone doesn't move the log)",
         ping_role="Role to ping with each post",
+        clear_ping="Remove the ping role",
         color="Embed color override, e.g. #00ff88",
         disable="Turn this log off",
     )
@@ -226,6 +230,7 @@ class Logs(BaseCog):
         log_type: app_commands.Choice[str],
         channel: discord.TextChannel | None = None,
         ping_role: discord.Role | None = None,
+        clear_ping: bool = False,
         color: str | None = None,
         disable: bool = False,
     ) -> None:
@@ -240,25 +245,41 @@ class Logs(BaseCog):
                 embed=ok_embed(f"Disabled **{log_type.name}** for {label}."), ephemeral=True
             )
             return
-        target = channel or interaction.channel
-        check_can_post(interaction, target, check_user=False)
-        await self.db.set_clan_log(
-            interaction.guild_id,
-            tag,
-            log_type.value,
-            target.id,
-            ping_role.id if ping_role else None,
-            parse_color(color, "the log's own colors"),
+        if ping_role and clear_ping:
+            raise ResolveError("Pick a ping role or clear it, not both.")
+        old = await self.db.fetchone(
+            "SELECT * FROM clan_logs WHERE guild_id = ? AND clan_tag = ? AND log_type = ?",
+            (interaction.guild_id, tag, log_type.value),
         )
-        ping = f", pinging {ping_role.mention}" if ping_role else ""
-        await interaction.response.send_message(
-            embed=ok_embed(
-                f"**{log_type.name}** for {label} will post in {target.mention}{ping}.\n"
-                "Nothing is posted right away: posts start with the next matching event in the "
-                "game (a join or leave shows up about a minute after it happens)."
-            ),
-            ephemeral=True,
-        )
+        # What isn't given stays as it is. The channel doesn't if nothing is given: then it's this one.
+        ping_id, tint = (old["ping_role_id"], old["color"]) if old else (None, None)
+        if ping_role or clear_ping:
+            ping_id = ping_role.id if ping_role else None
+        if color:
+            tint = parse_color(color, "the log's own colors")
+        if old and channel is None and (ping_role or clear_ping or color):
+            channel_id = old["channel_id"]
+            target = self.bot.get_channel(channel_id)
+            posts = f"posts in <#{channel_id}>"
+            notes = closed_lines(await closed_channels(self.bot, [channel_id]))
+        else:
+            target = channel or interaction.channel
+            check_can_post(interaction, target, check_user=False)
+            channel_id = target.id
+            posts = f"{'now posts' if old else 'will post'} in {target.mention}"
+            if old and old["channel_id"] != channel_id:
+                posts += f" (before: <#{old['channel_id']}>)"
+            notes = [f"{NOTHING_YET} in the game (a join or leave shows up about a minute after it happens)."]
+        role = ping_role or (ping_id and interaction.guild and interaction.guild.get_role(ping_id))
+        if role and (cant_ping := check_can_ping(interaction, role, target)):
+            notes.append(cant_ping)
+        await self.db.set_clan_log(interaction.guild_id, tag, log_type.value, channel_id, ping_id, tint)
+        if ping_id:
+            posts += f", pinging <@&{ping_id}>"
+        if tint is not None:
+            posts += f", in the color `#{tint:06x}`"
+        text = "\n".join([f"**{log_type.name}** for {label} {posts}.", *notes])
+        await interaction.response.send_message(embed=ok_embed(text), ephemeral=True)
 
     @logs.command(name="server", description="Enable or disable a server-wide log")
     @app_commands.choices(log_type=SERVER_LOG_CHOICES)
@@ -280,7 +301,8 @@ class Logs(BaseCog):
         check_can_post(interaction, target, check_user=False)
         await self.db.set_server_log(interaction.guild_id, log_type.value, target.id)
         await interaction.response.send_message(
-            embed=ok_embed(f"**{log_type.name}** will post in {target.mention}."), ephemeral=True
+            embed=ok_embed(f"**{log_type.name}** will post in {target.mention}.\n{NOTHING_YET}."),
+            ephemeral=True,
         )
 
     @logs.command(name="list", description="Show configured logs")

@@ -321,6 +321,24 @@ def check_can_give(interaction: discord.Interaction, *roles: discord.Role | None
         raise ResolveError("\n".join(problems))
 
 
+def check_can_ping(interaction: discord.Interaction, role: discord.Role, channel: Any) -> str | None:
+    """Refuse @everyone as the role to ping with posts: the bot never pings it. For a role it can't
+    ping in ``channel`` (None: one it doesn't know), a line for the answer that says what to do about
+    it: the posts come without the ping."""
+    if role.id == interaction.guild_id:
+        raise ResolveError("I never ping @everyone. Pick another role.")
+    me = interaction.guild and interaction.guild.me
+    if me is None:
+        return None
+    rights = me.guild_permissions if channel is None else channel.permissions_for(me)
+    if rights.mention_everyone or role.mentionable:
+        return None
+    return (
+        f"{ICONS['warning']} I can't ping {role.mention} yet: make the role mentionable, or give me "
+        "Mention Everyone."
+    )
+
+
 def add_maintenance_notice(client: Any, embed: discord.Embed) -> discord.Embed:
     """Show the API maintenance notice on an embed built without ``make_embed`` (as ``make_embed``
     does: in the author line). A clan already in the author line moves to the footer's start."""
