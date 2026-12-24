@@ -214,6 +214,18 @@ async def usage_report(db: Database, guild_id: int, season_id: str, clan_tag: st
     )
 
 
+async def newest_used_season(db: Database, guild_id: int, clan_tag: str | None = None) -> str | None:
+    """The newest season with a usage of the server's bases (with ``clan_tag``: by that clan)."""
+    sql = (
+        "SELECT MAX(u.season_id) FROM base_usages u JOIN war_bases b ON b.id = u.base_id WHERE b.guild_id = ?"
+    )
+    params: list[Any] = [guild_id]
+    if clan_tag is not None:
+        sql += " AND u.clan_tag = ?"
+        params.append(clan_tag)
+    return await db.fetchval(sql, params)
+
+
 async def get_voting(db: Database, guild_id: int) -> bool:
     return bool(await db.fetchval("SELECT voting FROM base_settings WHERE guild_id = ?", (guild_id,), 1))
 

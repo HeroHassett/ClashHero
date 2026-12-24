@@ -37,7 +37,7 @@ from clashhero.repos import bases as base_repo
 from clashhero.repos import cwl_bases
 from clashhero.services import privacy
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils import checks
+from clashhero.utils import checks, seasons
 from clashhero.utils.checks import MissingManagerRole
 from clashhero.utils.fmt import ts
 from clashhero.utils.resolve import ResolveError
@@ -1305,6 +1305,48 @@ async def test_usage_report_filters_clan_and_shows_stars_conceded(db, monkeypatc
     text = "\n".join(e.description for e in it.response.last("send")["embeds"])
     line = {n: next(ln for ln in text.splitlines() if f"**{n}**" in ln) for n in ("Ring", "Wall")}
     assert "used **1×**" in line["Ring"] and "used **1×**" in line["Wall"]  # Wall: the no-clan use counts
+
+
+async def new_year_usage(db, monkeypatch):
+    """January 1: Ring was used in December's CWL (by Alpha), Moat in November's (by Bravo). Returns what
+    ``/bases usage`` answers for its options, as (title, text)."""
+    monkeypatch.setattr(seasons, "utcnow", lambda: datetime(2027, 1, 1, 0, 10, tzinfo=UTC))
+    await clans(db)
+    ring, moat = await add_bases(db, "Ring", "Moat")
+    await base_repo.record_usage(db, ring, "2026-12", 1, "#P1", ALPHA)
+    await base_repo.record_usage(db, moat, "2026-11", 1, "#P1", BRAVO)
+
+    async def usage(**options):
+        it = act(FakeBot(db))
+        await Bases.usage.callback(Bases(it.client), it, **options)
+        [e] = it.response.last("send")["embeds"]
+        return e.title, e.description
+
+    return usage
+
+
+async def test_usage_shows_the_last_cwl_with_bases_until_the_new_one_has_some(db, monkeypatch):
+    usage = await new_year_usage(db, monkeypatch)
+    title, text = await usage()
+    assert title == "Base usage · CWL Dec 2026"
+    assert text.startswith("January's CWL has no bases yet.\n") and "**Ring**" in text
+    title, text = await usage(clan=BRAVO)  # that clan's last one
+    assert title == "Base usage · CWL Nov 2026"
+    assert text.startswith("January's CWL has no bases for **Bravo** yet.\n") and "**Moat**" in text
+    moat = await db.fetchval("SELECT id FROM war_bases WHERE name = 'Moat'")
+    await base_repo.record_usage(db, moat, "2027-01", 1, "#P1", ALPHA)
+    title, text = await usage()
+    assert title == "Base usage · CWL Jan 2027" and "no bases" not in text
+
+
+async def test_usage_of_a_picked_season(db, monkeypatch):
+    usage = await new_year_usage(db, monkeypatch)
+    title, text = await usage(season="November 2026")
+    assert title == "Base usage · CWL Nov 2026" and "**Moat**" in text and "January" not in text
+    assert await usage(season="2027-01") == ("Base usage · CWL Jan 2027", "No bases used yet this CWL.")
+    assert await usage(season="2026-10") == ("Base usage · CWL Oct 2026", "No bases used in that CWL.")
+    with pytest.raises(ResolveError, match="Season must look like"):
+        await usage(season="last winter")
 
 
 async def test_use_records_the_clan_and_unuse_removes_only_that_clans_use(db, monkeypatch):
