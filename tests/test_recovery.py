@@ -1,0 +1,261 @@
+"""What goes wrong has to heal by itself, and what can't has to be seen: answers that can't be processed
+after a game update, a database that fails for a while, jobs that end with an error, restarts."""
+
+import sqlite3
+from datetime import timedelta
+from types import SimpleNamespace as NS
+
+import pytest
+from test_api_outage import Clock, fail, maintenance
+from test_collector import (
+    MINUTE,
+    NOW,
+    FakeHttp,
+    battle,
+    clan_obj,
+    legend_player,
+    m,
+    player_obj,
+    ranked_battle,
+    ranked_player,
+    read_player,
+    seen,
+    setup,  # noqa: F401
+)
+
+from clashhero.cogs import legends as legends_cog
+from clashhero.cogs.status import status_fields
+
+# ------------------------------------------------------------------ answers that can't be processed
+
+
+def odd_clan():
+    """A clan as after a game update that changed something the bot doesn't know yet."""
+    return clan_obj([NS(tag="#A")])
+
+
+async def add_clans(db, *tags):
+    for tag in tags:
+        await db.add_guild_clan(1, tag)
+
+
+def last_updated(col, now):
+    fields = status_fields(
+        in_maintenance=False,
+        maintenance_since=None,
+        last_success=col.last_success,
+        now=now,
+        failing=col.failing_items(now),
+    )
+    return dict(fields)["Last updated"]
+
+
+async def test_answers_that_cant_be_processed_show_in_status(setup, monkeypatch, caplog):  # noqa: F811
+    bot, api, col = setup
+    clock = Clock(monkeypatch)
+    await add_clans(bot.db, "#2PP")
+    api.clan = clan_obj([m("#A", "Alice")])
+    await col._poll_clans()
+    updated = col.last_success["clans"]
+    api.clan = odd_clan()
+    for _ in range(30):
+        clock.tick(60)
+        await col._poll_clans()
+    assert col.last_success["clans"] == updated  # nothing of it was stored
+    assert last_updated(col, clock.now).endswith(
+        "⚠️ Not updating: 2 clans. Their data can't be processed; the bot's log says why"
+    )
+    assert caplog.text.count("couldn't process its data") == 2  # one line each, not one a minute
+    clock.tick(24 * 3600)
+    await col._poll_clans()
+    assert caplog.text.count("couldn't process its data") == 4  # still so a day later
+    api.clan = clan_obj([m("#A", "Alice")])
+    await col._poll_clans()
+    assert col.last_success["clans"] == clock.now and not col.failing_items(clock.now)
+    assert caplog.text.count("is processed again") == 2
+    assert "Not updating" not in last_updated(col, clock.now)
+
+
+async def test_an_answer_coc_py_cant_read_counts_too(setup, monkeypatch, caplog):  # noqa: F811
+    """coc.py builds its objects from the answer: after a game update that can fail as well."""
+    bot, api, col = setup
+    clock = Clock(monkeypatch)
+    api.get_clan = lambda tag: fail(KeyError("newField"))
+    for _ in range(30):
+        clock.tick(60)
+        await col._poll_clans()
+    assert col.failing_items(clock.now) == {"clan": 1} and "clans" not in col.last_success
+    assert caplog.text.count("Traceback") == 1
+
+
+async def test_an_outage_doesnt_mean_that_its_processed_again(setup, monkeypatch, caplog):  # noqa: F811
+    _, api, col = setup
+    clock = Clock(monkeypatch)
+    api.clan = odd_clan()
+    await col._poll_clans()
+    fine = api.get_clan
+    api.get_clan = lambda tag: fail(maintenance())
+    for _ in range(5):
+        clock.tick(60)
+        await col._poll_clans()
+    assert "is processed again" not in caplog.text and col.failing_items(clock.now) == {"clan": 1}
+    api.get_clan, api.clan = fine, clan_obj([m("#A", "Alice")])
+    await col._poll_clans()
+    assert "is processed again" in caplog.text and not col.failing_items(clock.now)
+
+
+async def test_a_clan_that_is_no_longer_read_doesnt_count_as_failing(setup, monkeypatch):  # noqa: F811
+    bot, api, col = setup
+    clock = Clock(monkeypatch)
+    api.clan = odd_clan()
+    await col._poll_clans()
+    await bot.db.remove_guild_clan(1, "#C")
+    clock.tick(3601)
+    await col._poll_clans()
+    assert not col.failing_items(clock.now)
+    clock.tick(24 * 3600)
+    await col._poll_clans()
+    assert not col._failing  # nor is it remembered for ever
+
+
+async def test_thousands_of_failing_players_dont_fill_the_log(setup, monkeypatch, caplog):  # noqa: F811
+    _, _, col = setup
+    Clock(monkeypatch)
+    for n in range(100):
+        await col._isolated(fail(KeyError("newField")), "player", f"#{n}")
+    assert caplog.text.count("couldn't process its data") == 100
+    assert 1 <= caplog.text.count("Traceback") <= 10
+
+
+@pytest.mark.parametrize("broken", ["wars", "CWL rounds"])
+async def test_reminders_wait_while_no_war_can_be_stored(setup, monkeypatch, broken):  # noqa: F811
+    """The look-ups for the next CWL round run in the same loop, and say nothing about the wars."""
+    bot, _, col = setup
+    clock = Clock(monkeypatch)
+    col.started_at = clock.now - timedelta(days=1)
+    col.last_success = dict.fromkeys(col.FRESH_LOOPS, clock.now)
+
+    async def fine(*args):
+        pass
+
+    async def odd(*args):
+        raise ValueError("a new kind of war")
+
+    monkeypatch.setattr(col, "_poll_war", odd if broken == "wars" else fine)
+    monkeypatch.setattr(col, "_poll_cwl_preparation", fine if broken == "wars" else odd)
+    await col._poll_wars()
+    assert col.fresh_for("wars") == (broken != "wars")
+    monkeypatch.setattr(col, "_poll_war", fine)
+    await col._poll_wars()
+    assert col.fresh_for("wars")
+
+
+# ------------------------------------------------------------------ a save that fails
+
+
+def full_disk(db, monkeypatch, saves):
+    """The next ``saves`` transactions fail as they're committed."""
+    left, commit = [saves], db.conn.commit
+
+    async def fails():
+        if left[0]:
+            left[0] -= 1
+            raise sqlite3.OperationalError("database or disk is full")
+        await commit()
+
+    monkeypatch.setattr(db.conn, "commit", fails)
+
+
+def alerts(bot):
+    return [(e.kind, e.trophies, e.trophies_after) for n, e in bot.events if n == "clash_legend_battle"]
+
+
+async def test_nothing_is_posted_before_its_stored(setup, monkeypatch):  # noqa: F811
+    """Or it's posted again with every read until it can be stored, and once more after a restart."""
+    bot, api, col = setup
+    await read_player(col, api, NOW, player_obj())
+    full_disk(bot.db, monkeypatch, 3)
+    for minute in range(1, 6):
+        api.player = player_obj(name="Alicia", trophies=5040, attack_wins=11)
+        await col._isolated(col._poll_player("#A", NOW + minute * MINUTE), "player", "#A")
+        names = [n for n, _ in bot.events]
+        assert sorted(names) == ([] if minute <= 3 else ["clash_legend_battle", "clash_name_change"])
+    assert alerts(bot) == [("attack", 40, 5040)]
+    assert await bot.db.fetchval("SELECT COUNT(*) FROM legend_events") == 1
+
+
+async def test_a_failed_save_doesnt_make_up_battles(setup, monkeypatch):  # noqa: F811
+    """The read that finds a battle can't be stored: the next one has to see the battle as new again,
+    or it's in the day without its trophies, which are explained by an invented defense later on."""
+    bot, api, col = setup
+    api.http = FakeHttp()
+    api.http.items = [battle("20261107T110000.000Z", opp="#OLD")]
+    await read_player(col, api, NOW, legend_player(5000))
+    api.http.items = [battle("20261107T120030.000Z", opp="#NEW"), *api.http.items]
+    api.player = legend_player(5040)
+    full_disk(bot.db, monkeypatch, 1)
+    for minute in range(1, 60):
+        await col._isolated(col._poll_player("#A", NOW + minute * MINUTE), "player", "#A")
+    assert alerts(bot) == [("attack", 40, 5040)]
+    stored = await bot.db.fetchall("SELECT kind, trophies FROM legend_events ORDER BY occurred_at")
+    assert [tuple(r) for r in stored] == [("attack", 40), ("attack", 40)]
+    day = await bot.db.fetchone("SELECT start_trophies, end_trophies FROM legend_days")
+    assert tuple(day) == (4960, 5040)
+
+
+async def test_a_failed_save_doesnt_lose_an_attack_the_log_shows_late(setup, monkeypatch):  # noqa: F811
+    """Below Dragon League 28 the log only tells whether a rise in trophies was an attack."""
+    bot, api, col = setup
+    api.http = FakeHttp()
+    await read_player(col, api, NOW, ranked_player(100, "Witch League 17"))
+    await read_player(col, api, NOW + 3 * MINUTE, ranked_player(140, "Witch League 17"))
+    api.http.items = [ranked_battle(NOW)]
+    full_disk(bot.db, monkeypatch, 1)
+    for minute in (4, 5):
+        await col._isolated(col._poll_player("#A", NOW + minute * MINUTE), "player", "#A")
+    assert await seen(bot.db) == (NOW + 5 * MINUTE, 1)
+
+
+# ------------------------------------------------------------------ several battles in one read
+
+
+@pytest.mark.parametrize("with_log", [True, False])
+async def test_an_alert_counts_only_the_battles_before_it(setup, monkeypatch, with_log):  # noqa: F811
+    """An attack and a defense in the same minute, or after an hour away: the day in each alert has to
+    fit the total it shows."""
+    bot, api, col = setup
+    if with_log:
+        api.http = FakeHttp()
+        api.http.items = [battle("20261106T110000.000Z", opp="#OLD")]
+    await read_player(col, api, NOW, legend_player(5000))
+    if with_log:
+        api.http.items = [
+            battle("20261107T120045.000Z", attack=False, opp="#D", stars=1, pct=60),
+            battle("20261107T120010.000Z", opp="#E"),
+            battle("20261107T120010.000Z", opp="#F"),
+            *api.http.items,
+        ]
+    after = legend_player(5069 if with_log else 5075)
+    after.attack_wins += 2
+    await read_player(col, api, NOW + MINUTE, after)
+    posted = []
+
+    async def clan_log(bot, clan_tag, log_type, embed, **kwargs):
+        posted.append(embed)
+
+    async def dm(bot, user_id, *, embed, **kwargs):
+        posted.append(embed)
+
+    monkeypatch.setattr(legends_cog, "send_clan_log", clan_log)
+    monkeypatch.setattr(legends_cog, "send_dm", dm)
+    await legends_cog.repo.add_subscription(
+        bot.db, guild_id=1, user_id=10, player_tag="#A", channel_id=0, created_by=10
+    )
+    cog = legends_cog.Legends(NS(db=bot.db))
+    for name, event in bot.events:
+        if name == "clash_legend_battle":
+            await cog.on_clash_legend_battle(event)
+    assert len(posted) == 2 * (3 if with_log else 2)
+    for embed, (_, _, total) in zip(posted, [a for a in alerts(bot) for _ in "ab"], strict=True):
+        net = next(f.value for f in embed.fields if f.name == "Net today")
+        assert f"**{total:,}**" in embed.description and f"+{total - 5000}" in net

@@ -566,8 +566,14 @@ async def first_legend_days(db: Database, legend_day: str, tags: Sequence[str]) 
     return {r["player_tag"] for r in rows}
 
 
-async def day_stats(db: Database, player_tag: str, legend_day: str) -> DayStats:
+async def day_stats(
+    db: Database, player_tag: str, legend_day: str, *, up_to: tuple[datetime, int] | None = None
+) -> DayStats:
+    """The player's battles of a legend day. ``up_to``: only those up to that one (when it was, and its
+    row id), for a post about it: one read of a player can bring several."""
     rows = await day_events(db, legend_day, [player_tag])
+    if up_to is not None:
+        rows = [r for r in rows if (datetime.fromisoformat(r["occurred_at"]), r["id"]) <= up_to]
     stats = aggregate_day(rows).get(player_tag, DayStats(player_tag))
     first = player_tag in await first_legend_days(db, legend_day, [player_tag])
     stats.cap = daily_attack_cap(await player_league(db, player_tag, legend_day), first_day=first)
