@@ -386,7 +386,8 @@ class Info(BaseCog):
             for i, r in enumerate(rows[:DONORS], 1)
         ]
         totals = donation_totals(sum(r["donations"] for r in rows), sum(r["received"] for r in rows))
-        body = f"{totals}\n{rank_table(lines, headers, name_width=name_room(lines, headers))}"
+        room = name_room(lines, headers, gap=1, width=36)  # what a phone 393 points wide shows in a row
+        body = f"{totals}\n{rank_table(lines, headers, name_width=room, gap=1)}"
         if len(rows) > DONORS:
             body += f"\n… and {len(rows) - DONORS} more"
         e = await make_embed(
