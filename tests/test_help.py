@@ -22,6 +22,7 @@ ME = 7
 async def bot():
     """The whole bot, offline."""
     b = ClashHeroBot(Config("-", "-", "-", "-", Path(":memory:"), None, 60, 60, 120, 600, "WARNING"))
+    await b._async_setup_hook()  # its loops then wait for the bot to be ready, which it never is
     await b.db.connect()
     for ext in discover_extensions():
         await b.load_extension(ext)

@@ -558,9 +558,9 @@ class PushForm(discord.ui.Modal):
             self.note.value,
         )
         _keep_draft(interaction.user.id, self.event, text)
-        if self.preview is not None:  # its Edit button keeps this too, should the new preview fail
+        if self.preview is not None:  # opened from that one, which this updates
+            # Its Edit button keeps this too, should the new preview fail.
             self.preview.setup = replace(self.preview.setup, text=text)
-        if interaction.message is not None:  # opened from the preview, which this updates
             await interaction.response.defer()
         else:
             await interaction.response.defer(ephemeral=True, thinking=True)
