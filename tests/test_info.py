@@ -307,8 +307,8 @@ def test_clan_heading_with_badge_and_maintenance():
     assert clan_heading(full, "Aurora", "#2J8", None).author.name == "🛠️ maintenance"  # no room to move
 
 
-def test_membership_line_and_donation_totals(monkeypatch):
-    from clashhero.cogs.info import donation_totals, membership_line
+def test_membership_lines_and_donation_totals(monkeypatch):
+    from clashhero.cogs.info import donation_totals, membership_lines
     from clashhero.utils.fmt import clan_link
 
     row = {
@@ -317,9 +317,12 @@ def test_membership_line_and_donation_totals(monkeypatch):
         "clan_name": "Au_rora",
         "occurred_at": "2026-11-01T00:00:00+00:00",
     }
-    assert membership_line(row) == f"▲ Joined **[Au\\_rora]({clan_link('#C')})** <t:1793491200:f>"
-    left = membership_line({**row, "kind": "leave", "clan_name": None})
-    assert left.startswith(f"▼ Left **[#C]({clan_link('#C')})**")
+    unnamed = {**row, "kind": "leave", "clan_tag": "#D", "clan_name": None}
+    assert membership_lines([row, unnamed, row]) == [
+        f"▲ Joined **[Au\\_rora]({clan_link('#C')})** <t:1793491200:d>",
+        f"▼ Left **[#D]({clan_link('#D')})** <t:1793491200:d>",
+        "▲ Joined **Au\\_rora** <t:1793491200:d>",  # linked above
+    ]
     icons(monkeypatch, "ui_arrow_up_blue", "ui_arrow_down")
     assert donation_totals(12345, 678) == (
         "<:ui_arrow_up_blue:1> **12,345** donated · <:ui_arrow_down:1> **678** received"
@@ -479,6 +482,30 @@ async def test_clan_donations_before_the_first_one_of_a_season(db):
     start = game_season().start
     text = f"No donations recorded since the season started on {start:%b} {start.day}."
     assert sent[0]["embed"].description == text
+
+
+async def test_clan_history_lists_the_newest_and_counts_the_rest(db):
+    from clashhero.utils.fmt import clan_link
+
+    cog = info_cog(db)
+    interaction, sent = command_interaction(db)
+    await cog.clan_history.callback(cog, interaction, "#2PP")
+    assert sent[0]["embed"].description == "No join/leave events recorded for this player."
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2J8', 'Aurora', 'x')")
+    first = datetime(2026, 11, 1, tzinfo=UTC)
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        "VALUES ('#2J8', '#2PP', ?, ?)",
+        [("leave" if i % 2 else "join", (first + timedelta(hours=i)).isoformat()) for i in range(121)],
+    )
+    await cog.clan_history.callback(cog, interaction, "#2PP")
+    lines = sent[1]["embed"].description.splitlines()
+    newest = int(first.timestamp()) + 120 * 3600
+    assert lines[:2] == [
+        f"▲ Joined **[Aurora]({clan_link('#2J8')})** <t:{newest}:d>",
+        f"▼ Left **Aurora** <t:{newest - 3600}:d>",
+    ]
+    assert len(lines) == 21 and lines[-1] == "-# and 101 earlier ones"
 
 
 async def test_donations_footer_names_the_season(db):

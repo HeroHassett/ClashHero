@@ -25,7 +25,7 @@ from clashhero.cogs._info_embeds import (
     ago,
     fit,
     history_blocks,
-    membership_line,
+    membership_lines,
     pack_blocks,
     player_account_id,
     player_page_id,
@@ -65,7 +65,7 @@ from clashhero.utils.resolve import (
 )
 from clashhero.utils.seasons import game_season, previous_game_season, season_label, season_reach
 
-__all__ = ["membership_line"]  # /clan history's line, shared with the player card's Clan History
+__all__ = ["membership_lines"]  # /clan history's list, shared with the player card's Clan History
 
 log = logging.getLogger(__name__)
 
@@ -455,13 +455,13 @@ class Info(BaseCog):
         tag = await resolve_player(interaction, player, user)
         rows = await stats.membership_history(self.db, tag)
         known = await self.db.get_player_row(tag)
-        lines = [membership_line(r) for r in rows] or ["No join/leave events recorded for this player."]
+        lines = membership_lines(rows) or ["No join/leave events recorded for this player."]
         e = await make_embed(
             self.bot,
             interaction.guild_id,
             title=f"{escape_markdown(known['name'])} ({tag})" if known else tag,
             url=player_link(tag),
-            description=fit("\n".join(lines), 4000, "\n"),  # newest first; the oldest are cut
+            description="\n".join(lines),
         )
         e.set_footer(text="Clan history · joins and leaves seen in tracked clans")
         await interaction.response.send_message(embed=e)
