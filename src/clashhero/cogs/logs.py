@@ -133,7 +133,7 @@ def log_list_embeds(
         e.set_author(name=f"{clan.name or tag} ({tag})", url=clan_link(tag), icon_url=clan.badge_url or None)
         logs = by_clan.get(tag, {})
         if not logs:
-            e.description = "No logs set up for this clan yet. Use `/logs clan`."
+            e.description = "No logs set up for this clan yet. Use `/logs panel`."
             embeds.append(e)
             continue
         channels = dict.fromkeys(r["channel_id"] for r in logs.values())
@@ -150,7 +150,7 @@ def log_list_embeds(
     server = {r["log_type"]: r for r in server_rows}
     e = discord.Embed(title="Server logs", color=color)
     if not by_clan and not server:
-        e.description = "No logs configured yet. Use `/logs clan` and `/logs server`."
+        e.description = "No logs configured yet. Use `/logs panel`."
     for kind in [*SERVER_LOG_TYPES, *sorted(k for k in server if k not in SERVER_LOG_TYPES)]:
         r = server.get(kind)
         e.add_field(
@@ -199,6 +199,15 @@ class Logs(BaseCog):
         self.flush_batches.cancel()
 
     # ------------------------------------------------------------------ commands
+
+    @logs.command(name="panel", description="Switch logs on or off from menus (private)")
+    @app_commands.describe(clan="Clan to start with (default: this channel's clan, else all clans)")
+    @app_commands.autocomplete(clan=clan_autocomplete)
+    @manager("bot")
+    async def logs_panel(self, interaction: discord.Interaction, clan: str | None = None) -> None:
+        from clashhero.cogs._log_panel import LogPanel  # which imports this module
+
+        await LogPanel.send(interaction, await resolve_clan(interaction, clan) if clan else None)
 
     @logs.command(name="clan", description="Enable or disable a clan log in a channel")
     @app_commands.describe(

@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, send_embeds
+from clashhero.cogs._log_panel import SetUpLogs
 from clashhero.cogs.logs import embed_pages, log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
 from clashhero.repos import cwl_bases
@@ -60,13 +61,18 @@ def parse_hex_color(raw: str) -> int:
     return int(value, 16)
 
 
-def clan_linked_text(name: str, tag: str, channel_mention: str | None = None) -> str:
-    """Confirmation for /setup clan: what was linked and the next step."""
+def clan_linked_text(
+    name: str, tag: str, channel_mention: str | None = None, *, bot_manager: bool = True
+) -> str:
+    """Confirmation for /setup clan: what was linked and the next step. A clan leader who isn't a
+    ``bot_manager`` can't set logs, so they're told who can."""
     default = f" Default clan for {channel_mention}." if channel_mention else ""
-    return (
-        f"Linked **{escape_markdown(name)}** `{tag}` to this server.{default}\n"
-        "Next: `/logs clan` to pick log channels."
+    then = (
+        "`/logs panel` to pick the logs you want."
+        if bot_manager
+        else "a bot manager can pick its logs with `/logs panel`."
     )
+    return f"Linked **{escape_markdown(name)}** `{tag}` to this server.{default}\nNext: {then}"
 
 
 def _ordered(kinds: set[str], order: dict[str, str]) -> list[str]:
@@ -100,7 +106,7 @@ def setup_list_embeds(
         if clan_logs:
             lines.append(f"📜 **{len(clan_logs)}** logs: " + ", ".join(log_field_name(k) for k in clan_logs))
         else:
-            lines.append("📜 No logs yet: `/logs clan`")
+            lines.append("📜 No logs yet: `/logs panel`")
         clan_live = _ordered({lv["kind"] for lv in live if lv["scope"] == tag}, LIVE_KINDS)
         if clan_live:
             lines.append("📡 Live: " + ", ".join(LIVE_KINDS.get(k, k) for k in clan_live))
@@ -186,9 +192,8 @@ class Setup(BaseCog):
         tag = parse_tag(clan_tag)
         await interaction.response.defer(ephemeral=True)
         clan = await self.coc.get_clan(tag)
-        if not await has_permission(interaction, "bot") and not await is_clan_leader(
-            self.bot, interaction.user.id, clan.tag
-        ):
+        bot_manager = await has_permission(interaction, "bot")
+        if not bot_manager and not await is_clan_leader(self.bot, interaction.user.id, clan.tag):
             raise app_commands.CheckFailure(
                 "You need Manage Server, the Bot Manager role, or a verified Leader/Co-Leader "
                 "account in that clan (`/verify`)."
@@ -197,11 +202,16 @@ class Setup(BaseCog):
         if channel is not None:
             await self.db.set_channel_clan(channel.id, interaction.guild_id, clan.tag)
         await self.collector.refresh_clan_now(clan.tag)
-        embed = ok_embed(clan_linked_text(clan.name, clan.tag, channel.mention if channel else None))
+        mention = channel.mention if channel else None
+        embed = ok_embed(clan_linked_text(clan.name, clan.tag, mention, bot_manager=bot_manager))
         badge = getattr(getattr(clan, "badge", None), "url", None)
         if badge:
             embed.set_thumbnail(url=badge)
-        await interaction.followup.send(embed=embed)
+        if not bot_manager:  # logs are for bot managers: the button would only refuse them
+            await interaction.followup.send(embed=embed)
+            return
+        view = SetUpLogs(clan.tag)
+        await view.remember(interaction, await interaction.followup.send(embed=embed, view=view, wait=True))
 
     @setup_group.command(name="remove-clan", description="Unlink a clan and all its features")
     @app_commands.autocomplete(clan=clan_autocomplete)
