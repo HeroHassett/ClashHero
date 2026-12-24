@@ -97,9 +97,10 @@ category, in the channel's permissions. Run `/debug` in that channel to see what
 
 ## Privacy
 
-`/privacy mydata` shows everything ClashHero stores that's linked to you, and `/privacy delete`
-removes it. Removing the bot from a server deletes that server's data. See the
-[Privacy Policy](docs/privacy-policy.md) and [Terms of Service](docs/terms-of-service.md).
+`/privacy mydata` shows what kind of data is saved with your Discord ID, and `/privacy delete`
+deletes it or takes your ID off it. When ClashHero is removed from a server, everything set up for
+that server is deleted. See the [Privacy Policy](docs/privacy-policy.md) and
+[Terms of Service](docs/terms-of-service.md).
 
 ## Self-hosting
 

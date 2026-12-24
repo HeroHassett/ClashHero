@@ -275,7 +275,9 @@ Command options that take a Town Hall already accept up to Town Hall 20.
 The [Terms of Service](terms-of-service.md) and [Privacy Policy](privacy-policy.md) in this
 folder are for the hosted ClashHero bot. If you open your own copy to other servers, publish your
 own and set `TERMS_URL`, `PRIVACY_URL` and `SUPPORT_URL` so `/about` links to them. Data retention
-windows are set in `src/clashhero/services/privacy.py`; keep your privacy policy in step with them.
+windows are set in `src/clashhero/services/privacy.py`, and the one for ClashHero's daily Legend
+League I ranking in `src/clashhero/repos/ranks.py` (`FULL_RANK_DAYS`). Keep your privacy policy in
+step with them.
 
 ClashHero is unofficial fan content under
 [Supercell's Fan Content Policy](https://supercell.com/en/fan-content-policy/). If you run your
