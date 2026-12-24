@@ -19,6 +19,8 @@ from clashhero.utils.resolve import (
     resolve_clan_for,
     resolve_player,
     tag_or_none,
+    to_link_autocomplete,
+    to_verify_autocomplete,
 )
 
 
@@ -105,11 +107,13 @@ class Response:
 
 
 class Guild:
-    """A server with the given member ids (``get_member`` answers for them only)."""
+    """A server with the given member ids (``get_member`` answers for them only). ``chunked``: the
+    bot has its whole member list."""
 
-    def __init__(self, gid=5, members=()):
+    def __init__(self, gid=5, members=(), chunked=True):
         self.id = gid
         self.members = set(members)
+        self.chunked = chunked
 
     def get_member(self, uid):
         return NS(id=uid) if uid in self.members else None
@@ -524,3 +528,124 @@ async def test_player_autocomplete(db):
     assert [c.value for c in await linked_autocomplete(inter(db, user_id=2), "alt")] == ["#CCL"]
     assert player_choice_label(None, None, "#PPY") == "#PPY"
     assert len(player_choice_label("W" * 200, 18, "#PPY")) == 100
+
+
+# ------------------------------------------------------------------ choosing an account to link
+
+
+async def offered(autocomplete, interaction, typed=""):
+    return [c.value for c in await autocomplete(interaction, typed)]
+
+
+def test_link_create_and_verify_have_suggestions():
+    assert Accounts.link_create._params["player_tag"].autocomplete is to_link_autocomplete
+    assert Accounts.verify._params["player_tag"].autocomplete is to_verify_autocomplete
+
+
+async def test_link_create_offers_members_nobody_has_linked(db):
+    await seed(db)  # Mine and Bob_main are linked
+    names = [c.name for c in await to_link_autocomplete(inter(db), "")]
+    assert names == ["Twin (TH12, #GGR)", "a%b (TH10, #JJ2)", "twin (TH13, #UUV)"]
+
+
+async def test_link_create_suggestions_follow_the_name_or_tag_typed(db):
+    await seed(db)
+    assert await offered(to_link_autocomplete, inter(db), "TWI") == ["#GGR", "#UUV"]
+    assert await offered(to_link_autocomplete, inter(db), " #jj") == ["#JJ2"]
+    assert await offered(to_link_autocomplete, inter(db), "bob") == []
+
+
+async def test_link_create_offers_only_members_of_this_servers_clans(db):
+    await seed(db)
+    await db.add_guild_clan(6, "#2YY")
+    await db.store_player_row("#QLL", {"name": "Dave", "clan_tag": "#2YY"}, "x")
+    assert "#QLL" not in await offered(to_link_autocomplete, inter(db))
+    assert await offered(to_link_autocomplete, inter(db, guild_id=6)) == ["#QLL"]
+
+
+async def test_verify_offers_your_unverified_accounts_first_then_every_member(db):
+    """Also the ones somebody else has linked: /verify is how their owner takes them back."""
+    await seed(db)
+    await db.link_player("#VVY", 1, verified=True)
+    await db.store_player_row("#VVY", {"name": "Proven", "clan_tag": "#CC"}, "x")
+    assert await offered(to_verify_autocomplete, inter(db)) == ["#PPY", "#QQY", "#GGR", "#JJ2", "#UUV"]
+
+
+async def test_in_a_direct_message_only_verify_has_accounts_to_offer(db):
+    await seed(db)
+    assert await offered(to_link_autocomplete, inter(db, guild_id=None)) == []
+    assert await offered(to_verify_autocomplete, inter(db, guild_id=None)) == ["#PPY"]
+
+
+async def test_suggestions_stop_at_the_25_discord_shows(db):
+    await seed(db)
+    for i in range(60):
+        tag = f"#{'PYLQGRJCUV'[i % 10]}{'PYLQGR'[i // 10]}2Q"
+        await db.store_player_row(tag, {"name": f"Player {i}", "clan_tag": "#CC"}, "x")
+    for autocomplete in (to_link_autocomplete, to_verify_autocomplete):
+        assert len(await autocomplete(inter(db), "")) == 25
+
+
+async def test_link_create_takes_a_members_name(db):
+    await seed(db)
+    cog, interaction, _ = make(db, 7, {"#JJ2": api_player("#JJ2", "a%b")}, guild=Guild(members=[7]))
+    await cog.link_create.callback(cog, interaction, "A%B")
+    assert (await db.get_link("#JJ2"))["discord_user_id"] == 7
+
+
+async def test_verify_takes_a_members_name(db):
+    await seed(db)
+    cog, interaction, _ = make(db, 7, {"#QQY": api_player("#QQY", "Bob_main")}, guild=Guild(members=[7]))
+    await cog.verify.callback(cog, interaction, "bob_main", "token")
+    assert (await db.get_link("#QQY"))["discord_user_id"] == 7
+
+
+async def test_link_default_takes_an_accounts_name(db):
+    await seed(db)
+    cog, interaction, _ = make(db, 2)
+    await cog.link_default.callback(cog, interaction, "bob alt")
+    assert await defaults(db, 2) == ["#CCL"]
+
+
+async def test_link_delete_takes_an_accounts_name(db):
+    await seed(db)
+    cog, interaction, _ = make(db, 2)
+    await cog.link_delete.callback(cog, interaction, "bob alt")
+    assert await db.get_linked_tags(2) == ["#QQY"]
+
+
+@pytest.mark.parametrize("typed", ["<@2>", " "])
+@pytest.mark.parametrize("command", ["link_create", "link_default", "link_delete", "verify"])
+async def test_a_mention_never_picks_the_account_whose_link_changes(db, command, typed):
+    """In other commands a mention, or nothing at all, stands for somebody's default account."""
+    await seed(db)
+    cog, interaction, _ = make(db, 2, {"#QQY": api_player("#QQY", "Bob_main")}, guild=Guild(members=[2]))
+    before = [tuple(r) for r in await db.fetchall("SELECT * FROM player_links")]
+    token = ["token"] if command == "verify" else []
+    with pytest.raises(ResolveError, match=f"`{typed}`"):
+        await getattr(cog, command).callback(cog, interaction, typed, *token)
+    assert [tuple(r) for r in await db.fetchall("SELECT * FROM player_links")] == before
+
+
+async def test_link_delete_offers_managers_no_accounts_of_people_who_left(db, monkeypatch):
+    """They can't be unlinked from this server."""
+    as_links_manager(monkeypatch)
+    await seed(db)
+    await db.link_player("#GGR", 99)
+    cog, interaction, _ = make(db, 1, guild=Guild(members=[1, 2]))
+    assert await offered(cog._delete_autocomplete, interaction) == ["#PPY", "#QQY"]
+    interaction.guild.chunked = False  # part of the member list is missing: 99 may be there
+    assert await offered(cog._delete_autocomplete, interaction) == ["#PPY", "#QQY", "#GGR"]
+
+
+async def test_people_who_left_dont_crowd_out_the_others(db, monkeypatch):
+    as_links_manager(monkeypatch)
+    await db.add_guild_clan(5, "#CC")
+    for i in range(60):
+        tag = f"#{'PYLQGRJCUV'[i % 10]}{'PYLQGR'[i // 10]}2Q"
+        await db.store_player_row(tag, {"name": f"Player {i}", "clan_tag": "#CC"}, "x")
+        await db.link_player(tag, 99)
+    await db.store_player_row("#JJ2", {"name": "Zoe", "clan_tag": "#CC"}, "x")
+    await db.link_player("#JJ2", 2)
+    cog, interaction, _ = make(db, 1, guild=Guild(members=[1, 2]))
+    assert await offered(cog._delete_autocomplete, interaction) == ["#JJ2"]
