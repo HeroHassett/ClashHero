@@ -419,6 +419,32 @@ async def stored_cwl_rounds(db: Database, clan_tag: str, season: str) -> list[di
     return out
 
 
+CWL_ROUNDS = 7  # each of a group's eight clans meets the others once
+CWL_ROUND_EVERY = timedelta(hours=25)  # a day and some minutes, more after the game's maintenance
+
+
+def cwl_is_over(rounds: Sequence[Mapping[str, Any]], now: datetime) -> bool:
+    """Whether a CWL must be over by now, going by the newest of the clan's stored ``rounds`` of it."""
+    newest = max(rounds, key=lambda r: r["cwl_round"] or 0, default=None)
+    if newest is None or not newest["end_time"]:
+        return False
+    left = CWL_ROUNDS - (newest["cwl_round"] or 0)
+    return datetime.fromisoformat(newest["end_time"]) + left * CWL_ROUND_EVERY <= now
+
+
+def recorded_rounds(
+    rounds: Iterable[Mapping[str, Any]], *, over: bool, total: int = CWL_ROUNDS
+) -> tuple[list[int], list[int]]:
+    """(stored, missing): the numbers of a CWL's rounds that have reached their battle day, going by the
+    clan's stored rows of it: up to the newest one, or all ``total`` once the CWL is ``over``. The
+    missing ones were fought before the clan was added, or while the bot was away."""
+    stored = {r["cwl_round"] for r in rounds if r["cwl_round"] and r["state"] != "preparation"}
+    fought = max(stored, default=0)
+    if stored and over:
+        fought = max(fought, total)
+    return sorted(stored), [n for n in range(1, fought + 1) if n not in stored]
+
+
 async def record_season_league(db: Database, clan_tag: str, season: str, league: str) -> None:
     """Remember the league a clan plays a CWL season ("YYYY-MM") in; the first one recorded wins."""
     await db.execute(

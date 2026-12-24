@@ -31,6 +31,7 @@ from clashhero.cogs._log_embeds import (
     war_stars,
 )
 from clashhero.repos.war import (
+    CWL_ROUNDS,
     AttackSummary,
     CWLMemberStats,
     DefenseSummary,
@@ -38,6 +39,7 @@ from clashhero.repos.war import (
     Standing,
     attacks_per,
     end_unseen,
+    recorded_rounds,
     remaining_attacks,
     th_spread,
     war_ranks,
@@ -1264,6 +1266,23 @@ def cwl_season_label(season: str | None) -> str:
         return season or MISSING
 
 
+def recorded_rounds_text(rounds: Sequence[Mapping[str, Any]], *, over: bool, total: int = CWL_ROUNDS) -> str:
+    """``Rounds 4–7 of 7 recorded`` when some of a CWL's rounds aren't stored
+    (:func:`~clashhero.repos.war.recorded_rounds`), else nothing."""
+    stored, missing = recorded_rounds(rounds, over=over, total=total)
+    if not missing:
+        return ""
+    runs: list[list[int]] = []
+    for n in stored:
+        if runs and n == runs[-1][-1] + 1:
+            runs[-1].append(n)
+        else:
+            runs.append([n])
+    *first, last = [f"{r[0]}–{r[-1]}" if len(r) > 1 else str(r[0]) for r in runs]
+    which = f"{', '.join(first)} and {last}" if first else last
+    return f"Round{'s' if len(stored) > 1 else ''} {which} of {len(stored) + len(missing)} recorded"
+
+
 def cwl_member_table(
     rows: Sequence[CWLMemberStats], *, missed: bool = False, limit: int = DESCRIPTION_LIMIT - 200
 ) -> str:
@@ -1327,9 +1346,13 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
     best first. ``stars``: stars, then destruction (``rows``' own order). ``triples``: triples,
     then triples per attack. ``destruction``: average per attack. ``defense``: fewest stars
     against per defense (every attack on a member counts, so a base hit for 2 and then 3 stars
-    has 5 against). ``attacks``: attacks used and missed, with ``note`` (who's still to attack
-    this round) under its summary. Members without an attack (or, on defense, never attacked)
-    go last."""
+    has 5 against). ``attacks``: attacks used and missed. Members without an attack (or, on defense,
+    never attacked) go last. ``note`` (rounds the totals leave out, who's still to attack) goes under
+    the summary."""
+
+    def page(summary: str, table: str) -> str:
+        return "\n".join(x for x in (summary, note, table) if x)
+
     if stat == "triples":
         ranked = sorted(
             rows,
@@ -1342,7 +1365,7 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
             _hits,
         )
         table = rank_table(data, ["#", "3★", "RATE", "HIT", "TH", "NAME"])
-        return f"{cwl_stars_summary(rows)}\n{table}", SEP.join(
+        return page(cwl_stars_summary(rows), table), SEP.join(
             ("3★ = triples", "RATE = triples per attack", HIT_KEY)
         )
     if stat == "destruction":
@@ -1361,7 +1384,7 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
             f"· **{total / attacks:.1f}%** on average" if attacks else "",
         )
         table = rank_table(data, ["#", "AVG", "DEST", "HIT", "TH", "NAME"])
-        return f"{summary}\n{table}", SEP.join(("AVG = average destruction per attack", HIT_KEY))
+        return page(summary, table), SEP.join(("AVG = average destruction per attack", HIT_KEY))
     if stat == "defense":
         ranked = sorted(
             rows, key=lambda m: (not m.defenses, m.stars_allowed / max(m.defenses, 1), -m.defenses)
@@ -1382,14 +1405,15 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
             f"· **{allowed / defenses:.2f}** per defense" if defenses else "",
         )
         table = rank_table(data, ["#", "DEF", "★", "AVG", "TH", "NAME"])
-        return f"{summary}\n{table}", SEP.join(
+        return page(summary, table), SEP.join(
             ("DEF = times attacked", "★ = stars those attacks scored", "AVG = stars per defense")
         )
     if stat == "attacks":
-        summary = "\n".join(x for x in (cwl_attacks_summary(rows), note) if x)
-        table = cwl_member_table(rows, missed=True, limit=DESCRIPTION_LIMIT - len(summary) - 10)
-        return f"{summary}\n{table}", SEP.join((HIT_KEY, "MISS = rounds without an attack"))
-    return f"{cwl_stars_summary(rows)}\n{cwl_member_table(rows)}", HIT_KEY
+        summary = cwl_attacks_summary(rows)
+        limit = DESCRIPTION_LIMIT - len(summary) - len(note) - 10
+        table = cwl_member_table(rows, missed=True, limit=limit)
+        return page(summary, table), SEP.join((HIT_KEY, "MISS = rounds without an attack"))
+    return page(cwl_stars_summary(rows), cwl_member_table(rows)), HIT_KEY
 
 
 def cwl_round_results(rounds: Sequence[Sequence[Mapping[str, Any]]], clan_tag: str) -> list[str]:
@@ -1687,10 +1711,10 @@ def cwl_round_line(r: Mapping[str, Any], dest_width: int | None = None) -> str:
     return f"{rnd} not attacked yet"
 
 
-def cwl_season_block(rows: Sequence[Mapping[str, Any]], *, with_name: bool = False) -> str:
+def cwl_season_block(rows: Sequence[Mapping[str, Any]], *, with_name: bool = False, note: str = "") -> str:
     """One account's CWL season from its ``player_cwl_history`` rows (any order): the season (and
     the account), the clan with the account's Town Hall and usual map position, a line per round,
-    then the attack and defense totals."""
+    then the attack and defense totals and the ``note``."""
     rows = sorted(rows, key=lambda r: r.get("cwl_round") or 0)
     latest = rows[-1]
     # Most common map position; on a tie, the latest round's (Counter keeps first-seen order).
@@ -1725,25 +1749,34 @@ def cwl_season_block(rows: Sequence[Mapping[str, Any]], *, with_name: bool = Fal
             f"{ICONS['defense']} {bold_count(defenses, 'defense')}"
             f" · {star_icon()} {bold_count(given, 'star')} allowed"
         )
+    if note:
+        lines.append(note)
     return "\n".join(lines)
 
 
-def cwl_history_blocks(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+def cwl_history_blocks(
+    rows: Sequence[Mapping[str, Any]], notes: Mapping[tuple[str, str], str] | None = None
+) -> list[str]:
     """A block per CWL season and account, newest season first. With several accounts, each
-    header names the account."""
+    header names the account. ``notes``: (season, clan tag) -> a line under that season's blocks."""
     groups: dict[tuple, list[Mapping[str, Any]]] = {}
     for r in rows:
         key = (r.get("cwl_season") or "", r.get("player_tag"), r.get("clan_tag"))
         groups.setdefault(key, []).append(r)
     with_name = len({r.get("player_tag") for r in rows}) > 1
     keys = sorted(groups, key=lambda k: k[0], reverse=True)  # stable: keeps the rows' order
-    return [cwl_season_block(groups[k], with_name=with_name) for k in keys]
+    notes = notes or {}
+    return [cwl_season_block(groups[k], with_name=with_name, note=notes.get((k[0], k[2]), "")) for k in keys]
 
 
-def fill_cwl_history(e: discord.Embed, rows: Sequence[Mapping[str, Any]]) -> discord.Embed:
-    """Add the season blocks to ``e`` as fields, as many as fit in one message, with a footer
-    saying how many were left off."""
-    blocks = cwl_history_blocks(rows)
+def fill_cwl_history(
+    e: discord.Embed,
+    rows: Sequence[Mapping[str, Any]],
+    notes: Mapping[tuple[str, str], str] | None = None,
+) -> discord.Embed:
+    """Add the season blocks (:func:`cwl_history_blocks`) to ``e`` as fields, as many as fit in one
+    message, with a footer saying how many were left off."""
+    blocks = cwl_history_blocks(rows, notes)
     if not blocks:
         e.description = "No CWL wars recorded for these accounts."
         return e

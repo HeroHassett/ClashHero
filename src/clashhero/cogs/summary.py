@@ -29,6 +29,7 @@ from clashhero.cogs._war_embeds import (
     no_results_text,
     nobody_missed_text,
     rank_table,
+    recorded_rounds_text,
     wars_left_out_line,
 )
 from clashhero.cogs._war_views import answer_click
@@ -145,7 +146,7 @@ def cwl_status_text(
     """(in CWL this season, or None when it can't be told; what it's doing) for /summary
     cwl-status. ``group``: the clan's league group, None when it has none, "private" or "error"
     when it couldn't be read. ``rounds``: its stored rounds this season (the round on battle day,
-    its end and the results so far)."""
+    its end, the results so far, and which rounds those are when some aren't stored)."""
     if group == "private":
         return None, "War log private"
     if isinstance(group, str):
@@ -178,7 +179,9 @@ def cwl_status_text(
         parts = ["Round 1 in preparation"]
     else:  # no stored round on battle day (the bot hasn't caught up): how far the group is
         parts = [f"{announced} of {total} rounds announced"]
-    return True, SEP.join([*parts, *([record] if record else [])])
+    over = state == "ended" and battle is None  # the game may not give the group while a round is on
+    recorded = recorded_rounds_text(rounds, over=over, total=total).lower()
+    return True, SEP.join(x for x in (*parts, record, recorded) if x)
 
 
 def _over(end: str | None, now: datetime) -> bool:

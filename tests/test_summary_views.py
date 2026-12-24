@@ -160,7 +160,7 @@ async def test_cwl_status_each_clan_has_its_own_seasons_record(db, monkeypatch):
     old, new = group("ended", 7), group("preparation", 1)
     old.season, new.season = "2026-12", "2027-01"
     assert (await cwl_status(db, old, new))[1:] == [
-        "✅ **Pine** · Season over · 1 won",
+        "✅ **Pine** · Season over · 1 won · round 1 of 7 recorded",
         "✅ **Quartz** · Round 1 in preparation",
     ]
 
@@ -399,6 +399,38 @@ def test_stale_or_missing_stored_rounds():
     status says how far the group is, not which round is on."""
     stale = [rnd(1), rnd(2, "inWar", None, end="2026-12-01T08:00:00+00:00")]
     assert S.cwl_status_text(group("inWar", 3), stale)[1] == "3 of 7 rounds announced · 1 won"
+
+
+def test_cwl_status_names_the_recorded_rounds():
+    """The rounds won and lost are those the bot has."""
+    late = [rnd(4), rnd(5, result="lose"), rnd(6), rnd(7)]
+    assert S.cwl_status_text(group("ended", 7), late) == (
+        True,
+        "Season over · 3 won, 1 lost · rounds 4–7 of 7 recorded",
+    )
+    battle = [rnd(1), rnd(2), rnd(4, "inWar", None)]
+    text = S.cwl_status_text(group(), battle)[1]
+    assert text.endswith(" · round 5 in prep · 2 won · rounds 1–2 and 4 of 4 recorded")
+
+
+async def test_cwl_status_counts_each_clans_own_season(db):
+    """At the start of a month some clans have signed up, and the game still gives the others' last CWL."""
+    old = group("ended", 7)
+    old.season = "2026-01"
+    for tag in ("#2PP", "#2QQ"):
+        await db.add_guild_clan(1, tag)
+        for season, rounds in (("2026-01", range(1, 8)), (SEASON, range(1, 3))):
+            for n in rounds:
+                await db.execute(
+                    "INSERT INTO wars (clan_tag, war_type, cwl_season, cwl_round, state, result, "
+                    "preparation_start, end_time) VALUES (?, 'cwl', ?, ?, 'warEnded', 'win', ?, ?)",
+                    (tag, season, n, f"{season}-0{n}", f"{season}-0{n + 2}T08:00:00+00:00"),
+                )
+    cog = await summary_cog(db, {"#2PP": group("inWar", 3), "#2QQ": old})
+    interaction, _, _ = guild_interaction(db, cog)
+    e, _ = await cog.render_page(interaction, "cwl-status", None, None)
+    assert "3 of 7 rounds announced · 2 won\n" in e.description
+    assert "Not spun yet · last season over" in e.description
 
 
 def test_a_refresh_id_must_match_its_template():

@@ -1,6 +1,7 @@
-"""CWL rounds the collector stores besides the war that's on: round 1 on its preparation day. The
-collector runs coc.py's own war logic against the fake Clash API, and the real Logs cog decides what
-gets posted."""
+"""CWL rounds the collector stores besides the war that's on: round 1 on its preparation day, and
+rounds fought without the bot (before the clan was added, or while the bot was away). The collector
+runs coc.py's own war logic against the fake Clash API, and the real Logs cog decides what gets
+posted."""
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -218,3 +219,170 @@ async def test_the_live_messages_are_redrawn_on_round_ones_preparation_day(world
         if name == "clash_war_update":
             await live.on_clash_war_update(event)
     assert drawn == [("war_embed", "CWL round 1 vs Clan O1"), ("cwl_embed", "CWL round 1 vs Clan O1")]
+
+
+# ------------------------------------------------------------------ rounds fought without the bot
+
+
+def in_round(n: int, hours: float = 6) -> datetime:
+    """That long into round ``n``'s battle day."""
+    return PREP + (n - 1) * ROUND + timedelta(days=1, hours=hours)
+
+
+AFTER = in_round(7, 24 + 48)  # two days after the CWL
+
+
+async def add_clan(world, at: datetime) -> None:
+    """The clan was added then, not in December."""
+    await world.db.execute("UPDATE guild_clans SET added_at = ?", (f"{at:%Y-%m-%d %H:%M:%S}",))
+
+
+async def season_numbers(world) -> dict[str, tuple]:
+    """Each player's January, as /cwl stars and /cwl attacks count it: rounds, attacks, stars, missed."""
+    rows = await war_repo.cwl_member_stats(world.db, CLAN, "2027-01")
+    return {m.name: (m.rounds, m.attacks, m.stars, m.missed) for m in rows}
+
+
+async def test_a_clan_added_in_round_four_gets_the_rounds_before(world):
+    for r, war in enumerate(world.api.rounds, 1):  # the group's other wars come first in the list
+        other = War(war.prep, "#P2", war_tag=f"#V{r}")
+        other.clan = "#P1"
+        world.api.others.append(other)
+    await add_clan(world, in_round(4, 5))
+    await world.cycle(in_round(4))
+    assert await stored_rounds(world.db) == [
+        ("#W1", 1, "warEnded"),
+        ("#W2", 2, "warEnded"),
+        ("#W3", 3, "warEnded"),
+        ("#W4", 4, "inWar"),
+    ]
+    assert await season_numbers(world) == {"Bob": (4, 4, 12, 0), "Ann": (4, 4, 8, 0), "Cid": (4, 0, 0, 3)}
+    records = await push_events.cwl_records(world.db, ["#A1", "#A3"], ["2027-01"])
+    assert {t: (r.rounds, r.missed, r.unsure) for t, r in records.items()} == {
+        "#A1": (3, 0, 0),
+        "#A3": (3, 3, 0),
+    }
+    # Round 5's preparation is on. The old rounds are no news.
+    assert [(log_type, e.title) for log_type, e in world.posts] == [("war_state", "CWL round 5 vs Clan O5")]
+    told = {e.war["war_tag"] for name, e in world.bot.events if name != "clash_cwl_round_prepared"}
+    assert told == {"#W4"}
+
+
+async def test_a_battle_day_the_bot_was_away_for_is_read_afterwards(world):
+    for r in (1, 2, 3):
+        await world.cycle(in_round(r, 1.5))
+    world.posts.clear()
+    await world.cycle(in_round(5, 1.5))
+    assert [r[1:] for r in await stored_rounds(world.db)] == [
+        *((n, "warEnded") for n in (1, 2, 3, 4)),
+        (5, "inWar"),
+    ]
+    assert "Round 4" not in str([e.to_dict() for _, e in world.posts])
+
+
+async def test_the_last_round_is_read_while_the_next_regular_war_is_on(world):
+    """The bot was away from round 7's preparation until the clan was in a regular war again: nothing
+    but its league group shows that round."""
+    for r in range(1, 7):
+        await world.cycle(in_round(r))
+    world.posts.clear()
+    world.api.war = War(AFTER - 2 * HOUR, "#R")
+    await world.cycle(AFTER)
+    assert ("#W7", 7, "warEnded") in await stored_rounds(world.db)
+    assert (await season_numbers(world))["Bob"] == (7, 7, 21, 0)
+    assert "Round 7" not in str([e.to_dict() for _, e in world.posts])
+
+
+@pytest.mark.parametrize("answer", ["failing", "maintenance"])
+@pytest.mark.parametrize("call", ["leaguegroup", "#W2"])
+async def test_an_old_round_the_api_couldnt_give_is_asked_for_again(world, answer, call):
+    await add_clan(world, in_round(4))
+    await world.cycle(in_round(4))
+    await world.db.execute("DELETE FROM wars WHERE cwl_round < 4")
+    world.col = Collector(world.bot)
+    world.api.war = War(AFTER - 2 * HOUR, "#R")
+    setattr(world.api, answer, {call})
+    await world.cycle(AFTER)
+    assert "#W2" not in [r[0] for r in await stored_rounds(world.db)]
+    setattr(world.api, answer, set())
+    await world.cycle(AFTER + HOUR)
+    assert [r[1] for r in await stored_rounds(world.db) if r[1]] == [1, 2, 3, 4, 5, 6, 7]
+
+
+async def test_a_round_the_game_no_longer_serves_is_asked_for_once_a_run(world):
+    await add_clan(world, in_round(4, 5))
+    world.api.gone = {"#W1"}
+    for minutes in (0, 2, 4):
+        await world.cycle(in_round(4) + timedelta(minutes=minutes))
+    assert [r[1] for r in await stored_rounds(world.db)] == [2, 3, 4]
+    assert world.api.calls["#W1"] == 1 and world.api.calls["#W2"] == 1
+    world.col = Collector(world.bot)  # a new run
+    for hours in (7, 8):
+        await world.cycle(in_round(4, hours))
+    assert world.api.calls["#W1"] == 2 and world.api.calls["#W2"] == 1
+
+
+async def test_a_round_the_api_still_shows_as_on_waits_until_it_shows_its_end(world):
+    await add_clan(world, in_round(4, 0))
+    world.api.as_of["#W3"] = in_round(3, 23)  # the API's copy is an hour old
+    await world.cycle(in_round(4, 0.2))
+    assert ("#W3", 3, "inWar") not in await stored_rounds(world.db)
+    world.api.as_of.clear()
+    await world.cycle(in_round(4, 0.3))
+    assert [r[1:] for r in await stored_rounds(world.db)][2] == (3, "warEnded")
+
+
+async def test_a_clan_added_after_its_cwl_only_has_the_last_round(world):
+    """That one the API still gives as the clan's current war."""
+    await add_clan(world, AFTER)
+    for minutes in (1, 3):
+        await world.cycle(AFTER + timedelta(minutes=minutes))
+    assert await stored_rounds(world.db) == [("#W7", 7, "warEnded")]
+    assert world.api.calls["#W1"] == 0
+
+
+async def store_all_but_round_one(world, month: int) -> None:
+    """The clan's CWL of that month of 2026, over by the 14th."""
+    for n in range(2, 8):
+        prep = datetime(2026, month, 3 + n, 9, tzinfo=UTC)
+        await world.db.execute(
+            "INSERT INTO wars (clan_tag, preparation_start, end_time, war_type, war_tag, cwl_season, "
+            "cwl_round, state, result) VALUES (?, ?, ?, 'cwl', ?, ?, ?, 'warEnded', 'win')",
+            (CLAN, prep.isoformat(), (prep + 2 * ROUND).isoformat(), f"#D{n}", f"2026-{month}", n),
+        )
+
+
+async def test_the_next_cwls_group_isnt_asked_for_an_old_round_again_and_again(world):
+    """December's round 1 is missing, and the clan has signed up for January's CWL."""
+    await store_all_but_round_one(world, 12)
+    await world.cycle(PREP + HOUR)
+    world.api.calls.clear()
+    await world.cycle(PREP + 2 * HOUR)
+    assert world.api.calls["#W1"] == 1  # January's round 1, read for its lineup
+    assert world.api.calls["leaguegroup"] == 2  # the war poll's and the preparation's
+
+
+@pytest.mark.parametrize(("month", "group_calls"), [(11, 2), (12, 3)])
+async def test_only_a_recent_cwls_rounds_are_asked_for(world, month, group_calls):
+    """The clan sits January's CWL out. The war poll and the preparation ask for its group anyway."""
+    await add_clan(world, datetime(2026, 10, 1, tzinfo=UTC))
+    await store_all_but_round_one(world, month)
+    world.api.rounds = []
+    await world.cycle(PREP + HOUR)
+    assert world.api.calls["leaguegroup"] == group_calls
+
+
+async def test_an_old_round_that_cant_be_stored_stops_nothing(world, monkeypatch, caplog):
+    await add_clan(world, in_round(4, 5))
+    real = world.col._store_war
+
+    async def broken(clan_tag, war, now, group=None, *, quiet=False):
+        if war.war_tag == "#W1":
+            raise ValueError("odd data after a game update")
+        return await real(clan_tag, war, now, group, quiet=quiet)
+
+    monkeypatch.setattr(world.col, "_store_war", broken)
+    for hours in (6, 7, 8):
+        await world.cycle(in_round(4, hours))
+    assert [r[1] for r in await stored_rounds(world.db)] == [2, 3, 4]
+    assert world.api.calls["#W1"] == 1 and "odd data after a game update" in caplog.text

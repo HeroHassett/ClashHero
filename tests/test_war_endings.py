@@ -144,6 +144,7 @@ class FakeAPI:
         self.log_limits: list[int | None] = []
         self.as_of: dict[str, datetime] = {}  # war tag -> a lagging API shows the war as at this time
         self.replaced: dict[str, War] = {}  # war tag -> another war served under it
+        self.gone: set[str] = set()  # war tags it no longer serves
 
     def _call(self, name: str) -> None:
         self.calls[name] += 1
@@ -196,7 +197,7 @@ class FakeAPI:
         self._call(war_tag)
         wars = [*self.rounds, *self.others]
         war = self.replaced.get(war_tag) or next((w for w in wars if w.war_tag == war_tag), None)
-        if war is None:
+        if war is None or war_tag in self.gone:
             raise coc.NotFound(404, {"reason": "notFound"})
         return war.json(self.as_of.get(war_tag, self.now))
 

@@ -34,7 +34,18 @@ from discord.ext import tasks
 
 from clashhero import events as ev
 from clashhero.repos import cwl_bases, cwl_stars, ranks
-from clashhero.repos.war import record_season_league, score_after, season_league, war_ranks, war_result
+from clashhero.repos.push_events import history_start
+from clashhero.repos.war import (
+    cwl_is_over,
+    cwl_seasons,
+    record_season_league,
+    recorded_rounds,
+    score_after,
+    season_league,
+    stored_cwl_rounds,
+    war_ranks,
+    war_result,
+)
 from clashhero.services.battlelog import (
     BATTLE_LAG,
     PENDING_TIMEOUT,
@@ -313,6 +324,8 @@ class Collector:
         self._cwl_rounds_checked: dict[str, tuple[str, int, bool]] = {}
         self._first_rounds: dict[str, str] = {}  # clan -> the war tag of its round 1 in preparation
         self._reread_rounds: set[int] = set()  # rounds closed blind, read again by war tag this run
+        # (clan, season, round) fought without the bot and asked for this run
+        self._missing_rounds_read: set[tuple[str, str, int]] = set()
         self._battle_cursors: dict[str, Cursor] = {}
         self._battlelog_fetched: dict[str, datetime] = {}
         # Below Dragon League 28: trophy rises that an attack may still explain, as (the player's last read
@@ -1584,6 +1597,11 @@ class Collector:
         await self._reread_rounds_closed_blind(now)
         await run_workers(
             tags,
+            lambda t: self._isolated(self._read_missing_rounds(t, now), "CWL rounds", t),
+            workers=self._workers,
+        )
+        await run_workers(
+            tags,
             lambda t: self._isolated(self._poll_cwl_preparation(t), "cwl preparation", t),
             workers=self._workers,
         )
@@ -1650,6 +1668,55 @@ class Collector:
             return False
         await self._store_war(row["clan_tag"], war, now, quiet=quiet)
         return True
+
+    async def _read_missing_rounds(self, clan_tag: str, now: datetime) -> None:
+        """Store the rounds of the clan's latest CWL that were fought without the bot: before the clan
+        was added, or while the bot was away. Each is asked for once a run while it's recent enough to
+        be read again (``REREAD_WITHIN``); an API error leaves the rest for the next cycle. A clan
+        added once its CWL was over keeps the one round the API still gives as its current war."""
+        season = next(iter(await cwl_seasons(self.db, [clan_tag])), None)
+        stored = await stored_cwl_rounds(self.db, clan_tag, season) if season else []
+        _, missing = recorded_rounds(stored, over=cwl_is_over(stored, now))
+        asked = self._missing_rounds_read
+        todo = [n for n in missing if (clan_tag, season, n) not in asked]
+        added = await history_start(self.db, clan_tag) if todo else None
+        if added is None or (stored[-1]["end_time"] or "") < _iso(max(added, now - REREAD_WITHIN)):
+            return
+        errors = self.api_errors
+        group = await self._cwl_group(clan_tag)
+        if self.api_errors != errors or self.in_maintenance:
+            return
+        rounds = list(getattr(group, "rounds", None) or [])
+        if not {r["war_tag"] for r in stored} & {tag for tags in rounds for tag in tags}:
+            rounds = []  # another CWL's group: the clan has signed up again
+        for n in todo:
+            asked.add((clan_tag, season, n))  # also one that can't be stored (odd data after an update)
+            tags = rounds[n - 1] if n <= len(rounds) else []
+            read = await self._read_fought_round(clan_tag, tags, group, now)
+            if read is None:
+                asked.discard((clan_tag, season, n))
+                return
+            if read:
+                log.info("Stored round %d of %s's %s CWL, fought without the bot", n, clan_tag, season)
+
+    async def _read_fought_round(
+        self, clan_tag: str, war_tags: Sequence[str], group: Any, now: datetime
+    ) -> bool | None:
+        """Find the clan's war among a CWL round's and store it, quietly: an old round is no news. True
+        when stored; False when the game doesn't serve it; None to try again later (an API error,
+        maintenance, or a copy of the war from before its end)."""
+        errors = self.api_errors
+        for tag in war_tags:
+            war = await self._guarded(self.coc.get_league_war(tag))
+            if self.api_errors != errors or self.in_maintenance:
+                return None
+            if war is None or clan_tag not in (war.clan.tag, war.opponent.tag):
+                continue
+            if str(getattr(war.state, "value", war.state)) != "warEnded":
+                return None
+            await self._store_war(clan_tag, war, now, group, quiet=True)
+            return True
+        return False
 
     async def _poll_war(self, clan_tag: str, now: datetime) -> None:
         errors = self.api_errors

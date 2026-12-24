@@ -139,11 +139,12 @@ def at(monkeypatch, *when):
 
 
 async def add_round(db, season, state, round_no=1):
-    """A stored CWL round of clan A with Pat in the lineup."""
+    """A stored CWL round of clan A with Pat in the lineup. Round 1's preparation starts on the 1st."""
     war_id = await db.execute(
         "INSERT INTO wars (clan_tag, opponent_tag, opponent_name, war_type, cwl_season, cwl_round, state, "
-        "team_size, attacks_per_member, preparation_start) VALUES (?, ?, 'Opp', 'cwl', ?, ?, ?, 1, 1, ?)",
-        (A, B, season, round_no, state, f"{season}-0{round_no}T00:00:00+00:00"),
+        "team_size, attacks_per_member, preparation_start, end_time) "
+        "VALUES (?, ?, 'Opp', 'cwl', ?, ?, ?, 1, 1, ?, ?)",
+        (A, B, season, round_no, state, *(f"{season}-0{round_no + d}T00:00:00+00:00" for d in (0, 2))),
     )
     await db.execute(
         "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
@@ -229,6 +230,80 @@ async def test_missed_this_season_opens_the_last_cwl_with_battles(db, monkeypatc
     await V.SeasonMissedButton(A, cwl=True).callback(interaction)
     assert sent[0]["embed"].title == "CWL attacks · November 2026"
     assert "▼ **1** missed" in sent[0]["embed"].description
+
+
+# ------------------------------------------------------------------ rounds fought without the bot
+
+
+@pytest.mark.parametrize(
+    ("stored", "line"),
+    [
+        ((4, 5, 6, 7), "Rounds 4–7 of 7 recorded"),  # the clan was added in round 4
+        ((1, 2, 3, 5, 6, 7), "Rounds 1–3 and 5–7 of 7 recorded"),  # the bot was away for a battle day
+        ((1, 3, 5, 6), "Rounds 1, 3 and 5–6 of 7 recorded"),
+        ((7,), "Round 7 of 7 recorded"),
+        ((1, 2, 3, 4, 5, 6, 7), None),
+    ],
+)
+@pytest.mark.parametrize("stat", ["stars", "triples", "destruction", "defense", "attacks"])
+async def test_season_pages_name_the_recorded_rounds(db, monkeypatch, stat, stored, line):
+    await db.add_guild_clan(1, A)
+    at(monkeypatch, 2026, 12, 20)
+    for n in stored:
+        await add_round(db, "2026-12", "warEnded", n)
+    e, _ = await CWL(fake_interaction(db).client).render_season_page(1, A, stat, None)
+    before_table = e.description.split("\n```")[0].split("\n")
+    assert before_table[1:] == ([f"⚠️ {line}"] if line else [])  # under the totals it belongs to
+
+
+async def test_the_rounds_still_to_come_arent_missing(db, monkeypatch):
+    await db.add_guild_clan(1, A)
+    cog = CWL(fake_interaction(db).client)
+    at(monkeypatch, 2026, 12, 4, 9)  # round 3's battle day
+    for n, state in ((2, "warEnded"), (3, "inWar")):
+        await add_round(db, "2026-12", state, n)
+    e, _ = await cog.render_season_page(1, A, "stars", None)
+    assert "⚠️ Rounds 2–3 of 3 recorded" in e.description
+    await add_round(db, "2026-12", "warEnded", 1)
+    e, _ = await cog.render_season_page(1, A, "stars", None)
+    assert "recorded" not in e.description
+    # The minutes after a battle day, before the bot has seen the next one begin.
+    await db.execute("UPDATE wars SET state = 'warEnded'")
+    at(monkeypatch, 2026, 12, 5, 0, 1)
+    e, _ = await cog.render_season_page(1, A, "stars", None)
+    assert "recorded" not in e.description
+
+
+async def test_the_attacks_page_says_both_which_rounds_it_has_and_who_is_left(db, monkeypatch):
+    await db.add_guild_clan(1, A)
+    at(monkeypatch, 2026, 12, 4, 9)
+    await add_round(db, "2026-12", "inWar", 3)
+    await db.execute("UPDATE wars SET end_time = '2099-12-05T00:00:00+00:00'")  # it's still on
+    e, _ = await CWL(fake_interaction(db).client).render_season_page(1, A, "attacks", None)
+    totals, rounds, left = e.description.split("\n```")[0].split("\n")
+    assert totals == "⚔️ **0**/1 attacks used"
+    assert rounds == "⚠️ Round 3 of 3 recorded"
+    assert left.startswith("⏱️ **Round 3** ends") and left.endswith("still to attack: **1.** Pat")
+
+
+async def test_history_names_the_recorded_rounds_of_each_season_and_clan(db, monkeypatch):
+    """Pat sat round 3 of December out, which the bot has seen, so only November is incomplete."""
+    await db.add_guild_clan(1, A)
+    at(monkeypatch, 2026, 12, 20)
+    for n in (4, 5, 6, 7):
+        await add_round(db, "2026-11", "warEnded", n)
+    for n in range(1, 8):
+        await add_round(db, "2026-12", "warEnded", n)
+    await db.execute(
+        "DELETE FROM war_members WHERE war_id = "
+        "(SELECT id FROM wars WHERE cwl_season = '2026-12' AND cwl_round = 3)"
+    )
+    interaction = fake_interaction(db)
+    await CWL.history.callback(CWL(interaction.client), interaction, "#2PQ")
+    [msg] = interaction.response.sent
+    december, november = "\n".join(f.value for f in msg["embed"].fields).split("🏆 **Nov 2026**")
+    assert "of 7 recorded" not in december
+    assert november.split("\n")[-1] == "⚠️ Rounds 4–7 of 7 recorded"
 
 
 # ------------------------------------------------------------------ the user option
