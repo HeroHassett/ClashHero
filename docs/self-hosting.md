@@ -37,7 +37,8 @@ signs in to a game account. Then choose one:
   and `COC_PASSWORD`. The bot creates an API key for whatever IP it runs on, so a changing home IP
   is fine.
 - **Your own key.** Create a key that allows your machine's public IP and put its token in
-  `COC_API_TOKENS`. The key stops working if your IP changes.
+  `COC_API_TOKENS`. The key stops working if your IP changes; `/status` then says that the API
+  refuses the bot's key.
 
 ## 3. Configure
 
@@ -240,8 +241,10 @@ Clash of Clans changes often: new Town Halls, new ranked tiers, new troop levels
 built to keep running through updates rather than break:
 
 - Unknown troops, heroes, equipment or Town Hall levels don't stop data collection. A player or
-  clan that can't be processed is logged once and skipped; everyone else keeps updating.
-- Ranked league tiers are loaded from the API at startup, so new tiers are recognized.
+  clan that can't be processed is logged once and skipped; everyone else keeps updating. `/status`
+  shows how many are skipped.
+- Ranked league tiers are loaded from the API at startup, after maintenance and once a day, so new
+  tiers are recognized without a restart.
 - Unknown battle log types are logged once. If trophies move without a recognized ranked battle,
   the battle is recorded from the trophy change after 30 minutes.
 - Starting up during maintenance waits for the API instead of exiting.
