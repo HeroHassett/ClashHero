@@ -331,8 +331,12 @@ def player_embed(name: str, tag: str, lines: Sequence[str], color: discord.Color
 
 
 def _profile_line(town_hall: int | None, league: str | None, trophies: int | None) -> str:
-    """Town Hall and trophies with their game icons, when the bot has the player's profile."""
-    return " ".join(_member_head(town_hall, league, trophies or 0)) if town_hall else ""
+    """Town Hall and trophies (None: left out) with their game icons, when the bot has the player's
+    profile."""
+    if not town_hall:
+        return ""
+    head = _member_head(town_hall, league, trophies or 0)
+    return " ".join(head if trophies is not None else head[:1])
 
 
 def _clan_footer(e: discord.Embed, text: str, badge_url: str | None, at: datetime | None) -> discord.Embed:
@@ -359,7 +363,11 @@ def member_join_embed(
         head += [_icon_stat(EMOJIS.unit(name), level, name) for name, level in stats.heroes]
         more = [_icon_stat(EMOJIS.get("ui_war_star", "⭐"), f"{stats.war_stars:,}", "War stars")]
         if stats.rushed is not None:
-            more.append(f"{ICONS['rushed']} **{stats.rushed:.2f}%** rushed")
+            percent = f"{stats.rushed:.2f}"
+            clean = percent == "0.00"  # by the number people see
+            more.append(
+                f"{ICONS['done']} not rushed" if clean else f"{ICONS['rushed']} **{percent}%** rushed"
+            )
         lines = [" ".join(head), " ".join(more)]
     e = _member_embed(member, lines, GREEN)
     return _clan_footer(e, f"Joined {clan_name} [{member_count}/50]", badge_url, at)
@@ -479,10 +487,13 @@ def name_change_embed(tag: str, old: str, new: str, ctx: PlayerContext | None = 
 def town_hall_embed(
     name: str, tag: str, old: int, new: int, ctx: PlayerContext | None = None
 ) -> discord.Embed:
-    line = f"{_arrow('up')} Upgraded to **Town Hall {new}** · was {old}"
-    icons = f"{th_icon(old)} → {th_icon(new)}" if EMOJIS.town_hall(new) else ""
-    ctx = dataclasses.replace(ctx or PlayerContext(), town_hall=None)  # the icons above say it
-    return _player_post(name, tag, [line, icons], GOLD, ctx)
+    old_icon, new_icon = EMOJIS.town_hall(old), EMOJIS.town_hall(new)
+    lines = [
+        " ".join(x for x in (_arrow("up"), "Upgraded to", new_icon, f"**Town Hall {new}**") if x),
+        " ".join(x for x in ("was", old_icon, f"Town Hall {old}") if x),
+    ]
+    ctx = dataclasses.replace(ctx or PlayerContext(), town_hall=None)  # the lines above say it
+    return _player_post(name, tag, lines, GOLD, ctx)
 
 
 def war_preference_embed(
@@ -493,14 +504,10 @@ def war_preference_embed(
 
 
 def league_change_embed(
-    name: str,
-    tag: str,
-    old: str | None,
-    new: str | None,
-    trophies: int,
-    ctx: PlayerContext | None = None,
+    name: str, tag: str, old: str | None, new: str | None, ctx: PlayerContext | None = None
 ) -> discord.Embed:
-    """A new league tier: up (green) or down (red) when the tiers' order is known."""
+    """A new league tier: up (green) or down (red) when the tiers' order is known. Without trophies:
+    after the weekly change they're 0 for everybody."""
     before, after = tier_number(old), tier_number(new)
     up = before is not None and after is not None and after > before
     down = before is not None and after is not None and after < before
@@ -511,7 +518,7 @@ def league_change_embed(
         " ".join(x for x in (arrow, verb, new_icon, f"**{new or 'Unranked'}**") if x),
         " ".join(x for x in ("was", old_icon, old or "Unranked") if x),
     ]
-    ctx = dataclasses.replace(ctx or PlayerContext(), league=new, trophies=trophies)
+    ctx = dataclasses.replace(ctx or PlayerContext(), trophies=None)
     return _player_post(name, tag, lines, GREEN if up else RED if down else BLUE, ctx)
 
 
