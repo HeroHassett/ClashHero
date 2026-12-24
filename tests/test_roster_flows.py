@@ -1044,7 +1044,7 @@ async def test_roster_ping_checks_the_channel_before_it_asks(db):
     rid = await make(db)
     await views.signup(it.client, it.guild, await repo.get_roster(db, rid), ["#A"], actor=actor())
     cog = cog_mod.Rosters(it.client)
-    with pytest.raises(ResolveError, match=r"^I need View Channel and Send Messages here\.$"):
+    with pytest.raises(ResolveError, match=r"^I need View Channel and Send Messages here\. Give the"):
         await cog.ping.callback(cog, it, str(rid))
     assert it.response.calls == []
 
