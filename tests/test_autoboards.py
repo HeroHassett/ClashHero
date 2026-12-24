@@ -256,7 +256,7 @@ async def test_the_hit_rate_board_before_anybody_attacked(db):
         [(war_id, "#P1", "Ann", 1), (war_id, "#P2", "Bob", 2)],
     )
     body = await cog.render_body(db, "war_stats", ["#C1"], {"#C1": "Alpha"}, now)
-    assert body.splitlines()[2:] == ["⚔️ Nobody has attacked yet · ▼ **4** missed"]
+    assert body.splitlines()[2:] == ["⚔️ No attacks yet · ▼ **4** missed"]
 
 
 async def test_boards_with_nothing_to_count_yet_say_what_and_since_when(db):

@@ -203,7 +203,7 @@ async def _war_stats(db: Database, tags: Sequence[str], names: dict[str, str], r
         return body + "No war attacks recorded this season."
     unused = f"{arrow('down')} **{missed}** missed" if missed else "none missed"
     if not attacks:
-        return body + f"{ICONS['war']} Nobody has attacked yet{SEP}{unused}"
+        return body + f"{ICONS['war']} No attacks yet{SEP}{unused}"
     parts = [f"Hit rate **{_pct(triples / attacks)}**", f"**{triples}/{attacks}** triples", unused]
     body += f"{ICONS['war']} {SEP.join(parts)}\n"
     player_names = await war.player_names(db, [t for t, _ in attackers[:TOP]])
