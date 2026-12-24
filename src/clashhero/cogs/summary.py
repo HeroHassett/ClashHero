@@ -141,33 +141,34 @@ def cwl_status_text(
     cwl-status. ``group``: the clan's league group, None when it has none, "private" or "error"
     when it couldn't be read. ``rounds``: its stored rounds this season (the round on battle day,
     its end and the results so far)."""
-    if group is None:
-        return False, "Not in CWL this season"
     if group == "private":
         return None, "War log private"
     if isinstance(group, str):
         return None, "Couldn't be read right now"
-    state = str(getattr(group.state, "value", group.state) or "")
-    if state not in ("preparation", "inWar", "ended"):  # groupNotFound, notInWar: not this season
-        return False, "Not in CWL this season"
+    state = getattr(group, "state", None)
+    state = str(getattr(state, "value", state) or "")
+    ended = [r for r in rounds if r.get("state") == "warEnded"]
+    if state not in ("preparation", "inWar", "ended"):  # no group, groupNotFound, notInWar
+        if not ended:
+            return False, "Not in CWL this season"
+        state = "ended"  # it played this season: the game just doesn't give its group any more
     group_season = cwl_season_key(getattr(group, "season", None))
     if group_season and group_season < (season_now or cwl_season_id()):
         return False, "Not spun yet · last season over"  # the API keeps an old group until a new search
-    total = group.number_of_rounds or 7
-    announced = sum(1 for r in group.rounds or [] if any(t and t != "#0" for t in r))
-    ended = [r for r in rounds if r.get("state") == "warEnded"]
+    total = getattr(group, "number_of_rounds", None) or 7
+    announced = sum(1 for r in getattr(group, "rounds", None) or [] if any(t and t != "#0" for t in r))
     counts = {word: sum(r.get("result") == result for r in ended) for result, word in RECORD_WORDS}
     record = ", ".join(f"{n} {word}" for word, n in counts.items() if n)
     now = datetime.now(UTC)
     on = [r for r in rounds if r.get("state") == "inWar" and not _over(r.get("end_time"), now)]
     battle = max(on, key=lambda r: r.get("cwl_round") or 0, default=None)
-    if state == "ended":
-        parts = ["Season over"]
-    elif battle is not None:
+    if battle is not None:
         n = battle.get("cwl_round") or 0
         parts = [f"Round {n} battle day", f"ends {ts(battle.get('end_time'))}"]
         if announced > n:
             parts.append(f"round {announced} in prep")
+    elif state == "ended":
+        parts = ["Season over"]
     elif state == "preparation" and announced <= 1:
         parts = ["Round 1 in preparation"]
     else:  # no stored round on battle day (the bot hasn't caught up): how far the group is
@@ -608,14 +609,14 @@ class Summary(BaseCog):
                     return "error"
 
         groups = await asyncio.gather(*(read(t) for t in tags))
+        # The rounds of each clan's own season: around the 1st some have spun and others still have last
+        # month's group. This month's when the game gives none.
+        by_season: dict[str, list[str]] = defaultdict(list)
+        for tag, g in zip(tags, groups, strict=True):
+            by_season[cwl_season_key(getattr(g, "season", None)) or cwl_season_id()].append(tag)
         stored: dict[str, list[dict]] = {}
-        seasons = {
-            cwl_season_key(getattr(g, "season", None))
-            for g in groups
-            if g is not None and not isinstance(g, str)
-        }
-        for key in filter(None, seasons):
-            stored.update(await war_repo.cwl_season_rounds(self.db, tags, key))
+        for key, clan_tags in by_season.items():
+            stored.update(await war_repo.cwl_season_rounds(self.db, clan_tags, key))
         clans = []
         for tag, g in zip(tags, groups, strict=True):
             row = await self.db.get_clan_row(tag)
