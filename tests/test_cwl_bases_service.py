@@ -76,10 +76,22 @@ class FakeDMs:
         return [c for c in self.calls if c.user_id == user_id]
 
 
-async def world(db, monkeypatch, *, guild=1, clan="#C", closed=(), prepared=None, channel=None, **settings):
-    """A server with the clan turned on, its channel, and DMs faked."""
+async def world(
+    db,
+    monkeypatch,
+    *,
+    guild=1,
+    clan="#C",
+    closed=(),
+    outsiders=(),
+    prepared=None,
+    channel=None,
+    **settings,
+):
+    """A server with the clan turned on, its channel, and DMs faked. ``outsiders`` aren't in it."""
     channel = channel or FakeChannel(CHANNEL)
     bot = Bot(db, [channel], prepared)
+    bot.outsiders.update(outsiders)
     dms = FakeDMs(closed)
     monkeypatch.setattr(rounds, "send_dm", dms)
     s = replace(cwl_bases.CwlBaseSettings(), enabled=True, channel_id=CHANNEL, **settings)
@@ -444,6 +456,63 @@ async def test_unlinked_player_listed_in_summary(db, monkeypatch):
     assert (rows["#P2"]["status"], rows["#P2"]["delivered_via"]) == ("sent", "channel")
 
 
+# Anyone can link an account nobody has linked yet, so a link says nothing about who gets to see
+# the clan's bases: 102 linked Bravo's account and isn't in the server.
+
+
+async def test_a_base_isnt_sent_to_someone_outside_the_server(db, monkeypatch):
+    w = await world(db, monkeypatch, outsiders={102})
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    report = await rounds.send_round(w.bot, rid, by=None)
+    assert [c.user_id for c in w.dms.calls] == [101]
+    (post,) = [content for content, _ in w.channel.sent if content]
+    assert post == (
+        "**Bravo**, here's your base for CWL round 1 (the linked Discord user isn't in this server)."
+    )
+    assert (report.sent, report.outsiders, report.unlinked) == (2, ["Bravo"], [])
+    assert (await rows_by_tag(db, rid))["#P2"]["delivered_via"] == "channel"
+
+
+async def test_the_summary_names_who_is_linked_to_an_outsider(db, monkeypatch):
+    w = await world(db, monkeypatch, outsiders={102})
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=None)
+    summary = embeds_sent(w.channel)[-1].description
+    assert summary.split("\n")[1:] == [
+        "⚠️ Linked to someone who isn't in this server, so not sent to them: Bravo. "
+        "Tell them their base; if the link is wrong, they can take it back with `/verify`."
+    ]
+
+
+async def test_a_verified_player_outside_the_server_gets_their_base(db, monkeypatch):
+    """They proved the account is theirs, and may not be on the clan's Discord at all."""
+    w = await world(db, monkeypatch, outsiders={102})
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102, verified=True)
+    await add_bases(db, "Ring", "Moat")
+    report = await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=None)
+    assert [c.user_id for c in w.dms.calls] == [101, 102]
+    assert report.outsiders == []
+
+
+async def test_a_changed_base_isnt_sent_outside_the_server(db, monkeypatch):
+    w = await world(db, monkeypatch, outsiders={102})
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    await rounds.send_round(w.bot, rid, by=7)
+    (newer,) = await add_bases(db, "Newer")
+    bravo = (await rows_by_tag(db, rid))["#P2"]
+    change = await rounds.change_base(w.bot, rid, bravo["id"], newer)
+    assert (change.outcome, change.via) == ("sent", "channel")
+    assert w.dms.calls == []
+
+
 async def test_undelivered_base_stays_draft_when_nothing_reaches_the_player(db, monkeypatch):
     """A closed DM and no channel to fall back on: the base reached nobody, so it isn't sent,
     isn't the player's base for later rounds, and is reported."""
@@ -567,6 +636,17 @@ async def test_three_star_swaps_next_round_immediately(db, monkeypatch):
     # is still fresh, but isn't taken).
     assert await rounds.on_three_star(w.bot, war(1), attack("#P1", attacker="#E2"), now) is False
     assert len(w.dms.calls) == 1 and (await rows_by_tag(db, r2))["#P1"]["base_id"] == wall
+
+
+async def test_three_star_swap_isnt_sent_outside_the_server(db, monkeypatch):
+    w = await world(db, monkeypatch, outsiders={101}, only_three_starred=True)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1)), by=7)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW) is True
+    assert w.dms.calls == []
+    assert (await rows_by_tag(db, r2))["#P1"]["delivered_via"] == "channel"
 
 
 async def test_three_star_only_marks_when_next_round_not_swap_round(db, monkeypatch):
@@ -1095,6 +1175,23 @@ async def test_reminder_once_four_hours_before_lock(db, monkeypatch):
     for now in (LOCKS - timedelta(hours=1), LOCKS - timedelta(minutes=1)):
         await rounds.tick(w.bot, now)
     assert len(w.dms.calls) == 2 and len(w.channel.sent) == posts + 1
+
+
+async def test_a_reminder_isnt_sent_outside_the_server(db, monkeypatch):
+    """The player left the server after they got their base."""
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring")
+    rid = await rounds.prepare_round(w.bot, event(1, [("#P1", "Alpha", 16)]))
+    await rounds.send_round(w.bot, rid, by=7)
+    w.dms.calls.clear()
+    w.bot.outsiders.add(101)
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=4))
+    assert w.dms.calls == []
+    assert w.channel.sent[-1][0] == (
+        "**Alpha**, here's a reminder to set your base for CWL round 1 "
+        "(the linked Discord user isn't in this server)."
+    )
 
 
 async def test_no_reminder_right_after_a_late_swap(db, monkeypatch):

@@ -42,9 +42,12 @@ BOT = 999
 
 
 class FakeGuild:
-    def __init__(self, gid=1, roles=()):
+    """A server everyone is a member of, except ``without``."""
+
+    def __init__(self, gid=1, roles=(), without=()):
         self.id = gid
         self.roles = {rid: NS(id=rid) for rid in roles}
+        self.without = set(without)
         self.members = {}
         self.me = FakeMember(BOT)
 
@@ -52,7 +55,14 @@ class FakeGuild:
         return self.roles.get(rid)
 
     def get_member(self, uid):
+        if uid in self.without:
+            return None
         return self.members.setdefault(uid, FakeMember(uid))
+
+    async def fetch_member(self, uid):
+        if uid in self.without:
+            raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
+        return self.get_member(uid)
 
     def has_role(self, uid, rid):
         return any(r.id == rid for r in self.get_member(uid).roles)
@@ -104,7 +114,11 @@ class FakeBot:
     def __init__(self, db, channels=()):
         self.db = db
         self.channels = {c.id: c for c in channels}
+        self.outsiders = set()  # who isn't in its servers
         self.coc = NS(get_player=self._get_player)
+
+    def get_guild(self, gid):
+        return FakeGuild(gid, without=self.outsiders)
 
     def get_channel(self, cid):
         return self.channels.get(cid)
