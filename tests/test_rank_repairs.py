@@ -121,6 +121,33 @@ async def test_an_end_the_next_day_doesnt_confirm_leaves_the_rank_alone(db):
     assert (await night(db, FRI))["ME"] == (2, 5060)
 
 
+async def test_the_last_day_of_a_player_who_left_ends_as_ranked(db):
+    """LEFT's last count is from the afternoon; the ranking read them just before the reset. STAYED is
+    still followed the day after, so its end is known better."""
+    await store_night(db, WED, LEFT=5231, STAYED=5100)
+    await follow(db, "LEFT", WED, 5249, 5491, *[40] * 6, 2)
+    await follow(db, "STAYED", WED, 5100, 5140, 40)
+    await follow(db, "STAYED", THU, 5140, 5140)
+    await repair(db)
+    assert await day_end(db, "LEFT", WED) == 5231
+    assert (await night(db, WED))["LEFT"] == (1, 5231)
+    assert await day_end(db, "STAYED", WED) == 5140
+
+
+async def test_a_restart_right_after_the_reset_isnt_leaving(db):
+    """Nobody has a next day yet then. ME was read until the reset, so the recorded end is the newer
+    number; LEFT wasn't."""
+    await store_night(db, FRI, ME=4900, LEFT=5030)
+    for tag, start, end, last_read in (
+        ("ME", 4900, 4940, f"{SAT}T04:58"),
+        ("LEFT", 5060, 5100, f"{FRI}T14:00"),
+    ):
+        await follow(db, tag, FRI, start, end, 40)
+        await db.save_snapshot(f"player:#{tag}", {}, f"{last_read}:07.123456+00:00")
+    await repair(db)
+    assert (await day_end(db, "ME", FRI), await day_end(db, "LEFT", FRI)) == (4940, 5030)
+
+
 async def test_the_two_nights_read_at_the_wrong_time_go(db):
     """December 1 and 2 were read in the morning. They still tell who had played by then."""
     for day in ("2026-11-30", "2026-12-01", "2026-12-02"):

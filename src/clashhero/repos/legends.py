@@ -573,6 +573,22 @@ async def has_day_data(db: Database, player_tag: str, legend_day: str) -> bool:
     )
 
 
+async def day_cut_short(db: Database, player_tag: str, legend_day: str) -> bool:
+    """Whether ClashHero followed the player for only part of a Legend I day that's over: nothing is
+    recorded of the next one, and the end (from the nightly ranking) isn't where the recorded battles
+    lead. (In the leagues below, a day's trophies are the week's count.)"""
+    return bool(
+        await db.fetchval(
+            "SELECT 1 FROM legend_days d WHERE d.player_tag = ?1 AND d.legend_day = ?2 "
+            "AND d.end_trophies >= ?3 AND d.end_trophies != d.start_trophies + "
+            "(SELECT COALESCE(SUM(e.trophies), 0) FROM legend_events e WHERE e.player_tag = ?1 "
+            "AND e.legend_day = ?2) AND NOT EXISTS (SELECT 1 FROM legend_days n "
+            "WHERE n.player_tag = ?1 AND n.legend_day = date(?2, '+1 day'))",
+            (player_tag, legend_day, LEGEND_ONE_LOWEST),
+        )
+    )
+
+
 async def season_summary(db: Database, player_tag: str, season_id: str) -> SeasonSummary:
     days = await db.fetchall(
         "SELECT * FROM legend_days WHERE player_tag = ? AND season_id = ? ORDER BY legend_day",
