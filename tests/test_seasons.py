@@ -4,6 +4,7 @@ from clashhero.utils.seasons import (
     clan_games,
     clan_games_by_id,
     cwl_season_id,
+    day_range,
     game_season,
     latest_clan_games,
     legend_day_bounds,
@@ -58,6 +59,11 @@ def test_raid_weekend():
     assert w.contains(dt(2026, 11, 7, 12))
     # Friday before 07:00 belongs to the previous week's (finished) raid.
     assert raid_weekend(dt(2026, 11, 13, 6)).start == dt(2026, 11, 6, 7)
+
+
+def test_day_range():
+    assert day_range(dt(2026, 12, 25, 7), dt(2026, 12, 28, 7)) == "Dec 25 – 28"
+    assert day_range(dt(2026, 10, 30, 7), dt(2026, 11, 2, 7)) == "Oct 30 – Nov 2"
 
 
 def test_clan_games():

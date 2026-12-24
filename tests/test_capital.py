@@ -186,7 +186,9 @@ async def test_raids_and_history_commands(db):
         e.title == "Raid weekend" and e.author.name == "Main" and e.author.icon_url == "https://badge/c.png"
     )
     assert "**50,000** Capital Gold looted" in e.description and "Alice" in e.description
-    assert e.fields[0].name == "▼ Didn't raid (1)" and e.fields[0].value == "Dan"
+    assert e.fields[0].name == "▼ Not raided yet (1)" and e.fields[0].value == "Dan"  # still on
+    await Capital.raids.callback(Capital(bot), inter, None, 1)
+    assert inter.followup.sent[-1]["embed"].fields[0].name == "▼ Didn't raid (3)"
 
     await db.link_player("#A", 1)  # the caller's only account
     inter, bot = interaction(db)

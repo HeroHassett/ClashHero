@@ -182,6 +182,35 @@ def test_cwl_status_without_a_group_on_a_battle_day():
         assert S.cwl_status_text(none, [rnd(1, "preparation", None)])[0] is False
 
 
+async def raided(db, tag, start, end, loot):
+    await db.execute(
+        "INSERT INTO raid_seasons (clan_tag, start_time, end_time, state, total_loot, districts_destroyed) "
+        "VALUES (?, ?, ?, 'ended', ?, 5)",
+        (tag, f"{start}T07:00:00+00:00", f"{end}T07:00:00+00:00", loot),
+    )
+
+
+async def test_capital_compares_the_clans_on_one_weekend(db):
+    """On Friday the clans begin their raids hours apart."""
+    for tag, name in (("#2PP", "Pine"), ("#2QQ", "Quartz")):
+        await db.add_guild_clan(1, tag)
+        await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
+    cog = await summary_cog(db, {})
+    interaction, _, _ = guild_interaction(db, cog)
+    e, _ = await cog.render_page(interaction, "capital", None, None)
+    assert e.title.endswith("Capital raids")  # none on record
+    await raided(db, "#2PP", "2026-10-30", "2026-11-02", 900_000)
+    await raided(db, "#2QQ", "2026-10-30", "2026-11-02", 700_000)
+    e, _ = await cog.render_page(interaction, "capital", None, None)
+    assert e.title.endswith("Capital raids · Oct 30 – Nov 2") and "Ends" not in e.description
+    assert [row[0] for row in table_rows(e, 0)] == ["900,000", "700,000"]
+    await raided(db, "#2PP", "2099-12-25", "2099-12-28", 41_250)
+    e, _ = await cog.render_page(interaction, "capital", None, None)
+    assert e.title.endswith("Capital raids · Dec 25 – 28")
+    assert f"Ends {ts('2099-12-28T07:00:00+00:00')}" in e.description
+    assert table_rows(e, 0) == [["41,250", "0", "0", "5", "Pine"], ["0", "—", "—", "—", "Quartz"]]
+
+
 def test_war_pages_carry_the_war_type_in_their_refresh_id():
     assert S.summary_id("war-results", "current", None, "cwl") == "sm:res:c:*:c"
     assert S.summary_id("missed-wars", "previous", ["#2PP"], "all") == "sm:mis:p:2PP:a"

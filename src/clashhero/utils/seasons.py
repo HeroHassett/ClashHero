@@ -70,6 +70,12 @@ def season_label(season: Window) -> str:
     return f"{s:%b} {s.day} – {e:%b} {e.day}, {e.year}"
 
 
+def day_range(start: datetime, end: datetime) -> str:
+    """'Dec 25 – 28', 'Oct 30 – Nov 2' over the end of a month."""
+    month = "" if start.month == end.month else f"{end:%b} "
+    return f"{start:%b} {start.day} – {month}{end.day}"
+
+
 def season_for_date(raw: str) -> Window | None:
     """The season containing a typed date ('2026-11-03', '2026-11'), or None if unparseable."""
     raw = raw.strip()
