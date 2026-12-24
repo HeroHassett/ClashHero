@@ -2506,7 +2506,8 @@ def _season_block(draw: ImageDraw.ImageDraw, card: SeasonCard, x: int, right: in
 
 def _season_trophies(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> int:
     """Top right: trophies now (or final) in the gold gradient with a cup, and the global rank
-    under them. Returns the block's left edge (drawing scale)."""
+    under them. Returns the trophies' left edge (drawing scale): the season's name is on their
+    row, not on the rank's."""
     right = _px(WIDTH - PAD)
     label = "CURRENT TROPHIES" if card.today is not None else "FINAL TROPHIES"
     label_font = _inter(12, 700)
@@ -2533,7 +2534,6 @@ def _season_trophies(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Seaso
         for text, f, fill in parts:
             draw.text((sx, _px(HEADER_TOP + 88)), text, font=f, fill=fill, anchor="ls")
             sx += f.getlength(text)
-        left = min(left, right - width)
     return round(left)
 
 

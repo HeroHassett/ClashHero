@@ -97,4 +97,4 @@ def test_season_label_and_lookup():
     assert s.id == "2026-11-02" and season_label(s) == "Nov 2 – Nov 30, 2026"
     assert season_for_date("2026-11").id == "2026-11-02"
     assert season_for_date("not a date") is None
-    assert season_label(season_by_id("2026-12-28")) == "Dec 28 – Jan 25, 2026–2027"
+    assert season_label(season_by_id("2026-12-28")) == "Dec 28 – Jan 25, 2027"  # as short as the others

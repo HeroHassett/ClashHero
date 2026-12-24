@@ -64,10 +64,10 @@ def previous_game_season(now: datetime | None = None, anchor: datetime | None = 
 
 
 def season_label(season: Window) -> str:
-    """'Nov 2 – Nov 30, 2026' (the last day shown is the day the season resets)."""
+    """'Nov 2 – Nov 30, 2026' (the last day shown is the day the season resets, the year is that
+    day's)."""
     s, e = season.start, season.end
-    year = f", {e.year}" if s.year == e.year else f", {s.year}–{e.year}"
-    return f"{s:%b} {s.day} – {e:%b} {e.day}{year}"
+    return f"{s:%b} {s.day} – {e:%b} {e.day}, {e.year}"
 
 
 def season_for_date(raw: str) -> Window | None:
