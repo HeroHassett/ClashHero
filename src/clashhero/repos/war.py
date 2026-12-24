@@ -38,7 +38,7 @@ class AttackSummary:
     fresh: int = 0
     fresh_triples: int = 0
     missed: int = 0
-    town_hall: int | None = None  # attacker's TH in their latest attack
+    town_hall: int | None = None  # attacker's TH in their latest attack (none made: latest lineup)
     buckets: dict[str, list[int]] = field(
         default_factory=lambda: {"up": [0, 0], "even": [0, 0], "down": [0, 0]}
     )  # bucket -> [attacks, triples]
@@ -604,7 +604,7 @@ async def _attack_rows(
     return [dict(r) for r in await db.fetchall(sql + " ORDER BY w.preparation_start, a.attack_order", params)]
 
 
-async def _missed_counts(
+async def _missed_rows(
     db: Database,
     *,
     clan_tags: Sequence[str] | None = None,
@@ -612,10 +612,12 @@ async def _missed_counts(
     since: datetime | None = None,
     until: datetime | None = None,
     war_type: str | None = None,
-) -> dict[str, int]:
-    """player_tag -> missed attacks across ended wars."""
+    town_hall: int | None = None,
+) -> list[dict]:
+    """Our members in ended wars, oldest first, a row per war: player_tag, the Town Hall they were in
+    its lineup with, and their missed attacks."""
     sql = (
-        f"SELECT m.player_tag, {ATTACKS_PER_SQL} AS allowed, "
+        f"SELECT m.player_tag, m.town_hall, {ATTACKS_PER_SQL} AS allowed, "
         "(SELECT COUNT(*) FROM war_attacks a WHERE a.war_id = w.id "
         " AND a.attacker_tag = m.player_tag) AS used "
         "FROM war_members m JOIN wars w ON w.id = m.war_id "
@@ -625,7 +627,7 @@ async def _missed_counts(
     for col, values in (("w.clan_tag", clan_tags), ("m.player_tag", player_tags)):
         if values is not None:
             if not values:
-                return {}
+                return []
             sql += f" AND {col} IN ({','.join('?' * len(values))})"
             params += list(values)
     if since:
@@ -637,9 +639,25 @@ async def _missed_counts(
     clause, extra = type_clause(war_type)
     sql += clause
     params += extra
+    if town_hall:
+        sql += " AND m.town_hall = ?"
+        params.append(town_hall)
+    rows = await db.fetchall(sql + " ORDER BY w.preparation_start", params)
+    return [
+        {
+            "player_tag": r["player_tag"],
+            "town_hall": r["town_hall"],
+            "missed": max(0, r["allowed"] - r["used"]),
+        }
+        for r in rows
+    ]
+
+
+async def _missed_counts(db: Database, **where: Any) -> dict[str, int]:
+    """player_tag -> missed attacks across ended wars (filters as :func:`_missed_rows`)."""
     out: dict[str, int] = defaultdict(int)
-    for r in await db.fetchall(sql, params):
-        out[r["player_tag"]] += max(0, r["allowed"] - r["used"])
+    for r in await _missed_rows(db, **where):
+        out[r["player_tag"]] += r["missed"]
     return dict(out)
 
 
@@ -697,7 +715,8 @@ async def attack_leaderboard(
     war_type: str | None = None,
     town_hall: int | None = None,
 ) -> list[tuple[str, AttackSummary]]:
-    """Per-attacker summaries for our clans' attacks, best triple rate first."""
+    """Per-player summaries for our clans' attacks, best triple rate first; members of a lineup who
+    never attacked come last. ``town_hall``: the attacks made, and missed, at that Town Hall."""
     rows = await _attack_rows(
         db,
         clan_tags=clan_tags,
@@ -710,9 +729,18 @@ async def attack_leaderboard(
     by_player: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         by_player[r["attacker_tag"]].append(r)
-    missed = await _missed_counts(db, clan_tags=clan_tags, since=since, until=until, war_type=war_type)
-    tags = set(by_player) | ({t for t, n in missed.items() if n} if not town_hall else set())
-    out = [(t, summarize_attacks(by_player.get(t, []), missed.get(t, 0))) for t in tags]
+    missed: dict[str, int] = defaultdict(int)
+    halls: dict[str, int | None] = {}
+    for r in await _missed_rows(
+        db, clan_tags=clan_tags, since=since, until=until, war_type=war_type, town_hall=town_hall
+    ):
+        missed[r["player_tag"]] += r["missed"]
+        halls[r["player_tag"]] = r["town_hall"]
+    out = []
+    for tag in set(by_player) | {t for t, n in missed.items() if n}:
+        s = summarize_attacks(by_player.get(tag, []), missed.get(tag, 0))
+        s.town_hall = s.town_hall or halls.get(tag)  # never attacked: from their latest lineup
+        out.append((tag, s))
     return sorted(out, key=lambda x: (-x[1].triple_rate, -x[1].attacks, x[1].missed))
 
 
