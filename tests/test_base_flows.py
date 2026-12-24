@@ -347,6 +347,26 @@ async def test_slash_add_and_edit_take_cc_troops(db):
     assert (await base_repo.get_base_by_name(db, 1, "Ring"))["cc_troops"] == "Archers"
 
 
+async def test_slash_add_and_edit_take_only_links_to_a_base(db):
+    bot = FakeBot(db)
+    cog = Bases(bot)
+    army = "https://link.clashofclans.com/en?action=CopyArmy&army=u10x0"
+    with pytest.raises(ResolveError, match="in-game share link"):
+        await Bases.add.callback(cog, act(bot), "Ring", 16, None, army)
+    assert await base_repo.get_base_by_name(db, 1, "Ring") is None
+    await Bases.add.callback(cog, act(bot), "Ring", 16, None, LINK)
+    with pytest.raises(ResolveError, match="in-game share link"):
+        await Bases.edit.callback(cog, act(bot), "Ring", None, None, None, "https://free-gems.example/")
+    assert (await base_repo.get_base_by_name(db, 1, "Ring"))["link"] == LINK
+
+
+@pytest.mark.parametrize("command", [Bases.add, Bases.edit])
+def test_a_link_is_never_longer_than_a_button_can_hold(command):
+    """Discord refuses an address of more than 512 characters."""
+    [link] = [p for p in command.parameters if p.name == "link"]
+    assert link.max_value == views.LINK_MAX == 500
+
+
 async def test_add_base_rejects_wrong_type_and_too_big(db, monkeypatch):
     monkeypatch.setattr(checks, "has_permission", managers)
     bot = FakeBot(db)

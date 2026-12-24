@@ -14,7 +14,7 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
-from clashhero.cogs._base_views import CC_TROOPS_MAX, LibraryPanel
+from clashhero.cogs._base_views import CC_TROOPS_MAX, LINK_MAX, LibraryPanel
 from clashhero.cogs._log_embeds import player_ref, star_icon
 from clashhero.cogs._war_embeds import cwl_season_label
 from clashhero.cogs.cwl import _season, cwl_season_autocomplete, season_title
@@ -29,7 +29,10 @@ from clashhero.utils.style import ICONS, SEP, chip, chip_width, list_embeds, ok_
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # what any server may upload
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-LINK_ERROR = "The link should be the in-game share link (https://link.clashofclans.com/...)."
+LINK_ERROR = (
+    "The link should be the in-game share link of a base: "
+    "`https://link.clashofclans.com/en?action=OpenLayout…`"
+)
 
 
 async def read_image(image: discord.Attachment) -> tuple[str, bytes]:
@@ -275,7 +278,7 @@ class Bases(BaseCog):
         name: app_commands.Range[str, 1, 60],
         town_hall: app_commands.Range[int, 1, 20],
         type: app_commands.Choice[str] | None = None,
-        link: str | None = None,
+        link: app_commands.Range[str, 1, LINK_MAX] | None = None,
         image: discord.Attachment | None = None,
         notes: app_commands.Range[str, 1, 500] | None = None,
         cc_troops: app_commands.Range[str, 1, CC_TROOPS_MAX] | None = None,
@@ -320,7 +323,7 @@ class Bases(BaseCog):
         new_name: app_commands.Range[str, 1, 60] | None = None,
         town_hall: app_commands.Range[int, 1, 20] | None = None,
         type: app_commands.Choice[str] | None = None,
-        link: str | None = None,
+        link: app_commands.Range[str, 1, LINK_MAX] | None = None,
         image: discord.Attachment | None = None,
         notes: app_commands.Range[str, 1, 500] | None = None,
         cc_troops: app_commands.Range[str, 1, CC_TROOPS_MAX] | None = None,

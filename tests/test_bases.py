@@ -58,10 +58,38 @@ def test_filter_bases():
     assert len(repo.filter_bases(rows, "")) == 3
 
 
-def test_is_copy_link():
-    assert repo.is_copy_link("https://link.clashofclans.com/en?action=OpenLayout&id=x")
-    assert not repo.is_copy_link("hello")
-    assert not repo.is_copy_link(None)
+LINK = "https://link.clashofclans.com/en?action=OpenLayout&id=TH16%3AWB%3AAAAA-b_c"
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        LINK,
+        "https://link.clashofclans.com/?action=OpenLayout&id=x",
+        "https://link.clashofclans.com?id=x&action=OpenLayout",
+    ],
+)
+def test_a_base_from_the_game_can_be_copied(link):
+    assert repo.is_copy_link(link)
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        None,
+        "hello",
+        "https://free-gems.example/login",
+        LINK.replace("https", "http"),
+        LINK.replace(".com/", ".com.evil.example/"),
+        LINK.replace(".com/", ".com@evil.example/"),
+        "https://evil.example/" + LINK,
+        "https://link.clashofclans.com/en?action=CopyArmy&army=u10x0-2x3",
+        LINK + ")[here](https://evil.example",  # would end the list's [Copy base](...) early
+        LINK + " https://evil.example",
+    ],
+)
+def test_nothing_but_a_base_from_the_game_can_be_copied(link):
+    assert not repo.is_copy_link(link)
 
 
 def test_base_list_and_usage_lines():
@@ -70,12 +98,9 @@ def test_base_list_and_usage_lines():
         "name": "Ring",
         "type": "war",
         "uses": 2,
-        "link": "https://link.clashofclans.com/x",
+        "link": LINK,
     }
-    assert (
-        base_list_line(row, 4)
-        == "` TH9` **Ring** · ⚔️ War · used **2×** · [Copy base](https://link.clashofclans.com/x)"
-    )
+    assert base_list_line(row, 4) == f"` TH9` **Ring** · ⚔️ War · used **2×** · [Copy base]({LINK})"
     assert (
         base_list_line({**row, "uses": 0, "link": None, "type": "cwl"}) == "`TH9` **Ring** · 🏆 CWL · unused"
     )
