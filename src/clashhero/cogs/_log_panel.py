@@ -66,7 +66,7 @@ CLAN_GROUPS: dict[str, dict[str, tuple[str, str, str]]] = {
 }
 SERVER_LOGS: dict[str, tuple[str, str, str]] = {
     "flag_alert": ("", "🚩", "Each time a player with a ban or strike joins one of the clans"),
-    "roster_change": ("", "📋", "Each sign-up, move, removal, lock and scoring change on a roster"),
+    "roster_change": ("", "📋", "Each signup, move, removal, lock and scoring change on a roster"),
     "maintenance": ("", "🛠️", "Each maintenance break or outage: when it starts and when it's over"),
     "welcome": ("", "🔗", "Each time a Clash account is linked or verified"),
 }

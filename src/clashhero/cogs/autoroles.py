@@ -751,7 +751,7 @@ class Autoroles(BaseCog):
         notes = self._refresh_notes(interaction.guild, ctx)
         await interaction.followup.send(embed=refresh_embed(r, target.mention, notes))
 
-    @autorole.command(name="config", description="Autorole behaviour settings")
+    @autorole.command(name="config", description="Autorole behavior settings")
     @app_commands.describe(
         auto_update="Re-sync every 10 minutes (off = only on refresh/link)",
         removal_delay_hours="Keep roles this long after they stop applying",

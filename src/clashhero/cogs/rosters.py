@@ -1,4 +1,4 @@
-"""Rosters: CWL / war / esports / trophy sign-up lists with persistent
+"""Rosters: CWL / war / esports / trophy signup lists with persistent
 Signup / Opt-out / Refresh buttons, groups, eligibility rules, pings, CSV export, lineup
 suggestions from war history, automatic pings before a roster starts or closes, and a 5-minute
 loop that closes rosters at their deadline and keeps the posts up to date."""
@@ -254,7 +254,7 @@ async def group_id_or_fail(interaction: discord.Interaction, roster, name: str |
 
 class Rosters(BaseCog):
     roster = app_commands.Group(
-        name="roster", description="Sign-up rosters for CWL, wars and events", guild_only=True
+        name="roster", description="Signup rosters for CWL, wars and events", guild_only=True
     )
     manage = app_commands.Group(
         name="manage", description="Add, remove or move roster members", parent=roster
