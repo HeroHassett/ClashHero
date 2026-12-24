@@ -179,7 +179,13 @@ FIELD_LIMIT = 1024  # embed field value
 # maintenance notice.
 MESSAGE_BUDGET = 5600
 GRID_COLUMNS = 52  # monospace columns a row of chips may take (fits a desktop embed)
+# Widths in Discord's app, in points: an embed's text on a small phone (375 wide), an icon, the
+# edges of a code box, one of its letters, and a space.
+PHONE_POINTS = 259
+ICON_POINTS, BOX_POINTS, LETTER_POINTS, SPACE_POINTS = 18, 7.3, 7.2, 3.6
 MORE_NOT_SHOWN = "-# … more not shown (too long for one Discord message)"
+_ICON_NAME = re.compile(r"<a?:(\w+):\d+>")
+_LEVEL_CHIP = re.compile(r"`[^`]*\d/[^`]*`")  # one unit: its level against its max
 
 UNIT_GROUPS = ("troops", "dark", "squads", "spells", "heroes", "pets", "equipment", "sieges")
 GROUP_TITLES = {
@@ -297,7 +303,9 @@ def chip_grid(
             f"{icon}{chip(pad(lv, lw, right=True) + pad(mark, mw))}"
             for icon, (_, lv, mark) in zip(icons, cells, strict=True)
         ]
-        return grid(chips, 4)
+        # As many as fit on a phone, up to 4: a level that wraps loses its icon.
+        width = ICON_POINTS + BOX_POINTS + LETTER_POINTS * (lw + mw) + SPACE_POINTS
+        return grid(chips, max(1, min(4, int((PHONE_POINTS + SPACE_POINTS) // width))))
     for per_row in range(max(1, min(max_per_row, len(cells))), 0, -1):
         widths = [
             tuple(chip_width(cell[k] for cell in cells[c::per_row]) for k in range(3)) for c in range(per_row)
@@ -311,6 +319,27 @@ def chip_grid(
     return grid(chips, per_row)
 
 
+def shorten_icons(blocks: Sequence[Sequence[str]], budget: int) -> Sequence[Sequence[str]]:
+    """``blocks`` with the names in their icons cut, only as far as they need to be to fit in
+    ``budget`` characters. Discord finds an icon by its number, not by this name (it needs 2
+    letters), and a new account's page has over 130 of them."""
+    names = [len(name) for block in blocks for line in block for name in _ICON_NAME.findall(line)]
+    size = sum(len(line) + 1 for block in blocks for line in ("", *block)) - 2  # as pack_blocks joins them
+    longest = letters = max(names, default=0)
+    while letters > 2 and size - sum(n - letters for n in names if n > letters) > budget:
+        letters -= 1
+    if letters == longest:
+        return blocks
+    rest_of_name = re.compile(rf"(<a?:\w{{{letters}}})\w+(?=:\d+>)")
+    return [[rest_of_name.sub(r"\1", line) for line in block] for block in blocks]
+
+
+def not_shown(pieces: Sequence[str]) -> str:
+    """The note in place of ``pieces``: how many units they had, when they had any."""
+    units = sum(len(_LEVEL_CHIP.findall(piece)) for piece in pieces)
+    return MORE_NOT_SHOWN.replace("more", plural(units, "more unit"), 1) if units else MORE_NOT_SHOWN
+
+
 def pack_blocks(
     blocks: Iterable[Sequence[str]],
     *,
@@ -320,9 +349,10 @@ def pack_blocks(
 ) -> list[str]:
     """Join blocks into embed descriptions (blank line between blocks), each under ``limit``
     characters and all together under ``budget``. A block is only split (between lines) when it
-    is longer than ``limit`` by itself. What doesn't fit is dropped with a short note."""
+    is longer than ``limit`` by itself. What doesn't fit, even with short icon names, is dropped
+    with a short note."""
     pieces: list[str] = []
-    for block in blocks:
+    for block in shorten_icons([list(block) for block in blocks], budget):
         cur = ""
         for line in (ln[:limit] for ln in block if ln):
             if cur and len(cur) + 1 + len(line) > limit:
@@ -333,16 +363,19 @@ def pack_blocks(
         if cur:
             pieces.append(cur)
     pages: list[str] = []
-    used, reserve = 0, len(MORE_NOT_SHOWN) + 2
+    used = 0
     for i, piece in enumerate(pieces):
         joins = bool(pages) and len(pages[-1]) + 2 + len(piece) <= limit
         cost = len(piece) + (2 if joins else 0)
-        room = budget - used - (0 if i == len(pieces) - 1 else reserve)
-        if cost > room or (not joins and len(pages) >= max_pages):
-            if pages and len(pages[-1]) + reserve <= limit:
-                pages[-1] += "\n\n" + MORE_NOT_SHOWN
+        rest = pieces[i + 1 :]
+        # Room for the rest, or for the note when the rest is longer than that.
+        reserve = min(sum(len(p) + 2 for p in rest), len(not_shown(rest)) + 2)
+        if cost > budget - used - reserve or (not joins and len(pages) >= max_pages):
+            note = not_shown(pieces[i:])
+            if pages and len(pages[-1]) + 2 + len(note) <= limit:
+                pages[-1] += "\n\n" + note
             elif len(pages) < max_pages:
-                pages.append(MORE_NOT_SHOWN)
+                pages.append(note)
             break
         if joins:
             pages[-1] += "\n\n" + piece
@@ -414,12 +447,12 @@ def units_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]:
     if not units:
         return [[header("Units", th_header_icon(town_hall, "📊"), f"at TH{town_hall}"), NO_UNITS]]
     _, prog = upgrade_progress(units)
-    maxed = sum(is_maxed(u) for u in units)
+    maxed = f"{sum(is_maxed(u) for u in units)}/{len(units)} maxed"
     blocks = [
         [
-            header("Units", th_header_icon(town_hall, "📊"), f"at TH{town_hall}"),
+            header("Units", th_header_icon(town_hall, "📊"), f"at TH{town_hall}{SEP}{maxed}"),
             f"{progress_bar(prog.done, prog.total)} **{percent(prog.done, prog.total, empty=100)}**"
-            f" of max levels{SEP}{maxed}/{len(units)} maxed",
+            " of max levels",
         ]
     ]
     for group, members in group_units(units):
@@ -479,7 +512,7 @@ def upgrades_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str
     blocks.append(
         [
             f"{progress_bar(prog.done, prog.total)} **{percent(prog.done, prog.total, empty=100)}**"
-            f" of TH{town_hall} max levels done"
+            f" of TH{town_hall} max levels"
         ]
     )
     notes = []
