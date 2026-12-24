@@ -880,17 +880,19 @@ RESET_MARK = "↺"  # a day the weekly reset began at 5000
 RESET_KEY = f"{RESET_MARK} beginning of day trophies reset to {LEGEND_RESET_TROPHIES}"
 
 
-def weekly_resets(summary: SeasonSummary) -> set[str]:
+def weekly_resets(summary: SeasonSummary, ends: Mapping[str, int] | None = None) -> set[str]:
     """The Mondays the weekly reset set to 5000: those after a week that ended under it (a week
     that ended at 5000 or more carries on). The season's reset isn't one: a page is one season,
-    which everyone starts at 5000, so it comes before the first row, never between two."""
+    which everyone starts at 5000, so it comes before the first row, never between two.
+    ``ends``: as for :func:`season_table`."""
+    known = {**(ends or {}), **{d.day: d.end for d in summary.days if d.end is not None}}
     return {
         d.day
-        for before, d in zip(summary.days, summary.days[1:], strict=False)
+        for d in summary.days
         if date.fromisoformat(d.day).weekday() == 0
-        and before.end is not None
-        and before.end < LEGEND_RESET_TROPHIES
         and d.start == LEGEND_RESET_TROPHIES
+        and (before := max((day for day in known if day < d.day), default=None))
+        and known[before] < LEGEND_RESET_TROPHIES
     }
 
 
@@ -898,6 +900,7 @@ def season_table(
     summary: SeasonSummary,
     window: Window,
     ranks: Mapping[str, int] | None = None,
+    ends: Mapping[str, int] | None = None,
     *,
     today: str | None = None,
     rank_now: int | None = None,
@@ -906,27 +909,28 @@ def season_table(
     reads in rows and columns: one per tracked day, the attack and defense totals with their
     battle count as superscript digits (``+268⁸``, ``-0⁰``), the net (``0`` when none), the
     trophies at the end of the day and its end-of-day global rank (``ranks`` by legend day;
-    ``today``'s row, ``rank_now``). A column's boxes are padded to one width and the values
+    ``today``'s row, ``rank_now``). A day only in ``ends`` (the trophies in the nightly rankings)
+    has no battles: nobody knows them. A column's boxes are padded to one width and the values
     right-aligned; a day the weekly reset set to 5000 (:func:`weekly_resets`) has ↺ just before
     its FINAL value, in the padding, so the column stays as wide."""
-    ranks = ranks or {}
-    resets = weekly_resets(summary)
+    ranks, ends = ranks or {}, ends or {}
+    resets = weekly_resets(summary, ends)
+    tracked = {d.day: d for d in summary.days}
+    days = sorted(tracked.keys() | ends.keys())
     rows = [["DATE", "ATK", "DEF", "+/-", "FINAL", "RANK"]]
-    for d in summary.days:
-        s = d.stats
-        rank = rank_now if d.day == today and rank_now is not None else ranks.get(d.day)
-        rows.append(
-            [
-                _table_date(d.day),
+    for day in days:
+        rank = rank_now if day == today and rank_now is not None else ranks.get(day)
+        battles, end = [MISSING] * 3, ends.get(day)
+        if d := tracked.get(day):
+            s, end = d.stats, d.end if d.end is not None else d.start
+            battles = [
                 signed(s.offense) + str(len(s.attacks)).translate(SUPERSCRIPT),
                 defense_change(s.defense) + str(len(s.defenses)).translate(SUPERSCRIPT),
                 net_change(s.net),
-                _cell(d.end if d.end is not None else d.start),
-                f"#{rank}" if rank else MISSING,
             ]
-        )
+        rows.append([_table_date(day), *battles, _cell(end), f"#{rank}" if rank else MISSING])
     widths = [max(display_width(r[i]) for r in rows) for i in range(len(rows[0]))]
-    marked = [False, *(d.day in resets for d in summary.days)]
+    marked = [False, *(day in resets for day in days)]
     out = []
     for row, mark in zip(rows, marked, strict=True):
         boxes = []
@@ -953,12 +957,14 @@ def season_logs_embed(
     color: discord.Color | None = None,
     limit: int = LOGS_DESC_LIMIT,
     ranks: Mapping[str, int] | None = None,
+    ends: Mapping[str, int] | None = None,
     rank_now: int | None = None,
 ) -> discord.Embed:
     """The /legends logs history view: the player's line, the attacks and defenses won, and a
     day-by-day table (the newest days kept when it's too long), and the ↺ key in the footer when a
     weekly reset is shown. ``today``: the day's index in the season while it runs, None once it's over;
-    ``ranks``: end-of-day global ranks by legend day; ``rank_now``: today's live rank."""
+    ``ranks``: end-of-day global ranks by legend day; ``ends``: the trophies in the same rankings, for the
+    days that aren't recorded; ``rank_now``: today's live rank."""
     e = _player_embed(name, tag, color)
     line = _profile_line(town_hall, league, trophies)
     span = season_span(window)
@@ -973,7 +979,7 @@ def season_logs_embed(
     head = [line] if line else []
     head += [f"**Legend Season Logs ({span})**", won]
     today_day = (window.start.date() + timedelta(days=today)).isoformat() if today is not None else None
-    rows = season_table(summary, window, ranks, today=today_day, rank_now=rank_now)
+    rows = season_table(summary, window, ranks, ends, today=today_day, rank_now=rank_now)
     marked = False
     if len(rows) == 1:
         e.description = "\n".join([*head, "No legend days recorded for this season."])

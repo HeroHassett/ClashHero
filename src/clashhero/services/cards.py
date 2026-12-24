@@ -2210,9 +2210,10 @@ def star_counts(stars: Iterable[int | None]) -> StarCounts:
 
 @dataclass(frozen=True)
 class SeasonPoint:
-    """One legend day of the season: end-of-day trophies (today: trophies now; None when the day
-    wasn't tracked), the day's net (None without battles), trophies won and lost (``defense`` is
-    signed), battles fought, and the global rank at the end of the day (None when unknown)."""
+    """One legend day of the season: end-of-day trophies (today: trophies now; None when nobody
+    knows them), the day's net (None without battles), trophies won and lost (``defense`` is
+    signed), battles fought, the global rank at the end of the day (None when unknown), and whether
+    the day was ``tracked``: if not, nobody knows its battles."""
 
     day: date
     end: int | None = None
@@ -2222,6 +2223,7 @@ class SeasonPoint:
     attacks: int = 0
     defenses: int = 0
     rank: int | None = None
+    tracked: bool = True
 
 
 MAX_DETAIL_HEROES = 4
@@ -2593,6 +2595,9 @@ def _today_tile(draw: ImageDraw.ImageDraw, card: SeasonCard, x0: float) -> None:
     _tracked(draw, lx, _px(STATS_Y + 30), label, _inter(11, 700), DIM, _px(1.3), "left")
     offense, defense = (point.offense, point.defense) if point else (0, 0)
     big = _inter(34, 700)
+    if point is not None and not point.tracked:
+        draw.text((x, _px(STATS_Y + 74)), "—", font=big, fill=DIM, anchor="ls")
+        return
     net = _signed(offense + defense)
     draw.text((x, _px(STATS_Y + 74)), net, font=big, fill=_sign_color(offense + defense), anchor="ls")
 
@@ -2666,7 +2671,7 @@ def _smooth(points: Sequence[tuple[float, float]], steps: int = 12) -> list[tupl
 
 def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> None:
     """Trophies at the end of each day of the season so far (today: now), a smooth line broken
-    where a day wasn't tracked, each point labelled with its trophies and global rank (on a long
+    where a day's aren't known, each point labelled with its trophies and global rank (on a long
     season, only the key points), and the day strip under it."""
     top = TRAJ_Y
     _card_panel(canvas, top, trajectory_height(card))
@@ -2832,7 +2837,7 @@ def _season_area(canvas: Image.Image, runs: list[list[tuple[float, float]]]) -> 
 def _day_strip(draw: ImageDraw.ImageDraw, card: SeasonCard, x_at, col: float) -> None:
     """Each day of the season so far: its date, net, trophies won / lost, and attacks / defenses.
     Up to MAX_STRIP_COLS days sit under their points; more wrap onto rows of their own, with each
-    day's final trophies and global rank."""
+    day's final trophies and global rank. A day nobody tracked has a dash for its battles."""
     shown = card.shown
     top = PLOT_TOP + PLOT_H + STRIP_GAP
     rows = strip_rows(len(shown))
@@ -2871,14 +2876,14 @@ def _day_strip(draw: ImageDraw.ImageDraw, card: SeasonCard, x_at, col: float) ->
             _px(0.8),
             "center",
         )
-        if p.end is None and not (p.attacks or p.defenses):
+        if p.tracked and (p.end is not None or p.attacks or p.defenses):
+            net, y = p.offense + p.defense, _px(ry + 48)
+            draw.text((_px(cx), y), _signed(net), font=net_font, fill=_sign_color(net), anchor="ms")
+            lost = f"+{p.defense}" if p.defense > 0 else f"−{-p.defense}"
+            draw.text((_px(cx), _px(ry + 66)), f"+{p.offense}/{lost}", font=small, fill=MUTED, anchor="ms")
+            draw.text((_px(cx), _px(ry + 84)), f"{p.attacks}/{p.defenses}", font=tiny, fill=DIM, anchor="ms")
+        else:
             draw.text((_px(cx), _px(ry + 48)), "—", font=net_font, fill=DIM, anchor="ms")
-            continue
-        net = p.offense + p.defense
-        draw.text((_px(cx), _px(ry + 48)), _signed(net), font=net_font, fill=_sign_color(net), anchor="ms")
-        lost = f"+{p.defense}" if p.defense > 0 else f"−{-p.defense}"
-        draw.text((_px(cx), _px(ry + 66)), f"+{p.offense}/{lost}", font=small, fill=MUTED, anchor="ms")
-        draw.text((_px(cx), _px(ry + 84)), f"{p.attacks}/{p.defenses}", font=tiny, fill=DIM, anchor="ms")
         if end_size and p.end is not None:
             x = _px(cx) - _px(_day_end_width(p, end_size)) / 2
             for text, font, fill in _day_end(p, end_size):

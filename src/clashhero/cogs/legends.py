@@ -44,6 +44,7 @@ from clashhero.services import cards, country_flags
 from clashhero.services import icons as unit_icons
 from clashhero.services.army import common_army, hero_usage, kind_names, parse_army
 from clashhero.services.battlelog import Battle, army_link, estimate_legend_result, fetch_battles, log_reaches
+from clashhero.services.collector import LEGEND_RANK_TIME
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import send_clan_log, send_dm, send_to_channel, update_live_message
 from clashhero.utils.checks import has_permission, manager
@@ -279,17 +280,19 @@ def season_card(
     trophies_now: int | None = None,
     league: str | None = None,
     day_ranks: Mapping[str, int] | None = None,
+    day_ends: Mapping[str, int] | None = None,
     rank_now: int | None = None,
 ) -> cards.SeasonCard:
     """What the season card shows, from the season's recorded days. Every legend day of the
-    season window gets a point (untracked days have none; today's is the trophies now); per-day
-    averages are over the days with battles of that kind; stars count only battles read from the
-    battle log. ``day_ranks``: end-of-day global ranks by legend day; ``rank_now``: the live
-    global rank (top 200 only), else the card shows the latest end-of-day one."""
+    season window gets a point (today's is the trophies now); per-day averages are over the days
+    with battles of that kind; stars count only battles read from the battle log. ``day_ranks``:
+    end-of-day global ranks by legend day; ``day_ends``: the trophies in the same rankings, for
+    the days that aren't recorded; ``rank_now``: the live global rank (top 200 only), else the
+    card shows the latest end-of-day one."""
     first = window.start.date()
     count = (window.end.date() - first).days
     by_day = {d.day: d for d in summary.days}
-    ranks_by_day = day_ranks or {}
+    ranks_by_day, ends_by_day = day_ranks or {}, day_ends or {}
     today = None
     if window.contains(now):
         today = min(count - 1, max(0, (date.fromisoformat(legend_day_id(now)) - first).days))
@@ -297,7 +300,9 @@ def season_card(
     for i in range(count):
         day = first + timedelta(days=i)
         sd = by_day.get(day.isoformat())
-        end = None if sd is None else sd.end if sd.end is not None else sd.start
+        end = ends_by_day.get(day.isoformat())
+        if sd is not None:
+            end = sd.end if sd.end is not None else sd.start
         if i == today and trophies_now is not None:
             end = trophies_now
         stats = sd.stats if sd is not None else None
@@ -312,6 +317,7 @@ def season_card(
                 attacks=len(stats.attacks) if stats else 0,
                 defenses=len(stats.defenses) if stats else 0,
                 rank=ranks_by_day.get(day.isoformat()),
+                tracked=sd is not None,
             )
         )
     ends = [p.end for p in points if p.end is not None]
@@ -407,6 +413,24 @@ async def _unit_levels(db, tag: str) -> dict[str, int]:
     return out
 
 
+async def _season_nights(bot, tag: str, window: Window) -> tuple[dict[str, int], dict[str, int]]:
+    """The player's global rank and trophies at the end of the season's days, by legend day, from the
+    nightly rankings."""
+    span = window.start.date().isoformat(), (window.end.date() - timedelta(days=1)).isoformat()
+    return await ranks.eod_ranks(bot.db, tag, *span), await ranks.eod_trophies_by_day(bot.db, tag, *span)
+
+
+def _trophies_now(player, nights: Mapping[str, int]) -> int | None:
+    """The player's trophies as last read, or None when one of the nightly rankings (``nights``) is newer:
+    they left the linked clans, so nobody has read them since."""
+    night = max((day for day in nights if day < legend_day_id(_now())), default=None)
+    if night is not None and player is not None:
+        ranked = datetime.combine(date.fromisoformat(night) + timedelta(days=1), LEGEND_RANK_TIME)
+        if player["updated_at"] < ranked.isoformat():
+            return None
+    return player["trophies"] if player is not None else None
+
+
 async def _season_image(
     bot,
     tag: str,
@@ -424,16 +448,17 @@ async def _season_image(
         player = await bot.db.get_player_row(tag)
         now = _now()
         window = season_by_id(season_id)
-        first, last = window.start.date(), window.end.date() - timedelta(days=1)
+        day_ranks, day_ends = await _season_nights(bot, tag, window)
         card = season_card(
             name=name,
             tag=tag,
             window=window,
             summary=summary,
             now=now,
-            trophies_now=player["trophies"] if player else None,
+            trophies_now=_trophies_now(player, day_ends),
             league=await repo.player_league(bot.db, tag),
-            day_ranks=await ranks.eod_ranks(bot.db, tag, first.isoformat(), last.isoformat()),
+            day_ranks=day_ranks,
+            day_ends=day_ends,
             rank_now=await ranks.current_rank(bot.db, tag, now) if window.contains(now) else None,
         )
         clan_name, clan_badge = await _player_clan(bot, player)
@@ -869,11 +894,12 @@ async def _logs_season_view(
     today = None
     if window.contains(now):
         today = (date.fromisoformat(legend_day_id(now)) - window.start.date()).days
-    trophies = player["trophies"] if today is not None and player is not None else None
+    day_ranks, day_ends = await _season_nights(bot, tag, window)
+    trophies = _trophies_now(player, day_ends) if today is not None else None
     if trophies is None:
-        ends = [d.end if d.end is not None else d.start for d in summary.days]
-        trophies = next((t for t in reversed(ends) if t is not None), None)
-    first, last = window.start.date(), window.end.date() - timedelta(days=1)
+        recorded = {d.day: d.end if d.end is not None else d.start for d in summary.days}
+        known = {day: end for day, end in {**day_ends, **recorded}.items() if end is not None}
+        trophies = known[max(known)] if known else None
     return E.season_logs_embed(
         name=name,
         tag=tag,
@@ -885,7 +911,8 @@ async def _logs_season_view(
         today=today,
         now=now,
         color=await guild_color(bot, guild_id),
-        ranks=await ranks.eod_ranks(bot.db, tag, first.isoformat(), last.isoformat()),
+        ranks=day_ranks,
+        ends=day_ends,
         rank_now=await ranks.current_rank(bot.db, tag, now) if today is not None else None,
     )
 
