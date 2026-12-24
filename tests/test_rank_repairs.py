@@ -88,3 +88,27 @@ async def test_repairing_twice_changes_nothing_more(db):
     assert repaired == {"A": (1, 5100), "IDLE": (0, 5000), "B": (2, 4990), "ME": (3, 4960)}
     await repair(db)
     assert await night(db, WED) == repaired
+
+
+async def test_the_two_nights_read_at_the_wrong_time_go(db):
+    """December 1 and 2 were read in the morning. They still tell who had played by then."""
+    for day in ("2026-11-30", "2026-12-01", "2026-12-02"):
+        await store_night(db, day, A=5300, PLAYED=5050, IDLE=5000)
+    await store_night(db, "2026-12-03", A=5300, PLAYED=5000, IDLE=5000, B=4990)
+    await repair(db)
+    assert (await night(db, "2026-12-01"), await night(db, "2026-12-02")) == ({}, {})
+    assert (await night(db, "2026-11-30"))["A"] == (1, 5300)
+    assert await night(db, "2026-12-03") == {
+        "A": (1, 5300), "PLAYED": (2, 5000), "IDLE": (0, 5000), "B": (3, 4990)
+    }  # fmt: skip
+
+
+async def test_top_200_lists_read_in_the_middle_of_a_day_go(db):
+    """They would stand in for a night without a ranking, but before December 3 only November 8's was
+    read at the day's end."""
+    days = ("2026-11-08", "2026-11-09", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03")
+    for rank, day in enumerate(days, 101):
+        item = {"tag": "#A", "rank": rank, "trophies": 5400}
+        await ranks.store_rankings(db, [item], day, ranks.datetime(2026, 12, 3, 4, 50))
+    await repair(db)
+    assert await ranks.eod_ranks(db, "#A", days[0], days[-1]) == {"2026-11-08": 101, "2026-12-03": 106}

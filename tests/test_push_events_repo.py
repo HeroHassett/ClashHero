@@ -522,6 +522,18 @@ async def test_a_clan_unlinked_for_a_month_leaves_a_hole(db):
     }
 
 
+async def test_days_in_the_clan_dont_come_from_the_rankings(clan):
+    """Which nights have a ranking says nothing about whether the clan was read then."""
+    await move(clan, "#B", "join", dec(5, 12), last_read=dec(5, 11, 59))
+    await move(clan, "#B", "leave", dec(20, 9), last_read=dec(20, 3))
+    before = await repo.load_facts(clan, EVENT, ENTRANTS, NOW)
+    for day in ("2026-12-01", "2026-12-02", "2026-12-19"):
+        await rank_day(clan, day, ("#A", 230, 5380), ("#B", 540, 5310))
+    after = await repo.load_facts(clan, EVENT, ENTRANTS, NOW)
+    assert [days_in(after, tag) for tag in ("#A", "#B")] == [days_in(before, tag) for tag in ("#A", "#B")]
+    assert after == before
+
+
 # ------------------------------------------------------------------ as of which reset
 
 
