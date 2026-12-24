@@ -1835,14 +1835,15 @@ class Collector:
             "SELECT * FROM wars WHERE clan_tag = ? AND preparation_start = ?",
             (clan_tag, _iso(prep)),
         )
-        cwl_round = None
+        cwl_round = round_count = None
         group = group or getattr(war, "league_group", None)
         if war.is_cwl and group is not None:
             for i, rnd in enumerate(getattr(group, "rounds", None) or []):
                 if war.war_tag in rnd:
-                    cwl_round = i + 1
-        if cwl_round is None and existing is not None:
-            cwl_round = existing["cwl_round"]  # a round fetched again by its war tag comes without its group
+                    cwl_round, round_count = i + 1, getattr(group, "number_of_rounds", None)
+        if existing is not None:  # a round fetched again by its war tag comes without its group
+            cwl_round = cwl_round or existing["cwl_round"]
+            round_count = round_count or existing["cwl_round_count"]
         values = dict(
             clan_name=getattr(clan, "name", None),
             clan_badge_url=_badge_url(clan),
@@ -1853,6 +1854,7 @@ class Collector:
             war_tag=getattr(war, "war_tag", None),
             cwl_season=cwl_season_id(prep) if war.is_cwl else None,
             cwl_round=cwl_round,
+            cwl_round_count=round_count,
             state=state,
             team_size=war.team_size,
             attacks_per_member=getattr(war, "attacks_per_member", None) or (1 if war.is_cwl else 2),

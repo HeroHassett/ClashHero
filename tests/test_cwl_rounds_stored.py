@@ -10,8 +10,10 @@ from types import SimpleNamespace as NS
 import pytest
 from test_war_endings import CLAN, Bot, FakeAPI, War, posts  # noqa: F401
 
+from clashhero.cogs import cwl as cwl_mod
 from clashhero.cogs import live as live_mod
 from clashhero.cogs import logs as logs_mod
+from clashhero.cogs.cwl import CWL
 from clashhero.cogs.live import Live
 from clashhero.cogs.summary import Summary
 from clashhero.repos import cwl_bases, push_events
@@ -291,6 +293,34 @@ async def test_the_last_round_is_read_while_the_next_regular_war_is_on(world):
     assert ("#W7", 7, "warEnded") in await stored_rounds(world.db)
     assert (await season_numbers(world))["Bob"] == (7, 7, 21, 0)
     assert "Round 7" not in str([e.to_dict() for _, e in world.posts])
+
+
+async def test_a_group_of_six_clans_has_five_rounds(world, monkeypatch):
+    """The game has held such CWLs. With all five rounds stored nothing is missing, and nothing more
+    is asked for."""
+    monkeypatch.setattr(cwl_mod, "utcnow", lambda: AFTER)
+    world.api.rounds = january()[:5]
+    for r in range(1, 6):
+        await world.cycle(in_round(r))
+    world.api.calls.clear()
+    await world.cycle(AFTER)
+    assert [r[1:] for r in await stored_rounds(world.db)] == [(n, "warEnded") for n in (1, 2, 3, 4, 5)]
+    assert world.api.calls["leaguegroup"] == 3  # coc.py's own, the war poll's and the preparation's
+    for stat in ("stars", "attacks"):
+        e, _ = await CWL(world.bot).render_season_page(1, CLAN, stat, None)
+        assert e.title.endswith("January 2027") and "recorded" not in e.description
+    # Known for every round, also for those read again by their war tag alone once they ended.
+    assert [r[0] for r in await world.db.fetchall("SELECT cwl_round_count FROM wars")] == [5] * 5
+
+
+async def test_the_last_of_five_rounds_can_be_missing_too(world):
+    world.api.rounds = january()[:5]
+    for r in range(1, 5):
+        await world.cycle(in_round(r))
+    world.api.war, world.api.gone = War(AFTER - 2 * HOUR, "#R"), {"#W5"}
+    await world.cycle(AFTER)
+    stored = (await war_repo.cwl_season_rounds(world.db, [CLAN], "2027-01"))[CLAN]
+    assert war_repo.recorded_rounds(stored, over=war_repo.cwl_is_over(stored, AFTER)) == ([1, 2, 3, 4], [5])
 
 
 @pytest.mark.parametrize("answer", ["failing", "maintenance"])
