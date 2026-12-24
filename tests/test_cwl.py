@@ -39,18 +39,31 @@ ROUND_4 = [war(A, B, 0, 0, 0, 0, state="preparation")]
 
 
 def test_movement_compares_the_last_two_finished_rounds():
-    assert cwl_movement([ROUND_1, ROUND_2, ROUND_3, ROUND_4]) == {
-        C: "up",
-        B: "up",
-        A: "down",
-        D: "down",
-    }
+    moves = {C: "up", B: "up", A: "down", D: "down"}
+    assert cwl_movement([ROUND_1, ROUND_2]) == moves
+    assert cwl_movement([ROUND_1, ROUND_2, ROUND_4]) == moves  # the next round hasn't started yet
 
 
-def test_movement_is_unknown_before_two_finished_rounds():
+def test_movement_on_battle_day_is_since_the_last_round_ended():
+    # The place shown is live. After round 2: C, B, A, D; now A has 17 stars and passed B.
+    moves = {C: "same", A: "up", B: "down", D: "same"}
+    assert cwl_movement([ROUND_1, ROUND_2, ROUND_3]) == moves
+    assert cwl_movement([ROUND_1, ROUND_2, ROUND_3, ROUND_4]) == moves
+    nobody_attacked = [war(A, D, 0, 0, 0, 0, state="inWar"), war(B, C, 0, 0, 0, 0, state="inWar")]
+    assert set(cwl_movement([ROUND_1, ROUND_2, nobody_attacked]).values()) == {"same"}
+
+
+def test_movement_in_round_two_compares_with_the_end_of_round_one():
+    # After round 1: A 13, C 12, D 2, B 1. Now B has 4 stars and passed D.
+    round_2 = [war(A, C, 1, 1, 30, 30, state="inWar"), war(B, D, 3, 0, 100, 10, state="inWar")]
+    assert cwl_movement([ROUND_1, round_2]) == {A: "same", C: "same", B: "up", D: "down"}
+
+
+def test_movement_is_unknown_without_an_earlier_standing():
     assert cwl_movement([]) == {}
     assert cwl_movement([ROUND_1]) == {}
-    assert cwl_movement([ROUND_1, ROUND_3]) == {}
+    assert cwl_movement([ROUND_3]) == {}  # round 1's battle day: nothing before it
+    assert cwl_movement([ROUND_1, ROUND_4]) == {}  # round 2 is only being prepared
 
 
 def test_movement_same_when_order_holds():
@@ -190,8 +203,8 @@ async def test_stats_attaches_the_card(db, monkeypatch):
     )
     head, ours = e.description.split("\n")[:2]
     assert head == "**Crystal League I** · Round **3**/7"  # round 3 is on its battle day
-    # dropped from 1st after round 2
-    assert ours == f"▼ **Clan {A}** · **2nd** of 4 · ▲ promotion spot · ★ **17** stars"
+    # 3rd when round 2 ended
+    assert ours == f"▲ **Clan {A}** · **2nd** of 4 · ▲ promotion spot · ★ **17** stars"
     assert seen["urls"] == [f"https://api-assets.clashofclans.com/b/{t[1:]}.png" for t in (A, B, C, D)]
 
     kw = seen["render"]
