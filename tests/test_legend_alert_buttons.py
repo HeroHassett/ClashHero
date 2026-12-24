@@ -346,6 +346,13 @@ async def test_a_day_recorded_only_in_part_says_so(db, clock, drawn):
     assert (await shown(), await shown(TODAY)) == (None, None)
 
 
+async def test_today_has_no_note_while_its_battles_dont_add_up(db, clock):
+    """The trophies are read before the battle log, so they can be ahead of the battles on record."""
+    await add_player(db)  # began at 4990
+    await db.execute("UPDATE legend_days SET end_trophies = 5030")
+    assert (await cog.stored_day_card(NS(db=db), TAG, TODAY, None)).note is None
+
+
 async def test_a_week_has_no_note_about_one_of_its_days(db, clock):
     """#TAG fell out of Legend I since: its card has the whole week, no day the note could mean."""
     await add_player(db, league="Legend League II", day=YESTERDAY)

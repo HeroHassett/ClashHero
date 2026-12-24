@@ -4,6 +4,7 @@ rankings know how they go on. Every page shows the same count, and nothing nobod
 import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -323,6 +324,42 @@ async def test_the_week_table_of_a_player_who_left(left):
     assert rows[-2:] == [["19", "—", "5032", "—", "—", "—"], ["20", "5032", "4910", "—", "—", "—"]]
     assert rows[0] == ["14", "—", "—", "—", "—", "—"]
     assert not embed.fields and not made_up(embed)
+
+
+async def test_the_days_recorded_only_in_part(left):
+    """Those from the first day on, before the other one."""
+    assert await repo.days_cut_short(left, TAG, SEASON, TODAY) == {"2026-12-04"}
+    assert await repo.days_cut_short(left, TAG, "2026-12-05", TODAY) == set()
+    assert await repo.days_cut_short(left, TAG, SEASON, "2026-12-04") == set()
+
+
+async def test_the_tables_mark_the_day_a_player_left(left):
+    """Alice's battles on December 4 don't lead to its end, which is from the nightly ranking. Today's
+    don't either while the battle log is behind her trophies: that day isn't over."""
+    await recorded(left, TODAY, 5000, 5040)
+    logs = await page(left, "season")
+    final = {
+        row[0]: row[4]
+        for line in logs.description.splitlines()
+        if (row := re.findall(r"`\s*(\S+)\s*`", line))
+    }
+    assert {day: end for day, end in final.items() if "*" in end} == {"12/04": "*4963"}
+    assert final["12/24"] == "5040" and logs.footer.text.count("only part of this day was recorded") == 1
+
+    async def week(weeks_ago: int):
+        sent = []
+        interaction = NS(
+            guild_id=None,
+            user=NS(id=1),
+            response=NS(defer=AsyncMock()),
+            followup=NS(send=AsyncMock(side_effect=lambda **kw: sent.append(kw["embed"]))),
+        )
+        await cog.Legends.legends_week.callback(cog.Legends(NS(db=left)), interaction, TAG, None, weeks_ago)
+        return sent[0]
+
+    embed = await week(3)
+    assert "Dec 4  5120  4963*" in embed.description and embed.footer.text.endswith("recorded")
+    assert "Dec 24 5000  5040 " in (embed := await week(0)).description and "*" not in embed.footer.text
 
 
 async def test_the_text_of_a_day_nobody_recorded(left, monkeypatch):

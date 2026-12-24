@@ -126,7 +126,10 @@ async def pages(db, monkeypatch):
 
 @pytest.mark.parametrize("followed", [True, False])
 async def test_last_seasons_page_ends_with_the_official_final(db, pages, followed):
-    await days(db, LAST_SEASON, d1111=4952, **({"d1129": 5031} if followed else {}))
+    await days(db, LAST_SEASON, d1111=4952)
+    if followed:
+        await days(db, LAST_SEASON, d1129=5031)
+        await days(db, SEASON, d1130=5040)
     await ranks.store_full_ranking(db, LAST_DAY, [(TAG, 7010, 5031)])
     embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, LAST_DAY)
     [card] = pages

@@ -411,6 +411,17 @@ def test_week_embed_layout():
     assert _week(league=None, weekly_cap=None).description.startswith("**Ranked week of Nov 2 – Nov 9**")
 
 
+def test_week_embed_marks_a_day_recorded_only_in_part():
+    """Its battles don't lead from its start to its end."""
+    e = _week(cut_short={"2026-11-03"})
+    marked = [
+        line.split()[:4] for line in e.description.splitlines() if line.startswith("Nov") and "*" in line
+    ]
+    assert marked == [["Nov", "3", "3000", "3040*"]]
+    assert e.footer.text.endswith(" · days reset 05:00 UTC · * only part of this day was recorded")
+    assert _week(cut_short={"2026-11-10"}).footer.text == _week().footer.text  # not in this week
+
+
 def test_week_embed_league_icon(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"lt_legend_ii": "<:lt_legend_ii:1>"})
     assert _week().description.startswith("<:lt_legend_ii:1> **Legend II** · Week of")
