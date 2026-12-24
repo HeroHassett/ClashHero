@@ -104,22 +104,11 @@ def is_clear(raw: str | None) -> bool:
     return raw is not None and raw.strip().lower() in CLEAR_WORDS
 
 
-def check_start(start_time: str | None, now: datetime) -> None:
-    start = repo.as_dt(start_time)
-    if start is not None and start <= now:
-        raise ResolveError(
-            f"That start time ({ts(start_time, 'f')}) has already passed. Check the year, or leave the "
-            "start time empty if the CWL is already running."
-        )
-
-
-def check_deadline(end_time: str | None, now: datetime) -> None:
-    end = repo.as_dt(end_time)
-    if end is not None and end <= now:
-        raise ResolveError(
-            f"That signup deadline ({ts(end_time, 'f')}) has already passed. Use `/roster close` to "
-            "close signups now."
-        )
+def check_not_passed(name: str, typed: str | None, now: datetime, otherwise: str) -> None:
+    """Refuse a time that has passed. ``otherwise`` says what to do when its year is right."""
+    at = repo.as_dt(typed)
+    if at is not None and at <= now:
+        raise ResolveError(f"That {name} ({ts(at, 'f')}) has already passed. Check the year, or {otherwise}.")
 
 
 def check_ping_time(roster, kind: str, now: datetime) -> None:
@@ -364,8 +353,8 @@ class Rosters(BaseCog):
             raise ResolveError(error)
         now = datetime.now(UTC)
         start, end = parse_time(start_time), parse_time(end_time)
-        check_start(start, now)
-        check_deadline(end, now)
+        check_not_passed("start time", start, now, "leave the start time empty if it's already running")
+        check_not_passed("signup deadline", end, now, "leave the deadline empty")
         cat = category.value if category else "cwl"
         rid = await repo.create_roster(
             self.db,
@@ -496,10 +485,12 @@ class Rosters(BaseCog):
             fields["sort_by"] = sort_by.value
         if start_time:
             fields["start_time"] = None if is_clear(start_time) else parse_time(start_time)
-            check_start(fields["start_time"], now)
+            running = "clear the start time with `none` if it's already running"
+            check_not_passed("start time", fields["start_time"], now, running)
         if end_time:
             fields["end_time"] = None if is_clear(end_time) else parse_time(end_time)
-            check_deadline(fields["end_time"], now)
+            close = "use `/roster close` to close signups now"
+            check_not_passed("signup deadline", fields["end_time"], now, close)
         if color:
             fields["color"] = None if is_clear(color) else parse_color(color)
         if preset:
