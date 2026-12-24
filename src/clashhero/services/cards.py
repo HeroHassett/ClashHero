@@ -652,7 +652,7 @@ class ArmyBattle:
     ``army``: the army used (the attacker's on a defense, the player's own on an attack), None
     when no army code was recorded. ``stars`` and ``destruction`` are None for battles inferred
     from trophy changes, or ``estimated`` from the trophies (Legend I). ``autofill``: a defense the
-    game filled in at the daily reset."""
+    game filled in at the daily reset; when ``estimated``, what it cost isn't certain."""
 
     trophies: int
     opponent: str | None = None
@@ -1866,12 +1866,14 @@ def render_legend_day(
     bod: int | None = None,
     bod_rank: int | None = None,
     tracked: bool = True,
+    eod_estimated: bool = False,
 ) -> bytes:
     """PNG of a legend day as the game's Legend League battle log (list view).
 
     ``trophies``: the player's trophies now (the "Total", shown for today); ``eod``: the trophies
     at the end of the previous day for today (the day's start), at the end of that day for a past
-    day; ``eod_rank``: the global rank at that end of day; ``rank``: the player's global rank now
+    day; ``eod_rank``: the global rank at that end of day; ``eod_estimated``: neither is certain
+    (``EOD: ~5062``); ``rank``: the player's global rank now
     (each shown only when known); ``cap``: the daily attack/defense cap (None for tiers without
     one); ``attacks``/``defenses``: chronological; ``trophy_icon``: image bytes for the trophy (a
     cup is drawn without it); ``flag``: the player's country flag (image bytes), top left;
@@ -1895,6 +1897,7 @@ def render_legend_day(
             bod,
             bod_rank,
             tracked,
+            eod_estimated,
         )
     buf = io.BytesIO()
     image.save(buf, "PNG")
@@ -1917,6 +1920,7 @@ def _render_day(
     bod: int | None = None,
     bod_rank: int | None = None,
     tracked: bool = True,
+    eod_estimated: bool = False,
 ) -> Image.Image:
     rows = legend_day_rows(len(attacks), len(defenses), cap)
     height = legend_day_height(rows)
@@ -1935,8 +1939,11 @@ def _render_day(
         right = ("Total:", str(trophies) if trophies is not None else "\u2014")
     else:  # the date is in the band; the right shows where the day began
         right = ("BOD:", str(bod) if bod is not None else "\u2014")
+    left = str(eod) if eod is not None else None
+    if left and eod_estimated:
+        left = f"~{left}"
     _day_player_bar(
-        canvas, draw, trophy, player_name, rank, right, eod, eod_rank, None if today else bod_rank
+        canvas, draw, trophy, player_name, rank, right, left, eod_rank, None if today else bod_rank
     )
     _toggle(canvas, draw, DAY_TOGGLE, grid=False)
     offense = sum(b.trophies for b in attacks) if tracked else None
@@ -1961,7 +1968,7 @@ def _day_player_bar(
     name: str,
     rank: int | None,
     right: tuple[str, str],
-    eod: int | None,
+    eod: str | None,
     eod_rank: int | None,
     right_rank: int | None = None,
 ) -> None:
@@ -1985,7 +1992,7 @@ def _day_player_bar(
     limit = label_right - _game_text(draw, label_right, cy, label, 19, anchor="r")
 
     if eod is not None:
-        parts = [("EOD:", 19, WHITE, 0), (str(eod), BAR_NUMBER, PALE_YELLOW, _px(8))]
+        parts = [("EOD:", 19, WHITE, 0), (eod, BAR_NUMBER, PALE_YELLOW, _px(8))]
         if eod_rank:
             parts.append((f"(#{eod_rank})", BAR_NUMBER - 1, WHITE, _px(6)))
         widths = [_runs_width(_runs(t, _game_fonts(sz))) + gap for t, sz, _, gap in parts]
@@ -2031,6 +2038,8 @@ def _day_slot(canvas, draw, trophy: _TrophyIcon, box, kind: str, battle: ArmyBat
     cy = _px(y0 + 16)
     trophy.draw(canvas, draw, _px(x0 + 440.5), _px(y0 + 17), 27)
     change = signed(battle.trophies) if kind == "attack" else defense_change(battle.trophies)
+    if battle.autofill and battle.estimated:
+        change = f"~{change}"
     _game_text(draw, _px(x0 + 418), cy, change, 14, anchor="r")
     name_x = _px(x0 + 6)
     label = "Attack" if kind == "attack" else "Defense"

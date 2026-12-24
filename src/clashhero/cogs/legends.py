@@ -67,6 +67,7 @@ from clashhero.services.battlelog import (
 )
 from clashhero.services.collector import LEGEND_RANK_TIMES
 from clashhero.services.emojis import EMOJIS
+from clashhero.services.legend_days import RANKING_MISSES
 from clashhero.services.outbox import (
     NOT_SENT,
     Undelivered,
@@ -92,6 +93,7 @@ from clashhero.utils.fmt import (
 from clashhero.utils.ranked import (
     LEGEND_ONE,
     LEGEND_ONE_LOWEST,
+    LEGEND_RESET_TROPHIES,
     daily_attack_cap,
     is_legend_one,
     is_tracked_ranked,
@@ -111,6 +113,7 @@ from clashhero.utils.resolve import (
     resolve_player,
 )
 from clashhero.utils.seasons import (
+    BATTLE_OVERRUN,
     Window,
     game_season,
     legend_day_bounds,
@@ -310,7 +313,7 @@ def army_battles(
                 destruction=pct,
                 army=parse_army(h.army_share_code) if armies and h.army_share_code else None,
                 autofill=h.autofill,
-                estimated=estimated,
+                estimated=estimated or h.estimated,
             )
         )
     return out
@@ -740,6 +743,7 @@ async def _legend_day_file(
     flag: bytes | None,
     bod: int | None = None,
     bod_rank: int | None = None,
+    eod_estimated: bool = False,
 ) -> discord.File | None:
     """The Legend I battle-log card as a file, or None (logged) if it can't be drawn."""
     try:
@@ -756,6 +760,7 @@ async def _legend_day_file(
             rank=rank,
             eod=eod,
             eod_rank=eod_rank,
+            eod_estimated=eod_estimated,
             flag=flag,
             bod=bod,
             bod_rank=bod_rank,
@@ -1228,6 +1233,10 @@ def _net(stats: repo.DayStats) -> int:
     return sum(stats.attacks) + sum(stats.defenses)
 
 
+# The API's trophy count can stay behind the battle log, and behind the daily reset, this long.
+COUNT_DELAY = timedelta(minutes=20)
+
+
 async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
     """A day read straight from the API, for a player ClashHero doesn't track: their profile and
     battle log at click time, with ranks and flags only from what's already stored. Nothing about
@@ -1247,28 +1256,35 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
         played = ranked_week_of(week, days, player.trophies, legend_day_id(_now()))
         file = await _week_image(tag, name, league, played.days, played.trophies, rank, flag)
         embed = None if file else fail_embed(f"Couldn't draw {discord.utils.escape_markdown(name)}'s week.")
-        partial = played.missing > 0 and not log_reaches(battles, week.start, items)
+        partial = played.missing > 0 and not _log_has(battles, items, week.id)
         return DayCard(
             embed, file, _partial_note(name, "this week") if partial else None, weekly=True, live=True
         )
     cap = daily_attack_cap(league) or repo.BATTLES_PER_DAY
-    today_id = legend_day_id(now)
-    stats = repo.live_day_stats(tag, battles, day, cap=cap, ended=day != today_id)
-    prev = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    today_id, yesterday = legend_day_id(now), legend_day_id(now - timedelta(days=1))
+    today = repo.live_day_stats(tag, battles, today_id, cap=cap)
     trophies = player.trophies if isinstance(player.trophies, int) else None
-    bod = bod_rank = None
-    if day == today_id:  # EOD: the end of yesterday
-        eod, eod_rank = await _live_day_end(bot, tag, prev, battles, cap)
-        if eod is None and trophies is not None:
-            eod = trophies - _net(stats)  # where today started
+    began = None  # what today began with
+    if trophies is not None and _log_has(battles, items, today_id, cap):
+        began = trophies - _net(today)
+    changed = [legend_day_bounds(now)[0], *(b.occurred_at for b in battles if b.ranked)]
+    settled = now - max(changed) >= COUNT_DELAY
+    if any(h.stars == 0 for h in today.attack_hits):  # it can bring a trophy, which nothing says
+        settled = False
+    ending = yesterday if day == today_id else day  # the card shows what this day ended with
+    after = _ended_before(today_id, began) if ending == yesterday else None
+    last = await _live_past_day(bot, tag, ending, battles, items, cap, after, settled)
+    eod, bod, bod_rank = last.end, None, None
+    if day == today_id:
+        stats = today
+        if eod is None:
+            eod = began
     else:
-        eod, eod_rank = await _live_day_end(bot, tag, day, battles, cap)
-        if eod is None and trophies is not None and day == legend_day_id(now - timedelta(days=1)):
-            eod = trophies - _net(repo.live_day_stats(tag, battles, today_id))  # yesterday's end
-        trophies = eod
-        bod, bod_rank = await _live_day_end(bot, tag, prev, battles, cap)
-        if bod is None and eod is not None:
-            bod = eod - _net(stats)
+        stats, trophies = last.stats, eod
+        prev = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+        after = _ended_before(day, last.began)
+        before = await _live_past_day(bot, tag, prev, battles, items, cap, after)
+        bod, bod_rank = before.end if last.began is None else last.began, before.rank
     file = await _legend_day_file(
         tag,
         name=name,
@@ -1279,7 +1295,8 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
         estimate=False,  # every battle comes from the log
         rank=rank,
         eod=eod,
-        eod_rank=eod_rank,
+        eod_rank=last.rank,
+        eod_estimated=last.estimated,
         flag=flag,
         bod=bod,
         bod_rank=bod_rank,
@@ -1288,26 +1305,78 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
     if file is None:
         color = await guild_color(bot, guild_id)
         embed = E.day_embed(name=name, tag=tag, day=day, stats=stats, start=None, end=None, color=color)
-    start, end = legend_day_bounds(_noon(day))
-    partial = not log_reaches(battles, start, items, end, cap)
+    partial = not _log_has(battles, items, day, cap)
     return DayCard(embed, file, _partial_note(name, "this day") if partial else None, live=True)
 
 
-async def _live_day_end(
-    bot, tag: str, day: str, battles: Sequence[Battle], cap: int
-) -> tuple[int | None, int | None]:
-    """An ended day's end and rank for a player ClashHero doesn't track, from its own ranking
-    (None, None without it). That ranking reads trophies before the reset, so it misses the auto
-    defenses the game fills then: they come off, and the end takes its place among the others."""
-    eod = await ranks.eod_trophies(bot.db, tag, day)
+def _log_has(battles: Sequence[Battle], items: int, day: str, cap: int | None = None) -> bool:
+    """Whether a battle log (see :func:`log_reaches`) still has every ranked battle since ``day`` began, or
+    with ``cap``, the day's limit of attacks (and of defenses), at least those of the day."""
+    start, end = legend_day_bounds(_noon(day))
+    return log_reaches(battles, start + BATTLE_OVERRUN, items, end + BATTLE_OVERRUN, cap)
+
+
+@dataclasses.dataclass(frozen=True)
+class LiveDay:
+    """A Legend League I day that's over, for a player ClashHero doesn't track: its battles with the
+    auto defenses, the trophies it began and ended with (None when nothing tells), and the global rank
+    at its end. ``estimated``: the end isn't certain."""
+
+    stats: repo.DayStats
+    began: int | None
+    end: int | None
+    rank: int | None
+    estimated: bool
+
+
+async def _live_past_day(
+    bot,
+    tag: str,
+    day: str,
+    battles: Sequence[Battle],
+    items: int,
+    cap: int,
+    after: int | None,
+    settled: bool = True,
+) -> LiveDay:
+    """``day`` from a battle log and ClashHero's own ranking. That ranking reads trophies shortly before
+    the reset, so it misses the auto defenses the game fills then. ``after``: the trophies the day ended
+    with, worked out from what came after it (certain when the count was ``settled``); what they are
+    below the ranking's is the cost of the auto defenses. The end takes its place among the others."""
+    whole = _log_has(battles, items, day, cap)
+    read = await ranks.eod_trophies(bot.db, tag, day)
     rank = await ranks.eod_rank(bot.db, tag, day)
+    # A battle that ended shortly before the ranking was read, or later, may be missing from it too.
+    reading = legend_day_bounds(_noon(day))[1] - RANKING_MISSES
+    late = any(b.ranked and b.legend_day == day and b.occurred_at > reading for b in battles)
     if day in await ranks.final_trophies(bot.db, tag):  # the game's own count, with everything off
-        return eod, rank
-    filled = repo.live_day_stats(tag, battles, day, cap=cap, ended=True).hits("defense")
-    fill = sum(h.trophies for h in filled if h.autofill)
-    if eod is None or not fill:
-        return eod, rank
-    return eod + fill, await ranks.place(bot.db, day, eod + fill, tag)
+        after, settled, late = read, True, True
+    known = read is not None and not late
+    lost = after - read if known and after is not None else None
+    stats = repo.live_day_stats(tag, battles, day, cap=cap, ended=whole, lost=lost, certain=settled)
+    fills = [h for h in stats.defense_hits if h.autofill]
+    guessed, cost = any(h.estimated for h in fills), sum(h.trophies for h in fills)
+    if after is not None and (settled or not known):
+        finish, estimated = after, not settled
+    else:
+        finish, estimated = read + cost if read is not None else None, guessed or late
+    began = None
+    if whole and after is not None and settled and not guessed:
+        began = after - _net(stats)
+    elif whole and known:
+        began = read - (_net(stats) - cost)
+    if finish is not None and finish != read:
+        rank = await ranks.place(bot.db, day, finish, tag)
+    return LiveDay(stats, began, finish, rank, estimated)
+
+
+def _ended_before(day: str, began: int | None) -> int | None:
+    """What the day before ``day`` ended with, from what ``day`` began with: the same, but after a reset
+    to 5000 nobody knows (a new season's is for everyone, any other Monday's for whoever was below)."""
+    reset = legend_day_bounds(_noon(day))[0]
+    if began is None or game_season(reset).start == reset:
+        return None
+    return None if ranked_week(reset).start == reset and began <= LEGEND_RESET_TROPHIES else began
 
 
 def _partial_note(name: str, what: str) -> str:
