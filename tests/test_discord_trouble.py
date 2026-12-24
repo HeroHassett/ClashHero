@@ -993,7 +993,7 @@ async def test_push_event_results_discord_couldnt_take_arrive_once_it_can(push, 
 
 async def test_a_push_event_post_whose_answer_got_lost_isnt_sent_twice(push, leaders, clock):
     leaders.app.faults = [("lost", trouble(504))]
-    await every_minute(clock, 15, lambda: push.cog.run(clock()), step=5)
+    await every_minute(clock, 75, lambda: push.cog.run(clock()), step=5)
     assert len(leaders.posts) == 1
 
 
