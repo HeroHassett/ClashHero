@@ -394,7 +394,7 @@ LEVEL_KINDS = ("Hero", "Equipment", "Pet")  # the units on the season card's her
 
 async def _unit_levels(db, tag: str) -> dict[str, int]:
     """The player's hero, equipment and pet levels now, by name, from their stored profile (empty
-    when ClashHero has none). Pets newer than coc.py's list (the Greedy Raven) are stored as troops."""
+    when ClashHero has none). Older versions stored the newest pet (the Greedy Raven) as a troop."""
     units = (await db.load_snapshot(f"player:{tag}") or {}).get("units") or {}
     pets = kind_names("pet")
     out = {}

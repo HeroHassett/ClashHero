@@ -491,7 +491,7 @@ async def test_clan_history_lists_the_newest_and_counts_the_rest(db):
     interaction, sent = command_interaction(db)
     await cog.clan_history.callback(cog, interaction, "#2PP")
     assert sent[0]["embed"].description == "No join/leave events recorded for this player."
-    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2J8', 'Aurora', 'x')")
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2J8', 'Best Clan', 'x')")
     first = datetime(2026, 11, 1, tzinfo=UTC)
     await db.executemany(
         "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
@@ -502,8 +502,8 @@ async def test_clan_history_lists_the_newest_and_counts_the_rest(db):
     lines = sent[1]["embed"].description.splitlines()
     newest = int(first.timestamp()) + 120 * 3600
     assert lines[:2] == [
-        f"▲ Joined **[Aurora]({clan_link('#2J8')})** <t:{newest}:d>",
-        f"▼ Left **Aurora** <t:{newest - 3600}:d>",
+        f"▲ Joined **[Best Clan]({clan_link('#2J8')})** <t:{newest}:d>",
+        f"▼ Left **Best Clan** <t:{newest - 3600}:d>",
     ]
     assert len(lines) == 21 and lines[-1] == "-# and 101 earlier ones"
 

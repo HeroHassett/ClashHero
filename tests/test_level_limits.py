@@ -128,9 +128,13 @@ def test_a_learned_limit_counts_at_higher_town_halls_but_never_at_lower_ones(cli
     assert limits(client, 16, "Giant") == (12, 11, False)
     assert limits(client, 17, "Giant") == (15, 12, False)
     assert limits(client, 18, "Giant") == (15, 15, False)
-    # One player at Town Hall 17 and one at 18: enough for 18, not for 17.
-    read(client, "#A", 17, Wizard=15)
-    read(client, "#B", 18, Wizard=15)
+
+
+@pytest.mark.parametrize("town_halls", [(17, 18), (18, 17)])
+def test_a_player_counts_for_the_town_halls_above_theirs(client, town_halls):
+    """One at Town Hall 17 and one at 18, whoever is read first: enough for 18, not for 17."""
+    for tag, town_hall in zip(("#A", "#B"), town_halls, strict=True):
+        read(client, tag, town_hall, Wizard=15)
     assert limits(client, 17, "Wizard")[0] == 13
     assert limits(client, 18, "Wizard") == (15, 13, False)
 
