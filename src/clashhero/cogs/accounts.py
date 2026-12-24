@@ -95,6 +95,13 @@ def account_label(name: str, tag: str, town_hall: int | None = None) -> str:
     return " ".join(x for x in (th_icon(town_hall), f"**{player_ref(name, tag)}** ({tag})") if x)
 
 
+def saved_label(tag: str, player: Any) -> str:
+    """:func:`account_label` from what's saved about the player; just the tag while nothing is."""
+    if player and player["name"]:
+        return account_label(player["name"], tag, player["town_hall"])
+    return f"`{tag}`"
+
+
 def account_block(r, clan_names: Mapping[str, str], *, only: bool = False) -> list[str]:
     """An account in /profile, as two short lines: who it is, with ⭐ for the default account (an
     ``only`` one goes without saying) and ✅ when verified; then the trophies beside the league's
@@ -171,30 +178,31 @@ def player_row_values(player: Any) -> dict[str, Any]:
     return PlayerSnap.from_coc(player).row_values()
 
 
-def takeover_error(tag: str, owner_id: int, *, verified: bool = False) -> ResolveError:
-    """Refusal for linking an account someone else has linked, without proof of ownership. A
-    verified link moves only through /verify; an unverified one also by a Links Manager of a
-    server its owner is a member of (see ``Accounts._may_manage_link``)."""
-    if verified:
-        return ResolveError(
-            f"`{tag}` is linked to <@{owner_id}> and verified. Only `/verify` can move it: it takes "
-            "the account's in-game API token, so only whoever owns the account can."
-        )
-    return ResolveError(
-        f"`{tag}` is already linked to <@{owner_id}>. To move it to you, prove it's yours with "
-        "`/verify` (it takes the account's in-game API token). A Links Manager can move it only in a "
-        f"server <@{owner_id}> is a member of."
+def takeover_error(tag: str, link: Any, guild: discord.Guild | None) -> ResolveError:
+    """Refusal for linking an account someone else has linked, without proof of ownership. Besides
+    /verify, a Links Manager can help in a server the owner is a member of (see
+    ``Accounts._may_manage_link``): with a verified account only by unlinking it first."""
+    owner = link["discord_user_id"]
+    text = (
+        f"`{tag}` is already linked to <@{owner}>{' and verified' if link['verified'] else ''}. If it's "
+        "your account, take it over with `/verify` (it needs the account's API token from the game)."
     )
+    if guild and guild.get_member(owner):
+        text += " A Links Manager of this server can move it too"
+        text += ", after unlinking it with `/link delete`." if link["verified"] else "."
+    return ResolveError(text)
 
 
-def _check_takeover(tag: str, existing: Any, target_id: int, is_manager: bool) -> bool:
+def _check_takeover(
+    tag: str, existing: Any, target_id: int, is_manager: bool, guild: discord.Guild | None
+) -> bool:
     """Whether linking ``tag`` to ``target_id`` takes it from someone else; raises when that
     isn't allowed: a verified link moves only through /verify, an unverified one only for a
-    Links Manager (who also needs the account or its owner in their server)."""
+    Links Manager (who also needs its owner in their server)."""
     if existing is None or existing["discord_user_id"] == target_id:
         return False
     if existing["verified"] or not is_manager:
-        raise takeover_error(tag, existing["discord_user_id"], verified=bool(existing["verified"]))
+        raise takeover_error(tag, existing, guild)
     return True
 
 
@@ -251,10 +259,16 @@ class Accounts(BaseCog):
         anything; anyone else must prove ownership with /verify."""
         return await is_member(interaction.guild, owner_id)
 
-    async def _check_room(self, user_id: int, tag: str) -> None:
+    async def _check_room(self, interaction: discord.Interaction, user_id: int, tag: str) -> None:
         owned = await self.db.get_linked_tags(user_id)
-        if tag not in owned and len(owned) >= MAX_ACCOUNTS:
-            raise ResolveError(f"A user can link at most {MAX_ACCOUNTS} accounts.")
+        if tag in owned or len(owned) < MAX_ACCOUNTS:
+            return
+        if user_id != interaction.user.id:
+            raise ResolveError(f"<@{user_id}> already has {MAX_ACCOUNTS} linked accounts, the most possible.")
+        raise ResolveError(
+            f"You already have {MAX_ACCOUNTS} linked accounts, the most possible. "
+            "Unlink one first with `/link delete`."
+        )
 
     async def _after_link(self, interaction: discord.Interaction, user: discord.abc.User, player):
         if interaction.guild_id is None:
@@ -297,8 +311,8 @@ class Accounts(BaseCog):
             raise app_commands.CheckFailure(
                 "You need Manage Server or the Links Manager role to link for others."
             )
-        _check_takeover(tag, await self.db.get_link(tag), target.id, is_manager)
-        await self._check_room(target.id, tag)
+        _check_takeover(tag, await self.db.get_link(tag), target.id, is_manager, interaction.guild)
+        await self._check_room(interaction, target.id, tag)
         await interaction.response.defer(ephemeral=True)  # the check may ask Discord
         if target.id != interaction.user.id and not await self._may_manage_link(interaction, target.id):
             raise ResolveError(
@@ -306,25 +320,25 @@ class Accounts(BaseCog):
             )
         player = await self.coc.get_player(tag)
         existing = await self.db.get_link(player.tag)  # again: it may have changed meanwhile
-        if _check_takeover(tag, existing, target.id, is_manager) and not await self._may_manage_link(
-            interaction, existing["discord_user_id"]
-        ):
+        moving = _check_takeover(tag, existing, target.id, is_manager, interaction.guild)
+        if moving and not await self._may_manage_link(interaction, existing["discord_user_id"]):
             raise out_of_reach_error(tag, existing["discord_user_id"], "moved")
         await self.db.link_player(player.tag, target.id)
         await self._store(player)
         if is_default:
             await self.db.set_default_account(target.id, player.tag)
-        moved = (
-            f" (moved from <@{existing['discord_user_id']}>)"
-            if existing and existing["discord_user_id"] != target.id
-            else ""
-        )
-        await interaction.followup.send(
-            embed=ok_embed(
-                f"Linked {account_label(player.name, player.tag, player.town_hall)} "
-                f"to {target.mention}{moved}."
-            )
-        )
+        # An only account is the default anyway: nothing to say about it.
+        new_default = is_default and len(await self.db.get_linked_tags(target.id)) > 1
+        whose = "your" if target.id == interaction.user.id else "their"
+        label = account_label(player.name, player.tag, player.town_hall)
+        if existing and not moving:
+            text = f"{label} is already linked to {target.mention}"
+            text += f" and is now {whose} default account." if new_default else "."
+        else:
+            moved = f" (moved from <@{existing['discord_user_id']}>)" if moving else ""
+            text = f"Linked {label} to {target.mention}{moved}."
+            text += f" It's now {whose} default account." if new_default else ""
+        await interaction.followup.send(embed=ok_embed(text))
         await self._after_link(interaction, target, player)
 
     async def _delete_autocomplete(
@@ -370,16 +384,19 @@ class Accounts(BaseCog):
             await interaction.response.defer(ephemeral=True)  # the check may ask Discord
             if not await self._may_manage_link(interaction, owner):
                 raise out_of_reach_error(tag, owner, "unlinked")
-        player = await self.db.get_player_row(tag)
         await self.db.unlink_player(tag)
-        label = account_label(player["name"], tag) if player and player["name"] else f"`{tag}`"
-        embed = ok_embed(f"Unlinked {label} from <@{owner}>.")
+        text = f"Unlinked {saved_label(tag, await self.db.get_player_row(tag))} from <@{owner}>."
+        others = await self.db.get_links(owner) if link["is_default"] else []
+        if others:  # one of them became the default instead: it comes first
+            whose = "Your" if owner == interaction.user.id else "Their"
+            text += f"\n{whose} default account is now {saved_label(others[0]['player_tag'], others[0])}."
+        embed = ok_embed(text)
         if interaction.response.is_done():
             await interaction.followup.send(embed=embed, ephemeral=True)
         else:
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @link.command(name="default", description="Choose your default account")
+    @link.command(name="default", description="Choose the account commands show when you don't name one")
     @app_commands.describe(player_tag="One of your linked accounts")
     @app_commands.autocomplete(player_tag=linked_autocomplete)
     async def link_default(self, interaction: discord.Interaction, player_tag: str) -> None:
@@ -387,12 +404,7 @@ class Accounts(BaseCog):
         if tag not in await self.db.get_linked_tags(interaction.user.id):
             raise ResolveError(f"`{tag}` isn't linked to you.")
         await self.db.set_default_account(interaction.user.id, tag)
-        player = await self.db.get_player_row(tag)
-        label = (
-            account_label(player["name"], tag, player["town_hall"])
-            if player and player["name"]
-            else f"`{tag}`"
-        )
+        label = saved_label(tag, await self.db.get_player_row(tag))
         await interaction.response.send_message(
             embed=ok_embed(f"{label} is now your default account."), ephemeral=True
         )
@@ -429,19 +441,19 @@ class Accounts(BaseCog):
     @app_commands.autocomplete(player_tag=to_verify_autocomplete)
     async def verify(self, interaction: discord.Interaction, player_tag: str, token: str) -> None:
         tag = await resolve_typed_player(interaction, player_tag)
-        await self._check_room(interaction.user.id, tag)
+        await self._check_room(interaction, interaction.user.id, tag)
         await interaction.response.defer(ephemeral=True)
         ok = await self.coc.verify_player_token(tag, token.strip())
         if not ok:
             raise ResolveError("That token is invalid or expired. Generate a fresh one in-game.")
         player = await self.coc.get_player(tag)
+        existing = await self.db.get_link(player.tag)
         await self.db.link_player(player.tag, interaction.user.id, verified=True)
         await self._store(player)
-        await interaction.followup.send(
-            embed=ok_embed(
-                f"Account verified. You control {account_label(player.name, player.tag, player.town_hall)}"
-            )
-        )
+        label = account_label(player.name, player.tag, player.town_hall)
+        taken = existing is not None and existing["discord_user_id"] != interaction.user.id
+        moved = f" (moved from <@{existing['discord_user_id']}>)" if taken else ""
+        await interaction.followup.send(embed=ok_embed(f"{label} is verified and linked to you{moved}."))
         await self._after_link(interaction, interaction.user, player)
 
     # ------------------------------------------------------------------ /profile, /whois
