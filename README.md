@@ -77,9 +77,9 @@ Commands that change server settings need **Manage Server**, or a manager role y
 
 ## Good to know
 
-- Detailed history (wars, donations, Clan Games, activity) starts from the moment ClashHero
-  begins tracking a clan or player. Only what the members have donated in the running season is
-  taken over from the game.
+- Detailed history (wars, Clan Games, activity) starts from the moment ClashHero begins tracking
+  a clan or player. Donations are the exception: for the running season, ClashHero takes the
+  members' numbers from the game.
 - Ranked trophies per battle are worked out from each player's battle log. When an attack and a
   defense land between two checks (about a minute apart), the split between them can be
   approximate.

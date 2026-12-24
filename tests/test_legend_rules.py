@@ -243,9 +243,8 @@ async def test_season_reset_without_battle_log_is_not_inferred(setup):  # noqa: 
 
 
 async def test_lower_tier_battles_score_by_rule(setup):  # noqa: F811
-    """Below Legend I the API's trophy count stays put, so battles are scored by stars and
-    destruction (attacker: the stepped curve; defender: what's left of 40) and trophy changes are
-    never carried, inferred or autofilled."""
+    """Below Legend I battles are scored by stars and destruction (attacker: the stepped curve;
+    defender: what's left of 40), and trophy changes are never carried, inferred or autofilled."""
     bot, coc, col = setup
     coc.http = FakeHttp()
     coc.http.items = [battle("20261106T120000.000Z", attack=False, opp="#D", kind="ranked")]
@@ -257,7 +256,7 @@ async def test_lower_tier_battles_score_by_rule(setup):  # noqa: F811
         battle("20261107T062000.000Z", opp="#G", kind="ranked", stars=0, pct=18),  # +1
         *coc.http.items,
     ]
-    coc.player = ranked_player(1030, "Electro League 32")  # the API count moves on its own
+    coc.player = ranked_player(1030, "Electro League 32")  # behind: the battles brought 56
     await col._poll_player("#A", at(7, 6, 30))
     rows = await bot.db.fetchall(
         "SELECT opponent_tag, trophies, battle_type FROM legend_events ORDER BY occurred_at"

@@ -1603,6 +1603,17 @@ async def test_donations_of_several_stays_add_up(setup):
     assert await donated(bot.db, "2026-11-02") == (120, 0)
 
 
+async def test_donations_already_stored_never_fall(setup):
+    """The game only knows the current stay in the clan: 900 given and 10 received may be from two."""
+    bot, coc, col = setup
+    await bot.db.execute(
+        "INSERT INTO season_stats (season_id, player_tag, clan_tag, donations, received) "
+        "VALUES ('2026-11-02', '#A', '#C', 900, 10)"
+    )
+    await clan_with(col, coc, [m("#A", "Alice", donations=30, received=300)])
+    assert await donated(bot.db, "2026-11-02") == (900, 300)
+
+
 async def test_an_outage_over_a_season_change_loses_no_donations(setup):
     bot, coc, col = setup
     last_season = [m("#A", "Alice", donations=50, received=64)]
