@@ -831,6 +831,23 @@ async def test_three_star_with_no_fresh_base_left_says_so_once(db, monkeypatch):
     assert (alpha["base_id"], alpha["status"], alpha["reason"]) == (spiral, "draft", "three_star")
 
 
+async def test_picking_again_never_gives_out_a_clanmates_last_base(db, monkeypatch):
+    """Alpha has this round's new base; Bravo's was deleted before it went out. With nothing fresh
+    left Bravo keeps their own, also where bases may be used again: Ring was Alpha's until now."""
+    w = await world(db, monkeypatch, reuse_when_out=True)
+    *_, spiral, tower = await add_bases(db, "Ring", "Moat", "Spiral", "Tower")
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1)), by=7)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    alpha, bravo = (await rows_by_tag(db, r2)).values()
+    assert (alpha["base_id"], bravo["base_id"]) == (spiral, tower)
+    await cwl_bases.update_assignment(db, alpha["id"], status="sent")
+    await bases.delete_base(db, tower)
+    report = await rounds.repick_round(w.bot, r2)
+    assert [(c.player, c.new, c.kept) for c in report.changes] == [("Bravo", "Moat", True)]
+
+
 async def test_three_star_swap_never_hands_out_other_kinds_of_layout(db, monkeypatch):
     w = await world(db, monkeypatch, only_three_starred=True)
     await db.link_player("#P1", 101)
