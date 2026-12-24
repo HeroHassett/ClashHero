@@ -439,22 +439,23 @@ async def _season_nights(bot, tag: str, window: Window) -> tuple[dict[str, int],
 
 
 def _trophies_now(player, nights: Mapping[str, int]) -> int | None:
-    """The player's trophies as last read, or None when one of the nightly rankings (``nights``) is newer:
-    they left the linked clans, so nobody has read them since."""
-    night = max((day for day in nights if day < legend_day_id(_now())), default=None)
-    if night is not None and player is not None:
-        ranked = datetime.combine(date.fromisoformat(night) + timedelta(days=1), LEGEND_RANK_TIME)
-        if player["updated_at"] < ranked.isoformat():
-            return None
-    return player["trophies"] if player is not None else None
+    """The player's trophies as last read in the running season, or None when one of its nightly rankings
+    (``nights``) is newer: they left the linked clans, so nobody has read them since."""
+    now = _now()
+    since = game_season(now).start  # which starts everyone at 5000: a count from before it is over
+    if night := max((day for day in nights if day < legend_day_id(now)), default=None):
+        since = datetime.combine(date.fromisoformat(night) + timedelta(days=1), LEGEND_RANK_TIME)
+    if player is None or player["updated_at"] < since.isoformat():
+        return None
+    return player["trophies"]
 
 
 async def _trophies_today(bot, tag: str, player) -> int | None:
-    """The player's trophies on the current day: as last read, else as last night's ranking had them."""
-    night = legend_day_id(_now() - timedelta(days=1))
-    nights = await ranks.eod_trophies_by_day(bot.db, tag, night, night)
+    """The player's newest trophies in the running season, the same as on the season card: as last read,
+    else from the last ranking that has them."""
+    _, nights = await _season_nights(bot, tag, game_season(_now()))
     trophies = _trophies_now(player, nights)
-    return trophies if trophies is not None else nights.get(night)
+    return nights[max(nights)] if trophies is None and nights else trophies
 
 
 async def _season_image(
@@ -624,7 +625,7 @@ async def _day_reply(
     name = player["name"] if player else tag
     start = row["start_trophies"] if row else None
     end = row["end_trophies"] if row else None
-    league = await repo.player_league(bot.db, tag)
+    league = await repo.player_league(bot.db, tag, day)
     now = _now()
     rank = await ranks.current_rank(bot.db, tag, now=now)
     flag = await _country_flag(bot, tag)
@@ -862,7 +863,7 @@ async def _logs_day_view(bot, tag: str, day: str, guild_id: int | None) -> disco
     Legend I, of the weekly tournament containing it)."""
     player = await bot.db.get_player_row(tag)
     name = player["name"] if player else tag
-    league = await repo.player_league(bot.db, tag)
+    league = await repo.player_league(bot.db, tag, day)
     color = await guild_color(bot, guild_id)
     common = dict(
         name=name,
@@ -933,7 +934,7 @@ async def _logs_season_view(
         name=name,
         tag=tag,
         town_hall=player["town_hall"] if player else None,
-        league=player["league"] if player else None,
+        league=await repo.player_league(bot.db, tag),
         trophies=trophies,
         window=window,
         summary=summary,
@@ -1050,13 +1051,13 @@ async def stored_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayC
     """A tracked player's day from ClashHero's records."""
     embed, file = await _day_reply(bot, tag, day, guild_id)
     note = await _cut_short_note(bot, tag, day)
-    return DayCard(embed, file, note, weekly=_is_weekly(await repo.player_league(bot.db, tag)))
+    return DayCard(embed, file, note, weekly=_is_weekly(await repo.player_league(bot.db, tag, day)))
 
 
 async def _cut_short_note(bot, tag: str, day: str) -> str | None:
     """The line above a day whose battles don't add up to its end, because the player left the linked
     clans before it was over; None for any other, and below Legend I, where the card shows a week."""
-    if day == legend_day_id(_now()) or _is_weekly(await repo.player_league(bot.db, tag)):
+    if day == legend_day_id(_now()) or _is_weekly(await repo.player_league(bot.db, tag, day)):
         return None
     if not await repo.day_cut_short(bot.db, tag, day):
         return None
@@ -2147,7 +2148,7 @@ class Legends(BaseCog):
             return await _day_reply(self.bot, t, day, gid)
 
         async def buttons(t: str) -> list[discord.ui.Item]:
-            weekly = _is_weekly(await repo.player_league(self.db, t))
+            weekly = _is_weekly(await repo.player_league(self.db, t, day))
             return day_card_items(t, day, DayCard(None, None, weekly=weekly))
 
         async def note(t: str) -> str | None:
@@ -2207,8 +2208,8 @@ class Legends(BaseCog):
         tag = await self._resolve_player(interaction, player, user)
         week = ranked_week(_now() - timedelta(weeks=weeks_ago))
         await interaction.response.defer()
-        league = await repo.player_league(self.db, tag)
         days = await repo.week_days(self.db, tag, week.start)
+        league = await repo.player_league(self.db, tag, days[-1].day)
         row = await self.db.get_player_row(tag)
         name = row["name"] if row else tag
         embed = E.week_embed(
