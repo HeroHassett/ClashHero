@@ -321,7 +321,7 @@ Your base library, and a new base for each player in CWL
 
 | Command | What it does |
 | --- | --- |
-| `/bases panel [clan]` | 🔒 Add, browse, edit and post bases from buttons (private) |
+| `/bases panel [clan]` | 🔒 Your base library and each CWL round's bases, with buttons (only you see it) |
 | `/bases add <name> <town_hall> [type] [link] [image] [notes] [cc_troops]` | 🔒 Register a base layout |
 | `/bases delete <name>` | 🔒 Delete a base layout and its usage history |
 | `/bases edit <name> [new_name] [town_hall] [type] [link] [image] [notes] [cc_troops]` | 🔒 Edit a base layout |
