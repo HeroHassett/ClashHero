@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from clashhero.db import Database
+from clashhero.repos.push_rules import LONG_GAP
 
 WAR_TYPES = ("random", "friendly", "cwl")
 
@@ -598,26 +599,55 @@ async def missed_attacks(db: Database, war_id: int) -> list[dict]:
 async def outside_clan(
     db: Database, clan_tag: str, player_tags: Sequence[str], ended: str | None = None
 ) -> set[str]:
-    """Which of a war's players weren't in the clan: when it ``ended``, those whose last join or
-    leave of this clan by then was a leave; without an end, those in another clan, or in none, now.
-    Nobody for a clan the bot doesn't follow: what it has on its members is old or missing."""
+    """Which of a war's players weren't in the clan. Without an end: those in another clan, or in
+    none, now. When it ``ended``: those whose last join or leave of this clan by then was a leave,
+    if the bot still saw them outside it around the end (people also come back while it's down, or
+    while no server follows the clan). Nobody for a clan the bot doesn't follow: what it has on its
+    members is old or missing."""
     if not player_tags or clan_tag not in await db.all_clan_tags():
         return set()
     marks = ",".join("?" * len(player_tags))
-    if ended is None:
+    end = _stored_time(ended)
+    if end is None:
         rows = await db.fetchall(
             f"SELECT player_tag FROM players WHERE player_tag IN ({marks}) AND clan_tag IS NOT ?",
             (*player_tags, clan_tag),
         )
         return {r["player_tag"] for r in rows}
+
     # Of this clan only: when someone moves between two followed clans, the join is often noted
     # before the leave.
     rows = await db.fetchall(
-        "SELECT player_tag, kind, MAX(id) FROM clan_membership_events "
-        f"WHERE clan_tag = ? AND occurred_at <= ? AND player_tag IN ({marks}) GROUP BY player_tag",
-        (clan_tag, ended, *player_tags),
+        "SELECT player_tag, kind, occurred_at, last_read FROM clan_membership_events "
+        f"WHERE clan_tag = ? AND player_tag IN ({marks}) ORDER BY id",
+        (clan_tag, *player_tags),
     )
-    return {r["player_tag"] for r in rows if r["kind"] == "leave"}
+    left: set[str] = set()
+    since: dict[str, Any] = {}  # each player's first record after the end
+    for r in rows:
+        if _stored_time(r["occurred_at"]) > end:
+            since.setdefault(r["player_tag"], r)
+        elif r["kind"] == "leave":
+            left.add(r["player_tag"])
+        else:
+            left.discard(r["player_tag"])
+    rows = await db.fetchall(
+        f"SELECT player_tag FROM players WHERE player_tag IN ({marks}) AND clan_tag = ?",
+        (*player_tags, clan_tag),
+    )
+    members = {r["player_tag"] for r in rows}
+    read_at = _stored_time(await db.fetchval("SELECT updated_at FROM clans WHERE clan_tag = ?", (clan_tag,)))
+
+    def last_seen_outside(tag: str) -> datetime | None:
+        """The last read of the clan that didn't list them (None: they came back unseen)."""
+        record = since.get(tag)
+        if record is None:
+            return None if tag in members else read_at
+        if record["kind"] == "leave":
+            return None
+        return _stored_time(record["last_read"]) or end  # older joins don't tell: taken as seen
+
+    return {t for t in left if (seen := last_seen_outside(t)) and seen >= end - LONG_GAP}
 
 
 async def _attack_rows(

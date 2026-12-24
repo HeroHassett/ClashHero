@@ -760,6 +760,10 @@ async def test_missed_attacks_post_marks_who_had_left_the_clan(cog, sent, db):
             ("#K", "leave", (end - timedelta(hours=9)).isoformat()),
         ],
     )
+    await db.execute(  # read every minute
+        "INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'Clan', ?)",
+        ((end + timedelta(minutes=1)).isoformat(),),
+    )
     await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
     missed = {c[2]: c[3] for c in sent}["war_missed"]
     fields = {f.name: f.value for f in missed.fields}

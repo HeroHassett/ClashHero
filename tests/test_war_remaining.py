@@ -115,11 +115,16 @@ async def test_a_stored_war_whose_attacks_werent_all_seen_names_nobody(db):
 # ------------------------------------------------------------------ who has left the clan
 
 
-async def membership(db, *events):
-    """Joins and leaves as the bot noted them, oldest first: (clan, tag, kind, time)."""
+async def membership(db, *events, read="2026-12-31T08:00:00+00:00"):
+    """Joins and leaves as the bot noted them, oldest first: (clan, tag, kind, time), maybe with the
+    time of the clan's read before. ``read``: when #2QQ was last read."""
     await db.executemany(
-        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES (?, ?, ?, ?)",
-        events,
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at, last_read) "
+        "VALUES (?, ?, ?, ?, ?)",
+        [(*e, None)[:5] for e in events],
+    )
+    await db.execute(
+        "INSERT OR REPLACE INTO clans (clan_tag, name, updated_at) VALUES ('#2QQ', 'Us', ?)", (read,)
     )
 
 
@@ -128,11 +133,18 @@ def line_of(e, name):
     return next(line for line in text.split("\n") if name in line)
 
 
+FIVE = [("#A", "Alice", 18), ("#B", "Bob", 17), ("#C", "Cy", 16), ("#D", "Dee", 15), ("#E", "Eve", 14)]
+
+
+def gone(e):
+    """Who of the five has " · left the clan" after their name."""
+    return [name for _, name, _ in FIVE if line_of(e, name).endswith(" · left the clan")]
+
+
 async def test_a_stored_war_marks_who_had_left_the_clan_when_it_ended(db):
     await db.add_guild_clan(1, "#2QQ")
     await db.add_guild_clan(1, "#ELSE")
-    lineup = [("#A", "Alice", 18), ("#B", "Bob", 17), ("#C", "Cy", 16), ("#D", "Dee", 15), ("#E", "Eve", 14)]
-    war_id = await store_war(db, members=lineup)  # it ended on December 2 at 08:00
+    war_id = await store_war(db, members=FIVE)  # it ended on December 2 at 08:00
     await membership(
         db,
         ("#2QQ", "#A", "leave", "2026-12-01T20:00:00+00:00"),  # left and stayed away
@@ -145,9 +157,41 @@ async def test_a_stored_war_marks_who_had_left_the_clan_when_it_ended(db):
         ("#2QQ", "#E", "leave", "2026-12-02T09:00:00+00:00"),  # left after the end
     )
     e, _ = await cog_for(db, None).render_stored(1, war_id)
-    marked = [name for _, name, _ in lineup if line_of(e, name).endswith(" · left the clan")]
-    assert marked == ["Alice", "Cy"]
+    assert gone(e) == ["Alice", "Cy"]
     assert "▼ **10** attacks missed · **5** players (**2** had left the clan)" in e.description
+
+
+async def test_nobody_is_marked_who_may_have_been_back_when_the_war_ended(db):
+    """The bot can be down around the end of a war, or the clan not be followed for a while: people
+    come back then without the bot seeing when."""
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, members=FIVE)  # it ended on December 2 at 08:00
+    left, noted = "2026-12-01T20:00:00+00:00", "2026-12-02T10:00:00+00:00"
+    await membership(
+        db,
+        *(("#2QQ", tag, "leave", left) for tag, _, _ in FIVE),
+        ("#2QQ", "#A", "join", noted, "2026-12-02T03:00:00+00:00"),  # the clan not read for seven hours
+        ("#2QQ", "#B", "join", noted, "2026-12-02T09:59:00+00:00"),  # still away a minute before
+        ("#2QQ", "#C", "join", noted),  # from before the bot kept when the read before was
+        ("#2QQ", "#D", "leave", noted, "2026-12-02T09:59:00+00:00"),  # so she had come back, unseen
+    )
+    await db.execute(  # Eve is in the clan again too: her join went unseen
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES ('#E', 'Eve', '#2QQ', 'x')"
+    )
+    e, _ = await cog_for(db, None).render_stored(1, war_id)
+    assert gone(e) == ["Bob", "Cy"]
+
+
+@pytest.mark.parametrize(("read", "marked"), [("03:00", []), ("07:58", ["Alice"]), ("08:01", ["Alice"])])
+async def test_the_marks_wait_until_the_clan_was_read_around_the_end(db, read, marked):
+    """After an outage a war's end can be found before the clan is read again. Without one its last
+    read is a minute or two old when the war ends, which is good enough."""
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, members=FIVE)  # it ended on December 2 at 08:00
+    leave = ("#2QQ", "#A", "leave", "2026-12-01T20:00:00+00:00")
+    await membership(db, leave, read=f"2026-12-02T{read}:00+00:00")
+    e, _ = await cog_for(db, None).render_stored(1, war_id)
+    assert gone(e) == marked
 
 
 async def test_the_live_war_marks_who_is_outside_the_clan(db):
@@ -164,6 +208,7 @@ async def test_the_live_war_marks_who_is_outside_the_clan(db):
     assert "**3** attacks left · **2** players (**1** outside the clan)" in e.description
     assert pings == ["<@77>"]  # still pinged: most come back
     await membership(db, ("#2QQ", "#B", "leave", "2026-12-05T08:00:00+00:00"))
+    await db.execute("UPDATE players SET clan_tag = NULL WHERE player_tag = '#B'")
     w.state = "warEnded"
     _, e, _ = await cog_for(db, w).render_remaining(1, "#2QQ", mention=False)
     assert line_of(e, "Bob").endswith(" · left the clan") and "clan" not in line_of(e, "Alice")
