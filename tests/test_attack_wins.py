@@ -25,11 +25,13 @@ async def battles(db, stars, *, tag=ALICE, kind="attack", season=SEASON.id, at: 
     )
 
 
-async def member(db, tag, name, clan, *, wins=0, now_in=None) -> None:
+async def member(db, tag, name, clan, *, wins=0, now_in=None, followed=True, season=SEASON.id) -> None:
     """A player with a season row in ``clan``: ``wins`` are those the bot saw the game's counter gain."""
+    if followed:
+        await db.add_guild_clan(1, clan)
     await db.execute(
         "INSERT INTO season_stats (season_id, player_tag, clan_tag, attack_wins) VALUES (?, ?, ?, ?)",
-        (SEASON.id, tag, clan, wins),
+        (season, tag, clan, wins),
     )
     await db.execute(
         "INSERT OR IGNORE INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, ?, 'x')",
@@ -45,12 +47,12 @@ async def moved(db, tag, kind, clan, at: datetime) -> None:
 
 
 async def best(db, *clans) -> list[tuple[str, int]]:
-    rows = await stats.top_season_players(db, clans, SEASON.id, "attack_wins", 5)
+    rows = await stats.top_attackers(db, clans, SEASON.id, 5)
     return [(r["name"], r["value"]) for r in rows]
 
 
-async def exported(db, *clans) -> dict[tuple[str, str], str]:
-    header, *rows = parse((await export_season(db, clans, SEASON))[1])
+async def exported(db, *clans, season=SEASON) -> dict[tuple[str, str], str]:
+    header, *rows = parse((await export_season(db, clans, season))[1])
     return {
         (r[header.index("name")], r[header.index("clan_tag")]): r[header.index("attack_wins")] for r in rows
     }
@@ -100,12 +102,34 @@ async def test_the_best_attackers_have_won_the_most_battles(db):
 
 
 async def test_the_best_attackers_have_the_number_of_their_card(db):
-    """Members visit other clans all the time, and win there too."""
+    """Members visit clans the bot doesn't follow all the time and win there too, like before they came."""
     await member(db, ALICE, "Alice", "#C")
-    await member(db, ALICE, "Alice", "#D", wins=7)
-    await battles(db, [3, 1, 2])
-    assert await best(db, "#C") == [("Alice", 7)]
-    assert await season_line(db, "Attacks Won") == "🗡️ **Attacks Won** 7"
+    came, visit, back = (START + timedelta(days=n) for n in (3, 5, 6))
+    await battles(db, [3, 1])
+    await moved(db, ALICE, "join", "#C", came)
+    await battles(db, [2], at=came)
+    await moved(db, ALICE, "leave", "#C", visit)
+    await battles(db, [3], at=visit)
+    await moved(db, ALICE, "join", "#C", back)
+    assert await best(db, "#C") == [("Alice", 4)]
+    assert await season_line(db, "Attacks Won") == "🗡️ **Attacks Won** 4"
+
+
+@pytest.mark.parametrize("followed", [True, False])
+async def test_a_visitor_isnt_among_a_clans_best_attackers(db, followed):
+    """All they won was in their own clan, whether the bot follows it or not."""
+    await member(db, ALICE, "Alice", "#C", followed=followed)
+    await member(db, ALICE, "Alice", "#D")
+    visit, back = (START + timedelta(days=n) for n in (5, 6))
+    await battles(db, [3, 2])
+    await moved(db, ALICE, "join", "#D", visit)
+    await moved(db, ALICE, "leave", "#D", back)
+    if followed:
+        await moved(db, ALICE, "leave", "#C", visit)
+        await moved(db, ALICE, "join", "#C", back)
+    await battles(db, [1], at=back)
+    assert await best(db, "#D") == []
+    assert await best(db, "#C", "#D") == [("Alice", 3)]
 
 
 @pytest.mark.parametrize("join_seen", [-1, 1])  # the clans are read one after the other, in any order
@@ -122,7 +146,52 @@ async def test_the_season_export_splits_the_wins_of_who_changed_clans(db, join_s
     await battles(db, [3], at=visit)
     await moved(db, ALICE, "join", "#D", back)
     assert await exported(db, "#C", "#D") == {("Alice", "#C"): "2", ("Alice", "#D"): "4"}
-    assert await exported(db, "#C") == {("Alice", "#C"): "6"}  # their only row: as on the card
+    assert await exported(db, "#C") == {("Alice", "#C"): "2"}  # the same in the file of one clan
+
+
+async def test_who_moved_on_before_their_clans_were_added_won_where_they_were(db):
+    """The bot only saw them leave the first two clans, and never come."""
+    for clan in ("#C", "#D", "#G"):
+        await member(db, ALICE, "Alice", clan, now_in="#G")
+    await battles(db, [3, 2, 1])
+    await moved(db, ALICE, "leave", "#C", START + timedelta(days=5))
+    await moved(db, ALICE, "leave", "#D", START + timedelta(days=10))
+    shown = {("Alice", "#C"): "3", ("Alice", "#D"): "0", ("Alice", "#G"): "0"}
+    assert await exported(db, "#C", "#D", "#G") == shown
+
+
+async def test_who_left_keeps_what_they_won_in_the_clan(db):
+    """Not what they won between two stays or since the last: many only drop in for some minutes."""
+    await member(db, ALICE, "Alice", "#C", now_in="#G")
+    left, back, gone = (START + timedelta(days=n) for n in (5, 6, 10))
+    await battles(db, [3])
+    await moved(db, ALICE, "leave", "#C", left)
+    await battles(db, [3, 1], at=left)
+    await moved(db, ALICE, "join", "#C", back)
+    await battles(db, [2], at=back)
+    await moved(db, ALICE, "leave", "#C", gone)
+    await battles(db, [3, 3, 3], at=gone)
+    assert await exported(db, "#C") == {("Alice", "#C"): "2"}
+
+
+async def test_last_seasons_wins_count_for_the_clan_they_were_in_when_it_ended(db):
+    last = previous_game_season()
+    await member(db, ALICE, "Alice", "#C", now_in="#D", season=last.id)
+    await member(db, ALICE, "Alice", "#D")
+    await battles(db, [3, 1], season=last.id, at=last.start)
+    await moved(db, ALICE, "join", "#C", last.start + timedelta(days=5))
+    await moved(db, ALICE, "leave", "#C", START + timedelta(days=1))
+    await moved(db, ALICE, "join", "#D", START + timedelta(days=1))
+    assert await exported(db, "#C", "#D", season=last) == {("Alice", "#C"): "2"}
+
+
+async def test_what_the_counter_gained_counts_where_it_was_seen(db):
+    """In a clan the bot doesn't follow it counts for the one they're in now."""
+    await member(db, ALICE, "Alice", "#C", wins=3)
+    await member(db, ALICE, "Alice", "#D", wins=4)
+    await member(db, ALICE, "Alice", "#X", wins=5, followed=False)
+    await battles(db, [3])
+    assert await exported(db, "#C", "#D") == {("Alice", "#C"): "8", ("Alice", "#D"): "4"}
 
 
 async def test_the_season_export_leaves_unknown_wins_empty(db):
