@@ -82,11 +82,59 @@ Run it under a process manager such as systemd or launchd to keep it up.
 
 Then in Discord, run `/setup clan` with your clan tag. `/help` lists everything else.
 
+## Updating ClashHero
+
+In the `ClashHero` folder:
+
+1. [Make a backup](#backups).
+2. Get the newest version with `git pull`. "Already up to date" means there's nothing newer.
+3. Start it with `docker compose up -d --build`. Without Docker, run `uv sync` and restart the bot.
+
+The bot adapts its database by itself the first time a new version starts.
+
+If `git pull` stops because your local changes would be overwritten, undo them with `git checkout`
+and the name of the file it lists, for example `git checkout uv.lock`. Then pull again.
+
 ## Backups
 
 The database is a single SQLite file. With Docker it lives in the `clashhero-data` volume at
-`/app/data/clashhero.db`; copy it out of the container to back it up. Without Docker it's at
-`DATABASE_PATH` (default `data/clashhero.db`).
+`/app/data/clashhero.db`. Without Docker it's at `DATABASE_PATH` (default `data/clashhero.db`).
+
+Don't copy that file while the bot runs: the newest changes are still in a second file next to it.
+Have SQLite write a complete copy instead; the bot can keep running. With Docker, this puts
+`backup.db` into the folder you're in:
+
+```bash
+docker compose exec clashhero python -c "import sqlite3; sqlite3.connect('file:data/clashhero.db?mode=rw', uri=True).backup(sqlite3.connect('data/backup.db'))"
+docker compose cp clashhero:/app/data/backup.db .
+docker compose exec clashhero sh -c "rm -f data/backup.db*"
+```
+
+Without Docker, the copy is `data/backup.db`:
+
+```bash
+uv run python -c "import sqlite3; sqlite3.connect('file:data/clashhero.db?mode=rw', uri=True).backup(sqlite3.connect('data/backup.db'))"
+```
+
+To go back to a backup, stop the bot and run the same line the other way round. With Docker:
+
+```bash
+docker compose cp backup.db clashhero:/app/data/backup.db
+docker compose stop
+docker compose run --rm clashhero python -c "import sqlite3; sqlite3.connect('file:data/backup.db?mode=rw', uri=True).backup(sqlite3.connect('data/clashhero.db'))"
+docker compose up -d
+docker compose exec clashhero sh -c "rm -f data/backup.db*"
+```
+
+Without Docker, stop the bot, put the copy at `data/backup.db`, run this and start the bot again.
+Then `data/backup.db` can be deleted:
+
+```bash
+uv run python -c "import sqlite3; sqlite3.connect('file:data/backup.db?mode=rw', uri=True).backup(sqlite3.connect('data/clashhero.db'))"
+```
+
+If a line stops with `unable to open database file`, the file isn't where the line looks for it, and
+nothing was changed.
 
 ## Growing
 
@@ -207,11 +255,16 @@ docker compose exec clashhero clashhero-check   # or: uv run clashhero-check
 It makes a few real API calls and lists anything this version doesn't recognise: new tiers,
 battle types, units missing from coc.py's data, or a season schedule change. Then:
 
-1. Watch the logs for "Skipping ..." or "Unknown ..." warnings.
-2. If a newer coc.py is out, update it and rebuild:
+1. [Update ClashHero](#updating-clashhero). A newer version may already know what changed and bring
+   a newer coc.py.
+2. Watch the logs for "Skipping ..." or "Unknown ..." warnings.
+3. If there's no newer ClashHero yet but a newer coc.py, update that yourself and rebuild:
    `uv lock --upgrade-package coc.py && docker compose up -d --build`
-3. If ranked rules changed (battle caps, tracked tiers), edit `src/clashhero/utils/ranked.py`. If
+4. If ranked rules changed (battle caps, tracked tiers), edit `src/clashhero/utils/ranked.py`. If
    the season schedule moved, set `SEASON_ANCHOR` in `.env`.
+
+Steps 3 and 4 change files that come with ClashHero. Undo that before your next update:
+`git checkout uv.lock src/clashhero/utils/ranked.py`
 
 Command options that take a Town Hall already accept up to Town Hall 20.
 

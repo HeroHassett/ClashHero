@@ -115,7 +115,7 @@ docker compose up -d --build
 ```
 
 The [self-hosting guide](docs/self-hosting.md) covers creating the Discord app, getting API
-access, game icons, backups and keeping up with game updates.
+access, updating ClashHero, backups, game icons and keeping up with game updates.
 
 ## Contributing
 
