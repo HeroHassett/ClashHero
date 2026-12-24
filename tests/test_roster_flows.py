@@ -14,6 +14,7 @@ from clashhero.cogs import _roster_views as views
 from clashhero.cogs import rosters as cog_mod
 from clashhero.repos import rosters as repo
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils.fmt import ts
 from clashhero.utils.resolve import ResolveError
 
 FUTURE = (datetime.now(UTC) + timedelta(days=3)).replace(microsecond=0).isoformat()
@@ -708,6 +709,79 @@ async def test_create_and_edit_validation(db, monkeypatch):
     assert cog_mod.parse_time("2026-12-01T10:00+02:00") == "2026-12-01T08:00:00+00:00"
 
 
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [
+        ("2027-01-03 18:00", "2027-01-03T18:00:00+00:00"),
+        ("2027-01-03 8:00", "2027-01-03T08:00:00+00:00"),
+        ("2027-01-03 6pm", "2027-01-03T18:00:00+00:00"),
+        ("2027-01-03 6:30 PM", "2027-01-03T18:30:00+00:00"),
+        ("2027-01-03 12am", "2027-01-03T00:00:00+00:00"),
+        ("2027-01-03T18:00-05:00", "2027-01-03T23:00:00+00:00"),
+        ("1799000000", "2027-01-03T18:13:20+00:00"),
+    ],
+)
+def test_a_typed_time_is_read_as_meant(typed, stored):
+    assert cog_mod.parse_time(typed) == stored
+
+
+@pytest.mark.parametrize(
+    "typed",
+    ["2027", "1800", "20270103", "202701031800", "1799000000000", "9" * 20, "tomorrow", "2027-01-03 13pm"],
+)
+def test_a_time_that_cant_be_read_is_refused(typed):
+    """Digits alone were taken as a unix time: 20270103 is August 1970, 202701031800 the year 8393."""
+    with pytest.raises(ResolveError) as e:
+        cog_mod.parse_time(typed)
+    assert str(e.value) == (
+        f"Couldn't read time `{typed}`. Use `2027-01-03 18:00` (UTC) or a unix timestamp."
+    )
+
+
+@pytest.fixture
+def settings(db, monkeypatch):
+    async def fake_resolve(interaction, raw, **kw):
+        return "#C"
+
+    monkeypatch.setattr(cog_mod, "resolve_clan", fake_resolve)
+    return cog_mod.Rosters(FakeBot(db))
+
+
+async def test_a_start_in_the_past_is_refused(db, settings):
+    """In January many still type last year: nobody would ever be pinged for that roster."""
+    refusal = r"start time \(<t:\d+:f>\) has already passed. Check the year, or leave the start time empty"
+    with pytest.raises(ResolveError, match=refusal):
+        await settings.create.callback(settings, FakeInteraction(settings.bot), "#C", "X", start_time=PAST)
+    assert await repo.get_roster_by_name(db, 1, "X") is None
+    rid = await make(db, start_time=FUTURE)
+    with pytest.raises(ResolveError, match=refusal):
+        await settings.edit.callback(settings, FakeInteraction(settings.bot), str(rid), start_time=PAST)
+    assert (await repo.get_roster(db, rid))["start_time"] == FUTURE
+
+
+async def test_a_roster_that_already_started_can_still_be_edited(db, settings):
+    rid = await make(db, start_time=PAST)
+    await settings.edit.callback(settings, FakeInteraction(settings.bot), str(rid), end_time=FUTURE)
+    row = await repo.get_roster(db, rid)
+    assert (row["start_time"], row["end_time"]) == (PAST, FUTURE)
+
+
+async def test_create_and_edit_read_the_times_back(db, settings):
+    at = ts(FUTURE, "f")
+    it = FakeInteraction(settings.bot)
+    await settings.create.callback(settings, it, "#C", "X", start_time=FUTURE, end_time=FUTURE)
+    assert f"Starts {at} · signups close {at}\n" in it.response.last("send")["embed"].description
+
+    async def edited(**typed):
+        it = FakeInteraction(settings.bot)
+        await settings.edit.callback(settings, it, "X", **typed)
+        return it.followup.sent[-1][1]["embed"].description
+
+    assert (await edited(end_time=FUTURE)).endswith(f"Signups close {at}")
+    assert (await edited(start_time=FUTURE)).endswith(f"Starts {at}")
+    assert "<t:" not in await edited(max_members=20)
+
+
 async def test_groups_create_edit_and_list(db):
     rid = await make(db, category="war")
     cog = cog_mod.Rosters(FakeBot(db))
@@ -766,6 +840,16 @@ async def test_autoping_set_keeps_the_other_ping_and_message(db):
     assert row["autoping_start_hours"] is None and row["autoping_end_hours"] == 2
     assert "2h before signups close" in it.followup.sent[-1][1]["embed"].description
     await cog.autoping_off.callback(cog, FakeInteraction(cog.bot), str(rid))
+    assert repo.describe_autoping(await repo.get_roster(db, rid)) is None
+
+
+async def test_autoping_before_a_time_that_passed_is_refused(db):
+    rid = await make(db, start_time=PAST, end_time=PAST)
+    cog = cog_mod.Rosters(FakeBot(db))
+    with pytest.raises(ResolveError, match=r"already started \(<t:\d+:f>\).*`/roster edit start_time`"):
+        await cog.autoping_set.callback(cog, FakeInteraction(cog.bot), str(rid), hours_before_start=24)
+    with pytest.raises(ResolveError, match=r"already closed \(<t:\d+:f>\).*`/roster edit end_time`"):
+        await cog.autoping_set.callback(cog, FakeInteraction(cog.bot), str(rid), hours_before_end=2)
     assert repo.describe_autoping(await repo.get_roster(db, rid)) is None
 
 
