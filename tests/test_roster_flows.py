@@ -747,16 +747,37 @@ def settings(db, monkeypatch):
     return cog_mod.Rosters(FakeBot(db))
 
 
-async def test_a_start_in_the_past_is_refused(db, settings):
-    """In January many still type last year: nobody would ever be pinged for that roster."""
-    refusal = r"start time \(<t:\d+:f>\) has already passed. Check the year, or leave the start time empty"
-    with pytest.raises(ResolveError, match=refusal):
-        await settings.create.callback(settings, FakeInteraction(settings.bot), "#C", "X", start_time=PAST)
+@pytest.mark.parametrize(
+    ("option", "name", "on_create", "on_edit"),
+    [
+        (
+            "start_time",
+            "start time",
+            "leave the start time empty if it's already running",
+            "clear the start time with `none` if it's already running",
+        ),
+        (
+            "end_time",
+            "signup deadline",
+            "leave the deadline empty",
+            "use `/roster close` to close signups now",
+        ),
+    ],
+)
+async def test_a_time_in_the_past_is_refused(db, settings, option, name, on_create, on_edit):
+    """In January many still type last year: nobody would ever be pinged for that roster. The answer
+    says what to do instead: on edit an option left empty changes nothing, on create there's nothing
+    to close yet."""
+    passed = f"That {name} ({ts(PAST, 'f')}) has already passed. Check the year, or "
+    with pytest.raises(ResolveError) as e:
+        await settings.create.callback(settings, FakeInteraction(settings.bot), "#C", "X", **{option: PAST})
+    assert str(e.value) == f"{passed}{on_create}."
     assert await repo.get_roster_by_name(db, 1, "X") is None
-    rid = await make(db, start_time=FUTURE)
-    with pytest.raises(ResolveError, match=refusal):
-        await settings.edit.callback(settings, FakeInteraction(settings.bot), str(rid), start_time=PAST)
-    assert (await repo.get_roster(db, rid))["start_time"] == FUTURE
+    rid = await make(db, **{option: FUTURE})
+    with pytest.raises(ResolveError) as e:
+        await settings.edit.callback(settings, FakeInteraction(settings.bot), str(rid), **{option: PAST})
+    assert str(e.value) == f"{passed}{on_edit}."
+    assert (await repo.get_roster(db, rid))[option] == FUTURE
 
 
 async def test_a_roster_that_already_started_can_still_be_edited(db, settings):
