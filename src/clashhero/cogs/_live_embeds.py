@@ -25,7 +25,7 @@ from clashhero.cogs._war_embeds import last_score_line, rank_table
 from clashhero.repos.capital import GAMES_GOAL, GAMES_PLAYER_CAP, GAMES_TIERS
 from clashhero.repos.war import attacks_per, end_unseen
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, plain_text, ts
+from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, name_and_tag, plain_text, shown_name, ts
 from clashhero.utils.ranked import league_groups
 from clashhero.utils.seasons import Window, next_clan_games, utcnow
 from clashhero.utils.style import GOLD as STYLE_GOLD
@@ -153,7 +153,7 @@ def _war_status(war: Mapping[str, Any], size: int) -> tuple[list[str], discord.C
 def short_name(name: str | None, width: int = 14) -> str:
     """A name clipped to ``width`` columns (never inside an emoji or accent) for a line of text,
     markdown escaped; MISSING when unknown."""
-    return escape_markdown(clip(name, width)) if name else MISSING
+    return escape_markdown(shown_name(clip(name or "", width)))
 
 
 def _attack_line(a: Mapping[str, Any], names: Mapping[str, str]) -> str:
@@ -430,7 +430,7 @@ def clan_showcase_embed(
     if clan is None:
         return discord.Embed(title="Clan not collected yet", color=GREY)
     e = discord.Embed(
-        title=_truncate(f"{escape_markdown(clan['name'] or MISSING)} ({clan['clan_tag']})", 256),
+        title=_truncate(name_and_tag(clan["name"], clan["clan_tag"]), 256),
         url=clan_link(clan["clan_tag"]),
         description=_truncate(plain_text(description), 4096) or None,
         color=color,

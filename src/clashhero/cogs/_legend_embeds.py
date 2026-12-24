@@ -19,9 +19,11 @@ from clashhero.utils.fmt import (
     clip,
     defense_change,
     display_width,
+    name_and_tag,
     net_change,
     pad,
     player_link,
+    shown_name,
     signed,
     table,
     ts,
@@ -56,7 +58,7 @@ def _hits(values: Sequence[int]) -> str:
 def _esc(text: str | None, width: int = 2 * NAME_WIDTH) -> str:
     """A name for markdown text: cut to ``width`` columns (never inside an emoji or accent; a
     15-character name in wide letters fits), markdown escaped; MISSING when unknown."""
-    return discord.utils.escape_markdown(clip(text, width)) if text else MISSING
+    return discord.utils.escape_markdown(shown_name(clip(text or "", width)))
 
 
 def _cell(value: object) -> str:
@@ -91,8 +93,7 @@ def _stars(n: int) -> str:
 def _player_embed(name: str, tag: str, color: discord.Color | None) -> discord.Embed:
     """An embed titled "Name (#TAG)" and linked to the player's in-game profile (just the tag
     when the name isn't known)."""
-    title = tag if not name or name == tag else f"{discord.utils.escape_markdown(name)} ({tag})"
-    return discord.Embed(title=title[:256], url=player_link(tag), color=color)
+    return discord.Embed(title=name_and_tag(name, tag)[:256], url=player_link(tag), color=color)
 
 
 def _date(day: str) -> str:
@@ -299,7 +300,7 @@ def alert_embed(
             )
         )
     e = discord.Embed(
-        title=f"{discord.utils.escape_markdown(name)} ({tag})",
+        title=name_and_tag(name, tag),
         url=player_link(tag),
         color=ATTACK_COLOR if is_attack else DEFENSE_COLOR,
         description="\n".join(lines),

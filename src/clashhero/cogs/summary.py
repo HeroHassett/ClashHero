@@ -24,6 +24,7 @@ from clashhero.cogs._war_embeds import (
     TYPE_NAMES,
     WAR_TYPE_CHOICES,
     cwl_season_label,
+    escape,
     fit_body,
     name_room,
     no_results_text,
@@ -103,10 +104,10 @@ def war_block(name: str, war: Mapping[str, Any] | None) -> list[str]:
     """/summary wars, one clan: the matchup (the opponent linked); the war and its size; the score
     with a green ▲ when ahead or a red ▼ when behind (once battle day starts); and the day's end."""
     if not war:
-        return [f"**{escape_markdown(name)}** · not in war"]
-    head = f"**{escape_markdown(name)}**"
+        return [f"**{escape(name)}** · not in war"]
+    head = f"**{escape(name)}**"
     if war.get("opponent_name"):
-        opponent = escape_markdown(war["opponent_name"])
+        opponent = escape(war["opponent_name"], war.get("opponent_tag") or MISSING)
         if war.get("opponent_tag"):
             opponent = f"[{opponent}]({clan_link(war['opponent_tag'])})"
         head += f" vs **{opponent}**"
@@ -209,9 +210,7 @@ def cwl_status_body(clans: Sequence[tuple[str, str, bool | None, str]]) -> str:
     for league in sorted(by_league, key=league_order, reverse=True):
         heading = " ".join(x for x in (EMOJIS.war_league(league), f"**{escape_markdown(league)}**") if x)
         rows = sorted(by_league[league], key=lambda c: c[0].casefold())
-        blocks.append(
-            "\n".join([heading, *(f"{marks[spun]} **{escape_markdown(n)}** · {t}" for n, spun, t in rows)])
-        )
+        blocks.append("\n".join([heading, *(f"{marks[spun]} **{escape(n)}** · {t}" for n, spun, t in rows)]))
     spun = sum(1 for c in clans if c[2])
     head = (
         f"{ICONS['cwl']} **{spun}** of {len(clans)} clan{'' if len(clans) == 1 else 's'} in CWL this season"
@@ -222,7 +221,7 @@ def cwl_status_body(clans: Sequence[tuple[str, str, bool | None, str]]) -> str:
 def best_field(title: str, rows: Sequence[Mapping[str, Any]], when: str = "") -> tuple[str, str]:
     """/summary best, one category: its icon and name (and ``when`` its numbers are from, if not the
     season), then the top players with their values right-aligned in chips so the column lines up."""
-    value = "\n".join(f"`{r['value']:>7,}` {escape_markdown(clip(r['name'] or MISSING, 18))}" for r in rows)
+    value = "\n".join(f"`{r['value']:>7,}` {escape(clip(r['name'] or MISSING, 18))}" for r in rows)
     value = value or MISSING
     heading = f"{title} ({when})" if when else title
     return with_icon(sym(BEST_ICONS.get(title, "")), heading), fit(value, 1024, "\n")

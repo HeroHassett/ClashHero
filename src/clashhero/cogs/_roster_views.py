@@ -51,6 +51,7 @@ from clashhero.utils.fmt import (
     clip,
     guild_color,
     pad,
+    shown_name,
     ts,
 )
 from clashhero.utils.ranked import league_groups
@@ -113,8 +114,9 @@ def safe_name(name: str | None, fallback: str = MISSING) -> str:
 
 
 def md_name(name: str | None, fallback: str = MISSING) -> str:
-    """``safe_name`` escaped for Markdown, so ``*``, ``_`` or ``|`` in a name can't restyle the line."""
-    return escape_markdown(safe_name(name, fallback))
+    """A name for a line of text (see ``shown_name``) escaped for Markdown, so ``*``, ``_`` or ``|`` in
+    it can't restyle the line."""
+    return escape_markdown(shown_name(safe_name(name, fallback), fallback))
 
 
 def player_text(name: str | None, tag: str) -> str:

@@ -60,6 +60,7 @@ from clashhero.utils.fmt import (
     guild_color,
     maintenance_notice,
     make_embed,
+    name_and_tag,
     player_link,
     ts,
 )
@@ -1025,7 +1026,7 @@ class CWL(BaseCog):
         if len(tags) == 1:
             latest = {r["player_tag"]: r["name"] for r in reversed(rows)}  # rows are newest first
             names = latest or await war_repo.player_names(self.db, tags)
-            title, url = f"{escape(names.get(tags[0], tags[0]))} ({tags[0]})", player_link(tags[0])
+            title, url = name_and_tag(names.get(tags[0]), tags[0]), player_link(tags[0])
         else:
             title, url = f"{escape((user or interaction.user).display_name)} ({len(tags)} accounts)", None
         which = season_title(season) if season else "every recorded season"
