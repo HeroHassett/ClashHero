@@ -78,7 +78,7 @@ Link and verify accounts, see who owns one
 | `/link list [clan]` | Show which clan members are linked |
 | `/profile [user]` | Show a user's linked accounts |
 | `/verify <player_tag> <token>` | Verify you own an account with its API token |
-| `/whois <player_tag>` | Who owns a Clash account, plus its name history |
+| `/whois <player_tag>` | Who owns a Clash account, plus its previous names |
 
 ## Logs
 

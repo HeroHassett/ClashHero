@@ -29,6 +29,7 @@ from clashhero.cogs._info_embeds import (
     pack_blocks,
     player_account_id,
     player_page_id,
+    previous_names,
     profile_text,
     render_histogram,
     render_th_distribution,
@@ -536,7 +537,7 @@ async def render_player_page(
         tracked = None
         if totals and totals["donations"] is not None:
             tracked = (totals["donations"] or 0, totals["received"] or 0)
-        names = [r["name"] for r in await db.name_history(p.tag) if r["name"] != p.name]
+        names = [name for name, _ in previous_names(await db.name_history(p.tag), p.name)]
         description = profile_text(
             p,
             discord_id=link["discord_user_id"] if link else None,

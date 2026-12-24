@@ -702,6 +702,14 @@ def builder_base_line(p: Any) -> str | None:
     return _stat(sym("res_trophy", "🏆"), "Builder Base", SEP.join(parts))
 
 
+def previous_names(history: Sequence[Any], current: str) -> list[tuple[str, str | None]]:
+    """The names stored for a player (``Database.name_history``) other than ``current``, oldest
+    first, each with the day the next one was first seen. None for the last stored name: they
+    changed it while the bot didn't follow them, or went back to an older one."""
+    next_seen = [r["first_seen"] for r in history[1:]] + [None]
+    return [(r["name"], until) for r, until in zip(history, next_seen, strict=False) if r["name"] != current]
+
+
 def profile_text(
     p: Any,
     *,
