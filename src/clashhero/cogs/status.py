@@ -37,12 +37,20 @@ def _plural(n: int, word: str) -> str:
 
 
 def presence_for(
-    in_maintenance: bool, clans: int, servers: int = 1, phase: int = 0, outage: bool = False
+    in_maintenance: bool,
+    clans: int,
+    servers: int = 1,
+    phase: int = 0,
+    outage: bool = False,
+    refused: bool = False,
 ) -> tuple[discord.Status, discord.BaseActivity]:
     """What the member list shows under the bot's name. Rotates between a help hint and what's
-    being watched; the API being down (maintenance, or with ``outage`` not responding) always wins."""
+    being watched; the API being down (maintenance, with ``outage`` not responding, with ``refused``
+    refusing the bot's key) always wins."""
     if in_maintenance:
         name = "⚠️ Clash API not responding" if outage else "🛠️ Clash API maintenance"
+        if refused:
+            name = "⚠️ Clash API refuses the bot's key"
         return discord.Status.idle, discord.CustomActivity(name=name)
     if phase % 2 == 0:
         return discord.Status.online, discord.CustomActivity(name="/help for commands")
@@ -58,6 +66,7 @@ def status_fields(
     now: datetime,
     pace: PaceMonitor | None = None,
     outage: bool = False,
+    refused: bool = False,
 ) -> list[tuple[str, str]]:
     """(name, value) embed fields describing API state and data freshness. ``pace`` adds a line
     when quiet players are read less often than every cycle, and one when collection is falling
@@ -70,6 +79,8 @@ def status_fields(
         )
         down = "⚠️ **Not responding**" if outage else "🛠️ **Down for maintenance**"
         api = f"{down}{since}. ClashHero resumes automatically when it's back."
+        if refused:
+            api = f"⚠️ **Refusing the bot's key**{since}. Nothing updates until the bot's owner fixes it."
     else:
         api = "✅ Online"
     fresh = "\n".join(
@@ -114,6 +125,7 @@ class Status(BaseCog):
             len(self.bot.guilds),
             self._phase % 2,
             getattr(self.collector, "outage", False),
+            getattr(self.collector, "refused", False),
         )
         if state == self._shown and not force:
             return
@@ -148,6 +160,7 @@ class Status(BaseCog):
         for name, value in status_fields(
             in_maintenance=c.in_maintenance,
             outage=getattr(c, "outage", False),
+            refused=getattr(c, "refused", False),
             maintenance_since=c.maintenance_since,
             last_success=c.last_success,
             now=now,

@@ -126,7 +126,7 @@ class War(BaseCog):
         except ResolveError:
             raise
         except Exception as e:
-            if not api_down(e):
+            if not api_down(e, self.bot):
                 raise
             row = await war_repo.latest_stored_war(self.db, clan_tag)
             if row is None or row["state"] == "notInWar" or not war_repo.recent_war(row):

@@ -15,7 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from clashhero.services.collector import ClashNotSignedIn, unreachable
+from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
 from clashhero.utils.fmt import MISSING, chunk_lines, maintenance_notice
 from clashhero.utils.resolve import ResolveError, parse_tag
 from clashhero.utils.style import SEP, embed_pages, fail_embed
@@ -61,11 +61,16 @@ NOT_RESPONDING = (
 )
 
 
-def error_message(error: BaseException) -> str | None:
+def error_message(error: BaseException, client: Any = None) -> str | None:
     """User-facing text for an error, or None if it's unexpected (a bug)."""
     original = getattr(error, "original", error)
     if isinstance(original, coc.NotFound):
         return "Couldn't find that tag in Clash of Clans."
+    if key_refused(original, client):
+        return (
+            "The Clash of Clans API refuses the bot's key, so nothing can be read from the game right "
+            "now. The bot's owner has to fix it; `/status` shows when it works again."
+        )
     if isinstance(original, coc.PrivateWarLog):
         return "That clan's war log is private."
     if isinstance(original, coc.Maintenance):
@@ -106,7 +111,7 @@ async def _drop_public_placeholder(interaction: discord.Interaction) -> None:
 
 async def send_error(interaction: discord.Interaction, error: BaseException) -> None:
     """The friendly error reply, always private (only whoever ran the command or clicked sees it)."""
-    msg = error_message(error)
+    msg = error_message(error, interaction.client)
     name = getattr(interaction.command, "qualified_name", "?")
     if msg is None:
         log.error("Unhandled error in /%s", name, exc_info=error)

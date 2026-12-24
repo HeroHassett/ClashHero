@@ -231,12 +231,15 @@ async def guild_color(client, guild_id: int | None) -> discord.Color:
 
 
 def maintenance_notice(client) -> str | None:
-    """One-line notice while the Clash API is down (maintenance, or not responding), else None."""
+    """One-line notice while the Clash API is down (maintenance, not responding, or refusing the
+    bot's key), else None."""
     collector = getattr(client, "collector", None)
     if not getattr(collector, "in_maintenance", False):
         return None
     since = collector.maintenance_since
     when = f" since {since:%H:%M} UTC" if since else ""
+    if getattr(collector, "refused", False):
+        return f"⚠️ Clash of Clans API refuses the bot's key{when}: data is paused and may be out of date"
     if getattr(collector, "outage", False):
         return f"⚠️ Clash of Clans API isn't responding{when}: data is paused and may be out of date"
     return f"🛠️ Clash of Clans API maintenance{when}: data is paused and may be out of date"

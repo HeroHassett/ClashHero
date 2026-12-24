@@ -302,3 +302,4 @@ class MaintenanceChanged(ClashEvent):
     at: datetime
     since: datetime | None = None  # on the "ended" event: when the outage started
     outage: bool = False  # not maintenance: the API stopped responding
+    refused: bool = False  # ... or it refuses the bot's key (an outage too)

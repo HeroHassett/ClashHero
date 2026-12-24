@@ -37,6 +37,7 @@ from clashhero.cogs.info import SEASON_CHOICES, donation_totals
 from clashhero.repos import stats
 from clashhero.repos import war as war_repo
 from clashhero.repos.capital import GAMES_GOAL, GAMES_TIERS, counted_since
+from clashhero.services.collector import key_refused
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, NO_ROWS, clan_link, clip, make_embed, ts
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
@@ -624,9 +625,9 @@ class Summary(BaseCog):
                     return await self.coc.get_league_group(tag)
                 except coc.NotFound:  # the API's answer outside CWL
                     return None
-                except coc.PrivateWarLog:
-                    return "private"
                 except coc.ClashOfClansException as e:  # one clan's error never hides the rest
+                    if isinstance(e, coc.PrivateWarLog) and not key_refused(e, self.bot):
+                        return "private"
                     log.warning("CWL status: couldn't read %s's league group: %s", tag, e)
                     return "error"
 
