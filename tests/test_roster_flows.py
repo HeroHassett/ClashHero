@@ -994,6 +994,12 @@ async def test_unregistered_ping_follows_signup_rules(db):
     assert cog_mod.Rosters.ping._params["message"].max_value == 1500  # R10
 
 
+@pytest.mark.parametrize("command", ["create", "edit"])
+def test_min_heroes_has_room_for_the_hero_levels_of_later_updates(command):
+    option = getattr(cog_mod.Rosters, command)._params["min_heroes"]
+    assert option.max_value == 1000  # maxed accounts have 510 already (Dec 2026)
+
+
 async def ask_to_ping(db, channel, **options):
     """/roster ping for a roster only user 7 signed up on, up to its question."""
     await add_player(db, "#A", link=7)
