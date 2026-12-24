@@ -288,6 +288,11 @@ def test_rank_table_header_and_alignment():
     assert {name_column(lines, n) for n in ("NAME", "Bob", "海神 a very long …", "Carl")} == {22}
 
 
+def test_rank_table_can_stand_closer_together():
+    lines = code_lines(rank_table([(1, 5414, "Bob"), (10, 99, "Al")], ("#", "CUPS", "NAME"), gap=1))
+    assert lines == ["#  CUPS NAME", " 1 5414 Bob", "10   99 Al"]
+
+
 def test_rank_table_escapes_backticks_and_respects_limit():
     lines = code_lines(rank_table([(1, "x```y")], ("#", "NAME")))
     assert lines[1] == "1  x'''y"

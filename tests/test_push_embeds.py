@@ -8,7 +8,7 @@ import discord
 import pytest
 
 from clashhero.cogs import _push_embeds as posts
-from clashhero.cogs._war_embeds import PHONE_WIDTH
+from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH
 from clashhero.repos.push_events import CwlRecord, OtherAccount, cwl_check_at
 from clashhero.repos.push_rules import (
     COUNT,
@@ -20,6 +20,7 @@ from clashhero.repos.push_rules import (
     Part,
     PushEvent,
     evaluate,
+    prize_text,
     resets,
 )
 from clashhero.utils.fmt import display_width, ts
@@ -131,7 +132,7 @@ def text_of(embeds):
 def test_standings_table_has_place_trophies_rank_days_and_prize():
     e = standings(event(), facts(BOB, ALICE, CARA))
     head, *rows = table(e)
-    assert head.split() == ["#", "CUPS", "RANK", "DAYS", "PRIZE", "NAME"]
+    assert head.split() == ["#", "CUPS", "RANK", "DAY", "WIN", "NAME"]
     assert [r.split() for r in rows] == [
         ["1", "5414", "219", "24", "$70", "Alice"],  # $50 for 1st + $20 for the Top 250
         ["2", "5333", "551", "24", "$50", "Bob"],
@@ -164,7 +165,7 @@ def test_a_long_list_of_prizes_is_whole_as_far_as_discord_allows():
 
 def test_an_event_without_rank_prizes_leaves_out_the_rank_column():
     e = standings(event(rank_prizes=()), facts(ALICE, BOB))
-    assert table(e)[0].split() == ["#", "CUPS", "DAYS", "PRIZE", "NAME"]
+    assert table(e)[0].split() == ["#", "CUPS", "DAY", "WIN", "NAME"]
     assert field(e, "Global rank") is None
     assert "add up" not in e.footer.text
 
@@ -207,17 +208,42 @@ def test_a_leaders_reason_never_shows_in_public():
     assert "Skipped by the leaders: **Bob**" in field(public[0], "Not counted")
 
 
-def test_an_undecided_player_keeps_their_place_with_a_question_mark():
+def test_an_undecided_player_keeps_their_place_and_shows_what_is_at_stake():
     # The bot began reading the clan on Dec 12, so Cara's first eleven resets can't be told.
-    known = datetime(2026, 12, 12, tzinfo=UTC)
     cara = player("#C", "Cara", 219, 5414, joined=datetime(2026, 12, 16, 12, tzinfo=UTC))
     dan = player("#D", "Dan", 1367, 5244)
-    e = standings(event(), facts(cara, dan, known_from=known))
-    first, second = table(e)[1:]
-    assert first.split() == ["1", "5414", "219", "8", "?", "Cara"]
-    assert second.split() == ["2", "5244", "1367", "13", "$40", "Dan"]
-    assert "? " in e.description and "leaders" in e.description
-    assert ts(known, "d") in e.description  # why DAYS is lower than players expect
+    e = standings(event(), facts(cara, dan, known_from=LATE_START))
+    assert table(e) == [
+        "# CUPS RANK DAY WIN  NAME",
+        "1 5414  219   8 *$70 Cara",
+        "2 5244 1367  13  $40 Dan",
+    ]
+    # Escaped: a line that starts with a bare star would be a point of a list.
+    assert "\n\\* Only if the leaders count them.\n" in e.description and "?" not in e.description
+
+
+def test_a_clan_added_during_the_season_says_from_when_the_days_are_counted():
+    e = standings(event(), facts(ALICE, known_from=LATE_START))
+    note = f"-# Days are counted from {ts(LATE_START, 'd')}, when the bot started to read this clan."
+    assert e.description.endswith(note)
+    e = standings(event(), facts(GONE, LOW, known_from=LATE_START))  # no table: nothing to explain
+    assert "Nobody in the event qualifies so far." in e.description and "Days are" not in e.description
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        dict(known_from=OVER, known_until=OVER + timedelta(days=1)),
+        dict(known_from=SEASON.start - timedelta(days=9), known_until=SEASON.start - timedelta(days=5)),
+    ],
+    ids=["added after the season", "not read since before it"],
+)
+def test_a_season_the_bot_never_saw_has_no_days(seen):
+    """A 0 there would read as if nobody had been in the clan."""
+    e = standings(event(), facts(ALICE, BOB, as_of=SEASON.end, official=True, **seen), OVER)
+    assert table(e)[:2] == ["# CUPS RANK WIN  NAME", "1 5414  219 *$70 Alice"]
+    assert "DAY" not in text_of(e) + e.footer.text and "Days are" not in e.description
+    assert "-# The bot didn't read this clan that season, so it can't count days." in e.description
 
 
 def test_before_the_first_standings_it_says_so_and_lists_the_players():
@@ -227,7 +253,7 @@ def test_before_the_first_standings_it_says_so_and_lists_the_players():
     assert ts(SEASON.start, "f") in e.description
     assert f"First standings after the {ts(first, 'f')} reset." in e.description
     assert "**Alice**, **Bob**" in field(e, "Players (2)")
-    assert "DAYS" not in e.footer.text  # there's no table to explain
+    assert "DAY" not in e.footer.text  # there's no table to explain
     # Set up during the season: the next reset, also in the minutes it takes to count.
     for now, reset in ((first - timedelta(hours=1), first), (first + timedelta(minutes=4), first)):
         assert ts(reset, "f") in standings(event(), facts(ALICE, as_of=None), now).description
@@ -240,7 +266,7 @@ def test_before_the_first_standings_it_says_so_and_lists_the_players():
 def test_after_the_season_no_places_or_prizes_until_the_official_ranking_is_in():
     fx = facts(ALICE, BOB, as_of=SEASON.end)
     e = standings(event(), fx, OVER)
-    assert table(e)[0].split() == ["CUPS", "RANK", "DAYS", "NAME"]
+    assert table(e)[0].split() == ["CUPS", "RANK", "DAY", "NAME"]
     assert "$70" not in e.description
     assert "season is over" in e.description and "final ranking" in e.description
     done = standings(event(), facts(ALICE, BOB, as_of=SEASON.end, official=True), OVER)
@@ -270,27 +296,25 @@ def test_the_rules_name_the_days_the_last_reset_the_note_and_the_cwl_check():
 def test_moving_up_is_only_said_where_places_win_prizes():
     known = dict(known_from=LATE_START)
     e = standings(event(), facts(UNSURE, **known))
-    assert "everyone below moves up a place" in field(e, "Rules")
-    assert "? The leaders still have to decide. If a player is skipped, everyone below moves up a place." in (
-        e.description
-    )
+    assert text_of(e).count("everyone below moves up a place") == 1  # in the rules, and only there
+    assert "moves up" in field(e, "Rules")
     ranks_only = event(clan_prizes=())
     e = standings(ranks_only, facts(UNSURE, **known))
-    assert "? The leaders still have to decide." in e.description and "moves up" not in text_of(e)
+    assert "Only if the leaders count them." in e.description and "moves up" not in text_of(e)
     _, fx, done = final(UNSURE, ev=ranks_only, **known)
     assert "moves up" not in text_of(leaders(ranks_only, fx, done))
 
 
 def test_standings_only_say_what_applies():
     e = standings(event(), facts(ALICE, known_from=SEASON.start - timedelta(days=30)))
-    assert "has read this clan since" not in e.description
-    assert e.footer.text.endswith("DAYS: daily resets in the clan so far")
+    assert "this clan" not in e.description
+    assert e.footer.text.endswith("DAY: daily resets in the clan so far")
     assert "Nobody in the event qualifies so far." in standings(event(), facts(LATE)).description
     e = standings(event(), facts(LATE, LOW, as_of=SEASON.end, official=True), OVER)
-    assert "Nobody in the event qualified." in e.description and "DAYS" not in e.footer.text
+    assert "Nobody in the event qualified." in e.description and "DAY" not in e.footer.text
     assert field(e, "No rank") == "Not in the game's final ranking: **Low League**"
     e = standings(event(), facts(ALICE, as_of=SEASON.end, official=True), OVER)
-    assert e.footer.text.endswith("DAYS: daily resets in the clan")
+    assert e.footer.text.endswith("DAY: daily resets in the clan")
     moved = event(channel_id=300, winners_channel_id=100, winners_message_id=555, posted="[]")
     e = standings(moved, facts(ALICE, as_of=SEASON.end, official=True), OVER)
     assert "https://discord.com/channels/9/100/555" in e.description
@@ -311,9 +335,33 @@ def test_the_table_fits_a_phone_and_the_embed_fits_discord(ranks):
     prizes = tuple(Bracket(i, i, (Part("$", 1000000), Part(text="Gold Pass"))) for i in range(1, 30))
     ev = event(note=long_note, cwl_check=True, clan_prizes=prizes, rank_prizes=ranks)
     e = standings(ev, facts(*big, *[Entrant(f"#N{i}", "N" * 15) for i in range(40)]))
-    assert all(display_width(r) <= PHONE_WIDTH for r in table(e))
+    assert all(display_width(r) <= SMALL_PHONE_WIDTH for r in table(e))
     assert len(e) <= 6000 and len(e.description) <= 4096
     assert all(len(f.value) <= 1024 for f in e.fields)
+
+
+# Long, wide letters, emoji at both ends, right to left, font letters, short.
+NAMES = ("HeroicWarrior12", "漢字漢字漢字漢字漢字", "⚡MR TESTER⚡", "محارب الصحراء", "𝓕𝓪𝓷𝓬𝔂 𝓝𝓪𝓶𝓮 𝓗𝓮𝓻𝓮", "Al")
+
+
+@pytest.mark.parametrize("players", [4, 40])
+@pytest.mark.parametrize("rank", [100, 12000])
+@pytest.mark.parametrize(
+    "prize", [money(1000), (Part("€", 5000),), (Part(text="Gold Pass"),)], ids=prize_text
+)
+def test_the_whole_table_fits_a_small_phone(prize, rank, players):
+    """At 375 points a wider line wraps, and the name lands under the row it belongs to."""
+    unsure = dict(joined=datetime(2026, 12, 19, tzinfo=UTC))
+    many = [
+        player(f"#P{i}", NAMES[i % len(NAMES)], rank + i, 5400 - i, **(unsure if i == 1 else {}))
+        for i in range(players)
+    ]
+    ev = event(clan_prizes=(Bracket(1, players, prize),))
+    head, *rows = table(standings(ev, facts(*many, known_from=LATE_START)))
+    assert len(rows) == players and all(display_width(r) <= SMALL_PHONE_WIDTH for r in (head, *rows))
+    assert head.split() == ["#", "CUPS", "RANK", "DAY", "WIN", "NAME"]
+    assert " HeroicW" in rows[0]  # 9 columns with the cut, or 8 where an amount needs one more
+    assert " *" in rows[1] and "*" not in rows[0]
 
 
 def test_names_cant_break_the_layout():
@@ -345,11 +393,25 @@ def test_a_prize_cant_hide_where_its_links_lead():
 def test_an_amount_gives_up_its_commas_before_its_digits():
     big = event(clan_prizes=(Bracket(1, 1, (Part("$", 1_250_000),)),), rank_prizes=())
     crowd = [player(f"#P{i}", f"P{i}", 12000 + i, 5200 - i) for i in range(12)]
-    assert " $12,500  P0" in table(standings(big, facts(*crowd)))[1]  # there's room
+    assert " $12,500 P0" in table(standings(big, facts(*crowd)))[1]  # there's room
     coded = event(clan_prizes=(Bracket(1, 1, (Part("USD", 125_000),)),), rank_prizes=())
-    assert " 1,250 USD  P0" in table(standings(coded, facts(*crowd)))[1]
+    assert " 1,250 USD P0" in table(standings(coded, facts(*crowd)))[1]
     ranked = event(clan_prizes=big.clan_prizes)
-    assert " $12500  P0" in table(standings(ranked, facts(*crowd)))[1]
+    assert " $12500 P0" in table(standings(ranked, facts(*crowd)))[1]
+
+
+def test_no_amount_is_cut():
+    """Its start would read as another amount. A cut name is still a name."""
+    unsure = dict(joined=datetime(2026, 12, 19, tzinfo=UTC))
+    crowd = [player(f"#P{i}", "HeroicWarrior", 12000 + i, 5200 - i, **unsure) for i in range(12)]
+    gold = Part(text="Gold Pass")
+    for prize, shown in (
+        (money(12500), "*$12500 Heroic… "),
+        ((*money(12500), gold), "*$12500 Heroic… "),
+        ((Part(text="TV"), *money(12500)), "*TV … HeroicWa… "),
+    ):
+        e = standings(event(clan_prizes=(Bracket(1, 1, prize),)), facts(*crowd, known_from=LATE_START))
+        assert shown in table(e)[1] + " " and all(display_width(r) <= SMALL_PHONE_WIDTH for r in table(e))
 
 
 # ------------------------------------------------------------------ the winners
