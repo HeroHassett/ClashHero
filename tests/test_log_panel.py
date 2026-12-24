@@ -173,10 +173,8 @@ async def test_the_page_shows_where_each_log_of_a_clan_posts(db):
     assert logs.pop("War start / end") == "<#11>" and set(logs.values()) == {"—"}
     headings = re.findall(r"^\*\*(.+)\*\*$", sent["embed"].description, re.M)
     assert headings == list(CLAN_GROUPS)
-    # The ping role and color are /logs clan's, which moves a log to the channel it's used in when
-    # none is picked, and forgets the role when only a color is.
     small_print = sent["embed"].description.splitlines()[-1]
-    assert "`/logs clan`" in small_print and "pick the log's channel again" in small_print
+    assert small_print == "-# For a ping role or another color, use `/logs clan`."
 
 
 async def test_all_clans_says_where_they_differ(db):

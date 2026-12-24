@@ -31,6 +31,7 @@ from clashhero.cogs._base import (
     ExpiringView,
     add_maintenance_notice,
     answered_not_followed,
+    check_can_ping,
     check_can_post,
     closed_channels,
     closed_lines,
@@ -2070,6 +2071,7 @@ class Legends(BaseCog):
             raise ResolveError("A ping role only applies to channel alerts.")
         if ping_role and not await has_permission(interaction):
             raise ResolveError("Only managers can set a ping role.")
+        cant_ping = check_can_ping(interaction, ping_role, target) if ping_role else None
         if not (attacks or defenses or reminder):
             raise ResolveError("Turn on at least one of attacks, defenses or the reminder.")
         existing = await repo.subscriptions_for_player(self.db, tag)
@@ -2099,6 +2101,8 @@ class Legends(BaseCog):
         note = ""
         if not is_tracked_ranked(league_name(p)):
             note = "\nℹ️ Alerts start once the player reaches Dragon League 28 or higher."
+        if cant_ping:
+            note += f"\n{cant_ping}"
         await interaction.followup.send(
             embed=ok_embed(f"Tracking {_who(p.name, p.tag)}: {what} → {where}.{note}"), ephemeral=True
         )
@@ -2179,17 +2183,23 @@ class Legends(BaseCog):
             changes["day_end_reminder"] = int(reminder)
         if not changes:
             raise ResolveError("Nothing to change.")
+        note = ""
         for s in subs:  # the same rules as /track add
             check_alert_edit(s, changes, interaction.guild_id)
             if channel is not None and not s["channel_id"]:  # so far to the person's DMs
                 await self._check_room(interaction)
+            if ping_role:
+                where = channel or self.bot.get_channel(s["channel_id"])
+                if cant_ping := check_can_ping(interaction, ping_role, where):
+                    note = f"\n{cant_ping}"
         for s in subs:
             try:
                 await repo.update_subscription(self.db, s["id"], **changes)
             except sqlite3.IntegrityError as e:  # would duplicate an existing alert
                 raise ResolveError("That would duplicate an existing alert.") from e
         await interaction.response.send_message(
-            embed=ok_embed(f"Updated {_alerts(len(subs))} for {await self._stored_who(tag)}."), ephemeral=True
+            embed=ok_embed(f"Updated {_alerts(len(subs))} for {await self._stored_who(tag)}.{note}"),
+            ephemeral=True,
         )
 
     # -------------------------------------------------------------- /legends

@@ -85,7 +85,7 @@ Joins, donations, upgrades and wars, posted as they happen
 | Command | What it does |
 | --- | --- |
 | `/logs panel [clan]` | 🔒 Switch logs on or off from menus (private) |
-| `/logs clan <clan> <log_type> [channel] [ping_role] [color] [disable]` | 🔒 Enable or disable a clan log in a channel |
+| `/logs clan <clan> <log_type> [channel] [ping_role] [clear_ping] [color] [disable]` | 🔒 Enable or disable a clan log in a channel |
 | `/logs list` | Show configured logs |
 | `/logs server <log_type> [channel] [disable]` | 🔒 Enable or disable a server-wide log |
 
