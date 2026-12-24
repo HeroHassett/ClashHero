@@ -254,6 +254,47 @@ def static_top_town_hall(client: Any) -> int | None:
     return _top_th_cache[key]
 
 
+def _unlock_town_halls(client: Any) -> dict[str, int]:
+    """{unit: the Town Hall that can unlock it}, for the home village's units that stay in the game
+    (without equipment): the one its building needs for the level that unlocks it. {} when coc.py's
+    data can't be read."""
+    data = getattr(client, "_static_data", None)
+    if not isinstance(data, dict) or not data:
+        return {}
+    items = [(i // 1_000_000, x) for i, x in data.items() if isinstance(i, int) and isinstance(x, dict)]
+    building_levels = {
+        (x.get("name"), lv.get("level")): lv.get("required_townhall")
+        for group, x in items
+        if group == 1 and x.get("village") == "home"
+        for lv in x.get("levels") or []
+        if isinstance(lv, dict)
+    }
+    unlocks = {name: min(levels) for name, levels in NEWER_UNITS.items()}
+    for group, x in items:
+        if group not in (4, 26, 28, 73) or x.get("is_seasonal") or x.get("super_troop"):
+            continue
+        th = building_levels.get((x.get("production_building"), x.get("production_building_level")))
+        if th:
+            unlocks[x["name"]] = th
+    return unlocks
+
+
+def locked_units(player: Any, units: Iterable[UnitLevel], town_hall: int) -> list[UnitLevel]:
+    """What the player could have at Town Hall ``town_hall`` but hasn't unlocked (level 0);
+    ``units`` are the ones they have."""
+    have, heroes = {u.name for u in units}, kind_names("hero")
+    locked = []
+    for name, th in _unlock_town_halls(getattr(player, "_client", None)).items():
+        if th > town_hall or name in have:
+            continue
+        if name in heroes:
+            category = "heroes"
+        else:
+            category = "spells" if name.endswith(" Spell") else troop_kind(name)
+        locked.append(UnitLevel(name, category, 0, None, None))
+    return locked
+
+
 def _is_seasonal(static: Any, name: str) -> bool:
     """A seasonal (event) unit, left off the player pages: as coc.py's data says when it knows
     the unit (Meteor Golem is permanent there although coc.py's lists include it)."""

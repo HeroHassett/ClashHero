@@ -44,6 +44,7 @@ from clashhero.repos import ranks, stats
 from clashhero.services import cards
 from clashhero.services.country_flags import flag_emoji
 from clashhero.services.emojis import EMOJIS
+from clashhero.services.units import locked_units
 from clashhero.utils.fmt import (
     MISSING,
     cell_text,
@@ -558,8 +559,13 @@ async def render_player_page(
             events = await stats.membership_history(db, p.tag)
             blocks = history_blocks(current, events, await db.player_clan_seasons(p.tag))
         else:
-            builder = {"units": units_blocks, "upgrades": upgrades_blocks, "rushed": rushed_blocks}[page]
-            blocks = builder(unit_levels(p), p.town_hall or 0)
+            units, th = unit_levels(p), p.town_hall or 0
+            if page == "units":
+                blocks = units_blocks(units, th)
+            elif page == "upgrades":
+                blocks = upgrades_blocks(units, th, locked_units(p, units, th))
+            else:  # rushed compares with the Town Hall before
+                blocks = rushed_blocks(units, th, locked_units(p, units, th - 1))
         pages = pack_blocks(blocks)
         first = await make_embed(client, guild_id, title=title, url=url, description=pages[0])
         embeds = [first, *(discord.Embed(color=first.color, description=d) for d in pages[1:])]
