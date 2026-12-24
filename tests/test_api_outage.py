@@ -9,6 +9,7 @@ from types import SimpleNamespace as NS
 import aiohttp
 import coc
 import discord
+import pytest
 from test_collector import setup  # noqa: F401
 
 from clashhero.cogs._log_embeds import maintenance_embed
@@ -16,6 +17,7 @@ from clashhero.cogs.status import presence_for, status_fields
 from clashhero.services import collector as C
 from clashhero.services.pace import CycleStats
 from clashhero.utils.fmt import maintenance_notice
+from clashhero.utils.resolve import ResolveError
 
 
 def gateway_error():
@@ -382,6 +384,18 @@ async def test_cwl_pages_show_the_stored_rounds_while_the_api_is_down(db):
     assert e.description.startswith("CWL round 2 vs **Second**")
     _, e, _ = await cog.render_remaining(1, "#2QQ", mention=False, round_no=1)
     assert "CWL round 1 vs **First** · ended" in e.description
+
+
+async def test_a_round_the_bot_never_stored_isnt_called_yet_to_come_while_the_api_is_down(db):
+    for rnd, state in ((4, "warEnded"), (6, "inWar")):  # added in round 4, and away on round 5's day
+        await store_full_war(db, state=state, war_type="cwl", rnd=rnd, prep=f"2099-01-0{rnd}T08:00")
+    cog = war_bot(db, maintenance()).bot.get_cog("CWL")
+    for rnd in (1, 5):
+        with pytest.raises(ResolveError, match=f"Couldn't load round {rnd} "):
+            await cog.render_page(1, "#2QQ", "overview", rnd)
+    e, view = await cog.render_page(1, "#2QQ", "overview")
+    assert e.title.startswith("CWL round 6") and "maintenance" in e.author.name
+    assert [o.value for o in view.children[-1].item.options] == ["4", "6"]
 
 
 async def test_the_stored_rounds_are_those_of_the_months_latest_cwl(db):

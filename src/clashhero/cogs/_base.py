@@ -55,6 +55,12 @@ def refresh_button(custom_id: str) -> discord.ui.Button:
     return discord.ui.Button(emoji=REFRESH_EMOJI, style=discord.ButtonStyle.secondary, custom_id=custom_id)
 
 
+NOT_RESPONDING = (
+    "The Clash of Clans API isn't responding right now. Try again in a minute; "
+    "`/status` shows when it's back."
+)
+
+
 def error_message(error: BaseException) -> str | None:
     """User-facing text for an error, or None if it's unexpected (a bug)."""
     original = getattr(error, "original", error)
@@ -72,10 +78,7 @@ def error_message(error: BaseException) -> str | None:
     if isinstance(original, ClashNotSignedIn) or (
         isinstance(original, coc.HTTPException) and unreachable(original)
     ):
-        return (
-            "The Clash of Clans API isn't responding right now. Try again in a minute; "
-            "`/status` shows when it's back."
-        )
+        return NOT_RESPONDING
     if isinstance(original, discord.Forbidden):
         return "I'm missing Discord permissions to do that here."
     if isinstance(error, app_commands.CheckFailure):

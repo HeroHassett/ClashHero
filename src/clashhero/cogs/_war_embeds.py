@@ -11,7 +11,7 @@ narrower than two columns), so nothing may follow it on its line."""
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import zip_longest
@@ -1415,15 +1415,19 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
     return page(cwl_stars_summary(rows), cwl_member_table(rows)), HIT_KEY
 
 
-def cwl_round_results(rounds: Sequence[Sequence[Mapping[str, Any]]], clan_tag: str) -> list[str]:
+def cwl_round_results(
+    rounds: Sequence[Sequence[Mapping[str, Any]]], clan_tag: str, not_loaded: Container[int] = ()
+) -> list[str]:
     """Our war in each round (``rounds``: each round's wars, as cwl standings rows). Two lines a
     round: a green or red arrow for a round won or lost (or being won or lost on its battle day),
     the result and the opponent; then stars, attacks and destruction, ours first and bold. A
-    round still in preparation is one line."""
+    round still in preparation is one line, and so is one of ``not_loaded``."""
     lines = []
     for n, wars in enumerate(rounds, 1):
         w = next((w for w in wars if clan_tag in (w.get("clan_tag"), w.get("opp_tag"))), None)
         if w is None:
+            if n in not_loaded:
+                lines.append(_join(ICONS["warning"], f"**Round {n}** · Couldn't be loaded"))
             continue
         us, them = ("clan", "opp") if w.get("clan_tag") == clan_tag else ("opp", "clan")
         opponent = f"vs **{escape(w.get(f'{them}_name'))}**"
@@ -1461,7 +1465,7 @@ def standings_description(
     rows: Sequence[Standing],
     clan_tag: str,
     *,
-    round_no: int,
+    round_no: int | None,
     rounds: int,
     league: str | None = None,
     movement: Mapping[str, str] | None = None,
@@ -1471,22 +1475,20 @@ def standings_description(
     no_place: str = "",
     ranked: bool = True,
 ) -> str:
-    """The war league (icon and name) and round (0: round 1 is in preparation; ``Final standings``
-    once the season is over); our clan's place (with a green up / red down arrow when it moved in
-    the last round) and stars; then the standings table, the league's promotion and demotion zones
-    and our place's medals and bonuses (each only when the league, and for bonuses the war size, is
-    known). ``no_place``: a line saying why there's no place to show, instead of the place, the
-    medals and the bonuses. ``ranked``: False while nobody has fought (see :func:`standings_table`)."""
+    """The war league (icon and name) and round (0: round 1 is in preparation, None: it can't be told;
+    ``Final standings`` once the season is over); our clan's place (with a green up / red down arrow
+    when it moved in the last round) and stars; then the standings table, the league's promotion and
+    demotion zones and our place's medals and bonuses (each only when the league, and for bonuses the
+    war size, is known). ``no_place``: a line saying why there's no place to show, instead of the
+    place, the medals and the bonuses. ``ranked``: False while nobody has fought (see
+    :func:`standings_table`)."""
     now = f"Round **{round_no or 1}**/{rounds}{'' if round_no else ' in preparation'}"
+    if final or round_no is None:
+        now = "**Final standings**" if final else ""
     head = SEP.join(
-        x
-        for x in (
-            _join(EMOJIS.war_league(league), f"**{league}**") if league else "",
-            "**Final standings**" if final else now,
-        )
-        if x
+        x for x in (_join(EMOJIS.war_league(league), f"**{league}**") if league else "", now) if x
     )
-    lines = [head, no_place] if no_place else [head]
+    lines = [x for x in (head, no_place) if x]
     place = None if no_place else next((i for i, s in enumerate(rows) if s.tag == clan_tag), None)
     if place is not None:
         s = rows[place]

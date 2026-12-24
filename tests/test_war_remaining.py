@@ -536,7 +536,14 @@ async def test_remaining_names_a_round_that_doesnt_load(db):
     cog.bot.coc.war_errors["#W3"] = coc_lib.NotFound(404, "notFound")
     _, e, _ = await cog.render_remaining(1, "#2QQ", mention=False)
     assert e.description.startswith("CWL round 1 vs **Them#W1** · ended")
-    assert e.author.name.startswith("⚠️ Round 2 couldn't be loaded right now, so this is round 1.")
+    missing = "⚠️ Round 2 couldn't be loaded right now, so this is round 1."
+    assert e.author.name.startswith(missing)
+    await store_round(db, 1, "#W1", opponent="First", state="warEnded")
+    cog.bot.coc.war_errors["#W1"] = coc_lib.GatewayError(504, "gateway")
+    cog.bot.get_cog("CWL")._ended.clear()
+    _, e, _ = await cog.render_remaining(1, "#2QQ", mention=False)
+    assert e.description.startswith("CWL round 1 vs **First** · ended")  # the bot's copy
+    assert e.author.name.startswith(missing)
     await store_round(db, 2, "#W3", opponent="Rivals")
     _, e, _ = await cog.render_remaining(1, "#2QQ", mention=False)
     assert e.description.startswith("CWL round 2 vs **Rivals** · ends")

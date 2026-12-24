@@ -244,7 +244,7 @@ class War(BaseCog):
         outside = await war_views.lineup_outside(self.db, w, clan_tag)
         remaining_embed(e, w, clan_tag, left, links, label=label, outside=outside)
         if maintenance_notice(self.bot) is None:  # make_embed shows an outage itself
-            with_notice(e, STORED_NOTICE if stored else notice)
+            with_notice(e, notice or (STORED_NOTICE if stored else None))
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         pings = list(dict.fromkeys(f"<@{links[m['tag']]}>" for m, _ in left if m["tag"] in links))
         server = guild_id is not None and clan_tag in await self.db.get_guild_clans(guild_id)
