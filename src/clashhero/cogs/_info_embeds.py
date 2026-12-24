@@ -715,6 +715,7 @@ def profile_text(
     verified: bool = False,
     last_seen: str | datetime | None = None,
     season: tuple[int, int] | None = None,
+    wins: tuple[int | None, int | None] = (None, None),
     names: Sequence[str] = (),
     country: Any = None,
     best_finish: Any = None,
@@ -723,9 +724,10 @@ def profile_text(
     heroes), one stat per line.
 
     ``p`` is a coc.py Player; the rest comes from the database (linked Discord user, last seen,
-    ``season``: donations given/received tracked this season, earlier names, ``country``: a
-    ``repos.ranks.Country`` once the player has been seen in their country's top 200; ``best_finish``:
-    a ``repos.ranks.Finish``, the best season-end global rank in Legend I)."""
+    ``season``: donations given/received tracked this season, ``wins``: ranked attacks and defenses won
+    in it (None: not known), earlier names, ``country``: a ``repos.ranks.Country`` once the player has
+    been seen in their country's top 200; ``best_finish``: a ``repos.ranks.Finish``, the best season-end
+    global rank in Legend I)."""
     # _log_embeds imports this module, so its helpers are imported where they're used.
     from clashhero.cogs._log_embeds import arrow
 
@@ -755,8 +757,8 @@ def profile_text(
     lines += ["", "**Season Stats**"]
     lines.append(_stat(castle, "Donated", f"{arrow('up', 'blue')} {given:,}"))
     lines.append(_stat(castle, "Received", f"{arrow('down')} {received:,}"))
-    lines.append(_stat(sword, "Attacks Won", number(getattr(p, "attack_wins", None) or 0)))
-    lines.append(_stat(shield, "Defense Won", number(getattr(p, "defense_wins", None) or 0)))
+    lines.append(_stat(sword, "Attacks Won", number(wins[0])))
+    lines.append(_stat(shield, "Defense Won", number(wins[1])))
 
     # Other: the all-time trophy high (the API's bestTrophies, not a season finish), clan, etc.
     lines += ["", "**Other Stats**"]

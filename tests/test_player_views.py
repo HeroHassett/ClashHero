@@ -387,14 +387,17 @@ def profile_player(**extra):
 
 
 def test_profile_one_stat_per_line():
-    desc = profile_text(profile_player(), discord_id=42, verified=True, season=(4, 118), names=["Old_one"])
+    desc = profile_text(
+        profile_player(), discord_id=42, verified=True, season=(4, 118), wins=(183, 2), names=["Old_one"]
+    )
     lines = desc.splitlines()
     assert lines[0] == "TH **18** XP **239** 🏆 **4,961** ⭐ **685**"
     for expected in (
         "**Season Stats**",
         "🏰 **Donated** ▲ 4",  # blue ▲ given, red ▼ received, as in the donation log
         "🏰 **Received** ▼ 118",
-        "🗡️ **Attacks Won** 0",
+        "🗡️ **Attacks Won** 183",
+        "🛡️ **Defense Won** 2",
         "🏆 **Best Trophies** 5,249 (all-time high)",
         "**Achievement Stats**",
         "**Loot** Gold 2B+ · Elixir 1.2B · DE 74.5M",
