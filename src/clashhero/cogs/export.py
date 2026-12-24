@@ -18,13 +18,17 @@ from clashhero.db.database import Database
 from clashhero.repos import stats
 from clashhero.utils.checks import manager
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
-from clashhero.utils.seasons import Window, latest_clan_games
+from clashhero.utils.seasons import Window, day_range, latest_clan_games, season_label
+from clashhero.utils.style import SEP
 
 Export = tuple[str, bytes]
 
 # A cell starting with one of these is run as a formula by Excel, LibreOffice and Google Sheets
 # (a player could name themselves "=HYPERLINK(...)").
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+RAID_WEEKEND = timedelta(days=3)
+SEASON_KINDS = ("season", "wars", "attacks", "missed", "capital")  # exports of a 28-day season
 
 GAMES_CHOICES = [
     app_commands.Choice(name="Latest Clan Games", value="current"),
@@ -119,7 +123,7 @@ async def export_wars(db: Database, tags: Sequence[str], window: Window) -> Expo
         "opponent_attacks",
         "result",
     ]
-    return "wars.csv", to_csv(
+    return f"wars-{window.id}.csv", to_csv(
         cols, rows_from(await stats.wars_rows(db, tags, window.start, window.end), cols)
     )
 
@@ -149,7 +153,7 @@ _ATTACK_COLS = [
 
 async def export_attacks(db: Database, tags: Sequence[str], window: Window) -> Export:
     rows = await stats.attack_rows(db, tags, window.start, window.end)
-    return "attacks.csv", to_csv(_ATTACK_COLS, rows_from(rows, _ATTACK_COLS))
+    return f"attacks-{window.id}.csv", to_csv(_ATTACK_COLS, rows_from(rows, _ATTACK_COLS))
 
 
 async def export_cwl(db: Database, tags: Sequence[str], window: Window) -> Export:
@@ -161,19 +165,22 @@ async def export_cwl(db: Database, tags: Sequence[str], window: Window) -> Expor
 async def export_missed(db: Database, tags: Sequence[str], window: Window) -> Export:
     cols = ["clan_tag", "war_type", "opponent_name", "end_time", "player_tag", "name", "town_hall", "missed"]
     rows = await stats.missed_attacks(db, tags, window.start, window.end)
-    return "missed-attacks.csv", to_csv(cols, rows_from(rows, cols))
+    return f"missed-attacks-{window.id}.csv", to_csv(cols, rows_from(rows, cols))
+
+
+async def raid_rows(db: Database, tags: Sequence[str], window: Window) -> list:
+    """Raid weekends that ended in the season (a weekend can start up to 3 days before it)."""
+    return [
+        r
+        for r in await stats.raid_member_rows(db, tags, window.start - RAID_WEEKEND)
+        if _parse(r["start_time"]) + RAID_WEEKEND <= window.end
+    ]
 
 
 async def export_capital(db: Database, tags: Sequence[str], window: Window) -> Export:
-    """Raid weekends that ended in the season (a weekend can start up to 3 days before it)."""
     cols = ["clan_tag", "start_time", "player_tag", "name", "attacks", "attack_limit", "loot"]
-    since = window.start - timedelta(days=3)
-    rows = [
-        r
-        for r in await stats.raid_member_rows(db, tags, since)
-        if _parse(r["start_time"]) + timedelta(days=3) <= window.end
-    ]
-    return "capital-raids.csv", to_csv(cols, rows_from(rows, cols))
+    rows = await raid_rows(db, tags, window)
+    return f"capital-raids-{window.id}.csv", to_csv(cols, rows_from(rows, cols))
 
 
 def _parse(raw: str) -> datetime:
@@ -241,6 +248,17 @@ EXPORTERS: dict[str, Callable[..., Awaitable[Export]]] = {
     "users": export_users,
 }
 
+
+async def period(db: Database, kind: str, tags: Sequence[str], window: Window) -> str | None:
+    """What a file covers, for the reply: the season, or for the raids the weekends in it (a weekend
+    belongs to the season it ends in, so the season's own dates would name the wrong ones)."""
+    if kind == "capital" and (rows := await raid_rows(db, tags, window)):
+        starts = [_parse(r["start_time"]) for r in rows]
+        first, last = min(starts), max(starts)
+        return f"weekend{'s' if first != last else ''} {day_range(first, last + RAID_WEEKEND)}"
+    return season_label(window) if kind in SEASON_KINDS else None
+
+
 DESCRIPTIONS = {
     "members": "Current members of your clans",
     "season": "Seasonal member stats (donations, capital gold, activity)",
@@ -248,7 +266,7 @@ DESCRIPTIONS = {
     "attacks": "Every war attack made by your clans in the season",
     "cwl": "CWL attacks in the season",
     "missed": "Missed war attacks in the season",
-    "capital": "Capital raid participation (season)",
+    "capital": "Capital raid participation",
     "clangames": "Clan Games points",
     "users": "Discord users and their linked accounts",
 }
@@ -280,8 +298,9 @@ class Exports(BaseCog, name="Export"):
         else:
             filename, data = await fn(self.db, tags, window)
         lines = data.count(b"\n") - 1
+        about = [DESCRIPTIONS[kind], await period(self.db, kind, tags, window), f"**{max(lines, 0):,}** rows"]
         await interaction.followup.send(
-            f"{DESCRIPTIONS[kind]} · **{max(lines, 0):,}** rows",
+            SEP.join(filter(None, about)),
             file=discord.File(io.BytesIO(data), filename=filename),
             ephemeral=True,
         )
