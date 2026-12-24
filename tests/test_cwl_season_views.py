@@ -223,6 +223,19 @@ async def test_a_picked_season_is_never_replaced(db, monkeypatch):
     assert "No round of" not in october.description
 
 
+async def test_a_picked_season_isnt_explained(db, monkeypatch):
+    """Somebody who asks for the last CWL knows that it isn't this month's."""
+    await add_cwl_season(db)
+    at(monkeypatch, 2026, 12, 2)
+    interaction = fake_interaction(db)
+    cog = CWL(interaction.client)
+    await CWL.stars_.callback(cog, interaction, A, season="November 2026")
+    await CWL.attacks.callback(cog, interaction, A, season="November 2026")
+    stars, attacks = (m["embed"] for m in interaction.response.sent)
+    assert (stars.title, attacks.title) == ("CWL stars · November 2026", "CWL attacks · November 2026")
+    assert "No round of" not in stars.description + attacks.description
+
+
 async def test_missed_this_season_opens_the_last_cwl_with_battles(db, monkeypatch):
     await add_cwl_season(db)
     at(monkeypatch, 2026, 12, 2)

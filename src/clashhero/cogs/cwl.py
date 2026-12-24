@@ -917,12 +917,12 @@ class CWL(BaseCog):
     # ------------------------------------------------------------------ season stats (DB)
 
     async def render_season_page(
-        self, guild_id: int | None, clan_tag: str, stat: str, season: str | None
+        self, guild_id: int | None, clan_tag: str, stat: str, season: str | None, *, picked: bool = False
     ) -> tuple[discord.Embed, discord.ui.View]:
         """The clan's CWL season ranked by ``stat`` (a /cwl stars page), with 🔄, the stat menu
-        and the clan menu. ``season``: None for the clan's latest CWL with battles. The attacks
-        page also says who's still to attack in the round on its battle day, with a button to that
-        round's Attacks page."""
+        and the clan menu. ``season``: None for the clan's latest CWL with battles, which says why
+        it isn't this month's unless somebody ``picked`` it. The attacks page also says who's still
+        to attack in the round on its battle day, with a button to that round's Attacks page."""
         month = cwl_season_id()
         latest = next(iter(await war_repo.cwl_seasons(self.db, [clan_tag])), month)
         season = season or latest
@@ -937,7 +937,7 @@ class CWL(BaseCog):
             recorded = (await self._recorded_rounds([clan_tag], season)).get(clan_tag, "")
             note = "\n".join(x for x in (recorded, left) if x)
             description, footer = cwl_stat_page(rows, stat, note=note)
-            if season == latest < month:
+            if season == latest < month and not picked:
                 description = f"{nothing_newer_line(month)}\n{description}"
         else:
             description, footer = "No CWL data recorded for this season.", None
@@ -973,7 +973,9 @@ class CWL(BaseCog):
         season: str | None = None,
     ) -> None:
         tag = await resolve_clan_for(interaction, clan, user)
-        e, view = await self.render_season_page(interaction.guild_id, tag, "attacks", _season(season))
+        e, view = await self.render_season_page(
+            interaction.guild_id, tag, "attacks", _season(season), picked=bool(season)
+        )
         await interaction.response.send_message(embed=e, view=view)
 
     @cwl.command(
@@ -989,7 +991,9 @@ class CWL(BaseCog):
         season: str | None = None,
     ) -> None:
         tag = await resolve_clan_for(interaction, clan, user)
-        e, view = await self.render_season_page(interaction.guild_id, tag, "stars", _season(season))
+        e, view = await self.render_season_page(
+            interaction.guild_id, tag, "stars", _season(season), picked=bool(season)
+        )
         await interaction.response.send_message(embed=e, view=view)
 
     @cwl.command(name="history", description="A player's round-by-round CWL attacks and defenses")
