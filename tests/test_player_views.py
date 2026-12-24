@@ -30,6 +30,8 @@ from clashhero.cogs._info_embeds import (
     upgrades_blocks,
 )
 from clashhero.cogs.info import PlayerPageButton, player_page_view
+from clashhero.services.army import NEWER_IDS
+from clashhero.services.emojis import EMOJIS, slug
 from clashhero.utils.fmt import display_width
 
 # ------------------------------------------------------------------ custom ids
@@ -154,7 +156,10 @@ def sample():
 
 
 def test_units_page():
-    text = "\n".join(line for block in units_blocks(sample(), 17) for line in block)
+    blocks = units_blocks(sample(), 17)
+    # Two short lines: with the count behind the percentage, the line wraps on a phone.
+    assert blocks[0] == ["📊 **Units** at TH17 · 2/7 maxed", "▰▰▰▰▰▰▰▰▱▱▱▱ **72.3%** of max levels"]
+    text = "\n".join(line for block in blocks for line in block)
     assert "`Barbarian 13/13✓` `Archer 10/13` `Brand New Troop 2/~5`" in text  # ~: approximate max
     assert "🟣 **Troops** · 1/3 maxed" in text and "⚫ **Dark Troops** · 0/1 maxed" in text
     assert "`Rage 6/6✓`" in text  # spells drop the suffix
@@ -169,7 +174,7 @@ def test_upgrades_page():
     assert "`Minion 12/13`\n" in text  # not rushed: no R
     assert "`Giant Gauntlet 5/27`\n" in text  # equipment: no R
     assert "`Brand New Troop  2/~5`\n⏱️ 2 upgrades · 6 levels · 80% done" in text  # 25/31 levels
-    assert blocks[-2][0].endswith("of TH17 max levels done")  # overall % at the bottom
+    assert blocks[-2] == ["▰▰▰▰▰▰▰▰▱▱▱▱ **72.3%** of TH17 max levels"]  # overall % at the bottom
     assert "`R` rushed: below the TH16 max" in blocks[-1][0]
     maxed = upgrades_blocks([UnitLevel("Barbarian", "troops", 13, 13, 12)], 17)
     assert "Everything is maxed for TH17" in maxed[0][1]
@@ -193,9 +198,9 @@ def test_rush_report_percentages():
 def test_page_headers_use_town_hall_icon(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
-    assert units_blocks(sample(), 17)[0][0] == "📊 **Units** at TH17"  # standard emoji until uploaded
+    assert units_blocks(sample(), 17)[0][0].startswith("📊 **Units** at TH17")  # until it's uploaded
     monkeypatch.setattr(EMOJIS, "_by_name", {"th17": "<:th17:1>", "ui_heroes": "<:ui_heroes:2>"})
-    assert units_blocks(sample(), 17)[0][0] == "<:th17:1> **Units** at TH17"
+    assert units_blocks(sample(), 17)[0][0].startswith("<:th17:1> **Units** at TH17")
     upgrades = upgrades_blocks(sample(), 17)[0]
     assert upgrades[:2] == ["<:th17:1> **Upgrades left** at TH17", "**5** upgrades · **49** levels"]
     assert upgrades[3] == "<:ui_heroes:2> **Heroes** unknown"  # sample units carry no cost data
@@ -243,6 +248,96 @@ def test_pages_fit_one_embed_for_a_whole_account():
         pages = pack_blocks(builder(units, 17))
         assert len(pages) == 1 and len(pages[0]) <= 4096, builder.__name__
         assert MORE_NOT_SHOWN not in pages[0]
+
+
+ICON = re.compile(r"<a?:(\w+):(\d+)>")
+
+
+def newest_account(level=89, max_level=90):
+    """Every unit in the game, with the ones coc.py doesn't know yet."""
+    kinds = {"hero": "heroes", "pet": "pets", "equipment": "equipment", "spell": "spells"}
+    units = [UnitLevel(u.name, u.category, level, max_level, max_level) for u in full_account()]
+    have = {u.name for u in units}
+    for (kind, _), name in NEWER_IDS.items():
+        if name not in have:
+            category = "squads" if name.endswith(" Squad") else kinds.get(kind, "troops")
+            units.append(UnitLevel(name, category, level, max_level, max_level))
+    return units
+
+
+def upload_icons(monkeypatch, units):
+    """Every unit's icon as Discord stores it: a 19 digit number, and up to 32 letters of name."""
+    icons = {slug(u.name): f"<:{slug(u.name)}:{10**18 + i}>" for i, u in enumerate(units)}
+    monkeypatch.setattr(EMOJIS, "_by_name", icons)
+
+
+def test_units_page_shows_every_unit_once_all_icons_are_uploaded(monkeypatch):
+    """An icon takes more characters than the unit's name, and a new account has over 130 units."""
+    units = newest_account()
+    upload_icons(monkeypatch, units)
+    pages = pack_blocks(units_blocks(units, 19))
+    text = "\n".join(pages)
+    assert "not shown" not in text
+    assert len(ICON.findall(text)) == len(units)
+    for title in ("Troops", "Dark Troops", "Squads", "Spells", "Heroes", "Pets", "Hero Equipment"):
+        assert f"**{title}**" in text, title
+    assert "**Siege Machines**" in text
+    assert all(len(p) <= 4096 for p in pages) and sum(len(p) for p in pages) <= 5600
+
+
+def test_icon_names_are_cut_only_as_far_as_the_page_needs(monkeypatch):
+    units = newest_account()
+    upload_icons(monkeypatch, units)
+    pages = pack_blocks(units_blocks(units, 19))
+    names = {name for name, _ in ICON.findall("\n".join(pages))}
+    letters = max(map(len, names))
+    assert names == {slug(u.name)[:letters] for u in units}  # shorter names stay whole
+    one_more = sum(len(slug(u.name)) > letters for u in units)
+    assert sum(map(len, pages)) + one_more > 5600
+    small = "\n".join(pack_blocks(units_blocks(units[:20], 17)))
+    assert "<:electro_dragon:" in small  # room for whole names: nothing is cut
+
+
+def test_page_too_long_even_with_short_icon_names_says_how_many_units_are_left(monkeypatch):
+    units = [UnitLevel(f"Brand New Troop {i}", "troops", 5, 9, 9) for i in range(100)]
+    units += [UnitLevel(f"Brand New Spell {i}", "spells", 5, 9, 9) for i in range(100)]
+    upload_icons(monkeypatch, units)
+    text = "\n".join(pack_blocks(units_blocks(units, 19)))
+    assert {name for name, _ in ICON.findall(text)} == {"br"}  # Discord wants 2 letters or more
+    assert len(ICON.findall(text)) == 100 and "**Spells**" not in text
+    assert text.endswith("-# … 100 more units not shown (too long for one Discord message)")
+
+
+def test_pack_blocks_keeps_a_page_that_just_fits():
+    assert pack_blocks([["x" * 50], ["y" * 30]], budget=82) == ["x" * 50 + "\n\n" + "y" * 30]
+
+
+def points(row):
+    """How wide Discord's app draws a row of icons and levels: 18 points an icon, 7.2 a letter in a
+    code box and 7.3 around it, 3.6 a space."""
+    chips = re.findall(r"`([^`]*)`", row)
+    return 18 * len(ICON.findall(row)) + sum(7.3 + 7.2 * len(c) for c in chips) + 3.6 * (len(chips) - 1)
+
+
+@pytest.mark.parametrize(("level", "max_level"), [(9, 9), (15, 15), (115, 115)])
+def test_no_row_of_icons_is_wider_than_a_phone(monkeypatch, level, max_level):
+    """An embed has 259 points for text on a phone 375 wide: on a wider row Discord wraps the last
+    level to the next line, away from its icon."""
+    units = newest_account(level, max_level)
+    upload_icons(monkeypatch, units)
+    rushed = [UnitLevel(u.name, u.category, level, max_level, max_level + 1) for u in units]
+    for blocks in (units_blocks(units, 19), rushed_blocks(rushed, 19)):
+        rows = [line for block in blocks for line in block if line.startswith("<")]
+        assert rows
+        for row in rows:
+            assert points(row) <= 259, row
+
+
+def test_short_levels_still_take_four_icons_a_row(monkeypatch):
+    units = [UnitLevel(n, "troops", 1, 4, 3) for n in ("Yeti", "Druid", "Furnace")]
+    units.append(UnitLevel("Thrower", "troops", 4, 4, 3))
+    upload_icons(monkeypatch, units)
+    assert len(units_blocks(units, 17)[1]) == 2  # the section's title and one row
 
 
 def test_pack_blocks_splits_under_limits():
