@@ -8,7 +8,7 @@ import discord
 import pytest
 
 from clashhero.cogs import accounts as accounts_mod
-from clashhero.cogs.accounts import MAX_ACCOUNTS, Accounts, account_line
+from clashhero.cogs.accounts import MAX_ACCOUNTS, Accounts
 from clashhero.utils.fmt import clan_link
 from clashhero.utils.resolve import (
     ResolveError,
@@ -16,6 +16,7 @@ from clashhero.utils.resolve import (
     linked_autocomplete,
     player_autocomplete,
     player_choice_label,
+    resolve_clan_for,
     resolve_player,
     tag_or_none,
 )
@@ -262,7 +263,6 @@ async def test_link_saves_the_players_details(db):
     await cog.link_create.callback(cog, interaction, "#2PP")
     row = (await db.get_links(1))[0]
     assert (row["name"], row["town_hall"], row["trophies"]) == ("Al_ex", 16, 5000)
-    assert account_line(row, {}).startswith("⭐ TH16 **[Al\\_ex](")  # no "TH? [?]"
 
 
 async def test_verify_respects_the_account_limit(db):
@@ -277,34 +277,106 @@ async def test_verify_respects_the_account_limit(db):
     assert (await db.get_link("#2PP"))["verified"] == 1
 
 
-@pytest.mark.parametrize("count", [0, 1, 3, 25, 30])
-async def test_profile_shows_every_account(db, count):
-    for i in range(count):
-        tag = f"#{'PYLQGRJCUV'[i % 10]}{'PYLQ'[i // 10]}Q"
-        await db.link_player(tag, 1)
-        await db.store_player_row(
-            tag, {"name": f"海神_{i}👑", "town_hall": 1 + i % 19, "trophies": 5000, "clan_tag": "#CC"}, "x"
-        )
+async def link_accounts(db, count, user_id=1, **details):
+    """Accounts called 雪熊_0👑, 雪熊_1👑, ... in Clan (#CC), linked to the user; their tags."""
+    await db.execute("INSERT OR IGNORE INTO clans (clan_tag, name, updated_at) VALUES ('#CC', 'Clan', 'x')")
+    tags = [f"#{'PYLQGRJCUV'[i % 10]}{'PYLQ'[i // 10]}Q" for i in range(count)]
+    for i, tag in enumerate(tags):
+        await db.link_player(tag, user_id)
+        row = {"name": f"雪熊_{i}👑", "town_hall": 1 + i % 19, "trophies": 5000, "clan_tag": "#CC"}
+        await db.store_player_row(tag, {**row, **details}, "x")
+    return tags
+
+
+async def profile(db, user=None, *, collector=None):
+    """The messages of user 1's /profile, each a list of embeds."""
     cog, interaction, followups = make(db, 1)
-    await cog.profile.callback(cog, interaction)
-    messages = [s["embeds"] for s in interaction.response.sent] + [f["embeds"] for f in followups]
+    cog.bot.collector = collector
+    await cog.profile.callback(cog, interaction, user)
+    return [s["embeds"] for s in interaction.response.sent] + [f["embeds"] for f in followups]
+
+
+@pytest.mark.parametrize("count", [1, 3, 8, 9, 25, 30])
+async def test_profile_shows_every_account(db, count):
+    tags = await link_accounts(db, count)
+    messages = await profile(db)
     embeds = [e for m in messages for e in m]
-    text = "\n".join(e.description for e in embeds)
-    assert text.count("\n") + 1 == max(count, 1)  # every account, none cut
     for m in messages:
         assert len(m) <= 10 and sum(len(e) for e in m) <= 6000
-    assert all(len(e.description) <= 4096 for e in embeds)
-    assert embeds[0].title.startswith("Al\\_x's accounts") and embeds[0].thumbnail.url == "https://a"
-    assert embeds[-1].footer.text.endswith(f"{count} account{'' if count == 1 else 's'}")
-    if count == 0:
-        assert "No linked accounts" in text
+    shown = [tag for e in embeds for tag in tags if f"({tag})" in e.description]
+    assert sorted(shown) == sorted(tags)  # each one once
+    for e in embeds:  # an account's two lines stay together
+        lines = [x for x in e.description.split("\n") if x]
+        assert all("雪熊" in x for x in lines[::2]) and all(x == "🏆 **5,000** · Clan" for x in lines[1::2])
+    assert embeds[0].title.startswith(f"{count} linked account{'' if count == 1 else 's'}")
 
 
-def test_account_line_links_an_untracked_clan():
-    row = {"player_tag": "#A", "name": "Al", "town_hall": 16, "trophies": 1, "clan_tag": "#2Y8"}
-    line = account_line({**row, "is_default": 0, "verified": 0}, {})
-    assert line.endswith(f"· [#2Y8]({clan_link('#2Y8')})")  # not an escaped "\#2Y8"
-    assert account_line({**row, "is_default": 0, "verified": 0}, {"#2Y8": "Al_pha"}).endswith("· Al\\_pha")
+async def test_profile_is_headed_by_the_person(db):
+    await link_accounts(db, 1)
+    [[embed]] = await profile(db)
+    assert (embed.author.name, embed.author.icon_url, embed.thumbnail.url) == ("Al_x", "https://a", None)
+
+
+@pytest.mark.parametrize(("count", "gaps"), [(8, 7), (9, 0)])
+async def test_profile_sets_a_few_accounts_apart(db, count, gaps):
+    await link_accounts(db, count)
+    [[embed]] = await profile(db)
+    assert embed.description.count("\n\n") == gaps
+
+
+async def test_profile_explains_only_the_marks_it_shows(db):
+    first, *_ = await link_accounts(db, 1)
+    [[embed]] = await profile(db)
+    assert "footer" not in embed.to_dict()  # one account, not verified: no marks at all
+    await db.link_player(first, 1, verified=True)
+    [[embed]] = await profile(db)
+    assert embed.footer.text == "✅ verified"
+    await link_accounts(db, 2)
+    [[embed]] = await profile(db)
+    assert embed.footer.text == "⭐ default · ✅ verified"
+
+
+def someone_else():
+    return NS(id=20, mention="<@20>", display_name="Bob", display_avatar=NS(url="https://b"))
+
+
+async def test_profile_without_accounts_says_how_to_link_one(db):
+    [[embed]] = await profile(db)
+    assert embed.description == "You have no linked accounts. Link one with `/link create`."
+    assert embed.author.name == "Al_x" and not {"title", "footer"} & embed.to_dict().keys()
+
+
+async def test_profile_of_someone_else_without_accounts(db):
+    """No hint to link one: it isn't the reader's to link."""
+    [[embed]] = await profile(db, someone_else())
+    assert embed.description == "<@20> has no linked accounts."
+    assert embed.author.name == "Bob" and not {"title", "footer"} & embed.to_dict().keys()
+
+
+async def test_profile_during_maintenance_keeps_the_person_on_top(db):
+    await link_accounts(db, 1)
+    [[embed]] = await profile(db, collector=NS(in_maintenance=True, maintenance_since=None))
+    notice, gap, account, _ = embed.description.split("\n")
+    assert notice.startswith("-# 🛠️ Clash of Clans API maintenance") and gap == "" and "雪熊" in account
+    assert embed.author.name == "Al_x"
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "clan"),
+    [
+        ({"clan_tag": "#2Y8", "clan_name": "Al_pha"}, "Al\\_pha"),
+        ({"clan_tag": "#2YY", "clan_name": "Beta"}, f"[#2Y8]({clan_link('#2Y8')})"),  # they moved since
+        ({"clan_tag": "#2Y8"}, f"[#2Y8]({clan_link('#2Y8')})"),
+        (None, f"[#2Y8]({clan_link('#2Y8')})"),
+    ],
+)
+async def test_profile_names_a_clan_no_server_has_added(db, snapshot, clan):
+    """The name comes from the player's last read, when they were in the same clan then."""
+    [tag] = await link_accounts(db, 1, clan_tag="#2Y8")
+    if snapshot:
+        await db.save_snapshot(f"player:{tag}", snapshot, "x")
+    [[embed]] = await profile(db)
+    assert embed.description.endswith(f"🏆 **5,000** · {clan}")
 
 
 async def test_whois_reads_untracked_players_from_the_api(db):
@@ -378,6 +450,32 @@ async def test_resolve_player_from_mentions_names_and_tags(db):
         await resolve_player(i, "#hello")
     with pytest.raises(ResolveError, match="no linked accounts"):
         await resolve_player(i, "<@123456789012345678>")
+
+
+@pytest.mark.parametrize(
+    ("asked_about", "answer"),
+    [
+        (1, "You have no linked accounts. Give a player tag or use `/link create`."),
+        (20, "<@20> has no linked accounts. Give a player tag instead."),
+    ],
+)
+async def test_a_player_option_hints_at_linking_only_for_yourself(db, asked_about, answer):
+    with pytest.raises(ResolveError) as e:
+        await resolve_player(inter(db), None, person(asked_about))
+    assert str(e.value) == answer
+
+
+@pytest.mark.parametrize(
+    ("asked_about", "answer"),
+    [
+        (1, "You have no linked accounts. Pick a clan, or use `/link create`."),
+        (20, "<@20> has no linked accounts. Pick a clan instead."),
+    ],
+)
+async def test_a_clan_option_hints_at_linking_only_for_yourself(db, asked_about, answer):
+    with pytest.raises(ResolveError) as e:
+        await resolve_clan_for(inter(db), None, person(asked_about))
+    assert str(e.value) == answer
 
 
 async def test_names_made_of_tag_letters_are_names_first(db):

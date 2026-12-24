@@ -1,8 +1,8 @@
 from types import SimpleNamespace as NS
 
-from clashhero.cogs.accounts import account_label, account_line, link_list_lines, linked_post, whois_fields
+from clashhero.cogs.accounts import account_block, account_label, link_list_lines, linked_post, whois_fields
 from clashhero.cogs.setup import clan_linked_text, parse_hex_color
-from clashhero.utils.fmt import player_link
+from clashhero.utils.fmt import clan_link, player_link
 
 
 def icons(monkeypatch, *names):
@@ -64,29 +64,54 @@ def test_account_label(monkeypatch):
     assert account_label("dev", "#20LGL8GV0", 18) == f"<:th18:1> **[dev]({link})** (#20LGL8GV0)"
 
 
-def test_account_line():
-    row = {
-        "player_tag": "#A",
-        "name": "Alice",
-        "town_hall": 16,
-        "trophies": 5100,
-        "clan_tag": "#C",
-        "is_default": 1,
-        "verified": 1,
-    }
-    line = account_line(row, {"#C": "Clan"})
-    assert line == f"⭐ ✅ TH16 **[Alice]({player_link('#A')})** (#A) · 🏆**5,100** · Clan"
-    plain = account_line({**row, "is_default": 0, "verified": 0, "trophies": None, "clan_tag": None}, {})
-    assert plain.startswith("TH16 **[Alice]") and plain.endswith("(#A) · no clan")
+ACCOUNT = {
+    "player_tag": "#A",
+    "name": "Al_ex",
+    "town_hall": 16,
+    "trophies": 5100,
+    "league": "Legend I",
+    "clan_tag": "#C",
+    "clan_role": "admin",
+    "is_default": 1,
+    "verified": 1,
+}
 
 
-def test_account_line_uses_game_icons(monkeypatch):
-    icons(monkeypatch, "th16", "res_trophy")
-    row = {"player_tag": "#A", "name": "Al", "town_hall": 16, "trophies": 5100, "clan_tag": None}
-    line = account_line({**row, "is_default": 0, "verified": 0}, {})
-    assert line == f"<:th16:1> **[Al]({player_link('#A')})** (#A) · <:res_trophy:1>**5,100** · no clan"
-    no_th = account_line({**row, "town_hall": None, "is_default": 0, "verified": 0}, {})
-    assert no_th.startswith(f"**[Al]({player_link('#A')})**")  # no "TH?" while the Town Hall is unknown
+def test_account_block_is_two_short_lines():
+    assert account_block(ACCOUNT, {"#C": "Cl_an"}) == [
+        f"TH16 **[Al\\_ex]({player_link('#A')})** (#A) ⭐ ✅",
+        "🏆 **5,100** · Cl\\_an (Elder)",
+    ]
+    plain = account_block({**ACCOUNT, "is_default": 0, "verified": 0}, {"#C": "Clan"})
+    assert plain[0] == f"TH16 **[Al\\_ex]({player_link('#A')})** (#A)"
+
+
+def test_account_block_has_no_star_for_the_only_account():
+    assert account_block(ACCOUNT, {}, only=True)[0].endswith("(#A) ✅")
+
+
+def test_account_block_uses_game_icons(monkeypatch):
+    icons(monkeypatch, "th16", "lt_legend_i", "res_trophy")
+    who, facts = account_block(ACCOUNT, {"#C": "Clan"})
+    assert who.startswith("<:th16:1> **[")
+    assert facts.startswith("<:lt_legend_i:1> **5,100** · ")
+    assert account_block({**ACCOUNT, "league": None}, {})[1].startswith("<:res_trophy:1> **5,100** · ")
+
+
+def test_account_block_without_a_clan():
+    row = {**ACCOUNT, "clan_tag": None, "clan_role": None}
+    assert account_block(row, {})[1] == "🏆 **5,100** · Not in a clan"
+
+
+def test_account_block_links_a_clan_whose_name_is_not_known():
+    row = {**ACCOUNT, "clan_tag": "#2Y8"}  # not an escaped "\#2Y8"
+    assert account_block(row, {})[1] == f"🏆 **5,100** · [#2Y8]({clan_link('#2Y8')}) (Elder)"
+
+
+def test_account_block_of_a_player_nothing_is_saved_about():
+    """Linked before the game could be asked: no "Not in a clan", which nobody has checked."""
+    row = dict.fromkeys(ACCOUNT) | {"player_tag": "#A", "is_default": 1, "verified": 0}
+    assert account_block(row, {}) == [f"**[#A]({player_link('#A')})** ⭐"]
 
 
 def test_whois_fields(monkeypatch):
@@ -104,7 +129,7 @@ def test_whois_fields(monkeypatch):
     ]
     values = [value for _, value, _ in fields]
     assert values[0].startswith("<@42> ✅ verified\nsince <t:")
-    assert values[1:4] == ["<:th16:1>**16**", "<:lt_legend_i:1>**5,100**", "Co-Leader"]
+    assert values[1:4] == ["<:th16:1> **16**", "<:lt_legend_i:1> **5,100**", "Co-Leader"]
     assert values[4].startswith("Old\\_one · <t:")
     assert whois_fields(None, None, []) == [("Linked to", "Nobody", False)]
 

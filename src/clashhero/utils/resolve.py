@@ -100,8 +100,9 @@ async def resolve_clan_for(
     links = await client.db.get_links(user.id)
     yours = user.id == interaction.user.id
     if not links:
-        who = "You have" if yours else f"{user.mention} has"
-        raise ResolveError(f"{who} no linked accounts. Pick a clan, or use `/link create`.")
+        raise ResolveError(
+            no_accounts(interaction, user.id, "Pick a clan, or use `/link create`.", "Pick a clan instead.")
+        )
     clans = [r["clan_tag"] for r in links if r["clan_tag"]]
     if not clans:  # their accounts haven't been looked at yet: ask the game about the main one
         clan = await _player_clan(client, links[0]["player_tag"])
@@ -140,11 +141,19 @@ async def resolve_clans(interaction: discord.Interaction, raw: str | None) -> li
     return [await resolve_clan(interaction, p) for p in parts]
 
 
+def no_accounts(interaction: discord.Interaction, user_id: int, yours: str, theirs: str = "") -> str:
+    """The answer when ``user_id`` has no linked accounts, and what to do next: ``yours`` for people
+    asking about themselves, ``theirs`` about somebody else, whose account isn't theirs to link."""
+    if user_id == interaction.user.id:
+        return f"You have no linked accounts. {yours}"
+    return f"<@{user_id}> has no linked accounts. {theirs}".rstrip()
+
+
 async def _default_account(interaction: discord.Interaction, user_id: int) -> str:
     tags = await interaction.client.db.get_linked_tags(user_id)
     if not tags:
-        who = "You have" if user_id == interaction.user.id else f"<@{user_id}> has"
-        raise ResolveError(f"{who} no linked accounts. Give a player tag or use `/link create`.")
+        yours, theirs = "Give a player tag or use `/link create`.", "Give a player tag instead."
+        raise ResolveError(no_accounts(interaction, user_id, yours, theirs))
     return tags[0]
 
 

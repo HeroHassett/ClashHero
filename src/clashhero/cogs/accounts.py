@@ -7,7 +7,7 @@ autoroles/nicknames update immediately, and posts the "welcome" server log.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,7 +18,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._info_embeds import fit
-from clashhero.cogs._log_embeds import player_ref, th_icon
+from clashhero.cogs._log_embeds import _profile_line, player_ref, th_icon
 from clashhero.cogs.info import badge_of, clan_heading
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import is_member, send_server_log
@@ -40,6 +40,7 @@ from clashhero.utils.resolve import (
     clan_autocomplete,
     like_pattern,
     linked_autocomplete,
+    no_accounts,
     parse_tag,
     player_autocomplete,
     player_choice_label,
@@ -51,7 +52,9 @@ from clashhero.utils.style import SEP, header, list_embeds, ok_embed
 log = logging.getLogger(__name__)
 
 MAX_ACCOUNTS = 25
+SPACED_ACCOUNTS = 8  # /profile sets this many apart with blank lines; a longer list stays compact
 TAG_OPTION = "Player tag (in game: tap your name on your profile to copy it)"
+NO_CLAN = "Not in a clan"
 
 
 def _field(row: Any, key: str) -> Any:
@@ -63,48 +66,45 @@ def _field(row: Any, key: str) -> Any:
 
 
 def town_hall_stat(level: int | None) -> str:
-    """``<th18>**18**`` (``TH **18**`` until the icon is uploaded); "" when unknown."""
-    if not level:
-        return ""
-    icon = EMOJIS.town_hall(level)
-    return f"{icon}**{level}**" if icon else f"TH **{level}**"
+    """``<th18> **18**`` (``TH **18**`` until the icon is uploaded); "" when unknown."""
+    return f"{EMOJIS.town_hall(level) or 'TH'} **{level}**" if level else ""
 
 
 def trophy_stat(trophies: int | None, league: str | None = None) -> str:
     """Trophies in bold beside the league's icon (the trophy icon when it has none)."""
     if trophies is None:
         return ""
-    return f"{EMOJIS.league(league) or EMOJIS.get('res_trophy', '🏆')}**{trophies:,}**"
+    return f"{EMOJIS.league(league) or EMOJIS.get('res_trophy', '🏆')} **{trophies:,}**"
 
 
-def clan_text(clan_tag: str | None, clan_names: Mapping[str, str]) -> str:
-    """The clan's name (escaped), or its tag linked to it in game when ClashHero doesn't track
-    it; "no clan" without one."""
+def clan_text(clan_tag: str | None, role: str | None, clan_names: Mapping[str, str]) -> str:
+    """``Clan (Elder)``: the clan's name, or its tag linked to it in game while the bot has no
+    name for it, and the role in it."""
     if not clan_tag:
-        return "no clan"
+        return NO_CLAN
     name = clan_names.get(clan_tag)
-    return escape_markdown(name) if name else f"[{clan_tag}]({clan_link(clan_tag)})"
-
-
-def account_line(r, clan_names: Mapping[str, str]) -> str:
-    """/profile: ⭐ default and ✅ verified, then the Town Hall's icon, the name linked to the
-    in-game profile with its tag, trophies (beside the league's icon) and clan."""
-    marks = ("⭐ " if r["is_default"] else "") + ("✅ " if r["verified"] else "")
-    tag = r["player_tag"]
-    name = f"**{player_ref(r['name'], tag)}** ({tag})" if r["name"] else f"**{player_ref(tag, tag)}**"
-    who = " ".join(x for x in (th_icon(r["town_hall"]), name) if x)
-    facts = SEP.join(
-        x
-        for x in (trophy_stat(r["trophies"], _field(r, "league")), clan_text(r["clan_tag"], clan_names))
-        if x
-    )
-    return f"{marks}{who} · {facts}"
+    clan = escape_markdown(name) if name else f"[{clan_tag}]({clan_link(clan_tag)})"
+    return f"{clan} ({role_name(role)})" if role else clan
 
 
 def account_label(name: str, tag: str, town_hall: int | None = None) -> str:
     """``<th18> **[dev](link)** (#20LGL8GV0)`` for result messages: the Town Hall's icon (TH18
     until it's uploaded), then the name linked to the in-game profile."""
     return " ".join(x for x in (th_icon(town_hall), f"**{player_ref(name, tag)}** ({tag})") if x)
+
+
+def account_block(r, clan_names: Mapping[str, str], *, only: bool = False) -> list[str]:
+    """An account in /profile, as two short lines: who it is, with ⭐ for the default account (an
+    ``only`` one goes without saying) and ✅ when verified; then the trophies beside the league's
+    icon, and the clan with the role in it."""
+    tag, known = r["player_tag"], bool(r["name"])
+    who = account_label(r["name"], tag, r["town_hall"]) if known else f"**[{tag}]({player_link(tag)})**"
+    who += " ⭐" if r["is_default"] and not only else ""
+    who += " ✅" if r["verified"] else ""
+    if not known:  # nothing is saved about the player yet
+        return [who]
+    clan = clan_text(r["clan_tag"], r["clan_role"], clan_names)
+    return [who, SEP.join(x for x in (trophy_stat(r["trophies"], r["league"]), clan) if x)]
 
 
 def link_list_lines(members, links: dict[str, int]) -> list[str]:
@@ -208,19 +208,30 @@ def out_of_reach_error(tag: str, owner_id: int, action: str) -> ResolveError:
 
 def linked_post(player: Any, user_mention: str) -> tuple[str, list[str]]:
     """(title, description lines) for the "Account linked" server log: the player as "Name (#TAG)",
-    who linked it, and their Town Hall and trophies with their game icons."""
-    stats = " ".join(
-        x for x in (town_hall_stat(player.town_hall), trophy_stat(player.trophies, league_name(player))) if x
-    )
+    who linked it, and their Town Hall and trophies as in the other posts about players."""
+    stats = _profile_line(player.town_hall, league_name(player), player.trophies)
     return f"{escape_markdown(player.name)} ({player.tag})", [f"🔗 Linked to {user_mention}", stats]
 
 
 class Accounts(BaseCog):
     link = app_commands.Group(name="link", description="Link Clash accounts to Discord users")
 
-    async def _clan_names(self) -> dict[str, str]:
+    async def _clan_names(self, accounts: Sequence[Any]) -> dict[str, str]:
+        """{clan tag: name} for the clans these accounts are in, as far as the bot knows them."""
         rows = await self.db.fetchall("SELECT clan_tag, name FROM clans")
-        return {r["clan_tag"]: r["name"] for r in rows}
+        names = {r["clan_tag"]: r["name"] for r in rows}
+        for r in accounts:
+            if r["clan_tag"] and r["clan_tag"] not in names:
+                name = await self._clan_name_last_read(r["player_tag"], r["clan_tag"])
+                if name:
+                    names[r["clan_tag"]] = name
+        return names
+
+    async def _clan_name_last_read(self, player_tag: str, clan_tag: str) -> str | None:
+        """The name of a clan no server has added: the bot has it only from the player's last read,
+        when they were in that clan then."""
+        seen = await self.db.load_snapshot(f"player:{player_tag}") or {}
+        return seen.get("clan_name") if seen.get("clan_tag") == clan_tag else None
 
     async def _store(self, player: Any) -> None:
         """Save the account's details now, so lists show it before the collector's next pass."""
@@ -257,9 +268,7 @@ class Accounts(BaseCog):
         )
         clan = getattr(player, "clan", None)
         # The player's clan with its badge in the footer, as on the clan log's player posts.
-        embed.set_footer(
-            text=clan.name if clan else "Not in a clan", icon_url=badge_of(clan) if clan else None
-        )
+        embed.set_footer(text=clan.name if clan else NO_CLAN, icon_url=badge_of(clan) if clan else None)
         embed.timestamp = datetime.now(UTC)
         await send_server_log(self.bot, interaction.guild_id, "welcome", embed)
 
@@ -439,19 +448,25 @@ class Accounts(BaseCog):
     async def profile(self, interaction: discord.Interaction, user: discord.User | None = None) -> None:
         target = user or interaction.user
         rows = await self.db.get_links(target.id)
-        names = await self._clan_names()
-        embeds = list_embeds(
-            f"{escape_markdown(target.display_name)}'s accounts",
-            [account_line(r, names) for r in rows],
-            color=await guild_color(self.bot, interaction.guild_id),
-            empty="No linked accounts. Link one with `/link create`.",
-        )
-        embeds[0].set_thumbnail(url=target.display_avatar.url)
-        notice = maintenance_notice(self.bot)
-        if notice:
-            embeds[0].set_author(name=notice)
-        count = f"{len(rows)} account{'' if len(rows) == 1 else 's'}"
-        embeds[-1].set_footer(text=SEP.join(("⭐ default", "✅ verified", count)))
+        color = await guild_color(self.bot, interaction.guild_id)
+        if rows:
+            names, only = await self._clan_names(rows), len(rows) == 1
+            blocks = ["\n".join(account_block(r, names, only=only)) for r in rows]
+            notice = maintenance_notice(self.bot)
+            embeds = list_embeds(
+                f"{len(rows)} linked account{'' if only else 's'}",
+                ["\n\n".join(blocks)] if len(rows) <= SPACED_ACCOUNTS else blocks,
+                color=color,
+                notes=[f"-# {notice}"] if notice else (),
+            )
+            marks = ["⭐ default"] if any(r["is_default"] for r in rows) and not only else []
+            marks += ["✅ verified"] if any(r["verified"] for r in rows) else []
+            if marks:
+                embeds[-1].set_footer(text=SEP.join(marks))
+        else:
+            text = no_accounts(interaction, target.id, "Link one with `/link create`.")
+            embeds = [discord.Embed(description=text, color=color)]
+        embeds[0].set_author(name=target.display_name, icon_url=target.display_avatar.url)
         await send_embeds(interaction, embeds)
 
     @app_commands.command(name="whois", description="Who owns a Clash account, plus its name history")
