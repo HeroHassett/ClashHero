@@ -43,6 +43,7 @@ settings need **Manage Server** or the matching manager role set with `/config r
 | --- | --- |
 | `/logs clan clan log_type [channel] [ping_role] [color] [disable]` | Enable or disable a clan log in a channel |
 | `/logs list` | Show configured logs |
+| `/logs panel [clan]` | Switch logs on or off from menus (private) |
 | `/logs server log_type [channel] [disable]` | Enable or disable a server-wide log |
 
 ## Live messages

@@ -40,7 +40,7 @@ def test_setup_list_embeds_one_per_clan_with_badge():
         "📡 Live: Current war",
     ]
     assert b.author.name == "#B (#B)" and b.author.icon_url is None
-    assert b.description == "📜 No logs yet: `/logs clan`"
+    assert b.description == "📜 No logs yet: `/logs panel`"
     assert srv.title == "Server logs"
     assert srv.description == "Flagged player joined → <#8>\nRoster changes → <#7>"
 

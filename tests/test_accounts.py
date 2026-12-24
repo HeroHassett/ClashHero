@@ -120,6 +120,9 @@ def test_linked_post():
 
 def test_clan_linked_text_says_what_next():
     text = clan_linked_text("Alpha", "#2PP")
-    assert text == "Linked **Alpha** `#2PP` to this server.\nNext: `/logs clan` to pick log channels."
+    assert text == "Linked **Alpha** `#2PP` to this server.\nNext: `/logs panel` to pick the logs you want."
     with_channel = clan_linked_text("Alpha", "#2PP", "<#5>")
     assert "Default clan for <#5>." in with_channel.splitlines()[0]
+    # A verified leader may link their clan, but only a bot manager can use /logs panel.
+    leader = clan_linked_text("Alpha", "#2PP", bot_manager=False)
+    assert leader.splitlines()[1] == "Next: a bot manager can pick its logs with `/logs panel`."

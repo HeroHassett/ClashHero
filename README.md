@@ -63,7 +63,7 @@ every member, and CSV exports of members, wars, CWL, capital and more.
 1. **[Add ClashHero](https://discord.com/oauth2/authorize?client_id=1568779035805356042&scope=bot+applications.commands&permissions=403164224)**
    to your server.
 2. **Connect your clan** with `/setup clan` and your clan tag. Tracking starts right away.
-3. **Turn on what you want**, for example `/logs clan` for a log channel, `/live` for
+3. **Turn on what you want**, for example `/logs panel` for log channels, `/live` for
    auto-updating war and Clan Games messages, or `/reminders create` for attack pings.
 4. **Have members link their accounts** with `/link create` and their player tag, then try
    `/todo` and `/help`.

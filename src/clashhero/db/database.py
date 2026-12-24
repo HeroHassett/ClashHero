@@ -475,6 +475,24 @@ class Database:
             (guild_id, clan_tag, log_type, channel_id, ping_role_id, color),
         )
 
+    async def set_clan_logs(
+        self, guild_id: int, clan_tags: Iterable[str], log_types: Iterable[str], channel_id: int | None
+    ) -> None:
+        """Point each of ``log_types`` of each of ``clan_tags`` at a channel (None: off), all of them
+        or none. Unlike :meth:`set_clan_log`, one that's already on keeps its ping role and color."""
+        log_types = list(log_types)
+        keys = [(guild_id, tag, log_type) for tag in clan_tags for log_type in log_types]
+        if channel_id is None:
+            await self.executemany(
+                "DELETE FROM clan_logs WHERE guild_id = ? AND clan_tag = ? AND log_type = ?", keys
+            )
+            return
+        await self.executemany(
+            "INSERT INTO clan_logs (guild_id, clan_tag, log_type, channel_id) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (guild_id, clan_tag, log_type) DO UPDATE SET channel_id = excluded.channel_id",
+            [(*key, channel_id) for key in keys],
+        )
+
     async def clan_log_targets(self, clan_tag: str, log_type: str) -> list[Row]:
         """Every (guild, channel, ping role, color) subscribed to a clan's log type."""
         return await self.fetchall(
