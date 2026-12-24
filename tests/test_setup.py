@@ -63,11 +63,15 @@ async def test_removing_a_clan_turns_its_cwl_base_layouts_off(db):
     interaction = NS(client=cog.bot, guild_id=1, channel_id=None, response=NS(send_message=send_message))
     await cog.setup_remove.callback(cog, interaction, "#2PP")
     assert not (await cwl_bases.get_settings(db, 1, "#2PP")).enabled
-    assert "turned off its CWL base layouts" in sent[0]["embed"].description
+    assert sent[0]["embed"].description == (
+        "✅ Unlinked `#2PP`. Its logs, live messages, reminders, war role and CWL base layouts have stopped."
+    )
     # A clan that never had them on isn't told about them.
     await db.add_guild_clan(1, "#2QQ")
     await cog.setup_remove.callback(cog, interaction, "#2QQ")
-    assert "CWL base layouts" not in sent[1]["embed"].description
+    assert sent[1]["embed"].description == (
+        "✅ Unlinked `#2QQ`. Its logs, live messages, reminders and war role have stopped."
+    )
 
 
 async def test_debug_names_what_is_missing_and_what_it_is_for(db):

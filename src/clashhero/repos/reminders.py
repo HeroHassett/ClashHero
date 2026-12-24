@@ -283,6 +283,12 @@ async def all_reminders(db: Database) -> list[Row]:
     return await db.fetchall("SELECT * FROM reminders")
 
 
+async def server_clans(db: Database) -> set[tuple[int, str]]:
+    """Every server's clans, as (server, clan tag): a reminder rests while its clan isn't there."""
+    rows = await db.fetchall("SELECT guild_id, clan_tag FROM guild_clans")
+    return {(r["guild_id"], r["clan_tag"]) for r in rows}
+
+
 async def was_sent(db: Database, reminder_id: int, event_key: str) -> bool:
     return bool(
         await db.fetchval(

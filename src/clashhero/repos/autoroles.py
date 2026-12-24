@@ -76,7 +76,12 @@ async def delete_kind(db: Database, guild_id: int, kind: str, scope: str | None 
 
 
 async def guilds_with_war_role(db: Database, clan_tag: str) -> list[Row]:
-    return await db.fetchall("SELECT * FROM autoroles WHERE kind = 'war' AND scope = ?", (clan_tag,))
+    """The clan's war roles, in the servers that (still) have the clan."""
+    return await db.fetchall(
+        "SELECT a.* FROM autoroles a JOIN guild_clans c ON c.guild_id = a.guild_id AND c.clan_tag = a.scope "
+        "WHERE a.kind = 'war' AND a.scope = ?",
+        (clan_tag,),
+    )
 
 
 async def get_settings(db: Database, guild_id: int) -> Row:

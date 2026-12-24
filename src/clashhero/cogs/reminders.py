@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 
 import discord
@@ -75,9 +75,10 @@ def type_icon(type_: str) -> str:
     return ICONS[TYPE_ICON[type_]] if type_ in TYPE_ICON else "⏰"
 
 
-def reminder_block(r, names: Mapping[str, str] | None = None) -> str:
+def reminder_block(r, names: Mapping[str, str] | None = None, removed: Collection[str] = frozenset()) -> str:
     """One reminder in /reminders list: header line, channel and clans (by name when ``names``
-    has them), then the message and any ping filters as quotes."""
+    has them, marked when the server ``removed`` them), then the message and any ping filters
+    as quotes."""
     type_ = r["type"]
     head = (
         f"`#{r['id']}` {type_icon(type_)} **{TYPE_LABEL.get(type_, type_)}**"
@@ -85,7 +86,9 @@ def reminder_block(r, names: Mapping[str, str] | None = None) -> str:
     )
     names = names or {}
     clans = ", ".join(
-        f"**{escape_markdown(names[t])}**" if names.get(t) else chip(t) for t in (r["clans"] or "").split()
+        (f"**{escape_markdown(names[t])}**" if names.get(t) else chip(t))
+        + (" (removed)" if t in removed else "")
+        for t in (r["clans"] or "").split()
     )
     message = clip(" ".join((r["message"] or "").split()), 80)  # one line, whole characters
     lines = [head, SEP.join(x for x in (f"<#{r['channel_id']}>", clans) if x), f"> {message}"]
@@ -254,11 +257,14 @@ class Reminders(BaseCog):
         if getattr(getattr(self.bot, "collector", None), "in_maintenance", False):
             return  # the API is down: stored attacks may be behind; a reminder waits (before the end)
         now = datetime.now(UTC)
+        linked = await R.server_clans(self.db)
         for rem in await R.all_reminders(self.db):
             if not data_fresh(self.bot, *REMINDER_LOOPS.get(rem["type"], ())):
                 continue  # this reminder's data isn't caught up yet: next minute
             filters = R.Filters.from_row(rem)
             for clan_tag in rem["clans"].split():
+                if (rem["guild_id"], clan_tag) not in linked:
+                    continue  # taken off the server: goes on if it's added again
                 try:
                     event = await self._active_event(rem["type"], clan_tag, now, filters.war_type)
                     if event is None:
@@ -347,7 +353,7 @@ class Reminders(BaseCog):
     @app_commands.describe(
         type="What to remind about",
         duration="Time left when the reminder fires, e.g. 2h, 1h30m, 1d",
-        clans="Clan tags/aliases (space separated); empty = all clans",
+        clans="Clan tags/aliases (space separated); empty = all clans the server has now",
         message="Message to send",
         channel="Channel to post in (default: here)",
         exclude_participant_list="Only send the message, without pinging members",
@@ -418,7 +424,12 @@ class Reminders(BaseCog):
             r["clan_tag"]: r["name"] or r["alias"]
             for r in await self.db.get_guild_clan_rows(interaction.guild_id)
         }
-        blocks = [reminder_block(r, names) + "\n" for r in rows]  # whole reminders, a blank line between
+        removed = {t for r in rows for t in r["clans"].split()} - names.keys()
+        for tag in removed:
+            clan = await self.db.get_clan_row(tag)
+            names[tag] = clan["name"] if clan else None
+        # Whole reminders, a blank line between.
+        blocks = [reminder_block(r, names, removed) + "\n" for r in rows]
         embeds = list_embeds(
             f"Reminders ({len(rows)})" if rows else "Reminders",
             blocks,

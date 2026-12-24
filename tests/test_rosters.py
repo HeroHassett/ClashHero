@@ -483,10 +483,22 @@ def test_describe_autoping_and_format_hours():
     assert text == "Auto-ping unregistered members 6h before signups close and 30m before start"
 
 
+async def test_autopings_stop_with_the_clan_and_come_back_with_it(db):
+    await db.add_guild_clan(1, "#C")
+    await db.add_guild_clan(2, "#C")  # another server's clan stays another server's
+    rid = await make(db, end_time="2026-11-08T00:00:00+00:00")
+    await repo.set_autoping(db, rid, start_hours=None, end_hours=3, message=None, channel_id=55)
+    await db.remove_guild_clan(1, "#C")
+    assert await repo.autoping_rosters(db) == []
+    await db.add_guild_clan(1, "#C")
+    assert [r["id"] for r in await repo.autoping_rosters(db)] == [rid]
+
+
 async def test_autoping_columns_and_clone(db):
     from datetime import UTC, datetime
 
     now = datetime(2026, 11, 7, tzinfo=UTC)
+    await db.add_guild_clan(1, "#C")
     rid = await make(db, end_time="2026-11-08T00:00:00+00:00")
     await repo.set_autoping(db, rid, start_hours=None, end_hours=3, message="go", channel_id=55)
     await repo.mark_autoping_sent(db, rid, "end", "2026-11-08T00:00:00+00:00")
@@ -547,6 +559,7 @@ async def test_run_autopings_pings_unregistered_once(db):
         sent.append(kw["content"])
 
     channel = NS(send=send)
+    await db.add_guild_clan(1, "#C")
     await add_player(db, "#SIGNED", link=1)
     await add_player(db, "#LAZY", link=2)
     await add_player(db, "#LAZY2", link=2)  # same user, one ping

@@ -44,6 +44,16 @@ class Interaction:
         self.answers.append((kw.get("embed") or kw["embeds"][0]).description)
 
 
+class Posts:
+    """A channel that keeps what is posted in it."""
+
+    def __init__(self):
+        self.posts = []
+
+    async def send(self, content, **kwargs):
+        self.posts.append(content)
+
+
 WAR = NS(name="Clan War", value="war")
 CLOSED = [
     (PERSON, "You can't send messages in <#60>, so I won't post there for you."),
@@ -296,6 +306,21 @@ def test_reminder_block():
     assert filtered.splitlines()[-1] == "> Only: TH14+"
 
 
+async def test_a_clan_taken_off_the_server_is_marked_in_the_list(db):
+    """By name, not only as a tag nobody knows: the reminder is kept for if the clan comes back."""
+    await db.add_guild_clan(1, "#C")
+    await db.add_guild_clan(1, "#D")
+    await db.execute(
+        "INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'Alpha', 'x'), ('#D', 'Beta', 'x')"
+    )
+    await R.create_reminder(db, 1, "war", ["#C", "#D"], 3600, "go", 50, False, 9)
+    await db.remove_guild_clan(1, "#C")
+    it = Interaction(db)
+    cog = Reminders(it.client)
+    await cog.list_.callback(cog, it)
+    assert it.answers[0].splitlines()[1] == "<#50> · **Alpha** (removed), **Beta**"
+
+
 async def test_war_pending_without_an_attack_count_uses_the_game_rule(db):
     war_id = await db.execute(
         "INSERT INTO wars (clan_tag, war_type, state, preparation_start, end_time) "
@@ -308,6 +333,38 @@ async def test_war_pending_without_an_attack_count_uses_the_game_rule(db):
     )
     war = await R.active_war(db, "#C", cwl=False)
     assert [(p.player_tag, p.detail) for p in await R.war_pending(db, war)] == [("#B", "0/2")]
+
+
+# ------------------------------------------------------------------ a clan taken off the server
+
+
+async def test_reminders_stop_with_the_clan_and_come_back_with_it(db):
+    """An hour before the end of a war, one player still has attacks."""
+    end = datetime.now(UTC) + timedelta(minutes=59)
+    war_id = await db.execute(
+        "INSERT INTO wars (clan_tag, war_type, state, preparation_start, end_time) "
+        "VALUES ('#C', 'random', 'inWar', '2026-11-06', ?)",
+        (end.isoformat(),),
+    )
+    await db.execute(
+        "INSERT INTO war_members (war_id, player_tag, name, is_opponent) VALUES (?, '#A', 'Alice', 0)",
+        (war_id,),
+    )
+    await db.link_player("#A", PERSON)
+    await db.add_guild_clan(1, "#C")
+    await db.add_guild_clan(2, "#C")  # another server's clan stays another server's
+    await R.create_reminder(db, 1, "war", ["#C"], 3600, "Attack!", 50, False, 9)
+    channel = Posts()
+    cog = Reminders(NS(db=db, get_channel=lambda cid: channel, get_guild=lambda gid: None))
+
+    await db.remove_guild_clan(1, "#C")
+    await cog.reminder_loop()
+    assert channel.posts == []
+
+    await db.add_guild_clan(1, "#C")
+    await cog.reminder_loop()
+    [post] = channel.posts
+    assert f"<@{PERSON}>" in post
 
 
 # ------------------------------------------------------------------ where a reminder goes
