@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Self
 import coc
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
 from clashhero.utils.fmt import MISSING, chunk_lines, maintenance_notice
@@ -26,6 +26,25 @@ if TYPE_CHECKING:
     from clashhero.services.collector import Collector
 
 log = logging.getLogger(__name__)
+
+LOOP_RESTART_SECONDS = 30
+
+
+def keep_running(loop: tasks.Loop) -> tasks.Loop:
+    """Above every ``tasks.loop`` of a cog: an error that escapes one would stop it for good, until the
+    bot is restarted. This logs it and starts the loop again after half a minute, as the collector does
+    with its own."""
+    name, full_name = loop.coro.__name__, loop.coro.__qualname__
+
+    async def failed(cog: commands.Cog, error: BaseException) -> None:
+        log.error("%s failed; starting it again", full_name, exc_info=error)
+        await asyncio.sleep(LOOP_RESTART_SECONDS)
+        ended = getattr(cog, name)
+        ended.get_task().add_done_callback(lambda task: task.cancelled() or task.exception())  # logged above
+        ended.restart()
+
+    loop.error(failed)
+    return loop
 
 
 class BaseCog(commands.Cog):

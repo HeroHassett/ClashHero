@@ -22,7 +22,7 @@ from discord.utils import escape_markdown
 
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, keep_running
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
 from clashhero.repos.war import (
     CWL_LENGTH,
@@ -313,6 +313,7 @@ class Logs(BaseCog):
 
     # ------------------------------------------------------------------ batching
 
+    @keep_running
     @tasks.loop(seconds=60)
     async def flush_batches(self) -> None:
         await self.flush_now()
@@ -361,11 +362,6 @@ class Logs(BaseCog):
         )
         for embed in embeds:
             await send_clan_log(self.bot, clan_tag, "super_troops", embed)
-
-    @flush_batches.error
-    async def _flush_error(self, error: BaseException) -> None:
-        log.exception("Log batch flush failed", exc_info=error)
-        self.flush_batches.restart()
 
     async def _clan_name(self, clan_tag: str) -> str:
         if clan_tag not in self._clan_names:

@@ -22,6 +22,7 @@ from clashhero.cogs._base import (
     check_can_post,
     check_user_can_post,
     error_message,
+    keep_running,
     send_embeds,
 )
 from clashhero.cogs._roster_views import md_name
@@ -279,6 +280,7 @@ class Rosters(BaseCog):
 
     # ------------------------------------------------------------------ 5-minute loop
 
+    @keep_running
     @tasks.loop(minutes=LOOP_MINUTES)
     async def roster_loop(self) -> None:
         now = datetime.now(UTC)

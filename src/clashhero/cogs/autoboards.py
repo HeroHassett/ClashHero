@@ -15,7 +15,7 @@ from discord import app_commands
 from discord.ext import tasks
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
+from clashhero.cogs._base import BaseCog, check_can_post, keep_running, send_embeds
 from clashhero.cogs._live_embeds import games_cap, games_dates_lines, since_lines, trophy_table
 from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
 from clashhero.cogs._war_embeds import (
@@ -541,6 +541,7 @@ class Autoboards(BaseCog):
                 await repo.release_run(self.db, row["id"], slot, row["last_run"])
         return status
 
+    @keep_running
     @tasks.loop(minutes=1)
     async def board_loop(self) -> None:
         for row in await repo.all_boards(self.db):

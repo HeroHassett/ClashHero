@@ -16,7 +16,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from clashhero import __version__
-from clashhero.cogs._base import BaseCog, ExpiringView
+from clashhero.cogs._base import BaseCog, ExpiringView, keep_running
 from clashhero.cogs._log_embeds import player_ref
 from clashhero.constants import COMMANDS_URL, SUPERCELL_DISCLAIMER, WEBSITE_URL
 from clashhero.services import privacy
@@ -226,6 +226,7 @@ class Privacy(BaseCog):
 
     # ------------------------------------------------------------------ retention
 
+    @keep_running
     @tasks.loop(hours=24)
     async def retention_loop(self) -> None:
         now = datetime.now(UTC)

@@ -285,6 +285,7 @@ OUTAGE_AFTER_SECONDS = 60
 OUTAGE_CLEAR_ANSWERS = 3
 OUTAGE_CLEAR_SECONDS = 60
 FAILURES_LOGGED = 5  # failed requests a minute, and tracebacks a cycle, written to the log
+START_RETRY_SECONDS = 30  # between tries to load what was last seen, when the database can't be read
 LEGEND_RANK_RETRY_SECONDS = 20  # the Legend I ranking keeps this long to read failed players again
 
 # The collector loop a read belongs to, for telling whether that loop's cycle got any answers.
@@ -444,6 +445,19 @@ class Collector:
         if self._started:  # on_ready and a late Clash sign-in can both ask
             return
         self._started, self.started_at = True, _utcnow()
+        while True:
+            try:
+                await self._load()
+                break
+            except Exception:
+                log.exception("Couldn't load what was last seen; trying again in %d s", START_RETRY_SECONDS)
+                await asyncio.sleep(START_RETRY_SECONDS)
+        self.pace.hold(datetime.now(UTC))  # catching up after a restart isn't falling behind
+        for loop in self._loops:
+            loop.start()
+
+    async def _load(self) -> None:
+        """What the bot last saw, so the first read after a start finds what changed since then."""
         for key, data in (await self.db.load_snapshots("clan:")).items():
             self._clans[key[5:]] = ClanSnap.from_json(data)
             self._saved[key] = _digest(data)
@@ -462,9 +476,6 @@ class Collector:
             len(self._clans),
             len(self._players),
         )
-        self.pace.hold(datetime.now(UTC))  # catching up after a restart isn't falling behind
-        for loop in self._loops:
-            loop.start()
 
     def stop(self) -> None:
         for loop in self._loops:

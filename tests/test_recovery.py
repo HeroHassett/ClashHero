@@ -1,11 +1,15 @@
 """What goes wrong has to heal by itself, and what can't has to be seen: answers that can't be processed
 after a game update, a database that fails for a while, jobs that end with an error, restarts."""
 
+import asyncio
+import gc
+import importlib
 import sqlite3
 from datetime import timedelta
 from types import SimpleNamespace as NS
 
 import pytest
+from discord.ext import commands, tasks
 from test_api_outage import Clock, fail, maintenance
 from test_collector import (
     MINUTE,
@@ -23,8 +27,11 @@ from test_collector import (
     setup,  # noqa: F401
 )
 
+from clashhero.bot import discover_extensions
+from clashhero.cogs import _base
 from clashhero.cogs import legends as legends_cog
 from clashhero.cogs.status import status_fields
+from clashhero.services import collector as C
 
 # ------------------------------------------------------------------ answers that can't be processed
 
@@ -259,3 +266,96 @@ async def test_an_alert_counts_only_the_battles_before_it(setup, monkeypatch, wi
     for embed, (_, _, total) in zip(posted, [a for a in alerts(bot) for _ in "ab"], strict=True):
         net = next(f.value for f in embed.fields if f.name == "Net today")
         assert f"**{total:,}**" in embed.description and f"+{total - 5000}" in net
+
+
+# ------------------------------------------------------------------ jobs that end with an error
+
+
+def every_job():
+    """Every ``tasks.loop`` of every cog, also of those written after this test."""
+    for path in discover_extensions():
+        if " " in path:  # "logs 2.py": a copy a synced folder sometimes leaves behind
+            continue
+        for cls in vars(importlib.import_module(path)).values():
+            if isinstance(cls, type) and issubclass(cls, commands.Cog) and cls.__module__ == path:
+                for name, loop in vars(cls).items():
+                    if isinstance(loop, tasks.Loop):
+                        yield pytest.param(cls, name, id=f"{path.rpartition('.')[2]}.{name}")
+
+
+def job(cls, name, monkeypatch, body):
+    """That job of a new cog, with another body and without waiting for Discord."""
+    body.__name__ = name
+    monkeypatch.setattr(vars(cls)[name], "coro", body)
+    monkeypatch.setattr(vars(cls)[name], "_before_loop", None)
+    bot = NS(db=None, coc=None, collector=NS(register_player_source=lambda *a, **k: None))
+    return getattr(cls(bot), name)
+
+
+async def moments(n=20):
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+JOBS = list(every_job())
+
+
+def test_every_job_is_checked():
+    assert len(JOBS) > 10  # or the test below checks nothing without saying so
+
+
+@pytest.mark.parametrize("cls, name", JOBS)
+async def test_a_background_job_goes_on_after_an_error(cls, name, monkeypatch, caplog):
+    """One failed read of the database ended it until the bot was restarted: no more reminders, boards
+    or summaries, and nobody was told."""
+    monkeypatch.setattr(_base, "LOOP_RESTART_SECONDS", 0, raising=False)
+    runs = []
+
+    async def body(cog):
+        runs.append(cog)
+        if len(runs) == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+
+    loop = job(cls, name, monkeypatch, body)
+    loop.start()
+    await moments()
+    assert len(runs) == 2 and loop.is_running()
+    gc.collect()  # asyncio logs a task's error too when nothing has looked at it by then
+    (line,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert name in line.getMessage() and "disk I/O error" in caplog.text
+    loop.cancel()
+
+
+async def test_a_job_that_waits_to_start_again_can_be_stopped(monkeypatch):
+    """The bot can be told to stop in that half minute: that takes no time, and nothing starts again."""
+    runs = []
+
+    async def body(cog):
+        runs.append(cog)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    loop = job(legends_cog.Legends, "daily_loop", monkeypatch, body)
+    loop.start()
+    await moments()
+    assert loop.is_running()
+    loop.cancel()
+    await moments()
+    assert not loop.is_running() and len(runs) == 1
+
+
+async def test_a_database_problem_at_the_start_doesnt_keep_collection_off(setup, monkeypatch, caplog):  # noqa: F811
+    bot, _, col = setup
+    monkeypatch.setattr(C, "START_RETRY_SECONDS", 0, raising=False)
+    started, load, fails = [], bot.db.load_snapshots, [1, 2, 3]
+
+    async def flaky(prefix):
+        if fails:
+            fails.pop()
+            raise sqlite3.OperationalError("disk I/O error")
+        return await load(prefix)
+
+    monkeypatch.setattr(bot.db, "load_snapshots", flaky)
+    for loop in col._loops:
+        loop.start = lambda: started.append(1)
+    await col.start()
+    assert len(started) == len(col._loops) and "disk I/O error" in caplog.text
