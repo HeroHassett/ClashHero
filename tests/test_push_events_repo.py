@@ -618,6 +618,20 @@ async def test_after_the_season_ranks_come_only_from_the_official_list(clan):
     assert finishes(facts) == {"#A": (231, 5530), "#B": (None, None), "#Q": (None, None)}
 
 
+async def test_an_account_that_hasnt_played_has_no_finish(clan):
+    """Cara is in Legend I but still at the 5,000 trophies she started with. The game doesn't rank her,
+    so she takes nobody's place, and the final ranking isn't missing her either."""
+    everyone = [*ENTRANTS, Entrant("#Q", "Cara")]
+    await rank_day(clan, "2026-12-23", ("#A", 219, 5414), ("#Q", 7100, 5000), ("#B", 8400, 4990))
+    facts = await repo.load_facts(clan, EVENT, everyone, NOW)
+    assert finishes(facts) == {"#A": (219, 5414), "#B": (8399, 4990), "#Q": (None, None)}
+    await read_clan(clan, dec(28, 6), member("#A"), member("#B"), member("#Q"))
+    await rank_day(clan, "2026-12-27", ("#A", 240, 5500), ("#Q", 7100, 5000), ("#B", 8400, 4990))
+    await store_list(clan, ("#A", 231, 5530), ("#B", 8390, 4990))
+    facts = await repo.load_facts(clan, EVENT, everyone, dec(28, 6))
+    assert (facts.official, facts.dropped) == (True, ())
+
+
 async def test_a_list_from_before_the_season_ended_isnt_final(clan):
     await store_list(clan, ("#A", 1, 6000))
     facts = await repo.load_facts(clan, EVENT, ENTRANTS, NOW)

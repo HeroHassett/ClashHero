@@ -402,6 +402,86 @@ async def test_full_ranking_wins_over_the_top_200(db):
     assert await ranks.eod_rank(db, "#B", "2026-11-07") is None
 
 
+async def test_trophies_of_every_night_ranked(db):
+    await ranks.store_rankings(db, items(("#A", 150), ("#B", 160)), "2026-12-02", NOW)
+    await ranks.store_full_ranking(db, "2026-12-02", [("#A", 149, 6015)])
+    await ranks.store_full_ranking(db, "2026-12-03", [("#A", 1, 5900), ("#IDLE", 2, 5000)])
+    nights = ("2026-12-01", "2026-12-31")
+    assert await ranks.eod_trophies_by_day(db, "#A", *nights) == {"2026-12-02": 6015, "2026-12-03": 5900}
+    assert await ranks.eod_trophies_by_day(db, "#A", "2026-12-03", "2026-12-03") == {"2026-12-03": 5900}
+    assert await ranks.eod_trophies_by_day(db, "#B", *nights) == {"2026-12-02": 5840}
+    assert await ranks.eod_trophies_by_day(db, "#IDLE", *nights) == {"2026-12-03": 5000}  # unranked
+
+
+# An idle account is still at the 5,000 its season (or promotion) began with.
+DAY = "2026-12-03"  # in the season of 2026-11-30
+
+
+async def rank_day(db, legend_day, **trophies):
+    """One night's ranking, as the collector stores it: ``A=5100`` is player #A."""
+    ranked = ranks.competition_ranks((f"#{tag}", t) for tag, t in trophies.items())
+    return await ranks.store_full_ranking(db, legend_day, ranked)
+
+
+async def shown_ranks(db, legend_day, *tags):
+    return [await ranks.eod_rank(db, f"#{tag}", legend_day) for tag in tags]
+
+
+async def test_accounts_that_havent_played_arent_ranked(db):
+    """The game leaves them out of its ranking: they don't push everyone under 5,000 down."""
+    await rank_day(db, DAY, A=5100, IDLE=5000, IDLE2=5000, B=4990, C=4990, D=4800)
+    assert await shown_ranks(db, DAY, "A", "B", "C", "D") == [1, 2, 2, 4]
+    assert await shown_ranks(db, DAY, "IDLE", "IDLE2") == [None, None]
+    assert await ranks.eod_ranks(db, "#IDLE", "2026-11-30", DAY) == {}  # not "#0" either
+    assert await ranks.eod_ranks(db, "#B", "2026-11-30", DAY) == {DAY: 2}
+
+
+async def test_an_account_that_came_back_to_5000_is_ranked(db):
+    await rank_day(db, "2026-11-30", BACK=5000, B=4990)
+    await rank_day(db, "2026-12-01", BACK=5100, B=4990)
+    await rank_day(db, "2026-12-02", BACK=5000, B=4990)
+    await rank_day(db, DAY, BACK=5000, B=4990)
+    assert await shown_ranks(db, "2026-11-30", "BACK", "B") == [None, 1]
+    assert await shown_ranks(db, "2026-12-02", "BACK", "B") == [1, 2]
+    assert await shown_ranks(db, DAY, "BACK", "B") == [1, 2]
+
+
+async def test_only_this_seasons_trophies_show_that_an_account_plays(db):
+    await rank_day(db, "2026-11-29", A=5300, B=5200)  # the last day of the season before
+    await rank_day(db, "2026-11-30", A=5000, B=4990)
+    assert await shown_ranks(db, "2026-11-30", "A", "B") == [None, 1]
+
+
+async def test_a_followed_player_who_fought_is_ranked_at_5000_too(db):
+    """The bot has their battles, so they aren't idle, even if the first day ended where it began."""
+    await db.execute(
+        "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+        "occurred_at, battle_type) VALUES ('#ME', '2026-11-30', '2026-11-30', 'attack', 40, 5000, "
+        "'2026-11-30T09:00:00+00:00', 'legend')"
+    )
+    await rank_day(db, "2026-11-30", ME=5000, IDLE=5000, B=4990)
+    assert await shown_ranks(db, "2026-11-30", "ME", "IDLE", "B") == [1, None, 2]
+
+
+async def test_idle_accounts_are_still_read_the_next_night(db):
+    assert await rank_day(db, DAY, A=5100, IDLE=5000) == 2
+    assert await ranks.legend_one_candidates(db, "2026-11-19") == {"#A", "#IDLE"}
+
+
+async def test_idle_accounts_dont_count_when_a_day_end_moves(db):
+    await rank_day(db, DAY, A=5100, IDLE=5000, B=4960, ME=4950, C=4940)
+    assert await ranks.place(db, DAY, 4955, "#X") == 3
+    await ranks.follow_day_end(db, "#ME", DAY, 4970)
+    assert await shown_ranks(db, DAY, "ME") == [2]
+
+
+async def test_an_idle_account_whose_day_end_moves_gets_a_rank(db):
+    await rank_day(db, DAY, A=5100, IDLE=5000, ME=5000, B=4960, C=4940)
+    assert await shown_ranks(db, DAY, "ME") == [None]
+    await ranks.follow_day_end(db, "#ME", DAY, 4950)  # attacked in the last minutes
+    assert await shown_ranks(db, DAY, "ME") == [3]
+
+
 async def test_legend_one_candidates(db):
     await ranks.store_season_finishes(db, "v2-2026-09-28T05:00:00Z", items(("#OLD", 1)))
     await ranks.store_season_finishes(db, "v2-2026-10-26T05:00:00Z", items(("#FIN", 1)))

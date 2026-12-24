@@ -334,10 +334,11 @@ async def _as_of(
 async def _ranking(
     db: Database, table: str, column: str, value: str, tags: Collection[str]
 ) -> dict[str, tuple[int, int]]:
-    """The players' (rank, trophies) in one stored ranking."""
+    """The players' (rank, trophies) in one stored ranking. Accounts that haven't played this season
+    are stored with rank 0 (repos.ranks): they have none."""
     rows = await db.fetchall(
         f"SELECT player_tag, rank, trophies FROM {table} "
-        f"WHERE {column} = ? AND player_tag IN ({_marks(tags)})",
+        f"WHERE {column} = ? AND rank > 0 AND player_tag IN ({_marks(tags)})",
         (value, *tags),
     )
     return {r["player_tag"]: (r["rank"], r["trophies"]) for r in rows}

@@ -224,7 +224,7 @@ async def test_the_days_ranking_follows_its_auto_defenses(setup):  # noqa: F811
     coc.http.items = week_end_log()
     coc.player = ranked_player(5030)
     await col._poll_player("#A", at(9, 4, 40))
-    ranked = [("#X", 1, 5100), ("#A", 2, 5030), ("#Y", 3, 5000), ("#Z", 4, 4990), ("#W", 5, 4970)]
+    ranked = [("#X", 1, 5100), ("#A", 2, 5030), ("#Y", 3, 5010), ("#Z", 4, 4990), ("#W", 5, 4970)]
     await ranks.store_full_ranking(bot.db, "2026-11-08", ranked)
     coc.player = ranked_player(5000)
     await col._poll_player("#A", at(9, 5, 1))
