@@ -430,7 +430,7 @@ async def _with_log(bot, days: Sequence[Any], player: PlayerNow, *, partial: boo
 
 def _known(d: repo.WeekDay | repo.SeasonDay) -> bool:
     """Whether anybody knows how a day went (not one still to come, or that wasn't recorded)."""
-    return d.start is not None or d.end is not None or d.stats.fought > 0
+    return d.stats.tracked or d.start is not None or d.end is not None
 
 
 async def _no_record(
@@ -804,7 +804,24 @@ async def _day_trophies(bot, tag: str, day: str, weekly: bool) -> tuple[int | No
     """The trophies a recorded day began and ended with; in a weekly tournament as in /legends week."""
     if weekly:
         return next((d.start, d.end) for d in (await _stored_week(bot, tag, day)).days if d.day == day)
-    return await repo.day_trophies(bot.db, tag, day)
+    return await _legend_day_trophies(bot.db, tag, day)
+
+
+def _of_legend_one(trophies: int | None) -> int | None:
+    """Recorded trophies of a day in Legend I, unless they can't be from it: the first read after a
+    demotion stored the count of the league below."""
+    return trophies if trophies is not None and trophies >= LEGEND_ONE_LOWEST else None
+
+
+async def _legend_day_trophies(db, tag: str, day: str) -> tuple[int | None, int | None]:
+    """The trophies a day in Legend I began and ended with, as far as they're known."""
+    start, end = await repo.day_trophies(db, tag, day)
+    return _of_legend_one(start), _of_legend_one(end)
+
+
+def _legend_days(days: Sequence[repo.WeekDay | repo.SeasonDay]) -> list:
+    """The days of a week in Legend I, as recorded."""
+    return [dataclasses.replace(d, start=_of_legend_one(d.start), end=_of_legend_one(d.end)) for d in days]
 
 
 async def _season_summary(db, tag: str, season_id: str) -> repo.SeasonSummary:
@@ -814,7 +831,7 @@ async def _season_summary(db, tag: str, season_id: str) -> repo.SeasonSummary:
     days = []
     for _, group in itertools.groupby(summary.days, lambda d: ranked_week(_noon(d.day)).id):
         week = list(group)
-        days += _recorded_week(week, first_read).days if week[0].stats.weekly else week
+        days += _recorded_week(week, first_read).days if week[0].stats.weekly else _legend_days(week)
     return repo.SeasonSummary(days)
 
 
@@ -842,20 +859,10 @@ async def _day_record(bot, tag: str, day: str, player: PlayerNow) -> repo.WeekDa
     if (await _kind(bot, tag, day, player))[0]:
         record = next(d for d in (await _week_record(bot, tag, day, player)).days if d.day == day)
     else:
-        start, end = await repo.day_trophies(bot.db, tag, day)
+        start, end = await _legend_day_trophies(bot.db, tag, day)
         recorded = repo.WeekDay(day, start, end, await repo.day_stats(bot.db, tag, day))
         [record] = await _with_log(bot, [recorded], player, partial=True)
     return record if _known(record) or (player.battles is not None and _in_log(player, day)) else None
-
-
-def _legend_days(days: Sequence[repo.WeekDay]) -> list[repo.WeekDay]:
-    """The days of a week in Legend I as recorded, but without the numbers that can't be from it: the
-    first read after a demotion stored the count of the league below."""
-
-    def of_legend_one(trophies: int | None) -> int | None:
-        return trophies if trophies is not None and trophies >= LEGEND_ONE_LOWEST else None
-
-    return [dataclasses.replace(d, start=of_legend_one(d.start), end=of_legend_one(d.end)) for d in days]
 
 
 def _week_cap(league: str | None, days: Sequence[repo.WeekDay]) -> int | None:
@@ -914,7 +921,7 @@ async def _day_start(db, tag: str, day: str, start: int | None) -> int | None:
     if start is not None:
         return start
     prev = await repo.legend_day_row(db, tag, (date.fromisoformat(day) - timedelta(days=1)).isoformat())
-    return prev["end_trophies"] if prev is not None and prev["end_trophies"] is not None else None
+    return _of_legend_one(prev["end_trophies"]) if prev is not None else None
 
 
 async def _previous_end(db, tag: str, day: str, start: int | None) -> int | None:
@@ -922,7 +929,8 @@ async def _previous_end(db, tag: str, day: str, start: int | None) -> int | None
     Monday reset it isn't where today began: the day ends (auto defenses included) before the
     weekly floor or season reset sets 5000. Today's start when there's no such end, or on a
     promotion day (the day before counted a lower tier's tournament)."""
-    end = await repo.day_end(db, tag, (date.fromisoformat(day) - timedelta(days=1)).isoformat())
+    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    end = _of_legend_one(await repo.day_end(db, tag, before))
     return start if end is None or await repo.first_legend_days(db, day, [tag]) else end
 
 
@@ -1006,7 +1014,7 @@ async def _day_reply(
             eod_rank = await ranks.eod_rank(bot.db, tag, day)
             bod = await _day_start(bot.db, tag, day, start)
             prev_day = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-            bod_rank = await ranks.eod_rank(bot.db, tag, prev_day)
+            bod_rank = await ranks.eod_rank(bot.db, tag, prev_day) if bod is not None else None
         file = await _legend_day_file(
             tag,
             name=name,
@@ -1628,8 +1636,8 @@ async def _live_past_day(
     with, worked out from what came after it (certain when the count was ``settled``); what they are
     below the ranking's is the cost of the auto defenses. The end takes its place among the others."""
     whole = _log_has(battles, items, day, cap)
-    read = await ranks.eod_trophies(bot.db, tag, day)
-    rank = await ranks.eod_rank(bot.db, tag, day)
+    read = _of_legend_one(await ranks.eod_trophies(bot.db, tag, day))
+    rank = await ranks.eod_rank(bot.db, tag, day) if read is not None else None
     # A battle that ended shortly before the ranking was read, or later, may be missing from it too. Where
     # the log has lost those, the reading stands if the count agrees (an attack without a star can bring a
     # trophy).

@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from clashhero.cogs import legends as cog
+from clashhero.repos import ranks
 from clashhero.services import cards
 from clashhero.services import icons as unit_icons
 
@@ -262,6 +263,52 @@ async def test_no_weekly_count_in_a_legend_league_one_week(db, show):
     await add_player(db, 774)
     shown = rows((await show(cog.Legends.legends_week, 1)).embed)
     assert shown["Dec 19"] == ["—", "—", "+146"]
+
+
+async def first_read_after_a_demotion(db):
+    """A Legend League I weekend as it was stored on Monday, ranking included."""
+    await add_day(db, "2026-12-19", -56, 90, attacks=[40] * 4, defenses=[-14], battle_type="legend")
+    await add_day(db, "2026-12-20", 90, 129, attacks=[39], battle_type="legend")
+    await add_day(db, THU, 734, 774, attacks=[40])
+    await add_player(db, 774)
+    for day, trophies in (("2026-12-19", 90), ("2026-12-20", 129)):
+        await ranks.store_full_ranking(db, day, [(TAG, 12297, trophies)])
+
+
+async def test_no_weekly_count_on_the_card_of_a_legend_league_one_day(db, monkeypatch):
+    """It said "EOD: 129" and "BOD: 90 (#12297)"."""
+    await first_read_after_a_demotion(db)
+    drawn = []
+
+    async def no_icon():
+        return None
+
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
+    monkeypatch.setattr(cards, "render_legend_day", lambda **kw: drawn.append(kw) or b"png")
+    await cog.stored_day_card(NS(db=db), TAG, "2026-12-20", None)
+    [card] = drawn
+    assert (card["eod"], card["bod"], card["bod_rank"]) == (None, None, None)
+
+
+async def test_no_weekly_count_in_the_texts_of_a_legend_league_one_day(db, monkeypatch):
+    await first_read_after_a_demotion(db)
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    menu = await cog._day_card(NS(db=db), TAG, "2026-12-20", None)
+    day = await cog._logs_day_view(NS(db=db), TAG, "2026-12-20", None)
+    armies, _ = await cog._armies_card(NS(db=db), TAG, "2026-12-20", "attack", None)
+    for embed in (menu, day, armies):
+        assert "39" in embed.description and "129" not in embed.description
+
+
+async def test_no_weekly_count_for_a_legend_league_one_day_on_the_season_page(db, monkeypatch):
+    await first_read_after_a_demotion(db)
+    seen = {}
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    monkeypatch.setattr(cards, "render_legend_season", lambda card: seen.update(card=card) or b"png")
+    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, THU)
+    assert finals(embed) == {"12/19": "—", "12/20": "—", "12/24": "774"}
+    assert [p.end for p in seen["card"].days[19:21]] == [None, None]
 
 
 async def late_counts(db):

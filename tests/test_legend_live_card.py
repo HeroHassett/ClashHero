@@ -265,6 +265,20 @@ async def test_a_monday_count_that_is_behind_says_nothing_of_sunday(db, now, dra
     assert (drawn[-1]["eod"], drawn[-1]["eod_estimated"]) == (4700, True)
 
 
+async def test_a_weekly_count_in_the_ranking_is_no_days_end(db, now, drawn):  # noqa: F811
+    """A player who joined after a demotion got the count of the league below on the days before it, in the
+    ranking too."""
+    saturday, sunday, monday = "2026-12-05", "2026-12-06", "2026-12-07"
+    now(f"{monday}T18:00")
+    await nightly_ranking(db, saturday, 90, rank=12297)
+    await nightly_ranking(db, sunday, 129, rank=12364)
+    log = FULL_LOG + battles(sunday, 8) + [api_battle(f"{monday}T08:00", kind="ranked")]
+    coc = fake_coc(log, league="Legend League II", trophies=40)
+    await cog.live_day_card(NS(db=db, coc=coc), OPP, sunday, None)
+    card = drawn[-1]
+    assert (card["eod"], card["bod"], card["bod_rank"]) == (None, None, None)
+
+
 # ------------------------------------------------------------------ how an estimate looks
 
 
