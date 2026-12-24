@@ -30,9 +30,10 @@ def net_change(n: int) -> str:
     return signed(n) if n else "0"
 
 
-def defense_change(n: int) -> str:
-    """Trophies lost on defense: ``-175``, and ``-0`` when none were (a defense never gains)."""
-    return signed(n) if n else "-0"
+def defense_change(n: int, *, gains: bool = False) -> str:
+    """Trophies from defenses. In Legend League I they cost trophies: ``-175``, and ``-0`` when none
+    were lost. ``gains``: in the leagues below it they earn them: ``+95``, and ``+0`` when none were."""
+    return signed(n) if n or gains else "-0"
 
 
 def ts(dt: datetime | str | None, style: str = "R") -> str:

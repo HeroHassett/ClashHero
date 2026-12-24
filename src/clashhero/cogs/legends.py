@@ -345,6 +345,7 @@ def season_card(
             end = trophies_now
         stats = sd.stats if sd is not None else None
         played = stats is not None and bool(stats.attacks or stats.defenses)
+        weekly = stats.weekly if stats is not None else _is_weekly(league)
         points.append(
             cards.SeasonPoint(
                 day,
@@ -355,6 +356,7 @@ def season_card(
                 attacks=len(stats.attacks) if stats else 0,
                 defenses=len(stats.defenses) if stats else 0,
                 rank=ranks_by_day.get(day.isoformat()),
+                weekly=weekly,
                 tracked=sd is not None,
             )
         )
@@ -547,6 +549,14 @@ def _week_trophies(week: Window, days: Sequence[repo.WeekDay], player) -> int | 
     return sum(d.stats.offense + d.stats.defense for d in days) if _tracked(days) else None
 
 
+def _week_cap(league: str | None, days: Sequence[repo.WeekDay]) -> int | None:
+    """The week's limit of attacks (and of defenses), None when it isn't known: only the league the
+    player is in now is stored, and a past week over its limit was played in a higher one."""
+    cap = weekly_attack_cap(league)
+    most = max(sum(len(d.stats.attacks) for d in days), sum(len(d.stats.defenses) for d in days))
+    return cap if cap and most <= cap else None
+
+
 async def _country_flag(bot, tag: str) -> bytes | None:
     """The flag of the player's country (once seen in its top 200, the only way the API tells us
     their country; kept after they drop out), or None. Never raises: the image is drawn without it."""
@@ -574,7 +584,7 @@ async def _week_image(
             cards.render_ranked_week,
             player_name=name,
             trophies=trophies,
-            cap=weekly_attack_cap(league),
+            cap=_week_cap(league, days),
             attacks=army_battles([h for d in days for h in d.stats.hits("attack")], armies=False),
             defenses=army_battles([h for d in days for h in d.stats.hits("defense")], armies=False),
             trophy_icon=await unit_icons.fetch_trophy_icon(),
@@ -652,19 +662,19 @@ async def _legend_day_file(
 async def _day_reply(
     bot, tag: str, day: str, guild_id: int | None
 ) -> tuple[discord.Embed | None, discord.File | None]:
-    """The /legends day reply: just the image, as (None, file): the battle-log list for Legend I
-    (and unknown tiers), the weekly-tournament grid containing that day for tiers below it, as
-    the game shows them. When the image can't be drawn, (the text embed, None)."""
+    """The /legends day reply: just the image, as (None, file): the battle-log list for a day in
+    Legend I (and unknown tiers), the weekly-tournament grid containing it for one in a tier below,
+    as the game shows them. When the image can't be drawn, (the text embed, None)."""
     stats = await repo.day_stats(bot.db, tag, day)
     start, end = await repo.day_trophies(bot.db, tag, day)
     player = await bot.db.get_player_row(tag)
     name = player["name"] if player else tag
-    league = await repo.player_league(bot.db, tag, day)
+    weekly, league = await repo.day_kind(bot.db, tag, day)
     now = _now()
     rank = await ranks.current_rank(bot.db, tag, now=now)
     flag = await _country_flag(bot, tag)
     file = None
-    if league and not is_legend_one(league):
+    if weekly:
         week = ranked_week(datetime.fromisoformat(f"{day}T12:00:00+00:00"))
         days = await repo.week_days(bot.db, tag, week.start)
         file = await _week_image(tag, name, league, days, _week_trophies(week, days, player), rank, flag)
@@ -892,11 +902,11 @@ def _day_label(day: str) -> str:
 
 
 async def _logs_day_view(bot, tag: str, day: str, guild_id: int | None) -> discord.Embed:
-    """The day at a glance: summary and every battle of that legend day (for tiers below
+    """The day at a glance: summary and every battle of that legend day (for a day in a tier below
     Legend I, of the weekly tournament containing it)."""
     player = await bot.db.get_player_row(tag)
     name = player["name"] if player else tag
-    league = await repo.player_league(bot.db, tag, day)
+    weekly, league = await repo.day_kind(bot.db, tag, day)
     color = await guild_color(bot, guild_id)
     common = dict(
         name=name,
@@ -907,20 +917,21 @@ async def _logs_day_view(bot, tag: str, day: str, guild_id: int | None) -> disco
         color=color,
         note=await _day_note(bot, tag, day),
     )
-    if league and not is_legend_one(league):
+    if weekly:
         week = ranked_week(datetime.fromisoformat(f"{day}T12:00:00+00:00"))
         days = await repo.week_days(bot.db, tag, week.start)
         s, e = week.start, week.end
         span = f"{s:%b} {s.day} – {e:%b} {e.day}"
         return E.legends_today_embed(
-            author=f"{league} · Week {span}",
+            author=f"{league} · Week {span}" if league else f"Ranked week {span}",
             trophies=_week_trophies(week, days, player),
             attacks=[h for d in days for h in d.stats.hits("attack")],
             defenses=[h for d in days for h in d.stats.hits("defense")],
-            cap=weekly_attack_cap(league),
+            cap=_week_cap(league, days),
             start=None,  # the tournament total is the trophies line; the API count doesn't move
             end=None,
             footer=span,
+            weekly=True,
             tracked=_tracked(days),
             **common,
         )
@@ -1083,14 +1094,14 @@ class DayCard:
 async def stored_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
     """A tracked player's day from ClashHero's records."""
     embed, file = await _day_reply(bot, tag, day, guild_id)
-    note = await _day_note(bot, tag, day)
-    return DayCard(embed, file, note, weekly=_is_weekly(await repo.player_league(bot.db, tag, day)))
+    weekly, _ = await repo.day_kind(bot.db, tag, day)
+    return DayCard(embed, file, await _day_note(bot, tag, day), weekly=weekly)
 
 
 async def _day_note(bot, tag: str, day: str) -> str | None:
     """The line above a day (below Legend I, its week) that nobody recorded, or only until the player
     left the linked clans, so that its battles don't add up to its end. None for any other."""
-    if _is_weekly(await repo.player_league(bot.db, tag, day)):
+    if (await repo.day_kind(bot.db, tag, day))[0]:
         days = await repo.week_days(bot.db, tag, ranked_week(_noon(day)).start)
         return None if _tracked(days) else "ℹ️ No battles recorded for this week."
     if not await repo.has_day_data(bot.db, tag, day):
@@ -2252,7 +2263,7 @@ class Legends(BaseCog):
             return await _day_reply(self.bot, t, day, gid)
 
         async def buttons(t: str) -> list[discord.ui.Item]:
-            weekly = _is_weekly(await repo.player_league(self.db, t, day))
+            weekly, _ = await repo.day_kind(self.db, t, day)
             return day_card_items(t, day, DayCard(None, None, weekly=weekly))
 
         async def note(t: str) -> str | None:
@@ -2318,8 +2329,8 @@ class Legends(BaseCog):
         tag = await self._resolve_player(interaction, player, user)
         week = ranked_week(_now() - timedelta(weeks=weeks_ago))
         await interaction.response.defer()
+        weekly, league = await repo.day_kind(self.db, tag, week.id)
         days = await repo.week_days(self.db, tag, week.start)
-        league = await repo.player_league(self.db, tag, days[-1].day)
         row = await self.db.get_player_row(tag)
         name = row["name"] if row else tag
         embed = E.week_embed(
@@ -2328,13 +2339,13 @@ class Legends(BaseCog):
             league=league,
             week_id=week.id,
             days=days,
-            weekly_cap=weekly_attack_cap(league),
+            weekly_cap=_week_cap(league, days),
             color=await guild_color(self.bot, interaction.guild_id),
             cut_short=await repo.days_cut_short(self.db, tag, week.id, legend_day_id(_now())),
         )
         add_maintenance_notice(self.bot, embed)
         file = None
-        if not is_legend_one(league):  # Legend I is shown day by day (/legends day), as in the game
+        if weekly:  # Legend I is shown day by day (/legends day), as in the game
             rank = await ranks.current_rank(self.db, tag, now=_now())
             flag = await _country_flag(self.bot, tag)
             trophies = _week_trophies(week, days, row)

@@ -124,8 +124,11 @@ def _profile_line(town_hall: int | None, league: str | None, trophies: int | Non
 
 
 def _change(h: Hit) -> str:
-    """A battle's trophies: ``+40`` for an attack, ``-16`` for a defense (``-0`` when none lost)."""
-    return defense_change(h.trophies) if h.kind == "defense" else signed(h.trophies)
+    """A battle's trophies: ``+40`` for an attack, ``-16`` for a defense (``-0`` when none lost), or
+    ``+12`` for one below Legend League I (``+0`` when none earned)."""
+    if h.kind == "attack":
+        return signed(h.trophies)
+    return defense_change(h.trophies, gains=h.battle_type == "ranked")
 
 
 def hit_line(h: Hit) -> str:
@@ -166,8 +169,9 @@ def hit_chunks(hits: Sequence[Hit], limit: int = 1024, max_chunks: int | None = 
 
 
 def source_note(hits: Sequence[Hit]) -> str:
+    """Where the battles come from. The game's auto defenses have no details, but nobody guessed them."""
     detailed = sum(1 for h in hits if h.detailed)
-    if hits and detailed == len(hits):
+    if hits and all(h.detailed or h.autofill for h in hits):
         return "from the battle log"
     if detailed:
         return "some battles inferred from trophy changes"
@@ -214,7 +218,7 @@ def week_embed(
                 _cell(d.start),
                 _cell(d.end) + (PART_MARK if d.day in cut_short else ""),
                 f"{len(s.attacks)} ({signed(s.offense)})",
-                f"{len(s.defenses)} ({defense_change(s.defense)})",
+                f"{len(s.defenses)} ({defense_change(s.defense, gains=s.weekly)})",
                 net_change(s.net),
             ]
         )
@@ -264,6 +268,7 @@ def alert_embed(
     destruction and opponent when read from the battle log; the day so far; the clan's badge and
     name in the footer."""
     is_attack = kind == "attack"
+    change = signed(trophies) if is_attack else defense_change(trophies, gains=battle_type == "ranked")
     icon = sym("ui_sword", "⚔️") if is_attack else sym("ui_shield", "🛡️")
     arrow = L.arrow("up" if trophies > 0 else "down") if trophies else ""
     trophy = EMOJIS.get("res_trophy", "🏆")
@@ -275,7 +280,7 @@ def alert_embed(
                 "**Attack**" if is_attack else "**Defense**",
                 "·",
                 arrow,
-                f"**{signed(trophies)}**",
+                f"**{change}**",
                 "→",
                 trophy,
                 f"**{trophies_after:,}**",
@@ -481,7 +486,7 @@ def season_rows(summary: SeasonSummary) -> list[list[Any]]:
                 _cell(d.start),
                 _cell(d.end),
                 signed(s.offense),
-                defense_change(s.defense),
+                defense_change(s.defense, gains=s.weekly),
                 f"{len(s.attacks)}/{len(s.defenses)}",
             ]
         )
@@ -703,7 +708,7 @@ def clan_day_embed(
             _cell(r["start"]),
             _cell(r["end"]),
             signed(r["offense"]),
-            defense_change(r["defense"]),
+            defense_change(r["defense"], gains=bool(r.get("weekly"))),
             net_change(r["net"]),
         ]
         if with_stars:
@@ -800,14 +805,20 @@ def battle_lines(hits: Sequence[Hit], *, estimate: bool = False) -> list[str]:
 
 
 def summary_block(
-    attacks: Sequence[Hit], defenses: Sequence[Hit], cap: int | None, start: int | None, end: int | None
+    attacks: Sequence[Hit],
+    defenses: Sequence[Hit],
+    cap: int | None,
+    start: int | None,
+    end: int | None,
+    weekly: bool = False,
 ) -> str:
-    """The ATTACK / DEFENSE / NET / TROPHIES block, in aligned columns."""
+    """The ATTACK / DEFENSE / NET / TROPHIES block, in aligned columns (``weekly``: below Legend
+    League I, where defenses earn trophies)."""
     a = [h.trophies for h in attacks]
     d = [h.trophies for h in defenses]
     rows = [
         ("ATTACK", signed(sum(a)), count(a, cap)),
-        ("DEFENSE", defense_change(sum(d)), count(d, cap)),
+        ("DEFENSE", defense_change(sum(d), gains=weekly), count(d, cap)),
         ("NET", net_change(sum(a) + sum(d)), ""),
     ]
     if start is not None:
@@ -847,13 +858,15 @@ def legends_today_embed(
     limit: int = LOGS_DESC_LIMIT,
     estimate: bool = False,
     league: str | None = None,
+    weekly: bool = False,
     tracked: bool = True,
     note: str | None = None,
 ) -> discord.Embed:
     """The /legends logs "today" view: the player's line (below ``note``), a summary block, then
     each attack and defense as a line (the newest kept when it's too long, with "… N earlier").
     Each list's heading has its total with a green up / red down arrow. When nobody recorded the day
-    (or week), it isn't ``tracked``: only its trophies, as far as they're known."""
+    (or week), it isn't ``tracked``: only its trophies, as far as they're known. ``weekly``: a weekly
+    tournament, below Legend League I."""
     e = _player_embed(name, tag, color)
     e.set_author(name=author.upper())
     e.timestamp = now or datetime.now().astimezone()
@@ -867,7 +880,7 @@ def legends_today_embed(
     d_values = [h.trophies for h in defenses]
     a_head = f"{kind_icon('attack')} **Attacks {count(a_values, cap)}** · {_trophies(sum(a_values))}"
     d_head = f"{kind_icon('defense')} **Defenses {count(d_values, cap)}** · {_trophies(sum(d_values))}"
-    summary = "```\n" + summary_block(attacks, defenses, cap, start, end) + "\n```"
+    summary = "```\n" + summary_block(attacks, defenses, cap, start, end, weekly) + "\n```"
     a_lines = battle_lines(attacks, estimate=estimate)
     d_lines = battle_lines(defenses, estimate=estimate)
     dropped = [0, 0]
@@ -950,7 +963,8 @@ def season_table(
 ) -> list[str]:
     """``DATE ATK DEF +/- FINAL RANK`` rows, each value in its own inline-code box so the table
     reads in rows and columns: one per tracked day, the attack and defense totals with their
-    battle count as superscript digits (``+268⁸``, ``-0⁰``), the net (``0`` when none), the
+    battle count as superscript digits (``+268⁸``, ``-0⁰``; below Legend League I ``+0⁰``, as
+    defenses gain there), the net (``0`` when none), the
     trophies at the end of the day and its end-of-day global rank (``ranks`` by legend day;
     ``today``'s row, ``rank_now``). A day only in ``ends`` (the trophies in the nightly rankings)
     has no battles: nobody knows them. A column's boxes are padded to one width and the values
@@ -969,7 +983,7 @@ def season_table(
             s, end = d.stats, d.end if d.end is not None else d.start
             battles = [
                 signed(s.offense) + str(len(s.attacks)).translate(SUPERSCRIPT),
-                defense_change(s.defense) + str(len(s.defenses)).translate(SUPERSCRIPT),
+                defense_change(s.defense, gains=s.weekly) + str(len(s.defenses)).translate(SUPERSCRIPT),
                 net_change(s.net),
             ]
         rows.append([_table_date(day), *battles, _cell(end), f"#{rank}" if rank else MISSING])

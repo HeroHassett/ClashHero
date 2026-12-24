@@ -185,6 +185,46 @@ def test_no_none_question_marks_or_iso_dates():
     assert "?" not in army.title and "?" not in army.description
 
 
+def _log_hits(n):
+    return [
+        Hit("defense", -28, f"2026-11-23T{6 + i:02d}:00:00+00:00", stars=2, destruction=86) for i in range(n)
+    ]
+
+
+def test_an_auto_defense_is_not_a_guess():
+    """7 defenses from the battle log and the one the game filled in: nothing was inferred."""
+    auto = Hit("defense", -28, "2026-11-24T04:59:59+00:00", autofill=True)
+    assert E.source_note([*_log_hits(7), auto]) == "from the battle log"
+    assert E.source_note([*_log_hits(6), Hit("defense", -30), auto]) == (
+        "some battles inferred from trophy changes"
+    )
+
+
+def test_days_to_come_are_dashes():
+    """/legends week said "0 (+0)  0 (-0)  0" for days that haven't been played yet."""
+    e = E.week_embed(
+        name="A",
+        tag="#A",
+        league="Legend League II",
+        week_id="2026-11-23",
+        days=[
+            WeekDay("2026-11-23", 0, 0, DayStats("#A")),
+            WeekDay("2026-11-24", None, None, DayStats("#A", tracked=False)),
+        ],
+        weekly_cap=30,
+    )
+    rows = [line.split() for line in e.description.split("```")[1].split("\n") if line.startswith("Nov")]
+    assert rows[0][2:5] == ["0", "0", "0"]  # a day off that was recorded: nothing fought
+    assert rows[1] == ["Nov", "24", "—", "—", "—", "—", "—"]
+
+
+def test_a_day_with_battles_is_shown_without_its_trophies():
+    day = WeekDay("2026-11-23", None, None, DayStats("#A", [40], [-20]))
+    e = E.week_embed(name="A", tag="#A", league=None, week_id="2026-11-23", days=[day], weekly_cap=None)
+    [row] = [line.split() for line in e.description.split("```")[1].split("\n") if line.startswith("Nov")]
+    assert row[2:] == ["—", "—", "1", "(+40)", "1", "(-20)", "+20"]
+
+
 def test_name_history_keeps_the_newest():
     names = [f"Name number {i:03d}" for i in range(200)]
     e = E.history_embed(name="A", tag="#A", seasons=[], best_trophies=None, names=names)
