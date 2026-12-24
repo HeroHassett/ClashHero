@@ -1806,7 +1806,8 @@ class Legends(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_legend_battle(self, event: LegendBattle) -> None:
-        stats = await repo.day_stats(self.db, event.player_tag, event.legend_day)
+        up_to = (event.occurred_at, event.event_id) if event.event_id is not None else None
+        stats = await repo.day_stats(self.db, event.player_tag, event.legend_day, up_to=up_to)
         embed = E.alert_embed(
             name=event.name,
             tag=event.player_tag,

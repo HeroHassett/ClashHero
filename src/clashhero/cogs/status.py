@@ -9,6 +9,7 @@ and what's being tracked.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 import discord
@@ -67,10 +68,11 @@ def status_fields(
     pace: PaceMonitor | None = None,
     outage: bool = False,
     refused: bool = False,
+    failing: Mapping[str, int] | None = None,
 ) -> list[tuple[str, str]]:
     """(name, value) embed fields describing API state and data freshness. ``pace`` adds a line
     when quiet players are read less often than every cycle, and one when collection is falling
-    behind."""
+    behind; ``failing`` (kind: how many) one for the data that can't be processed."""
     if in_maintenance:
         since = (
             f" since {ts(maintenance_since)} ({duration((now - maintenance_since).total_seconds())})"
@@ -92,6 +94,12 @@ def status_fields(
         fresh += f"\n{ICONS['time']} Quiet players every ~{minutes} min"
     if pace is not None and pace.behind:
         fresh += f"\n{ICONS['warning']} Falling behind: add API keys or a bigger server"
+    if failing:
+        what = ", ".join(_plural(n, kind) for kind, n in failing.items())
+        fresh += (
+            f"\n{ICONS['warning']} Not updating: {what}. Their data can't be processed; "
+            "the bot's log says why"
+        )
     return [("Clash of Clans API", api), ("Last updated", fresh)]
 
 
@@ -165,6 +173,7 @@ class Status(BaseCog):
             last_success=c.last_success,
             now=now,
             pace=c.pace,
+            failing=c.failing_items(now),
         ):
             e.add_field(name=name, value=value, inline=False)
         players = await self.db.fetchval("SELECT COUNT(*) FROM players", (), 0)
