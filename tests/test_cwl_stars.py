@@ -33,10 +33,32 @@ async def test_month_without_previous_read_is_left_out(db):
     assert await season_stars(db, ["#B"], ["2026-11"]) == {}
 
 
+async def test_a_month_last_read_during_its_cwl_isnt_a_start_for_the_next(db):
+    """Left on December 5 with 106 stars, won 15 more in that CWL elsewhere and came back in
+    January: those 15 aren't January's, and nobody knows how many are."""
+    await record(db, "#A", 106, datetime(2026, 12, 5, tzinfo=UTC))
+    await record(db, "#A", 121, datetime(2027, 1, 3, tzinfo=UTC))
+    await record(db, "#A", 139, datetime(2027, 1, 12, tzinfo=UTC))
+    assert await season_stars(db, ["#A"], ["2027-01"]) == {}
+
+
+async def test_an_unchanged_mark_is_dated_once_after_the_cwl(db):
+    """The last stars came on the 5th; a read after the CWL shows that none followed."""
+    during, over = datetime(2026, 12, 5, tzinfo=UTC), datetime(2026, 12, 12, 0, 5, tzinfo=UTC)
+    await record(db, "#A", 106, during)
+    await record(db, "#A", 106, datetime(2026, 12, 11, 23, tzinfo=UTC))
+    assert await db.fetchval("SELECT read_at FROM cwl_star_marks") == during.isoformat()
+    await record(db, "#A", 106, over)
+    await record(db, "#A", 106, over + timedelta(days=3))  # once is enough
+    assert await db.fetchval("SELECT read_at FROM cwl_star_marks") == over.isoformat()
+    await record(db, "#A", 124, datetime(2027, 1, 12, tzinfo=UTC))
+    assert await season_stars(db, ["#A"], ["2027-01"]) == {"#A": [("2027-01", 18)]}
+
+
 async def test_newest_month_first_and_other_players_apart(db):
     for month, value in ((9, 10), (10, 22), (11, 30)):
-        await record(db, "#A", value, datetime(2026, month, 3, tzinfo=UTC))
-    await record(db, "#C", 7, datetime(2026, 10, 3, tzinfo=UTC))
+        await record(db, "#A", value, datetime(2026, month, 13, tzinfo=UTC))
+    await record(db, "#C", 7, datetime(2026, 10, 13, tzinfo=UTC))
     got = await season_stars(db, ["#A", "#C"], ["2026-10", "2026-11"])
     assert got == {"#A": [("2026-11", 8), ("2026-10", 12)]}
 
