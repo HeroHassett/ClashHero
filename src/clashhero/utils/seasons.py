@@ -81,11 +81,11 @@ def season_for_date(raw: str) -> Window | None:
     raw = raw.strip()
     try:
         day = datetime.fromisoformat(raw) if len(raw) > 7 else datetime.fromisoformat(f"{raw}-15")
-    except ValueError:
+        if day.tzinfo is None:
+            day = day.replace(tzinfo=UTC)
+        return game_season(day.replace(hour=12))
+    except (ValueError, OverflowError):  # Overflow: it would begin before year 1 or end after 9999
         return None
-    if day.tzinfo is None:
-        day = day.replace(tzinfo=UTC)
-    return game_season(day.replace(hour=12))
 
 
 def season_by_id(season_id: str) -> Window:
