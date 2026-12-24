@@ -26,7 +26,7 @@ from clashhero.repos import autoroles as repo
 from clashhero.repos.autoroles import Account, Mapping
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import manager, require
-from clashhero.utils.fmt import guild_color, make_embed, role_name
+from clashhero.utils.fmt import and_list, guild_color, make_embed, role_name
 from clashhero.utils.ranked import LEAGUE_TIERS
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.style import ICONS, SEP, fail_embed, ok_embed
@@ -49,6 +49,8 @@ KIND_CHOICES = [
 KIND_LABEL = {c.value: c.name for c in KIND_CHOICES}
 DEFAULT_LEAGUES = list(LEAGUE_TIERS)  # ranked tiers, from utils/ranked.py
 
+NO_NICKNAMES = "I need the Manage Nicknames permission to set nicknames."
+REFRESH = "`/autorole refresh everyone:True`"  # without the option it updates only who runs it
 
 FAMILY_LABELS = {
     "family": "Family",
@@ -72,9 +74,19 @@ def settings_text(s) -> str:
             f"{ICONS['time']} Removal delay **{s['removal_delay_hours']}h**",
             f"{_onoff(s['allow_not_linked'])} Allow not linked",
             f"{_onoff(s['allow_non_family'])} Non-family accounts count",
-            f"{_onoff(s['only_verified_clan_roles'])} Verified-only clan roles",
+            f"{_onoff(s['only_verified_clan_roles'])} Verified-only clan and family leader roles",
         )
     )
+
+
+def when_lost(s) -> str:
+    """When the update takes a role from people who no longer should have it, by the server's settings."""
+    hours = s["removal_delay_hours"]
+    if s["auto_update"]:
+        return f"after **{hours}h**" if hours else "within 10 minutes"
+    if hours:  # the first one only notes the time
+        return f"when you run {REFRESH} twice, at least **{hours}h** apart"
+    return f"at the next {REFRESH}"
 
 
 def sync_text(added: int, removed: int, who: str | None = None, nick_changed: bool = False) -> str:
@@ -166,6 +178,22 @@ class SyncResult:
     added: int = 0
     removed: int = 0
     nick_changed: bool = False
+    refused: int = 0  # people Discord refused a change for
+
+
+def refresh_embed(r: SyncResult, who: str | None, notes: list[str]) -> discord.Embed:
+    """/autorole refresh's answer for ``who`` (None: everyone), then the ``notes``: a cross when
+    Discord refused the one person's change, or everybody's."""
+    changed = r.added or r.removed or r.nick_changed
+    synced = sync_text(r.added, r.removed, who or "everyone", r.nick_changed and who is not None)
+    if not r.refused:
+        return ok_embed("\n".join([synced, *notes]))
+    people = f"**{r.refused}** {'person' if r.refused == 1 else 'people'}"
+    refused = f"Discord refused the change for {who or people}. Try again in a few minutes."
+    if who is None and changed:
+        return ok_embed("\n".join([synced, f"{ICONS['warning']} {refused}", *notes]))
+    counts = synced.split("\n")[1:] if changed else []
+    return fail_embed("\n".join([refused, *counts, *notes]))
 
 
 class Autoroles(BaseCog):
@@ -203,6 +231,13 @@ class Autoroles(BaseCog):
         list and refresh: a role may have been moved above the bot's own since."""
         roles = [role for m in ctx.mappings if (role := guild.get_role(m.role_id)) is not None]
         return [f"{ICONS['warning']} {line}" for line in role_problems(guild, roles)]
+
+    def _refresh_notes(self, guild: discord.Guild, ctx: GuildContext) -> list[str]:
+        """What the bot can't do at all, below the result of /autorole refresh."""
+        notes = self._blocked(guild, ctx)
+        if ctx.settings["nick_enabled"] and not guild.me.guild_permissions.manage_nicknames:
+            notes.append(f"{ICONS['warning']} {NO_NICKNAMES}")
+        return notes
 
     def nickname_for(self, member: discord.Member, accounts: list[Account], ctx: GuildContext) -> str | None:
         s = ctx.settings
@@ -253,20 +288,19 @@ class Autoroles(BaseCog):
                     self.db, guild.id, member.id, rid, (now + timedelta(hours=delay)).isoformat()
                 )
             to_remove = to_remove & await repo.due_removals(self.db, guild.id, member.id, now.isoformat())
-        try:
-            add_roles = self._assignable(guild, to_add)
-            if add_roles:
-                await member.add_roles(*add_roles, reason="ClashHero autoroles")
-                result.added = len(add_roles)
-            remove_roles = self._assignable(guild, to_remove)
-            if remove_roles:
-                await member.remove_roles(*remove_roles, reason="ClashHero autoroles")
-                result.removed = len(remove_roles)
-                for r in remove_roles:
-                    await repo.clear_removal(self.db, guild.id, member.id, r.id)
+        try:  # one role at a time, so that the ones Discord took before it refused are counted
+            for role in self._assignable(guild, to_add):
+                await member.add_roles(role, reason="ClashHero autoroles")
+                result.added += 1
+            for role in self._assignable(guild, to_remove):
+                await member.remove_roles(role, reason="ClashHero autoroles")
+                result.removed += 1
+                await repo.clear_removal(self.db, guild.id, member.id, role.id)
         except discord.HTTPException as e:  # one member's trouble mustn't stop the others
             log.info("Couldn't change the roles of member %s in server %s: %s", member.id, guild.id, e)
-        nick = self.nickname_for(member, accounts, ctx)
+            result.refused = 1
+        may_rename = guild.me.guild_permissions.manage_nicknames
+        nick = self.nickname_for(member, accounts, ctx) if may_rename else None
         if nick and nick != member.nick and member.id != guild.owner_id:
             if member.top_role < guild.me.top_role:
                 try:
@@ -276,6 +310,7 @@ class Autoroles(BaseCog):
                     log.info(
                         "Couldn't set the nickname of member %s in server %s: %s", member.id, guild.id, e
                     )
+                    result.refused = 1
         return result
 
     async def sync_guild(self, guild: discord.Guild) -> SyncResult:
@@ -292,6 +327,7 @@ class Autoroles(BaseCog):
             total.added += r.added
             total.removed += r.removed
             total.nick_changed |= r.nick_changed
+            total.refused += r.refused
         return total
 
     @tasks.loop(minutes=10)
@@ -407,14 +443,9 @@ class Autoroles(BaseCog):
                 who.append(f"**{n}** {'person has' if n == 1 else 'people have'} {role.mention}")
         if not who:
             return ""
-        people = " and ".join(x for x in (", ".join(who[:-1]), who[-1]) if x)
-        hours = settings["removal_delay_hours"]
-        if settings["auto_update"]:
-            when = f"after **{hours}h**" if hours else "within 10 minutes"
-        else:
-            when = (f"**{hours}h** after" if hours else "at") + " the next `/autorole refresh`"
         return (
-            f"\n{ICONS['warning']} {people} without a linked account. They lose it {when}. "
+            f"\n{ICONS['warning']} {and_list(who)} without a linked account. "
+            f"They lose it {when_lost(settings)}. "
             "To let them keep it, run `/autorole config allow_not_linked:True`."
         )
 
@@ -453,9 +484,9 @@ class Autoroles(BaseCog):
                 self.db, interaction.guild_id, only_verified_clan_roles=int(only_verified)
             )
         if (await repo.get_settings(self.db, interaction.guild_id))["auto_update"]:
-            when = "Roles update by themselves every 10 minutes; `/autorole refresh` does it now."
+            when = f"Roles update by themselves every 10 minutes; {REFRESH} does it now."
         else:
-            when = "Auto update is off: run `/autorole refresh` to apply them."
+            when = f"Auto update is off: run {REFRESH} to apply them."
         await interaction.response.send_message(
             embed=ok_embed(
                 f"Clan roles updated for {await self._clan_label(tag)}. {when}"
@@ -657,7 +688,9 @@ class Autoroles(BaseCog):
         )
 
     @autorole.command(name="refresh", description="Re-apply roles and nicknames now")
-    @app_commands.describe(user="One user (default: you); managers can omit to refresh everyone")
+    @app_commands.describe(
+        user="One user (default: you)", everyone="Everybody in the server instead (Bot Manager)"
+    )
     async def refresh(
         self, interaction: discord.Interaction, user: discord.Member | None = None, everyone: bool = False
     ) -> None:
@@ -665,9 +698,8 @@ class Autoroles(BaseCog):
             await require(interaction, "bot")
             await interaction.response.defer(ephemeral=True)
             r = await self.sync_guild(interaction.guild)
-            lines = [sync_text(r.added, r.removed, "everyone")]
-            lines += self._blocked(interaction.guild, await self.context(interaction.guild_id))
-            await interaction.followup.send(embed=ok_embed("\n".join(lines)))
+            notes = self._refresh_notes(interaction.guild, await self.context(interaction.guild_id))
+            await interaction.followup.send(embed=refresh_embed(r, None, notes))
             return
         target = user or interaction.user
         if target.id != interaction.user.id:
@@ -676,9 +708,8 @@ class Autoroles(BaseCog):
         ctx = await self.context(interaction.guild_id)
         accounts = (await repo.accounts_by_user(self.db, [target.id])).get(target.id, [])
         r = await self.sync_member(target, ctx, accounts)
-        lines = [sync_text(r.added, r.removed, target.mention, r.nick_changed)]
-        lines += self._blocked(interaction.guild, ctx)
-        await interaction.followup.send(embed=ok_embed("\n".join(lines)))
+        notes = self._refresh_notes(interaction.guild, ctx)
+        await interaction.followup.send(embed=refresh_embed(r, target.mention, notes))
 
     @autorole.command(name="config", description="Autorole behaviour settings")
     @app_commands.describe(
@@ -732,6 +763,10 @@ class Autoroles(BaseCog):
         preference: app_commands.Choice[str] | None = None,
         enabled: bool | None = None,
     ) -> None:
+        settings = await repo.get_settings(self.db, interaction.guild_id)
+        on = settings["nick_enabled"] if enabled is None else enabled
+        if on and not interaction.guild.me.guild_permissions.manage_nicknames:
+            raise ResolveError(NO_NICKNAMES)
         updates: dict = {}
         for col, value, fam in (
             ("family_format", family_format, True),
@@ -753,7 +788,6 @@ class Autoroles(BaseCog):
             updates["nick_preference"] = preference.value
         if enabled is not None:
             updates["nick_enabled"] = int(enabled)
-        await repo.get_settings(self.db, interaction.guild_id)
         await repo.update_settings(self.db, interaction.guild_id, **updates)
         await interaction.response.send_message(
             embed=ok_embed("Nickname settings saved. Use `/nickname preview` to check."), ephemeral=True

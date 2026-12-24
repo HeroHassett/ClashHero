@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from types import SimpleNamespace as NS
 
 import discord
@@ -154,8 +155,10 @@ class ServerRole(discord.Role):
 
 
 class Person:
-    def __init__(self, user_id, server, *role_ids, bot=False, refused=None):
-        self.id, self.guild, self.bot, self.refused = user_id, server, bot, refused
+    """``refused``: what Discord answers to every change, after the first ``taken`` of them."""
+
+    def __init__(self, user_id, server, *role_ids, bot=False, refused=None, taken=0):
+        self.id, self.guild, self.bot, self.refused, self.taken = user_id, server, bot, refused, taken
         self.mention = f"<@{user_id}>"
         self.roles = [server.get_role(rid) for rid in role_ids]
         self.nick, self.name, self.global_name = None, "alex", None
@@ -165,16 +168,20 @@ class Person:
         return max([self.guild.get_role(1), *self.roles])
 
     def _ask_discord(self):
-        if self.refused is not None:
+        if self.refused is not None and self.taken <= 0:
             raise self.refused
+        self.taken -= 1
 
+    # One request to Discord for each role, as discord.py does it.
     async def add_roles(self, *roles, reason=None):
-        self._ask_discord()
-        self.roles += [r for r in roles if r not in self.roles]
+        for role in roles:
+            self._ask_discord()
+            self.roles = [r for r in self.roles if r != role] + [role]
 
     async def remove_roles(self, *roles, reason=None):
-        self._ask_discord()
-        self.roles = [r for r in self.roles if r not in roles]
+        for role in roles:
+            self._ask_discord()
+            self.roles = [r for r in self.roles if r != role]
 
     async def edit(self, *, nick, reason=None):
         self._ask_discord()
@@ -185,7 +192,7 @@ class Server:
     """Server 1, its roles from the lowest to the highest: @everyone, Member, Elder, another
     bot's own role, ClashHero's own role, Leader and Co-Leader (both above ClashHero's)."""
 
-    def __init__(self, *, manage_roles=True):
+    def __init__(self, *, manage_roles=True, manage_nicknames=True):
         self.id, self.owner_id, self.members = 1, 5, []
         ids = (1, MEMBER, ELDER, INTEGRATION, OWN, LEADER, CO_LEADER)
         self.roles = {
@@ -196,7 +203,7 @@ class Server:
             )
             for n, rid in enumerate(ids)
         }
-        permissions = discord.Permissions(manage_roles=manage_roles)
+        permissions = discord.Permissions(manage_roles=manage_roles, manage_nicknames=manage_nicknames)
         self.me = NS(id=999, top_role=self.roles[OWN], guild_permissions=permissions)
 
     def get_role(self, rid):
@@ -284,7 +291,7 @@ def test_autorole_result_text():
         "⏱️ Removal delay **24h**",
         "❌ Allow not linked",
         "❌ Non-family accounts count",
-        "✅ Verified-only clan roles",
+        "✅ Verified-only clan and family leader roles",
     ]
     assert sync_text(2, 1) == "Roles synced.\n▲ **2** added · ▼ **1** removed"
     assert (
@@ -394,18 +401,19 @@ CLAN = "#C2Y"
 
 
 class RoleCommands:
-    """Runs /autorole commands as the owner of ``server`` (which has the clan) and keeps the
-    answers' texts."""
+    """Runs /autorole commands ("nickname config": a /nickname one) as the owner of ``server``
+    (which has the clan) and keeps the answers' texts, and the last answer's embeds."""
 
     def __init__(self, db, server):
-        self.db, self.server, self.answers = db, server, []
+        self.db, self.server, self.answers, self.embeds = db, server, [], []
         self.cog = cog_mod.Autoroles(NS(db=db, guilds=[server], get_guild=lambda gid: server))
 
     async def __call__(self, command, **options):
         await self.db.add_guild_clan(1, CLAN)
 
         async def answer(embed=None, embeds=(), **kw):
-            self.answers += [e.description for e in ([embed] if embed else embeds)]
+            self.embeds = [embed] if embed else list(embeds)
+            self.answers += [e.description for e in self.embeds]
 
         async def defer(**kw):
             pass
@@ -419,7 +427,9 @@ class RoleCommands:
             response=NS(send_message=answer, defer=defer, is_done=lambda: False),
             followup=NS(send=answer),
         )
-        await self.cog.autorole.get_command(command).callback(self.cog, interaction, **options)
+        *group, name = command.split()
+        commands = self.cog.nickname if group else self.cog.autorole
+        await commands.get_command(name).callback(self.cog, interaction, **options)
         return self.answers[-1]
 
 
@@ -494,14 +504,18 @@ MOVED = (
 )
 
 
-@pytest.mark.parametrize(
-    ("command", "options"), [("refresh", {"everyone": True}), ("refresh", {}), ("list", {})]
-)
-async def test_a_role_moved_above_the_bots_own_later_is_named(db, monkeypatch, command, options):
+@pytest.fixture
+def as_manager(monkeypatch):
     async def allowed(interaction, scope="bot"):
         return None
 
     monkeypatch.setattr(cog_mod, "require", allowed)
+
+
+@pytest.mark.parametrize(
+    ("command", "options"), [("refresh", {"everyone": True}), ("refresh", {}), ("list", {})]
+)
+async def test_a_role_moved_above_the_bots_own_later_is_named(db, as_manager, command, options):
     server = Server()
     run = RoleCommands(db, server)
     await run("wars", clan=CLAN, role=server.roles[MEMBER])
@@ -525,6 +539,7 @@ async def test_everyone_saved_as_a_role_earlier_is_left_alone(db):
 
 # People who had the role before the bot looked after it and haven't linked an account.
 KEEP = "To let them keep it, run `/autorole config allow_not_linked:True`."
+REFRESH = "`/autorole refresh everyone:True`"
 
 
 async def role_world(db, **settings):
@@ -552,13 +567,32 @@ async def test_setting_a_role_up_says_who_will_lose_it(db, command, option, othe
     ("settings", "when"),
     [
         ({"removal_delay_hours": 24}, "after **24h**"),
-        ({"auto_update": 0}, "at the next `/autorole refresh`"),
-        ({"auto_update": 0, "removal_delay_hours": 24}, "**24h** after the next `/autorole refresh`"),
+        ({"auto_update": 0}, f"at the next {REFRESH}"),
+        (
+            {"auto_update": 0, "removal_delay_hours": 24},
+            f"when you run {REFRESH} twice, at least **24h** apart",
+        ),
     ],
 )
 async def test_the_warning_says_when_they_lose_it(db, settings, when):
     server, run = await role_world(db, **settings)
     assert f"They lose it {when}. {KEEP}" in await run("town-hall", level=18, role=server.roles[MEMBER])
+
+
+class Tomorrow(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.now(tz) + timedelta(hours=24)
+
+
+async def test_with_a_delay_and_no_auto_update_the_second_refresh_takes_the_role(db, monkeypatch, as_manager):
+    server, run = await role_world(db, auto_update=0, removal_delay_hours=24)
+    await run("town-hall", level=18, role=server.roles[MEMBER])
+    await run("refresh", everyone=True)
+    assert role_ids(server.get_member(10)) == [MEMBER]
+    monkeypatch.setattr(cog_mod, "datetime", Tomorrow)
+    await run("refresh", everyone=True)
+    assert role_ids(server.get_member(10)) == []
 
 
 async def test_no_warning_when_people_without_a_link_keep_their_roles(db):
@@ -599,8 +633,8 @@ async def test_the_people_warned_about_are_the_ones_who_lose_the_role(db):
 @pytest.mark.parametrize(
     ("auto_update", "text"),
     [
-        (1, "Roles update by themselves every 10 minutes; `/autorole refresh` does it now."),
-        (0, "Auto update is off: run `/autorole refresh` to apply them."),
+        (1, f"Roles update by themselves every 10 minutes; {REFRESH} does it now."),
+        (0, f"Auto update is off: run {REFRESH} to apply them."),
     ],
 )
 async def test_clan_roles_says_when_they_are_given(db, auto_update, text):
@@ -608,6 +642,18 @@ async def test_clan_roles_says_when_they_are_given(db, auto_update, text):
     server = Server()
     answer = await RoleCommands(db, server)("clan-roles", clan=CLAN, member=server.roles[MEMBER])
     assert answer == f"✅ Clan roles updated for `{CLAN}`. {text}"
+
+
+async def test_the_refresh_the_answer_names_gives_everybody_their_role(db, as_manager):
+    server, _ = await three_members(db)
+    for m in server.members:
+        m.refused = None
+    await db.execute("UPDATE players SET clan_tag = ?", (CLAN,))
+    await repo.update_settings(db, 1, auto_update=0)
+    run = RoleCommands(db, server)
+    assert REFRESH in await run("clan-roles", clan=CLAN, everyone=server.roles[MEMBER])
+    await run("refresh", everyone=True)
+    assert [role_ids(m) for m in server.members] == [[MEMBER]] * 3
 
 
 async def test_a_war_role_says_who_will_lose_it(db):
@@ -665,6 +711,65 @@ async def test_one_member_discord_refuses_doesnt_stop_the_nicknames_of_the_other
     assert "Couldn't set the nickname of member 10 in server 1" in caplog.text
 
 
+def server_error():
+    """What discord.py raises when Discord itself has trouble."""
+    return discord.DiscordServerError(NS(status=503, reason="Service Unavailable"), "")
+
+
+@pytest.mark.parametrize("refused", [left_the_server(), server_error()])
+async def test_refresh_says_when_discord_refused_the_person(db, as_manager, refused):
+    server, _ = await three_members(db)
+    await repo.set_mapping(db, 1, "town_hall", "", "18", MEMBER)
+    mia = server.get_member(10)
+    mia.refused = refused
+    assert await RoleCommands(db, server)("refresh", user=mia) == (
+        "❌ Discord refused the change for <@10>. Try again in a few minutes."
+    )
+
+
+async def test_refresh_says_when_discord_refused_the_nickname(db, as_manager):
+    server, _ = await three_members(db)
+    await repo.update_settings(db, 1, nick_enabled=1, family_format="{NAME}")
+    assert await RoleCommands(db, server)("refresh", user=server.get_member(10)) == (
+        "❌ Discord refused the change for <@10>. Try again in a few minutes."
+    )
+
+
+async def test_refresh_counts_what_went_through_before_discord_refused(db, as_manager):
+    server, _ = await three_members(db)
+    await repo.set_mapping(db, 1, "town_hall", "", "18", MEMBER)
+    await repo.set_mapping(db, 1, "family", "", "family", ELDER)
+    mia = server.get_member(10)
+    mia.taken = 1
+    answer = await RoleCommands(db, server)("refresh", user=mia)
+    assert answer.split("\n") == [
+        "❌ Discord refused the change for <@10>. Try again in a few minutes.",
+        "▲ **1** added · ▼ **0** removed",
+    ]
+    assert len(role_ids(mia)) == 1
+
+
+async def test_refreshing_everyone_says_how_many_discord_refused(db, as_manager):
+    server, _ = await three_members(db)
+    await repo.set_mapping(db, 1, "town_hall", "", "18", MEMBER)
+    answer = await RoleCommands(db, server)("refresh", everyone=True)
+    assert answer.split("\n") == [
+        "✅ Roles synced for everyone.",
+        "▲ **2** added · ▼ **0** removed",
+        "⚠️ Discord refused the change for **1** person. Try again in a few minutes.",
+    ]
+
+
+async def test_refreshing_everyone_is_no_success_when_discord_refused_them_all(db, as_manager):
+    server, _ = await three_members(db)
+    await repo.set_mapping(db, 1, "town_hall", "", "18", MEMBER)
+    for m in server.members:
+        m.refused = server_error()
+    assert await RoleCommands(db, server)("refresh", everyone=True) == (
+        "❌ Discord refused the change for **3** people. Try again in a few minutes."
+    )
+
+
 async def a_war(db, state, *player_tags):
     """A war of clan #C with these players in the lineup, as the event about ``state``."""
     war_id = await db.execute(
@@ -687,6 +792,57 @@ async def test_one_member_discord_refuses_doesnt_stop_the_war_role_of_the_others
     await repo.set_mapping(db, 1, "war", "#C", "war", MEMBER)
     await cog.on_clash_war_state(await a_war(db, state, "#A10", "#A11", "#A12"))
     assert [role_ids(m) for m in server.members] == [list(before), after, after]
+
+
+# ------------------------------------------------------------------ nicknames without the permission
+
+
+NO_NICKNAMES = "I need the Manage Nicknames permission to set nicknames."
+
+
+@pytest.mark.parametrize(
+    ("stored", "options"),
+    [
+        (0, {"enabled": True}),
+        (0, {"enabled": True, "family_format": "{NAME} | {TH}"}),
+        (1, {"family_format": "{NAME} | {TH}"}),
+        (1, {"family_format": "none"}),
+    ],
+)
+async def test_nicknames_are_refused_without_the_permission_to_set_them(db, stored, options):
+    await repo.update_settings(db, 1, nick_enabled=stored, family_format="{NAME}")
+    with pytest.raises(ResolveError) as e:
+        await RoleCommands(db, Server(manage_nicknames=False))("nickname config", **options)
+    assert str(e.value) == NO_NICKNAMES
+    s = await repo.get_settings(db, 1)
+    assert (s["nick_enabled"], s["family_format"]) == (stored, "{NAME}")
+
+
+@pytest.mark.parametrize(
+    ("permission", "options", "enabled"),
+    [
+        (True, {"enabled": True, "family_format": "{NAME}"}, 1),
+        (False, {"enabled": False, "family_format": "{NAME}"}, 0),
+        (False, {"family_format": "{NAME}"}, 0),  # nicknames stay off
+    ],
+)
+async def test_nickname_settings_that_can_work_are_saved(db, permission, options, enabled):
+    answer = await RoleCommands(db, Server(manage_nicknames=permission))("nickname config", **options)
+    assert answer == "✅ Nickname settings saved. Use `/nickname preview` to check."
+    s = await repo.get_settings(db, 1)
+    assert (s["nick_enabled"], s["family_format"]) == (enabled, "{NAME}")
+
+
+@pytest.mark.parametrize("everyone", [True, False])
+async def test_refresh_says_when_the_permission_for_nicknames_is_gone(db, as_manager, everyone):
+    server, _ = await three_members(db)
+    server.me.guild_permissions = discord.Permissions(manage_roles=True)
+    await repo.update_settings(db, 1, nick_enabled=1, family_format="{NAME}")
+    options = {"everyone": True} if everyone else {"user": server.get_member(11)}
+    answer = await RoleCommands(db, server)("refresh", **options)
+    assert answer.split("\n")[-1] == f"⚠️ {NO_NICKNAMES}"
+    assert "refused" not in answer  # nobody was asked about
+    assert [m.nick for m in server.members] == [None, None, None]
 
 
 # ------------------------------------------------------------------ a clan taken off the server
