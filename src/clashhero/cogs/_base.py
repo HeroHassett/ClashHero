@@ -16,9 +16,10 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
+from clashhero.services.outbox import FAILURES
 from clashhero.utils.fmt import MISSING, chunk_lines, maintenance_notice
 from clashhero.utils.resolve import ResolveError, parse_tag
-from clashhero.utils.style import SEP, embed_pages, fail_embed
+from clashhero.utils.style import ICONS, SEP, embed_pages, fail_embed
 
 if TYPE_CHECKING:
     from clashhero.bot import ClashHeroBot
@@ -303,6 +304,55 @@ def check_can_post(
             f"I need Attach Files {where} to post the base's screenshot. Give the ClashHero role that "
             "permission in the channel settings, then try again."
         )
+
+
+POST_PERMISSIONS = {
+    "view_channel": "View Channel",
+    "send_messages": "Send Messages",
+    "send_messages_in_threads": "Send Messages in Threads",
+    "embed_links": "Embed Links",
+}
+ASK_TIMEOUT = 1.5  # seconds to wait for what Discord is asked: a reply has to go out within 3
+
+
+def missing_post_permissions(channel: Any, me: Any, *, embeds: bool = True) -> list[str]:
+    """The permissions the bot (``me``) needs to post in a channel and doesn't have there.
+    ``embeds=False``: the posts are plain text."""
+    if me is None or not hasattr(channel, "permissions_for"):
+        return []
+    perms = channel.permissions_for(me)
+    write = "send_messages_in_threads" if isinstance(channel, discord.Thread) else "send_messages"
+    needed = ["view_channel", write, *(["embed_links"] if embeds else [])]
+    return [POST_PERMISSIONS[p] for p in needed if not getattr(perms, p)]
+
+
+async def closed_channels(
+    bot: Any, channel_ids: Iterable[int], *, embeds: bool = True, what: str = "Nothing"
+) -> dict[int, str]:
+    """The channels among these that take no posts, each with a line that says why, for the lists that
+    name where the bot posts. One the bot doesn't know may be an archived thread, which still takes
+    posts, so Discord is asked about it."""
+    ids, closed = list(dict.fromkeys(channel_ids)), {}
+
+    async def check(channel_id: int) -> None:
+        try:
+            channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+            me = getattr(getattr(channel, "guild", None), "me", None)
+            missing = missing_post_permissions(channel, me, embeds=embeds)
+            # Only the first: when it's missing, discord.py counts the ones after it as missing too.
+            why = f"I need {missing[0]}" if missing else None
+        except (discord.NotFound, discord.Forbidden):
+            why = "deleted, or hidden from me"
+        except FAILURES:
+            return  # not known, so not marked
+        if why:
+            closed[channel_id] = f"{ICONS['warning']} {what} arrives in <#{channel_id}>: {why}."
+
+    if ids:
+        # Left to go on after that time: breaking a request off can leave discord.py holding back all
+        # the others.
+        await asyncio.wait([asyncio.create_task(check(c)) for c in ids], timeout=ASK_TIMEOUT)
+    return {c: closed[c] for c in ids if c in closed}
 
 
 TOKEN_MARGIN = timedelta(minutes=1)  # grey out a view this long before the token editing it runs out

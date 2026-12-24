@@ -6,8 +6,6 @@ command."""
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
@@ -15,6 +13,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS
+from clashhero.cogs._base import closed_channels
 from clashhero.cogs._log_embeds import clan_author
 from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs._war_embeds import bold_count
@@ -94,7 +93,7 @@ BUTTON_ICONS = {
 ALL_CLANS, MORE_CLANS = "all", "more"  # the clan menu's options that aren't a clan's tag
 CLANS_PER_PAGE = MAX_OPTIONS - 2  # of the clan menu, when they don't all fit beside "All clans"
 LOG_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
-ASK_TIMEOUT = 1.5  # seconds: the reply has to go out within 3
+CLOSED_SHOWN = 5  # channels that take no posts, said one by one
 NO_CLANS = "No clans are linked to this server yet. Use `/setup clan` first, then pick their logs here."
 
 
@@ -110,14 +109,14 @@ def log_name(kind: str) -> str:
     return log_field_name(kind, SERVER_LOG_TYPES if kind in SERVER_LOGS else CLAN_LOG_TYPES)
 
 
-def posts_where(channels: Sequence[int], clans: int, gone: Collection[int]) -> str:
+def posts_where(channels: Sequence[int], clans: int, closed: Collection[int]) -> str:
     """Where a log posts: ``channels`` is the channel of each clan it's on for, of the ``clans``
     shown. Different channels are counted; when it's off for some of the clans, ``2/3`` follows."""
     if not channels:
         return MISSING
     different = set(channels)
     text = f"<#{channels[0]}>" if len(different) == 1 else f"{len(different)} channels"
-    if not different.isdisjoint(gone):
+    if not different.isdisjoint(closed):
         text = f"{ICONS['warning']} {text}"
     return text if len(channels) == clans else f"{text} {_share(len(channels), clans)}"
 
@@ -241,7 +240,7 @@ class LogPanel(EphemeralView):
         self.clan_logs: dict[tuple[str, str], int] = {}  # (clan tag, log type) -> channel
         self.server_logs: dict[str, int] = {}  # log type -> channel
         self.asked: set[int] = set()  # channels Discord was asked about
-        self.gone: set[int] = set()  # the ones of those that are deleted, or closed to the bot
+        self.closed: dict[int, str] = {}  # log channels that take no posts, and why
         self.first_clan: int | None = None  # the clan menu starts here (None: where the clan shown is)
         self.clan_select = _ClanSelect()
         self.log_select = _LogSelect()
@@ -302,29 +301,18 @@ class LogPanel(EphemeralView):
         self.clan_logs = {(r["clan_tag"], r["log_type"]): r["channel_id"] for r in rows}
         rows = await db.fetchall("SELECT * FROM server_logs WHERE guild_id = ?", (self.guild_id,))
         self.server_logs = {r["log_type"]: r["channel_id"] for r in rows}
-        await self._ask_about_channels()
+        await self._check_channels()
         self._draw()
         return unlinked
 
-    async def _ask_about_channels(self) -> None:
-        """Find out which log channels are gone. One the bot doesn't know may also be an archived
-        thread, which still takes posts, so Discord is asked, once per channel."""
+    async def _check_channels(self) -> None:
+        """Find out which log channels take no posts, as it is now. Only what Discord said about one
+        the bot doesn't know is kept: it isn't asked again."""
         used = {*self.clan_logs.values(), *self.server_logs.values()}
-        new = [c for c in used - self.asked if self.bot.get_channel(c) is None]
-        if not new:
-            return
-        self.asked.update(new)
-
-        async def ask(channel_id: int) -> None:
-            try:
-                await self.bot.fetch_channel(channel_id)
-            except (discord.NotFound, discord.Forbidden):
-                self.gone.add(channel_id)
-            except discord.DiscordException:
-                pass  # not known, so not marked
-
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(asyncio.gather(*map(ask, new)), ASK_TIMEOUT)
+        unknown = {c for c in used if self.bot.get_channel(c) is None}
+        known = {c: why for c, why in self.closed.items() if c in unknown & self.asked}
+        self.closed = known | await closed_channels(self.bot, used - (unknown & self.asked))
+        self.asked |= unknown
 
     def embed(self) -> discord.Embed:
         groups = {"": SERVER_LOGS} if self.server else CLAN_GROUPS
@@ -334,13 +322,16 @@ class LogPanel(EphemeralView):
             if title:
                 lines.append(f"**{title}**")
             for kind in kinds:
-                where = posts_where(self.channels(kind), clans, self.gone)
+                where = posts_where(self.channels(kind), clans, self.closed)
                 lines.append(f"{log_icon(kind)} {log_name(kind)}: {where}")
             lines.append("")
-        if any(not self.gone.isdisjoint(self.channels(k)) for k in self.kinds):
+        used = dict.fromkeys(c for kind in self.kinds for c in self.channels(kind))
+        if wrong := [self.closed[c] for c in used if c in self.closed]:
+            lines += wrong[:CLOSED_SHOWN]
+            if more := wrong[CLOSED_SHOWN:]:
+                lines.append(f"{ICONS['warning']} The same goes for {bold_count(len(more), 'more channel')}.")
             lines += [
-                f"{ICONS['warning']} marks a log whose channel is gone, so it posts nowhere. Tick it, "
-                "pick another channel and press **Switch on**.",
+                "Let me post there, or tick the marked logs, pick another channel and press **Switch on**.",
                 "",
             ]
         some = next((n for k in self.kinds if 0 < (n := len(self.channels(k))) < clans), None)

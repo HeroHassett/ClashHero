@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,7 +22,7 @@ from discord.utils import escape_markdown
 
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
-from clashhero.cogs._base import BaseCog, keep_running
+from clashhero.cogs._base import BaseCog, closed_channels, keep_running, missing_post_permissions
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
 from clashhero.repos.war import (
     CWL_LENGTH,
@@ -75,24 +75,9 @@ def parse_color(raw: str | None) -> int | None:
         raise ResolveError(f"`{typed_text(raw)}` isn't a hex color like `#00ff88`.") from e
 
 
-POST_PERMISSIONS = (
-    ("view_channel", "View Channel"),
-    ("send_messages", "Send Messages"),
-    ("embed_links", "Embed Links"),
-)
-
-
-def missing_post_permissions(perms: discord.Permissions) -> list[str]:
-    """The permissions a log channel needs that the bot doesn't have there."""
-    return [label for attr, label in POST_PERMISSIONS if not getattr(perms, attr)]
-
-
 def check_can_post(channel, me) -> None:
     """Refuse a log channel the bot couldn't post in (otherwise every post would silently fail)."""
-    if me is None or not hasattr(channel, "permissions_for"):
-        return
-    missing = missing_post_permissions(channel.permissions_for(me))
-    if missing:
+    if missing := missing_post_permissions(channel, me):
         raise ResolveError(
             f"I can't post in {channel.mention}: I'm missing **{', '.join(missing)}** there. "
             "Give the ClashHero role those permissions in the channel settings, then try again."
@@ -125,10 +110,16 @@ def log_field_name(kind: str, names: dict[str, str] = CLAN_LOG_TYPES) -> str:
 
 
 def log_list_embeds(
-    clans: Iterable[LogClan], clan_rows, server_rows, color: discord.Color | int | None = None
+    clans: Iterable[LogClan],
+    clan_rows,
+    server_rows,
+    color: discord.Color | int | None = None,
+    closed: Mapping[int, str] | None = None,
 ) -> list[discord.Embed]:
-    """/logs list: an embed per clan, its badge beside its name, the channels it posts to and
-    every log type in a grid with its channel ("—" when off); then the server's own logs."""
+    """/logs list: an embed per clan, its badge beside its name, the channels it posts to (with what's
+    wrong with the ``closed`` ones) and every log type in a grid with its channel ("—" when off); then
+    the server's own logs."""
+    closed = closed or {}
     by_clan: dict[str, dict[str, Any]] = defaultdict(dict)
     for r in clan_rows:
         by_clan[r["clan_tag"]][r["log_type"]] = r
@@ -145,7 +136,8 @@ def log_list_embeds(
             embeds.append(e)
             continue
         channels = dict.fromkeys(r["channel_id"] for r in logs.values())
-        e.description = "Posting to " + ", ".join(f"<#{c}>" for c in channels)
+        posting = "Posting to " + ", ".join(f"<#{c}>" for c in channels)
+        e.description = "\n".join([posting, *(line for c, line in closed.items() if c in channels)])
         kinds = [*CLAN_LOG_TYPES, *sorted(k for k in logs if k not in CLAN_LOG_TYPES)]
         for kind in kinds[:MAX_EMBED_FIELDS]:
             r = logs.get(kind)
@@ -159,6 +151,9 @@ def log_list_embeds(
     e = discord.Embed(title="Server logs", color=color)
     if not by_clan and not server:
         e.description = "No logs configured yet. Use `/logs panel`."
+    else:
+        used = {r["channel_id"] for r in server.values()}
+        e.description = "\n".join(line for c, line in closed.items() if c in used) or None
     for kind in [*SERVER_LOG_TYPES, *sorted(k for k in server if k not in SERVER_LOG_TYPES)]:
         r = server.get(kind)
         e.add_field(
@@ -315,7 +310,8 @@ class Logs(BaseCog):
                 row = await self.db.get_clan_row(tag)
                 clans.append(LogClan(tag, row["name"] if row else None, row["badge_url"] if row else None))
         color = await guild_color(self.bot, interaction.guild_id)
-        first, *rest = embed_pages(log_list_embeds(clans, clan_rows, server_rows, color))
+        closed = await closed_channels(self.bot, [r["channel_id"] for r in (*clan_rows, *server_rows)])
+        first, *rest = embed_pages(log_list_embeds(clans, clan_rows, server_rows, color, closed))
         await interaction.response.send_message(embeds=first, ephemeral=True)
         for page in rest:
             await interaction.followup.send(embeds=page, ephemeral=True)

@@ -1299,12 +1299,6 @@ def test_log_list_pages_stay_within_discord_limits():
     assert all(len(page) <= 10 and sum(len(e) for e in page) <= 6000 for page in pages)
 
 
-def test_missing_post_permissions():
-    assert logs_mod.missing_post_permissions(discord.Permissions.all()) == []
-    perms = discord.Permissions(view_channel=True, send_messages=False, embed_links=False)
-    assert logs_mod.missing_post_permissions(perms) == ["Send Messages", "Embed Links"]
-
-
 def test_check_can_post_refuses_a_channel_the_bot_cant_post_in():
     class Channel:
         mention = "#bots"
