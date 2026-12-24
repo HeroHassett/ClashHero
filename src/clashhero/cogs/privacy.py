@@ -106,7 +106,7 @@ class ConfirmDelete(ExpiringView):
         await interaction.response.edit_message(
             content=None,
             embed=ok_embed(
-                f"Done. Removed or anonymised **{report.total:,}** record(s) linked to your Discord "
+                f"Done. Removed or anonymized **{report.total:,}** record(s) linked to your Discord "
                 "account across all servers. Public Clash of Clans game data is no longer associated "
                 "with you."
             ),
@@ -165,7 +165,7 @@ class Privacy(BaseCog):
         view = ConfirmDelete(self, interaction.user.id)
         await interaction.response.send_message(
             "This removes your linked accounts, alerts, roster signups and target calls in **every** "
-            "server, and anonymises things you configured for servers (such as reminders). "
+            "server, and anonymizes things you configured for servers (such as reminders). "
             "It can't be undone.",
             view=view,
             ephemeral=True,
