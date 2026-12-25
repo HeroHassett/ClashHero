@@ -451,6 +451,32 @@ def test_the_heroes_panel_takes_two_heroes_a_row():
     assert two_rows - one_row == cards.HERO_CELL_H + cards.HERO_GAP
 
 
+TWO_ARMIES = ["h0p9e32_63-1p11e16_48-2p8e4_19-7p4e59_56u5x7", "h0p9e32_63-1p11e16_48-4p1e40_41-6p2e43_44u5x7"]
+
+
+def test_all_six_heroes_of_two_armies_are_on_the_card(monkeypatch):
+    """The third to the sixth hero were each in half of the attacks."""
+    details = cog.season_details(season(day(DAY, [40, 32], codes=TWO_ARMIES)))
+    four = dataclasses.replace(details, heroes=details.heroes[:4])
+    row = cards.HERO_CELL_H + cards.HERO_GAP
+    assert cards._heroes_height(details) == cards._heroes_height(four) + row  # a third row of two
+    drawn = " ".join(_drawn_texts(monkeypatch, details))
+    assert len(details.heroes) == 6
+    for hero in details.heroes:
+        for unit in (hero.hero, *hero.equipment, hero.pet):
+            assert unit.name in drawn and unit.name in details.icon_names(), unit.name
+
+
+@pytest.mark.parametrize(("attacks", "shown"), [(10, 5), (11, 4), (32, 4)])
+def test_a_fifth_hero_is_on_the_card_from_a_tenth_of_the_attacks_on(monkeypatch, attacks, shown):
+    """The four most used always are: here the fourth was in all attacks but one, the fifth in that one."""
+    codes = ["h0-1-2-7u5x7"] * (attacks - 1) + ["h0-1-2-4u5x7"]
+    details = cog.season_details(season(day(DAY, [40] * attacks, codes=codes)))
+    drawn = _drawn_texts(monkeypatch, details)
+    assert [h.hero.name in drawn for h in details.heroes] == [n < shown for n in range(5)]
+    assert [h.hero.name in details.icon_names() for h in details.heroes] == [n < shown for n in range(5)]
+
+
 def test_every_hero_names_its_gear_and_pet(monkeypatch):
     details = cog.season_details(season(day(DAY, [40], codes=[FOUR_HEROES])))
     drawn = " ".join(_drawn_texts(monkeypatch, details))
