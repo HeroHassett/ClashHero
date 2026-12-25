@@ -1838,7 +1838,8 @@ class DayCard:
     """A day card reply: the image (or a text embed when it can't be drawn, or nobody knows the day)
     and an optional note line above it. ``weekly``: the weekly tournament grid; ``live``: read from the
     API at click time, as ClashHero's records don't have the day; ``known``: of somebody it reads or once
-    did all the same, or has in its rankings."""
+    did all the same, or has in its rankings. ``other``: whether the card its toggle leads to is such a
+    grid, None when they're alike."""
 
     embed: discord.Embed | None
     file: discord.File | None
@@ -1846,6 +1847,7 @@ class DayCard:
     weekly: bool = False
     live: bool = False
     known: bool = False
+    other: bool | None = None
 
 
 async def stored_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
@@ -1853,7 +1855,18 @@ async def stored_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayC
     weekly, _ = await repo.day_kind(bot.db, tag, day)
     week = await _stored_week(bot, tag, day) if weekly else None
     embed, file = await _day_reply(bot, tag, day, guild_id, week)
-    return DayCard(embed, file, await _day_note(bot, tag, day, week), weekly=weekly)
+    note, other = await _day_note(bot, tag, day, week), await _other_kind(bot, tag, day, weekly)
+    return DayCard(embed, file, note, weekly=weekly, other=other)
+
+
+async def _other_kind(bot, tag: str, day: str, weekly: bool, player: PlayerNow | None = None) -> bool:
+    """Whether the card that the toggle under this one leads to is a week's grid: as this one is (``weekly``),
+    unless the player changed leagues on a Monday in between. ``player``: if they were read live."""
+    to, _ = toggle_target(day, legend_day_id(_now()), weekly=weekly)
+    if ranked_week(_noon(to)).id == ranked_week(_noon(day)).id:
+        return weekly
+    kind = await (_kind(bot, tag, to, player) if player else repo.day_kind(bot.db, tag, to))
+    return kind[0]
 
 
 async def _day_note(bot, tag: str, day: str, week: RankedWeek | None) -> str | None:
@@ -1937,6 +1950,7 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
     today = legend_day_id(now)
     weekly, league = await _kind(bot, tag, day, player)
     card = DayCard(None, None, weekly=weekly, live=True, known=await _is_known(bot, player))
+    card.other = await _other_kind(bot, tag, day, weekly, player)
     rank = await ranks.current_rank(bot.db, tag, now=now)
     flag = await _country_flag(bot, tag)
     if weekly:
@@ -2182,16 +2196,21 @@ async def player_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayC
     return dataclasses.replace(card, note="\n".join(filter(None, notes)))
 
 
-def toggle_target(shown: str, today: str, *, weekly: bool) -> tuple[str, str]:
-    """(day to switch to, button label) for a card showing ``shown``: back one day (one week on
-    the weekly grid) from the current one, or back to today from an earlier one."""
+def toggle_target(shown: str, today: str, *, weekly: bool, other: bool | None = None) -> tuple[str, str]:
+    """(day to switch to, button label) for a card showing ``shown``: back one day (from the grid of
+    this week, ``weekly``, to the last day of the week before) from the current one, or back to today from
+    an earlier one. The label says what opens there, which is a week's grid too, or not when ``other``
+    says so: leagues change on Mondays."""
+    if other is None:
+        other = weekly
+    week = ranked_week(_noon(today))
+    if shown != today and not (weekly and week.contains(_noon(shown))):
+        return today, "This Week" if other else "Today"
     if weekly:
-        if ranked_week(_noon(shown)).id == ranked_week(_noon(today)).id:
-            return (date.fromisoformat(today) - timedelta(days=7)).isoformat(), "Last Week"
-        return today, "This Week"
-    if shown == today:
-        return (date.fromisoformat(today) - timedelta(days=1)).isoformat(), "Yesterday"
-    return today, "Today"
+        before = legend_day_id(week.start - timedelta(seconds=1))
+        return before, "Last Week" if other else _day_label(before)
+    before = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+    return before, "Last Week" if other else "Yesterday"
 
 
 def day_card_items(tag: str, shown: str, card: DayCard, today: str | None = None) -> list[discord.ui.Item]:
@@ -2201,7 +2220,8 @@ def day_card_items(tag: str, shown: str, card: DayCard, today: str | None = None
         return items
     known = card.known or not card.live
     if known or not card.weekly:  # a stranger's battle log rarely reaches back to last week
-        target, label = toggle_target(shown, today or legend_day_id(_now()), weekly=card.weekly)
+        today = today or legend_day_id(_now())
+        target, label = toggle_target(shown, today, weekly=card.weekly, other=card.other)
         items.append(DayCardToggle(tag, target, live=card.live, label=label))
     if known:  # and of theirs there's no season history
         items.append(LegendLogsButton(tag, _last_day(ranked_week(_noon(shown))) if card.weekly else shown))

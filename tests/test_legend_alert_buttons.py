@@ -281,8 +281,22 @@ def test_toggle_target():
     assert cog.toggle_target(TODAY, TODAY, weekly=False) == (YESTERDAY, "Yesterday")
     assert cog.toggle_target(YESTERDAY, TODAY, weekly=False) == (TODAY, "Today")
     assert cog.toggle_target("2026-11-20", TODAY, weekly=False) == (TODAY, "Today")
-    assert cog.toggle_target("2026-12-02", TODAY, weekly=True) == ("2026-11-23", "Last Week")
+    assert cog.toggle_target("2026-12-02", TODAY, weekly=True) == (YESTERDAY, "Last Week")
     assert cog.toggle_target("2026-11-25", TODAY, weekly=True) == (TODAY, "This Week")
+
+
+@pytest.mark.parametrize(
+    ("shown", "weekly", "target"),
+    [
+        (TODAY, True, (YESTERDAY, "Nov 29")),  # down from Legend League I: the day last week ended with
+        (YESTERDAY, False, (TODAY, "This Week")),
+        (TODAY, False, (YESTERDAY, "Last Week")),  # up into it
+        (YESTERDAY, True, (TODAY, "Today")),
+    ],
+)
+def test_after_a_change_of_league_the_toggle_says_what_it_opens(shown, weekly, target):
+    """ "Last Week" opened a single day of it, its Monday on a Monday, and "This Week" one day."""
+    assert cog.toggle_target(shown, TODAY, weekly=weekly, other=not weekly) == target
 
 
 def test_day_card_items():
@@ -293,7 +307,7 @@ def test_day_card_items():
     assert row(day) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", f"lg:logs:80PPLLQQ2:{TODAY}"]
     assert row(day, shown=YESTERDAY) == [f"lg:dc:80PPLLQQ2:{TODAY}", f"lg:logs:80PPLLQQ2:{YESTERDAY}"]
     # Legend Logs under a week's grid has the week's last day.
-    assert row(week) == ["lg:dc:80PPLLQQ2:2026-11-23", "lg:logs:80PPLLQQ2:2026-12-06"]
+    assert row(week) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", "lg:logs:80PPLLQQ2:2026-12-06"]
     assert row(week, shown="2026-11-25") == [f"lg:dc:80PPLLQQ2:{TODAY}", "lg:logs:80PPLLQQ2:2026-11-29"]
     assert row(cog.DayCard(None, None, live=True)) == [f"lg:dcl:80PPLLQQ2:{YESTERDAY}"]  # no season history
     assert row(cog.DayCard(None, None, live=True, weekly=True)) == []  # the log can't reach last week
