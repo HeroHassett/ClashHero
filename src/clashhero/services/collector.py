@@ -667,6 +667,20 @@ class Collector:
         """Poll one clan immediately (e.g. right after it's added)."""
         await self._poll_clan(clan_tag, _utcnow(), clock=_utcnow)
 
+    async def refresh_raids_now(self, clan_tags: Iterable[str]) -> bool:
+        """Read these clans' Raid Weekends immediately: a leader may just have started one. Whether the
+        game answered for all of them, and soon enough."""
+
+        async def read(clan_tag: str) -> bool:
+            _UPDATE.set(update := _Update())  # each of them is a task of its own
+            await self._poll_raid(clan_tag, **ANEW)
+            return not update.unanswered and update.error is None
+
+        try:
+            return all(await asyncio.wait_for(asyncio.gather(*map(read, clan_tags)), ANSWER_SECONDS))
+        except TimeoutError:
+            return False
+
     # ------------------------------------------------------------------ helpers
 
     def _make_error_handler(self, loop):
@@ -2211,8 +2225,8 @@ class Collector:
         self._cycle_done("raids", datetime.now(UTC))
         self._finish_cycle("raids", started, errors, self.bot.config.raid_poll_seconds, reads=len(tags))
 
-    async def _poll_raid(self, clan_tag: str) -> None:
-        log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=1))
+    async def _poll_raid(self, clan_tag: str, **asking: bool) -> None:
+        log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=1, **asking))
         if not log_:
             return
         weekends, newest = [log_[0]], _ts(log_[0].start_time)
