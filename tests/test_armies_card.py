@@ -175,7 +175,7 @@ def test_cjk_and_long_opponent_names():
         battle(opponent="ドラゴン使い"),
         battle(opponent="전설의 용사"),
         battle(opponent="Mr. Supercalifragilistic Expialidocious Raider " * 3),
-        battle(opponent="⚡🔥"),  # nothing drawable: shown as "?"
+        battle(opponent="⚡🔥"),  # on a host without a font for them: "Unknown"
         battle(opponent=None),
     ]
     im = open_png(render(b, name="龍の騎士団 with a very long player name indeed"))
