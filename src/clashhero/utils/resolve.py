@@ -17,7 +17,7 @@ import coc
 import discord
 from discord import app_commands
 
-from clashhero.utils.fmt import clip, typed_text
+from clashhero.utils.fmt import clip, name_and_tag, shown_name, typed_text
 from clashhero.utils.tags import is_valid_tag, linked_tag, normalize_tag
 
 PLAYER_CLAN_TIMEOUT = 2.0  # a command must answer within 3 seconds
@@ -300,12 +300,18 @@ async def resolve_user_tags(interaction: discord.Interaction, user: discord.abc.
 # ------------------------------------------------------------------ autocomplete
 
 
+def _clan_label(row: Any) -> str:
+    """``Alpha (#2PP0) [AH1]``: a clan of the server in a list of suggestions, with its alias."""
+    who = name_and_tag(row["name"], row["clan_tag"], escape=False)
+    return f"{who} [{row['alias']}]" if row["alias"] else who
+
+
 async def clan_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
     rows = await interaction.client.db.get_guild_clan_rows(interaction.guild_id)
     cur = current.lower()
     out = []
     for r in rows:
-        label = f"{r['name'] or r['clan_tag']} ({r['clan_tag']})" + (f" [{r['alias']}]" if r["alias"] else "")
+        label = _clan_label(r)
         if cur in label.lower():
             out.append(app_commands.Choice(name=label[:100], value=r["alias"] or r["clan_tag"]))
     return out[:25]
@@ -327,7 +333,7 @@ async def clans_autocomplete(
         key = r["alias"] or r["clan_tag"]
         if key.lower() in used or r["clan_tag"].lower() in used:
             continue
-        label = f"{r['name'] or r['clan_tag']} ({r['clan_tag']})" + (f" [{r['alias']}]" if r["alias"] else "")
+        label = _clan_label(r)
         if typed.lower() in label.lower():
             value = f"{prefix} {key}" if prefix else key
             name = f"{prefix} + {label}" if prefix else label
@@ -337,10 +343,11 @@ async def clans_autocomplete(
 
 def player_choice_label(name: str | None, town_hall: int | None, tag: str) -> str:
     """``Name (TH18, #TAG)`` for an autocomplete choice (``Name (#TAG)`` when the Town Hall isn't
-    known, the tag alone without a name), at most 100 characters."""
+    known, the tag alone without a name to show), at most 100 characters."""
     facts = f"TH{town_hall}, {tag}" if town_hall else tag
     suffix = f" ({facts})"
-    return f"{clip(name, 100 - len(suffix))}{suffix}" if name else tag
+    shown = shown_name(name, "")
+    return f"{clip(shown, 100 - len(suffix))}{suffix}" if shown else tag
 
 
 def _choices_from(rows: Any, typed: str, seen: set[str]) -> list[app_commands.Choice[str]]:

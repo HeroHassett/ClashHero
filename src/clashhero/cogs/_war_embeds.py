@@ -983,8 +983,9 @@ def war_choice_name(war: Mapping[str, Any], *, with_clan: bool = False) -> str:
     if when is None:
         end = _parse_iso(war.get("end_time"))
         when = f"ended {end:%b} {end.day}" if end else "ended"
-    tail = SEP.join([when, *([war["clan_name"]] if with_clan and war.get("clan_name") else [])])
-    head = f"{war_label(war)} vs {war.get('opponent_name') or MISSING}"
+    clan = war.get("clan_name") if with_clan else None
+    tail = SEP.join([when, *([shown_name(clan, war.get("clan_tag") or MISSING)] if clan else [])])
+    head = f"{war_label(war)} vs {shown_name(war.get('opponent_name'), war.get('opponent_tag') or MISSING)}"
     return f"{_cut(head, 100 - len(SEP) - len(tail))}{SEP}{tail}"
 
 
@@ -1203,8 +1204,9 @@ def history_embed(
     kind_label: str = DEFAULT_TYPE_LABEL,
 ) -> discord.Embed:
     """A player's (or a user's accounts') war record: "Name (#TAG)" linked to the profile as the
-    title (one account), offense and defense side by side, the three-star rate overall, on first
-    hits and by Town Hall difference, then the latest attacks. One sentence without a war."""
+    title (without a ``tag``: ``name``, as it's given), offense and defense side by side, the
+    three-star rate overall, on first hits and by Town Hall difference, then the latest attacks. One
+    sentence without a war."""
 
     def average(text: str, n: int) -> str:
         """``text`` in bold, a dash for the average of nothing: a zero would read as a bad result."""
@@ -1212,7 +1214,7 @@ def history_embed(
 
     o, d = h.offense, h.defense
     e = discord.Embed(
-        title=_cut(name_and_tag(name, tag) if tag else escape(name), 256),
+        title=_cut(name_and_tag(name, tag) if tag else name, 256),
         url=player_link(tag) if tag else None,
         description=f"{ICONS['war']} **War history** · {kind_label} · {label} · {bold_count(h.wars, 'war')}",
         color=color,

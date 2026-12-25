@@ -10,17 +10,24 @@ from test_autoroles import ELDER, RoleCommands, Server
 from test_log_panel import open_panel, server_bot
 from test_roster_post import roster
 from test_setup import NOTHING, remove_clan
+from test_war import interaction_for
 
 from clashhero.cogs import _legend_embeds, _live_embeds, _roster_views, live, setup, summary
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs._info_embeds import membership_lines
-from clashhero.cogs._war_embeds import remaining_embed, set_clan, with_notice
+from clashhero.cogs._war_embeds import remaining_embed, set_clan, war_choice_name, with_notice
 from clashhero.cogs.accounts import link_list_lines
 from clashhero.cogs.autoboards import recent_war_line
 from clashhero.cogs.info import clan_heading
 from clashhero.cogs.logs import LogClan, log_list_embeds
+from clashhero.cogs.war import War
 from clashhero.utils import fmt
-from clashhero.utils.resolve import ResolveError
+from clashhero.utils.resolve import (
+    ResolveError,
+    clan_autocomplete,
+    clans_autocomplete,
+    player_choice_label,
+)
 
 TAG = "#2PP0"
 MARK = "\u200e"  # invisible: what follows a name written from right to left stays on its right
@@ -214,6 +221,7 @@ def test_war_remaining(name, shown):
         clan=ours,
         opponent=NS(tag="#D", name="ملوك", members=[]),
         state="inWar",
+        start_time=None,
         end_time=None,
         attacks=[],
         team_size=15,
@@ -222,6 +230,35 @@ def test_war_remaining(name, shown):
     lines = remaining_embed(discord.Embed(), war, "#C", left, {TAG: 7}).description.split("\n")
     assert lines[0].startswith(f"War vs **ملوك{MARK}** · ends")
     assert lines[-1] == f"**3.** {md(shown)} <@7>"
+
+
+@odd_names
+def test_the_wars_to_pick_from(name, shown):
+    war = {"opponent_name": name, "opponent_tag": TAG, "clan_name": name, "clan_tag": TAG}
+    war |= {"war_type": "random", "state": "warEnded", "end_time": "2026-12-06T08:00:00+00:00"}
+    assert war_choice_name(war, with_clan=True) == f"War vs {shown} · ended Dec 6 · {shown}"
+
+
+@odd_names
+async def test_the_war_history_of_somebody_with_two_accounts(db, name, shown):
+    for tag in (TAG, "#8QQ2"):
+        await db.link_player(tag, 5)
+    cog, interaction, sent = interaction_for(db)
+    interaction.user.display_name = name
+    await War.history.callback(cog, interaction)
+    shown = fmt.MISSING if shown == TAG else shown  # a Discord user has no tag
+    assert sent[0]["embed"].title == f"{shown} (2 accounts)"
+
+
+@odd_names
+async def test_suggested_players_and_clans(db, name, shown):
+    who = TAG if shown == TAG else f"{shown} ({TAG})"
+    assert player_choice_label(name, None, TAG) == who
+    await db.add_guild_clan(1, TAG)
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (TAG, name))
+    typing = NS(client=NS(db=db), guild_id=1)
+    assert [c.name for c in await clan_autocomplete(typing, "")] == [who]
+    assert [c.name for c in await clans_autocomplete(typing, "")] == [who]
 
 
 @odd_names
