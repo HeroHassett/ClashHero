@@ -2817,6 +2817,7 @@ class Legends(BaseCog):
             cap=cap,
             ends_at=window.ends_at,
             weekly=window.weekly,
+            season_ends=window.ends_at == game_season(now).end,
             color=await guild_color(self.bot, sub["guild_id"]),
         )
         if card.file is not None:
