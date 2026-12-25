@@ -2,6 +2,7 @@
 for hours. Posts arrive once and in time, or not at all when they're old news by then."""
 
 import asyncio
+import gc
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
@@ -250,6 +251,32 @@ async def test_posts_for_many_servers_dont_all_go_out_at_the_same_time(quick_clo
     await outbox.send_all(outbox.send_to_channel(app, n, content="hi") for n in range(200))
     assert sum(len(place.posts) for place in app.places.values()) == 200
     assert app.most <= 25  # Discord takes 50 requests a second
+
+
+async def test_posts_that_discord_holds_up_dont_hold_up_another_servers(quick_clock):
+    app = App(clock=quick_clock)
+    app.takes = 30  # discord.py waits inside a try for as long as a rate limit lasts
+    held_up = asyncio.gather(*(outbox.send_dm(app, 100 + n, embed=news()) for n in range(60)))
+    await asyncio.sleep(1)
+    app.takes, start = 0.2, quick_clock()
+    await outbox.send_to_channel(app, HERE, content="hi")
+    assert quick_clock() - start < 5
+    assert await held_up == [True] * 60
+
+
+async def test_a_try_that_fails_after_it_was_given_up_leaves_nothing_in_the_log(quick_clock, caplog):
+    app = App(clock=quick_clock)
+
+    class Slow(Place):
+        async def send(self, **kw):
+            await asyncio.sleep(300)  # as aiohttp, when Discord doesn't answer
+            raise TimeoutError
+
+    app.places[HERE] = Slow(app, HERE)
+    await outbox.send_to_channel(app, HERE, content="hi")
+    await asyncio.sleep(600)
+    gc.collect()
+    assert "never retrieved" not in caplog.text
 
 
 async def test_posts_held_up_by_rate_limits_all_arrive(quick_clock):
