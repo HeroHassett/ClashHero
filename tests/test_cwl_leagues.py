@@ -55,9 +55,10 @@ def test_zones():
     assert zone(None, 1) is None
 
 
-def test_a_smaller_group_demotes_from_its_bottom():
-    assert zone("Crystal League I", 5, clans=6) == "down"
-    assert zone("Crystal League I", 4, clans=6) is None
+def test_a_smaller_group_has_no_zones():
+    """It promotes and demotes fewer clans than eight do. How many isn't known for today's leagues."""
+    assert [zone("Crystal League I", place, clans=6) for place in range(1, 7)] == [None] * 6
+    assert [zone("Crystal League I", place, clans=7) for place in range(1, 8)] == [None] * 7
 
 
 def test_medals_and_bonuses():

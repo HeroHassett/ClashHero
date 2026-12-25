@@ -48,7 +48,7 @@ from clashhero.repos.war import (
     war_result,
 )
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.cwl_leagues import bonuses, league_rules, place_medals, zone
+from clashhero.utils.cwl_leagues import bonuses, group_rules, place_medals, zone
 from clashhero.utils.fmt import (
     MISSING,
     NO_ROWS,
@@ -1770,7 +1770,8 @@ def standings_description(
     extra = [zones_line(league, len(rows))]
     if place is not None:
         extra.append(medals_line(league, place + 1, final=final))
-        extra.append(bonus_line(league, war_size, won=won, winning=winning, final=final))
+        if group_rules(league, len(rows)):
+            extra.append(bonus_line(league, war_size, won=won, winning=winning, final=final))
     return text + "".join("\n" + x for x in extra if x)
 
 
@@ -1796,15 +1797,15 @@ def missing_wars_line(missing: int, asked: int, so: str) -> str:
 
 def zones_line(league: str | None, clans: int) -> str:
     """How many places the league promotes and demotes: ``▲ top 2 promoted · ▼ bottom 2 demoted``
-    (only the non-zero parts); empty when the league is unknown."""
-    rules = league_rules(league)
+    (only the non-zero parts); empty where that isn't known (:func:`group_rules`)."""
+    rules = group_rules(league, clans)
     if rules is None:
         return ""
     parts = []
     if rules.promoted:
         parts.append(_join(arrow("up"), f"top {rules.promoted} promoted"))
     if rules.demoted:
-        parts.append(_join(arrow("down"), f"bottom {min(rules.demoted, clans)} demoted"))
+        parts.append(_join(arrow("down"), f"bottom {rules.demoted} demoted"))
     return SEP.join(parts)
 
 

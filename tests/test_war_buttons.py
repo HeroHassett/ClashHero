@@ -440,6 +440,18 @@ async def test_a_round_that_has_not_started_says_which_have(cwl_cog):
         await cog.render_page(1, "#2QQ", "overview", 5)
 
 
+@pytest.mark.parametrize(("state", "word"), [("inWar", "has"), ("ended", "had")])
+async def test_a_round_beyond_the_last_says_how_many_there_are(cwl_cog, state, word):
+    """A group of six clans plays five rounds."""
+    cog, coc = cwl_cog
+    coc.group.number_of_rounds, coc.group.state = 5, state
+    with pytest.raises(ResolveError) as raised:
+        await cog.render_page(1, "#2QQ", "overview", 6)
+    assert str(raised.value) == f"This CWL {word} 5 rounds."
+    with pytest.raises(ResolveError, match="Round 5 hasn't started yet"):
+        await cog.render_page(1, "#2QQ", "overview", 5)
+
+
 async def test_ended_rounds_and_our_war_tags_are_remembered(cwl_cog):
     cog, coc = cwl_cog
     await cog.render_page(1, "#2QQ", "overview")

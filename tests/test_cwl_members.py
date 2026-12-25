@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import discord
-from test_cwl import ROUND_4, A, B, C, D, coc_war, fake_interaction
+from test_cwl import GROUP, ROUND_4, A, B, C, D, coc_war, fake_interaction
 from test_cwl_season_views import clicker
 
 from clashhero.cogs import _war_views as V
@@ -194,7 +194,7 @@ def group_with_round_4(interaction):
     coc.wars["#W30"] = w
     coc.group.rounds.append(["#W30"])
     ths = {A: [17, 16, 16], B: [17, 17, 16], C: [16, 16, 15], D: [17, 16, 16, 14]}
-    coc.group.clans = [clan(t, f"Clan {t}", ths[t]) for t in (A, B, C, D)]
+    coc.group.clans = [clan(t, f"Clan {t}", ths.get(t, [14])) for t in GROUP]
     return coc
 
 
@@ -207,7 +207,7 @@ async def test_members_shows_the_table_our_place_and_the_next_round(db):
     assert e.title == "CWL group · November 2026"
     assert (e.author.name, e.author.url) == (f"Clan {A}", clan_link(A))
     place, stars, matchup, blank, *_ = e.description.split("\n")
-    assert place == "🏆 ▲ **2nd** of 4 · ▲ promotion spot"  # 3rd when round 2 ended
+    assert place == "🏆 ▲ **2nd** of 8 · ▲ promotion spot"  # 3rd when round 2 ended
     assert stars == "★ **17** stars · **1,100%**"
     assert matchup.startswith(f"⚔️ **Round 4** vs Clan {B} · battle day <t:")
     assert matchup.endswith("TH17 **1**  TH16 **3**  TH15 **1** vs TH17 **2**  TH16 **3**")
@@ -218,6 +218,7 @@ async def test_members_shows_the_table_our_place_and_the_next_round(db):
         f"    1   2   ·   1  Clan {D}",
         f"»   1   2   ·   ·  Clan {A}",
         f"    ·   2   1   ·  Clan {C}",
+        *(f"    ·   ·   ·   1  Clan {t}" for t in GROUP[4:]),
     ]
     assert e.footer.text == "Players at each Town Hall level · » this clan"
     assert ids(view) == ["cm:group:2PP:2611", "cv:lineup:2PP:2611:4", "cm:roster:2PP:2611"]

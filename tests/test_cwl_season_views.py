@@ -11,7 +11,7 @@ import coc as coc_lib
 import discord
 import pytest
 from coc.iterators import LeagueWarIterator
-from test_cwl import A, B, C, D, FakeCoc, add_cwl_season, coc_war, fake_interaction, run_stats, war
+from test_cwl import GROUP, A, B, C, D, FakeCoc, add_cwl_season, coc_war, fake_interaction, run_stats, war
 from test_war_buttons import NOT_LOADED, LeagueCoc, click, code_blocks
 
 import clashhero.cogs.cwl as cwl_mod
@@ -830,7 +830,7 @@ async def members_page(db, coc):
     return e.description.split("\n")
 
 
-BY_NAME = ["```", "CLAN", *(f"Clan {t}" for t in sorted((A, B, C, D))), "```"]
+BY_NAME = ["```", "CLAN", *(f"Clan {t}" for t in sorted(GROUP)), "```"]
 
 
 async def test_no_place_spot_or_medals_before_the_first_battle_day(db, monkeypatch):
@@ -855,20 +855,20 @@ async def test_no_place_on_battle_day_until_somebody_has_a_star(db, monkeypatch)
         "**Crystal League I** · Round **1**/7",
         f"⏱️ Battle day ends {STAMP}. Nobody has a star yet.",
     ]
-    assert lines[2:9] == BY_NAME
+    assert lines[2:13] == BY_NAME
     assert picture["round_label"] == "1/7" and picture["medals"] is None
     assert {r.rank for r in picture["rows"]} == {None}
-    assert not any(" of 4" in line for line in await members_page(db, coc))
+    assert not any(" of 8" in line for line in await members_page(db, coc))
 
 
 @pytest.mark.parametrize("us", [(1, 40.0), (0, 12.0)])
 async def test_the_first_star_or_destruction_brings_the_places(db, monkeypatch, us):
     coc = in_round_one("inWar", us)
     lines, picture = await stats_page(db, monkeypatch, coc)
-    assert lines[1].startswith(f"**Clan {A}** · **1st** of 4 · ▲ promotion spot · ★ **{us[0]}** star")
+    assert lines[1].startswith(f"**Clan {A}** · **1st** of 8 · ▲ promotion spot · ★ **{us[0]}** star")
     assert any("medals for 1st" in line for line in lines)
-    assert [r.rank for r in picture["rows"]] == [1, 2, 3, 4] and picture["medals"]
-    assert (await members_page(db, coc))[0].startswith("🏆 **1st** of 4 · ▲ promotion spot")
+    assert [r.rank for r in picture["rows"]] == list(range(1, 9)) and picture["medals"]
+    assert (await members_page(db, coc))[0].startswith("🏆 **1st** of 8 · ▲ promotion spot")
 
 
 # ------------------------------------------------------------------ a war of the group doesn't load
@@ -929,7 +929,7 @@ async def test_a_war_that_doesnt_load_takes_the_places_away(db, monkeypatch, err
     )
     assert lines[3].split() == ["#", "★", "DEST", "W-L-T", "CLAN"]  # the table stays
     text = "\n".join(lines)
-    assert " of 4" not in text and "spot" not in text and "medals" not in text
+    assert " of 8" not in text and "spot" not in text and "medals" not in text
     assert text.endswith("**100.00%**–0.00%")  # and so do our rounds
     assert picture is None
     first, second, *_ = await members_page(db, PatchyCoc({"#W11": error}))
@@ -948,7 +948,7 @@ async def test_no_places_arent_called_wrong_ones(db, monkeypatch):
         "**Crystal League I** · Round **1**/7",
         "⚠️ The game didn't answer for 1 of 2 wars, so there are no places to show. Try again in a minute.",
     ]
-    assert lines[2:9] == BY_NAME and picture is None
+    assert lines[2:13] == BY_NAME and picture is None
 
 
 @pytest.mark.parametrize("error", NOT_LOADED, ids=lambda e: type(e).__name__)
@@ -990,7 +990,7 @@ async def test_rounds_that_arent_drawn_yet_dont_count(db, monkeypatch):
     coc.group.rounds = [["#0", "#0"]] * 7  # signed up, and round 1 isn't drawn either
     lines, _ = await stats_page(db, monkeypatch, coc)
     assert lines[:2] == [f"{ROUND_3.replace('3', '1')} in preparation", "⏱️ Everyone starts at 0 stars."]
-    assert lines[2:9] == BY_NAME
+    assert lines[2:13] == BY_NAME
 
 
 async def test_the_bots_copy_of_our_war_tells_the_round_thats_on(db, monkeypatch):

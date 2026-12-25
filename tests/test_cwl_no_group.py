@@ -228,6 +228,16 @@ async def test_a_round_without_a_record_isnt_one_to_try_again(db, monkeypatch):
         )
 
 
+async def test_a_recorded_cwl_of_five_rounds_had_no_sixth(db, monkeypatch):
+    at(monkeypatch, 2026, 12, 24, 9)
+    cog = await cwl_with(db, NO_GROUP["not found"])
+    for n in range(1, 6):
+        await add_round(db, "2026-12", "warEnded", n, of=5)
+    with pytest.raises(ResolveError) as raised:
+        await cog.render_page(1, A, "overview", 6, finished=True)
+    assert str(raised.value) == "This CWL had 5 rounds."
+
+
 async def test_stats_without_the_groups_table_show_our_rounds(db, monkeypatch):
     at(monkeypatch, 2026, 12, 24, 9)
     cog = await cwl_with(db, NO_GROUP["not found"])
