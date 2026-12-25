@@ -371,11 +371,18 @@ async def test_nobody_is_asked_when_the_clan_is_clear(server):
     assert page.data["embeds"][0]["author"]["name"].startswith("Alpha")
 
 
-async def test_without_any_clan_there_is_nothing_to_offer(server):
+async def test_without_any_clan_every_command_says_what_to_do_first(server):
     for tag in (ALPHA, BETA):
         await server.bot.db.remove_guild_clan(SERVER, tag)
-    [page] = await server.use("clan members")
-    assert page.private and text(page).startswith(f"❌ {PICK_A_CLAN}")
+    said = {}
+    for command in with_a_clan(server.bot):
+        for page in await server.use(command.qualified_name, *filled_in(command)):
+            said[command.qualified_name] = (page.private, text(page))
+    assert not [name for name, (_, answer) in said.items() if PICK_A_CLAN in answer]
+    first = (True, "❌ No clans are linked to this server yet. A manager can link one with `/setup clan`.")
+    assert said["clan members"] == said["war current"] == said["live war"] == first
+    [page] = await server.use("summary donations")  # all clans
+    assert (page.private, text(page)) == first
 
 
 async def test_only_who_asked_may_pick(server):
