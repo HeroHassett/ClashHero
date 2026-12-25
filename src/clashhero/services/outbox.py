@@ -57,6 +57,7 @@ RATE_LIMIT_CODES = frozenset({20016, 20028, 40003})
 # Too many edits of a message older than an hour: waiting would hold up all else that goes to its channel,
 # and the message gets its next update soon enough.
 TOO_MANY_EDITS = 30046
+DMS_CLOSED = 50007  # "Cannot send messages to this user"
 # A live message with nothing new to show is left alone for so many seconds, because of that limit. Then it's
 # edited all the same: its time stays true, and one that somebody deleted comes back. (A little less than the
 # ten minutes that some of them are refreshed in.)
@@ -86,6 +87,7 @@ class _Lane:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     failing: bool = False  # Discord couldn't take the last try
     refusal_logged: date | None = None
+    dms_closed: bool = False  # the person takes no direct messages from the bot, as Discord said last
 
 
 class _Lanes(dict[tuple[str, int], _Lane]):
@@ -186,7 +188,7 @@ async def _one_at_a_time(
                 level = logging.DEBUG if known else logging.INFO  # once for each time it has trouble
                 log.log(level, "Couldn't send to %s %s (%s); trying again in %.0fs", *key, _reason(e), wait)
             else:
-                lane.failing = False
+                lane.failing = lane.dms_closed = False
                 return result
             await asyncio.sleep(wait)
 
@@ -224,10 +226,18 @@ def _log_failure(key: tuple[str, int], what: str, e: Exception) -> None:
         lane, today = _lanes()[key], _now().date()
         if key[0] == "user":  # their direct messages are closed: nobody here can change that
             level = logging.INFO
+            lane.dms_closed |= getattr(e, "code", None) == DMS_CLOSED
         elif lane.refusal_logged == today:
             level = logging.DEBUG
         lane.refusal_logged = today
     log.log(level, "Could not send the %s to %s %s: %s", what, *key, _reason(e))
+
+
+def refuses_dms(user_id: int) -> bool:
+    """Whether Discord refused the last direct message to them because they take none from the bot. (Known
+    until the next one gets through or the bot restarts.)"""
+    lane = _lanes().get(("user", user_id))
+    return lane is not None and lane.dms_closed
 
 
 def not_updated(channel_id: int, what: str, e: Exception) -> None:

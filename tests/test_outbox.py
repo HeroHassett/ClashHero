@@ -142,6 +142,17 @@ async def test_dms_that_cannot_be_delivered_report_false():
     assert closed.attempts == 1
 
 
+async def test_who_takes_no_dms_is_known_until_one_gets_through():
+    refusal = {"code": 50007, "message": "Cannot send messages to this user"}
+    closed = discord.Forbidden(NS(status=403, reason="Forbidden"), refusal)
+    other = discord.HTTPException(NS(status=400, reason="Bad Request"), {"code": 50035, "message": "Invalid"})
+    bot = DMBot({1: User(closed, other)})
+    for known in (True, True, False):  # refused, then other trouble, then it arrives
+        await outbox.send_dm(bot, 1, embed=discord.Embed())
+        assert outbox.refuses_dms(1) is known
+    assert not outbox.refuses_dms(2)  # nothing was sent to them so far
+
+
 class Server:
     """Knows the members in ``cached``, which is everybody when it's ``chunked``; Discord also knows the
     ones in ``others``. ``error``: what it answers about the rest."""
