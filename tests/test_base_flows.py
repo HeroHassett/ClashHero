@@ -347,7 +347,7 @@ async def test_add_base_through_form_stores_image_and_cc_troops(db, monkeypatch)
     assert card.title == "Ring" and card.image.url == "attachment://base.png"
     assert [f.filename for f in reply["attachments"]] == ["base.png"]
     assert "CC troops\n🏰 2 Ice Golems, 2 Witches" in text_of(card)
-    assert "Used by this clan this season\n**0×**" in text_of(card)
+    assert "Used by Alpha this season\n**0×**" in text_of(card)
     assert labels(reply["view"]) == ["Copy base", "Edit", "Delete", "Post"]
     # The panel's counts include it.
     assert "`1 base`" in header(opened.original_edits[-1]["embed"])["TH16"]
@@ -955,7 +955,7 @@ async def test_browse_edit_and_delete_confirm(db, monkeypatch):
     _, kw = pick.followup.sent[-1]
     assert kw["ephemeral"] is True
     (card,) = kw["embeds"]
-    assert card.title == "Ring" and "Used by this clan this season\n**2×**" in text_of(card)
+    assert card.title == "Ring" and "Used by Alpha this season\n**2×**" in text_of(card)
     assert "2 Witches" in text_of(card) and kw["file"].filename == "base.png"
     view = kw["view"]
     assert labels(view) == ["Copy base", "Edit", "Delete", "Post"]
@@ -1272,6 +1272,15 @@ async def test_post_from_the_panel_checks_the_channel(db, monkeypatch):
     assert isinstance(press.response.last("send")["view"], views.PostPicker)
 
 
+async def test_an_edit_that_names_nothing_to_change_says_so(db, monkeypatch):
+    leaders(monkeypatch)
+    await add_bases(db, "Ring")
+    it = act(FakeBot(db))
+    with pytest.raises(ResolveError, match=r"^Nothing changed\. Fill in at least one option\.$"):
+        await Bases.edit.callback(Bases(it.client), it, "Ring")
+    assert it.followup.sent == []
+
+
 def test_base_card_shows_cc_troops_and_clan_uses():
     base = {
         "town_hall": 16,
@@ -1282,14 +1291,14 @@ def test_base_card_shows_cc_troops_and_clan_uses():
         "added_by": 9,
         "cc_troops": "2 Ice Golems",
     }
-    card = render_base_card(base, discord.Color.blue(), clan_uses=2)
+    card = render_base_card(base, discord.Color.blue(), clan_uses=("Alpha_1", 2))
     assert [(f.name, f.value) for f in card.fields] == [
-        ("Used by this clan this season", "**2×**"),
+        ("Used by Alpha\\_1 this season", "**2×**"),
         ("CC troops", "🏰 2 Ice Golems"),
         ("Notes", "Anti-root"),
         ("Added by", "<@9>"),
     ]
-    assert "**0×**" in text_of(render_base_card(base, discord.Color.blue(), clan_uses=0))
+    assert "**0×**" in text_of(render_base_card(base, discord.Color.blue(), clan_uses=("Alpha", 0)))
     # Older rows have no CC troops, and outside a clan there are no clan uses.
     old = {k: v for k, v in base.items() if k != "cc_troops"}
     assert [f.name for f in render_base_card(old, discord.Color.blue()).fields] == ["Notes", "Added by"]
@@ -2022,6 +2031,50 @@ async def test_change_refused_after_lock(db, monkeypatch):
     assert report.locked and report.sent == 0 and w.dms.calls == []
 
 
+async def pressable(w, rid):
+    """Which of the round panel's buttons can be pressed."""
+    return [a for a, b in round_buttons(await panel_view(w, rid)).items() if not b.item.disabled]
+
+
+async def test_send_now_and_repick_grey_out_once_everybody_has_their_base(db, monkeypatch):
+    """They come back by themselves when there is something to do again."""
+    w = await world(db, monkeypatch)
+    ring, _ = await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    assert await pressable(w, rid) == ["change", "repick", "send", "settings"]
+    await rounds.send_round(w.bot, rid, by=MANAGER)
+    assert await pressable(w, rid) == ["change", "settings"]
+    await base_repo.delete_base(db, ring)
+    await rounds.refresh_open_panels(w.bot, [rid])
+    assert await pressable(w, rid) == ["change", "repick", "send", "settings"]
+
+
+async def test_send_now_and_repick_stay_while_somebody_has_no_base(db, monkeypatch):
+    """They say how to get one: leaders press Re-pick after they added bases."""
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring")  # one for two players
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, rid, by=MANAGER)
+    assert await pressable(w, rid) == ["change", "repick", "send", "settings"]
+
+
+async def test_repick_stays_while_a_swap_is_paused(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1)), by=MANAGER)
+    rid = await rounds.prepare_round(w.bot, event(2))  # no fresh base: both keep theirs
+    assert await pressable(w, rid) == ["change", "repick", "settings"]
+
+
+async def test_repick_greys_out_when_only_a_leaders_picks_wait(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    _, moat = await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1, LINEUP[:1]))
+    row = (await rows_by_tag(db, rid))["#P1"]
+    await rounds.change_base(w.bot, rid, row["id"], moat)
+    assert await pressable(w, rid) == ["change", "send", "settings"]
+
+
 async def test_settings_save_each_toggle(db, monkeypatch):
     """The settings view: every switch and menu saves at once (by whoever changed it) and the
     private reply says what changed; a channel the bot can't post in is refused. It opens from the
@@ -2468,6 +2521,14 @@ async def base_list(bot, **options):
     return e.title, e.description.splitlines()
 
 
+async def test_an_empty_list_says_why_it_is_empty(db, monkeypatch):
+    bot = FakeBot(db)
+    none = ["No bases yet. Add them with `/bases panel`."]
+    assert (await base_list(bot))[1] == none and (await base_list(bot, town_hall=17))[1] == none
+    await add_bases(db, "Ring")
+    assert (await base_list(bot, town_hall=17))[1] == ["No bases match these filters."]
+
+
 async def test_the_list_has_a_heading_for_each_town_hall_and_what_was_used(db, monkeypatch):
     await clans(db)
     ring, moat, wall, spiral = await add_bases(db, "Ring", "Moat", "Wall", "Spiral")
@@ -2559,6 +2620,15 @@ async def test_usage_of_a_picked_season(db, monkeypatch):
     assert title == "Base usage · Bravo · CWL Oct 2026"
     with pytest.raises(ResolveError, match="Season must look like"):
         await usage(season="last winter")
+
+
+async def test_marking_a_base_as_used_is_answered_privately(db, monkeypatch):
+    """Like everything else that changes the library: which bases a clan has used is its own business."""
+    leaders(monkeypatch)
+    await add_bases(db, "Ring")
+    it = act(FakeBot(db))
+    await Bases.use.callback(Bases(it.client), it, "Ring", 1)
+    assert it.response.last("send")["ephemeral"] is True
 
 
 async def test_use_records_the_clan_and_unuse_removes_only_that_clans_use(db, monkeypatch):

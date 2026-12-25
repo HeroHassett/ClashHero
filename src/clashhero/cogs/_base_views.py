@@ -120,6 +120,13 @@ def row_state(a: Mapping[str, Any]) -> str:
     return status
 
 
+def repickable(a: Mapping[str, Any]) -> bool:
+    """Whether **Re-pick** picks this player's base again: one the bot picked that hasn't gone out (not a
+    leader's pick), a swap paused because no fresh base was left, or no base at all: there was none, or
+    it was deleted."""
+    return row_state(a) in ("none", "paused") or (a["status"] == "draft" and a["reason"] != "leader")
+
+
 def count_without_base(rows: Iterable[Mapping[str, Any]]) -> int:
     """How many of a round's players have no base."""
     return sum(row_state(a) == "none" for a in rows)
@@ -264,8 +271,9 @@ def round_panel_message(
 ) -> tuple[discord.Embed, discord.ui.View]:
     """The round panel: the season and round, when the bases lock, whether they went out, then one
     row per player (Town Hall, state, base, name last) and what the state icons mean; with the
-    leaders' buttons (change a base, re-pick, send, settings). Once the round has locked (as of
-    ``now``, default the clock), only Settings still works."""
+    leaders' buttons (change a base, re-pick, send, settings), greyed out while there's nothing to do
+    with them. Once the round has locked (as of ``now``, default the clock), only Settings still
+    works."""
     rows = [a for a in assignments if a["status"] != "withdrawn"]
     states = Counter(row_state(a) for a in rows)
     locks, locked = parse_time(round_row["locks_at"]), round_locked(round_row, now or datetime.now(UTC))
@@ -296,9 +304,16 @@ def round_panel_message(
     if clan_name:
         title += f"{SEP}{escape_markdown(clan_name)}"
     embed = discord.Embed(title=title[:256], description="\n".join(lines), color=color)
+    works = {
+        "change": True,
+        "repick": any(repickable(a) for a in rows),
+        "send": bool(states["draft"] or states["none"]),  # without a base to send it says what to do
+        "settings": True,
+    }
     view = discord.ui.View(timeout=None)
     for action in ROUND_ACTIONS:
-        view.add_item(RoundButton(round_row["id"], action, disabled=locked and action != "settings"))
+        off = not works[action] or (locked and action != "settings")
+        view.add_item(RoundButton(round_row["id"], action, disabled=off))
     return embed, view
 
 
@@ -1769,7 +1784,10 @@ class BaseCardView(PanelView):
         self.base = base
         self.image = await load_image(bot.db, base["id"])
         clan_tag = self.panel.clan_tag if self.panel is not None else None
-        uses = (await clan_use_counts(bot.db, base["guild_id"], clan_tag))[base["id"]] if clan_tag else None
+        uses = None
+        if clan_tag:
+            counts = await clan_use_counts(bot.db, base["guild_id"], clan_tag)
+            uses = self.panel.clan_name, counts[base["id"]]
         self.card = render_base_card(
             base, self.color, image_name=self.image[0] if self.image else None, clan_uses=uses
         )

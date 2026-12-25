@@ -150,7 +150,8 @@ async def get_assignment(db: Database, assignment_id: int) -> Row | None:
 
 async def assignments(db: Database, round_id: int) -> list[Row]:
     return await db.fetchall(
-        "SELECT * FROM cwl_base_assignments WHERE round_id = ? ORDER BY town_hall DESC, player_name, id",
+        "SELECT * FROM cwl_base_assignments WHERE round_id = ? "
+        "ORDER BY town_hall DESC, player_name COLLATE NOCASE, id",
         (round_id,),
     )
 
@@ -208,7 +209,7 @@ async def open_round_holders(db: Database, base_id: int) -> list[Row]:
         "SELECT a.player_tag, a.player_name, a.round_id, r.round_no FROM cwl_base_assignments a "
         "JOIN cwl_base_rounds r ON r.id = a.round_id "
         "WHERE a.base_id = ? AND r.recorded_at IS NULL AND a.status != 'withdrawn' "
-        "ORDER BY r.round_no, a.player_name, a.id",
+        "ORDER BY r.round_no, a.player_name COLLATE NOCASE, a.id",
         (base_id,),
     )
 
