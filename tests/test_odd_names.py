@@ -59,6 +59,18 @@ def test_member_posts(name, shown):
 
 
 @odd_names
+def test_a_post_about_many_members(name, shown):
+    e = E.name_change_embed(TAG, name, name, E.PlayerContext(16, None, 5000, brief=True))
+    post = E.MemberPost(TAG, e, e, leave="somebody who left")
+    [page] = E.crowd_embeds("name_change", [post], ("Alpha", "#C", None))
+    E.write_new_clan(page, post.who, name, TAG, own_clan=True)
+    who, was, went = page.description.split("\n")
+    assert who == f"**[{TAG if shown == TAG else f'{shown} ({TAG})'}]({fmt.player_link(TAG)})**"
+    assert was.startswith(f"was **{fmt.MISSING if shown == TAG else shown}** · ")
+    assert went == f"-# Joined {shown} ({TAG}) · one of this server's clans"
+
+
+@odd_names
 def test_clan_games_post(name, shown):
     e = E.clan_games_progress_embed("Alpha", [E.GamesProgress(name, TAG, 400, 1200)])
     assert e.description == f"**+400** [{md(shown)}]({fmt.player_link(TAG)}) · 1,200/4,000"
