@@ -678,6 +678,8 @@ class Summary(BaseCog):
         for tag, g in zip(tags, groups, strict=True):
             row = await self.db.get_clan_row(tag)
             league = (row["war_league"] if row else None) or "Unranked"
+            if tag in by_season[cwl_season_id()]:  # it may have moved up or down since
+                league = await war_repo.season_league(self.db, tag, cwl_season_id()) or league
             spun, text = cwl_status_text(g, stored.get(tag, []))
             clans.append((names.get(tag) or (row["name"] if row else None) or tag, league, spun, text))
         title = with_icon(sym("ui_cwl_star"), f"CWL status · {cwl_season_label(cwl_season_id())}")

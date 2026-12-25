@@ -14,6 +14,7 @@ from test_war_buttons import click
 from clashhero.cogs import cwl
 from clashhero.cogs import summary as S
 from clashhero.repos import stats
+from clashhero.repos import war as war_repo
 from clashhero.utils.fmt import ts
 from clashhero.utils.seasons import (
     cwl_season_id,
@@ -153,12 +154,15 @@ async def stored_round(db, tag, season, n, state="warEnded", result=None):
     )
 
 
-async def cwl_status(db, pine, quartz):
-    """The page's lines when these are the two clans' league groups."""
+async def cwl_status(db, pine, quartz, league=None):
+    """The page's lines when these are the two clans' league groups. ``league``: Pine's war league now."""
     groups = {"#2PP": pine, "#2QQ": quartz}
-    for tag, name in (("#2PP", "Pine"), ("#2QQ", "Quartz")):
+    for tag, name, war_league in (("#2PP", "Pine", league), ("#2QQ", "Quartz", None)):
         await db.add_guild_clan(1, tag)
-        await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
+        await db.execute(
+            "INSERT INTO clans (clan_tag, name, war_league, updated_at) VALUES (?, ?, ?, 'x')",
+            (tag, name, war_league),
+        )
     cog = await summary_cog(db, groups)
     interaction, _, _ = guild_interaction(db, cog)
     e, _ = await cog.render_page(interaction, "cwl-status", None, None)
@@ -191,6 +195,35 @@ async def test_cwl_status_after_the_season_when_the_game_has_no_group(db, mid_mo
     assert head.endswith("**1** of 2 clans in CWL this season")
     assert played == "✅ **Pine** · Season over · 7 won"
     assert absent == "❌ **Quartz** · Not in CWL this season"
+
+
+def last_months_group():
+    g = group("ended", 7)
+    g.season = "2026-01"
+    return g
+
+
+@pytest.mark.parametrize(
+    ("answer", "recorded", "heading"),
+    [
+        (group("ended", 7), "Legend League", "Legend League"),
+        (coc_lib.NotFound(404, "notFound"), "Legend League", "Legend League"),
+        (group("ended", 7), None, "Titan League I"),
+        (last_months_group(), "Legend League", "Titan League I"),
+    ],
+    ids=["over", "group gone", "nothing recorded", "not spun yet"],
+)
+async def test_cwl_status_a_finished_cwl_stands_under_the_league_it_was_played_in(
+    db, mid_month, answer, recorded, heading
+):
+    """Pine was demoted to Titan League I after it. What it does next it does in its league of now."""
+    if recorded:
+        for season in (SEASON, "2026-01"):
+            await war_repo.record_season_league(db, "#2PP", season, recorded)
+    await stored_round(db, "#2PP", SEASON, 7, result="lose")
+    lines = await cwl_status(db, answer, None, league="Titan League I")
+    pine = next(i for i, line in enumerate(lines) if "**Pine**" in line)
+    assert lines[pine - 1].endswith(f"**{heading}**")
 
 
 def test_cwl_status_without_a_group_on_a_battle_day():
