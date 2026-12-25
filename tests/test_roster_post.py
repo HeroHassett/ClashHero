@@ -402,16 +402,8 @@ def test_roster_post_truncates_with_more_only_as_a_last_resort(monkeypatch):
 
 
 def test_roster_post_info_states():
-    passed = roster(
-        end_time="2026-11-29T00:00:00+00:00", role_id=None, max_accounts_per_user=None, min_heroes=None
-    )
-    e = render(passed, [], [])
-    assert "Signups closed <t:" in e.description
-    assert "Role" not in e.description and "per player" not in e.description
-    closed = render(roster(closed=1), [], [])
-    assert "🔒 **Closed**: the lineup is locked" in closed.description and "🔔" not in closed.description
-    deleted = render(roster(), [], [], deleted_at=NOW)
-    assert "🗑️ **Deleted**" in deleted.description
+    bare = render(roster(role_id=None, max_accounts_per_user=None, min_heroes=None), [], [])
+    assert "Role" not in bare.description and "per player" not in bare.description
     war = render(roster(category="war"), [], [])
     assert war.description.startswith("⚔️ War · `0/65` signed up")
     no_league = views.render_roster_embed(roster(), [], [], None, discord.Color.blue(), now=NOW)
@@ -422,6 +414,50 @@ def test_roster_post_info_states():
         views.render_roster_embed(roster(color=0xFF8800), [], [], None, discord.Color.blue()).color.value
         == 0xFF8800
     )
+
+
+STARTS, STARTED = "⏱️ Starts <t:1796198400:f>", "⏱️ Started <t:1796198400:f>"
+CLOSED, CLOSED_AT = "🔒 **Signups are closed**", "🔒 **Signups closed** <t:1796155200:R>"
+PING = "🔔 Auto-ping unregistered members 2h before signups close"
+AFTER_DEADLINE, AFTER_START = datetime(2026, 12, 1, 20, tzinfo=UTC), datetime(2026, 12, 2, 8, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("now", "about", "lines"),
+    [
+        (NOW, {}, [STARTS, "⏱️ Signups close <t:1796155200:R>", PING]),
+        (NOW, {"start_time": None}, ["⏱️ Signups close <t:1796155200:R>", PING]),
+        (NOW, {"closed": 1}, [STARTS, CLOSED]),
+        (NOW, {"closed": 1, "start_time": None}, [CLOSED]),
+        (AFTER_DEADLINE, {}, [STARTS, CLOSED_AT]),  # until the bot's next run closes it
+        (AFTER_DEADLINE, {"closed": 1}, [STARTS, CLOSED_AT]),
+        (AFTER_START, {"closed": 1}, [STARTED, CLOSED_AT]),
+        (AFTER_START, {"end_time": None}, [STARTED]),
+        (AFTER_DEADLINE, {"end_time": None}, [STARTS]),  # opened again: its deadline is gone
+        (
+            NOW,
+            {"autoping_end_sent": "2026-12-01T20:00:00+00:00"},
+            [STARTS, "⏱️ Signups close <t:1796155200:R>"],
+        ),
+        (NOW, {"autoping_start_hours": 1}, [STARTS, "⏱️ Signups close <t:1796155200:R>", PING]),
+        (
+            NOW,
+            {"autoping_start_hours": 24},
+            [STARTS, "⏱️ Signups close <t:1796155200:R>", f"{PING} and 24h before start"],
+        ),
+    ],
+)
+def test_the_post_says_only_what_is_still_true(monkeypatch, now, about, lines):
+    """Not the deadline of a closed roster, nor a ping that won't go out."""
+    monkeypatch.setattr(EMOJIS, "_by_name", {})
+    info = views.roster_info(roster(**about), 0, now=now)
+    assert [line for line in info if line[0] in "⏱🔒🔔"] == lines
+
+
+def test_the_post_of_a_deleted_roster_has_no_deadline(monkeypatch):
+    monkeypatch.setattr(EMOJIS, "_by_name", {})
+    info = views.roster_info(roster(), 0, now=NOW, deleted_at=NOW)
+    assert info[-2:] == [STARTS, f"🗑️ **Deleted** <t:{int(NOW.timestamp())}:R>"]
 
 
 def test_th_range_text(monkeypatch):
