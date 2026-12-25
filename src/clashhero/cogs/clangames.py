@@ -9,6 +9,7 @@ import discord
 from discord import app_commands
 
 from clashhero.cogs._base import BaseCog
+from clashhero.cogs._capital_views import CAPITAL_ITEMS, LATEST, Shown, menu_ids, page_view
 from clashhero.cogs._live_embeds import (
     MAX_GAMES_CAP,
     clan_row_header,
@@ -19,7 +20,8 @@ from clashhero.cogs._live_embeds import (
 )
 from clashhero.cogs._log_embeds import arrow, month_label
 from clashhero.cogs._options import CLAN_OPTION, games_cap_option
-from clashhero.cogs._war_embeds import listed, same_names
+from clashhero.cogs._war_embeds import cwl_season_label, listed, same_names
+from clashhero.cogs._war_views import Page
 from clashhero.repos import capital as cap_repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import make_embed
@@ -66,7 +68,18 @@ async def month_autocomplete(
     return found[:25]
 
 
+def no_points(games: Window) -> str:
+    """The heading of who isn't on the leaderboard."""
+    return "No points yet" if utcnow() < games.end else "No points recorded"
+
+
 class ClanGames(BaseCog):
+    async def cog_load(self) -> None:
+        self.bot.add_dynamic_items(*CAPITAL_ITEMS)
+
+    async def cog_unload(self) -> None:
+        self.bot.remove_dynamic_items(*CAPITAL_ITEMS)
+
     @app_commands.command(name="clangames", description="Clan Games points leaderboard")
     @app_commands.describe(
         clan=CLAN_OPTION,
@@ -85,33 +98,37 @@ class ClanGames(BaseCog):
         show_missing: bool = False,
     ) -> None:
         tag, games = await resolve_clan(interaction, clan), picked_games(month)
-        e = await self.render_games(interaction.guild_id, tag, games, cap, show_missing)
-        await interaction.response.send_message(embed=e)
+        shown = Shown("games", tag, games.id if month else LATEST, cap or 0, show_missing)
+        embed, view = await self.render_games(interaction.guild_id, shown)
+        await interaction.response.send_message(embed=embed, view=view)
 
-    async def render_games(
-        self,
-        guild_id: int | None,
-        tag: str,
-        games: Window,
-        cap: int | None = None,
-        show_missing: bool = False,
-    ) -> discord.Embed:
-        """The page of a clan's Clan Games."""
+    async def render_games(self, guild_id: int | None, shown: Shown) -> Page:
+        """A clan's Clan Games of a month, with the buttons and menus."""
+        tag, latest = shown.tag, latest_clan_games()
+        games = latest if shown.when == LATEST else clan_games_by_id(shown.when)
         rows = await cap_repo.clan_games_rows(self.db, tag, games.id)
         since = await cap_repo.games_counted_since(self.db, tag, games.id)
         e = await make_embed(
             self.bot,
             guild_id,
             title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games{SEP}{month_label(games.id)}"),
-            description=games_text(rows, games, cap=cap, since=since),
+            description=games_text(rows, games, cap=shown.cap or None, since=since),
+            timestamp=discord.utils.utcnow(),
         )
         clan_row_header(e, await self.db.get_clan_row(tag), tag)
         now = utcnow()
         # Before the games, after ones the bot didn't see, and without any points it would list everybody.
         listable = games.start <= now and (rows or now < games.end) and not games_unseen(games, since)
-        if show_missing and listable:
+        if shown.missing and listable:
             await self._add_missing(e, tag, games, rows)
-        return e
+        label = "Hide who has no points" if shown.missing else no_points(games)
+        other = (label, shown._replace(missing=not shown.missing)) if listable else None
+        months = {*await cap_repo.clan_games_months(self.db, [tag]), latest.id, games.id}
+        options = [
+            discord.SelectOption(label=cwl_season_label(month), value=month, default=month == games.id)
+            for month in menu_ids(months, games.id)
+        ]
+        return e, await page_view(self.db, guild_id, shown, other=other, menu="month", options=options)
 
     async def _add_missing(
         self, e: discord.Embed, tag: str, games: Window, rows: Sequence[Mapping[str, Any]]
@@ -120,10 +137,9 @@ class ClanGames(BaseCog):
         missing = await cap_repo.clan_games_missing(self.db, tag, games.id)
         others = await cap_repo.clan_games_elsewhere(self.db, tag, games.id)
         same = same_names([*rows, *missing, *others])
-        heading = "No points yet" if utcnow() < games.end else "No points recorded"
         absent = fit_names([listed(m, same) for m in missing]) if missing else ""
         e.add_field(
-            name=icon_text(arrow("down") if missing else "", f"{heading} ({len(missing)})"),
+            name=icon_text(arrow("down") if missing else "", f"{no_points(games)} ({len(missing)})"),
             value=absent or f"{arrow('up')} Everyone has scored",
             inline=False,
         )
