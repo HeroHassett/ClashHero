@@ -672,6 +672,35 @@ async def test_the_weekend_before_is_that_of_the_picked_clans(db):
     assert e.title.endswith("Capital raids · Oct 30 – Nov 2")
 
 
+async def test_a_clan_added_after_the_weekend_before_has_no_result_in_it(db):
+    """Of a new clan the bot only reads the latest raids: it can't tell whether Rowan was in those before.
+    Quartz wasn't."""
+    cog = await two_clans(db)
+    await db.add_guild_clan(1, "#2RR")
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2RR', 'Rowan', 'x')")
+    await tracked_since(db, datetime(2026, 1, 5, tzinfo=UTC), "#2PP", "#2QQ")
+    added = datetime(2026, 11, 4, tzinfo=UTC)
+    await tracked_since(db, added, "#2RR")
+    await raided(db, "#2PP", "2026-10-23", "2026-10-26", 100_000)
+    await raided(db, "#2RR", "2026-10-30", "2026-11-02", 900_000)
+    e, _ = await raids_page(db, cog, weekend=WEEKEND["previous"])
+    assert table_rows(e, 0) == [
+        ["100,000", "0", "0", "Pine"],
+        ["0", "—", "—", "Quartz"],
+        ["—", "—", "—", "Rowan"],
+    ]
+    note = f"-# ClashHero started tracking Rowan on {ts(added, 'D')}, after this Raid Weekend."
+    assert e.description.endswith(f"```\n-# — = not in this Raid Weekend\n{note}")
+    await raided(db, "#2QQ", "2026-10-23", "2026-10-26", 50_000)
+    assert (await raids_page(db, cog, weekend=WEEKEND["previous"]))[0].description.endswith(f"```\n{note}")
+    # Whoever isn't in the latest one hasn't raided in it, whenever they were added.
+    await raided(db, "#2PP", "2026-11-06", "2026-11-09", 100_000)
+    await tracked_since(db, datetime(2026, 11, 10, tzinfo=UTC), "#2RR")
+    e, _ = await raids_page(db, cog)
+    assert table_rows(e, 0)[1:] == [["0", "—", "—", "Quartz"], ["0", "—", "—", "Rowan"]]
+    assert "tracking" not in e.description
+
+
 async def test_without_a_raid_weekend_before_the_page_says_so(db):
     cog = await two_clans(db)
     assert (await raids_page(db, cog))[0].description == "No Raid Weekend recorded yet."

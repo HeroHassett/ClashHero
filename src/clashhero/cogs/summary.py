@@ -981,18 +981,24 @@ class Summary(BaseCog):
             )
             for r in rows
         ]
-        when, head, small = "", "", ""
+        when, head, small = "", "", []
         if rows:  # the same weekend for every clan, who hasn't raided in it (yet) at the end
-            raided = {r["clan_tag"] for r in rows}
-            absent = [("0", MISSING, MISSING, names.get(t, t)) for t in tags if t not in raided]
-            data += absent
             start, end = (datetime.fromisoformat(rows[0][k]) for k in ("start_time", "end_time"))
-            when = day_range(start, end)
-            on = end > datetime.now(UTC)
+            when, on = day_range(start, end), end > datetime.now(UTC)
+            raided = {r["clan_tag"] for r in rows}
+            absent = [t for t in tags if t not in raided]
+            # Of a new clan the bot only reads the latest raids, so it can't tell about those before.
+            added = {t: await counted_since(self.db, t, start) for t in absent if before}
+            late = {t: at for t, at in added.items() if at and at >= end}
+            idle = [t for t in absent if t not in late]
+            data += [("0", MISSING, MISSING, names.get(t, t)) for t in idle]
+            data += [(MISSING, MISSING, MISSING, names.get(t, t)) for t in late]
+            if idle:
+                small.append(f"{MISSING} = not in this Raid Weekend{' yet' * on}")
+            by_tag = {t: late.get(t) for t in tags}
+            small += since_lines(Window("", start, end), by_tag, names, span="this Raid Weekend")
             if on:
                 head = f"{ICONS['time']} Ends {ts(end)}\n"
-            if absent:
-                small = f"{MISSING} = not in this Raid Weekend{' yet' * on}"
             attacks = bold_count(sum(r["member_attacks"] or 0 for r in rows), "attack")
             districts = bold_count(sum(r["districts_destroyed"] or 0 for r in rows), "district")
             totals = [districts]
@@ -1003,7 +1009,7 @@ class Summary(BaseCog):
             head += f"{ICONS['war']} {SEP.join(totals)} destroyed\n"
         none = "No earlier Raid Weekend recorded." if before else "No Raid Weekend recorded yet."
         body = head + clan_table(data, ["LOOT", "ATK", "PLR"], empty=none)
-        return await self._embed(guild_id, page_title("capital", when), body, small=small_print(small))
+        return await self._embed(guild_id, page_title("capital", when), body, small=small_print(*small))
 
     async def _page_activity(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
