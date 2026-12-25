@@ -6,9 +6,11 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
+from test_event_to_post import Channel, bot
 from test_legend_phone_tables import week_rows
 
 from clashhero.cogs import legends as cog
+from clashhero.events import LegendBattle
 from clashhero.repos import legends as repo
 from clashhero.repos import ranks
 from clashhero.services import cards
@@ -719,3 +721,100 @@ async def test_a_day_off_right_before_a_demotion_in_the_daily_post(db, daily_pos
     await add_day(db, "2026-12-20", 5012, 5012)
     await add_player(db, 0)
     assert await daily_post("2026-12-20") == [["Alice", "5012", "-0", "0"]]
+
+
+# ------------------------------------------------------------------ battle alerts
+
+
+@pytest.fixture
+def alert(db, monkeypatch):
+    """Tells a channel about a stored battle: the ``number``-th of its day."""
+    channel = Channel(5)
+
+    async def tell(day, number=1, now=NOW):
+        monkeypatch.setattr(cog, "_now", lambda: now)
+        await repo.add_subscription(db, guild_id=1, user_id=10, player_tag=TAG, channel_id=5, created_by=10)
+        b = (await repo.day_events(db, day, [TAG]))[number - 1]
+        event = LegendBattle(
+            player_tag=TAG,
+            name="Alice",
+            clan_tag=None,
+            kind=b["kind"],
+            trophies=b["trophies"],
+            trophies_after=b["trophies_after"],
+            occurred_at=datetime.fromisoformat(b["occurred_at"]),
+            legend_day=day,
+            event_id=b["id"],
+            battle_type=b["battle_type"],
+        )
+        await cog.Legends(bot(db, channel)).on_clash_legend_battle(event)
+        return channel.posts[-1]["embed"]
+
+    return tell
+
+
+def counts(embed) -> dict[str, str]:
+    return {f.name: f.value for f in embed.fields}
+
+
+async def test_an_alert_counts_the_week_as_the_card_behind_its_button_does(db, alert):
+    """It counted the day: "Attacks 0, Defenses 1, Net today +20"."""
+    await add_day(db, MON, 0, 160, attacks=[40] * 4)
+    await add_day(db, TUE, 160, 200, attacks=[30], defenses=[10])
+    await add_day(db, THU, 200, 220, defenses=[20])
+    await add_player(db, 220)
+    assert counts(await alert(THU)) == {
+        "Attacks this week": "**5/30** · ▲ **+190**",
+        "Defenses this week": "**2** · ▲ **+30**",
+    }
+
+
+async def test_weekly_battles_found_together_are_counted_one_after_the_other(db, alert):
+    await add_day(db, MON, 0, 80, attacks=[40, 40])
+    await add_day(db, THU, 80, 120, attacks=[25, 15])
+    await add_player(db, 120)
+    told = [counts(await alert(THU, n))["Attacks this week"] for n in (1, 2)]
+    assert told == ["**3/30** · ▲ **+105**", "**4/30** · ▲ **+120**"]
+
+
+async def test_the_first_battle_of_a_week_is_number_one(db, alert):
+    await add_day(db, "2026-12-20", 0, 40, attacks=[40])
+    await add_day(db, MON, 0, 36, attacks=[36])
+    await add_player(db, 36)
+    assert counts(await alert(MON))["Attacks this week"] == "**1/30** · ▲ **+36**"
+
+
+@pytest.mark.parametrize(
+    ("day", "told", "when"),
+    [
+        ("2026-12-26", datetime(2026, 12, 27, 5, 2, tzinfo=UTC), "this week"),
+        ("2026-12-27", datetime(2026, 12, 28, 4, 59, tzinfo=UTC), "this week"),
+        ("2026-12-27", datetime(2026, 12, 28, 5, 2, tzinfo=UTC), "that week"),
+    ],
+)
+async def test_a_weekly_alert_says_which_week_it_counts(db, alert, day, told, when):
+    await add_day(db, day, 0, 40, attacks=[40])
+    await add_player(db, 40)
+    assert list(counts(await alert(day, now=told))) == [f"Attacks {when}", f"Defenses {when}"]
+
+
+async def test_an_alert_says_that_battles_of_the_week_are_missing(db, alert):
+    """The count would look exact."""
+    await joined_midweek(db)
+    embed = await alert(WED)
+    assert counts(embed)["Attacks this week"].startswith("**16/30**")
+    assert embed.description.split("\n")[-1] == f"-# {BATTLES_MISSING}"
+
+
+async def test_an_alert_says_that_battles_of_the_week_may_be_missing(db, alert):
+    await full_log(db, {"2026-12-20": 16})
+    assert (await alert("2026-12-20")).description.split("\n")[-1] == f"-# {MAY_BE_MISSING}"
+
+
+async def test_an_alert_doesnt_miss_a_battle_that_the_log_lists_later(db, alert):
+    """The count can have it some minutes before, and the post stays as it is."""
+    await add_day(db, MON, 0, 80, attacks=[40, 40])
+    await quiet(db, 22, 23, 80)
+    await add_day(db, THU, 80, 160, attacks=[40])
+    await add_player(db, 160)
+    assert "missing" not in (await alert(THU)).description

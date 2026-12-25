@@ -311,12 +311,14 @@ def alert_embed(
     badge_url: str | None = None,
     now: datetime | None = None,
     over: bool = False,
+    note: str | None = None,
 ) -> discord.Embed:
     """A battle alert, laid out like the other player posts: "Name (#TAG)" linked as the title;
     attack or defense with the trophy change (green up / red down) and the new total; the stars,
-    destruction and opponent when read from the battle log; the day so far; the clan's badge and
-    name in the footer. One that comes long after the battle says how long ago that ended (``now``),
-    and ``over``: its day isn't today any more."""
+    destruction and opponent when read from the battle log; the day so far, or below Legend League I
+    the week (``stats``), with a ``note`` about it; the clan's badge and name in the footer. One that
+    comes long after the battle says how long ago that ended (``now``), and ``over``: its day, or week,
+    is over."""
     is_attack = kind == "attack"
     change = signed(trophies) if is_attack else defense_change(trophies, gains=battle_type == "ranked")
     icon = sym("ui_sword", "⚔️") if is_attack else sym("ui_shield", "🛡️")
@@ -343,6 +345,8 @@ def alert_embed(
         against = _against(kind, _opponent_ref(opponent_name, opponent_tag), opponent_th)
         lines.append(f"{L.war_stars(stars or 0)} **{destruction or 0}%** {against}")
     lines += L._ended(occurred_at, now)
+    if note:
+        lines.append(f"-# {note}")
     won = stars != 0 if is_attack else trophies > 0 or stars == 0  # a held defense is a won one
     e = discord.Embed(
         title=name_and_tag(name, tag),
@@ -350,9 +354,14 @@ def alert_embed(
         color=GAIN_COLOR if won else LOSS_COLOR,
         description="\n".join(lines),
     )
-    e.add_field(name="Attacks", value=f"**{count(stats.attacks, stats.cap)}** · {_trophies(stats.offense)}")
-    e.add_field(name="Defenses", value=f"**{count(stats.defenses, stats.cap)}** · {_trophies(stats.defense)}")
-    e.add_field(name="Net that day" if over else "Net today", value=_trophies(stats.net))
+    when = f" {'that' if over else 'this'} week" if stats.weekly else ""
+    defenses = count(stats.defenses, None if stats.weekly else stats.cap)  # a week has no limit of them
+    e.add_field(
+        name=f"Attacks{when}", value=f"**{count(stats.attacks, stats.cap)}** · {_trophies(stats.offense)}"
+    )
+    e.add_field(name=f"Defenses{when}", value=f"**{defenses}** · {_trophies(stats.defense)}")
+    if not stats.weekly:  # a week adds up to the trophies above
+        e.add_field(name="Net that day" if over else "Net today", value=_trophies(stats.net))
     kind_label = {"legend": f"{LEGEND_ONE} battle", "ranked": "Ranked battle"}.get(battle_type or "")
     footer = " · ".join(x for x in (clan_name, kind_label) if x)
     if footer:
