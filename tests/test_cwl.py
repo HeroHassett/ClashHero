@@ -11,6 +11,7 @@ from clashhero.cogs.cwl import (
     RoundPlace,
     current_round,
     cwl_movement,
+    our_newest_round,
     season_title,
     wars_won,
 )
@@ -90,6 +91,15 @@ def test_current_round_and_season_title():
     assert current_round([]) == 0
     assert season_title("2026-11") == "November 2026"
     assert season_title("soon") == "soon"
+
+
+def test_our_newest_round_is_the_one_being_fought():
+    """What "Round 3" under the standings opens: like /cwl round, no round in preparation if it can."""
+    assert our_newest_round([ROUND_1, ROUND_2, ROUND_3, ROUND_4], A) == 3
+    assert our_newest_round([ROUND_4], A) == 1  # none has begun yet
+    assert our_newest_round([ROUND_1, ROUND_2, []], A) == 2  # round 3 didn't load
+    assert our_newest_round([ROUND_1, [war(B, C, 3, 1, 90, 40)]], A) == 1  # a round without an opponent
+    assert our_newest_round([[], []], A) is None
 
 
 # ------------------------------------------------------------------ /cwl stats
