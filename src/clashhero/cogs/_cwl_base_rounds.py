@@ -182,6 +182,36 @@ def held_since(history: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     return {r["player_tag"]: r["round_no"] for r in history if r["status"] in GIVEN or _set_all_the_same(r)}
 
 
+def given_away(
+    history: Sequence[Mapping[str, Any]],
+    players: Collection[str],
+    staying: Sequence[Mapping[str, Any]] = (),
+) -> set[str]:
+    """Those of these players who can't keep their base, as the bot gave it to a clanmate while one of the
+    two sat out, and both play now. Whoever got it last keeps it, or whoever has it in the round already
+    (``staying``). Where a leader gave it to the second one, both keep it: they wanted it so."""
+    # In round order, so a later round wins.
+    got = {r["player_tag"]: r for r in history if r["status"] in GIVEN or _set_all_the_same(r)}
+    here = {a["player_tag"]: a["base_id"] for a in staying}
+    previous = previous_bases(history)
+    holds = {tag: previous.get(tag) for tag in players} | here
+    gone = set()
+    for tag in players:
+        for other in holds.keys() - {tag}:
+            if holds[tag] is None or holds[other] != holds[tag] or not {tag, other} <= got.keys():
+                continue
+            last = max(got[tag], got[other], key=_given_when)
+            if last["reason"] != "leader" and (other in here or last["player_tag"] == other):
+                gone.add(tag)
+    return gone
+
+
+def _given_when(r: Mapping[str, Any]) -> tuple[int, bool, int]:
+    """Sorts who got a base first. Within a round, the bot gives it to somebody else only once its player
+    is out, and that player's row is the older one; where a leader gave it to one of them, that came last."""
+    return r["round_no"], r["reason"] == "leader", r["id"]
+
+
 def three_starred_players(history: Sequence[Mapping[str, Any]]) -> set[str]:
     """Players whose current base conceded 3 stars: on any round since they were last given a
     new base (a 3-star on a base they've swapped away from doesn't count)."""
@@ -255,6 +285,7 @@ async def _draft(
         mid_season_start=mid_season,
         others={b for a in staying for b in (a["base_id"], previous.get(a["player_tag"])) if b is not None},
         given=_given(staying),
+        given_away=given_away(history, {p.tag for p in lineup}, staying),
         avoid=avoid,
         held_since=held_since(history),
     )
@@ -1368,14 +1399,14 @@ async def repick_round(bot, round_id: int) -> RepickReport:
             db, guild_id, clan_tag, rnd["season_id"], rnd["round_no"]
         )
         settings = await repo.get_settings(db, guild_id, clan_tag)
-        since, given = held_since(history), _given(rows)
+        since, given, away = held_since(history), _given(rows), given_away(history, players)
         starred = three_starred_players(history) if settings.only_three_starred else set()
 
         def picks_at(a: Mapping[str, Any]) -> tuple[int, int]:
             if a["status"] in GIVEN:  # what they were sent was deleted
                 return 0, 0
             player = LineupPlayer(a["player_tag"], a["player_name"], a["town_hall"])
-            return turn(player, previous, town_halls, given, since)
+            return turn(player, previous, town_halls, given, since, away)
 
         changes: dict[int, tuple[Mapping[str, Any], int | None, bool]] = {}  # their new base, if they keep it
         async with db.batch():

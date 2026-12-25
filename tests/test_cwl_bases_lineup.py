@@ -432,6 +432,75 @@ async def test_a_swap_because_a_clanmate_has_the_base_by_now_blames_no_three_sta
     assert "Time to swap: here's a fresh base." in w.dms.to(101)[-1].embed.description
 
 
+async def charlie_gets_alphas_base(db, monkeypatch, *, leader=False):
+    """Rounds 2 and 3 swap nobody. Alpha sits round 2 out, and Charlie, who plays in it, gets her base: from
+    the bot, as it's free with Reuse when out, or from a ``leader``. Then there's a new base, Spiral."""
+    names = ("Ring", "Moat", "Wall") if leader else ("Ring", "Moat")
+    w = await sent(db, monkeypatch, *names, swap_every=3, reuse_when_out=True)
+    first = await held(w)
+    w.rid = await rounds.prepare_round(w.bot, event(2, (BRAVO, CHARLIE)))
+    if leader:
+        rows = await rows_by_tag(db, w.rid)
+        ids = {b["name"]: b["id"] for b in await bases.all_bases(db, 1)}
+        await rounds.change_base(w.bot, w.rid, rows["#P3"]["id"], ids[first["Alpha"]])
+    await rounds.send_round(w.bot, w.rid, by=7)
+    assert await held(w) == {"Bravo": first["Bravo"], "Charlie": first["Alpha"]}
+    await add_bases(db, "Spiral")
+    return w, first
+
+
+async def test_a_base_handed_on_while_its_player_sat_out_isnt_shared(db, monkeypatch):
+    """Both play round 3: Alpha gets another base, as Charlie set hers only yesterday."""
+    w, first = await charlie_gets_alphas_base(db, monkeypatch)
+    w.rid = await rounds.prepare_round(w.bot, event(3, (ALPHA, BRAVO, CHARLIE)))
+    assert await held(w) == {"Alpha": "Spiral", "Bravo": first["Bravo"], "Charlie": first["Alpha"]}
+    rows = await rows_by_tag(db, w.rid)
+    assert [rows[tag]["reason"] for tag in ("#P1", "#P2", "#P3")] == ["schedule", "kept", "kept"]
+
+
+async def test_a_base_handed_on_within_a_round_isnt_shared_in_the_next(db, monkeypatch):
+    """Alpha has set her base when Charlie comes in for her, and there's no other one for him."""
+    w = await sent(db, monkeypatch, "Ring", "Moat", swap_every=3)
+    first = await held(w)
+    await alpha_has_set_theirs(w)
+    playing(w, BRAVO, CHARLIE)
+    await minute_check(w)
+    assert await held(w) == {"Bravo": first["Bravo"], "Charlie": first["Alpha"]}
+    await add_bases(db, "Spiral")
+    w.rid = await rounds.prepare_round(w.bot, event(2, (ALPHA, BRAVO, CHARLIE)))
+    assert await held(w) == {"Alpha": "Spiral", "Bravo": first["Bravo"], "Charlie": first["Alpha"]}
+
+
+async def test_whoever_comes_in_later_doesnt_share_a_base_that_was_handed_on(db, monkeypatch):
+    """Alpha plays round 3 with her old base. Charlie comes in for Bravo, and gets another one."""
+    w, first = await charlie_gets_alphas_base(db, monkeypatch)
+    w.rid = await rounds.prepare_round(w.bot, event(3, (ALPHA, BRAVO)))
+    w.bot.lineups["#W3"] = (ALPHA, CHARLIE)
+    await minute_check(w)
+    assert await held(w) == {"Alpha": first["Alpha"], "Charlie": "Spiral"}
+
+
+async def test_picking_again_starts_with_whoever_shares_a_base_that_was_handed_on(db, monkeypatch):
+    """Everybody's swap in round 4 is paused, as there are no more bases. The only new one goes to Alpha,
+    whose base Charlie has since round 2, and not to Bravo, who has had his just as long."""
+    w = await sent(db, monkeypatch, "Ring", "Moat", swap_every=3, reuse_when_out=True)
+    first = await held(w)
+    w.rid = await rounds.prepare_round(w.bot, event(2, (BRAVO, CHARLIE)))
+    await rounds.send_round(w.bot, w.rid, by=7)
+    w.rid = await rounds.prepare_round(w.bot, event(4, (BRAVO, ALPHA, CHARLIE)))
+    assert await held(w) == {"Alpha": first["Alpha"], "Bravo": first["Bravo"], "Charlie": first["Alpha"]}
+    await add_bases(db, "Spiral")
+    await rounds.repick_round(w.bot, w.rid)
+    assert await held(w) == {"Alpha": "Spiral", "Bravo": first["Bravo"], "Charlie": first["Alpha"]}
+
+
+async def test_a_base_a_leader_handed_on_stays_with_both(db, monkeypatch):
+    w, first = await charlie_gets_alphas_base(db, monkeypatch, leader=True)
+    w.rid = await rounds.prepare_round(w.bot, event(3, (ALPHA, BRAVO, CHARLIE)))
+    now = await held(w)
+    assert now["Alpha"] == now["Charlie"] == first["Alpha"]
+
+
 async def test_a_base_two_players_have_on_purpose_survives_a_swap_and_back(db, monkeypatch):
     """A leader gave Alpha the base that Bravo has in round 1, and round 2 swaps nobody."""
     w = await drafted(db, monkeypatch, "Ring", "Moat", "Spiral", auto_send=False, swap_every=2)
