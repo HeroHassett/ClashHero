@@ -10,6 +10,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import discord
@@ -415,9 +416,7 @@ class Rosters(BaseCog):
                 placed_by_manager=False,
             )
             lines.append(f"Imported **{len(res.added)}** member(s){SEP}skipped **{len(res.errors)}**.")
-            await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
-            return
-        await interaction.response.send_message(embed=ok_embed("\n".join(lines)), ephemeral=True)
+        await _answer_new(interaction, rid, ok_embed("\n".join(lines)))
 
     @roster.command(name="edit", description="Change a roster's settings")
     @app_commands.choices(category=CATEGORY_CHOICES, sort_by=SORT_CHOICES)
@@ -536,11 +535,14 @@ class Rosters(BaseCog):
             raise ResolveError(f"A roster named **{md_name(new_name)}** already exists.")
         rid = await repo.clone_roster(self.db, row["id"], new_name)
         new = await repo.get_roster(self.db, rid)
-        lines = [f"Cloned **{md_name(row['name'])}** → **{md_name(new_name)}** `#{rid}`."]
+        lines = [
+            f"Cloned **{md_name(row['name'])}** → **{md_name(new_name)}** `#{rid}`. "
+            "Post it with `/roster post`."
+        ]
         dropped = [k for k in ("start_time", "end_time") if row[k] and not new[k]]
         if dropped:
             lines.append("-# Times that had already passed weren't copied; set new ones with `/roster edit`.")
-        await interaction.response.send_message(embed=ok_embed("\n".join(lines)), ephemeral=True)
+        await _answer_new(interaction, rid, ok_embed("\n".join(lines)))
 
     @roster.command(name="delete", description="Delete a roster and its signups (asks first)")
     @app_commands.autocomplete(roster=roster_autocomplete)
@@ -575,10 +577,7 @@ class Rosters(BaseCog):
         check_can_post(interaction, channel, check_user=channel is not None)
         target = channel or interaction.channel
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await views.post_roster(self.bot, row, target)
-        text = f"Posted **{md_name(row['name'])}** in {target.mention}."
-        if row["message_id"]:
-            text += " The earlier post was removed."
+        text = await _post(self.bot, row, target)
         await interaction.followup.send(embed=ok_embed(text), ephemeral=True)
 
     @roster.command(name="show", description="Show a roster")
@@ -1154,6 +1153,53 @@ class Rosters(BaseCog):
 
 def group_label(g) -> str:
     return f"**{md_name(g['name'])}**" + (" 🔒" if g["managers_only"] else "")
+
+
+async def _post(bot, roster, channel) -> str:
+    """Post a roster in ``channel``; returns the answer."""
+    await views.post_roster(bot, roster, channel)
+    text = f"Posted **{md_name(roster['name'])}** in {channel.mention}."
+    return f"{text} The earlier post was removed." if roster["message_id"] else text
+
+
+async def _answer_new(interaction: discord.Interaction, roster_id: int, embed: discord.Embed) -> None:
+    """Answer the command that made a roster, with a button to post it."""
+    view = views.PostButton(partial(_RosterPicker.open, roster_id))
+    if interaction.response.is_done():
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+    else:
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+    view.origin = interaction
+
+
+class _RosterPicker(views.ChannelPicker):
+    """Where to post a roster (as ``/roster post``)."""
+
+    scope = "roster"
+
+    def __init__(self, roster, *, color: discord.Color | None) -> None:
+        super().__init__(md_name(roster["name"]), color=color)
+        self.roster_id = roster["id"]
+
+    @classmethod
+    async def open(cls, roster_id: int, interaction: discord.Interaction) -> _RosterPicker:
+        await require(interaction, "roster")
+        roster = await _existing(interaction.client.db, roster_id)
+        return cls(roster, color=await guild_color(interaction.client, interaction.guild_id))
+
+    async def post(self, interaction: discord.Interaction, channel) -> str:
+        roster = await _existing(interaction.client.db, self.roster_id)
+        check_can_post(interaction, channel)
+        await interaction.response.defer()
+        return await _post(interaction.client, roster, channel)
+
+
+async def _existing(db: Database, roster_id: int) -> Any:
+    """The roster a button was made for."""
+    roster = await repo.get_roster(db, roster_id)
+    if roster is None:
+        raise ResolveError("That roster no longer exists.")
+    return roster
 
 
 async def _ask(

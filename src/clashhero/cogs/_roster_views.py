@@ -15,7 +15,7 @@ import logging
 import re
 import weakref
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -38,7 +38,7 @@ from clashhero.repos.push_events import cwl_over
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import FAILURES, not_updated, send_server_log, send_to_channel
 from clashhero.services.snapshots import PlayerSnap
-from clashhero.utils.checks import has_permission, require
+from clashhero.utils.checks import Scope, has_permission, require
 from clashhero.utils.fmt import (
     MISSING,
     cell_text,
@@ -1873,6 +1873,55 @@ class EphemeralView(ExpiringView):
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:
         await send_error(interaction, error)
+
+
+class ChannelPicker(EphemeralView):
+    """Where to post something: a channel menu. The caller and the bot must both be able to post
+    there. A subclass posts it (``post``); ``name`` is escaped already."""
+
+    scope: Scope = "bot"  # the managers who may
+
+    def __init__(self, name: str, *, color: discord.Color | None) -> None:
+        super().__init__(timeout=600)
+        self.name, self.color = name, color
+        self.channel_select = discord.ui.ChannelSelect(
+            placeholder="Channel",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+        )
+        self.channel_select.callback = self.pick
+        self.add_item(self.channel_select)
+
+    def embed(self) -> discord.Embed:
+        return discord.Embed(description=f"📨 Where should I post **{self.name}**?", color=self.color)
+
+    async def post(self, interaction: discord.Interaction, channel) -> str:
+        """Check that it's still there and may be posted in ``channel`` (else raise), acknowledge the
+        click and post it. Returns the answer."""
+        raise NotImplementedError
+
+    async def pick(self, interaction: discord.Interaction) -> None:
+        await require(interaction, self.scope)
+        channel = interaction.client.get_channel(self.channel_select.values[0].id)
+        if channel is None:
+            raise ResolveError("I can't see that channel.")
+        text = await self.post(interaction, channel)
+        self.stop()
+        await interaction.edit_original_response(embed=ok_embed(text), view=None)
+
+
+class PostButton(EphemeralView):
+    """**Post** below the answer to a command that made something to post: opens the ``ChannelPicker``
+    that ``picker`` makes (which checks the caller, and raises when the thing is gone)."""
+
+    def __init__(self, picker: Callable[[discord.Interaction], Awaitable[ChannelPicker]]) -> None:
+        super().__init__(timeout=600)
+        self.picker = picker
+
+    @discord.ui.button(label="Post", style=discord.ButtonStyle.primary)
+    async def post(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        picker = await self.picker(interaction)
+        await interaction.response.send_message(embed=picker.embed(), view=picker, ephemeral=True)
+        picker.origin = interaction
 
 
 # ------------------------------------------------------------------ "Why?" breakdown
