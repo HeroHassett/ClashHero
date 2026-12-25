@@ -30,6 +30,7 @@ from clashhero.cogs._base import (
 )
 from clashhero.cogs._options import ACCOUNT_OPTION, CHANNEL_OPTION, NEEDED_CLAN_OPTION
 from clashhero.cogs._roster_views import md_name
+from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.export import user_namer
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.db.database import Database
@@ -776,12 +777,16 @@ class Rosters(BaseCog):
     async def export(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         members = repo.sort_members(await repo.list_members(self.db, row["id"]), row["sort_by"])
+        if not members:
+            e = fail_embed(f"**{md_name(row['name'])}** has no signups.")
+            await interaction.response.send_message(embed=e, ephemeral=True)
+            return
         data = repo.members_csv(members, user_namer(interaction.guild))
         name = csv_name(views.safe_name(row["name"]), f"roster-{row['id']}")
-        file = discord.File(io.BytesIO(data), filename=name)
+        what = f"**{md_name(row['name'])}**{SEP}{bold_count(len(members), 'member')}"
         await interaction.response.send_message(
-            embed=ok_embed(f"Exported **{md_name(row['name'])}**: **{len(members)}** member(s)."),
-            file=file,
+            embed=ok_embed(f"{what}\n-# Times in UTC"),
+            file=discord.File(io.BytesIO(data), filename=name),
             ephemeral=True,
         )
 

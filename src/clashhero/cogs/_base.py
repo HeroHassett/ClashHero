@@ -25,6 +25,7 @@ from clashhero.utils.fmt import (
     chunk_lines,
     maintenance_notice,
     make_embed,
+    plain_name,
     player_link,
     shown_name,
 )
@@ -104,6 +105,14 @@ def clans_text(clans: Sequence[str]) -> str:
     """Clans (their names, ready to show) for one line, in which "and 28 more" stands for a long rest."""
     shown, more = [f"**{clan}**" for clan in clans[:CLANS_NAMED]], len(clans) - CLANS_NAMED
     return and_list([*shown, f"{more} more"] if more > 0 else shown)
+
+
+def picked_line(tags: Sequence[str], names: Mapping[str, str]) -> str:
+    """The first line of an answer about some of a server's clans (``names``: all of them, by tag): which
+    ones. "" for all of them, and for a single one, which stands on top with its badge (``set_clan``)."""
+    if len(tags) == 1 or set(tags) >= set(names):
+        return ""
+    return f"{clans_text([plain_name(names.get(t), t) for t in tags])}\n"
 
 
 def make_log_public(clans: int) -> str:

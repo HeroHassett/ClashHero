@@ -50,6 +50,7 @@ from clashhero.cogs._war_embeds import (
 from clashhero.cogs._war_views import answer_click
 from clashhero.cogs.cwl import looking_for_opponents
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals
+from clashhero.db.database import Database
 from clashhero.repos import stats
 from clashhero.repos import war as war_repo
 from clashhero.repos.capital import counted_since
@@ -264,6 +265,18 @@ def cwl_status_body(clans: Sequence[tuple[str, str, CwlStatus]]) -> str:
             lines += [x for x in (now, f"-# {c.note}" if c.note else "") if x]
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
+
+
+async def season_since_lines(
+    db: Database, tags: Sequence[str], names: Mapping[str, str], w: Window, *, donations: bool
+) -> list[str]:
+    """Small print for a season's numbers: since when they're counted, for clans that were only added during
+    it. If there are ``donations`` among them, those cover all of it: the game counts them itself."""
+    since = {t: await counted_since(db, t, w.start) for t in tags}
+    lines = since_lines(w, since, names)
+    if donations and any(at and w.start < at < w.end for at in since.values()):
+        lines.append("-# Donations cover the whole season.")
+    return lines
 
 
 def best_field(title: str, rows: Sequence[Mapping[str, Any]], when: str = "") -> tuple[str, str]:
@@ -821,12 +834,9 @@ class Summary(BaseCog):
             name, value = best_field("Clan Games", scores, f"{games.start:%b}")
             e.add_field(name=name, value=value)
         lines = [] if e.fields else [f"Nothing recorded {season_reach(w)}."]
-        # The game counts a season's donations itself, the rest is only counted since a clan was added.
+        # The game counts a season's donations itself: there may be nothing else on the page.
         if any(rows for title, rows in sections if title != "Donations") or cg or season == "previous":
-            since = {t: await counted_since(self.db, t, w.start) for t in tags}
-            lines += since_lines(w, since, names)
-            if e.fields and any(at and w.start < at < w.end for at in since.values()):
-                lines.append("-# Donations cover the whole season.")
+            lines += await season_since_lines(self.db, tags, names, w, donations=bool(e.fields))
         e.description = "\n".join(lines) or None
         e.set_footer(text=season_footer(w))
         return e
