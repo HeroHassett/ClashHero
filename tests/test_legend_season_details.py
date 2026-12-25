@@ -391,9 +391,18 @@ class _Bot:
         self.db = db
 
 
-def test_the_gear_label_has_no_attack_count(monkeypatch):
-    """The heroes panel's corner label says what the gear is; each hero's share already says how
-    often it was brought."""
+@pytest.mark.parametrize(
+    ("over", "levels", "label"),
+    [
+        (False, None, "most-used gear"),
+        (False, {"Archer Queen": 100}, "most-used gear"),
+        (True, None, "most-used gear"),
+        (True, {"Archer Queen": 100}, "most-used gear · current levels"),  # not those of that season
+    ],
+)
+def test_the_gear_label(monkeypatch, over, levels, label):
+    """The heroes panel's corner label says what the gear is, without an attack count: each hero's share
+    already says how often it was brought."""
     labels = []
     real = cards._panel_rate
 
@@ -402,8 +411,9 @@ def test_the_gear_label_has_no_attack_count(monkeypatch):
         real(draw, top, value, label)
 
     monkeypatch.setattr(cards, "_panel_rate", spy)
-    cards.render_legend_season(card(True))
-    assert labels == ["most-used gear"]
+    shown = card(dataclasses.replace(card(True).details, levels=levels))
+    cards.render_legend_season(dataclasses.replace(shown, today=None) if over else shown)
+    assert labels == [label]
 
 
 FOUR_HEROES = "h0p9e32_63-1p11e16_48-2p8e4_19-7p4e59_56u5x7"
