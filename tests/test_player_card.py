@@ -64,7 +64,7 @@ async def test_account_menu_lists_the_owners_accounts(db):
     assert [o.value for o in select.options] == TAGS[:3]
     assert [o.value for o in select.options if o.default] == [TAGS[1]]  # the shown account ticked
     assert select.options[0].label == "Acc 0" and select.options[0].description == f"{TAGS[0]} · TH10"
-    assert [len(row["components"]) for row in view.to_components()] == [5, 1, 1]
+    assert [len(row["components"]) for row in view.to_components()] == [3, 3, 1]
 
 
 async def test_account_menu_hidden_when_unlinked_or_alone(db):
@@ -100,7 +100,7 @@ async def test_history_page(db):
     assert "**Nov 2 – Nov 30, 2026** [Alpha](" in e.description
     assert "Joined **Alpha** <t:1793664000:d>" in e.description  # linked once, above
     assert e.footer.text == "Clan History · TH18"
-    history = [c.item for c in view.children if isinstance(c, PlayerPageButton)][5]
+    history = [c.item for c in view.children if isinstance(c, PlayerPageButton)][4]
     assert history.label == "Clan History" and history.disabled
 
 

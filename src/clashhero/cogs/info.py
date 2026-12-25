@@ -735,14 +735,14 @@ async def render_player_page(
 
 
 def player_page_view(page: str, tag: str, accounts: Sequence[Any] = ()) -> discord.ui.View:
-    """Profile · Units · Upgrades · Rushed · 🔄 on the first row, Clan History on the second (the
-    current page's button highlighted and disabled), and a menu of the owner's linked accounts
-    (when the player is linked and the owner has more than one)."""
+    """Profile · Units · Upgrades, and below them Rushed · Clan History · 🔄 (the current page's
+    button highlighted and disabled): two rows, as a phone has no room for more than three of them.
+    Then a menu of the owner's linked accounts (when the player is linked and the owner has more
+    than one)."""
     view = discord.ui.View(timeout=None)
-    for name in ("profile", "units", "upgrades", "rushed"):
-        view.add_item(PlayerPageButton(name, tag, current=name == page, row=0))
-    view.add_item(PlayerPageButton(page, tag, refresh=True, row=0))
-    view.add_item(PlayerPageButton("history", tag, current=page == "history", row=1))
+    for i, name in enumerate(("profile", "units", "upgrades", "rushed", "history")):
+        view.add_item(PlayerPageButton(name, tag, current=name == page, row=i // 3))
+    view.add_item(PlayerPageButton(page, tag, refresh=True, row=1))
     if len(accounts) > 1:
         view.add_item(PlayerAccountSelect(page, account_options(accounts, tag), row=2))
     return view
