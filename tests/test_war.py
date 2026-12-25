@@ -606,7 +606,7 @@ async def test_remaining_pings_in_the_message_when_asked(db, monkeypatch):
     cog, interaction, sent = interaction_for(db, Coc())
     await War.remaining.callback(cog, interaction, None, mention=True)
     [msg] = sent
-    assert msg["content"] == "<@77>"  # mentions inside an embed never notify
+    assert msg["content"] == "<@77>\n(1 more not linked)"  # mentions inside an embed never notify
     assert msg["allowed_mentions"].users is True
     assert "**2.** TH15 Bob <@77>" in msg["embed"].description
     assert msg["embed"].author.name == "Us"

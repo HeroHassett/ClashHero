@@ -486,8 +486,10 @@ async def test_war_pages_show_the_stored_war_while_the_api_is_down(db):
     assert e.title.startswith("War vs Rivals") and "maintenance" in e.author.name
     e, _ = await cog.render_page(1, "#2QQ", "attacks")
     assert "**1**/4 attacks used" in e.description
-    pings, e, _ = await cog.render_remaining(1, "#2QQ", mention=True)
-    assert pings == []  # the stored attacks may be behind: nobody is pinged on them
+    above, e, _ = await cog.render_remaining(1, "#2QQ", mention=True)
+    assert above == [
+        "Nobody was pinged: these are the last attacks the bot saw, so somebody may have attacked since."
+    ]
     assert "**3** attacks left" in e.description
 
 
