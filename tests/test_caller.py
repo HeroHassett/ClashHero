@@ -215,6 +215,13 @@ async def test_the_suggestions_are_for_the_war_the_claim_is_for(db, war_on):
     assert await suggested(db) == [dave]
 
 
+async def test_nobody_is_suggested_from_the_clans_war_before(db, war_on):
+    """A war whose end the bot missed can stay stored as running beside the next one."""
+    next_war = await add_war(db, HAWKS, state="preparation", days_ago=0)
+    await add_member(db, next_war, DAVE, "Dave", 13, 1)
+    assert await suggested(db) == ["Dave (TH13, #8PV)"]
+
+
 # ------------------------------------------------------------------ whose claim it is
 
 

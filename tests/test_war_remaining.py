@@ -888,6 +888,14 @@ async def test_accounts_without_a_stored_war_while_the_api_is_down(db):
     ]
 
 
+async def test_an_account_without_a_clan_while_the_api_is_down(db):
+    """It may have joined one since, so the first line doesn't say that no account is in a war."""
+    await follow(db, "#A", "Alice")
+    await db.execute("UPDATE players SET clan_tag = NULL")
+    lines, first = await under(war_bot(db, maintenance()), "Not attacking", ["#A"])
+    assert (first, lines) == (NOT_SURE, ["TH17 Alice · not in a clan"])
+
+
 async def test_one_account_that_cant_be_read_beside_one_that_can(db):
     await store_full_war(db)
     await follow(db, "#B", "Bob")
