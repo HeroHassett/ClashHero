@@ -497,6 +497,17 @@ async def test_the_season_page_has_no_end_where_battles_are_missing(db, monkeypa
     assert finals(embed) == {"12/21": "—", "12/22": "938", "12/23": "995", "12/24": "995"}
 
 
+async def test_the_season_page_of_somebody_who_was_away_for_days(db, monkeypatch):
+    """They left the linked clans on Monday and were back on Thursday. Nobody recorded the battles in
+    between, worth 333, and the page said that Monday ended with 333."""
+    await add_day(db, MON, 0, 0)
+    await add_day(db, THU, 333, 603, attacks=[40] * 6, defenses=[30])
+    await add_player(db, 603)
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, THU)
+    assert finals(embed) == {"12/21": "—", "12/24": "603"}
+
+
 # ------------------------------------------------------------------ the clan's daily post
 
 

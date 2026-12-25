@@ -798,11 +798,10 @@ def _gap(days: Sequence[repo.WeekDay | repo.SeasonDay], missing: int, joined: st
     if not missing:
         return len(days), len(days)
     sums = list(itertools.accumulate(d.stats.net for d in days))
-    first = 0 if days[0].day == ranked_week(_noon(days[0].day)).id else -1
+    first, last = 0, len(days) - 1
     for i, d in enumerate(days):
         if d.end == sums[i]:  # nothing was missing by that read, nor by the next if it found as much
             first = i + any(after.start == sums[i] for after in days[i + 1 : i + 2])
-    last = len(days) - 1
     for i, d in enumerate(days):
         # With this many battles, the log may have lost some of the day itself before the first read.
         cut = max(len(d.stats.attacks), len(d.stats.defenses)) >= LOG_BATTLES_PER_SIDE
@@ -810,7 +809,7 @@ def _gap(days: Sequence[repo.WeekDay | repo.SeasonDay], missing: int, joined: st
             last = min(last, i - 1)
         elif i >= first and d.end == sums[i] + missing:
             last = min(last, i)
-    if joined and first <= 0 <= last and days[last].day <= joined:
+    if joined and first == 0 and days[last].day <= joined:
         attacks = [i for i, d in enumerate(days) if d.day <= joined for _ in d.stats.attacks]
         defenses = [i for i, d in enumerate(days) if d.day <= joined for _ in d.stats.defenses]
         full = [on[0] for on in (attacks, defenses) if len(on) >= LOG_BATTLES_PER_SIDE]
@@ -926,10 +925,18 @@ async def _season_summary(db, tag: str, season_id: str) -> repo.SeasonSummary:
     for _, group in itertools.groupby(summary.days, lambda d: ranked_week(_noon(d.day)).id):
         week = list(group)
         if week[0].stats.weekly:
-            days += (await _recorded_week(db, tag, week, first_read)).days
+            days += filter(_known, (await _recorded_week(db, tag, _all_days(tag, week), first_read)).days)
         else:
             days += _legend_days(week)
     return repo.SeasonSummary(days)
+
+
+def _all_days(tag: str, week: Sequence[repo.SeasonDay]) -> list[repo.SeasonDay]:
+    """The seven days of a recorded ``week``, with those nobody recorded: they can have had battles too."""
+    monday, recorded = ranked_week(_noon(week[0].day)).start, {d.day: d for d in week}
+    days = [(monday + timedelta(days=i)).date().isoformat() for i in range(7)]
+    blank = repo.DayStats(tag, tracked=False)
+    return [recorded.get(day) or repo.SeasonDay(day, None, None, blank) for day in days]
 
 
 async def _with_today(bot, tag: str, summary: repo.SeasonSummary, player: PlayerNow) -> repo.SeasonSummary:
