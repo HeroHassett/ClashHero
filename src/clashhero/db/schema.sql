@@ -145,6 +145,9 @@ CREATE TABLE IF NOT EXISTS clan_membership_events (
 );
 CREATE INDEX IF NOT EXISTS idx_membership_player ON clan_membership_events (player_tag);
 CREATE INDEX IF NOT EXISTS idx_membership_clan ON clan_membership_events (clan_tag, occurred_at);
+-- Whether a player was in a clan at some time (stats.in_clan_at). Without it everybody's moves there since
+-- then are looked through for each player: thousands in a clan with many visitors.
+CREATE INDEX IF NOT EXISTS idx_membership_stay ON clan_membership_events (player_tag, clan_tag, occurred_at);
 
 -- Per-season accumulated stats. season_id = utils.seasons.game_season().id.
 -- Donations persist across leave/rejoin because we accumulate deltas.

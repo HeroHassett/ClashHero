@@ -197,23 +197,38 @@ async def test_who_went_to_another_clan_of_the_server_is_read_to_the_end(clan):
     assert e.description.endswith("\n-# \\* = not in the clans now")
 
 
+async def steps(db, read) -> int:
+    """How much work the season's standings of Alice and Bob are for the database, on any computer. All other
+    queries wait meanwhile."""
+    done = []
+    await db.conn.set_progress_handler(lambda: done.append(1), 1)
+    assert len(await read(db, [CLAN], season_by_id(SEASON))) == 2
+    await db.conn.set_progress_handler(None, 1)
+    return len(done)
+
+
 @pytest.mark.parametrize("read", [repo.final_standings, repo.final_trophies])
 async def test_the_standings_dont_look_through_the_players_of_other_clans(clan, read):
-    """The bot knows those of every server, and all other queries wait meanwhile."""
-
-    async def steps() -> int:
-        """How much work the standings are for the database, on any computer."""
-        done = []
-        await clan.conn.set_progress_handler(lambda: done.append(1), 1)
-        assert len(await read(clan, [CLAN], season_by_id(SEASON))) == 2
-        await clan.conn.set_progress_handler(None, 1)
-        return len(done)
-
-    alone = await steps()
+    """The bot knows those of every server."""
+    alone = await steps(clan, read)
     for i in range(500):
         await member(clan, f"#{i}", "Other", {LAST_DAY: 5000}, OTHER)
         await moved(clan, f"#{i}", ("join", "2026-12-27T20:00:00"), clan=OTHER)
-    assert await steps() - alone < 500  # not even one step for each of them
+    assert await steps(clan, read) - alone < 500  # not even one step for each of them
+
+
+@pytest.mark.parametrize("read", [repo.final_standings, repo.final_trophies])
+async def test_the_standings_dont_look_through_all_later_visits_for_each_visitor(clan, read):
+    """Some clans have thousands a year: the oldest season took half a second."""
+
+    async def with_visitors(numbers) -> int:
+        for i in numbers:
+            await member(clan, f"#{i}", "Visitor", {LAST_DAY: 5000})
+            await moved(clan, f"#{i}", ("join", "2026-12-29T12:00:00"), ("leave", "2026-12-29T13:00:00"))
+        return await steps(clan, read)
+
+    few, twice_as_many = await with_visitors(range(150)), await with_visitors(range(150, 300))
+    assert twice_as_many < 2.5 * few  # not four times the work
 
 
 async def test_a_season_from_before_the_clan_was_followed_has_the_members_of_now(clan):
