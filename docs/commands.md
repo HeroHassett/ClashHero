@@ -253,8 +253,8 @@ All your clans side by side
 | --- | --- |
 | `/summary activity [season] [clans]` | Most active players this season |
 | `/summary best [season] [clans]` | Top performers this season across categories |
-| `/summary capital [clans]` | Last Raid Weekend results per clan |
-| `/summary clan-games [clans]` | Clan Games points per clan and top scorers |
+| `/summary capital [weekend] [clans]` | Raid Weekend results per clan |
+| `/summary clan-games [games] [clans]` | Clan Games points per clan and top scorers |
 | `/summary cwl-status [clans]` | CWL league and current status for every clan |
 | `/summary donations [season] [clans]` | Season donations per clan and top donors |
 | `/summary missed-wars [season] [clans] [war_type]` | Missed war attacks this season, per clan and player |

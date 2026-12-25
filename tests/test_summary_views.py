@@ -539,6 +539,60 @@ async def test_capital_compares_the_clans_on_one_weekend(db):
     assert e.description.endswith("\n-# — = not in this Raid Weekend yet")
 
 
+async def raids_page(db, cog, *, button=None, **options):
+    """/summary capital, or 🔄 under it (``button``: its id, all that's left of it after a restart)."""
+    interaction, edited, sent = guild_interaction(db, cog)
+    if button is None:
+        await S.Summary.capital.callback(cog, interaction, **options)
+        [answer] = sent
+    else:
+        match = re.fullmatch(S.SUMMARY_TEMPLATE, button)
+        item = discord.ui.Button(custom_id=button)
+        await (await S.SummaryRefreshButton.from_custom_id(interaction, item, match)).callback(interaction)
+        [answer] = edited
+    return answer["embed"], ids(answer["view"])
+
+
+WEEKEND = {choice.value: choice for choice in S.WEEKEND_CHOICES}
+
+
+async def test_the_raids_page_can_show_the_weekend_before(db):
+    """On Friday, when the next one is on, it's the one people want to compare."""
+    cog = await two_clans(db)
+    await raided(db, "#2PP", "2026-10-23", "2026-10-26", 100_000)
+    await raided(db, "#2PP", "2026-10-30", "2026-11-02", 700_000)
+    await raided(db, "#2QQ", "2026-10-30", "2026-11-02", 900_000)
+    await raided(db, "#2PP", "2099-12-25", "2099-12-28", 41_250)  # Quartz hasn't begun
+    before = "Capital raids · Oct 30 – Nov 2"
+    e, buttons = await raids_page(db, cog, weekend=WEEKEND["previous"])
+    assert e.title.endswith(before) and "Ends" not in e.description
+    assert [(row[0], row[-1]) for row in table_rows(e, 0)] == [("900,000", "Quartz"), ("700,000", "Pine")]
+    assert buttons == ["sm:cap:p:*", "sp:cap:p:*"]
+    e, buttons = await raids_page(db, cog, button="sm:cap:p:*")
+    assert e.title.endswith(before) and buttons == ["sm:cap:p:*", "sp:cap:p:*"]
+    for latest in ({}, {"weekend": WEEKEND["current"]}, {"button": "sm:cap:-:*"}):
+        assert (await raids_page(db, cog, **latest))[0].title.endswith("Capital raids · Dec 25 – 28")
+
+
+async def test_the_weekend_before_is_that_of_the_picked_clans(db):
+    cog = await two_clans(db)
+    for start, end in (("2026-10-23", "2026-10-26"), ("2026-10-30", "2026-11-02")):
+        await raided(db, "#2PP", start, end, 100_000)
+    await raided(db, "#2QQ", "2026-11-06", "2026-11-09", 100_000)
+    e, _ = await raids_page(db, cog, weekend=WEEKEND["previous"], clans="#2PP")
+    assert e.title.endswith("Capital raids · Oct 23 – 26")
+    e, _ = await raids_page(db, cog, weekend=WEEKEND["previous"])
+    assert e.title.endswith("Capital raids · Oct 30 – Nov 2")
+
+
+async def test_without_a_raid_weekend_before_the_page_says_so(db):
+    cog = await two_clans(db)
+    assert (await raids_page(db, cog))[0].description == "No Raid Weekend recorded yet."
+    await raided(db, "#2PP", "2026-10-30", "2026-11-02", 700_000)
+    e, _ = await raids_page(db, cog, weekend=WEEKEND["previous"])
+    assert e.description == "No earlier Raid Weekend recorded." and e.title.endswith("Capital raids")
+
+
 def test_war_pages_carry_the_war_type_in_their_refresh_id():
     assert S.summary_id("war-results", "current", None, "cwl") == "sm:res:c:*:c"
     assert S.summary_id("missed-wars", "previous", ["#2PP"], "all") == "sm:mis:p:2PP:a"
@@ -818,6 +872,10 @@ async def pick(db, cog, custom_id, page, user=5):
         ("sp:best:p:2PP", "donations", "sm:don:p:2PP"),  # the clans and the season go along
         ("sp:don:-:2PP.2QQ", "wars", "sm:war:-:2PP.2QQ"),
         ("sp:best:p:*", "trophies", "sm:tro:-:*"),  # it has no season
+        ("sp:cap:p:*", "best", "sm:best:-:*"),  # the weekend before isn't last season
+        ("sp:best:p:*", "clan-games", "sm:cg:-:*"),
+        ("sp:cap:p:*", "clan-games", "sm:cg:-:*"),
+        ("sp:cap:p:*", "capital", "sm:cap:p:*"),
         ("sp:tro:-:*", "best", "sm:best:-:*"),
         ("sp:res:p:*:c", "missed-wars", "sm:mis:p:*:c"),  # and the war type between the two war pages
         ("sp:mis:c:2PP:a", "war-results", "sm:res:c:2PP:a"),
@@ -831,7 +889,7 @@ async def test_the_menu_opens_another_page_about_the_same(db, menu, page, opened
     [edit], sent = await pick(db, cog, menu, page)
     assert not sent and S.PAGE_TITLES[page][0] in edit["embed"].title
     assert ids(edit["view"]) == [opened, opened.replace("sm:", "sp:")]
-    if ":p:" in opened:
+    if ":p:" in opened and page != "capital":
         assert edit["embed"].footer.text.endswith(season_label(previous_game_season()))
 
 

@@ -409,10 +409,9 @@ def games_window_line(games: Window, now: datetime | None = None) -> str:
 
 def games_dates_lines(games: Window, now: datetime | None = None) -> list[str]:
     """As :func:`games_window_line`, in dates, for tables that are read long after they're posted:
-    when the Clan Games run, and once they're over a second line with the next start."""
-    lines = [f"{ICONS['time']} {season_label(games)}"]
-    if (now or utcnow()) >= games.end:
-        start = next_clan_games(games).start
+    when the Clan Games run, and between their end and the next start a second line with that one."""
+    lines, start = [f"{ICONS['time']} {season_label(games)}"], next_clan_games(games).start
+    if games.end <= (now or utcnow()) < start:
         lines.append(f"{ICONS['games']} Next Clan Games start {start:%b} {start.day}, {start.year}")
     return lines
 

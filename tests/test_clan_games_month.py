@@ -28,7 +28,7 @@ def at(month: int, day: int, hour: int = 12, minute: int = 0, year: int = 2026) 
 def clock(monkeypatch):
     """The time every Clan Games page reads (``clock.now``)."""
     hand = NS(now=at(12, 24))
-    for module in ("utils.seasons", "cogs.clangames", "cogs._live_embeds"):
+    for module in ("utils.seasons", "cogs.clangames", "cogs._live_embeds", "cogs.summary"):
         monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: hand.now)
     return hand
 
@@ -176,6 +176,46 @@ async def test_tables_that_stay_up_say_when_the_next_games_start_once_theirs_are
         for e in (await board(db, clock.now), await summary_page(db, "clan_games")):
             assert "Dec 22 – Dec 28, 2026" in e.description
             assert (following in e.description.split("\n")) == shown
+
+
+# ------------------------------------------------------------------ the Clan Games before
+
+
+@pytest.mark.parametrize("now", [at(12, 24), at(12, 29), at(1, 5, year=2027)])
+async def test_the_summary_can_show_the_clan_games_before(db, clan, clock, now):
+    clock.now = now
+    e = await summary_page(db, "clan_games", "previous")
+    assert e.title.endswith("Clan Games · Nov 2026") and "2,500  Alice" in e.description
+    assert "Nov 22 – Nov 28, 2026" in e.description
+    assert "Next Clan Games" not in e.description  # those have been and gone, or are on
+    assert (await summary_page(db, "clan_games", "current")).title.endswith("Clan Games · Dec 2026")
+
+
+async def test_clan_games_that_are_over_without_points_arent_called_open(db, clan, clock):
+    await db.execute("DELETE FROM clan_games_points")
+    for clock.now, season, said in (
+        (at(12, 24), None, "No Clan Games points yet."),
+        (at(12, 29), None, "ClashHero has no points recorded for December 2026."),
+        (at(12, 24), "previous", "ClashHero has no points recorded for November 2026."),
+    ):
+        assert (await summary_page(db, "clan_games", season)).description.splitlines()[0] == said
+
+
+def test_the_summary_and_the_export_offer_the_same_clan_games():
+    from clashhero.cogs.export import Exports
+
+    offered = [
+        [(choice.name, choice.value) for choice in command.get_parameter("games").choices]
+        for command in (Summary.clan_games_summary, Exports.cmd_clangames)
+    ]
+    assert (
+        offered[0]
+        == offered[1]
+        == [
+            ("Latest Clan Games", "current"),
+            ("The Clan Games before", "previous"),
+        ]
+    )
 
 
 # ------------------------------------------------------------------ /summary best
