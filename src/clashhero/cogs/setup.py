@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -18,7 +17,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._base import (
     POST_PERMISSIONS,
     BaseCog,
-    closed_channels,
+    closed_among,
     closed_lines,
     missing_to_post,
     private_log_line,
@@ -475,13 +474,12 @@ class Setup(BaseCog):
         rows = await self.db.get_guild_clan_rows(gid)
         there = await overview.set_up(self.db, gid)
         channels = await self.db.fetchall("SELECT * FROM channel_clans WHERE guild_id = ?", (gid,))
-        posts = there.posts()
-        with_embeds, text = await asyncio.gather(
-            closed_channels(self.bot, [p.channel_id for p in posts if p.embeds]),
-            closed_channels(self.bot, [p.channel_id for p in posts if not p.embeds], embeds=False),
-        )
-        closed = {(c, True): why for c, why in with_embeds.items()}
-        closed |= {(c, False): why for c, why in text.items()}
+        rights = await rights_in(self.bot, [p.channel_id for p in there.posts()])
+        closed = {
+            (channel, embeds): why
+            for embeds in (True, False)
+            for channel, why in closed_among(rights, embeds=embeds).items()
+        }
         color = await guild_color(self.bot, gid)
         await send_embeds(
             interaction, setup_list_embeds(rows, there, channels, color, closed), ephemeral=True
