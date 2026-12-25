@@ -1085,6 +1085,13 @@ async def test_a_menu_that_holds_every_base_has_one_page(db, monkeypatch, where)
     assert select.placeholder == "Base" and page(select) == (names, None)
 
 
+async def test_a_last_page_with_one_base_gives_its_number_once(db, monkeypatch):
+    w, select, names, _ = await base_menu(db, monkeypatch, "round", 49)
+    await next_page(w.bot, select)
+    await next_page(w.bot, select)
+    assert page(select) == (names[48:], "Shown now: 49 of 49")
+
+
 async def test_a_base_from_a_later_page_is_given_to_the_player(db, monkeypatch):
     w, select, names, ids = await base_menu(db, monkeypatch, "round", 61)
     await next_page(w.bot, select)

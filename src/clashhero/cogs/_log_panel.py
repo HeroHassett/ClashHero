@@ -12,7 +12,7 @@ from typing import Any
 import discord
 from discord.utils import escape_markdown
 
-from clashhero.cogs._accounts_ui import MAX_OPTIONS
+from clashhero.cogs._accounts_ui import MAX_OPTIONS, shown_now
 from clashhero.cogs._base import check_can_post, closed_channels, closed_lines
 from clashhero.cogs._log_embeds import clan_author
 from clashhero.cogs._roster_views import EphemeralView
@@ -186,7 +186,7 @@ class _ClanSelect(discord.ui.Select):
                 discord.SelectOption(
                     label="More clans",
                     value=MORE_CLANS,
-                    description=f"Shown now: {start + 1} to {start + len(shown)} of {total}",
+                    description=shown_now(start, len(shown), total),
                 )
             )
         self.options = options

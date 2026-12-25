@@ -21,7 +21,7 @@ from typing import Any, Self
 import discord
 from discord.utils import escape_markdown
 
-from clashhero.cogs._accounts_ui import MAX_OPTIONS, th_emoji
+from clashhero.cogs._accounts_ui import MAX_OPTIONS, shown_now, th_emoji
 from clashhero.cogs._base import check_can_post, closed_channels, closed_lines, send_error
 from clashhero.cogs._log_embeds import star_icon
 from clashhero.cogs._roster_views import ChannelPicker, EphemeralView, PostButton
@@ -629,7 +629,7 @@ class BaseSelect(discord.ui.Select):
         more = discord.SelectOption(
             label="More bases",
             value=MORE_BASES,
-            description=f"Shown now: {self.start + 1} to {self.start + len(shown)} of {total}",
+            description=shown_now(self.start, len(shown), total),
             emoji="➡️",
         )
         self.options, self.placeholder = [*shown, more], f"Base ({total})"

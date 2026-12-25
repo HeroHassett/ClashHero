@@ -1139,6 +1139,16 @@ async def test_every_clan_can_be_picked_past_the_menus_25(db, n, pages):
     assert clan_options(panel)[1][1] == tags[0]  # and after the last comes the first again
 
 
+async def test_the_clan_menu_says_which_clans_it_shows(db):
+    await link(db, *many_tags(47))
+    panel, _ = await open_panel(server_bot(db))
+    said = []
+    for _ in range(3):
+        said.append(panel.clan_select.options[-1].description)
+        await pick_clan(panel, "more")
+    assert said == ["Shown now: 1 to 23 of 47", "Shown now: 24 to 46 of 47", "Shown now: 47 of 47"]
+
+
 async def test_a_clan_far_down_the_list_is_on_the_menu_when_its_shown(db):
     await link(db, *many_tags(30))
     tags = await db.get_guild_clans(1)
