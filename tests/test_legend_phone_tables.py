@@ -252,8 +252,8 @@ def test_names_of_fourteen_letters_stay_whole_in_the_daily_post():
 # ------------------------------------------------------------------ /legends history
 
 
-def season(first_day, final, peak, days, attacks, official=True) -> dict:
-    row = dict(season_id=first_day, final_trophies=final, official=official)
+def season(first_day, final, peak, days, attacks, certain=True) -> dict:
+    row = dict(season_id=first_day, final_trophies=final, certain=certain)
     return row | dict(peak_trophies=peak, days=days, attacks=attacks)
 
 
@@ -265,8 +265,8 @@ def history(*seasons: dict) -> str:
 def test_a_season_is_one_row_below_the_year_it_ended_in():
     text = history(
         season("2026-12-28", 5344, 5402, 27, 210),
-        season("2026-11-30", 5110, 5210, 28, 224, official=False),
-        season("2026-11-02", None, None, 1, 0, official=False),
+        season("2026-11-30", 5110, 5210, 28, 224, certain=False),
+        season("2026-11-02", None, None, 1, 0, certain=False),
     )
     assert code_blocks(text) == [
         [
@@ -354,7 +354,7 @@ WIDEST = {
             summary=SeasonSummary([SeasonDay(DAYS[0], 0, 2160, fought([40] * 30, [40] * 24, weekly=True))]),
         ).description
     ),
-    "seasons": lambda: history(season("2026-11-30", 5110, 5210, 28, 224, official=False)),
+    "seasons": lambda: history(season("2026-11-30", 5110, 5210, 28, 224, certain=False)),
     "a board": lambda: board(*[entry(LONG, 5500, [40] * 8, [-16] * 8)] * 99),
     "a board below Legend League I": lambda: board(
         *[entry(LONG, 2160, [40] * 30, [40] * 24, league="Legend II")] * 99
