@@ -595,7 +595,7 @@ async def test_move_applies_destination_rules_and_swaps_roles(db):
     assert res.moved == ["OK"]
     assert any("needs TH16+" in e for e in res.errors)
     assert any("not linked" in e for e in res.errors)
-    assert any("isn't on **Feeder**" in e for e in res.errors)
+    assert any("not on Feeder" in e for e in res.errors)
     assert (await repo.get_member(db, main, "#OK"))["group_id"] == g["Confirmed"]
     assert await repo.get_member(db, feeder, "#OK") is None
     assert guild.has_role(8, 222) and not guild.has_role(8, 111)  # roles swapped
@@ -936,6 +936,160 @@ async def test_posting_a_new_roster_checks_the_roster_and_the_role_again(db, set
     with pytest.raises(ResolveError, match="That roster no longer exists"):
         await pick_channel(picker, 60, bot)
     assert here.sent == []
+
+
+# ------------------------------------------------------------------ who was left out
+
+
+LINK_HINT = (
+    "-# Link them with `/link create`, or let players in without a link: `/roster edit allow_unlinked:True`."
+)
+
+
+async def add(db, rid, *tags) -> discord.Embed:
+    """The answer when a roster manager adds these players."""
+    roster = await repo.get_roster(db, rid)
+    res = await views.signup(FakeBot(db), FakeGuild(), roster, tags, actor=actor(), as_manager=True)
+    return res.embed()
+
+
+async def test_players_left_out_are_listed_once_per_reason(db):
+    unlinked = [f"#U{i:02}" for i in range(45)]
+    for i, tag in enumerate(unlinked):
+        await add_player(db, tag, name=f"Valkyrie {i:02}")
+    for i in range(3):
+        await add_player(db, f"#H{i}", th=18, link=20 + i, name=f"Go_lem {i}")
+    await add_player(db, "#OK", link=7, name="Alice")
+    rid = await make(db, max_th=17, max_members=65)
+    answer = await add(db, rid, "#H0", *unlinked, "#H1", "#H2", "#OK")
+    assert not answer.fields
+    assert answer.description.split("\n") == [
+        "✅ Signed up **Alice**.",
+        "",
+        "Not added:",
+        "**Not linked to a Discord user (45)**",
+        ", ".join(f"Valkyrie {i:02}" for i in range(45)),
+        LINK_HINT,
+        "**Town Hall above 17 (3)**",
+        "Go\\_lem 0, Go\\_lem 1, Go\\_lem 2",
+    ]
+
+
+async def test_one_or_two_players_left_out_get_a_sentence_each(db):
+    await add_player(db, "#2PP", name="Bob")
+    await add_player(db, "#8QU", th=18, link=8, name="Carol")
+    await add_player(db, "#9PQ", link=7, name="Alice")
+    rid = await make(db, max_th=17)
+    answer = await add(db, rid, "#2PP", "#8QU", "#9PQ")
+    assert answer.description.split("\n") == [
+        "✅ Signed up **Alice**.",
+        "",
+        "Not added:",
+        "**Bob** (`#2PP`): not linked to a Discord user.",
+        LINK_HINT,
+        "**Carol** (`#8QU`): max TH17 (is TH18).",
+    ]
+    alone = await add(db, rid, "#2PP")
+    assert alone.description == f"❌ **Bob** (`#2PP`): not linked to a Discord user.\n{LINK_HINT}"
+
+
+async def test_when_nobody_was_added_the_reason_stands_there_once(db):
+    for tag in ("#A", "#B", "#C", "#D"):
+        await add_player(db, tag, link=7)
+    other = await make(db, "Fe_b")
+    await add(db, other, "#A", "#B", "#C")
+    rid = await make(db, "CWL", max_members=1)
+    answer = await add(db, rid, "#A", "#B", "#C")
+    assert answer.description == "❌ Nobody was signed up.\n\n**Already on Fe\\_b (3)**\nA, B, C"
+    await repo.delete_roster(db, other)
+    await add(db, rid, "#D")
+    full = await add(db, rid, "#A", "#B", "#C")
+    assert full.description == "❌ Nobody was signed up.\n\n**The roster is full (3)**\nA, B, C"
+
+
+async def test_players_not_moved_are_listed_the_same_way(db):
+    for i, tag in enumerate(("#A", "#B", "#C", "#D")):
+        await add_player(db, tag, name=f"Bowler {i}")
+    await add_player(db, "#OK", link=7, name="Alice")
+    for i in range(3):
+        await add_player(db, f"#N{i}", name=f"Yeti {i}")
+    feeder, main = await make(db, "Feeder", allow_unlinked=1), await make(db, "Main")
+    await add(db, feeder, "#A", "#B", "#C", "#D", "#OK")
+    src, dst = await repo.get_roster(db, feeder), await repo.get_roster(db, main)
+    tags = ["#A", "#B", "#C", "#D", "#OK", "#N0", "#N1", "#N2"]
+    res = await views.move_members(FakeBot(db), FakeGuild(), src, dst, tags, actor=actor(), group_id=None)
+    answer = views.move_embed(res, "Main", None)
+    assert answer.description.split("\n") == [
+        "✅ Moved **Alice** to **Main**.",
+        "",
+        "Not moved:",
+        "**Not linked to a Discord user (4)**",
+        "Bowler 0, Bowler 1, Bowler 2, Bowler 3",
+        LINK_HINT,
+        "**Not on Feeder (3)**",  # their names are known, though they aren't on the roster
+        "Yeti 0, Yeti 1, Yeti 2",
+    ]
+
+
+async def test_an_import_says_who_is_missing_and_why(db, settings):
+    for i in range(4):
+        await add_player(db, f"#U{i}", name=f"Witch {i}")
+    await add_player(db, "#A", link=7)
+    it = FakeInteraction(settings.bot)
+    await settings.create.callback(settings, it, "#C", "New", import_members=True)
+    text = it.followup.sent[-1][1]["embed"].description
+    assert text.endswith(
+        "\nImported **1** member into **Available all 7 days**.\n\nNot added:\n"
+        f"**Not linked to a Discord user (4)**\nWitch 0, Witch 1, Witch 2, Witch 3\n{LINK_HINT}"
+    )
+
+
+async def test_a_suggestion_lists_who_isnt_eligible_by_reason(db, monkeypatch):
+    for i in range(4):
+        await add_player(db, f"#U{i}", name=f"Witch {i}")
+    await add_player(db, "#A", link=7)
+    await make(db, max_members=10)
+    _, cog, answer = await suggested(db, monkeypatch)
+    field = answer["embeds"][-1].fields[-1]
+    names = "**Not linked to a Discord user (4)**\nWitch 0, Witch 1, Witch 2, Witch 3"
+    assert (field.name, field.value) == ("Not eligible", f"{names}\n{LINK_HINT}")
+    # members can look at a suggestion too: what only a manager can do isn't for them
+    monkeypatch.setattr(cog_mod, "has_permission", checks.has_permission)
+    it = FakeInteraction(cog.bot)
+    await cog.suggest.callback(cog, it, "CWL")
+    assert it.followup.sent[-1][1]["embeds"][-1].fields[-1].value == names
+
+
+async def test_a_suggestion_names_who_said_no_once(db, monkeypatch):
+    rid = await make(db, category="cwl")
+    out = (await group_ids(db, rid))["Not participating"]
+    for i in range(3):
+        await add_player(db, f"#N{i}", link=7, name=f"Yeti {i}")
+        await repo.add_member(
+            db, rid, f"#N{i}", user_id=7, group_id=out, name=f"Yeti {i}", town_hall=16, heroes_total=300
+        )
+    _, _, answer = await suggested(db, monkeypatch)
+    assert answer["embeds"][-1].fields[-1].value == "**Not participating (3)**\nYeti 0, Yeti 1, Yeti 2"
+
+
+def test_the_list_of_who_was_left_out_always_fits():
+    def left_out(reasons: int, players: int) -> list[str]:
+        return [
+            views.Skipped("_*" * 7 + str(i % 10), f"#{r}Q{i}", repo.Reason(f"already on {'_' * 50}{r}"))
+            for r in range(reasons)
+            for i in range(players)
+        ]
+
+    for reasons, players in ((1, 500), (4, 100), (30, 20), (1, 2), (100, 1)):
+        errors = left_out(reasons, players)
+        for limit in (1000, 3000):
+            text = views.skipped_text(errors, limit)
+            assert 0 < len(text) <= limit
+    some = views.skipped_text(left_out(4, 100), 1000)
+    assert some.count("(100)**") == 4 and some.count(" more") == 4  # every reason, with some of its names
+    unknown = [views.Skipped(tag, tag, repo.Reason("player not found")) for tag in ("#A", "#B", "#C")]
+    assert views.skipped_text(unknown) == "**Player not found (3)**\n`#A`, `#B`, `#C`"
+    assert unknown[0] == "`#A`: player not found."
 
 
 async def test_a_new_deadline_doesnt_open_a_closed_roster(db):
@@ -1540,7 +1694,8 @@ async def test_import_members_lets_players_pick_their_availability(db, monkeypat
     cog = cog_mod.Rosters(FakeBot(db))
     it = FakeInteraction(cog.bot)
     await cog.create.callback(cog, it, "#C", "CWL Dec", import_members=True)
-    assert "Imported **2** member(s)" in it.followup.sent[-1][1]["embed"].description
+    text = it.followup.sent[-1][1]["embed"].description
+    assert text.endswith("\nImported **2** members into **Available all 7 days**.")
     rid = (await repo.get_roster_by_name(db, 1, "CWL Dec"))["id"]
     rows = {
         m["player_tag"]: (m["group_name"], m["placed_by_manager"]) for m in await repo.list_members(db, rid)
@@ -1903,7 +2058,8 @@ async def test_a_changed_mind_is_respected_when_a_lineup_is_applied(db, monkeypa
     done = await click(first["view"], "Apply lineup", cog.bot)
     assert await lineup(db, rid) == {"#A": "Not participating", "#B": "Confirmed"}
     text = text_of(done.original_edits[-1]["embeds"][-1])
-    assert "**1** Confirmed" in text and "**A** signed up as not participating" in text
+    assert "**1** Confirmed" in text
+    assert "Not added:\n**A** (`#A`): signed up as not participating." in text
 
 
 async def test_applying_to_a_roster_that_is_gone_or_fails_says_so(db, monkeypatch, still_manager):

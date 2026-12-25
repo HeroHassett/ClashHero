@@ -630,7 +630,8 @@ def test_a_suggestion_lists_all_65_players(name, answers, icons):
         c.locked = group == "Confirmed"
         cands.append(c)
     ranked = _scored(cands)
-    excluded = [(S.Candidate(f"#X{i}", f"Low {i}", 12), "needs TH14+ (is TH12)") for i in range(30)]
+    low = repo.check_eligibility({"min_th": 14, "max_th": None, "min_heroes": None}, 12, 0)
+    excluded = [(S.Candidate(f"#X{i}", f"Low {i}", 12), low) for i in range(30)]
     embeds = suggested(ranked, (ranked[:30], ranked[30:40]), excluded=excluded)
     assert sum(len(e) for e in embeds) <= 6000 and len(embeds) <= 10
     assert all(len(e.description) <= 4096 for e in embeds)
