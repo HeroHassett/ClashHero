@@ -76,7 +76,7 @@ from clashhero.utils.resolve import (
     tag_or_none,
 )
 from clashhero.utils.seasons import cwl_search, cwl_season_id, cwl_season_key, next_cwl, utcnow
-from clashhero.utils.style import ICONS, header
+from clashhero.utils.style import ICONS
 
 log = logging.getLogger(__name__)
 
@@ -781,10 +781,9 @@ class CWL(BaseCog):
             ranked=wars.fought,
         )
         name, badge = self._group_badge(group, clan_tag)
-        results = cwl_round_results(ours, clan_tag, not_loaded)
+        results = cwl_round_results(ours, clan_tag, name or clan_tag, not_loaded)
         if results:
-            title = f"{escape(name or clan_tag)} by round"
-            description += "\n\n" + "\n".join([header(title, "war"), *results])
+            description += "\n\n" + "\n".join(results)
         if final:
             description = with_newer_line(description, group_season)
         e = await make_embed(
@@ -823,8 +822,8 @@ class CWL(BaseCog):
             (await self._recorded_rounds([clan_tag], season)).get(clan_tag, ""),
         ]
         row = await self.db.get_clan_row(clan_tag)
-        title = header(f"{escape(row['name'] if row else wars[max(wars)].clan.name)} by round", "war")
-        text = "\n".join([*(x for x in head if x), "", title, *cwl_round_results(rounds, clan_tag)])
+        name = row["name"] if row else wars[max(wars)].clan.name
+        text = "\n".join([*(x for x in head if x), "", *cwl_round_results(rounds, clan_tag, name)])
         e = await make_embed(
             self.bot,
             guild_id,

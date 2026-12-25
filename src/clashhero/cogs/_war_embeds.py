@@ -1664,16 +1664,21 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
 
 
 def cwl_round_results(
-    rounds: Sequence[Sequence[Mapping[str, Any]]], clan_tag: str, not_loaded: Container[int] = ()
+    rounds: Sequence[Sequence[Mapping[str, Any]]], clan_tag: str, name: str, not_loaded: Container[int] = ()
 ) -> list[str]:
-    """Our war in each round (``rounds``: each round's wars, as cwl standings rows). Two lines a
-    round: a green or red arrow for a round won or lost (or being won or lost on its battle day),
-    the result and the opponent; then stars, attacks and destruction, ours first and bold. A
-    round still in preparation is one line, and so is one of ``not_loaded``. The bot's own copy of a
-    round whose end it missed (``end_unseen``) names no result and no attacks."""
+    """Our war in each round (``rounds``: each round's wars, as cwl standings rows) under a heading with
+    the clan's ``name`` and the size of its wars. Two lines a round, which fit a phone: a green or red
+    arrow for a round won or lost (or being won or lost on its battle day), the result and the opponent;
+    then stars, attacks and destruction, ours first and bold. A round still in preparation is one line,
+    and so is one of ``not_loaded``. The bot's own copy of a round whose end it missed (``end_unseen``)
+    names no result and no attacks. Empty when there's nothing to say about any round."""
+    ours = [
+        next((w for w in wars if clan_tag in (w.get("clan_tag"), w.get("opp_tag"))), None) for wars in rounds
+    ]
+    sizes = {w["team_size"] for w in ours if w and w.get("team_size")}
+    size = sizes.pop() if len(sizes) == 1 else None
     lines = []
-    for n, wars in enumerate(rounds, 1):
-        w = next((w for w in wars if clan_tag in (w.get("clan_tag"), w.get("opp_tag"))), None)
+    for n, w in enumerate(ours, 1):
         if w is None:
             if n in not_loaded:
                 lines.append(_join(ICONS["warning"], f"**Round {n}** · Couldn't be loaded"))
@@ -1696,11 +1701,10 @@ def cwl_round_results(
         result = war_result(stars[0], stars[1], dest[0], dest[1])
         word = f"Battle day · {LIVE_WORDS[result]}" if state == "inWar" else RESULT_WORDS[result]
         lines.append(_join(result_arrow(result), f"**Round {n}** · {word} {opponent}"))
-        lines.append(
-            f"{score} · {ICONS['war']} **{attacks[0]}**–{attacks[1]} of {w.get('team_size') or 0} attacks"
-            f" · {percent}"
-        )
-    return lines
+        of = f" of {w['team_size']}" if not size and w.get("team_size") else ""
+        lines.append(f"{score} · {ICONS['war']} **{attacks[0]}**–{attacks[1]}{of} · {percent}")
+    heading = header(f"{escape(name)} by round", "war", f"· {size} vs {size}" if size else None)
+    return [heading, *lines] if lines else []
 
 
 def standings_table(rows: Sequence[Standing], *, ranked: bool = True) -> str:
