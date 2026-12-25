@@ -1269,7 +1269,7 @@ class Collector:
         if new.town_hall > old.town_hall:
             self.dispatch(ev.TownHallUpgraded(clan, new.tag, new.name, old.town_hall, new.town_hall))
         if old.league != new.league:
-            self.dispatch(ev.LeagueChanged(clan, new.tag, new.name, old.league, new.league, new.trophies))
+            self.dispatch(ev.LeagueChanged(clan, new.tag, new.name, old.league, new.league))
             if is_legend_one(new.league) and not is_legend_one(old.league):
                 week = ranked_week(now)
                 # Leagues change on Mondays. After weeks without a read nobody knows on which one.

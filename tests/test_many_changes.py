@@ -53,7 +53,7 @@ KINDS = {
     "roles": lambda i: ev.RoleChanged(OLD, "Old Clan", tag(i), name(i), "member", "admin"),
     "names": lambda i: ev.NameChanged(OLD, tag(i), f"Old_{i}", name(i)),
     "town halls": lambda i: ev.TownHallUpgraded(OLD, tag(i), name(i), 15, 16),
-    "leagues": lambda i: ev.LeagueChanged(OLD, tag(i), name(i), "Electro League 32", "Electro League 33", 0),
+    "leagues": lambda i: ev.LeagueChanged(OLD, tag(i), name(i), "Electro League 32", "Electro League 33"),
     "war preferences": lambda i: ev.WarPreferenceChanged(OLD, tag(i), name(i), True),
     "capital gold": lambda i: ev.CapitalContribution(OLD, tag(i), name(i), 1500 + i),
     "raid attacks": raid,

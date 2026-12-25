@@ -22,7 +22,7 @@ MEMBER_EVENTS = {
     "role": ev.RoleChanged("#C", "Clan", "#A", "Alice", "member", "admin"),
     "name": ev.NameChanged("#C", "#A", "Old", "Alice"),
     "town_hall": ev.TownHallUpgraded("#C", "#A", "Alice", 16, 17),
-    "league": ev.LeagueChanged("#C", "#A", "Alice", "Electro League 32", "Electro League 33", 0),
+    "league": ev.LeagueChanged("#C", "#A", "Alice", "Electro League 32", "Electro League 33"),
     "war_preference": ev.WarPreferenceChanged("#C", "#A", "Alice", True),
     "capital": ev.CapitalContribution("#C", "#A", "Alice", 500),
     "clan_level": ev.ClanAttributeChanged("#C", "Clan", "level", 9, 10),

@@ -105,7 +105,6 @@ class LeagueChanged(Change):
     name: str
     old_league: str | None
     new_league: str | None
-    trophies: int
 
 
 @dataclass(frozen=True)
