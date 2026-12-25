@@ -1002,19 +1002,26 @@ def army_link(param: str) -> str:
 
 @dataclass
 class ArmySummary:
-    troops: list[tuple[str, int, int]]  # (name, count, housing each)
-    spells: list[tuple[str, int, int]]
+    troops: list[tuple[str, int, int | None]]  # (name, count, housing each: None when it isn't known)
+    spells: list[tuple[str, int, int | None]]
     cc_troops: list[tuple[str, int]]
     cc_spells: list[tuple[str, int]]
     heroes: list[tuple[str, str | None, list[str]]]  # (hero, pet, equipment)
 
     @property
-    def troop_space(self) -> int:
-        return sum(n * hs for _, n, hs in self.troops)
+    def troop_space(self) -> int | None:
+        return _space(self.troops)
 
     @property
-    def spell_space(self) -> int:
-        return sum(n * hs for _, n, hs in self.spells)
+    def spell_space(self) -> int | None:
+        return _space(self.spells)
+
+
+def _space(units: Sequence[tuple[str, int, int | None]]) -> int | None:
+    """The housing space ``units`` take together, or None while it isn't known for one of them."""
+    if any(each is None for _, _, each in units):
+        return None
+    return sum(n * each for _, n, each in units)
 
 
 def _housing(unit: Any) -> int:
@@ -1043,9 +1050,9 @@ def summarize_army(recipe: Any) -> ArmySummary:
         )
     heroes = []
     for h in recipe.heroes_loadout or []:
-        hero = getattr(getattr(h, "hero", None), "name", None) or "?"
+        hero = getattr(getattr(h, "hero", None), "name", None) or "New hero"
         pet = getattr(getattr(h, "pet", None), "name", None)
-        eq = [getattr(e, "name", "?") for e in (getattr(h, "equipment", None) or []) if e]
+        eq = [getattr(e, "name", "New equipment") for e in (getattr(h, "equipment", None) or []) if e]
         heroes.append((hero, pet, eq))
     return ArmySummary(
         troops=[(t.name, n, _housing(t)) for t, n in recipe.troops],

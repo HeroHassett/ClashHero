@@ -8,8 +8,8 @@ A code is a run of sections, each a letter followed by ``-``-separated entries:
 
 e.g. ``h0p10e32_14-1p16e16_48u5x7-3x28s3x35-1x109``. IDs are offsets from each kind's base ID in
 the game data. Names come from coc.py's bundled game data plus :data:`NEWER_IDS` for units it
-doesn't know yet; anything still unknown keeps its ID with ``name=None`` (shown as "?") and is
-logged once so it can be added.
+doesn't know yet; anything still unknown keeps its ID with ``name=None`` (shown as "New troop") and
+is logged once so it can be added.
 """
 
 from __future__ import annotations
@@ -154,9 +154,9 @@ def kind_names(kind: str) -> frozenset[str]:
     return frozenset(name for (k, _), name in _names().items() if k == kind)
 
 
-def housing_space(kind: str, unit_id: int) -> int:
-    """Army camp space of a troop or spell (none for siege machines), or 0 when unknown."""
-    return _game_data()[1].get((kind, unit_id), 0)
+def housing_space(kind: str, unit_id: int) -> int | None:
+    """Army camp space of a troop or spell (0 for siege machines), or None when the ID isn't known yet."""
+    return _game_data()[1].get((kind, unit_id))
 
 
 def unit_name(kind: str, unit_id: int) -> str | None:
@@ -176,7 +176,8 @@ class Unit:
 
     @property
     def label(self) -> str:
-        return self.name or "?"
+        """The unit's name, or "New troop", "New spell", ... for one that came with a game update."""
+        return self.name or f"New {self.kind}"
 
 
 @dataclass(frozen=True)

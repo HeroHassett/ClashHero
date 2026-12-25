@@ -111,6 +111,20 @@ async def test_the_word_spell_isnt_said_twice():
     assert fields["Clan Castle"] == "`  1x` Barbarian\n`  2x` Lightning Spell"
 
 
+async def test_units_the_bot_doesnt_know_yet_are_called_new():
+    """A game update brings them before a newer ClashHero does."""
+    embed, _ = await shown(LINK + "h99p98e97_96-0p8e14_96i1x998d1x997u5x999-10x0s1x999-2x2")
+    fields = {f.name: f.value for f in embed.fields}
+    assert fields == {
+        "Heroes": "**New hero** · New pet · New equipment · New equipment\n"
+        "**Barbarian King** · Diggy · Spiky Ball · New equipment",
+        # How much room a new unit takes isn't known, so no sum is given.
+        "Troops": "`  5x` New troop\n` 10x` Barbarian",
+        "Spells": "`  1x` New spell\n`  2x` Rage",
+        "Clan Castle": "`  1x` New troop\n`  1x` New spell",
+    }
+
+
 async def test_summarize_army_from_static_data():
     client = coc.Client()
     client._load_static()

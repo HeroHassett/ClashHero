@@ -148,7 +148,7 @@ def test_unknown_ids_are_kept_and_logged_once(caplog):
     with caplog.at_level(logging.WARNING, logger="clashhero.services.army"):
         a = parse_army("u3x999-1x0")
         parse_army("u1x999")
-    assert (a.troops[0].name, a.troops[0].label, a.troops[0].count) == (None, "?", 3)
+    assert (a.troops[0].name, a.troops[0].label, a.troops[0].count) == (None, "New troop", 3)
     assert sum("troop id 999" in r.getMessage() for r in caplog.records) == 1
 
 

@@ -183,6 +183,20 @@ def test_unit_names_under_the_tiles():
     assert text(cards._name_lines("Headhunter", fonts, room)) == ["Headhunter"]  # the longest word
 
 
+def test_a_unit_the_bot_doesnt_know_yet_is_called_new():
+    """Its tile is a "?", so the name under it says at least what kind of unit it is."""
+    army = parse_army("h99p98e96u5x999s1x998")
+    [hero] = army.heroes
+    units = [hero.hero, hero.pet, *hero.equipment, *army.troops, *army.spells]
+    assert [cards._army_unit_name(u) for u in units] == [
+        "New hero",
+        "New pet",
+        "New equipment",
+        "New troop",
+        "New spell",
+    ]
+
+
 def test_the_army_row_grows_with_its_rows():
     one = card(cards.SeasonDetails(army=common_army(armies(MAIN))))
     two = card(cards.SeasonDetails(army=common_army(armies(code(13, 4, 6, 2)))))

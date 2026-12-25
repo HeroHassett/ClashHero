@@ -37,6 +37,10 @@ def _count_line(name: str, n: int) -> str:
     return f"{icon} `{n:>2}x` {name}" if icon else f"`{n:>3}x` {name}"
 
 
+def _with_space(title: str, space: int | None) -> str:
+    return title if space is None else f"{title} ({space} space)"
+
+
 def army_embed_fields(summary: ArmySummary) -> list[tuple[str, str]]:
     """Heroes (with their pet and equipment as icons), troops, spells and Clan Castle, one unit per
     line with its game icon. Spells drop " Spell" where the field's title says it."""
@@ -49,10 +53,10 @@ def army_embed_fields(summary: ArmySummary) -> list[tuple[str, str]]:
         fields.append(("Heroes", "\n".join(lines)))
     if summary.troops:
         lines = [_count_line(name, n) for name, n, _ in summary.troops]
-        fields.append((f"Troops ({summary.troop_space} space)", "\n".join(lines)))
+        fields.append((_with_space("Troops", summary.troop_space), "\n".join(lines)))
     if summary.spells:
         lines = [_count_line(name.removesuffix(" Spell"), n) for name, n, _ in summary.spells]
-        fields.append((f"Spells ({summary.spell_space} space)", "\n".join(lines)))
+        fields.append((_with_space("Spells", summary.spell_space), "\n".join(lines)))
     cc = [_count_line(name, n) for name, n in summary.cc_troops + summary.cc_spells]
     if cc:
         fields.append(("Clan Castle", "\n".join(cc)))
