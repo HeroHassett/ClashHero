@@ -390,7 +390,7 @@ async def wars_lines(db, public, war_type=None):
 
 @pytest.mark.parametrize("public", [True, None])
 async def test_a_clan_without_a_war_isnt_in_war(db, public):
-    assert await wars_lines(db, public) == ["**Pine** · not in war"]
+    assert await wars_lines(db, public) == ["Not in war: **Pine**"]
 
 
 async def test_a_clan_with_a_private_war_log_isnt_called_not_in_war(db):
@@ -556,7 +556,7 @@ async def test_an_old_war_results_button_shows_regular_wars(db):
         )
         assert button.war_type == war_type
     e, view = await cog.render_page(interaction, "war-results", "current", None)
-    assert e.footer.text.startswith("Regular wars · Wars started in the season")
+    assert e.footer.text.startswith("Regular wars · Season ")
     assert [c.custom_id for c in view.children] == ["sm:res:c:*"]
     e, view = await cog.render_page(interaction, "war-results", "current", None, "cwl")
     assert e.footer.text.startswith("CWL · ")
@@ -569,7 +569,7 @@ async def test_an_old_war_results_button_shows_regular_wars(db):
 
 async def ended_war(db, kind, result, minute, missers):
     """An ended war of ``kind`` this season (``minute`` after it starts) in which each of
-    ``missers`` used none of their attacks."""
+    ``missers``, who are in the clan, used none of their attacks."""
     start = game_season().start + timedelta(minutes=minute)
     war_id = await db.execute(
         "INSERT INTO wars (clan_tag, preparation_start, opponent_tag, opponent_name, war_type, state, "
@@ -582,6 +582,11 @@ async def ended_war(db, kind, result, minute, missers):
             "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
             "VALUES (?, ?, ?, 16, ?, 0)",
             (war_id, f"#{name.upper()}", name, pos),
+        )
+        await db.execute(
+            "INSERT OR IGNORE INTO players (player_tag, name, clan_tag, updated_at) "
+            "VALUES (?, ?, '#2PP', 'x')",
+            (f"#{name.upper()}", name),
         )
 
 
@@ -672,6 +677,7 @@ async def test_missed_attacks_when_nobody_missed_or_the_bot_cant_tell(db):
 
 async def test_missed_attacks_name_the_wars_they_leave_out(db):
     await db.add_guild_clan(1, "#2PP")
+    await tracked_since(db, previous_game_season().start, "#2PP")
     cog = await summary_cog(db, {})
     interaction, _, _ = guild_interaction(db, cog)
     await ended_war(db, "random", "win", 1, ["Rex"])
@@ -693,6 +699,9 @@ async def test_best_leaves_out_what_nobody_has_yet(db):
         "VALUES (?, '#ANN', '#2PP', 12)",
         (game_season().id,),
     )
+    await db.execute(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES ('#ANN', 'Ann', '#2PP', 'x')"
+    )
     e, _ = await cog.render_page(interaction, "best", "current", None)
     assert [f.name for f in e.fields] == ["Donations"] and not e.description
 
@@ -704,7 +713,7 @@ async def test_summary_refresh_reads_the_page_again(db):
     button = S.SummaryRefreshButton("wars", None, None)
     await button.callback(interaction)
     [edit] = edited
-    assert isinstance(edit["embed"], discord.Embed) and "not in war" in edit["embed"].description
+    assert isinstance(edit["embed"], discord.Embed) and "Not in war" in edit["embed"].description
     assert [c.custom_id for c in edit["view"].children] == ["sm:war:-:*"]
 
 

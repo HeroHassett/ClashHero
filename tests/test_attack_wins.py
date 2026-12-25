@@ -100,7 +100,8 @@ async def test_the_best_attackers_have_won_the_most_battles(db):
     await battles(db, [3, 3], tag=BOB)
     await member(db, CAROL, "Carol", "#C")
     assert await best(db, "#C") == [("Alice", 5), ("Bob", 4)]
-    assert await stats.top_attackers(db, ["#C"], SEASON.id, 1) == [{"name": "Alice", "value": 5}]
+    alice = {"player_tag": ALICE, "name": "Alice", "value": 5}
+    assert await stats.top_attackers(db, ["#C"], SEASON.id, 1) == [alice]
 
 
 async def test_the_best_attackers_have_the_number_of_their_card(db):

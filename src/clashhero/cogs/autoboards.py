@@ -10,6 +10,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 import discord
 from discord import app_commands
@@ -47,6 +48,8 @@ from clashhero.cogs._war_embeds import (
     fit_body,
     grouped_table,
     league_headings,
+    left_note,
+    name_marks,
     no_results_text,
     phone_table,
 )
@@ -166,6 +169,21 @@ def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str], group
     return grouped_table(rows, [*headers, "NAME"], groups, limit=PLAYER_TABLE_LIMIT, sizes=False)
 
 
+async def _top_table(
+    db: Database, tags: Sequence[str], players: Sequence[Mapping[str, Any] | Row], header: str
+) -> str:
+    """The best players of a season by their "value" (``header``: what that is), with a star behind whoever
+    has left the clans ``tags`` since."""
+    rows = await stats.with_gone(db, tags, players)
+    table = phone_table(
+        [(i, f"{r['value']:,}", r["name"]) for i, r in enumerate(rows, 1)],
+        ["#", header, "NAME"],
+        limit=CLAN_TABLE_LIMIT,
+        tails=name_marks(rows),
+    )
+    return table + left_note(rows, "the clan" if len(tags) == 1 else "the clans")
+
+
 async def _donations(
     db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime, final: bool = False
 ) -> str:
@@ -188,11 +206,7 @@ async def _donations(
             ["DONATED", "RECEIVED"],
         )
         body += "\n"
-    return (
-        body
-        + _heading("Top donors")
-        + player_table([(i, f"{r['value']:,}", r["name"]) for i, r in enumerate(top, 1)], ["#", "DON"])
-    )
+    return body + _heading("Top donors") + await _top_table(db, tags, top, "DONATED")
 
 
 async def _trophies(
@@ -408,14 +422,14 @@ async def _clan_games(
     players = await stats.clan_games_players(db, tags, games.id)
     if not players:
         return body + (no_games_points(games) if over else "No Clan Games points yet.")
-    top = [(i, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:TOP], 1)]
+    top = [{**dict(r), "value": r["points"]} for r in players[:TOP]]
     return (
         body
         + f"{games_cap_line(games_cap())}\n"
         + clan_table(games_clan_rows(players, names, games, since), GAMES_CLAN_HEADERS)
         + "\n"
         + _heading("Top scorers")
-        + player_table(top, ["#", "PTS"])
+        + await _top_table(db, tags, top, "POINTS")
     )
 
 
@@ -437,11 +451,7 @@ async def _capital(
             ["CAPITAL GOLD"],
         )
         body += "\n"
-    return (
-        body
-        + _heading("Top contributors")
-        + player_table([(i, f"{r['value']:,}", r["name"]) for i, r in enumerate(top, 1)], ["#", "GOLD"])
-    )
+    return body + _heading("Top contributors") + await _top_table(db, tags, top, "GOLD")
 
 
 async def _activity(
@@ -462,11 +472,7 @@ async def _activity(
             ["ACTIVITY"],
         )
         body += "\n"
-    return (
-        body
-        + _heading("Most active")
-        + player_table([(i, f"{r['value']:,}", r["name"]) for i, r in enumerate(top, 1)], ["#", "ACTIVITY"])
-    )
+    return body + _heading("Most active") + await _top_table(db, tags, top, "ACTIVITY")
 
 
 RENDERERS: dict[str, Callable[..., Awaitable[str]]] = {

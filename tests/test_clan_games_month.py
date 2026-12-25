@@ -197,7 +197,7 @@ async def test_the_best_of_a_season_are_from_its_latest_clan_games(db, clan, clo
     clock.now = now
     field = (await summary_page(db, "best", season)).fields[-1]
     assert field.name.endswith(f"Clan Games ({month})")
-    assert field.value.split("\n")[0].split() == ["`", "2,500`" if month == "Nov" else "4,000`", "Alice"]
+    assert field.value.split("\n")[0] == ("`2,500` Alice" if month == "Nov" else "`4,000` Alice")
 
 
 # ------------------------------------------------------------------ the month option

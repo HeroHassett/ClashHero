@@ -292,10 +292,11 @@ def test_summary_pages(name, shown):
     clan = fmt.MISSING if shown == TAG else shown  # a clan without a tag at hand
     war = {"opponent_name": name, "opponent_tag": TAG, "team_size": 15, "state": "preparation"}
     assert summary.war_block(name, war)[0] == f"**{clan}** vs **[{md(shown)}]({fmt.clan_link(TAG)})**"
-    assert summary.war_block(name, None) == [f"**{clan}** · not in war"]
+    assert summary.wars_body([(name, None, False)]) == f"Not in war: **{clan}**"
     body = summary.cwl_status_body([(name, "Unranked", summary.CwlStatus(True, "3 won"))])
     assert body.endswith(f"**{clan}** · 3 won")
-    assert summary.best_field("Donations", [{"name": name, "value": 30}])[1].endswith(f"` {clan}")
+    best = summary.best_field("Donations", [{"player_tag": TAG, "name": name, "value": 30}])
+    assert best[1] == f"`30` {md(shown)}"
 
 
 @odd_names
