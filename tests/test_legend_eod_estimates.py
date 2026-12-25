@@ -91,7 +91,7 @@ def test_battle_lines_with_estimates():
     assert E.battle_lines(hits, estimate=True) == [
         "-29  ★★☆  ~90%  inferred from trophies",
         " -3  ···   —    inferred from trophies",
-        "-25  ···   —    auto-filled (no defense received)",
+        "-25  ···   —    Auto Defense",
     ]
     assert E.battle_lines(hits)[0] == "-29  ···   —    inferred from trophies"  # below Legend I
     wide = E.battle_lines(

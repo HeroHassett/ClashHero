@@ -1552,7 +1552,8 @@ def _battle_panel(
     _trophy_pill(canvas, draw, cy, images, battle.trophies, battle.autofill and battle.estimated)
     ago, fonts = _ago(battle.occurred_at, now), _text_fonts(HEAD_NAME, 600)
     if battle.autofill:
-        _head_text(draw, cy, COL_PILL - 20, "Auto-filled by the game", None, "no battle was played", MUTED)
+        why = "filled in by the game, no battle was played"
+        _head_text(draw, cy, COL_PILL - 20, "Auto Defense", None, why, MUTED)
         return
     if not battle.detailed:
         note = " · ".join(x for x in ("inferred from trophy changes", ago) if x)
