@@ -474,12 +474,14 @@ def test_player_posts(monkeypatch):
 
 async def test_player_logs_post_with_context_and_a_profile_button(cog, sent, db):
     await cog.on_clash_name_change(ev.NameChanged("#C", "#A", "Old", "New"))
+    await cog.flush_now()
     assert sent == []  # nobody follows the log
     await db.set_clan_log(1, "#C", "name_change", 100)
     await db.set_clan_log(1, "#C", "town_hall", 100)
     await cog.on_clash_name_change(ev.NameChanged("#C", "#A", "Old", "New"))
     await cog.on_clash_town_hall_upgrade(ev.TownHallUpgraded("#C", "#A", "New", 16, 17))
     await cog.on_clash_war_preference(ev.WarPreferenceChanged("#C", "#A", "New", True))  # not followed
+    await cog.flush_now()
     assert [(c[2], c[3].title, c[4].children[0].url) for c in sent] == [
         ("name_change", "New (#A)", player_link("#A")),
         ("town_hall", "New (#A)", player_link("#A")),
@@ -761,7 +763,9 @@ async def cog(db):
 def sent(monkeypatch):
     calls = []
 
-    async def fake_send_clan_log(bot, clan_tag, log_type, embed, *, content=None, view=None, only=None):
+    async def fake_send_clan_log(
+        bot, clan_tag, log_type, embed, *, content=None, view=None, only=None, ping=True
+    ):
         calls.append(("clan_log", clan_tag, log_type, embed, view))
         targets = await bot.db.clan_log_targets(clan_tag, log_type)
         reached = [t for t in targets if only is None or t["channel_id"] in only]

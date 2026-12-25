@@ -246,7 +246,9 @@ class ClashHeroBot(commands.AutoShardedBot):
         # Clash API client and the database.
         self.collector.stop()
         self.league_tier_loop.cancel()
-        # What it just found is stored as seen: nothing would post it after the restart.
+        # What it just found is stored as seen: nothing would post it after the restart. So a post that waits
+        # for something it can do without goes out now.
+        self.dispatch("clashhero_stopping")
         await self._finish("discord.py: on_clash_", FINISH_POSTS_SECONDS)
         if self._login_task is not None and self._login_task is not asyncio.current_task():
             self._login_task.cancel()

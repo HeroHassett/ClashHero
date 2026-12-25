@@ -13,7 +13,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._info_embeds import rush_report, unit_levels
-from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
+from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
 from clashhero.repos.capital import GAMES_GOAL, RAID_ATTACKS
 from clashhero.repos.war import WarSummary, attacks_per
 from clashhero.services.emojis import EMOJIS
@@ -425,14 +425,17 @@ def member_leave_embed(
     return _clan_footer(e, f"Left {clan_name} [{member_count}/50]", badge_url, at)
 
 
+def new_clan_text(new_clan_name: str | None, new_clan_tag: str, own_clan: bool) -> str:
+    text = f"Joined {shown_name(new_clan_name, new_clan_tag)} ({new_clan_tag})"
+    return f"{text} · one of this server's clans" if own_clan else text
+
+
 def with_new_clan(
     embed: discord.Embed, new_clan_name: str | None, new_clan_tag: str, own_clan: bool = False
 ) -> discord.Embed:
     """A posted leave, once we know where the player went: "Joined <clan>" under "Left <clan>"."""
     e = embed.copy()
-    text = f"{e.footer.text or ''}\nJoined {shown_name(new_clan_name, new_clan_tag)} ({new_clan_tag})"
-    if own_clan:
-        text += " · one of this server's clans"
+    text = f"{e.footer.text or ''}\n{new_clan_text(new_clan_name, new_clan_tag, own_clan)}"
     e.set_footer(text=text.strip(), icon_url=e.footer.icon_url)
     return e
 
@@ -471,25 +474,16 @@ def role_change_embed(
     league: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
+    brief: bool = False,
 ) -> discord.Embed:
     """Laid out like the join and leave posts: the player (linked to their profile) as the title,
     the new role with the old one after it, their Town Hall and trophies when known, and the clan
     with its badge and the time in the footer. Green for a promotion, red for a demotion."""
-    from clashhero.constants import ROLE_RANK
-
     promoted = ROLE_RANK.get(new or "", 0) > ROLE_RANK.get(old or "", 0)
-    arrow = _arrow("up" if promoted else "down")
-    verb = "Promoted" if promoted else "Demoted"
-    lines = [f"{arrow} {verb} to **{role_name(new)}** · was {role_name(old)}"]
-    if town_hall:
-        lines.append(" ".join(_member_head(town_hall, league, trophies or 0)))
-    e = discord.Embed(
-        title=name_and_tag(name, tag),
-        url=player_link(tag),
-        description="\n".join(lines),
-        color=GREEN if promoted else RED,
-    )
-    return _clan_footer(e, clan_name, badge_url, at)
+    words = f"{_arrow('up')} Promoted to" if promoted else f"{_arrow('down')} Demoted to"
+    ctx = PlayerContext(town_hall, league, trophies or 0, clan_name, badge_url, at, brief=brief)
+    line = _opening(ctx, words, f"**{role_name(new)}** · was {role_name(old)}")
+    return _player_post(name, tag, [line], GREEN if promoted else RED, ctx)
 
 
 @dataclass(frozen=True)
@@ -503,24 +497,33 @@ class PlayerContext:
     clan_name: str | None = None
     badge_url: str | None = None
     at: datetime | None = None
-    since: datetime | None = None
+    brief: bool = False  # for a post about many (``MemberPost``): a line less, without its headings' words
 
 
 def _player_post(
     name: str, tag: str, lines: Sequence[str], color: discord.Color, ctx: PlayerContext | None
 ) -> discord.Embed:
     ctx = ctx or PlayerContext()
-    e = player_embed(name, tag, [*lines, _profile_line(ctx.town_hall, ctx.league, ctx.trophies)], color)
+    lines = [x for x in (*lines, _profile_line(ctx.town_hall, ctx.league, ctx.trophies)) if x]
+    if ctx.brief:  # the last two as one: any more on it is too long for a phone
+        lines = [*lines[:-2], " · ".join(lines[-2:])]
+    e = player_embed(name, tag, lines, color)
     if ctx.clan_name:
         e.set_footer(text=ctx.clan_name, icon_url=ctx.badge_url or None)
     e.timestamp = ctx.at
-    return found_late(e, ctx.since, ctx.at)
+    return e
+
+
+def _opening(ctx: PlayerContext | None, words: str, what: str = "") -> str:
+    """The first line of a post about a player: ``words`` ("▲ Promoted to"), which a post about many has as
+    a heading, and what it is."""
+    return what if ctx and ctx.brief else f"{words} {what}".strip()
 
 
 def name_change_embed(tag: str, old: str, new: str, ctx: PlayerContext | None = None) -> discord.Embed:
-    return _player_post(
-        new, tag, [f"Changed their name from **{escape_markdown(shown_name(old))}**"], BLUE, ctx
-    )
+    before = f"**{escape_markdown(shown_name(old))}**"
+    line = f"was {before}" if ctx and ctx.brief else f"Changed their name from {before}"
+    return _player_post(new, tag, [line], BLUE, ctx)
 
 
 def town_hall_embed(
@@ -528,7 +531,7 @@ def town_hall_embed(
 ) -> discord.Embed:
     old_icon, new_icon = EMOJIS.town_hall(old), EMOJIS.town_hall(new)
     lines = [
-        " ".join(x for x in (_arrow("up"), "Upgraded to", new_icon, f"**Town Hall {new}**") if x),
+        _opening(ctx, f"{_arrow('up')} Upgraded to", f"{new_icon} **Town Hall {new}**".strip()),
         " ".join(x for x in ("was", old_icon, f"Town Hall {old}") if x),
     ]
     ctx = dataclasses.replace(ctx or PlayerContext(), town_hall=None)  # the lines above say it
@@ -539,7 +542,7 @@ def war_preference_embed(
     name: str, tag: str, opted_in: bool, ctx: PlayerContext | None = None
 ) -> discord.Embed:
     line = f"{_arrow('up')} Opted **in** to war" if opted_in else f"{_arrow('down')} Opted **out** of war"
-    return _player_post(name, tag, [line], GREEN if opted_in else RED, ctx)
+    return _player_post(name, tag, [_opening(ctx, line)], GREEN if opted_in else RED, ctx)
 
 
 def league_change_embed(
@@ -550,15 +553,103 @@ def league_change_embed(
     before, after = tier_number(old), tier_number(new)
     up = before is not None and after is not None and after > before
     down = before is not None and after is not None and after < before
-    arrow = _arrow("up") if up else _arrow("down") if down else ""
-    verb = "Promoted to" if up else "Dropped to" if down else "Now in"
+    words = f"{_arrow('up')} Promoted to" if up else f"{_arrow('down')} Dropped to" if down else "Now in"
     old_icon, new_icon = EMOJIS.league(old), EMOJIS.league(new)
     lines = [
-        " ".join(x for x in (arrow, verb, new_icon, f"**{new or 'Unranked'}**") if x),
+        _opening(ctx, words, f"{new_icon} **{new or 'Unranked'}**".strip()),
         " ".join(x for x in ("was", old_icon, old or "Unranked") if x),
     ]
     ctx = dataclasses.replace(ctx or PlayerContext(), trophies=None)
     return _player_post(name, tag, lines, GREEN if up else RED if down else BLUE, ctx)
+
+
+# Posts about many members: the title, what they are, and the headings for those whose own posts are green,
+# red and blue.
+CROWDS: dict[str, tuple[str, ...]] = {
+    "join_leave": ("Joins and leaves", "change", "Joined", "Left"),
+    "role_change": ("Role changes", "change", "Promoted", "Demoted"),
+    "name_change": ("Name changes", "change"),
+    "town_hall": ("Town Hall upgrades", "upgrade"),
+    "league_change": ("League changes", "change", "Promoted", "Dropped", "Now in"),
+    "war_preference": ("War preferences", "change", "Opted in", "Opted out"),
+    "capital_contributions": ("Capital Gold contributions", "contribution"),
+    "capital_raids": ("Raid attacks", "raider"),
+}
+NEW_CLAN_CHARS = 100  # room below a leaver for where they went, which may only be found later
+
+
+@dataclass
+class MemberPost:
+    """Something about one member: ``embed`` is a post of its own. When there's much of a kind at once, it
+    goes into one about many: ``brief`` is the same without the words of the headings there."""
+
+    tag: str
+    embed: discord.Embed
+    brief: discord.Embed
+    since: datetime | None = None  # it may have been long before the bot found it
+    order: int = 0  # among many the lowest comes first, then it goes by name
+    member_count: int | None = None  # of the clan, when it's somebody who joined or left
+    leave: Any = None  # who left, for cogs/logs.py to say where they went
+
+    @property
+    def who(self) -> str:
+        """The member's line in a post about many: the title of their own, linked to the same profile."""
+        return f"**[{self.brief.title}]({self.brief.url})**"
+
+
+def crowd_embeds(
+    log_type: str,
+    posts: Sequence[MemberPost],
+    clan: tuple[str | None, str | None, str | None],
+    *,
+    at: datetime | None = None,
+) -> list[discord.Embed]:
+    """Many changes of a kind in a clan (name, tag, badge) as one post: below headings like "Joined" and
+    "Left" every member, and all that a post of their own would say. Split across several embeds when long."""
+    title, noun, *words = CROWDS[log_type]
+    arrows = (_arrow("up"), _arrow("down"), "")
+    heads = [f"{arrow} **{word}**".strip() for arrow, word in zip(arrows, words, strict=False)]
+    colors = [GREEN, RED, BLUE][: len(heads)]
+    since, each = _late_ones({p.tag: p.since for p in posts if p.since}, [p.tag for p in posts])
+
+    def place(p: MemberPost) -> int:
+        return colors.index(p.brief.color) if p.brief.color in colors else len(colors)
+
+    pages: list[str] = []
+    room, above = 0, None
+    for p in sorted(posts, key=lambda p: (place(p), p.order, p.who.lower())):
+        head = [*heads, ""][place(p)]
+        late = some_time(each[p.tag], at) if p.tag in each else ""
+        text = "\n".join(x for x in (p.who, p.brief.description, late) if x)
+        block = f"{head}\n{text}".strip()
+        spare = NEW_CLAN_CHARS if p.leave else 0
+        more = f"\n{text}" if head == above else f"\n\n{block}"
+        if len(more) + spare > room:  # on a new page, which has the heading again
+            pages.append("")
+            room, more = DESCRIPTION_CHARS, block
+        pages[-1] += more
+        room, above = room - len(more) - spare, head
+    footer = f"{len(posts)} {noun}{'s' * (len(posts) != 1)}"
+    if posts[0].member_count is not None:
+        footer += f" · now {posts[0].member_count}/50"
+    shades = {p.brief.color for p in posts}
+    color = shades.pop() if len(shades) == 1 else BLUE
+    return _titled(title, pages, color or BLUE, footer, clan=clan, at=at, since=since)
+
+
+def is_about(e: discord.Embed, who: str) -> bool:
+    """Whether a page of a post about many has this member (``MemberPost.who``)."""
+    return who in (e.description or "").split("\n")
+
+
+def write_new_clan(
+    e: discord.Embed, who: str, new_clan_name: str | None, new_clan_tag: str, own_clan: bool
+) -> None:
+    """Say in a post about many where a leaver went, below what it has about them."""
+    lines = (e.description or "").split("\n")
+    text = escape_markdown(new_clan_text(new_clan_name, new_clan_tag, own_clan))
+    lines.insert(lines.index(who) + 2, f"-# {text}")
+    e.description = "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -1209,7 +1300,7 @@ def capital_contribution_embed(
     name: str, tag: str, amount: int, ctx: PlayerContext | None = None
 ) -> discord.Embed:
     gold = EMOJIS.get("res_capital_gold")
-    line = " ".join(x for x in ("Contributed", gold, f"**{amount:,}**", "Capital Gold") if x)
+    line = _opening(ctx, "Contributed", f"{gold} **{amount:,}** Capital Gold".strip())
     return _player_post(name, tag, [line], GOLD, ctx)
 
 
@@ -1229,7 +1320,7 @@ def raid_attack_embed(
         " ".join(
             x for x in (EMOJIS.get("ui_sword"), f"**{attacks}** {noun} ·", gold, f"**{loot:,}** looted") if x
         ),
-        f"{total}/{limit} attacks used this raid weekend",
+        f"{total}/{limit} used" if ctx and ctx.brief else f"{total}/{limit} attacks used this raid weekend",
     ]
     if tag:
         return _player_post(name, tag, lines, BLUE, ctx)

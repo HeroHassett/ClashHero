@@ -350,19 +350,21 @@ async def send_clan_log(
     once: str | None = None,
     until: datetime | None = None,
     only: Collection[int] | None = None,
+    ping: bool = True,
 ) -> list[tuple[Any, discord.Message, discord.Embed]]:
     """Send ``embed`` to every channel subscribed to ``log_type`` for ``clan_tag``, all at the same
     time: no server waits for trouble in another's. Applies each subscription's color override and
-    ping role. Returns (subscription, message, embed as sent) for each post that went out, so a
-    caller can edit them later. ``once`` and ``until``: as ``send_to_channel``; when Discord couldn't
-    take it for some channels, ``Undelivered`` names them, for ``only`` in the next attempt."""
+    ping role (``ping`` is False for the further pages of a post). Returns (subscription, message, embed
+    as sent) for each post that went out, so a caller can edit them later. ``once`` and ``until``: as
+    ``send_to_channel``; when Discord couldn't take it for some channels, ``Undelivered`` names them, for
+    ``only`` in the next attempt."""
 
     async def send(target: Any) -> tuple[Any, discord.Message, discord.Embed] | None:
         e = embed.copy()
         if target["color"] is not None:
             e.color = discord.Color(target["color"])
-        ping = f"<@&{target['ping_role_id']}>" if target["ping_role_id"] else None
-        text = " ".join(x for x in (ping, content) if x) or None
+        role = f"<@&{target['ping_role_id']}>" if ping and target["ping_role_id"] else None
+        text = " ".join(x for x in (role, content) if x) or None
         what = f"{log_type} log of {clan_tag} (server {target['guild_id']})"
         try:
             msg = await send_to_channel(
@@ -390,6 +392,13 @@ async def send_clan_log(
     if missing:
         raise Undelivered(missing, len(posts))
     return posts
+
+
+async def edit_post(channel_id: int, message: discord.Message, embed: discord.Embed) -> None:
+    """Change a post, in turn with what else goes to its channel. Raises what it fails with (``FAILURES``):
+    ``discord_down`` means that it's worth another try later."""
+    key = ("channel", channel_id)
+    await _one_at_a_time(key, lambda: message.edit(embed=embed), patience=SHORT_PATIENCE)
 
 
 async def send_all(posts: Iterable[Awaitable[Any]]) -> None:

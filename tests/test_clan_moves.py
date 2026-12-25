@@ -22,10 +22,10 @@ class Message:
     """A message in a channel, as it looks now."""
 
     def __init__(self, *, content=None, embed=None, view=None, **kwargs):
-        self.id, self.content, self.embed, self.view, self.edits = id(self), content, embed, view, 0
+        self.id, self.content, self.embed, self.view, self.edits = id(self), content, embed.copy(), view, 0
 
     async def edit(self, *, embed):
-        self.embed, self.edits = embed, self.edits + 1
+        self.embed, self.edits = embed.copy(), self.edits + 1
 
     @property
     def footer(self) -> str:
@@ -49,6 +49,8 @@ class Channel:
 
 class Game:
     """What the Clash API answers."""
+
+    http = None  # nobody signed in
 
     def __init__(self):
         self.clans, self.players = {}, {}
@@ -100,17 +102,18 @@ class RunningBot(ClashHeroBot):
 @pytest.fixture
 async def start(db):
     """Starts the bot, again on the same database for a restart."""
-    game, channels, running = Game(), {1: Channel(), 2: Channel(), 3: Channel()}, []
+    game, channels, jobs = Game(), {1: Channel(), 2: Channel(), 3: Channel()}, []
 
     async def start() -> RunningBot:
-        for bot in running:
-            bot.get_cog("Logs").flush_batches.cancel()
-        running.append(await RunningBot(db, game, channels).run())
-        return running[-1]
+        for job in jobs:
+            job.cancel()
+        bot = await RunningBot(db, game, channels).run()
+        jobs.append(bot.get_cog("Logs").flush_batches)
+        return bot
 
     yield start
-    for bot in running:
-        bot.get_cog("Logs").flush_batches.cancel()
+    for job in jobs:
+        job.cancel()
 
 
 @pytest.fixture
