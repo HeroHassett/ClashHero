@@ -255,9 +255,7 @@ PRIVATE = "War log private"
 RECORD_WORDS = (("win", "won"), ("lose", "lost"), ("tie", "tied"))
 
 
-def cwl_status_text(
-    group: Any, rounds: Sequence[Mapping[str, Any]], season_now: str | None = None
-) -> CwlStatus:
+def cwl_status_text(group: Any, rounds: Sequence[Mapping[str, Any]]) -> CwlStatus:
     """One clan on /summary cwl-status. ``group``: the clan's league group, None when it has none,
     "private" or "error" when it couldn't be read. ``rounds``: its stored rounds this season (the round
     on battle day, its end, the results so far, and which rounds those are when some aren't stored);
@@ -276,7 +274,7 @@ def cwl_status_text(
             return CwlStatus(False, "No group yet" if utcnow() < cwl_search().end else "Not in CWL")
         state = "ended"  # it played this season: the game just doesn't give its group any more
     group_season = cwl_season_key(getattr(group, "season", None))
-    if group_season and group_season < (season_now or cwl_season_id()):
+    if group_season and group_season < cwl_season_id():
         # The API keeps an old group until a new search, for which there are only a few days.
         if utcnow() < cwl_search().end:
             return CwlStatus(False, now="Hasn't started this month's CWL yet")
