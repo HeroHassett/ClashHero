@@ -96,6 +96,23 @@ def test_lineup_changes_are_listed_in_one_piece(icons, players, links):
         assert text.count("](https://link.clashofclans.com") == links and "more" not in text
 
 
+@pytest.mark.parametrize(("levels", "lines"), [(1, 1), (4, 1), (5, 2), (6, 2), (9, 3)])
+def test_a_lineups_town_halls_stand_four_in_a_line(icons, levels, lines):
+    """With a fifth beside them, a small phone cuts the last icon off from its number."""
+    side = tuple((tag(i), name(i), 18 - i) for i in range(levels))
+    at = datetime(2027, 1, 2, tzinfo=UTC)
+    event = ev.CWLRoundPrepared("#C", "2027-01", 2, "#W", at, side, opponent_lineup=side)
+    members = [{"town_hall": th, "is_opponent": opp} for _, _, th in side for opp in (0, 1)]
+    for e in (
+        E.cwl_prep_embed(event, clan_name="Clan", clan_badge_url=None, added=[], removed=[]),
+        E.war_state_embed(WAR, "preparation", members=members),
+    ):
+        ours, theirs = (f.value for f in e.fields)
+        assert ours == theirs and len(ours.split("\n")) == lines
+        assert max(line.count("<:th") for line in ours.split("\n")) <= 4
+        assert ours.split() == [x for i in range(levels) for x in (f"<:th{18 - i}:{ID}>", "**1**")]
+
+
 WEEKEND = {"total_loot": 1_234_567, "attack_count": 300, "districts_destroyed": 45}
 
 
@@ -206,7 +223,7 @@ def test_no_none_or_question_marks(icons):
 
 def test_clan_names_are_escaped_in_titles_and_field_names(icons):
     war = {**WAR, "clan_name": "*Clan*", "opponent_name": "__Opp__", "clan_stars": 3, "opponent_stars": 1}
-    e = E.war_state_embed(war, "inWar")
+    e = E.war_state_embed(war, "warEnded")
     assert e.title == "War vs \\_\\_Opp\\_\\_" and [f.name for f in e.fields] == [
         "\\*Clan\\*",
         "\\_\\_Opp\\_\\_",

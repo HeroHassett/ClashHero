@@ -1276,6 +1276,11 @@ class Logs(BaseCog):
             now = datetime.now(UTC)
             await self._add_place(PlacelessResult(e.war, results, now, now + PLACE_PATIENCE))
 
+    async def _war_rows(self, table: str, war_id: int) -> list[dict[str, Any]]:
+        """A war's stored members or attacks, as dicts: the posts read optional columns with .get, which
+        rows don't have."""
+        return [dict(r) for r in await self.db.fetchall(f"SELECT * FROM {table} WHERE war_id = ?", (war_id,))]
+
     async def _war_news(self, e: ev.WarStateChanged) -> AsyncIterator[WarPost]:
         now = datetime.now(UTC)
         war = await self._war_with_clan(e.clan_tag, e.war)
@@ -1287,36 +1292,26 @@ class Logs(BaseCog):
         attacks: list[dict[str, Any]] = []
         summary = None
         reads_failed = False
-        if e.new_state == "warEnded":
+        try:
+            if e.new_state in ("preparation", "warEnded"):
+                members = await self._war_rows("war_members", e.war["id"])
+            if e.new_state == "warEnded":
+                attacks = await self._war_rows("war_attacks", e.war["id"])
+        except Exception:  # the post goes out without the extras, and no missed-attacks post
+            log.exception("Couldn't read the war of %s", e.clan_tag)
+            reads_failed = True
+        if e.new_state == "warEnded" and not reads_failed:
             try:
-                # As dicts: the missed-attacks post reads optional columns with .get, which rows don't have.
-                members = [
-                    dict(r)
-                    for r in await self.db.fetchall(
-                        "SELECT * FROM war_members WHERE war_id = ?", (e.war["id"],)
-                    )
-                ]
-                attacks = [
-                    dict(r)
-                    for r in await self.db.fetchall(
-                        "SELECT * FROM war_attacks WHERE war_id = ?", (e.war["id"],)
-                    )
-                ]
-            except Exception:  # the result post goes out without the extras, and no missed-attacks post
-                log.exception("Couldn't read the war of %s", e.clan_tag)
-                reads_failed = True
-            else:
-                try:
-                    summary = summarize_war(e.war, members, attacks)
-                except Exception:  # the result post goes out without the extras
-                    log.exception("Couldn't summarize the war of %s", e.clan_tag)
+                summary = summarize_war(e.war, members, attacks)
+            except Exception:  # the result post goes out without the extras
+                log.exception("Couldn't summarize the war of %s", e.clan_tag)
         changes = E.NO_CHANGES
         if e.new_state == "inWar":
             try:
                 changes = await self._late_changes(e.war)
             except Exception:  # the battle day's post still goes out, without them
                 log.exception("Couldn't compare the CWL lineup of %s", e.clan_tag)
-        embed = E.war_state_embed(war, e.new_state, at=now, summary=summary, changes=changes)
+        embed = E.war_state_embed(war, e.new_state, at=now, members=members, summary=summary, changes=changes)
         yield WarPost("war_state", embed)
         if any(changes):
             embed = E.cwl_lineup_embed(

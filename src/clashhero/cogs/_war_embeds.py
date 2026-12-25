@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Collection, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from itertools import zip_longest
+from itertools import batched, zip_longest
 from typing import Any
 
 import discord
@@ -1707,9 +1707,11 @@ def medals_line(league: str | None, place: int, *, final: bool, war_size: int | 
     return SEP.join(parts)
 
 
-def th_spread_line(town_halls: Iterable[int]) -> str:
-    """How many of each Town Hall, highest first: ``<th18> **5**  <th17> **3**``."""
-    return "  ".join(f"{th_text(th)} **{n}**" for th, n in th_spread(town_halls).items()) or "—"
+def th_spread_line(town_halls: Iterable[int], per_line: int | None = None) -> str:
+    """How many of each Town Hall, highest first: ``<th18> **5**  <th17> **3**``, all in one line or
+    ``per_line`` of them in each."""
+    counts = [f"{th_text(th)} **{n}**" for th, n in th_spread(town_halls).items()]
+    return "\n".join("  ".join(line) for line in batched(counts, per_line or len(counts) or 1)) or "—"
 
 
 TH_COLUMNS = 5  # Town Hall levels with a column of their own in the /cwl members table

@@ -1098,6 +1098,20 @@ LineupChanges = tuple[Sequence[LineupPlayer], Sequence[LineupPlayer]]  # (who ca
 NO_CHANGES: LineupChanges = ((), ())
 
 CWL_WIN_BONUS = 10  # bonus stars a CWL round win adds to the clan's league tally
+TH_PER_LINE = 4  # Town Hall levels in a line of a lineup: a small phone cuts a fifth icon off from its number
+
+
+def _lineup_fields(e: discord.Embed, ours: Iterable[int | None], theirs: Iterable[int | None]) -> None:
+    """How many of each Town Hall both sides of a war have, on its preparation day."""
+    from clashhero.cogs._war_embeds import th_spread_line  # _war_embeds imports this module
+
+    for name, town_halls in (("Our lineup", ours), ("Their lineup", theirs)):
+        e.add_field(name=name, value=th_spread_line((th for th in town_halls if th), TH_PER_LINE))
+
+
+def _day_ahead(when: datetime | str) -> str:
+    """When a war's next day begins, or its last one ends: ``4:00 AM (in 23 hours)``."""
+    return f"{ts(when, 't')} ({ts(when)})"
 
 
 def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSummary) -> None:
@@ -1145,11 +1159,13 @@ def war_state_embed(
     new_state: str,
     *,
     at: datetime | None = None,
+    members: Iterable[Mapping[str, Any]] = (),
     summary: WarSummary | None = None,
     changes: LineupChanges = NO_CHANGES,
 ) -> discord.Embed:
     """A war's preparation day, battle day or result: our clan as the author, the opponent
-    (linked, its badge as the thumbnail) in the title, the times, and the score once it's on.
+    (linked, its badge as the thumbnail) in the title, when it goes on, and the score once anybody has
+    attacked. The preparation day shows both lineups' Town Halls (``members``: the war's, as stored).
     A result with its ``summary`` also lists attacks, triples and top attackers, and a CWL round
     adds the win bonus (``with_place``: the clan's place too). ``changes``: in a CWL round's lineup since
     the round before, for its battle day."""
@@ -1159,11 +1175,11 @@ def war_state_embed(
     title = f"{label} vs {escape_markdown(opp)}" if opp else label
     sizes = f"{size} vs {size}" if size else ""
     if new_state == "preparation":
-        starts = f"Battle day starts {ts(war['start_time'], 'F')}" if war.get("start_time") else ""
+        starts = f"Battle day starts {_day_ahead(war['start_time'])}" if war.get("start_time") else ""
         desc = "\n".join(x for x in (" · ".join(x for x in ("**Preparation day**", sizes) if x), starts) if x)
         color = BLUE
     elif new_state == "inWar":
-        ends = f"Ends {ts(war['end_time'], 'R')}" if war.get("end_time") else ""
+        ends = f"Ends {_day_ahead(war['end_time'])}" if war.get("end_time") else ""
         desc = "\n".join(x for x in (" · ".join(x for x in ("**Battle day**", sizes) if x), ends) if x)
         color = GOLD
     else:
@@ -1181,6 +1197,11 @@ def war_state_embed(
         desc = " ".join(x for x in (result_arrow(result), f"**{word}**", f"· {sizes}" if sizes else "") if x)
         color = {"win": GREEN, "lose": RED}.get(result, GREY)
 
+    sides: tuple[list[Any], list[Any]] = ([], [])
+    for m in members:
+        sides[bool(m["is_opponent"])].append(m["town_hall"])
+    fought = new_state == "warEnded" or war.get("clan_attacks") or war.get("opponent_attacks")
+
     def build() -> discord.Embed:
         e = discord.Embed(
             title=_truncate(title, 256),
@@ -1190,7 +1211,10 @@ def war_state_embed(
         clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
         if war.get("opponent_badge_url"):
             e.set_thumbnail(url=war["opponent_badge_url"])
-        if new_state != "preparation":
+        if new_state == "preparation":
+            if any(sides):
+                _lineup_fields(e, *sides)
+        elif fought:
             cwl_win = new_state == "warEnded" and war.get("war_type") == "cwl" and war.get("result") == "win"
             _war_scores(e, war, bonus=CWL_WIN_BONUS if cwl_win else 0)
             if new_state == "warEnded" and summary is not None:
@@ -1530,15 +1554,13 @@ def cwl_prep_embed(
 ) -> discord.Embed:
     """A CWL round's preparation day: the matchup, both Town Hall spreads and, from the second
     round on, who joined and who left the lineup since the round before."""
-    from clashhero.cogs._war_embeds import th_spread_line  # _war_embeds imports this module
-
     opp = shown_name(event.opponent_name, event.opponent_tag or "")
     title = f"CWL round {event.round_no}" + (f" vs {escape_markdown(opp)}" if opp else "")
     size = event.team_size or len(event.lineup)
     sizes = f"{size} vs {size}" if size else ""
     head = [
         " · ".join(x for x in ("**Preparation day**", sizes) if x),
-        f"Battle day starts {ts(event.locks_at, 'F')}",
+        f"Battle day starts {_day_ahead(event.locks_at)}",
     ]
 
     def build() -> discord.Embed:
@@ -1550,8 +1572,7 @@ def cwl_prep_embed(
         clan_author(e, clan_name, event.clan_tag, clan_badge_url)
         if event.opponent_badge_url:
             e.set_thumbnail(url=event.opponent_badge_url)
-        e.add_field(name="Our lineup", value=th_spread_line(th for _, _, th in event.lineup if th))
-        e.add_field(name="Their lineup", value=th_spread_line(th for _, _, th in event.opponent_lineup if th))
+        _lineup_fields(e, (th for _, _, th in event.lineup), (th for _, _, th in event.opponent_lineup))
         e.timestamp = at
         return e
 
