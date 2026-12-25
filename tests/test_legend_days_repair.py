@@ -1,9 +1,10 @@
 """The one-time repair of legend days stored before services.legend_days: battles on the wrong day, made-up
 ones, missing auto defenses, and starts, ends, totals and ranks that don't follow from the battles."""
 
+import asyncio
 from datetime import date, timedelta
 
-from clashhero.db.database import ONE_TIME_FIXES
+from clashhero.db.database import ONE_TIME_FIXES, Database
 from clashhero.repos import ranks
 
 FIX_START = next((i for i, sql in enumerate(ONE_TIME_FIXES) if "overrun_fix" in sql), len(ONE_TIME_FIXES))
@@ -71,6 +72,26 @@ async def test_an_attack_that_ran_over_the_reset_goes_back_a_day(db):
     assert await day(db, THU) == (5000, 5110, [30] * 7 + [40], [-20] * 4 + [-15] * 4, [])
     assert await day(db, FRI) == (5110, 5130, [25] * 4, [-20] * 4, [])
     assert await place(db, THU) == (3, 5110)
+
+
+async def test_two_bots_that_start_at_once_repair_only_once(tmp_path):
+    bots = [Database(tmp_path / "bot.db") for _ in range(2)]
+    for bot in bots:
+        await bot.connect()
+    db = bots[0]
+    await store(db, THU, 5000, 5030, attacks=[30])
+    await store(db, FRI, 5030, 5095, (40, "legend", "05:00:40"), attacks=[25])
+    await db.execute(f"PRAGMA user_version = {FIX_START}")
+
+    async def start(bot):
+        await bot._run_one_time_fixes()
+        await bot.conn.commit()
+
+    await asyncio.gather(*map(start, bots))
+    assert await day(db, THU) == (5000, 5070, [30, 40], [], [])
+    assert await day(db, FRI) == (5070, 5095, [25], [], [])
+    for bot in bots:
+        await bot.close()
 
 
 async def test_an_attack_over_the_reset_goes_back_a_season_with_its_day(db):
@@ -185,6 +206,14 @@ async def test_a_day_ends_where_its_battles_lead_and_the_next_began(db):
     await repair(db)
     assert (await day(db, THU))[:2] == (4926, 4966)
     assert await place(db, THU) == (5, 4966)
+
+
+async def test_a_day_that_was_right_keeps_its_place_in_the_ranking(db):
+    """Players with the same trophies stand one after the other there."""
+    await store(db, THU, 5000, 5190, attacks=[40] * 8, defenses=[-20] * 5 + [-10] * 3)
+    await ranking(db, THU, 5190)
+    await repair(db)
+    assert await place(db, THU) == (3, 5190)
 
 
 async def test_sundays_auto_defenses_of_a_demoted_player(db):
