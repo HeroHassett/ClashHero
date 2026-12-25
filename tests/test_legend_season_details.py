@@ -176,7 +176,7 @@ def test_unit_names_under_the_tiles():
     totem, freeze = parse_army("s3x35-1x1").spells
     assert cards._army_unit_name(totem) == totem.name.removesuffix(" Spell") != totem.name
     fonts = cards._text_fonts(10, 500)
-    room = cards._px(cards.ARMY_CELL_W - 2)
+    room = cards._px(cards.ARMY_NAME_WIDTHS[0])
     text = lambda lines: [" ".join(s for s, _ in runs) for runs in lines]  # noqa: E731
     assert text(cards._name_lines("Druid", fonts, room)) == ["Druid"]
     assert text(cards._name_lines("Super Wall Breaker", fonts, room)) == ["Super Wall", "Breaker"]
@@ -439,6 +439,17 @@ def test_gear_and_pet_names_fit_their_slot_whole():
     for name in names:
         lines = cards._name_lines(name, fonts, cards._px(cards.GEAR_SLOT))
         assert " ".join("".join(t for t, _ in runs) for runs in lines) == name
+
+
+def test_troop_and_spell_names_fit_under_their_tiles_whole():
+    """Every troop, siege machine and spell the bot knows: four squads ended in "…"."""
+    ids = "-".join(f"1x{i}" for i in range(200))
+    army = parse_army(f"u{ids}s{ids}")
+    units = [u for u in (*army.troops, *army.spells) if u.name]
+    assert len(units) > 100
+    for unit in units:
+        lines = cards._tile_name_lines(unit, 10, cards.ARMY_NAME_WIDTHS)
+        assert " ".join("".join(t for t, _ in runs) for runs in lines) == cards._army_unit_name(unit)
 
 
 def test_a_hero_without_gear_says_so(monkeypatch):

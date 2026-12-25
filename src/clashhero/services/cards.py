@@ -3083,10 +3083,11 @@ DETAILS_W = WIDTH - 2 * DETAILS_L
 ARMY_HEAD = 72  # panel top to the first row of tiles: the title, then the column labels
 ARMY_FOOT = 18
 ARMY_TILE = 48
-ARMY_CELL_W = 62  # the longest word in a unit's name fits at 10px
+ARMY_CELL_W = 64
+ARMY_NAME_WIDTHS = (60, 63)  # room for a name at 10px, and for one that would be cut there
 ARMY_CELL_H = ARMY_TILE + 32  # the tile, then up to two lines of name
 ARMY_ROW_GAP = 8
-ARMY_DIVIDER = 28  # between two columns, with a hairline down the middle
+ARMY_DIVIDER = 26  # between two columns, with a hairline down the middle
 ARMY_NAME_LINE = 12
 
 
@@ -3284,15 +3285,32 @@ def _hero_cell(
         cx = slots_l + (k + 0.5) * GEAR_SLOT
         tile = _Tile(unit, GEAR_TILE, level=details.level(unit))
         _draw_tile(canvas, draw, _px(cx - GEAR_TILE / 2), _px(y + HERO_PAD), tile, images)
-        _tile_name(draw, cx, y + HERO_PAD + GEAR_TILE + 14, unit, GEAR_NAME_SIZE, GEAR_SLOT, 13)
+        _tile_name(draw, cx, y + HERO_PAD + GEAR_TILE + 14, unit, GEAR_NAME_SIZE, (GEAR_SLOT,), 13)
 
 
 def _tile_name(
-    draw: ImageDraw.ImageDraw, cx: float, baseline: float, unit: Unit, size: int, width: float, line: float
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    baseline: float,
+    unit: Unit,
+    size: int,
+    widths: Sequence[float],
+    line: float,
 ) -> None:
-    """A unit's name centred under its tile, on up to two lines ``line`` apart."""
-    for k, runs in enumerate(_name_lines(_army_unit_name(unit), _text_fonts(size, 500), _px(width))):
+    """A unit's name centred under its tile, on up to two lines ``line`` apart (``widths``: see
+    :func:`_tile_name_lines`)."""
+    for k, runs in enumerate(_tile_name_lines(unit, size, widths)):
         _draw_runs(draw, _px(cx) - _runs_width(runs) / 2, _px(baseline + k * line), runs, MUTED)
+
+
+def _tile_name_lines(unit: Unit, size: int, widths: Sequence[float]) -> list[list[Run]]:
+    """A unit's name on up to two lines, in the first of the ``widths`` that fits it whole."""
+    name, fonts = _army_unit_name(unit), _text_fonts(size, 500)
+    for width in widths:
+        lines = _name_lines(name, fonts, _px(width))
+        if not any("…" in text for runs in lines for text, _ in runs):
+            break
+    return lines
 
 
 def _army_unit_name(unit: Unit) -> str:
@@ -3360,7 +3378,7 @@ def _details_army(
             ty = top + ARMY_HEAD + row * (ARMY_CELL_H + ARMY_ROW_GAP)
             tile = _Tile(unit, ARMY_TILE, True)
             _draw_tile(canvas, draw, _px(cx - ARMY_TILE / 2), _px(ty), tile, images)
-            _tile_name(draw, cx, ty + ARMY_TILE + 15, unit, 10, ARMY_CELL_W - 2, ARMY_NAME_LINE)
+            _tile_name(draw, cx, ty + ARMY_TILE + 15, unit, 10, ARMY_NAME_WIDTHS, ARMY_NAME_LINE)
         x += column.width + ARMY_DIVIDER
 
 
