@@ -34,7 +34,7 @@ from clashhero.repos import autoroles as repo
 from clashhero.repos.autoroles import Account, Mapping
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import manager, require
-from clashhero.utils.fmt import and_list, guild_color, make_embed, role_name
+from clashhero.utils.fmt import and_list, bold_name_and_tag, guild_color, make_embed, role_name
 from clashhero.utils.ranked import LEAGUE_TIERS
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.style import ICONS, SEP, fail_embed, ok_embed
@@ -543,7 +543,7 @@ class Autoroles(BaseCog):
     async def _clan_label(self, tag: str) -> str:
         """``**Clan** `#TAG```, or just the tag when the clan isn't stored yet."""
         row = await self.db.get_clan_row(tag)
-        return f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
+        return bold_name_and_tag(row["name"] if row else None, tag)
 
     @autorole.command(name="town-hall", description="Role for a Town Hall level (omit role to remove)")
     @manager()

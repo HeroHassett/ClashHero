@@ -44,7 +44,7 @@ from clashhero.services.units import (  # noqa: F401 (re-exported for the player
     unit_levels,
     upgrade_progress,
 )
-from clashhero.utils.fmt import MISSING, clan_link, display_width, duration, pad, role_name, ts
+from clashhero.utils.fmt import MISSING, clan_link, display_width, duration, pad, role_name, shown_name, ts
 from clashhero.utils.ranked import LEGEND_ONE, league_name
 from clashhero.utils.seasons import season_by_id, season_label
 from clashhero.utils.style import ICONS, SEP, bar, chip, chip_width, grid, header, summary
@@ -857,7 +857,8 @@ MOVES_SHOWN = 20  # joins and leaves listed for a player; the older ones are onl
 def clan_once(name: str | None, tag: str, linked: set[str]) -> str:
     """A clan's name (its tag while the name isn't known), linked the first time it's on a page:
     ``linked`` are the clans that already were."""
-    text = escape_markdown(name) if name else tag
+    shown = shown_name(name, tag)
+    text = tag if shown == tag else escape_markdown(shown)
     if tag in linked:
         return text
     linked.add(tag)

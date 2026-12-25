@@ -25,7 +25,7 @@ from clashhero.constants import LIVE_KINDS
 from clashhero.repos.capital import GAMES_PLAYER_CAP, games_counted_since
 from clashhero.services.outbox import update_live_message
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import guild_color, maintenance_notice, ts
+from clashhero.utils.fmt import guild_color, maintenance_notice, shown_name, ts
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.seasons import clan_games, latest_clan_games
 from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
@@ -52,7 +52,8 @@ def clan_label(name: str | None, tag: str | None) -> str:
     """``**Name** (#TAG)``, or just the tag when the clan's name isn't known."""
     if not tag:
         return "this server"
-    return f"**{discord.utils.escape_markdown(name)}** ({tag})" if name and name != tag else tag
+    shown = shown_name(name, tag)
+    return tag if shown == tag else f"**{discord.utils.escape_markdown(shown)}** ({tag})"
 
 
 def live_line(r, clan_name: str | None = None) -> str:

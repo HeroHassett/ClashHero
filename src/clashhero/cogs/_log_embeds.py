@@ -404,7 +404,7 @@ def member_join_embed(
             )
         lines = [" ".join(head), " ".join(more)]
     e = _member_embed(member, lines, GREEN)
-    return _clan_footer(e, f"Joined {clan_name} [{member_count}/50]", badge_url, at)
+    return _clan_footer(e, f"Joined {shown_name(clan_name)} [{member_count}/50]", badge_url, at)
 
 
 def member_leave_embed(
@@ -422,11 +422,11 @@ def member_leave_embed(
     line = _member_head(member.town_hall, member.league, member.trophies)
     line.append(f"{castle}**{donated:,}** {_arrow('up')} **{received:,}** {_arrow('down')}")
     e = _member_embed(member, [" ".join(line)], RED)
-    return _clan_footer(e, f"Left {clan_name} [{member_count}/50]", badge_url, at)
+    return _clan_footer(e, f"Left {shown_name(clan_name)} [{member_count}/50]", badge_url, at)
 
 
 def new_clan_text(new_clan_name: str | None, new_clan_tag: str, own_clan: bool) -> str:
-    text = f"Joined {shown_name(new_clan_name, new_clan_tag)} ({new_clan_tag})"
+    text = f"Joined {name_and_tag(new_clan_name, new_clan_tag, escape=False)}"
     return f"{text} · one of this server's clans" if own_clan else text
 
 
@@ -454,8 +454,11 @@ def clan_move_embed(
 ) -> discord.Embed:
     """Where a player went, when that can't go into their leave post any more. ``own_clan`` marks one of the
     server's clans."""
-    new = f"[{escape_markdown(shown_name(new_clan_name, new_clan_tag))}]({clan_link(new_clan_tag)})"
-    lines = [f"Left **{escape_markdown(shown_name(old_clan_name))}** · now in **{new}** `{new_clan_tag}`"]
+    shown = shown_name(new_clan_name, new_clan_tag)
+    new = f"**[{escape_markdown(shown)}]({clan_link(new_clan_tag)})**"
+    if shown != new_clan_tag:
+        new += f" `{new_clan_tag}`"
+    lines = [f"Left **{escape_markdown(shown_name(old_clan_name))}** · now in {new}"]
     if own_clan:
         lines.append(f"{_arrow('up')} That's one of this server's clans.")
     e = player_embed(name, tag, lines, GREEN if own_clan else GREY)
