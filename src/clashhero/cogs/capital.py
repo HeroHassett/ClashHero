@@ -22,13 +22,21 @@ from clashhero.cogs._live_embeds import (
 )
 from clashhero.cogs._log_embeds import arrow, raid_medal_lines
 from clashhero.cogs._options import CLAN_OPTION, PLAYERS_OPTION, SEASON_OPTION, USERS_OPTION
-from clashhero.cogs._war_embeds import bold_count, escape, phone_table, resolve_player_tags
+from clashhero.cogs._war_embeds import (
+    bold_count,
+    escape,
+    left_note,
+    name_tails,
+    phone_table,
+    resolve_player_tags,
+    same_names,
+)
 from clashhero.repos import capital as cap_repo
 from clashhero.repos.autoboards import from_iso
 from clashhero.repos.war import player_names
 from clashhero.services.collector import api_down
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import make_embed, name_and_tag, player_link, saved_line, shown_name, ts
+from clashhero.utils.fmt import make_embed, name_and_tag, player_link, saved_line, ts
 from clashhero.utils.resolve import clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.seasons import (
     day_range,
@@ -92,7 +100,7 @@ def raid_weekend_text(
         (i, f"{m['attacks']}/{m['attack_limit']}", f"{m['loot']:,}", m["name"])
         for i, m in enumerate(members, 1)
     ]
-    heads, tails = ["#", "ATK", "LOOT", "NAME"], tag_tails(members, same)
+    heads, tails = ["#", "ATK", "LOOT", "NAME"], name_tails(members, same)
     return f"{head}\n{phone_table(data, heads, limit=4090 - len(head), tails=tails)}"
 
 
@@ -144,19 +152,6 @@ def weekend_dates(start: str, now: datetime | None = None) -> str:
     return dates if this_year in (weekend.start.year, weekend.end.year) else f"{dates}, {weekend.end.year}"
 
 
-def same_names(players: Iterable[tuple[str | None, str]]) -> set[str]:
-    """The tags of those players (name, tag) who share their name with another one of them."""
-    tags: dict[str, set[str]] = {}
-    for name, tag in players:
-        tags.setdefault(shown_name(name, tag), set()).add(tag)
-    return {tag for group in tags.values() if len(group) > 1 for tag in group}
-
-
-def tag_tails(rows: Iterable[Mapping[str, Any]], same: Collection[str]) -> list[str]:
-    """For a table: the tag behind the name of each player in ``same``."""
-    return [f" {r['player_tag']}" if r["player_tag"] in same else "" for r in rows]
-
-
 def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
     """What was done in all of the weekends (``rows``, newest first), then a table of the latest ones: a
     row for each, or with several accounts a row for each account under the weekend's dates."""
@@ -186,8 +181,7 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
         table = fit_table(data, ["WEEKEND", "ATK", "LOOT"], room, left=(0,), named=False)
     else:
         data = [(*numbers, r["name"]) for numbers, r in zip(done, listed, strict=True)]
-        tails = tag_tails(listed, same_names((r["name"], r["player_tag"]) for r in listed))
-        table = phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, tails=tails)
+        table = phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, tails=name_tails(listed))
     return f"{text}\n{table}"
 
 
@@ -240,7 +234,7 @@ class Capital(BaseCog):
                 raided = {m["player_tag"] for m in members if m["attacks"]}
                 absent = await cap_repo.raid_non_participants(self.db, tag, summary["start_time"])
                 missing = [m for m in absent if m["player_tag"] not in raided]
-            same = same_names((p["name"], p["player_tag"]) for p in [*members, *missing])
+            same = same_names([*members, *missing])
             text = "\n".join([*found.notes, raid_weekend_text(summary, members, same)])
         e = await make_embed(
             self.bot, guild_id, title=icon_text(EMOJIS.get("res_capital_gold"), title), description=text
@@ -348,26 +342,27 @@ class Capital(BaseCog):
         tag = await resolve_clan(interaction, clan)
         s = previous_game_season() if season and season.value == "last" else game_season()
         rows = await cap_repo.capital_contributions(self.db, tag, s.id)
-        data = [(i + 1, f"{r['capital_gold']:,}", r["name"]) for i, r in enumerate(rows)]
-        total = sum(r["capital_gold"] for r in rows)
-        gold = EMOJIS.get("res_capital_gold")
+        data = [(i, f"{r['capital_gold']:,}", r["name"]) for i, r in enumerate(rows, 1)]
         ended = s.end <= utcnow()
-        givers = f"**{len(rows)}** member{'s' * (len(rows) != 1)}"
         when = [
             icon_text(EMOJIS.get("ui_stopwatch"), f"Season {'ended' if ended else 'ends'} {ts(s.end)}"),
             *since_lines(s, {tag: await cap_repo.counted_since(self.db, tag, s.start)}, {}),
         ]
         if ended and not rows:  # the bot may not have been there yet: no total of 0
             text = "\n".join([f"ClashHero has no contributions recorded {season_reach(s)}.", *when])
+        elif not rows:
+            text = "\n".join([*when, "No contributions recorded yet."])
         else:
-            head = "\n".join([_stat(gold, total, f"Capital Gold contributed by {givers}"), *when])
-            none = "No contributions recorded yet."
-            text = f"{head}\n{phone_table(data, ['#', 'GOLD', 'NAME'], limit=4090 - len(head), empty=none)}"
+            total = f"**{sum(r['capital_gold'] for r in rows):,}** from {bold_count(len(rows), 'player')}"
+            head, note = "\n".join([total, *when]), left_note(rows)
+            room = 4090 - len(head) - len(note)
+            table = phone_table(data, ["#", "GOLD", "NAME"], limit=room, tails=name_tails(rows))
+            text = f"{head}\n{table}{note}"
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(
             self.bot,
             interaction.guild_id,
-            title=icon_text(gold, "Capital Gold contributions"),
+            title=icon_text(EMOJIS.get("res_capital_gold"), "Capital Gold contributions"),
             description=text,
         )
         e.set_footer(text=f"Season {season_label(s)}")

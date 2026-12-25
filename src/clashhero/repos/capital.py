@@ -87,8 +87,10 @@ async def player_raid_history(db: Database, player_tags: Sequence[str]) -> list[
 
 
 async def capital_contributions(db: Database, clan_tag: str, season_id: str) -> list[dict]:
+    """Who gave Capital Gold to the clan, most first. ``gone``: they aren't in it any more."""
     rows = await db.fetchall(
-        "SELECT s.player_tag, s.capital_gold, COALESCE(p.name, s.player_tag) AS name "
+        "SELECT s.player_tag, s.capital_gold, COALESCE(p.name, s.player_tag) AS name, "
+        "p.clan_tag IS NOT s.clan_tag AS gone "
         "FROM season_stats s LEFT JOIN players p ON p.player_tag = s.player_tag "
         "WHERE s.season_id = ? AND s.clan_tag = ? AND s.capital_gold > 0",
         (season_id, clan_tag),

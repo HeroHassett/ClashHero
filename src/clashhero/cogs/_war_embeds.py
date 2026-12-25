@@ -486,6 +486,32 @@ def phone_table(
     )
 
 
+LEFT_MARK = " *"  # behind the name of somebody who isn't in the clan any more
+
+
+def same_names(players: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The tags of those players who share their name with another one of them."""
+    tags: dict[str, set[str]] = {}
+    for p in players:
+        tags.setdefault(shown_name(p["name"], p["player_tag"]), set()).add(p["player_tag"])
+    return {tag for group in tags.values() if len(group) > 1 for tag in group}
+
+
+def name_tails(rows: Sequence[Mapping[str, Any]], same: Collection[str] | None = None) -> list[str]:
+    """What stands behind the names of a table's players (``tails``): the tag of whoever shares their name
+    (is in ``same``), and :data:`LEFT_MARK` for whoever is ``gone``."""
+    same = same_names(rows) if same is None else same
+    return [
+        (f" {r['player_tag']}" if r["player_tag"] in same else "") + LEFT_MARK * bool(r.get("gone"))
+        for r in rows
+    ]
+
+
+def left_note(rows: Iterable[Mapping[str, Any]], what: str = "the clan") -> str:
+    """The small line under such a table that says what the mark means, when it's there."""
+    return f"\n-# \\{LEFT_MARK.strip()} = has left {what} since" if any(r.get("gone") for r in rows) else ""
+
+
 def _name_cell(name: object, width: int | None, tail: str = "") -> str:
     """The last cell of a table's row: the name clipped to ``width`` columns together with the ``tail``
     behind it. After an Arabic or Hebrew name an invisible mark keeps the tail on its right."""
