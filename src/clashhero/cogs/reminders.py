@@ -11,7 +11,14 @@ from discord import app_commands
 from discord.ext import tasks
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, check_can_post, closed_channels, keep_running, send_embeds
+from clashhero.cogs._base import (
+    BaseCog,
+    check_can_post,
+    closed_channels,
+    closed_lines,
+    keep_running,
+    send_embeds,
+)
 from clashhero.cogs._log_embeds import outside_note
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import capital as cap_repo
@@ -469,7 +476,7 @@ class Reminders(BaseCog):
             blocks,
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No reminders. Use `/reminders create`.",
-            notes=closed.values(),
+            notes=closed_lines(closed),
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 

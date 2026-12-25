@@ -19,7 +19,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS, th_emoji
-from clashhero.cogs._base import check_can_post, closed_channels, send_error
+from clashhero.cogs._base import check_can_post, closed_channels, closed_lines, send_error
 from clashhero.cogs._log_embeds import star_icon
 from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs._war_embeds import bold_count, cwl_season_label, plural
@@ -775,7 +775,7 @@ def delay_label(minutes: int) -> str:
 
 
 def settings_embed(
-    s: CwlBaseSettings, *, clan_name: str, color: discord.Color | None, closed: str | None = None
+    s: CwlBaseSettings, *, clan_name: str, color: discord.Color | None, closed: Sequence[str] = ()
 ) -> discord.Embed:
     """A clan's CWL base layout settings, one line each, and who changed them last and when
     (left out until they're first saved). ``closed``: why the channel takes no posts."""
@@ -796,8 +796,7 @@ def settings_embed(
             f"-# {ICONS['warning']} Only if 3-starred has no effect until a swap schedule is chosen: "
             "with New bases **never**, nobody is swapped.",
         )
-    if closed:
-        lines.insert(2, closed)  # under the channel
+    lines[2:2] = closed  # under the channel
     if s.updated_by:  # 0 once the person asked for their data to be deleted
         when = parse_time(s.updated_at)  # stored by SQLite as UTC without an offset
         lines += ["", f"-# Last changed by <@{s.updated_by}>" + (f" {ts(when, 'R')}" if when else "")]
@@ -949,7 +948,7 @@ class SettingsView(EphemeralView):
         view.origin = interaction
 
     def embed(self) -> discord.Embed:
-        closed = self.closed.get(self.settings.channel_id)
+        closed = closed_lines(self.closed, [self.settings.channel_id])
         return settings_embed(self.settings, clan_name=self.clan_name, color=self.color, closed=closed)
 
     def _draw(self) -> None:

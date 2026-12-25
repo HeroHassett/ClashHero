@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Self
 
@@ -313,6 +313,7 @@ POST_PERMISSIONS = {
     "embed_links": "Embed Links",
 }
 ASK_TIMEOUT = 1.5  # seconds to wait for what Discord is asked: a reply has to go out within 3
+CHANNELS_NAMED = 12  # in one line about closed channels, at most: a full page has no room for more
 
 
 def missing_post_permissions(channel: Any, me: Any, *, embeds: bool = True) -> list[str]:
@@ -326,12 +327,10 @@ def missing_post_permissions(channel: Any, me: Any, *, embeds: bool = True) -> l
     return [POST_PERMISSIONS[p] for p in needed if not getattr(perms, p)]
 
 
-async def closed_channels(
-    bot: Any, channel_ids: Iterable[int], *, embeds: bool = True, what: str = "Nothing"
-) -> dict[int, str]:
-    """The channels among these that take no posts, each with a line that says why, for the lists that
-    name where the bot posts. One the bot doesn't know may be an archived thread, which still takes
-    posts, so Discord is asked about it."""
+async def closed_channels(bot: Any, channel_ids: Iterable[int], *, embeds: bool = True) -> dict[int, str]:
+    """The channels among these that take no posts, each with the reason (``closed_lines`` says it).
+    One the bot doesn't know may be an archived thread, which still takes posts, so Discord is asked
+    about it."""
     ids, closed = list(dict.fromkeys(channel_ids)), {}
 
     async def check(channel_id: int) -> None:
@@ -346,13 +345,30 @@ async def closed_channels(
         except FAILURES:
             return  # not known, so not marked
         if why:
-            closed[channel_id] = f"{ICONS['warning']} {what} arrives in <#{channel_id}>: {why}."
+            closed[channel_id] = why
 
     if ids:
         # Left to go on after that time: breaking a request off can leave discord.py holding back all
         # the others.
         await asyncio.wait([asyncio.create_task(check(c)) for c in ids], timeout=ASK_TIMEOUT)
     return {c: closed[c] for c in ids if c in closed}
+
+
+def closed_lines(
+    closed: Mapping[int, str], channel_ids: Iterable[int] | None = None, *, what: str = "Nothing"
+) -> list[str]:
+    """The warnings for a list that names where the bot posts: a line for each reason why nothing
+    arrives in the ``closed`` channels, or in those of them among ``channel_ids``."""
+    reasons: dict[str, list[str]] = {}
+    for channel_id in dict.fromkeys(closed if channel_ids is None else channel_ids):
+        if channel_id in closed:
+            reasons.setdefault(closed[channel_id], []).append(f"<#{channel_id}>")
+    lines = []
+    for why, channels in reasons.items():
+        names, more = ", ".join(channels[:CHANNELS_NAMED]), len(channels) - CHANNELS_NAMED
+        names += f" and {more} more" if more > 0 else ""
+        lines.append(f"{ICONS['warning']} {what} arrives in {names}: {why}.")
+    return lines
 
 
 TOKEN_MARGIN = timedelta(minutes=1)  # grey out a view this long before the token editing it runs out

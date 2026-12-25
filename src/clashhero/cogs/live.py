@@ -12,7 +12,14 @@ from discord.ext import commands, tasks
 
 from clashhero import events as ev
 from clashhero.cogs import _live_embeds as L
-from clashhero.cogs._base import BaseCog, check_can_post, closed_channels, keep_running, send_embeds
+from clashhero.cogs._base import (
+    BaseCog,
+    check_can_post,
+    closed_channels,
+    closed_lines,
+    keep_running,
+    send_embeds,
+)
 from clashhero.cogs._war_embeds import with_notice
 from clashhero.constants import LIVE_KINDS
 from clashhero.repos.capital import GAMES_PLAYER_CAP, games_counted_since
@@ -340,7 +347,7 @@ class Live(BaseCog):
         color = await guild_color(self.bot, interaction.guild_id)
         closed = await closed_channels(self.bot, [r["channel_id"] for r in rows])
         empty = "None yet. Try `/live war`."
-        embeds = list_embeds("Live embeds", lines, color=color, empty=empty, notes=closed.values())
+        embeds = list_embeds("Live embeds", lines, color=color, empty=empty, notes=closed_lines(closed))
         notice = maintenance_notice(self.bot)
         await send_embeds(interaction, [with_notice(e, notice) for e in embeds], ephemeral=True)
 

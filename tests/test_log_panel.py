@@ -772,13 +772,18 @@ async def test_the_fullest_page_is_within_discords_limits(db, monkeypatch):
     tags = many_tags(99)
     await link(db, *tags)
     channels = [text_channel(big + i) for i in range(2)]
+    kinds = list(CLAN_LOG_TYPES)
     for i, tag in enumerate(tags[1:]):
-        await db.set_clan_logs(1, [tag], CLAN_LOG_TYPES, big + (i % 3 if i < 80 else i))  # most are gone
+        for half in (0, 1):  # two channels for each clan, and most of them are gone
+            await db.set_clan_logs(1, [tag], kinds[half::2], big + 2 * i + half)
     panel, it = await open_panel(Bot(db, *channels), channel=channels[0])
     embed = it.response.last("send")["embed"]
-    assert where(embed)["War start / end"] == "⚠️ 21 channels `98/99`"
-    assert "⚠️ The same goes for **14** more channels." in embed.description.splitlines()
-    assert len(embed.description) <= 4096
+    assert where(embed)["War start / end"] == "⚠️ 98 channels `98/99`"
+    assert " and 182 more: deleted, or hidden from me." in embed.description
+    needed = [f"I need {name}" for name in _base.POST_PERMISSIONS.values()]
+    panel.closed = {big + i: [*needed, "deleted, or hidden from me"][i % 5] for i in range(196)}
+    embed = panel.embed()
+    assert embed.description.count(" arrives in ") == 5 and len(embed.description) <= 4096
     rows = panel.to_components()
     assert len(rows) == 4 and all(len(row["components"]) <= 5 for row in rows)
     [menu] = rows[1]["components"]

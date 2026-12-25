@@ -22,7 +22,13 @@ from discord.utils import escape_markdown
 
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
-from clashhero.cogs._base import BaseCog, closed_channels, keep_running, missing_post_permissions
+from clashhero.cogs._base import (
+    BaseCog,
+    closed_channels,
+    closed_lines,
+    keep_running,
+    missing_post_permissions,
+)
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
 from clashhero.repos.war import (
     CWL_LENGTH,
@@ -137,7 +143,7 @@ def log_list_embeds(
             continue
         channels = dict.fromkeys(r["channel_id"] for r in logs.values())
         posting = "Posting to " + ", ".join(f"<#{c}>" for c in channels)
-        e.description = "\n".join([posting, *(line for c, line in closed.items() if c in channels)])
+        e.description = "\n".join([posting, *closed_lines(closed, channels)])
         kinds = [*CLAN_LOG_TYPES, *sorted(k for k in logs if k not in CLAN_LOG_TYPES)]
         for kind in kinds[:MAX_EMBED_FIELDS]:
             r = logs.get(kind)
@@ -152,8 +158,7 @@ def log_list_embeds(
     if not by_clan and not server:
         e.description = "No logs configured yet. Use `/logs panel`."
     else:
-        used = {r["channel_id"] for r in server.values()}
-        e.description = "\n".join(line for c, line in closed.items() if c in used) or None
+        e.description = "\n".join(closed_lines(closed, (r["channel_id"] for r in server.values()))) or None
     for kind in [*SERVER_LOG_TYPES, *sorted(k for k in server if k not in SERVER_LOG_TYPES)]:
         r = server.get(kind)
         e.add_field(
