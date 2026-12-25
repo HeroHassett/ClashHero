@@ -163,7 +163,7 @@ def test_fifty_a_side_with_two_attacks_each_fits():
 def test_everyone_who_is_left_is_named_at_every_stage_of_a_big_war(monkeypatch, size, per, state):
     """With the longest names the game allows, icons, and a note behind each: none is cut off, and there's
     room left for a notice about the API."""
-    names = ("th17", "ui_star_new", "ui_star_empty")
+    names = ("th17", "ui_star_new", "ui_star_none")
     monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:{10**18}>" for n in names})
     us = [member(f"#U{i}", f"{'W' * 13}{i:02}", 17, i) for i in range(1, size + 1)]
     them = [member(f"#T{i}", f"Enemy {i}", 17, i) for i in range(1, size + 1)]

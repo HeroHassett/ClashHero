@@ -370,6 +370,16 @@ async def test_number_pictures_drawn_the_old_way_are_deleted_at_a_start(registry
     assert bot.asked == before + 1  # asked for the emojis once: there's nothing old left to delete
 
 
+def test_a_star_that_wasnt_won_is_see_through():
+    """With a dark inside it was the strongest of the three in Discord's light theme: solid black."""
+    inside = {}
+    for name, (fill, outline) in emojis.STARS.items():
+        star = Image.open(io.BytesIO(emojis.star_image(fill, outline)))
+        assert star.getpixel((64, 15)) == (*outline, 255)
+        inside[name] = star.getpixel((64, 68))[3]
+    assert inside == {"ui_star_new": 255, "ui_star_old": 255, "ui_star_none": 0}
+
+
 async def test_drawn_arrows_upload_when_missing(registry, monkeypatch):
     monkeypatch.setattr(emojis, "_upload", _fast_upload)
     registry.load([E("ui_arrow_up", 3)])
@@ -380,8 +390,8 @@ async def test_drawn_arrows_upload_when_missing(registry, monkeypatch):
         "ui_arrow_up_blue",
         "ui_blank",
         "ui_draw",
-        "ui_star_empty",
         "ui_star_new",
+        "ui_star_none",
         "ui_star_old",
     ]
     assert await emojis.sync_drawn(bot) == 0

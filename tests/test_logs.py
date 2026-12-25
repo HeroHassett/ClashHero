@@ -104,7 +104,7 @@ def test_war_attack_post(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
     icons = {
-        n: f"<:{n}:1>" for n in ("ui_sword", "ui_star_old", "ui_star_new", "ui_star_empty", "ui_war_star")
+        n: f"<:{n}:1>" for n in ("ui_sword", "ui_star_old", "ui_star_new", "ui_star_none", "ui_war_star")
     }
     monkeypatch.setattr(EMOJIS, "_by_name", {**icons, "th18": "<:th18:1>"})
     attack = {
@@ -127,7 +127,7 @@ def test_war_attack_post(monkeypatch):
         f"<:ui_sword:1> **15.** [Ann]({player_link('#ANN')}) <:th18:1>"
         f"  →  **13.** [Carol]({player_link('#CAR')}) <:th18:1>"
     )
-    assert result == "<:ui_star_old:1><:ui_star_new:1><:ui_star_empty:1> **88%**"  # 1 old, 1 new, 1 missed
+    assert result == "<:ui_star_old:1><:ui_star_new:1><:ui_star_none:1> **88%**"  # 1 old, 1 new, 1 missed
     assert (e.author.name, e.author.icon_url) == ("Meadow", "https://badge/ours.png")
     assert [(f.name, f.value) for f in e.fields] == [
         ("Meadow", "<:ui_war_star:1> **42** · 95.33%"),  # ours first, named

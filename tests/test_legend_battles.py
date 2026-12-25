@@ -354,7 +354,7 @@ def test_day_embed_with_game_icons_stays_within_discord_limits(monkeypatch):
     the newest battles that fit and says how many earlier ones are left out."""
     from clashhero.services.emojis import EMOJIS
 
-    names = ["ui_star_new", "ui_star_empty", "ui_star_old", "th17", "res_trophy", "ui_sword", "ui_shield"]
+    names = ["ui_star_new", "ui_star_none", "ui_star_old", "th17", "res_trophy", "ui_sword", "ui_shield"]
     names += ["ui_arrow_up", "ui_arrow_down"]
     monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:{1234567890123456789}>" for n in names})
     rows = [logged("attack", 10, 2, 90, opp=f"Opponent{i:02d}") for i in range(40)]

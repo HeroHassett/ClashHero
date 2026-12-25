@@ -113,11 +113,11 @@ def test_cwl_round_lines():
 
 
 def test_cwl_round_line_icons(monkeypatch):
-    icons(monkeypatch, "ui_star_old", "ui_star_new", "ui_star_empty", "ui_arrow_down", "th17")
+    icons(monkeypatch, "ui_star_old", "ui_star_new", "ui_star_none", "ui_arrow_down", "th17")
     row = cwl_row(2, 2, 78.4, 21, 17)
     row["attack"]["new_stars"] = 1  # one of the two stars was already taken
     line = cwl_round_line(row, 4)
-    assert line == "`R2` <:ui_star_old:1><:ui_star_new:1><:ui_star_empty:1> ` 78%` → #21 <:th17:1>"
+    assert line == "`R2` <:ui_star_old:1><:ui_star_new:1><:ui_star_none:1> ` 78%` → #21 <:th17:1>"
     assert all("<:" not in chip for chip in re.findall(r"`[^`]*`", line))  # icons stay out of the chips
     assert cwl_round_line(cwl_row(3)) == "`R3` <:ui_arrow_down:1> missed"
 
@@ -276,7 +276,7 @@ def test_cwl_history_shows_a_season_of_several_accounts(monkeypatch, accounts, b
 
 
 def test_cwl_history_explains_a_silver_star_when_it_has_one(monkeypatch):
-    icons(monkeypatch, "ui_star_new", "ui_star_old", "ui_star_empty")
+    icons(monkeypatch, "ui_star_new", "ui_star_old", "ui_star_none")
     row = cwl_row(1, 3, 100.0, 1, 18)
     row["attack"]["new_stars"] = 3
     [e] = fill_cwl_history(discord.Embed(), [row])
@@ -803,7 +803,7 @@ def test_remaining_embed_groups_by_attacks_left():
 
 def test_the_star_counts_have_rows_that_fit_a_phone(monkeypatch):
     """As one long line, a phone broke it inside three stars or before their number."""
-    icons(monkeypatch, "ui_star_new", "ui_star_empty")
+    icons(monkeypatch, "ui_star_new", "ui_star_none")
     three, two, one, none = (war_stars(n) for n in (3, 2, 1, 0))
     assert attacks_used_rows([], 40) == ["⚔️ **0**/40 attacks used"]
     assert attacks_used_rows([3] * 13 + [2], 40) == [
@@ -817,7 +817,7 @@ def test_the_star_counts_have_rows_that_fit_a_phone(monkeypatch):
 
 def test_the_star_counts_beside_the_opponents_badge(monkeypatch):
     """The badge leaves the text less room on a phone: two kinds of stars side by side, not three."""
-    icons(monkeypatch, "ui_star_new", "ui_star_empty")
+    icons(monkeypatch, "ui_star_new", "ui_star_none")
     war = live_war()
     war.opponent, war.clan = war.clan, war.opponent
     war.opponent.members, war.opponent.badge = [], NS(url="https://badge/them.png")
@@ -941,7 +941,7 @@ def test_calls_put_the_bases_that_still_need_stars_first():
 @pytest.mark.parametrize("note", [None, "from the left, with dragons", "x" * 200])
 @pytest.mark.parametrize("stars", [{}, {**dict.fromkeys(range(1, 11), 3), **dict.fromkeys(range(11, 31), 1)}])
 def test_every_claim_of_a_war_of_fifty_is_listed(monkeypatch, note, stars):
-    uploaded = ("th17", "ui_star_old", "ui_star_new", "ui_star_empty")
+    uploaded = ("th17", "ui_star_old", "ui_star_new", "ui_star_none")
     monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1234567890123456789>" for n in uploaded})
     every = range(1, 51)
     enemies = {i: {"name": f"Their number {i}", "player_tag": f"#E{i}", "town_hall": 17} for i in every}

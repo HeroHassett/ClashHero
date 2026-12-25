@@ -241,7 +241,7 @@ def war_stars(stars: int, new: int | None = None) -> str:
     new = stars if new is None else max(0, min(stars, new))
     old_star = EMOJIS.get("ui_star_old", "★")
     new_star = EMOJIS.get("ui_star_new", "★")
-    empty = EMOJIS.get("ui_star_empty", "☆")
+    empty = EMOJIS.get("ui_star_none", "☆")
     return old_star * (stars - new) + new_star * new + empty * (3 - stars)
 
 
