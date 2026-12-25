@@ -1,18 +1,21 @@
 """Battle-log details (opponent, stars, destruction, army) in legend alerts, cards and summaries."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import coc
 import discord
 import pytest
+import test_armies_card
+import test_legend_day_card
 from test_event_to_post import Channel, bot
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
 from clashhero.events import LegendBattle
 from clashhero.repos import legends as repo
-from clashhero.services.battlelog import army_link
+from clashhero.services.battlelog import army_link, parse_battles
 from clashhero.utils.fmt import player_link
 from clashhero.utils.style import FAILURE
 
@@ -126,6 +129,62 @@ def test_alert_embed_inferred_battle_has_no_battle_details():
     )
     assert e.description == "⚔️ **Attack** · ▲ **+40** → 🏆 **5,040**"
     assert (e.footer.text, e.footer.icon_url) == ("Meadow", "b")
+
+
+# ------------------------------------------------------------------ battles without an opponent
+
+
+def without_opponent(kind="defense", **names):
+    """A battle as the game's log has about one in a thousand (no tag, no name, Town Hall 0), as stored."""
+    at = {"battleTimestamp": "20261107T100000.000Z", "battleType": "legend", "attack": kind == "attack"}
+    [battle] = parse_battles([{**at, "opponentTownHallLevel": 0, "stars": 0, "destructionPercentage": 0}])
+    opponent = {f: getattr(battle, f) for f in ("opponent_tag", "opponent_name", "opponent_th")} | names
+    return battle, row(kind, 0, battle_type="legend", stars=0, destruction=0, **opponent)
+
+
+def alert_for(battle):
+    known = ("kind", "trophies", "opponent_tag", "opponent_name", "opponent_th", "stars", "destruction")
+    stats = repo.aggregate_day([battle])["#A"]
+    details = {f: battle[f] for f in known}
+    return E.alert_embed(name="Amy", tag="#A", trophies_after=5000, stats=stats, **details)
+
+
+@pytest.mark.parametrize("kind", ["attack", "defense"])
+def test_an_alert_says_that_the_game_names_no_opponent(kind):
+    """It said "by ?" with a link to no player and the picture of a Town Hall 1."""
+    _, battle = without_opponent(kind)
+    assert alert_for(battle).description.split("\n")[1:] == ["☆☆☆ **0%** · opponent unknown"]
+
+
+def test_lists_of_battles_say_that_an_opponent_is_unknown():
+    battle, stored = without_opponent()
+    for day in (repo.aggregate_day([stored])["#A"], repo.live_day_stats("#A", [battle], DAY)):  # not followed
+        [hit] = day.hits("defense")
+        assert E.hit_line(hit) == "`  -0` ☆☆☆ 0% · opponent unknown"
+        assert E.battle_lines([hit]) == [" -0  ☆☆☆    0%  opponent unknown"]
+
+
+@pytest.mark.parametrize("render", [test_armies_card.render, test_legend_day_card.render])
+def test_cards_say_that_an_opponent_is_unknown(render):
+    _, stored = without_opponent()
+    [battle] = cog.army_battles(repo.aggregate_day([stored])["#A"].hits("defense"))
+    assert render([battle]) == render([replace(battle, opponent="Opponent unknown", opponent_th=None)])
+
+
+def test_an_army_of_somebody_the_game_doesnt_name():
+    _, battle = without_opponent()
+    e = E.army_embed(battle={**battle, "player_name": "Amy"}, fields=[])
+    assert (e.title, e.url) == ("Army", None)
+    assert e.description.split("\n")[1] == "☆☆☆ **0%** · opponent unknown"
+
+
+def test_an_opponent_whose_name_is_missing_is_shown_by_their_tag():
+    _, battle = without_opponent(opponent_tag="#OPP", opponent_th=17)
+    line = alert_for(battle).description.split("\n")[1]
+    assert line.startswith("☆☆☆ **0%** by [\\#OPP](") and line.endswith(") TH17")
+    [hit] = repo.aggregate_day([battle])["#A"].hits("defense")
+    assert E.hit_line(hit) == "`  -0` ☆☆☆ 0% by \\#OPP TH17"
+    assert E.army_embed(battle={**battle, "player_name": "Amy"}, fields=[]).title == "\\#OPP's army"
 
 
 OPP = "#8QQLLGGR0"

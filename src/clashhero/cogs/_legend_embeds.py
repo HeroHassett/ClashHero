@@ -22,7 +22,7 @@ from clashhero.cogs._war_embeds import (
 )
 from clashhero.cogs.army import add_army_fields
 from clashhero.repos.legends import BoardEntry, DayStats, Hit, SeasonSummary, Standing, WeekDay, has_details
-from clashhero.services.battlelog import estimate_legend_result
+from clashhero.services.battlelog import estimate_legend_result, known_opponent
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import (
     MISSING,
@@ -51,6 +51,7 @@ LATEST_BATTLES = 8
 TABLE_LIMIT = 4000  # characters of table in an embed description (Discord allows 4,096)
 NO_RANKING = "The game has no ranking for this location."
 BATTLES_MISSING = "ℹ️ Some battles of this week are missing here."
+NO_OPPONENT = "opponent unknown"  # the game's log names none for some battles
 
 
 def sym(name: str, fallback: str) -> str:
@@ -146,6 +147,20 @@ def _change(h: Hit) -> str:
     return ("~" if h.estimated else "") + defense_change(h.trophies, gains=h.battle_type == "ranked")
 
 
+def _against(kind: str, who: str | None, town_hall: int | None) -> str:
+    """Whom a battle was against, for the end of its line: "vs Name TH17", or "by" for a defense."""
+    if not who:
+        return f"· {NO_OPPONENT}"
+    return " ".join(x for x in ("vs" if kind == "attack" else "by", who, L.th_icon(town_hall)) if x)
+
+
+def _opponent_ref(name: str | None, tag: str | None) -> str | None:
+    """An opponent linked to their profile, None when the game named nobody."""
+    if tag:
+        return L.player_ref(name, tag)
+    return f"**{_esc(name, 32)}**" if name else None
+
+
 def hit_line(h: Hit) -> str:
     """One battle: trophies, then stars, destruction and opponent with their Town Hall when read
     from the battle log (`` `+40` ★★★ 100% vs Name TH17``, as icons); inferred battles show only
@@ -155,15 +170,9 @@ def hit_line(h: Hit) -> str:
         return f"{base} auto-filled by the game (defense not received)"
     if not h.detailed:
         return base
-    parts = (
-        base,
-        L.war_stars(h.stars or 0),
-        f"{h.destruction or 0}%",
-        "vs" if h.kind == "attack" else "by",
-        _esc(h.opponent_name or h.opponent_tag),
-        L.th_icon(h.opponent_th),
-    )
-    return " ".join(x for x in parts if x)
+    opponent = h.opponent_name or h.opponent_tag
+    against = _against(h.kind, opponent and _esc(opponent), h.opponent_th)
+    return f"{base} {L.war_stars(h.stars or 0)} {h.destruction or 0}% {against}"
 
 
 def hit_chunks(hits: Sequence[Hit], limit: int = 1024, max_chunks: int | None = None) -> list[str]:
@@ -330,21 +339,9 @@ def alert_embed(
         )
     ]
     if opponent_tag is not None:
-        who = L.player_ref(opponent_name or opponent_tag, opponent_tag)
-        th = L.th_icon(opponent_th)
-        lines.append(
-            " ".join(
-                x
-                for x in (
-                    L.war_stars(stars or 0),
-                    f"**{destruction or 0}%**",
-                    "vs" if is_attack else "by",
-                    who,
-                    th,
-                )
-                if x
-            )
-        )
+        opponent_tag, opponent_name, opponent_th = known_opponent(opponent_tag, opponent_name, opponent_th)
+        against = _against(kind, _opponent_ref(opponent_name, opponent_tag), opponent_th)
+        lines.append(f"{L.war_stars(stars or 0)} **{destruction or 0}%** {against}")
     lines += L._ended(occurred_at, now)
     won = stars != 0 if is_attack else trophies > 0 or stars == 0  # a held defense is a won one
     e = discord.Embed(
@@ -416,10 +413,11 @@ def army_embed(
     tracked player is in the footer."""
     tag = battle["player_tag"]
     player = battle["player_name"] or tag
-    opp_tag = battle["opponent_tag"]
-    opponent = battle["opponent_name"] or opp_tag or MISSING
+    opp_tag, opp_name, opp_th = known_opponent(
+        battle["opponent_tag"], battle["opponent_name"], battle["opponent_th"]
+    )
     is_attack = battle["kind"] == "attack"
-    attacker, attacker_tag = (player, tag) if is_attack else (opponent, opp_tag)
+    attacker, attacker_tag = (player, tag) if is_attack else (opp_name or opp_tag or MISSING, opp_tag)
     e = discord.Embed(
         title=f"{discord.utils.escape_markdown(attacker)}'s army"[:256] if attacker != MISSING else "Army",
         url=player_link(attacker_tag) if attacker_tag else None,
@@ -428,15 +426,8 @@ def army_embed(
     side = "**Attack**" if is_attack else "**Defense**"
     lines = [f"{kind_icon(battle['kind'])} {side} · {_trophies(battle['trophies'])}"]
     if battle["stars"] is not None:
-        who = L.player_ref(opponent, opp_tag) if opp_tag else f"**{_esc(opponent, 32)}**"
-        result = (
-            L.war_stars(battle["stars"]),
-            f"**{battle['destruction'] or 0}%**",
-            "vs" if is_attack else "by",
-            who,
-            L.th_icon(battle["opponent_th"]),
-        )
-        lines.append(" ".join(x for x in result if x))
+        against = _against(battle["kind"], _opponent_ref(opp_name, opp_tag), opp_th)
+        lines.append(f"{L.war_stars(battle['stars'])} **{battle['destruction'] or 0}%** {against}")
     e.description = "\n".join(lines)
     add_army_fields(e, fields)
     e.set_footer(text=tag if player == tag else f"{player} ({tag})")
@@ -917,7 +908,7 @@ def battle_lines(hits: Sequence[Hit], *, estimate: bool = False) -> list[str]:
             else:
                 rows.append((t, "···", None, "inferred from trophies"))
         else:
-            name = cell_text(h.opponent_name or h.opponent_tag, NAME_COLUMNS)
+            name = cell_text(h.opponent_name or h.opponent_tag or NO_OPPONENT, NAME_COLUMNS)
             rows.append((t, _stars(h.stars or 0), f"{h.destruction or 0}%", name))
     pw = max([4, *(len(pct) for _, _, pct, _ in rows if pct)])
     return [f"{t}  {st}  {pct.rjust(pw) if pct else '—'.center(pw)}  {text}" for t, st, pct, text in rows]

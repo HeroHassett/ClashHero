@@ -1494,9 +1494,9 @@ def _index_badge(draw: ImageDraw.ImageDraw, cy: float, index: int) -> None:
     draw.text((_px(cx), _baseline(font, _px(cy))), str(index), font=font, fill=MUTED, anchor="ms")
 
 
-def _opponent(battle: ArmyBattle, unknown: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> str:
-    """Their name, else their tag, else ``unknown``."""
-    return _name_or_tag(battle.opponent, battle.opponent_tag or unknown, fonts)
+def _opponent(battle: ArmyBattle, fonts: Sequence[ImageFont.FreeTypeFont]) -> str:
+    """Their name, else their tag; the game's log names nobody for some battles."""
+    return _name_or_tag(battle.opponent, battle.opponent_tag or "Opponent unknown", fonts)
 
 
 def _head_text(
@@ -1556,8 +1556,7 @@ def _battle_panel(
         return
     if not battle.detailed:
         note = " · ".join(x for x in ("inferred from trophy changes", ago) if x)
-        opponent = _opponent(battle, "Unknown opponent", fonts)
-        _head_text(draw, cy, COL_PILL - 20, opponent, None, note, MUTED)
+        _head_text(draw, cy, COL_PILL - 20, _opponent(battle, fonts), None, note, MUTED)
         return
     _stars_row(canvas, draw, cy, images, max(0, min(3, battle.stars or 0)))
     pct = _inter(21, 600)
@@ -1570,7 +1569,7 @@ def _battle_panel(
     )
     note = ago if lines else " · ".join(x for x in (ago, "army not recorded") if x)
     right = COL_STARS - 2 * STAR_STEP - 2 * STAR_R - 18
-    _head_text(draw, cy, right, _opponent(battle, "Unknown", fonts), battle.opponent_th, note)
+    _head_text(draw, cy, right, _opponent(battle, fonts), battle.opponent_th, note)
     if not lines:
         return
     y = top + BODY_TOP - 10
@@ -2446,7 +2445,7 @@ def _day_slot(canvas, draw, trophy: _TrophyIcon, box, kind: str, battle: ArmyBat
         _game_text(draw, name_x, cy, label, 14, ESTIMATE_TEXT)
         return
     room = pct_right - max(pct_w, _px(40)) - _px(10) - name_x
-    runs, size = _fit_game(_opponent(battle, "?", _game_fonts(14.5)), 14.5, 11, room)
+    runs, size = _fit_game(_opponent(battle, _game_fonts(14.5)), 14.5, 11, room)
     _game_text(draw, name_x, cy, runs, size)
 
 
