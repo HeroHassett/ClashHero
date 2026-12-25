@@ -179,6 +179,11 @@ def _with_season_end(board: discord.Embed) -> discord.Embed:
     return board.add_field(name="Season ends", value=f"{ts(end, 'F')} ({ts(end, 'R')})", inline=False)
 
 
+def _last_day(window: Window) -> str:
+    """The last legend day of a season or a ranked week."""
+    return legend_day_id(window.end - timedelta(seconds=1))
+
+
 def _season_choices(seasons: Sequence[str], current: str) -> list[app_commands.Choice[str]]:
     """Seasons to pick from, the running one always among them, matching what's typed (a month may be
     typed in full)."""
@@ -1452,6 +1457,12 @@ def _view_emoji(view: str) -> discord.PartialEmoji | str:
     return _game_emoji(*VIEW_EMOJIS[view])
 
 
+def _pressed_day(item: discord.ui.Button, day: str) -> str:
+    """The day a pressed button leads to: the one in its id, or today if that's what the button is called.
+    Its message can be from yesterday or last week."""
+    return legend_day_id(_now()) if item.label in ("Today", "This Week") else day
+
+
 class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEND_VIEW_TEMPLATE):
     """Switches a /legends logs or /legends armies message to another view of the player's day.
     Whoever ran the command (or anyone, on a private reply) switches the message in place;
@@ -1486,7 +1497,8 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
     @classmethod
     async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
         details, levels = bool(match["details"]), bool(match["levels"])
-        return cls(match["view"], match["tag"], match["day"], details=details, levels=levels)
+        day = _pressed_day(item, match["day"])
+        return cls(match["view"], match["tag"], day, details=details, levels=levels)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         in_place = _owns_message(interaction)
@@ -2096,7 +2108,7 @@ def day_card_items(tag: str, shown: str, card: DayCard, today: str | None = None
         target, label = toggle_target(shown, today or legend_day_id(_now()), weekly=card.weekly)
         items.append(DayCardToggle(tag, target, live=card.live, label=label))
     if known:  # and of theirs there's no season history
-        items.append(LegendLogsButton(tag))
+        items.append(LegendLogsButton(tag, _last_day(ranked_week(_noon(shown))) if card.weekly else shown))
     return items
 
 
@@ -2252,7 +2264,7 @@ class DayCardToggle(
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match: re.Match[str]):
-        return cls(match["tag"], match["day"], live=bool(match["live"]))
+        return cls(match["tag"], _pressed_day(item, match["day"]), live=bool(match["live"]))
 
     async def callback(self, interaction: discord.Interaction) -> None:
         bot, gid = interaction.client, interaction.guild_id
@@ -2265,28 +2277,35 @@ class DayCardToggle(
         )
 
 
-class LegendLogsButton(discord.ui.DynamicItem[discord.ui.Button], template=rf"lg:logs:(?P<tag>{_TAG_CHARS})"):
-    """Under a day card: the player's /legends logs view, as a private reply."""
+class LegendLogsButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=rf"lg:logs:(?P<tag>{_TAG_CHARS})(?::(?P<day>{_DAY_ID}))?",
+):
+    """Under a day card: the player's /legends logs view, as a private reply. ``day``: the last one its card
+    is about, so that the season and the armies behind it are the card's (older buttons have none)."""
 
-    def __init__(self, tag: str) -> None:
+    def __init__(self, tag: str, day: str | None = None) -> None:
         super().__init__(
             discord.ui.Button(
                 label="Legend Logs",
                 style=discord.ButtonStyle.primary,
                 emoji=_game_emoji(*BUTTON_EMOJIS["logs"]),
-                custom_id=f"lg:logs:{_bare(tag)}",
+                custom_id=f"lg:logs:{_bare(tag)}" + (f":{day}" if day else ""),
             )
         )
-        self.tag = f"#{_bare(tag)}"
+        self.tag, self.day = f"#{_bare(tag)}", day
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match: re.Match[str]):
-        return cls(match["tag"])
+        return cls(match["tag"], match["day"])
 
     async def callback(self, interaction: discord.Interaction) -> None:
         try:
             await interaction.response.defer(ephemeral=True, thinking=True)
-            day = legend_day_id(_now())  # opens where /legends logs does: the season's history
+            # Opens where /legends logs does: the season's history. Without a day, that of the season in
+            # which the card was posted.
+            day = self.day or _last_day(game_season(interaction.message.created_at))
+            day = min(day, legend_day_id(_now()))
             embed, file = await render_legend_view(
                 interaction.client, interaction.guild_id, "season", self.tag, day
             )
@@ -3452,7 +3471,7 @@ class Legends(BaseCog):
         tag = await self._resolve_player(interaction, player, user)
         day = legend_day_id(_now())  # opens on the season's day-by-day history; Today is a click away
         if past := _past_season(season):  # up to its last day
-            day = legend_day_id(past.end - timedelta(seconds=1))
+            day = _last_day(past)
         await interaction.response.defer()
         await _send_view(interaction, "season", tag, day, details=details or levels, levels=levels)
 
