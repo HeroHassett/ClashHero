@@ -435,21 +435,21 @@ async def get_group_by_name(db: Database, roster_id: int, name: str) -> Row | No
     )
 
 
+async def place_groups(db: Database, roster_id: int) -> list[Row]:
+    """The groups a signup can go to without anybody choosing one. Not "Not participating", even where
+    it comes first (a leader's own groups stand after it): that's an answer, for people to give."""
+    return [g for g in await list_groups(db, roster_id) if not is_not_participating(g["name"])]
+
+
 async def default_group_id(db: Database, roster_id: int) -> int | None:
     """Where a roster manager's add goes without a group: the first group."""
-    return await db.fetchval(
-        "SELECT id FROM roster_groups WHERE roster_id = ? ORDER BY position, id LIMIT 1", (roster_id,)
-    )
+    return next((g["id"] for g in await place_groups(db, roster_id)), None)
 
 
 async def self_group_id(db: Database, roster_id: int) -> int | None:
     """Where a player's own signup goes without a group: the first group players may pick (None
     when every group is for managers only, so the signup is shown ungrouped)."""
-    return await db.fetchval(
-        "SELECT id FROM roster_groups WHERE roster_id = ? AND managers_only = 0 "
-        "ORDER BY position, id LIMIT 1",
-        (roster_id,),
-    )
+    return next((g["id"] for g in await place_groups(db, roster_id) if not g["managers_only"]), None)
 
 
 async def create_group(db: Database, roster_id: int, name: str, *, managers_only: bool = False) -> int:
@@ -718,7 +718,7 @@ async def tags_on_other_rosters(
 async def find_suggestion_groups(db: Database, roster_id: int) -> tuple[int | None, int | None]:
     """(confirmed, substitute) group ids: the groups with those names ("Substitutes" counts), else
     the first and second groups by position; None for one that isn't there. Creates nothing."""
-    groups = await list_groups(db, roster_id)
+    groups = await place_groups(db, roster_id)
     by_name = {g["name"].lower(): g["id"] for g in groups}
     confirmed = by_name.get("confirmed") or (groups[0]["id"] if groups else None)
     sub = next((by_name[n] for n in SUBSTITUTE_NAMES if n in by_name), None)

@@ -321,6 +321,20 @@ async def test_suggestion_groups_fall_back_and_create(db):
     assert sub == (await repo.get_group_by_name(db, rid, "Substitute"))["id"]
 
 
+async def test_not_participating_is_never_a_group_by_default(db):
+    """It's an answer: only somebody who picks it gives it."""
+    rid = await make(db, category="cwl")
+    for g in await repo.list_groups(db, rid):
+        if g["name"] != "Not participating":
+            await repo.delete_group(db, g["id"])
+    assert await repo.default_group_id(db, rid) is None and await repo.self_group_id(db, rid) is None
+    assert await repo.find_suggestion_groups(db, rid) == (None, None)
+    lineup = await repo.create_group(db, rid, "Lineup", managers_only=True)
+    own = await repo.create_group(db, rid, "I can play")
+    assert await repo.default_group_id(db, rid) == lineup and await repo.self_group_id(db, rid) == own
+    assert await repo.find_suggestion_groups(db, rid) == (lineup, own)
+
+
 async def test_apply_suggestion_end_to_end(db):
     from types import SimpleNamespace as NS
 

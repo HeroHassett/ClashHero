@@ -1829,9 +1829,11 @@ async def test_not_participating_takes_no_slot_and_no_role(db, monkeypatch):
     roster = await repo.get_roster(db, rid)
     res = await views.signup(bot, guild, roster, ["#A2"], actor=actor(7), group_id=sub)
     assert res.errors == ["A2: you can sign up at most 1 account(s)."]
-    # signing up again where it already is doesn't hand the role out
-    await views.signup(bot, guild, roster, ["#C"], actor=actor(9))
-    assert not guild.has_role(9, 500)
+    # saying no again doesn't hand the role out; signing up takes the no back
+    res = await views.signup(bot, guild, roster, ["#C"], actor=actor(9), group_id=out)
+    assert res.unchanged == [("C", "Not participating")] and not guild.has_role(9, 500)
+    res = await views.signup(bot, guild, roster, ["#C"], actor=actor(9))
+    assert res.moved == [("C", "Available all 7 days")] and guild.has_role(9, 500)
 
 
 async def test_not_participating_and_pings(db):
