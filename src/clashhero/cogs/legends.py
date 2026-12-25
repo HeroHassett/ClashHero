@@ -1908,19 +1908,19 @@ class Legends(BaseCog):
     async def _post_daily(self, clan_tag: str, day: str) -> None:
         """Post a clan's summary of the legend day, once in each server that follows it. Where
         Discord couldn't take it, it goes out on a later round."""
-        rows = await repo.clan_day_rows(self.db, clan_tag, day)
-        clan = await self.db.get_clan_row(clan_tag)
-        embed = E.clan_day_embed(
-            clan_name=clan["name"] if clan else clan_tag,
-            clan_tag=clan_tag,
-            day=day,
-            rows=rows,
-            color=discord.Color.gold(),
-            badge_url=clan["badge_url"] if clan else None,
-        )
         missing = self._daily_missing.pop((clan_tag, day), None)  # None: nobody has it yet
         await repo.mark_daily_posted(self.db, clan_tag, day)
         try:
+            rows = await repo.clan_day_rows(self.db, clan_tag, day)
+            clan = await self.db.get_clan_row(clan_tag)
+            embed = E.clan_day_embed(
+                clan_name=clan["name"] if clan else clan_tag,
+                clan_tag=clan_tag,
+                day=day,
+                rows=rows,
+                color=discord.Color.gold(),
+                badge_url=clan["badge_url"] if clan else None,
+            )
             await send_clan_log(
                 self.bot, clan_tag, "legend_daily", embed, once=f"legend day {day}", only=missing
             )
@@ -1960,12 +1960,23 @@ class Legends(BaseCog):
             done, cap = len(stats.attacks), stats.cap
         if not cap or done >= cap:
             return False
-        day = legend_day_id(now)
+        await repo.mark_reminder_sent(self.db, sub["id"], window.period)
+        try:
+            await self._send_reminder(sub, window, cap - done, cap, now)
+        except NOT_SENT:
+            await repo.unmark_reminder_sent(self.db, sub["id"], window.period)
+            raise
+        return True
+
+    async def _send_reminder(
+        self, sub, window: repo.ReminderWindow, left: int, cap: int, now: datetime
+    ) -> None:
+        tag, day = sub["player_tag"], legend_day_id(now)
         card = await stored_day_card(self.bot, tag, day, sub["guild_id"])
         embed = E.reminder_embed(
             name=sub["name"] or tag,
             tag=tag,
-            left=cap - done,
+            left=left,
             cap=cap,
             ends_at=window.ends_at,
             now=now,
@@ -1979,17 +1990,11 @@ class Legends(BaseCog):
         linked = (await self.db.links_for_tags([tag])).get(tag)
         post = {"embed": embed, "view": view, "file": card.file, "what": "legend reminder"}
         post |= {"once": f"legend reminder {sub['id']} {window.period}", "until": window.ends_at}
-        await repo.mark_reminder_sent(self.db, sub["id"], window.period)
-        try:
-            if sub["channel_id"] == 0:
-                await send_dm(self.bot, sub["user_id"], **post)
-            else:
-                ping = f"<@{linked}>" if linked else None
-                await send_to_channel(self.bot, sub["channel_id"], content=ping, **post)
-        except NOT_SENT:
-            await repo.unmark_reminder_sent(self.db, sub["id"], window.period)
-            raise
-        return True
+        if sub["channel_id"] == 0:
+            await send_dm(self.bot, sub["user_id"], **post)
+        else:
+            ping = f"<@{linked}>" if linked else None
+            await send_to_channel(self.bot, sub["channel_id"], content=ping, **post)
 
     @board_loop.before_loop
     @daily_loop.before_loop

@@ -537,6 +537,9 @@ class Autoboards(BaseCog):
                 status = "failed"
             else:
                 status = await self.deliver(row, embed, slot)
+        except Exception:
+            status = "failed"  # a board that can't be drawn can't be a minute later either
+            raise
         finally:
             if status == "later":  # also when the bot stops now: the board is due again
                 await repo.release_run(self.db, row["id"], slot, row["last_run"])

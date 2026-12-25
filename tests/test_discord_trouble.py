@@ -794,6 +794,29 @@ async def test_one_clans_trouble_doesnt_cost_the_others_their_daily_summary(db, 
     assert len(legends.bot.place(THERE).posts) == 1
 
 
+@pytest.mark.parametrize("what", ["reminder", "summary"])
+async def test_a_legend_post_that_cant_be_drawn_isnt_tried_every_minute(
+    db, clock, legends, monkeypatch, caplog, what
+):
+    await alice(db)
+    await follow_alice(db)
+    await follow(db, HERE, log_type="legend_daily")
+
+    def broken(**kw):
+        raise ValueError("a surprise")
+
+    monkeypatch.setattr(legends_cog.E, "reminder_embed", broken)
+    monkeypatch.setattr(legends_cog.E, "clan_day_embed", broken)
+    loop, start = (
+        (legends.reminder_loop, RESET - timedelta(minutes=50))
+        if what == "reminder"
+        else (legends.daily_loop, RESET + timedelta(minutes=5))
+    )
+    clock.set(start)
+    await every_minute(clock, 30, lambda: loop.coro(legends))
+    assert caplog.text.count("Traceback") == 1
+
+
 def battle(**more):
     fields = {"kind": "attack", "trophies": 40, "trophies_after": 5000, "legend_day": "2026-12-10"}
     return LegendBattle("#A", "Alice", "#C", occurred_at=START, **{**fields, **more})
@@ -852,6 +875,19 @@ async def test_a_board_cut_off_by_a_restart_is_due_again(db, clock, quick_clock)
     await asyncio.gather(posting, return_exceptions=True)
     await cog.board_loop.coro(cog)
     assert len(app.place(HERE).posts) == 1
+
+
+async def test_a_board_that_cant_be_drawn_isnt_tried_every_minute(
+    db, clock, quick_clock, monkeypatch, caplog
+):
+    async def broken(*args, **kw):
+        raise ValueError("a surprise")
+
+    monkeypatch.setattr(autoboards_cog, "render_body", broken)
+    cog = autoboards_cog.Autoboards(App(db, quick_clock))
+    await board(db, clock, autoboards_repo.Schedule("daily", 12, 0))
+    await every_minute(clock, 30, lambda: cog.board_loop.coro(cog))
+    assert caplog.text.count("Traceback") == 1
 
 
 async def test_a_live_board_catches_up_as_soon_as_discord_is_back(db, clock, quick_clock):
