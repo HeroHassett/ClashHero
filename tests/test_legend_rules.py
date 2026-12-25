@@ -30,10 +30,8 @@ def events(bot):
 
 def test_crossings():
     assert not crossing_between(at(7, 6), at(7, 23)).day
-    c = crossing_between(at(7, 23), at(8, 5, 1))  # Saturday -> Sunday reset
-    assert (c.day, c.week, c.prev_day) == (True, False, "2026-11-07")
-    c = crossing_between(at(8, 23), at(9, 5, 1))  # Sunday -> Monday: weekly reset
-    assert (c.day, c.week, c.prev_day) == (True, True, "2026-11-08")
+    c = crossing_between(at(7, 23), at(8, 5, 1))
+    assert (c.day, c.prev_day) == (True, "2026-11-07")
     assert crossing_between(at(6, 12), at(9, 12)).prev_day is None  # several days: no single day
 
 
@@ -421,6 +419,7 @@ async def test_late_weekly_floor_is_not_a_battle(setup):  # noqa: F811
 
 async def test_promotion_day_begins_in_legend_one(setup):  # noqa: F811
     bot, coc, col = setup
+    coc.http = FakeHttp()
     coc.player = ranked_player(1003, "Legend II")  # lower tiers report a tournament count
     await col._poll_player("#A", at(8, 23))
     await col._poll_player("#A", at(9, 5, 1))  # Monday: still Legend II in the API

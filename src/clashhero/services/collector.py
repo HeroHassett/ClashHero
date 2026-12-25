@@ -73,7 +73,6 @@ from clashhero.services.snapshots import (
     diff_settings,
     diff_units,
     has_activity,
-    infer_battles,
 )
 from clashhero.utils.ranked import is_legend_one, is_tracked_ranked
 from clashhero.utils.seasons import (
@@ -159,7 +158,6 @@ class Crossing:
     """Which resets happened between a player's previous poll and this one."""
 
     day: bool = False  # a legend-day reset (05:00 UTC)
-    week: bool = False  # a weekly tournament reset (Monday 05:00 UTC; also every season end)
     prev_day: str | None = None  # the legend day that just ended (only for a single-day step)
 
 
@@ -173,7 +171,7 @@ def crossing_between(prev: datetime | None, now: datetime) -> Crossing:
     if prev_day == day:
         return NO_CROSSING
     adjacent = legend_day_id(now - timedelta(days=1)) == prev_day
-    return Crossing(True, ranked_week(prev).id != ranked_week(now).id, prev_day if adjacent else None)
+    return Crossing(True, prev_day if adjacent else None)
 
 
 def _battle_event(p: PlayerSnap, f: Fight) -> ev.LegendBattle:
@@ -1114,7 +1112,6 @@ class Collector:
                     old,
                     new,
                     now,
-                    battle_log_read=logged is not None,
                     attacked=attacked,
                     crossing=crossing,
                     seen=seen,
@@ -1241,7 +1238,6 @@ class Collector:
         new: PlayerSnap,
         now: datetime,
         *,
-        battle_log_read: bool = False,
         attacked: bool | None = None,
         crossing: Crossing = NO_CROSSING,
         seen: datetime | None = None,
@@ -1332,10 +1328,6 @@ class Collector:
         if played:
             await self._record_activity(new.tag, clan, now)
 
-        if not battle_log_read and not crossing.day:
-            # Battle log unavailable this poll: infer from the trophy change. Changes across a
-            # reset are autofill or reset adjustments, not battles, so they're skipped here.
-            await self._record_inferred(old, new, now)
         return played
 
     async def _clan_of_gain(
@@ -1358,25 +1350,6 @@ class Collector:
                 return new.clan_tag, recent
         return old.clan_tag if recent else None, False
 
-    async def _record_inferred(self, old: PlayerSnap, new: PlayerSnap, now: datetime) -> None:
-        if getattr(self.coc, "http", None) is not None:
-            return  # what the battle log didn't tell this time, it will the next
-        clan = new.clan_tag
-        day, season = legend_day_id(now), game_season(now).id
-        running = old.trophies
-        for b in infer_battles(old, new):
-            running += b.trophies
-            event_id = await self.db.execute(
-                "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, "
-                "trophies, trophies_after, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (new.tag, day, season, b.kind, b.trophies, running, _iso(now)),
-            )
-            self.dispatch(
-                ev.LegendBattle(
-                    new.tag, new.name, clan, b.kind, b.trophies, running, now, day, event_id=event_id
-                )
-            )
-
     async def _update_legend_day(
         self,
         p: PlayerSnap,
@@ -1390,8 +1363,6 @@ class Collector:
         old = self._players.get(p.tag)
         if not (is_tracked_ranked(p.league) or (old is not None and is_tracked_ranked(old.league))):
             return []
-        if getattr(self.coc, "http", None) is None:  # no battle log at all: see _record_inferred
-            battles, first_look = [], p.tag not in self._battle_cursors
         read = Read(
             p.tag,
             p.league,

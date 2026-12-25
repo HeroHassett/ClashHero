@@ -9,7 +9,6 @@ from clashhero.services.snapshots import (
     counter_delta,
     diff_clan,
     has_activity,
-    infer_battles,
 )
 
 
@@ -75,39 +74,6 @@ def test_counter_reset():
 def test_clan_snapshot_json_roundtrip():
     c = clan([member()])
     assert ClanSnap.from_json(c.to_json()) == c
-
-
-def test_infer_single_attack_and_defense():
-    old = player()
-    assert [
-        (b.kind, b.trophies) for b in infer_battles(old, replace(old, trophies=5032, attack_wins=11))
-    ] == [("attack", 32)]
-    assert [(b.kind, b.trophies) for b in infer_battles(old, replace(old, trophies=4975))] == [
-        ("defense", -25)
-    ]
-
-
-def test_infer_splits_multiple_hits():
-    old = player()
-    out = infer_battles(old, replace(old, trophies=5070, attack_wins=12))
-    assert [b.trophies for b in out] == [35, 35]
-    out = infer_battles(old, replace(old, trophies=4930))
-    assert sum(b.trophies for b in out) == -70 and len(out) == 2
-
-
-def test_infer_ignores_resets_and_non_legend():
-    old = player()
-    assert infer_battles(old, replace(old, trophies=3000)) == []
-    other = player(league="Crystal League I")
-    assert infer_battles(other, replace(other, trophies=5030)) == []
-
-
-def test_infer_ignores_normal_wins():
-    """The profile's win counters move for battles outside the ranked leagues too: without a trophy change
-    nothing says that a ranked one was fought."""
-    old = player()
-    assert infer_battles(old, replace(old, attack_wins=11)) == []
-    assert infer_battles(old, replace(old, defense_wins=6)) == []
 
 
 @pytest.mark.parametrize(

@@ -6,13 +6,12 @@ lets us persist the last-seen state as JSON between restarts.
 
 from __future__ import annotations
 
-import math
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from clashhero.services.units import strength_shares, troop_kind
 from clashhero.services.units import unit_levels as levels_against_max
-from clashhero.utils.ranked import is_legend_one, is_tracked_ranked, league_name
+from clashhero.utils.ranked import is_legend_one, league_name
 
 try:  # from coc.py's static game data
     from coc import SUPER_TROOP_ORDER
@@ -21,9 +20,6 @@ except ImportError:  # pragma: no cover
 
 GAMES_CHAMPION = "Games Champion"
 WAR_LEAGUE_LEGEND = "War League Legend"  # lifetime CWL stars, in any clan
-MAX_TROPHIES_PER_BATTLE = 40
-# A single poll gap can't plausibly explain more than this; larger jumps are resets.
-MAX_PLAUSIBLE_DELTA = 8 * MAX_TROPHIES_PER_BATTLE
 
 
 def _name(obj: Any) -> str | None:
@@ -267,47 +263,6 @@ def diff_clan(old: ClanSnap, new: ClanSnap) -> ClanDiff:
 
 
 # ------------------------------------------------------------------ player diff
-
-
-@dataclass(frozen=True)
-class InferredBattle:
-    kind: str  # attack | defense
-    trophies: int  # signed
-
-
-def is_ranked_tracked_league(league: str | None) -> bool:
-    """Leagues where per-battle trophy inference is meaningful (Dragon League 28 and up)."""
-    return is_tracked_ranked(league)
-
-
-def infer_battles(old: PlayerSnap, new: PlayerSnap) -> list[InferredBattle]:
-    """Infer ranked attacks/defenses from trophy + win-counter deltas between two polls.
-
-    The API has no battle log, so this is a heuristic (same approach as other legend
-    trackers): trophy gains are attacks, losses are defenses. Multiple battles between polls
-    are split using the attack win counter when it moved by more than one.
-    Implausibly large jumps (tournament resets, promotions) produce nothing.
-    """
-    if not (is_ranked_tracked_league(old.league) and is_ranked_tracked_league(new.league)):
-        return []
-    delta = new.trophies - old.trophies
-    if abs(delta) > MAX_PLAUSIBLE_DELTA:
-        return []
-    att = max(0, new.attack_wins - old.attack_wins)
-    if delta > 0:
-        return _split("attack", delta, max(att, 1))  # below Legend I this may be a defense: unknowable
-    if delta < 0 and not is_legend_one(new.league):
-        return []  # outside Legend I trophies only drop at resets, never in battle
-    if delta < 0:
-        return _split("defense", delta, max(1, math.ceil(-delta / MAX_TROPHIES_PER_BATTLE)))
-    return []  # the counters move for normal battles as well, so without trophies they say nothing
-
-
-def _split(kind: str, total: int, n: int) -> list[InferredBattle]:
-    n = max(1, min(n, abs(total)) if total else 1)
-    base, rem = divmod(abs(total), n)
-    sign = 1 if total > 0 else -1
-    return [InferredBattle(kind, sign * (base + (1 if i < rem else 0))) for i in range(n)]
 
 
 # What only rises when the player is online. A Builder Base count falls when others attack: only a rise
