@@ -771,14 +771,14 @@ async def test_the_legend_one_ranking_waits_out_an_outage(setup, monkeypatch):  
 
 async def test_live_embeds_show_and_drop_the_notice_right_away(db):
     """They otherwise refresh on a war update or every 10-30 minutes: the notice would show late,
-    and stay up long after the API came back."""
+    and stay up long after the API came back. (What they wait for then: test_live_messages.py.)"""
     from clashhero import events as ev
     from clashhero.cogs.live import Live
 
     live = Live(NS(db=db))
     refreshed = []
 
-    async def refresh_kind(kind):
+    async def refresh_kind(kind, clan_tag=None):
         refreshed.append(kind)
 
     live.refresh_kind = refresh_kind

@@ -18,6 +18,7 @@ from clashhero.cogs.legends import BOARD_KIND, Legends
 from clashhero.cogs.live import OUR_KINDS, Live
 from clashhero.cogs.setup import Setup
 from clashhero.services import outbox
+from clashhero.services.collector import Collector
 from clashhero.utils.resolve import ResolveError
 
 WAR_LOG, GENERAL = 100, 200  # channels
@@ -78,10 +79,15 @@ class Room:
 
 
 class Game:
-    """What the live messages ask the collector."""
+    """What the live messages ask the collector. ``read``: what it has read since the bot started, or since
+    the API came back."""
 
     def __init__(self):
-        self.in_maintenance, self.maintenance_since = False, None
+        self.read, self.in_maintenance = {"clans", "players", "wars"}, False
+        self.maintenance_since = None
+
+    def fresh_for(self, *loops):
+        return not self.in_maintenance and self.read.issuperset(loops)
 
 
 class Bot:
@@ -683,6 +689,92 @@ async def test_a_cwl_that_goes_on_isnt_called_hidden(cog, war_log, db, monkeypat
     monkeypatch.setattr(live_cog, "utcnow", lambda: began + timedelta(hours=50))
     assert "newer wars can't be seen" in (await shown(cog, war_log, "war_embed")).description
     assert "private" not in (await shown(cog, war_log, "cwl_embed")).description
+
+
+# ------------------------------------------------------------------ after the bot or the API was away
+
+
+@each_kind
+def test_every_kind_waits_for_what_the_collector_really_reads(kind):
+    assert set(live_cog.KIND_LOOPS[kind]) <= set(Collector.FRESH_LOOPS)
+
+
+@pytest.fixture
+async def seen(cog, war_log, db):
+    """``seen()``: what the last seen message says of Alice."""
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, clan_tag, last_seen, updated_at) "
+        "VALUES ('#A', 'Alice', 16, ?, ?, 'x')",
+        (ALPHA, (datetime.now(UTC) - timedelta(hours=10)).isoformat()),
+    )
+    await use(cog, Live.live_last_seen, war_log, ALPHA)
+    [message] = war_log.messages
+    return lambda: war_log.messages[message]
+
+
+async def read_everything(cog):
+    """The collector is through with all clans and players: Alice is online."""
+    await cog.db.execute("UPDATE players SET last_seen = ?", (datetime.now(UTC).isoformat(),))
+    cog.bot.collector.read = {"clans", "players", "wars"}
+
+
+async def test_after_a_start_nothing_old_is_shown_as_if_it_were_new(cog, seen, quick_clock):
+    cog.bot.collector.read = set()
+    before = seen()
+    round_ = asyncio.create_task(cog.slow_loop.coro(cog))
+    await asyncio.sleep(120)
+    cog.bot.collector.read = {"clans"}  # the players are still being read
+    await asyncio.sleep(120)
+    assert seen() is before  # its time says how old it is
+    await read_everything(cog)
+    began = quick_clock()
+    await round_
+    assert "10h" in before.description and "0m" in seen().description and quick_clock() - began < 30
+
+
+async def test_the_maintenance_notice_stays_until_everything_was_read_again(cog, seen):
+    game = cog.bot.collector
+    game.in_maintenance, game.read = True, set()
+    now = datetime.now(UTC)
+    await cog.on_clash_maintenance(ev.MaintenanceChanged(True, now))
+    assert "maintenance" in seen().author.name  # at once
+    game.in_maintenance = False
+    over = asyncio.create_task(cog.on_clash_maintenance(ev.MaintenanceChanged(False, now)))
+    await asyncio.sleep(120)
+    assert "maintenance" in seen().author.name
+    await read_everything(cog)
+    await over
+    assert seen().author.name == "Alpha" and "0m" in seen().description
+
+
+async def test_during_maintenance_the_messages_go_on_and_say_so(cog, seen):
+    """Also after a start in the middle of it."""
+    cog.bot.collector.in_maintenance, cog.bot.collector.read = True, set()
+    await cog.slow_loop.coro(cog)
+    assert "maintenance" in seen().author.name
+
+
+async def test_a_live_message_doesnt_stand_still_when_something_cant_be_read_at_all(cog, seen, quick_clock):
+    cog.bot.collector.read = {"clans"}
+    await asyncio.sleep(600)  # so that it's edited in any case
+    before, began = seen(), quick_clock()
+    await cog.slow_loop.coro(cog)
+    assert seen() is not before and 300 < quick_clock() - began < 1000
+
+
+async def test_a_new_setting_doesnt_bring_an_old_war_along(cog, war_log, db):
+    """Both changed while the bot was off, and the clans are read before the wars."""
+    await war(db)
+    message = await shown(cog, war_log, "war_embed")
+    cog.bot.collector.read = {"clans"}
+    news = asyncio.create_task(cog.on_clash_clan_settings(change(ALPHA)))
+    await asyncio.sleep(60)
+    assert list(war_log.messages.values()) == [message]
+    await db.execute("UPDATE wars SET state = 'warEnded', result = 'win'")
+    await read_everything(cog)
+    await news
+    [message] = war_log.messages.values()
+    assert "**Victory**" in message.description
 
 
 # ------------------------------------------------------------------ a clan leaves the server

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Mapping, Sequence
@@ -33,6 +34,7 @@ from clashhero.services.outbox import take_down, update_live_message
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import (
     clan_link,
+    data_fresh,
     guild_color,
     maintenance_notice,
     name_and_tag,
@@ -48,6 +50,17 @@ log = logging.getLogger(__name__)
 OUR_KINDS = ("war_embed", "cwl_embed", "clan_games", "last_seen", "clan_embed")
 WHOLE_SERVER = "legend_board"  # not for a clan; cogs/legends.py keeps it up to date
 KIND_CHOICES = [app_commands.Choice(name=LIVE_KINDS[k], value=k) for k in (*OUR_KINDS, WHOLE_SERVER)]
+# The collector loops that each kind shows data of.
+KIND_LOOPS = {
+    "war_embed": ("wars",),
+    "cwl_embed": ("wars",),
+    "clan_games": ("players",),
+    "last_seen": ("clans", "players"),
+    "clan_embed": ("clans",),
+}
+# How often to look whether those are through after a start or an outage, and for how long: a loop that
+# can't process anything never is, and a live message mustn't stand still for that.
+READ_CHECK_SECONDS, READ_CHECKS = 5, 120
 
 # The game icon (ICONS key) shown beside each kind of live embed in /live list.
 KIND_ICONS = {
@@ -217,6 +230,19 @@ class Live(BaseCog):
             if clan_tag in (None, row["scope"]):
                 await self.refresh_row(row)
 
+    async def _until_read(self, kind: str) -> None:
+        """Wait until the bot has read again what this kind shows, after it was started or the API was away:
+        what's stored is from before, and mustn't be shown as if it were from now. While the API is down
+        there's nothing to wait for: the messages say so."""
+        for _ in range(READ_CHECKS):
+            if maintenance_notice(self.bot) or data_fresh(self.bot, *KIND_LOOPS[kind]):
+                return
+            await asyncio.sleep(READ_CHECK_SECONDS)
+
+    async def _refresh_when_read(self, kind: str, clan_tag: str | None = None) -> None:
+        await self._until_read(kind)
+        await self.refresh_kind(kind, clan_tag)
+
     # ------------------------------------------------------------------ triggers
 
     @commands.Cog.listener()
@@ -230,29 +256,29 @@ class Live(BaseCog):
         """A new description or requirement; a war log that's private now, which no war update ever comes
         from, or public again."""
         for kind in ("clan_embed", "war_embed"):
-            await self.refresh_kind(kind, e.clan_tag)
+            await self._refresh_when_read(kind, e.clan_tag)
 
     @commands.Cog.listener()
     async def on_clash_maintenance(self, e: ev.MaintenanceChanged) -> None:
-        """The API went down or came back: every live message shows (or drops) the notice now, not at its next
-        refresh (a war update, or up to 30 minutes)."""
-        for kind in OUR_KINDS:
-            await self.refresh_kind(kind)
+        """The API went down: every live message says so now, not at its next refresh (a war update, or up
+        to 30 minutes). It came back: each drops the notice once everything was read again."""
+        await asyncio.gather(*(self._refresh_when_read(kind) for kind in OUR_KINDS))
 
     @keep_running
     @tasks.loop(minutes=L.GAMES_MINUTES)
     async def games_loop(self) -> None:
-        await self.refresh_kind("clan_games")
+        await self._refresh_when_read("clan_games")
         for kind in OUR_KINDS:  # what Discord didn't take when it was set up
             for row in await self.db.live_messages(kind):
                 if not row["message_id"]:
+                    await self._until_read(kind)
                     await self.refresh_row(row)
 
     @keep_running
     @tasks.loop(minutes=L.SLOW_MINUTES)
     async def slow_loop(self) -> None:
-        await self.refresh_kind("last_seen")
-        await self.refresh_kind("clan_embed")
+        await self._refresh_when_read("last_seen")
+        await self._refresh_when_read("clan_embed")
 
     @games_loop.before_loop
     @slow_loop.before_loop
