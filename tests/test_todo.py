@@ -7,6 +7,7 @@ from clashhero.cogs import todo as todo_mod
 from clashhero.cogs.todo import account_block, item_line, ping_lines, todo_pages
 from clashhero.repos import todo as T
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils.fmt import display_width
 from clashhero.utils.resolve import ResolveError
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)  # Saturday: raid weekend on, Clan Games off
@@ -451,10 +452,11 @@ async def test_inactive_in_a_clan_that_was_taken_off_and_added_again(db, monkeyp
 
 
 async def test_inactive_rows_fit_a_small_phone(db, monkeypatch):
-    """33 letters on one that is 375 points wide: the longest role and the longest name together."""
-    longest = ("W" * 15, 120, None)
-    await inactive_world(db, monkeypatch, 365, longest, ("Ann", None, None))
+    """33 letters on one that is 375 points wide: the longest role beside the longest names. A Chinese
+    letter is as wide as two others, so that name is shortened."""
+    longest = [(letter * 15, 120, None) for letter in "W王"]
+    await inactive_world(db, monkeypatch, 365, *longest, ("Ann", None, None))
     _, [embed] = await inactive(db)
     lines = embed.description.split("```")[1].strip().splitlines()
-    assert lines[-1] == f"120d 17 Co-Leader {'W' * 15}"
-    assert max(map(len, lines)) <= 33
+    assert lines[-2:] == [f"120d 17 Co-Leader {'W' * 15}", f"120d 17 Co-Leader {'王' * 7}…"]
+    assert max(map(display_width, lines)) == 33
