@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from functools import cache
 
 from clashhero.db.database import Database, Row
+from clashhero.repos.autoboards import from_iso
 from clashhero.repos.war import ALL_ATTACKS_SEEN, ATTACKS_PER_SQL, COMPETITIVE, type_clause
 from clashhero.utils.ranked import trophy_order
 from clashhero.utils.seasons import in_ranked_week, season_by_id
@@ -52,14 +53,39 @@ async def join_dates(db: Database, clan_tag: str) -> dict[str, str]:
     return {r["player_tag"]: r["joined"] for r in rows}
 
 
+# How long after somebody joined their next clan the bot may see that they left the last one.
+LEAVE_SEEN_WITHIN = timedelta(minutes=10)
+
+
+def _as_it_happened(events: Sequence[Row]) -> list[Row]:
+    """A player's joins and leaves in their order (``events``: the order they were seen in). The clans are
+    read one after the other, so the join of a move can be seen before the leave. Nobody is in two clans:
+    a leave that comes right after a join to another clan was before it."""
+    done: list[Row] = []
+    for e in events:
+        place = len(done)
+        if e["kind"] == "leave":
+            earliest = from_iso(e["occurred_at"]) - LEAVE_SEEN_WITHIN
+            while (
+                place
+                and (last := done[place - 1])["kind"] == "join"
+                and last["clan_tag"] != e["clan_tag"]
+                and from_iso(last["occurred_at"]) >= earliest
+            ):
+                place -= 1
+        done.insert(place, e)
+    return done
+
+
 async def membership_history(db: Database, player_tag: str) -> list[Row]:
     """All of a player's joins and leaves, newest first."""
-    return await db.fetchall(
+    events = await db.fetchall(
         "SELECT e.*, c.name AS clan_name FROM clan_membership_events e "
         "LEFT JOIN clans c ON c.clan_tag = e.clan_tag WHERE e.player_tag = ? "
-        "ORDER BY e.occurred_at DESC",
+        "ORDER BY e.occurred_at, e.id",
         (player_tag,),
     )
+    return _as_it_happened(events)[::-1]
 
 
 async def lastseen_rows(db: Database, clan_tag: str, now: datetime) -> list[Row]:
