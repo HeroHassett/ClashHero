@@ -4,7 +4,9 @@ so they're easy to test. Colors may be overridden per subscription by outbox.sen
 from __future__ import annotations
 
 import dataclasses
+from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -194,6 +196,14 @@ def player_ref(name: str | None, tag: str, linked: bool = True) -> str:
     """The player's name (their tag, when it shows nothing) as a link to their in-game profile."""
     shown = escape_markdown(shown_name(name, tag))
     return f"[{shown}]({player_link(tag)})" if linked else shown
+
+
+def same_names(players: Iterable[tuple[str | None, str]]) -> set[str]:
+    """The tags of those of a list's players (name, tag) who share their name with another one of them."""
+    tags = defaultdict(set)
+    for name, tag in players:
+        tags[shown_name(name, tag)].add(tag)
+    return {tag for group in tags.values() if len(group) > 1 for tag in group}
 
 
 def war_stars(stars: int, new: int | None = None) -> str:
@@ -1043,6 +1053,16 @@ def war_attack_embed(
     return _war_footer(e, war, " · ".join(x for x in (war_label(war), attacks) if x), at)
 
 
+@dataclass(frozen=True)
+class LineupPlayer:
+    name: str
+    tag: str
+    town_hall: int | None = None
+
+
+LineupChanges = tuple[Sequence[LineupPlayer], Sequence[LineupPlayer]]  # (who came in, who went out)
+NO_CHANGES: LineupChanges = ((), ())
+
 CWL_WIN_BONUS = 10  # bonus stars a CWL round win adds to the clan's league tally
 
 
@@ -1090,12 +1110,13 @@ def war_state_embed(
     *,
     at: datetime | None = None,
     summary: WarSummary | None = None,
-    place: str = "",
+    changes: LineupChanges = NO_CHANGES,
 ) -> discord.Embed:
     """A war's preparation day, battle day or result: our clan as the author, the opponent
     (linked, its badge as the thumbnail) in the title, the times, and the score once it's on.
     A result with its ``summary`` also lists attacks, triples and top attackers, and a CWL round
-    adds the win bonus and the clan's ``place``."""
+    adds the win bonus (``with_place``: the clan's place too). ``changes``: in a CWL round's lineup since
+    the round before, for its battle day."""
     opp = war.get("opponent_name")
     size = war.get("team_size")
     label = war_label(war)
@@ -1123,26 +1144,38 @@ def war_state_embed(
             word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
         desc = " ".join(x for x in (result_arrow(result), f"**{word}**", f"· {sizes}" if sizes else "") if x)
         color = {"win": GREEN, "lose": RED}.get(result, GREY)
-    e = discord.Embed(
-        title=_truncate(title, 256),
-        url=clan_link(war["opponent_tag"]) if war.get("opponent_tag") else None,
-        description=desc,
-        color=color,
-    )
-    clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
-    if war.get("opponent_badge_url"):
-        e.set_thumbnail(url=war["opponent_badge_url"])
-    if new_state != "preparation":
-        cwl_win = new_state == "warEnded" and war.get("war_type") == "cwl" and war.get("result") == "win"
-        _war_scores(e, war, bonus=CWL_WIN_BONUS if cwl_win else 0)
-        if new_state == "warEnded":
-            if summary is not None:
+
+    def build() -> discord.Embed:
+        e = discord.Embed(
+            title=_truncate(title, 256),
+            url=clan_link(war["opponent_tag"]) if war.get("opponent_tag") else None,
+            color=color,
+        )
+        clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
+        if war.get("opponent_badge_url"):
+            e.set_thumbnail(url=war["opponent_badge_url"])
+        if new_state != "preparation":
+            cwl_win = new_state == "warEnded" and war.get("war_type") == "cwl" and war.get("result") == "win"
+            _war_scores(e, war, bonus=CWL_WIN_BONUS if cwl_win else 0)
+            if new_state == "warEnded" and summary is not None:
                 _war_summary_fields(e, war, summary)
-            if place:
-                e.add_field(name="Standing", value=_truncate(place, FIELD_CHARS), inline=False)
-    e.set_footer(text=label)
-    e.timestamp = at
-    return e
+        e.set_footer(text=label)
+        e.timestamp = at
+        return e
+
+    return _described(
+        build,
+        [
+            _in_one_piece(desc.split("\n"), _changes_section(war.get("cwl_round") or 0, *changes, *style))
+            for style in LIST_STYLES
+        ],
+    )
+
+
+def with_place(embed: discord.Embed, place: str) -> discord.Embed:
+    """A CWL round's posted result, once the clan's ``place`` after the round is known."""
+    e = discord.Embed.from_dict(deepcopy(embed.to_dict()))  # Embed.copy shares its fields with the original
+    return e.add_field(name="Standing", value=_truncate(place, FIELD_CHARS), inline=False)
 
 
 # How long after a war changes state its announcement still counts as news. A change the bot only
@@ -1258,11 +1291,36 @@ def month_label(month: str) -> str:
         return str(month)
 
 
-@dataclass(frozen=True)
-class LineupPlayer:
-    name: str
-    tag: str
-    town_hall: int | None = None
+def _in_one_piece(head: Sequence[str], sections: Iterable[Section]) -> list[str]:
+    """``head``, then each section (heading, lines) after a gap: the lines of a post's description."""
+    out = list(head)
+    for heading, lines in sections:
+        if lines:
+            out += [*([""] if out else []), heading, *lines]
+    return out
+
+
+# How a list of players is written, in the order in which it's tried until it fits: (names as links, icons).
+LIST_STYLES = ((True, True), (False, True), (False, False))
+
+
+def _list_line(p: LineupPlayer, linked: bool, icons: bool, twice: Collection[str]) -> str:
+    """A player in a list: Town Hall icon and name, with the tag behind it if it's in ``twice``."""
+    who = player_ref(p.name, p.tag, linked) + (f" ({p.tag})" if p.tag in twice else "")
+    return " ".join(x for x in (th_icon(p.town_hall) if icons else "", who) if x)
+
+
+def _changes_section(
+    round_no: int, added: Sequence[LineupPlayer], removed: Sequence[LineupPlayer], linked: bool, icons: bool
+) -> list[Section]:
+    """Who came into the lineup of a CWL round (▲) and who went out (▼) since the round before."""
+    twice = same_names((p.name, p.tag) for p in (*added, *removed))
+    lines = [
+        f"{_arrow(direction)} {_list_line(p, linked, icons, twice)}"
+        for direction, players in (("up", added), ("down", removed))
+        for p in players
+    ]
+    return [(f"**Lineup changes from round {round_no - 1}**", lines)]
 
 
 def cwl_lineup_embed(
@@ -1284,27 +1342,19 @@ def cwl_lineup_embed(
         e.timestamp = at
         return e
 
-    def sections(linked: bool) -> list[Section]:
-        out = []
-        for label, arrow, players in (("Added", _arrow("up"), added), ("Removed", _arrow("down"), removed)):
-            if players:
-                lines = [
-                    " ".join(
-                        x
-                        for x in (
-                            th_icon(p.town_hall),
-                            player_ref(p.name, p.tag, linked),
-                        )
-                        if x
-                    )
-                    for p in players
-                ]
-                out.append((f"{arrow} {label}" + (f" ({len(players)})" if len(players) > 1 else ""), lines))
-        return out
+    twice = same_names((p.name, p.tag) for p in (*added, *removed))
 
-    variants = [sections(True), sections(False)]
-    side_by_side = all(len("\n".join(lines)) <= FIELD_CHARS for _, lines in variants[0])
-    return _fitted(build, variants, inline=side_by_side)
+    def lines(linked: bool, icons: bool) -> list[str]:
+        sections = [
+            (
+                f"{_arrow(direction)} **{label}**" + (f" ({len(players)})" if len(players) > 1 else ""),
+                [_list_line(p, linked, icons, twice) for p in players],
+            )
+            for direction, label, players in (("up", "Added", added), ("down", "Removed", removed))
+        ]
+        return _in_one_piece([], sections)
+
+    return _described(build, [lines(*style) for style in LIST_STYLES])
 
 
 # ------------------------------------------------------------------ capital
@@ -1465,14 +1515,15 @@ def cwl_prep_embed(
     title = f"CWL round {event.round_no}" + (f" vs {escape_markdown(opp)}" if opp else "")
     size = event.team_size or len(event.lineup)
     sizes = f"{size} vs {size}" if size else ""
-    lines = [" · ".join(x for x in ("**Preparation day**", sizes) if x)]
-    lines.append(f"Battle day starts {ts(event.locks_at, 'F')}")
+    head = [
+        " · ".join(x for x in ("**Preparation day**", sizes) if x),
+        f"Battle day starts {ts(event.locks_at, 'F')}",
+    ]
 
     def build() -> discord.Embed:
         e = discord.Embed(
             title=_truncate(title, 256),
             url=clan_link(event.opponent_tag) if event.opponent_tag else None,
-            description="\n".join(lines),
             color=BLUE,
         )
         clan_author(e, clan_name, event.clan_tag, clan_badge_url)
@@ -1483,12 +1534,10 @@ def cwl_prep_embed(
         e.timestamp = at
         return e
 
-    def sections(linked: bool) -> list[Section]:
-        rows = []
-        for arrow_name, players in (("up", added), ("down", removed)):
-            for p in players:
-                who = player_ref(p.name, p.tag, linked)
-                rows.append(" ".join(x for x in (_arrow(arrow_name), th_icon(p.town_hall), who) if x))
-        return [(f"Lineup changes from round {event.round_no - 1}", rows)] if rows else []
-
-    return _fitted(build, [sections(True), sections(False)])
+    return _described(
+        build,
+        [
+            _in_one_piece(head, _changes_section(event.round_no, added, removed, *style))
+            for style in LIST_STYLES
+        ],
+    )

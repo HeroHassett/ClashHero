@@ -6,6 +6,7 @@ they can be unit tested without a database.
 
 from __future__ import annotations
 
+import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -492,6 +493,14 @@ async def mark_round_post(
         (clan_tag, season, round_no, kind, datetime.now(UTC).isoformat(), since.isoformat()),
     )
     return added > 0
+
+
+async def mark_lineup_told(
+    db: Database, clan_tag: str, season: str, round_no: int, tags: Iterable[str], *, since: datetime
+) -> bool:
+    """Record that a post showed this lineup of a CWL round; True only the first time."""
+    lineup = zlib.crc32(" ".join(sorted(tags)).encode())
+    return await mark_round_post(db, clan_tag, season, round_no, f"lineup {lineup:08x}", since=since)
 
 
 async def round_lineup(

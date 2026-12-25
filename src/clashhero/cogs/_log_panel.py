@@ -45,7 +45,7 @@ CLAN_GROUPS: dict[str, dict[str, tuple[str, str, str]]] = {
         "war_missed": ("ui_sword", "⚔️", "Once after each war: who didn't use all attacks"),
         "cwl_attacks": ("ui_cwl_star", "🏆", "Posts a lot: every attack of both sides in CWL"),
         "cwl_missed": ("ui_cwl_star", "🏆", "Once after each CWL round: who didn't attack"),
-        "cwl_lineup_change": ("ui_cwl_star", "🏆", "At most once a CWL round: who came in and who went out"),
+        "cwl_lineup_change": ("ui_cwl_star", "🏆", "Up to twice a CWL round: who came in and who went out"),
         "war_preference": ("ui_shield", "🛡️", "Each time a member opts in or out of war"),
     },
     "Capital": {

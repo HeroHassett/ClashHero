@@ -251,7 +251,7 @@ class Bot:
 def posts(monkeypatch):
     sent: list[tuple[str, object]] = []
 
-    async def fake_send_clan_log(bot, clan_tag, log_type, embed, *, content=None, view=None):
+    async def fake_send_clan_log(bot, clan_tag, log_type, embed, *, content=None, view=None, only=None):
         sent.append((log_type, embed))
         return []
 
@@ -264,7 +264,7 @@ async def world(db, posts):
     """The fake API and the collector, at the real time: what's news depends on it."""
     now = datetime.now(UTC).replace(microsecond=0)
     await db.add_guild_clan(1, CLAN)
-    for log_type in ("war_attacks", "cwl_attacks"):
+    for log_type in ("war_state", "war_attacks", "war_missed", "cwl_attacks", "cwl_missed"):
         await db.set_clan_log(1, CLAN, log_type, 99)
     api = FakeAPI(now)
     bot = Bot(db, api)
@@ -317,18 +317,53 @@ async def test_missed_end_is_finished_from_the_war_log(world):
     assert (row["state"], row["result"]) == ("warEnded", "win")
     assert (row["clan_stars"], row["opponent_stars"]) == (7, 1)  # the final score, from the war log
     assert row["clan_attacks"] == 4  # the war log's count, one more than the bot saw
-    assert state_changes(world.bot) == [(None, "preparation"), ("inWar", "warEnded")]
+    assert state_changes(world.bot) == [("inWar", "warEnded"), (None, "preparation")]
     assert [n for n, e in world.bot.events if e.war["opponent_tag"] == "#O"] == [
         "clash_war_state",
         "clash_war_update",
     ]
-    assert titles(world.posts) == [("war_state", "War vs Clan NEXT"), ("war_state", "War vs Clan O")]
-    assert "**Victory**" in world.posts[1][1].description
+    assert titles(world.posts) == [("war_state", "War vs Clan O"), ("war_state", "War vs Clan NEXT")]
+    assert "**Victory**" in world.posts[0][1].description
     # No missed-attacks post: Bob's last attack was never seen, and the post would name him.
 
     await world.poll(now + timedelta(minutes=2))
     assert world.api.calls["warlog"] == 1  # finished once; nothing more to look up
     assert world.api.log_limits == [50]  # the latest wars are enough
+
+
+async def test_a_war_is_over_as_soon_as_the_game_shows_the_next_one(world):
+    """Not a minute after its end time: then the next war would be posted first."""
+    now = world.now
+    war = regular_war(now - timedelta(seconds=30))
+    world.api.war = war
+    await world.poll(war.end - timedelta(minutes=2))
+    world.api.war = War(now - timedelta(seconds=10), opponent="#NEXT")
+    world.api.log = [war]
+    world.posts.clear()
+    await world.poll(now)
+    assert titles(world.posts) == [
+        ("war_state", "War vs Clan O"),
+        ("war_missed", "Missed attacks"),
+        ("war_state", "War vs Clan NEXT"),
+    ]
+
+
+async def test_an_old_war_that_cant_be_finished_doesnt_stop_the_next(world, monkeypatch, caplog):
+    now = world.now
+    war = regular_war(now - timedelta(minutes=8))
+    world.api.war = war
+    await world.poll(war.end - timedelta(minutes=10))
+    world.api.war = War(now - timedelta(minutes=3), opponent="#NEXT")
+    world.api.log = [war]
+
+    async def broken(row, entry):
+        raise ValueError("odd data after a game update")
+
+    monkeypatch.setattr(world.col, "_close_war", broken)
+    await world.poll(now)
+    stored = await world.db.fetchall("SELECT opponent_tag, state FROM wars ORDER BY preparation_start")
+    assert [tuple(r) for r in stored] == [("#O", "inWar"), ("#NEXT", "preparation")]
+    assert "odd data after a game update" in caplog.text
 
 
 async def test_a_missed_end_leaves_the_enemys_attack_count_unknown(world):

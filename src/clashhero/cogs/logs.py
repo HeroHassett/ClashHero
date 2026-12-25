@@ -12,10 +12,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -36,6 +36,7 @@ from clashhero.constants import CLAN_LOG_TYPES, ROLE_RANK, SERVER_LOG_TYPES
 from clashhero.repos.war import (
     CWL_LENGTH,
     attacks_per,
+    mark_lineup_told,
     mark_round_post,
     outside_clan,
     round_lineup,
@@ -62,12 +63,18 @@ from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color
 from clashhero.utils.seasons import clan_games, game_season
 from clashhero.utils.style import ICONS, embed_pages, ok_embed
 
+if TYPE_CHECKING:
+    from clashhero.cogs.cwl import RoundPlace
+
 log = logging.getLogger(__name__)
 
 # How long after a leave we keep polling the player (through the collector) to see where they went.
 MOVE_WINDOW = timedelta(minutes=15)
 PLAYER_FETCH_TIMEOUT = 10  # seconds, for the full profile a join post shows
-PLACE_TIMEOUT = 20  # seconds a CWL round's result post waits for the clan's place
+PLACE_TIMEOUT = 20  # seconds, for the clan's place after a CWL round
+# When another war of the round is still on, it's asked for again once that should be over: at every look
+# at the wars, for this long.
+PLACE_LOOK, PLACE_PATIENCE = timedelta(minutes=2), timedelta(hours=2)
 UNLOAD_SECONDS = 4  # for the collected posts when the bot stops
 CROWD = 5  # this many changes of a kind at once in a clan are one post, instead of one each
 
@@ -85,6 +92,27 @@ class LeavePost:
     sending: bool = True
     moved: ev.PlayerClanChanged | None = None
     who: str | None = None
+
+
+@dataclass(frozen=True)
+class WarPost:
+    """A post about something that happened in a clan's war, for one of the clan's logs. ``repeats``: it says
+    nothing that the first post about it doesn't say too."""
+
+    log_type: str
+    embed: discord.Embed
+    repeats: bool = False
+
+
+@dataclass
+class PlacelessResult:
+    """A CWL round's result post, in each channel, that doesn't say the clan's place yet: when to ask for it
+    again, and until when."""
+
+    war: Mapping[str, Any]
+    posts: Sequence[tuple[Any, discord.Message, discord.Embed]]
+    ask_at: datetime
+    until: datetime
 
 
 CLAN_LOG_CHOICES = [app_commands.Choice(name=label[:100], value=key) for key, label in CLAN_LOG_TYPES.items()]
@@ -234,6 +262,9 @@ class Logs(BaseCog):
         # player_tag -> (move, seen_at): a move seen before the old clan's poll noticed the leave
         self._early_moves: dict[str, tuple[ev.PlayerClanChanged, datetime]] = {}
         self._clan_names: dict[str, str] = {}
+        # clan_tag -> held by the event of its wars whose posts are being made
+        self._turns: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._placeless: list[PlacelessResult] = []
         self._batches: set[asyncio.Task[None]] = set()  # every minute's posts, while they go out
         self._stopping = asyncio.Event()
 
@@ -424,6 +455,9 @@ class Logs(BaseCog):
         members, self._members = self._members, defaultdict(list)
         moves, self._moves = self._moves, defaultdict(list)
         outdated, self._outdated = self._outdated, {}
+        now = datetime.now(UTC)
+        due = [result for result in self._placeless if result.ask_at <= now]
+        self._placeless = [result for result in self._placeless if result.ask_at > now]
         lists = (
             post(clan_tag, by_player, late.get((log_type, clan_tag), E.NOBODY))
             for log_type, post, collected in (
@@ -438,7 +472,8 @@ class Logs(BaseCog):
         about_members = (self._post_members(*where, posts) for where, posts in members.items())
         went = (self._post_moves(*left) for left in moves.items())
         updates = (self._update(*post) for post in outdated.values())
-        await send_all([*lists, *about_members, *went, *updates])
+        places = map(self._add_place, due)
+        await send_all([*lists, *about_members, *went, *updates, *places])
 
     def _note_late(self, log_type: str, e: Any) -> None:
         """Remember since when something collected may have happened, if that's not just now."""
@@ -1059,8 +1094,37 @@ class Logs(BaseCog):
             out["clan_badge_url"] = await self._badge(clan_tag)
         return out
 
+    async def _in_turn(self, e: Any, news: Callable[[Any], AsyncIterator[WarPost]]) -> list[Any]:
+        """Send what an event of a clan's wars brings (``news`` makes the posts from it), after what the
+        events before it brought. The next one waits only until these posts are on their way to their
+        channels, not for Discord. Returns the posts sent, as ``send_clan_log`` does."""
+        sending: list[asyncio.Task[list[Any]]] = []
+        first: dict[int, tuple[Any, asyncio.Task[list[Any]]]] = {}  # channel -> its subscription, the post
+
+        async def send(target: Any, post: WarPost, before: tuple[Any, asyncio.Task[list[Any]]] | None) -> Any:
+            if post.repeats and before is not None:
+                if target["ping_role_id"] in (None, before[0]["ping_role_id"]) and await before[1]:
+                    return []  # the channel has just got all of it
+            only = [target["channel_id"]]
+            return await send_clan_log(self.bot, e.clan_tag, post.log_type, post.embed, only=only)
+
+        async with self._turns[e.clan_tag]:
+            try:
+                async for post in news(e):
+                    for target in await self.db.clan_log_targets(e.clan_tag, post.log_type):
+                        before = first.get(target["channel_id"])
+                        sending.append(asyncio.create_task(send(target, post, before)))
+                        first.setdefault(target["channel_id"], (target, sending[-1]))
+            except Exception:  # the posts before it still go out
+                log.exception("A post about the war of %s is missing", e.clan_tag)
+        await send_all(sending)
+        return [sent for task in sending if task.exception() is None for sent in task.result()]
+
     @commands.Cog.listener()
     async def on_clash_war_attack(self, e: ev.WarAttackMade) -> None:
+        await self._in_turn(e, self._attack_news)
+
+    async def _attack_news(self, e: ev.WarAttackMade) -> AsyncIterator[WarPost]:
         # Attacks only found once the war was over (the bot missed its end) are news while its end is.
         if e.war.get("state") == "warEnded" and not E.state_is_news(e.war, "warEnded", datetime.now(UTC)):
             return
@@ -1069,41 +1133,50 @@ class Logs(BaseCog):
             return
         war = await self._war_with_clan(e.clan_tag, e.war)
         embed = E.war_attack_embed(war, e.attack, e.attacker_name, e.defender_name, at=datetime.now(UTC))
-        await send_clan_log(self.bot, e.clan_tag, log_type, embed)
+        yield WarPost(log_type, embed)
 
-    async def _cwl_place(self, war: dict[str, Any]) -> str:
-        """The clan's place in its CWL group after the round, or "" (not CWL, no CWL cog, too slow,
-        or any error): the result post waits at most PLACE_TIMEOUT seconds for it."""
-        if war.get("war_type") != "cwl" or not war.get("cwl_round"):
-            return ""
+    async def _cwl_place(self, war: Mapping[str, Any]) -> RoundPlace | None:
+        """The clan's place in its CWL group after the war's round. None: no CWL cog, no answer within
+        PLACE_TIMEOUT seconds, or any error."""
         try:
             cog = self.bot.get_cog("CWL")
             if cog is None:
-                return ""
+                return None
             return await self._soon(cog.place_after_round(war["clan_tag"], war["cwl_round"]), PLACE_TIMEOUT)
         except Exception as err:
             log.debug("No CWL place for %s: %r", war.get("clan_tag"), err)
-            return ""
+            return None
+
+    async def _add_place(self, result: PlacelessResult) -> None:
+        """Write the clan's place after the round into its result, which didn't wait for it, or see when to
+        ask again."""
+        place = await self._cwl_place(result.war)
+        if place is not None and place.line:
+            await send_all(
+                self._update(target, message, E.with_place(embed, place.line))
+                for target, message, embed in result.posts
+            )
+            return
+        now = datetime.now(UTC)
+        if place is not None and place.over_at is not None and place.over_at > now:
+            result.ask_at, result.until = place.over_at, place.over_at + PLACE_PATIENCE
+        else:
+            result.ask_at = now + PLACE_LOOK
+        if result.ask_at < result.until:
+            self._placeless.append(result)
 
     @commands.Cog.listener()
     async def on_clash_cwl_round_prepared(self, e: ev.CWLRoundPrepared) -> None:
+        await self._in_turn(e, self._preparation_news)
+
+    async def _preparation_news(self, e: ev.CWLRoundPrepared) -> AsyncIterator[WarPost]:
         """A CWL round's preparation: the matchup post, and who joined or left the lineup since the
         round before. Each goes out once per clan, CWL and round, even across restarts."""
         since = e.locks_at - CWL_LENGTH
-        previous = (
-            await round_lineup(self.db, e.clan_tag, e.season, e.round_no - 1, since=since)
-            if e.round_no > 1
-            else None
-        )
-        added: list[E.LineupPlayer] = []
-        removed: list[E.LineupPlayer] = []
-        if previous is not None:
-            before = {tag for tag, _, _ in previous}
-            now = {tag for tag, _, _ in e.lineup}
-            added = [E.LineupPlayer(n, t, th) for t, n, th in e.lineup if t not in before]
-            removed = [E.LineupPlayer(n, t, th) for t, n, th in previous if t not in now]
+        added, removed = await self._lineup_changes(e.clan_tag, e.season, e.round_no, e.lineup, since)
         name, badge = await self._clan_name(e.clan_tag), await self._badge(e.clan_tag)
         at = datetime.now(UTC)
+        told = False
         try:
             if await self.db.clan_log_targets(e.clan_tag, "war_state") and await mark_round_post(
                 self.db, e.clan_tag, e.season, e.round_no, "prep", since=since
@@ -1111,24 +1184,69 @@ class Logs(BaseCog):
                 embed = E.cwl_prep_embed(
                     e, clan_name=name, clan_badge_url=badge, added=added, removed=removed, at=at
                 )
-                await send_clan_log(self.bot, e.clan_tag, "war_state", embed)
+                told = True
+                yield WarPost("war_state", embed)
         except Exception:
             log.exception("Couldn't post the CWL preparation of %s round %s", e.clan_tag, e.round_no)
-        try:
-            if (
-                (added or removed)
-                and await self.db.clan_log_targets(e.clan_tag, "cwl_lineup_change")
-                and await mark_round_post(self.db, e.clan_tag, e.season, e.round_no, "lineup", since=since)
-            ):
-                embed = E.cwl_lineup_embed(
-                    e.round_no, added, removed, clan_name=name, clan_tag=e.clan_tag, badge_url=badge, at=at
-                )
-                await send_clan_log(self.bot, e.clan_tag, "cwl_lineup_change", embed)
-        except Exception:
-            log.exception("Couldn't post the CWL lineup of %s round %s", e.clan_tag, e.round_no)
+        if not (added or removed):
+            return
+        if await self.db.clan_log_targets(e.clan_tag, "cwl_lineup_change") and await mark_round_post(
+            self.db, e.clan_tag, e.season, e.round_no, "lineup", since=since
+        ):
+            embed = E.cwl_lineup_embed(
+                e.round_no, added, removed, clan_name=name, clan_tag=e.clan_tag, badge_url=badge, at=at
+            )
+            told = True
+            yield WarPost("cwl_lineup_change", embed, repeats=True)
+        if told:
+            tags = [tag for tag, _, _ in e.lineup]
+            await mark_lineup_told(self.db, e.clan_tag, e.season, e.round_no, tags, since=since)
+
+    async def _lineup_changes(
+        self,
+        clan_tag: str,
+        season: str,
+        round_no: int,
+        lineup: Sequence[tuple[str, str, int | None]],
+        since: datetime,
+    ) -> E.LineupChanges:
+        """Who came into a CWL round's lineup and who went out since the round before: nobody in round 1, or
+        while the one before isn't stored."""
+        previous = await round_lineup(self.db, clan_tag, season, round_no - 1, since=since)
+        if previous is None:
+            return E.NO_CHANGES
+        before, now = {tag for tag, _, _ in previous}, {tag for tag, _, _ in lineup}
+        return (
+            [E.LineupPlayer(name, tag, th) for tag, name, th in lineup if tag not in before],
+            [E.LineupPlayer(name, tag, th) for tag, name, th in previous if tag not in now],
+        )
+
+    async def _late_changes(self, war: Mapping[str, Any]) -> E.LineupChanges:
+        """``_lineup_changes`` as a CWL round's battle day begins, if no post has shown this lineup yet:
+        leaders can change it until then."""
+        season, round_no, start = war.get("cwl_season"), war.get("cwl_round"), war.get("start_time")
+        if war.get("war_type") != "cwl" or not (season and round_no and start):
+            return E.NO_CHANGES
+        clan_tag, since = war["clan_tag"], datetime.fromisoformat(start) - CWL_LENGTH
+        lineup = await round_lineup(self.db, clan_tag, season, round_no, since=since)
+        if lineup is None:
+            return E.NO_CHANGES
+        changes = await self._lineup_changes(clan_tag, season, round_no, lineup, since)
+        tags = [tag for tag, _, _ in lineup]
+        if any(changes) and await mark_lineup_told(self.db, clan_tag, season, round_no, tags, since=since):
+            return changes
+        return E.NO_CHANGES
 
     @commands.Cog.listener()
     async def on_clash_war_state(self, e: ev.WarStateChanged) -> None:
+        sent = await self._in_turn(e, self._war_news)
+        results = [post for post in sent if post[0]["log_type"] == "war_state"]
+        over = e.new_state == "warEnded" and e.war.get("war_type") == "cwl" and e.war.get("cwl_round")
+        if results and over:
+            now = datetime.now(UTC)
+            await self._add_place(PlacelessResult(e.war, results, now, now + PLACE_PATIENCE))
+
+    async def _war_news(self, e: ev.WarStateChanged) -> AsyncIterator[WarPost]:
         now = datetime.now(UTC)
         war = await self._war_with_clan(e.clan_tag, e.war)
         # A preparation or battle day the bot only noticed late (it was down) isn't news any more, nor
@@ -1138,7 +1256,6 @@ class Logs(BaseCog):
         members: list[dict[str, Any]] = []
         attacks: list[dict[str, Any]] = []
         summary = None
-        place = ""
         reads_failed = False
         if e.new_state == "warEnded":
             try:
@@ -1163,10 +1280,24 @@ class Logs(BaseCog):
                     summary = summarize_war(e.war, members, attacks)
                 except Exception:  # the result post goes out without the extras
                     log.exception("Couldn't summarize the war of %s", e.clan_tag)
-            if await self.db.clan_log_targets(e.clan_tag, "war_state"):
-                place = await self._cwl_place(e.war)
-        embed = E.war_state_embed(war, e.new_state, at=now, summary=summary, place=place)
-        await send_clan_log(self.bot, e.clan_tag, "war_state", embed)
+        changes = E.NO_CHANGES
+        if e.new_state == "inWar":
+            try:
+                changes = await self._late_changes(e.war)
+            except Exception:  # the battle day's post still goes out, without them
+                log.exception("Couldn't compare the CWL lineup of %s", e.clan_tag)
+        embed = E.war_state_embed(war, e.new_state, at=now, summary=summary, changes=changes)
+        yield WarPost("war_state", embed)
+        if any(changes):
+            embed = E.cwl_lineup_embed(
+                war["cwl_round"],
+                *changes,
+                clan_name=war["clan_name"],
+                clan_tag=e.clan_tag,
+                badge_url=war["clan_badge_url"],
+                at=now,
+            )
+            yield WarPost("cwl_lineup_change", embed, repeats=True)
         if e.new_state != "warEnded" or e.old_state is None or reads_failed:
             return
         # The bot missed the end and the war log counts attacks it never saw: a post would name
@@ -1179,7 +1310,8 @@ class Logs(BaseCog):
         gone = await outside_clan(self.db, e.clan_tag, tags, e.war.get("end_time") or now.isoformat())
         log_type = "cwl_missed" if e.war.get("war_type") == "cwl" else "war_missed"
         embed = E.missed_attacks_embed(war, missed, per, at=now, outside=gone)
-        await send_clan_log(self.bot, e.clan_tag, log_type, embed)
+        none_missed = summary is not None and summary.possible and not missed  # as the result says already
+        yield WarPost(log_type, embed, repeats=bool(none_missed))
 
     # ------------------------------------------------------------------ capital listeners
 

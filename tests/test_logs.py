@@ -11,6 +11,7 @@ from test_collector import FakeCoc
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs import logs as logs_mod
+from clashhero.cogs.cwl import RoundPlace
 from clashhero.cogs.logs import Logs, merge_unit_changes
 from clashhero.repos.war import TopAttacker, WarSummary, summarize_war
 from clashhero.services.collector import Collector
@@ -174,9 +175,12 @@ def test_lineup_post():
     )
     assert e.title == "CWL round 2 lineup"
     assert e.author.name == "Meadow" and e.author.icon_url == "https://badge"
-    assert [(f.name, f.value) for f in e.fields] == [
-        ("▲ Added", f"TH16 [Alice]({player_link('#A')})"),
-        ("▼ Removed", f"[Bob]({player_link('#B')})"),
+    assert e.description.split("\n") == [
+        "▲ **Added**",
+        f"TH16 [Alice]({player_link('#A')})",
+        "",
+        "▼ **Removed**",
+        f"[Bob]({player_link('#B')})",
     ]
 
 
@@ -855,7 +859,14 @@ async def stored_war(db, *, ended_ago: timedelta, war_type: str = "random") -> d
     return dict(await db.fetchone("SELECT * FROM wars WHERE id = ?", (war_id,)))
 
 
-async def test_missed_attacks_post_from_stored_rows(cog, sent, db):
+@pytest.fixture
+async def war_logs(db):
+    """The logs of a war's result and of missed attacks, on in one channel."""
+    for log_type in ("war_state", "war_missed", "cwl_missed"):
+        await db.set_clan_log(1, "#C", log_type, 100)
+
+
+async def test_missed_attacks_post_from_stored_rows(cog, sent, db, war_logs):
     # The listener reads the members and attacks from the database: rows, not dicts.
     war = await stored_war(db, ended_ago=timedelta(minutes=2))
     await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
@@ -871,7 +882,7 @@ async def test_missed_attacks_post_from_stored_rows(cog, sent, db):
     assert "Alice" not in "".join(fields.values())
 
 
-async def test_missed_attacks_post_marks_who_had_left_the_clan(cog, sent, db):
+async def test_missed_attacks_post_marks_who_had_left_the_clan(cog, sent, db, war_logs):
     await db.add_guild_clan(1, "#C")
     war = await stored_war(db, ended_ago=timedelta(minutes=2))
     end = datetime.fromisoformat(war["end_time"])
@@ -895,7 +906,7 @@ async def test_missed_attacks_post_marks_who_had_left_the_clan(cog, sent, db):
     assert missed.description == "▼ **3** attacks missed · **2** players (**1** had left the clan)"
 
 
-async def test_result_post_survives_a_failing_summary(cog, sent, db, monkeypatch):
+async def test_result_post_survives_a_failing_summary(cog, sent, db, war_logs, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("bad rows")
 
@@ -908,7 +919,19 @@ async def test_result_post_survives_a_failing_summary(cog, sent, db, monkeypatch
     assert "Attacks" not in [f.name for f in posts["war_state"].fields]
 
 
-async def test_no_missed_attacks_post_when_the_reads_failed(cog, sent, db, monkeypatch):
+async def test_result_post_survives_a_failing_missed_attacks_post(
+    cog, sent, db, war_logs, monkeypatch, caplog
+):
+    def boom(*a, **k):
+        raise RuntimeError("embed failed")
+
+    monkeypatch.setattr(E, "missed_attacks_embed", boom)
+    war = await stored_war(db, ended_ago=timedelta(minutes=2))
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
+    assert [c[2] for c in sent] == ["war_state"] and "embed failed" in caplog.text
+
+
+async def test_no_missed_attacks_post_when_the_reads_failed(cog, sent, db, war_logs, monkeypatch):
     war = await stored_war(db, ended_ago=timedelta(minutes=2))
     real = db.fetchall
 
@@ -923,7 +946,7 @@ async def test_no_missed_attacks_post_when_the_reads_failed(cog, sent, db, monke
 
 
 class StubCWL:
-    def __init__(self, place=None, error=None, delay=0.0):
+    def __init__(self, place="", error=None, delay=0.0):
         self.place, self.error, self.delay, self.calls = place, error, delay, []
 
     async def place_after_round(self, clan_tag, round_no):
@@ -931,33 +954,38 @@ class StubCWL:
         await asyncio.sleep(self.delay)
         if self.error:
             raise self.error
-        return self.place
+        return RoundPlace(self.place)
+
+
+async def cwl_result(cog, db, stub) -> None:
+    """The end of the clan's CWL round 3, with ``stub`` for the CWL cog."""
+    cog.bot.cogs["CWL"] = stub
+    war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
 
 
 async def test_cwl_result_post_gets_the_place(cog, sent, db):
     await db.set_clan_log(1, "#C", "war_state", 100)
-    war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
-    stub = cog.bot.cogs["CWL"] = StubCWL("🏆 **2nd** of 8")
-    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
-    embed = next(c[3] for c in sent if c[2] == "war_state")
-    assert {f.name: f.value for f in embed.fields}["Standing"] == "🏆 **2nd** of 8"
+    stub = StubCWL("🏆 **2nd** of 8")
+    await cwl_result(cog, db, stub)
+    [post, edit] = sent
+    assert "Standing" not in [f.name for f in post[3].fields]
+    assert edit[:2] == ("edit", 100)
+    assert {f.name: f.value for f in edit[3].fields}["Standing"] == "🏆 **2nd** of 8"
     assert stub.calls == [("#C", 3)]
-    sent.clear()
-    cog.bot.cogs["CWL"] = StubCWL(error=RuntimeError("api down"))
-    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
-    embed = next(c[3] for c in sent if c[2] == "war_state")
-    assert "Standing" not in [f.name for f in embed.fields]
-    assert "Attacks" in [f.name for f in embed.fields]
+
+
+async def test_cwl_result_post_without_a_place_stays_as_it_is(cog, sent, db):
+    await db.set_clan_log(1, "#C", "war_state", 100)
+    await cwl_result(cog, db, StubCWL(error=RuntimeError("api down")))
+    assert [c[0] for c in sent] == ["clan_log"]
 
 
 async def test_a_slow_cwl_place_doesnt_hold_up_the_post(cog, sent, db, monkeypatch):
     monkeypatch.setattr(logs_mod, "PLACE_TIMEOUT", 0.05)
     await db.set_clan_log(1, "#C", "war_state", 100)
-    war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
-    cog.bot.cogs["CWL"] = StubCWL("🏆 **2nd** of 8", delay=5)
-    await asyncio.wait_for(cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded")), 2)
-    names = [f.name for f in next(c[3] for c in sent if c[2] == "war_state").fields]
-    assert "Attacks" in names and "Standing" not in names
+    await asyncio.wait_for(cwl_result(cog, db, StubCWL("🏆 **2nd** of 8", delay=5)), 2)
+    assert [c[0] for c in sent] == ["clan_log"]
 
 
 async def test_no_place_lookup_without_a_war_state_log(cog, sent, db):
@@ -997,16 +1025,14 @@ async def test_result_post_summary_regular(db):
     assert "**Victory**" in embed.description
 
 
-def test_result_post_cwl_round_won_with_bonus_and_place():
+def test_result_post_cwl_round_won_with_bonus():
     summary = war_summary(
         used=14, possible=15, missed=1, opp_used=15, opp_possible=15, triples=5, top=(top_attacker(),)
     )
-    place = "🏆 **2nd** of 8 · 12 stars"
-    won = E.war_state_embed(CWL_WAR, "warEnded", summary=summary, place=place)
+    won = E.war_state_embed(CWL_WAR, "warEnded", summary=summary)
     assert "**Round 7 won**" in won.description
     assert "+ 10 bonus" in won.fields[0].value and "+ 10 bonus" not in won.fields[1].value
     fields = {f.name: f.value for f in won.fields}
-    assert fields["Standing"] == place
     assert "theirs" not in fields["Triples"]
     assert "**100%**" in fields["Top attackers"]  # one attack each: destruction, not triples
     lost = E.war_state_embed({**CWL_WAR, "result": "lose"}, "warEnded", summary=summary)
@@ -1036,10 +1062,11 @@ def test_top_attackers_show_the_number_they_are_ranked_by():
     assert "**2** new (3 total)" in cwl.fields[-1].value and "**91%**" in cwl.fields[-1].value
 
 
-def test_standing_survives_a_missing_summary():
+def test_the_place_comes_last_in_a_result_with_or_without_a_summary():
     place = "🏆 **2nd** of 8"
-    embed = E.war_state_embed(CWL_WAR, "warEnded", summary=None, place=place)
-    assert {f.name: f.value for f in embed.fields}["Standing"] == place
+    for summary in (None, war_summary(top=(top_attacker(),))):
+        embed = E.with_place(E.war_state_embed(CWL_WAR, "warEnded", summary=summary), place)
+        assert (embed.fields[-1].name, embed.fields[-1].value) == ("Standing", place)
 
 
 def test_cwl_war_without_a_round_reads_victory():
@@ -1369,15 +1396,14 @@ async def test_round_prep_posts_and_lineup_changes(cog, sent, db):
     assert prep.description.startswith("**Preparation day** · 3 vs 3")
     assert "Battle day starts" in prep.description
     assert prep.thumbnail.url == "https://opp"
-    fields = {f.name: f.value for f in prep.fields}
-    assert {"Our lineup", "Their lineup"} <= set(fields)
-    changes = next(v for k, v in fields.items() if k.startswith("Lineup changes from round 1"))
-    assert "Dan" in changes and "Cara" in changes
+    assert [f.name for f in prep.fields] == ["Our lineup", "Their lineup"]
+    changes = prep.description.split("\n\n**Lineup changes from round 1**\n")[1].split("\n")
+    assert changes == [f"▲ TH16 [Dan]({player_link('#D')})", f"▼ TH14 [Cara]({player_link('#C3')})"]
     lineup = posts["cwl_lineup_change"]
     assert lineup.title == "CWL round 2 lineup"
-    names = {f.name: f.value for f in lineup.fields}
-    assert "Dan" in next(v for k, v in names.items() if "Added" in k)
-    assert "Cara" in next(v for k, v in names.items() if "Removed" in k)
+    added, removed = lineup.description.split("\n\n")
+    assert added.startswith("▲ **Added**\n") and "Dan" in added
+    assert removed.startswith("▼ **Removed**\n") and "Cara" in removed
 
 
 async def test_failing_prep_post_does_not_skip_the_lineup_post(cog, sent, db, monkeypatch):
@@ -1420,7 +1446,7 @@ async def test_round_one_posts_prep_without_changes(cog, sent, db):
     await cog.on_clash_cwl_round_prepared(prepared_event(1, [A, B, C3]))
     posts = by_type(sent)
     assert set(posts) == {"war_state"}
-    assert not [f for f in posts["war_state"].fields if f.name.startswith("Lineup changes")]
+    assert "Lineup changes" not in posts["war_state"].description
 
 
 async def test_unstored_previous_round_posts_no_changes(cog, sent, db):
@@ -1428,7 +1454,7 @@ async def test_unstored_previous_round_posts_no_changes(cog, sent, db):
     await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, D]))
     posts = by_type(sent)
     assert set(posts) == {"war_state"}
-    assert not [f for f in posts["war_state"].fields if f.name.startswith("Lineup changes")]
+    assert "Lineup changes" not in posts["war_state"].description
 
 
 async def test_previous_round_without_members_posts_no_changes(cog, sent, db):
@@ -1437,7 +1463,7 @@ async def test_previous_round_without_members_posts_no_changes(cog, sent, db):
     await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, D]))
     posts = by_type(sent)
     assert set(posts) == {"war_state"}
-    assert not [f for f in posts["war_state"].fields if f.name.startswith("Lineup changes")]
+    assert "Lineup changes" not in posts["war_state"].description
 
 
 async def test_unchanged_lineup_posts_no_lineup_log(cog, sent, db):
@@ -1486,9 +1512,9 @@ async def test_lineup_changes_compare_with_the_round_before_in_the_same_cwl(cog,
     assert set(by_type(sent)) == {"war_state"}
     await store_cwl_round(db, 1, [A, B, D], day=17)
     await cog.on_clash_cwl_round_prepared(event)
-    names = {f.name: f.value for f in by_type(sent)["cwl_lineup_change"].fields}
-    assert "Cara" in next(v for k, v in names.items() if "Added" in k)
-    assert "Dan" in next(v for k, v in names.items() if "Removed" in k)
+    added, removed = by_type(sent)["cwl_lineup_change"].description.split("\n\n")
+    assert "Added" in added and "Cara" in added
+    assert "Removed" in removed and "Dan" in removed
 
 
 async def test_posts_only_to_their_own_targets(cog, sent, db):

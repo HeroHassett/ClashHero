@@ -1,8 +1,11 @@
 """Log posts list everyone (a 50-member clan included) within Discord's limits, count what they
 can't show correctly, and never show "None" or "?"."""
 
+from datetime import UTC, datetime
+
 import pytest
 
+from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.services.emojis import EMOJIS
 
@@ -56,13 +59,35 @@ def test_missed_attacks_without_a_map_position(icons):
     assert "None" not in listed(e) and e.fields[0].value.startswith("[A](")
 
 
-def test_cwl_lineup_lists_everyone(icons):
-    added = [E.LineupPlayer(name(i), tag(i), 17) for i in range(50)]
-    removed = [E.LineupPlayer(name(i), tag(i), 16) for i in range(50)]
-    e = E.cwl_lineup_embed(2, added, removed)
-    assert within_limits(e) and e.title == "CWL round 2 lineup"
-    text = listed(e)
-    assert text.count(f"<:th17:{ID}>") == 50 and text.count(f"<:th16:{ID}>") == 50 and "more" not in text
+def lineup_posts(added, removed) -> list:
+    """The three posts that say who came into a CWL round's lineup and who went out."""
+    lineup = ((tag(0), name(0), 17),)
+    event = ev.CWLRoundPrepared("#C", "2027-01", 2, "#W", datetime(2027, 1, 2, tzinfo=UTC), lineup)
+    war = {**WAR, "war_type": "cwl", "cwl_round": 2}
+    return [
+        E.cwl_lineup_embed(2, added, removed),
+        E.cwl_prep_embed(event, clan_name="Clan", clan_badge_url=None, added=added, removed=removed),
+        E.war_state_embed(war, "inWar", changes=(added, removed)),
+    ]
+
+
+@pytest.mark.parametrize(("players", "links"), [(10, 20), (20, 0)])
+def test_lineup_changes_are_listed_in_one_piece(icons, players, links):
+    """Up to 20 of the 50 who are signed up can come in, for as many who go out: rather none of the names is
+    a link than a gap in the list."""
+    added = [E.LineupPlayer(name(i), tag(i), 17) for i in range(players)]
+    removed = [E.LineupPlayer(name(i), tag(i), 16) for i in range(players, 2 * players)]
+    for e in lineup_posts(added, removed):
+        assert within_limits(e) and not any("Player" in f.value for f in e.fields)
+        text = e.description
+        assert text.count(f"<:th17:{ID}>") == players and text.count(f"<:th16:{ID}>") == players
+        assert text.count("](https://link.clashofclans.com") == links and "more" not in text
+
+
+def test_a_tag_tells_two_of_the_same_name_in_a_lineup_apart(icons):
+    added = [E.LineupPlayer("Alex", "#A", 17), E.LineupPlayer("Kim", "#K", 17)]
+    for e in lineup_posts(added, [E.LineupPlayer("Alex", "#B", 16)]):
+        assert ") (#A)" in e.description and ") (#B)" in e.description and "(#K)" not in e.description
 
 
 def test_raid_summary_lists_all_raiders(icons):

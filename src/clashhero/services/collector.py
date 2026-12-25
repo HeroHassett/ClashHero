@@ -119,7 +119,8 @@ LEGEND_RANK_STOP_BEFORE_RESET = timedelta(seconds=30)  # never read post-reset t
 # read in full first.
 QUIET_BUDGET_SHARE = 0.75
 # A war still stored as running this long after its end time had its end missed (the clan searched
-# again within a poll, or the bot was down): it's finished from the API on the next war poll.
+# again within a poll, or the bot was down): it's finished from the API on the next war poll. It isn't
+# waited for once the game shows the next war.
 WAR_OVERDUE_AFTER = timedelta(minutes=1)
 # The war log (cached by the API and by coc.py) can list a war a while after it ends: until then a
 # war missing from it is looked for again each cycle, and only then ended with no result.
@@ -1525,15 +1526,16 @@ class Collector:
     async def _poll_war(self, clan_tag: str, now: datetime) -> None:
         errors = self.api_errors
         war = await self._guarded(self.coc.get_current_war(clan_tag))
-        current = None
-        if war is not None and getattr(war, "state", None) not in (None, "notInWar"):
-            group = None
-            if getattr(war, "is_cwl", False):
-                group = await self._cwl_group(clan_tag)
-            current = await self._store_war(clan_tag, war, now, group)
-        elif war is None and (self.api_errors != errors or self.in_maintenance):
+        if war is None and (self.api_errors != errors or self.in_maintenance):
             return  # no answer from the API: overdue wars wait for the next cycle too
-        await self._finish_overdue_wars(clan_tag, now, current)
+        if war is None or getattr(war, "state", None) in (None, "notInWar"):
+            await self._finish_overdue_wars(clan_tag, now)
+            return
+        # The war before comes first, so that its result is told before this one begins. One that can't be
+        # processed doesn't hold this one up.
+        await self._isolated(self._finish_overdue_wars(clan_tag, now, war), "past war", clan_tag)
+        group = await self._cwl_group(clan_tag) if getattr(war, "is_cwl", False) else None
+        await self._store_war(clan_tag, war, now, group)
 
     async def _store_war(
         self, clan_tag: str, war: Any, now: datetime, group: Any = None, *, quiet: bool = False
@@ -1566,21 +1568,29 @@ class Collector:
         self.dispatch(ev.WarUpdated(clan_tag, war_row))
         return war_row["id"]
 
-    async def _finish_overdue_wars(self, clan_tag: str, now: datetime, current: int | None) -> None:
+    async def _finish_overdue_wars(self, clan_tag: str, now: datetime, current: Any = None) -> None:
         """Finish the clan's wars still stored as running well after their end time, other than
-        ``current`` (the war just polled). A CWL round is fetched again by its war tag: coc.py's
+        ``current`` (the war the game shows now). A CWL round is fetched again by its war tag: coc.py's
         current war moves on to the next round the moment one ends. Other wars, and rounds that
         can't be fetched, take their final score from the war log (read at most once a cycle),
         friendly wars excepted: they never reach it. A war that can't be settled now (an API error,
         or the war log doesn't list it yet) is tried again next cycle; only overdue wars cost these
         extra calls."""
+        prep, wait = None, WAR_OVERDUE_AFTER
+        if current is not None:
+            prep = _iso(_ts(current.preparation_start_time))
+            known = await self.db.fetchval(
+                "SELECT state FROM wars WHERE clan_tag = ? AND preparation_start = ?", (clan_tag, prep)
+            )
+            if known != str(getattr(current.state, "value", current.state)):
+                wait = timedelta(0)  # the game has just moved on to it: the one before is over
         rows = await self.db.fetchall(
             "SELECT * FROM wars WHERE clan_tag = ? AND state != 'warEnded' AND end_time <= ?",
-            (clan_tag, _iso(now - WAR_OVERDUE_AFTER)),
+            (clan_tag, _iso(now - wait)),
         )
         war_log = None  # read once, for every war that needs it
         for row in rows:
-            if row["id"] == current:
+            if row["preparation_start"] == prep:
                 continue
             if row["war_type"] == "cwl" and row["war_tag"]:
                 read = await self._reread_round(row, now)
