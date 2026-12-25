@@ -371,7 +371,7 @@ async def test_a_missing_profile_costs_only_its_own_heroes(clan, icons):
     [post] = await happen(clan, *map(KINDS["joins"], range(5)))
     assert "3,221" in " ".join(entry(post.embed, 0))
     assert words(*entry(post.embed, 4)) == {
-        f"{EMOJIS.town_hall(16)}16", f"{EMOJIS.league('Legend League')}5,004"
+        f"{EMOJIS.town_hall(16)}\u206016", f"{EMOJIS.league('Legend League')}\u20605,004"
     }  # fmt: skip
 
 

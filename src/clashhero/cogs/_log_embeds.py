@@ -358,8 +358,10 @@ def join_stats(player: Any) -> JoinStats:
 
 
 def _icon_stat(icon: str, value: object, fallback: str) -> str:
-    """``{icon}**18**``, or ``TH **18**`` when the icon isn't uploaded."""
-    return f"{icon}**{value}**" if icon else f"{fallback} **{value}**"
+    """``{icon}**18**``, or ``TH **18**`` when the icon isn't uploaded. Between icon and number is an
+    invisible U+2060: without it a phone may end a line there, and the number stands alone on the next
+    one. (Discord on a computer breaks the line there all the same.)"""
+    return f"{icon}\u2060**{value}**" if icon else f"{fallback} **{value}**"
 
 
 def _member_head(town_hall: int, league: str | None, trophies: int) -> list[str]:
@@ -466,7 +468,8 @@ def member_leave_embed(
     """Town Hall, trophies, and troops donated ▲ / received ▼ in this clan this season."""
     castle = EMOJIS.get("ui_donate_troops", "🏰")
     line = _member_head(member.town_hall, member.league, member.trophies)
-    line.append(f"{castle}**{donated:,}** {_arrow('up')} **{received:,}** {_arrow('down')}")
+    given = _icon_stat(castle, f"{donated:,}", "")
+    line.append(f"{given}\xa0{_arrow('up')} **{received:,}**\xa0{_arrow('down')}")
     e = _member_embed(member, [" ".join(line)], RED)
     return _clan_footer(e, f"Left {shown_name(clan_name)} [{member_count}/50]", badge_url, at)
 
@@ -933,7 +936,7 @@ def super_troops_embeds(
     since, each = _late_ones(late, [x[1] for x in entries])
     blocks = []
     for name, tag, troops in sorted(entries, key=lambda x: x[0].lower()):
-        shown = ", ".join(" ".join(x for x in (EMOJIS.unit(t), f"**{t}**") if x) for t in troops)
+        shown = ", ".join("\xa0".join(x for x in (EMOJIS.unit(t), f"**{t}**") if x) for t in troops)
         note = [some_time(each[tag], at)] if tag in each else []
         blocks.append([f"**{player_ref(name, tag)}** boosted {shown}", *note])
     total = sum(len(x[2]) for x in entries)
