@@ -526,7 +526,7 @@ async def test_battles_missing_after_they_left_change_nothing_before(db, week_ca
     embed = (await week(db, api))["embed"]
     shown = week_rows(embed)
     assert shown["Dec 21"][:2] == ["0", "0"] and shown["Dec 22"][:2] == ["0", "400"]
-    assert shown["Dec 23"][:2] == ["400", "800"] and shown["Dec 24"][:2] == ["800", "1200"]
+    assert shown["Dec 23"][:2] == ["400", "800*"] and shown["Dec 24"][:2] == ["800", "1200"]
     assert embed.description.endswith("ℹ️ Some battles of this week are missing here.")
     assert week_card[-1]["trophies"] == 1200
 
@@ -544,15 +544,15 @@ async def test_the_season_page_has_as_much_of_the_day_they_left_as_the_week(db):
     await left_on_wednesday(db)
     api = Api(wins(YESTERDAY, 9)[-6:] + wins(TODAY, 10, hour=6), trophies=1200, league="Legend League II")
     assert week_rows((await week(db, api))["embed"])["Dec 23"][2:4] == ["6", "(+240)"]
-    assert season_rows(await logs(db, api))["12/23"] == ["+240⁶", "+0⁰", "+240", "800", "—"]
+    assert season_rows(await logs(db, api))["12/23"] == ["+240⁶", "+0⁰", "+240", "*800", "—"]
 
 
 async def test_a_day_the_records_have_more_of_than_the_log(db):
     """ClashHero saw 9 of its attacks. Of all 11 the log still has the last 6."""
     await left_on_wednesday(db, attacks=9)
     api = Api(wins(YESTERDAY, 11)[-6:] + wins(TODAY, 10, hour=6), trophies=1240, league="Legend League II")
-    assert week_rows((await week(db, api))["embed"])["Dec 23"][:4] == ["400", "840", "9", "(+360)"]
-    assert season_rows(await logs(db, api))["12/23"] == ["+360⁹", "+0⁰", "+360", "840", "—"]
+    assert week_rows((await week(db, api))["embed"])["Dec 23"][:4] == ["400", "840*", "9", "(+360)"]
+    assert season_rows(await logs(db, api))["12/23"] == ["+360⁹", "+0⁰", "+360", "*840", "—"]
 
 
 async def test_a_whole_day_missing_after_they_left(db):
@@ -575,10 +575,10 @@ async def test_somebody_who_was_only_followed_for_a_day(db):
     shown = week_rows((await week(db, api))["embed"])
     assert [shown[f"Dec {d}"][:2] for d in (22, 23, 24)] == [
         ["560", "800"],
-        ["800", "1120"],
+        ["800", "1120*"],
         ["1120", "1600"],
     ]
-    assert shown["Dec 21"][:2] == ["0", "560"]
+    assert shown["Dec 21"][:2] == ["0", "560*"]
 
 
 async def left_last_week(db):

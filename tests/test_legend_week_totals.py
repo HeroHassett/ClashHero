@@ -20,6 +20,7 @@ MON, TUE, WED, THU = (f"2026-12-{d}" for d in (21, 22, 23, 24))
 NOW = datetime(2026, 12, 24, 10, tzinfo=UTC)  # that Thursday
 BATTLES_MISSING = "ℹ️ Some battles of this week are missing here."
 MAY_BE_MISSING = "ℹ️ Some battles of this week may be missing here."
+PART_KEY = "* only part of this day was recorded"
 
 
 async def add_player(
@@ -346,19 +347,36 @@ async def test_a_log_full_of_other_battles(db, show):
     assert shown["Dec 22"] == ["—", "787", "+290"] and shown["Dec 23"] == ["787", "827", "+40"]
 
 
-async def test_battles_missed_in_the_middle_of_a_week(db, show):
-    """Three of Tuesday's battles never came. The counts of that day and the one before say where: it
-    said that Monday ended at 200."""
+async def missed_on_tuesday(db):
+    """Three of Tuesday's battles never came."""
     await add_day(db, MON, 0, 80, attacks=[40, 40])
     await add_day(db, TUE, 80, 760, attacks=[40] * 14)
     await add_day(db, WED, 760, 960, attacks=[40] * 5)
+    await add_day(db, THU, 960, 960)
     await add_player(db, 960)
-    shown = rows((await show(cog.Legends.legends_week, 0)).embed)
-    assert [shown[day][:2] for day in ("Dec 21", "Dec 22", "Dec 23")] == [
-        ["0", "80"],
-        ["80", "760"],
-        ["760", "960"],
+
+
+async def test_battles_missed_in_the_middle_of_a_week(db, show):
+    """The counts of that day and the one before say where: it said that Monday ended at 200."""
+    await missed_on_tuesday(db)
+    embed = (await show(cog.Legends.legends_week, 0)).embed
+    shown = rows(embed)
+    assert [shown[day] for day in ("Dec 21", "Dec 22", "Dec 23")] == [
+        ["0", "80", "+80"],
+        ["80", "760*", "+560"],
+        ["760", "960", "+200"],
     ]
+    assert embed.footer.text.endswith(f" · {PART_KEY}")
+
+
+async def test_a_count_ahead_of_the_battles_has_no_mark_today(db, show):
+    """The log can lack a battle for some minutes that the count has."""
+    await add_day(db, MON, 0, 80, attacks=[40, 40])
+    await quiet(db, 22, 23, 80)
+    await add_day(db, THU, 80, 160, attacks=[40])
+    await add_player(db, 160)
+    embed = (await show(cog.Legends.legends_week, 0)).embed
+    assert rows(embed)["Dec 24"] == ["80", "160", "+40"] and PART_KEY not in embed.footer.text
 
 
 async def test_an_outage_over_days(db, show):
@@ -386,7 +404,7 @@ async def test_battles_from_before_somebody_joined(db, show):
     await add_day(db, WED, 680, 840, attacks=[40] * 4)
     await add_player(db, 840, first_read="2026-12-23T12:00:00+00:00")
     shown = rows((await show(cog.Legends.legends_week, 0)).embed)
-    assert [shown[f"Dec {d}"][:2] for d in (21, 22, 23)] == [["0", "360"], ["360", "680"], ["680", "840"]]
+    assert [shown[f"Dec {d}"][:2] for d in (21, 22, 23)] == [["0", "360*"], ["360", "680"], ["680", "840"]]
 
 
 async def test_battles_from_after_somebody_joined_do_not_count(db, show):
@@ -397,7 +415,7 @@ async def test_battles_from_after_somebody_joined_do_not_count(db, show):
     await add_day(db, WED, 181, 861, attacks=[40] * 17)
     await add_player(db, 861, first_read="2026-12-22T19:00:00+00:00")
     shown = rows((await show(cog.Legends.legends_week, 0)).embed)
-    assert [shown[f"Dec {d}"][:2] for d in (21, 22, 23)] == [["0", "101"], ["101", "181"], ["181", "861"]]
+    assert [shown[f"Dec {d}"][:2] for d in (21, 22, 23)] == [["0", "101*"], ["101", "181"], ["181", "861"]]
 
 
 async def test_the_first_day_that_was_recorded(db, show):
@@ -587,6 +605,15 @@ async def test_the_season_page_has_no_end_where_battles_are_missing(db, monkeypa
     assert finals(embed) == {"12/21": "—", "12/22": "938", "12/23": "995", "12/24": "995"}
 
 
+async def test_the_season_page_marks_a_day_that_misses_battles(db, monkeypatch):
+    """It said +560 beside an end of 760, after one of 80."""
+    await missed_on_tuesday(db)
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, THU)
+    assert finals(embed) == {"12/21": "80", "12/22": "*760", "12/23": "960", "12/24": "960"}
+    assert embed.footer.text.endswith(f" · {PART_KEY}")
+
+
 async def test_the_season_page_of_somebody_who_was_away_for_days(db, monkeypatch):
     """They left the linked clans on Monday and were back on Thursday. Nobody recorded the battles in
     between, worth 333, and the page said that Monday ended with 333."""
@@ -604,7 +631,7 @@ async def test_the_season_page_of_somebody_who_was_away_for_days(db, monkeypatch
 @pytest.fixture
 def daily_post(db, monkeypatch):
     """Sends the clan's summary of a day, 15 minutes after the reset that ended it: its rows, as name,
-    start, end, defense and net."""
+    start, end, defense and net, and its ``footer``."""
 
     async def run(day):
         posts = []
@@ -621,6 +648,7 @@ def daily_post(db, monkeypatch):
         legends = cog.Legends(NS(db=db, collector=NS(fresh=True)))
         await legends.daily_loop.coro(legends)
         [embed] = posts
+        run.footer = embed.footer.text
         table = [line.split() for line in embed.description.split("```")[1].strip().split("\n")[2:]]
         rows = [row for row in table if row[0].isdigit()]  # the others name a league
         return [[row[-1], row[1], row[2], row[4], row[5]] for row in rows]
@@ -644,6 +672,19 @@ async def test_a_monday_in_the_daily_post_begins_at_0(db, daily_post):
 async def test_the_daily_post_has_no_guess_where_battles_are_missing(db, daily_post):
     await joined_midweek(db)
     assert await daily_post(MON) == [["Alice", "0", "—", "+57", "+57"]]
+
+
+async def test_the_daily_post_marks_a_day_that_misses_battles(db, daily_post):
+    """It said 80 → 760 (+560)."""
+    await missed_on_tuesday(db)
+    assert await daily_post(TUE) == [["Alice", "80", "760*", "+0", "+560"]]
+    assert daily_post.footer == PART_KEY
+
+
+async def test_the_daily_post_has_no_mark_when_the_battles_lead_to_the_end(db, daily_post):
+    await missed_on_tuesday(db)
+    assert await daily_post(WED) == [["Alice", "760", "960", "+0", "+200"]]
+    assert daily_post.footer is None
 
 
 async def test_the_daily_post_is_in_the_order_of_the_trophies_it_names(db, daily_post):
