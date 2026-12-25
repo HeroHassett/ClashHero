@@ -1571,8 +1571,8 @@ def mark_meanings() -> dict[str, str]:
 
 
 def candidate_marks(c: scoring.Candidate, *, signups: bool) -> list[str]:
-    """A player's marks (see ``mark_meanings``). ``signups``: anyone has signed up at all; before
-    that, a mark behind every name would say nothing."""
+    """A player's marks (see ``mark_meanings``). ``signups``: anyone in the list has signed up; if
+    nobody has, a mark behind every name would say nothing."""
     applies = (repo.is_available_to_sub(c.group), signups and not c.signed_up, c.locked)
     return [mark for mark, applied in zip(mark_meanings(), applies, strict=True) if applied]
 
@@ -1744,8 +1744,8 @@ def suggestion_head(
     signups = any(s.candidate.signed_up for s in scored)
     used = {mark for s in scored for mark in candidate_marks(s.candidate, signups=signups)}
     lines += [f"-# {mark} {meaning}" for mark, meaning in mark_meanings().items() if mark in used]
-    if not signups:
-        lines.append("-# Nobody has signed up yet.")
+    if not signups:  # who can't be picked may have: they stand below, under "Not eligible"
+        lines.append("-# Nobody in this list has signed up yet.")
     return lines
 
 
@@ -2019,8 +2019,9 @@ def breakdown_lines(s: scoring.Scored) -> list[str]:
     return lines
 
 
-def answer_line(c: scoring.Candidate) -> str:
-    """What a player answered on the roster, or where a manager put them since."""
+def signup_line(c: scoring.Candidate) -> str:
+    """Where a player signed up, or where a manager put them since. Not "answered": an import signs
+    players up too, and nothing that is stored tells the two apart."""
     if not c.signed_up:
         return f"{ICONS['time']} Hasn't signed up"
     if not c.group:
@@ -2028,7 +2029,7 @@ def answer_line(c: scoring.Candidate) -> str:
     if c.placed_by_manager:
         return f"Put in **{md_name(c.group)}** by a roster manager"
     mark = f"{SUB_ONLY} " if repo.is_available_to_sub(c.group) else ""
-    return f"{mark}Answered: **{md_name(c.group)}**"
+    return f"{mark}Signed up: **{md_name(c.group)}**"
 
 
 def breakdown_embed(
@@ -2040,14 +2041,14 @@ def breakdown_embed(
     seasons: Sequence[str],
     color: discord.Color | None,
 ) -> discord.Embed:
-    """Why a player ranked where they did: what they answered, each factor's weight, its 0-100 part
+    """Why a player ranked where they did: where they signed up, each factor's weight, its 0-100 part
     and the numbers behind it ("no data" where the pool's typical value stood in), plus CWL stars from
-    the in-game achievement. The answer and those stars are shown but not scored."""
+    the in-game achievement. The signup and those stars are shown but not scored."""
     c = s.candidate
     lock = f" {ICONS['lock']}" if c.locked else ""
     lines = [
         f"`{c.tag}`{SEP}score **{s.score:.0f}**/100{SEP}{setting.label}",
-        answer_line(c),
+        signup_line(c),
         "",
         *breakdown_lines(s),
     ]

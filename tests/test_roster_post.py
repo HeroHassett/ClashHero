@@ -612,8 +612,8 @@ def test_a_suggestion_marks_only_what_a_leader_has_to_weigh(monkeypatch):
     # only the marks that occur are explained
     assert shown(all_days, sub) == (["Ace", "Bo 🔁"], ['-# 🔁 said "Available to sub"'])
     assert shown(all_days) == (["Ace"], [])
-    # before the first signup a mark behind every name would say nothing
-    assert shown(unsigned) == (["Cy"], ["-# Nobody has signed up yet."])
+    # when none of them has signed up, a mark behind every name would say nothing
+    assert shown(unsigned) == (["Cy"], ["-# Nobody in this list has signed up yet."])
 
 
 @pytest.mark.parametrize("answers", ["Available all 7 days", "every mark", None])
@@ -738,7 +738,7 @@ def test_breakdown_embed_unread_strength():
     assert "CWL stars, any clan" not in e.description
 
 
-def test_why_says_what_the_player_answered():
+def test_why_says_where_the_player_signed_up():
     from clashhero.repos.roster_weights import preset_setting
 
     def second_line(**cand):
@@ -746,8 +746,8 @@ def test_why_says_what_the_player_answered():
                                   elsewhere=[], seasons=[], color=None)  # fmt: skip
         return e.description.split("\n")[1]
 
-    assert second_line(signed_up=True, group="Available to sub") == "🔁 Answered: **Available to sub**"
-    assert second_line(signed_up=True, group="Available *all*") == r"Answered: **Available \*all\***"
+    assert second_line(signed_up=True, group="Available to sub") == "🔁 Signed up: **Available to sub**"
+    assert second_line(signed_up=True, group="Available *all*") == r"Signed up: **Available \*all\***"
     placed = {"signed_up": True, "group": "Confirmed", "placed_by_manager": True}
     assert second_line(**placed) == "Put in **Confirmed** by a roster manager"
     assert second_line() == f"{ICONS['time']} Hasn't signed up"
