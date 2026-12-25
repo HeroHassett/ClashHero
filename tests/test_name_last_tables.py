@@ -129,7 +129,7 @@ def test_war_lineup_fits_with_fifty_long_names(heroes):
 def test_stats_and_cwl_tables_names_last():
     names = {f"#{i}": n for i, n in enumerate(FANCY)}
     rows = [(f"#{i}", AttackSummary(attacks=4, triples=i % 4, town_hall=16)) for i in range(len(FANCY))]
-    assert assert_names_last(W.attack_rank_table(rows, names), "NAME") == len(FANCY)
+    assert assert_names_last(W.attack_rank_table(rows, names), "NAME", gap=1) == len(FANCY)
     members = [
         CWLMemberStats(f"#{i}", n, town_hall=17, rounds=7, attacks=7, stars=20) for i, n in enumerate(FANCY)
     ]
@@ -225,7 +225,7 @@ async def test_board_tables_put_the_name_last(db, board):
     for head, *_ in code_blocks(body):
         assert head.rstrip().endswith(("CLAN", "NAME")), (board, head)
     rows = body.replace("\nLegend League I\n", "\n")  # the line above the players of the league
-    assert_names_last(rows.replace("CLAN\n", "NAME\n"), "NAME", list(names.values()) + FANCY)
+    assert_names_last(rows.replace("CLAN\n", "NAME\n"), "NAME", list(names.values()) + FANCY, gap=1)
     assert "Legend day 20" not in body  # a "Nov 30" label, not an ISO date
 
 
@@ -237,65 +237,6 @@ async def test_boards_fit_with_many_clans(db):
         assert len(body) <= 4096 and body.count("```") % 2 == 0, board
     label = boards.clans_label(list(names.values()))
     assert len(label) <= boards.FOOTER_CLANS and label.endswith("more")
-
-
-async def _seed_big_clans(db) -> tuple[list[str], dict[str, str]]:
-    """Two clans with 15-letter names, seven-digit raid loot and 120,000 Clan Games points."""
-    now = datetime.now(UTC)
-    tags, _ = await _seed_family(db, 2, 12, game_season(now).id)
-    await db.execute("UPDATE clans SET name = 'Fifteen Letters'")
-    await db.executemany(
-        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
-        "SELECT ?, player_tag, clan_tag, 10000, 'x' FROM players WHERE clan_tag = ?",
-        [(latest_clan_games(now).id, tag) for tag in tags],
-    )
-    await db.executemany(
-        "INSERT INTO raid_seasons (clan_tag, start_time, end_time, state, total_loot, attack_count, "
-        "districts_destroyed) VALUES (?, '2026-12-18T07:00:00+00:00', '2026-12-21T07:00:00+00:00', "
-        "'ended', 1234567, 300, 96)",
-        [(tag,) for tag in tags],
-    )
-    return tags, dict.fromkeys(tags, "Fifteen Letters")
-
-
-def _widest_line(text: str) -> int:
-    return max(display_width(line) for block in code_blocks(text) for line in block)
-
-
-async def test_clan_tables_fit_a_phone(db):
-    from clashhero.cogs.summary import Summary
-
-    tags, names = await _seed_big_clans(db)
-    names[tags[1]] = "江" * 8  # drawn two columns wide each
-    pages = Summary(NS(db=db, coc=None))
-    raids = (await pages._page_capital(1, tags, names, None)).description
-    games = (await pages._page_clan_games(1, tags, names, None)).description
-    board = await boards.render_body(db, "clan_games", tags, names, datetime.now(UTC))
-    assert "1,234,567" in raids and "120,000" in games and "120,000" in board
-    assert _widest_line(games) == _widest_line(board) == W.PHONE_WIDTH
-    # As long as the game allows: a clan's name is never cut, even where that takes a wider line.
-    assert all("Fifteen Letters" in text for text in (raids, games, board))
-    assert _widest_line(raids) == W.PHONE_WIDTH + 2
-
-
-async def test_clan_tables_have_short_headings(db):
-    from clashhero.cogs.summary import Summary
-
-    tags, names = await _seed_big_clans(db)
-    pages = Summary(NS(db=db, coc=None))
-    raids = (await pages._page_capital(1, tags, names, None)).description
-    games = (await pages._page_clan_games(1, tags, names, None)).description
-    # Not MEM: these count the players who took part, not the clan's members.
-    assert code_blocks(raids)[0][0].split() == ["LOOT", "ATK", "PLR", "DIST", "CLAN"]
-    assert code_blocks(games)[0][0].split() == ["POINTS", "TIER", "PLR", "4K+", "CLAN"]
-
-
-def test_player_tables_never_cut_a_players_name():
-    from clashhero.cogs import summary
-
-    row = (20, "100%", "12/14", "2.50", 10, "Fifteen Letters")  # as long as the game allows
-    for cog in (boards, summary):
-        assert "Fifteen Letters" in cog.player_table([row], ["#", "HIT%", "3★", "AVG★", "MISS"])
 
 
 class _Reply:

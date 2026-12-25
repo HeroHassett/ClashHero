@@ -21,16 +21,15 @@ from clashhero.cogs._live_embeds import games_cap, games_dates_lines, since_line
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
 from clashhero.cogs._options import CLANS_OPTION, SEASON_OPTION
 from clashhero.cogs._war_embeds import (
-    CLAN_NAME_WIDTH,
     TYPE_NAMES,
     WAR_TYPE_CHOICES,
+    bold_count,
     cwl_season_label,
     escape,
     fit_body,
-    name_room,
     no_results_text,
     nobody_missed_text,
-    rank_table,
+    phone_table,
     recorded_rounds_text,
     wars_left_out_line,
 )
@@ -60,7 +59,6 @@ log = logging.getLogger(__name__)
 
 STATE_LABELS = {"preparation": "Preparation", "inWar": "Battle day", "warEnded": "Ended"}
 TABLE_LIMIT = 1800  # characters per table: two tables and the totals share a description
-NAME_WIDTH = 16
 
 # /summary best: each category's game icon (shown once it's uploaded).
 BEST_ICONS = {
@@ -83,16 +81,14 @@ def section(title: str) -> str:
 
 
 def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str], empty: str = NO_ROWS) -> str:
-    """A per-clan table, the clan's whole name in the LAST column (nothing can be lined up after a
-    name in Discord's code font); lines fit a phone if that allows. ``empty`` without rows."""
-    headers = [*headers, "CLAN"]
-    room = name_room(rows, headers, NAME_WIDTH, CLAN_NAME_WIDTH)
-    return rank_table(rows, headers, limit=TABLE_LIMIT, name_width=room, empty=empty)
+    """A per-clan table, the clan's name in the LAST column (nothing can be lined up after a name in
+    Discord's code font). ``empty`` without rows."""
+    return phone_table(rows, [*headers, "CLAN"], limit=TABLE_LIMIT, empty=empty)
 
 
 def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
     """A players table, the player's name last."""
-    return rank_table(rows, [*headers, "NAME"], limit=TABLE_LIMIT, name_width=NAME_WIDTH)
+    return phone_table(rows, [*headers, "NAME"], limit=TABLE_LIMIT)
 
 
 def season_footer(w: Window, prefix: str = "Season") -> str:
@@ -621,7 +617,7 @@ class Summary(BaseCog):
                 (d["attacks"], d["players"], d["wars"], names.get(t, t))
                 for t, d in sorted(per_clan.items(), key=lambda kv: -kv[1]["attacks"])
             ],
-            ["MISSED", "PLAYERS", "WARS"],
+            ["MISSED", "PLR", "WARS"],
         )
         body += section("Players") + player_table(
             [(m, wars, n) for n, _, m, wars in missed_by_player(rows)], ["MISSED", "WARS"]
@@ -674,19 +670,16 @@ class Summary(BaseCog):
         per_clan = games_by_clan(players, cap)
         body = clan_table(
             [
-                (
-                    f"{d['points']:,}",
-                    f"{d['tier']}/{len(GAMES_TIERS)}",
-                    d["players"],
-                    d["goal"],
-                    names.get(t, t),
-                )
+                (f"{d['points']:,}", f"{d['tier']}/{len(GAMES_TIERS)}", d["goal"], names.get(t, t))
                 for t, d in per_clan
             ],
-            ["POINTS", "TIER", "PLR", "4K+"],
+            ["POINTS", "TIER", "4K+"],
             empty="No Clan Games points yet.",
         )
         if players:
+            took_part = f"{bold_count(len(players), 'player')} took part"
+            reached = f"**{sum(d['goal'] for _, d in per_clan)}** reached **{GAMES_GOAL:,}**"
+            body = f"{took_part}{SEP}{reached}\n{body}"
             body += section("Top scorers") + player_table(
                 [(i + 1, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:15])], ["#", "PTS"]
             )
@@ -705,7 +698,6 @@ class Summary(BaseCog):
                 f"{r['total_loot'] or 0:,}",
                 r["member_attacks"] or 0,
                 r["participants"],
-                r["districts_destroyed"] or 0,
                 r["clan_name"] or r["clan_tag"],
             )
             for r in rows
@@ -713,12 +705,15 @@ class Summary(BaseCog):
         title, head = "Capital raids", ""
         if rows:  # the same weekend for every clan, who hasn't raided in it (yet) at the end
             raided = {r["clan_tag"] for r in rows}
-            data += [("0", MISSING, MISSING, MISSING, names.get(t, t)) for t in tags if t not in raided]
+            data += [("0", MISSING, MISSING, names.get(t, t)) for t in tags if t not in raided]
             start, end = (datetime.fromisoformat(rows[0][k]) for k in ("start_time", "end_time"))
             title += f" · {day_range(start, end)}"
             if end > datetime.now(UTC):
                 head = f"{ICONS['time']} Ends {ts(end)}\n"
-        body = head + clan_table(data, ["LOOT", "ATK", "PLR", "DIST"], empty="No raid weekend recorded yet.")
+            attacks = bold_count(sum(r["member_attacks"] or 0 for r in rows), "attack")
+            districts = bold_count(sum(r["districts_destroyed"] or 0 for r in rows), "district")
+            head += f"{ICONS['war']} {attacks}{SEP}{districts} destroyed\n"
+        body = head + clan_table(data, ["LOOT", "ATK", "PLR"], empty="No raid weekend recorded yet.")
         return await self._embed(guild_id, with_icon(sym("res_capital_gold"), title), body)
 
     async def _page_activity(
@@ -779,13 +774,12 @@ class Summary(BaseCog):
 
 
 def games_by_clan(rows: Sequence[Mapping[str, Any]], cap: int) -> list[tuple[str, dict[str, int]]]:
-    """[(clan tag, {points, tier, players, goal})] from Clan Games player rows, most points
-    first: each player counts up to ``cap``; ``goal`` is how many reached the personal goal."""
+    """[(clan tag, {points, tier, goal})] from Clan Games player rows, most points first: each player
+    counts up to ``cap``; ``goal`` is how many reached the personal goal."""
     out: dict[str, dict[str, int]] = {}
     for r in rows:
-        d = out.setdefault(r["clan_tag"], {"points": 0, "players": 0, "goal": 0})
+        d = out.setdefault(r["clan_tag"], {"points": 0, "goal": 0})
         d["points"] += min(r["points"], cap)
-        d["players"] += 1
         d["goal"] += r["points"] >= GAMES_GOAL
     for d in out.values():
         d["tier"] = sum(1 for t in GAMES_TIERS if d["points"] >= t)

@@ -237,14 +237,14 @@ async def test_the_scheduled_legend_board_names_each_league(db, clan):
     now = datetime(2026, 12, 24, 12, tzinfo=UTC)
     body = await boards.render_body(db, "legends", [CLAN], {CLAN: "Main"}, now)
     assert lines(body) == [
-        "#  CUPS  OFF  DEF  NET  NAME",
+        "# CUPS ATK DEF NAME",
         "Legend League I",
-        "1  5120   +0   +0   +0  Alice",
+        "1 5120   0   0 Alice",
         "Legend League II",
-        "2   173   +0   +0   +0  Eve",
-        "3     0   +0   +0   +0  Carol",
+        "2  173   0   0 Eve",
+        "3    0   0   0 Carol",
         "Electro League 33",
-        "4   847   +0   +0   +0  Bob",
+        "4  847   0   0 Bob",
     ]
 
 

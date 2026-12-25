@@ -27,13 +27,11 @@ from clashhero.cogs._live_embeds import games_cap, games_dates_lines, since_line
 from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
 from clashhero.cogs._options import CHANNEL_OPTION, CLANS_OPTION
 from clashhero.cogs._war_embeds import (
-    CLAN_NAME_WIDTH,
     DEFAULT_TYPE_LABEL,
     TYPE_NAMES,
     fit_body,
-    name_room,
     no_results_text,
-    rank_table,
+    phone_table,
 )
 from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
@@ -47,8 +45,8 @@ from clashhero.utils.fmt import (
     data_fresh,
     guild_color,
     make_embed,
+    net_change,
     shown_name,
-    signed,
     ts,
     typed_text,
 )
@@ -68,7 +66,6 @@ log = logging.getLogger(__name__)
 
 TOP = 20
 CLAN_TABLE_LIMIT = 1500  # characters for the per-clan table, the rest is for the top players
-NAME_WIDTH = 16
 FOOTER_CLANS = 600  # characters of clan names in a board's footer
 
 BOARD_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.BOARD_TYPES.items()]
@@ -118,17 +115,13 @@ def _final_heading(icon: str, ref: datetime) -> str:
 
 
 def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str], empty: str = NO_ROWS) -> str:
-    """A per-clan table: the values, then the clan's whole name last; lines fit a phone if that
-    allows. ``empty`` without rows."""
-    headers = [*headers, "CLAN"]
-    room = name_room(rows, headers, NAME_WIDTH, CLAN_NAME_WIDTH)
-    return rank_table(rows, headers, limit=CLAN_TABLE_LIMIT, name_width=room, empty=empty)
+    """A per-clan table, the clan's name last (``empty`` without rows)."""
+    return phone_table(rows, [*headers, "CLAN"], limit=CLAN_TABLE_LIMIT, empty=empty)
 
 
 def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str], groups: Sequence[str] = ()) -> str:
     """A top-players table, the player's name last (``groups`` as in ``rank_table``)."""
-    headers = [*headers, "NAME"]
-    return rank_table(rows, headers, limit=CLAN_TABLE_LIMIT, name_width=NAME_WIDTH, groups=groups)
+    return phone_table(rows, [*headers, "NAME"], limit=CLAN_TABLE_LIMIT, groups=groups)
 
 
 async def _donations(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
@@ -203,11 +196,11 @@ async def _legends(db: Database, tags: Sequence[str], names: dict[str, str], ref
     if not entries:
         return head + "No ranked players in these clans yet."
     rows = [
-        (i, e.trophies, signed(e.stats.offense), signed(e.stats.defense), signed(e.stats.net), e.name)
+        (i, e.trophies, net_change(e.stats.offense), net_change(e.stats.defense), e.name)
         for i, e in enumerate(entries[:TOP], 1)
     ]
     leagues = league_groups([e.league for e in entries[:TOP]])
-    return head + player_table(rows, ["#", "CUPS", "OFF", "DEF", "NET"], leagues)
+    return head + player_table(rows, ["#", "CUPS", "ATK", "DEF"], leagues)
 
 
 async def _final_legends(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
@@ -240,15 +233,14 @@ async def _war_stats(db: Database, tags: Sequence[str], names: dict[str, str], r
     rows = [
         (
             i,
-            _pct(s.triple_rate),
+            f"{s.triple_rate * 100:.0f}",
             f"{s.triples}/{s.attacks}",
-            f"{s.avg_stars:.2f}",
             s.missed,
             player_names.get(t, t),
         )
         for i, (t, s) in enumerate(attackers[:TOP], 1)
     ]
-    return body + player_table(rows, ["#", "HIT%", "3★", "AVG★", "MISS"])
+    return body + player_table(rows, ["#", "3★%", "3★", "MISS"])
 
 
 def result_icon(result: str | None) -> str:
@@ -312,12 +304,12 @@ async def _clan_games(db: Database, tags: Sequence[str], names: dict[str, str], 
         if rows:
             s = capital.summarize_games(rows, cap)
             goal = sum(1 for r in s.rows if r["goal"])
-            per_clan.append((s.total, s.tier, len(rows), goal, names.get(t, t)))
+            per_clan.append((s.total, s.tier, goal, names.get(t, t)))
     per_clan.sort(key=lambda x: -x[0])
     tiers = len(capital.GAMES_TIERS)
     body += clan_table(
-        [(f"{total:,}", f"{tier}/{tiers}", players, goal, n) for total, tier, players, goal, n in per_clan],
-        ["POINTS", "TIER", "PLR", "4K+"],
+        [(f"{total:,}", f"{tier}/{tiers}", goal, n) for total, tier, goal, n in per_clan],
+        ["POINTS", "TIER", "4K+"],
     )
     return (
         body

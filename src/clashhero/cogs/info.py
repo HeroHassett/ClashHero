@@ -50,7 +50,7 @@ from clashhero.cogs._info_embeds import (
 )
 from clashhero.cogs._log_embeds import arrow, clan_author
 from clashhero.cogs._options import CLAN_OPTION, PLAYER_OPTION, SEASON_OPTION, USER_OPTION
-from clashhero.cogs._war_embeds import name_room, plural, rank_table
+from clashhero.cogs._war_embeds import phone_table, plural, rank_table
 from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
 from clashhero.repos import ranks, stats
 from clashhero.services import cards
@@ -400,8 +400,7 @@ class Info(BaseCog):
             for i, r in enumerate(rows[:DONORS], 1)
         ]
         totals = donation_totals(sum(r["donations"] for r in rows), sum(r["received"] for r in rows))
-        room = name_room(lines, headers, gap=1, width=36)  # what a phone 393 points wide shows in a row
-        body = f"{totals}\n{rank_table(lines, headers, name_width=room, gap=1)}"
+        body = f"{totals}\n{phone_table(lines, headers)}"
         if len(rows) > DONORS:
             body += f"\n… and {len(rows) - DONORS} more"
         e = await make_embed(

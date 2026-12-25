@@ -208,7 +208,8 @@ async def test_capital_compares_the_clans_on_one_weekend(db):
     e, _ = await cog.render_page(interaction, "capital", None, None)
     assert e.title.endswith("Capital raids · Dec 25 – 28")
     assert f"Ends {ts('2099-12-28T07:00:00+00:00')}" in e.description
-    assert table_rows(e, 0) == [["41,250", "0", "0", "5", "Pine"], ["0", "—", "—", "—", "Quartz"]]
+    assert "⚔️ **0** attacks · **5** districts destroyed" in e.description
+    assert table_rows(e, 0) == [["41,250", "0", "0", "Pine"], ["0", "—", "—", "Quartz"]]
 
 
 def test_war_pages_carry_the_war_type_in_their_refresh_id():

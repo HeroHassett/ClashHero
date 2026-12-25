@@ -579,7 +579,7 @@ async def test_the_season_end_board_has_the_final_standings(db):
     body = await _posted_after_the_season(db, "legends", "season_end")
     assert body.startswith("🏅 **Final standings · Nov 2 – Nov 30, 2026**\n")
     assert _rows(body) == [["1", "5611", "Ann"], ["2", "5420", "Cid"]]
-    assert "OFF" not in body  # offense, defense and net are the last day's only
+    assert "ATK" not in body  # what was won and lost is the last day's only
 
 
 async def test_the_season_end_trophies_board_has_the_final_trophies(db):
@@ -601,10 +601,7 @@ async def test_the_daily_reset_board_shows_the_day_that_ended(db):
     """It keeps its heading on the season's last day too."""
     body = await _posted_after_the_season(db, "legends", "legend_reset")
     assert body.startswith("🏅 **Legend day Nov 29**\n")
-    assert _rows(body) == [
-        ["1", "5611", "+40", "+0", "+40", "Ann"],
-        ["2", "5420", "+0", "+0", "+0", "Cid"],
-    ]
+    assert _rows(body) == [["1", "5611", "+40", "0", "Ann"], ["2", "5420", "0", "0", "Cid"]]
 
 
 async def test_the_daily_reset_trophies_board_says_which_day_it_is_about(db):

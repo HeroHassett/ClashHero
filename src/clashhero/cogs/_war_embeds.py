@@ -364,7 +364,7 @@ def add_fields(
 
 
 NAME_WIDTH = 18  # columns a name may take in a table before it's clipped
-CLAN_NAME_WIDTH = 15  # the longest clan name the game allows
+LONGEST_NAME = 15  # letters the game allows in a player's or a clan's name
 PHONE_WIDTH = 40  # columns a phone shows in a code block before wrapping
 SMALL_PHONE_WIDTH = 33  # the same on one that's 375 points wide
 
@@ -433,6 +433,27 @@ def name_room(
     fits a phone: what the other columns leave of ``width``, at most ``most`` and at least ``least``."""
     others = (max(display_width(str(r[i])) for r in (headers, *rows)) for i in range(len(headers) - 1))
     return max(least, min(most, width - sum(w + gap for w in others)))
+
+
+def phone_table(
+    rows: Sequence[Sequence[object]],
+    headers: Sequence[str],
+    *,
+    limit: int = DESCRIPTION_LIMIT - 200,
+    left: Iterable[int] = (),
+    empty: str = NO_ROWS,
+    groups: Sequence[str] = (),
+) -> str:
+    """A ``rank_table`` that fits a small phone (``SMALL_PHONE_WIDTH``): a longer line would tear the name
+    off its numbers. Two spaces between the columns where the longest name still fits beside them, else
+    one; numbers that are too long even for that take their room from the name."""
+    for gap in (2, 1):
+        room = name_room(rows, headers, least=8, gap=gap, width=SMALL_PHONE_WIDTH)
+        if room >= LONGEST_NAME:
+            break
+    return rank_table(
+        rows, headers, limit=limit, name_width=room, left=left, empty=empty, gap=gap, groups=groups
+    )
 
 
 def _text(value: object) -> str | None:
@@ -1182,7 +1203,7 @@ def attack_rank_table(rows: Sequence[tuple[str, AttackSummary]], names: dict[str
         )
         for i, (t, s) in enumerate(rows)
     ]
-    return rank_table(data, RANK_HEADERS)
+    return phone_table(data, RANK_HEADERS)
 
 
 def defense_rank_table(rows: Sequence[tuple[str, DefenseSummary]], names: dict[str, str]) -> str:
@@ -1197,7 +1218,7 @@ def defense_rank_table(rows: Sequence[tuple[str, DefenseSummary]], names: dict[s
         )
         for i, (t, s) in enumerate(rows)
     ]
-    return rank_table(data, RANK_HEADERS)
+    return phone_table(data, RANK_HEADERS)
 
 
 def attack_totals(rows: Sequence[tuple[str, AttackSummary]]) -> str:
