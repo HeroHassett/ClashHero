@@ -609,6 +609,21 @@ async def stored_war(db: Database, war_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+def stored_war_start(war: Mapping[str, Any]) -> int | None:
+    """When a stored war's preparation day began, in seconds: what tells a clan's wars apart."""
+    start = _stored_time(war.get("preparation_start"))
+    return int(start.timestamp()) if start else None
+
+
+async def war_begun_at(db: Database, clan_tag: str, start: int) -> dict | None:
+    """The clan's stored war with this start (:func:`stored_war_start`)."""
+    row = await db.fetchone(
+        "SELECT * FROM wars WHERE clan_tag = ? AND preparation_start = ?",
+        (clan_tag, datetime.fromtimestamp(start, UTC).isoformat()),
+    )
+    return dict(row) if row else None
+
+
 async def last_ended_war(db: Database, clan_tag: str) -> dict | None:
     """The clan's latest stored war that has ended (any type)."""
     row = await db.fetchone(

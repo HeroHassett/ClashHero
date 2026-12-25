@@ -58,10 +58,11 @@ CWL_PAGE_TEMPLATE = (
 )
 CWL_ROUND_TEMPLATE = rf"cv:round:(?P<page>{_PAGE}):(?P<tag>{_TAG}):(?P<season>\d{{4}})"
 REMAINING_TEMPLATE = rf"wv:left:(?P<tag>{_TAG})(?P<mention>:m)?(?::(?P<season>\d{{4}}):(?P<round>[1-7]))?"
-# under /war remaining: wv:lr:2PP:2612 (the CWL round menu), wv:atk:2PP (the war's Attacks page),
+# under /war remaining: wv:lr:2PP:2612 (the CWL round menu), wv:atk:2PP:1796112000 (the Attacks page of
+# the war whose preparation day began then; older messages have no time: the clan's current war),
 # wv:miss:2PP (this season's missed attacks; :c during CWL, the clan's CWL season)
 REMAINING_ROUND_TEMPLATE = rf"wv:lr:(?P<tag>{_TAG}):(?P<season>\d{{4}})"
-WAR_ATTACKS_TEMPLATE = rf"wv:atk:(?P<tag>{_TAG})"
+WAR_ATTACKS_TEMPLATE = rf"wv:atk:(?P<tag>{_TAG})(?::(?P<start>\d{{1,12}}))?"
 MISSED_TEMPLATE = rf"wv:miss:(?P<tag>{_TAG})(?P<cwl>:c)?"
 # wv:acct:u:1234 (a Discord user's accounts), wv:acct:p:2PP (one account): 🔄 under /war remaining
 # player/user
@@ -206,6 +207,13 @@ async def lineup_outside(db: Database, war: Any, clan_tag: str) -> set[str]:
     ended = _when(war.end_time) if state_value(war) == "warEnded" else None
     tags = [m.tag for m in ours.members]
     return await war_repo.outside_clan(db, clan_tag, tags, ended.isoformat() if ended else None)
+
+
+def war_start(war: Any) -> int | None:
+    """When the war's preparation day began, in seconds. A clan's wars are told apart by it, as in the
+    wars table: a maintenance break can move the end."""
+    start = _when(getattr(war, "preparation_start_time", None))
+    return int(start.timestamp()) if start else None
 
 
 # ------------------------------------------------------------------ answering a click
@@ -446,23 +454,27 @@ class RemainingRoundSelect(discord.ui.DynamicItem[discord.ui.Select], template=R
 
 
 class WarAttacksButton(discord.ui.DynamicItem[discord.ui.Button], template=WAR_ATTACKS_TEMPLATE):
-    """ "Attacks" under /war remaining: the war's Attacks page (every attack), as a private copy."""
+    """ "Attacks" under /war remaining: the war's Attacks page (every attack), as a private copy. The
+    button keeps the war's ``start`` (:func:`war_start`), so it opens the same war after the next one
+    was found."""
 
-    def __init__(self, tag: str, *, row: int | None = None) -> None:
+    def __init__(self, tag: str, start: int | None = None, *, row: int | None = None) -> None:
         button = discord.ui.Button(
-            label="Attacks", style=discord.ButtonStyle.secondary, custom_id=f"wv:atk:{_bare(tag)}"
+            label="Attacks",
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"wv:atk:{_bare(tag)}" + (f":{start}" if start else ""),
         )
         super().__init__(button, row=row)
-        self.tag = _tag(tag)
+        self.tag, self.start = _tag(tag), start
 
     @classmethod
     async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
-        return cls(match["tag"])
+        return cls(match["tag"], int(match["start"]) if match["start"] else None)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await answer_click(
             interaction,
-            lambda: _cog(interaction, "War").render_page(interaction.guild_id, self.tag, "attacks"),
+            lambda: _cog(interaction, "War").render_attacks(interaction.guild_id, self.tag, self.start),
             private=True,
         )
 
@@ -910,13 +922,14 @@ def remaining_view(
     season: str | None = None,
     picked_round: int | None = None,
     cwl_round: int | None = None,
+    start: int | None = None,
     attacks: bool = False,
     season_missed: bool = False,
     rounds: Sequence[discord.SelectOption] = (),
 ) -> discord.ui.View:
     """🔄 under /war remaining (for ``picked_round`` when it came from the round menu), then the
-    war's Attacks page (``cwl_round``'s during CWL) when there are ``attacks``, "Missed this
-    season" for a server clan, and during CWL the round menu."""
+    Attacks page of the war (``cwl_round``'s during CWL, else of the one with this ``start``) when
+    there are ``attacks``, "Missed this season" for a server clan, and during CWL the round menu."""
     view = discord.ui.View(timeout=None)
     view.add_item(
         RemainingRefreshButton(
@@ -925,7 +938,9 @@ def remaining_view(
     )
     if attacks:
         view.add_item(
-            RoundAttacksButton(tag, season, cwl_round, row=0) if cwl_round else WarAttacksButton(tag, row=0)
+            RoundAttacksButton(tag, season, cwl_round, row=0)
+            if cwl_round
+            else WarAttacksButton(tag, start, row=0)
         )
     if season_missed:
         view.add_item(SeasonMissedButton(tag, cwl=cwl_round is not None, row=0))

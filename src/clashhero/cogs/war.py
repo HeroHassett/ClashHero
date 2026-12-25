@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import coc
@@ -14,7 +15,8 @@ import discord
 from discord import app_commands
 
 from clashhero.cogs import _war_views as war_views
-from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
+from clashhero.cogs._base import API_ERRORS, BaseCog, answered_not_followed, send_answer
+from clashhero.cogs._log_embeds import war_label
 from clashhero.cogs._options import CLAN_OPTION, CLANS_OPTION, PLAYERS_OPTION, USERS_OPTION
 from clashhero.cogs._war_embeds import (
     DEFAULT_TYPE_HELP,
@@ -101,6 +103,19 @@ async def war_autocomplete(interaction: discord.Interaction, current: str) -> li
     return [app_commands.Choice(name=n, value=str(i)) for n, i in names if typed in n.lower()][:25]
 
 
+@dataclass(frozen=True)
+class ReadWar:
+    """The war a /war remaining page is about, as it was just read; in CWL with its round, the season
+    and the round menu's options, and the notice when a newer round didn't load."""
+
+    war: Any
+    label: str | None = None
+    round_no: int | None = None
+    season: str | None = None
+    rounds: Sequence[discord.SelectOption] = ()
+    notice: str | None = None
+
+
 class War(BaseCog):
     war = app_commands.Group(name="war", description="Current war, lineups and war history")
     caller = app_commands.Group(
@@ -143,14 +158,15 @@ class War(BaseCog):
         self.bot.remove_dynamic_items(*WAR_ITEMS)
 
     async def render_page(
-        self, guild_id: int | None, clan_tag: str, page: str
+        self, guild_id: int | None, clan_tag: str, page: str, *, read: tuple[Any, bool] | None = None
     ) -> tuple[discord.Embed, discord.ui.View]:
-        """The clan's current war as the Overview, Lineup, Matchup or Attacks page, with the page
-        buttons. During CWL it's the round's own page (/cwl round, /cwl lineup): the round number,
-        the round menu, and the lineup and matchup of the round in preparation. That includes
-        round 1's preparation day, when coc.py shows no current war yet."""
+        """The clan's current war (``read`` just now with ``_war_or_stored``, else read here) as the
+        Overview, Lineup, Matchup or Attacks page, with the page buttons. During CWL it's the round's
+        own page (/cwl round, /cwl lineup): the round number, the round menu, and the lineup and
+        matchup of the round in preparation. That includes round 1's preparation day, when coc.py
+        shows no current war yet."""
         try:
-            w, stored = await self._war_or_stored(clan_tag)
+            w, stored = read or await self._war_or_stored(clan_tag)
         except ResolveError as not_in_war:
             cwl = self.bot.get_cog("CWL")
             if cwl is None:
@@ -180,6 +196,33 @@ class War(BaseCog):
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         return with_notice(e, stored_notice(self.bot, stored)), war_page_view(page, clan_tag)
 
+    async def render_attacks(
+        self, guild_id: int | None, clan_tag: str, start: int | None
+    ) -> tuple[discord.Embed, discord.ui.View]:
+        """The Attacks page of the war that began at ``start`` (``war_views.war_start``; None: the
+        clan's current war), for the button under /war remaining. Once the game has another war for
+        the clan, or none, it's what the bot recorded, without the buttons to the current war's pages."""
+        if start is None:
+            return await self.render_page(guild_id, clan_tag, "attacks")
+        failed: Exception | None = None
+        try:
+            read = await self._war_or_stored(clan_tag)
+            if war_views.war_start(read[0]) == start:
+                return await self.render_page(guild_id, clan_tag, "attacks", read=read)
+        except ResolveError:  # in no war now
+            pass
+        except API_ERRORS as e:
+            failed = e
+        ours = guild_id is not None and clan_tag in await self.db.get_guild_clans(guild_id)
+        row = await war_repo.war_begun_at(self.db, clan_tag, start) if ours else None
+        if row is None:
+            raise failed or ResolveError("That war is over, and I have no record of its attacks.")
+        w = await war_repo.stored_war_object(self.db, row)
+        outside = await war_views.lineup_outside(self.db, w, clan_tag)
+        color = await guild_color(self.bot, guild_id)
+        e = attacks_embed(w, clan_tag, color, label=war_label(row), outside=outside)
+        return with_notice(e, maintenance_notice(self.bot)), discord.ui.View()
+
     async def _cwl_war(self, clan_tag: str) -> tuple[Any, ...] | None:
         """The clan's CWL round (as ``CWL.round_war`` gives it) when coc.py has no current war for
         it: during round 1's preparation day, in the minutes between two rounds, or when the round
@@ -194,24 +237,13 @@ class War(BaseCog):
         except (ResolveError, coc.ClashOfClansException):
             return None
 
-    async def render_remaining(
-        self,
-        guild_id: int | None,
-        clan_tag: str,
-        mention: bool,
-        *,
-        round_no: int | None = None,
-        season: str | None = None,
-    ) -> tuple[list[str], discord.Embed, discord.ui.View]:
-        """(pings, embed, view) for who still has attacks in the clan's war (who missed, once it
-        has ended). During CWL: the round on battle day, or ``round_no`` from the round menu, with
-        the menu. With ``mention`` on battle day, each player's linked Discord user is named in the
-        embed (that never notifies) and returned in ``pings``."""
-        w, label, r, group_season, rounds, stored = None, None, None, None, [], False
-        cwl_round, notice = None, None
+    async def _read_war(self, clan_tag: str, round_no: int | None, season: str | None) -> ReadWar:
+        """The clan's war for /war remaining: during CWL the round on battle day, or ``round_no`` of
+        the ``season``."""
+        w, cwl_round = None, None
         if round_no is None:
             try:
-                w, stored = await self._war_or_stored(clan_tag)
+                w, _ = await self._war_or_stored(clan_tag)
             except ResolveError:
                 cwl_round = await self._cwl_war(clan_tag)
                 if cwl_round is None:
@@ -221,9 +253,28 @@ class War(BaseCog):
             if cwl is None:
                 raise ResolveError("CWL rounds can't be read right now. Try again soon.")
             cwl_round = await cwl.round_war(clan_tag, round_no, season=season, live=w)
-        if cwl_round:
-            r, w, group_season, rounds, notice = cwl_round
-            label = f"CWL round {r}"
+        if cwl_round is None:
+            return ReadWar(w)
+        r, w, group_season, rounds, notice = cwl_round
+        return ReadWar(w, f"CWL round {r}", r, group_season, rounds, notice)
+
+    async def render_remaining(
+        self,
+        guild_id: int | None,
+        clan_tag: str,
+        mention: bool,
+        *,
+        round_no: int | None = None,
+        season: str | None = None,
+        read: ReadWar | None = None,
+    ) -> tuple[list[str], discord.Embed, discord.ui.View]:
+        """(pings, embed, view) for who still has attacks in the clan's war (who missed, once it
+        has ended). During CWL: the round on battle day, or ``round_no`` from the round menu, with
+        the menu. ``read``: that war, when it was read just now. With ``mention`` on battle day, each
+        player's linked Discord user is named in the embed (that never notifies) and returned in
+        ``pings``."""
+        read = read or await self._read_war(clan_tag, round_no, season)
+        w, r = read.war, read.round_no
         ours, _ = war_sides(w, clan_tag)
         state = state_value(w)
         per = getattr(w, "attacks_per_member", None) or (1 if w.is_cwl else 2)
@@ -240,7 +291,7 @@ class War(BaseCog):
         left = war_repo.remaining_attacks(members, attacks, per)
         # Pings only while there's something to do: not before battle day, not once it's over, and
         # not from the bot's stored copy while the API is down (its attacks may be behind).
-        stored = stored or bool(getattr(w, "stored", False))
+        stored = getattr(w, "stored", False)
         mention = mention and state == "inWar" and not stored
         links = await self.db.links_for_tags([m["tag"] for m, _ in left]) if mention else {}
         if links:
@@ -249,21 +300,22 @@ class War(BaseCog):
         title = "Missed attacks" if state == "warEnded" else "Remaining attacks"
         e = await make_embed(self.bot, guild_id, title=title)
         outside = await war_views.lineup_outside(self.db, w, clan_tag)
-        remaining_embed(e, w, clan_tag, left, links, label=label, outside=outside)
+        remaining_embed(e, w, clan_tag, left, links, label=read.label, outside=outside)
         if maintenance_notice(self.bot) is None:  # make_embed shows an outage itself
-            with_notice(e, notice or (STORED_NOTICE if stored else None))
+            with_notice(e, read.notice or (STORED_NOTICE if stored else None))
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         pings = list(dict.fromkeys(f"<@{links[m['tag']]}>" for m, _ in left if m["tag"] in links))
         server = guild_id is not None and clan_tag in await self.db.get_guild_clans(guild_id)
         view = remaining_view(
             clan_tag,
             mention,
-            season=group_season,
+            season=read.season,
             picked_round=r if round_no is not None else None,
             cwl_round=r,
+            start=war_views.war_start(w),
             attacks=state != "preparation",
             season_missed=server,
-            rounds=rounds,
+            rounds=read.rounds,
         )
         return pings, e, view  # make_embed already shows any maintenance notice
 
@@ -346,14 +398,48 @@ class War(BaseCog):
         e.timestamp = discord.utils.utcnow()
         return e, accounts_view(user_id, None if user_id else tags[0])
 
-    async def render_stored(self, guild_id: int | None, war_id: int) -> tuple[discord.Embed, discord.ui.View]:
-        """/war remaining for a stored war: who missed once it has ended (or who's left), from what
-        the bot recorded."""
+    async def _picked_war(self, guild_id: int | None, war_id: int) -> dict[str, Any]:
+        """The stored war with this number, which has to be one of the server's clans'."""
         w = await war_repo.stored_war(self.db, war_id)
         if w is None:
             raise ResolveError("That war isn't stored. Pick one from the list.")
         if guild_id is None or w["clan_tag"] not in await self.db.get_guild_clans(guild_id):
             raise ResolveError("That war isn't one of this server's clans'. Pick one from the list.")
+        return w
+
+    async def _as_the_game_has_it(self, w: Mapping[str, Any]) -> ReadWar | None:
+        """A stored war as the game shows it: the clan's war that's on, or a round of its CWL season,
+        also one that's over. None when the game no longer has it, or can't be asked."""
+        if w["war_type"] == "cwl":
+            round_no, season = w["cwl_round"], w["cwl_season"]
+        elif w["state"] == "warEnded":
+            return None
+        else:
+            round_no = season = None
+        try:
+            read = await self._read_war(w["clan_tag"], round_no, season)
+        except (ResolveError, *API_ERRORS):
+            return None
+        return read if war_views.war_start(read.war) == war_repo.stored_war_start(w) else None
+
+    async def render_picked(
+        self, guild_id: int | None, war_id: int, mention: bool
+    ) -> tuple[list[str], discord.Embed, discord.ui.View]:
+        """(pings, embed, view) for a war picked from the list: the live page with its buttons while
+        the game has the war, else what the bot recorded."""
+        w = await self._picked_war(guild_id, war_id)
+        read = await self._as_the_game_has_it(w)
+        if read is None:
+            e, view = await self.render_stored(guild_id, war_id)
+            return [], e, view
+        return await self.render_remaining(
+            guild_id, w["clan_tag"], mention, round_no=w["cwl_round"], read=read
+        )
+
+    async def render_stored(self, guild_id: int | None, war_id: int) -> tuple[discord.Embed, discord.ui.View]:
+        """/war remaining for a stored war: who missed once it has ended (or who's left), from what
+        the bot recorded."""
+        w = await self._picked_war(guild_id, war_id)
         lineup = await war_repo.war_members(self.db, war_id, opponent=False)
         members = [
             {"tag": m["player_tag"], "name": m["name"], "map_position": i, "town_hall": m["town_hall"]}
@@ -368,6 +454,8 @@ class War(BaseCog):
         outside = await war_repo.outside_clan(self.db, w["clan_tag"], [m["tag"] for m, _ in left], ended)
         stored_remaining_embed(e, w, left, [a["stars"] for a in made], outside)
         view = discord.ui.View(timeout=None)
+        if w["state"] != "preparation":
+            view.add_item(war_views.WarAttacksButton(w["clan_tag"], war_repo.stored_war_start(w)))
         view.add_item(war_views.SeasonMissedButton(w["clan_tag"], cwl=w.get("war_type") == "cwl"))
         return e, view
 
@@ -440,7 +528,7 @@ class War(BaseCog):
             if not war_id.isdigit():
                 raise ResolveError("Pick a war from the list.")
             await interaction.response.defer()
-            e, view = await self.render_stored(interaction.guild_id, int(war_id))
+            _, e, view = await self.render_picked(interaction.guild_id, int(war_id), mention)
             await interaction.followup.send(embed=e, view=view)
             return
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)

@@ -1,14 +1,17 @@
 """/war remaining: the attacks used and their stars, who's left (battle day only for pings), who
-missed (the last war, or any stored war picked from a list), and the round menu during CWL."""
+missed (the last war, or any stored war picked from a list), the round menu during CWL, and the
+Attacks button that stays with its war."""
 
 import asyncio
 import re
+from datetime import datetime
 from types import SimpleNamespace as NS
 
 import coc as coc_lib
 import discord
 import pytest
-from test_war_buttons import WarCoc, ids, regular_war, store_round
+from test_api_outage import gateway_error, maintenance, war_bot
+from test_war_buttons import WarCoc, click, ids, regular_war, store_round
 
 from clashhero.cogs import _war_views as V
 from clashhero.cogs.war import War
@@ -256,6 +259,184 @@ async def test_nobody_is_marked_in_a_clan_the_bot_doesnt_follow(db):
         assert "Alice" in e.description and "Bob" in e.description and "the clan" not in e.description
 
 
+# ------------------------------------------------------------------ the Attacks button and its war
+
+
+def begun(w, prep="2026-12-01T08:00:00+00:00"):
+    """The war with the start of its preparation day, by which a clan's wars are told apart."""
+    w.preparation_start_time = NS(time=datetime.fromisoformat(prep))
+    for a in w.attacks:
+        a.destruction = 100
+    return w
+
+
+START = int(datetime.fromisoformat("2026-12-01T08:00:00+00:00").timestamp())
+NEXT_WAR = "2026-12-03T08:00:00+00:00"
+
+
+async def press(cog, custom_id):
+    """Somebody else presses an Attacks button, after a restart: the private answer."""
+    button = await V.WarAttacksButton.from_custom_id(
+        None, None, re.fullmatch(V.WAR_ATTACKS_TEMPLATE, custom_id)
+    )
+    assert button.item.custom_id == custom_id
+    cog.bot.get_cog = {"War": cog}.get
+    interaction, _, sent, _ = click(9, runner=5)
+    interaction.client, interaction.guild_id, interaction.command = cog.bot, 1, None
+    await button.callback(interaction)
+    [private] = sent
+    assert private["ephemeral"]
+    return private
+
+
+async def test_the_attacks_button_names_its_war(db):
+    w = begun(regular_war())
+    _, _, view = await cog_for(db, w).render_remaining(1, "#2QQ", mention=False)
+    assert ids(view) == ["wv:left:2QQ", f"wv:atk:2QQ:{START}"]
+
+
+@pytest.mark.parametrize("custom_id", [f"wv:atk:2QQ:{START}", "wv:atk:2QQ"], ids=["now", "of an old message"])
+async def test_the_attacks_button_while_its_war_is_on(db, custom_id):
+    private = await press(cog_for(db, begun(regular_war())), custom_id)
+    assert private["embed"].title == "War attacks vs Them"
+    assert ids(private["view"])[-1] == "wv:attacks:2QQ:r"  # with the page buttons
+
+
+async def test_the_attacks_button_after_the_next_war_was_found(db):
+    """It opened the next war, where nobody could attack yet."""
+    await db.add_guild_clan(1, "#2QQ")
+    await store_war(db, members=LINEUP, attacks=[("#A", 3), ("#A", 2), ("#B", 3)])
+    cog = cog_for(db, begun(regular_war(), NEXT_WAR))
+    private = await press(cog, f"wv:atk:2QQ:{START}")
+    e = private["embed"]
+    assert (e.title, e.author.name) == ("War attacks vs Rivals", "Us")
+    assert e.description.startswith("**Ended** <t:") and "**3**/6 attacks used" in e.description
+    assert "**2 attacks missed (1)**\n**3.** TH16 Cy" in e.description
+    assert ids(private["view"]) == []  # the page buttons are about the clan's current war
+
+
+async def test_the_attacks_button_names_the_round_of_a_stored_cwl_war(db):
+    await db.add_guild_clan(1, "#2QQ")
+    await store_war(db, members=LINEUP, war_type="cwl", rnd=3, per=1)
+    private = await press(cog_for(db, None), f"wv:atk:2QQ:{START}")
+    assert private["embed"].title == "CWL round 3 attacks vs Rivals"
+
+
+async def test_the_attacks_button_during_maintenance(db):
+    await db.add_guild_clan(1, "#2QQ")
+    await store_war(db, members=LINEUP, attacks=[("#A", 3)])
+    await store_war(db, opp="Next", state="preparation", prep=NEXT_WAR, members=LINEUP)
+    e = (await press(war_bot(db, maintenance()), f"wv:atk:2QQ:{START}"))["embed"]
+    assert e.title == "War attacks vs Rivals" and "maintenance" in e.author.name
+
+
+NO_RECORD = "That war is over, and I have no record of its attacks."
+
+
+async def test_the_attacks_button_of_a_war_the_bot_never_stored(db):
+    await db.add_guild_clan(1, "#2QQ")
+    for current in (begun(regular_war(), NEXT_WAR), None):  # the next war, or no war at all
+        private = await press(cog_for(db, current), f"wv:atk:2QQ:{START}")
+        assert private["embed"].description.endswith(NO_RECORD)
+
+
+async def test_the_attacks_button_keeps_to_this_servers_clans(db):
+    """As the list of wars does: what the bot stored is for the servers that follow the clan."""
+    await store_war(db, members=LINEUP)
+    private = await press(cog_for(db, None), f"wv:atk:2QQ:{START}")
+    assert private["embed"].description.endswith(NO_RECORD)
+
+
+async def test_the_attacks_button_says_when_the_api_is_down_and_nothing_is_stored(db):
+    await db.add_guild_clan(1, "#2QQ")
+    private = await press(war_bot(db, gateway_error(), flagged=False), f"wv:atk:2QQ:{START}")
+    assert "isn't responding right now" in private["embed"].description
+
+
+# ------------------------------------------------------------------ a war picked from the list
+
+
+async def test_a_picked_war_that_is_on_is_the_live_page(db):
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, state="inWar", members=LINEUP)
+    cog = cog_for(db, begun(regular_war()))
+    _, e, view = await cog.render_picked(1, war_id, mention=False)
+    assert "**1**/4 attacks used" in e.description  # as the game has it: the bot stored none yet
+    assert ids(view) == ["wv:left:2QQ", f"wv:atk:2QQ:{START}", "wv:miss:2QQ"]
+
+
+async def test_a_picked_war_in_preparation_is_the_live_page(db):
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, state="preparation", members=LINEUP)
+    w = begun(regular_war())
+    w.state, w.attacks = "preparation", []
+    _, e, view = await cog_for(db, w).render_picked(1, war_id, mention=False)
+    assert "Nobody can attack until battle day starts." in e.description
+    assert ids(view) == ["wv:left:2QQ", "wv:miss:2QQ"]
+
+
+@pytest.mark.parametrize("state", ["warEnded", "inWar"])
+async def test_a_picked_war_the_game_no_longer_has_is_the_stored_page(db, state):
+    """Also in the minute before the bot has noted its end, when the next war is found already."""
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, state=state, members=LINEUP, attacks=[("#A", 3)])
+    cog = cog_for(db, begun(regular_war(), NEXT_WAR))
+    _, e, view = await cog.render_picked(1, war_id, mention=False)
+    assert e.description.startswith("War vs **Rivals** · ")
+    assert ids(view) == [f"wv:atk:2QQ:{START}", "wv:miss:2QQ"]
+
+
+async def test_a_picked_war_during_maintenance(db):
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, state="inWar", members=LINEUP, attacks=[("#A", 3)])
+    await db.execute("UPDATE wars SET end_time = '2099-01-01T08:00:00+00:00'")  # still on
+    _, e, view = await war_bot(db, maintenance()).render_picked(1, war_id, mention=False)
+    assert "maintenance" in e.author.name and "**1**/6 attacks used" in e.description
+    assert ids(view) == ["wv:left:2QQ", f"wv:atk:2QQ:{START}", "wv:miss:2QQ"]
+
+
+async def picked_round(db, cog, round_no, war_tag, **stored):
+    """Round ``round_no`` picked from the list of wars, as the bot stored it."""
+    await db.add_guild_clan(1, "#2QQ")
+    await store_round(db, round_no, war_tag, opponent="Stored", **stored)
+    war_id = (await db.fetchone("SELECT MAX(id) AS id FROM wars"))["id"]
+    _, e, view = await cog.render_picked(1, war_id, mention=False)
+    return e, view
+
+
+@pytest.mark.parametrize(("round_no", "war_tag"), [(1, "#W1"), (2, "#W3")], ids=["over", "on now"])
+async def test_a_picked_cwl_round_has_the_round_menu(db, round_no, war_tag):
+    cog = cwl_war_cog(db)
+    for n, w in enumerate(("#W1", "#W3", "#W5"), 1):
+        begun(cog.bot.coc.wars[w], f"2026-12-0{n}T08:00:00+00:00")
+    e, view = await picked_round(db, cog, round_no, war_tag, state="warEnded" if round_no == 1 else "inWar")
+    assert e.description.startswith(f"CWL round {round_no} vs **Them{war_tag}**")
+    this = f"2QQ:2612:{round_no}"
+    assert ids(view) == [f"wv:left:{this}", f"cs:round:{this}", "wv:miss:2QQ:c", "wv:lr:2QQ:2612"]
+
+
+async def test_a_picked_round_of_an_older_season_is_the_stored_page(db):
+    e, view = await picked_round(db, cwl_war_cog(db), 1, "#OLD", state="warEnded", season="2026-11")
+    assert e.description.startswith("CWL round 1 vs **Stored**")
+    start = int(datetime.fromisoformat("2026-11-01T08:00:00+00:00").timestamp())
+    assert ids(view) == [f"wv:atk:2QQ:{start}", "wv:miss:2QQ:c"]
+
+
+async def test_a_picked_round_of_the_months_first_cwl_isnt_the_second_ones(db):
+    """Two in one month: the game shows round 1 of the later one."""
+    cog = cwl_war_cog(db)
+    begun(cog.bot.coc.wars["#W1"], "2026-12-15T08:00:00+00:00")
+    e, _ = await picked_round(db, cog, 1, "#FIRST", state="warEnded")
+    assert e.description.startswith("CWL round 1 vs **Stored**")
+
+
+async def test_missed_in_the_last_war_leads_to_its_attacks(db):
+    await db.add_guild_clan(1, "#2QQ")
+    await store_war(db, members=LINEUP, attacks=[("#A", 3)])
+    _, view = await cog_for(db, None).render_last_missed(1, "#2QQ")
+    assert ids(view) == [f"wv:atk:2QQ:{START}", "wv:miss:2QQ"]
+
+
 async def test_no_ended_war_stored_yet(db):
     with pytest.raises(ResolveError, match="No ended war"):
         await cog_for(db, None).render_last_missed(1, "#2QQ")
@@ -446,8 +627,6 @@ def test_remaining_ids_round_trip():
 
 
 async def test_the_round_menu_shows_the_picked_round(db):
-    from test_war_buttons import click
-
     cog = cwl_war_cog(db)
     _, _, view = await cog.render_remaining(1, "#2QQ", mention=False)
     menu = view.children[-1]
@@ -460,15 +639,13 @@ async def test_the_round_menu_shows_the_picked_round(db):
 
 async def test_missed_this_season_opens_the_season_privately(db):
     """Outside CWL: this season's missed war attacks for the clan; during CWL: its CWL season."""
-    from test_war_buttons import click
-
     from clashhero.cogs.summary import Summary
 
     await db.add_guild_clan(1, "#2QQ")
     war_id = await store_war(db, members=LINEUP, attacks=[("#A", 3)], per=1)
     cog = cog_for(db, None)
     e, view = await cog.render_stored(1, war_id)
-    assert ids(view) == ["wv:miss:2QQ"]
+    assert ids(view) == [f"wv:atk:2QQ:{START}", "wv:miss:2QQ"]
     summary = Summary(cog.bot)
     seen = []
 
@@ -480,7 +657,7 @@ async def test_missed_this_season_opens_the_season_privately(db):
     cog.bot.get_cog = cogs.get
     interaction, edited, sent, deferred = click(9, runner=5)
     interaction.client, interaction.guild_id = cog.bot, 1
-    await view.children[0].callback(interaction)
+    await view.children[1].callback(interaction)
     [private] = sent
     assert private["ephemeral"] and "Missed attacks" in private["embed"].title
     cwl_button = V.SeasonMissedButton("#2QQ", cwl=True)
@@ -595,8 +772,11 @@ async def test_an_accounts_round_that_doesnt_load_isnt_replaced_by_the_one_befor
 
 async def test_the_war_option_only_reads_this_servers_wars(db):
     war_id = await store_war(db, clan="#OTHER", members=LINEUP)
+    cog = cog_for(db, None)
     with pytest.raises(ResolveError, match="isn't one of this server's"):
-        await cog_for(db, None).render_stored(1, war_id)
+        await cog.render_picked(1, war_id, mention=False)
+    with pytest.raises(ResolveError, match="isn't stored. Pick one from the list."):
+        await cog.render_picked(1, war_id + 1, mention=False)
 
 
 async def test_remaining_under_maintenance_shows_the_notice_once(db):
