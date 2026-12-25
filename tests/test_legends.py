@@ -94,18 +94,22 @@ def test_alert_embed():
     assert "**Defense**" in d.description and d.color == E.LOSS_COLOR
 
 
+def defense_alert(trophies, battle_type):
+    stats = repo.DayStats("#A", defenses=[trophies], weekly=battle_type == "ranked")
+    kw = dict(kind="defense", trophies=trophies, trophies_after=640, stats=stats, battle_type=battle_type)
+    return E.alert_embed(name="Amy", tag="#A", **kw)
+
+
 def test_a_defense_that_gains_trophies_has_the_color_of_its_arrow():
     """Below Legend League I: a red stripe stood beside a green arrow."""
-    e = E.alert_embed(
-        name="Amy",
-        tag="#A",
-        kind="defense",
-        trophies=40,
-        trophies_after=640,
-        stats=repo.DayStats("#A", defenses=[40], weekly=True),
-        battle_type="ranked",
-    )
+    e = defense_alert(40, "ranked")
     assert "▲ **+40**" in e.description and e.color == E.GAIN_COLOR
+
+
+@pytest.mark.parametrize(("battle_type", "change"), [("legend", "-0"), ("ranked", "+0")])
+def test_a_defense_without_any_trophies_is_no_gain(battle_type, change):
+    e = defense_alert(0, battle_type)
+    assert f"**Defense** · **{change}** →" in e.description and e.color == E.LOSS_COLOR  # and no arrow
 
 
 def test_top_players_embed_highlight():
