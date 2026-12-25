@@ -12,7 +12,7 @@ import discord
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS
 from clashhero.cogs._base import send_error
-from clashhero.cogs._roster_views import EphemeralView, md_name, player_options, player_text, shown_name
+from clashhero.cogs._roster_views import EphemeralView, md_name, menu_name, player_options, player_text
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import clip
 from clashhero.utils.resolve import parse_tag
@@ -66,7 +66,7 @@ class PlayerList(_Page):
         listed = list(self.players.values())
         parts = [listed[i : i + MAX_OPTIONS] for i in range(0, len(listed), MAX_OPTIONS)]
         for part in parts:
-            first, last = (clip(shown_name(p), TITLE_NAME) for p in (part[0], part[-1]))
+            first, last = (clip(menu_name(p), TITLE_NAME) for p in (part[0], part[-1]))
             self.add_item(_PlayerMenu(part, f"{first} … {last}" if len(parts) > 1 else "Pick your player"))
         button: discord.ui.Button = discord.ui.Button(
             label="I'm not on the list" if listed else "Type my player tag",
@@ -158,4 +158,4 @@ async def player_list(asked: Asked) -> PlayerList:
     rows = await db.clan_member_rows(asked.clan_tag)
     linked = await db.links_for_tags(r["player_tag"] for r in rows)
     free = [r for r in rows if r["player_tag"] not in linked]
-    return PlayerList(asked, sorted(free, key=lambda p: (shown_name(p).casefold(), p["player_tag"])))
+    return PlayerList(asked, sorted(free, key=lambda p: (menu_name(p).casefold(), p["player_tag"])))

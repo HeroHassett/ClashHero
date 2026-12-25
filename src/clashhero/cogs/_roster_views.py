@@ -123,14 +123,14 @@ def player_text(name: str | None, tag: str) -> str:
     return f"**{shown}** (`{tag}`)" if shown else f"`{tag}`"
 
 
-def shown_name(player: Mapping[str, Any]) -> str:
+def menu_name(player: Mapping[str, Any]) -> str:
     """What a menu calls a player: the tag of one whose name is empty or can't be seen."""
     return safe_name(player["name"], player["player_tag"])
 
 
 def player_options(players: Sequence[Mapping[str, Any]]) -> list[discord.SelectOption]:
-    """``account_options`` with ``shown_name``."""
-    return account_options([{**dict(p), "name": shown_name(p)} for p in players], None)
+    """``account_options`` with ``menu_name``."""
+    return account_options([{**dict(p), "name": menu_name(p)} for p in players], None)
 
 
 def clip_items(items: Sequence[str], limit: int = FIELD_LIMIT) -> list[str]:
@@ -2745,7 +2745,7 @@ class Person:
 
 
 def names_of(accounts: Sequence[Mapping[str, Any]]) -> str:
-    return who_text([shown_name(a) for a in accounts])
+    return who_text([menu_name(a) for a in accounts])
 
 
 async def _open_roster(interaction: discord.Interaction, roster_id: int) -> tuple[Any, str]:
@@ -2996,7 +2996,7 @@ class OptOutForm(_Form):
         self.signups = signups
         self.menu: discord.ui.Select | None = None
         if len(signups) == 1:
-            label = f"Take {clip(shown_name(signups[0]), 60)} off"
+            label = f"Take {clip(menu_name(signups[0]), 60)} off"
             button: discord.ui.Button = discord.ui.Button(label=label, style=discord.ButtonStyle.danger)
             button.callback = self.press
             self.add_item(button)

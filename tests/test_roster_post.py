@@ -457,7 +457,8 @@ def test_the_post_says_only_what_is_still_true(monkeypatch, now, about, lines):
 def test_the_post_of_a_deleted_roster_has_no_deadline(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {})
     info = views.roster_info(roster(), 0, now=NOW, deleted_at=NOW)
-    assert info[-2:] == [STARTS, f"🗑️ **Deleted** <t:{int(NOW.timestamp())}:R>"]
+    times = [line for line in info if line[0] in "⏱🔒🔔🗑"]
+    assert times == [STARTS, f"🗑️ **Deleted** <t:{int(NOW.timestamp())}:R>"]
 
 
 def test_th_range_text(monkeypatch):
