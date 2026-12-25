@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import lru_cache
-from itertools import groupby, zip_longest
+from itertools import groupby, takewhile, zip_longest
 from operator import itemgetter
 from pathlib import Path
 from urllib.parse import urlparse
@@ -383,10 +383,22 @@ def _drawable(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
 
 def _in_runs(chars: Sequence[Run]) -> list[Run]:
     return [
-        ("".join(ch for ch, _ in same), font)
+        run
         for piece in _pieces(chars)
         for font, same in groupby(piece, key=itemgetter(1))
+        for run in _without_loose_marks("".join(ch for ch, _ in same), font)
     ]
+
+
+def _without_loose_marks(text: str, font: Font) -> list[Run]:
+    """A run without the accents at its start: their letter comes from another font, and text shaping would
+    put them on a dotted circle. One that stands beside its letter (Mc) is drawn by itself."""
+    if isinstance(font, _EmojiFont) or font.layout_engine != ImageFont.Layout.RAQM:
+        return [(text, font)]
+    marks = "".join(takewhile(lambda ch: unicodedata.category(ch)[0] == "M", text))
+    beside = "".join(ch for ch in marks if unicodedata.category(ch) == "Mc")
+    unshaped = font.font_variant(layout_engine=ImageFont.Layout.BASIC) if beside else font
+    return [(s, f) for s, f in ((beside, unshaped), (text[len(marks) :], font)) if s]
 
 
 def _name_or_tag(name: str | None, tag: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> str:

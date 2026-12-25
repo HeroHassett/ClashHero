@@ -341,6 +341,18 @@ def test_the_font_of_a_script_is_found_by_the_letters_name(letter, script):
     assert script in cards._noto_scripts(letter)
 
 
+@joins_letters
+def test_an_accent_without_its_letter_is_left_out(noto):
+    """Shaping would put it on a dotted circle. Inter plays Noto's font here, and Cinzel lacks the accent."""
+    shutil.copy(cards.FONTS / "Inter-Variable.ttf", noto / "NotoSans-Bold.ttf")
+    forget_fonts()
+    fonts = [cards._cinzel(20)]
+    assert text(cards._runs("A\u0323B", fonts)) == "AB"
+    assert text(cards._runs("A\u0323", fonts)) == "A"
+    assert text(cards._runs("Ж\u0323B", fonts)) == "Ж\u0323B"  # Cinzel lacks this letter too
+    assert cards._name_or_tag("\u0323", TAG, fonts) == TAG
+
+
 # ------------------------------------------------------------------ with the fonts of the Docker image
 
 has_emojis = pytest.mark.skipif(
@@ -382,6 +394,24 @@ def test_no_letter_of_a_name_is_lost(name):
 def test_a_thai_vowel_stands_over_its_letter():
     with_vowel, letter = (cards._runs_width(cards._runs(s, NAME_FONTS)) for s in ("กี", "ก"))
     assert with_vowel == pytest.approx(letter, abs=2)
+
+
+@has_scripts
+@joins_letters
+@pytest.mark.parametrize("mark", ["\ua670", "\u20df", "\u06d6", "\u1ab2"])
+def test_no_accent_stands_on_a_dotted_circle(mark):
+    """They belong on or around a letter, and that one comes from another font."""
+    assert text(cards._runs(f"Al{mark}ice", NAME_FONTS)) == "Alice"
+
+
+@has_scripts
+@joins_letters
+def test_a_sign_beside_its_letter_stands_by_itself():
+    """The curl behind many names: shaping would draw a dotted circle in front of it."""
+    [(name, _), (curl, font)] = cards._runs("Alice\u1b44", NAME_FONTS)
+    assert (name, curl) == ("Alice", "\u1b44")
+    shaped = cards._joining_font(font.path, font.size)
+    assert 0 < font.getlength(curl) < shaped.getlength(curl)
 
 
 def test_the_checks_have_the_fonts_of_the_docker_image():
