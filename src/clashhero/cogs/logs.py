@@ -1,10 +1,10 @@
 """Log feeds: configuration commands plus listeners that render collector events into the
 channels subscribed via ``clan_logs`` / ``server_logs``.
 
-Donations and what the reads of the players find (new names, leagues, upgrades, ...) are collected per
-clan and flushed every minute. What a read of a clan finds about its members goes out right away. Either
-way it's one post from CROWD changes of a kind on. Legend feeds (legend_battles, legend_daily) are
-rendered by the legends cog.
+Donations, what the reads of the players find (new names, leagues, upgrades, ...) and where people went
+whose leave posts can't be changed any more are collected per clan and flushed every minute. What a read
+of a clan finds about its members goes out right away. Either way it's one post from CROWD changes of a
+kind on. Legend feeds (legend_battles, legend_daily) are rendered by the legends cog.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -221,6 +221,8 @@ class Logs(BaseCog):
         self._late: dict[tuple[str, str], dict[str, datetime]] = {}
         # (clan_tag, log type) -> what the reads of its members found
         self._members: dict[tuple[str, str], list[E.MemberPost]] = defaultdict(list)
+        # clan_tag -> where people went from there whose leave post the bot can't change any more
+        self._moves: dict[str, list[ev.PlayerClanChanged]] = defaultdict(list)
         # (clan_tag, log type) -> what a read of the clan found, while it's being told: makers of posts
         self._found: dict[tuple[str, str], list[Callable[[], Awaitable[E.MemberPost]]]] = {}
         # message id -> a post about many that knows more by now: its subscription, itself, how it should be
@@ -407,6 +409,7 @@ class Logs(BaseCog):
         boosts, self._boosts = self._boosts, defaultdict(dict)
         late, self._late = self._late, {}
         members, self._members = self._members, defaultdict(list)
+        moves, self._moves = self._moves, defaultdict(list)
         outdated, self._outdated = self._outdated, {}
         lists = (
             post(clan_tag, by_player, late.get((log_type, clan_tag), E.NOBODY))
@@ -420,7 +423,9 @@ class Logs(BaseCog):
             if by_player
         )
         about_members = (self._post_members(*where, posts) for where, posts in members.items())
-        await send_all([*lists, *about_members, *(self._update(*post) for post in outdated.values())])
+        went = (self._post_moves(*left) for left in moves.items())
+        updates = (self._update(*post) for post in outdated.values())
+        await send_all([*lists, *about_members, *went, *updates])
 
     def _note_late(self, log_type: str, e: Any) -> None:
         """Remember since when something collected may have happened, if that's not just now."""
@@ -458,9 +463,15 @@ class Logs(BaseCog):
         )
         await self._send_pages(clan_tag, "super_troops", embeds)
 
-    async def _send_pages(self, clan_tag: str, log_type: str, embeds: Sequence[discord.Embed]) -> None:
+    async def _send_pages(
+        self,
+        clan_tag: str,
+        log_type: str,
+        embeds: Sequence[discord.Embed],
+        only: Collection[int] | None = None,
+    ) -> None:
         for i, embed in enumerate(embeds):
-            await send_clan_log(self.bot, clan_tag, log_type, embed, ping=i == 0)
+            await send_clan_log(self.bot, clan_tag, log_type, embed, only=only, ping=i == 0)
 
     # ------------------------------------------------------------------ about one member, or many
 
@@ -825,7 +836,7 @@ class Logs(BaseCog):
         if e.old_clan_tag and collector and collector.clan_lists_member(e.old_clan_tag, e.player_tag):
             self._early_moves[e.player_tag] = (e, datetime.now(UTC))  # the next clan poll finds the leave
         elif not await self._tell_move(e) and e.old_clan_tag:
-            await self._post_moves(e, e.old_clan_tag)
+            self._moves[e.old_clan_tag].append(e)
 
     @commands.Cog.listener("on_clash_member_join")
     async def on_leaver_in_a_clan(self, e: ev.MemberJoined) -> None:
@@ -854,7 +865,7 @@ class Logs(BaseCog):
 
     async def _add_new_clan(self, leave: LeavePost, e: ev.PlayerClanChanged) -> None:
         if leave.posts is None:
-            await self._post_moves(e, leave.clan_tag)
+            self._moves[leave.clan_tag].append(e)
             return
         own_guilds = set(await self.db.guilds_for_clan(e.new_clan_tag))
         if leave.who is not None:  # among many: others are often found within the same minute
@@ -874,9 +885,27 @@ class Logs(BaseCog):
 
         await send_all(add(*post) for post in leave.posts)
 
-    async def _post_moves(self, e: ev.PlayerClanChanged, from_clan: str) -> None:
+    async def _post_moves(self, from_clan: str, moves: Sequence[ev.PlayerClanChanged]) -> None:
+        """Where people went, in posts of their own instead of the ones about their leaves."""
         targets = await self.db.clan_log_targets(from_clan, "join_leave")
-        await send_all(self._post_move(target, e, from_clan) for target in targets)
+        if len(moves) < CROWD:
+            await send_all(self._post_move(target, e, from_clan) for target in targets for e in moves)
+            return
+        clan = (await self._clan_name(from_clan), from_clan, await self._badge(from_clan))
+        own = {e.new_clan_tag: await self.db.guilds_for_clan(e.new_clan_tag) for e in moves}
+
+        async def send(target: Any) -> None:
+            posts = []
+            for e in moves:
+                ours = target["guild_id"] in own[e.new_clan_tag]
+                embed = E.clan_move_embed(
+                    e.name, e.player_tag, clan[0], e.new_clan_name, e.new_clan_tag, ours, brief=True
+                )
+                posts.append(E.MemberPost(e.player_tag, embed, embed, e.since))
+            pages = E.crowd_embeds("clan_move", posts, clan, at=datetime.now(UTC))
+            await self._send_pages(from_clan, "join_leave", pages, only=[target["channel_id"]])
+
+        await send_all(send(target) for target in targets)
 
     async def _post_move(self, target: Any, e: ev.PlayerClanChanged, from_clan: str) -> None:
         """The move as its own post (same color/ping handling as outbox.send_clan_log)."""

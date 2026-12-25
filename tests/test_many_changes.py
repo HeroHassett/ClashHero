@@ -17,7 +17,7 @@ from test_logs import CWL_WAR, M, raid_weekend
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import player_link
+from clashhero.utils.fmt import clan_link, player_link
 
 PING = "<@&9>"
 HOURS = timedelta(hours=5)
@@ -57,6 +57,7 @@ KINDS = {
     "war preferences": lambda i: ev.WarPreferenceChanged(OLD, tag(i), name(i), True),
     "capital gold": lambda i: ev.CapitalContribution(OLD, tag(i), name(i), 1500 + i),
     "raid attacks": raid,
+    "moves": lambda i: ev.PlayerClanChanged(tag(i), name(i), OLD, FAR, "Far Clan"),
 }
 OF_A_CLAN_READ = ("joins", "leaves", "roles", "raid attacks")
 OF_PLAYER_READS = tuple(kind for kind in KINDS if kind not in OF_A_CLAN_READ)
@@ -70,6 +71,7 @@ TITLES = {
     "war preferences": "War preferences",
     "capital gold": "Capital Gold contributions",
     "raid attacks": "Raid attacks",
+    "moves": "Clan moves",
 }
 # The words of a post about one member that stand in the title or a heading of the one about many.
 SAID_ABOVE = {
@@ -80,6 +82,7 @@ SAID_ABOVE = {
     "war preferences": "▲ Opted in to war",
     "capital gold": "Contributed",
     "raid attacks": "this raid weekend",
+    "moves": "Left Old Clan now",
 }
 
 
@@ -483,6 +486,58 @@ async def test_there_is_room_for_where_everybody_went(clan, icons):
     assert all(len(p.embed.description) <= 4096 and p.edits == 1 for p in pages)
 
 
+@pytest.fixture
+async def left_before_a_restart(clan, start):  # noqa: F811
+    """So many have left, and the bot started again before it knew where they are: the last one in a clan that
+    nobody follows, the others in the server's other clan."""
+
+    async def left_before_a_restart(many):
+        *most, last = people = [m(tag(i), name(i)) for i in range(many)]
+        clan.coc.clan(OLD, "Old Clan", m("#B", "Bob"), *people)
+        for p in people:
+            clan.coc.players[p.tag] = player_obj(tag=p.tag, name=p.name, clan=NS(tag=OLD, name="Old Clan"))
+        await clan.read(OLD, *(p.tag for p in people))
+        clan.coc.clan(OLD, "Old Clan", m("#B", "Bob"))
+        await clan.read(OLD)
+        bot = await start()
+        posts(bot).clear()
+        posts(bot, 3).clear()
+        bot.coc.clan(NEW, "New Clan", *most)
+        bot.coc.players[last.tag] = player_obj(
+            tag=last.tag, name=last.name, clan=NS(tag=FAR, name="Far_Clan")
+        )
+        return bot
+
+    return left_before_a_restart
+
+
+@pytest.mark.parametrize(("many", "messages"), [(4, 4), (5, 1)])
+async def test_where_they_went_after_a_restart(left_before_a_restart, many, messages):
+    """The posts about their leaves can't be changed any more."""
+    bot = await left_before_a_restart(many)
+    await bot.read(NEW, tag(many - 1))
+    assert [p.content for p in posts(bot)] == [PING] * messages
+
+
+async def test_what_the_post_about_many_moves_says(left_before_a_restart):
+    bot = await left_before_a_restart(5)
+    await bot.read(NEW, tag(4))
+    [post], [elsewhere] = posts(bot), posts(bot, 3)
+    new, far = (
+        f"Now in **[New Clan]({clan_link(NEW)})** `#NEW`",
+        f"Now in **[Far\\_Clan]({clan_link(FAR)})** `#FAR`",
+    )
+    assert post.embed.description.split("\n") == [
+        "▲ **To this server's clans**",
+        *(line for i in range(4) for line in (who(i), new)),
+        "",
+        "**To other clans**",
+        *(who(4), far),
+    ]
+    assert elsewhere.embed.description.startswith(f"**To other clans**\n{who(0)}\n{new}\n")
+    assert post.embed.footer.text == "5 moves"
+
+
 async def test_a_deleted_post_isnt_replaced(clan):
     """Not five posts about where five leavers went in place of one that somebody deleted."""
     [post] = await happen(clan, *leavers_of(clan))
@@ -587,6 +642,15 @@ async def test_the_new_clan_is_added_when_the_bot_stops(clan, disconnected):
     await join(clan, NEW, 4)
     await clan.close()
     assert entry(post.embed, 4)[1:] == [OWN]
+
+
+async def test_a_move_found_after_a_restart_goes_out_when_the_bot_stops(left_before_a_restart, disconnected):
+    bot = await left_before_a_restart(6)
+    await bot.collector._poll_clan(NEW, datetime.now(UTC))
+    await bot.heard()
+    assert posts(bot) == []
+    await bot.close()
+    assert len(posts(bot)) == 1
 
 
 async def test_stopping_doesnt_wait_long_for_many_posts(clan, disconnected, quick_clock):

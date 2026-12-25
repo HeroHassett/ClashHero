@@ -451,16 +451,20 @@ def clan_move_embed(
     badge_url: str | None = None,
     at: datetime | None = None,
     since: datetime | None = None,
+    brief: bool = False,
 ) -> discord.Embed:
     """Where a player went, when that can't go into their leave post any more. ``own_clan`` marks one of the
-    server's clans."""
+    server's clans. ``brief``: for a post about many (see MemberPost), all from the same clan."""
     shown = shown_name(new_clan_name, new_clan_tag)
     new = f"**[{escape_markdown(shown)}]({clan_link(new_clan_tag)})**"
     if shown != new_clan_tag:
         new += f" `{new_clan_tag}`"
-    lines = [f"Left **{escape_markdown(shown_name(old_clan_name))}** · now in {new}"]
-    if own_clan:
-        lines.append(f"{_arrow('up')} That's one of this server's clans.")
+    if brief:
+        lines = [f"Now in {new}"]
+    else:
+        lines = [f"Left **{escape_markdown(shown_name(old_clan_name))}** · now in {new}"]
+        if own_clan:
+            lines.append(f"{_arrow('up')} That's one of this server's clans.")
     e = player_embed(name, tag, lines, GREEN if own_clan else GREY)
     return found_late(_clan_footer(e, old_clan_name, badge_url, at), since, at)
 
@@ -566,17 +570,17 @@ def league_change_embed(
     return _player_post(name, tag, lines, GREEN if up else RED if down else BLUE, ctx)
 
 
-# Posts about many members: the title, what they are, and the headings for those whose own posts are green,
-# red and blue.
-CROWDS: dict[str, tuple[str, ...]] = {
-    "join_leave": ("Joins and leaves", "change", "Joined", "Left"),
-    "role_change": ("Role changes", "change", "Promoted", "Demoted"),
-    "name_change": ("Name changes", "change"),
-    "town_hall": ("Town Hall upgrades", "upgrade"),
-    "league_change": ("League changes", "change", "Promoted", "Dropped", "Now in"),
-    "war_preference": ("War preferences", "change", "Opted in", "Opted out"),
-    "capital_contributions": ("Capital Gold contributions", "contribution"),
-    "capital_raids": ("Raid attacks", "raider"),
+# Posts about many members: the title, what they are, and the headings by the color of a member's own post.
+CROWDS: dict[str, tuple[str, str, dict[discord.Color, str]]] = {
+    "join_leave": ("Joins and leaves", "change", {GREEN: "Joined", RED: "Left"}),
+    "clan_move": ("Clan moves", "move", {GREEN: "To this server's clans", GREY: "To other clans"}),
+    "role_change": ("Role changes", "change", {GREEN: "Promoted", RED: "Demoted"}),
+    "name_change": ("Name changes", "change", {}),
+    "town_hall": ("Town Hall upgrades", "upgrade", {}),
+    "league_change": ("League changes", "change", {GREEN: "Promoted", RED: "Dropped", BLUE: "Now in"}),
+    "war_preference": ("War preferences", "change", {GREEN: "Opted in", RED: "Opted out"}),
+    "capital_contributions": ("Capital Gold contributions", "contribution", {}),
+    "capital_raids": ("Raid attacks", "raider", {}),
 }
 NEW_CLAN_CHARS = 100  # room below a leaver for where they went, which may only be found later
 
@@ -609,10 +613,10 @@ def crowd_embeds(
 ) -> list[discord.Embed]:
     """Many changes of a kind in a clan (name, tag, badge) as one post: below headings like "Joined" and
     "Left" every member, and all that a post of their own would say. Split across several embeds when long."""
-    title, noun, *words = CROWDS[log_type]
-    arrows = (_arrow("up"), _arrow("down"), "")
-    heads = [f"{arrow} **{word}**".strip() for arrow, word in zip(arrows, words, strict=False)]
-    colors = [GREEN, RED, BLUE][: len(heads)]
+    title, noun, words = CROWDS[log_type]
+    arrows = {GREEN: _arrow("up"), RED: _arrow("down")}
+    heads = {color: f"{arrows.get(color, '')} **{word}**".strip() for color, word in words.items()}
+    colors = list(heads)
     since, each = _late_ones({p.tag: p.since for p in posts if p.since}, [p.tag for p in posts])
 
     def place(p: MemberPost) -> int:
@@ -621,7 +625,7 @@ def crowd_embeds(
     pages: list[str] = []
     room, above = 0, None
     for p in sorted(posts, key=lambda p: (place(p), p.order, p.who.lower())):
-        head = [*heads, ""][place(p)]
+        head = heads.get(p.brief.color, "")
         late = some_time(each[p.tag], at) if p.tag in each else ""
         text = "\n".join(x for x in (p.who, p.brief.description, late) if x)
         block = f"{head}\n{text}".strip()
