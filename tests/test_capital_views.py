@@ -7,13 +7,15 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from test_capital import interaction
-from test_raid_weekend_page import LAST, LENGTH, LIVE, Game, entry, weekend
+from test_clan_games_month import add_points
+from test_raid_weekend_page import LAST, LENGTH, LIVE, Game, entry, members, weekend
 from test_war_buttons import click
 
 from clashhero.cogs import _capital_views as V
 from clashhero.cogs import _war_views
 from clashhero.cogs.capital import SEASON_CHOICES, Capital
 from clashhero.cogs.clangames import ClanGames
+from clashhero.services.emojis import EMOJIS
 from clashhero.utils.seasons import game_season, previous_game_season
 
 MAIN, SECOND, FAR = "#2CC", "#2YY", "#2VV"
@@ -46,8 +48,7 @@ class Page:
     """The page a command answered with, as it is after every press."""
 
     def __init__(self, db, game: Game | None = None) -> None:
-        self.db, self.game = db, game
-        self.bot = NS(db=db, coc=game)
+        self.db, self.bot = db, NS(db=db, coc=game)
         self.cogs = {"Capital": Capital(self.bot), "ClanGames": ClanGames(self.bot)}
         self.bot.get_cog = self.cogs.get
         self.embed: discord.Embed | None = None
@@ -82,8 +83,10 @@ class Page:
     @property
     def menus(self) -> dict[str, list[str]]:
         """What the menus offer, the shown one marked."""
-        menus = self._items(discord.ui.Select)
-        return {m.placeholder: [o.label + " (shown)" * o.default for o in m.options] for m in menus}
+        return {
+            menu.placeholder: [o.label + " (shown)" * o.default for o in menu.options]
+            for menu in self._items(discord.ui.Select)
+        }
 
     @property
     def weekends(self) -> list[str | None]:
@@ -92,14 +95,14 @@ class Page:
 
     async def press(self, label: str, user: int = 1) -> None:
         [button] = [b for b in self._items(discord.ui.Button) if (b.label or str(b.emoji)) == label]
-        await self._click(button, user)
+        await self.click(button, user)
 
     async def pick(self, menu: str, label: str, user: int = 1) -> None:
         [select] = [m for m in self._items(discord.ui.Select) if m.placeholder == menu]
         [value] = [o.value for o in select.options if o.label == label]
-        await self._click(select, user, value)
+        await self.click(select, user, value)
 
-    async def _click(self, item, user: int, *values: str) -> None:
+    async def click(self, item, user: int, *values: str) -> None:
         """As discord.py does it: the item whose template fits the id is made anew from it."""
         fits = [(c, c.__discord_ui_compiled_template__.fullmatch(item.custom_id)) for c in V.CAPITAL_ITEMS]
         [(cls, match)] = [(c, m) for c, m in fits if m]
@@ -202,6 +205,21 @@ async def test_a_clan_that_wasnt_in_the_picked_weekend_says_so(db, clans, clock)
     assert page.embed.title == "Raid Weekend · Dec 25 – 28"
 
 
+async def test_a_clan_that_isnt_in_the_picked_weekend_yet_reads_why(db, clans, clock):
+    """While it's on, a leader can still start it."""
+    await weekend(db, LAST)
+    await weekend(db, LIVE, state="ongoing")
+    await weekend(db, LAST, clan=SECOND)
+    page = await Page(db, Game(entry(LAST))).raids(1)
+    await page.pick("Pick a weekend", "Dec 25 – 28")
+    await page.pick("Pick a clan", "Second")
+    assert page.embed.title == "Raid Weekend · Dec 18 – 21"
+    assert "The Raid Weekend **Dec 25 – 28** is on, but this clan isn't in it yet." in page.embed.description
+    await weekend(db, LIVE, state="ongoing", clan=SECOND)
+    await page.press("🔄")
+    assert page.embed.title == "Raid Weekend · Dec 25 – 28"
+
+
 async def test_a_picked_weekend_that_isnt_stored_is_read_from_the_game(db, clans, clock):
     await weekend(db, LAST)
     for clan in (MAIN, SECOND):
@@ -227,7 +245,7 @@ async def test_the_menu_holds_the_newest_weekends_and_the_shown_one(db, clans, c
     page = await Page(db).raids(9)
     assert len(page.menus["Pick a weekend"]) == 25 and "Oct 16 – 19 (shown)" in page.menus["Pick a weekend"]
     old = V.PageButton("refresh", V.Shown("raids", MAIN, "2026-06-05"))
-    await page._click(old.item, 1)
+    await page.click(old.item, 1)
     assert page.embed.title == "Raid Weekend · Jun 5 – 8"
     offered = page.menus["Pick a weekend"]
     assert len(offered) == 25
@@ -429,16 +447,42 @@ async def test_the_raids_of_a_clan_the_server_dropped_come_from_the_game(db, cla
 async def test_a_menu_without_a_pick_does_nothing(db, clans, clock):
     page = await Page(db).contributions()
     before = page.embed
-    await page._click(page.view.children[2].item, 1)
+    await page.click(page.view.children[2].item, 1)
     assert page.embed is before and page.private == []
 
 
-def test_the_ids_fit(clock):
+@pytest.mark.parametrize(("page", "lists"), [("raids", 2), ("contributions", 0), ("games", 3)])
+async def test_the_longest_pages_fit_into_a_message(db, clans, clock, monkeypatch, page, lists):
+    """Discord takes 4,096 characters of text and 6,000 in all. Many more than 50 can play for a clan: one
+    leaves, the next joins."""
+    for icon in ("res_capital_gold", "ui_clan_games", "ui_arrow_down", "ui_stopwatch", "ui_sword"):
+        monkeypatch.setitem(EMOJIS._by_name, icon, f"<:{icon}:1234567890123456789>")
+    scorers = {f"#2PYLQG{n:03}": "W" * 15 for n in range(200)}
+    others = {f"#2QQQQQ{n:03}": "W" * 15 for n in range(50)}
+    await members(db, others, MAIN)
+    await members(db, scorers, SECOND)
+    await weekend(db, LAST, [(tag, name, 5, 6) for tag, name in scorers.items()])
+    await weekend(db, LIVE, state="ongoing")
+    await add_points(db, "2026-12", dict.fromkeys(scorers, 10000), MAIN)
+    await add_points(db, "2026-12", dict.fromkeys(list(others)[:17], 10000), SECOND)
+    await add_points(db, "2026-12", dict.fromkeys(list(others)[17:33], 10000), "")
+    await db.executemany(
+        "INSERT INTO season_stats (season_id, player_tag, clan_tag, capital_gold) VALUES (?, ?, ?, 123456)",
+        [(game_season().id, tag, MAIN) for tag in scorers],
+    )
+    shown = Page(db)
+    shown.bot.collector = NS(in_maintenance=True, maintenance_since=clock.now, outage=True)
+    options = {"raids": {"weeks_back": 1}, "games": {"missing": True}}.get(page, {})
+    e = (await getattr(shown, page)(**options)).embed
+    assert len(e.fields) == lists
+    assert "\n… and " in e.description and 3500 < len(e.description) <= 4096 and len(e) <= 6000
+
+
+def test_the_ids_fit():
     """Discord takes 100 characters."""
-    longest = V.Shown("games", "#" + "2PYLQGRJCUV0289", "2026-12", 50000, True)
+    longest = V.Shown("games", "#2PYLQGRJCUV0289", "2026-12-18", 50000, True)
     for action in ("refresh", "other", "weekend", "month", "clan"):
         assert len(longest.custom_id(action)) <= 100
-        assert len(longest._replace(page="raids", when="2026-12-18").custom_id(action)) <= 100
 
 
 @pytest.mark.parametrize("cog", [Capital, ClanGames])

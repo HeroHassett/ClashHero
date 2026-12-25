@@ -48,6 +48,11 @@ class Shown(NamedTuple):
     cap: int = 0  # /clangames: the cap that was typed
     missing: bool = False  # /clangames: with the list of who has no points
 
+    @property
+    def picked(self) -> str | None:
+        """The day or the month in ``when``, None if that is counted from the latest one."""
+        return self.when if len(self.when) > 1 else None
+
     def custom_id(self, action: str) -> str:
         return f"cg:{self.page}:{action}:{_bare(self.tag)}:{self.when}:{self.cap}:{int(self.missing)}"
 

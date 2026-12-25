@@ -200,16 +200,16 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
     if len(weekends) > LISTED_WEEKENDS:
         head.append(f"-# The latest **{LISTED_WEEKENDS}** are listed.")
     text = "\n".join(head)
-    listed = [r for r in rows if r["start_time"] in weekends[:LISTED_WEEKENDS]]
-    dates = [weekend_dates(r["start_time"], now) for r in listed]
-    done = [(f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}") for r in listed]
+    recent = [r for r in rows if r["start_time"] in weekends[:LISTED_WEEKENDS]]
+    dates = [weekend_dates(r["start_time"], now) for r in recent]
+    done = [(f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}") for r in recent]
     room = 4090 - len(text)
     if one_player:
         data = [(when, *numbers) for when, numbers in zip(dates, done, strict=True)]
         table = fit_table(data, ["WEEKEND", "ATK", "LOOT"], room, left=(0,), named=False)
     else:
-        data = [(*numbers, r["name"]) for numbers, r in zip(done, listed, strict=True)]
-        table = phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, marks=name_marks(listed))
+        data = [(*numbers, r["name"]) for numbers, r in zip(done, recent, strict=True)]
+        table = phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, marks=name_marks(recent))
     return f"{text}\n{table}"
 
 
@@ -281,8 +281,8 @@ class Capital(BaseCog):
             timestamp=discord.utils.utcnow(),
         )
         clan_header(e, clan.name, tag, clan.badge)
-        if summary is not None and shown.when != LATEST:  # one counted back is another one next week
-            shown = shown._replace(when=weekend_id(summary))
+        if summary is not None and not shown.picked and shown.when != LATEST:
+            shown = shown._replace(when=weekend_id(summary))  # counted back it's another one next week
         menu = weekend_options(weekends, summary)
         view = await page_view(self.db, guild_id, shown, menu="weekend", options=menu)
         if summary is None or not (on or final):
@@ -318,19 +318,21 @@ class Capital(BaseCog):
         stored, and about every other clan."""
         now = utcnow()
         live = raid_weekend(now)  # by the calendar: a clan is only in it once a leader has started it
-        tag, when = shown.tag, shown.when
-        picked = when if len(when) > 1 else None  # by its day, else counted back from the latest
-        asked = [w for w in weekends if weekend_id(w) == picked] if picked else weekends[int(when) :]
+        tag, picked = shown.tag, shown.picked
+        back = 0 if picked else int(shown.when)
+        if picked == live.id and live.contains(now):
+            picked = None  # that's the latest one: a clan that isn't in it yet reads why
+        asked = [w for w in weekends if weekend_id(w) == picked] if picked else weekends[back:]
         stored = asked[0] if asked else None
         begun = weekend_id(stored) if stored else None
-        waiting = live.contains(now) and when == LATEST and (begun is None or begun < live.id)
+        waiting = live.contains(now) and not picked and not back and (begun is None or begun < live.id)
         closing = stored is not None and not is_on(stored) and not is_final(stored)
         members = await cap_repo.raid_members(self.db, tag, stored["start_time"]) if stored else []
         if followed and stored and not waiting and not closing:
             return FoundWeekend(stored, members)
         # Counted back, the stored one can have another place in the game's log.
-        day = picked or (begun if followed and when != LATEST else None)
-        back = (live.start - from_iso(day)) // WEEK if day else int(when)
+        day = picked or (begun if followed and back else None)
+        back = (live.start - from_iso(day)) // WEEK if day else back
         try:
             log = [read_weekend(w) for w in await self.coc.get_raid_log(tag, limit=back + 1)]
         except Exception as error:
