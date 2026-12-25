@@ -190,6 +190,29 @@ def test_a_weekly_board_on_the_first_day_of_a_season_is_about_the_one_before(slo
         assert repo.reference_time(replace(weekly, board=board), slot, slot) == slot
 
 
+@pytest.mark.parametrize(
+    ("board", "hour", "minute", "posts"),
+    [
+        ("donations", 5, 0, ["Dec 21 05:00", "Dec 28 05:15", "Jan 04 05:00"]),
+        ("donations", 4, 45, ["Dec 21 04:45", "Dec 28 04:45", "Jan 04 04:45"]),  # the season is still on
+        ("trophies", 5, 0, ["Dec 21 05:00", "Dec 28 05:00", "Jan 04 05:00"]),  # they're the ones now
+        ("clan_games", 5, 0, ["Dec 28 05:00", "Jan 04 05:00"]),  # they go by months
+    ],
+)
+def test_a_weekly_board_waits_for_the_last_numbers_of_a_season_that_just_ended(board, hour, minute, posts):
+    """As long as the season-end board does."""
+    s = Schedule("weekly", hour, minute, 0, board=board)
+    assert _play(s, at(20, 12, month=12), datetime(2027, 1, 5, tzinfo=UTC)) == (posts, posts)
+
+
+def test_a_weekly_board_created_while_it_waits_still_posts():
+    s, now = Schedule("weekly", 5, 10, 0), at(28, 5, 12, month=12)
+    last = repo.initial_last_run(s, now)
+    assert repo.next_post_time(s, now, last) == at(28, 5, 15, month=12)
+    assert repo.due_slot(s, now, last) is None
+    assert repo.due_slot(s, at(28, 5, 15, month=12), last) == at(28, 5, 10, month=12)
+
+
 def test_a_weekly_board_thats_late_isnt_about_a_season_that_began_meanwhile():
     monday = Schedule("weekly", 4, 0, 0)
     ref = repo.reference_time(monday, at(28, 4, month=12), at(28, 5, 30, month=12))

@@ -58,7 +58,7 @@ MAX_LIVE_MINUTES = 1440
 DEFAULT_LIVE_MINUTES = 30
 MAX_BOARDS_PER_GUILD = 25
 
-# Season-end and reset boards wait for the period's last battles: the game shows some of them minutes later.
+# A board about a time that has just ended waits for its last battles: the game shows some minutes later.
 SETTLE = timedelta(minutes=15)
 # A fixed slot missed (e.g. bot offline) is still posted if we're back within this window.
 GRACE: dict[str, timedelta] = {
@@ -152,10 +152,6 @@ class Schedule:
         return self.kind == "live"
 
     @property
-    def settle(self) -> timedelta:
-        return SETTLE if self.kind in ("season_end", "legend_reset") else timedelta(0)
-
-    @property
     def clan_games(self) -> bool:
         return self.board == "clan_games"
 
@@ -213,16 +209,22 @@ def next_slot(s: Schedule, now: datetime, anchor: datetime | None = None) -> dat
 
 
 def post_time(s: Schedule, slot: datetime) -> datetime:
-    """When a slot is actually posted (season-end/reset boards wait for the final polls)."""
-    return slot + s.settle
+    """When a slot is actually posted (SETTLE)."""
+    if s.kind in ("season_end", "legend_reset"):
+        return slot + SETTLE
+    return max(slot, game_season(slot).start + SETTLE) if s.looks_back else slot
+
+
+def _passed_slot(s: Schedule, now: datetime, anchor: datetime | None = None) -> datetime:
+    """The latest slot whose post time has come."""
+    slot = previous_slot(s, now, anchor)
+    return slot if post_time(s, slot) <= _utc(now) else previous_slot(s, slot - timedelta(seconds=1), anchor)
 
 
 def initial_last_run(s: Schedule, now: datetime, anchor: datetime | None = None) -> datetime | None:
     """``last_run`` for a new board: every slot whose post time has passed counts as done, so the
     first scheduled post is the next one. Live boards start empty (posted straight away)."""
-    if s.is_live:
-        return None
-    return previous_slot(s, _utc(now) - s.settle, anchor)
+    return None if s.is_live else _passed_slot(s, now, anchor)
 
 
 def _games_before(slot: datetime) -> Window:
@@ -246,7 +248,7 @@ def due_slot(
         if last_run is None or now >= _utc(last_run) + interval - LIVE_SLACK:
             return now
         return None
-    slot = previous_slot(s, now - s.settle, anchor)
+    slot = _passed_slot(s, now, anchor)
     if (last_run is not None and slot <= _utc(last_run)) or _rests(s, slot, last_run):
         return None
     if now - post_time(s, slot) > GRACE[s.kind]:
@@ -270,7 +272,7 @@ def next_post_time(
         return max(now, _utc(last_run) + timedelta(minutes=s.interval_minutes or DEFAULT_LIVE_MINUTES))
     if due_slot(s, now, last_run, anchor) is not None:
         return now
-    slot = next_slot(s, now - s.settle, anchor)
+    slot = next_slot(s, _passed_slot(s, now, anchor), anchor)
     if _rests(s, slot, last_run):
         slot = next_slot(s, next_clan_games(_games_before(slot)).start, anchor)
     return post_time(s, slot)
