@@ -521,6 +521,37 @@ DYNAMIC_ITEMS = (BaseSetButton, RoundButton, OldControl)
 
 
 PLAYER_MENUS = 2  # menus of 25 players: a CWL lineup is at most 30
+MORE_BASES = "more"  # the last option of a menu that can't hold every base
+BASES_PER_PAGE = MAX_OPTIONS - 1  # beside it
+
+
+class BaseSelect(discord.ui.Select):
+    """A menu of bases. When they don't all fit, its last option turns the page; the view offers them
+    again then (``turn``), as they may have changed. After the last page comes the first."""
+
+    def __init__(self, *, row: int) -> None:
+        super().__init__(placeholder="Base", row=row)
+        self.start = 0
+
+    @property
+    def turned(self) -> bool:
+        return self.values == [MORE_BASES]
+
+    def offer(self, options: Sequence[discord.SelectOption], *, turn: bool = False) -> None:
+        total = len(options)
+        if total <= MAX_OPTIONS:
+            self.options, self.placeholder = list(options), "Base"
+            return
+        after = self.start + BASES_PER_PAGE
+        self.start = after if turn and after < total else 0
+        shown = options[self.start : self.start + BASES_PER_PAGE]
+        more = discord.SelectOption(
+            label="More bases",
+            value=MORE_BASES,
+            description=f"Shown now: {self.start + 1} to {self.start + len(shown)} of {total}",
+            emoji="➡️",
+        )
+        self.options, self.placeholder = [*shown, more], f"Base ({total})"
 
 
 def _choice_text(choice: Any) -> str:
@@ -554,7 +585,7 @@ class ChangeBaseFlow(PanelView):
         self.row: Mapping[str, Any] | None = None  # the player being changed
         self.bases: dict[int, Mapping[str, Any]] = {}
         self.player_selects: list[discord.ui.Select] = []
-        self.base_select = discord.ui.Select(placeholder="Base", row=PLAYER_MENUS)
+        self.base_select = BaseSelect(row=PLAYER_MENUS)
         self.base_select.callback = self.pick_base
 
     async def reload(self) -> None:
@@ -605,7 +636,10 @@ class ChangeBaseFlow(PanelView):
             title=f"Change a base{SEP}Round {self.round_no}", description=text, color=self.color
         )
 
-    async def pick_player(self, interaction: discord.Interaction, assignment_id: int) -> None:
+    async def pick_player(
+        self, interaction: discord.Interaction, assignment_id: int, *, turn: bool = False
+    ) -> None:
+        """Offer the bases for this player (``turn``: the next page of them)."""
         from clashhero.cogs import _cwl_base_rounds as rounds
 
         await require(interaction)
@@ -625,13 +659,11 @@ class ChangeBaseFlow(PanelView):
                 f"There are no {th} war or CWL bases in the library. Add some with `/bases panel`."
             )
         self.row = row
-        self.base_select.options = [
+        options = [
             discord.SelectOption(label=clip(c.name, 100), value=str(c.id), description=_choice_text(c))
-            for c in choices[:MAX_OPTIONS]
+            for c in choices
         ]
-        self.base_select.placeholder = (
-            "Base" if len(choices) <= MAX_OPTIONS else f"Base: the first {MAX_OPTIONS} of {len(choices)}"
-        )
+        self.base_select.offer(options, turn=turn)
         if self.base_select not in self.children:
             self.add_item(self.base_select)
         await interaction.response.edit_message(embed=self.embed(), view=self)
@@ -642,6 +674,9 @@ class ChangeBaseFlow(PanelView):
         await require(interaction)
         if self.row is None:
             raise ResolveError("Pick a player first.")
+        if self.base_select.turned:
+            await self.pick_player(interaction, self.row["id"], turn=True)
+            return
         await interaction.response.defer()  # a base changed after sending is sent at once
         change = await change_base(self.bot, self.round_id, self.row["id"], int(self.base_select.values[0]))
         self.row = None
@@ -744,7 +779,8 @@ class Library:
         """A Town Hall's bases: fresh ones first, then the clan's used ones, then the layouts CWL
         never hands out; by name within each."""
         rows = [b for b in self.bases if b["town_hall"] == town_hall]
-        return sorted(rows, key=lambda b: (not self.is_fresh(b), not in_cwl_pool(b), b["name"].lower()))
+        order = base_repo.name_order
+        return sorted(rows, key=lambda b: (not self.is_fresh(b), not in_cwl_pool(b), order(b["name"])))
 
     def fresh(self, rows: Sequence[Mapping[str, Any]]) -> int:
         return sum(self.is_fresh(b) for b in rows)
@@ -1451,7 +1487,7 @@ class BaseBrowser(PanelView):
         self.town_hall: int | None = None
         self.th_select = discord.ui.Select(placeholder="Town Hall", options=self._th_options(), row=0)
         self.th_select.callback = self.pick_town_hall
-        self.base_select = discord.ui.Select(placeholder="Base", row=1)  # shown once a Town Hall is picked
+        self.base_select = BaseSelect(row=1)  # shown once a Town Hall is picked
         self.base_select.callback = self.pick_base
         self.add_item(self.th_select)
 
@@ -1495,27 +1531,32 @@ class BaseBrowser(PanelView):
 
     async def pick_town_hall(self, interaction: discord.Interaction) -> None:
         await require(interaction)
-        self.town_hall = th = int(self.th_select.values[0])
+        await self._offer(interaction, int(self.th_select.values[0]))
+
+    async def _offer(self, interaction: discord.Interaction, th: int, *, turn: bool = False) -> None:
+        """Offer the Town Hall's bases (``turn``: the next page of them)."""
+        self.town_hall = th
         await self.panel.reload()
         rows = self.panel.library.at(th)
         if not rows:
             raise ResolveError(f"There are no TH{th} bases any more.")
         self.th_select.options = self._th_options()
-        self.base_select.options = [
+        options = [
             discord.SelectOption(
                 label=clip(b["name"], 100), value=str(b["id"]), description=self._base_line(b)
             )
-            for b in rows[:MAX_OPTIONS]
+            for b in rows
         ]
-        self.base_select.placeholder = (
-            "Base" if len(rows) <= MAX_OPTIONS else f"Base: the first {MAX_OPTIONS} of {len(rows)}"
-        )
+        self.base_select.offer(options, turn=turn)
         if self.base_select not in self.children:
             self.add_item(self.base_select)
         await interaction.response.edit_message(embed=self.embed(), view=self)
 
     async def pick_base(self, interaction: discord.Interaction) -> None:
         await require(interaction)
+        if self.base_select.turned:
+            await self._offer(interaction, self.town_hall, turn=True)
+            return
         base_id = int(self.base_select.values[0])
         if self.mode == "post":
             base = await base_repo.get_base(interaction.client.db, base_id)

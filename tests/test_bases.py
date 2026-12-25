@@ -58,6 +58,27 @@ def test_filter_bases():
     assert len(repo.filter_bases(rows, "")) == 3
 
 
+PACK = [f"Pack CWL | {n} | box" for n in range(1, 13)]
+
+
+def test_base_names_sort_by_their_numbers():
+    names = ["1 | box", "Box²", "Pack | 2 | box", "pack | 2 | ring", "Pack | 10 | box", "Ring"]
+    assert sorted(reversed(names), key=repo.name_order) == names
+
+
+def test_suggestions_come_in_the_order_of_their_numbers():
+    rows = [{"name": n, "town_hall": 17, "type": "cwl"} for n in sorted(PACK)]
+    assert [r["name"] for r in repo.filter_bases(rows, "")] == PACK
+
+
+async def test_the_lists_come_in_the_order_of_their_numbers(db):
+    for name in sorted(PACK):
+        base_id = await repo.add_base(db, 1, name, 17, added_by=9)
+        await repo.record_usage(db, base_id, "2026-11", 1, None)
+    assert [r["name"] for r in await repo.list_bases_with_usage(db, 1, "2026-11")] == PACK
+    assert [r["base_name"] for r in await repo.usage_report(db, 1, "2026-11")] == PACK
+
+
 LINK = "https://link.clashofclans.com/en?action=OpenLayout&id=TH16%3AWB%3AAAAA-b_c"
 
 

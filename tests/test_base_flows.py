@@ -673,6 +673,88 @@ async def test_browse_edit_and_delete_confirm(db, monkeypatch):
         await button(view, "Edit").callback(act(bot))
 
 
+def page(select):
+    """The bases a menu offers now, and what its option for the other ones says."""
+    names = [o.label for o in select.options if o.label != "More bases"]
+    return names, next((o.description for o in select.options if o.label == "More bases"), None)
+
+
+async def next_page(bot, select):
+    select._values = [next(o.value for o in select.options if o.label == "More bases")]
+    it = act(bot)
+    await select.callback(it)
+    return it
+
+
+async def base_menu(db, monkeypatch, where, count):
+    """A menu of ``count`` bases of a Town Hall, the first ten of them used by now: the one for a round's
+    player, or the one of the panel. Returns the bot, the menu, and the ids in the order to offer them."""
+    w = await world(db, monkeypatch, clan=ALPHA)
+    leaders(monkeypatch)
+    names = [f"Pack | {n} | box" for n in range(1, count + 1)]
+    ids = dict(zip(names, await add_bases(db, *names), strict=True))
+    for name in names[:10]:
+        await base_repo.record_usage(db, ids[name], cwl_season_id(), 1, None, ALPHA)
+    if where == "round":
+        rnd = event(1, (("#P1", "Alpha", 16),), clan=ALPHA, season=cwl_season_id())
+        rid = await rounds.prepare_round(w.bot, rnd)
+        flow = await open_change(w, rid)
+        await pick_player(flow, (await rows_by_tag(db, rid))["#P1"]["id"], w.bot)
+        select = flow.base_select
+    else:
+        panel, _ = await open_panel(w.bot, ALPHA)
+        _, browser = await browse_to(w.bot, panel, 16, ids[names[0]])
+        select = browser.base_select
+    return w, select, [*names[10:], *names[:10]], ids
+
+
+@pytest.mark.parametrize("where", ["round", "panel"])
+async def test_every_base_of_a_town_hall_can_be_picked(db, monkeypatch, where):
+    w, select, names, ids = await base_menu(db, monkeypatch, where, 61)
+    assert select.placeholder == "Base (61)"
+    assert page(select) == (names[:24], "Shown now: 1 to 24 of 61")
+    await next_page(w.bot, select)
+    assert page(select) == (names[24:48], "Shown now: 25 to 48 of 61")
+    turned = await next_page(w.bot, select)
+    assert page(select) == (names[48:], "Shown now: 49 to 61 of 61")
+    assert turned.response.last("edit")["view"] is select.view
+    assert [int(o.value) for o in select.options[:-1]] == [ids[n] for n in names[48:]]
+    await next_page(w.bot, select)
+    assert page(select) == (names[:24], "Shown now: 1 to 24 of 61")
+
+
+@pytest.mark.parametrize("where", ["round", "panel"])
+async def test_a_menu_that_holds_every_base_has_one_page(db, monkeypatch, where):
+    w, select, names, _ = await base_menu(db, monkeypatch, where, 25)
+    assert select.placeholder == "Base" and page(select) == (names, None)
+
+
+async def test_a_base_from_a_later_page_is_given_to_the_player(db, monkeypatch):
+    w, select, names, ids = await base_menu(db, monkeypatch, "round", 61)
+    await next_page(w.bot, select)
+    select._values = [str(ids[names[30]])]
+    await select.callback(act(w.bot))
+    (row,) = await cwl_bases.assignments(db, 1)
+    assert (row["base_id"], row["reason"]) == (ids[names[30]], "leader")
+
+
+async def test_the_menu_starts_at_its_first_page_for_the_next_player(db, monkeypatch):
+    w, select, names, _ = await base_menu(db, monkeypatch, "round", 61)
+    flow = select.view
+    await next_page(w.bot, select)
+    await pick_player(flow, flow.row["id"], w.bot)
+    assert page(select)[1] == "Shown now: 1 to 24 of 61"
+
+
+async def test_the_menu_keeps_working_when_bases_are_deleted_meanwhile(db, monkeypatch):
+    w, select, names, ids = await base_menu(db, monkeypatch, "round", 61)
+    await next_page(w.bot, select)
+    for name in names[30:]:
+        await base_repo.delete_base(db, ids[name])
+    await next_page(w.bot, select)
+    assert page(select) == (names[:24], "Shown now: 1 to 24 of 30")
+
+
 async def test_delete_warns_who_holds_the_base_in_an_open_round(db, monkeypatch):
     """Deleting a base handed out in a round that hasn't started its battle day names the players
     who have it, who would lose it; once the round's use is recorded, nobody is named."""
