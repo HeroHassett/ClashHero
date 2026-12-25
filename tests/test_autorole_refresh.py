@@ -99,8 +99,49 @@ async def test_a_role_that_fits_but_cant_be_given_isnt_said_not_to_fit(run):
     for role_id in (ELDER, TH18):
         run.server.roles[role_id].position = 20
     first, *notes = await refresh(run, MIA)
-    assert first == "✅ Nothing to change for <@11>."
+    assert first == "✅ Nothing I can change for <@11>."
     assert len(notes) == 1 and notes[0].startswith("⚠️ I can't give <@&51>, <@&80>")
+
+
+@pytest.fixture
+def cant_give(run):
+    """The role for Town Hall 18 was moved above the bot's own. Returns the line that says so."""
+    run.server.roles[TH18].position = 20
+    return (
+        "⚠️ I can't give <@&80>: it's above my own role <@&60>. Move my role above it in Server Settings, "
+        "Roles, then try again."
+    )
+
+
+async def test_who_misses_a_role_the_bot_cant_give_isnt_up_to_date(run, cant_give):
+    assert await refresh(run, MIA) == ["✅ I changed what I could for <@11>.", "▲ <@&51>", cant_give]
+    assert await refresh(run, MIA) == [
+        "✅ Nothing I can change for <@11>.",
+        "The other roles fit already: <@&51>",
+        cant_give,
+    ]
+
+
+async def test_a_role_the_bot_cant_take_is_no_reason_to_be_up_to_date(run, cant_give):
+    give(run, NOBODY, TH18)
+    assert await refresh(run, NOBODY) == ["✅ Nothing I can change for <@10>.", NO_LINK, cant_give]
+
+
+async def test_a_role_that_cant_be_given_is_nothing_to_somebody_it_doesnt_fit(run, cant_give):
+    assert await refresh(run, OUTSIDER) == [
+        "✅ Nothing to change for <@16>.",
+        "None of the roles set up fits the linked accounts.",
+        cant_give,
+    ]
+
+
+async def test_somebody_who_had_the_role_before_it_was_moved_misses_nothing(run, cant_give):
+    give(run, MIA, ELDER, TH18)
+    assert await refresh(run, MIA) == [
+        "✅ Nothing to change for <@11>.",
+        "The roles fit already: <@&80> <@&51>",
+        cant_give,
+    ]
 
 
 @pytest.mark.parametrize(
@@ -113,7 +154,17 @@ async def test_roles_that_wait_for_the_removal_delay_are_named(run, db, auto_upd
     answer = await refresh(run, NOBODY)
     due = await db.fetchval("SELECT remove_after FROM autorole_pending_removals WHERE user_id = ?", (NOBODY,))
     waiting = line.format(int(datetime.fromisoformat(due).timestamp()))
-    assert answer == ["✅ Nothing to change for <@10>.", waiting, NO_LINK]
+    assert answer == ["✅ Nothing to change for <@10> yet.", waiting, NO_LINK]
+
+
+async def test_a_waiting_role_isnt_said_to_fit(run):
+    await run("config", removal_delay_hours=24)
+    await run("town-hall", level=16, role=run.server.roles[MEMBER])
+    give(run, MIA, MEMBER, ELDER, TH18)
+    first, waiting, why = await refresh(run, MIA)
+    assert first == "✅ Nothing to change for <@11> yet."
+    assert waiting.startswith("⏱️ <@&50> goes <t:")
+    assert why == "The other roles fit already: <@&51> <@&80>"
 
 
 async def test_a_role_that_somebody_else_just_dealt_with_isnt_taken(run, monkeypatch):
@@ -308,6 +359,32 @@ async def test_refreshing_everyone_says_how_many_discord_refused(db):
         "▲ **2** roles given · ▼ **0** taken away",
         "⚠️ Discord refused the change for **1** person. Try again in a few minutes.",
     ]
+
+
+def role_above(server):
+    server.roles[TH18].position = 20
+
+
+def role_deleted(server):
+    del server.roles[TH18]
+
+
+def no_manage_roles(server):
+    server.me.guild_permissions = Permissions(manage_nicknames=True)
+
+
+def no_manage_nicknames(server):
+    server.me.guild_permissions = Permissions(manage_roles=True)
+
+
+@pytest.mark.parametrize("trouble", [role_above, role_deleted, no_manage_roles, no_manage_nicknames])
+async def test_not_everyone_is_up_to_date_while_the_bot_cant_do_something(run, db, trouble):
+    await repo.update_settings(db, 1, nick_enabled=1, family_format="{NAME}")
+    trouble(run.server)
+    assert (await run("refresh", everyone=True)).startswith("✅ I changed what I could.\n")
+    first, note = (await run("refresh", everyone=True)).split("\n")
+    assert first == "✅ There was nothing I could change."
+    assert note.startswith("⚠️ ")
 
 
 async def test_nobody_is_up_to_date_with_nothing_set_up(db):
