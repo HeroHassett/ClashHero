@@ -266,21 +266,25 @@ def top_today_table(rows: Sequence[Any], mode: str, *, by_week: bool = False) ->
 
 # What people call a country that has another name in the game's list, by its code there.
 USUAL_NAMES = {
-    "US": ("usa", "america"),
-    "GB": ("uk", "england", "great britain"),
+    "US": ("usa", "america", "united states of america"),
+    "GB": ("uk", "england", "scotland", "wales", "britain", "great britain"),
     "TR": ("turkey",),
     "CI": ("ivory coast",),
     "NL": ("holland",),
     "AE": ("uae", "emirates"),
+    "SA": ("ksa",),
     "CZ": ("czechia",),
     "KR": ("korea",),
+    "MO": ("macao",),
+    "SZ": ("eswatini",),
 }
 
 
 def _plain(name: str) -> str:
-    """A country's name as people type it: small letters without accents or signs."""
+    """A country's name as people type it: small letters, no accents, signs or "the", "St." written out."""
     letters = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
-    return " ".join(re.sub(r"[^\w\s]", " ", letters.casefold().replace(".", "")).split())
+    words = " ".join(re.sub(r"[^\w\s]", " ", letters.casefold().replace(".", "")).split())
+    return re.sub(r"^st\b", "saint", words.removeprefix("the "))
 
 
 def _country_fit(country: coc.Location, typed: str) -> int | None:
@@ -292,9 +296,10 @@ def _country_fit(country: coc.Location, typed: str) -> int | None:
         return 0
     if len(typed) > 2 and any(n.startswith(typed) for n in usual):
         return 1
-    if name.startswith(typed):
+    if name.replace(" ", "").startswith(typed.replace(" ", "")):  # also "srilanka"
         return 2
-    if any(word.startswith(typed) for word in name.split()):
+    words = iter(name.split())
+    if all(any(word.startswith(start) for word in words) for start in typed.split()):  # also "s korea"
         return 3
     return 4 if typed in name else None
 
