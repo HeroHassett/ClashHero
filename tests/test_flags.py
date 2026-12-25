@@ -176,13 +176,36 @@ def test_flags_summary_counts_bans_and_strikes():
     assert cog.flags_summary([]) == "⛔ **0** bans · ⚠️ **0** strikes"
 
 
-def test_summary_line_pads_total():
+def test_a_summary_row_has_the_player_on_one_line_and_their_strikes_on_the_next():
     r = {"total": 7, "name": "A", "player_tag": "#P1", "strikes": 3, "last_strike": NOW.isoformat()}
-    line = cog.summary_line(1, {**r, "banned": 0}, width=2)
-    assert line.startswith(f"` 1.` ` 7` [A]({player_link('#P1')}) `#P1` · 3 strikes, latest <t:")
-    assert "banned" not in line
-    assert cog.summary_line(2, {**r, "strikes": 1, "banned": 1}).endswith(" · ⛔ banned")
-    assert "1 strike, latest" in cog.summary_line(2, {**r, "strikes": 1, "banned": 0})
+    latest = f"latest {ts(NOW.isoformat(), 'd')}"
+    assert cog.summary_line(1, {**r, "banned": 0}, width=2).split("\n") == [
+        f"` 1.` ` 7` [A]({player_link('#P1')}) `#P1`",
+        f"-# 3 strikes · {latest}",
+    ]
+    banned = cog.summary_line(12, {**r, "strikes": 1, "banned": 1})
+    assert banned.startswith("`12.` `7` [A]") and banned.endswith(f"\n-# 1 strike · {latest} · ⛔ banned")
+
+
+async def summary_page(db):
+    """What /flag summary shows."""
+    answers = []
+
+    async def send(**kw):
+        answers.extend(kw["embeds"])
+
+    i = NS(guild_id=1, response=NS(send_message=send, is_done=lambda: False), client=NS(db=db))
+    await cog.Flags.summary.callback(cog.Flags(NS(db=db)), i)
+    return answers[0].description
+
+
+async def test_the_summary_says_what_its_numbers_are(db):
+    assert await summary_page(db) == "No active strikes."
+    await repo.create_flag(db, 1, "#P1", "strike", None, 9, NOW, weight=3)
+    await repo.create_flag(db, 1, "#P1", "strike", None, 9, NOW, weight=2)
+    about, gap, row, _ = (await summary_page(db)).split("\n")
+    assert about == "-# The number is what a player's active strikes add up to (Strike ×3 counts as 3)."
+    assert gap == "" and row.startswith("` 1.` `5` ")
 
 
 def test_fit_blocks_notes_what_is_left_out():
@@ -224,10 +247,12 @@ def test_dm_embed():
         expires_at=None,
         total=5,
     )
-    fields = {f.name: f.value for f in e.fields}
-    assert "strike" in e.title and fields["Weight"] == "**2**" and fields["Active strike total"] == "**5**"
-    assert e.description == f"Account: [A]({player_link('#P1')}) `#P1`"
-    assert fields["Expires"] == "Never" and fields["Reason"] == "No reason given."
+    assert "strike" in e.title
+    assert e.description.split("\n") == [
+        f"Account: [A]({player_link('#P1')}) `#P1`",
+        "This strike counts as **2**. Your active strikes on this account add up to **5**.",
+    ]
+    assert {f.name: f.value for f in e.fields} == {"Reason": "No reason given.", "Expires": "Never"}
     ban = cog.dm_embed(
         guild_name="Family",
         player_name="A",
@@ -237,7 +262,8 @@ def test_dm_embed():
         weight=1,
         expires_at=None,
     )
-    assert "banned" in ban.title and "Weight" not in {f.name for f in ban.fields}
+    assert "banned" in ban.title and "strike" not in ban.description
+    assert [f.name for f in ban.fields] == ["Reason", "Expires"]
 
 
 class _User:
