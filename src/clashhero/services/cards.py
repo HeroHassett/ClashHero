@@ -31,7 +31,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlparse
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps, features
 
 from clashhero.services.army import Army, ArmyUsage, HeroLoadout, HeroUsage, Unit
 from clashhero.services.icons import font_dir
@@ -169,6 +169,36 @@ def _visible(ch: str) -> bool:
 
 Run = tuple[str, ImageFont.FreeTypeFont]
 
+# Which way a character is read: R from right to left, L from left to right, 0 a number, m a mark
+# on the letter before it.
+_READING = {"R": "R", "AL": "R", "L": "L", "EN": "0", "AN": "0", "NSM": "m"}
+# Words read from right to left with all that is between them, and a number behind them: like
+# another word, it stands on their left. x is a character that their font doesn't have.
+_RIGHT_TO_LEFT = re.compile(r"R([^x]*R)?m*([^Lx()]*(0|\(0+\)))?")
+
+
+@lru_cache(maxsize=32)
+def _joining_font(path: str, size: float, index: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(path, size, index=index, layout_engine=ImageFont.Layout.RAQM)
+
+
+def _join_right_to_left(chars: list[Run]) -> None:
+    """Give Arabic and Hebrew words a font that joins their letters and draws them from right to
+    left. Pillow needs FriBiDi for that; without it they stay as they are."""
+    font = next((f for ch, f in chars if unicodedata.bidirectional(ch) in ("R", "AL")), None)
+    if font is None or not features.check("raqm"):
+        return
+
+    def reading(ch: str) -> str:
+        if not _has_glyph(font, ch):
+            return "x"
+        return ch if ch in "()" else _READING.get(unicodedata.bidirectional(ch), " ")
+
+    joining = _joining_font(font.path, font.size, font.index)
+    for words in _RIGHT_TO_LEFT.finditer("".join(reading(ch) for ch, _ in chars)):
+        for i in range(*words.span()):
+            chars[i] = (chars[i][0], joining)
+
 
 def _runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
     """Split ``text`` into runs drawable with one font each, first font that has the glyph.
@@ -185,6 +215,7 @@ def _runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
             chars.append((ch, font))
     while chars and chars[-1][0] == " ":
         chars.pop()
+    _join_right_to_left(chars)
     runs: list[Run] = []
     for ch, font in chars:
         if runs and runs[-1][1] is font:
