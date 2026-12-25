@@ -308,6 +308,7 @@ def test_the_rules_leave_out_what_doesnt_apply():
     assert rules(event(days_required=0, clan_prizes=()), SEASON.start) == [
         "Prizes go by global rank when the season ends. Only Legend League I counts.",
         f"Be in the clan at the season's last daily reset, {ts(SEASON.end, 'f')}.",
+        "New to the clan? Ask a leader to add you.",
         "Players who don't qualify are skipped.",
         "The leaders have the final say and hand out the prizes.",
     ]
@@ -320,6 +321,13 @@ def test_newcomers_read_until_when_joining_is_worth_it():
     last = resets(SEASON)[-14]
     for now, there in ((last - timedelta(minutes=1), True), (last, False), (OVER, False)):
         assert any("New to the clan?" in p for p in rules(event(), now)) is there
+
+
+def test_without_a_number_of_days_newcomers_still_need_a_leader():
+    """They only have to be there at the last reset, but nobody is in the event by themselves."""
+    for now, there in ((SEASON.start, True), (SEASON.end - timedelta(minutes=1), True), (OVER, False)):
+        points = rules(event(days_required=0), now)
+        assert ("New to the clan? Ask a leader to add you." in points) is there
 
 
 def test_the_rules_of_a_season_with_one_cwl():
@@ -1246,8 +1254,11 @@ def test_the_results_say_where_the_winners_are_and_what_the_button_would_do():
 def test_winners_posted_before_the_bot_kept_whether_they_have_the_cwl_note():
     assert "nothing has changed since" in winners_post(ALICE, BOB)[0]
     assert "takes the CWL note off" in winners_post(ALICE, BOB, cwl_sent=True)[1]
-    nobody = winners_post(LATE, before=(LATE,), cwl_sent=True)  # a post that never had it
-    assert "nothing has changed since" in nobody[0]
+    # Posts that never had it: nobody won, or they came after the CWL check.
+    nobody = winners_post(LATE, before=(LATE,), cwl_sent=True)
+    after = discord.utils.time_snowflake(cwl_check_at(SEASON) + timedelta(hours=1))
+    late = winners_post(ALICE, BOB, cwl_sent=True, winners_message_id=after)
+    assert "nothing has changed since" in nobody[0] and "nothing has changed since" in late[0]
 
 
 def test_posted_winners_that_wait_for_a_decision_dont_offer_the_button():
@@ -1469,8 +1480,10 @@ def test_the_preview_says_that_new_members_have_to_be_added():
 def test_the_preview_says_where_its_button_will_post():
     """The last moment to notice that the channels were mixed up."""
     here = dict(channel_id=100, leaders_channel_id=200)
+    waits = " once the game has published the season's final ranking"  # as after pressing it
     for fx, now, said in (
         (facts(ALICE), MID, "; the leaders' results go to <#200> after the season."),
+        (facts(ALICE, as_of=SEASON.end), OVER, f"; the leaders' results go to <#200>{waits}."),
         (facts(ALICE, as_of=SEASON.end, official=True), OVER, "; the leaders' results go to <#200>."),
     ):
         first, *_ = checks(event(id=None, **here), fx, now).description.split("\n")

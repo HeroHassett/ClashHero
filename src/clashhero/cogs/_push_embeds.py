@@ -289,8 +289,10 @@ def _rules(event: PushEvent, now: datetime) -> str:
     else:
         stay = f"Be in the clan at the season's last daily reset, {last}."
     points = [f"{goes_by} when the season ends. Only Legend League I counts.", stay]
-    if (join := last_join(event.season, event.days_required)) and now < join:
-        points.append(f"New to the clan? Join before {ts(join, 'f')}, and ask a leader to add you.")
+    join = last_join(event.season, event.days_required)
+    if now < (join or event.season.end):
+        ask = f"Join before {ts(join, 'f')}, and ask" if join else "Ask"
+        points.append(f"New to the clan? {ask} a leader to add you.")
     points += [f"Players who don't qualify are {skipped(event)}.", *_cwl_lines(event)]
     points.append("The leaders have the final say and hand out the prizes.")
     return "\n".join(f"- {p}" for p in points)
@@ -506,8 +508,9 @@ def winners_due(event: PushEvent, standings: Standings) -> list[str]:
     if winners_key(event.posted) != winners_key(winners_json(standings)):
         due.append("corrects the post")
     noted = event.cwl_noted
-    if noted is None:  # posted by a version that didn't record it, so before the CWL check
-        noted = event.cwl_check and event.posted != "[]"
+    if noted is None:  # posted by a version that didn't record it: until the CWL check it had one
+        sent = discord.utils.snowflake_time(event.winners_message_id)
+        noted = event.cwl_check and event.posted != "[]" and sent < cwl_check_at(event.season)
     if noted != note:
         change = "adds the CWL note" if note else "takes the CWL note off"
         due.append(change if due else f"{change} {'to ' if note else ''}the post")
@@ -1013,11 +1016,16 @@ def cwl_embed(
 # ------------------------------------------------------------------ the preview
 
 
-def _on_press(event: PushEvent, facts: Facts, old: PushEvent | None) -> str:
+def _on_press(event: PushEvent, facts: Facts, old: PushEvent | None, now: datetime) -> str:
     """Where the button under the preview posts. ``old``: the event as it's saved, for an edit."""
     here, leaders = f"<#{event.channel_id}>", f"<#{event.leaders_channel_id}>"
     if event.id is None:
-        when = "" if facts.official else " after the season"
+        if finished(event, facts, now):
+            when = ""
+        elif now < event.season.end:
+            when = " after the season"
+        else:
+            when = " once the game has published the season's final ranking"
         return f"**Post it** puts the standings in {here}; the leaders' results go to {leaders}{when}."
     old = old or event  # deleted since the form was opened: saving will say so
     if old.message_id is None:
@@ -1046,7 +1054,7 @@ def checks_embed(
     couldn't be read, what looks odd, and what the prizes would have come to at the last reset."""
     new, over = event.id is None, now >= event.season.end
     e = discord.Embed(title=f"Check before you {'post' if new else 'save'}", color=color)
-    lines = [f"Only you can see this. {_on_press(event, facts, old)}"]
+    lines = [f"Only you can see this. {_on_press(event, facts, old, now)}"]
     if not over:
         last, days = last_join(event.season, event.days_required), plural(event.days_required, "day")
         if last and now >= last:
