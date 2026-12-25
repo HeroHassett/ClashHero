@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from typing import Any
 
 import discord
@@ -37,8 +36,6 @@ log = logging.getLogger(__name__)
 
 OUR_KINDS = ("war_embed", "cwl_embed", "clan_games", "last_seen", "clan_embed")
 KIND_CHOICES = [app_commands.Choice(name=LIVE_KINDS[k], value=k) for k in OUR_KINDS]
-WAR_DEBOUNCE_SECONDS = 60
-
 
 # The game icon (ICONS key) shown beside each kind of live embed in /live list.
 KIND_ICONS = {
@@ -82,10 +79,6 @@ def board_cap(options: dict | None, games_id: str) -> int | None:
 
 class Live(BaseCog):
     live = app_commands.Group(name="live", description="Auto-updating embeds", guild_only=True)
-
-    def __init__(self, bot) -> None:
-        super().__init__(bot)
-        self._last_war_refresh: dict[str, float] = {}
 
     async def cog_load(self) -> None:
         self.games_loop.start()
@@ -164,31 +157,29 @@ class Live(BaseCog):
                 return war, "round"
         return war, "CWL" if kind == "cwl_embed" else "war"
 
-    async def refresh_row(self, row) -> None:
+    async def refresh_row(self, row, *, again: bool = False) -> int | None:
+        """Draw a live message as it is now. ``again`` and what's returned: see ``update_live_message``."""
         try:
             options = json.loads(row["options"]) if row["options"] else None
             embed = await self.render(row["kind"], row["scope"], options, guild_id=row["guild_id"])
-            await update_live_message(self.bot, row, embeds=[embed])
+            return await update_live_message(self.bot, row, embeds=[embed], again=again)
         except Exception:
             log.exception("Live refresh failed for %s %s", row["kind"], row["scope"])
+            return None
 
-    async def refresh_kind(self, kind: str) -> None:
+    async def refresh_kind(self, kind: str, clan_tag: str | None = None) -> None:
+        """All live messages of a kind, or one clan's."""
         for row in await self.db.live_messages(kind):
-            await self.refresh_row(row)
+            if clan_tag in (None, row["scope"]):
+                await self.refresh_row(row)
 
     # ------------------------------------------------------------------ triggers
 
     @commands.Cog.listener()
     async def on_clash_war_update(self, e: ev.WarUpdated) -> None:
-        now = time.monotonic()
-        if now - self._last_war_refresh.get(e.clan_tag, 0) < WAR_DEBOUNCE_SECONDS:
-            return
-        self._last_war_refresh[e.clan_tag] = now
-        kinds = ("war_embed", "cwl_embed") if e.war.get("war_type") == "cwl" else ("war_embed",)
-        for kind in kinds:
-            for row in await self.db.live_messages(kind):
-                if row["scope"] == e.clan_tag:
-                    await self.refresh_row(row)
+        await self.refresh_kind("war_embed", e.clan_tag)
+        if e.war.get("war_type") == "cwl":
+            await self.refresh_kind("cwl_embed", e.clan_tag)
 
     @commands.Cog.listener()
     async def on_clash_maintenance(self, e: ev.MaintenanceChanged) -> None:
@@ -252,7 +243,7 @@ class Live(BaseCog):
             else:
                 await self._delete_message(old["channel_id"], old["message_id"])
         await self.db.upsert_live_message(interaction.guild_id, kind, tag, target.id, keep, options)
-        await self.refresh_row(await self._row(interaction.guild_id, kind, tag))
+        await self.refresh_row(await self._row(interaction.guild_id, kind, tag), again=True)
         label = clan_label(await self._clan_name(tag), tag)
         verb = "updated" if keep else "posted"
         text = f"Live **{LIVE_KINDS[kind]}** for {label} {verb} in {target.mention}."

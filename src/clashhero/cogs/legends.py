@@ -2608,7 +2608,8 @@ class Legends(BaseCog):
             except Exception:
                 log.exception("Legend board refresh failed for guild %s", row["guild_id"])
 
-    async def _refresh_board(self, row) -> None:
+    async def _refresh_board(self, row, *, again: bool = False) -> int | None:
+        """``again`` and what's returned: see ``update_live_message``."""
         gid = row["guild_id"]
         tags = await repo.board_tags(self.db, gid)
         entries = await repo.board_entries(self.db, tags, legend_day_id())
@@ -2620,7 +2621,8 @@ class Legends(BaseCog):
             latest=E.LATEST_BATTLES,
         )
         add_maintenance_notice(self.bot, embed)
-        await update_live_message(self.bot, row, embeds=[embed], view=board_view(gid, entries))
+        view = board_view(gid, entries)
+        return await update_live_message(self.bot, row, embeds=[embed], view=view, again=again)
 
     @keep_running
     @tasks.loop(minutes=1)
@@ -3251,7 +3253,7 @@ class Legends(BaseCog):
         await interaction.response.send_message(
             embed=ok_embed(f"The live legend leaderboard will post in {channel.mention}."), ephemeral=True
         )
-        await self._refresh_board(await self._board_row(interaction.guild_id))
+        await self._refresh_board(await self._board_row(interaction.guild_id), again=True)
 
     @legendboard.command(name="add", description="Add a player to the leaderboard")
     @app_commands.autocomplete(player=player_autocomplete)
@@ -3344,7 +3346,7 @@ class Legends(BaseCog):
         await interaction.response.send_message(
             embed=ok_embed(f"Refreshing the leaderboard in <#{row['channel_id']}>."), ephemeral=True
         )
-        await self._refresh_board(row)
+        await self._refresh_board(row, again=True)
 
     @legendboard.command(name="disable", description="Stop updating the live leaderboard")
     @manager()

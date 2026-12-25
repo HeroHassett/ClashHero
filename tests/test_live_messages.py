@@ -9,7 +9,10 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 
+from clashhero import events as ev
+from clashhero.cogs import legends as legends_cog
 from clashhero.cogs import live as live_cog
+from clashhero.cogs.legends import Legends
 from clashhero.cogs.live import Live
 from clashhero.services import outbox
 
@@ -138,6 +141,185 @@ def now(quick_clock, monkeypatch):
     return clock
 
 
+# ------------------------------------------------------------------ keeping one up to date
+
+
+def board(text, at=None):
+    return discord.Embed(title="Current war", description=text, timestamp=at)
+
+
+@pytest.fixture
+async def live(db, now):
+    """``await live("text")``: the bot redraws a live message, showing ``text`` and the time."""
+    room = Room(WAR_LOG)
+    bot = Bot(db, room)
+    await db.upsert_live_message(1, "war_embed", "#C", WAR_LOG)
+
+    async def redraw(text, **kw):
+        [row] = await db.live_messages("war_embed")
+        return await outbox.update_live_message(bot, row, embeds=[board(text, now())], **kw)
+
+    redraw.room, redraw.bot = room, bot
+    return redraw
+
+
+async def test_a_live_message_with_nothing_new_is_left_alone(live):
+    first = await live("3 stars")
+    for _ in range(4):  # every two minutes
+        await asyncio.sleep(120)
+        assert await live("3 stars") == first
+    assert live.room.edits == []
+
+
+async def test_what_is_new_is_shown_at_once(live):
+    message = await live("3 stars")
+    await asyncio.sleep(120)
+    assert await live("6 stars") == message
+    assert live.room.messages[message].description == "6 stars"
+
+
+async def test_the_time_of_a_live_message_is_never_much_older_than_ten_minutes(live, now):
+    message = await live("3 stars")
+    for _ in range(5):
+        await asyncio.sleep(120)
+        await live("3 stars")
+    assert live.room.edits == [message]
+    assert live.room.messages[message].timestamp > now() - timedelta(minutes=1)
+
+
+async def test_the_live_legend_leaderboard_is_left_alone_too(db, now, monkeypatch):
+    monkeypatch.setattr(legends_cog, "_now", now)
+    room = Room(WAR_LOG)
+    legends = legends_cog.Legends(Bot(db, room))
+    await db.upsert_live_message(1, legends_cog.BOARD_KIND, "", WAR_LOG)
+    for _ in range(5):  # 0 to 8 minutes after it was posted
+        await legends.board_loop.coro(legends)
+        await asyncio.sleep(120)
+    assert len(room.messages) == 1 and room.edits == []
+    await legends.board_loop.coro(legends)
+    assert len(room.edits) == 1
+
+
+async def test_a_live_message_somebody_deleted_is_back_after_ten_minutes(live):
+    deleted = await live("3 stars")
+    live.room.messages.clear()
+    for _ in range(5):
+        await asyncio.sleep(120)
+        await live("3 stars")
+    [message] = live.room.messages
+    assert message != deleted
+
+
+async def test_a_live_message_somebody_asks_for_is_always_updated(live):
+    message = await live("3 stars")
+    await live("3 stars", again=True)
+    assert live.room.edits == [message]
+
+
+async def test_a_live_message_that_couldnt_be_updated_is_tried_again_at_the_next_round(live):
+    """What it shows by now isn't known: the edit may have arrived, though the answer didn't."""
+    message = await live("3 stars")
+    live.room.answers = {"edit": TROUBLE}
+    assert await live("6 stars") is None
+    live.room.answers = {}
+    await live("3 stars")
+    assert live.room.edits == [message]
+
+
+async def test_a_first_post_discord_refused_isnt_called_posted(live):
+    live.room.answers = {"send": REFUSED}
+    assert await live("3 stars") is None and live.room.messages == {}
+
+
+@pytest.mark.parametrize("status", [400, 429])
+async def test_too_many_edits_of_an_old_message_hold_nothing_up(live, quick_clock, status):
+    """Discord's error 30046: the next round is soon enough."""
+    message = await live("3 stars")
+    live.room.answers = {"edit": answer(status, 30046, **{"Retry-After": "60"})}
+    began = quick_clock()
+    assert await live("6 stars") is None
+    assert quick_clock() - began < 1
+    live.room.answers = {}
+    assert await live("6 stars") == message
+
+
+async def test_a_live_message_stopped_while_its_edit_is_on_the_way_stays_away(live, db):
+    """Its entry goes first, then the message: the edit finds none, and mustn't post a new one."""
+    message = await live("3 stars")
+    [row] = await db.live_messages("war_embed")
+    await db.delete_live_message(1, "war_embed", "#C")
+    await live.room.delete(message)
+    assert await outbox.update_live_message(live.bot, row, embeds=[board("6 stars")]) is None
+    assert live.room.messages == {}
+
+
+async def test_a_live_message_that_moved_meanwhile_keeps_its_new_place(live, db):
+    """The round began while it was in a channel that's deleted by now."""
+    await live("3 stars")
+    [row] = await db.live_messages("war_embed")
+    await db.upsert_live_message(1, "war_embed", "#C", GENERAL, 7)
+    live.bot.rooms.clear()
+    await outbox.update_live_message(live.bot, row, embeds=[board("6 stars")])
+    [row] = await db.live_messages("war_embed")
+    assert (row["channel_id"], row["message_id"]) == (GENERAL, 7)
+
+
+@pytest.mark.parametrize("moved_to", [None, GENERAL])
+async def test_a_live_message_stopped_or_moved_while_it_is_posted_doesnt_stay(live, db, moved_to):
+    """Discord takes its time with the post, and /live remove or /live war is used meanwhile."""
+    send = live.room.send
+
+    async def slowly(**post):
+        await db.delete_live_message(1, "war_embed", "#C")
+        if moved_to:
+            await db.upsert_live_message(1, "war_embed", "#C", moved_to, 7)
+        return await send(**post)
+
+    live.room.send = slowly
+    assert await live("3 stars") is None and live.room.messages == {}
+    assert [r["message_id"] for r in await db.live_messages("war_embed")] == ([7] if moved_to else [])
+
+
+# ------------------------------------------------------------------ taking one down
+
+
+def shown_in(channel, message):
+    return {"channel_id": channel, "message_id": message}
+
+
+async def test_taking_live_messages_down_names_the_channels_where_one_stays(db, now):
+    war_log, general = Room(WAR_LOG), Room(GENERAL)
+    war_log.messages, general.messages = {1: board("war"), 2: board("CWL")}, {3: board("last seen")}
+    general.answers = {"delete": REFUSED}
+    rows = [shown_in(WAR_LOG, 1), shown_in(WAR_LOG, 2), shown_in(GENERAL, 3)]
+    assert await outbox.take_down(Bot(db, war_log, general), rows) == [GENERAL]
+    assert war_log.messages == {} and list(general.messages) == [3]
+
+
+async def test_a_message_that_is_gone_already_counts_as_taken_down(db, now):
+    deleted, never_posted = shown_in(WAR_LOG, 1), shown_in(WAR_LOG, None)
+    no_such_channel = shown_in(GENERAL, 2)
+    bot = Bot(db, Room(WAR_LOG))
+    assert await outbox.take_down(bot, [deleted, never_posted, no_such_channel]) == []
+
+
+async def test_a_message_discord_cant_delete_now_is_tried_again_for_a_moment(db, quick_clock, now):
+    room = Room(WAR_LOG)
+    room.messages, room.answers = {1: board("war")}, {"delete": TROUBLE}
+
+    async def back_soon():
+        await asyncio.sleep(1)
+        room.answers = {}
+
+    soon = asyncio.create_task(back_soon())
+    assert await outbox.take_down(Bot(db, room), [shown_in(WAR_LOG, 1)]) == [] and room.messages == {}
+    await soon
+    room.messages, room.answers = {1: board("war")}, {"delete": TROUBLE}
+    began = quick_clock()
+    assert await outbox.take_down(Bot(db, room), [shown_in(WAR_LOG, 1)]) == [WAR_LOG]
+    assert quick_clock() - began < 15  # somebody waits for the answer
+
+
 # ------------------------------------------------------------------ the commands
 
 
@@ -221,3 +403,32 @@ async def test_the_cwl_message_isnt_called_a_war_message(cog, war_log, db):
     message = await shown(cog, war_log, "cwl_embed")
     assert message.title == "Not in CWL" and message.footer.text == "Live"
     assert (await shown(cog, war_log, "war_embed")).title == "War vs Rivals"
+
+
+async def test_the_end_of_a_cwl_isnt_missed_when_a_war_starts_at_the_same_moment(cog, war_log, db):
+    """Both are news of the same look at the game, one right after the other. Nothing tells the CWL message
+    again."""
+    last = await war(db, round_=7, began=datetime(2026, 12, 8, 8, tzinfo=UTC))
+    message = await shown(cog, war_log, "cwl_embed")
+    assert "Battle day" in message.description
+    new = await war(db, "preparation", began=datetime(2026, 12, 10, 11, tzinfo=UTC))
+    await cog.on_clash_war_update(ev.WarUpdated(ALPHA, new))
+    await db.execute("UPDATE wars SET state = 'warEnded', result = 'win' WHERE cwl_round = 7")
+    await cog.on_clash_war_update(ev.WarUpdated(ALPHA, {**last, "state": "warEnded"}))
+    [message] = war_log.messages.values()
+    assert "**Victory**" in message.description
+
+
+# ------------------------------------------------------------------ the live legend leaderboard
+
+
+@pytest.fixture
+def legends(cog):
+    return Legends(cog.bot)
+
+
+async def test_the_legend_leaderboard_somebody_asks_for_is_drawn_again(legends, war_log):
+    await use(legends, Legends.board_setchannel, war_log, war_log)
+    [message] = war_log.messages
+    await use(legends, Legends.board_post, war_log)
+    assert war_log.edits == [message]

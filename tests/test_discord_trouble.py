@@ -52,6 +52,7 @@ class Place:
         self.tries = []  # when, and the post's nonce
         self.posts = []
         self.edits = []  # when
+        self.gone = []  # the messages the bot deleted
         self.deleted = set()  # the nonces of posts that were deleted a moment ago
 
     def get_partial_message(self, message_id):
@@ -60,7 +61,10 @@ class Place:
                 raise error
             self.edits.append(self.app.clock())
 
-        return NS(edit=edit)
+        async def delete():
+            self.gone.append(message_id)
+
+        return NS(edit=edit, delete=delete)
 
     async def send(self, **kw):
         self.tries.append((self.app.clock(), kw.get("nonce")))
@@ -606,6 +610,18 @@ async def test_a_live_message_whose_answer_got_lost_isnt_posted_twice(db, quick_
     assert len(app.place(HERE).posts) == 1 and row["message_id"] == app.place(HERE).posts[0].id
 
 
+async def test_a_live_message_refreshed_twice_at_the_same_time_is_posted_once(db, quick_clock):
+    """Somebody sets it up, and in the same second there's news."""
+    await db.upsert_live_message(1, "war_embed", "#C", HERE, None)
+    (row,) = await db.live_messages("war_embed")
+    app = App(db, quick_clock)
+    app.takes = 1
+    await asyncio.gather(*(outbox.update_live_message(app, row, embeds=[news()]) for _ in range(3)))
+    (row,) = await db.live_messages("war_embed")
+    [post] = app.place(HERE).posts
+    assert row["message_id"] == post.id and not app.place(HERE).gone
+
+
 async def test_a_live_message_set_up_again_at_once_is_there_again(db, quick_clock):
     app = App(db, quick_clock)
     here = app.place(HERE)
@@ -619,7 +635,7 @@ async def test_a_live_message_set_up_again_at_once_is_there_again(db, quick_cloc
     assert len(here.posts) == 3
 
 
-async def test_a_live_message_isnt_repeated_while_discord_takes_it_but_fails(db, quick_clock):
+async def test_a_live_message_isnt_repeated_while_discord_takes_it_but_fails(db, clock, quick_clock):
     await db.upsert_live_message(1, "war_embed", "#C", HERE, None)
     app = App(db, quick_clock)
     app.away, app.loses = quick_clock() + 3600, True
