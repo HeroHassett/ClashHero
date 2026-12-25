@@ -17,6 +17,7 @@ from clashhero.utils.fmt import display_width
 from clashhero.utils.seasons import season_by_id
 
 LONG = "Sir Lancelot 15"  # as long as the game allows
+WIDE = "✨Sir Lancelot✨✨"  # just as long, and 18 columns wide: the most that any table leaves whole
 DAYS = [f"2026-11-{day}" for day in range(23, 30)]  # Monday to Sunday
 ESTIMATE = Hit("defense", -40, autofill=True, estimated=True)
 
@@ -291,6 +292,15 @@ async def test_the_clans_are_an_option_of_the_command(db):
 def test_a_clan_gets_what_the_name_leaves():
     text = top_players(ranked(200, LONG, clan_name="Fifteen Letters"), show_clans=True)
     assert code_blocks(text)[0][1] == "200 Sir Lancelot 15 · Fifteen Le…"
+
+
+@pytest.mark.parametrize(
+    ("clan_name", "row"), [("Fifteen Letters", f"200 {WIDE} · Fifteen…"), (None, f"200 {WIDE}")]
+)
+def test_with_their_clans_names_with_emoji_stay_whole(clan_name, row):
+    """They were cut after 15 columns, also where no clan needed the room."""
+    [[_, shown]] = code_blocks(top_players(ranked(200, WIDE, clan_name=clan_name), show_clans=True))
+    assert shown == row and display_width(row) <= SMALL_PHONE_WIDTH
 
 
 # ------------------------------------------------------------------ no row is wider than a phone
