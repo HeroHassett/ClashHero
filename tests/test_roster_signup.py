@@ -728,6 +728,28 @@ async def test_an_account_still_plays_on_one_roster_of_a_category_only(db, janua
     assert await where(db, january) == {"#PQL": SUB}
 
 
+async def test_last_months_roster_keeps_nobody_off(db, january):
+    """Neither from signing up nor from the ping and a suggested lineup, without a leader deleting it."""
+    await repo.update_roster(db, january, start_time="2099-01-01T08:00:00+00:00")
+    old = await make(db, "December CWL", start_time="2098-12-01T08:00:00+00:00", closed=1)
+    await put(db, old, "#PQL", SEVEN)
+    me = Member(db, january)
+    assert await me.asked_again()
+    suggested = await views.build_suggestion(
+        me.bot,
+        await repo.get_roster(db, january),
+        size=1,
+        substitutes=0,
+        cwl_seasons=1,
+        setting=preset_setting("cwl_first"),
+        now=datetime(2098, 12, 20, tzinfo=UTC),
+    )
+    assert [s.candidate.tag for s in suggested.confirmed] == ["#PQL"]
+    await me.sign_up()
+    await me.press(SEVEN)
+    assert await me.where() == {"#PQL": SEVEN}
+
+
 # ------------------------------------------------------------------ without a linked account
 
 

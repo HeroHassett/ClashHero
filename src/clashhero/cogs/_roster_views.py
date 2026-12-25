@@ -667,9 +667,7 @@ async def _plays_on(db, roster, tag: str, leaving: int | None = None) -> str | N
     ``leaving``: the roster it's being moved from."""
     if roster["allow_multi_signup"]:
         return None
-    other = await repo.other_roster_in_category(
-        db, roster["guild_id"], roster["category"], tag, roster["id"], leaving
-    )
+    other = await repo.other_roster_in_category(db, roster, tag, leaving=leaving)
     return other["name"] if other is not None else None
 
 
@@ -1223,11 +1221,7 @@ async def who_hasnt_answered(db, roster) -> Unanswered:
     members = await repo.list_members(db, roster["id"])
     signed = {m["player_tag"] for m in members}
     others = (
-        {}
-        if roster["allow_multi_signup"]
-        else await repo.tags_on_other_rosters(
-            db, roster["guild_id"], roster["category"], roster["id"], said_no=True
-        )
+        {} if roster["allow_multi_signup"] else await repo.tags_on_other_rosters(db, roster, said_no=True)
     )
     clan_tags = [
         r["player_tag"]
@@ -1996,11 +1990,7 @@ async def build_suggestion(
     rows = await repo.suggestion_candidate_rows(db, roster)
     candidates = [scoring.Candidate.from_row(r) for r in rows]
     links = await db.links_for_tags([c.tag for c in candidates])
-    others = (
-        {}
-        if roster["allow_multi_signup"]
-        else await repo.tags_on_other_rosters(db, roster["guild_id"], roster["category"], roster["id"])
-    )
+    others = {} if roster["allow_multi_signup"] else await repo.tags_on_other_rosters(db, roster)
     eligible, excluded = scoring.split_eligible(roster, candidates, linked=links, other_rosters=others)
     await fill_missing_strength(bot, eligible)
     tags = [c.tag for c in eligible]
@@ -2777,11 +2767,7 @@ class Person:
     @classmethod
     async def read(cls, interaction: discord.Interaction, roster) -> Person:
         db = interaction.client.db
-        others = (
-            {}
-            if roster["allow_multi_signup"]
-            else await repo.tags_on_other_rosters(db, roster["guild_id"], roster["category"], roster["id"])
-        )
+        others = {} if roster["allow_multi_signup"] else await repo.tags_on_other_rosters(db, roster)
         return cls(
             roster,
             await repo.user_accounts(db, interaction.user.id),

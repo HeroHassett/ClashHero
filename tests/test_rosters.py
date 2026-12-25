@@ -98,9 +98,11 @@ async def test_members_move_and_category_rule(db):
         db, a, "#P", user_id=None, group_id=gid, name=None, town_hall=None, heroes_total=None
     )
     assert (await repo.get_member(db, a, "#P"))["user_id"] == 7
-    other = await repo.other_roster_in_category(db, 1, "cwl", "#P", b)
+    rosters = {r["name"]: r for r in await repo.list_rosters(db, 1)}
+    other = await repo.other_roster_in_category(db, rosters["B"], "#P")
     assert other["name"] == "A"
-    assert await repo.other_roster_in_category(db, 1, "trophy", "#P", b) is None
+    assert await repo.other_roster_in_category(db, rosters["B"], "#P", leaving=a) is None
+    assert await repo.other_roster_in_category(db, rosters["T"], "#P") is None
     assert await repo.count_user_accounts(db, a, 7) == 1
     sub = (await repo.list_groups(db, b))[1]["id"]
     assert await repo.move_member(db, a, "#P", to_roster_id=b, group_id=sub)
@@ -299,14 +301,41 @@ async def test_suggestion_candidates_and_other_rosters(db):
         14,
         9,
     )
-    assert await repo.tags_on_other_rosters(db, 1, "cwl", rid) == {"#IN": "Other"}
-    assert await repo.tags_on_other_rosters(db, 1, "trophy", rid) == {}
+    roster = await repo.get_roster(db, rid)
+    assert await repo.tags_on_other_rosters(db, roster) == {"#IN": "Other"}
+    assert await repo.tags_on_other_rosters(db, {**dict(roster), "category": "trophy"}) == {}
     # who said no there may still play here, but has answered
     no = await repo.get_group_by_name(db, other, "Not participating")
     await repo.set_member_group(db, other, "#IN", no["id"], by_manager=False)
-    assert await repo.tags_on_other_rosters(db, 1, "cwl", rid) == {}
-    assert await repo.tags_on_other_rosters(db, 1, "cwl", rid, said_no=True) == {"#IN": "Other"}
-    assert await repo.other_roster_in_category(db, 1, "cwl", "#IN", rid) is None
+    assert await repo.tags_on_other_rosters(db, roster) == {}
+    assert await repo.tags_on_other_rosters(db, roster, said_no=True) == {"#IN": "Other"}
+    assert await repo.other_roster_in_category(db, roster, "#IN") is None
+
+
+@pytest.mark.parametrize(
+    "category,mine,theirs,same",
+    [
+        ("cwl", {"start": "01-01T08"}, {"start": "01-02T20"}, True),
+        ("cwl", {"start": "01-01T08"}, {"start": "02-01T08"}, False),
+        ("cwl", {"start": "02-01T08"}, {"start": "01-01T08"}, False),
+        ("cwl", {"end": "01-01T00"}, {"start": "01-01T08"}, True),  # a deadline says it as well
+        ("cwl", {"start": "02-01T08"}, {"end": "01-01T00"}, False),
+        ("cwl", {"start": "02-01T08"}, {}, True),  # that one can be for any time
+        ("cwl", {}, {"start": "02-01T08"}, True),  # as this one can: it's only over that doesn't count
+        ("cwl", {}, {"start": "01-05T08"}, True),
+        ("cwl", {}, {"start": "01-03T08"}, False),
+        ("war", {"start": "01-03T18"}, {"start": "01-02T18"}, True),
+        ("war", {"start": "01-03T18"}, {"start": "01-01T18"}, False),  # one war after the other
+        ("trophy", {"start": "01-03T18"}, {"start": "01-01T18"}, True),
+    ],
+)
+def test_which_rosters_are_for_the_same_time(category, mine, theirs, same):
+    def row(times):
+        dates = {f"{k}_time": f"2027-{v}:00:00+00:00" for k, v in times.items()}
+        return {"category": category, "start_time": None, "end_time": None, **dates}
+
+    now = datetime(2027, 1, 10, 12, tzinfo=UTC)
+    assert repo.same_time(row(mine), row(theirs), now) is same
 
 
 async def test_suggestion_groups_fall_back_and_create(db):
