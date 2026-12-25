@@ -184,10 +184,10 @@ def _reason(e: Exception) -> str:
     return str(e) or type(e).__name__
 
 
-def _nonce(key: tuple[str, int], once: str | None) -> str:
+def _nonce(key: tuple[str, int], name: str | None) -> str:
     """What Discord knows a post by: within a few minutes it posts one nonce once, even if the answer
-    to an earlier try got lost. A ``once`` post keeps its nonce when its sender comes back with it."""
-    return secrets.token_hex(8) if once is None else hashlib.sha256(f"{key} {once}".encode()).hexdigest()[:16]
+    to an earlier try got lost. A post with a name keeps its nonce when its sender comes back with it."""
+    return secrets.token_hex(8) if name is None else hashlib.sha256(f"{key} {name}".encode()).hexdigest()[:16]
 
 
 async def _once(
@@ -234,9 +234,10 @@ async def _post(
     once: str | None,
     until: datetime | None,
     patience: float,
+    known_as: str | None = None,
 ) -> T | None:
     """``send(nonce)``, as often as it takes; None (and logged) when it can't be delivered."""
-    nonce, known = _nonce(key, once), _lanes()[key].failing
+    nonce, known = _nonce(key, once or known_as), _lanes()[key].failing
     if once is not None:
         patience = SHORT_PATIENCE
 
@@ -268,12 +269,14 @@ async def send_to_channel(
     once: str | None = None,
     until: datetime | None = None,
     patience: float = PATIENCE,
+    known_as: str | None = None,
 ) -> discord.Message | None:
     """Post to a channel. None (and logged as ``what``) when it can't be delivered. ``content`` may
     ping people and roles (never @everyone), unless ``allowed_mentions`` says otherwise. ``once``:
     names a post that goes out once, unlike any other in that channel; ``Undelivered`` is raised while
     Discord can't take it. ``until``: when it's of no use any more. ``patience``: SHORT_PATIENCE when
-    somebody waits for the answer."""
+    somebody waits for the answer. ``known_as``: names any other post that isn't repeated if a restart
+    cuts its sender off, who then starts over."""
     kwargs = {
         "content": content,
         "allowed_mentions": allowed_mentions
@@ -294,7 +297,7 @@ async def send_to_channel(
             file.reset()  # a failed attempt may have read it already
         return await ch.send(nonce=nonce, **kwargs)  # type: ignore[union-attr]
 
-    return await _post(bot, ("channel", channel_id), what, post, once, until, patience)
+    return await _post(bot, ("channel", channel_id), what, post, once, until, patience, known_as)
 
 
 async def is_member(guild: discord.Guild | None, user_id: int) -> bool:

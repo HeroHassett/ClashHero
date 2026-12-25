@@ -471,10 +471,11 @@ class Reminders(BaseCog):
         return list(together.values())
 
     async def _remind(self, rem: Row, sections: list[Section]) -> None:
-        """Post a reminder once for these clans. ``send_to_channel`` knows it by all of their events, and
-        stops when they're over. When it takes several messages the first decides whether it went out:
-        trouble with a later one doesn't start it over."""
+        """Post a reminder once for these clans. Discord knows it by all of their events, and it's of no
+        use when they're over. When it takes several messages the first decides whether it went out:
+        trouble with a later one doesn't start it over. A restart does, but repeats none that is out."""
         keys, end = [s.event.key for s in sections], sections[0].event.end
+        name = f"reminder {rem['id']} {' '.join(keys)}"
         msgs = await self._posts(rem, sections)
         await R.mark_sent(self.db, rem["id"], *keys)
         try:
@@ -484,7 +485,8 @@ class Reminders(BaseCog):
                     rem["channel_id"],
                     content=text,
                     what=f"{rem['type']} reminder (server {rem['guild_id']})",
-                    once=None if n else f"reminder {rem['id']} {' '.join(keys)}",
+                    once=None if n else name,
+                    known_as=f"{name} {n}",
                     until=end,
                 )
         except NOT_SENT:  # due again next minute, or once the bot is back

@@ -3,6 +3,7 @@ for hours. Posts arrive once and in time, or not at all when they're old news by
 
 import asyncio
 import gc
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
@@ -354,6 +355,17 @@ async def test_a_channel_that_cant_be_looked_up_still_gets_the_post(quick_clock)
 
     app.fetch_channel, app.faults = refuse, [trouble()]
     assert await outbox.send_to_channel(app, HERE, content="hi", once="reminder:1")
+
+
+async def test_a_post_with_a_name_is_known_to_discord_but_not_left_for_later(quick_clock):
+    """Its sender may start over after a restart, and doesn't come back with it after trouble."""
+    app = App(clock=quick_clock)
+    for _ in range(2):
+        await outbox.send_to_channel(app, HERE, content="hi", known_as="reminder:1 page 2")
+    assert app.place(HERE).said == ["hi"]
+    start, app.away = quick_clock(), quick_clock() + 1800
+    assert await outbox.send_to_channel(app, HERE, content="hi", known_as="reminder:1 page 3") is None
+    assert 60 < quick_clock() - start < 130  # like any other post
 
 
 async def test_a_post_that_is_refused_isnt_left_for_later(quick_clock):
@@ -724,6 +736,58 @@ async def test_a_reminder_cut_off_by_a_restart_is_due_again(db, clock, quick_clo
     sending.cancel()  # as when the bot stops
     await asyncio.gather(sending, return_exceptions=True)
     assert not await R.was_sent(db, rid, "war:1")
+
+
+async def three_messages(db, app):
+    """A raid reminder for three clans, each with fifty people to ping. A message takes five seconds."""
+    app.takes, clans = 5, ["#C1", "#C2", "#C3"]
+    end = START + timedelta(minutes=50)
+    for n, clan in enumerate(clans):
+        await db.add_guild_clan(1, clan)
+        await db.execute(
+            "INSERT INTO raid_seasons (clan_tag, start_time, end_time, state) VALUES (?, 's', ?, 'ongoing')",
+            (clan, end.isoformat()),
+        )
+        for user in range(n * 50, n * 50 + 50):
+            await db.execute(
+                "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, 'Alice', ?, 'x')",
+                (f"#P{user}", clan),
+            )
+            await db.link_player(f"#P{user}", 10**17 + user)
+    return await R.create_reminder(db, 1, "raid", clans, 3600, "Attack!", HERE, False, 9)
+
+
+@pytest.mark.parametrize("stopped_after", [2, 7, 12], ids=["the first", "the second", "the third"])
+async def test_a_restart_in_the_middle_of_a_reminder_pings_nobody_twice(
+    db, clock, quick_clock, stopped_after
+):
+    """Nor does it lose anybody: the messages that aren't out yet follow."""
+    app = App(db, quick_clock)
+    await three_messages(db, app)
+    cog = reminders_cog.Reminders(app)
+    sending = asyncio.create_task(cog.reminder_loop.coro(cog))
+    await asyncio.sleep(stopped_after)
+    sending.cancel()
+    await asyncio.gather(sending, return_exceptions=True)
+    again = reminders_cog.Reminders(app)
+    await every_minute(clock, 5, lambda: again.reminder_loop.coro(again))
+    messages = [p.sent["content"] for p in app.place(HERE).posts]
+    pinged = [user for text in messages for user in re.findall(r"<@(\d+)>", text)]
+    assert len(messages) == 3 and len(pinged) == len(set(pinged)) == 150
+
+
+async def test_trouble_with_a_later_message_doesnt_start_a_reminder_over(db, clock, quick_clock):
+    app = App(db, quick_clock)
+    rid = await three_messages(db, app)
+    cog = reminders_cog.Reminders(app)
+    sending = asyncio.create_task(cog.reminder_loop.coro(cog))
+    await asyncio.sleep(7)  # the second is on its way
+    app.away = quick_clock() + 1200
+    await sending
+    await every_minute(clock, 30, lambda: cog.reminder_loop.coro(cog))
+    messages = [p.sent["content"] for p in app.place(HERE).posts]
+    assert len(messages) == len(set(messages)) == 2
+    assert await R.was_sent(db, rid, "raid:#C3:s")
 
 
 # ------------------------------------------------------------------ Legend League
