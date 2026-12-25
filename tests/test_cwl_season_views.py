@@ -766,13 +766,13 @@ async def test_stats_lists_our_rounds_and_has_refresh(db, monkeypatch):
     e = msg["embed"]
     rounds = e.description.split("\n\n")[-1].split("\n")
     assert rounds == [
-        f"⚔️ **Clan {A} by round**",
+        f"⚔️ **Clan {A} by round** · 5 vs 5",
         f"▲ **Round 1** · Victory vs **Clan {B}**",
-        "★ **3**–1 · ⚔️ **5**–5 of 5 attacks · **90.00%**–40.00%",
+        "★ **3**–1 · ⚔️ **5**–5 · **90.00%**–40.00%",
         f"▼ **Round 2** · Defeat vs **Clan {C}**",
-        "★ **1**–3 · ⚔️ **5**–5 of 5 attacks · **30.00%**–100.00%",
+        "★ **1**–3 · ⚔️ **5**–5 · **30.00%**–100.00%",
         f"▲ **Round 3** · Battle day · Winning vs **Clan {D}**",
-        "★ **3**–0 · ⚔️ **5**–5 of 5 attacks · **100.00%**–0.00%",
+        "★ **3**–0 · ⚔️ **5**–5 · **100.00%**–0.00%",
     ]
     assert ids(msg["view"]) == ["cs:r:stats:2PP:2611"]
     assert e.timestamp is not None
@@ -841,7 +841,7 @@ async def test_no_place_spot_or_medals_before_the_first_battle_day(db, monkeypat
         *BY_NAME,
         "▲ top 2 promoted · ▼ bottom 2 demoted",
         "",
-        f"⚔️ **Clan {A} by round**",
+        f"⚔️ **Clan {A} by round** · 5 vs 5",
         f"⏱️ **Round 1** · Preparation vs **Clan {B}**",
     ]
     assert picture["round_label"] == "1/7 in preparation" and picture["medals"] is None
@@ -1007,12 +1007,12 @@ async def test_our_rounds_that_dont_load_are_the_bots_copy_or_named(db, monkeypa
     before, _ = await stats_page(db, monkeypatch, coc)
     await store_our_war(db, 2, "#W10", C, "warEnded", (1, 3))
     lines, picture = await stats_page(db, monkeypatch, coc)
-    assert lines[lines.index(f"⚔️ **Clan {A} by round**") + 1 :] == [
+    assert lines[lines.index(f"⚔️ **Clan {A} by round** · 5 vs 5") + 1 :] == [
         "⚠️ **Round 1** · Couldn't be loaded",
         f"▼ **Round 2** · Defeat vs **Clan {C}**",
-        "★ **1**–3 · ⚔️ **5**–5 of 5 attacks · **30.00%**–100.00%",
+        "★ **1**–3 · ⚔️ **5**–5 · **30.00%**–100.00%",
         f"▲ **Round 3** · Battle day · Winning vs **Clan {D}**",
-        "★ **3**–0 · ⚔️ **5**–5 of 5 attacks · **100.00%**–0.00%",
+        "★ **3**–0 · ⚔️ **5**–5 · **100.00%**–0.00%",
     ]
     assert picture is None and lines[: lines.index("```", 3)] == before[: before.index("```", 3)]
 
@@ -1046,6 +1046,27 @@ def test_standings_without_a_league_or_a_round_start_with_the_reason():
 
 def test_our_rounds_in_preparation():
     rows = [
-        [{"clan_tag": "#2EE", "opp_tag": A, "clan_name": "Enemy", "opp_name": "Us", "state": "preparation"}]
+        [{"clan_tag": "#2EE", "opp_tag": A, "clan_name": "Enemy", "state": "preparation", "team_size": 15}]
     ]
-    assert cwl_round_results(rows, A) == ["⏱️ **Round 1** · Preparation vs **Enemy**"]
+    assert cwl_round_results(rows, A, "Us") == [
+        "⚔️ **Us by round** · 15 vs 15",
+        "⏱️ **Round 1** · Preparation vs **Enemy**",
+    ]
+
+
+def test_rounds_of_different_sizes_keep_their_own():
+    rounds = [
+        [war(A, B, 3, 1, 90, 40)],
+        [war(A, C, 1, 3, 30, 100)],
+        [war(A, D, 0, 0, 0, 0, state="preparation")],
+    ]
+    rounds[1][0]["team_size"] = 15
+    assert cwl_round_results(rounds, A, "Us") == [
+        "⚔️ **Us by round**",
+        f"▲ **Round 1** · Victory vs **Clan {B}**",
+        "★ **3**–1 · ⚔️ **5**–5 of 5 · **90.00%**–40.00%",
+        f"▼ **Round 2** · Defeat vs **Clan {C}**",
+        "★ **1**–3 · ⚔️ **5**–5 of 15 · **30.00%**–100.00%",
+        f"⏱️ **Round 3** · Preparation vs **Clan {D}**",
+    ]
+    assert cwl_round_results([[], []], A, "Us") == []

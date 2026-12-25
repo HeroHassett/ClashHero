@@ -246,7 +246,7 @@ async def test_stats_without_the_groups_table_show_our_rounds(db, monkeypatch):
         "The game no longer gives this group's standings, so here are our own rounds.",
         "⚠️ Only rounds 1 and 3 of 7 recorded",
         "",
-        "⚔️ **Heroes by round**",
+        "⚔️ **Heroes by round** · 1 vs 1",
         "▲ **Round 1** · Victory vs **Opp**",
     ]
     assert "▲ **Round 3** · Victory vs **Opp**" in lines
