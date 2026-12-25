@@ -1946,8 +1946,8 @@ class Legends(BaseCog):
 
     async def _remind(self, sub, now: datetime) -> bool:
         """Send ``sub``'s one-hour reminder if one is due and the player has attacks left; True
-        when it went out. Recorded before sending, so a crash or restart never sends it twice; one
-        that Discord couldn't take is due again."""
+        when it went out. Recorded before sending, so a crash doesn't repeat it; one that Discord
+        couldn't take is due again."""
         window = repo.reminder_window(now, sub["league"])
         if window is None or await repo.reminder_sent(self.db, sub["id"], window.period):
             return False

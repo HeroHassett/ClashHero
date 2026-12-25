@@ -49,6 +49,7 @@ class Place:
         self.tries = []  # when, and the post's nonce
         self.posts = []
         self.edits = []  # when
+        self.deleted = set()  # the nonces of posts that were deleted a moment ago
 
     def get_partial_message(self, message_id):
         async def edit(**kw):
@@ -61,6 +62,8 @@ class Place:
     async def send(self, **kw):
         self.tries.append((self.app.clock(), kw.get("nonce")))
         lost = await self.app.answer(self.id)
+        if kw.get("nonce") in self.deleted:
+            raise discord.NotFound(NS(status=404, reason="Not Found", headers={}), "Unknown Message")
         lately = [m for m in self.posts if m.at > self.app.clock() - 300]
         known = next((m for m in lately if None is not m.nonce == kw.get("nonce")), None)
         if known is None:  # Discord posts one nonce once "in the past few minutes"
@@ -77,9 +80,9 @@ class Place:
 
 class App:
     """The bot and a pretend Discord. ``faults``: what goes wrong with the next requests, in turn;
-    ``away``: until when every request fails (for all, or only for the places in ``only``). ``takes``:
-    seconds until it answers; ``most`` requests were under way at the same time, ``cut_off`` of them
-    were broken off."""
+    ``away``: until when every request fails (for all, or only for the places in ``only``; with
+    ``loses``, what it answers with an error is posted all the same). ``takes``: seconds until it
+    answers; ``most`` requests were under way at the same time, ``cut_off`` of them were broken off."""
 
     user = NS(id=9)
 
@@ -89,6 +92,7 @@ class App:
         self.faults = []
         self.away = 0.0
         self.only = None
+        self.loses = False
         self.takes = 0.0
         self.open = self.most = self.cut_off = 0
 
@@ -97,13 +101,20 @@ class App:
 
     get_channel = get_user = place
 
+    async def fetch_channel(self, place_id):
+        if error := await self.answer(place_id):
+            raise error
+        return self.place(place_id)
+
+    fetch_user = fetch_channel
+
     def get_guild(self, _):
         return None
 
     async def answer(self, place_id):
         fault = self.faults.pop(0) if self.faults else None
         if fault is None and self.clock() < self.away and (self.only is None or place_id in self.only):
-            fault = trouble()
+            fault = ("lost", trouble(502)) if self.loses else trouble()
         self.open += 1
         self.most = max(self.most, self.open)
         try:
@@ -280,6 +291,41 @@ async def test_a_later_attempt_at_the_same_post_is_known_to_discord(quick_clock)
     assert app.place(HERE).said == ["hi", "hi"] and app.place(THERE).said == ["hi"]
     nonces = {nonce for place in app.places.values() for _, nonce in place.tries}
     assert len(nonces) == 3 and all(len(str(nonce)) <= 25 for nonce in nonces)  # Discord's limit
+
+
+async def keep_sending(send, minutes):
+    """``send`` a post that goes out once, every minute until Discord has taken it."""
+    for _ in range(minutes):
+        try:
+            return await send()
+        except outbox.Undelivered:
+            await asyncio.sleep(60)
+
+
+ONCE = [
+    lambda app: outbox.send_to_channel(app, HERE, content="hi", once="reminder:1"),
+    lambda app: outbox.send_dm(app, HERE, embed=news("hi"), once="reminder:1"),
+]
+
+
+@pytest.mark.parametrize("send", ONCE, ids=["channel", "person"])
+async def test_a_post_isnt_repeated_while_discord_takes_it_but_fails_at_everything(quick_clock, send):
+    app = App(clock=quick_clock)
+    start, app.away, app.loses = quick_clock(), quick_clock() + 3600, True
+    assert await keep_sending(lambda: send(app), 90)
+    # It can't know that the first one arrived, so there's one more once Discord is back.
+    first, again = app.place(HERE).posts
+    assert first.at - start < 1 and 0 <= again.at - app.away < 80
+
+
+async def test_a_channel_that_cant_be_looked_up_still_gets_the_post(quick_clock):
+    app = App(clock=quick_clock)
+
+    async def refuse(_):
+        raise refused()
+
+    app.fetch_channel, app.faults = refuse, [trouble()]
+    assert await outbox.send_to_channel(app, HERE, content="hi", once="reminder:1")
 
 
 async def test_a_post_that_is_refused_isnt_left_for_later(quick_clock):
@@ -490,6 +536,30 @@ async def test_a_live_message_whose_answer_got_lost_isnt_posted_twice(db, quick_
         await asyncio.sleep(600)
     (row,) = await db.live_messages("war_embed")
     assert len(app.place(HERE).posts) == 1 and row["message_id"] == app.place(HERE).posts[0].id
+
+
+async def test_a_live_message_set_up_again_at_once_is_there_again(db, quick_clock):
+    app = App(db, quick_clock)
+    here = app.place(HERE)
+    for _ in range(3):  # set up, taken away, set up again
+        here.deleted = {m.nonce for m in here.posts}
+        await db.upsert_live_message(1, "war_embed", "#C", HERE, None)
+        (row,) = await db.live_messages("war_embed")
+        await outbox.update_live_message(app, row, embeds=[news()])
+        (row,) = await db.live_messages("war_embed")
+        assert row["message_id"] == here.posts[-1].id
+    assert len(here.posts) == 3
+
+
+async def test_a_live_message_isnt_repeated_while_discord_takes_it_but_fails(db, quick_clock):
+    await db.upsert_live_message(1, "war_embed", "#C", HERE, None)
+    app = App(db, quick_clock)
+    app.away, app.loses = quick_clock() + 3600, True
+    for _ in range(45):  # every two minutes
+        (row,) = await db.live_messages("war_embed")
+        await outbox.update_live_message(app, row, embeds=[news()])
+        await asyncio.sleep(120)
+    assert len(app.place(HERE).posts) == 2 and app.place(HERE).edits
 
 
 # ------------------------------------------------------------------ the bot's own rounds
@@ -975,6 +1045,15 @@ async def test_a_round_panel_discord_couldnt_take_is_posted_once_it_can(db, cloc
     assert panel.sent["embed"].title == "Round 1 bases" and panel.at - cwl.away < 80
 
 
+async def test_a_deleted_round_panel_is_posted_again_when_its_asked_for_at_once(db, clock, cwl):
+    round_id = await draft(cwl)
+    [panel] = cwl.place(HERE).posts
+    cwl.place(HERE).deleted = {panel.nonce}
+    await db.execute("UPDATE cwl_base_rounds SET panel_message_id = NULL")  # as the next update finds it
+    await rounds.publish_round(cwl, round_id)
+    assert len(cwl.place(HERE).posts) == 2
+
+
 # ------------------------------------------------------------------ push events
 
 push = world  # an event's server, from the push events' own tests
@@ -988,7 +1067,7 @@ async def leaders(push, clock, quick_clock, monkeypatch):
     clock.set(OVER)
     monkeypatch.setattr(_push_views, "_now", clock)
     channel = Place(App(clock=quick_clock), push.leaders.id)
-    push.leaders.send = channel.send
+    push.leaders.send, push.bot.fetch_channel = channel.send, channel.app.fetch_channel
     return channel
 
 
