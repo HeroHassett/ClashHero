@@ -4,7 +4,7 @@ import io
 from datetime import UTC, date, datetime
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 from test_cards import LIME, PINK, picture, spot
 
 from clashhero.services import cards
@@ -218,6 +218,44 @@ def test_clan_castle_sits_flush_right_next_to_spells():
     assert cc.style == "cc" and cc.label == "CC"
     assert x + cc.width == pytest.approx(cards.CONTENT_W)
     assert [t.unit.name for t in cc.tiles] == ["Super Valkyrie", "Super Yeti", "Recall Spell", "Revive Spell"]
+
+
+def test_four_heroes_end_where_the_clan_castle_does():
+    """They ended 64 pixels before it."""
+    [spells, heroes] = cards.army_lines(parse_army("h0p10e32_14-1p16e16_48-2p7e4_19-7p4e57_53i1x64s1x10"))
+    assert [block.style for _, block in heroes] == ["hero"] * 4
+    ends = [x + block.width for x, block in (spells[-1], heroes[-1])]
+    assert ends == [cards.CONTENT_W] * 2
+
+
+@pytest.mark.parametrize(("kinds", "lines"), [(13, 1), (14, 1), (15, 2)])
+def test_a_line_has_room_for_fourteen_kinds_of_troops(kinds, lines):
+    """The last one isn't alone on a line of its own: they move closer together."""
+    drawn = cards.army_lines(parse_army("u" + "-".join(f"1x{i}" for i in range(kinds))))
+    assert len(drawn) == lines and sum(len(line) for line in drawn) == kinds
+    for line in drawn:
+        gaps = [b[0] - a[0] - a[1].width for a, b in zip(line, line[1:], strict=False)]
+        assert min(gaps) >= 5 and line[-1][0] + line[-1][1].width <= cards.CONTENT_W
+
+
+def count_sizes(monkeypatch, draw_card) -> set[float]:
+    """How large a card writes the counts on its icons."""
+    sizes, draw_text = set(), ImageDraw.ImageDraw.text
+
+    def text(self, xy, text, *args, **kw):
+        if text.startswith("×"):
+            sizes.add(kw["font"].size / cards.SCALE)
+        return draw_text(self, xy, text, *args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(ImageDraw.ImageDraw, "text", text)
+        draw_card()
+    return sizes
+
+
+def test_the_counts_on_the_icons_are_large(monkeypatch):
+    """They were 13 pixels high, 4 on a phone."""
+    assert count_sizes(monkeypatch, lambda: render([battle()])) == {15}
 
 
 def test_only_the_latest_battles_are_drawn():

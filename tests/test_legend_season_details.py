@@ -9,6 +9,7 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from PIL import Image
+from test_armies_card import count_sizes
 
 from clashhero.cogs import legends as cog
 from clashhero.repos.legends import DayStats, Hit, SeasonDay, SeasonSummary
@@ -127,6 +128,11 @@ def test_the_detailed_card_is_taller():
     top = (0, 0, cards.WIDTH, cards.stars_top(plain) + cards.STARS_H)
     plain_im = open_png(cards.render_legend_season(plain)).convert("RGB")
     assert plain_im.crop(top).tobytes() == im.convert("RGB").crop(top).tobytes()
+
+
+def test_the_counts_on_these_smaller_icons_are_smaller(monkeypatch):
+    """Smaller than on the armies card, which shares their drawing."""
+    assert count_sizes(monkeypatch, lambda: cards.render_legend_season(card(True))) == {13}
 
 
 def test_details_without_armies():
