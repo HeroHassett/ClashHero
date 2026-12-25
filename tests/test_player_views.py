@@ -79,19 +79,19 @@ async def test_page_buttons_highlight_current():
         "Units",
         "Upgrades",
         "Rushed",
-        "🔄",  # an emoji: a "↻" label is drawn tiny
         "Clan History",
+        "🔄",  # an emoji: a "↻" label is drawn tiny
     ]
-    assert [child.row for child in view.children] == [0, 0, 0, 0, 0, 1]  # 5 a row at most
+    assert [child.row for child in view.children] == [0, 0, 0, 1, 1, 1]  # a phone has room for three
     assert len({b.custom_id for b in buttons}) == 6  # unique within the message
     current = buttons[1]
     assert current.disabled and current.style is discord.ButtonStyle.primary
     assert not any(b.disabled for i, b in enumerate(buttons) if i != 1)
-    assert buttons[4].custom_id == "pl:units:2PP0JCCL:r"
-    assert buttons[5].custom_id == "pl:history:2PP0JCCL"
+    assert buttons[4].custom_id == "pl:history:2PP0JCCL"
+    assert buttons[5].custom_id == "pl:units:2PP0JCCL:r"
     assert view.timeout is None and view.is_persistent()
     history = [child.item for child in player_page_view("history", "#2PP0JCCL").children]
-    assert history[5].disabled and history[4].custom_id == "pl:history:2PP0JCCL:r"
+    assert history[4].disabled and history[5].custom_id == "pl:history:2PP0JCCL:r"
 
 
 # ------------------------------------------------------------------ grids and grouping
