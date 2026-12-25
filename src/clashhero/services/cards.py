@@ -716,7 +716,7 @@ GROUP_BORDER: RGB = (50, 50, 63)
 
 def _signed(n: int) -> str:
     """``+12``, ``−32`` (a real minus sign) or ``0``."""
-    return f"+{n}" if n > 0 else f"−{-n}" if n < 0 else "0"
+    return f"+{n:,}" if n > 0 else f"−{-n:,}" if n < 0 else "0"
 
 
 def _day_label(day: str | date) -> str:
@@ -2671,6 +2671,8 @@ def _today_tile(draw: ImageDraw.ImageDraw, card: SeasonCard, x0: float) -> None:
     for k, (n, noun, trophies, text) in enumerate(lines):
         base = _px(STATS_Y + 56 + k * 22)
         count = f"{n}/{card.cap}" if card.cap is not None else str(n)
+        if count == "1":
+            noun = noun.removesuffix("s")
         draw.text((lx, base), count, font=bold, fill=TEXT, anchor="ls")
         draw.text((lx + bold.getlength(count) + _px(5), base), noun, font=font, fill=MUTED, anchor="ls")
         draw.text((right, base), text, font=bold, fill=_sign_color(trophies), anchor="rs")
@@ -2954,7 +2956,7 @@ def _day_strip(draw: ImageDraw.ImageDraw, card: SeasonCard, x_at, col: float) ->
         if p.tracked and (p.end is not None or p.attacks or p.defenses):
             net, y = p.offense + p.defense, _px(ry + 48)
             draw.text((_px(cx), y), _signed(net), font=net_font, fill=_sign_color(net), anchor="ms")
-            both = f"+{p.offense}/{p.defense_text}"
+            both = f"+{p.offense:,}/{p.defense_text}"
             draw.text((_px(cx), _px(ry + 66)), both, font=small, fill=MUTED, anchor="ms")
             draw.text((_px(cx), _px(ry + 84)), f"{p.attacks}/{p.defenses}", font=tiny, fill=DIM, anchor="ms")
         else:
