@@ -409,6 +409,15 @@ def test_the_whole_table_fits_a_small_phone(prize, rank, players):
     assert " *" in rows[1] and "*" not in rows[0]
 
 
+def test_the_longest_prize_leaves_room_for_the_names():
+    unsure = dict(joined=datetime(2026, 12, 19, tzinfo=UTC))
+    crowd = [player(f"#P{i}", "HeroicWarrior", 120000 + i, 5200 - i, **unsure) for i in range(12)]
+    for prize in ((Part("USD", 1_250_000), Part(text="Gold Pass")), (Part("USD", 125_000_000),)):
+        ev = event(clan_prizes=(Bracket(1, 1, prize),))
+        rows = table(standings(ev, facts(*crowd, known_from=LATE_START)))
+        assert all(display_width(r) <= SMALL_PHONE_WIDTH for r in rows) and " Her" in rows[1]
+
+
 def test_names_cant_break_the_layout():
     odd = player("#A", "**`x`**\u202e_y_", 219, 5414)
     e = standings(event(), facts(odd, player("#G", "||z||", 900, 5290, left=MID - timedelta(days=1))))
@@ -445,6 +454,26 @@ def test_an_amount_gives_up_its_commas_before_its_digits():
     assert " $12500 P0" in table(standings(ranked, facts(*crowd)))[1]
 
 
+def test_a_prize_that_doesnt_fit_shows_that_there_is_more():
+    """A bare "$1000" would be less than the player wins."""
+    gold = Part(text="Gold Pass")
+    small = [player(f"#P{i}", "HeroicWarrior", 2000 + i, 5400 - i) for i in range(3)]
+    large = [player(f"#P{i}", "HeroicWarrior", 12000 + i, 5200 - i) for i in range(12)]
+    for prize, in_small, in_large in (
+        ((*money(5), Part(text="TV")), "$5 + TV", "$5+"),  # all of it where there's room
+        ((*money(500), gold), "$500+", "$500+"),
+        ((*money(1000), gold), "$1,000+", "$1000+"),
+        ((*money(1000), Part("€", 500)), "$1,000+", "$1000+"),
+        ((*money(12500), gold), "$12500+", "$12500+"),
+        ((Part("USD", 1_250_000), gold), "12500 USD+", "12500 USD+"),
+    ):
+        ev = event(clan_prizes=(Bracket(1, 1, prize),))
+        for crowd, shown in ((small, in_small), (large, in_large)):
+            rows = table(standings(ev, facts(*crowd)))
+            assert re.search(r" 24 +(.+) Her", rows[1])[1] == shown
+            assert all(display_width(r) <= SMALL_PHONE_WIDTH for r in rows)
+
+
 def test_no_amount_is_cut():
     """Its start would read as another amount. A cut name is still a name."""
     unsure = dict(joined=datetime(2026, 12, 19, tzinfo=UTC))
@@ -452,7 +481,7 @@ def test_no_amount_is_cut():
     gold = Part(text="Gold Pass")
     for prize, shown in (
         (money(12500), "*$12500 Heroic… "),
-        ((*money(12500), gold), "*$12500 Heroic… "),
+        ((*money(12500), gold), "*$12500+ Heroi… "),
         ((Part(text="TV"), *money(12500)), "*TV … HeroicWa… "),
     ):
         e = standings(event(clan_prizes=(Bracket(1, 1, prize),)), facts(*crowd, known_from=LATE_START))
@@ -495,6 +524,21 @@ def test_only_a_prize_from_place_and_rank_shows_its_two_parts():
         "**$10**",  # in the global top 1,000, but there's nothing for 2nd place
         "**$30**",  # 3rd place only
     ]
+
+
+def test_the_two_parts_are_only_shown_where_they_were_added_up():
+    """Or "Gold Pass + $20 (Gold Pass + $20)" would say the same twice."""
+    gold = Part(text="Gold Pass")
+    for prize, shown in (
+        ((gold,), "**Gold Pass + $20**"),
+        ((Part("€", 50000),), "**€500 + $20**"),
+        ((gold, *money(50)), "**Gold Pass + $70** (Gold Pass + $50 + $20)"),
+    ):
+        ev, fx, done = final(ALICE, ev=event(clan_prizes=(Bracket(1, 1, prize),)))
+        public = posts.winners_embeds(ev, done, CLAN, color=COLOR)
+        for view in (public, leaders(ev, fx, done), results(ev, fx, done)):
+            (line,) = [x for x in text_of(view).split("\n") if linked("Alice", "#A") in x]
+            assert line.partition(" · ")[2] == shown
 
 
 def test_a_rank_prize_below_the_paid_places_is_in_the_winners_post():
@@ -775,10 +819,10 @@ def test_the_results_say_how_to_decide_once():
         assert text_of(results(event(), fx, evaluate(event(), fx))).count("`/pushevent decide`") == 1
 
 
-def test_a_question_mark_is_for_a_prize_that_isnt_sure():
+def test_a_star_is_only_for_a_prize_that_isnt_sure():
     ev = event(clan_prizes=PLACES[:1], rank_prizes=())
     e = standings(ev, facts(ALICE, UNSURE, known_from=LATE_START))
-    assert table(e)[2].split()[3:] == ["–", "Unsure"] and "still have to decide" not in e.description
+    assert table(e)[2].split()[3:] == ["–", "Unsure"] and "Only if the leaders" not in e.description
 
 
 def test_leaders_post_says_where_everyone_finished():

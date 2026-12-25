@@ -61,8 +61,8 @@ from clashhero.utils.seasons import season_label
 from clashhero.utils.style import ICONS, MAX_MESSAGE_CHARS, SEP, embed_pages
 
 DESCRIPTION = 4096  # Discord's limit for an embed's description
-# In the table, a prize takes up to 9 columns (they're listed in full below it) and leaves a name 9.
-PRIZE_WIDTH, NAME_LEAST = 9, 9
+# In the table, a prize takes up to 10 columns (they're listed in full below it) and leaves a name 9.
+PRIZE_WIDTH, NAME_LEAST = 10, 9
 COMMAS = re.compile(r"(?<=\d),(?=\d{3})")  # those within an amount
 OUT_CHARS = 850  # for the names of who isn't counted, all reasons together
 MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
@@ -227,18 +227,19 @@ def _state_lines(event: PushEvent, facts: Facts, now: datetime) -> list[str]:
 
 
 def _amount(prize: Prize) -> str:
-    """The money a prize starts with, without its commas; "" for a thing."""
-    return COMMAS.sub("", prize_text(prize[:1])) if prize and prize[0].unit else ""
+    """The money a prize starts with, and a plus where that isn't all of it; "" for a thing."""
+    if not prize or not prize[0].unit:
+        return ""
+    return prize_text(prize[:1]) + "+" * (len(prize) > 1)
 
 
 def _prize_cell(prize: Prize, width: int) -> str:
-    """What fits of a prize. An amount goes without its commas before anything is cut, and isn't cut
-    itself: "$12…" would read as another one."""
-    text, amount = prize_text(prize), _amount(prize)
-    if display_width(text) > width:
-        text = COMMAS.sub("", text)
-        if width - 2 < display_width(amount) <= width:
-            text = amount  # no room to say there's more
+    """What fits of a prize: all of it or its ``_amount``, if need be without commas. An amount is never
+    cut: "$12…" would read as another one."""
+    text = COMMAS.sub("", prize_text(prize))
+    for whole in (prize_text(prize), text, _amount(prize), COMMAS.sub("", _amount(prize))):
+        if whole and display_width(whole) <= width:
+            return cell_text(whole, width)
     return re.sub(r"\S*\d…$", "…", cell_text(text, width))
 
 
@@ -266,10 +267,11 @@ def _table(event: PushEvent, facts: Facts, lines: Sequence[Line], *, prizes: boo
     if prizes:
         heads.append("WIN")
         stars = ["*" if x.status == ASK and x.wins else "" for x in lines]
-        star = max(map(len, stars))  # in a column of its own, so that the amounts stay in line
-        # A cut name is still a name, so it gives way to an amount.
-        least = star + max(display_width(_amount(won(x))) for x in lines)
-        most = min(PRIZE_WIDTH + star, max(room - 1 - NAME_LEAST, least)) - star
+        # The star has a column of its own, so that the amounts stay in line.
+        both = room - 1 - max(map(len, stars))  # for a prize and a name
+        # A cut name is still a name, so it gives way to an amount, down to the width of its heading.
+        least = max(display_width(COMMAS.sub("", _amount(won(x)))) for x in lines)
+        most = min(PRIZE_WIDTH, max(both - NAME_LEAST, least), both - len("NAME"))
         for x, mark, row in zip(lines, stars, rows, strict=True):
             row.append(mark + _prize_cell(won(x), most))
         room -= 1 + max(display_width(str(r[-1])) for r in (heads, *rows))
@@ -398,9 +400,11 @@ def _finish(e: Entrant) -> str:
 
 
 def _won(x: Line) -> str:
-    """``$70 ($50 + $20)``: the parts say why it isn't the prize of the place alone."""
-    both = f" ({_prize(x.place_prize)} + {_prize(x.rank_prize)})" if x.place_prize and x.rank_prize else ""
-    return f"**{_prize(won(x))}**{both}"
+    """``$70 ($50 + $20)``: the parts say why it isn't the prize of the place alone. "Gold Pass + $20"
+    says it itself."""
+    total = _prize(won(x))
+    parts = " + ".join(_prize(p) for p in (x.place_prize, x.rank_prize) if p)
+    return f"**{total}**" + (f" ({parts})" if parts != total else "")
 
 
 def _winner_card(x: Line, name: Naming = _name) -> str:
