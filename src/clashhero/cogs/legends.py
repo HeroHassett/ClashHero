@@ -788,6 +788,7 @@ async def _season_image(
         if clan_name:
             clan_tag = player.row["clan_tag"]
             card = dataclasses.replace(card, clan_name=clan_name, clan_tag=clan_tag, clan_badge=clan_badge)
+        card = dataclasses.replace(card, icons=await unit_icons.fetch_icons(card.icon_names()))
         if details:
             extra = season_details(summary)
             extra = dataclasses.replace(

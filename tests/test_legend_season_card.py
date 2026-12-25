@@ -15,6 +15,7 @@ from test_legend_not_followed import Api
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
 from clashhero.services import cards
+from clashhero.services import icons as unit_icons
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import season_by_id
 
@@ -28,6 +29,12 @@ def open_png(data: bytes) -> Image.Image:
     im = Image.open(io.BytesIO(data))
     im.load()
     return im
+
+
+def png(color) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGBA", (64, 64), color).save(buf, "PNG")
+    return buf.getvalue()
 
 
 def ev(day, kind, trophies, stars=None, battle_type=None):
@@ -290,13 +297,28 @@ def test_gaps_break_the_line():
     assert any(r > 180 and g > 120 and b < 120 for r, g, b in column)
 
 
-def test_the_strip_lines_up_then_wraps():
-    assert [cards.strip_rows(n) for n in (1, 13, 14, 20, 21, 28)] == [1, 1, 2, 2, 3, 3]
-    short = card_for(build(6)[0])
-    full = card_for(build(28, season="2026-10-05")[0], season="2026-10-05")
-    rows = 3 * (cards.STRIP_ROW_H + cards.STRIP_END_H) + 2 * cards.STRIP_ROW_GAP  # a line taller
-    assert cards.trajectory_height(full) - cards.trajectory_height(short) == rows - cards.STRIP_ROW_H
-    assert open_png(cards.render_legend_season(full)).size == (1000, cards.season_height(full))
+def test_each_row_of_the_strip_is_a_week(monkeypatch):
+    """Ten days a row were too small to read on a phone. A season starts on a Monday."""
+    assert [cards.strip_rows(n) for n in (0, 1, 7, 8, 14, 15, 28)] == [1, 1, 1, 2, 2, 3, 4]
+    places = {}
+    tracked = cards._tracked
+
+    def spy(draw, x, baseline, text, *args):
+        places[text] = (x, baseline)
+        tracked(draw, x, baseline, text, *args)
+
+    monkeypatch.setattr(cards, "_tracked", spy)
+    cards.render_legend_season(card_for(build(28, season="2026-10-05")[0], season="2026-10-05"))
+    days = [date(2026, 10, 5) + timedelta(i) for i in range(28)]
+    at = [places[f"{d:%b %d}".upper()] for d in days]
+    left = min(x for x, _ in at)
+    assert [d.strftime("%a %d") for d, (x, _) in zip(days, at, strict=True) if x == left] == [
+        "Mon 05",
+        "Mon 12",
+        "Mon 19",
+        "Mon 26",
+    ]
+    assert len({x for x, _ in at}) == 7 and len({y for _, y in at}) == 4
 
 
 def _boxes(monkeypatch, card, wanted) -> list[tuple[float, ...]]:
@@ -479,14 +501,19 @@ def test_every_day_of_a_long_season_shows_its_trophies_and_rank(monkeypatch):
         assert i not in ranks or f"#{ranks[i]:,}" in " ".join(texts), p.day
 
 
-def _texts_in(monkeypatch, part: str, card) -> list[str]:
-    """What one part of the season card (a function of ``cards``) writes."""
+def _drawn_in(monkeypatch, part: str, card) -> list[NS]:
+    """What one part of the season card (a function of ``cards``) writes, with its place, size and colour."""
     texts, drawing = [], []
     draw_text, draw_part = ImageDraw.ImageDraw.text, getattr(cards, part)
 
     def text(self, xy, text, *args, **kw):
         if drawing:
-            texts.append(text)
+            font = kw["font"]
+            width = font.getlength(text)
+            left = xy[0] - {"l": 0, "m": width / 2, "r": width}[kw["anchor"][0]]
+            left, right, y = (v / cards.SCALE for v in (left, left + width, xy[1]))
+            size = font.size / cards.SCALE
+            texts.append(NS(text=text, left=left, right=right, y=y, size=size, fill=kw["fill"]))
         return draw_text(self, xy, text, *args, **kw)
 
     def only_here(*args):
@@ -494,10 +521,106 @@ def _texts_in(monkeypatch, part: str, card) -> list[str]:
         draw_part(*args)
         drawing.clear()
 
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
-    monkeypatch.setattr(cards, part, only_here)
-    cards.render_legend_season(card)
+    with monkeypatch.context() as m:
+        m.setattr(ImageDraw.ImageDraw, "text", text)
+        m.setattr(cards, part, only_here)
+        cards.render_legend_season(card)
     return texts
+
+
+def _texts_in(monkeypatch, part: str, card) -> list[str]:
+    return [t.text for t in _drawn_in(monkeypatch, part, card)]
+
+
+def _longest_days(days: int) -> cards.SeasonCard:
+    """A card whose every day has the longest numbers there are: 30 attacks on one day of a weekly league,
+    the defenses of a day in Legend League I and a five-digit rank."""
+    first = date(2026, 11, 2)
+    points = [
+        cards.SeasonPoint(
+            first + timedelta(i), 6888 - i % 2 * 800, 0, 1102, -278, attacks=30, defenses=15, rank=88888
+        )
+        for i in range(days)
+    ]
+    return replace(card_for(build(1)[0]), days=points, today=days - 1)
+
+
+@pytest.mark.parametrize("days", [1, 5, 7, 8, 14, 28, 35])
+def test_the_longest_numbers_fit_a_day_of_the_strip(monkeypatch, days):
+    card = _longest_days(days)
+    drawn = _drawn_in(monkeypatch, "_day_strip", card)
+    assert "+1,102/−278" in [t.text for t in drawn]
+    assert ("#88,888" in [t.text for t in drawn]) == (days > 13)
+    boxes = _boxes(monkeypatch, card, lambda kw: kw.get("fill") == (255, 255, 255, 8))[-days:]  # the dates'
+    middles = sorted({(left + right) / 2 for left, _, right, _ in boxes})
+    assert len(middles) == min(days, 7)
+    room = min(b - a for a, b in itertools.pairwise(middles)) if days > 1 else 118
+    for t in drawn:
+        middle = min(middles, key=lambda x: abs(x - (t.left + t.right) / 2))
+        assert max(middle - t.left, t.right - middle) <= room / 2 - 2.5, t.text  # 5 between two days
+    assert cards.PAD + 4 < min(t.left for t in drawn) and max(t.right for t in drawn) < 1000 - cards.PAD - 4
+    assert max(t.y for t in drawn) + 10 < cards.TRAJ_Y + cards.trajectory_height(card)
+
+
+def _contrast(a, b) -> float:
+    """How much two colours differ (WCAG): 4.5 is the least for small text."""
+
+    def luminance(color):
+        parts = [v / 255 / 12.92 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in color[:3]]
+        return sum(k * v for k, v in zip((0.2126, 0.7152, 0.0722), parts, strict=True)) + 0.05
+
+    low, high = sorted((luminance(a), luminance(b)))
+    return high / low
+
+
+@pytest.mark.parametrize("days", [3, 13, 28])
+def test_the_strip_can_be_read_on_a_phone(monkeypatch, days):
+    """Its numbers were 10 and 11 pixels high, some of them dark grey on almost black."""
+    drawn = [t for t in _drawn_in(monkeypatch, "_day_strip", _longest_days(days)) if t.text.strip() != "·"]
+    assert min(t.size for t in drawn) >= 13
+    assert min(_contrast(t.fill, cards.PANEL_SURFACE) for t in drawn) >= 4.5
+
+
+def test_the_strip_counts_attacks_and_defenses_with_the_games_pictures(monkeypatch):
+    """8/8 under a day was 8 attacks and 8 defenses, in the tile above it 8 of 8."""
+    plain = card_for(build(3)[0])
+    sword, shield = png((255, 0, 255)), png((0, 255, 255))
+    for icons in ({}, {"ui_sword": sword}, {"ui_sword": b"not a png", "ui_shield": shield}):
+        card = replace(plain, icons=icons)
+        assert _texts_in(monkeypatch, "_day_strip", card).count("8/8") == 3  # without both pictures
+    card = replace(plain, icons={"ui_sword": sword, "ui_shield": shield})
+    drawn = [t for t in _drawn_in(monkeypatch, "_day_strip", card) if t.text == "8"]
+    assert "8/8" not in _texts_in(monkeypatch, "_day_strip", card) and len(drawn) == 6
+    im = open_png(cards.render_legend_season(card)).convert("RGB")
+    for i, t in enumerate(drawn):  # each picture stands before its number
+        color = im.getpixel((round(t.left) - 11, round(t.y) - 5))
+        assert _contrast(color, (0, 255, 255) if i % 2 else (255, 0, 255)) < 1.1, (i, color)
+
+
+@pytest.mark.parametrize(
+    ("days", "known", "in_strip"),
+    [
+        (13, range(13), False),
+        (14, range(14), True),
+        (20, (0, 19), False),  # followed on two days far from each other
+        (20, (0, 1, 2), True),
+    ],
+)
+def test_the_strip_has_what_the_chart_has_no_room_for(monkeypatch, days, known, in_strip):
+    """Each known day's trophies and rank are on the card, and the strip doesn't repeat the chart."""
+    first = date(2026, 11, 2)
+    points = [
+        cards.SeasonPoint(first + timedelta(i), 5000 + 11 * i, rank=900 + i)
+        if i in known
+        else cards.SeasonPoint(first + timedelta(i), tracked=False)
+        for i in range(days)
+    ]
+    card = replace(card_for(build(1)[0]), days=points, today=None)
+    strip = _texts_in(monkeypatch, "_day_strip", card)
+    every = _drawn(monkeypatch, card)
+    for i in known:
+        assert (f"{5000 + 11 * i:,}" in strip) == (f"#{900 + i}" in strip) == in_strip
+        assert f"{5000 + 11 * i:,}" in every and f"#{900 + i}" in every
 
 
 def test_a_day_only_the_ranking_knows_has_no_battles(monkeypatch):
@@ -550,14 +673,6 @@ def test_a_short_season_has_each_number_once(monkeypatch):
     texts, card = _season_texts(monkeypatch, 13, ranks)
     drawn = " ".join(texts)
     assert len(card.shown) == 13 and all(drawn.count(f"#{r:,}") == 1 for r in list(ranks.values())[:-1])
-
-
-def test_the_longest_trophies_and_rank_fit_a_day():
-    point = cards.SeasonPoint(date(2026, 11, 2), 6888, rank=88888)
-    for days in range(cards.MAX_STRIP_COLS + 1, 36):
-        width = (cards.PLOT_R - cards.PLOT_L) / -(-days // cards.strip_rows(days))
-        size = cards._day_end_size([point], width)
-        assert cards._day_end_width(point, size) <= width - cards.DAY_END_MARGIN, days
 
 
 def test_the_line_is_smooth_but_never_overshoots():
@@ -673,6 +788,19 @@ async def test_logs_of_a_season_that_cant_be_shown(season_db, season):
     """One that hasn't begun showed the running season, as if that were the one asked for."""
     with pytest.raises(ResolveError, match="Pick a season from the list, or type a date like 2026-11-02"):
         await run_logs(season_db, season)
+
+
+async def test_the_season_card_gets_the_games_pictures(season_db, monkeypatch):
+    async def icons(names):
+        return {name: f"picture of {name}".encode() for name in names}
+
+    seen = {}
+    real = cards.render_legend_season
+    monkeypatch.setattr(cards, "render_legend_season", lambda card: (seen.update(card=card), real(card))[1])
+    monkeypatch.setattr(unit_icons, "fetch_icons", icons)
+    await run_logs(season_db)
+    icons = seen["card"].icons
+    assert (icons["ui_sword"], icons["ui_shield"]) == (b"picture of ui_sword", b"picture of ui_shield")
 
 
 async def test_the_season_card_has_the_tag_of_a_clan_whose_name_shows_nothing(season_db):
