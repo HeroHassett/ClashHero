@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 from PIL import Image, ImageChops, ImageDraw
-from test_cards import badge_png, open_png
+from test_cards import badge_png, hard_to_read, open_png
 from test_info import command_interaction, info_cog
 
 from clashhero.cogs import info as info_mod
@@ -43,6 +43,11 @@ def test_activity_card_renders():
         cards.render_activity(cards.ActivityCard("3 clans", ("A", "B", "C"), (0,) * 24, "UTC-05:00"))
     )
     assert empty.size == plain.size
+
+
+def test_the_small_text_can_be_read(monkeypatch):
+    card = cards.ActivityCard("Meadow", ("#2PP",), MEADOW, "UTC")
+    assert hard_to_read(monkeypatch, lambda: cards.render_activity(card)) == ""
 
 
 NOTHING = "No activity recorded in the last 7 days."

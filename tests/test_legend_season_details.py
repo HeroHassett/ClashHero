@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from test_armies_card import count_sizes
-from test_cards import open_png
+from test_cards import hard_to_read, open_png
 
 from clashhero.cogs import legends as cog
 from clashhero.repos.legends import DayStats, Hit, SeasonDay, SeasonSummary
@@ -421,6 +421,14 @@ def _drawn_texts(monkeypatch, details) -> list[str]:
     monkeypatch.setattr(cards, "_draw_runs", spy)
     cards.render_legend_season(card(details))
     return texts
+
+
+def test_the_small_text_can_be_read(monkeypatch):
+    bare_king = MAIN.replace("0e3_9", "0")
+    full = card(cog.season_details(season(day(DAY, [40], codes=[bare_king]))))
+    days = tuple(dataclasses.replace(p, end=5000 + 10 * i) for i, p in enumerate(full.days))
+    full = dataclasses.replace(full, days=days)
+    assert hard_to_read(monkeypatch, lambda: cards.render_legend_season(full)) == ""
 
 
 def test_the_heroes_panel_takes_two_heroes_a_row():
