@@ -212,6 +212,39 @@ def test_cwl_status_when_no_clan_can_be_read():
     assert cwl_lines(("Maple", UNREAD))[0] == "⚠️ The clan couldn't be read right now."
 
 
+def test_cwl_status_when_every_war_log_is_private():
+    """Trying again later wouldn't help."""
+    private = S.CwlStatus(None, "War log private")
+    assert cwl_lines(("Maple", private)) == ["⚠️ The war log is private.", "⚠️ **Maple**"]
+    assert cwl_lines(("Maple", private), ("Rust", private)) == [
+        "⚠️ The war logs are private.",
+        "⚠️ **Maple**",
+        "⚠️ **Rust**",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("note", "said"),
+    [
+        ("Couldn't be read right now", "The clans couldn't be read right now."),
+        ("War log private", "The war logs are private."),
+        ("Only rounds 3–7 of 7 recorded", "Only rounds 3–7 of 7 recorded"),
+    ],
+)
+def test_cwl_status_says_once_what_it_doesnt_know_about_any_clan(note, said):
+    noted = LIVE._replace(note=note)
+    first, *rest = cwl_lines(("Maple", noted), ("Rust", noted))
+    assert first == "🏆 **2** of 2 clans in CWL this season" and rest[0] == f"-# {said}"
+    assert rest[1:] == [
+        "✅ **Maple** · 3 won, 1 lost",
+        "Round 5 ends soon",
+        "✅ **Rust** · 3 won, 1 lost",
+        "Round 5 ends soon",
+    ]
+    assert cwl_lines(("Maple", noted), ("Rust", LIVE))[3] == f"-# {note}"  # below Maple's round
+    assert cwl_lines(("Maple", noted))[-1] == f"-# {note}"
+
+
 def test_summary_refresh_ids_round_trip():
     assert S.summary_id("cwl-status", None, None) == "sm:cwl:-:*"
     assert S.summary_id("donations", "previous", ["#2PP", "#9QQ"]) == "sm:don:p:2PP.9QQ"
@@ -366,6 +399,37 @@ async def test_cwl_status_a_finished_cwl_stands_under_the_league_it_was_played_i
     lines = await cwl_status(db, answer, None, league="Titan League I")
     pine = next(i for i, line in enumerate(lines) if "**Pine**" in line)
     assert lines[pine - 1].endswith(f"**{heading}**")
+
+
+def test_cwl_status_below_a_notice_that_the_game_doesnt_answer():
+    """The notice is why, for every clan that couldn't be read. What else isn't known still stands there."""
+    clans = {"Maple": LIVE._replace(note="Couldn't be read right now"), "Rust": UNREAD, "Zinnia": OVER}
+    body = S.cwl_status_body([(name, "Unranked", status) for name, status in clans.items()], told=True)
+    assert [line for line in body.split("\n") if line][2:] == [
+        "✅ **Maple** · 3 won, 1 lost",
+        "Round 5 ends soon",
+        "⚠️ **Rust**",
+        "✅ **Zinnia** · 5 won",
+        "Season over",
+        "-# Only rounds 3–7 of 7 recorded",
+    ]
+
+
+async def test_cwl_status_leaves_it_to_the_maintenance_notice_why_a_clan_may_be_out_of_date(db):
+    """Even when it isn't so for all of them: Quartz has finished."""
+    await stored_round(db, "#2PP", SEASON, 1, "inWar")
+    for n in range(1, 8):
+        await stored_round(db, "#2QQ", SEASON, n, result="win")
+    await db.execute("UPDATE wars SET end_time = '2026-01-01T08:00:00+00:00' WHERE clan_tag = '#2QQ'")
+    cog = await two_clans(db)
+    cog.bot.collector = NS(in_maintenance=True, maintenance_since=None)
+    cog.bot.coc.groups = dict.fromkeys(("#2PP", "#2QQ"), coc_lib.Maintenance(503, "maintenance"))
+    e, _ = await cog.render_page(guild_interaction(db, cog)[0], "cwl-status", None, None)
+    assert "maintenance" in e.author.name
+    assert e.description.split("\n\n**Unranked**\n") == [
+        "🏆 **2** of 2 clans in CWL this season",
+        f"✅ **Pine**\nRound 1 ends {ts(END)}\n✅ **Quartz** · {nb('7 won')}\nSeason over",
+    ]
 
 
 def test_cwl_status_without_a_group_on_a_battle_day():
@@ -776,15 +840,24 @@ async def test_summary_refresh_reads_the_page_again(db):
     assert ids(edit["view"]) == ["sm:war:-:*", "sp:war:-:*"]
 
 
-def test_last_seasons_group_isnt_this_seasons_cwl():
+@pytest.mark.parametrize(
+    ("day", "status"),
+    [
+        (2, (False, "", "Hasn't started this month's CWL yet", "")),
+        (20, (False, "Not in CWL", "", "")),  # nor can it start one any more
+    ],
+)
+def test_last_seasons_group_isnt_this_seasons_cwl(monkeypatch, day, status):
     """Until a clan searches again, the API still gives last month's ended group."""
+    for module in ("cogs.summary", "utils.seasons"):
+        monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: datetime(2027, 1, day, 12, tzinfo=UTC))
     old = group("ended", 7)
-    old.season = "2026-11"
+    old.season = "2026-12"
     over = [rnd(n) for n in range(1, 8)]
-    assert S.cwl_status_text(old, over, "2026-12") == (False, "", "Hasn't started this month's CWL yet", "")
+    assert S.cwl_status_text(old, over) == status
     this = group("ended", 7)
-    this.season = "2026-12"
-    assert S.cwl_status_text(this, over, "2026-12")[0] is True
+    this.season = "2027-01"
+    assert S.cwl_status_text(this, over)[0] is True
 
 
 def test_stale_or_missing_stored_rounds():
@@ -802,8 +875,9 @@ def test_cwl_status_names_the_recorded_rounds():
     assert S.cwl_status_text(group(), battle).note == "Only rounds 1–2 and 4 of 4 recorded"
 
 
-async def test_cwl_status_counts_each_clans_own_season(db):
+async def test_cwl_status_counts_each_clans_own_season(db, monkeypatch):
     """At the start of a month some clans have signed up, and the game still gives the others' last CWL."""
+    monkeypatch.setattr(S, "utcnow", lambda: datetime.now(UTC).replace(day=2))
     old = group("ended", 7)
     old.season = "2026-01"
     for tag in ("#2PP", "#2QQ"):

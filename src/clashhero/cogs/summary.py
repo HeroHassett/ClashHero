@@ -77,6 +77,7 @@ from clashhero.utils.fmt import (
     chunk_lines,
     clan_link,
     clip,
+    maintenance_notice,
     make_embed,
     shown_name,
     ts,
@@ -250,6 +251,7 @@ class CwlStatus(NamedTuple):
 
 SEASON_OVER = "Season over"
 UNREAD = "Couldn't be read right now"
+PRIVATE = "War log private"
 RECORD_WORDS = (("win", "won"), ("lose", "lost"), ("tie", "tied"))
 
 
@@ -260,7 +262,7 @@ def cwl_status_text(
     "private" or "error" when it couldn't be read. ``rounds``: its stored rounds this season (the round
     on battle day, its end, the results so far, and which rounds those are when some aren't stored);
     with any of them, a clan that couldn't be read is still known to be in CWL."""
-    unread = {"private": "War log private", "error": UNREAD}[group] if isinstance(group, str) else ""
+    unread = {"private": PRIVATE, "error": UNREAD}[group] if isinstance(group, str) else ""
     if unread and not rounds:
         return CwlStatus(None, unread)
     now = datetime.now(UTC)
@@ -275,8 +277,10 @@ def cwl_status_text(
         state = "ended"  # it played this season: the game just doesn't give its group any more
     group_season = cwl_season_key(getattr(group, "season", None))
     if group_season and group_season < (season_now or cwl_season_id()):
-        # The API keeps an old group until a new search.
-        return CwlStatus(False, now="Hasn't started this month's CWL yet")
+        # The API keeps an old group until a new search, for which there are only a few days.
+        if utcnow() < cwl_search().end:
+            return CwlStatus(False, now="Hasn't started this month's CWL yet")
+        return CwlStatus(False, "Not in CWL")
     noted = max((r.get("cwl_round_count") or 0 for r in rounds), default=0)
     total = getattr(group, "number_of_rounds", None) or noted or 7
     announced = sum(1 for r in getattr(group, "rounds", None) or [] if any(t and t != "#0" for t in r))
@@ -313,24 +317,41 @@ def _over(end: str | None, now: datetime) -> bool:
     return when is not None and (when if when.tzinfo else when.replace(tzinfo=UTC)) <= now
 
 
-def cwl_status_body(clans: Sequence[tuple[str, str, CwlStatus]]) -> str:
+def of_all_clans(status: str, clans: int) -> str:
+    """What /summary cwl-status says on top of a ``status`` that so many ``clans`` share."""
+    if status == UNREAD:
+        return f"The clan{'' if clans == 1 else 's'} couldn't be read right now."
+    if status == PRIVATE:
+        return "The war log is private." if clans == 1 else "The war logs are private."
+    return status
+
+
+def cwl_status_body(clans: Sequence[tuple[str, str, CwlStatus]], *, told: bool = False) -> str:
     """/summary cwl-status: how many clans are in CWL (of those it can be told of), then the clans grouped
     by war league (best first, Unranked last; the league's icon on its heading), each marked in CWL (✅),
     not (❌) or unknown (⚠️) with its record, and on the line below what it's doing. What goes for every
-    clan, that the season is over or that none could be read, is said once, on top. ``clans``: (name,
-    league, status)."""
+    clan, that the season is over or what the bot doesn't know, is said once, on top. ``clans``: (name,
+    league, status). ``told``: the page's notice already says that the game doesn't answer."""
     playing = [c for *_, c in clans if c.playing]
     known = sum(c.playing is not None for *_, c in clans)
-    count, said = f"**{len(playing)}** of {known} clan{'' if known == 1 else 's'}", ""
+    count = f"**{len(playing)}** of {known} clan{'' if known == 1 else 's'}"
+    said = {UNREAD} if told else set()  # what stands above the clans: none of them repeats it
     if not known:
-        head, said = f"The clan{'' if len(clans) == 1 else 's'} couldn't be read right now.", UNREAD
+        why = PRIVATE if all(c.about == PRIVATE for *_, c in clans) else UNREAD
+        head = of_all_clans(why, len(clans))
+        said.add(why)
     elif playing and all(c.now == SEASON_OVER for c in playing):
-        head, said = f"{SEASON_OVER}{SEP}{count} played", SEASON_OVER
+        head = f"{SEASON_OVER}{SEP}{count} played"
+        said.add(SEASON_OVER)
     else:
         head = f"{count} in CWL this season"
     if 0 < known < len(clans):
         head += SEP + f"**{len(clans) - known}** couldn't be read".replace(" ", "\u00a0")
     head = f"{ICONS['cwl' if known else 'warning']} {head}"
+    notes = {c.note for *_, c in clans}
+    if len(clans) > 1 and len(notes) == 1 and not notes & {"", *said}:
+        head += f"\n-# {of_all_clans(*notes, len(clans))}"
+        said |= notes
     marks = {True: ICONS["done"], False: ICONS["not_done"], None: ICONS["warning"]}
     by_name = sorted(
         ((name, league or "Unranked", c) for name, league, c in clans), key=lambda c: c[0].casefold()
@@ -338,9 +359,9 @@ def cwl_status_body(clans: Sequence[tuple[str, str, CwlStatus]]) -> str:
     ordered = sorted(by_name, key=lambda c: (league_order(c[1]), c[1]), reverse=True)
 
     def lines(name: str, c: CwlStatus) -> str:
-        about, now = (text if text != said else "" for text in (c.about, c.now))
+        about, now, note = ("" if text in said else text for text in (c.about, c.now, c.note))
         first = SEP.join(x for x in (f"{marks[c.playing]} **{escape(name)}**", about) if x)
-        return "\n".join(x for x in (first, now, f"-# {c.note}" if c.note else "") if x)
+        return "\n".join(x for x in (first, now, f"-# {note}" if note else "") if x)
 
     def text(shown: int) -> str:
         blocks = [head]
@@ -921,7 +942,8 @@ class Summary(BaseCog):
                 league = await war_repo.season_league(self.db, tag, cwl_season_id()) or league
             clans.append((names.get(tag, tag), league, cwl_status_text(g, stored.get(tag, []))))
         title = page_title("cwl-status", cwl_season_label(cwl_season_id()))
-        return await self._embed(guild_id, title, cwl_status_body(clans))
+        told = maintenance_notice(self.bot) is not None  # make_embed puts it on the page
+        return await self._embed(guild_id, title, cwl_status_body(clans, told=told))
 
     async def _page_clan_games(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
