@@ -161,6 +161,18 @@ def test_capital_raid_fits_fifty_raiders():
     assert len(raid_weekend_text(summary, members, everybody)) <= 4096
 
 
+def test_the_longest_pages_leave_room_for_the_line_about_an_outage():
+    """It comes on top of the text, and Discord takes 4,096 characters."""
+    summary = {"state": "ended", "end_time": "2026-11-30T07:00:00+00:00"}
+    many = [
+        {"player_tag": f"#P{n}", "name": "江" * 15, "attacks": 6, "attack_limit": 6, "loot": 1, "points": 1}
+        for n in range(500)
+    ]
+    games = L.games_text(many, clan_games_by_id("2026-12"))
+    for text in (raid_weekend_text(summary, many, notes=["n" * 200]), games):
+        assert text.endswith(" more") and 3800 < len(text) <= 4096 - 110
+
+
 def test_clan_games_and_last_seen_names_last():
     rows = [{"player_tag": f"#P{i}", "name": n, "points": 4000 - 100 * i} for i, n in enumerate(FANCY)]
     games = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"))

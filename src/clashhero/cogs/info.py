@@ -49,7 +49,8 @@ from clashhero.cogs._info_embeds import (
     units_blocks,
     upgrades_blocks,
 )
-from clashhero.cogs._log_embeds import arrow, clan_author
+from clashhero.cogs._live_embeds import clan_header
+from clashhero.cogs._log_embeds import arrow
 from clashhero.cogs._options import CLAN_OPTION, PLAYER_OPTION, SEASON_OPTION, USER_OPTION
 from clashhero.cogs._war_embeds import phone_table, plural, rank_table
 from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
@@ -114,17 +115,8 @@ DONORS = 50  # players in /clan donations: a season has more than a clan's membe
 
 
 def clan_heading(e: discord.Embed, name: str | None, tag: str, badge_url: str | None) -> discord.Embed:
-    """The clan as the embed's author: its badge beside "Name (#TAG)", linked to it in game.
-
-    While the Clash API is down for maintenance, make_embed puts its notice in the author line;
-    the notice then moves to the top of the description, so call this once that is set."""
-    notice = e.author.name
-    if notice:
-        moved = f"-# {notice}\n{e.description or ''}".rstrip()
-        if len(moved) > 4096:  # no room: the notice keeps the author line
-            return e
-        e.description = moved
-    return clan_author(e, name_and_tag(name, tag, escape=False), tag, badge_url)
+    """As ``clan_header``, with the tag: the clan's badge beside "Name (#TAG)"."""
+    return clan_header(e, name_and_tag(name, tag, escape=False), tag, badge_url)
 
 
 def badge_of(clan: Any) -> str | None:

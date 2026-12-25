@@ -408,14 +408,16 @@ def test_the_live_clan_message_shows_the_description_as_typed():
     assert e.description.startswith("\\*\\*\\* WAR CLAN") and "](" not in e.description
 
 
-def test_clan_header_keeps_the_maintenance_notice():
-    e = discord.Embed(title="Raid weekend")
+def test_the_clan_stays_on_top_of_a_page_with_the_maintenance_notice():
+    page = {"title": "Raid Weekend", "description": "body"}
+    e = L.clan_header(discord.Embed(**page), "Clan", "#C", "https://badge/c.png")
+    assert e.author.name == "Clan" and e.author.icon_url == "https://badge/c.png"
+    assert e.description == "body"
+    e = discord.Embed(**page).set_author(name="API maintenance")  # as make_embed puts it there
     L.clan_header(e, "Clan", "#C", "https://badge/c.png")
     assert e.author.name == "Clan" and e.author.icon_url == "https://badge/c.png"
-    e = discord.Embed(title="Raid weekend").set_author(name="API maintenance")
-    L.clan_header(e, "Clan", "#C", "https://badge/c.png")
-    assert e.author.name == "API maintenance"
-    assert e.thumbnail.url == "https://badge/c.png" and e.title == "Clan: Raid weekend"
+    assert e.description == "-# API maintenance\nbody"
+    assert e.title == "Raid Weekend" and e.thumbnail.url is None
     e = L.clan_row_header(discord.Embed(title="x"), None, "#C")
     assert e.author.name == "#C" and e.author.icon_url is None
 
