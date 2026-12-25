@@ -19,7 +19,7 @@ from clashhero.cogs.todo import Todo
 from clashhero.repos.reminders import games_pending
 from clashhero.services.privacy import HISTORY_DAYS
 from clashhero.utils.fmt import display_width, ts
-from clashhero.utils.seasons import game_season
+from clashhero.utils.seasons import game_season, previous_game_season
 
 CLAN = "#2CC"
 NOW = datetime.now(UTC)
@@ -43,11 +43,11 @@ async def clan(db) -> str:
     return CLAN
 
 
-async def season_numbers(db, rows) -> None:
-    """(tag, donations, received, activity) of this season."""
+async def season_numbers(db, rows, season=None) -> None:
+    """(tag, donations, received, activity) of this season, or of another one."""
     await db.executemany(
         "INSERT INTO season_stats (season_id, clan_tag, player_tag, donations, received, activity) "
-        f"VALUES ('{game_season().id}', '{CLAN}', ?, ?, ?, ?)",
+        f"VALUES ('{(season or game_season()).id}', '{CLAN}', ?, ?, ?, ?)",
         rows,
     )
 
@@ -78,23 +78,91 @@ async def test_the_donations_line_up_on_the_right(db, clan):
     ]
 
 
-async def test_the_donations_say_how_many_are_left_out(db, clan):
+async def test_who_gave_and_took_nothing_is_on_the_donation_list(db, clan):
+    """The ones a leader looks for."""
+    await season_numbers(db, [("#2QQ", 8, 0, 0)])
+    assert table_lines(await page(db, "donations")) == [
+        "DON  REC  RATIO  NAME",
+        "  8    0      ∞  Bob",
+        "  0    0      —  Alice",
+        "  0    0      —  Carol",
+    ]
+
+
+async def left(db, *players) -> None:
+    """(tag, name) of players who are in no clan now."""
+    await db.executemany("INSERT INTO players (player_tag, name, updated_at) VALUES (?, ?, 'x')", players)
+
+
+async def test_who_has_left_the_clan_has_a_star_on_the_donation_list(db, clan):
+    await left(db, ("#2RR", "Dan"))
+    await season_numbers(
+        db, [("#2PP", 90, 50, 0), ("#2QQ", 7, 6, 0), ("#2LL", 1, 2, 0), ("#2RR", 200, 10, 0)]
+    )
+    embed = await page(db, "donations")
+    assert table_lines(embed)[1:3] == ["200   10   20.0  Dan*", " 90   50    1.8  Alice"]
+    totals, *_, legend = embed.description.split("\n")
+    assert "**298** donated" in totals and "**68** received" in totals
+    assert legend == "-# \\* = has left the clan since"
+
+
+async def test_the_members_dont_make_room_for_those_who_left(db, clan):
+    """Ten of these have a line, those who gave most."""
     await season_numbers(db, [(f"#{i}", 1000 - i, 5, 0) for i in range(88)])
     embed = await page(db, "donations")
     _, *lines = table_lines(embed)
-    assert len(lines) == 50 and lines[-1].split() == ["951", "5", "190.2", "#49"]
-    assert embed.description.endswith("```\n… and 38 more")
+    names = [line.split()[-1] for line in lines]
+    assert names == [*(f"#{i}*" for i in range(10)), "Alice", "Bob", "Carol"]
+    assert embed.description.endswith(
+        "```\n-# \\* = has left the clan since\n-# 78 more players who left: 74,217 donated · 390 received"
+    )
+    await db.execute("DELETE FROM season_stats WHERE donations < 990")
+    assert (await page(db, "donations")).description.endswith(
+        "\n-# 1 more player who left: 990 donated · 5 received"
+    )
+
+
+async def test_last_seasons_donations_are_of_those_who_were_members_at_its_end(db, clan):
+    """Alice joined since and Bob has left since, Dan left while it was running."""
+    last = previous_game_season()
+    await left(db, ("#2RR", "Dan"))
+    await db.execute("UPDATE players SET clan_tag = NULL WHERE name = 'Bob'")
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        f"VALUES ('{CLAN}', ?, ?, ?)",
+        [
+            ("#2RR", "leave", (last.end - timedelta(days=3)).isoformat()),
+            ("#2PP", "join", (last.end + timedelta(minutes=1)).isoformat()),
+            ("#2QQ", "leave", (last.end + timedelta(minutes=2)).isoformat()),
+        ],
+    )
+    await season_numbers(db, [("#2QQ", 90, 50, 0), ("#2RR", 200, 10, 0)], last)
+    embed = await page(db, "donations", NS(value="previous"))
+    assert table_lines(embed)[1:] == [
+        "200   10   20.0  Dan*",
+        " 90   50    1.8  Bob",
+        "  0    0      —  Carol",
+    ]
+    assert embed.description.endswith("```\n-# \\* = left before the season ended")
 
 
 @pytest.mark.parametrize(
-    ("donated", "received", "name"), [(9866, 4752, "Sir Lancelot 15"), (114221, 109866, "Sir Lancel…")]
+    ("donated", "received", "name", "with_star"),
+    [
+        (8, 4752, "Sir Lancelot 15", "Sir Lancelot 15*"),
+        (9866, 4752, "Sir Lancelot 15", "Sir Lancelot …*"),
+        (114221, 109866, "Sir Lancel…", "Sir Lance…*"),
+    ],
 )
-async def test_the_donations_fit_a_phone(db, clan, donated, received, name):
-    """The longest names are whole beside numbers of four figures; bigger ones take their last letters."""
+async def test_the_donations_fit_a_phone(db, clan, donated, received, name, with_star):
+    """The longest names are whole beside numbers of four figures; bigger ones take their last letters,
+    and never the star."""
     await db.execute("UPDATE players SET name = 'Sir Lancelot 15'")
-    await season_numbers(db, [("#2PP", donated, received, 0), ("#2QQ", 90, 8121, 0)])
+    await left(db, ("#2RR", "Sir Lancelot 15"))
+    await season_numbers(db, [("#2PP", donated, received, 0), ("#2QQ", 9, 812, 0), ("#2RR", 7, 5, 0)])
     lines = table_lines(await page(db, "donations"))
-    assert max(map(display_width, lines)) == SMALL_PHONE_WIDTH and lines[1].endswith(f" {name}")
+    assert max(map(display_width, lines)) <= SMALL_PHONE_WIDTH
+    assert lines[-2].endswith(f" {with_star}") and lines[-1].endswith(f" {name}")
 
 
 # ------------------------------------------------------------------ /clan members and /clan lastseen
@@ -153,7 +221,7 @@ async def test_joins_are_forgotten_after_a_year_and_the_note_knows_it(db, clan):
     await added(db, HISTORY_DAYS + 1)
     note = (await page(db, "members", NS(value="join-date"))).description.split("```")[-1]
     [day] = re.findall(r"\n-# —: joined before <t:(\d+):D>\. Breaks shorter than a day don't count\.$", note)
-    assert 0 <= int(day) - (NOW - timedelta(days=HISTORY_DAYS)).timestamp() < 600
+    assert -1 < int(day) - (NOW - timedelta(days=HISTORY_DAYS)).timestamp() < 600  # in whole seconds
 
 
 async def test_join_dates_without_a_dash_need_no_note(db, clan):

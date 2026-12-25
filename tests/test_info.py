@@ -181,7 +181,7 @@ async def test_stats_season_and_activity(db):
         "INSERT INTO activity (player_tag, hour, clan_tag, count) VALUES (?, ?, '#C', ?)",
         [("#A", "2026-11-07T10", 2), ("#A", "2026-11-01T10", 9)],
     )
-    don = await stats.clan_donations(db, "#C", "s1")
+    don = await stats.clan_donations(db, "#C", "s1", NOW)
     assert [r["name"] for r in don] == ["Bob", "Ann"]
     seen = await stats.lastseen_rows(db, "#C", NOW)
     assert [(r["name"], r["day_activity"]) for r in seen] == [("Ann", 2), ("Bob", 0)]

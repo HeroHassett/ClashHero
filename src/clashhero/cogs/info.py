@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -44,10 +44,12 @@ from clashhero.cogs._info_embeds import (
     render_th_distribution,
     requirements,
     rushed_blocks,
+    sym,
     th_distribution,
     unit_levels,
     units_blocks,
     upgrades_blocks,
+    with_icon,
 )
 from clashhero.cogs._live_embeds import ACTIVITY, clan_header
 from clashhero.cogs._log_embeds import arrow, result_arrow
@@ -112,7 +114,7 @@ def season_window(choice: app_commands.Choice[str] | None):
     return game_season()
 
 
-DONORS = 50  # players in /clan donations: a season has more than a clan's members, with who left
+DONORS_WHO_LEFT = 10  # how many of them have a line in /clan donations, those who gave most
 
 
 # ------------------------------------------------------------------ display helpers
@@ -201,6 +203,39 @@ def unknown_joins(since: datetime | None, now: datetime) -> str:
 def donation_totals(donated: int, received: int) -> str:
     """Donated (blue ▲) and received (red ▼), coloured as in the donation log."""
     return f"{arrow('up', 'blue')} **{donated:,}** donated · {arrow('down')} **{received:,}** received"
+
+
+def donation_list(rows: Sequence[Mapping[str, Any]], *, over: bool) -> str:
+    """A clan's season (``stats.clan_donations``): the totals, a line for every member and for some of
+    those who left, and the sum of the others. ``over``: the season has ended."""
+    gone = [r["player_tag"] for r in rows if not r["here"]]
+    without = set(gone[DONORS_WHO_LEFT:])
+    shown = [r for r in rows if r["player_tag"] not in without]
+    rest = [r for r in rows if r["player_tag"] in without]
+    # Without the places, which the order shows: on a phone the longest names need the room.
+    lines = [
+        (number(r["donations"]), number(r["received"]), ratio(r["donations"], r["received"]), r["name"])
+        for r in shown
+    ]
+    stars = ["" if r["here"] else "*" for r in shown]
+    parts = [
+        donation_totals(sum(r["donations"] for r in rows), sum(r["received"] for r in rows)),
+        phone_table(lines, ["DON", "REC", "RATIO", "NAME"], tails=stars),
+    ]
+    if gone:
+        parts.append(f"-# \\* = {'left before the season ended' if over else 'has left the clan since'}")
+    if rest:
+        given, taken = sum(r["donations"] for r in rest), sum(r["received"] for r in rest)
+        parts.append(
+            f"-# {plural(len(rest), 'more player')} who left: {given:,} donated · {taken:,} received"
+        )
+    return "\n".join(parts)
+
+
+def ratio(donated: int, received: int) -> str:
+    if received:
+        return f"{donated / received:,.1f}"
+    return "∞" if donated else MISSING
 
 
 @dataclass(frozen=True)
@@ -400,29 +435,14 @@ class Info(BaseCog):
         season: app_commands.Choice[str] | None = None,
     ) -> None:
         tag = await resolve_clan(interaction, clan)
-        window = season_window(season)
-        rows = await stats.clan_donations(self.db, tag, window.id)
-        # Without the places, which the order shows: on a phone the longest names need the room.
-        headers = ["DON", "REC", "RATIO", "NAME"]
-        lines = [
-            (
-                number(r["donations"]),
-                number(r["received"]),
-                f"{r['donations'] / r['received']:,.1f}" if r["received"] else "∞",
-                r["name"],
-            )
-            for r in rows[:DONORS]
-        ]
-        totals = donation_totals(sum(r["donations"] for r in rows), sum(r["received"] for r in rows))
-        body = f"{totals}\n{phone_table(lines, headers)}"
-        if len(rows) > DONORS:
-            body += f"\n… and {len(rows) - DONORS} more"
-        e = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title="Donations",
-            description=body if rows else f"No donations recorded {season_reach(window)}.",
-        )
+        window, now = season_window(season), datetime.now(UTC)
+        rows = await stats.clan_donations(self.db, tag, window.id, min(window.end, now))
+        if any(r["donations"] or r["received"] for r in rows):
+            body = donation_list(rows, over=window.end <= now)
+        else:
+            body = f"No donations recorded {season_reach(window)}."
+        title = with_icon(sym("ui_castle"), "Donations")
+        e = await make_embed(self.bot, interaction.guild_id, title=title, description=body)
         name, badge = await self._clan_name_badge(tag)
         clan_heading(e, name, tag, badge)
         e.set_footer(text=f"Season · {season_label(window)}")
