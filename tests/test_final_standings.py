@@ -197,14 +197,15 @@ async def test_who_went_to_another_clan_of_the_server_is_read_to_the_end(clan):
     assert e.description.endswith("\n-# \\* = not in the clans now")
 
 
-async def test_the_standings_dont_look_through_the_players_of_other_clans(clan):
+@pytest.mark.parametrize("read", [repo.final_standings, repo.final_trophies])
+async def test_the_standings_dont_look_through_the_players_of_other_clans(clan, read):
     """The bot knows those of every server, and all other queries wait meanwhile."""
 
     async def steps() -> int:
         """How much work the standings are for the database, on any computer."""
         done = []
         await clan.conn.set_progress_handler(lambda: done.append(1), 1)
-        assert len(await repo.final_standings(clan, [CLAN], season_by_id(SEASON))) == 2
+        assert len(await read(clan, [CLAN], season_by_id(SEASON))) == 2
         await clan.conn.set_progress_handler(None, 1)
         return len(done)
 

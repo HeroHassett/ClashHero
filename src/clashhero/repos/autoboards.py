@@ -4,8 +4,8 @@ A board is either *fixed* (posted once per slot: daily, weekly, at season end or
 reset) or *live* (one message edited every N minutes). ``last_run`` stores the slot that was last
 posted for fixed boards and the time of the last edit for live ones; :func:`claim_run` updates it
 with a compare-and-swap so a slot is claimed only once, and :func:`release_run` takes that back when
-Discord couldn't take the board. ``message_id`` is the message to edit: a live board's, or the final
-post of a war board as long as wars of its season are still on.
+Discord couldn't take the board. ``message_id`` is the message to edit: a live board's, or a final post
+as long as its numbers aren't: wars of the season are still on, or the game's ranking isn't out.
 
 Clan Games go by calendar months, so a 28-day season ends in the middle of them or days before they
 start: for a Clan Games board "season end" is the end of the Clan Games. On the other fixed schedules
