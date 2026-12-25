@@ -616,6 +616,11 @@ class SendReport:
     def sent(self) -> int:
         return self.messaged + len(self.listed)
 
+    @property
+    def cards(self) -> int:
+        """How many players nobody can message got a post of their own."""
+        return len(self.unlinked) + len(self.outsiders)
+
 
 def _channel_text(
     name: str,
@@ -668,10 +673,13 @@ async def _deliver(
     nobody, LATER that Discord couldn't take it now. A player nobody can message is only noted in the
     report (LISTED: ``_send_drafts`` lists their bases, which a copy link opens), unless each player
     gets a post anyway. ``now`` (default: the clock) sets the deadline line. ``reminder``: the base
-    again, as their reminder to set it. ``why``: why they get it (default: the row's reason)."""
+    again, as their reminder to set it, which reaches nobody when nobody can message them. ``why``: why
+    they get it (default: the row's reason)."""
     name = plain_name(a["player_name"], a["player_tag"])
     user_id, outsider = await _recipient(bot, rnd, a["player_tag"])
-    list_it = settings.delivery == "dm" and settings.channel_id and not reminder
+    if user_id is None and reminder:
+        return "none"  # the channel has their base already, and the post would ping nobody
+    list_it = settings.delivery == "dm" and settings.channel_id
     if user_id is None and list_it and base_repo.is_copy_link(base["link"]):
         report.listed.append(Listed(a, base, outsider))
         return LISTED
@@ -692,11 +700,7 @@ async def _deliver(
         "until": parse_time(rnd["locks_at"]),
     }
     dm = dm_failed = held_up = False
-    if outsider:
-        report.outsiders.append(name)
-    elif user_id is None:
-        report.unlinked.append(name)
-    elif settings.delivery in ("dm", "both"):
+    if user_id is not None and settings.delivery in ("dm", "both"):
         embed, view, file = message()
         try:
             dm = await send_dm(bot, user_id, embed=embed, view=view, file=file, **post)
@@ -716,7 +720,9 @@ async def _deliver(
             posted = msg is not None
         except Undelivered:
             held_up = True
-    if dm_failed and posted:
+    if posted and user_id is None:
+        (report.outsiders if outsider else report.unlinked).append(name)
+    if posted and dm_failed:
         report.dm_failed.append(name)
     if not (dm or posted):
         (report.held_up if held_up else report.undelivered).append(name)
@@ -737,11 +743,13 @@ async def _save_delivery(db, a: Mapping[str, Any], via: str, now: datetime) -> b
 
 
 def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> str:
-    """What a send did, posted in the clan's channel (above the list of ``report.listed``)."""
+    """What a send did, posted in the clan's channel (above the list of ``report.listed``, whose first
+    line counts everybody nobody can message)."""
     sender = f"by <@{by}>" if by else "automatically"
     round_no = rnd["round_no"]
-    if report.messaged:
-        head = f"📨 Round **{round_no}** bases sent to {plural(report.messaged, 'player')}"
+    messaged = report.messaged - (report.cards if report.listed else 0)
+    if messaged:
+        head = f"📨 Round **{round_no}** bases sent to {plural(messaged, 'player')}"
     elif report.listed:
         head = f"📨 Round **{round_no}** bases are out"
     else:
@@ -754,12 +762,12 @@ def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> 
         lines.append(without_base_line(report.without))
     if report.dm_failed:
         lines.append(f"{ICONS['warning']} Couldn't DM (pinged here instead): {', '.join(report.dm_failed)}")
-    if report.unlinked:
+    if report.unlinked and not report.listed:
         lines.append(
             f"{ICONS['warning']} Not linked to Discord: {', '.join(report.unlinked)}. Tell them their base, "
             "or ask them to link with `/link create`."
         )
-    if report.outsiders:
+    if report.outsiders and not report.listed:
         lines.append(
             f"{ICONS['warning']} Linked to someone who isn't in this server, so not sent to them: "
             f"{', '.join(report.outsiders)}. Tell them their base; if the link is wrong, they can take it "
@@ -840,17 +848,21 @@ def _list_name(what: str, players: Iterable[Listed]) -> str:
     return " ".join((what, *(f"{p.a['id']}:{p.base['id']}:{p.a['sent_at'] or ''}" for p in players)))
 
 
-def _not_messaged(players: Sequence[Listed]) -> tuple[str, str]:
-    """What stands above and below the bases of the players nobody can message."""
-    one, outsiders = len(players) == 1, sum(p.outsider for p in players)
-    who = "1 player isn't" if one else f"{len(players)} players aren't"
+def _not_messaged(report: SendReport) -> tuple[str, str]:
+    """What stands above and below the list of the players nobody can message. Those whose base has no
+    copy link aren't on it: they got a post of their own."""
+    players, cards = len(report.listed) + report.cards, report.cards
+    outsiders = len(report.outsiders) + sum(p.outsider for p in report.listed)
+    one = players == 1
+    who = "1 player isn't" if one else f"{players} players aren't"
+    more = f"; {cards} more {'is' if cards == 1 else 'are'} above" if cards else ""
     top = (
         f"{ICONS['warning']} **{who} linked to {'anybody in this server' if outsiders else 'Discord'}**, so "
         f"I can't message them. {'Their base (tap it' if one else 'Their bases (tap one'} to open it in "
-        "the game):"
+        f"the game{more}):"
     )
     hints = []
-    if outsiders < len(players):
+    if outsiders < players:
         hints.append("Once linked with `/link create`, a player gets their next base by DM.")
     if outsiders:
         hints.append(f"If {'the' if one else 'a'} link is wrong, they can take it back with `/verify`.")
@@ -901,7 +913,7 @@ async def _post_list(
     players, went = report.listed, {}
     names = await _names(bot.db, rnd["guild_id"], players)
     if summary is not None:
-        intro, hint = _not_messaged(players)
+        intro, hint = _not_messaged(report)
         posts = _list_posts(players, names, f"{summary(report)}\n{intro}", hint)
     elif len(players) == 1:
         lines = _base_lines(players[0], names)
@@ -1608,8 +1620,8 @@ async def _rounds_held_up(db, now: datetime) -> list[Mapping[str, Any]]:
 
 
 async def _rows_to_remind(db, now: datetime) -> list[Mapping[str, Any]]:
-    """Bases sent and not marked set, not reminded yet, of clans with reminders on, now due. Whoever
-    nobody can message isn't reminded: the channel would get the same list again."""
+    """Bases sent and not marked set, not reminded yet, of clans with reminders on, now due. Nobody can
+    message the players on a list, so they aren't reminded: the channel would get the same list again."""
     rows = await db.fetchall(
         "SELECT a.*, r.locks_at, s.delivery FROM cwl_base_assignments a "
         "JOIN cwl_base_rounds r ON r.id = a.round_id "
