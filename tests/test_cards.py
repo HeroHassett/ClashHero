@@ -132,6 +132,52 @@ def test_final_standings_and_medals_render_in_the_header():
     assert plain.crop(rows).tobytes() == final.crop(rows).tobytes()
 
 
+def _letter_height(im: Image.Image, color, x: tuple[int, int], middle: int, reach: int = 30) -> int:
+    """How tall the text in ``color`` is between two columns, ``reach`` px around ``middle``."""
+    lines = range(middle - reach, middle + reach)
+    drawn = [y for y in lines if _near(_pixels(im, (x[0], y, x[1], y + 1)), color, 60)]
+    return drawn[-1] - drawn[0] + 1
+
+
+def test_the_text_is_large_enough_for_a_phone():
+    """There the card's 1000 px are 259 points wide, and nobody should have to zoom in."""
+    row = cards.CardRow(8, None, "HHH", badge_png(), 888, 8888.0, "#C")
+    im = open_png(cards.render_cwl_standings(**{**ZONE_BASE, "rows": [row] * 8}))
+    assert im.size == (1000, 786)
+    middle, left = cards.ROWS_TOP + cards.ROW_H // 2, cards.PAD
+    place = (left + cards.COL_RANK - 14, left + cards.COL_RANK + 14)
+    name = (left + cards.COL_NAME, left + cards.COL_NAME + 60)
+    stars = (left + cards.COL_STAR - 80, left + cards.COL_STAR - 18)
+    destruction = (left + cards.COL_DEST - 100, left + cards.COL_DEST - 40)
+    heights = [_letter_height(im, cards.TEXT, x, middle) for x in (place, name, stars, destruction)]
+    assert all(h >= least for h, least in zip(heights, (24, 22, 24, 21), strict=True)), heights
+    head = (left + cards.COL_BADGE, left + cards.COL_BADGE + 50)
+    assert _letter_height(im, cards.DIM, head, cards.LABELS_BASELINE - 6, 10) >= 12
+    zoned = open_png(cards.render_cwl_standings(**ZONE_BASE))
+    arrow = (left + cards.COL_ARROW - 12, left + cards.COL_ARROW + 12)
+    assert _letter_height(zoned, cards.UP, arrow, middle) >= 13
+
+
+def test_the_longest_texts_leave_each_other_free():
+    """What stands beside the longest name, destruction and league looks the same beside short ones."""
+
+    def card(name="Hi", destruction=1.0, league="Champion League III", medals="Medals projected: 508"):
+        rows = [cards.CardRow(1, "up", name, badge_png(), 501, destruction, "#C")]
+        base = {**ZONE_BASE, "season": "September 2027", "round_label": "7/7", "rows": rows}
+        return open_png(cards.render_cwl_standings(**{**base, "league": league, "medals": medals}))
+
+    def same(a, b, box):
+        return a.crop(box).tobytes() == b.crop(box).tobytes()
+
+    longest, top, bottom = card("W" * 15, 21000.0), cards.ROWS_TOP, cards.ROWS_TOP + cards.ROW_H
+    stars = (cards.PAD + cards.NAME_MAX_RIGHT, top, cards.PAD + cards.COL_STAR + 20, bottom)
+    assert same(longest, card(), stars)
+    assert same(card("W" * 15), card(), (stars[2], top, cards.WIDTH, bottom))
+    league, medals = (0, 0, 640, cards.ROWS_TOP - 40), (660, 0, cards.WIDTH, cards.ROWS_TOP - 40)
+    assert same(longest, card(medals=None), league)
+    assert same(longest, card(league=None), medals)
+
+
 def test_highlight_row_is_drawn_differently():
     base = {"season": "November 2026", "round_label": "2/7", "league": "Gold League I", "rows": ROWS[:2]}
     plain = open_png(cards.render_cwl_standings(**base))
