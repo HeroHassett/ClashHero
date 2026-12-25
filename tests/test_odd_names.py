@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from discord.utils import escape_markdown as md
-from test_autoroles import RoleCommands, Server
+from test_autoroles import ELDER, RoleCommands, Server
 from test_log_panel import open_panel, server_bot
 from test_roster_post import roster
 from test_setup import NOTHING, remove_clan
@@ -144,6 +144,22 @@ async def test_the_clan_in_answers_and_lists(db, name, shown):
     assert again == f"**{md(shown)}** is already linked to this server."
     line = live.live_line({"kind": "war_embed", "scope": TAG, "channel_id": 5}, name)
     assert line.endswith(f" · {TAG} → <#5>" if shown == TAG else f" · **{shown}** ({TAG}) → <#5>")
+
+
+@odd_names
+async def test_a_removed_clan_in_the_list_of_autoroles(db, name, shown):
+    server = Server()
+    run = RoleCommands(db, server)
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (TAG, name))
+    await db.add_guild_clan(1, TAG)
+    await run("clan-roles", clan=TAG, elder=server.roles[ELDER])
+    await db.remove_guild_clan(1, TAG)
+    await run("list")
+    lines = [line for e in run.embeds for f in e.fields for line in (f.name, *f.value.split("\n"))]
+    assert f"**{shown if shown == TAG else md(shown)}** (removed)" in lines
+    choices = await run.cog._disable_clan_autocomplete(NS(client=NS(db=db), guild_id=1), "")
+    who = TAG if shown == TAG else f"{shown} ({TAG})"
+    assert [c.name for c in choices if c.value == TAG] == [f"{who} (removed)"]
 
 
 @odd_names

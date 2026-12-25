@@ -38,7 +38,16 @@ from clashhero.repos.autoroles import Account, Mapping
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils import ranked
 from clashhero.utils.checks import manager, require
-from clashhero.utils.fmt import bold_name_and_tag, guild_color, make_embed, plain_text, role_name, ts
+from clashhero.utils.fmt import (
+    bold_name_and_tag,
+    guild_color,
+    make_embed,
+    name_and_tag,
+    plain_text,
+    role_name,
+    shown_name,
+    ts,
+)
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan, tag_or_none
 from clashhero.utils.style import ICONS, SEP, fail_embed, ok_embed
 
@@ -1066,13 +1075,13 @@ class Autoroles(BaseCog):
         """{tag: name} of the clans that were taken off the server and still have autoroles."""
         tags = {m.scope for m in ctx.mappings if m.scope} - ctx.family.keys()
         rows = {tag: await self.db.get_clan_row(tag) for tag in tags}
-        names = {tag: row["name"] if row and row["name"] else tag for tag, row in rows.items()}
+        names = {tag: shown_name(row["name"] if row else None, tag) for tag, row in rows.items()}
         return dict(sorted(names.items(), key=lambda clan: clan[1]))
 
     async def _clan_names(self, ctx: GuildContext) -> dict[str, str]:
         """How the list names each clan: the server's in its own order, then the removed ones, whose
         roles aren't given any more."""
-        here = {tag: row["name"] or row["alias"] or tag for tag, row in ctx.family.items()}
+        here = {tag: shown_name(row["name"], row["alias"] or tag) for tag, row in ctx.family.items()}
         gone = await self._removed_clans(ctx)
         return {
             tag: f"**{name if name == tag else escape_markdown(name)}**{' (removed)' if tag in gone else ''}"
@@ -1102,7 +1111,8 @@ class Autoroles(BaseCog):
         """The server's clans, then the ones taken off it that still have autoroles."""
         gone = await self._removed_clans(await self.context(interaction.guild_id))
         choices = [
-            app_commands.Choice(name=f"{name} ({tag}) (removed)", value=tag) for tag, name in gone.items()
+            app_commands.Choice(name=f"{name_and_tag(name, tag, escape=False)} (removed)", value=tag)
+            for tag, name in gone.items()
         ]
         choices = [c for c in choices if current.lower() in c.name.lower()]
         return [*await clan_autocomplete(interaction, current), *choices][:25]
