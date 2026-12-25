@@ -27,6 +27,9 @@ from clashhero.utils.resolve import ResolveError
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 LOCKS = NOW + timedelta(hours=20)
+SET_IT = f"🔒 Set it in the game before {ts(LOCKS, 'f')} ({ts(LOCKS, 'R')}), then press **Base set ✅**."
+# Player names that would spoil a message, and how it shows them.
+ODD_NAMES = [("\u3164", "#P1"), ("\u202ecilA", "cilA"), ("*A* @here", "\\*A\\* @\u200bhere")]
 SEASON = "2026-12"
 CHANNEL = 50
 LINK = "https://link.clashofclans.com/en?action=OpenLayout&id=TH16%3AWB%3AAAAA"
@@ -1561,8 +1564,7 @@ REMINDER = [
     row("Alpha", "Ring"),
     row("Bravo", "Moat"),
     row("Charlie", "Spiral"),
-    f"🔒 Set it before {ts(LOCKS, 'f')} ({ts(LOCKS, 'R')}), then press **Base set ✅** on the post with "
-    "your base.",
+    f"{SET_IT.removesuffix('.')} on the post with your base.",
 ]
 
 
@@ -2194,8 +2196,7 @@ def test_assignment_message_deadline_reason_and_buttons(monkeypatch):
     assert file is None
     assert embed.title == "Ring"
     assert "Time to swap." in embed.description and "Alpha" in embed.description
-    assert f"<t:{int(LOCKS.timestamp())}:f>" in embed.description
-    assert "30 minutes" not in embed.description
+    assert embed.description.endswith(f"\n{SET_IT}")
     assert labels(view) == ["Copy base", "Base set ✅"]
     button = view.children[1]
     assert isinstance(button, views.BaseSetButton) and (button.assignment_id, button.base_id) == (9, 3)
@@ -2210,16 +2211,34 @@ def test_assignment_message_deadline_reason_and_buttons(monkeypatch):
     assert "Too late" in late.description
     done, view, _ = rounds.assignment_message(base, a, rnd, reason_text="x", now=NOW, set_at=NOW)
     assert f"**Set ✅** <t:{int(NOW.timestamp())}:f>" in done.description
-    assert "Set it before" not in done.description
+    assert "🔒" not in done.description
     assert labels(view) == ["Copy base", "Base set ✅"] and view.children[1].item.disabled
     no_link, view, _ = rounds.assignment_message({**base, "link": None}, a, rnd, reason_text="x", now=NOW)
     assert labels(view) == ["Base set ✅"]
 
 
-def test_reason_texts():
-    assert "3-starred" in rounds.reason_text({"reason": "three_star", "reused": 0})
-    assert "used earlier this season" in rounds.reason_text({"reason": "schedule", "reused": 1})
-    assert rounds.reason_text({"reason": "initial", "reused": 0})
+def why(reason, *, reused=0, **settings):
+    row = {"reason": reason, "reused": reused}
+    return rounds.reason_text(row, replace(cwl_bases.CwlBaseSettings(), **settings))
+
+
+def test_a_first_base_needs_no_reason():
+    """The card says whose it is, for which round, and what to do with it."""
+    assert why("initial") == why("initial", swap_every=2) == ""
+
+
+@pytest.mark.parametrize("reused", [0, 1])
+def test_a_first_base_is_for_the_whole_cwl_when_bases_are_never_swapped(reused):
+    earlier = "No fresh base was left, so this one was used earlier this season. " * reused
+    text = why("initial", reused=reused, swap_every=0)
+    assert text == f"{earlier}You keep this base for the whole CWL."
+    assert why("leader", swap_every=0) == "Your leader picked this base for you."
+
+
+def test_later_bases_say_why_they_come():
+    assert why("schedule") == "Time to swap: here's a fresh base."
+    assert why("three_star") == "Your base was 3-starred, so here's a fresh one."
+    assert why("deleted") == "Your earlier base was deleted: set this one instead."
 
 
 @pytest.mark.parametrize(
@@ -2230,11 +2249,53 @@ def test_reason_texts():
             "three_star",
             "Your base was 3-starred. No fresh base was left, so here's one used earlier this season.",
         ),
-        (
-            "initial",
-            "Your base for this CWL. No fresh base was left, so this one was used earlier this season.",
-        ),
+        ("initial", "No fresh base was left, so this one was used earlier this season."),
     ],
 )
 def test_a_reused_base_is_never_called_fresh(reason, text):
-    assert rounds.reason_text({"reason": reason, "reused": 1}) == text
+    assert why(reason, reused=1) == text
+
+
+async def test_the_first_message_says_what_to_do_with_the_base(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=7)
+    assert w.dms.to(101)[0].embed.description.split("\n") == [
+        "🏆 **CWL round 1** · base for **Alpha**",
+        "**Town Hall 16** · ⚔️ War",
+        SET_IT,
+    ]
+
+
+async def test_only_whoever_can_mark_their_base_is_asked_to(db, monkeypatch):
+    """The button would refuse a player whose account isn't linked."""
+    w = await world(db, monkeypatch, delivery="channel")
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=7)
+    alpha, bravo = (kw["embed"].description.split("\n")[-1] for content, kw in w.channel.sent if content)
+    assert alpha == SET_IT and SET_IT.startswith(f"{bravo[:-1]}, then press")
+
+
+async def test_a_reminder_says_that_the_base_isnt_marked_yet(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=7)
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=4))
+    *_, why, deadline = w.dms.to(101)[-1].embed.description.split("\n")
+    assert (why, deadline) == ("⏱️ **Reminder**: this base isn't marked as set yet.", SET_IT)
+
+
+@pytest.mark.parametrize(("name", "shown"), ODD_NAMES)
+async def test_a_base_for_a_player_with_an_odd_name(db, monkeypatch, name, shown):
+    w = await world(db, monkeypatch, delivery="both")
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1, [("#P1", name, 16)])), by=7)
+    post = next(
+        kw["embed"] for content, kw in w.channel.sent if content == "<@101> here's your base for CWL round 1."
+    )
+    for card in (w.dms.to(101)[0].embed, post):
+        assert card.description.split("\n")[0] == f"🏆 **CWL round 1** · base for **{shown}**"
