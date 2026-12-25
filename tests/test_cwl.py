@@ -6,7 +6,14 @@ import pytest
 from PIL import Image
 
 from clashhero.cogs import cwl as cwl_mod
-from clashhero.cogs.cwl import CWL, RoundPlace, current_round, cwl_movement, projected_wins, season_title
+from clashhero.cogs.cwl import (
+    CWL,
+    RoundPlace,
+    current_round,
+    cwl_movement,
+    season_title,
+    wars_won,
+)
 from clashhero.repos import war as war_repo
 from clashhero.services import cards
 from clashhero.utils.cwl_leagues import place_medals
@@ -471,18 +478,18 @@ async def test_place_after_round_never_raises():
 # ------------------------------------------------------------------ zones, medals, final standings
 
 
-def test_projected_wins_counts_ended_wins_and_a_lead_in_the_current_round():
+def test_wars_won_keeps_the_one_still_on_apart():
     won = [[war(A, B, 3, 1, 90, 40)], [war(C, A, 0, 2, 0, 50)], [war(A, D, 3, 0, 100, 0)]]
     lost = [[war(A, B, 0, 3, 0, 90)]]
-    assert projected_wins([*won, *lost], A) == 3  # round 2: A is the opponent and won
+    assert wars_won([*won, *lost], A) == (3, False)  # round 2: A is the opponent and won
     ahead = [*won, [war(A, B, 2, 1, 60, 50, state="inWar")]]
-    assert projected_wins(ahead, A) == 4
-    assert projected_wins(ahead, B) == 0
+    assert wars_won(ahead, A) == (3, True)
+    assert wars_won(ahead, B) == (0, False)
     behind = [*won, [war(A, B, 1, 2, 60, 50, state="inWar")]]
-    assert projected_wins(behind, A) == 3
+    assert wars_won(behind, A) == (3, False)
     tied = [*won, [war(A, B, 2, 2, 50, 50, state="inWar")]]
-    assert projected_wins(tied, A) == 3
-    assert projected_wins([[war(A, B, 3, 0, 90, 0, state="preparation")]], A) == 0
+    assert wars_won(tied, A) == (3, False)
+    assert wars_won([[war(A, B, 3, 0, 90, 0, state="preparation")]], A) == (0, False)
 
 
 async def test_standings_use_the_league_the_season_was_played_in(db):
