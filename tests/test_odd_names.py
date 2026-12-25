@@ -11,7 +11,7 @@ from test_log_panel import open_panel, server_bot
 from test_roster_post import roster
 from test_setup import NOTHING, remove_clan
 
-from clashhero.cogs import _legend_embeds, _live_embeds, _roster_views, live, reminders, setup, summary
+from clashhero.cogs import _legend_embeds, _live_embeds, _roster_views, live, setup, summary
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs._info_embeds import membership_lines
 from clashhero.cogs._war_embeds import remaining_embed, set_clan, with_notice
@@ -239,7 +239,7 @@ def test_summary_pages(name, shown):
 def test_other_lines_with_a_number_after_a_name(name, shown):
     shown = fmt.MISSING if shown == TAG else shown
     assert _live_embeds.short_name(name) == _legend_embeds._esc(name) == _roster_views.md_name(name) == shown
-    assert reminders._plain(name) == shown
+    assert fmt.plain_name(name) == shown
     war = {"result": "win", "war_type": "random", "opponent_name": name, "clan_stars": 5, "opponent_stars": 3}
     line = recent_war_line({**war, "clan_destruction": 90, "opponent_destruction": 60}, name)
     assert f"**{shown}** vs {shown} · " in line

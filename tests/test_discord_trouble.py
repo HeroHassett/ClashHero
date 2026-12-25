@@ -680,6 +680,25 @@ async def test_a_reminder_discord_couldnt_take_arrives_once_it_can(db, clock, qu
     assert app.place(HERE).posts[0].at - app.away < 80
 
 
+async def test_a_reminder_for_two_clans_stays_one_post_through_it_all(db, clock, quick_clock):
+    """Discord can't take it for a while, and then its answers get lost: both clans are due again."""
+    app = App(db, quick_clock)
+    cog = reminders_cog.Reminders(app)
+    for clan in ("#C", "#D"):
+        await war(db, clan, START + timedelta(minutes=50))
+        await db.add_guild_clan(1, clan)
+    rid = await R.create_reminder(db, 1, "war", ["#C", "#D"], 3600, "Attack!", HERE, False, 9)
+    app.away = quick_clock() + 600
+    await every_minute(clock, 9, lambda: cog.reminder_loop.coro(cog))
+    assert not await R.was_sent(db, rid, "war:1") and not await R.was_sent(db, rid, "war:2")
+    await asyncio.sleep(app.away - quick_clock())
+    app.faults = [("lost", trouble(504))] * 5
+    await every_minute(clock, 10, lambda: cog.reminder_loop.coro(cog))
+    [post] = app.place(HERE).posts
+    assert not app.faults and post.sent["content"].count("Alice") == 2
+    assert await R.was_sent(db, rid, "war:1") and await R.was_sent(db, rid, "war:2")
+
+
 async def test_no_reminder_arrives_after_what_it_reminds_of(db, clock, quick_clock):
     app = App(db, quick_clock)
     cog = reminders_cog.Reminders(app)

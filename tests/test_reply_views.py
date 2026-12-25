@@ -741,14 +741,14 @@ def test_alias_and_category_lists():
 
 def test_reminder_pings_are_plain_text_and_fit():
     pending = [R.Pending("#A", "*_King_*", "0/2"), R.Pending("#B", "@everyone", "0/2")]
-    war = rem.Event("war:1", None, pending, "@here")
-    text = "".join(rem.build_messages("war", "Go!", [("__Clan__", war)], {"#A": 1}))
-    assert "<@1> \\*\\_King\\_\\* (" in text and "**\\_\\_Clan\\_\\_**" in text
+    war = rem.Section("__Clan__", rem.Event("war:1", None, None, "@here"), pending)
+    text = "".join(rem.build_messages("war", "Go!", [war], {"#A": 1}))
+    assert "<@1> \\*\\_King\\_\\*\n" in text and "**\\_\\_Clan\\_\\_**" in text
     assert "@everyone" not in text and "@here" not in text  # a name can't ping anyone
-    long = rem.build_messages("war", "x" * 2500, [("Clan", war)], {})
+    long = rem.build_messages("war", "x" * 2500, [war], {})
     assert all(len(m) <= 2000 for m in long) and len(long) == 2
     many = [R.Pending(f"#P{i}", f"Player number {i:02d}", "0/2") for i in range(200)]
-    crowd = [("Clan", war._replace(pending=many))]
+    crowd = [war._replace(pending=many)]
     pieces = rem.build_messages("war", "Go!", crowd, {f"#P{i}": 1 for i in range(200)})
     assert all(len(m) <= 2000 for m in pieces) and "".join(pieces).count("Player number") == 200
 

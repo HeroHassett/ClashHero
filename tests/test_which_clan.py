@@ -61,10 +61,11 @@ class Discord:
         self.leaders = {MANAGER}
         self.state.user = discord.ClientUser(state=self.state, data=person(APP))
         roles = [role(SERVER, "@everyone", WRITING, 0), role(LEADERS, "Leaders", EVERYTHING, 1)]
+        members = [member(APP, True), member(MANAGER, True), member(MEMBER, False)]
         self.state._add_guild_from_data(
             {"id": str(SERVER), "name": "Server", "owner_id": "1000", "roles": roles,
-             "channels": [channel(CHANNEL), channel(OTHER_CHANNEL)], "members": [member(APP, True)],
-             "member_count": 3, "emojis": [], "features": [], "large": False}
+             "channels": [channel(CHANNEL), channel(OTHER_CHANNEL)], "members": members,
+             "member_count": len(members), "emojis": [], "features": [], "large": False}
         )  # fmt: skip
         monkeypatch.setattr(AsyncWebhookAdapter, "request", self.reply)
         monkeypatch.setattr(HTTPClient, "request", self.post)
