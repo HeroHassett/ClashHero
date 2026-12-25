@@ -343,6 +343,7 @@ class SyncResult:
     removed: list[discord.Role] = field(default_factory=list)
     waiting: dict[discord.Role, datetime] = field(default_factory=dict)  # role -> when it goes
     nick_changed: bool = False
+    blocked: bool = False  # a role should be given or taken, and the bot can't
     refused: bool = False  # Discord didn't take a change
 
     def lines(self) -> list[str]:
@@ -407,8 +408,12 @@ def everyone_embed(done: Totals, settings, notes: list[str]) -> discord.Embed:
     """The answer of /autorole refresh for everybody, a cross when Discord refused it for them all."""
     changed, waiting = done.lines(), done.waiting_lines(settings)
     if not done.refused:
-        nothing = "" if changed or waiting else " There was nothing to change."
-        return ok_embed("\n".join([f"Everyone is up to date.{nothing}", *changed, *waiting, *notes]))
+        if notes:  # somebody may miss what the bot can't give
+            state = "I changed what I could." if changed else "There was nothing I could change."
+        else:
+            nothing = "" if changed or waiting else " There was nothing to change."
+            state = f"Everyone is up to date.{nothing}"
+        return ok_embed("\n".join([state, *changed, *waiting, *notes]))
     people = _counted(done.refused, "person", "people")
     refused = f"Discord refused the change for {people}. Try again in a few minutes."
     if changed:
@@ -574,11 +579,13 @@ class Autoroles(BaseCog):
             waiting = self._assignable(guild, {rid for rid in to_remove if pending[rid] > now})
             result.waiting = {role: pending[role.id] for role in waiting}
             to_remove = {rid for rid in to_remove if pending[rid] <= now}
+        give, take = self._assignable(guild, to_add), self._assignable(guild, to_remove)
+        result.blocked = len(give) + len(take) < len(to_add) + len(to_remove)
         try:  # one role at a time, so that the ones Discord took before it refused are counted
-            for role in self._assignable(guild, to_add):
+            for role in give:
                 await member.add_roles(role, reason="ClashHero autoroles")
                 result.added.append(role)
-            for role in self._assignable(guild, to_remove):
+            for role in take:
                 await member.remove_roles(role, reason="ClashHero autoroles")
                 result.removed.append(role)
                 await repo.clear_removal(self.db, guild.id, member.id, role.id)
@@ -1175,16 +1182,22 @@ class Autoroles(BaseCog):
         if done.refused:
             refused = f"Discord refused the change for {who}. Try again in a few minutes."
             return fail_embed("\n".join([refused, *changed, *notes]))
-        lines = [f"{who} is up to date." if changed else f"Nothing to change for {who}.", *changed]
-        lines += done.waiting_lines(ctx.settings)
-        if (not changed or not accounts) and (why := self._why(member, accounts, ctx)):
+        if changed:
+            state = f"I changed what I could for {who}." if done.blocked else f"{who} is up to date."
+        else:
+            what = "Nothing I can change" if done.blocked else "Nothing to change"
+            state = f"{what} for {who}{' yet' if done.waiting else ''}."
+        lines = [state, *changed, *done.waiting_lines(ctx.settings)]
+        if (not changed or not accounts) and (why := self._why(member, accounts, ctx, done)):
             lines.append(why)
         if self._new_nick(member, accounts, ctx) and (why := self._cant_rename(member)):
             lines.append(f"{ICONS['warning']} The nickname stays: {why}")
         return ok_embed("\n".join([*lines, *notes]))
 
-    def _why(self, member: discord.Member, accounts: list[Account], ctx: GuildContext) -> str:
-        """Why the update gives the person nothing."""
+    def _why(
+        self, member: discord.Member, accounts: list[Account], ctx: GuildContext, done: SyncResult
+    ) -> str:
+        """Why the update gave the person nothing."""
         if member.bot:
             return "Bots don't get roles or nicknames from me."
         if not accounts:
@@ -1199,8 +1212,9 @@ class Autoroles(BaseCog):
                 return self._no_format(accounts, ctx)
             return "The nickname fits already." if nick == member.nick else ""
         fits = self._desired(accounts, ctx)
-        if roles := self._assignable(member.guild, fits):
-            return f"The roles fit already: {' '.join(role.mention for role in roles)}"
+        if roles := sorted((role for role in member.roles if role.id in fits), reverse=True):
+            which = "The other roles" if done.blocked or done.waiting else "The roles"
+            return f"{which} fit already: {' '.join(role.mention for role in roles)}"
         if fits:
             return ""  # none that the bot can give: the notes say why
         if ctx.managed:
