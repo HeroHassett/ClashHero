@@ -1024,9 +1024,10 @@ async def test_a_player_in_a_league_without_records_keeps_the_buttons(db, week_c
     await store_player(db, trophies=80, read=read, league="Golem League 20")
     log = [api_battle(f"{day}T06:00", kind="ranked") for day in ("2026-12-16", "2026-12-22", TODAY)]
     api = Api(log, trophies=80, league="Golem League 20")
-    for days_ago, total, toggle in ((0, 80, "Last Week"), (7, 40, "This Week")):
+    last_week = "Week of Dec\xa014 – Dec\xa021"
+    for days_ago, total, when, toggle in ((0, 80, None, "Last Week"), (7, 40, last_week, "This Week")):
         msg = await day_command(db, api, days_ago=days_ago)
-        assert week_card[-1]["trophies"] == total
+        assert (week_card[-1]["trophies"], week_card[-1]["when"]) == (total, when)
         assert [b.item.label for b in msg["view"].children] == [toggle, "Legend Logs"]
     rows = season_rows(await logs(db, api))
     assert [rows[day][3] for day in ("12/16", "12/22", "12/24")] == ["40", "40", "80"]

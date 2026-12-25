@@ -2521,6 +2521,7 @@ def render_ranked_week(
     rank: int | None = None,
     flag: bytes | None = None,
     tracked: bool = True,
+    when: str | None = None,
 ) -> bytes:
     """PNG of a weekly ranked tournament as the game's battle log grid view.
 
@@ -2528,11 +2529,12 @@ def render_ranked_week(
     ``trophies``: the player's tournament trophies (the "Total"); ``cap``: the weekly attack cap
     (None when unknown); ``attacks``/``defenses``: the week's battles, chronological;
     ``trophy_icon``: image bytes for the trophy; ``rank``: when known; ``flag``: the player's
-    country flag (image bytes), top left; ``tracked``: False when nobody recorded the week."""
+    country flag (image bytes), top left; ``tracked``: False when nobody recorded the week; ``when``:
+    which week it was, for one that's over ("Week of Dec 14 – Dec 21")."""
     with _RENDER_LOCK:
         battles = list(attacks), list(defenses)
         name = _name_or_tag(player_name, player_tag or "?", _game_fonts(18))
-        image = _render_week(name, trophies, cap, *battles, trophy_icon, rank, flag, tracked)
+        image = _render_week(name, trophies, cap, *battles, trophy_icon, rank, flag, tracked, when)
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return buf.getvalue()
@@ -2548,6 +2550,7 @@ def _render_week(
     rank: int | None,
     flag: bytes | None = None,
     tracked: bool = True,
+    when: str | None = None,
 ) -> Image.Image:
     rows = ranked_week_rows(len(attacks), len(defenses), cap)
     height = ranked_week_height(rows)
@@ -2559,7 +2562,7 @@ def _render_week(
         _draw_flag(canvas, draw, flag)
     offense = sum(b.trophies for b in attacks) if tracked else None
     defense = sum(b.trophies for b in defenses) if tracked else None
-    _week_band(canvas, draw, trophy, player_name, rank, trophies, offense, defense)
+    _week_band(canvas, draw, trophy, player_name, rank, trophies, offense, defense, when)
     slots = rows * GRID_PER_SIDE
     for side, (kind, battles) in enumerate((("attack", attacks), ("defense", defenses))):
         shown = battles[-slots:]
@@ -2579,10 +2582,11 @@ def _week_band(
     total: int | None,
     offense: int | None,
     defense: int | None,
+    when: str | None = None,
 ) -> None:
     """The grid view's banner: ``#rank`` and the name on the left, ``Total: 975`` and a big trophy
-    in the middle, the view toggle (grid highlighted) on the right, then the attack and defense
-    totals."""
+    in the middle, the view toggle (grid highlighted) on the right (before it ``when`` a past week was),
+    then the attack and defense totals."""
     y0 = WEEK_BAND_Y
     _band(canvas, draw, y0)
     _toggle(canvas, draw, (881.0, y0 + 9, 975.0, y0 + 55), grid=True)
@@ -2605,6 +2609,8 @@ def _week_band(
     room = x - _px(24) - lx
     runs, name_size = _fit_game(name, 18, 12, room)
     _game_text(draw, lx, cy, runs, name_size)
+    if when:
+        _game_text(draw, _px(866), cy, when.replace("\xa0", " "), 18, PALE_YELLOW, anchor="r")
     _band_totals(canvas, draw, trophy, y0, offense, defense, gains=True)
 
 
