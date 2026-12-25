@@ -402,9 +402,9 @@ def test_standings_description_names_our_place(monkeypatch):
     head, ours, table_text = text.split("\n", 2)
     table_text, _, under = table_text.partition("\n```\n")
     table_text += "\n```"
-    assert under.split("\n") == ["▲ top 2 promoted · ▼ bottom 2 demoted", "🏅 Up to **269** medals for 2nd"]
+    assert under == "🏅 Up to **269** medals for 2nd"
     assert head == "**Crystal League I** · Round **3**/7"
-    assert ours == "▲ **Us\\_** · **2nd** of 2 · ▲ promotion spot · ★ **45** stars"
+    assert ours == "▲ **Us\\_** · **2nd** of 2 · ★ **45** stars"
     assert code_lines(table_text) == [
         "#  ★   DEST  W-L-T  CLAN",
         "1  60    0%  3-0-0  Top",
@@ -476,6 +476,16 @@ def test_standings_description_unknown_league_or_size_shows_less():
     assert "🏅 Up to **274** medals for 1st" in text and "bonus" not in text
     legend = standings_description(rows, "#1", round_no=7, rounds=7, league="Legend League")
     assert "bottom 2 demoted" in legend and "promoted" not in legend
+
+
+def test_a_small_groups_standings_show_no_rules_of_a_full_group():
+    """It promotes and demotes fewer clans, and has more bonuses."""
+    for tag in ("#1", "#6"):
+        text = standings_description(
+            eight_clans()[:6], tag, round_no=3, rounds=5, league="Crystal League I", war_size=15, won=2
+        )
+        assert "of 6" in text and "medals" in text
+        assert not any(word in text for word in ("promot", "demot", "spot", "▲", "▼", "bonus"))
 
 
 def test_cwl_place_line_marks_promotion_and_demotion_spots():

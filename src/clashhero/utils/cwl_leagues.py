@@ -62,13 +62,27 @@ RULES: dict[str, LeagueRules] = {
 }
 
 
+# Who moves up and down, and the guaranteed bonuses, are known for groups of eight clans. The CWLs of some
+# Februaries had groups of six and five rounds, with fewer of the former and two more of the latter:
+# https://supercell.com/en/games/clashofclans/blog/news/february-clan-war-leagues (2022)
+# https://supercell.com/en/games/clashofclans/blog/news/february-clan-war-leagues-2 (2024)
+# Both posts are older than today's leagues, so their numbers can't be taken over as they are.
+FULL_GROUP = 8
+
+
 def league_rules(league: str | None) -> LeagueRules | None:
     return RULES.get(league) if league else None
 
 
-def zone(league: str | None, place: int, clans: int = 8) -> str | None:
+def group_rules(league: str | None, clans: int) -> LeagueRules | None:
+    """The league's rules in a group of ``clans``, if it's a full one: promotion, demotion and bonuses
+    aren't known for a smaller one."""
+    return league_rules(league) if clans >= FULL_GROUP else None
+
+
+def zone(league: str | None, place: int, clans: int = FULL_GROUP) -> str | None:
     """ "up" for a promotion place, "down" for a demotion place (counted from the group's bottom)."""
-    rules = league_rules(league)
+    rules = group_rules(league, clans)
     if rules is None or place < 1:
         return None
     if place <= rules.promoted:

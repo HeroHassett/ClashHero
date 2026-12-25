@@ -307,6 +307,7 @@ class SeasonRounds:
     wars: list[tuple[int, Any | None]]  # (round number, our war, or None when it couldn't be loaded)
     season: str | None
     group: Any = None  # None: the wars are the bot's own copies
+    total: int | None = None  # how many this CWL has: 7, or 5 in a group of six clans; None: unknown
     over: bool = False  # the CWL is, by the group; without one, by the copies once the game gives none
     latest: bool = True  # the clan's latest CWL, as far as known
 
@@ -322,6 +323,8 @@ def pick_round(found: SeasonRounds, round_no: int | None, *, prefer_prep: bool) 
     battle has started."""
     rounds = found.wars
     if round_no:
+        if found.total and round_no > found.total:
+            raise ResolveError(f"This CWL {'had' if found.over else 'has'} {found.total} rounds.")
         if found.past and not dict(rounds).get(round_no):
             raise ResolveError(
                 f"Round {round_no} of {season_title(found.season)} isn't recorded, and the game no longer "
@@ -568,7 +571,8 @@ class CWL(BaseCog):
         try:
             group, group_season = await self._current_group(clan_tag, season, run)
             wars = await self._season_wars(clan_tag, group)
-            return SeasonRounds(wars, group_season, group, over=group_ended(group))
+            total = getattr(group, "number_of_rounds", None)
+            return SeasonRounds(wars, group_season, group, total, over=group_ended(group))
         except Exception as e:
             gone = records and isinstance(e, NoGroup)
             if not gone and (isinstance(e, ResolveError) or not api_down(e, self.bot)):
@@ -582,6 +586,7 @@ class CWL(BaseCog):
             return SeasonRounds(
                 [(n, copies.get(n)) for n in range(1, max(copies) + 1)],
                 key,
+                total=max(r["cwl_round_count"] or 0 for r in rows) or None,
                 over=gone and war_repo.cwl_is_over(rows, utcnow()),
                 latest=key == latest and not (gone and e.newer),
             )

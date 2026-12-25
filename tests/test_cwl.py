@@ -21,6 +21,7 @@ from clashhero.utils.fmt import player_link
 
 SIZE = 5
 A, B, C, D = "#2PP", "#2YY", "#2LL", "#2QQ"
+GROUP = (A, B, C, D, "#2CC", "#2GG", "#2JJ", "#2UU")  # the last four have no wars in these tests
 
 
 def war(a, b, a_stars, b_stars, a_dest, b_dest, state="warEnded", tag=None):
@@ -130,7 +131,7 @@ class FakeCoc:
                     badge=NS(medium=f"https://api-assets.clashofclans.com/b/{t[1:]}.png"),
                     members=[NS(town_hall=th) for th in (17, 16, 16)],
                 )
-                for t in (A, B, C, D)
+                for t in GROUP
             ],
         )
 
@@ -207,7 +208,7 @@ async def test_stats_attaches_the_card(db, monkeypatch):
     assert msg["embed"].image.url == "attachment://cwl.png"
     assert msg["file"].filename == "cwl.png"
     im = Image.open(io.BytesIO(msg["file"].fp.read()))
-    assert im.size == (1000, cards.card_height(4))
+    assert im.size == (1000, cards.card_height(8))
     e = msg["embed"]
     assert e.title == "CWL standings · November 2026"
     assert (e.author.name, e.author.icon_url) == (
@@ -217,8 +218,8 @@ async def test_stats_attaches_the_card(db, monkeypatch):
     head, ours = e.description.split("\n")[:2]
     assert head == "**Crystal League I** · Round **3**/7"  # round 3 is on its battle day
     # 3rd when round 2 ended
-    assert ours == f"▲ **Clan {A}** · **2nd** of 4 · ▲ promotion spot · ★ **17** stars"
-    assert seen["urls"] == [f"https://api-assets.clashofclans.com/b/{t[1:]}.png" for t in (A, B, C, D)]
+    assert ours == f"▲ **Clan {A}** · **2nd** of 8 · ▲ promotion spot · ★ **17** stars"
+    assert seen["urls"] == [f"https://api-assets.clashofclans.com/b/{t[1:]}.png" for t in GROUP]
 
     kw = seen["render"]
     assert (kw["season"], kw["round_label"], kw["league"], kw["highlight"]) == (
@@ -228,7 +229,7 @@ async def test_stats_attaches_the_card(db, monkeypatch):
         A,
     )
     assert [(r.rank, r.tag, r.zone) for r in kw["rows"]][:2] == [(1, C, "up"), (2, A, "up")]
-    assert [r.zone for r in kw["rows"]][2:] == ["down", "down"]  # a group of four: the bottom two go down
+    assert [r.zone for r in kw["rows"]][2:] == [None] * 4 + ["down", "down"]
     assert kw["final"] is False
     assert kw["medals"] == f"Medals projected: {place_medals('Crystal League I', 2):,}"
 
@@ -366,8 +367,8 @@ async def test_place_after_round_counts_only_finished_rounds():
     cog = place_cog(CountingCoc([ROUND_1, ROUND_2, r3, r4]))
     line = await place(cog, 3)
     # A: 3+1+3 = 7 stars and wins in rounds 1 and 3 (+20) = 27; round 4's 3 stars aren't counted.
-    assert "**1st** of 4" in line and "**27** stars" in line
-    assert "**1st** of 4" in await place(cog, 3)
+    assert "**1st** of 8" in line and "**27** stars" in line
+    assert "**1st** of 8" in await place(cog, 3)
     # Round 4 isn't over: no place for it.
     assert await place(cog, 4) == ""
 
