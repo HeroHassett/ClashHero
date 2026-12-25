@@ -225,9 +225,10 @@ def test_a_sign_stays_plain_when_it_is_asked_for(emoji_font, name, emojis):
     assert in_colour(cards._runs(name, NAME_FONTS)) == emojis
 
 
-@pytest.mark.parametrize("sign", ["▪", "♠", "♣", "✔", "✖", "⚫"])  # Inter has the first one
+@pytest.mark.parametrize("sign", ["▪", "♠", "♣", "✔", "✖", "⚫", "⚪", "Ⓜ"])  # Inter has the first one
 def test_a_sign_that_is_nearly_black_stays_plain(emoji_font, sign):
-    """Nobody can see those on a dark card, and the plain one is drawn in the colour of the text."""
+    """Nobody can see those on a dark card, and the plain one is drawn in the colour of the text. The last
+    two go with others: ⚪ with ⚫, and Ⓜ with the letters in circles around it."""
     if not any(cards._has_glyph(font, sign) for font in NAME_FONTS):
         pytest.skip("the package fonts-dejavu-core isn't installed")
     assert in_colour(cards._runs(sign, NAME_FONTS)) == ""
@@ -252,6 +253,10 @@ def from_the_right(words: str) -> str:
         ("قمر ⭐ 24", [from_the_right(" 24"), "⭐", from_the_right("قمر ")]),
         ("⭐قمر أزرق⭐", ["⭐", "قمر أزرق", "⭐"]),
         ("Blue⭐قمر", ["Blue", "⭐", "قمر"]),
+        (
+            "قمر ⭐ (أزرق)",
+            ["(", from_the_right("أزرق"), ")", from_the_right(" "), "⭐", from_the_right("قمر ")],
+        ),
     ],
 )
 def test_an_emoji_between_words_from_right_to_left(emoji_font, name, pieces):
@@ -268,7 +273,7 @@ def test_an_emoji_between_words_from_right_to_left(emoji_font, name, pieces):
         ("24Red", ["24Red"]),
         ("Rose\u0301", ["Rose\u0301"]),  # an accent of its own
         (" 24 Red", ["Red", from_the_right(" 24 ")]),  # a number before the words isn't one of them
-        ("ⓂRed", ["Ⓜ", "Red"]),  # a sign that is a letter
+        ("㊙Red", ["㊙", "Red"]),  # a sign that is a letter
     ],
 )
 def test_words_from_left_to_right_keep_their_order_among_the_others(emoji_font, words, pieces):
@@ -299,6 +304,11 @@ def test_a_long_name_is_cut_before_an_emoji_that_does_not_fit(emoji_font):
     room = fonts[0].getlength("Alice…")
     runs = cards.fit_runs("Alice⭐", fonts, room + 1)
     assert text(runs) == "Alice…"
+
+
+def test_an_accent_that_the_font_of_the_name_has_stays():
+    """Also where it has no letter: that font draws it without a dotted circle."""
+    assert text(cards._runs("\u0336Alice", NAME_FONTS)) == "\u0336Alice"
 
 
 @joins_letters
@@ -356,8 +366,8 @@ def test_an_accent_without_its_letter_is_left_out(noto):
 @joins_letters
 def test_an_accent_that_the_font_of_an_arabic_word_lacks_does_not_split_the_word():
     """Inter has this one: the word came in two pieces, the first on the left."""
-    [(word, _)] = cards._runs("مح\u1dd3مد", NAME_FONTS)
-    assert word == "محمد"
+    [(word, _)] = cards._runs("مك\u1dd3تب", NAME_FONTS)
+    assert word == "مكتب"
 
 
 # ------------------------------------------------------------------ with the fonts of the Docker image
@@ -384,7 +394,14 @@ def test_a_heart_is_red_and_a_star_yellow():
 
 @has_emojis
 def test_every_sign_kept_plain_is_one_the_colour_font_has():
-    assert all(cards._emoji_picture(ch) is not None for ch in cards.DARK_EMOJIS)
+    assert all(cards._emoji_picture(ch) is not None for ch in cards.PLAIN_EMOJIS)
+
+
+@has_emojis
+@pytest.mark.parametrize("sign", "➕➖➗➰➿")
+def test_a_dark_sign_that_only_the_color_font_has_is_painted_light(sign):
+    picture = cards._emoji_picture(sign)
+    assert {c[:3] for _, c in picture.getcolors(1 << 16) if c[3]} == {cards.TEXT}
 
 
 @has_scripts
@@ -405,27 +422,49 @@ def test_a_thai_vowel_stands_over_its_letter():
 
 @has_scripts
 @joins_letters
-@pytest.mark.parametrize("mark", ["\ua670", "\u20df", "\u06d6", "\u1ab2"])
+@pytest.mark.parametrize("mark", ["\ua670", "\u20df", "\u06d6", "\u1ab2", "\u1b44"])
 def test_no_accent_stands_on_a_dotted_circle(mark):
-    """They belong on or around a letter, and that one comes from another font."""
+    """They belong on, around or beside a letter, and that one comes from another font."""
     assert text(cards._runs(f"Al{mark}ice", NAME_FONTS)) == "Alice"
 
 
 @has_scripts
 @joins_letters
 def test_an_arabic_word_has_no_box_for_an_accent_of_another_script():
-    [(word, _)] = cards._runs("مح\u0737مد", NAME_FONTS)
-    assert word == "محمد"
+    [(word, _)] = cards._runs("مك\u0737تب", NAME_FONTS)
+    assert word == "مكتب"
 
 
 @has_scripts
 @joins_letters
-def test_a_sign_beside_its_letter_stands_by_itself():
-    """The curl behind many names: shaping would draw a dotted circle in front of it."""
-    [(name, _), (curl, font)] = cards._runs("Alice\u1b44", NAME_FONTS)
-    assert (name, curl) == ("Alice", "\u1b44")
-    shaped = cards._joining_font(font.path, font.size)
-    assert 0 < font.getlength(curl) < shaped.getlength(curl)
+@pytest.mark.parametrize(
+    ("name", "pieces"),
+    [
+        ("قہر☆نور", [from_the_right("نور"), "☆", from_the_right("قہر")]),
+        ("قہر • نور", [from_the_right(" نور"), "•", from_the_right("قہر ")]),
+        ("قہر Red Moon نور", [from_the_right(" نور"), "Red Moon", from_the_right("قہر ")]),
+        ("قہر⭐Red, 24⭐نور", [from_the_right("نور"), "⭐", "Red, 24", "⭐", from_the_right("قہر")]),
+        ("قہر (نور)", ["(", from_the_right("نور"), ")", from_the_right("قہر ")]),
+        ("(قہر) نور", [from_the_right(" نور"), "(", from_the_right("قہر"), ")"]),
+        (
+            "قہر『نور』أزرق",
+            [from_the_right("أزرق"), "『", from_the_right("نور"), "』", from_the_right("قہر")],
+        ),
+        ("قہر [Red] نور", [from_the_right(" نور"), "[", "Red", "]", from_the_right("قہر ")]),
+        ("قہر (2)", ["(", from_the_right("2"), ")", from_the_right("قہر ")]),
+        ("(قہر)", ["(", "قہر", ")"]),
+    ],
+)
+def test_arabic_words_keep_their_order_around_what_their_font_lacks(name, pieces):
+    """Only Noto's Arabic font has the ہ, and it has neither Latin letters nor most signs. The first word
+    stood on the left."""
+    assert [s for s, _ in cards._runs(name, NAME_FONTS)] == pieces
+
+
+@has_scripts
+def test_a_sentence_in_one_sign_does_not_push_the_name_away():
+    """It is eight letters wide."""
+    assert text(cards._runs("\ufdfd Alice \ufdfd", NAME_FONTS)) == "Alice"
 
 
 def packages(file):

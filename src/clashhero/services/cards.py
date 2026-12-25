@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import lru_cache
-from itertools import groupby, takewhile, zip_longest
+from itertools import dropwhile, groupby, zip_longest
 from operator import itemgetter
 from pathlib import Path
 from urllib.parse import urlparse
@@ -93,6 +93,7 @@ EMOJI_FONT = f"{NOTO_FONTS}/NotoColorEmoji.ttf"  # Debian/Ubuntu: fonts-noto-col
 EMOJI_SIZE = 109  # px: the only size it has
 # Black or dark grey there: on the dark cards the plain sign, drawn in the text's colour, is easier to see.
 DARK_EMOJIS = frozenset("♠♣♟✔✖➕➖➗➰➿⚫⬛▪")
+PLAIN_EMOJIS = DARK_EMOJIS | frozenset("⚪⬜▫Ⓜ")  # these go with ⚫⬛▪ and with the other letters in circles
 
 # One render at a time: FreeType faces are shared (cached) and aren't safe across threads.
 _RENDER_LOCK = threading.Lock()
@@ -167,7 +168,7 @@ def _unshaped(font: ImageFont.FreeTypeFont) -> ImageFont.FreeTypeFont:
     """The font without text shaping, which puts an accent that stands by itself on a dotted circle."""
     if font.layout_engine == ImageFont.Layout.BASIC:
         return font
-    return font.font_variant(layout_engine=ImageFont.Layout.BASIC)
+    return ImageFont.truetype(font.path, font.size, font.index, layout_engine=ImageFont.Layout.BASIC)
 
 
 def _has_glyph(font: ImageFont.FreeTypeFont, ch: str) -> bool:
@@ -244,7 +245,12 @@ def _emoji_picture(ch: str) -> Image.Image | None:
     if picture.getbbox() is None:
         return None
     # Pillow blends the edges with the empty picture under them: take that back.
-    return Image.frombytes("RGBa", picture.size, picture.tobytes()).convert("RGBA")
+    picture = Image.frombytes("RGBa", picture.size, picture.tobytes()).convert("RGBA")
+    if ch in DARK_EMOJIS:  # drawn only when no other font has it
+        shape = picture.getchannel("A")
+        picture = Image.new("RGBA", picture.size, TEXT)
+        picture.putalpha(shape)
+    return picture
 
 
 @lru_cache(maxsize=4096)
@@ -290,11 +296,11 @@ def _noto_scripts(ch: str) -> list[str]:
 
 
 def _script_font(ch: str, size: float) -> ImageFont.FreeTypeFont | None:
-    """Noto's font that has ``ch``."""
+    """Noto's font that has ``ch``, unless that is as wide as a name: ﷽ is a whole sentence."""
     for script in _noto_scripts(ch):
         path = _noto_path(script)
         if path is not None and _has_glyph(font := _joining_font(path, size), ch):
-            return font
+            return font if font.getlength(ch) < 3 * size else None
     return None
 
 
@@ -307,7 +313,7 @@ def _font_for(ch: str, fonts: Sequence[ImageFont.FreeTypeFont], plain: bool = Fa
     emoji = None
     if unicodedata.category(ch) == "So" and ch not in "©®™" and _has_emoji(ch):
         emoji = _emoji_font(fonts[0].size)
-        if not plain and ch not in DARK_EMOJIS:
+        if not plain and ch not in PLAIN_EMOJIS:
             return emoji
     return next((f for f in fonts if _has_glyph(f, ch)), None) or _script_font(ch, fonts[0].size) or emoji
 
@@ -315,12 +321,15 @@ def _font_for(ch: str, fonts: Sequence[ImageFont.FreeTypeFont], plain: bool = Fa
 # Which way a character is read: R from right to left, L from left to right, 0 a number, m a mark
 # on the letter before it.
 _READING = {"R": "R", "AL": "R", "L": "L", "EN": "0", "AN": "0", "NSM": "m"}
+_OPENING, _CLOSING = "([{<«「『【《", ")]}>»」』】》"
+_TURNED = dict(zip(_OPENING + _CLOSING, _CLOSING + _OPENING, strict=True))
 # Words read from right to left with all that is between them, and a number behind them: like
-# another word, it stands on their left. x is a character that their font doesn't have.
+# another word, it stands on their left. x is one that their font lacks and that can't stand by itself.
 _RIGHT_TO_LEFT = re.compile(r"R([^x]*R)?m*([^Lx()]*(0|\(0+\)))?")
-# Their pieces when there are emojis (e) between them: words read from left to right with all that is
-# between them and the numbers beside them, an emoji, or whatever else.
-_PIECE = re.compile(r"0*L([^R]*[L0])?m*|e|(?P<rest>((?!0*L)[^e])+)")
+_OPENED, _CLOSED = re.compile(r"\([^LRx()]*$"), re.compile(r"[^LRx()]*\)")
+# Their pieces when emojis, or signs of another font, are between them (e): words read from left to
+# right with all that is between them and the numbers beside them, an emoji, a bracket, or whatever else.
+_PIECE = re.compile(r"0*L([^R]*[L0])?m*|[e()]|(?P<rest>((?!0*L)[^e()])+)")
 
 
 def _pieces(chars: Sequence[Run]) -> list[Sequence[Run]]:
@@ -335,34 +344,53 @@ def _pieces(chars: Sequence[Run]) -> list[Sequence[Run]]:
     if any(f is noto for _, f in chars):  # it has a letter that the first font lacks: it draws them all
         font = noto
 
+    def lacks(ch: str, drawn_by: Font) -> bool:
+        if isinstance(drawn_by, _EmojiFont):
+            return True
+        return unicodedata.bidirectional(ch) != "NSM" and not _has_glyph(font, ch)  # a word can do without
+
     def reading(ch: str, drawn_by: Font) -> str:
-        emoji = isinstance(drawn_by, _EmojiFont)
-        way = _READING.get(unicodedata.bidirectional(ch), "e" if emoji else " ")
-        if not emoji and way != "m" and not _has_glyph(font, ch):
+        if ch in _TURNED:
+            return "(" if ch in _OPENING else ")"
+        way = _READING.get(unicodedata.bidirectional(ch), " ")
+        if not lacks(ch, drawn_by):
+            return way
+        if way in "R0" or unicodedata.mirrored(ch):
             return "x"
-        return ch if ch in "()" else way
+        return "e" if way == " " else way
 
     joining = _joining_font(font.path, font.size, font.index)
+    read = "".join(reading(ch, f) for ch, f in chars)
     pieces, done = [], 0
-    for match in _RIGHT_TO_LEFT.finditer("".join(reading(ch, f) for ch, f in chars)):
-        pieces.append(chars[done : match.start()])
-        words = [(ch, f if isinstance(f, _EmojiFont) else joining) for ch, f in chars[slice(*match.span())]]
-        if all(f is joining for _, f in words):
-            pieces.append(words)
+    for match in _RIGHT_TO_LEFT.finditer(read):
+        start, end = match.span()
+        opened = match[0].count("(") - match[0].count(")")  # the other bracket belongs to them too
+        if opened > 0 and (last := _CLOSED.match(read, end)):
+            end = last.end()
+        elif opened < 0 and (first := _OPENED.search(read[done:start])):
+            start = done + first.start()
+        pieces.append(chars[done:start])
+        words = chars[start:end]
+        if any(lacks(ch, f) for ch, f in words):
+            pieces += _from_the_right(words, read[start:end], joining)
         else:
-            pieces += _from_the_right(words, match[0], joining)
-        done = match.end()
+            pieces.append([(ch, joining) for ch, _ in words])
+        done = end
     return [*pieces, chars[done:]]
 
 
-def _from_the_right(words: Sequence[Run], reading: str, joining: ImageFont.FreeTypeFont) -> list[list[Run]]:
-    """The pieces of words with an emoji between them, the first one on the right. ``joining`` turns a
-    piece around by itself, but it hasn't got the emoji."""
-    pieces: list[list[Run]] = []
+def _from_the_right(
+    words: Sequence[Run], reading: str, joining: ImageFont.FreeTypeFont
+) -> list[Sequence[Run]]:
+    """The pieces of words with an emoji between them, or a sign that ``joining`` lacks, the first one on
+    the right. It turns a piece around by itself, but it can't do so over what it hasn't got."""
+    pieces: list[Sequence[Run]] = []
     for match in _PIECE.finditer(reading):
         piece = words[slice(*match.span())]
         if match["rest"]:  # the mark says that it's read from the right: it may have no such letter
-            piece = [("\u200f", joining), *piece]
+            piece = [("\u200f", joining), *((ch, joining) for ch, _ in piece)]
+        elif match[0] in "()":
+            piece = [(_TURNED[ch], font) for ch, font in piece]
         pieces.insert(0, piece)
     return pieces
 
@@ -391,24 +419,21 @@ def _drawable(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
 
 
 def _in_runs(chars: Sequence[Run]) -> list[Run]:
-    return [
-        run
+    runs = (
+        (_without_loose_marks("".join(ch for ch, _ in same), font), font)
         for piece in _pieces(chars)
         for font, same in groupby(piece, key=itemgetter(1))
-        for run in _without_loose_marks("".join(ch for ch, _ in same), font)
-    ]
+    )
+    return [(text, font) for text, font in runs if text]
 
 
-def _without_loose_marks(text: str, font: Font) -> list[Run]:
+def _without_loose_marks(text: str, font: Font) -> str:
     """A run without the accents that text shaping would put on a dotted circle, as their letter comes from
-    another font, or draw as a box, as the font of their word hasn't got them. One that stands beside its
-    letter (Mc) is drawn by itself."""
+    another font, or draw as a box, as the font of their word hasn't got them."""
     if isinstance(font, _EmojiFont) or font.layout_engine == ImageFont.Layout.BASIC:
-        return [(text, font)]
-    text = "".join(ch for ch in text if unicodedata.category(ch)[0] != "M" or _has_glyph(font, ch))
-    marks = "".join(takewhile(lambda ch: unicodedata.category(ch)[0] == "M", text))
-    beside = "".join(ch for ch in marks if unicodedata.category(ch) == "Mc")
-    return [(s, f) for s, f in ((beside, _unshaped(font)), (text[len(marks) :], font)) if s]
+        return text
+    here = [ch for ch in text if unicodedata.category(ch)[0] != "M" or _has_glyph(font, ch)]
+    return "".join(dropwhile(lambda ch: unicodedata.category(ch)[0] == "M", here))
 
 
 def _name_or_tag(name: str | None, tag: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> str:
