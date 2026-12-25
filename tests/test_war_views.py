@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import discord
+import pytest
 
 from clashhero.cogs._info_embeds import PHONE_POINTS, row_width
 from clashhero.cogs._log_embeds import war_stars
@@ -505,14 +506,29 @@ def test_war_log_fields():
     end = f"<t:{int(NOW.timestamp())}:R>"
     assert war_log_field(log_entry("win")) == (
         "▲ Victory vs Them (15 vs 15)",
-        f"★ **42** – 38 · **98.2%** – 91.0% · ended {end}",
+        f"★ **42** – 38 · **98.2%** – 91.0% · {end}",
     )
     assert war_log_field(log_entry("lose", opp="a_b"))[0] == "▼ Defeat vs a\\_b (15 vs 15)"
     assert war_log_field(log_entry("tie"))[0] == "➖ Tie vs Them (15 vs 15)"
     assert war_log_field(log_entry(None, ours=(210, 0))) == (
         "🏆 Clan War League",
-        f"★ **210** stars · ended {end}",
+        f"★ **210** stars · {end}",
     )
+
+
+@pytest.mark.parametrize(
+    ("destruction", "shown"), [(100, "100%"), (99.96, "99.9%"), (63.2, "63.2%"), (0, "0.0%")]
+)
+def test_only_full_destruction_is_100_percent_in_the_war_log(destruction, shown):
+    _, value = war_log_field(log_entry("win", ours=(45, destruction), theirs=(41, destruction)))
+    assert f" · **{shown}** – {shown} · " in value
+
+
+def test_a_war_log_entry_fits_on_one_row_of_a_phone(monkeypatch):
+    """It broke in the middle of "ended 7 hours ago", also on a phone 375 points wide."""
+    icons(monkeypatch, "ui_war_star")
+    _, value = war_log_field(log_entry("win", ours=(135, 100), theirs=(135, 100)))
+    assert row_width(re.sub(r"<t:\d+:R>", "7 hours ago", value)) <= PHONE_POINTS + 15
 
 
 def test_war_log_embed_fits_and_says_what_it_left_off(monkeypatch):

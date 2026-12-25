@@ -1057,24 +1057,26 @@ def accounts_remaining_embed(
     return e
 
 
+def _destruction(share: float) -> str:
+    """``98.2%``, and ``100%`` only when nothing is left (99.96 isn't)."""
+    return "100%" if share >= 100 else f"{min(share, 99.9):.1f}%"
+
+
 def war_log_field(entry: Any) -> tuple[str, str]:
     """A war log entry as a field: the result (green up / red down) and the opponent in the name;
-    both clans' stars and destruction (ours first) and when it ended in the value. A CWL entry
-    has no opponent: just the season's stars."""
+    both clans' stars and destruction (ours first) and when it ended in the value, short enough for
+    one row on a phone. A CWL entry has no opponent: just the season's stars."""
     end = ts(_when(getattr(entry, "end_time", None)))
     if getattr(entry, "is_league_entry", False):
-        return f"{ICONS['cwl']} Clan War League", f"{star_icon()} **{entry.clan.stars}** stars · ended {end}"
+        return f"{ICONS['cwl']} Clan War League", f"{star_icon()} **{entry.clan.stars}** stars · {end}"
     res = str(getattr(entry.result, "value", entry.result) or "")
     size = f"{entry.team_size} vs {entry.team_size}"
     name = _join(
         result_arrow(res), f"{RESULT_WORDS.get(res, 'War')} vs {escape(entry.opponent.name)} ({size})"
     )
     c, o = entry.clan, entry.opponent
-    value = (
-        f"{star_icon()} **{c.stars}** – {o.stars} · **{c.destruction:.1f}%** – {o.destruction:.1f}%"
-        f" · ended {end}"
-    )
-    return name, value
+    destruction = f"**{_destruction(c.destruction)}** – {_destruction(o.destruction)}"
+    return name, f"{star_icon()} **{c.stars}** – {o.stars} · {destruction} · {end}"
 
 
 def war_log_embed(e: discord.Embed, entries: Sequence[Any]) -> discord.Embed:
