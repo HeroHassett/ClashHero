@@ -1732,7 +1732,8 @@ def standings_description(
     movement: Mapping[str, str] | None = None,
     final: bool = False,
     war_size: int | None = None,
-    wins: int | None = None,
+    won: int = 0,
+    winning: bool = False,
     no_place: str = "",
     ranked: bool = True,
 ) -> str:
@@ -1764,7 +1765,8 @@ def standings_description(
     text = "\n".join(lines) + "\n" + standings_table(rows, ranked=ranked)
     extra = [zones_line(league, len(rows))]
     if place is not None:
-        extra.append(medals_line(league, place + 1, final=final, war_size=war_size, wins=wins or 0))
+        extra.append(medals_line(league, place + 1, final=final))
+        extra.append(bonus_line(league, war_size, won=won, winning=winning, final=final))
     return text + "".join("\n" + x for x in extra if x)
 
 
@@ -1802,20 +1804,31 @@ def zones_line(league: str | None, clans: int) -> str:
     return SEP.join(parts)
 
 
-def medals_line(league: str | None, place: int, *, final: bool, war_size: int | None, wins: int) -> str:
-    """The medals for our place and the bonuses to hand out: ``🏅 Up to **490** medals for 1st ·
-    **10** bonuses to hand out (5 guaranteed + 5 wins)``; empty when the league is unknown."""
+def medals_line(league: str | None, place: int, *, final: bool) -> str:
+    """The medals for our place: ``🏅 Up to **490** medals for 1st``; empty when the league is unknown."""
     medals = place_medals(league, place)
     if medals is None:
         return ""
-    parts = [_join("🏅", f"{'' if final else 'Up to '}**{medals:,}** medals for {ordinal(place)}")]
-    if (b := bonuses(league, war_size, wins)) is not None:
-        guaranteed, total = b
-        parts.append(
-            f"**{total}** {'bonus' if total == 1 else 'bonuses'} to hand out"
-            f" ({guaranteed} guaranteed + {wins} {'win' if wins == 1 else 'wins'})"
-        )
-    return SEP.join(parts)
+    return _join("🏅", f"{'' if final else 'Up to '}**{medals:,}** medals for {ordinal(place)}")
+
+
+def bonus_line(league: str | None, war_size: int | None, *, won: int, winning: bool, final: bool) -> str:
+    """The bonuses the clan has to hand out, and what the number rests on: ``🏅 **9** bonuses (4 guaranteed
+    + 4 wins + 1 if this war is won)``. ``winning``: it's ahead in the war that is on. Empty when the
+    league or the war size is unknown."""
+    known = bonuses(league, war_size, won + winning)
+    if known is None:
+        return ""
+    guaranteed, total = known
+    text = f"**{total}** {'bonus' if total == 1 else 'bonuses'}{' to hand out' if final else ''}"
+    parts = [f"{guaranteed} guaranteed"] if guaranteed else []
+    parts += [plural(won, "win")] if won else []
+    parts += ["1 if this war is won"] if winning else []
+    if not (won or winning or final):
+        text += " guaranteed" if guaranteed else " so far"
+    elif parts:
+        text += f" ({' + '.join(parts)})"
+    return _join("🏅", text)
 
 
 def th_spread_line(town_halls: Iterable[int], per_line: int | None = None) -> str:

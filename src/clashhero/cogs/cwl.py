@@ -233,19 +233,15 @@ def _our_side(row: dict, clan_tag: str) -> tuple[int, int, float, float] | None:
     )
 
 
-def projected_wins(by_round: Sequence[Sequence[dict]], clan_tag: str) -> int:
-    """The wars the clan has won (ended) plus the one it is winning right now (a tie doesn't count)."""
-    wins = 0
-    for wars in by_round:
-        for w in wars:
-            side = _our_side(w, clan_tag)
-            if (
-                side is not None
-                and w.get("state") in ("warEnded", "inWar")
-                and war_repo.war_result(*side) == "win"
-            ):
-                wins += 1
-    return wins
+def wars_won(by_round: Sequence[Sequence[dict]], clan_tag: str) -> tuple[int, bool]:
+    """(how many of its wars the clan has won, whether it's ahead in the one that is on)."""
+    ahead = [
+        w.get("state")
+        for wars in by_round
+        for w in wars
+        if (side := _our_side(w, clan_tag)) is not None and war_repo.war_result(*side) == "win"
+    ]
+    return ahead.count("warEnded"), "inWar" in ahead
 
 
 def our_war_size(by_round: Sequence[Sequence[dict]], clan_tag: str) -> int | None:
@@ -769,6 +765,7 @@ class CWL(BaseCog):
         except Exception:  # the standings still go out without the league
             log.exception("Couldn't look up the war league of %s", clan_tag)
             league = None
+        won, winning = wars_won(by_round, clan_tag)
         description = standings_description(
             rows,
             clan_tag,
@@ -778,7 +775,8 @@ class CWL(BaseCog):
             movement=cwl_movement(by_round),
             final=final,
             war_size=our_war_size(by_round, clan_tag),
-            wins=projected_wins(by_round, clan_tag),
+            won=won,
+            winning=winning,
             no_place=no_place,
             ranked=wars.fought,
         )

@@ -18,6 +18,7 @@ from clashhero.cogs._war_embeds import (
     attack_totals,
     attacks_embed,
     attacks_used_rows,
+    bonus_line,
     calls_embed,
     cwl_attacks_summary,
     cwl_history_blocks,
@@ -427,21 +428,44 @@ def eight_clans():
 def test_standings_description_final_with_zones_and_medals():
     rows = eight_clans()
     text = standings_description(
-        rows, "#2", round_no=7, rounds=7, league="Crystal League I", final=True, war_size=15, wins=5
+        rows, "#2", round_no=7, rounds=7, league="Crystal League I", final=True, war_size=15, won=5
     )
     assert "**Final standings**" in text and "Round" not in text
     assert "top 2 promoted" in text and "bottom 2 demoted" in text
-    assert "🏅 **269** medals for 2nd" in text
-    assert "**7** bonuses to hand out (2 guaranteed + 5 wins)" in text
+    assert text.endswith("\n🏅 **269** medals for 2nd\n🏅 **7** bonuses to hand out (2 guaranteed + 5 wins)")
 
 
 def test_standings_description_midseason_medals_are_a_ceiling():
     text = standings_description(
-        eight_clans(), "#1", round_no=3, rounds=7, league="Titan League I", war_size=15, wins=2
+        eight_clans(), "#1", round_no=3, rounds=7, league="Titan League I", war_size=15, won=2
     )
     assert "Round **3**/7" in text and "Final" not in text
-    assert "🏅 Up to **490** medals for 1st · **7** bonuses to hand out (5 guaranteed + 2 wins)" in text
+    assert text.endswith("\n🏅 Up to **490** medals for 1st\n🏅 **7** bonuses (5 guaranteed + 2 wins)")
     assert "top 1 promoted" in text and "bottom 2 demoted" in text
+
+
+@pytest.mark.parametrize(
+    ("league", "size", "won", "winning", "final", "line"),
+    [
+        ("Legend League", 15, 0, False, False, "**6** bonuses guaranteed"),
+        ("Legend League", 15, 0, True, False, "**7** bonuses (6 guaranteed + 1 if this war is won)"),
+        ("Master League I", 15, 1, False, False, "**4** bonuses (3 guaranteed + 1 win)"),
+        (
+            "Gold League I",
+            30,
+            4,
+            True,
+            False,
+            "**9** bonuses (4 guaranteed + 4 wins + 1 if this war is won)",
+        ),
+        ("Legend League", 15, 5, False, True, "**11** bonuses to hand out (6 guaranteed + 5 wins)"),
+        ("Legend League", 15, 0, False, True, "**6** bonuses to hand out (6 guaranteed)"),
+        ("Bronze League III", 5, 1, False, False, "**1** bonus (1 win)"),
+        ("Bronze League III", 5, 0, False, False, "**0** bonuses so far"),
+    ],
+)
+def test_bonus_line_says_what_the_number_rests_on(league, size, won, winning, final, line):
+    assert bonus_line(league, size, won=won, winning=winning, final=final) == f"🏅 {line}"
 
 
 def test_standings_description_unknown_league_or_size_shows_less():
