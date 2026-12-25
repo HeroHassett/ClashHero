@@ -1029,8 +1029,8 @@ CHANGE_COLORS = {"up": discord.Color.green(), "down": discord.Color.red(), "": d
 
 
 def _lineup_change(verb: str, group: str | None, old: str | None, came_from: str | None) -> str:
-    """ "up" when the roster gains a signup that takes part, "down" when it loses one, "" when neither, as
-    between two groups, or when somebody who wasn't on it answers "Not participating"."""
+    """What a change does to the count of signups: "up" or "down", or "" when it stays, as between two
+    groups, or when somebody who wasn't on the roster answers "Not participating"."""
     if verb in ("joined", "added"):
         before, after = old is not None, True
     elif verb in ("left", "removed"):
