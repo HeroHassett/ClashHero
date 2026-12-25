@@ -833,6 +833,7 @@ def test_members_csv_is_safe_in_spreadsheets():
             "name": name,
             "town_hall": 15,
             "heroes_total": None,
+            "trophies": None,
             "group_name": group,
             "user_id": 5,
             "signed_up_at": "2026-11-30 10:00:00",
@@ -846,8 +847,8 @@ def test_members_csv_is_safe_in_spreadsheets():
     ]
     out = list(csv.reader(io.StringIO(repo.members_csv(rows).decode("utf-8-sig"))))
     assert [r[1] for r in out[1:]] == ['\'=HYPERLINK("x")', "'-1", "'\tTab", "Normal"]
-    assert [r[4] for r in out[1:]] == ["'+Subs", "'@here", "'\rCR", ""]
-    assert out[1][2] == "15" and out[1][3] == ""
+    assert [r[5] for r in out[1:]] == ["'+Subs", "'@here", "'\rCR", ""]
+    assert out[1][2] == "15" and out[1][3:5] == ["", ""]
 
 
 def test_signup_result_fits_an_embed():

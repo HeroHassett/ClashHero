@@ -4,7 +4,7 @@ signup deadlines, auto-ping windows)."""
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -215,17 +215,21 @@ def sort_members(members: Sequence[Mapping[str, Any]], sort_by: str) -> list[Map
     return sorted(members, key=keys.get(sort_by, keys["th_heroes"]))
 
 
-def members_csv(members: Sequence[Mapping[str, Any]]) -> bytes:
+def members_csv(members: Sequence[Mapping[str, Any]], namer: Callable[[int], str] = lambda uid: "") -> bytes:
+    """``namer``: Discord user id -> their name ("" for who left), as in ``/export users``."""
+    cols = ["player_tag", "name", "town_hall", "heroes_total", "trophies", "group"]
     return to_csv(
-        ["player_tag", "name", "town_hall", "heroes_total", "group", "discord_user_id", "signed_up_at"],
+        [*cols, "discord_user_id", "discord_name", "signed_up_at"],
         [
             (
                 m["player_tag"],
                 m["name"],
                 m["town_hall"] or "",
                 m["heroes_total"] or "",
+                m["trophies"],
                 m["group_name"],
                 m["user_id"] or "",
+                namer(m["user_id"]) if m["user_id"] else "",
                 m["signed_up_at"],
             )
             for m in members

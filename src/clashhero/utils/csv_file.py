@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
 # A cell starting with one of these is run as a formula by Excel, LibreOffice and Google Sheets
 # (a player could name themselves "=HYPERLINK(...)").
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+# What Windows, macOS or Linux don't take in a file name.
+_NOT_IN_FILE_NAMES = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]+')
+
+
+def csv_name(title: str, fallback: str) -> str:
+    """The file name for a CSV file called ``title`` (``fallback`` when no file can be called that)."""
+    return f"{_NOT_IN_FILE_NAMES.sub('-', title).strip(' .-') or fallback}.csv"
 
 
 def safe_cell(value: Any) -> Any:
