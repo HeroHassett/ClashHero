@@ -1768,11 +1768,12 @@ def cwl_place_line(
     league: str | None = None,
     *,
     final: bool = False,
+    narrow: bool = False,
 ) -> str:
     """Our place in the group (with a green up / red down arrow when it moved in the last round, and what
     it means in ``league``: see :func:`zone_spot`), then the stars with the win bonus and the destruction,
-    in two lines that fit a phone: ``🏆 3rd of 8 · ▲ promotion spot``, ``★ 129 stars · 4,005%``; empty when
-    the clan isn't in the standings."""
+    in two lines that fit a phone: ``🏆 3rd of 8 · ▲ promotion spot``, ``★ 129 stars · 4,005%``. In three
+    beside a badge (``narrow``), where the first is too long. Empty when the clan isn't in the standings."""
     place = next((i for i, s in enumerate(rows) if s.tag == clan_tag), None)
     if place is None:
         return ""
@@ -1783,8 +1784,10 @@ def cwl_place_line(
         f"**{ordinal(place + 1)}** of {len(rows)}",
     )
     spot = zone_spot(league, place + 1, len(rows), final=final)
+    lines = [ours, spot] if narrow else [SEP.join(x for x in (ours, spot) if x)]
     stars = _join(star_icon(), bold_count(s.total_stars, "star"))
-    return SEP.join(x for x in (ours, spot) if x) + f"\n{stars}{SEP}**{s.destruction:,.0f}%**"
+    lines.append(f"{stars}{SEP}**{s.destruction:,.0f}%**")
+    return "\n".join(x for x in lines if x)
 
 
 def cwl_next_round_line(round_no: int, war: Any, clan_tag: str) -> str:
