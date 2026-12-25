@@ -150,19 +150,18 @@ async def test_the_round_menu_of_a_usage_list_still_works(db, monkeypatch, resta
     asked = act(NS(db=db))
     await Bases.usage.callback(Bases(asked.client), asked, season="2026-12")
     [menu] = asked.response.last("send")["view"].children
-    shown = []
+    shown = asyncio.get_running_loop().create_future()
 
     async def answer(interaction, render):
         interaction.guild_id = 1
         embeds, _ = await render()
-        shown.extend(e.description for e in embeds)
+        shown.set_result([e.description for e in embeds])
 
     monkeypatch.setattr(sys.modules["views_after_the_restart"], "answer_click", answer)
     restarted.db = db
     press(restarted, menu, 7, values=["1"])
-    for _ in range(100):
-        await asyncio.sleep(0)
-    assert len(shown) == 1 and shown[0].startswith("**Round 1**") and "Ring" in shown[0]
+    [text] = await asyncio.wait_for(shown, 10)
+    assert text.startswith("**Round 1**") and "Ring" in text
 
 
 async def test_a_panel_opened_since_the_restart_works(db, monkeypatch):

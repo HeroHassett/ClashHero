@@ -632,8 +632,9 @@ async def test_a_place_that_takes_long_doesnt_hold_up_a_bot_that_stops(clan, db,
     war = {**CWL_WAR, "clan_tag": OLD, "end_time": datetime.now(UTC).isoformat()}
     posts(clan).clear()
     dispatch(clan, ev.WarStateChanged(OLD, war, "inWar", "warEnded"))
-    await asyncio.sleep(0.05)
-    assert len(posts(clan)) == 1
+    async with asyncio.timeout(5):
+        while not posts(clan):
+            await asyncio.sleep(0.001)
     async with asyncio.timeout(2):
         await clan.close()
     assert len(posts(clan)) == 1

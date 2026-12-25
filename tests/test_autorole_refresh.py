@@ -420,6 +420,12 @@ async def settle():
         await asyncio.sleep(0.001)
 
 
+async def until(condition):
+    async with asyncio.timeout(10):
+        while not condition():
+            await asyncio.sleep(0.001)
+
+
 async def test_a_refresh_that_takes_too_long_for_an_answer_gets_one_all_the_same(run, monkeypatch):
     monkeypatch.setattr(cog_mod, "ANSWER_WITHIN", 0.05)
     discord = SlowDiscord(run.server)
@@ -430,16 +436,15 @@ async def test_a_refresh_that_takes_too_long_for_an_answer_gets_one_all_the_same
     )
     assert holders(run.server) == {}
     discord.go.set()
-    await settle()
-    assert holders(run.server) == {ELDER: 1, TH18: 4}
+    await until(lambda: holders(run.server) == {ELDER: 1, TH18: 4})
 
 
 async def test_the_ten_minute_update_leaves_out_a_server_being_refreshed(run):
     discord = SlowDiscord(run.server)
     refreshing = asyncio.create_task(run("refresh", everyone=True))
-    await settle()
+    await until(lambda: discord.asked)
+    await asyncio.wait_for(run.cog.sync_loop.coro(run.cog), 10)
     assert len(discord.asked) == 1
-    await asyncio.wait_for(run.cog.sync_loop.coro(run.cog), 1)
     discord.go.set()
     await refreshing
     assert len(discord.asked) == len(set(discord.asked)) == 5  # each role was asked for once
@@ -448,7 +453,7 @@ async def test_the_ten_minute_update_leaves_out_a_server_being_refreshed(run):
 async def test_a_refresh_waits_for_the_update_at_work_and_uses_the_settings_since(run):
     discord = SlowDiscord(run.server)
     updating = asyncio.create_task(run.cog.sync_loop.coro(run.cog))
-    await settle()
+    await until(lambda: discord.asked)
     await run("leagues", league="Legend League I", role=run.server.roles[LEGENDS])
     refreshing = asyncio.create_task(run("refresh", everyone=True))
     also = asyncio.create_task(run("refresh", everyone=True))  # another manager, or the same one again
@@ -484,5 +489,4 @@ async def test_a_refresh_that_fails_after_the_answer_is_logged(run, monkeypatch,
     monkeypatch.setattr(run.cog, "sync_guild", fails)
     await asyncio.wait_for(run("refresh", everyone=True), 5)
     go.set()
-    await settle()
-    assert "Autorole refresh failed for guild 1" in caplog.text
+    await until(lambda: "Autorole refresh failed for guild 1" in caplog.text)
