@@ -47,6 +47,7 @@ FONTS = ASSETS / "fonts"
 LOGO_PATH = ASSETS / "logo-256.jpg"
 
 RGB = tuple[int, int, int]
+Box = tuple[float, float, float, float]  # left, top, right, bottom
 
 # Palette: docs/assets/css/style.css and utils/style.py.
 BG: RGB = (11, 11, 14)
@@ -2816,6 +2817,10 @@ LABEL_R = PLOT_R + 18  # a point's label may stand in the panel's margin beside 
 PLOT_TOP = TRAJ_Y + TRAJ_HEAD
 PLOT_H = 236
 LABEL_MIN_GAP = 64  # labelled points closer than this (dense chart) drop the less important label
+LABEL_GAP = 3  # between the labels of two days that stand side by side
+# Where a point's trophies and its global rank stand, from the middle of its dot: over and under it, both
+# under it, or both over it.
+LABEL_SPOTS = ((-21, 21), (21, 42), (-42, -21))
 STRIP_GAP = 26  # plot bottom to the day strip
 WEEK = 7  # days in a row of the strip: a season is whole weeks from a Monday
 STRIP_L, STRIP_R = PAD + 12, WIDTH - PAD - 12
@@ -3243,11 +3248,13 @@ def _season_trajectory(
             continue
         runs[-1].append((x_at(i), y_at(p.end)))
     curves = [_smooth([(_px(x), _px(y)) for x, y in r]) for r in runs if r]
+    taken = Image.new("1", (canvas.width, _px(bottom + STRIP_GAP)))  # where no label should be: line and dots
     if curves:
         _season_area(canvas, curves)
         for c in curves:
             if len(c) > 1:
                 draw.line(c, fill=GOLD, width=_px(2), joint="curve")
+                ImageDraw.Draw(taken).line(c, fill=1, width=_px(2))
 
     tracked = _chart_points(card)
     last = tracked[-1][0] if tracked else None
@@ -3260,10 +3267,12 @@ def _season_trajectory(
             draw.ellipse((cx - halo, cy - halo, cx + halo, cy + halo), fill=(*GOLD, 40))
         draw.ellipse((cx - r - ring, cy - r - ring, cx + r + ring, cy + r + ring), fill=PANEL_SURFACE)
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=GOLD_LIGHT if big else GOLD)
-    for i, p in _labelled(tracked, x_at):
-        _trophy_label(canvas, draw, x_at(i), y_at(p.end), p.end, images)
+        taken.paste(1, (cx - r, cy - r, cx + r, cy + r))
+    points = [(x_at(i), y_at(p.end), p) for i, p in sorted(_labelled(tracked, x_at), key=itemgetter(0))]
+    for (_, _, p), boxes in zip(points, _label_boxes(points, taken), strict=True):
+        _trophy_label(canvas, draw, boxes[0], p.end, images)
         if p.rank is not None:
-            _rank_label(draw, x_at(i), y_at(p.end), p.rank)
+            _rank_label(draw, boxes[1], p.rank)
     if not tracked:
         f = _inter(16, 500)
         mid = _baseline(f, _px(PLOT_TOP + PLOT_H / 2))
@@ -3293,8 +3302,8 @@ def _ends_in_strip(card: SeasonCard) -> bool:
 def _labelled(tracked: Sequence[tuple[int, SeasonPoint]], x_at) -> list[tuple[int, SeasonPoint]]:
     """The points that get labels, most important first: all of them while the days are far enough
     apart; on a long season the latest, the peak, the low and the first, then wherever the
-    line turned or stopped, biggest move first. Any too close to one already kept is skipped. A
-    peak or low held for days is labelled on the first of them that fits."""
+    line turned or stopped, biggest move first. Any too close to one already kept is skipped, but not
+    the peak. A peak or low held for days is labelled on the first of them that fits."""
     if not tracked:
         return []
     if x_at(1) - x_at(0) >= LABEL_MIN_GAP:
@@ -3303,14 +3312,16 @@ def _labelled(tracked: Sequence[tuple[int, SeasonPoint]], x_at) -> list[tuple[in
     peaks = [t for t in tracked if t[1].end == max(ends)]
     lows = [t for t in tracked if t[1].end == min(ends)]
     kept: list[tuple[int, SeasonPoint]] = []
-    places: list[float] = []
+
+    def place(point: tuple[int, SeasonPoint]) -> float:
+        i, p = point
+        return _label_x(x_at(i), _trophy_label_width(p.end))
+
     for same in ([tracked[-1]], peaks, lows, [tracked[0]], *([t] for t in _turning_points(tracked))):
-        for i, p in same:
-            x = _label_x(x_at(i), _trophy_label_width(p.end))
-            if all(abs(x - other) >= LABEL_MIN_GAP for other in places):
-                places.append(x)
-                kept.append((i, p))
-                break
+        fit = [t for t in same if all(abs(place(t) - place(k)) >= LABEL_MIN_GAP for k in kept)]
+        if same is peaks and tracked[-1] not in peaks:
+            fit += peaks[:1]  # it has its number even right before the latest day
+        kept += fit[:1]
     return kept
 
 
@@ -3327,42 +3338,71 @@ def _turning_points(tracked: Sequence[tuple[int, SeasonPoint]]) -> list[tuple[in
     return [t for _, t in sorted(turns, key=lambda turn: -turn[0])]
 
 
+def _label_boxes(points: Sequence[tuple[float, float, SeasonPoint]], taken: Image.Image) -> list[list[Box]]:
+    """The boxes of the labels of ``points`` (from left to right, each with the middle of its dot): the
+    trophies and, when it's known, the global rank. They stand over and under the dot, or both on its free
+    side where one of them would cover something on ``taken`` or touch a neighbour's label. Of all ways to
+    place them it's the one where that happens least."""
+    ways: list[tuple[int, list[list[Box]]]] = [(0, [[]])]  # the best one for each place of the last labels
+    for x, y, p in points:
+        longer = []
+        for trophies, rank in LABEL_SPOTS[: 2 if p.rank is None else 3]:
+            boxes = [_label_box(x, y + trophies, _trophy_label_width(p.end), 20)]
+            if p.rank is not None:
+                boxes.append(_label_box(x, y + rank, _rank_label_width(p.rank), 18))
+            bad = sum(bool(taken.crop([_px(v) for v in box]).getbbox()) for box in boxes)
+            bad += 10 * (boxes[-1][3] > PLOT_TOP + PLOT_H + STRIP_GAP - 10)  # on the dates of the day strip
+            before = [(n + 10 * sum(_touch(a, b) for a in way[-1] for b in boxes), way) for n, way in ways]
+            n, way = min(before, key=itemgetter(0))
+            longer.append((n + bad, [*way, boxes]))
+        ways = longer
+    return min(ways, key=itemgetter(0))[1][1:]
+
+
+def _touch(a: Box, b: Box) -> bool:
+    """Whether two labels overlap, or stand side by side without a gap that can be seen."""
+    return a[0] < b[2] + LABEL_GAP and b[0] < a[2] + LABEL_GAP and a[1] < b[3] and b[1] < a[3]
+
+
+def _label_box(x: float, y: float, width: float, height: float) -> Box:
+    x = _label_x(x, width)
+    return x - width / 2, y - height / 2, x + width / 2, y + height / 2
+
+
 def _label_x(x: float, width: float) -> float:
     """The middle of a label ``width`` wide for a point at ``x``: over it, unless it would leave the panel."""
     return min(max(x, PLOT_L + width / 2), LABEL_R - width / 2)
 
 
 def _trophy_label_width(value: int) -> float:
-    return _inter(12, 700).getlength(f"{value:,}") / SCALE + 8 + 4 + 10 + 7
+    return _inter(12, 700).getlength(f"{value:,}") / SCALE + 6 + 2 + 12 + 4
+
+
+def _rank_label_width(rank: int) -> float:
+    return _inter(11, 600).getlength(f"#{rank:,}") / SCALE + 14
 
 
 def _trophy_label(
-    canvas: Image.Image, draw: ImageDraw.ImageDraw, x: float, y: float, value: int, images: _IconImages
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, box: Box, value: int, images: _IconImages
 ) -> None:
-    """A dark pill above a point: its trophies in gold and a small cup."""
-    font = _inter(12, 700)
-    text, w = f"{value:,}", _trophy_label_width(value)
-    cx = _label_x(x, w)
-    cy = y - 21
-    box = (_px(cx - w / 2), _px(cy - 10), _px(cx + w / 2), _px(cy + 10))
-    draw.rounded_rectangle(box, radius=_px(10), fill=(*SURFACE, 240), outline=(*GOLD, 110), width=_px(1))
-    tx = _px(cx - w / 2 + 8)
-    draw.text((tx, _baseline(font, _px(cy))), text, font=font, fill=GOLD_LIGHT, anchor="ls")
-    cup = tx + font.getlength(text) + _px(4 + 5)
-    if not images.paste(canvas, TROPHY_ICON, cup, _px(cy), 13):
-        _trophy(draw, cup, _px(cy + 1), _px(11), GOLD)
+    """A dark pill beside a point: its trophies in gold and a small cup."""
+    font, text = _inter(12, 700), f"{value:,}"
+    x, cy = _px(box[0] + 6), _px((box[1] + box[3]) / 2)
+    at = tuple(_px(v) for v in box)
+    draw.rounded_rectangle(at, radius=_px(10), fill=(*SURFACE, 240), outline=(*GOLD, 110), width=_px(1))
+    draw.text((x, _baseline(font, cy)), text, font=font, fill=GOLD_LIGHT, anchor="ls")
+    cup = x + font.getlength(text) + _px(2 + 6)
+    if not images.paste(canvas, TROPHY_ICON, cup, cy, 12):
+        _trophy(draw, cup, cy + _px(1), _px(11), GOLD)
 
 
-def _rank_label(draw: ImageDraw.ImageDraw, x: float, y: float, rank: int) -> None:
-    """A small chip under a point with the global rank at the end of that day."""
+def _rank_label(draw: ImageDraw.ImageDraw, box: Box, rank: int) -> None:
+    """A small chip beside a point with the global rank at the end of that day."""
     font = _inter(11, 600)
-    text = f"#{rank:,}"
-    w = font.getlength(text) / SCALE + 14
-    cx = _label_x(x, w)
-    cy = y + 21
-    box = (_px(cx - w / 2), _px(cy - 9), _px(cx + w / 2), _px(cy + 9))
-    draw.rounded_rectangle(box, radius=_px(5), fill=(*SURFACE, 235), outline=(*BORDER, 255), width=_px(1))
-    draw.text((_px(cx), _baseline(font, _px(cy))), text, font=font, fill=MUTED, anchor="ms")
+    cx, cy = _px((box[0] + box[2]) / 2), _px((box[1] + box[3]) / 2)
+    at = tuple(_px(v) for v in box)
+    draw.rounded_rectangle(at, radius=_px(5), fill=(*SURFACE, 235), outline=(*BORDER, 255), width=_px(1))
+    draw.text((cx, _baseline(font, cy)), f"#{rank:,}", font=font, fill=MUTED, anchor="ms")
 
 
 def _season_area(canvas: Image.Image, runs: list[list[tuple[float, float]]]) -> None:
