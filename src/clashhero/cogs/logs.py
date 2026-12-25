@@ -55,7 +55,7 @@ from clashhero.utils.fmt import clan_link, guild_color, shown_name
 from clashhero.utils.ranked import tier_number
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, resolve_clan
 from clashhero.utils.seasons import clan_games, game_season
-from clashhero.utils.style import embed_pages, ok_embed
+from clashhero.utils.style import ICONS, embed_pages, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +97,18 @@ def posts_now(channel: Any, old: int | None) -> str:
         return f"will post in {channel.mention}"
     before = f" (before: <#{old}>)" if old != channel.id else ""
     return f"now posts in {channel.mention}{before}"
+
+
+def why_no_ping(guild: discord.Guild | None, role_id: int | None) -> str | None:
+    """Why the role stored for a log pings nobody, whatever its settings say."""
+    if role_id is None or guild is None:
+        return None
+    if role_id == guild.id:  # an earlier version took it
+        return "I never ping @everyone"
+    # While Discord is still sending the server, right after a start, not even @everyone is known.
+    if guild.get_role(guild.id) and guild.get_role(role_id) is None:
+        return "the role it pinged was deleted"
+    return None
 
 
 # Field names for /logs list where the description is too long for a grid cell.
@@ -251,7 +263,7 @@ class Logs(BaseCog):
         channel="Channel to post in (default: this one; a new ping role or color alone doesn't move the log)",
         ping_role="Role to ping with each post",
         clear_ping="Remove the ping role",
-        color="Embed color override, e.g. #00ff88",
+        color="Hex color like #00ff88, or 'none' for the log's own colors",
         disable="Turn this log off",
     )
     @app_commands.choices(log_type=CLAN_LOG_CHOICES)
@@ -281,31 +293,46 @@ class Logs(BaseCog):
             return
         if ping_role and clear_ping:
             raise ResolveError("Pick a ping role or clear it, not both.")
-        old = await self.db.fetchone(
-            "SELECT * FROM clan_logs WHERE guild_id = ? AND clan_tag = ? AND log_type = ?",
-            (interaction.guild_id, tag, log_type.value),
-        )
-        # What isn't given stays as it is. The channel doesn't if nothing is given: then it's this one.
-        ping_id, tint = (old["ping_role_id"], old["color"]) if old else (None, None)
-        if ping_role or clear_ping:
+        tint = parse_color(color, "the log's own colors")
+        guild, notes = interaction.guild, []
+        async with self.db.batch():  # so that two managers at once don't undo each other's change
+            old = await self.db.fetchone(
+                "SELECT * FROM clan_logs WHERE guild_id = ? AND clan_tag = ? AND log_type = ?",
+                (interaction.guild_id, tag, log_type.value),
+            )
+            takes_away = clear_ping or bool(color and tint is None)
+            if old is None and takes_away and channel is None and ping_role is None and tint is None:
+                raise ResolveError(
+                    f"**{log_type.name}** for {label} is off, so there's nothing to take away."
+                )
+            # What isn't given stays as it is. The channel doesn't if nothing is given: then it's this one.
             ping_id = ping_role.id if ping_role else None
-        if color:
-            tint = parse_color(color, "the log's own colors")
-        if old and channel is None and (ping_role or clear_ping or color):
-            channel_id = old["channel_id"]
-            target = self.bot.get_channel(channel_id)
+            if old and not (ping_role or clear_ping):
+                ping_id = old["ping_role_id"]
+                if why := why_no_ping(guild, ping_id):
+                    ping_id = None
+                    notes.append(f"{ICONS['warning']} It pings nobody now: {why}.")
+            if old and not color:
+                tint = old["color"]
+            stays = old and channel is None and (ping_role or clear_ping or color)
+            if stays:
+                channel_id = old["channel_id"]
+                target = self.bot.get_channel(channel_id)
+            else:
+                target = channel or interaction.channel
+                check_can_post(interaction, target, check_user=False)
+                channel_id = target.id
+            role = ping_role or (ping_id and guild and guild.get_role(ping_id))
+            if role and (cant_ping := check_can_ping(interaction, role, target)):
+                notes.append(cant_ping)
+            await self.db.set_clan_log(interaction.guild_id, tag, log_type.value, channel_id, ping_id, tint)
+        if stays:
             posts = f"posts in <#{channel_id}>"
-            notes = closed_lines(await closed_channels(self.bot, [channel_id]))
+            notes = [*closed_lines(await closed_channels(self.bot, [channel_id])), *notes]
         else:
-            target = channel or interaction.channel
-            check_can_post(interaction, target, check_user=False)
-            channel_id = target.id
             posts = posts_now(target, old and old["channel_id"])
-            notes = [f"{NOTHING_YET} in the game (a join or leave shows up about a minute after it happens)."]
-        role = ping_role or (ping_id and interaction.guild and interaction.guild.get_role(ping_id))
-        if role and (cant_ping := check_can_ping(interaction, role, target)):
-            notes.append(cant_ping)
-        await self.db.set_clan_log(interaction.guild_id, tag, log_type.value, channel_id, ping_id, tint)
+            when = "in the game (a join or leave shows up about a minute after it happens)"
+            notes.insert(0, f"{NOTHING_YET} {when}.")
         if ping_id:
             posts += f", pinging <@&{ping_id}>"
         if tint is not None:
