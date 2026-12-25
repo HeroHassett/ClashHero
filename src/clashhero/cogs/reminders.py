@@ -346,14 +346,15 @@ async def reminder_autocomplete(
 ) -> list[app_commands.Choice[int]]:
     """The server's reminders with every typed word in their line, first the one whose number it is."""
     db, words = interaction.client.db, current.casefold().split()
-    names = {r["clan_tag"]: r["name"] for r in await db.get_guild_clan_rows(interaction.guild_id)}
+    here = await db.get_guild_clan_rows(interaction.guild_id)
+    names = {r["clan_tag"]: shown_name(r["name"], r["clan_tag"]) for r in here}
     out = []
     for r in await R.list_reminders(db, interaction.guild_id):
         line = SEP.join(
             (
                 f"#{r['id']} {TYPE_LABEL.get(r['type'], r['type'])}",
                 f"{R.format_duration(r['duration_seconds'])} before the end",
-                ", ".join(names.get(t) or t for t in r["clans"].split()),
+                ", ".join(names.get(t, t) for t in r["clans"].split()),
             )
         )
         if all(word in line.casefold() for word in words):
@@ -548,16 +549,16 @@ class Reminders(BaseCog):
         wait for in vain. ``gone``: they don't go out any more."""
         guild_id = interaction.guild_id
         here = await self.db.get_guild_clan_rows(guild_id)
-        names = {r["clan_tag"]: r["name"] or r["alias"] for r in here}
+        names = {r["clan_tag"]: shown_name(r["name"], r["alias"] or "") for r in here}
         removed = {t for r in rows for t in r["clans"].split()} - names.keys()
         for tag in removed:
             clan = await self.db.get_clan_row(tag)
-            names[tag] = clan["name"] if clan else None
+            names[tag] = shown_name(clan["name"] if clan else None, "")
         blocks, unseen = [], {}
         for r in rows:
             clan_tags = [t for t in r["clans"].split() if t not in removed]
             hidden = await self._hidden(r["type"], r["war_type"], clan_tags)
-            unseen |= {t: escape_markdown(shown_name(names[t], t)) for t in hidden}
+            unseen |= {t: escape_markdown(names[t] or t) for t in hidden}
             clan_tags = [t for t in clan_tags if t not in hidden]
             when = await self._next(r, clan_tags) if clan_tags and not gone else ""
             role = pinged(interaction.guild, await R.get_config(self.db, guild_id, r["type"]))
