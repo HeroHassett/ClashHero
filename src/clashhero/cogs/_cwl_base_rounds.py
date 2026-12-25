@@ -65,7 +65,9 @@ REPLACED = "This base was replaced; use your newer message."
 ROUND_GONE = "This round's bases were deleted."
 HELD = ("sent", "set", "kept")  # a base the player was given or kept
 GIVEN = ("sent", "set")  # a new base the player was given
-LATER = "later"  # ``delivered_via`` of a draft that Discord couldn't take: ``tick`` sends it again
+# ``delivered_via`` of a draft that Discord couldn't take: ``tick`` sends it again. Its ``sent_at`` is
+# only part of the post's name then, so that Discord knows it again.
+LATER = "later"
 KEPT_REASONS = ("kept", "unknown", "paused")  # drafted as ``kept``: paused is a swap with nothing fresh
 WARN_BEFORE_LOCK = timedelta(minutes=30)
 REMIND_BEFORE_LOCK = timedelta(hours=4)
@@ -479,13 +481,12 @@ async def _deliver(
     *,
     now: datetime | None = None,
     reminder: bool = False,
-    once: str = "",
 ) -> str:
     """Send one player their base per the delivery setting; returns how it went out (dm,
     channel, both, none or LATER). A failed DM, or a player with no linked account in this server,
     goes to the channel; "none" means it reached nobody, LATER that Discord couldn't take it now.
     ``now`` (default: the clock) sets the deadline line. ``reminder``: the base again, as their
-    reminder to set it. ``once``: tells apart two times the same base is meant to go out."""
+    reminder to set it."""
     name = a["player_name"] or a["player_tag"]
     link = await bot.db.get_link(a["player_tag"])
     user_id = link["discord_user_id"] if link else None
@@ -508,7 +509,7 @@ async def _deliver(
     what = "CWL base reminder" if reminder else "CWL base"
     post = {
         "what": f"{what} of {a['player_tag']}",
-        "once": f"{what} {a['id']} {base['id']} {once}",
+        "once": f"{what} {a['id']} {base['id']} {a['sent_at'] or ''}",
         "until": parse_time(rnd["locks_at"]),
     }
     dm = dm_failed = held_up = False
@@ -544,14 +545,16 @@ async def _deliver(
     return "both" if dm and posted else "dm" if dm else "channel"
 
 
-async def _save_delivery(db, assignment_id: int, via: str, now: datetime) -> bool:
+async def _save_delivery(db, a: Mapping[str, Any], via: str, now: datetime) -> bool:
     """Record what ``_deliver`` did with a drafted base. False when it reached nobody: it stays a
-    draft, to send again (``tick`` does that for LATER)."""
-    if via in ("none", LATER):
-        await repo.update_assignment(db, assignment_id, delivered_via=via if via == LATER else None)
-        return False
-    await repo.update_assignment(db, assignment_id, status="sent", sent_at=now.isoformat(), delivered_via=via)
-    return True
+    draft, to send again (``tick`` does that for LATER, as the same post)."""
+    if via == LATER:
+        await repo.update_assignment(db, a["id"], delivered_via=via, sent_at=a["sent_at"])
+    elif via == "none":
+        await repo.update_assignment(db, a["id"], delivered_via=None)
+    else:
+        await repo.update_assignment(db, a["id"], status="sent", sent_at=now.isoformat(), delivered_via=via)
+    return via not in ("none", LATER)
 
 
 def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> str:
@@ -624,7 +627,7 @@ async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = Fals
             if base is None:
                 continue
             via = await _deliver(bot, rnd, a, base, settings, color, report)
-            report.sent += await _save_delivery(db, a["id"], via, _now())
+            report.sent += await _save_delivery(db, a, via, _now())
         if not held_up:
             await db.execute(
                 "UPDATE cwl_base_rounds SET sent_at = COALESCE(sent_at, ?) WHERE id = ?",
@@ -736,11 +739,11 @@ async def change_base(bot, round_id: int, assignment_id: int, base_id: int) -> B
             await repo.update_assignment(db, a["id"], **pick, **unsent)
             settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
             color = await guild_color(bot, rnd["guild_id"])
-            row, now = {**a, **pick, **unsent}, _now()  # changed back, a base goes out a second time
-            via = await _deliver(
-                bot, rnd, row, base, settings, color, SendReport(), now=now, once=now.isoformat()
-            )
-            if await _save_delivery(db, a["id"], via, _now()):
+            now = _now()
+            # The time tells this post from an earlier one: changed back, a base goes out a second time.
+            row = {**a, **pick, **unsent, "sent_at": now.isoformat()}
+            via = await _deliver(bot, rnd, row, base, settings, color, SendReport(), now=now)
+            if await _save_delivery(db, row, via, _now()):
                 change = BaseChange(player, base["name"], "sent", via)
             else:
                 change = BaseChange(player, base["name"], LATER if via == LATER else "undelivered")
@@ -1143,7 +1146,7 @@ async def _three_star_swap(
     await repo.update_assignment(db, row["id"], **swap, status="draft")
     report = SendReport()
     via = await _deliver(bot, rnd, {**row, **swap}, base, settings, color, report, now=now)
-    await _save_delivery(db, row["id"], via, now)
+    await _save_delivery(db, row, via, now)
     await refresh_panel(bot, rnd["id"])
     if report.undelivered and settings.channel_id:
         summary = discord.Embed(description=send_summary(rnd, report, None), color=color)
