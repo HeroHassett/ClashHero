@@ -1991,8 +1991,8 @@ async def _season_cut_short(
         if d.day >= today or not (d.stats.attacks or d.stats.defenses):
             continue
         day = date.fromisoformat(d.day)
-        start = _of_legend_one(ends.get((day - timedelta(days=1)).isoformat()))
-        if start is not None and day.weekday() == 0:  # Monday's reset lifts everyone to 5000
+        start = ends.get((day - timedelta(days=1)).isoformat())
+        if start is not None and day.weekday() == 0:  # Monday's reset lifts everyone to 5000, newcomers too
             start = max(start, LEGEND_RESET_TROPHIES)
         whole = len(d.stats.defenses) >= repo.BATTLES_PER_DAY
         if not whole and not E.adds_up(start, _of_legend_one(d.end), d.stats.net):

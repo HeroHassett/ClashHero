@@ -19,6 +19,7 @@ from clashhero.repos import ranks
 from clashhero.services import cards
 from clashhero.services import icons as unit_icons
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils.ranked import LEGEND_ONE_LOWEST
 from clashhero.utils.seasons import ranked_week
 
 TAG = "#2PQ8VLYC0"
@@ -400,14 +401,15 @@ async def test_the_season_card_leaves_the_day_a_player_left_out_of_the_averages(
     assert [p.day.isoformat() for p in card.shown if p.partial] == ["2026-12-04"]
 
 
-async def fought(db, day: str, end: int, *battles: int) -> None:
+async def fought(db, day: str, end: int, *battles: int, battle_type: str | None = None) -> None:
     """A day whose record begins with the first of these ``battles``: what each one won or lost."""
     await recorded(db, day, end - sum(battles), end)
     for i, n in enumerate(battles):
+        kind, at = "attack" if n > 0 else "defense", f"{day}T20:{i:02d}:00+00:00"
         await db.execute(
             "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
-            "occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (TAG, day, SEASON, "attack" if n > 0 else "defense", n, 0, f"{day}T20:{i:02d}:00+00:00"),
+            "occurred_at, battle_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (TAG, day, SEASON, kind, n, 0, at, battle_type),
         )
 
 
@@ -421,6 +423,8 @@ async def fought(db, day: str, end: int, *battles: int) -> None:
         pytest.param("2026-12-14", 4963, 5010, [40, -30], False, id="a Monday that began at 5000 again"),
         pytest.param("2026-12-14", 5107, 5117, [40, -30], False, id="a Monday that went on"),
         pytest.param("2026-12-14", 4963, 4973, [40, -30], True, id="a Monday with a battle too few"),
+        pytest.param("2026-12-14", 40, 4993, [33] * 7 + [-34] * 7, False, id="promoted on Monday"),
+        pytest.param("2026-12-14", 40, 4993, [40, -30], True, id="promoted on Monday, in part"),
         pytest.param(SEASON, 5300, 5010, [40, -30], False, id="the season's first day"),
         pytest.param(SEASON, 5010, 5020, [40, -30], True, id="the season's first day, in part"),
         pytest.param(TODAY, 5107, 5107, [40], False, id="today isn't over"),
@@ -431,8 +435,10 @@ async def test_a_day_that_doesnt_go_on_from_the_one_before_is_marked(
 ):
     """ClashHero began to follow Alice (again) in the middle of it: what it recorded adds up, but the
     day has more. A complete one has 8 defenses, as the game fills them up, or leads to its end."""
-    if before is not None:
-        eve = (cog._noon(day) - timedelta(days=1)).date().isoformat()
+    eve = (cog._noon(day) - timedelta(days=1)).date().isoformat()
+    if before is not None and before < LEGEND_ONE_LOWEST:  # in a weekly league, from one attack
+        await fought(left, eve, before, before, battle_type="ranked")
+    elif before is not None:
         await recorded(left, eve, before, before, season="2026-11-02" if day == SEASON else SEASON)
     await fought(left, day, end, *battles)
     embed = await page(left, "season")
