@@ -899,17 +899,19 @@ async def test_war_stats_board_skips_friendly_wars_but_counts_cwl_and_regular(db
 
 
 @pytest.mark.parametrize(
-    ("clan", "left"), [("#C1", False), ("#C2", False), ("#ELSEWHERE", True), (None, True)]
+    ("clan", "left", "left_one"),
+    [("#C1", False, False), ("#C2", False, True), ("#ELSEWHERE", True, True), (None, True, True)],
 )
-async def test_the_hit_rate_board_marks_who_has_left_the_clans(db, clan, left):
-    """As /stats attacks does. Who is in another clan of the server hasn't left them, also on a board that
-    is only about the old one."""
+async def test_the_hit_rate_board_marks_who_has_left_the_clans(db, clan, left, left_one):
+    """As /stats attacks and the season boards do. Who is in another clan of the board hasn't left them. A
+    board about one clan marks whoever has left that one."""
     await seed_three(db, datetime.now(UTC))
     await db.execute("UPDATE players SET clan_tag = ? WHERE player_tag = '#P1'", (clan,))
-    text = (await _embed(db, "war_stats", ["#C1"])).description
-    [row] = [line for line in text.splitlines() if "Ann" in line]
-    assert row.split() == ["1", "100", "1/1", "1", "Ann*" if left else "Ann"]
-    assert text.endswith("```\n-# \\* = has left the clans since" if left else "```")
+    for clans, gone, which in ((None, left, "clans"), (["#C1"], left_one, "clan")):
+        text = (await _embed(db, "war_stats", clans)).description
+        [row] = [line for line in text.splitlines() if "Ann" in line]
+        assert row.split()[-1] == ("Ann*" if gone else "Ann")
+        assert text.endswith(f"```\n-# \\* = has left the {which} since" if gone else "```")
 
 
 async def test_the_hit_rate_board_has_the_tag_for_a_name_that_shows_nothing(db):

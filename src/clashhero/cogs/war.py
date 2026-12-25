@@ -1023,7 +1023,7 @@ class War(BaseCog):
         wars = await war_repo.count_wars(self.db, tags, **counted)
         names = await war_repo.player_names(self.db, [t for t, _ in everyone])
         known = [{"player_tag": t, "name": names.get(t)} for t, _ in everyone]
-        players = {p["player_tag"]: p for p in await stats_repo.with_gone(self.db, list(here), known)}
+        players = {p["player_tag"]: p for p in await stats_repo.with_gone(self.db, tags, known)}
         same = same_names(players.values())
 
         listed = [r for r in everyone if r[1].attacks >= shown.least] if shown.least else everyone
@@ -1048,7 +1048,7 @@ class War(BaseCog):
             above.append(line)
         text = picked_line(tags, clan_names) + "\n".join(above)
 
-        table, note = "", left_note([*on_page, *named], "the clans" if len(here) > 1 else "the clan")
+        table, note = "", left_note([*on_page, *named], "the clan" if len(tags) == 1 else "the clans")
         if rows:
             draw = attack_rank_table if attacks else defense_rank_table
             table = draw(

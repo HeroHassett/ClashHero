@@ -543,19 +543,21 @@ async def test_a_town_hall_nobody_had_is_not_a_time_without_wars(db, clans, cloc
 
 @pytest.mark.parametrize("board", LIST)
 async def test_who_has_left_the_clans_has_a_star(db, clans, clock, board):
-    """By the clan they were last seen in: another one, or none. A sister clan is still one of the clans,
-    also when only one of them is on the page. Whoever left before the clan was added is only known from
-    the CWL rounds the bot loaded afterwards."""
+    """By the clan they were last seen in: another one, or none. As on the /summary pages, somebody in a
+    sister clan is still in the clans, but has left the one clan that was picked. Whoever left before the
+    clan was added is only known from the CWL rounds the bot loaded afterwards."""
     await fought(db, MAIN, range(1, 2))
     await fought(db, MAIN, range(2, 3), clan_now=FAR)
     await fought(db, MAIN, range(3, 4), clan_now=None)
     await fought(db, MAIN, range(4, 5), clan_now=SECOND)
     await fought(db, MAIN, range(5, 6))
     await db.execute("DELETE FROM players WHERE player_tag = ?", (tag_of(5),))
-    for picked in (None, MAIN):
-        page = await Page(db).run(board, clans=picked)
-        assert sorted(row[-1] for row in page.rows) == ["P1", "P2*", "P3*", "P4", "P5*"]
-        assert page.text.endswith("```\n-# \\* = has left the clans since")
+    page = await Page(db).run(board, clans=MAIN)
+    assert sorted(row[-1] for row in page.rows) == ["P1", "P2*", "P3*", "P4*", "P5*"]
+    assert page.text.endswith("```\n-# \\* = has left the clan since")
+    page = await Page(db).run(board)
+    assert sorted(row[-1] for row in page.rows) == ["P1", "P2*", "P3*", "P4", "P5*"]
+    assert page.text.endswith("```\n-# \\* = has left the clans since")
     await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES (?, 'P5', 'x')", (tag_of(5),))
     await db.execute("UPDATE players SET clan_tag = ?", (MAIN,))  # all of them came back
     await page.press("🔄")
@@ -589,6 +591,12 @@ async def test_who_never_attacked_and_has_left_has_a_star_in_the_line_too(db, cl
     assert [row[-1] for row in page.rows if row[-1].endswith("*")] == ["P53*"]
     nobody = await Page(db).run(min_attacks=50)
     assert line in nobody.lines and nobody.text.endswith(f"\nNobody made 50 attacks or more.\n{note}")
+    # In a sister clan now: still in the clans, but not in the one that was picked.
+    await db.execute("UPDATE players SET clan_tag = ? WHERE player_tag = ?", (SECOND, tag_of(53)))
+    page = await Page(db).run()
+    assert line.replace("\\*", "") in page.lines and page.small == []
+    page = await Page(db).run(clans=MAIN)
+    assert line in page.lines and page.small == ["-# \\* = has left the clan since"]
 
 
 async def test_the_star_isnt_explained_for_somebody_who_isnt_named(db, clans, clock):
