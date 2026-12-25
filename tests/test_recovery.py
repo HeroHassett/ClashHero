@@ -258,6 +258,7 @@ async def test_an_alert_counts_only_the_battles_before_it(setup, monkeypatch):  
     await legends_cog.repo.add_subscription(
         bot.db, guild_id=1, user_id=10, player_tag="#A", channel_id=0, created_by=10
     )
+    monkeypatch.setattr(legends_cog, "_now", lambda: NOW + MINUTE)
     cog = legends_cog.Legends(NS(db=bot.db))
     for name, event in bot.events:
         if name == "clash_legend_battle":

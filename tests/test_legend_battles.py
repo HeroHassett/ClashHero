@@ -1,10 +1,12 @@
 """Battle-log details (opponent, stars, destruction, army) in legend alerts, cards and summaries."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import coc
 import discord
+import pytest
+from test_event_to_post import Channel, bot
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -177,7 +179,7 @@ async def test_listener_sends_details_and_buttons(db, monkeypatch):
     )
     sent = []
 
-    async def fake_clan_log(bot, clan_tag, log_type, embed, *, content=None, view=None):
+    async def fake_clan_log(bot, clan_tag, log_type, embed, *, view=None, **kw):
         sent.append(("clan", embed, view))
 
     async def fake_send(bot, channel_id, *, content=None, embed=None, view=None, **kw):
@@ -205,6 +207,45 @@ async def test_listener_sends_details_and_buttons(db, monkeypatch):
     assert [b[0] for b in _buttons(clan_view)] == row
     assert [b[0] for b in _buttons(sub_view)] == row
     assert sid  # the subscription's alert has the same row as the clan log's
+
+
+ENDED = datetime(2026, 11, 7, 9, tzinfo=UTC)
+
+
+async def told(db, monkeypatch, at, ended=ENDED, kind="defense"):
+    """The posts about a battle of November 7 that ``ended`` then and that the bot tells of ``at`` that
+    time: from /track and from the clan log, each with a role to ping."""
+    track, clan_log = Channel(55), Channel(66)
+    await repo.add_subscription(
+        db, guild_id=1, user_id=10, player_tag="#A", channel_id=55, ping_role_id=7, created_by=10
+    )
+    await db.set_clan_log(1, "#C", "legend_battles", 66, 8)
+    monkeypatch.setattr(cog, "_now", lambda: at)
+    await cog.Legends(bot(db, track, clan_log)).on_clash_legend_battle(_event(kind=kind, occurred_at=ended))
+    return track.posts + clan_log.posts
+
+
+@pytest.mark.parametrize("kind", ["attack", "defense"])
+async def test_a_battle_of_hours_ago_pings_nobody_and_says_how_old_it_is(db, monkeypatch, kind):
+    """After an outage they come by the dozen, and nobody can do anything about them any more."""
+    posts = await told(db, monkeypatch, ENDED + timedelta(hours=3), kind=kind)
+    assert [p["content"] for p in posts] == [None, None]
+    said = [p["embed"].description.split("\n")[1:] for p in posts]
+    assert said == [[f"Ended <t:{int(ENDED.timestamp())}:R>"]] * 2
+
+
+async def test_a_battle_of_ten_minutes_ago_pings_as_ever(db, monkeypatch):
+    """One worth no trophies is only found that late."""
+    posts = await told(db, monkeypatch, ENDED + timedelta(minutes=10))
+    assert [p["content"] for p in posts] == ["<@&7>", "<@&8>"]
+    assert not any("Ended" in p["embed"].description for p in posts)
+
+
+@pytest.mark.parametrize(("minute", "net"), [(-1, "Net today"), (2, "Net that day")])
+async def test_an_alert_told_after_the_reset_is_about_that_day(db, monkeypatch, minute, net):
+    reset = datetime(2026, 11, 8, 5, tzinfo=UTC)
+    posts = await told(db, monkeypatch, reset + timedelta(minutes=minute), reset - timedelta(minutes=3))
+    assert [p["embed"].fields[2].name for p in posts] == [net] * 2
 
 
 # ------------------------------------------------------------------ View army lookup

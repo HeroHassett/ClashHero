@@ -2641,6 +2641,7 @@ class Legends(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_legend_battle(self, event: LegendBattle) -> None:
+        now = _now()
         up_to = (event.occurred_at, event.event_id) if event.event_id is not None else None
         stats = await repo.day_stats(self.db, event.player_tag, event.legend_day, up_to=up_to)
         embed = E.alert_embed(
@@ -2657,15 +2658,21 @@ class Legends(BaseCog):
             stars=event.stars,
             destruction=event.destruction,
             battle_type=event.battle_type,
+            now=now,
+            over=event.legend_day != legend_day_id(now),
             **await self._clan_footer(event.clan_tag),
         )
+        # Nobody can do anything about a battle of hours ago, and after an outage they come by the dozen.
+        ping = now - event.occurred_at <= L.LATE
         posts = []
         if event.clan_tag:
             view = alert_view(event)
-            posts.append(send_clan_log(self.bot, event.clan_tag, "legend_battles", embed, view=view))
+            posts.append(
+                send_clan_log(self.bot, event.clan_tag, "legend_battles", embed, view=view, ping=ping)
+            )
         for sub in await repo.subscriptions_for_player(self.db, event.player_tag):
             if sub["attacks"] if event.kind == "attack" else sub["defenses"]:
-                posts.append(self._deliver(sub, embed, event))
+                posts.append(self._deliver(sub, embed, event, ping=ping))
         await send_all(posts)
 
     async def _clan_footer(self, clan_tag: str | None) -> dict[str, Any]:
@@ -2675,15 +2682,15 @@ class Legends(BaseCog):
             return {}
         return {"clan_name": row["name"], "badge_url": row["badge_url"]}
 
-    async def _deliver(self, sub, embed: discord.Embed, event: LegendBattle) -> None:
-        kind = event.kind
+    async def _deliver(self, sub, embed: discord.Embed, event: LegendBattle, *, ping: bool = True) -> None:
         view = alert_view(event)
         if sub["channel_id"] == 0:
             await send_dm(self.bot, sub["user_id"], embed=embed, view=view, what="legend alert")
             return
-        ping = f"<@&{sub['ping_role_id']}>" if kind == "defense" and sub["ping_role_id"] else None
+        role = sub["ping_role_id"] if ping and event.kind == "defense" else None
+        content = f"<@&{role}>" if role else None
         await send_to_channel(
-            self.bot, sub["channel_id"], content=ping, embed=embed, view=view, what="legend alert"
+            self.bot, sub["channel_id"], content=content, embed=embed, view=view, what="legend alert"
         )
 
     # -------------------------------------------------------------- background loops
