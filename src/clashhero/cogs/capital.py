@@ -334,14 +334,15 @@ class Capital(BaseCog):
         day = picked or (begun if followed and back else None)
         back = (live.start - from_iso(day)) // WEEK if day else back
         try:
-            log = [read_weekend(w) for w in await self.coc.get_raid_log(tag, limit=back + 1)]
+            answer = await self.coc.get_raid_log(tag, limit=back + 1)
         except Exception as error:
-            if not stored or not api_down(error):
-                raise
-            if followed:
+            if stored and followed:  # whatever is wrong there: what the bot has read is better than nothing
                 return FoundWeekend(stored, members)
+            if not stored or not api_down(error, self.bot):
+                raise
             at = stored["end_time" if is_final(stored) else "start_time"]
             return FoundWeekend(stored, members, [saved_line(self.bot, at)], saved=True)
+        log = [read_weekend(w) for w in answer]
         found = [w for w in log if weekend_id(w[0]) == day] if day else log[back:]
         if found:
             stored, members = found[0]
