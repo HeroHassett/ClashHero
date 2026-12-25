@@ -490,6 +490,22 @@ def test_profile_one_stat_per_line():
     assert max(len(line) for line in plain if not line.startswith("**Heroes")) <= 45
 
 
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("\u3164", "#2QQ"),  # letters that show nothing: the line was empty, with nothing to tap on
+        ("\u0642\u0644\u0639\u0629", "\u0642\u0644\u0639\u0629\u200e"),  # the role stays on its right
+    ],
+    ids=["invisible", "Arabic"],
+)
+def test_profile_names_the_clan_as_the_history_page_does(name, shown):
+    from clashhero.utils.fmt import clan_link
+
+    lines = profile_text(profile_player(clan=NS(name=name, tag="#2QQ"))).splitlines()
+    [line] = [line for line in lines if clan_link("#2QQ") in line]
+    assert f"[{shown}]({clan_link('#2QQ')})" in line and "(Elder)" in line
+
+
 def test_profile_uses_game_symbols_once_uploaded(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
