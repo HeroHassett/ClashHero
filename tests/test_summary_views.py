@@ -11,6 +11,7 @@ import pytest
 from test_autoboards import seed_three, since_lines, tracked_since
 from test_war_buttons import click
 
+from clashhero.cogs import cwl
 from clashhero.cogs import summary as S
 from clashhero.repos import stats
 from clashhero.utils.fmt import ts
@@ -35,6 +36,14 @@ def rnd(n, state="warEnded", result="win", end=END):
     return {"cwl_round": n, "state": state, "result": result, "end_time": end}
 
 
+@pytest.fixture
+def mid_month(monkeypatch):
+    """Past the days on which a clan can still get a CWL group."""
+    now = datetime.now(UTC).replace(day=15)
+    for module in (S, cwl):
+        monkeypatch.setattr(module, "utcnow", lambda: now)
+
+
 def test_cwl_status_says_which_round_is_on_battle_day():
     stored = [rnd(1), rnd(2), rnd(3, result="lose"), rnd(4, "inWar", None)]
     spun, text = S.cwl_status_text(group(), stored)
@@ -42,7 +51,7 @@ def test_cwl_status_says_which_round_is_on_battle_day():
     assert text == f"Round 4 battle day · ends {ts(END)} · round 5 in prep · 2 won, 1 lost"
 
 
-def test_cwl_status_other_states():
+def test_cwl_status_other_states(mid_month):
     assert S.cwl_status_text(None, []) == (False, "Not in CWL this season")
     assert S.cwl_status_text(group("groupNotFound", 0), []) == (False, "Not in CWL this season")
     assert S.cwl_status_text(group("preparation", 1), []) == (True, "Round 1 in preparation")
@@ -114,7 +123,7 @@ def guild_interaction(db, cog, user=5, runner=5):
     return interaction, edited, sent
 
 
-async def test_cwl_status_one_clan_failing_doesnt_sink_the_rest(db):
+async def test_cwl_status_one_clan_failing_doesnt_sink_the_rest(db, mid_month):
     for tag in ("#2PP", "#2QQ", "#2RR"):
         await db.add_guild_clan(1, tag)
     await db.execute(
@@ -174,7 +183,7 @@ async def test_cwl_status_each_clan_has_its_own_seasons_record(db, monkeypatch):
     ]
 
 
-async def test_cwl_status_after_the_season_when_the_game_has_no_group(db):
+async def test_cwl_status_after_the_season_when_the_game_has_no_group(db, mid_month):
     for n in range(1, 8):
         await stored_round(db, "#2PP", SEASON, n, result="win")
     gone = coc_lib.NotFound(404, "notFound")

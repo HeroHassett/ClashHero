@@ -19,7 +19,15 @@ from discord.ext import commands, tasks
 
 from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
 from clashhero.services.outbox import FAILURES, take_down
-from clashhero.utils.fmt import MISSING, and_list, chunk_lines, maintenance_notice, make_embed, player_link
+from clashhero.utils.fmt import (
+    MISSING,
+    and_list,
+    chunk_lines,
+    maintenance_notice,
+    make_embed,
+    player_link,
+    shown_name,
+)
 from clashhero.utils.resolve import ResolveError, WrongKind, give_tag, parse_tag, tag_or_none
 from clashhero.utils.style import ICONS, SEP, embed_pages, fail_embed, ok_embed
 
@@ -67,6 +75,12 @@ class BaseCog(commands.Cog):
         return self.bot.collector
 
     parse_tag = staticmethod(parse_tag)
+
+    async def _clan(self, clan_tag: str) -> str:
+        """The clan's name for a sentence, or its tag when the bot has no name of it."""
+        row = await self.db.get_clan_row(clan_tag)
+        name = discord.utils.escape_markdown(shown_name(row["name"] if row else None, fallback=""))
+        return f"**{name}**" if name else f"`{clan_tag}`"
 
 
 REFRESH_EMOJI = "🔄"
