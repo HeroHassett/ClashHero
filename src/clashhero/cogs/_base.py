@@ -508,14 +508,17 @@ async def rights_in(
     return {c: found[c] for c in ids if c in found}
 
 
-async def closed_channels(bot: Any, channel_ids: Iterable[int], *, embeds: bool = True) -> dict[int, str]:
-    """The channels among these that take no posts, each with the reason (``closed_lines`` says it)."""
+async def closed_channels(
+    bot: Any, channel_ids: Iterable[int], *, embeds: bool = True, files: bool = False
+) -> dict[int, str]:
+    """The channels among these that take no posts, each with the reason (``closed_lines`` says it).
+    ``embeds`` and ``files``: see ``missing_to_post``."""
     closed = {}
     for channel_id, there in (await rights_in(bot, channel_ids)).items():
         why = "deleted, or hidden from me"
         if there is not None:
             channel, perms = there
-            missing = missing_to_post(perms, channel, embeds=embeds)
+            missing = missing_to_post(perms, channel, embeds=embeds, files=files)
             if not missing:
                 continue
             why = f"I need {missing[0]}"

@@ -182,6 +182,15 @@ async def test_nothing_is_missed_that_isnt_needed(db, bot):
     assert (await posts(bot))[0] == f"❌ <#{CLOSED}> · **Attach Files** missing · 1 base layout"
 
 
+async def test_the_attack_reminder_of_a_legend_alert_has_a_picture(db, bot):
+    """The alerts themselves arrive without that right."""
+    bot.channels[CLOSED].perms = without("attach_files")
+    await alert(db, CLOSED)
+    assert await posts(bot) == ["1 channel good ✅"]
+    await alert(db, CLOSED, reminder=True)
+    assert (await posts(bot))[0] == f"❌ <#{CLOSED}> · **Attach Files** missing · 1 legend reminder"
+
+
 async def test_all_channels_good(db, bot):
     await log(db, FINE)
     await log(db, ARCHIVED)  # an archived thread, which only Discord still knows

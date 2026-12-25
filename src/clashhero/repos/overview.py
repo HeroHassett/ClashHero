@@ -115,7 +115,8 @@ async def other_posts(db: Database, guild_id: int, now: datetime) -> list[Post]:
     events = await push_events.list_events(db, guild_id, open_at=now)
     return [
         *(Post(r["channel_id"], "base layout", files=r["picture"]) for r in await bases.posted(db, guild_id)),
-        *(Post(r["channel_id"], "legend alert") for r in alerts),
+        *(Post(r["channel_id"], "legend alert") for r in alerts if r["attacks"] or r["defenses"]),
+        *(Post(r["channel_id"], "legend reminder", files=True) for r in alerts if r["day_end_reminder"]),
         # Once in each channel: the standings and the winners mostly share one.
         *(
             Post(c, "push event")
