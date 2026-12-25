@@ -47,11 +47,11 @@ async def raided(db, accounts, weeks: int, latest: datetime = LAST) -> None:
     )
 
 
-async def history(db, player: str | None = None):
+async def history(db, player: str | None = None, user=None):
     """The embed that Robin gets."""
     inter, bot = interaction(db, guild_id=1)
     inter.user = NS(id=1, display_name="Rob_in")
-    await Capital.history.callback(Capital(bot), inter, player, None)
+    await Capital.history.callback(Capital(bot), inter, player, user)
     return inter.response.sent[0]["embed"]
 
 
@@ -161,6 +161,12 @@ async def test_the_title_says_whose_history_it_is(db, clock, weeks):
     assert several.title == "Rob\\_in (2 accounts)" and several.url is None
     if not weeks:
         assert one.description == several.description == "Raid history\nNo raids recorded yet."
+
+
+async def test_the_history_of_somebody_else_has_their_name(db, clock):
+    for tag in ("#2GG", "#2JJ"):
+        await db.link_player(tag, 2)
+    assert (await history(db, user=NS(id=2, display_name="S_am"))).title == "S\\_am (2 accounts)"
 
 
 async def test_a_weekend_that_is_on_is_named(db, clock):
