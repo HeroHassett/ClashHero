@@ -76,7 +76,7 @@ def test_today_embed_layout():
     assert "⚔️ **Attacks 4/8** · ▲ **+137**" in e.description  # the totals with coloured arrows
     assert "🛡️ **Defenses 2/8** · ▼ **-65**" in e.description
     assert attacks[2] == "+29  ···   —    inferred from trophies"
-    assert defenses[1] == "-25  ···   —    auto-filled (no defense received)"
+    assert defenses[1] == "-25  ···   —    Auto Defense"  # as in the game
     assert e.footer.text == "Nov 07 · Net +72 · some battles inferred from trophy changes"
     assert e.timestamp == datetime(2026, 11, 7, 18, tzinfo=UTC)
 

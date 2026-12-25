@@ -178,7 +178,7 @@ def hit_line(h: Hit) -> str:
     the trophies. The trophies stay a fixed-width chip so a list of battles lines up."""
     base = f"`{_change(h):>4}`"
     if h.autofill:
-        return f"{base} auto-filled by the game (defense not received)"
+        return f"{base} Auto Defense"
     if not h.detailed:
         return base
     opponent = h.opponent_name or h.opponent_tag
@@ -915,13 +915,13 @@ NAME_COLUMNS = 20  # display columns for an opponent's name in a battle line
 def battle_lines(hits: Sequence[Hit], *, estimate: bool = False) -> list[str]:
     """One monospace line per battle: ``+28  ★★☆   86%  name``, columns aligned. Battles inferred
     from trophy changes say so; with ``estimate`` (Legend I, where the trophies fix the stars)
-    they show the likely stars and ``~90%``. Auto-filled defenses say so instead of stars and %."""
+    they show the likely stars and ``~90%``. An Auto Defense says so instead of stars and %."""
     width = max([3, *(len(_change(h)) for h in hits)])
     rows: list[tuple[str, str, str | None, str]] = []
     for h in hits:
         t = _change(h).rjust(width)
         if h.autofill:
-            rows.append((t, "···", None, "auto-filled (no defense received)"))
+            rows.append((t, "···", None, "Auto Defense"))
         elif not h.detailed:
             guess = estimate_legend_result(h.trophies) if estimate else None
             if guess:

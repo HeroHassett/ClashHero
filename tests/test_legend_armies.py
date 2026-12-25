@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -154,6 +154,15 @@ async def test_defenses_card_is_attached(day, spy):
     assert embed.footer.text == "some battles inferred from trophy changes"
 
 
+async def test_an_auto_defense_has_the_name_the_game_gives_it(day, spy, monkeypatch):
+    """The day card and the season card call it that too."""
+    texts = []
+    draw = ImageDraw.ImageDraw.text
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda *a, **kw: texts.append(a[2]) or draw(*a, **kw))
+    await run(day)
+    assert "Auto Defense" in texts and "filled in by the game, no battle was played" in texts
+
+
 async def test_the_armies_card_has_the_tag_of_an_opponent_whose_name_shows_nothing(day, spy):
     async def picture(name):
         await day.execute("UPDATE legend_events SET opponent_name=? WHERE opponent_name IS NOT NULL", (name,))
@@ -194,7 +203,7 @@ async def test_falls_back_to_text_when_the_card_fails(day, monkeypatch, caplog):
     lines = field.value.split("\n")
     assert len(lines) == 4
     assert "★★★ 100% by ドラゴン使い TH17" in lines[0]
-    assert "auto-filled" in lines[3]
+    assert lines[3] == "` -39` Auto Defense"
     assert any("armies card" in r.getMessage() for r in caplog.records)
 
 
