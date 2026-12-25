@@ -151,6 +151,22 @@ async def test_what_has_no_column_stands_above_the_table(db, name, totals, colum
     assert code_blocks(e.description)[0][0].split() == columns.split()
 
 
+@pytest.mark.parametrize(
+    ("name", "total"),
+    [
+        ("clan-games", "**15** players took part"),
+        ("capital", "⚔️ **107** districts destroyed"),
+        ("donations", "```"),  # nothing: the clan's row has both numbers
+    ],
+)
+async def test_of_one_clan_only_that_stands_above_the_table(db, name, total):
+    """Everything else is in its row."""
+    await big_family(db)
+    cog = await summary_cog(db, {})
+    e, _ = await cog.render_page(guild_interaction(db, cog)[0], name, None, ["#2PP"])
+    assert e.description.splitlines()[0] == total
+
+
 @pytest.mark.parametrize("command", ["stats_attacks", "stats_defense"])
 async def test_the_war_statistics_fit_a_small_phone_with_whole_names(db, command):
     await big_family(db)
