@@ -88,7 +88,9 @@ class Way(Pages):
 
     async def start(self):
         it = self.click()
-        await self.bot.cogs["Accounts"].which_player(it, "#C", "Then you can sign up.", self.then)
+        await self.bot.cogs["Accounts"].which_player(
+            it, "#C", "Then you can sign up.", self.then, too_late="Too late, press **Sign up** again."
+        )
         self.page = it.response.last("send")
         return self.page
 
@@ -295,12 +297,12 @@ async def test_everybody_in_the_clan_is_linked(db, clan):
     assert button.label == "Type my player tag"
 
 
-async def test_a_page_greys_out_and_the_next_one_stays(db, clan):
+async def test_a_page_that_ran_out_says_what_to_do_and_the_next_one_stays(db, clan):
     await add_player(db, "#PQL")
     way = Way(db)
     first = (await way.start())["view"]
-    await way.choose("#PQL")
-    assert first.is_finished()  # or it would grey out the question in its place
-    question = way.page["view"]
-    await question.on_timeout()
-    assert all(item.disabled for item in question.children)
+    it = await way.choose("#PQL")
+    assert first.is_finished()  # or its end would take the place of the question
+    await way.page["view"].on_timeout()
+    after = it.original_edits[-1]
+    assert after["embed"].description == "Too late, press **Sign up** again." and after["view"] is None
