@@ -57,7 +57,7 @@ from clashhero.services.battlelog import (
     starts_over,
     take_new,
 )
-from clashhero.services.legend_days import Read, follow
+from clashhero.services.legend_days import Fight, Read, follow
 from clashhero.services.pace import CycleStats, PaceMonitor
 from clashhero.services.scheduling import (
     CycleOutcome,
@@ -174,6 +174,33 @@ def crossing_between(prev: datetime | None, now: datetime) -> Crossing:
         return NO_CROSSING
     adjacent = legend_day_id(now - timedelta(days=1)) == prev_day
     return Crossing(True, ranked_week(prev).id != ranked_week(now).id, prev_day if adjacent else None)
+
+
+def _battle_event(p: PlayerSnap, f: Fight) -> ev.LegendBattle:
+    """What to tell people about a battle of the player's that was just stored."""
+    if (b := f.battle) is None:  # guessed from the trophy change
+        at = datetime.fromisoformat(f.at)
+        return ev.LegendBattle(
+            p.tag, p.name, p.clan_tag, f.kind, f.trophies, f.after, at, legend_day_id(at), event_id=f.id
+        )
+    return ev.LegendBattle(
+        p.tag,
+        p.name,
+        p.clan_tag,
+        b.kind,
+        f.trophies,
+        f.after,
+        b.occurred_at,
+        b.legend_day,
+        event_id=f.id,
+        battle_type=b.battle_type,
+        opponent_tag=b.opponent_tag,
+        opponent_name=b.opponent_name,
+        opponent_th=b.opponent_th,
+        stars=b.stars,
+        destruction=b.destruction,
+        army_share_code=b.army_share_code,
+    )
 
 
 def _badge_url(side: Any) -> str | None:
@@ -1094,11 +1121,11 @@ class Collector:
                 )
             else:
                 await self._ensure_name(new, now)
-            late = await self._update_legend_day(new, now, logged, first_look=first_look)
+            fights = await self._update_legend_day(new, now, logged, first_look=first_look)
             if crossing.prev_day is not None:
                 await self._settle_rank(tag, crossing.prev_day)
-            if late and not played:  # an attack the log lists only after newer battles
-                await self._record_activity(tag, new.clan_tag, now)
+            if not played and any(f.battle and f.kind == "attack" for f in fights):
+                await self._record_activity(tag, new.clan_tag, now)  # the log lists it only after newer ones
             await self._save_snapshot(f"player:{tag}", new.to_json(), now)
             if tag in self._battle_cursors:
                 await self._save_snapshot(f"battles:{tag}", self._battle_cursors[tag].to_json(), now)
@@ -1107,6 +1134,8 @@ class Collector:
         self._active.discard(tag)
         for event in events:
             self.dispatch(event)
+        for fight in fights:
+            self.dispatch(_battle_event(new, fight))
 
     BATTLELOG_REFRESH = timedelta(minutes=10)
 
@@ -1355,13 +1384,12 @@ class Collector:
         battles: list[Battle] | None = None,
         *,
         first_look: bool = False,
-    ) -> bool:
-        """Store the player's new battles (``battles``: their battle log, if it was read), bring their
-        legend days up to date (services.legend_days), and send the alerts. Returns whether one of the
-        battles is an attack."""
+    ) -> list[Fight]:
+        """Store the player's new battles (``battles``: their battle log, if it was read) and bring their
+        legend days up to date (services.legend_days). Returns the battles to tell people about."""
         old = self._players.get(p.tag)
         if not (is_tracked_ranked(p.league) or (old is not None and is_tracked_ranked(old.league))):
-            return False
+            return []
         if getattr(self.coc, "http", None) is None:  # no battle log at all: see _record_inferred
             battles, first_look = [], p.tag not in self._battle_cursors
         read = Read(
@@ -1375,39 +1403,10 @@ class Collector:
             old_count=old.trophies if old is not None else None,
             seen=self._player_seen.get(p.tag) if old is not None else None,
         )
-        self._battle_cursors[p.tag], new = await follow(
+        self._battle_cursors[p.tag], news = await follow(
             self.db, read, self._battle_cursors.get(p.tag) or Cursor()
         )
-        for f in new:
-            if (b := f.battle) is None:  # guessed from the trophy change
-                at = datetime.fromisoformat(f.at)
-                self.dispatch(
-                    ev.LegendBattle(
-                        p.tag, p.name, p.clan_tag, f.kind, f.trophies, f.after, at, legend_day_id(at)
-                    )
-                )
-                continue
-            self.dispatch(
-                ev.LegendBattle(
-                    p.tag,
-                    p.name,
-                    p.clan_tag,
-                    b.kind,
-                    f.trophies,
-                    f.after,
-                    b.occurred_at,
-                    b.legend_day,
-                    event_id=f.id,
-                    battle_type=b.battle_type,
-                    opponent_tag=b.opponent_tag,
-                    opponent_name=b.opponent_name,
-                    opponent_th=b.opponent_th,
-                    stars=b.stars,
-                    destruction=b.destruction,
-                    army_share_code=b.army_share_code,
-                )
-            )
-        return any(f.battle and f.kind == "attack" for f in new)
+        return news
 
     # ------------------------------------------------------------------ wars
 
