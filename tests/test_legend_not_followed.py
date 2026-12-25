@@ -1,7 +1,7 @@
 """Players ClashHero doesn't follow: somebody who left the linked clans, or was never in one. Their stored
 profile is old or missing, so what a page says about now is read from the game, or it says of when it is."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import coc
@@ -331,6 +331,22 @@ async def test_a_monday_morning_below_legend_one(db, season, monkeypatch):
     embed = await logs(db, api, day="2026-12-21")
     assert "**0** trophies" in trophies_line(embed)
     assert (season[0].trophies, season[0].days[season[0].today].end) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("monday", "count"),
+    [("2026-12-28", 5344), ("2026-12-21", 4856)],  # a new season | after a week that ended under 5000
+)
+async def test_a_monday_morning_in_legend_one(db, season, monkeypatch, monday, count):
+    """Before the first read after the reset there's no day on record yet for somebody ClashHero follows,
+    and the game can still show the count from before it."""
+    now = datetime.fromisoformat(f"{monday}T05:00:30+00:00")
+    monkeypatch.setattr(cog, "_now", lambda: now)
+    await store_player(db, trophies=count, read=(now - timedelta(minutes=1)).isoformat())
+    embed = await logs(db, Api(log_of({"2026-12-20": 3}), trophies=count), day=monday)
+    assert "**5,000** trophies" in trophies_line(embed)
+    assert season_rows(embed)[f"{now:%m/%d}"][3] == "5000"
+    assert (season[0].trophies, season[0].days[season[0].today].end) == (5000, 5000)
 
 
 @pytest.fixture

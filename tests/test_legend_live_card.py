@@ -254,6 +254,34 @@ async def test_todays_card_says_that_the_trophies_were_reset(db, now, drawn, sun
     assert (drawn[-1]["eod"], drawn[-1]["reset"]) == (ended or began, reset)
 
 
+@pytest.mark.parametrize(
+    ("monday", "at", "count", "total"),
+    [
+        (MON, "05:45", 5344, 5000),  # a season's first day: last season's count
+        (MON, "06:10", 5344, 4988),
+        (MON, "06:10", 5000, 4988),  # the battle isn't counted yet
+        (MON, "18:00", 4948, 4948),  # by now it's right, whatever the log says
+        ("2026-12-07", "05:01", 4856, 5000),  # after a week that ended under 5000
+        ("2026-12-07", "06:10", 4856, 4988),
+        ("2026-12-07", "06:10", 5128, 5128),
+        (TUE, "06:10", 4856, 4856),  # there's no reset on any other day
+    ],
+)
+async def test_a_count_from_before_mondays_reset(db, now, drawn, monday, at, count, total):  # noqa: F811
+    """For minutes the game still shows it: the card said Total: 5344 on a day that began at 5000."""
+    now(f"{monday}T{at}")
+    log = FULL_LOG + (battles(monday, 1, stars=1, pct=71) if at > "06" else [])
+    await live(db, log, monday, trophies=count)
+    assert drawn[-1]["trophies"] == total
+
+
+async def test_an_attack_without_a_star_on_a_seasons_first_day(db, now, drawn):  # noqa: F811
+    """It can bring some trophies, which only the count says."""
+    now(f"{MON}T06:10")
+    await live(db, FULL_LOG + battles(MON, 1, attack=True, stars=0, pct=40), MON, trophies=5003)
+    assert drawn[-1]["trophies"] == 5003
+
+
 async def test_a_day_the_log_has_lost_the_beginning_of(db, now, drawn):  # noqa: F811
     """Nobody can tell whether a battle came after Monday's reading, so Tuesday only likely began there."""
     now("2026-12-03T18:00")

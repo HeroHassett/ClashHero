@@ -12,13 +12,8 @@ from clashhero.db.database import Database, Row
 from clashhero.repos import ranks
 from clashhero.repos.capital import counted_since
 from clashhero.repos.stats import in_clan_at, members_now, seen_in_clan
-from clashhero.services.battlelog import (
-    LOG_BATTLES_PER_SIDE,
-    Battle,
-    Cursor,
-    known_opponent,
-    rule_trophies,
-)
+from clashhero.services.battlelog import LOG_BATTLES_PER_SIDE, Battle, Cursor, known_opponent, rule_trophies
+from clashhero.services.legend_days import begin
 from clashhero.utils.ranked import (
     LEGEND_ONE,
     LEGEND_ONE_LOWEST,
@@ -949,10 +944,13 @@ async def day_ends(db: Database, legend_day: str, tags: Sequence[str]) -> dict[s
 async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> list[BoardEntry]:
     """BoardEntry for each tag we have player data for, sorted for display. The trophies of a day
     that's over are the ones it ended with (the current ones are after its reset, but all there is for
-    a player without that day stored). In an earlier week than this one no league is known."""
+    a player without that day stored). So are those of a Monday: the current ones can be from before its
+    reset, as they are until a player is read again. In an earlier week than this one no league is known."""
     if not tags:
         return []
-    ends = await day_ends(db, legend_day, tags) if legend_day != legend_day_id() else {}
+    today = legend_day == legend_day_id()
+    monday = today and legend_day == ranked_week().id
+    ends = await day_ends(db, legend_day, tags) if monday or not today else {}
     q = ",".join("?" * len(tags))
     players = await db.fetchall(
         f"SELECT player_tag, name, town_hall, trophies, league FROM players WHERE player_tag IN ({q})",
@@ -964,6 +962,10 @@ async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> l
         s = stats.setdefault(p["player_tag"], DayStats(p["player_tag"]))
         s.weekly, league = league_then(s.battle_types, p["league"])
         s.cap = daily_attack_cap(league, first_day=p["player_tag"] in first)
+        if monday and is_tracked_ranked(p["league"]):  # not read since the reset, else the day is stored
+            ends.setdefault(
+                p["player_tag"], begin(legend_day, p["trophies"] or 0, is_legend_one(p["league"]))
+            )
     return sort_board(
         BoardEntry(
             p["player_tag"],

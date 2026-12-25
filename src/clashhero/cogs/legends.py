@@ -79,7 +79,7 @@ from clashhero.services.battlelog import (
 )
 from clashhero.services.collector import LEGEND_RANK_TIMES
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.legend_days import RANKING_MISSES
+from clashhero.services.legend_days import LATE, RANKING_MISSES, ZERO_STAR_MOST
 from clashhero.services.outbox import (
     NOT_SENT,
     Undelivered,
@@ -1224,11 +1224,21 @@ async def _previous_end(db, tag: str, day: str, start: int | None) -> int | None
     return start if end is None or await repo.first_legend_days(db, day, [tag]) else end
 
 
+def _is_monday(day: str) -> bool:
+    """Whether ``day`` is the first of a ranked week. For minutes after its reset, once for 45, the game can
+    still show everybody's count from before it."""
+    return ranked_week(_noon(day)).id == day
+
+
+def _total_now(day: str, count: int | None, end: int | None) -> int | None:
+    """A player's trophies today: the game's ``count``, but on a Monday what the day has come to (``end``)."""
+    return end if end is not None and (count is None or _is_monday(day)) else count
+
+
 def _was_reset(day: str, began: int | None, before: int | None) -> bool:
     """Whether a Monday began at 5000 again and not where the day ``before`` ended: everybody in a new
     season, else whoever was below."""
-    monday = ranked_week(_noon(day)).id == day
-    return monday and began == LEGEND_RESET_TROPHIES and before not in (None, began)
+    return _is_monday(day) and began == LEGEND_RESET_TROPHIES and before not in (None, began)
 
 
 def _season_begins(day: str) -> bool:
@@ -1318,7 +1328,7 @@ async def _day_reply(
                 bot.db, tag, (date.fromisoformat(day) - timedelta(days=1)).isoformat()
             )
             total = (await _last_known(bot, player)).row["trophies"] if player else None
-            trophies = total if total is not None else trophies
+            trophies = _total_now(day, total, trophies)
         else:
             eod = trophies
             eod_rank = await ranks.eod_rank(bot.db, tag, day)
@@ -1622,9 +1632,7 @@ async def _logs_day_view(
     stats, end = record.stats, record.end if record.end is not None else record.about
     estimated = end != record.end
     today = day == legend_day_id(_now())
-    trophies = end
-    if today and player.row["trophies"] is not None:
-        trophies = player.row["trophies"]
+    trophies = _total_now(day, player.row["trophies"], end) if today else end
     note = None if stats.tracked else NOT_RECORDED
     if await _cut_short(bot, tag, [record]):
         note = _cut_short_note(player.row["name"])
@@ -1716,7 +1724,7 @@ async def render_legend_view(
             of_day = await _player_now(bot, tag, day, week=weekly)
         embed, stored = await _logs_day_view(bot, tag, day, guild_id, of_day), stored or of_day.stored
     today = next((d for d in summary.days if d.day == legend_day_id(_now())), None)
-    if today is not None and today.stats.weekly and today.end is not None:
+    if today is not None and today.end is not None and (today.stats.weekly or _is_monday(today.day)):
         # In a weekly tournament that's its total. The game's count can still be last week's on Monday.
         player = dataclasses.replace(player, row={**player.row, "trophies": today.end})
     if view != "day":
@@ -1994,8 +2002,10 @@ async def _live_days(bot, player: PlayerNow, first: str) -> dict[str, LiveDay]:
             stats, trophies = repo.live_day_stats(tag, battles, day, cap=cap), player.row["trophies"]
             whole = _log_has(battles, items, day, cap)
             stats.partial = not whole
-            began = trophies - stats.net if whole and trophies is not None else None
             last = max([legend_day_bounds(now)[0], *(b.occurred_at for b in battles if b.ranked)])
+            if whole and trophies is not None and now - last < LATE:
+                trophies = _after_reset(day, trophies, stats)
+            began = trophies - stats.net if whole and trophies is not None else None
             live = LiveDay(stats, began, trophies, began_estimated=now - last < COUNT_DELAY)
         else:
             live = await _live_past_day(bot, tag, day, battles, items, cap, after, settled)
@@ -2004,6 +2014,19 @@ async def _live_days(bot, player: PlayerNow, first: str) -> dict[str, LiveDay]:
         out[day] = live
         after, settled, day = _ended_before(day, live), not live.began_estimated, previous
     return out
+
+
+def _after_reset(day: str, count: int, stats: repo.DayStats) -> int:
+    """The trophies of today in Legend League I, by a ``count`` that can be from before Monday's reset. That
+    sets everybody to 5000 in a new season, and else whoever is below: the day's battles lead on from there.
+    What an attack without a star brought, only the count says."""
+    if not _is_monday(day):
+        return count
+    least = LEGEND_RESET_TROPHIES + stats.net
+    if not _season_begins(day):
+        return max(count, least)
+    most = least + ZERO_STAR_MOST * sum(h.stars == 0 for h in stats.attack_hits)
+    return count if least <= count <= most else least
 
 
 async def _live_past_day(
