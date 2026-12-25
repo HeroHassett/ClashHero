@@ -567,15 +567,19 @@ def sub(**kw):
 
 
 def test_track_edit_follows_the_add_rules():
-    cog.check_alert_edit(sub(), {"attacks": 0}, 5)
+    def edited(alert, changes):
+        [(_, edit)] = cog.alert_edits([alert], changes, 5)
+        return edit == changes
+
+    assert edited(sub(), {"attacks": 0})
     with pytest.raises(ResolveError, match="at least one"):
-        cog.check_alert_edit(sub(defenses=0), {"attacks": 0}, 5)
-    cog.check_alert_edit(sub(defenses=0, day_end_reminder=1), {"attacks": 0}, 5)  # the reminder is on
+        edited(sub(defenses=0), {"attacks": 0})
+    assert edited(sub(defenses=0, day_end_reminder=1), {"attacks": 0})  # the reminder is on
     with pytest.raises(ResolveError, match="channel alerts"):
-        cog.check_alert_edit(sub(), {"ping_role_id": 9}, 5)  # a DM alert can't ping a role
-    cog.check_alert_edit(sub(channel_id=3), {"ping_role_id": 9}, 5)
+        edited(sub(), {"ping_role_id": 9})  # a DM alert can't ping a role
+    assert edited(sub(channel_id=3), {"ping_role_id": 9})
     with pytest.raises(ResolveError, match="another server"):
-        cog.check_alert_edit(sub(guild_id=None), {"channel_id": 3}, 5)
+        edited(sub(guild_id=None), {"channel_id": 3})
 
 
 def used_in(channel, *, person, bot):
