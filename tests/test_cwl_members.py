@@ -77,10 +77,8 @@ def test_place_line_has_the_place_stars_destruction_and_movement():
         Standing("#X", "Top", stars=20, destruction=1500.0, wins=2),
         Standing("#C", "Us", stars=19, destruction=4005.0, wins=1),
     ]
-    assert cwl_place_line(rows, "#C") == "🏆 **2nd** of 2 · ★ **29** stars · **4,005%** destruction"
-    assert cwl_place_line(rows, "#C", {"#C": "down"}) == (
-        "🏆 ▼ **2nd** of 2 · ★ **29** stars · **4,005%** destruction"
-    )
+    assert cwl_place_line(rows, "#C") == "🏆 **2nd** of 2\n★ **29** stars · **4,005%**"
+    assert cwl_place_line(rows, "#C", {"#C": "down"}) == "🏆 ▼ **2nd** of 2\n★ **29** stars · **4,005%**"
     assert cwl_place_line(rows, "#Q") == ""
 
 
@@ -201,10 +199,9 @@ async def test_members_shows_the_table_our_place_and_the_next_round(db):
     e, view = msg["embed"], msg["view"]
     assert e.title == "CWL group · November 2026"
     assert (e.author.name, e.author.url) == (f"Clan {A}", clan_link(A))
-    place, matchup, blank, *_ = e.description.split("\n")
-    assert (
-        place == "🏆 ▲ **2nd** of 4 · ▲ promotion spot · ★ **17** stars · **1,100%** destruction"
-    )  # 3rd when round 2 ended
+    place, stars, matchup, blank, *_ = e.description.split("\n")
+    assert place == "🏆 ▲ **2nd** of 4 · ▲ promotion spot"  # 3rd when round 2 ended
+    assert stars == "★ **17** stars · **1,100%**"
     assert matchup.startswith(f"⚔️ **Round 4** vs Clan {B} · battle day <t:")
     assert matchup.endswith("TH17 **1**  TH16 **3**  TH15 **1** vs TH17 **2**  TH16 **3**")
     assert blank == ""

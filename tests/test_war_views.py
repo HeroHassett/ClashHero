@@ -465,6 +465,15 @@ def test_cwl_place_line_marks_promotion_and_demotion_spots():
         assert "spot" not in line and "**1st** of 8" in line
 
 
+def test_after_the_season_a_zone_is_no_spot_any_more():
+    rows, season = eight_clans(), {"league": "Crystal League I", "final": True}
+    for tag, word in (("#1", "▲ promoted"), ("#8", "▼ demoted")):
+        ours = standings_description(rows, tag, round_no=7, rounds=7, **season).split("\n")[1]
+        for line in (cwl_place_line(rows, tag, **season), ours):
+            assert f"** of 8 · {word}" in line and "spot" not in line
+    assert "moted" not in cwl_place_line(rows, "#4", **season)
+
+
 def test_place_lines_separate_the_zone_with_a_dot():
     rows = eight_clans()
     up = cwl_place_line(rows, "#2", league="Crystal League I")

@@ -1098,7 +1098,7 @@ def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSu
     missed, triples and the top attackers."""
     sword = EMOJIS.get("ui_sword", "⚔️")
     if summary.possible:
-        used = f"{sword} **{summary.used}**/{summary.possible} used"
+        used = f"{sword} **{summary.used}**/{summary.possible}"
         gone = (
             f"{_arrow('down')} **{summary.missed}** missed"
             if summary.missed
@@ -1199,10 +1199,12 @@ def war_state_embed(
     )
 
 
-def with_place(embed: discord.Embed, place: str) -> discord.Embed:
-    """A CWL round's posted result, once the clan's ``place`` after the round is known."""
+def with_place(embed: discord.Embed, place: str, *, final: bool = False) -> discord.Embed:
+    """A CWL round's posted result, once the clan's ``place`` after the round is known (``final``: after the
+    last one)."""
     e = discord.Embed.from_dict(deepcopy(embed.to_dict()))  # Embed.copy shares its fields with the original
-    return e.add_field(name="Standing", value=_truncate(place, FIELD_CHARS), inline=False)
+    name = "Final standing" if final else "Standing"
+    return e.add_field(name=name, value=_truncate(place, FIELD_CHARS), inline=False)
 
 
 # How long after a war changes state its announcement still counts as news. A change the bot only

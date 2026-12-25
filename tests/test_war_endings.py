@@ -384,7 +384,7 @@ async def test_a_missed_end_leaves_the_enemys_attack_count_unknown(world):
     [(log_type, post)] = world.posts
     assert log_type == "war_state" and "**Victory**" in post.description
     [attacks] = [f.value for f in post.fields if f.name == "Attacks"]
-    assert "**4**/6 used" in attacks and "Theirs" not in attacks
+    assert "**4**/6" in attacks and "Theirs" not in attacks
 
 
 async def test_attacks_never_seen_arent_counted_as_missed(world):

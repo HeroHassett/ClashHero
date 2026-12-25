@@ -1640,7 +1640,7 @@ def standings_description(
     if place is not None:
         s = rows[place]
         move = (movement or {}).get(clan_tag)
-        spot = zone_spot(league, place + 1, len(rows))
+        spot = zone_spot(league, place + 1, len(rows), final=final)
         lines.append(
             _join(
                 arrow(move) if move in ("up", "down") else "",
@@ -1751,12 +1751,12 @@ def cwl_th_table(clans: Sequence[Any], clan_tag: str) -> str:
     return rank_table(rows, headers, name_width=name_room(rows, headers))
 
 
-def zone_spot(league: str | None, place: int, clans: int) -> str:
-    """``▲ promotion spot`` / ``▼ demotion spot`` for a place in the league's zones; else empty."""
-    kind = zone(league, place, clans)
-    return {"up": f"{arrow('up')} promotion spot", "down": f"{arrow('down')} demotion spot"}.get(
-        kind or "", ""
-    )
+def zone_spot(league: str | None, place: int, clans: int, *, final: bool = False) -> str:
+    """``▲ promotion spot`` / ``▼ demotion spot`` for a place in the league's zones, once the season is over
+    (``final``) ``▲ promoted`` / ``▼ demoted``; else empty."""
+    up, down = ("promoted", "demoted") if final else ("promotion spot", "demotion spot")
+    words = {"up": f"{arrow('up')} {up}", "down": f"{arrow('down')} {down}"}
+    return words.get(zone(league, place, clans) or "", "")
 
 
 def cwl_place_line(
@@ -1764,33 +1764,25 @@ def cwl_place_line(
     clan_tag: str,
     movement: Mapping[str, str] | None = None,
     league: str | None = None,
+    *,
+    final: bool = False,
 ) -> str:
-    """Our place in the group (with a green up / red down arrow when it moved in the last
-    round, and a promotion or demotion spot of ``league``), stars with the win bonus and
-    destruction: ``🏆 3rd of 8 · ★ 129 stars · 4,005% destruction``; empty when the clan isn't in
-    the standings."""
+    """Our place in the group (with a green up / red down arrow when it moved in the last round, and what
+    it means in ``league``: see :func:`zone_spot`), then the stars with the win bonus and the destruction,
+    in two lines that fit a phone: ``🏆 3rd of 8 · ▲ promotion spot``, ``★ 129 stars · 4,005%``; empty when
+    the clan isn't in the standings."""
     place = next((i for i, s in enumerate(rows) if s.tag == clan_tag), None)
     if place is None:
         return ""
     s, move = rows[place], (movement or {}).get(clan_tag)
-    return SEP.join(
-        (
-            SEP.join(
-                x
-                for x in (
-                    _join(
-                        ICONS["cwl"],
-                        arrow(move) if move in ("up", "down") else "",
-                        f"**{ordinal(place + 1)}** of {len(rows)}",
-                    ),
-                    zone_spot(league, place + 1, len(rows)),
-                )
-                if x
-            ),
-            _join(star_icon(), bold_count(s.total_stars, "star")),
-            f"**{s.destruction:,.0f}%** destruction",
-        )
+    ours = _join(
+        ICONS["cwl"],
+        arrow(move) if move in ("up", "down") else "",
+        f"**{ordinal(place + 1)}** of {len(rows)}",
     )
+    spot = zone_spot(league, place + 1, len(rows), final=final)
+    stars = _join(star_icon(), bold_count(s.total_stars, "star"))
+    return SEP.join(x for x in (ours, spot) if x) + f"\n{stars}{SEP}**{s.destruction:,.0f}%**"
 
 
 def cwl_next_round_line(round_no: int, war: Any, clan_tag: str) -> str:

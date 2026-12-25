@@ -251,15 +251,29 @@ def our_war_size(by_round: Sequence[Sequence[dict]], clan_tag: str) -> int | Non
 
 class RoundPlace(NamedTuple):
     """The clan's place in its CWL group after a round: ``line`` (``cwl_place_line``), or "" while it isn't
-    known. Then ``over_at`` is when the last of the wars that are still on ends, if that's why."""
+    known. Then ``over_at`` is when the last of the wars that are still on ends, if that's why. ``final``:
+    it was the season's last round."""
 
     line: str = ""
     over_at: datetime | None = None
+    final: bool = False
 
 
 def group_ended(group: Any) -> bool:
     """Whether the league group's season is over."""
     return str(getattr(group.state, "value", group.state) if getattr(group, "state", None) else "") == "ended"
+
+
+def season_over(group: Any, round_tags: Sequence[Sequence[str]], by_round: Sequence[Sequence[dict]]) -> bool:
+    """Whether every war of the group's last round is over: the game may call the season ended later.
+    ``round_tags`` and ``by_round``: the war tags of each round so far, and those that loaded."""
+    if group_ended(group):
+        return True
+    last = getattr(group, "number_of_rounds", None)  # 7, or 5 with six clans
+    if not last or len(round_tags) < last:
+        return False
+    wars = by_round[last - 1]
+    return len(wars) == len(round_tags[last - 1]) and all(w["state"] == "warEnded" for w in wars)
 
 
 def pick_round(
@@ -652,9 +666,9 @@ class CWL(BaseCog):
             )
         if not wars.fought:
             rows = sorted(rows, key=lambda s: s.name.casefold())
-        final = group_ended(group)
+        final = season_over(group, self._round_tags(group), by_round)
         try:
-            league = await self._season_league(clan_tag, group_season, running=not final)
+            league = await self._season_league(clan_tag, group_season, running=not group_ended(group))
         except Exception:  # the standings still go out without the league
             log.exception("Couldn't look up the war league of %s", clan_tag)
             league = None
@@ -774,8 +788,9 @@ class CWL(BaseCog):
                 )
             except Exception:  # the place still goes out without zones
                 league = None
-            line = cwl_place_line(war_repo.cwl_standings(wars), clan_tag, cwl_movement(by_round), league)
-            return RoundPlace(line)
+            final = round_no == getattr(group, "number_of_rounds", None)
+            standings, movement = war_repo.cwl_standings(wars), cwl_movement(by_round)
+            return RoundPlace(cwl_place_line(standings, clan_tag, movement, league, final=final), final=final)
         except Exception as e:
             log.debug("No CWL place for %s after round %s: %r", clan_tag, round_no, e)
             return RoundPlace()
@@ -869,7 +884,9 @@ class CWL(BaseCog):
             except Exception:  # the place still goes out without zones
                 log.exception("Couldn't look up the war league of %s", clan_tag)
                 league = None
-            lines.append(cwl_place_line(wars.standings, clan_tag, cwl_movement(wars.by_round), league))
+            final = season_over(group, self._round_tags(group), wars.by_round)
+            movement = cwl_movement(wars.by_round)
+            lines.append(cwl_place_line(wars.standings, clan_tag, movement, league, final=final))
         next_round = our_next_round(wars.wars, clan_tag)
         if next_round:
             lines.append(cwl_next_round_line(*next_round, clan_tag))

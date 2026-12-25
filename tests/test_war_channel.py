@@ -384,9 +384,19 @@ async def test_every_result_gets_the_place_once_the_round_is_over(world):
         result = world.channel.messages[0]
         assert "Standing" not in result.text
         await world.look(war.end + 3 * LOOK)
-        assert re.search(r"Standing\n.*\*\*1st\*\* of", result.text)
+        assert re.search(r"tanding\n.*\*\*1st\*\* of", result.text)
         await world.watch(war.end + 4 * LOOK, war.end + 9 * LOOK)
         assert world.channel.told == round_change(n) and result.edits == 1
+
+
+@pytest.mark.parametrize("rounds", [7, 5])
+async def test_only_the_last_rounds_standing_is_final(world, rounds):
+    world.api.rounds, world.api.others = january(timedelta(minutes=7), rounds)
+    for n in (rounds - 1, rounds):
+        end = world.api.rounds[n - 1].end
+        await world.watch(end - LOOK, end + LOOK)
+        [heading] = [name for name in world.channel.find(f"CWL round {n} vs Clan O{n}: Round").fields][-1:]
+        assert heading == ("Final standing" if n == rounds else "Standing")
 
 
 async def test_the_place_stands_once_in_each_channels_result(world):

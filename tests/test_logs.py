@@ -906,7 +906,7 @@ async def test_missed_attacks_post_from_stored_rows(cog, sent, db, war_logs):
     posts = {c[2]: c[3] for c in sent}
     assert set(posts) == {"war_state", "war_missed"}
     attacks = {f.name: f.value for f in posts["war_state"].fields}["Attacks"]
-    assert "**3**/6 used" in attacks
+    assert "**3**/6 · ▼ **3** missed" in attacks
     missed = posts["war_missed"]
     assert missed.title == "Missed attacks"
     two, cara, gap, one, bob = missed.description.split("\n")
@@ -978,15 +978,15 @@ async def test_no_missed_attacks_post_when_the_reads_failed(cog, sent, db, war_l
 
 
 class StubCWL:
-    def __init__(self, place="", error=None, delay=0.0):
-        self.place, self.error, self.delay, self.calls = place, error, delay, []
+    def __init__(self, place="", error=None, delay=0.0, final=False):
+        self.place, self.error, self.delay, self.final, self.calls = place, error, delay, final, []
 
     async def place_after_round(self, clan_tag, round_no):
         self.calls.append((clan_tag, round_no))
         await asyncio.sleep(self.delay)
         if self.error:
             raise self.error
-        return RoundPlace(self.place)
+        return RoundPlace(self.place, final=self.final)
 
 
 async def cwl_result(cog, db, stub) -> None:
@@ -1005,6 +1005,13 @@ async def test_cwl_result_post_gets_the_place(cog, sent, db):
     assert edit[:2] == ("edit", 100)
     assert {f.name: f.value for f in edit[3].fields}["Standing"] == "🏆 **2nd** of 8"
     assert stub.calls == [("#C", 3)]
+
+
+async def test_after_the_last_round_the_place_is_the_final_one(cog, sent, db):
+    await db.set_clan_log(1, "#C", "war_state", 100)
+    await cwl_result(cog, db, StubCWL("🏆 **2nd** of 8", final=True))
+    [_, edit] = sent
+    assert (edit[3].fields[-1].name, edit[3].fields[-1].value) == ("Final standing", "🏆 **2nd** of 8")
 
 
 async def test_cwl_result_post_without_a_place_stays_as_it_is(cog, sent, db):
@@ -1050,7 +1057,7 @@ async def test_result_post_summary_regular(db):
     assert [f.name for f in embed.fields][2:] == ["Attacks", "Triples", "Top attackers"]
     assert len(embed.fields) == 5
     fields = {f.name: f.value for f in embed.fields}
-    assert "**3**/6 used" in fields["Attacks"] and "**3** missed" in fields["Attacks"]
+    assert fields["Attacks"] == "⚔️ **3**/6 · ▼ **3** missed\nTheirs **1**/2"  # short, for a phone
     top = fields["Top attackers"].splitlines()
     assert top[0].startswith("1. ") and "Alice" in top[0]
     assert top[1].startswith("2. ") and "Bob" in top[1]
@@ -1121,8 +1128,7 @@ def test_result_post_with_an_incomplete_record_shows_only_attacks():
 
 def test_result_post_when_nobody_missed():
     embed = E.war_state_embed(WAR, "warEnded", summary=war_summary(used=4, possible=4, missed=0))
-    attacks = {f.name: f.value for f in embed.fields}["Attacks"]
-    assert "none missed" in attacks and "missed" not in attacks.replace("none missed", "")
+    assert {f.name: f.value for f in embed.fields}["Attacks"] == "⚔️ **4**/4 · ▲ none missed"
 
 
 def test_one_triple_is_singular():
