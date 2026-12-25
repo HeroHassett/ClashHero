@@ -148,6 +148,51 @@ def test_remaining_cost_sums_each_step(client):
     assert ores == UpgradeCost(0, (("shiny_ore", 360), ("glowy_ore", 20)))
 
 
+# Common, Epic and Legendary: the API gives the overall max, by which they are told apart.
+NEW_GEAR = (("Electro Fangs", 18), ("Portal Pendant", 27), ("Blizzard Axe", 33))
+
+
+@pytest.mark.parametrize(
+    ("town_hall", "limits"),
+    [
+        (8, [9, 12, 15]),
+        (13, [15, 18, 21]),
+        (15, [18, 24, 27]),
+        (17, [18, 27, 30]),
+        (18, [18, 27, 33]),
+        (19, [18, 27, 33]),
+    ],
+)
+def test_equipment_newer_than_the_data_has_the_limits_of_its_kind(client, town_hall, limits):
+    units = unit_levels(player(client, town_hall, equipment=[unit(n, 1, top) for n, top in NEW_GEAR]))
+    assert [u.max_for_th for u in units] == limits
+    assert not any(u.approximate for u in units)
+
+
+def test_a_new_piece_at_its_limit_is_no_upgrade(client):
+    units = unit_levels(
+        player(client, 13, equipment=[unit("Portal Pendant", 1, 27), unit("Blizzard Axe", 21, 33)])
+    )
+    top, gear = upgrades_blocks(units, 13)
+    assert "**1** upgrade · **17** levels" in top
+    assert gear[1:] == ["`Portal Pendant 1/18`"]
+
+
+def test_new_equipment_costs_what_its_kind_costs(client):
+    def ores(name, api_max):
+        return cost_lines(unit_levels(player(client, 18, equipment=[unit(name, 1, api_max)])))
+
+    assert ores("Portal Pendant", 27) == ores("Giant Gauntlet", 27)
+    assert ores("Electro Fangs", 18) == ores("Barbarian Puppet", 18)
+    # Nobody has published the first Legendary piece's costs, and none is guessed.
+    assert ores("Blizzard Axe", 33) == ["🛡️ **Equipment** 32\xa0newer\xa0levels"]
+
+
+def test_a_new_kind_of_equipment_shows_that_its_limit_isnt_known(client):
+    (gear,) = unit_levels(player(client, 13, equipment=[unit("Brand New Gear", 1, 24)]))
+    assert (gear.max_for_th, gear.approximate, gear.cost) == (24, True, None)
+
+
 def test_upgrade_page_shows_time_and_cost(client, monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
