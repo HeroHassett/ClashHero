@@ -37,6 +37,7 @@ from clashhero.constants import MAX_TOWN_HALL
 from clashhero.db.database import Database
 from clashhero.repos import bases as repo
 from clashhero.services.emojis import EMOJIS
+from clashhero.services.outbox import FAILURES
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import chunk_lines, guild_color, shown_name, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
@@ -76,7 +77,11 @@ async def read_image(image: discord.Attachment) -> tuple[str, bytes]:
         raise ResolveError("The image should be a PNG, JPEG, WebP or GIF screenshot.")
     if image.size > MAX_IMAGE_BYTES:
         raise ResolveError("That image is too big (10 MB at most).")
-    return f"base{ext}", await image.read()
+    try:
+        data = await image.read()
+    except FAILURES as e:
+        raise ResolveError("I couldn't get the screenshot from Discord. Please choose it again.") from e
+    return f"base{ext}", data
 
 
 async def save_image(db: Database, base_id: int, filename: str, data: bytes) -> None:

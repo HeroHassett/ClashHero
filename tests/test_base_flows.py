@@ -341,11 +341,11 @@ async def test_add_base_through_form_stores_image_and_cc_troops(db, monkeypatch)
     assert base["added_by"] == MANAGER
     assert await bases_cog.load_image(db, base["id"]) == ("base.png", SHOT)
     assert submit.response.last("defer") == {"ephemeral": True, "thinking": True}
-    _, reply = submit.followup.sent[-1]
+    reply = submit.original_edits[-1]
     ok, card = reply["embeds"]
-    assert reply["ephemeral"] is True and "Added base **Ring** (TH16)" in ok.description
+    assert "Added base **Ring** (TH16)" in ok.description
     assert card.title == "Ring" and card.image.url == "attachment://base.png"
-    assert reply["file"].filename == "base.png"
+    assert [f.filename for f in reply["attachments"]] == ["base.png"]
     assert "CC troops\n🏰 2 Ice Golems, 2 Witches" in text_of(card)
     assert "Used by this clan this season\n**0×**" in text_of(card)
     assert labels(reply["view"]) == ["Copy base", "Edit", "Delete", "Post"]
@@ -454,6 +454,254 @@ async def test_add_base_rejects_wrong_type_and_too_big(db, monkeypatch):
         await modal.on_submit(act(bot))
     assert [r["id"] for r in await base_repo.all_bases(db, 1)] == [ring]
     assert await db.fetchone("SELECT * FROM base_images") is None
+
+
+# ------------------------------------------------------------------ a form that was refused
+
+
+WRONG_LINK = "https://link.clashofclans.com/en?action=CopyArmy&army=u10x0"
+LINK_REFUSED = f"❌ {bases_cog.LINK_ERROR}"
+RING_EXISTS = "❌ A base named **Ring** already exists."
+
+
+def fill_in(modal, *, shot=None, **typed):
+    """Fill in the form; a field that isn't named keeps what it opened with, as in Discord."""
+    modal.upload._values = [shot] if shot else []
+    for field in ("base_name", "link", "cc_troops", "notes"):
+        item = getattr(modal, field)
+        item._value = typed.get(field, item.default or "")
+
+
+async def submit(modal, it):
+    """Send the form as discord.py does: an error goes to the form itself."""
+    try:
+        await modal.on_submit(it)
+    except Exception as e:
+        await modal.on_error(it, e)
+    return it
+
+
+async def again(answer, bot):
+    """Press **Fill in again** below a refusal; returns the form that opens."""
+    it = act(bot)
+    await button(answer.original_edits[-1]["view"], "Fill in again").callback(it)
+    return it.response.last("modal")["modal"]
+
+
+def shown_in(modal):
+    """What the form's text fields hold when it opens, and what it says about the screenshot."""
+    fields = (modal.base_name, modal.link, modal.cc_troops, modal.notes)
+    about_shot = next(i.description for i in modal.children if i.component is modal.upload)
+    return [f.default for f in fields], (modal.upload.required, modal.upload.min_values, about_shot)
+
+
+NEW_SHOT = (True, 1, "PNG, JPEG, WebP or GIF, at most 10 MB")
+KEEP_CHOSEN = (False, 0, "Leave empty to keep the one you chose")
+KEEP_CURRENT = (False, 0, "Leave empty to keep the current one")
+
+
+@pytest.mark.parametrize(
+    ("wrong", "refused"),
+    [
+        ({"link": WRONG_LINK}, LINK_REFUSED),
+        ({"base_name": "ring"}, "❌ A base named **ring** already exists."),
+        ({"base_name": "  "}, "❌ Give the base a name."),
+    ],
+)
+async def test_a_refused_form_opens_again_with_everything_in_it(db, monkeypatch, wrong, refused):
+    leaders(monkeypatch)
+    await clans(db)
+    await add_bases(db, "Ring", th=15)
+    bot = FakeBot(db)
+    panel, _ = await open_panel(bot)
+    typed = {"base_name": "Moat", "link": LINK, "cc_troops": "2 Witches", "notes": "Anti-root", **wrong}
+    modal = views.AddBaseModal(16, panel=panel)
+    fill_in(modal, shot=Upload(), **typed)
+    answer = await submit(modal, act(bot))
+    assert answer.response.last("defer") == {"ephemeral": True, "thinking": True}  # nobody else sees it
+    (edit,) = answer.original_edits
+    assert [e.description for e in edit["embeds"]] == [refused] and labels(edit["view"]) == ["Fill in again"]
+    second = await again(answer, bot)
+    assert second.title == "Add a TH16 base"
+    assert shown_in(second) == (list(typed.values()), KEEP_CHOSEN)
+
+
+async def test_the_second_try_adds_the_base_with_the_screenshot_of_the_first(db, monkeypatch):
+    """The refusal turns into the new base's card. The file is read once, while Discord still has it."""
+    leaders(monkeypatch)
+    await clans(db)
+    bot = FakeBot(db)
+    panel, opened = await open_panel(bot)
+    modal, shot = views.AddBaseModal(16, panel=panel), Upload()
+    fill_in(modal, shot=shot, base_name="Ring", link=WRONG_LINK, notes="Anti-root")
+    refused = await submit(modal, act(bot))
+    second = await again(refused, bot)
+    fill_in(second, link=LINK)
+    done = await submit(second, act(bot))
+    base = await base_repo.get_base_by_name(db, 1, "Ring")
+    assert (base["town_hall"], base["link"], base["notes"]) == (16, LINK, "Anti-root")
+    assert await bases_cog.load_image(db, base["id"]) == ("base.png", SHOT) and shot.downloads == 1
+    assert done.response.last("defer") == {} and done.followup.sent == []  # in place
+    (edit,) = done.original_edits
+    ok, card = edit["embeds"]
+    assert "Added base **Ring** (TH16)" in ok.description and card.title == "Ring"
+    assert [f.filename for f in edit["attachments"]] == ["base.png"]
+    assert labels(edit["view"]) == ["Copy base", "Edit", "Delete", "Post"]
+    assert refused.original_edits[-1]["view"].is_finished()  # its timeout won't grey out the card
+    assert "`1 base`" in header(opened.original_edits[-1]["embed"])["TH16"]
+
+
+async def test_a_new_screenshot_in_the_second_try_replaces_the_first(db, monkeypatch):
+    leaders(monkeypatch)
+    bot = FakeBot(db)
+    modal = views.AddBaseModal(16)
+    fill_in(modal, shot=Upload(), base_name="Ring", link=WRONG_LINK)
+    second = await again(await submit(modal, act(bot)), bot)
+    fill_in(second, shot=Upload("new.webp", b"webp"), link="")
+    await submit(second, act(bot))
+    ring = await base_repo.get_base_by_name(db, 1, "Ring")
+    assert await bases_cog.load_image(db, ring["id"]) == ("base.webp", b"webp")
+
+
+class LostUpload(Upload):
+    async def read(self):
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "gone")
+
+
+@pytest.mark.parametrize(
+    ("shot", "refused"),
+    [
+        (Upload("ring.heic", content_type="image/heic"), "should be a PNG, JPEG, WebP or GIF"),
+        (Upload(size=MAX_IMAGE_BYTES + 1), "too big"),
+        (LostUpload(), "I couldn't get the screenshot from Discord. Please choose it again."),
+    ],
+)
+async def test_only_a_wrong_file_has_to_be_chosen_again(db, monkeypatch, shot, refused):
+    leaders(monkeypatch)
+    bot = FakeBot(db)
+    modal = views.AddBaseModal(16)
+    fill_in(modal, shot=shot, base_name="Ring", link=LINK, notes="Anti-root")
+    answer = await submit(modal, act(bot))
+    assert refused in answer.original_edits[-1]["embeds"][0].description
+    second = await again(answer, bot)
+    assert shown_in(second) == (["Ring", LINK, "", "Anti-root"], NEW_SHOT)
+
+
+async def test_a_form_that_is_refused_twice_keeps_everything(db, monkeypatch):
+    leaders(monkeypatch)
+    bot = FakeBot(db)
+    await add_bases(db, "Ring")
+    modal = views.AddBaseModal(16)
+    fill_in(modal, shot=Upload(), base_name="Moat", link=WRONG_LINK, cc_troops="2 Witches")
+    first = await submit(modal, act(bot))
+    second = await again(first, bot)
+    fill_in(second, base_name="Ring", link=LINK)
+    answer = await submit(second, act(bot))
+    (edit,) = answer.original_edits  # the same message, now with the other reason
+    assert [e.description for e in edit["embeds"]] == [RING_EXISTS]
+    assert first.original_edits[-1]["view"].is_finished() and not edit["view"].is_finished()
+    third = await again(answer, bot)
+    assert shown_in(third) == (["Ring", LINK, "2 Witches", ""], KEEP_CHOSEN)
+    fill_in(third, base_name="Moat")
+    await submit(third, act(bot))
+    moat = await base_repo.get_base_by_name(db, 1, "Moat")
+    assert await bases_cog.load_image(db, moat["id"]) == ("base.png", SHOT)
+
+
+async def edit_form(db, bot, base_id):
+    """**Edit** pressed on the base's card: the card's view and the form."""
+    pick, _ = await browse_to(bot, (await open_panel(bot))[0], 16, base_id)
+    card = pick.followup.sent[-1][1]["view"]
+    it = act(bot)
+    await button(card, "Edit").callback(it)
+    return card, it.response.last("modal")["modal"]
+
+
+async def test_a_refused_edit_can_be_filled_in_again(db, monkeypatch):
+    """The refusal stands above the card, which stays as it is until the base is saved."""
+    leaders(monkeypatch)
+    await clans(db)
+    ring, moat = await add_bases(db, "Ring", "Moat")
+    await add_image(db, moat)
+    bot = FakeBot(db)
+    card, modal = await edit_form(db, bot, moat)
+    fill_in(modal, base_name="Ring", cc_troops="2 Witches")
+    answer = await submit(modal, act(bot))
+    assert answer.response.last("defer") == {} and answer.followup.sent == []
+    (edit,) = answer.original_edits
+    assert [e.description or e.title for e in edit["embeds"][:1]] == [RING_EXISTS]
+    assert edit["embeds"][1].title == "Moat" and labels(edit["view"]) == ["Fill in again", "Cancel"]
+    second = await again(answer, bot)
+    assert second.title == "Edit Moat"
+    assert shown_in(second) == (["Ring", LINK, "2 Witches", ""], KEEP_CURRENT)
+    fill_in(second, base_name="Moat II")
+    done = await submit(second, act(bot))
+    row = await base_repo.get_base(db, moat)
+    assert (row["name"], row["cc_troops"]) == ("Moat II", "2 Witches")
+    assert await bases_cog.load_image(db, moat) == ("base.png", b"png")
+    (edit,) = done.original_edits
+    assert [e.title for e in edit["embeds"]] == ["Moat II"]
+    assert labels(edit["view"]) == ["Copy base", "Edit", "Delete", "Post"] and not edit["view"].is_finished()
+    assert card.is_finished()  # its timeout would have greyed out the refusal
+    assert (await base_repo.get_base(db, ring))["name"] == "Ring"
+
+
+async def test_a_new_screenshot_is_kept_when_an_edit_is_refused(db, monkeypatch):
+    leaders(monkeypatch)
+    await clans(db)
+    _, moat = await add_bases(db, "Ring", "Moat")
+    await add_image(db, moat)
+    bot = FakeBot(db)
+    _, modal = await edit_form(db, bot, moat)
+    fill_in(modal, shot=Upload("new.webp", b"webp"), base_name="Ring")
+    second = await again(await submit(modal, act(bot)), bot)
+    assert shown_in(second)[1] == KEEP_CHOSEN
+    fill_in(second, base_name="Moat")
+    await submit(second, act(bot))
+    assert await bases_cog.load_image(db, moat) == ("base.webp", b"webp")
+
+
+async def test_cancelling_a_refused_edit_goes_back_to_the_card(db, monkeypatch):
+    leaders(monkeypatch)
+    await clans(db)
+    (ring,) = await add_bases(db, "Ring")
+    bot = FakeBot(db)
+    _, modal = await edit_form(db, bot, ring)
+    fill_in(modal, base_name="Moat", link=WRONG_LINK)
+    answer = await submit(modal, act(bot))
+    refusal = answer.original_edits[-1]["view"]
+    it = act(bot)
+    await button(refusal, "Cancel").callback(it)
+    (back,) = it.original_edits
+    assert [e.title for e in back["embeds"]] == ["Ring"]
+    assert labels(back["view"]) == ["Copy base", "Edit", "Delete", "Post"]
+    assert refusal.is_finished() and (await base_repo.get_base(db, ring))["name"] == "Ring"
+
+
+async def test_a_form_that_cant_be_saved_anyway_isnt_offered_again(db, monkeypatch):
+    leaders(monkeypatch)
+    await clans(db)
+    (ring,) = await add_bases(db, "Ring")
+    bot = FakeBot(db)
+    _, modal = await edit_form(db, bot, ring)
+    fill_in(modal, base_name="Moat")
+    it = await submit(modal, act(bot, 555))  # they were a manager when they opened it
+    assert it.original_edits == [] and "manager" in it.response.last("send")["embed"].description.lower()
+    await base_repo.delete_base(db, ring)
+    it = await submit(modal, act(bot))
+    assert (
+        it.original_edits == [] and "This base was deleted" in it.response.last("send")["embed"].description
+    )
+
+
+async def test_only_managers_can_fill_in_again(db, monkeypatch):
+    leaders(monkeypatch)
+    bot = FakeBot(db)
+    modal = views.AddBaseModal(16)
+    fill_in(modal, shot=Upload(), base_name="Ring", link=WRONG_LINK)
+    answer = await submit(modal, act(bot))
+    with pytest.raises(MissingManagerRole):
+        await button(answer.original_edits[-1]["view"], "Fill in again").callback(act(bot, 555))
 
 
 async def test_library_header_counts_fresh_per_clan(db, monkeypatch):
