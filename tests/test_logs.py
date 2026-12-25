@@ -607,6 +607,19 @@ async def test_the_raid_summary_shows_the_raiders_town_halls(cog, sent, db, monk
     assert post.description.endswith(f"\n**1.** <:th16:6> [Alice]({player_link('#A')}) · **9,000**")
 
 
+@pytest.mark.parametrize(("ago", "late"), [(timedelta(minutes=9), False), (timedelta(hours=5), True)])
+async def test_the_raid_summary_says_which_weekend_it_was(cog, sent, db, ago, late):
+    """The bot was off as it ended. The time in the footer is the end's, not the one it was found at."""
+    end = (datetime.now(UTC) - ago).replace(microsecond=0)
+    *_, over = await raid_events(db, raid_weekend(end, 3), raid_weekend(end, 5))
+    await cog.on_clash_raid_end(over)
+    [post] = [c[3] for c in sent]
+    start, over_at = (int(t.timestamp()) for t in (end - timedelta(days=3), end))
+    dates, ended, *_ = post.description.split("\n")
+    assert dates == f"<t:{start}:d> – <t:{over_at}:d>" and post.timestamp == end
+    assert (ended == f"Ended <t:{over_at}:R>") is late
+
+
 async def read_raids(db, log) -> tuple[list, list[int]]:
     """Read a clan's raid log, newest weekend first: the events, and how many entries were asked for."""
     coc, asked = FakeCoc(), []

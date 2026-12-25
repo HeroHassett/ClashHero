@@ -199,7 +199,7 @@ def test_one_raid_attack_is_one_attack():
         "districts_destroyed": 1,
     }
     page, post = raid_weekend_lines(weekend), raid_summary_embed("Main", weekend, []).description.split("\n")
-    assert page[2] == post[1] == "**1** attack · **1** district destroyed"
+    assert page[2] == post[2] == "**1** attack · **1** district destroyed"
     raided = {"start_time": "2026-12-18", "name": "Alice", "attacks": 1, "attack_limit": 6, "loot": 900}
     assert history_text([raided], one_player=True).split("\n")[1] == "**1** attack"
 

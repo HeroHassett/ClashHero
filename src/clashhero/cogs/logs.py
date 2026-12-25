@@ -1205,7 +1205,7 @@ class Logs(BaseCog):
         since = e.locks_at - CWL_LENGTH
         added, removed = await self._lineup_changes(e.clan_tag, e.season, e.round_no, e.lineup, since)
         name, badge = await self._clan_name(e.clan_tag), await self._badge(e.clan_tag)
-        at = datetime.now(UTC)
+        at = E.happened(e.prepared_at, datetime.now(UTC))
         told = False
         try:
             if await self.db.clan_log_targets(e.clan_tag, "war_state") and await mark_round_post(
@@ -1320,7 +1320,7 @@ class Logs(BaseCog):
                 clan_name=war["clan_name"],
                 clan_tag=e.clan_tag,
                 badge_url=war["clan_badge_url"],
-                at=now,
+                at=E.happened(war["start_time"], now),
             )
             yield WarPost("cwl_lineup_change", embed, repeats=True)
         if e.new_state != "warEnded" or e.old_state is None or reads_failed:
