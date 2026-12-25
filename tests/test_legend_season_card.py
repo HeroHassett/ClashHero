@@ -757,6 +757,25 @@ def test_a_day_only_the_ranking_knows_has_no_battles(monkeypatch):
     assert "5,400" in grid and "#600" in grid
 
 
+def test_a_day_only_the_ranking_knows_has_its_trophies_right_under_the_dash(monkeypatch):
+    """They stood where the other days have them: three empty lines lower, on top of the next week's dates."""
+    summary, ends, ranks = known_from_the_ranking()
+    now = datetime(2026, 11, 27, 18, tzinfo=UTC)
+    card = card_for(summary, now=now, day_ranks=ranks, day_ends=ends)
+    drawn = _drawn_in(monkeypatch, "_day_strip", card)
+    chips = _boxes(monkeypatch, card, lambda kw: kw.get("fill") == DATE_CHIP)[-26:]
+
+    def height(day: int, text: str) -> float:
+        """How far under the top of its day ``text`` stands."""
+        left, top, right, _ = chips[day - 2]
+        here = [t for t in drawn if t.text == text and 0 < t.y - top < 120]
+        [found] = [t for t in here if left - 25 < t.left and t.right < right + 25]
+        return found.y - top
+
+    assert height(6, "—") + 21 == height(6, "5,060") == height(9, "+272/−220")  # the line of the battles
+    assert height(9, "8/8") + 21 == height(9, "5,004")  # a day with battles: under them, as before
+
+
 @pytest.mark.parametrize("read_today", [True, False])
 def test_todays_battles_are_only_known_of_a_player_read_today(monkeypatch, read_today):
     card = card_for(build(6 if read_today else 5)[0])
