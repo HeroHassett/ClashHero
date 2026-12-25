@@ -7,6 +7,7 @@ import pytest
 
 from clashhero.cogs import flags as cog
 from clashhero.db import Database
+from clashhero.events import MemberJoined
 from clashhero.repos import flags as repo
 from clashhero.utils.fmt import player_link, ts
 
@@ -537,7 +538,7 @@ async def test_an_expired_ban_warns_nobody(db):
     await repo.create_flag(db, 1, "#P1", "ban", None, 9, now - timedelta(days=9), expiry_days=2)
     channel = _Channel()
     flags = cog.Flags(NS(db=db, get_channel={50: channel}.get))
-    joined = NS(clan_tag="#C", clan_name="Clan", member=NS(tag="#P1", name="A", town_hall=16), member_count=9)
+    joined = MemberJoined("#C", "Clan", NS(tag="#P1", name="A", town_hall=16), 9)
     await flags.on_clash_member_join(joined)
     assert channel.sent == []
     # With a strike there is an alert, and the ban isn't in it.
