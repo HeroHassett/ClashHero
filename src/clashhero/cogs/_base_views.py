@@ -83,6 +83,14 @@ def round_locked(round_row: Mapping[str, Any], now: datetime) -> bool:
     return locks is None or now >= locks or _field(round_row, "recorded_at") is not None
 
 
+def panel_link(round_row: Mapping[str, Any], text: str) -> str:
+    """``text``, as a link to the round's panel when it has one."""
+    channel_id, message_id = round_row["panel_channel_id"], round_row["panel_message_id"]
+    if not (channel_id and message_id):
+        return text
+    return f"[{text}](https://discord.com/channels/{round_row['guild_id']}/{channel_id}/{message_id})"
+
+
 def row_state(a: Mapping[str, Any]) -> str:
     """The ROW_STATES key for an assignment row."""
     status = a["status"]
