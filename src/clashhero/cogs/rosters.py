@@ -29,6 +29,7 @@ from clashhero.cogs._base import (
     send_embeds,
 )
 from clashhero.cogs._roster_views import md_name
+from clashhero.cogs.export import user_namer
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.db.database import Database
 from clashhero.repos import roster_scoring as scoring
@@ -36,6 +37,7 @@ from clashhero.repos import roster_weights as weights
 from clashhero.repos import rosters as repo
 from clashhero.services.outbox import NOT_SENT, Undelivered
 from clashhero.utils.checks import has_permission, manager, require
+from clashhero.utils.csv_file import csv_name
 from clashhero.utils.fmt import guild_color, make_embed, ts, typed_text
 from clashhero.utils.resolve import (
     ResolveError,
@@ -624,8 +626,9 @@ class Rosters(BaseCog):
     async def export(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         members = repo.sort_members(await repo.list_members(self.db, row["id"]), row["sort_by"])
-        data = repo.members_csv(members)
-        file = discord.File(io.BytesIO(data), filename=f"roster-{row['id']}.csv")
+        data = repo.members_csv(members, user_namer(interaction.guild))
+        name = csv_name(views.safe_name(row["name"]), f"roster-{row['id']}")
+        file = discord.File(io.BytesIO(data), filename=name)
         await interaction.response.send_message(
             embed=ok_embed(f"Exported **{md_name(row['name'])}**: **{len(members)}** member(s)."),
             file=file,

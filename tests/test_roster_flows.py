@@ -3,6 +3,8 @@ buttons and their pickers, slash command callbacks, confirmations, concurrency, 
 moves, deletion and the post refresh loop."""
 
 import asyncio
+import csv
+import io
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -34,6 +36,9 @@ class FakeMember:
         self.id = uid
         self.mention = f"<@{uid}>"
         self.roles = []
+
+    def __str__(self):
+        return f"user{self.id}"
 
     async def add_roles(self, role, reason=None):
         self.roles.append(role)
@@ -1153,6 +1158,44 @@ async def test_the_roster_file_shows_names_in_any_script(db):
     assert data.startswith(b"\xef\xbb\xbf")
     header, player = data.decode("utf-8-sig").splitlines()
     assert header.startswith("player_tag,name,") and player.startswith("#A,Zoë 名前,16,300,")
+
+
+async def exported(db, rid, **guild) -> discord.File:
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot, guild=FakeGuild(**guild))
+    await cog.export.callback(cog, it, str(rid))
+    return it.response.last("send")["file"]
+
+
+async def test_the_roster_file_names_the_discord_users(db):
+    rid = await make(db)
+    for tag, trophies, user in (("#A", 5100, 7), ("#B", 4900, 8), ("#C", 4800, None)):
+        await add_player(db, tag, trophies=trophies)
+        await repo.add_member(
+            db, rid, tag, user_id=user, group_id=None, name=tag[1:], town_hall=16, heroes_total=300
+        )
+    file = await exported(db, rid, without=[8])  # one of them left the server
+    rows = list(csv.DictReader(io.StringIO(file.fp.read().decode("utf-8-sig"))))
+    assert list(rows[0]) == [
+        "player_tag", "name", "town_hall", "heroes_total", "trophies", "group",
+        "discord_user_id", "discord_name", "signed_up_at",
+    ]  # fmt: skip
+    people = {r["player_tag"]: (r["trophies"], r["discord_user_id"], r["discord_name"]) for r in rows}
+    assert people == {"#A": ("5100", "7", "user7"), "#B": ("4900", "8", ""), "#C": ("4800", "", "")}
+
+
+@pytest.mark.parametrize(
+    ("name", "file_name"),
+    [
+        ("January CWL", "January CWL.csv"),
+        ("Jan/Feb: CWL?", "Jan-Feb- CWL.csv"),
+        ("一月联赛 🏆", "一月联赛 🏆.csv"),
+        ("CWL\u202evsc.exe", "CWLvsc.exe.csv"),  # no direction controls: they'd hide the ending
+        ("../..", "roster-1.csv"),
+    ],
+)
+async def test_the_roster_file_is_called_like_the_roster(db, name, file_name):
+    assert (await exported(db, await make(db, name))).filename == file_name
 
 
 # ------------------------------------------------------------------ autoping (R7, R11)
