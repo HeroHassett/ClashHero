@@ -10,7 +10,7 @@ from typing import Any
 
 from clashhero.db.database import Database
 from clashhero.utils.ranked import LEGEND_RESET_TROPHIES
-from clashhero.utils.seasons import Window, season_for_date
+from clashhero.utils.seasons import Window, legend_day_id, season_for_date
 
 # A rank older than this is treated as unknown (the bot was down, or the API stopped answering).
 MAX_RANK_AGE = timedelta(hours=2)
@@ -50,12 +50,23 @@ async def store_rankings(
     return len(rows)
 
 
+def _from_last_season(legend_day: str, trophies: int) -> bool:
+    """Whether a ranking on a season's first day is still the one from before the reset, which the game can
+    give out for a while: nobody wins more than 8 times 40 on it, and the top 200 ends a season with more."""
+    season = season_for_date(legend_day)
+    return trophies > LEGEND_RESET_TROPHIES + 8 * 40 and season is not None and season.id == legend_day
+
+
 async def current_rank(db: Database, tag: str, now: datetime | None = None) -> int | None:
     """The player's global rank from the latest fetch, if they're in the top 200 and it's fresh."""
-    row = await db.fetchone("SELECT rank, fetched_at FROM player_ranks WHERE player_tag = ?", (tag,))
+    row = await db.fetchone(
+        "SELECT rank, trophies, fetched_at FROM player_ranks WHERE player_tag = ?", (tag,)
+    )
     if row is None:
         return None
     if now is not None and now - datetime.fromisoformat(row["fetched_at"]) > MAX_RANK_AGE:
+        return None
+    if now is not None and _from_last_season(legend_day_id(now), row["trophies"]):
         return None
     return row["rank"]
 
@@ -102,11 +113,12 @@ async def _by_day(db: Database, column: str, tag: str, first_day: str, last_day:
     out: dict[str, int] = {}
     for ranking in _EOD_RANKINGS:
         rows = await db.fetchall(
-            f"SELECT legend_day, {column} FROM {ranking} WHERE player_tag = ? "
+            f"SELECT legend_day, rank, trophies FROM {ranking} WHERE player_tag = ? "
             f"AND legend_day BETWEEN ? AND ? AND {column} > 0",  # rank 0: hasn't played
             (tag, first_day, last_day),
         )
-        out.update({r["legend_day"]: r[column] for r in rows})
+        known = [r for r in rows if not _from_last_season(r["legend_day"], r["trophies"])]
+        out.update({r["legend_day"]: r[column] for r in known})
     return out
 
 
