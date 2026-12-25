@@ -112,6 +112,13 @@ def test_without_groups_it_is_one_table():
     assert grouped_table([], headers, [], empty="Nobody.") == "Nobody."
 
 
+@pytest.mark.parametrize("name", ["Al\nice", "Al\r\nice", "Al\u2028ice"])
+def test_a_name_with_a_line_break_stays_on_its_line(name):
+    """The boxes count the lines of the table: one for each player."""
+    text = grouped_table([(1, name), (2, "Bob")], ["#", "NAME"], ["**In**", "**Out**"])
+    assert text == "**In** (1)\n```\n#  NAME\n1  Al ice\n```\n**Out** (1)\n```\n2  Bob\n```"
+
+
 # ------------------------------------------------------------------ every page that uses it
 
 

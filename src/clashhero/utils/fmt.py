@@ -214,9 +214,9 @@ def cell_text(text: str | None, width: int | None = None) -> str:
     """A name made safe for a monospace table: fullwidth letters (Ｈ Ｉ Ｍ Ａ) and the
     mathematical "font" letters (𝓕𝓪𝓷𝓬𝔂, 𝐁𝐨𝐥𝐝) read as their plain letters, which the code
     font can draw at a predictable width; direction controls are removed (they reverse the rest
-    of the line); backticks become ' so they can't close the code block; clipped to ``width``
-    columns when given. Text that shows nothing becomes MISSING."""
-    s = (text or "").translate(_FULLWIDTH)
+    of the line); a line break becomes a space, and backticks ' so they can't close the code block;
+    clipped to ``width`` columns when given. Text that shows nothing becomes MISSING."""
+    s = " ".join((text or "").translate(_FULLWIDTH).splitlines())
     s = "".join(unicodedata.normalize("NFKC", ch) if 0x1D400 <= ord(ch) <= 0x1D7FF else ch for ch in s)
     s = _BIDI_CONTROLS.sub("", s).replace("`", "'").strip()
     if _shows_nothing(s):
