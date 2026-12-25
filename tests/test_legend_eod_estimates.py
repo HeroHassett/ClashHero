@@ -291,6 +291,40 @@ async def test_a_promotion_is_no_reset(db, monkeypatch, spy):
     assert (spy["day"]["eod"], spy["day"]["reset"]) == (5000, False)
 
 
+@pytest.mark.parametrize(
+    ("day", "count", "began", "total"),
+    [
+        ("2026-11-30", 5176, 5000, 5040),  # a season's first day: last season's count
+        ("2026-12-07", 4992, 5000, 5040),  # after a week that ended under 5000
+        ("2026-12-07", 5120, 5064, 5104),  # Sunday's auto defenses aren't counted yet
+        ("2026-12-08", 5120, 5064, 5120),  # on any other day the count is the first to know
+    ],
+)
+async def test_the_total_on_a_monday_is_where_its_battles_lead(
+    db, monkeypatch, spy, day, count, began, total
+):
+    """The game can show the count from before the reset for minutes: "Total: 5176" stood on the card of a
+    day that began at 5000, and the season's page said 5,176 trophies above a row with 5000."""
+    await _setup(db, monkeypatch)
+    await db.execute("DELETE FROM legend_days")
+    await db.execute(
+        "INSERT INTO legend_days VALUES (?, ?, '2026-11-30', ?, ?)", (TAG, day, began, began + 40)
+    )
+    await db.execute("UPDATE legend_events SET legend_day = ?, kind = 'attack', trophies = 40", (day,))
+    now = datetime.fromisoformat(f"{day}T05:20:00+00:00")
+    await db.execute("UPDATE players SET trophies = ?, updated_at = ?", (count, now.isoformat()))
+    monkeypatch.setattr(cog, "_now", lambda: now)
+    await cog._day_reply(NS(db=db), TAG, day, None)
+    assert spy["day"]["trophies"] == total
+
+    drawn = []
+    monkeypatch.setattr(cards, "render_legend_season", lambda card: drawn.append(card) or b"png")
+    for view in ("season", "day"):
+        embed, _ = await cog.render_legend_view(NS(db=db), None, view, TAG, day)
+        assert f"**{total:,}** trophies" in embed.description
+        assert drawn[-1].trophies == total
+
+
 def test_the_reset_is_written_in_the_right_half_of_the_band(monkeypatch):
     texts = {}
     real = cards._game_text

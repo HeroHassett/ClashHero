@@ -523,16 +523,16 @@ async def test_opponent_day_reads_untracked_players_live(db, clock, drawn):
         api_battle("2026-11-30T08:00", attack=False),  # -40
         api_battle("2026-11-29T20:00", stars=2, pct=80),  # yesterday
     ]
-    bot = NS(db=db, coc=fake_coc(items))
+    bot = NS(db=db, coc=fake_coc(items, trophies=4972))
     inter = click(bot)
     await cog.OpponentDayButton(OPP, TODAY).callback(inter)
     [msg] = inter.followup.sent
     assert msg["ephemeral"] and msg["file"].filename == "legend-day.png"
     assert "content" not in msg  # the log reaches back past the reset: nothing is missing
     kw = drawn[-1]
-    assert (kw["player_name"], kw["today"], kw["trophies"]) == ("덴컨", True, 5035)
+    assert (kw["player_name"], kw["today"], kw["trophies"]) == ("덴컨", True, 4972)
     assert [b.trophies for b in kw["attacks"]] == [12] and [b.trophies for b in kw["defenses"]] == [-40]
-    assert kw["eod"] == 5035 - (12 - 40)  # what the day started from, worked out from its battles
+    assert kw["eod"] == 4972 - (12 - 40)  # what the day started from, worked out from its battles
     assert ids(msg["view"]) == [f"lg:dcl:8QQLLGGR0:{YESTERDAY}"]  # Yesterday, but no Legend Logs
     for table in ("players", "legend_events", "legend_days"):
         assert await db.fetchval(f"SELECT COUNT(*) FROM {table}") == 0  # nothing about them is stored

@@ -12,7 +12,6 @@ from clashhero.repos import legends as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import clan_link, player_link
 from clashhero.utils.resolve import ResolveError
-from clashhero.utils.seasons import legend_day_id
 
 DAY = "2026-11-07"
 SEASON = "2026-11-30"
@@ -356,8 +355,9 @@ async def test_a_finished_days_board_has_the_trophies_the_day_ended_with(db):
     assert [(e.name, e.trophies) for e in entries] == [("Amy", 5611), ("Bob", 5000)]
 
 
-async def test_todays_board_has_the_trophies_now(db):
-    today = legend_day_id()
+async def test_todays_board_has_the_trophies_now(db, monkeypatch):
+    today = "2026-12-24"  # a Thursday
+    monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: datetime(2026, 12, 24, 12, tzinfo=UTC))
     await insert_player(db, "#A", "Amy", 4960)
     await db.execute(
         "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
@@ -365,6 +365,26 @@ async def test_todays_board_has_the_trophies_now(db):
         (today,),
     )
     assert [e.trophies for e in await repo.board_entries(db, ["#A"], today)] == [4960]
+
+
+@pytest.mark.parametrize(
+    ("monday", "bob"),
+    [("2026-12-28", 5000), ("2026-12-21", 5120)],  # a season's first day | any other Monday
+)
+async def test_mondays_board_does_not_have_the_counts_from_before_the_reset(db, monkeypatch, monday, bob):
+    """The game shows them for minutes, and they're all there is until ClashHero reads a player again: the
+    board had last season's order above "today 0"."""
+    now = datetime.fromisoformat(f"{monday}T05:01:00+00:00")
+    monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: now)
+    await insert_player(db, "#A", "Amy", 5410)  # read since, with a battle
+    await db.execute("INSERT INTO legend_days VALUES ('#A', ?, 'x', 5000, 5040)", (monday,))
+    await insert_player(db, "#B", "Bob", 5120)
+    await insert_player(db, "#C", "Cid", 4856)
+    await insert_player(db, "#D", "Dan", 1114, league="Legend League II")  # counts from 0 each week
+    await insert_player(db, "#E", "Eve", 300, league="Crystal League 12")  # ClashHero stores no days there
+    entries = await repo.board_entries(db, ["#A", "#B", "#C", "#D", "#E"], monday)
+    now_at = {e.name: e.trophies for e in entries}
+    assert now_at == {"Amy": 5040, "Bob": bob, "Cid": 5000, "Dan": 0, "Eve": 300}
 
 
 PERSON, BOT = discord.Member.__new__(discord.Member), NS(id=99)
