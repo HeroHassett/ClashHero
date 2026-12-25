@@ -9,6 +9,7 @@ import pytest
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
+from clashhero.repos import ranks
 from clashhero.services import cards
 from clashhero.services import icons as unit_icons
 
@@ -140,6 +141,14 @@ async def test_an_idle_week_is_all_of_one_kind(db):
     assert {await repo.day_kind(db, TAG, day) for day in days_from("2026-12-14", 7)} == {
         (True, "Legend League II")
     }
+
+
+async def test_an_idle_week_in_the_nightly_ranking_is_legend_league_ones(db):
+    """No other league has a ranking. The next battle, on Monday, was in the league below."""
+    await add_player(db, "Legend League II")
+    await add_battle(db, MONDAY, battle_type="ranked")
+    await ranks.store_full_ranking(db, "2026-12-16", [(TAG, 900, 5010)])
+    assert await repo.day_kind(db, TAG, "2026-12-15") == (False, "Legend League I")
 
 
 async def test_battles_inferred_from_trophies_do_not_say(db):

@@ -169,12 +169,20 @@ async def test_last_weeks_count_after_the_reset(db, show, monkeypatch):
     assert rows(shown.embed)["Dec 21"] == ["0", "0", "0"]
 
 
+async def test_last_weeks_count_of_somebody_new_on_a_monday(db, show, monkeypatch):
+    """ClashHero has no Sunday of theirs to compare it with."""
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 21, 9, tzinfo=UTC))
+    await add_day(db, MON, 995, 995)
+    await add_player(db, 995, first_read="2026-12-21T08:00:00+00:00")
+    shown = await show(cog.Legends.legends_week, 0)
+    assert shown.total == 0 and rows(shown.embed)["Dec 21"] == ["0", "0", "0"]
+
+
 async def test_last_weeks_count_after_mondays_first_battle(db, show, monkeypatch):
-    """The battle log can have that battle some minutes before the count starts again: it said 995, and
-    that battles were missing."""
+    """The battle log can have that battle some minutes before the count starts again."""
     monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 21, 17, 10, tzinfo=UTC))
     await add_day(db, "2026-12-20", 955, 995, attacks=[40])
-    await add_day(db, MON, 955, 995, attacks=[40])
+    await add_day(db, MON, 0, 40, attacks=[40])
     await add_player(db, 995)
     shown = await show(cog.Legends.legends_week, 0)
     assert shown.total == 40 and BATTLES_MISSING not in shown.embed.description
@@ -385,19 +393,19 @@ async def test_no_weekly_count_in_a_legend_league_one_week(db, show):
     assert shown["Dec 19"] == ["—", "—", "+146"]
 
 
-async def first_read_after_a_demotion(db):
+async def first_read_after_a_demotion(db, ranked=(90, 129)):
     """A Legend League I weekend as it was stored on Monday, ranking included."""
     await add_day(db, "2026-12-19", -56, 90, attacks=[40] * 4, defenses=[-14], battle_type="legend")
     await add_day(db, "2026-12-20", 90, 129, attacks=[39], battle_type="legend")
     await add_day(db, THU, 734, 774, attacks=[40])
     await add_player(db, 774)
-    for day, trophies in (("2026-12-19", 90), ("2026-12-20", 129)):
+    for day, trophies in zip(("2026-12-19", "2026-12-20"), ranked, strict=True):
         await ranks.store_full_ranking(db, day, [(TAG, 12297, trophies)])
 
 
-async def test_no_weekly_count_on_the_card_of_a_legend_league_one_day(db, monkeypatch):
-    """It said "EOD: 129" and "BOD: 90 (#12297)"."""
-    await first_read_after_a_demotion(db)
+@pytest.fixture
+def day_cards(monkeypatch):
+    """What each day card was drawn from."""
     drawn = []
 
     async def no_icon():
@@ -406,9 +414,26 @@ async def test_no_weekly_count_on_the_card_of_a_legend_league_one_day(db, monkey
     monkeypatch.setattr(cog, "_now", lambda: NOW)
     monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
     monkeypatch.setattr(cards, "render_legend_day", lambda **kw: drawn.append(kw) or b"png")
+    return drawn
+
+
+async def test_no_weekly_count_on_the_card_of_a_legend_league_one_day(db, day_cards):
+    """It said "EOD: 129" and "BOD: 90 (#12297)"."""
+    await first_read_after_a_demotion(db)
     await cog.stored_day_card(NS(db=db), TAG, "2026-12-20", None)
-    [card] = drawn
+    [card] = day_cards
     assert (card["eod"], card["bod"], card["bod_rank"]) == (None, None, None)
+
+
+async def test_no_weekly_count_as_yesterdays_end_after_a_promotion(db, day_cards, monkeypatch):
+    """Nobody has recorded the promotion."""
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 21, 10, tzinfo=UTC))
+    await add_day(db, "2026-12-20", 955, 995, attacks=[40])
+    await add_day(db, MON, 5000, 5040, attacks=[40], battle_type="legend")
+    await add_player(db, 5040, league="Legend League I")
+    await cog.stored_day_card(NS(db=db), TAG, MON, None)
+    [card] = day_cards
+    assert (card["eod"], card["trophies"]) == (5000, 5040)
 
 
 async def test_no_weekly_count_in_the_texts_of_a_legend_league_one_day(db, monkeypatch):
@@ -429,6 +454,17 @@ async def test_no_weekly_count_for_a_legend_league_one_day_on_the_season_page(db
     embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, THU)
     assert finals(embed) == {"12/19": "—", "12/20": "—", "12/24": "774"}
     assert [p.end for p in seen["card"].days[19:21]] == [None, None]
+
+
+async def test_the_nightly_ranking_has_the_end_that_was_stored_too_late(db, monkeypatch):
+    """It read them before the reset, still in Legend League I."""
+    await first_read_after_a_demotion(db, ranked=(5090, 5129))
+    seen = {}
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    monkeypatch.setattr(cards, "render_legend_season", lambda card: seen.update(card=card) or b"png")
+    embed, _ = await cog.render_legend_view(NS(db=db), None, "season", TAG, THU)
+    assert finals(embed) == {"12/19": "5090", "12/20": "5129", "12/24": "774"}
+    assert [p.end for p in seen["card"].days[19:21]] == [5090, 5129]
 
 
 async def late_counts(db):
