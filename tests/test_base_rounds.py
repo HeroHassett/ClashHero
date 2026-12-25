@@ -295,3 +295,116 @@ def test_a_base_to_avoid_is_reused_last():
         avoid={1},
     )
     assert [p.base_id for p in draft.picks] == [2, 1]
+
+
+# ------------------------------------------------------------------ who comes first
+
+
+def _picks(draft):
+    return [(p.player_tag, p.base_id, p.reason) for p in draft.picks]
+
+
+def test_the_last_fresh_base_goes_to_the_player_who_has_none():
+    """A swap can wait, a player new in the lineup can't; the picks stay in the lineup's order."""
+    library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
+    draft = _draft(
+        _players("#P1", "#P2", "#P3"),
+        library,
+        round_no=2,
+        previous={"#P1": 1, "#P2": 2},
+        previous_th={1: 16, 2: 16},
+        used={1, 2},
+    )
+    assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 2, "paused"), ("#P3", 3, "initial")]
+
+
+def test_a_new_town_hall_comes_before_the_swaps():
+    library = _lib((1, 16, "a"), (2, 15, "b"), (3, 16, "c"))
+    draft = _draft(
+        _players("#P1", "#P2"),
+        library,
+        round_no=2,
+        previous={"#P1": 1, "#P2": 2},
+        previous_th={1: 16, 2: 15},
+        used={1, 2},
+    )
+    assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 3, "schedule")]
+
+
+def test_whoever_lost_their_base_to_a_clanmate_comes_before_the_swaps():
+    library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
+    draft = _draft(
+        _players("#P1", "#P2"),
+        library,
+        round_no=2,
+        previous={"#P1": 1, "#P2": 2},
+        previous_th={1: 16, 2: 16},
+        used={1, 2},
+        given={2},
+    )
+    assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 3, "schedule")]
+
+
+def test_whoever_has_had_their_base_the_longest_is_swapped_first():
+    library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
+    draft = _draft(
+        _players("#P1", "#P2"),
+        library,
+        round_no=3,
+        previous={"#P1": 1, "#P2": 2},
+        previous_th={1: 16, 2: 16},
+        used={1, 2},
+        held_since={"#P1": 2, "#P2": 1},
+    )
+    assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 3, "schedule")]
+
+
+def test_everybody_gets_a_new_base_while_there_are_enough():
+    library = _lib((1, 16, "a"), (2, 15, "b"), (3, 16, "c"), (4, 16, "d"), (5, 16, "e"))
+    draft = _draft(
+        _players("#P1", "#P2", "#P3"),
+        library,
+        round_no=2,
+        previous={"#P1": 1, "#P2": 2},
+        previous_th={1: 16, 2: 15},
+        used={1, 2},
+        held_since={"#P1": 1, "#P2": 1},
+    )
+    assert {p.base_id for p in draft.picks} == {3, 4, 5} and not draft.out_of_fresh
+
+
+def _season(players, bases):
+    """Seven rounds with Reuse on in which everybody plays: who has which base in each."""
+    library = _lib(*((n, 16, f"{n:03d}") for n in range(1, bases + 1)))
+    held, since, last_used, rounds = {}, {}, {}, []
+    for number in range(1, 8):
+        draft = _draft(
+            _players(*(f"#P{n}" for n in range(players))),
+            library,
+            round_no=number,
+            previous=held,
+            previous_th={b.id: 16 for b in library},
+            used=set(last_used),
+            last_used=last_used,
+            held_since=since,
+            reuse_when_out=True,
+        )
+        since = since | {p.player_tag: number for p in draft.picks if p.reason != "paused"}
+        held = {p.player_tag: p.base_id for p in draft.picks}
+        last_used = last_used | dict.fromkeys(held.values(), f"round {number}")
+        rounds.append(held)
+    return rounds
+
+
+def test_reused_bases_go_round_the_whole_clan():
+    """14 players and 20 bases: the few that are free don't go to the same few players each time."""
+    rounds = _season(14, 20)
+    assert min(len({held[tag] for held in rounds}) for tag in rounds[0]) >= 3
+
+
+def test_nobody_is_given_a_base_that_a_clanmate_has_or_just_had():
+    rounds = _season(14, 20)
+    for before, now in zip([{}, *rounds], rounds, strict=False):
+        assert len(set(now.values())) == 14
+        swapped = {tag: base for tag, base in now.items() if base != before.get(tag)}
+        assert not set(swapped.values()) & set(before.values())

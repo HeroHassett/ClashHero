@@ -1069,6 +1069,47 @@ async def test_repick_fills_a_swap_paused_for_lack_of_fresh_bases(db, monkeypatc
     assert dm.user_id == 101 and dm.embed.title == "Spiral" and "Time to swap" in dm.embed.description
 
 
+async def out_of_bases(db, monkeypatch, *newcomers):
+    """Round 3 with nothing fresh left: Alpha has had their base since round 2, Bravo since round 1.
+    Returns the world, the round and the leader's press on Re-pick."""
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    for n in (1, 2):
+        await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(n)), by=MANAGER)
+    w.rid = await rounds.prepare_round(w.bot, event(3, (*LINEUP, *newcomers)))
+
+    async def repick():
+        return reply(await press_round(await panel_view(w, w.rid), "repick", act(w.bot)))
+
+    return w, repick
+
+
+async def test_repick_serves_the_player_without_a_base_first(db, monkeypatch):
+    w, repick = await out_of_bases(db, monkeypatch, ("#P3", "Charlie", 16))
+    (tower,) = await add_bases(db, "Tower")
+    assert "**Charlie**: — → Tower" in await repick()
+    rows = await rows_by_tag(db, w.rid)
+    assert rows["#P3"]["base_id"] == tower
+    assert (rows["#P1"]["reason"], rows["#P2"]["reason"]) == ("paused", "paused")
+
+
+async def test_repick_serves_whoever_has_had_their_base_the_longest_first(db, monkeypatch):
+    w, repick = await out_of_bases(db, monkeypatch)
+    (tower,) = await add_bases(db, "Tower")
+    await repick()
+    rows = await rows_by_tag(db, w.rid)
+    assert (rows["#P1"]["reason"], rows["#P2"]["base_id"]) == ("paused", tower)
+
+
+async def test_repick_answers_in_the_order_of_the_lineup(db, monkeypatch):
+    """Bravo is served first, but is still listed below Alpha."""
+    _, repick = await out_of_bases(db, monkeypatch)
+    await add_bases(db, "Tower", "Box")
+    text = await repick()
+    assert text.index("**Alpha**: Spiral → Box") < text.index("**Bravo**: Moat → Tower")
+
+
 async def test_send_button_requires_manager(db, monkeypatch):
     w = await world(db, monkeypatch)
     leaders(monkeypatch)
