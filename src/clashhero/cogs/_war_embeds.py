@@ -228,6 +228,14 @@ def war_sides(war: Any, clan_tag: str) -> tuple[Any, Any]:
     return war.opponent, war.clan
 
 
+def cwl_round(war: Any) -> int | None:
+    """The round of a CWL war, as the war itself has it: its tag's place in the league group that came
+    with it, or what the bot stored. None when it doesn't say."""
+    tag, group = getattr(war, "war_tag", None), getattr(war, "league_group", None)
+    rounds = enumerate(getattr(group, "rounds", None) or [], 1)
+    return next((n for n, tags in rounds if tag and tag in tags), getattr(war, "cwl_round", None))
+
+
 def side_badge(side: Any) -> str | None:
     """A coc.py clan's badge URL (the medium size), or None."""
     badge = getattr(side, "badge", None)
@@ -844,6 +852,15 @@ def last_score_line() -> str:
 
 
 BEFORE_BATTLE_DAY = "Nobody can attack until battle day starts."
+# Nothing is left in the wars the bot sees, and there's one it can't see.
+NOTHING_SEEN_LEFT = "Nothing left that I can see."
+
+
+def _timer(state: str | None, start: Any, end: Any) -> str:
+    """``battle day starts <t:…:R>``, ``ends …`` or ``ended …``."""
+    if state == "preparation":
+        return f"battle day starts {ts(start)}"
+    return f"{'ends' if state == 'inWar' else 'ended'} {ts(end)}"
 
 
 def _by_attacks_left(
@@ -910,12 +927,7 @@ def remaining_embed(
     per = getattr(war, "attacks_per_member", None) or (1 if is_cwl else 2)
     label = label or ("CWL" if is_cwl else "War")
     state, unseen = state_value(war), getattr(war, "end_unseen", False)
-    if state == "preparation":
-        when = f"battle day starts {ts(_when(war.start_time))}"
-    elif state == "inWar":
-        when = f"ends {ts(_when(war.end_time))}"
-    else:
-        when = f"ended {ts(_when(war.end_time))}"
+    when = _timer(state, _when(war.start_time), _when(war.end_time))
     head = [f"{label} vs **{escape(theirs.name)}** · {when}"]
     if state != "preparation":
         our_tags = {m.tag for m in ours.members}
@@ -942,12 +954,7 @@ def stored_remaining_embed(
     its timer), the attacks used, then who missed (or is left; those ``outside`` the clan marked),
     unless the bot didn't see every attack, when it can't tell."""
     state = war.get("state") or "warEnded"
-    if state == "preparation":
-        when = f"battle day starts {ts(war.get('start_time'))}"
-    elif state == "inWar":
-        when = f"ends {ts(war.get('end_time'))}"
-    else:
-        when = f"ended {ts(war.get('end_time'))}"
+    when = _timer(state, war.get("start_time"), war.get("end_time"))
     head = [f"{war_label(war)} vs **{escape(war.get('opponent_name'))}** · {when}"]
     per = attacks_per(war)
     if state != "preparation":
@@ -987,19 +994,19 @@ def _parse_iso(raw: str | None) -> datetime | None:
 class AccountWar:
     """One account in /war remaining player/user: where it's at war and how many attacks it has
     left. ``state``: left (battle day, attacks left), prep, done (all used), over (the war has
-    ended), out (not attacking: ``why`` says why)."""
+    ended), out (not attacking: ``why`` says why), unseen (the bot can't see its war: ``why``)."""
 
     tag: str
-    name: str
+    name: str | None = None
     town_hall: int | None = None
+    clan_tag: str | None = None
     clan: str | None = None
     state: str = "out"
-    left: int = 0
-    label: str = "War"
-    opponent: str | None = None
-    when: Any = None  # battle day's end (left, done), its start (prep), the war's end (over)
+    left: int = 0  # once it's over: missed, as far as the bot saw every attack
     position: int | None = None
+    war: str = ""  # the line above the war's accounts (``account_war_line``)
     why: str = ""
+    stored: bool = False  # as the bot last saw it: the game couldn't be asked
 
 
 ACCOUNT_SECTIONS = (
@@ -1008,25 +1015,32 @@ ACCOUNT_SECTIONS = (
     ("done", "All attacks used"),
     ("over", "War over"),
     ("out", "Not attacking"),
+    ("unseen", "Couldn't be read"),
 )
 
 
+def account_war_line(war: Any, clan_tag: str, clan: str | None, round_no: int | None = None) -> str:
+    """A war above its accounts: ``Us vs **Rivals** · CWL round 2 · ends <t:…:R>``, and below that, once
+    it's over, that the bot can't tell who missed, if it can't. ``round_no``: the CWL round, when the war
+    itself doesn't say."""
+    _, theirs = war_sides(war, clan_tag)
+    line = [f"{escape(clan)} vs **{escape(theirs.name)}**"]
+    if getattr(war, "is_cwl", False):
+        round_no = round_no or cwl_round(war)
+        line.append(f"CWL round {round_no}" if round_no else "CWL")
+    line.append(_timer(state_value(war), _when(war.start_time), _when(war.end_time)))
+    if getattr(war, "all_seen", True):
+        return SEP.join(line)
+    return f"{SEP.join(line)}\n{cant_tell_line(end_unseen=getattr(war, 'end_unseen', False))}"
+
+
 def _account_line(a: AccountWar) -> str:
-    who = _join(
-        f"**{a.position}.**" if a.position else "", th_icon(a.town_hall), f"**{escape(a.name, a.tag)}**"
-    )
-    clan = f" ({escape(a.clan)})" if a.clan else ""
-    war = f"{a.label} vs **{escape(a.opponent)}**{clan}"
+    who = _join(f"**{a.position}.**" if a.position else "", th_icon(a.town_hall), escape(a.name, a.tag))
+    if a.why:
+        return SEP.join([who, *([escape(a.clan)] if a.clan else []), a.why])
     if a.state == "left":
-        return SEP.join([who, f"**{a.left}** left", war, f"ends {ts(_when(a.when))}"])
-    if a.state == "prep":
-        return SEP.join([who, war, f"battle day starts {ts(_when(a.when))}"])
-    if a.state == "done":
-        return SEP.join([who, war])
-    if a.state == "over":
-        missed = [f"{arrow('down')} missed **{a.left}**"] if a.left else []
-        return SEP.join([who, war, f"ended {ts(_when(a.when))}", *missed])
-    return SEP.join([who, *([escape(a.clan)] if a.clan else []), a.why])
+        return f"{who}{SEP}**{a.left}** left"
+    return f"{who}{SEP}{arrow('down')} missed **{a.left}**" if a.state == "over" and a.left else who
 
 
 def accounts_remaining_embed(
@@ -1034,7 +1048,8 @@ def accounts_remaining_embed(
 ) -> discord.Embed:
     """Fill ``e`` with a player's (or a user's) accounts: the attacks they have left, then each
     account under what it's doing (attacks left, battle day not started, all used, war over, not
-    attacking), with its position, Town Hall, the war and its timer."""
+    attacking, couldn't be read), below the war it's in, with its position and Town Hall. The first
+    line only speaks for wars the bot can see right now."""
     head = [f"Accounts of <@{user_id}>"] if user_id else []
     left = [a for a in accounts if a.state == "left"]
     if left:
@@ -1042,6 +1057,8 @@ def accounts_remaining_embed(
         head.append(
             f"{ICONS['time']} {bold_count(total, 'attack')} left across {bold_count(len(left), 'account')}"
         )
+    elif any(a.state == "unseen" or (a.stored and a.state in ("over", "out")) for a in accounts):
+        head.append(NOTHING_SEEN_LEFT)
     elif any(a.state == "done" for a in accounts):
         head.append(f"{arrow('up')} No attacks left on battle day.")
     elif any(a.state == "prep" for a in accounts):
@@ -1050,9 +1067,14 @@ def accounts_remaining_embed(
         head.append("No account is in a war right now.")
     sections = [("\n".join(head), [])]
     for state, title in ACCOUNT_SECTIONS:
-        lines = [_account_line(a) for a in accounts if a.state == state]
-        if lines:
-            sections.append((f"**{title}**", lines))
+        wars: dict[str, list[AccountWar]] = {}
+        for a in accounts:
+            if a.state == state:
+                wars.setdefault(a.war, []).append(a)
+        for i, (war, players) in enumerate(wars.items()):
+            above = [*([f"**{title}**"] if i == 0 else []), *([war] if war else [])]
+            players.sort(key=lambda a: a.position or 0)
+            sections.append(("\n".join(above), [_account_line(a) for a in players]))
     fill_sections(e, sections)
     return e
 

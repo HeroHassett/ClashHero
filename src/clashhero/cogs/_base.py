@@ -168,8 +168,9 @@ async def _drop_public_placeholder(interaction: discord.Interaction) -> None:
 
 # What a question to the game can fail with (a timeout is an OSError too).
 API_ERRORS = (coc.ClashOfClansException, aiohttp.ClientError, OSError)
-# The options that take a tag, and what it has to be the tag of.
-TAG_OPTIONS = {"clan": "clan", "clan_tag": "clan", "player": "player", "player_tag": "player"}
+# The options that take a tag, and what it has to be the tag of. The player first: a command with both
+# that asks the game about a player (/war remaining) doesn't need the clan then.
+TAG_OPTIONS = {"player": "player", "player_tag": "player", "clan": "clan", "clan_tag": "clan"}
 
 
 def _typed_tag(interaction: discord.Interaction) -> tuple[str, str] | None:
