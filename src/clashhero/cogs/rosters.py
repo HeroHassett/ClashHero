@@ -10,6 +10,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import Any
 
 import discord
 from discord import app_commands
@@ -28,6 +29,7 @@ from clashhero.cogs._base import (
 )
 from clashhero.cogs._roster_views import md_name
 from clashhero.constants import MAX_TOWN_HALL
+from clashhero.db.database import Database
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights
 from clashhero.repos import rosters as repo
@@ -794,7 +796,7 @@ class Rosters(BaseCog):
         substitutes="How many substitutes after the top picks (default 5)",
         cwl_seasons="How many recent CWL seasons of history to use (default 3)",
         preset="Try a preset for this run only (default: the roster's scoring, see /roster scoring)",
-        apply="Put the picks into Confirmed / Substitute (roster managers; asks first)",
+        apply="Put the picks into Confirmed and Substitutes (roster managers; asks first)",
     )
     @app_commands.rename(preset="scoring")
     @app_commands.choices(preset=SCORING_CHOICES)
@@ -843,26 +845,10 @@ class Rosters(BaseCog):
         if not result.ranked or not (apply or is_manager):
             await interaction.followup.send(embeds=embeds, ephemeral=True)
             return
-        if not apply:
-            view = views.SuggestView(result, color=color)
-            await interaction.followup.send(embeds=embeds, view=view, ephemeral=True)
-            view.origin = interaction
-            return
-        confirmed, subs = result.confirmed, result.substitutes
-        new = sum(not s.candidate.signed_up for s in confirmed + subs)
-        free = row["max_members"] - await repo.signed_up_count(self.db, row["id"])
-        text = (
-            f"Apply this lineup to **{md_name(row['name'])}**? {len(confirmed)} → Confirmed, "
-            f"{len(subs)} → Substitute; other signups in Confirmed move to Substitute (nobody is removed, "
-            "locked players stay)."
-        )
-        if new > free:
-            text += (
-                f"\n⚠️ {new} pick(s) aren't signed up but only {max(free, 0)} slot(s) are free; the rest "
-                "will fail as full. Remove signups or raise max_members first."
-            )
-        view = _ConfirmSuggest(row["id"], result, color=color)
-        await interaction.followup.send(text, embeds=embeds, view=view, ephemeral=True)
+        view = _SuggestLineup(row["id"], result, embeds, color=color)
+        if apply:
+            embeds = await view.question(self.db, row)
+        await interaction.followup.send(embeds=embeds, view=view, ephemeral=True)
         view.origin = interaction
 
     # ------------------------------------------------------------------ auto-ping
@@ -1187,6 +1173,19 @@ async def _ask(
     view.origin = interaction
 
 
+async def _outcome(action: Awaitable[discord.Embed], label: str) -> discord.Embed:
+    """What a confirmed ``action`` answers, or why it failed: its buttons are gone by then, so the
+    message itself has to say so."""
+    try:
+        return await action
+    except Exception as e:
+        text = error_message(e)
+        if text is None:
+            log.exception("%s: the confirmed action failed", label)
+            text = "Something went wrong. It's been logged; try again in a moment."
+        return fail_embed(text)
+
+
 class _Confirm(views.EphemeralView):
     """Confirm / Cancel for a destructive roster command (ephemeral: only the invoker sees it)."""
 
@@ -1199,14 +1198,7 @@ class _Confirm(views.EphemeralView):
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         self.stop()
         await interaction.response.edit_message(view=None)
-        try:
-            embed = await self.action(interaction)
-        except Exception as e:
-            text = error_message(e)
-            if text is None:
-                log.exception("%s: the confirmed action failed", self.confirm.label)
-                text = "Something went wrong. It's been logged; try again in a moment."
-            embed = fail_embed(text)
+        embed = await _outcome(self.action(interaction), self.confirm.label)
         await interaction.edit_original_response(content=None, embed=embed, view=None)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
@@ -1243,43 +1235,82 @@ class _ConfirmPing(views.EphemeralView):
         await interaction.response.edit_message(content=None, embed=fail_embed("Cancelled."), view=None)
 
 
-class _ConfirmSuggest(views.SuggestView):
-    """Apply / Cancel (and the "Why?" menus) for ``/roster suggest apply:True`` (ephemeral, so
-    only the invoker sees it)."""
+class _SuggestLineup(views.SuggestView):
+    """A suggestion as roster managers see it (ephemeral, so only the invoker does): the "Why?" menus
+    and **Apply lineup**, which asks first. The question and then the result stand below the lineup,
+    in the same message."""
 
-    def __init__(self, roster_id: int, suggestion: views.Suggestion, *, color: discord.Color | None) -> None:
-        super().__init__(suggestion, color=color, timeout=300)
+    def __init__(
+        self,
+        roster_id: int,
+        suggestion: views.Suggestion,
+        embeds: list[discord.Embed],
+        *,
+        color: discord.Color | None,
+    ) -> None:
+        super().__init__(suggestion, color=color)
         self.roster_id = roster_id
-        self.confirmed = [s.candidate.tag for s in suggestion.confirmed]
-        self.substitutes = [s.candidate.tag for s in suggestion.substitutes]
+        self.embeds = embeds
+        self._show(self.ask)
 
-    @discord.ui.button(label="Apply lineup", style=discord.ButtonStyle.success, row=2)  # under the menus
-    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+    def _show(self, *buttons: discord.ui.Button) -> None:
+        for button in (self.ask, self.confirm, self.back):
+            self.remove_item(button)
+        for button in buttons:
+            self.add_item(button)
+
+    def _below(self, embed: discord.Embed) -> list[discord.Embed]:
+        return views.below_suggestion(self.embeds, embed)
+
+    async def question(self, db: Database, roster) -> list[discord.Embed]:
+        """The message while it asks whether to apply the lineup."""
+        self._show(self.confirm, self.back)
+        text = await views.apply_question(db, roster, self.suggestion.confirmed, self.suggestion.substitutes)
+        return self._below(discord.Embed(description=text, color=self.color))
+
+    async def _roster(self, interaction: discord.Interaction) -> Any:
+        """The roster, for a roster manager's press; None when it's gone, which the message then says."""
         await require(interaction, "roster")
         roster = await repo.get_roster(interaction.client.db, self.roster_id)
         if roster is None:
-            await interaction.response.edit_message(
-                content=None, embed=fail_embed("That roster no longer exists."), view=None
-            )
-            return
-        self.stop()
-        await interaction.response.edit_message(
-            content=f"Applying to **{md_name(roster['name'])}**…", view=None
-        )
-        summary = await views.apply_suggestion(
+            self.stop()
+            gone = self._below(fail_embed("That roster no longer exists."))
+            await interaction.response.edit_message(embeds=gone, view=None)
+        return roster
+
+    async def _apply(self, interaction: discord.Interaction, roster) -> discord.Embed:
+        done = await views.apply_suggestion(
             interaction.client,
             interaction.guild,
             roster,
-            self.confirmed,
-            self.substitutes,
+            [s.candidate.tag for s in self.suggestion.confirmed],
+            [s.candidate.tag for s in self.suggestion.substitutes],
             actor=interaction.user,
         )
-        await interaction.followup.send(embed=views.apply_embed(roster["name"], summary), ephemeral=True)
+        return views.apply_embed(roster["name"], done)
 
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=2)
-    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+    @discord.ui.button(label="Apply lineup", style=discord.ButtonStyle.success, row=3)  # under the menus
+    async def ask(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        roster = await self._roster(interaction)
+        if roster is not None:
+            embeds = await self.question(interaction.client.db, roster)
+            await interaction.response.edit_message(embeds=embeds, view=self)
+
+    @discord.ui.button(label="Apply lineup", style=discord.ButtonStyle.success, row=3)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        roster = await self._roster(interaction)
+        if roster is None:
+            return
         self.stop()
-        await interaction.response.edit_message(content=None, embed=fail_embed("Cancelled."), view=None)
+        working = discord.Embed(description=f"Applying to **{md_name(roster['name'])}**…", color=self.color)
+        await interaction.response.edit_message(embeds=self._below(working), view=None)
+        result = await _outcome(self._apply(interaction, roster), "Apply lineup")
+        await interaction.edit_original_response(embeds=self._below(result))
+
+    @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=3)
+    async def back(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self._show(self.ask)
+        await interaction.response.edit_message(embeds=self.embeds, view=self)
 
 
 async def setup(bot) -> None:

@@ -13,11 +13,13 @@ from test_autoroles import LEADER, Server
 
 from clashhero.cogs import _roster_views as views
 from clashhero.cogs import rosters as cog_mod
+from clashhero.cogs._log_embeds import arrow
 from clashhero.repos import rosters as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import MissingManagerRole
 from clashhero.utils.fmt import ts
 from clashhero.utils.resolve import ResolveError
+from clashhero.utils.style import ICONS
 
 FUTURE = (datetime.now(UTC) + timedelta(days=3)).replace(microsecond=0).isoformat()
 PAST = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0).isoformat()
@@ -1658,10 +1660,191 @@ async def test_suggest_why_menu_answers_privately(db, monkeypatch):
     monkeypatch.setattr(cog_mod, "require", allowed)  # a roster manager
     applying = FakeInteraction(cog.bot)
     await cog.suggest.callback(cog, applying, str(rid), apply=True)
-    confirm = applying.followup.sent[-1][1]["view"]
-    labels = [getattr(c, "label", None) for c in confirm.children]
-    assert "Apply lineup" in labels and "Cancel" in labels
-    assert any(isinstance(c, discord.ui.Select) for c in confirm.children)
+    question = applying.followup.sent[-1][1]
+    assert buttons(question["view"]) == ["Apply lineup", "Back"]
+    assert any(isinstance(c, discord.ui.Select) for c in question["view"].children)
+    assert question["embeds"][-1].description.startswith("Apply this lineup to **CWL**?")
+
+
+def buttons(view) -> list[str]:
+    return [c.label for c in view.children if isinstance(c, discord.ui.Button)]
+
+
+async def click(view, label, bot):
+    """Press the view's button with this label; returns the interaction."""
+    it = FakeInteraction(bot)
+    button = next(c for c in view.children if getattr(c, "label", None) == label)
+    await button.callback(it)
+    return it
+
+
+async def suggested(db, monkeypatch, **options):
+    """``/roster suggest`` run by a roster manager: (roster id, the cog, the reply's arguments)."""
+    monkeypatch.setattr(cog_mod, "has_permission", manager_permission)
+    rid = await db.fetchval("SELECT MAX(id) FROM rosters", ())
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    await cog.suggest.callback(cog, it, str(rid), **options)
+    return rid, cog, it.followup.sent[-1][1]
+
+
+async def lineup(db, rid):
+    return {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
+
+
+async def test_a_suggestion_is_applied_with_its_button(db, monkeypatch, still_manager):
+    for tag in ("#A", "#B"):
+        await add_player(db, tag, link=7)
+    await make(db, max_members=10, category="cwl")
+    rid, cog, first = await suggested(db, monkeypatch)
+    view, suggestion = first["view"], first["embeds"]
+    assert buttons(view) == ["Apply lineup"]
+    rows = [(type(c).__name__, c.row) for c in view.children if c.row is not None]
+    assert rows == [("Button", 3)]  # below up to three "Why?" menus
+
+    asked = (await click(view, "Apply lineup", cog.bot)).response.last("edit")  # the same message
+    assert asked["embeds"][:-1] == suggestion  # the question stands below it, next to the buttons
+    assert asked["embeds"][-1].description.startswith("Apply this lineup to **CWL**?\n**2** → Confirmed")
+    assert buttons(asked["view"]) == ["Apply lineup", "Back"]
+    assert await lineup(db, rid) == {}  # nothing happens before the answer
+
+    back = (await click(asked["view"], "Back", cog.bot)).response.last("edit")
+    assert back["embeds"] == suggestion and buttons(back["view"]) == ["Apply lineup"]
+
+    await click(back["view"], "Apply lineup", cog.bot)
+    done = await click(back["view"], "Apply lineup", cog.bot)
+    assert await lineup(db, rid) == {"#A": "Confirmed", "#B": "Confirmed"}
+    working = done.response.last("edit")
+    assert working["view"] is None and working["embeds"][-1].description == "Applying to **CWL**…"
+    (result,) = done.original_edits
+    assert result["embeds"][:-1] == suggestion
+    assert result["embeds"][-1].description.split("\n")[0] == "✅ Applied to **CWL**: **2** Confirmed."
+    assert done.followup.sent == []  # one message, which says it once
+
+
+async def test_each_press_of_apply_needs_a_roster_manager(db, monkeypatch):
+    await add_player(db, "#A", link=7)
+    await make(db, max_members=10)
+
+    async def refused(interaction, scope="bot"):
+        raise MissingManagerRole(scope)
+
+    rid, cog, first = await suggested(db, monkeypatch)
+    monkeypatch.setattr(cog_mod, "require", refused)
+    with pytest.raises(MissingManagerRole):
+        await click(first["view"], "Apply lineup", cog.bot)
+
+    async def allowed(interaction, scope="bot"):
+        return None
+
+    monkeypatch.setattr(cog_mod, "require", allowed)
+    await click(first["view"], "Apply lineup", cog.bot)
+    monkeypatch.setattr(cog_mod, "require", refused)
+    with pytest.raises(MissingManagerRole):
+        await click(first["view"], "Apply lineup", cog.bot)
+    assert await lineup(db, rid) == {}
+
+
+async def test_the_question_names_who_has_not_offered_to_play(db, monkeypatch, still_manager):
+    """Trophies rank them: Ace and Bo said they can only step in, Cy and Dee never signed up."""
+    for i, name in enumerate(("Ace", "Bo", "Cy", "Dee", "Eve", "Finn")):
+        await add_player(db, f"#{name.upper()}", link=7, name=name, heroes=400 - 20 * i, th=17 - i // 2)
+    rid = await make(db, max_members=6, category="cwl")
+    g = await group_ids(db, rid)
+    groups = {
+        "#ACE": "Available to sub",
+        "#BO": "Available to sub",
+        "#EVE": "Available all 7 days",
+        "#FINN": "Confirmed",
+    }
+    for tag, group in groups.items():
+        await repo.add_member(
+            db, rid, tag, user_id=7, group_id=g[group], name=tag, town_hall=16, heroes_total=1
+        )
+    _, cog, first = await suggested(db, monkeypatch, size=3, substitutes=1)
+    asked = (await click(first["view"], "Apply lineup", cog.bot)).response.last("edit")
+    assert asked["embeds"][-1].description.split("\n") == [
+        "Apply this lineup to **CWL**?",
+        "**3** → Confirmed · **1** → Substitutes",
+        "",
+        '🔁 **2** for Confirmed said "Available to sub": **Ace**, **Bo**',
+        f"{ICONS['time']} **2** haven't signed up: **Cy**, **Dee**",
+        f"{arrow('down')} **1** moves from Confirmed to Substitutes: **Finn**",
+        "-# Nobody is removed, and locked players stay where they are.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "limit, warning",
+    [
+        (3, None),
+        (2, "The roster has room for only **1** of them."),
+        (1, "The roster is full."),
+    ],
+)
+async def test_the_question_says_when_the_roster_is_too_small(db, limit, warning):
+    from clashhero.repos.roster_scoring import Candidate
+
+    rid = await make(db, max_members=limit)
+    await repo.add_member(db, rid, "#A", user_id=7, group_id=None, name="A", town_hall=16, heroes_total=1)
+    picks = [NS(candidate=Candidate(tag, tag[1:])) for tag in ("#A", "#B", "#C1")]
+    question = await views.apply_question(db, await repo.get_roster(db, rid), picks, [])
+    lines = question.split("\n")
+    assert f"{ICONS['time']} **2** haven't signed up: **B**, **C1**" in lines
+    advice = "Remove signups first, or raise `max_members` with `/roster edit`."
+    expected = [f"{ICONS['warning']} {warning} {advice}"] if warning else []
+    assert [x for x in lines if ICONS["warning"] in x] == expected
+
+
+async def test_a_changed_mind_is_respected_when_a_lineup_is_applied(db, monkeypatch, still_manager):
+    """A suggestion can be some minutes old when it's applied."""
+    for tag in ("#A", "#B"):
+        await add_player(db, tag, link=7)
+    rid = await make(db, max_members=10, category="cwl")
+    g = await group_ids(db, rid)
+    _, cog, first = await suggested(db, monkeypatch)
+    await repo.add_member(
+        db, rid, "#A", user_id=7, group_id=g["Not participating"], name="A", town_hall=16, heroes_total=1
+    )
+    await click(first["view"], "Apply lineup", cog.bot)
+    done = await click(first["view"], "Apply lineup", cog.bot)
+    assert await lineup(db, rid) == {"#A": "Not participating", "#B": "Confirmed"}
+    text = text_of(done.original_edits[-1]["embeds"][-1])
+    assert "**1** Confirmed" in text and "**A** signed up as not participating" in text
+
+
+async def test_applying_to_a_roster_that_is_gone_or_fails_says_so(db, monkeypatch, still_manager):
+    await add_player(db, "#A", link=7)
+    await make(db, max_members=10)
+    rid, cog, first = await suggested(db, monkeypatch)
+    await click(first["view"], "Apply lineup", cog.bot)
+
+    async def broken(*args, **kw):
+        raise RuntimeError("boom")
+
+    with monkeypatch.context() as m:
+        m.setattr(views, "apply_suggestion", broken)
+        failed = await click(first["view"], "Apply lineup", cog.bot)
+    assert "Something went wrong" in failed.original_edits[-1]["embeds"][-1].description
+
+    _, cog, first = await suggested(db, monkeypatch)
+    await repo.delete_roster(db, rid)
+    gone = (await click(first["view"], "Apply lineup", cog.bot)).response.last("edit")
+    assert gone["view"] is None and gone["embeds"][-1].description == "❌ That roster no longer exists."
+
+
+def test_a_question_always_fits_below_a_suggestion():
+    def embeds(text, notes):
+        e = discord.Embed(title="Suggested lineup", description="x" * text)
+        return [e.add_field(name="How the score works", value="y" * notes)]
+
+    question = discord.Embed(description="z" * 900)
+    small, notes, big = embeds(3000, 500), embeds(4090, 1000), [*embeds(4090, 10), *embeds(1700, 10)]
+    assert views.below_suggestion(small, question) == [*small, question]
+    shorter = views.below_suggestion(notes, question)  # the notes make room, the lineup stays
+    assert [e.description for e in shorter] == ["x" * 4090, "z" * 900] and not shorter[0].fields
+    assert notes[0].fields  # a copy: Back shows them again
+    assert views.below_suggestion(big, question) == [question]
 
 
 async def cwl_stars_behind_why(db, now):

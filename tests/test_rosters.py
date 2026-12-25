@@ -328,7 +328,7 @@ async def test_apply_suggestion_end_to_end(db):
     roster = await repo.get_roster(db, rid)
     actor = NS(id=1, mention="<@1>")
 
-    text = await views.apply_suggestion(
+    done = await views.apply_suggestion(
         fake_bot(db), fake_guild(), roster, ["#A", "#B", "#C1"], ["#D"], actor=actor
     )
     groups = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
@@ -341,11 +341,12 @@ async def test_apply_suggestion_end_to_end(db):
     }
     placed = {m["player_tag"]: m["placed_by_manager"] for m in await repo.list_members(db, rid)}
     assert placed == {"#A": 0, "#B": 1, "#C1": 1, "#D": 1, "#OLD": 1}  # #A was left as it was
-    assert "Moved out of Confirmed**: OLD" in text and "Signed up: C1" in text
+    assert (done.confirmed, done.substitutes) == (3, 1)
+    assert done.added == ["C1", "D"] and done.demoted == ["OLD"] and not done.errors
     again = await views.apply_suggestion(
         fake_bot(db), fake_guild(), roster, ["#A", "#B", "#C1"], ["#D"], actor=actor
     )
-    assert again == "Roster already matches the suggestion."
+    assert not again.changed and (again.confirmed, again.substitutes) == (3, 1)
 
 
 async def test_apply_suggestion_never_moves_locked_players(db):
@@ -364,12 +365,12 @@ async def test_apply_suggestion_never_moves_locked_players(db):
     await repo.set_locked(db, rid, "#KEEP", True)
     await repo.set_locked(db, rid, "#SUB", True)
     roster = await repo.get_roster(db, rid)
-    text = await views.apply_suggestion(
+    done = await views.apply_suggestion(
         fake_bot(db), fake_guild(), roster, ["#A", "#SUB"], ["#OUT"], actor=NS(id=1, mention="<@1>")
     )
     groups = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
     assert groups == {"#KEEP": "Confirmed", "#SUB": "Substitutes", "#A": "Confirmed", "#OUT": "Substitutes"}
-    assert "Moved out of Confirmed" not in text
+    assert done.demoted == [] and (done.confirmed, done.substitutes) == (1, 1)  # as they stand now
 
 
 def test_render_suggestion_embeds():
@@ -648,8 +649,6 @@ def test_roster_result_helpers():
     assert views.names_text([f"N{i}" for i in range(50)], limit=30) == "**N0**, **N1**, **N2**, … 47 more"
     assert views.removed_embed(["A"], "CWL").description == "✅ Removed **A** from **CWL**."
     assert views.removed_embed([], "CWL").color == FAILURE
-    applied = views.apply_embed("CWL", "**Confirmed**\nSigned up: A")
-    assert applied.description == "✅ Lineup applied to **CWL**.\n\n**Confirmed**\nSigned up: A"
     res = views.MoveResult(moved=["A"], unchanged=["C"], errors=["B `#B`: Subs is full (15)"])
     moved = views.move_embed(res, "Subs", "Confirmed")
     assert moved.color == SUCCESS
