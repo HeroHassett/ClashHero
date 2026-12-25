@@ -132,6 +132,16 @@ async def test_an_idle_week_between_battles_goes_with_the_nearest(db):
     assert (await repo.day_kind(db, TAG, "2026-12-18"))[0] is True
 
 
+async def test_an_idle_week_is_all_of_one_kind(db):
+    """A battle in Legend League I 4 days before it, one below 2 days after it."""
+    await add_player(db, "Legend League II")
+    await add_battle(db, "2026-12-10")
+    await add_battle(db, "2026-12-22", battle_type="ranked")
+    assert {await repo.day_kind(db, TAG, day) for day in days_from("2026-12-14", 7)} == {
+        (True, "Legend League II")
+    }
+
+
 async def test_battles_inferred_from_trophies_do_not_say(db):
     await add_player(db, "Legend League II")
     await add_battle(db, "2026-12-22", battle_type=None, stars=None)

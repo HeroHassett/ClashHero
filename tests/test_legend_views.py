@@ -9,7 +9,7 @@ import pytest
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
-from clashhero.repos.legends import Hit
+from clashhero.repos.legends import DayStats, Hit
 from clashhero.services import cards
 from clashhero.services import icons as unit_icons
 from clashhero.services.emojis import EMOJIS
@@ -79,6 +79,13 @@ def test_today_embed_layout():
     assert defenses[1] == "-25  ···   —    auto-filled (no defense received)"
     assert e.footer.text == "Nov 07 · Net +72 · some battles inferred from trophy changes"
     assert e.timestamp == datetime(2026, 11, 7, 18, tzinfo=UTC)
+
+
+def test_a_day_whose_end_nobody_knows():
+    """It said the day ended where it began."""
+    assert code_blocks(today_embed(end=None).description)[0][3] == "TROPHIES   4945 → —"
+    e = E.day_embed(name="STUTS", tag=TAG, day=DAY, stats=DayStats(TAG, [40], [-20]), start=4945, end=None)
+    assert "**4,945** → **—** · ▲ **+20**" in e.description
 
 
 def test_battle_lines_stay_aligned_with_cjk_names():

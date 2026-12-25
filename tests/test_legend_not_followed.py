@@ -23,6 +23,7 @@ SEASON = "2026-11-30"
 LEFT_AT = f"{LEFT}T14:00:00+00:00"
 A_MOMENT_AGO = "2026-12-24T10:24:30+00:00"
 NO_RECORD = "ClashHero has no record of **Alice** {}. It follows members of linked clans and linked accounts."
+DOWN = "⚠️ The Clash of Clans API didn't answer: shown from the bot's records"
 
 
 class Api:
@@ -282,6 +283,14 @@ async def test_today_when_nobody_can_say(left):
     assert embed.description == NO_RECORD.format("on Dec 24")
 
 
+async def test_the_trophies_of_now_are_certain(db):
+    """Also when the day has no end on record: they were read a moment ago."""
+    await store_player(db, read=A_MOMENT_AGO)
+    await store_day(db, TODAY, 5180, None, attacks=[26])
+    embed = await logs(db, Api(), "day")
+    assert "**5,206** trophies" in trophies_line(embed)
+
+
 async def test_todays_week_below_legend_one(db, season):
     """Left on Tuesday: Monday from ClashHero's records, the rest from the battle log, which no longer has
     Monday. The total is the player's trophies."""
@@ -291,6 +300,63 @@ async def test_todays_week_below_legend_one(db, season):
     embed = await logs(db, Api(log, trophies=720, league="Legend League II"), "day")
     assert "**Attacks 18/30**" in embed.description and "**720** trophies" in trophies_line(embed)
     assert season[0].days[season[0].today].attacks == 16
+
+
+async def test_a_lost_defense_below_legend_one(db):
+    """Defenses earn trophies there, so it's +0; read from the battle log, the page said -0."""
+    log = [
+        api_battle(f"{TODAY}T06:00", attack=False, kind="ranked"),
+        api_battle(f"{TODAY}T07:00", kind="ranked"),
+    ]
+    embed = await logs(db, Api(log, trophies=40, league="Legend League II"), "day")
+    [lost] = [line for line in embed.description.splitlines() if "★★★" in line and "+40" not in line]
+    assert "+0" in lost and "-0" not in embed.description
+
+
+async def test_a_monday_morning_below_legend_one(db, season, monkeypatch):
+    """Until the first battle, from 17:00 UTC on, the game still shows last week's count."""
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 21, 10, tzinfo=UTC))
+    api = Api(log_of({"2026-12-20": 3}, kind="ranked"), trophies=1094, league="Legend League II")
+    embed = await logs(db, api, day="2026-12-21")
+    assert "**0** trophies" in trophies_line(embed)
+    assert (season[0].trophies, season[0].days[season[0].today].end) == (0, 0)
+
+
+@pytest.fixture
+async def member(db):
+    """Alice is in a linked clan, since yesterday."""
+    await store_player(db, read=A_MOMENT_AGO)
+    await db.execute("UPDATE players SET clan_tag = '#2PY0'")
+    await db.add_guild_clan(1, "#2PY0")
+    await store_day(db, YESTERDAY, 5180, 5206, attacks=[26])
+    return db
+
+
+@pytest.mark.parametrize(
+    ("league", "why"),
+    [
+        ("Legend League I", ""),
+        ("Titan League 27", " It records ranked battles from Dragon League 28 up."),
+        ("Unranked", " It records ranked battles from Dragon League 28 up."),
+    ],
+)
+async def test_a_member_is_not_told_that_only_members_are_followed(member, league, why):
+    embed = (await week(member, Api(league=league), weeks_ago=2))["embed"]
+    assert embed.description == f"ClashHero has no record of **Alice** in the week of Dec 7.{why}"
+
+
+async def test_a_linked_account_is_not_told_that_only_those_are_followed(left):
+    await left.link_player(TAG, 1)
+    embed = await logs(left, Api(today_log()), "def", "2026-12-15")
+    assert embed.description == "ClashHero has no record of **Alice** on Dec 15."
+
+
+async def test_a_new_day_that_nobody_can_read_yet(member):
+    embed = await logs(member, Api(error=TimeoutError()), "def")
+    assert (embed.author.name, embed.description) == (
+        DOWN,
+        "ClashHero has no record of **Alice** on Dec 24 yet.",
+    )
 
 
 async def test_an_older_week_when_nobody_can_say(db):
@@ -350,11 +416,173 @@ async def test_the_week_in_a_league_without_records(db, week_card):  # noqa: F81
     assert embed.fields[0].value.startswith("**2") and week_card[-1]["trophies"] == 80
 
 
+async def test_last_weeks_count_after_mondays_first_battle(db, week_card, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 21, 17, 10, tzinfo=UTC))
+    log = [api_battle(f"{day}T17:05", kind="ranked") for day in ("2026-12-20", "2026-12-21")]
+    embed = (await week(db, Api(log, trophies=995, league="Legend League II")))["embed"]
+    assert week_card[-1]["trophies"] == 40 and "ℹ️" not in embed.description
+
+
 async def test_a_week_nobody_recorded(db):
     api = Api(today_log())
     msg = await week(db, api, weeks_ago=2)
     assert "file" not in msg
     assert msg["embed"].description == NO_RECORD.format("in the week of Dec 7")
+
+
+# ------------------------------------------------------------------ what ClashHero recorded before they left
+
+
+def week_rows(embed):
+    """The table of /legends week by day: start, end and what follows them."""
+    return {line[:6]: line.split()[2:] for line in embed.description.splitlines() if line.startswith("Dec")}
+
+
+@pytest.fixture
+async def left_this_morning(db):
+    """Followed until 05:10, so Dec 23 has its Auto Defense, and the night's ranking has it too by then."""
+    await store_player(db, trophies=5324, read="2026-12-24T05:10:00+00:00")
+    await store_day(db, "2026-12-22", 5076, 5100, attacks=[40], defenses=[-16])
+    await store_day(db, YESTERDAY, 5100, 5324, attacks=[40] * 8, defenses=[-12] * 7)
+    await db.execute(
+        "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+        f"occurred_at, battle_type) VALUES ('{TAG}', '{YESTERDAY}', '{SEASON}', 'defense', -12, 5324, "
+        f"'{TODAY}T04:59:59+00:00', 'autofill')"
+    )
+    await store_day(db, TODAY, 5324, 5324)
+    await ranks.store_full_ranking(db, YESTERDAY, [(TAG, 606, 5324)])
+    return db
+
+
+def yesterday_log(defenses):
+    log = [api_battle(f"{YESTERDAY}T06:{i:02d}") for i in range(8)]
+    log += [api_battle(f"{YESTERDAY}T07:{i:02d}", attack=False, stars=1, pct=71) for i in range(defenses)]
+    return [
+        *log,
+        api_battle("2026-12-22T06:00"),
+        api_battle("2026-12-22T07:00", attack=False, stars=2, pct=50),
+    ]
+
+
+async def test_a_day_followed_to_its_end_stays_as_recorded(left_this_morning):
+    """The log has as many battles, but not the Auto Defense: it said 5088 to 5324 with 7 defenses, and
+    that Dec 22 ended at 5088."""
+    api = Api(yesterday_log(defenses=7), trophies=5324)
+    shown = week_rows((await week(left_this_morning, api))["embed"])
+    assert shown["Dec 23"] == ["5100", "5324", "8", "(+320)", "8", "(-96)", "+224"]
+    assert shown["Dec 22"][:2] == ["5076", "5100"]
+
+
+async def test_a_battle_that_reached_the_log_after_they_left(left_this_morning):
+    await left_this_morning.execute("DELETE FROM legend_events WHERE battle_type = 'autofill'")
+    api = Api(yesterday_log(defenses=8), trophies=5324)
+    shown = week_rows((await week(left_this_morning, api))["embed"])
+    assert shown["Dec 23"][4:] == ["8", "(-96)", "+224"]
+
+
+async def left_on_wednesday(db, *, league="Legend League II"):
+    """An idle Monday, 400 trophies on Tuesday, one more win on Wednesday morning before they left."""
+    await store_player(db, trophies=440, read="2026-12-23T10:00:00+00:00", league=league)
+    await store_day(db, "2026-12-21", 0, 0)
+    await store_day(db, "2026-12-22", 0, 400, attacks=[40] * 10, battle_type="ranked")
+    await store_day(db, YESTERDAY, 400, 440, attacks=[40], battle_type="ranked")
+
+
+def wins(day, n, hour=12):
+    return [api_battle(f"{day}T{hour + i // 6:02d}:{i % 6}0", kind="ranked") for i in range(n)]
+
+
+async def test_battles_missing_after_they_left_change_nothing_before(db, week_card):  # noqa: F811
+    """Of 19 attacks since, the log has the last 16. Dec 21 was all dashes, and Dec 22 ended at 560."""
+    await left_on_wednesday(db)
+    api = Api(wins(YESTERDAY, 9)[-6:] + wins(TODAY, 10, hour=6), trophies=1200, league="Legend League II")
+    embed = (await week(db, api))["embed"]
+    shown = week_rows(embed)
+    assert shown["Dec 21"][:2] == ["0", "0"] and shown["Dec 22"][:2] == ["0", "400"]
+    assert shown["Dec 23"][:2] == ["400", "800"] and shown["Dec 24"][:2] == ["800", "1200"]
+    assert embed.description.endswith("ℹ️ Some battles of this week are missing here.")
+    assert week_card[-1]["trophies"] == 1200
+
+
+async def test_the_season_page_has_the_ends_from_before_they_left(db, season):
+    await left_on_wednesday(db)
+    api = Api(wins(YESTERDAY, 9)[-6:] + wins(TODAY, 10, hour=6), trophies=1200, league="Legend League II")
+    await logs(db, api)
+    ends = {p.day.isoformat()[5:]: p.end for p in season[0].days if p.end is not None}
+    assert ends == {"12-21": 0, "12-22": 400, "12-23": 800, "12-24": 1200}
+
+
+async def test_a_whole_day_missing_after_they_left(db):
+    """The log only has today's: nobody knows what Dec 23 ended with."""
+    await left_on_wednesday(db)
+    api = Api(wins(TODAY, 16, hour=6), trophies=1400, league="Legend League II")
+    shown = week_rows((await week(db, api))["embed"])
+    assert shown["Dec 22"][:2] == ["0", "400"] and shown["Dec 23"][:2] == ["400", "—"]
+    assert shown["Dec 24"][:2] == ["—", "1400"]
+
+
+async def test_somebody_who_was_only_followed_for_a_day(db):
+    """Joined on Tuesday, when the log had lost 4 of Monday's battles, and left on Wednesday."""
+    await store_player(db, trophies=800, read="2026-12-23T10:00:00+00:00", league="Legend League II")
+    await db.execute("UPDATE player_names SET first_seen = '2026-12-22T14:00:00+00:00'")
+    await store_day(db, "2026-12-21", 760, 800, attacks=[40] * 10, battle_type="ranked")
+    await store_day(db, "2026-12-22", 560, 800, attacks=[40] * 6, battle_type="ranked")
+    await store_day(db, YESTERDAY, 800, 800)
+    api = Api(wins(YESTERDAY, 4) + wins(TODAY, 12, hour=6), trophies=1600, league="Legend League II")
+    shown = week_rows((await week(db, api))["embed"])
+    assert [shown[f"Dec {d}"][:2] for d in (22, 23, 24)] == [
+        ["560", "800"],
+        ["800", "1120"],
+        ["1120", "1600"],
+    ]
+    assert shown["Dec 21"][:2] == ["0", "560"]
+
+
+async def test_a_past_week_they_left_in(db, week_card):  # noqa: F811
+    """What it ended with, nobody knows; the days before they left are as they were."""
+    await store_player(db, trophies=200, read="2026-12-17T10:00:00+00:00", league="Legend League II")
+    await store_day(db, "2026-12-14", 0, 80, attacks=[40, 40], battle_type="ranked")
+    await store_day(db, "2026-12-15", 80, 80)
+    await store_day(db, "2026-12-16", 80, 160, attacks=[40, 40], battle_type="ranked")
+    await store_day(db, "2026-12-17", 160, 200, attacks=[40], battle_type="ranked")
+    api = Api(wins("2026-12-20", 10) + wins(TODAY, 6, hour=6), trophies=240, league="Legend League II")
+    embed = (await week(db, api, weeks_ago=1))["embed"]
+    shown = week_rows(embed)
+    assert [shown[f"Dec {d}"][:2] for d in (14, 15, 16)] == [["0", "80"], ["80", "80"], ["80", "160"]]
+    assert shown["Dec 17"][:2] == ["160", "—"] and shown["Dec 20"][:2] == ["—", "—"]
+    assert week_card[-1]["trophies"] is None
+    assert embed.description.endswith("ℹ️ Only part of this week is still in **Alice**'s battle log.")
+
+
+# ------------------------------------------------------------------ a day whose end isn't certain
+
+
+@pytest.fixture
+async def after_the_reset(db, monkeypatch):
+    """12 minutes into Thursday the count doesn't have the 2 defenses yet that the game filled in for
+    Wednesday, so what they cost is an average (-28 each), and Wednesday's end about 4,952."""
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 24, 5, 12, tzinfo=UTC))
+    await ranks.store_full_ranking(db, "2026-12-22", [(TAG, 7, 5000)])
+    await ranks.store_full_ranking(db, YESTERDAY, [(TAG, 2, 5008)])
+    log = [api_battle("2026-12-20T07:00", kind="homeVillage")]
+    log += [api_battle(f"2026-12-22T06:{i:02d}", attack=False) for i in range(8)]
+    log += [api_battle(f"{YESTERDAY}T06:{i:02d}") for i in range(2)]
+    log += [api_battle(f"{YESTERDAY}T07:{i:02d}", attack=False, stars=1, pct=71) for i in range(6)]
+    return Api(log, trophies=5008)
+
+
+async def test_the_armies_of_a_day_with_an_uncertain_end(db, after_the_reset, texts):
+    """They came with the 5,000 the day began with."""
+    embed = await logs(db, after_the_reset, "def", YESTERDAY)
+    assert "**~4,952**" in embed.description
+    assert "~4,952" in texts and texts.count("~\N{MINUS SIGN}28") == 2
+
+
+async def test_the_battles_of_a_day_with_an_uncertain_end(db, after_the_reset):
+    embed = await logs(db, after_the_reset, "day", YESTERDAY)
+    assert "**~4,952** trophies" in trophies_line(embed)
+    [change] = [line for line in embed.description.splitlines() if line.startswith("TROPHIES")]
+    assert change.split()[1:] == ["5000", "→", "~4952"]
 
 
 # ------------------------------------------------------------------ a day the log only has part of
@@ -481,6 +709,13 @@ async def test_a_day_only_the_ranking_knows(left, drawn):  # noqa: F811
     assert msg["content"] == "ℹ️ No battles recorded for this day."
 
 
+async def test_a_day_only_the_ranking_knows_while_the_api_is_down(left, drawn):  # noqa: F811
+    msg = await day_command(left, Api(error=TimeoutError()), days_ago=2)
+    assert (drawn[-1]["eod"], drawn[-1]["tracked"]) == (5300, False)
+    down, note = msg["content"].splitlines()
+    assert down.startswith(DOWN) and note == "ℹ️ No battles recorded for this day."
+
+
 async def test_an_idle_day_the_log_still_has(left, drawn):  # noqa: F811
     """No battles, but the log goes back further: they had the day off."""
     await day_command(left, Api(log_of({"2026-12-20": 3})), days_ago=1)
@@ -523,9 +758,29 @@ async def test_the_stored_card_says_how_old_it_is_while_the_api_is_down(db, draw
 
 async def test_a_day_after_the_last_read_while_the_api_is_down(left, drawn):  # noqa: F811
     """An empty card would say they haven't fought today, which nobody knows."""
-    with pytest.raises(coc.Maintenance):
-        await day_command(left, Api(error=coc.Maintenance()))
-    assert not drawn
+    msg = await day_command(left, Api(error=coc.Maintenance()))
+    assert not drawn and "file" not in msg
+    assert (msg["embed"].author.name, msg["embed"].description) == (DOWN, NO_RECORD.format("on Dec 24"))
+
+
+async def test_a_member_right_after_the_reset_while_the_api_is_down(member, drawn):  # noqa: F811
+    """It was only a private error, although yesterday is in the records."""
+    msg = await day_command(member, Api(error=coc.Maintenance()))
+    assert msg["embed"].description == "ClashHero has no record of **Alice** on Dec 24 yet."
+    assert ids(msg["view"]) == [f"lg:dc:{TAG[1:]}:{YESTERDAY}", f"lg:logs:{TAG[1:]}"]
+
+
+async def test_known_maintenance_on_the_day_card(member):
+    """The notice is there once, and the game isn't asked."""
+    api = Api()
+    inter = _interaction(member)
+    since = datetime(2026, 12, 24, 5, 6, tzinfo=UTC)
+    down = NS(in_maintenance=True, maintenance_since=since, outage=False)
+    bot = inter.client = NS(db=member, coc=api, collector=down)
+    await cog.Legends.legends_day.callback(cog.Legends(bot), inter, TAG, None, 0)
+    [msg] = inter.followup.sent
+    assert api.reads == 0 and "content" not in msg
+    assert msg["embed"].author.name.startswith("🛠️ Clash of Clans API maintenance since 05:06 UTC")
 
 
 async def test_the_day_of_a_player_never_seen_while_the_api_is_down(db):

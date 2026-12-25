@@ -900,15 +900,16 @@ def render_legend_armies(
     battles: Sequence[ArmyBattle],
     icons: Mapping[str, bytes] | None = None,
     now: datetime | None = None,
+    trophies_estimated: bool = False,
 ) -> bytes:
     """PNG of one player's legend day, one panel per battle with the army drawn as icons.
 
     ``kind``: "defense" (the attackers' armies) or "attack" (the player's own); ``day``: the
-    legend day ("2026-11-07"); ``trophies``: end-of-day trophies; ``total`` and ``count``: the
-    day's trophy total and battle count for that side ("8/8"), None when nobody recorded the day;
-    ``battles``: chronological, at most the last MAX_CARD_BATTLES are drawn; ``icons``: in-game unit
-    name -> image bytes (units without one get a tile with their initials); ``now``: for "16h 38m
-    ago"."""
+    legend day ("2026-11-07"); ``trophies``: end-of-day trophies (None: nobody knows;
+    ``trophies_estimated``: they aren't certain); ``total`` and ``count``: the day's trophy total and
+    battle count for that side ("8/8"), None when nobody recorded the day; ``battles``: chronological,
+    at most the last MAX_CARD_BATTLES are drawn; ``icons``: in-game unit name -> image bytes (units
+    without one get a tile with their initials); ``now``: for "16h 38m ago"."""
     items = list(battles)
     with _RENDER_LOCK:
         image = _render_armies(
@@ -922,6 +923,7 @@ def render_legend_armies(
             items,
             icons or {},
             now or datetime.now(UTC),
+            trophies_estimated,
         )
     buf = io.BytesIO()
     image.save(buf, "PNG")
@@ -954,12 +956,14 @@ def _render_armies(
     battles: list[ArmyBattle],
     icons: Mapping[str, bytes],
     now: datetime,
+    trophies_estimated: bool = False,
 ) -> Image.Image:
     height = armies_card_height(battles)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
     draw = ImageDraw.Draw(canvas, "RGBA")
     _backdrop(canvas)
-    _armies_header(canvas, draw, kind, player_name, player_tag, day, trophies, total, count)
+    ended = _approx(trophies, trophies_estimated, ",") if trophies is not None else "\u2014"
+    _armies_header(canvas, draw, kind, player_name, player_tag, day, ended, total, count)
 
     noun = "defenses" if kind == "defense" else "attacks"
     shown = battles[-MAX_CARD_BATTLES:]
@@ -1006,7 +1010,7 @@ def _armies_header(
     name: str,
     tag: str,
     day: str | date,
-    trophies: int | None,
+    trophies: str,
     total: int | None,
     count: str | None,
 ) -> None:
@@ -1029,8 +1033,7 @@ def _armies_header(
     sx += fonts[0].getlength("·") + _px(9)
     draw.text((sx, base), tag, font=tag_font, fill=MUTED, anchor="ls")
 
-    value = f"{trophies:,}" if trophies is not None else "\u2014"
-    _stat_tile(canvas, draw, stats_left, "TROPHIES", None, value, TEXT, GOLD)
+    _stat_tile(canvas, draw, stats_left, "TROPHIES", None, trophies, TEXT, GOLD)
     color = MUTED if not total else LOSS_TEXT if total < 0 else GAIN_TEXT
     label = "DEFENSES" if kind == "defense" else "ATTACKS"
     value = _signed(total) if total is not None else "\u2014"
@@ -1075,8 +1078,9 @@ def _trophy(draw: ImageDraw.ImageDraw, cx: float, cy: float, s: float, fill) -> 
     )
 
 
-def _trophy_pill(draw: ImageDraw.ImageDraw, cy: float, value: int) -> None:
-    """The battle's trophy change, red for a loss and green for a gain, at the panel's right."""
+def _trophy_pill(draw: ImageDraw.ImageDraw, cy: float, value: int, estimated: bool = False) -> None:
+    """The battle's trophy change, red for a loss and green for a gain, at the panel's right (``~`` in
+    front when ``estimated``)."""
     if value < 0:
         text_c, fill, border = LOSS_TEXT, _mix(SURFACE, DOWN, 0.2), _mix(BORDER, DOWN, 0.6)
     elif value > 0:
@@ -1088,7 +1092,7 @@ def _trophy_pill(draw: ImageDraw.ImageDraw, cy: float, value: int) -> None:
     y0 = _px(cy) - h // 2
     draw.rounded_rectangle((x0, y0, x1, y0 + h), radius=h / 2, fill=fill, outline=border, width=_px(1))
     font = _inter(19, 700)
-    text = _signed(value)
+    text = f"~{_signed(value)}" if estimated else _signed(value)
     cup = _px(15)
     width = cup + _px(6) + font.getlength(text)
     left = (x0 + x1) / 2 - width / 2
@@ -1165,7 +1169,7 @@ def _battle_panel(
     _card_panel(canvas, top, height)
     cy = top + HEAD_CY
     _index_badge(draw, cy, index)
-    _trophy_pill(draw, cy, battle.trophies)
+    _trophy_pill(draw, cy, battle.trophies, battle.autofill and battle.estimated)
     ago = _ago(battle.occurred_at, now)
     if battle.autofill:
         _head_text(draw, cy, COL_PILL - 20, "Auto-filled by the game", None, "no battle was played", MUTED)
@@ -1907,8 +1911,8 @@ def render_legend_day(
     return buf.getvalue()
 
 
-def _approx(trophies: int, estimated: bool) -> str:
-    return f"~{trophies}" if estimated else str(trophies)
+def _approx(trophies: int, estimated: bool, spec: str = "") -> str:
+    return f"~{trophies:{spec}}" if estimated else f"{trophies:{spec}}"
 
 
 def _render_day(
