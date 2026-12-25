@@ -93,8 +93,17 @@ class Discord:
             return self.payload(self.new(payload, private=bool(payload.get("flags", 0) & PRIVATE)))
         # An edit, or the follow-up that takes the place of "thinking...": private or public as that was.
         assert not original.deleted
+        self.check(payload)
         original.data, original.thinking = {**original.data, **payload}, False
         return self.payload(original)
+
+    def check(self, data):
+        """Discord refuses a message in which two buttons or menus have the same id."""
+        items = [item for row in data.get("components") or () for item in row["components"]]
+        ids = [item["custom_id"] for item in items if "custom_id" in item]
+        if len(set(ids)) < len(ids):
+            refused = NS(status=400, reason="Bad Request")
+            raise discord.HTTPException(refused, f"Component custom id cannot be duplicated: {ids}")
 
     def answer(self, token, kind, data):
         assert token not in self.answered, "answered twice"
@@ -113,6 +122,7 @@ class Discord:
         return {"interaction": told, "resource": {"type": kind, "message": self.payload(message)}}
 
     def new(self, data, *, private, thinking=False, answer=True):
+        self.check(data)
         message = NS(id=next(self.ids), data=data, private=private, thinking=thinking, deleted=False)
         message.answer, message.asked_by = answer, self.asking if answer else None
         self.messages[message.id] = message
