@@ -367,6 +367,12 @@ def test_every_log_type_has_a_group_an_icon_and_a_short_description():
     assert lots >= {"war_attacks", "cwl_attacks", "legend_battles", "donations", "upgrades"}
 
 
+def test_the_lineup_log_says_that_a_round_can_have_two():
+    """Leaders can change the lineup until the battle day starts."""
+    about = "Up to twice a CWL round: who came in and who went out"
+    assert LOGS["cwl_lineup_change"][2] == about
+
+
 def test_the_servers_logs_say_all_that_they_post():
     about = {kind: text for kind, (_, _, text) in SERVER_LOGS.items()}
     assert "outage" in about["maintenance"]  # an API that stops answering is posted too

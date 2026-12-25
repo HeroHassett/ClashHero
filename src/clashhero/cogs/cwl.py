@@ -13,7 +13,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import coc
 import discord
@@ -24,6 +24,7 @@ from clashhero.cogs._base import NOT_RESPONDING, BaseCog, answered_not_followed,
 from clashhero.cogs._options import CLAN_OPTION, PLAYERS_OPTION, USERS_OPTION
 from clashhero.cogs._war_embeds import (
     CWL_STAT_TITLES,
+    _when,
     attacks_embed,
     cwl_next_round_line,
     cwl_place_line,
@@ -246,6 +247,14 @@ def our_war_size(by_round: Sequence[Sequence[dict]], clan_tag: str) -> int | Non
             if _our_side(w, clan_tag) is not None and w.get("team_size"):
                 return int(w["team_size"])
     return None
+
+
+class RoundPlace(NamedTuple):
+    """The clan's place in its CWL group after a round: ``line`` (``cwl_place_line``), or "" while it isn't
+    known. Then ``over_at`` is when the last of the wars that are still on ends, if that's why."""
+
+    line: str = ""
+    over_at: datetime | None = None
 
 
 def group_ended(group: Any) -> bool:
@@ -732,34 +741,32 @@ class CWL(BaseCog):
             for c in group.clans
         ]
 
-    async def place_after_round(self, clan_tag: str, round_no: int) -> str:
-        """The clan's place in the group after rounds 1..``round_no`` (``cwl_place_line``), or ""
-        when the group can't be read, the round is out of range or any war of those rounds hasn't
-        ended. Finished wars' rows are remembered (their own cache); never raises."""
+    async def place_after_round(self, clan_tag: str, round_no: int) -> RoundPlace:
+        """The clan's place in the group after rounds 1..``round_no``. It isn't known when the group can't be
+        read, the round is out of range or any war of those rounds hasn't ended. Finished wars' rows are
+        remembered (their own cache); never raises."""
         try:
             group = await self._group(clan_tag)
             self._sync_season(group)
             round_tags = self._round_tags(group)[:round_no]
             if round_no < 1 or len(round_tags) < round_no:
-                return ""
+                return RoundPlace()
             needed = [t for rnd in round_tags for t in rnd]
             rows_by_tag = {t: self._place_rows[t] for t in needed if t in self._place_rows}
             for t in rows_by_tag:
                 self._place_rows.move_to_end(t)
-            missing = [t for t in needed if t not in rows_by_tag]
-            for w in await self._round_wars(clan_tag, missing):
-                tag = getattr(w, "war_tag", None)
-                if tag in missing and state_value(w) == "warEnded":
-                    rows_by_tag[tag] = war_to_standing_row(w)
-            by_round: list[list[dict]] = []
-            for rnd in round_tags:
-                if any(t not in rows_by_tag for t in rnd):
-                    return ""
-                by_round.append([rows_by_tag[t] for t in rnd])
-            for t in missing:  # remembered only once the whole call has what it needs
-                self._place_rows[t] = rows_by_tag[t]
+            still_on = []
+            for w in await self._round_wars(clan_tag, [t for t in needed if t not in rows_by_tag]):
+                if state_value(w) != "warEnded":
+                    still_on.append(w)
+                elif (tag := getattr(w, "war_tag", None)) in needed:
+                    rows_by_tag[tag] = self._place_rows[tag] = war_to_standing_row(w)
             while len(self._place_rows) > self.PLACE_CACHE_SIZE:
                 self._place_rows.popitem(last=False)
+            if any(t not in rows_by_tag for t in needed):
+                ends = [end for w in still_on if (end := _when(getattr(w, "end_time", None)))]
+                return RoundPlace(over_at=max(ends, default=None))
+            by_round = [[rows_by_tag[t] for t in rnd] for rnd in round_tags]
             wars = self._with_every_clan([r for rnd in by_round for r in rnd], group)
             try:
                 league = await self._season_league(
@@ -767,10 +774,11 @@ class CWL(BaseCog):
                 )
             except Exception:  # the place still goes out without zones
                 league = None
-            return cwl_place_line(war_repo.cwl_standings(wars), clan_tag, cwl_movement(by_round), league)
+            line = cwl_place_line(war_repo.cwl_standings(wars), clan_tag, cwl_movement(by_round), league)
+            return RoundPlace(line)
         except Exception as e:
             log.debug("No CWL place for %s after round %s: %r", clan_tag, round_no, e)
-            return ""
+            return RoundPlace()
 
     async def _season_league(self, clan_tag: str, group_season: str | None, running: bool) -> str | None:
         """The league the season was played in (as recorded), else, only while the season is

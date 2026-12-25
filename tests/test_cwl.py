@@ -1,10 +1,11 @@
 import io
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 from PIL import Image
 
 from clashhero.cogs import cwl as cwl_mod
-from clashhero.cogs.cwl import CWL, current_round, cwl_movement, projected_wins, season_title
+from clashhero.cogs.cwl import CWL, RoundPlace, current_round, cwl_movement, projected_wins, season_title
 from clashhero.repos import war as war_repo
 from clashhero.services import cards
 from clashhero.utils.cwl_leagues import place_medals
@@ -346,38 +347,53 @@ def place_cog(coc_api):
     return CWL(NS(db=None, coc=coc_api))
 
 
+async def place(cog, round_no) -> str:
+    return (await cog.place_after_round(A, round_no)).line
+
+
 async def test_place_after_round_counts_only_finished_rounds():
     # Round 3 ended, round 4 is under way with stars that must not count.
     r3 = [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0)]
     r4 = [war(A, B, 3, 3, 100, 100, state="inWar"), war(C, D, 3, 0, 100, 0, state="inWar")]
     cog = place_cog(CountingCoc([ROUND_1, ROUND_2, r3, r4]))
-    line = await cog.place_after_round(A, 3)
+    line = await place(cog, 3)
     # A: 3+1+3 = 7 stars and wins in rounds 1 and 3 (+20) = 27; round 4's 3 stars aren't counted.
     assert "**1st** of 4" in line and "**27** stars" in line
-    assert "**1st** of 4" in await cog.place_after_round(A, 3)
+    assert "**1st** of 4" in await place(cog, 3)
     # Round 4 isn't over: no place for it.
-    assert await cog.place_after_round(A, 4) == ""
+    assert await place(cog, 4) == ""
 
 
 async def test_place_after_round_waits_for_every_war_of_the_round():
     r3 = [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0, state="inWar")]
     cog = place_cog(CountingCoc([ROUND_1, ROUND_2, r3]))
-    assert await cog.place_after_round(A, 3) == ""
-    assert await cog.place_after_round(A, 2) != ""
-    assert await cog.place_after_round(A, 0) == ""
-    assert await cog.place_after_round(A, 9) == ""
+    assert await place(cog, 3) == ""
+    assert await place(cog, 2) != ""
+    assert await cog.place_after_round(A, 0) == RoundPlace()
+    assert await cog.place_after_round(A, 9) == RoundPlace()
+
+
+async def test_place_after_round_says_when_the_last_war_is_over():
+    api = CountingCoc([ROUND_1, ROUND_2, ROUND_3])
+    end = datetime(2026, 11, 5, 9, 12, tzinfo=UTC)
+    api.wars["#W20"].end_time = NS(time=end.replace(tzinfo=None))  # the game's times come without a zone
+    api.wars["#W21"].end_time = NS(time=(end + timedelta(minutes=5)).replace(tzinfo=None))
+    assert await place_cog(api).place_after_round(A, 3) == RoundPlace(over_at=end + timedelta(minutes=5))
 
 
 async def test_place_after_round_reuses_finished_wars():
     api = CountingCoc([ROUND_1, ROUND_2, [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0, state="inWar")]])
     cog = place_cog(api)
-    assert await cog.place_after_round(A, 2) != ""
+    assert await place(cog, 2) != ""
     assert sorted(api.fetched) == ["#W00", "#W01", "#W10", "#W11"]
     api.fetched.clear()
-    assert await cog.place_after_round(A, 2) != ""
+    assert await place(cog, 2) != ""
     assert api.fetched == []  # everything was remembered
-    assert await cog.place_after_round(A, 3) == ""
+    assert await place(cog, 3) == ""
     assert sorted(api.fetched) == ["#W20", "#W21"]  # only the new round
+    api.fetched.clear()
+    assert await place(cog, 3) == ""
+    assert api.fetched == ["#W21"]  # asked again: only the war that was still on
     assert cog._ended == {}  # the /cwl pages' cache isn't filled by group wars
 
 
@@ -385,7 +401,7 @@ async def test_place_after_round_cache_is_an_lru_cleared_by_season():
     api = CountingCoc([ROUND_1, ROUND_2])
     cog = place_cog(api)
     cog.PLACE_CACHE_SIZE = 3
-    assert await cog.place_after_round(A, 2) != ""  # four wars needed, more than the cap
+    assert await place(cog, 2) != ""  # four wars needed, more than the cap
     assert len(cog._place_rows) == 3  # oldest evicted one by one, no wholesale clear
     assert list(cog._place_rows) == ["#W01", "#W10", "#W11"]
     api.group.season = "2027-01"
@@ -402,7 +418,7 @@ async def test_place_after_round_never_raises():
         raise coc.NotFound(type("R", (), {"status": 404, "reason": "x"})(), "x")
 
     api.get_league_group = not_found
-    assert await place_cog(api).place_after_round(A, 1) == ""
+    assert await place_cog(api).place_after_round(A, 1) == RoundPlace()
 
     async def broken(tags):
         raise RuntimeError("boom")
@@ -410,7 +426,7 @@ async def test_place_after_round_never_raises():
 
     api2 = CountingCoc()
     api2.get_league_wars = broken
-    assert await place_cog(api2).place_after_round(A, 1) == ""
+    assert await place_cog(api2).place_after_round(A, 1) == RoundPlace()
 
 
 # ------------------------------------------------------------------ zones, medals, final standings

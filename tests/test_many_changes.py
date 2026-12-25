@@ -620,7 +620,9 @@ async def test_a_join_that_waits_for_the_profile_goes_out_when_the_bot_stops(cla
     assert post.embed.description.count("5,00") == many
 
 
-async def test_a_result_that_waits_for_the_clans_place_goes_out_when_the_bot_stops(clan, db, disconnected):
+async def test_a_place_that_takes_long_doesnt_hold_up_a_bot_that_stops(clan, db, disconnected):
+    """The result itself is out already."""
+
     class Places(commands.Cog, name="CWL"):
         async def place_after_round(self, clan_tag, round_no):
             await asyncio.Event().wait()
@@ -631,7 +633,7 @@ async def test_a_result_that_waits_for_the_clans_place_goes_out_when_the_bot_sto
     posts(clan).clear()
     dispatch(clan, ev.WarStateChanged(OLD, war, "inWar", "warEnded"))
     await asyncio.sleep(0.05)
-    assert posts(clan) == []
+    assert len(posts(clan)) == 1
     async with asyncio.timeout(2):
         await clan.close()
     assert len(posts(clan)) == 1
