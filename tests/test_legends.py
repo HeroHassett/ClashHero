@@ -165,8 +165,9 @@ async def track(db, monkeypatch):
 
     legends = cog.Legends(NS(db=db, coc=NS(get_player=get_player)))
 
-    async def run(command, who, *args, server=1, **options):
-        """What the command answers; ``server`` None: in a direct message with the bot."""
+    async def run(command, who, *args, server=1, pages=False, **options):
+        """What the command answers; ``server`` None: in a direct message with the bot. ``pages``: each of
+        its boxes on its own."""
         sent = []
 
         async def send(**kw):
@@ -179,7 +180,8 @@ async def track(db, monkeypatch):
         where = {"guild_id": server, "response": reply, "followup": reply}
         interaction = NS(client=legends.bot, user=NS(id=who), **where)
         await getattr(cog.Legends, f"track_{command}").callback(legends, interaction, *args, **options)
-        return "\n".join(e.description for e in sent)
+        texts = [e.description for e in sent]
+        return texts if pages else "\n".join(texts)
 
     async def offered(who):
         """The players Discord suggests for /track remove and edit."""
@@ -200,6 +202,23 @@ async def test_managers_dont_see_alerts_to_other_peoples_dms(track):
     assert "Cat" in seen and seen.count("DM") == 1  # the manager's own
     assert "Bob" not in seen
     assert await track.offered(MANAGER) == [AMY, CAT]
+
+
+async def test_the_list_has_an_empty_line_after_each_alert(track):
+    """As in /reminders list and /autoboard list."""
+    amy, bob = f"[Amy]({player_link(AMY)}) `{AMY}`", f"[Bob]({player_link(BOB)}) `{BOB}`"
+    both = "⚔️ on · 🛡️ on"
+    assert (await track.run("list", ALICE)).rstrip() == (
+        f"{amy} → DM\n{both}\n\n{amy} → <#7>\n{both}\n\n{bob} → DM\n{both}"
+    )
+
+
+async def test_a_list_of_100_alerts_cuts_none_of_them(track, db):
+    for channel in range(10**18, 10**18 + 97):
+        await track.run("add", ALICE, AMY, channel=NS(id=channel), reminder=True)
+    pages = await track.run("list", ALICE, pages=True)
+    assert sum(page.count("⚔️ on · 🛡️ on") for page in pages) == 100
+    assert all(page.startswith("[") and page.endswith("\n") and len(page) <= 4096 for page in pages)
 
 
 async def test_managers_cant_remove_or_change_alerts_to_other_peoples_dms(track, db):
@@ -391,21 +410,25 @@ async def test_top_today_and_daily_posted(db):
     assert await repo.clans_with_daily_log(db) == ["#C"]
 
 
-def test_alert_line():
-    from clashhero.cogs.legends import alert_line
-
+def test_an_alert_has_its_player_and_place_first_and_its_switches_below():
+    """One long line broke anywhere on a phone, often between an icon and its "on"."""
     sub = {"id": 12, "name": "Amy", "player_tag": "#P", "attacks": 1, "defenses": 0, "ping_role_id": None}
-    assert alert_line(sub, "DM") == f"[Amy]({player_link('#P')}) `#P` → DM · ⚔️ on · 🛡️ off"
-    assert alert_line({**sub, "name": None}, "<#5>").startswith("`#P` → <#5>")
-    assert alert_line({**sub, "ping_role_id": 7}, "<#5>").endswith(" · 🛡️ off · pings <@&7>")
+    amy = f"[Amy]({player_link('#P')}) `#P`"
+    assert cog.alert_block(sub, "DM") == f"{amy} → DM\n⚔️ on · 🛡️ off"
+    everything = {**sub, "day_end_reminder": 1, "ping_role_id": 7}
+    assert cog.alert_block(everything, "<#5>") == (f"{amy} → <#5>\n⚔️ on · 🛡️ off · ⏱️ 1h reminder\nPings <@&7>")
 
 
-def test_alert_line_game_icons(monkeypatch):
-    from clashhero.cogs.legends import alert_line
+@pytest.mark.parametrize("name", [None, "", "\u200b", "ㅤ"])
+def test_a_player_whose_name_shows_nothing_is_listed_with_the_tag_alone(name):
+    sub = {"name": name, "player_tag": "#P", "attacks": 1, "defenses": 1, "ping_role_id": None}
+    assert cog.alert_block(sub, "<#5>").startswith("`#P` → <#5>\n")
 
+
+def test_an_alert_has_the_games_icons(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"ui_sword": "<:ui_sword:1>", "ui_shield": "<:ui_shield:2>"})
     sub = {"name": "Amy", "player_tag": "#P", "attacks": 0, "defenses": 1, "ping_role_id": None}
-    assert alert_line(sub, "DM").endswith("→ DM · <:ui_sword:1> off · <:ui_shield:2> on")
+    assert cog.alert_block(sub, "DM").endswith("→ DM\n<:ui_sword:1> off · <:ui_shield:2> on")
 
 
 def test_fit_lines_cuts_long_lists():
