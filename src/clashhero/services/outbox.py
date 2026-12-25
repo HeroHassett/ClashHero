@@ -513,14 +513,14 @@ async def update_live_message(
             try:
                 await ch.get_partial_message(message_id).edit(embeds=embeds, view=view)  # type: ignore[union-attr]
                 return message_id
-            except discord.NotFound:
-                pass
+            except discord.NotFound:  # somebody deleted it: /live list mustn't link it any more
+                await bot.db.forget_live_message(message_id)
 
         async def post(nonce: str) -> discord.Message:
             return await ch.send(embeds=embeds, view=view, nonce=nonce)  # type: ignore[union-attr]
 
-        # So that a repost whose answer got lost is found.
-        return (await _once(bot, key, _nonce(key, f"{what} after {message_id}"), post)).id
+        # The same name in every round, so that a post whose answer got lost is found.
+        return (await _once(bot, key, _nonce(key, what), post)).id
 
     shown.pop(row["message_id"], None)  # if this fails, the answer may have got lost: nobody knows
     try:

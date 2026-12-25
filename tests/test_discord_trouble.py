@@ -53,12 +53,15 @@ class Place:
         self.posts = []
         self.edits = []  # when
         self.gone = []  # the messages the bot deleted
+        self.missing = set()  # the messages somebody else deleted
         self.deleted = set()  # the nonces of posts that were deleted a moment ago
 
     def get_partial_message(self, message_id):
         async def edit(**kw):
             if error := await self.app.answer(self.id):
                 raise error
+            if message_id in self.missing:
+                raise discord.NotFound(NS(status=404, reason="Not Found", headers={}), "Unknown Message")
             self.edits.append(self.app.clock())
 
         async def delete():
@@ -608,6 +611,23 @@ async def test_a_live_message_whose_answer_got_lost_isnt_posted_twice(db, quick_
         await asyncio.sleep(600)
     (row,) = await db.live_messages("war_embed")
     assert len(app.place(HERE).posts) == 1 and row["message_id"] == app.place(HERE).posts[0].id
+
+
+async def test_a_deleted_live_message_whose_answer_got_lost_isnt_posted_twice(db, quick_clock):
+    """Each round asks for the old one first, as long as nobody knows that it's gone."""
+    await db.upsert_live_message(1, "war_embed", "#C", HERE, 7)
+    app = App(db, quick_clock)
+    here = app.place(HERE)
+    here.missing = {7}  # somebody deleted it
+    app.faults = [None, *[("lost", trouble(504))] * 12]  # it's told so, then nothing for a round
+    for _ in range(2):  # every two minutes
+        (row,) = await db.live_messages("war_embed")
+        await outbox.update_live_message(app, row, embeds=[news()])
+        await asyncio.sleep(120)
+        app.faults = []
+    (row,) = await db.live_messages("war_embed")
+    [post] = here.posts
+    assert row["message_id"] == post.id
 
 
 async def test_a_live_message_refreshed_twice_at_the_same_time_is_posted_once(db, quick_clock):

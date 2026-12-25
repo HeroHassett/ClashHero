@@ -410,6 +410,38 @@ async def test_a_live_message_discord_refuses_isnt_called_posted_and_comes_later
     assert len(war_log.messages) == 1
 
 
+async def half_an_hour(cog):
+    """What the bot does by itself in that time while nothing happens in the clan."""
+    for _ in range(3):
+        await asyncio.sleep(600)
+        await cog.games_loop.coro(cog)
+    await cog.slow_loop.coro(cog)
+
+
+@each_kind
+async def test_an_update_discord_didnt_take_comes_later(cog, war_log, kind):
+    await use(cog, COMMANDS[kind], war_log, ALPHA)
+    [message] = war_log.messages
+    war_log.answers = {"edit": TROUBLE}
+    assert (await answer_to(cog, COMMANDS[kind], war_log, ALPHA)).split("\n")[1:] == [NOT_TAKEN]
+    war_log.answers = {}
+    await half_an_hour(cog)
+    assert message in war_log.edits
+
+
+@each_kind
+async def test_a_deleted_message_discord_doesnt_take_again_comes_later(cog, war_log, kind):
+    await use(cog, COMMANDS[kind], war_log, ALPHA)
+    war_log.messages.clear()  # somebody deleted it
+    war_log.answers = {"send": TROUBLE}
+    assert (await answer_to(cog, COMMANDS[kind], war_log, ALPHA)).split("\n")[1:] == [NOT_TAKEN]
+    [(_, [line])] = await lists(cog, war_log)
+    assert line.endswith(f" → <#{WAR_LOG}> · not posted yet, I keep trying")  # no link to what's gone
+    war_log.answers = {}
+    await cog.games_loop.coro(cog)  # within ten minutes
+    assert len(war_log.messages) == 1
+
+
 async def test_a_live_message_that_moves_leaves_nothing_behind(cog, war_log, general):
     await use(cog, Live.live_war, war_log, ALPHA)
     text = await answer_to(cog, Live.live_war, war_log, ALPHA, general)
@@ -628,6 +660,34 @@ async def test_the_cwl_message_isnt_called_a_war_message(cog, war_log, db):
     assert (await shown(cog, war_log, "war_embed")).title == "War vs Rivals"
 
 
+@pytest.mark.parametrize("kind", ["war_embed", "cwl_embed"])
+async def test_between_wars_a_message_goes_on(cog, war_log, kind):
+    """No war update comes for days. Its time stays true, and one that somebody deleted is back."""
+    await use(cog, COMMANDS[kind], war_log, ALPHA)
+    [message] = war_log.messages
+    for _ in range(2):
+        await half_an_hour(cog)
+    assert war_log.edits == [message] * 2
+    war_log.messages.clear()
+    await half_an_hour(cog)
+    assert len(war_log.messages) == 1
+
+
+async def test_a_war_the_game_doesnt_show_any_more_keeps_its_time(cog, war_log, db, monkeypatch):
+    """Its message is drawn again every half hour, but the score is from the last look at the war."""
+    await war(db)
+    [stored] = await db.fetchall("SELECT * FROM wars")
+    seen_at = datetime(2026, 12, 10, 9, tzinfo=UTC)
+    with monkeypatch.context() as then:
+        then.setattr(live_cog, "utcnow", lambda: seen_at)
+        await cog.on_clash_war_update(ev.WarUpdated(ALPHA, dict(stored)))
+    assert (await shown(cog, war_log, "war_embed")).timestamp == seen_at
+    [message] = war_log.messages
+    war_log.edits.clear()
+    await half_an_hour(cog)
+    assert war_log.edits == [message] and war_log.messages[message].timestamp == seen_at
+
+
 async def test_the_end_of_a_cwl_isnt_missed_when_a_war_starts_at_the_same_moment(cog, war_log, db):
     """Both are news of the same look at the game, one right after the other. Nothing tells the CWL message
     again."""
@@ -640,6 +700,17 @@ async def test_the_end_of_a_cwl_isnt_missed_when_a_war_starts_at_the_same_moment
     await cog.on_clash_war_update(ev.WarUpdated(ALPHA, {**last, "state": "warEnded"}))
     [message] = war_log.messages.values()
     assert "**Victory**" in message.description
+
+
+async def test_rounds_read_after_an_outage_are_shown_too(cog, war_log, db):
+    """The bot was off over the end of a CWL. It stores the rounds it missed, but they're no news."""
+    fifth = datetime(2026, 12, 6, 8, tzinfo=UTC)
+    await war(db, "warEnded", round_=5, began=fifth)
+    assert (await shown(cog, war_log, "cwl_embed")).title == "CWL round 5 vs Rivals"
+    await war(db, "warEnded", round_=7, began=fifth + timedelta(days=2))
+    await half_an_hour(cog)
+    [message] = war_log.messages.values()
+    assert message.title == "CWL round 7 vs Rivals"
 
 
 # ------------------------------------------------------------------ a private war log
@@ -747,6 +818,23 @@ async def test_the_maintenance_notice_stays_until_everything_was_read_again(cog,
     assert seen().author.name == "Alpha" and "0m" in seen().description
 
 
+@pytest.mark.parametrize("kind", ["war_embed", "cwl_embed"])
+async def test_the_notice_goes_when_the_maintenance_ended_while_the_bot_was_off(cog, war_log, kind):
+    """The clan isn't in a war, so no war update comes. Nothing old is shown without the notice either."""
+    game = cog.bot.collector
+    game.in_maintenance = True
+    await use(cog, COMMANDS[kind], war_log, ALPHA)
+    [message] = war_log.messages
+    outbox._loops.clear()  # a restart: what the messages show isn't known any more
+    game.in_maintenance, game.read = False, set()
+    started = asyncio.create_task(cog.slow_loop.coro(cog))
+    await asyncio.sleep(60)
+    assert "maintenance" in war_log.messages[message].author.name
+    game.read = {"clans", "players", "wars"}
+    await started
+    assert war_log.messages[message].author.name == "Alpha"
+
+
 async def test_during_maintenance_the_messages_go_on_and_say_so(cog, seen):
     """Also after a start in the middle of it."""
     cog.bot.collector.in_maintenance, cog.bot.collector.read = True, set()
@@ -760,6 +848,22 @@ async def test_a_live_message_doesnt_stand_still_when_something_cant_be_read_at_
     before, began = seen(), quick_clock()
     await cog.slow_loop.coro(cog)
     assert seen() is not before and 300 < quick_clock() - began < 1000
+
+
+async def test_the_messages_discord_didnt_take_wait_at_the_same_time(cog, war_log, db, quick_clock):
+    """The wars can't be read at all, and the next round of the Clan Games mustn't be late for that."""
+    war_log.answers = {"send": REFUSED}
+    for tag, name in ((ALPHA, None), (BRAVO, "Bravo"), ("#2YY", "Charlie")):
+        if name:
+            await clan(db, tag, name)
+        await use(cog, Live.live_war, war_log, tag)
+    war_log.answers, cog.bot.collector.read = {}, {"clans", "players"}
+    began = quick_clock()
+    round_ = asyncio.create_task(cog.games_loop.coro(cog))
+    await asyncio.sleep(300)
+    assert war_log.messages == {}  # what's stored is from before
+    await round_
+    assert len(war_log.messages) == 3 and quick_clock() - began < 1000
 
 
 async def test_a_new_setting_doesnt_bring_an_old_war_along(cog, war_log, db):

@@ -46,6 +46,7 @@ ATTACKS = [
         "new_stars": 3,
         "destruction": 100.0,
         "is_opponent": 0,
+        "seen_at": "2026-11-06T12:00:00+00:00",
     }
 ]
 NAMES = {"#A": "A", "#X": "X"}
@@ -167,7 +168,28 @@ def test_the_war_message_says_that_the_war_log_is_private():
         assert running.description.endswith(f"\n⚠️ {PRIVATE} now, so this may be out of date.")
     over = L.war_embed({**WAR, "state": "warEnded", "result": "win"}, "Clan", MEMBERS, [], {}, private=True)
     assert over.description.endswith(f"\n⚠️ {PRIVATE} now, so newer wars can't be seen.")
-    assert {e.footer.text for e in (unseen, running, over)} == {"Updated"}  # nothing is promised
+    assert unseen.footer.text == over.footer.text == "Updated"  # nothing is promised
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_a_war_that_is_on_has_the_time_of_the_last_look_at_it(private):
+    """It may be drawn again though the game doesn't answer for this clan, or its war log is private now."""
+    attacks = [
+        {**ATTACKS[0], "attack_order": n, "seen_at": f"2026-11-06T0{n}:00:00+00:00"} for n in (1, 3, 2)
+    ]
+
+    def time(war=WAR, attacks=attacks, **looked):
+        return L.war_embed(war, "Clan", MEMBERS, attacks, NAMES, private=private, **looked).timestamp
+
+    assert time(looked_at=datetime(2026, 11, 6, 5, tzinfo=UTC)) == datetime(2026, 11, 6, 5, tzinfo=UTC)
+    assert time() == datetime(2026, 11, 6, 3, tzinfo=UTC)  # not since the bot was started: its last attack
+    over = {**WAR, "state": "warEnded", "result": "win"}
+    assert time(over) > datetime.now(UTC) - timedelta(minutes=1)
+
+
+def test_a_hidden_war_nothing_is_known_about_has_no_time():
+    e = L.war_embed({**WAR, "state": "preparation"}, "Clan", MEMBERS, [], NAMES, private=True)
+    assert e.footer.text is None and e.timestamp is None
 
 
 @pytest.mark.parametrize(
@@ -435,7 +457,7 @@ async def test_render_reads_database_rows(db):
     await db.execute(
         "INSERT INTO war_attacks (war_id, attack_order, attacker_tag, defender_tag, stars, destruction, "
         "is_fresh, new_stars, defender_pos, is_opponent, seen_at) "
-        "VALUES (?, 1, '#A', '#X', 3, 100, 1, 3, 1, 0, 'x')",
+        "VALUES (?, 1, '#A', '#X', 3, 100, 1, 3, 1, 0, '2026-11-07T12:00:00+00:00')",
         (war_id,),
     )
     await db.execute(
