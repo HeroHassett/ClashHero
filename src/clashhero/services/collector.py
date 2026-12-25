@@ -1786,6 +1786,22 @@ class Collector:
         _, round_no = await self._running_group(clan_tag)
         return (await self._prepared_round(clan_tag, round_no))[0] if round_no else None
 
+    async def cwl_lineup_in_preparation(
+        self, clan_tag: str, war_tag: str
+    ) -> tuple[tuple[str, str, int], ...] | None:
+        """The clan's lineup in this CWL round as the game has it now, for one call: its leaders can
+        swap players until the battle day starts. None once it has, and without a good answer."""
+        if self.in_maintenance:
+            return None
+        war = await self._guarded(self.coc.get_league_war(war_tag))
+        if war is None or str(getattr(war.state, "value", war.state)) != "preparation":
+            return None
+        ours, _ = _sides(war, clan_tag)
+        if getattr(ours, "tag", None) != clan_tag:
+            return None
+        members = sorted(ours.members, key=lambda m: m.map_position)
+        return tuple((m.tag, m.name, m.town_hall) for m in members) or None
+
     async def _running_group(self, clan_tag: str) -> tuple[Any, int]:
         """(the clan's league group, its rounds with war tags); (None, 0) when there is no usable group."""
         group = await self._cwl_group(clan_tag)

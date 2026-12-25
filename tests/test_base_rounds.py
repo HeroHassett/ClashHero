@@ -255,3 +255,31 @@ def test_reuse_never_hands_out_a_base_someone_currently_holds():
     )
     assert [(p.base_id, p.reason, p.reused) for p in alone.picks] == [(1, "paused", False)]
     assert alone.out_of_fresh == frozenset({16})
+
+
+def test_a_later_draft_leaves_the_bases_of_the_others_in_the_round_alone():
+    """A player who comes into the lineup is drafted alone: what the others have isn't free."""
+    library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
+    draft = _draft(_players("#P3"), library, others={1, 2})
+    assert [p.base_id for p in draft.picks] == [3]
+    draft = _draft(_players("#P3"), library, others={1, 2, 3})
+    assert [p.base_id for p in draft.picks] == [None] and draft.out_of_fresh == {16}
+
+
+def test_a_base_to_avoid_is_picked_only_when_there_is_no_other():
+    library = _lib((1, 16, "a"), (2, 16, "b"))
+    draft = _draft(_players("#P3", "#P4"), library, avoid={1})
+    assert [p.base_id for p in draft.picks] == [2, 1]
+
+
+def test_a_base_to_avoid_is_reused_last():
+    library = _lib((1, 16, "a"), (2, 16, "b"))
+    draft = _draft(
+        _players("#P3", "#P4"),
+        library,
+        used={1, 2},
+        last_used={1: "2026-01-01", 2: "2026-02-01"},
+        reuse_when_out=True,
+        avoid={1},
+    )
+    assert [p.base_id for p in draft.picks] == [2, 1]

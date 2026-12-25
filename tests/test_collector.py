@@ -656,6 +656,51 @@ async def test_fetch_ignores_empty_rounds_and_regular_wars(setup):
     assert prepared(bot) == []
 
 
+async def lineup_now(setup, answer):
+    """Round #W2's lineup when the game answers with this war, or fails with this error."""
+    _, coc, col = setup
+
+    async def get_league_war(war_tag):
+        assert war_tag == "#W2"
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    coc.get_league_war = get_league_war
+    return await col.cwl_lineup_in_preparation("#C", "#W2")
+
+
+async def test_a_rounds_lineup_as_the_game_has_it_now(setup):
+    assert await lineup_now(setup, prep_war_obj()) == (("#P1", "Alpha", 16), ("#P2", "Ring", 15))
+
+
+async def test_no_lineup_once_the_battle_day_is_on(setup):
+    assert await lineup_now(setup, prep_war_obj(state="inWar")) is None
+
+
+@pytest.mark.parametrize("error", [coc_lib.HTTPException(NS(status=500, reason="x"), {}), coc_lib.NotFound()])
+async def test_no_lineup_without_an_answer(setup, error):
+    assert await lineup_now(setup, error) is None
+
+
+async def test_no_lineup_from_a_war_of_other_clans_or_without_players(setup):
+    """Everybody in the round would count as taken out."""
+    war = prep_war_obj()
+    war.clan.tag = "#X"
+    assert await lineup_now(setup, war) is None
+    war = prep_war_obj()
+    war.clan.members = []
+    assert await lineup_now(setup, war) is None
+
+
+async def test_the_lineup_isnt_asked_for_while_the_api_is_down(setup):
+    _, coc, col = setup
+    col.note_maintenance(NOW)
+    asked = []
+    coc.get_league_war = asked.append
+    assert await col.cwl_lineup_in_preparation("#C", "#W2") is None and asked == []
+
+
 # ------------------------------------------------------------------ battle log, units, settings
 
 

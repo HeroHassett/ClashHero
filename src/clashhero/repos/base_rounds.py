@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 UNKNOWN = None  # a player's current base is unknown (clan turned on mid-season)
@@ -52,20 +52,28 @@ def pick_fresh(
     past_uses: Mapping[int, int],
     last_used: Mapping[int, str],
     reuse_when_out: bool,
+    avoid: Collection[int] = (),
 ) -> tuple[int | None, bool]:
-    """Best base for a Town Hall as (base id, reused); (None, False) when nothing is left."""
+    """Best base for a Town Hall as (base id, reused); (None, False) when nothing is left. ``avoid``:
+    bases picked only when there's no other."""
     same_th = [b for b in library if b.town_hall == town_hall and b.id not in taken]
     fresh = [b for b in same_th if b.id not in used]
     if fresh:
         best = min(
             fresh,
-            key=lambda b: (past_uses.get(b.id, 0) != 0, past_uses.get(b.id, 0), b.added_at, b.id),
+            key=lambda b: (
+                b.id in avoid,
+                past_uses.get(b.id, 0) != 0,
+                past_uses.get(b.id, 0),
+                b.added_at,
+                b.id,
+            ),
         )
         return best.id, False
     if reuse_when_out:
         reusable = [b for b in same_th if b.id in used]
         if reusable:
-            return min(reusable, key=lambda b: (last_used.get(b.id, ""), b.id)).id, True
+            return min(reusable, key=lambda b: (b.id in avoid, last_used.get(b.id, ""), b.id)).id, True
     return None, False
 
 
@@ -84,9 +92,13 @@ def draft_round(
     three_starred: set[str],
     reuse_when_out: bool,
     mid_season_start: bool = False,
+    others: Collection[int] = (),
+    avoid: Collection[int] = (),
 ) -> Draft:
+    """``others``: the bases of clanmates who are in the round already, when ``lineup`` is only who
+    came in later. ``avoid``: as ``pick_fresh``."""
     # Every base a lineup player holds now is off limits: their own (no no-op swaps) and clanmates'.
-    taken: set[int] = {previous[p.tag] for p in lineup if previous.get(p.tag) is not None}
+    taken: set[int] = {previous[p.tag] for p in lineup if previous.get(p.tag) is not None} | set(others)
     picks: list[Pick] = []
     out_of_fresh: set[int] = set()
     swap_due = is_swap_round(round_no, swap_every)
@@ -116,6 +128,7 @@ def draft_round(
                 past_uses=past_uses,
                 last_used=last_used,
                 reuse_when_out=reuse_when_out,
+                avoid=avoid,
             )
             if base_id is not None:
                 taken.add(base_id)
