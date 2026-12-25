@@ -1322,6 +1322,18 @@ async def test_a_new_board_says_when_its_first_post_comes(leader, options, soon,
     assert f"\n\nNext post {ts(soon, style)} ({ts(soon)}).\n" in answer
 
 
+@pytest.mark.parametrize(
+    ("board", "hint"),
+    [
+        ("donations", "See it now, with the last season's numbers: "),  # the running one isn't over
+        ("clan_games", "See it now: "),
+    ],
+)
+async def test_the_answer_says_what_a_season_end_board_shows_right_now(leader, board, hint):
+    answer = await leader("create", board=board, schedule="season_end")
+    assert answer.endswith(f"\n-# {hint}`/autoboard post-now`")
+
+
 async def test_a_new_live_board_is_there_already(leader):
     assert await leader("create", board="trophies", schedule="live") == (
         "✅ Board created:\n"
@@ -1336,7 +1348,7 @@ async def test_a_new_live_board_is_there_already(leader):
 async def test_the_answers_commands_can_be_tapped(leader):
     leader.boards.bot.command_ids = {"autoboard": 77}
     for _ in range(2):
-        answer = await leader("create", board="donations", schedule="season_end")
+        answer = await leader("create", board="donations", schedule="daily", at="18:00")
     assert "See it now: </autoboard post-now:77>" in answer and "</autoboard delete:77> removes one" in answer
 
 

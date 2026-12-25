@@ -892,7 +892,8 @@ class Autoboards(BaseCog):
             notes = [f"{posted}; next update {ts(nxt)}."]
         else:  # with the weekday, where that's part of the schedule: it may be another one than in UTC
             notes = [f"Next post {ts(nxt, 'F' if kind == 'weekly' else 'f')} ({ts(nxt)})."]
-            small.append(f"See it now: {command_link(self.bot, 'autoboard post-now')}")
+            last = ", with the last season's numbers" if kind == "season_end" and not sched.clan_games else ""
+            small.append(f"See it now{last}: {command_link(self.bot, 'autoboard post-now')}")
 
         same = next((r["id"] for r in boards if _all_set(r, linked) == _all_set(row, linked)), None)
         if same is not None:
