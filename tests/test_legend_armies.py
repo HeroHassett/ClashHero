@@ -154,6 +154,14 @@ async def test_defenses_card_is_attached(day, spy):
     assert embed.footer.text == "some battles inferred from trophy changes"
 
 
+async def test_the_armies_card_has_the_tag_of_an_opponent_whose_name_shows_nothing(day, spy):
+    async def picture(name):
+        await day.execute("UPDATE legend_events SET opponent_name=? WHERE opponent_name IS NOT NULL", (name,))
+        return (await run(day))["file"].fp.read()
+
+    assert await picture("\u3164") == await picture("#OPP")
+
+
 async def test_attacks_side(day, spy):
     msg = await run(day, side="attack")
     kw = spy["render"]
@@ -223,7 +231,7 @@ def test_army_battles_and_text_embed():
         repo.Hit("defense", -20),
     ]
     battles = cog.army_battles(hits)
-    assert battles[0].opponent == "#OPP"  # no name recorded: the tag
+    assert (battles[0].opponent, battles[0].opponent_tag) == (None, "#OPP")  # the card shows the tag
     assert battles[0].army.troops[0].name == "Archer" and battles[1].army is None
     e = E.armies_embed(name="Amy", tag=TAG, day=DAY, kind="defense", hits=[], cap=8, trophies=None)
     assert e.description == "🛡️ **Defense armies** · Legend day Nov 7\n**0/8** defenses · **0**"

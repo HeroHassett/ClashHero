@@ -311,6 +311,15 @@ async def test_day_card_is_attached(day, spy):
     assert kw["trophy_icon"] == png()
 
 
+async def test_the_day_card_has_the_tags_of_players_whose_name_shows_nothing(day):
+    async def picture(player, opponent):
+        await day.execute("UPDATE players SET name=? WHERE player_tag=?", (player, TAG))
+        await day.execute("UPDATE legend_events SET opponent_name=? WHERE opponent_tag='#OPP'", (opponent,))
+        return (await run_day(day))["file"].fp.read()
+
+    assert await picture("\u3164", "\u2800") == await picture(TAG, "#OPP")
+
+
 async def test_switching_accounts_edits_in_the_new_image(day, spy):
     interaction = _interaction(day)
     await cog.Legends.legends_day.callback(cog.Legends(NS(db=day)), interaction, None, None, 0)
@@ -471,16 +480,6 @@ def test_the_band_texture_stays_faint():
     area = im.crop((x0, round(y0), 960, round(y0 + 56)))
     colours = [c for _, c in area.getcolors(maxcolors=100_000)]
     assert max(max(c) for c in colours) < 150  # no light streaks on the dark maroon
-
-
-def test_undrawable_symbols_keep_the_word_break():
-    fonts = cards._game_fonts(14)
-    if any(cards._has_glyph(f, "🔥") for f in fonts):
-        pytest.skip("this host has a font that draws the emoji")
-    assert cards._spaced("Go🔥Banana🔥(L)", 14) == "Go Banana (L)"
-    assert cards._spaced("🔥🔥", 14) == ""
-    cjk = any(cards._has_glyph(f, "戦") for f in fonts)  # without a CJK font, 戦 is a symbol too
-    assert cards._spaced("戦Iron  Kettle", 14) == ("戦Iron Kettle" if cjk else "Iron Kettle")
 
 
 async def test_past_day_shows_bod(db, monkeypatch):

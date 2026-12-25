@@ -1,0 +1,315 @@
+"""Names on the image cards: emojis in colour, the letters of every script, and the tag of a player or clan
+whose name would show nothing."""
+
+import re
+import shutil
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import test_activity_card as activity
+import test_armies_card as armies
+import test_legend_day_card as day
+import test_legend_season_card as season
+import test_ranked_week_card as week
+from PIL import Image, ImageChops, ImageDraw
+from test_cards import NAME_FONTS, joins_letters, open_png
+
+from clashhero.services import cards
+
+TAG = "#2PQ8VLYC0"
+PINK = (255, 0, 200)  # nowhere else on a card
+
+
+def standings(name, tag):
+    row = cards.CardRow(1, None, name, None, 20, 900.0, tag)
+    return cards.render_cwl_standings(season="November 2026", round_label="1/7", league=None, rows=[row])
+
+
+def season_card(**kw):
+    summary, trophies = season.build(6)
+    return cards.render_legend_season(replace(season.card_for(summary, trophies_now=trophies), **kw))
+
+
+# Everywhere a card has the name of a player or clan.
+PLACES = {
+    "standings": standings,
+    "armies": lambda name, tag: cards.render_legend_armies(
+        kind="attack",
+        player_name=name,
+        player_tag=tag,
+        day="2026-11-07",
+        trophies=5000,
+        total=0,
+        count="0/8",
+        battles=[],
+        now=armies.NOW,
+    ),
+    "armies-opponent": lambda name, tag: armies.render([armies.battle(opponent=name, opponent_tag=tag)]),
+    "day": lambda name, tag: day.render(player_name=name, player_tag=tag),
+    "day-opponent": lambda name, tag: day.render([replace(day.hit(40, name), opponent_tag=tag)]),
+    "week": lambda name, tag: week.render(player_name=name, player_tag=tag),
+    "season": lambda name, tag: season_card(player_name=name, player_tag=tag),
+    "season-clan": lambda name, tag: season_card(clan_name=name, clan_tag=tag),
+    "activity": lambda name, tag: cards.render_activity(
+        cards.ActivityCard(name, (tag,), activity.MEADOW, "UTC")
+    ),
+    "activity-clans": lambda name, tag: cards.render_activity(
+        cards.ActivityCard("2 clans", ("Meadow", name), activity.MEADOW, "UTC", tags=("#2PP", tag))
+    ),
+}
+everywhere = pytest.mark.parametrize("draw", PLACES.values(), ids=PLACES)
+
+
+# ------------------------------------------------------------------ names that show nothing
+
+
+@everywhere
+@pytest.mark.parametrize("name", ["\u3164\u3164", "\u2800 \u2800", "\ue000"])  # no font has the last one
+def test_a_name_that_shows_nothing_gives_way_to_the_tag(draw, name):
+    assert draw(name, TAG) == draw(TAG, TAG)
+
+
+@pytest.mark.parametrize("card", ["armies", "season"])
+def test_a_tag_in_place_of_the_name_is_there_once(monkeypatch, card):
+    """These cards have the tag beside or under the name."""
+    texts = []
+    draw_text = ImageDraw.ImageDraw.text
+    monkeypatch.setattr(
+        ImageDraw.ImageDraw,
+        "text",
+        lambda self, xy, s, *a, **k: texts.append(s) or draw_text(self, xy, s, *a, **k),
+    )
+    PLACES[card]("\u3164", TAG)
+    assert texts.count(TAG) == 1
+
+
+# ------------------------------------------------------------------ on a host without Noto's fonts
+
+NOTO_CACHES = cards._noto_path, cards._colour_font, cards._has_emoji, cards._emoji_at
+
+
+def forget_fonts() -> None:
+    for cache in NOTO_CACHES:
+        cache.cache_clear()
+
+
+@pytest.fixture
+def noto(monkeypatch, tmp_path):
+    """The folder of Noto's fonts, with nothing in it."""
+    monkeypatch.setattr(cards, "NOTO_FONTS", str(tmp_path))
+    monkeypatch.setattr(cards, "EMOJI_FONT", str(tmp_path / "NotoColorEmoji.ttf"))
+    forget_fonts()
+    yield tmp_path
+    forget_fonts()
+
+
+def text(runs) -> str:
+    return "".join(s for s, _ in runs)
+
+
+def test_a_sign_that_no_font_has_is_left_out(noto):
+    """With the space beside it."""
+    assert text(cards.fit_runs("⚔️  Night Owls ⚔️", NAME_FONTS[:1], 10_000)) == "Night Owls"
+
+
+def test_signs_are_plain_when_the_colour_font_cannot_be_opened(noto, caplog):
+    (noto / "NotoColorEmoji.ttf").write_bytes(b"not a font")
+    assert cards._runs("Alice ❤❤", NAME_FONTS[:1]) == [("Alice ❤❤", NAME_FONTS[0])]
+    assert caplog.text.count("NotoColorEmoji.ttf") == 1
+
+
+def test_the_game_window_keeps_the_word_break_of_a_sign_that_no_font_has(noto):
+    fonts = cards._game_fonts(14)
+    if any(cards._has_glyph(f, "🔥") for f in fonts):
+        pytest.skip("this host has a font that draws the emoji")
+    assert cards._spaced("Go🔥Banana🔥(L)", 14) == "Go Banana (L)"
+    assert cards._spaced("🔥🔥", 14) == ""
+    cjk = any(cards._has_glyph(f, "戦") for f in fonts)  # without a CJK font, 戦 is a symbol too
+    assert cards._spaced("戦Iron  Kettle", 14) == ("戦Iron Kettle" if cjk else "Iron Kettle")
+
+
+# ------------------------------------------------------------------ emojis
+
+
+@pytest.fixture
+def emoji_font(noto, monkeypatch):
+    """A colour font that has a pink square for every sign."""
+    square = Image.new("RGBA", (136, 128), (*PINK, 255))
+    monkeypatch.setattr(cards, "_emoji_picture", lambda ch: square)
+
+
+def pink(im: Image.Image) -> tuple[int, int, int, int] | None:
+    """Where the picture is pink: left, top, right, bottom."""
+    off = ImageChops.difference(im.convert("RGB"), Image.new("RGB", im.size, PINK))
+    return off.convert("L").point(lambda v: 255 * (v < 30)).getbbox()
+
+
+def in_colour(runs) -> str:
+    return "".join(s for s, font in runs if isinstance(font, cards._EmojiFont))
+
+
+@everywhere
+def test_a_name_has_its_emojis_in_colour(emoji_font, draw):
+    assert pink(open_png(draw("Al⭐ice", TAG))) is not None
+    assert pink(open_png(draw("Alice", TAG))) is None
+
+
+def test_an_emoji_stands_where_it_is_in_the_name(emoji_font):
+    plain, runs = (cards._runs(name, NAME_FONTS) for name in ("Alice", "Al⭐ice"))
+    assert [s for s, _ in runs] == ["Al", "⭐", "ice"]
+    size = NAME_FONTS[0].size
+    assert size < cards._runs_width(runs) - cards._runs_width(plain) < 1.5 * size
+    canvas = Image.new("RGB", (cards._px(200), cards._px(60)))
+    cards._draw_runs(cards._Pen(canvas), 0, cards._px(40), runs, cards.TEXT)
+    left, top, right, bottom = pink(canvas)
+    before = NAME_FONTS[0].getlength("Al")
+    assert before - 0.1 * size < left < right < before + 1.3 * size  # over nothing of the letters
+    middle = cards._px(40) + NAME_FONTS[0].getbbox("H", anchor="ls")[1] / 2
+    assert abs((top + bottom) / 2 - middle) < 0.05 * size  # level with them
+
+
+def test_the_game_window_draws_an_emoji_once_with_a_dark_outline(emoji_font):
+    """Its letters are drawn twice, the first time as their shadow. Without the outline a yellow star on
+    the gold of a triple is hardly there."""
+    canvas = Image.new("RGB", (cards._px(200), cards._px(60)), cards.GOLD_LIGHT)
+    cards._game_text(cards._Pen(canvas), 20, cards._px(30), "⭐", 20)
+    left, top, right, bottom = pink(canvas)
+    assert bottom - top == cards._emoji_at("⭐", cards._px(20)).height
+    middle = (left + right) // 2, (top + bottom) // 2
+    around = (left - 1, middle[1]), (right, middle[1]), (middle[0], top - 1), (middle[0], bottom)
+    assert {canvas.getpixel(xy) for xy in around} == {cards.INK}
+
+
+@pytest.mark.parametrize("sign", ["7", "#", "*", "‼", "◾", "ℹ", "©", "®", "™"])
+def test_letters_digits_and_marks_of_a_trade_are_never_emojis(emoji_font, sign):
+    """The colour font has a picture of these too."""
+    assert in_colour(cards._runs(f"Alice {sign}", NAME_FONTS)) == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "emojis"),
+    [("❤", "❤"), ("❤\ufe0f", "❤"), ("❤\ufe0e", ""), ("❤\ufe0e❤", "❤")],
+)
+def test_a_sign_stays_plain_when_it_is_asked_for(emoji_font, name, emojis):
+    """With U+FE0E behind it."""
+    assert in_colour(cards._runs(name, NAME_FONTS)) == emojis
+
+
+@pytest.mark.parametrize("sign", ["▪", "♠", "♣", "✔", "✖", "⚫"])  # Inter has the first one
+def test_a_sign_that_is_nearly_black_stays_plain(emoji_font, sign):
+    """Nobody can see those on a dark card, and the plain one is drawn in the colour of the text."""
+    if not any(cards._has_glyph(font, sign) for font in NAME_FONTS):
+        pytest.skip("the package fonts-dejavu-core isn't installed")
+    assert in_colour(cards._runs(sign, NAME_FONTS)) == ""
+
+
+@pytest.mark.parametrize("name", ["⚫", "❤\ufe0e"])
+def test_a_sign_no_other_font_has_is_in_colour_anyway(emoji_font, name):
+    assert in_colour(cards._runs(name, [cards._cinzel(20)])) == name[0]
+
+
+@joins_letters
+@pytest.mark.parametrize(
+    ("name", "pieces"),
+    [
+        ("قمر⭐أزرق", ["أزرق", "⭐", "قمر"]),  # the first word on the right
+        ("قمر ⭐ أزرق", ["أزرق", " ", "⭐", " ", "قمر"]),
+        ("قمر ⭐ 24", ["24", " ", "⭐", " ", "قمر"]),
+        ("⭐قمر أزرق⭐", ["⭐", "قمر أزرق", "⭐"]),
+        ("Blue⭐قمر", ["Blue", "⭐", "قمر"]),
+    ],
+)
+def test_an_emoji_between_words_from_right_to_left(emoji_font, name, pieces):
+    assert [s for s, _ in cards._runs(name, NAME_FONTS)] == pieces
+
+
+def test_a_long_name_is_cut_before_an_emoji_that_does_not_fit(emoji_font):
+    fonts = NAME_FONTS[:1]
+    room = fonts[0].getlength("Alice…")
+    runs = cards.fit_runs("Alice⭐", fonts, room + 1)
+    assert text(runs) == "Alice…"
+
+
+# ------------------------------------------------------------------ scripts
+
+
+@pytest.mark.parametrize(
+    ("file", "letter"),
+    [
+        ("NotoSansCyrillic-Bold.ttf", "Ж"),
+        ("NotoSansCyrillic-Regular.ttf", "Ж"),
+        ("NotoSerifCyrillic-Regular.ttf", "Ж"),  # Tibetan has only one of these
+        ("NotoSans-Bold.ttf", "Ж"),
+        ("NotoSansSymbols2-Regular.ttf", "→"),
+    ],
+)
+def test_a_letter_comes_from_the_font_of_its_script(noto, file, letter):
+    """Inter plays Noto's font here, and Cinzel the ones that lack the letter."""
+    fonts = [cards._cinzel(20)]
+    assert cards._runs(f"A{letter}", fonts) == [("A", fonts[0])]
+    shutil.copy(cards.FONTS / "Inter-Variable.ttf", noto / file)
+    forget_fonts()
+    [_, (drawn, font)] = cards._runs(f"A{letter}", fonts)
+    assert drawn == letter and font.path == str(noto / file) and font.size == fonts[0].size
+
+
+@pytest.mark.parametrize(
+    ("letter", "script"),
+    [("ก", "Thai"), ("ཀ", "Tibetan"), ("ह", "Devanagari"), ("꧁", "Javanese"), ("ꪀ", "TaiViet")]
+    + [("ᗰ", "CanadianAboriginal"), ("Ꭰ", "Cherokee"), ("ၐ", "Myanmar"), ("᧐", "NewTaiLue")],
+)
+def test_the_font_of_a_script_is_found_by_the_letters_name(letter, script):
+    assert script in cards._noto_scripts(letter)
+
+
+# ------------------------------------------------------------------ with the fonts of the Docker image
+
+has_emojis = pytest.mark.skipif(
+    not Path(cards.EMOJI_FONT).exists(), reason="the package fonts-noto-color-emoji isn't installed"
+)
+has_scripts = pytest.mark.skipif(
+    not Path(cards.NOTO_FONTS, "NotoSansThai-Regular.ttf").exists(),
+    reason="the package fonts-noto-core isn't installed",
+)
+
+
+@has_emojis
+def test_a_heart_is_red_and_a_star_yellow():
+    canvas = Image.new("RGB", (cards._px(300), cards._px(60)))
+    runs = cards._runs("A❤⭐✨B", NAME_FONTS)
+    assert in_colour(runs) == "❤⭐✨"
+    cards._draw_runs(cards._Pen(canvas), 0, cards._px(40), runs, cards.TEXT)
+    colours = {c for n, c in canvas.getcolors(1 << 20) if n > 20}
+    assert any(r > 180 and g < 90 and b < 90 for r, g, b in colours)
+    assert any(r > 200 and g > 150 and b < 110 for r, g, b in colours)
+
+
+@has_emojis
+def test_every_sign_kept_plain_is_one_the_colour_font_has():
+    assert all(cards._emoji_picture(ch) is not None for ch in cards.DARK_EMOJIS)
+
+
+@has_scripts
+@pytest.mark.parametrize(
+    "name",
+    ["มะม่วง", "आम", "༺Alice༻", "꧁Alice꧂", "ᎠᏂᏴ", "ស្វាយ", "કેરી", "আম", "மா", "ᗩlice", "⫷Alice⫸", "آم ہرا"],
+)
+def test_no_letter_of_a_name_is_lost(name):
+    assert text(cards._runs(name, NAME_FONTS)) == name
+
+
+@has_scripts
+@joins_letters
+def test_a_thai_vowel_stands_over_its_letter():
+    with_vowel, letter = (cards._runs_width(cards._runs(s, NAME_FONTS)) for s in ("กี", "ก"))
+    assert with_vowel == pytest.approx(letter, abs=2)
+
+
+def test_the_checks_have_the_fonts_of_the_docker_image():
+    root = Path(__file__).parents[1]
+    docker, checks = (
+        re.search(r"install -y --no-install-recommends (.+?)(?: \\)?\n", (root / file).read_text())[1].split()
+        for file in ("Dockerfile", ".github/workflows/checks.yml")
+    )
+    assert set(docker) == set(checks) and "fonts-noto-cjk" in docker

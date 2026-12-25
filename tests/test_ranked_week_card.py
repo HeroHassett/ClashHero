@@ -219,6 +219,16 @@ async def test_week_attaches_the_grid(db, monkeypatch, spy):
     assert [(b.trophies, b.stars) for b in kw["defenses"]] == [(0, 3), (26, 1)]
 
 
+async def test_the_week_card_has_the_tag_of_a_player_whose_name_shows_nothing(db, monkeypatch):
+    await _setup(db, monkeypatch, "Legend II")
+
+    async def picture(name):
+        await db.execute("UPDATE players SET name=? WHERE player_tag=?", (name, TAG))
+        return (await run(db, cog.Legends.legends_week, 0))["file"].fp.read()
+
+    assert await picture("\u3164") == await picture(TAG)
+
+
 async def test_week_is_text_only_for_legend_one(db, monkeypatch, spy):
     await _setup(db, monkeypatch, "Legend I")
     msg = await run(db, cog.Legends.legends_week, 0)
