@@ -65,7 +65,7 @@ GAMES_MINUTES = 10
 SLOW_MINUTES = 30  # all but the Clan Games
 RECENT_ATTACKS = 6  # as many as fit into one field, whatever the names (but for some made of signs only)
 SIDES = ("clan", "opponent")  # what the names of a war's columns begin with
-PAGE_LIMIT = 3980  # characters of a page's text: Discord takes 4,096, and ``clan_header`` may add a line
+PAGE_LIMIT = 3700  # characters of a page's text: Discord takes 6,000 with the lists that stand under it
 
 
 def _val(row: Mapping[str, Any] | None, key: str, default: Any = None) -> Any:
