@@ -281,6 +281,20 @@ async def test_a_live_message_that_moved_meanwhile_keeps_its_new_place(live, db)
     assert (row["channel_id"], row["message_id"]) == (GENERAL, 7)
 
 
+async def test_a_live_message_that_moves_while_its_old_channel_is_looked_for_goes_on(live, db):
+    """Discord takes its time to say that the channel is gone, and /live war is used meanwhile."""
+
+    async def slowly(_):
+        await db.upsert_live_message(1, "war_embed", "#C", GENERAL, 7)
+        raise GONE
+
+    live.bot.rooms.clear()
+    live.bot.fetch_channel = slowly
+    assert await live("3 stars") is None
+    [row] = await db.live_messages("war_embed")
+    assert (row["channel_id"], row["message_id"]) == (GENERAL, 7)
+
+
 @pytest.mark.parametrize("moved_to", [None, GENERAL])
 async def test_a_live_message_stopped_or_moved_while_it_is_posted_doesnt_stay(live, db, moved_to):
     """Discord takes its time with the post, and /live remove or /live war is used meanwhile."""
@@ -781,8 +795,8 @@ async def test_a_war_the_game_doesnt_show_any_more_keeps_its_time(cog, war_log, 
 
 
 async def test_the_end_of_a_cwl_isnt_missed_when_a_war_starts_at_the_same_moment(cog, war_log, db):
-    """Both are news of the same look at the game, one right after the other. Nothing tells the CWL message
-    again."""
+    """Both are news of the same look at the game, one right after the other, and the CWL message hears of
+    its own only once."""
     last = await war(db, round_=7, began=datetime(2026, 12, 8, 8, tzinfo=UTC))
     message = await shown(cog, war_log, "cwl_embed")
     assert "Battle day" in message.description
