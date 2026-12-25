@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from test_help import bot  # noqa: F401
+from test_odd_names import TAG, odd_names
 from test_roster_flows import FakeGuild
 from test_which_clan import ALPHA, BETA, LEADERS, MEMBER, SERVER, server, text  # noqa: F401
 
@@ -631,6 +632,17 @@ async def test_a_clan_taken_off_the_server_is_marked_in_the_list(db):
     cog = Reminders(it.client)
     await cog.list_.callback(cog, it)
     assert it.answers[0].splitlines()[2] == "<#50> · **Alpha** (removed), **Beta**"
+
+
+@odd_names
+async def test_a_clan_with_an_odd_name(db, name, shown):
+    """One that shows nothing would leave a gap: its tag stands there."""
+    await named(db, C=name)
+    await R.create_reminder(db, 1, "war", ["#C"], 3600, "go", 50, False, 9)
+    listed = (await ask(Interaction(db), "list_")).splitlines()[2]
+    assert listed == ("<#50> · `#C`" if shown == TAG else f"<#50> · **{shown}**")
+    [offer] = await offered(db, "id", command="delete")
+    assert offer == f"#1 Clan War · 1h before the end · {'#C' if shown == TAG else shown}"
 
 
 async def test_war_pending_without_an_attack_count_uses_the_game_rule(db):
