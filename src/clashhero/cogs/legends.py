@@ -2968,6 +2968,16 @@ class Legends(BaseCog):
             return None
         return f"{E.sym('ui_stopwatch', '⏱️')} Next reminder {ts(at, 'f')}, if attacks are left."
 
+    async def _closed_to(self, subs: Sequence[Mapping[str, Any]]) -> list[str]:
+        """The warnings for alerts to channels: where nothing arrives, or no reminder (it has a picture)."""
+        posts = [s for s in subs if s["channel_id"]]
+        closed, to_pictures = await asyncio.gather(
+            closed_channels(self.bot, [s["channel_id"] for s in posts]),
+            closed_channels(self.bot, [s["channel_id"] for s in posts if _reminder_on(s)], files=True),
+        )
+        no_reminder = {channel: why for channel, why in to_pictures.items() if channel not in closed}
+        return [*closed_lines(closed), *closed_lines(no_reminder, what="No reminder")]
+
     async def _check_room(self, interaction: discord.Interaction, *, dms: bool = False) -> None:
         """Refuse one more alert when there are enough: each makes the bot read its player in every
         cycle. Those to people's DMs count for the person, not for the server, whose managers couldn't
@@ -3016,7 +3026,7 @@ class Legends(BaseCog):
             if interaction.guild_id is None:
                 raise ResolveError("Channel alerts can only be set up inside a server.")
             target = channel or interaction.channel
-            check_can_post(interaction, target)
+            check_can_post(interaction, target, files=bool(reminder))
             channel_id = target.id  # type: ignore[union-attr]
         if ping_role and not to_channel:
             raise ResolveError("A ping role only applies to channel alerts.")
@@ -3049,13 +3059,16 @@ class Legends(BaseCog):
             created_by=interaction.user.id,
         )
         alert = {**await repo.get_subscription(self.db, sub_id), "name": p.name}
+        closed = await self._closed_to([alert])
+        coming = None if closed else await self._next_reminder([alert], league_name(p))
         later = "ℹ️ Alerts start once the player reaches Dragon League 28 or higher."
         await self._answer_alerts(
             interaction,
             "updated" if before else "created",
             [alert],
-            await self._next_reminder([alert], league_name(p)),
+            coming,
             None if is_tracked_ranked(league_name(p)) else later,
+            *closed,
             cant_ping,
         )
 
@@ -3079,13 +3092,12 @@ class Legends(BaseCog):
     )
     async def track_list(self, interaction: discord.Interaction) -> None:
         subs = await self._manageable_subs(interaction)
-        closed = await closed_channels(self.bot, [s["channel_id"] for s in subs if s["channel_id"]])
         embeds = list_embeds(
             f"Legend alerts ({len(subs)})" if subs else "Legend alerts",
             [f"{alert_block(interaction, s)}\n" for s in subs],
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No alerts set up. Use `/track add`.",
-            notes=closed_lines(closed),
+            notes=await self._closed_to(subs),
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
@@ -3118,10 +3130,8 @@ class Legends(BaseCog):
             raise ResolveError("Only managers can set a ping role.")
         if ping_role and clear_ping:
             raise ResolveError("Pick a ping role or clear it, not both.")
-        if channel is not None:
-            if interaction.guild_id is None:
-                raise ResolveError("Channel alerts can only be set up inside a server.")
-            check_can_post(interaction, channel)
+        if channel is not None and interaction.guild_id is None:
+            raise ResolveError("Channel alerts can only be set up inside a server.")
         changes: dict[str, Any] = {}
         if attacks is not None:
             changes["attacks"] = int(attacks)
@@ -3138,12 +3148,19 @@ class Legends(BaseCog):
         if not changes:
             raise ResolveError("Nothing to change.")
         edits, cant_ping = alert_edits(subs, changes, interaction.guild_id), None
+        changed = [{**s, **edit} for s, edit in edits]
+        if channel is not None:
+            moved = [s for s, (_, edit) in zip(changed, edits, strict=True) if "channel_id" in edit]
+            check_can_post(interaction, channel, files=any(map(_reminder_on, moved)))
         for s, edit in edits:  # the same rules as /track add
             if "channel_id" in edit and not s["channel_id"]:  # so far to the person's DMs
                 await self._check_room(interaction)
             if edit.get("ping_role_id"):
                 where = channel or self.bot.get_channel(s["channel_id"])
                 cant_ping = check_can_ping(interaction, ping_role, where) or cant_ping
+        closed = await self._closed_to(changed)
+        if closed and reminder:
+            raise ResolveError("\n".join(["Nothing was changed.", *closed]))
         try:
             async with self.db.batch():  # all of them or none
                 for s, edit in edits:
@@ -3153,9 +3170,8 @@ class Legends(BaseCog):
             raise ResolveError(
                 f"Two alerts for {who} would post in {channel.mention}, so nothing was changed."
             ) from e
-        changed = [{**s, **edit} for s, edit in edits]
-        coming = await self._next_reminder(changed, changed[0]["league"])
-        await self._answer_alerts(interaction, "updated", changed, coming, cant_ping)
+        coming = None if closed else await self._next_reminder(changed, changed[0]["league"])
+        await self._answer_alerts(interaction, "updated", changed, coming, *closed, cant_ping)
 
     # -------------------------------------------------------------- /legends
 

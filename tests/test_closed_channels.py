@@ -85,9 +85,9 @@ async def board(db, channel):
     await autoboards.create_board(db, 1, "donations", None, channel, daily, 7, datetime.now(UTC))
 
 
-async def alert(db, channel):
+async def alert(db, channel, **options):
     await legends.add_subscription(
-        db, guild_id=1, user_id=7, player_tag="#2QQ", channel_id=channel, created_by=7
+        db, guild_id=1, user_id=7, player_tag="#2QQ", channel_id=channel, created_by=7, **options
     )
 
 

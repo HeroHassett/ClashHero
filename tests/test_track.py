@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from test_base_flows import PostChannel, ServerGuild, act
+from test_channel_checks import without
 from test_roster_flows import FakeBot
 
 from clashhero.cogs import legends as cog
@@ -476,3 +477,75 @@ async def test_no_alert_is_left_without_anything_to_tell(track):
     with pytest.raises(ResolveError, match="Turn on at least one of attacks, defenses or the reminder."):
         await track.run("edit", ANN, EVE, attacks=False)
     assert await track.stored() == [(ANN, 0, 1, None), (ANN, LEGENDS, 1, None)]
+
+
+# ------------------------------------------------------------------ what doesn't arrive
+
+
+NO_REMINDER = "⚠️ No reminder arrives in <#101>: I need Attach Files."
+
+
+async def test_a_reminder_isnt_added_where_its_picture_cant_arrive(track):
+    """It was accepted, and Discord refused it every day. The other alerts arrived there."""
+    track.to(LEGENDS).perms = without("attach_files")
+    with pytest.raises(
+        ResolveError, match=r"^I can't post in <#101>: I'm missing \*\*Attach Files\*\* there."
+    ):
+        await track.run("add", ANN, EVE, channel=track.to(LEGENDS), reminder=True)
+    assert await track.stored() == []
+    assert await track.run("add", ANN, EVE, channel=track.to(LEGENDS)) == [
+        "✅ Alert created:\n" + block("<#101>")
+    ]
+
+
+@pytest.mark.parametrize("server", [HOME, AWAY])
+async def test_a_reminder_isnt_switched_on_where_its_picture_cant_arrive(track, server):
+    """Wherever the command is used."""
+    track.to(LEGENDS).perms = without("attach_files")
+    await track.alert(ANN, LEGENDS)
+    with pytest.raises(ResolveError, match=f"^Nothing was changed.\n{re.escape(NO_REMINDER)}$"):
+        await track.run("edit", ANN, EVE, server=server, attacks=False, reminder=True)
+    assert await track.switches() == [(1, 1, 0, None)]
+
+
+async def test_an_alert_with_the_reminder_doesnt_move_where_its_picture_cant_arrive(track):
+    track.to(LEGENDS).perms = without("attach_files")
+    await track.alert(ANN, GENERAL, reminder=True)
+    with pytest.raises(
+        ResolveError, match=r"^I can't post in <#101>: I'm missing \*\*Attach Files\*\* there."
+    ):
+        await track.run("edit", ANN, EVE, channel=track.to(LEGENDS))
+    assert await track.stored() == [(ANN, GENERAL, 1, None)]
+    await track.run("edit", ANN, EVE, channel=track.to(LEGENDS), reminder=False)
+    assert await track.stored() == [(ANN, LEGENDS, 1, None)]
+
+
+async def test_only_the_alerts_that_move_need_their_picture_to_arrive(track):
+    track.to(LEGENDS).perms = without("attach_files")
+    await track.alert(ANN, GENERAL)
+    await track.alert(ANN, ABROAD, reminder=True)
+    await track.run("edit", ANN, EVE, channel=track.to(LEGENDS))
+    assert await track.stored() == [(ANN, LEGENDS, 1, None), (ANN, ABROAD, 1, None)]
+
+
+@pytest.mark.parametrize("command", ["add", "edit"])
+async def test_other_changes_go_on_where_the_reminder_doesnt_arrive_any_more(track, command):
+    """The right was taken away later: attack alerts can still be switched off there. And the answer names
+    no time for a reminder that doesn't come."""
+    await track.alert(ANN, LEGENDS, reminder=True)
+    track.to(LEGENDS).perms = without("attach_files")
+    where = {"channel": track.to(LEGENDS)} if command == "add" else {}
+    [answer] = await track.run(command, ANN, EVE, attacks=False, **where)
+    shown = block("<#101>", "⚔️ off · 🛡️ on · ⏱️ 1h reminder")
+    assert answer == f"✅ Alert updated:\n{shown}\n\n{NO_REMINDER}"
+
+
+async def test_the_list_says_where_no_reminder_arrives(track):
+    await track.alert(ANN, LEGENDS, reminder=True)
+    await track.alert(ANN, GENERAL)  # without one: all of it arrives
+    for channel in (GENERAL, LEGENDS):
+        track.to(channel).perms = without("attach_files")
+    assert (await track.run("list", ANN))[0].split("\n\n")[0] == NO_REMINDER
+    track.to(LEGENDS).perms = without("embed_links", "attach_files")  # nor anything else
+    nothing = "⚠️ Nothing arrives in <#101>: I need Embed Links."
+    assert (await track.run("list", ANN))[0].split("\n\n")[0] == nothing
