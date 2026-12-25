@@ -38,6 +38,7 @@ from clashhero.repos.push_rules import (
     blocked,
     finished,
     last_join,
+    next_in_line,
     outside,
     prize_text,
     resets,
@@ -649,35 +650,40 @@ def _would(x: Line) -> str:
     return "may" if x.status == ASK else "would"
 
 
-def _forgotten_lines(event: PushEvent, facts: Facts) -> list[str]:
+def _first_few(who: Sequence[str]) -> str:
+    """``Alice, Bob, Cara and 2 more``."""
+    more = len(who) - NAMED
+    return and_list([*who[:NAMED], f"{more} more"] if more > 0 else who)
+
+
+def _forgotten_lines(others: Standings) -> list[str]:
     """Who isn't in the event but would win a prize if they were. Only leaders read this, and they
     decide: someone may have been left out on purpose."""
-    winners = outside(event, facts).winners
-    if not winners:
+    if not others.winners:
         return []
-    who = [f"{_linked(x.entrant)} ({_would(x)} be {_placed(x)})" for x in winners[:NAMED]]
-    more = len(winners) - NAMED
-    names = and_list([*who, f"{more} more"] if more > 0 else who)
+    who = [f"{_linked(x.entrant)} ({_would(x)} be {_placed(x)})" for x in others.winners]
     # With the tags, because by name only someone who is still in the clan can be added.
-    tags = ", ".join(x.entrant.tag for x in winners[:NAMED])
+    tags = ", ".join(x.entrant.tag for x in others.winners[:NAMED])
     return [
-        f"{ICONS['warning']} Not in the event, but on a prize place: {names}.",
+        f"{ICONS['warning']} Not in the event, but on a prize place: {_first_few(who)}.",
         f"If they should count, add them with `/pushevent add`: {tags}",
     ]
 
 
-def _others(event: PushEvent, facts: Facts) -> tuple[str, list[str]]:
+def _others(event: PushEvent, facts: Facts, others: Standings) -> tuple[str, list[str]]:
     """The clan's Legend I players who aren't in the event, with what would come of it if they were."""
-    found = outside(event, facts)
     lines = []
-    for x in found.lines:
+    for x in others.lines:
         what = _why_out(event, facts, x) if x.status == OUT else f"{_would(x)} be {_placed(x)}"
         what += f"\n{_seen(event, x)}" if x.status == ASK else ""
         lines.append(_entry(f"{_name(x.entrant)}{SEP}{what}", x.entrant))
     unranked = "not ranked yet" if facts.as_of is None else "not in the last ranking"
-    lines += [f"{_name(e)}{SEP}{unranked}\n-# {e.tag}" for e in found.unranked]
+    lines += [f"{_name(e)}{SEP}{unranked}\n-# {e.tag}" for e in others.unranked]
     title = f"In Legend I but not in the event ({len(lines)})"
-    if found.running or found.unranked:
+    if closest := next_in_line(event, others):
+        who = _first_few([_name(e) for e in closest])
+        lines.append(f"Could win a prize if those ahead of them aren't added: {who}")
+    if others.running or others.unranked:
         lines.append("Add them with `/pushevent add`.")
     return title, lines
 
@@ -757,14 +763,15 @@ def leaders_embed(
         ]
         if event.results_before and not (corrected or changes):
             head.append("The winners are the same as in the first results again.")
-    head += [*_forgotten_lines(event, facts), *_dropped_lines(facts)]
+    others = outside(event, facts)
+    head += [*_forgotten_lines(others), *_dropped_lines(facts)]
     changed = [x for x in ((CHANGED, changes), (CORRECTED, corrected)) if x[1]]
     lists = {
         name: [*changed, *(x for x in _everyone(event, facts, standings, now, name) if x[1])]
         for name in (_linked, _name)
     }
     steps = _next(event, facts, standings, now)
-    unnamed = len(outside(event, facts).winners) > NAMED
+    unnamed = len(others.winners) > NAMED
 
     def sections(name: Naming, most: int) -> list[tuple[str, list[str]]]:
         shown = [(title, clip_items(entries, most)) for title, entries in lists[name]]
@@ -855,8 +862,9 @@ def results_embeds(
     """Everything the leaders need, on as many embeds as it takes: who wins what, who to decide on,
     who isn't counted and why, and who isn't in the event."""
     changes = winners_changes(event.posted, standings)
+    others = outside(event, facts)
     total = f"{ICONS['trophy']} {_payout(standings)[1]}." if facts.as_of else ""
-    head = [*_basis(event, facts, now), total, *_forgotten_lines(event, facts)]
+    head = [*_basis(event, facts, now), total, *_forgotten_lines(others)]
     head += _winners_post(event, facts, standings, now)
     head.append(pay_note(event, standings, now) if facts.official else "")
     for name in (_linked, _name):  # without the links to the profiles if they'd take another message
@@ -864,7 +872,7 @@ def results_embeds(
             (CHANGED, changes),
             (CORRECTED, _corrected(event, standings, changes)),
             *_everyone(event, facts, standings, now, name),
-            _others(event, facts),
+            _others(event, facts, others),
             *_cwl_sections(standings, cwl, name),
         ]
         embeds = section_embeds(
