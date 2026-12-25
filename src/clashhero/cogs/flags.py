@@ -92,16 +92,14 @@ def flags_summary(rows) -> str:
 
 
 def summary_line(rank: int, r, width: int | None = None) -> str:
-    """One /flag summary row: rank, strike total (``width`` pads it so a page lines up), the
-    player linked to their profile, their strikes and the latest one."""
+    """One player of /flag summary: rank, strike total (``width`` pads it so a page lines up) and the
+    player linked to their profile; under it their strikes, the latest one, and a ban."""
     plural = "s" if r["strikes"] != 1 else ""
-    parts = [
-        f"`{rank:>2}.` {chip(r['total'], width)} {player_label(r['name'], r['player_tag'])}",
-        f"{r['strikes']} strike{plural}, latest {ts(r['last_strike'], 'd')}",
-    ]
+    facts = [f"{r['strikes']} strike{plural}", f"latest {ts(r['last_strike'], 'd')}"]
     if r["banned"]:
-        parts.append(f"{FLAG_ICONS['ban']} banned")
-    return SEP.join(parts)
+        facts.append(f"{FLAG_ICONS['ban']} banned")
+    who = f"`{rank:>2}.` {chip(r['total'], width)} {player_label(r['name'], r['player_tag'])}"
+    return f"{who}\n-# {SEP.join(facts)}"
 
 
 def fit_blocks(
@@ -175,25 +173,27 @@ def dm_embed(
     expires_at: str | None,
     total: int | None = None,
 ) -> discord.Embed:
-    """What a flagged player's linked Discord user receives."""
+    """What a flagged player's linked Discord user receives. ``total``: what the account's active
+    strikes add up to, after a strike."""
     guild_name = escape_markdown(guild_name)
     if flag_type == "ban":
         title = f"You were banned from {guild_name}'s clans"
     else:
         title = f"You received a strike in {guild_name}"
+    lines = [f"Account: {player_label(player_name, player_tag)}"]
+    if total is not None:
+        lines.append(
+            f"This strike counts as **{weight}**. Your active strikes on this account add up to **{total}**."
+        )
     e = discord.Embed(
         title=title[:256],
-        description=f"Account: {player_label(player_name, player_tag)}",
+        description="\n".join(lines),
         color=discord.Color.red() if flag_type == "ban" else discord.Color.orange(),
     )
     reason = plain_text(reason) or "No reason given."
     if len(reason) > 1024:  # what a field holds; escaping can make the reason longer
         reason = reason[:1023] + "…"
     e.add_field(name="Reason", value=reason, inline=False)
-    if flag_type == "strike":
-        e.add_field(name="Weight", value=f"**{weight}**")
-        if total is not None:
-            e.add_field(name="Active strike total", value=f"**{total}**")
     e.add_field(name="Expires", value=ts(expires_at, "R") if expires_at else "Never")
     return e
 
@@ -421,6 +421,7 @@ class Flags(BaseCog):
             [summary_line(i, r, width) for i, r in enumerate(rows, 1)],
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No active strikes.",
+            notes=["-# The number is what a player's active strikes add up to (Strike ×3 counts as 3)."],
         )
         await send_embeds(interaction, embeds, ephemeral=True)
 
