@@ -343,6 +343,7 @@ async def _player_now(bot, tag: str, day: str | None = None, *, week: bool = Fal
     try:
         return await _read_player(bot, tag)
     except API_ERRORS as e:
+        row = row or await _ranked_row(bot.db, tag)
         if row is None:
             raise
         return await _last_known(bot, row, answered=isinstance(e, coc.NotFound))
@@ -384,6 +385,32 @@ async def _read_player(bot, tag: str) -> PlayerNow:
     return PlayerNow(row, battles, items, recorded_at=read, away=await _days_away(bot.db, p.tag))
 
 
+def _ranked_at(night: str) -> str:
+    """When ClashHero reads its ranking of a legend day (ISO time): shortly before that is over."""
+    return datetime.combine(date.fromisoformat(night) + timedelta(days=1), LEGEND_RANK_TIMES[0]).isoformat()
+
+
+async def _ranked_row(db, tag: str) -> Mapping[str, Any] | None:
+    """A profile for somebody ClashHero never read, from the latest ranking that has them: it doesn't know
+    their name. None without one."""
+    nights = await ranks.eod_trophies_by_day(db, tag, "", legend_day_id(_now()))
+    if not nights:
+        return None
+    night = max(nights)
+    read = _ranked_at(night)
+    if read > _now().isoformat():  # today's top 200
+        read = await ranks.top_200_read_at(db)
+    return {
+        "player_tag": tag,
+        "name": tag,
+        "town_hall": None,
+        "league": LEGEND_ONE,
+        "trophies": nights[night],
+        "clan_tag": None,
+        "updated_at": read,
+    }
+
+
 async def _last_known(bot, row, *, answered: bool = False) -> PlayerNow:
     """A player the API can't be asked about now (or, when it ``answered``, one that is gone): as last
     read, or with the trophies of ClashHero's latest ranking when that has seen them since. A season
@@ -393,10 +420,9 @@ async def _last_known(bot, row, *, answered: bool = False) -> PlayerNow:
         return PlayerNow(row, stored=not answered)
     day = legend_day_id(datetime.fromisoformat(row["updated_at"]))
     nights = await ranks.eod_trophies_by_day(bot.db, row["player_tag"], day, today)
-    if night := max(nights, default=None):
-        ranked_at = datetime.combine(date.fromisoformat(night) + timedelta(days=1), LEGEND_RANK_TIMES[0])
-        if row["updated_at"] < ranked_at.isoformat():
-            day, row = night, {**row, "trophies": nights[night], "league": LEGEND_ONE}
+    night = max(nights, default=None)
+    if night and row["updated_at"] < _ranked_at(night):
+        day, row = night, {**row, "trophies": nights[night], "league": LEGEND_ONE}
     if day < game_season(now).id:
         return PlayerNow({**row, "trophies": None}, stored=not answered)
     return PlayerNow(row, stored=not answered, trophies_day=day if day != today else None)
@@ -1893,6 +1919,7 @@ async def player_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayC
                 raise
             return await stored_day_card(bot, tag, day, guild_id)  # the account is gone
         except API_ERRORS:
+            row = row or await _ranked_row(bot.db, tag)
             if row is None:
                 raise
     if not some:

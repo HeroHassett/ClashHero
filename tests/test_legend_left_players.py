@@ -266,12 +266,21 @@ async def test_a_day_nobody_knows(left, drawn):
 
 
 async def test_a_player_only_the_ranking_knows(db, drawn, monkeypatch):
-    """ClashHero has never read them itself, so it doesn't even know their name."""
+    """ClashHero has never read them itself, so it doesn't even know their name, but the ranking says their
+    league."""
+    monkeypatch.setattr(EMOJIS, "_by_name", {"lt_legend_league_i": "<:one:1>"})
     now_is(monkeypatch, f"{TODAY}T10:25")
-    await ranks.store_full_ranking(db, "2026-12-23", [(TAG, 1553, 5231)])
-    for view in ("day", "season", "def", "att"):
-        with pytest.raises(coc.Maintenance):
-            await page(db, view)
+    for day, rank, trophies in (("2026-12-22", 1600, 5190), ("2026-12-23", 1553, 5231)):
+        await ranks.store_full_ranking(db, day, [(TAG, rank, trophies)])
+    embed = await page(db, "season")
+    assert embed.title == TAG and "<:one:1> **5,231** trophies on Dec 23" in embed.description
+    assert (drawn["season"].league, drawn["season"].trophies) == ("Legend League I", 5231)
+    embed = await page(db, "day", "2026-12-23")
+    assert "<:one:1> **5,231** trophies" in embed.description and "5190 → 5231" in embed.description
+    for kind in ("def", "att"):
+        assert "**5,231**" in (await page(db, kind, "2026-12-23")).description
+    for view in ("day", "def", "att"):
+        assert "has no record of" in (await page(db, view)).description
 
 
 async def test_armies_of_a_day_nobody_recorded(left, drawn):
