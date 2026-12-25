@@ -68,6 +68,15 @@ def in_clan_at(clan: str, at: str) -> str:
     )
 
 
+def seen_in_clan(clan: str, since: str) -> str:
+    """SQL: the tags of who is in a clan or has come or gone since some time. Nobody else can have been in it
+    then, and :func:`in_clan_at` for every player the bot knows would hold up all other queries."""
+    return (
+        f"SELECT player_tag FROM players WHERE clan_tag = {clan} UNION SELECT player_tag "
+        f"FROM clan_membership_events WHERE clan_tag = {clan} AND occurred_at > {since}"
+    )
+
+
 SHORT_BREAK = timedelta(days=1)  # away for less, somebody hasn't left their clan and joined it anew
 
 

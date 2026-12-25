@@ -7,8 +7,10 @@ import pytest
 from test_autoboards import tracked_since
 
 from clashhero.cogs import legends as cog
+from clashhero.repos import legends as repo
 from clashhero.repos import ranks
 from clashhero.utils.resolve import ResolveError
+from clashhero.utils.seasons import season_by_id
 
 SEASON = "2026-11-30"  # ended on December 28
 LAST_DAY, NEXT_DAY = "2026-12-27", "2026-12-28"  # the reset at 05:00 UTC ends the one and begins the other
@@ -193,6 +195,24 @@ async def test_who_went_to_another_clan_of_the_server_is_read_to_the_end(clan):
     e = await family_page(clan)
     assert rows(e)[0] == "1 5611 5640 2 Alice*"
     assert e.description.endswith("\n-# \\* = not in the clans now")
+
+
+async def test_the_standings_dont_look_through_the_players_of_other_clans(clan):
+    """The bot knows those of every server, and all other queries wait meanwhile."""
+
+    async def steps() -> int:
+        """How much work the standings are for the database, on any computer."""
+        done = []
+        await clan.conn.set_progress_handler(lambda: done.append(1), 1)
+        assert len(await repo.final_standings(clan, [CLAN], season_by_id(SEASON))) == 2
+        await clan.conn.set_progress_handler(None, 1)
+        return len(done)
+
+    alone = await steps()
+    for i in range(500):
+        await member(clan, f"#{i}", "Other", {LAST_DAY: 5000}, OTHER)
+        await moved(clan, f"#{i}", ("join", "2026-12-27T20:00:00"), clan=OTHER)
+    assert await steps() - alone < 500  # not even one step for each of them
 
 
 async def test_a_season_from_before_the_clan_was_followed_has_the_members_of_now(clan):

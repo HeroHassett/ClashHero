@@ -11,7 +11,7 @@ from typing import Any
 from clashhero.db.database import Database, Row
 from clashhero.repos import ranks
 from clashhero.repos.capital import counted_since
-from clashhero.repos.stats import in_clan_at, members_now
+from clashhero.repos.stats import in_clan_at, members_now, seen_in_clan
 from clashhero.services.battlelog import LOG_BATTLES_PER_SIDE, Battle, Cursor, rule_trophies
 from clashhero.utils.ranked import (
     LEGEND_ONE,
@@ -998,7 +998,8 @@ async def _there_on_the_last_day(db: Database, clan_tags: Sequence[str], season:
     for clan in await clans_followed_then(db, clan_tags, season):
         rows = await db.fetchall(
             "SELECT p.player_tag FROM players p JOIN legend_days d ON d.player_tag = p.player_tag "
-            f"WHERE d.legend_day = ?2 AND ({in_clan_at('?1', '?3')} OR EXISTS (SELECT 1 FROM "
+            f"WHERE p.player_tag IN ({seen_in_clan('?1', '?3')}) AND d.legend_day = ?2 "
+            f"AND ({in_clan_at('?1', '?3')} OR EXISTS (SELECT 1 FROM "
             "clan_membership_events e WHERE e.player_tag = p.player_tag AND e.clan_tag = ?1 "
             "AND e.kind = 'join' AND e.occurred_at > ?3 AND e.occurred_at < ?4))",
             (clan, legend_day_id(start), start.isoformat(), season.end.isoformat()),
