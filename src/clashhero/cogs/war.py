@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -22,14 +23,19 @@ from clashhero.cogs._base import (
     answered_not_followed,
     make_log_public,
     not_pinged_lines,
+    picked_line,
     send_answer,
 )
+from clashhero.cogs._live_embeds import since_text
 from clashhero.cogs._log_embeds import war_label
 from clashhero.cogs._options import CLAN_OPTION, CLANS_OPTION, PLAYERS_OPTION, USERS_OPTION
+from clashhero.cogs._stats_views import STATS_ITEMS, Shown, stats_view
 from clashhero.cogs._war_embeds import (
     DEFAULT_TYPE_HELP,
+    DESCRIPTION_LIMIT,
+    PER_PAGE,
     PERIOD_CHOICES,
-    TOP_PLAYERS,
+    STATS_KEYS,
     WAR_TYPE_CHOICES,
     AccountWar,
     account_war_line,
@@ -41,14 +47,19 @@ from clashhero.cogs._war_embeds import (
     defense_rank_table,
     defense_totals,
     escape,
+    fit_lines,
     history_embed,
+    left_note,
     lineup_embed,
     matchup_embed,
+    name_marks,
     never_attacked_line,
+    no_history_text,
     period_bounds,
     plural,
     remaining_embed,
     resolve_player_tags,
+    same_names,
     set_clan,
     side_badge,
     state_value,
@@ -63,6 +74,7 @@ from clashhero.cogs._war_embeds import (
 )
 from clashhero.cogs._war_views import WAR_ITEMS, accounts_view, remaining_view, war_page_view
 from clashhero.constants import MAX_TOWN_HALL
+from clashhero.repos import stats as stats_repo
 from clashhero.repos import war as war_repo
 from clashhero.services.collector import api_down
 from clashhero.services.outbox import not_on_server
@@ -91,6 +103,7 @@ from clashhero.utils.resolve import (
     resolve_player,
     tag_or_none,
 )
+from clashhero.utils.style import SEP
 
 PERIOD_OPTION = "Which time to count (default: the last 30 days)"
 REMAINING_TYPES = [
@@ -211,10 +224,10 @@ class War(BaseCog):
         return war
 
     async def cog_load(self) -> None:
-        self.bot.add_dynamic_items(*WAR_ITEMS)
+        self.bot.add_dynamic_items(*WAR_ITEMS, *STATS_ITEMS)
 
     async def cog_unload(self) -> None:
-        self.bot.remove_dynamic_items(*WAR_ITEMS)
+        self.bot.remove_dynamic_items(*WAR_ITEMS, *STATS_ITEMS)
 
     async def render_page(
         self, guild_id: int | None, clan_tag: str, page: str, *, read: tuple[Any, bool] | None = None
@@ -929,12 +942,6 @@ class War(BaseCog):
         w = {**w, "clan_name": name, "clan_badge_url": badge}
         return calls_embed(e, w, callers, enemies, best, names, over)
 
-    async def _one_clan(self, e: discord.Embed, tags: list[str]) -> discord.Embed:
-        """With a single clan, show it (badge and name) on the stats embed."""
-        if len(tags) == 1 and (row := await self.db.get_clan_row(tags[0])):
-            set_clan(e, row["name"], tags[0], row["badge_url"])
-        return e
-
     # ------------------------------------------------------------------ /stats
 
     @stats.command(name="attacks", description="Three-star rate of each player's war attacks")
@@ -956,35 +963,7 @@ class War(BaseCog):
         town_hall: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
         min_attacks: app_commands.Range[int, 1, 100] | None = None,
     ) -> None:
-        tags = await resolve_clans(interaction, clans)
-        _, since, until, label, _ = period_bounds(period.value if period else None)
-        kind = war_type.value if war_type else war_repo.COMPETITIVE
-        everyone = await war_repo.attack_leaderboard(
-            self.db, tags, since=since, until=until, war_type=kind, town_hall=town_hall
-        )
-        rows = [r for r in everyone if r[1].attacks >= (min_attacks or 0)]
-        wars = await war_repo.count_wars(self.db, tags, since=since, until=until, war_type=kind)
-        top = rows[:TOP_PLAYERS]
-        shown = {t for t, _ in top}
-        idle = [r for r in everyone if not r[1].attacks]
-        names = await war_repo.player_names(self.db, [t for t, _ in [*top, *idle]])
-        lines = []
-        if everyone:  # the totals count them all, whoever a minimum or the table's length leaves out
-            lines.append(attack_totals(everyone))
-        if any(t not in shown for t, _ in idle):
-            lines.append(never_attacked_line(idle, names, town_hall))
-        if top:
-            lines.append(attack_rank_table(top, names))
-        elif everyone:
-            lines.append(f"Nobody made {plural(min_attacks, 'attack')} or more.")
-        e = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title="War hit rates (3★)",
-            description="\n".join(lines) or "No war attacks recorded for these filters.",
-        )
-        e.set_footer(text=stats_footer(war_type_label(kind), label, wars, town_hall, len(rows)))
-        await interaction.response.send_message(embed=await self._one_clan(e, tags))
+        await self._stats(interaction, "attacks", clans, period, war_type, town_hall, min_attacks)
 
     @stats.command(name="defense", description="How often each player's base held in war (not tripled)")
     @app_commands.describe(
@@ -1003,27 +982,113 @@ class War(BaseCog):
         war_type: app_commands.Choice[str] | None = None,
         town_hall: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
     ) -> None:
-        tags = await resolve_clans(interaction, clans)
-        _, since, until, label, _ = period_bounds(period.value if period else None)
-        kind = war_type.value if war_type else war_repo.COMPETITIVE
-        rows = await war_repo.defense_leaderboard(
-            self.db, tags, since=since, until=until, war_type=kind, town_hall=town_hall
+        await self._stats(interaction, "defense", clans, period, war_type, town_hall)
+
+    async def _stats(
+        self,
+        interaction: discord.Interaction,
+        board: str,
+        clans: str | None,
+        period: app_commands.Choice[str] | None,
+        war_type: app_commands.Choice[str] | None,
+        town_hall: int | None,
+        least: int | None = None,
+    ) -> None:
+        """Answer /stats attacks or defense with the first page of its list."""
+        tags = await resolve_clans(interaction, clans)  # says so before deferring when one is unknown
+        await interaction.response.defer()
+        shown = Shown(
+            board,
+            tuple(tags) if clans else (),
+            period_bounds(period.value if period else None).id,
+            war_type.value if war_type else war_repo.COMPETITIVE,
+            town_hall or 0,
+            least or 0,
         )
-        wars = await war_repo.count_wars(self.db, tags, since=since, until=until, war_type=kind)
-        top = rows[:TOP_PLAYERS]
-        names = await war_repo.player_names(self.db, [t for t, _ in top])
+        e, view = await self.render_stats(interaction.guild_id, shown)
+        await interaction.followup.send(embed=e, view=view)
+
+    async def render_stats(self, guild_id: int | None, shown: Shown) -> tuple[discord.Embed, discord.ui.View]:
+        """A page of /stats attacks or defense, for the command as for a press under it: the totals of
+        everybody, up to :data:`PER_PAGE` players, and since when their wars are counted."""
+        here = {r["clan_tag"]: r for r in await self.db.get_guild_clan_rows(guild_id)}
+        clan_names = {tag: r["name"] for tag, r in here.items()}
+        if here.keys() <= set(shown.clans):  # each of them was picked by hand
+            shown = shown._replace(clans=())
+        tags, period = list(shown.clans or here), period_bounds(shown.period)
+        kind, attacks = war_type_label(shown.war_type), shown.board == "attacks"
+        counted = {"since": period.since, "until": period.until, "war_type": shown.war_type}
+        ranking = war_repo.attack_leaderboard if attacks else war_repo.defense_leaderboard
+        everyone = await ranking(self.db, tags, **counted, town_hall=shown.town_hall or None)
+        wars = await war_repo.count_wars(self.db, tags, **counted)
+        names = await war_repo.player_names(self.db, [t for t, _ in everyone])
+        players = {t: {"player_tag": t, "name": names.get(t)} for t, _ in everyone}
+        same = same_names(players.values())
+
+        listed = [r for r in everyone if r[1].attacks >= shown.least] if shown.least else everyone
+        pages = max(1, math.ceil(len(listed) / PER_PAGE))
+        shown = shown._replace(page=min(max(shown.page, 1), pages))
+        start = (shown.page - 1) * PER_PAGE
+        rows = listed[start : start + PER_PAGE]
+
+        above = []
+        if everyone:  # the totals count them all, whoever a minimum or the page leaves out
+            above.append(attack_totals(everyone) if attacks else defense_totals(everyone))
+        elif wars:
+            above.append(f"No war {'attacks' if attacks else 'defenses'} recorded for these filters.")
+        else:
+            above.append(no_history_text(kind, period.reach))
+        idle = [(players[t], s) for t, s in everyone if not s.attacks] if attacks else []
+        if idle and (pages > 1 or shown.least):  # else the table shows them all
+            above.append(never_attacked_line(idle, same, shown.town_hall))
+        text = picked_line(tags, clan_names) + "\n".join(above)
+
+        table = note = ""
+        if rows:
+            on_page = await stats_repo.with_gone(self.db, list(here), [players[t] for t, _ in rows])
+            note = left_note(on_page, "the clans" if len(here) > 1 else "the clan")
+            draw = attack_rank_table if attacks else defense_rank_table
+            table = draw(
+                rows,
+                names,
+                first=start + 1,
+                limit=DESCRIPTION_LIMIT - len(text) - len(note) - 1,
+                tails=name_marks(on_page, same),
+            )
+        elif everyone:
+            table = f"Nobody made {plural(shown.least, 'attack')} or more."
+        table += note
+        since = await since_text(self.db, tags, clan_names, period.window, shown.war_type)
+        small = fit_lines(since.splitlines(), DESCRIPTION_LIMIT - len(text) - len(table) - 2)
+
         e = await make_embed(
             self.bot,
-            interaction.guild_id,
-            title="War defense hold rates (not tripled)",
-            description=(
-                defense_totals(rows) + "\n" + defense_rank_table(top, names)
-                if rows
-                else "No war defenses recorded for these filters."
-            ),
+            guild_id,
+            title="War hit rates (3★)" if attacks else "War defense hold rates (not tripled)",
+            description="\n".join(part for part in (text, table, small) if part),
         )
-        e.set_footer(text=stats_footer(war_type_label(kind), label, wars, town_hall, len(rows)))
-        await interaction.response.send_message(embed=await self._one_clan(e, tags))
+        view = stats_view(shown, pages, list(clan_names.items()))
+        count = ""
+        if pages > 1:
+            count = f"{len(listed)} players{SEP}Page {shown.page}/{pages}"
+            if not shown.custom_id("refresh"):  # too many clans for buttons that turn the page
+                count = f"top {PER_PAGE} of {len(listed)} players"
+        if wars:  # else the page has only a sentence, which names the time and the kind of wars
+            e.set_footer(
+                text=stats_footer(
+                    kind,
+                    period.label,
+                    wars,
+                    shown.town_hall,
+                    least=shown.least,
+                    key=STATS_KEYS[shown.board] if rows else "",
+                    players=count,
+                )
+            )
+        e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
+        if len(tags) == 1:
+            set_clan(e, clan_names.get(tags[0]), tags[0], here[tags[0]]["badge_url"])
+        return e, view
 
 
 async def setup(bot) -> None:

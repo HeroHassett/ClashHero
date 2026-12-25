@@ -463,8 +463,3 @@ async def test_autoboard_list_pages(db):
     assert all(len(e.description) <= 4096 for e in embeds)
     assert sum(e.description.count(" **Donations**\n") for e in embeds) == 25
     assert all(e.description.startswith("`#") for e in embeds)  # no board is cut in two
-
-
-def test_stats_footer_says_when_players_were_left_out():
-    assert W.stats_footer(None, "last 30 days", 4, None, 57).endswith("top 40 of 57 players")
-    assert "top" not in W.stats_footer(None, "last 30 days", 4, None, 40)

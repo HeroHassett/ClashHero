@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 from collections import Counter
-from collections.abc import Collection, Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import zip_longest
@@ -1439,37 +1439,57 @@ def _attack_text(a: Mapping[str, Any]) -> str:
 
 # ------------------------------------------------------------------ /stats rankings
 
-RANK_HEADERS = ("#", "TH", "RATE", "HITS", "NAME")
+PER_PAGE = 50  # players in a /stats table: as many as a clan can have
+# What stands in the column before the name, and how to read it.
+STATS_KEYS = {"attacks": "3★ = triples / attacks", "defense": "HELD = not tripled / times attacked"}
 
 
-def attack_rank_table(rows: Sequence[tuple[str, AttackSummary]], names: dict[str, str]) -> str:
-    """RATE is the 3★ rate (a dash for who never attacked), HITS is triples / attacks."""
-    data = [
-        (
-            i + 1,
-            _th(s.town_hall),
-            f"{s.triple_rate * 100:.1f}" if s.attacks else MISSING,
-            f"{s.triples}/{s.attacks}",
-            names.get(t, t),
-        )
-        for i, (t, s) in enumerate(rows)
-    ]
-    return phone_table(data, RANK_HEADERS)
+def _player_table(
+    rows: Sequence[tuple[str, Any]],
+    names: Mapping[str, str],
+    column: str,
+    count: Callable[[Any], tuple[int, int]],
+    first: int,
+    limit: int,
+    tails: Sequence[str],
+) -> str:
+    """A ranking by a rate, a dash for whoever has none. ``count``: how many of how many it's made of."""
+    data = []
+    for place, (tag, s) in enumerate(rows, first):
+        part, total = count(s)
+        rate = pct(part / total) if total else MISSING
+        data.append((place, _th(s.town_hall), rate, f"{part}/{total}", shown_name(names.get(tag), tag)))
+    return phone_table(data, ("#", "TH", "RATE", column, "NAME"), limit=limit, tails=tails)
 
 
-def defense_rank_table(rows: Sequence[tuple[str, DefenseSummary]], names: dict[str, str]) -> str:
-    """RATE is the share of defenses held (not tripled), HITS is held / times attacked."""
-    data = [
-        (
-            i + 1,
-            _th(s.town_hall),
-            f"{s.hold_rate * 100:.1f}",
-            f"{s.defenses - s.triples_allowed}/{s.defenses}",
-            names.get(t, t),
-        )
-        for i, (t, s) in enumerate(rows)
-    ]
-    return phone_table(data, RANK_HEADERS)
+def attack_rank_table(
+    rows: Sequence[tuple[str, AttackSummary]],
+    names: Mapping[str, str],
+    *,
+    first: int = 1,
+    limit: int = DESCRIPTION_LIMIT - 200,
+    tails: Sequence[str] = (),
+) -> str:
+    """RATE is the 3★ rate (a dash for who never attacked), 3★ is triples / attacks. ``first``: the place
+    of the first row, ``tails``: what stands behind the names (``name_marks``)."""
+    return _player_table(rows, names, "3★", lambda s: (s.triples, s.attacks), first, limit, tails)
+
+
+def defense_rank_table(
+    rows: Sequence[tuple[str, DefenseSummary]],
+    names: Mapping[str, str],
+    *,
+    first: int = 1,
+    limit: int = DESCRIPTION_LIMIT - 200,
+    tails: Sequence[str] = (),
+) -> str:
+    """As :func:`attack_rank_table`: RATE is the share of defenses held (not tripled), HELD is held /
+    times attacked."""
+
+    def held(s: DefenseSummary) -> tuple[int, int]:
+        return s.defenses - s.triples_allowed, s.defenses
+
+    return _player_table(rows, names, "HELD", held, first, limit, tails)
 
 
 def attack_totals(rows: Sequence[tuple[str, AttackSummary]]) -> str:
@@ -1497,51 +1517,62 @@ NEVER_ATTACKED_NAMES = 5
 
 
 def never_attacked_line(
-    idle: Sequence[tuple[str, AttackSummary]], names: Mapping[str, str], town_hall: int | None = None
+    idle: Sequence[tuple[Mapping[str, Any], AttackSummary]],
+    same: Collection[str] = (),
+    town_hall: int | None = None,
 ) -> str:
     """``▼ **6** players never attacked (**28** of the missed attacks): Bob **10**, Cy **6**``, the
-    most missed first, for those the table under the totals stops before. ``town_hall``: the one
-    picked, as they may have attacked at another."""
-    worst = sorted(((names.get(t, t), s.missed) for t, s in idle), key=lambda x: (-x[1], x[0].casefold()))
+    most missed first, for those the table under the totals stops before. The players as for
+    :func:`listed`. ``town_hall``: the one picked, as they may have attacked at another."""
+    worst = sorted(
+        ((listed(player, same), s.missed) for player, s in idle), key=lambda x: (-x[1], x[0].casefold())
+    )
     # A no-break space, so that a phone doesn't put a number in front of the next name.
-    listed = ", ".join(f"{escape(name)}\u00a0**{missed}**" for name, missed in worst[:NEVER_ATTACKED_NAMES])
+    named = ", ".join(f"{name}\u00a0**{missed}**" for name, missed in worst[:NEVER_ATTACKED_NAMES])
     at = f" at TH{town_hall}" if town_hall else ""
     more = f" and {len(worst) - NEVER_ATTACKED_NAMES} more" if len(worst) > NEVER_ATTACKED_NAMES else ""
     return (
         f"{arrow('down')} {bold_count(len(worst), 'player')} never attacked{at} "
-        f"(**{sum(missed for _, missed in worst)}** of the missed attacks): {listed}{more}"
+        f"(**{sum(missed for _, missed in worst)}** of the missed attacks): {named}{more}"
     )
 
 
 def defense_totals(rows: Sequence[tuple[str, DefenseSummary]]) -> str:
-    """Across the ranked players: defenses, then the hold rate and average stars allowed."""
+    """Across the ranked players: defenses, the hold rate and average stars allowed, below each other as
+    in :func:`history_embed` (side by side the last two are too wide for a phone)."""
     n = sum(s.defenses for _, s in rows)
     tripled = sum(s.triples_allowed for _, s in rows)
     star_total = sum(s.stars_allowed for _, s in rows)
     lines = [f"{ICONS['defense']} {bold_count(n, 'defense')}"]
     if n:
-        lines.append(
-            f"**{(n - tripled) / n * 100:.1f}%** held, not tripled"
-            f" · {star_icon()} **{star_total / n:.2f}** avg stars allowed"
-        )
+        lines += [
+            f"**{(n - tripled) / n * 100:.1f}%** held, not tripled",
+            f"{star_icon()} **{star_total / n:.2f}** avg stars allowed",
+        ]
     return "\n".join(lines)
 
 
-TOP_PLAYERS = 40  # players a /stats table shows
-
-
 def stats_footer(
-    war_type: str | None, period: str, wars: int, town_hall: int | None = None, players: int = 0
+    war_type: str,
+    period: str,
+    wars: int,
+    town_hall: int | None = None,
+    *,
+    least: int = 0,
+    key: str = "",
+    players: str = "",
 ) -> str:
-    """``Regular wars · TH16 · last 30 days · 12 wars`` (``· top 40 of 57 players`` when the
-    table can't show them all); no ``war_type``: the stats commands' default, regular wars and CWL."""
-    top = f"top {TOP_PLAYERS} of {players} players" if players > TOP_PLAYERS else None
+    """``3★ = triples / attacks · Regular wars · TH16 · last 30 days · 12 wars · at least 5 attacks``.
+    ``war_type``: its label, ``least``: the minimum that was picked, ``key``: one of :data:`STATS_KEYS`,
+    ``players``: how many of them there are, and on which page this is, when they don't fit on one."""
     parts = (
-        war_type or DEFAULT_TYPE_LABEL,
-        f"TH{town_hall}" if town_hall else None,
+        key,
+        war_type,
+        f"TH{town_hall}" if town_hall else "",
         period,
         plural(wars, "war"),
-        top,
+        f"at least {plural(least, 'attack')}" if least else "",
+        players,
     )
     return SEP.join(p for p in parts if p)
 
