@@ -1689,7 +1689,7 @@ async def _logs_day_view(
     today = day == legend_day_id(_now())
     trophies = _total_now(day, player.row["trophies"], end) if today else end
     note = None if stats.tracked else NOT_RECORDED
-    if await _cut_short(bot, tag, [record]):
+    if await _day_cut_short(bot, tag, record):
         note = _cut_short_note(player.row["name"])
     embed = E.legends_today_embed(
         author=f"{league or 'Legend League'} · {'Today' if today else _day_label(day)}",
@@ -1914,9 +1914,9 @@ async def _other_kind(bot, tag: str, day: str, weekly: bool, player: PlayerNow |
 
 
 async def _day_note(bot, tag: str, day: str, week: RankedWeek | None) -> str | None:
-    """The line above a day from ClashHero's records that nobody recorded, or only until the player left
-    the linked clans, so that its battles don't add up to its end; below Legend I, above a ``week`` that
-    nobody recorded or that misses battles. None for any other."""
+    """The line above a day from ClashHero's records that nobody recorded, or only in part, as when the
+    player left the linked clans during it; below Legend I, above a ``week`` that nobody recorded or that
+    misses battles. None for any other."""
     if week is not None:
         if not _tracked(week.days):
             return "ℹ️ No battles recorded for this week."
@@ -1925,7 +1925,9 @@ async def _day_note(bot, tag: str, day: str, week: RankedWeek | None) -> str | N
         return E.BATTLES_MISSING if week.missing else None
     if not await repo.has_day_data(bot.db, tag, day):
         return NOT_RECORDED
-    if day not in await repo.days_cut_short(bot.db, tag, day, legend_day_id(_now())):
+    start, end = await repo.day_trophies(bot.db, tag, day)
+    recorded = repo.WeekDay(day, start, end, await repo.day_stats(bot.db, tag, day))
+    if not await _day_cut_short(bot, tag, recorded):
         return None
     return _cut_short_note(await _player_name(bot, tag))
 
@@ -1969,6 +1971,29 @@ async def _cut_short(bot, tag: str, days: Sequence[repo.WeekDay | repo.SeasonDay
     }
 
 
+async def _day_cut_short(bot, tag: str, day: repo.WeekDay) -> bool:
+    """Whether a ``day`` in Legend I shown by itself was recorded only in part, as the season page has it."""
+    if await _cut_short(bot, tag, [day]):
+        return True
+    eve = (date.fromisoformat(day.day) - timedelta(days=1)).isoformat()
+    return _began_late(
+        day, LEGEND_RESET_TROPHIES if _season_begins(day.day) else await repo.day_end(bot.db, tag, eve)
+    )
+
+
+def _began_late(d: repo.WeekDay | repo.SeasonDay, before: int | None) -> bool:
+    """Whether a day in Legend I is over and its battles don't lead to its end from where the one ``before``
+    ended: it was recorded only in part, as when ClashHero began to follow the player in the middle of it.
+    Not one with 8 defenses, up to which the game fills every day somebody plays: there the count is off."""
+    if d.day >= legend_day_id(_now()) or not (d.stats.attacks or d.stats.defenses):
+        return False
+    start = before
+    if start is not None and _is_monday(d.day):  # its reset lifts everyone to 5000, newcomers too
+        start = max(start, LEGEND_RESET_TROPHIES)
+    whole = len(d.stats.defenses) >= repo.BATTLES_PER_DAY
+    return not whole and not E.adds_up(start, _of_legend_one(d.end), d.stats.net)
+
+
 async def _is_known(bot, player: PlayerNow) -> bool:
     """Whether ClashHero reads a player or once did, or has them in its rankings of this season."""
     if player.battles is None:  # they're from its records
@@ -1982,22 +2007,13 @@ async def _is_known(bot, player: PlayerNow) -> bool:
 async def _season_cut_short(
     bot, tag: str, window: Window, summary: repo.SeasonSummary, nights: Mapping[str, int]
 ) -> set[str]:
-    """``_cut_short`` for a season, where each day stands beside the one before: a finished day in Legend I
-    whose battles don't lead on from there was recorded only in part too, as when ClashHero began to follow
-    the player in the middle of it. Not one with 8 defenses, up to which the game fills every day somebody
-    plays: there the count is off. ``nights``: the trophies at the end of the days in the nightly rankings."""
-    cut, today = await _cut_short(bot, tag, summary.days), legend_day_id(_now())
+    """``_cut_short`` for a season, with the days that ``_began_late``. ``nights``: the trophies at the end
+    of the days in the nightly rankings."""
+    cut = await _cut_short(bot, tag, summary.days)
     eve = legend_day_id(window.start - timedelta(seconds=1))  # everyone starts a season at 5000
     ends = {**nights, **{d.day: d.end for d in summary.days if d.end is not None}, eve: LEGEND_RESET_TROPHIES}
     for d in summary.days:
-        if d.day >= today or not (d.stats.attacks or d.stats.defenses):
-            continue
-        day = date.fromisoformat(d.day)
-        start = ends.get((day - timedelta(days=1)).isoformat())
-        if start is not None and day.weekday() == 0:  # Monday's reset lifts everyone to 5000, newcomers too
-            start = max(start, LEGEND_RESET_TROPHIES)
-        whole = len(d.stats.defenses) >= repo.BATTLES_PER_DAY
-        if not whole and not E.adds_up(start, _of_legend_one(d.end), d.stats.net):
+        if _began_late(d, ends.get((date.fromisoformat(d.day) - timedelta(days=1)).isoformat())):
             cut.add(d.day)
     return cut
 
