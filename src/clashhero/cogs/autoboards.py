@@ -722,7 +722,7 @@ class Autoboards(BaseCog):
         """Post a board if it's due, claiming the slot first so it's posted once. Returns the
         delivery status, or None if nothing was due or the board waits for fresh data."""
         schedule = repo.Schedule.from_row(row)
-        slot = repo.due_slot(schedule, now, repo.from_iso(row["last_run"]))
+        slot = repo.due_slot(schedule, now, repo.from_iso(row["last_run"]), failed=bool(row["failed"]))
         if slot is None:
             return None
         if repo.can_wait(schedule, slot, now) and not data_fresh(self.bot, *board_loops(row["board_type"])):
@@ -745,6 +745,8 @@ class Autoboards(BaseCog):
         finally:
             if status == "later":  # also when the bot stops now: the board is due again
                 await repo.release_run(self.db, row["id"], slot, row["last_run"])
+            elif (status == "failed") != bool(row["failed"]):
+                await repo.set_failed(self.db, row["id"], status == "failed")
         return status
 
     async def complete_post(self, row, now: datetime) -> None:
@@ -798,8 +800,8 @@ class Autoboards(BaseCog):
         for r in rows:
             running, when = bool(repo.shown_clans(r, linked)), ""
             if coming and running:
-                schedule = repo.Schedule.from_row(r)
-                at = repo.next_post_time(schedule, now, repo.from_iso(r["last_run"]))
+                schedule, last = repo.Schedule.from_row(r), repo.from_iso(r["last_run"])
+                at = repo.next_post_time(schedule, now, last, failed=bool(r["failed"]))
                 when = f"next {ts(at, 'R' if schedule.is_live else 'f')}"
             block = board_block(r, names, removed, when)
             blocks.append(block if running or not coming else f"{block}\n{STOPPED}")
