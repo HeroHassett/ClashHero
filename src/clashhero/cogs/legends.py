@@ -166,6 +166,13 @@ def _past_season(raw: str | None) -> Window | None:
     return None if window.contains(now) else window
 
 
+def _with_season_end(board: discord.Embed) -> discord.Embed:
+    """Today's board of clans, with the hour at which the season ends: for America it's midnight or the
+    evening before, so the date alone would look as if there were a day more."""
+    end = game_season(_now()).end
+    return board.add_field(name="Season ends", value=f"{ts(end, 'F')} ({ts(end, 'R')})", inline=False)
+
+
 def _season_choices(seasons: Sequence[str], current: str) -> list[app_commands.Choice[str]]:
     """Seasons to pick from, the running one always among them, matching what's typed."""
     running = game_season(_now()).id
@@ -3235,7 +3242,9 @@ class Legends(BaseCog):
             return await self._season_standings(tags, past, **look)
         members = await repo.legend_members(self.db, tags)
         entries = await repo.board_entries(self.db, members, legend_day_id())
-        return E.board_embed(title="Legends today", entries=entries, latest=E.LATEST_BATTLES, **look)
+        return _with_season_end(
+            E.board_embed(title="Legends today", entries=entries, latest=E.LATEST_BATTLES, **look)
+        )
 
     @legends.command(
         name="leaderboard",
@@ -3265,12 +3274,10 @@ class Legends(BaseCog):
             return await self._season_standings(tags, past, color=color)
         members = await repo.legend_members(self.db, tags)
         entries = await repo.board_entries(self.db, members, legend_day_id())
-        embed = E.board_embed(
-            title="Family legend leaderboard", entries=entries, color=color, latest=E.LATEST_BATTLES
+        title = "Family legend leaderboard"
+        return _with_season_end(
+            E.board_embed(title=title, entries=entries, color=color, latest=E.LATEST_BATTLES)
         )
-        end = game_season().end
-        embed.add_field(name="Season ends", value=f"{ts(end, 'D')} · {ts(end, 'R')}")
-        return embed
 
     # -------------------------------------------------------------- /legendboard
 
