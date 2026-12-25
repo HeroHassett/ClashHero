@@ -175,6 +175,14 @@ def _arrow(direction: str, color: str = "") -> str:
 arrow = _arrow  # public: other embed modules colour their arrows the same way
 
 
+def result_arrow(result: str | None) -> str:
+    """A war's result: green up for a win, red down for a loss, a light dash for a draw (nothing when
+    it isn't known)."""
+    if result == "tie":
+        return EMOJIS.get("ui_draw", "➖")
+    return arrow("up") if result == "win" else arrow("down") if result == "lose" else ""
+
+
 def th_icon(level: int | None) -> str:
     """The Town Hall's game icon, else "TH18"; empty when unknown."""
     if not level:
@@ -1113,8 +1121,7 @@ def war_state_embed(
                 word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
         else:
             word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
-        arrow = _arrow("up") if result == "win" else _arrow("down") if result == "lose" else ""
-        desc = " ".join(x for x in (arrow, f"**{word}**", f"· {sizes}" if sizes else "") if x)
+        desc = " ".join(x for x in (result_arrow(result), f"**{word}**", f"· {sizes}" if sizes else "") if x)
         color = {"win": GREEN, "lose": RED}.get(result, GREY)
     e = discord.Embed(
         title=_truncate(title, 256),

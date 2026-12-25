@@ -245,7 +245,7 @@ async def test_render_war_boards(db):
     assert "\n**67%** tripled (2/3) · ▼ **1** missed\n" in stats_body
     assert stats_body.index("Bob") < stats_body.index("Ann")  # 100% before 50%
     results = await cog.render_body(db, "war_results", ["#C1"], names, now)
-    assert "**Recent wars**\n▲ **Alpha** vs Rivals · ★ **5**–3 · 90.0%–60.0%" in results
+    assert "**Recent wars**\n▲ ★ **5**–3 · vs Rivals" in results
     assert "100%" in results
 
 
@@ -290,29 +290,65 @@ async def test_boards_with_nothing_to_count_yet_say_what_and_since_when(db):
     assert await cog.render_body(db, "trophies", ["#C1", "#C2"], names, now) == "No members recorded yet."
 
 
-def test_recent_war_line_marks_result_and_kind(monkeypatch):
+WON = {
+    "war_type": "random",
+    "result": "win",
+    "opponent_name": "Rivals",
+    "clan_stars": 60,
+    "opponent_stars": 36,
+    "clan_destruction": 100.0,
+    "opponent_destruction": 73.0,
+}
+EVEN = {**WON, "clan_stars": 44, "opponent_stars": 44}
+
+
+@pytest.mark.parametrize(
+    ("war", "line"),
+    [
+        (WON, "▲ ★ **60**–36 · **Alpha** vs Rivals"),
+        ({**WON, "war_type": "cwl"}, "▲ ★ **60**–36 · CWL · **Alpha** vs Rivals"),
+        ({**WON, "war_type": "friendly"}, "▲ ★ **60**–36 · Friendly · **Alpha** vs Rivals"),
+        ({**WON, "result": "lose", "clan_stars": 20}, "▼ ★ **20**–36 · **Alpha** vs Rivals"),
+        ({**EVEN, "result": "tie", "opponent_destruction": 100.0}, "➖ ★ **44**–44 · **Alpha** vs Rivals"),
+        ({**WON, "opponent_name": None}, "▲ ★ **60**–36 · **Alpha**"),
+    ],
+)
+def test_a_recent_war_has_its_result_first(war, line):
+    assert cog.recent_war_line(war, "Alpha") == line
+
+
+def test_a_recent_war_has_the_percentages_that_decided_it():
+    """Only then: the stars were even."""
+    lost = {**EVEN, "result": "lose", "clan_destruction": 99.1, "opponent_destruction": 99.34}
+    assert cog.recent_war_line(lost, "A") == "▼ ★ **44**–44 · 99.1%–99.3% · **A** vs Rivals"
+    close = {**EVEN, "clan_destruction": 99.13, "opponent_destruction": 99.07}  # both 99.1
+    assert cog.recent_war_line(close, "A") == "▲ ★ **44**–44 · 99.13%–99.07% · **A** vs Rivals"
+
+
+def test_a_recent_war_without_a_known_result_has_no_score():
+    """The bot missed the end, and no war log told it: what it saw last isn't the final score."""
+    unseen = {**WON, "result": None, "war_type": "cwl"}
+    assert cog.recent_war_line(unseen, "Alpha") == "• Final score not known · CWL · **Alpha** vs Rivals"
+
+
+def test_a_recent_war_has_the_bots_own_signs(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
-    monkeypatch.setattr(
-        EMOJIS, "_by_name", {"ui_arrow_down": "<:ui_arrow_down:2>", "ui_war_star": "<:ui_war_star:3>"}
-    )
-    war = {
-        "war_type": "cwl",
-        "result": "lose",
-        "opponent_name": "Rivals",
-        "clan_stars": 20,
-        "opponent_stars": 25,
-        "clan_destruction": 80.0,
-        "opponent_destruction": 90.5,
-    }
-    assert cog.recent_war_line(war, "Alpha") == (
-        "<:ui_arrow_down:2> **Alpha** vs Rivals · <:ui_war_star:3> **20**–25 · 80.0%–90.5% · CWL"
-    )
-    assert cog.recent_war_line({**war, "result": "tie", "war_type": "random"}, "A").startswith("➖ **A**")
-    # The bot missed the end, and no war log told it: what it saw last isn't the final score.
-    assert cog.recent_war_line({**war, "result": None}, "A") == (
-        "• **A** vs Rivals · final score not known · CWL"
-    )
+    names = ("ui_arrow_down", "ui_war_star", "ui_draw")
+    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1>" for n in names})
+    lost = {**WON, "result": "lose", "clan_stars": 20}
+    assert cog.recent_war_line(lost, "A").startswith("<:ui_arrow_down:1> <:ui_war_star:1> **20**–36 · ")
+    assert cog.recent_war_line({**EVEN, "result": "tie"}, "A").startswith("<:ui_draw:1> <:ui_war_star:1> ")
+
+
+async def test_a_board_of_one_clan_leaves_its_name_out_of_the_recent_wars(db):
+    now = datetime.now(UTC)
+    await seed_three(db, now)
+    await db.execute("UPDATE wars SET clan_stars = 60, opponent_stars = 36 WHERE id = 1")
+    several = await cog.render_body(db, "war_results", list(THREE), THREE, now)
+    assert "\n▲ ★ **60**–36 · **Alpha** vs Rivals" in several
+    one = await cog.render_body(db, "war_results", ["#C1"], THREE, now)
+    assert one.endswith("**Recent wars**\n▲ ★ **60**–36 · vs Rivals")
 
 
 # ------------------------------------------------------------------ titles, footers, a row for every clan

@@ -273,6 +273,13 @@ def test_round_menu_describes_every_round():
     ]
 
 
+def test_the_round_menu_has_a_sign_for_every_result(monkeypatch):
+    names = ("ui_arrow_up", "ui_arrow_down", "ui_draw")
+    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:{10**18}>" for n in names})
+    wars = [(n, make_war("warEnded", stars=s)) for n, s in enumerate([(30, 25), (20, 25), (25, 25)], 1)]
+    assert [o.emoji.name for o in V.round_options(wars, "#2QQ", shown=1)] == list(names)
+
+
 def test_round_menu_names_no_winner_of_a_round_that_ended_unseen(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"ui_arrow_up": f"<:ui_arrow_up:{10**18}>"})
     seen, unseen = (make_war("warEnded", stars=(30, 25)) for _ in range(2))

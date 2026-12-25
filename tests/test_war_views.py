@@ -506,7 +506,7 @@ def test_war_log_fields():
         f"★ **42** – 38 · **98.2%** – 91.0% · ended {end}",
     )
     assert war_log_field(log_entry("lose", opp="a_b"))[0] == "▼ Defeat vs a\\_b (15 vs 15)"
-    assert war_log_field(log_entry("tie"))[0] == "Tie vs Them (15 vs 15)"
+    assert war_log_field(log_entry("tie"))[0] == "➖ Tie vs Them (15 vs 15)"
     assert war_log_field(log_entry(None, ours=(210, 0))) == (
         "🏆 Clan War League",
         f"★ **210** stars · ended {end}",
