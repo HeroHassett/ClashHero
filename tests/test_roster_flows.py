@@ -871,10 +871,10 @@ async def test_create_and_edit_read_the_times_back(db, settings):
     at = ts(FUTURE, "f")
     it = FakeInteraction(settings.bot)
     await settings.create.callback(settings, it, "#C", "X", start_time=FUTURE, end_time=FUTURE)
-    # a line each: side by side they would break in the middle on a phone
+    # a line each, and short: longer ones would break in the middle of a date on a phone
     assert it.response.last("send")["embed"].description.split("\n")[1:3] == [
         f"{ICONS['time']} Starts {at}",
-        f"{ICONS['time']} Signups close {at}",
+        f"{ICONS['time']} Closes {at}",
     ]
     # also when it's the time the roster had
     same = await edited(settings, "X", start_time=FUTURE, end_time=FUTURE)
@@ -955,7 +955,7 @@ async def test_clone_names_the_times_and_the_role_it_copied(db, settings):
         "✅ Cloned **CWL** → **Next** `#2`. Post it with `/roster post`.",
         "Copied too, change it with `/roster edit`:",
         f"{ICONS['time']} Starts {at}",
-        f"{ICONS['time']} Signups close {at}",
+        f"{ICONS['time']} Closes {at}",
         "Role <@&500>",
     ]
 
@@ -965,7 +965,7 @@ async def test_clone_only_names_what_there_is(db, settings):
     await repo.delete_roster(db, 2)
     assert (await cloned(settings, name="Passed", start_time=PAST, end_time=FUTURE))[1:] == [
         "Copied too, change it with `/roster edit`:",
-        f"{ICONS['time']} Signups close {ts(FUTURE, 'f')}",
+        f"{ICONS['time']} Closes {ts(FUTURE, 'f')}",
         "-# Times that had already passed weren't copied; set new ones with `/roster edit`.",
     ]
     await repo.delete_roster(db, 4)

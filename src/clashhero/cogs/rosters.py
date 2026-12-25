@@ -134,9 +134,9 @@ def check_ping_time(roster, kind: str, now: datetime) -> None:
 
 
 def time_lines(start_time: str | None, end_time: str | None) -> list[str]:
-    """The times just set, read back as dates (so a slip in one shows). A line each, as on the post: side
-    by side they would break in the middle on a phone."""
-    times = (("Starts", start_time), ("Signups close", end_time))
+    """The times just set, read back as dates (so a slip in one shows). A short line each, as a longer one
+    would break in the middle of a date on a phone."""
+    times = (("Starts", start_time), ("Closes", end_time))
     return [f"{ICONS['time']} {what} {ts(at, 'f')}" for what, at in times if at]
 
 
