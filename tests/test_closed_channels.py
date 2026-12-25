@@ -116,8 +116,8 @@ async def warnings(bot, name):
     cog, command, _ = LISTS[name]
     it = FakeInteraction(bot)
     await command.callback(cog(bot), it)
-    embeds = it.response.last("send")["embeds"]
-    lines = [line for e in embeds for line in (e.description or "").splitlines()]
+    sent = it.response.last("send") or it.followup.sent[-1][1]  # one that may take long defers first
+    lines = [line for e in sent["embeds"] for line in (e.description or "").splitlines()]
     return [line for line in lines if line.startswith("⚠️")]
 
 
