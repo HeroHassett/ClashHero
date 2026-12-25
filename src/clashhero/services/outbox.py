@@ -490,16 +490,9 @@ async def update_live_message(
     if before == news and not again and (now - since).total_seconds() < UNCHANGED_SECONDS:
         return row["message_id"]
 
-    async def here() -> Any:
-        """Its row as it is by now, None when somebody stopped it or moved it to another channel."""
-        return await bot.db.fetchone(
-            "SELECT * FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ? AND channel_id = ?",
-            (*which, channel_id),
-        )
-
     async def show() -> int | None:
         """The message that shows ``embeds`` now, or None when it has no place any more."""
-        if (stored := await here()) is None:
+        if (stored := await bot.db.live_message(*which, channel_id)) is None:
             return None
         ch = bot.get_channel(channel_id)
         if ch is None:
@@ -530,11 +523,13 @@ async def update_live_message(
         return None
     if message_id is None:
         return None
-    if (stored := await here()) is None:  # stopped or moved while this was on its way
+    async with bot.db.batch():  # so that whoever stops or moves it at the same time knows the message
+        stored = await bot.db.live_message(*which, channel_id)
+        if stored is not None and stored["message_id"] != message_id:
+            await bot.db.set_live_message_id(*which, message_id)
+    if stored is None:  # stopped, or moved to another channel, while this was on its way
         await take_down(bot, [{"channel_id": channel_id, "message_id": message_id}])
         return None
-    if stored["message_id"] != message_id:
-        await bot.db.set_live_message_id(*which, message_id)
     shown[message_id] = news, now
     return message_id
 

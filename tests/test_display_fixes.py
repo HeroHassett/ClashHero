@@ -122,7 +122,7 @@ async def test_live_rerun_edits_the_same_message_or_removes_the_old_one(db):
     live = Live(bot)
     await live._create(inter, "last_seen", None, None)
     assert len(here.sent) == 1
-    first = await live._row(1, "last_seen", "#C")
+    first = await db.live_message(1, "last_seen", "#C")
     await live._create(inter, "last_seen", None, None)  # again, same channel: edit in place
     assert len(here.sent) == 1 and here.edits[-1][0] == first["message_id"]
     assert "updated" in reply.sent[-1]["embed"].description
@@ -141,9 +141,9 @@ async def test_live_remove_deletes_the_message_and_says_when_nothing_was_running
     with pytest.raises(ResolveError, match="no live"):
         await Live.live_remove.callback(live, inter, kind, None)
     await live._create(inter, "clan_games", None, None)
-    mid = (await live._row(1, "clan_games", "#C"))["message_id"]
+    mid = (await db.live_message(1, "clan_games", "#C"))["message_id"]
     await Live.live_remove.callback(live, inter, kind, None)
-    assert mid in here.deleted and await live._row(1, "clan_games", "#C") is None
+    assert mid in here.deleted and await db.live_message(1, "clan_games", "#C") is None
 
 
 async def test_live_list_pages_instead_of_cutting(db):
@@ -175,7 +175,7 @@ async def test_live_clan_games_cap_clears_when_run_again_without_one(db, monkeyp
     await Live.live_games.callback(live, inter, None, None, 12000)
     assert "Up to **12,000** points" in here.sent[-1]["embeds"][0].description
     await Live.live_games.callback(live, inter, None, None, None)  # again, without a cap
-    options = json.loads((await live._row(1, "clan_games", "#C"))["options"])
+    options = json.loads((await db.live_message(1, "clan_games", "#C"))["options"])
     assert options["cap"] is None
     assert "Up to **10,000** points" in here.edits[-1][1]["embeds"][0].description
     # A cap holds for the Clan Games it was given for only; a board stored without one keeps it.

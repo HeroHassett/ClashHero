@@ -21,10 +21,9 @@ from clashhero.cogs._base import (
     closed_channels,
     closed_lines,
     keep_running,
-    live_posted,
     live_stopped,
     send_embeds,
-    stayed_line,
+    set_up_live,
 )
 from clashhero.cogs._options import CHANNEL_OPTION, CLAN_OPTION, games_cap_option
 from clashhero.cogs._war_embeds import with_notice
@@ -302,11 +301,6 @@ class Live(BaseCog):
 
     # ------------------------------------------------------------------ commands
 
-    async def _row(self, guild_id: int, kind: str, tag: str):
-        return await self.db.fetchone(
-            "SELECT * FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ?", (guild_id, kind, tag)
-        )
-
     async def _create(
         self,
         interaction: discord.Interaction,
@@ -320,21 +314,19 @@ class Live(BaseCog):
         target = channel or interaction.channel
         check_can_post(interaction, channel)
         await interaction.response.defer(ephemeral=True)
-        old = await self._row(interaction.guild_id, kind, tag)
-        moved = old is not None and old["channel_id"] != target.id
-        keep = None if old is None or moved else old["message_id"]  # the message already there goes on
-        await self.db.upsert_live_message(interaction.guild_id, kind, tag, target.id, keep, options)
-        stayed = await take_down(self.bot, [old]) if moved else []
-        shown = await self.refresh_row(await self._row(interaction.guild_id, kind, tag), again=True)
         what = f"Live **{LIVE_KINDS[kind]}** for {clan_label(await self._clan_name(tag), tag)}"
         hidden = kind == "war_embed" and (await self._war(kind, tag))[2]
-        lines = [
-            live_posted(what, target, shown, keep),
+        answer = await set_up_live(
+            self.bot,
+            (interaction.guild_id, kind, tag),
+            target,
+            self.refresh_row,
+            what,
             note,
             f"{ICONS['warning']} {L.PRIVATE_LOG}" if hidden else "",
-            stayed_line(stayed),
-        ]
-        await interaction.followup.send(embed=ok_embed("\n".join(filter(None, lines))))
+            options=options,
+        )
+        await interaction.followup.send(embed=answer)
 
     @live.command(name="war", description="Post the clan's current war and keep it up to date")
     @app_commands.autocomplete(clan=clan_autocomplete)
@@ -432,11 +424,10 @@ class Live(BaseCog):
     ) -> None:
         tag = "" if kind.value == WHOLE_SERVER else await resolve_clan(interaction, clan)
         label = clan_label(await self._clan_name(tag), tag)
-        row = await self._row(interaction.guild_id, kind.value, tag)
+        await interaction.response.defer(ephemeral=True)
+        row = await self.db.delete_live_message(interaction.guild_id, kind.value, tag)
         if row is None:
             raise ResolveError(f"There's no live **{kind.name}** for {label}. See `/live list`.")
-        await interaction.response.defer(ephemeral=True)
-        await self.db.delete_live_message(interaction.guild_id, kind.value, tag)
         stayed = await take_down(self.bot, [row])
         text = live_stopped(f"**{kind.name}** for {label}", row, stayed)
         await interaction.followup.send(embed=ok_embed(text))
