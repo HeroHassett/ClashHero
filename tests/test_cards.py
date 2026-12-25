@@ -1,7 +1,7 @@
 import io
 
 import pytest
-from PIL import Image, ImageDraw, features
+from PIL import Image, ImageChops, ImageDraw, features
 
 from clashhero.services import cards
 
@@ -19,6 +19,26 @@ def open_png(data: bytes) -> Image.Image:
     im = Image.open(io.BytesIO(data))
     im.load()
     return im
+
+
+# Pictures of the game in colours that no card has.
+PINK, CYAN, LIME = (255, 0, 200), (0, 255, 255), (0, 255, 0)
+
+
+def picture(color) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGBA", (64, 64), color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def spot(im: Image.Image, color, box=None) -> tuple[int, int, int, int] | None:
+    """The smallest box around everything in ``color`` (in that ``box`` of the card), or None."""
+    left, top = (box or (0, 0))[:2]
+    im = im.convert("RGB").crop(box or (0, 0, *im.size))
+    away = ImageChops.difference(im, Image.new("RGB", im.size, color)).split()
+    near = [band.point([255] * 60 + [0] * 196) for band in away]
+    found = ImageChops.darker(ImageChops.darker(near[0], near[1]), near[2]).getbbox()
+    return found and (found[0] + left, found[1] + top, found[2] + left, found[3] + top)
 
 
 ROWS = [
@@ -205,6 +225,22 @@ def test_highlight_row_is_drawn_differently():
     assert plain.crop(box).tobytes() != marked.crop(box).tobytes()
     second = (box[0], box[1] + cards.ROW_H + cards.ROW_GAP, box[2], box[3] + cards.ROW_H + cards.ROW_GAP)
     assert plain.crop(second).tobytes() == marked.crop(second).tobytes()
+
+
+def test_the_star_is_the_games():
+    """Every other card and message has the game's own."""
+    base = {"season": "November 2026", "round_label": "2/7", "league": None, "rows": ROWS[:2]}
+    im = open_png(cards.render_cwl_standings(**base, star_icon=picture(LIME)))
+    for i in range(2):
+        top = cards.ROWS_TOP + i * (cards.ROW_H + cards.ROW_GAP)
+        left, y0, right, y1 = spot(im, LIME, (0, top, 1000, top + cards.ROW_H))
+        assert (left + right) / 2 == pytest.approx(cards.PAD + cards.COL_STAR, abs=1)
+        assert (y0 + y1) / 2 == pytest.approx(top + cards.ROW_H / 2, abs=1)
+        number = spot(im, cards.TEXT, (left - 80, top, left + 10, top + cards.ROW_H))
+        assert 3 <= left - number[2] <= 8
+    drawn = cards.render_cwl_standings(**base)
+    assert cards.render_cwl_standings(**base, star_icon=b"not an image") == drawn
+    assert spot(open_png(drawn), cards.GOLD, (left, top, right, top + cards.ROW_H))
 
 
 def test_long_names_are_cut_with_an_ellipsis():

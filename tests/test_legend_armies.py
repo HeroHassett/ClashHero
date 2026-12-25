@@ -167,7 +167,7 @@ async def test_attacks_side(day, spy):
     kw = spy["render"]
     assert (kw["kind"], kw["total"], kw["count"]) == ("attack", 40, "1/8")
     assert [b.opponent for b in kw["battles"]] == ["Zed"]
-    assert spy["names"] == kw["battles"][0].army.names()
+    assert spy["names"] == {*kw["battles"][0].army.names(), "res_trophy", "ui_cwl_star"}
     assert msg["embed"].title == f"Amy ({TAG})"
     assert msg["embed"].description.startswith("⚔️ **Attack armies** · Legend day Nov 7")
     assert msg["embed"].description.endswith("**1/8** attacks · ▲ **+40**")

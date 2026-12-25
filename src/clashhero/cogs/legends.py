@@ -1251,7 +1251,8 @@ async def _armies_card(
     try:
         battles = army_battles(hits)
         shown = battles[-cards.MAX_CARD_BATTLES :]
-        icons = await unit_icons.fetch_icons(n for b in shown if b.army for n in b.army.names())
+        units = {n for b in shown if b.army for n in b.army.names()}
+        icons = await unit_icons.fetch_icons([unit_icons.TROPHY_ICON, unit_icons.STAR_ICON, *units])
         values = [h.trophies for h in hits]
         card = await asyncio.to_thread(
             cards.render_legend_armies,

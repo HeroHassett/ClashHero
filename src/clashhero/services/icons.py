@@ -36,6 +36,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ICON_DIR = PROJECT_ROOT / "game-assets" / "icons"
 DEFAULT_FONT_DIR = PROJECT_ROOT / "game-assets" / "fonts"
 TROPHY_ICON = "res_trophy"
+STAR_ICON = "ui_cwl_star"  # the game's yellow star
 
 EMOJI_URL = "https://cdn.discordapp.com/emojis/{id}.png?size=128"
 ICON_HOSTS = frozenset({"cdn.discordapp.com"})

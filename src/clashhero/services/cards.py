@@ -35,7 +35,8 @@ from urllib.parse import urlparse
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
 from clashhero.services.army import Army, ArmyUsage, HeroLoadout, HeroUsage, Unit
-from clashhero.services.icons import font_dir
+from clashhero.services.emojis import league_key
+from clashhero.services.icons import STAR_ICON, TROPHY_ICON, font_dir
 from clashhero.utils.fmt import defense_change, shown_name, signed
 
 log = logging.getLogger(__name__)
@@ -618,7 +619,8 @@ COL_BADGE = 104
 BADGE = 56
 COL_NAME = 182
 COL_STAR = 722  # star icon centre; the number sits right-aligned just before it
-STANDINGS_STAR_R = 14
+STANDINGS_STAR = 30
+STANDINGS_STAR_R = 14  # of the drawn one
 COL_DEST = 904  # right edge
 NAME_MAX_RIGHT = 620
 
@@ -637,6 +639,7 @@ def render_cwl_standings(
     rows: Sequence[CardRow | tuple],
     highlight: str | None = None,
     league_icon: bytes | None = None,
+    star_icon: bytes | None = None,
     final: bool = False,
     medals: str | None = None,
 ) -> bytes:
@@ -645,11 +648,14 @@ def render_cwl_standings(
     ``season``: "November 2026"; ``round_label``: "4/7"; ``league``: "Master League II" or None;
     ``rows``: ``CardRow`` (or tuples in its field order) in rank order; ``highlight``: the tag
     (or name) of the server's clan, drawn with a crimson to gold border; ``league_icon``: the
-    league's badge (PNG bytes), drawn before its name; ``final``: the season is over, so the header
-    says "Final standings" in place of the round; ``medals``: e.g. "Medals: 490", drawn in the header."""
+    league's badge (PNG bytes), drawn before its name; ``star_icon``: the game's star; ``final``: the
+    season is over, so the header says "Final standings" in place of the round; ``medals``: e.g.
+    "Medals: 490", drawn in the header."""
     items = [r if isinstance(r, CardRow) else CardRow(*r) for r in rows]
     with _RENDER_LOCK:
-        image = _render_standings(season, round_label, league, items, highlight, league_icon, final, medals)
+        image = _render_standings(
+            season, round_label, league, items, highlight, league_icon, star_icon, final, medals
+        )
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return buf.getvalue()
@@ -662,6 +668,7 @@ def _render_standings(
     rows: list[CardRow],
     highlight: str | None,
     league_icon: bytes | None = None,
+    star_icon: bytes | None = None,
     final: bool = False,
     medals: str | None = None,
 ) -> Image.Image:
@@ -696,10 +703,11 @@ def _render_standings(
 
     hl = (highlight or "").strip()
     col_rank = COL_RANK if any(r.zone for r in rows) else COL_POS
+    images = _IconImages({STAR_ICON: star_icon})
     for i, row in enumerate(rows):
         top = ROWS_TOP + i * (ROW_H + ROW_GAP)
         is_hl = bool(hl) and (row.tag == hl if row.tag else row.name == hl)
-        _row(canvas, draw, top, row, is_hl, col_rank)
+        _row(canvas, draw, top, row, is_hl, col_rank, images)
 
     return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
 
@@ -801,6 +809,7 @@ def _row(
     row: CardRow,
     highlighted: bool,
     col_rank: int,
+    images: _IconImages,
 ) -> None:
     left = PAD
     box = (_px(left), _px(top), _px(WIDTH - PAD), _px(top + ROW_H))
@@ -841,7 +850,8 @@ def _row(
     draw.text(
         (_px(left + COL_STAR - 20), _baseline(num, cy)), str(row.stars), font=num, fill=TEXT, anchor="rs"
     )
-    _star(draw, _px(left + COL_STAR), cy, _px(STANDINGS_STAR_R), GOLD)
+    if not images.paste(canvas, STAR_ICON, _px(left + COL_STAR), cy, STANDINGS_STAR):
+        _star(draw, _px(left + COL_STAR), cy, _px(STANDINGS_STAR_R), GOLD)
 
     dest = _inter(30, 500)
     draw.text(
@@ -1123,7 +1133,8 @@ def render_legend_armies(
     ``trophies_estimated``: they aren't certain); ``total`` and ``count``: the day's trophy total and
     battle count for that side ("8/8"), None when nobody recorded the day; ``battles``: chronological,
     at most the last MAX_CARD_BATTLES are drawn; ``icons``: in-game unit name -> image bytes (units
-    without one get a tile with their initials); ``now``: for "16h 38m ago"."""
+    without one get a tile with their initials), and the game's trophy and star (drawn without them);
+    ``now``: for "16h 38m ago"."""
     items = list(battles)
     with _RENDER_LOCK:
         image = _render_armies(
@@ -1147,7 +1158,7 @@ def render_legend_armies(
 class _IconImages:
     """Decoded icons for one render, by (name, size, fill)."""
 
-    def __init__(self, icons: Mapping[str, bytes]) -> None:
+    def __init__(self, icons: Mapping[str, bytes | None]) -> None:
         self.icons = icons
         self._cache: dict[tuple[str, int, bool], Image.Image | None] = {}
 
@@ -1157,6 +1168,14 @@ class _IconImages:
         if key not in self._cache:
             self._cache[key] = _contained_image(self.icons.get(name), size, fill)
         return self._cache[key]
+
+    def paste(self, canvas: Image.Image, name: str, cx: float, cy: float, size: float) -> bool:
+        """Draw an icon ``size`` px tall (1x), centred on (cx, cy). False when there's none."""
+        icon = self.get(name, _px(size))
+        if icon is None:
+            return False
+        canvas.paste(icon, (round(cx - icon.width / 2), round(cy - icon.height / 2)), icon)
+        return True
 
 
 def _render_armies(
@@ -1176,13 +1195,13 @@ def _render_armies(
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
     draw = _Pen(canvas)
     _backdrop(canvas)
+    images = _IconImages(icons)
     ended = _approx(trophies, trophies_estimated, ",") if trophies is not None else "\u2014"
-    _armies_header(canvas, draw, kind, player_name, player_tag, day, ended, total, count)
+    _armies_header(canvas, draw, images, kind, player_name, player_tag, day, ended, total, count)
 
     noun = "defenses" if kind == "defense" else "attacks"
     shown = battles[-MAX_CARD_BATTLES:]
     first = len(battles) - len(shown)
-    images = _IconImages(icons)
     top = ARMY_TOP
     if not shown:
         _card_panel(canvas, top, COMPACT_H)
@@ -1220,6 +1239,7 @@ def _card_panel(canvas: Image.Image, top: float, height: int) -> None:
 def _armies_header(
     canvas,
     draw,
+    images: _IconImages,
     kind: str,
     name: str,
     tag: str,
@@ -1249,7 +1269,7 @@ def _armies_header(
         sx += fonts[0].getlength("·") + _px(9)
         draw.text((sx, base), tag, font=tag_font, fill=MUTED, anchor="ls")
 
-    _stat_tile(canvas, draw, stats_left, "TROPHIES", None, trophies, TEXT, GOLD)
+    _stat_tile(canvas, draw, stats_left, "TROPHIES", None, trophies, TEXT, images)
     color = MUTED if not total else LOSS_TEXT if total < 0 else GAIN_TEXT
     label = "DEFENSES" if kind == "defense" else "ATTACKS"
     value = _signed(total) if total is not None else "\u2014"
@@ -1257,10 +1277,10 @@ def _armies_header(
 
 
 def _stat_tile(
-    canvas, draw, left: int, label: str, aside: str | None, value: str, color: RGB, cup: RGB | None
+    canvas, draw, left: int, label: str, aside: str | None, value: str, color: RGB, images: _IconImages | None
 ):
     """A small panel in the header: a tracked label (with ``aside`` on the right) over a big
-    value, optionally after a trophy cup in colour ``cup``."""
+    value, after the trophy when there are ``images``."""
     _panel(
         canvas,
         (_px(left), _px(STAT_TOP), _px(left + STAT_W), _px(STAT_TOP + STAT_H)),
@@ -1275,8 +1295,9 @@ def _stat_tile(
         draw.text((_px(left + STAT_W - 16), lb), aside, font=_inter(13, 700), fill=MUTED, anchor="rs")
     font = _inter(30, 700)
     vx, cy = _px(left + 16), _px(STAT_TOP + 58)
-    if cup is not None:
-        _trophy(draw, vx + _px(10), cy, _px(24), cup)
+    if images is not None:
+        if not images.paste(canvas, TROPHY_ICON, vx + _px(10), cy, 28):
+            _trophy(draw, vx + _px(10), cy, _px(24), GOLD)
         vx += _px(28)
     draw.text((vx, _baseline(font, cy)), value, font=font, fill=color, anchor="ls")
 
@@ -1294,7 +1315,14 @@ def _trophy(draw: ImageDraw.ImageDraw, cx: float, cy: float, s: float, fill) -> 
     )
 
 
-def _trophy_pill(draw: ImageDraw.ImageDraw, cy: float, value: int, estimated: bool = False) -> None:
+def _trophy_pill(
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    cy: float,
+    images: _IconImages,
+    value: int,
+    estimated: bool = False,
+) -> None:
     """The battle's trophy change, red for a loss and green for a gain, at the panel's right (``~`` in
     front when ``estimated``)."""
     if value < 0:
@@ -1312,14 +1340,18 @@ def _trophy_pill(draw: ImageDraw.ImageDraw, cy: float, value: int, estimated: bo
     cup = _px(15)
     width = cup + _px(6) + font.getlength(text)
     left = (x0 + x1) / 2 - width / 2
-    _trophy(draw, left + cup / 2, _px(cy), cup, text_c)
+    if not images.paste(canvas, TROPHY_ICON, left + cup / 2, _px(cy), 20):
+        _trophy(draw, left + cup / 2, _px(cy), cup, text_c)
     draw.text((left + cup + _px(6), _baseline(font, _px(cy))), text, font=font, fill=text_c, anchor="ls")
 
 
-def _stars_row(draw: ImageDraw.ImageDraw, cy: float, stars: int) -> None:
+def _stars_row(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, cy: float, images: _IconImages, stars: int
+) -> None:
     for i in range(3):
-        cx = COL_STARS - STAR_R - (2 - i) * STAR_STEP
-        _star(draw, _px(cx), _px(cy), _px(STAR_R), GOLD if i < stars else EMPTY_STAR)
+        cx = _px(COL_STARS - STAR_R - (2 - i) * STAR_STEP)
+        if i >= stars or not images.paste(canvas, STAR_ICON, cx, _px(cy), 25):
+            _star(draw, cx, _px(cy), _px(STAR_R), GOLD if i < stars else EMPTY_STAR)
 
 
 def _index_badge(draw: ImageDraw.ImageDraw, cy: float, index: int) -> None:
@@ -1390,7 +1422,7 @@ def _battle_panel(
     _card_panel(canvas, top, height)
     cy = top + HEAD_CY
     _index_badge(draw, cy, index)
-    _trophy_pill(draw, cy, battle.trophies, battle.autofill and battle.estimated)
+    _trophy_pill(canvas, draw, cy, images, battle.trophies, battle.autofill and battle.estimated)
     ago, fonts = _ago(battle.occurred_at, now), _text_fonts(HEAD_NAME, 600)
     if battle.autofill:
         _head_text(draw, cy, COL_PILL - 20, "Auto-filled by the game", None, "no battle was played", MUTED)
@@ -1400,7 +1432,7 @@ def _battle_panel(
         opponent = _opponent(battle, "Unknown opponent", fonts)
         _head_text(draw, cy, COL_PILL - 20, opponent, None, note, MUTED)
         return
-    _stars_row(draw, cy, max(0, min(3, battle.stars or 0)))
+    _stars_row(canvas, draw, cy, images, max(0, min(3, battle.stars or 0)))
     pct = _inter(21, 600)
     draw.text(
         (_px(COL_PCT), _baseline(pct, _px(cy))),
@@ -2577,8 +2609,10 @@ class SeasonCard:
         return max((p.end for p in self.shown if p.end is not None), default=None)
 
     def icon_names(self) -> set[str]:
-        """The game's pictures on the card, for fetching them."""
-        return {"ui_sword", "ui_shield"}
+        """The game's pictures on the card, for fetching them. A missing trophy or star is drawn, and a
+        league nobody knows has no badge."""
+        names = {TROPHY_ICON, STAR_ICON, "ui_sword", "ui_shield"}
+        return names | {league_key(self.league)} if self.league else names
 
 
 # Star breakdown ramps, 0★ to 3★: one hue each, lighter = more stars (validated as ordinal ramps
@@ -2650,10 +2684,11 @@ def _render_season(card: SeasonCard) -> Image.Image:
     height = season_height(card)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
     draw = _Pen(canvas)
+    images = _IconImages(card.icons)
     _backdrop(canvas)
-    _season_header(canvas, draw, card)
+    _season_header(canvas, draw, card, images)
     _season_stats(canvas, draw, card)
-    _season_trajectory(canvas, draw, card)
+    _season_trajectory(canvas, draw, card, images)
     top = stars_top(card)
     half = (WIDTH - 2 * PAD - 12) / 2
     _stars_panel(
@@ -2665,6 +2700,7 @@ def _render_season(card: SeasonCard) -> Image.Image:
         "triples",
         card.attack_stars,
         OFFENSE_RAMP,
+        images,
     )
     _stars_panel(
         canvas,
@@ -2675,6 +2711,7 @@ def _render_season(card: SeasonCard) -> Image.Image:
         "triples against",
         card.defense_stars,
         DEFENSE_RAMP,
+        images,
         card.auto_defenses,
     )
     if card.details is not None:
@@ -2716,11 +2753,13 @@ def _gradient_runs(canvas: Image.Image, x: int, baseline: int, runs: Sequence[Ru
 # ------------------------------------------------------------------ header
 
 
-def _season_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> None:
+def _season_header(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard, images: _IconImages
+) -> None:
     """Left, the player: their clan over their name, then tag and league (the tag only once). Middle,
     the season. Right, trophies (now, or final) and the global rank."""
     _draw_logo(canvas, draw)
-    right = _season_trophies(canvas, draw, card)
+    right = _season_trophies(canvas, draw, card, images)
     middle = _px(SEASON_CENTER_X)
     _season_block(draw, card, middle, right - _px(24))
 
@@ -2746,7 +2785,11 @@ def _season_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonC
         draw.text((sx, base), "|", font=font, fill=DIM, anchor="ls")
         sx += font.getlength("|") + _px(10)
     if card.league:
-        league = fit_runs(card.league, _text_fonts(16, 600), x + max_w - sx)
+        badge = images.get(league_key(card.league), _px(26))
+        if badge is not None:
+            canvas.paste(badge, (round(sx), base - _px(6) - badge.height // 2), badge)
+            sx += badge.width + _px(6)
+        league = fit_runs(card.league, _text_fonts(16, 600), middle - _px(16) - sx)
         _draw_runs(draw, sx, base, league, TEXT)
     rule = _px(HEAD_RULE_Y)
     draw.line((_px(PAD), rule, _px(WIDTH - PAD), rule), fill=BORDER, width=_px(1))
@@ -2789,7 +2832,9 @@ def _season_block(draw: ImageDraw.ImageDraw, card: SeasonCard, x: int, right: in
         x += font.getlength(text)
 
 
-def _season_trophies(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> int:
+def _season_trophies(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard, images: _IconImages
+) -> int:
     """Top right: trophies now (or final) in the gold gradient with a cup, and the global rank
     under them. Returns the trophies' left edge (drawing scale): the season's name is on their
     row, not on the rank's."""
@@ -2808,7 +2853,8 @@ def _season_trophies(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Seaso
     _gradient_runs(canvas, round(vx), base, [(value, big)])
     cup = _px(34)
     cx = vx - _px(10) - 0.54 * cup
-    _trophy(draw, cx, base - _px(13), cup, GOLD)
+    if not images.paste(canvas, TROPHY_ICON, cx, base - _px(16.5), 34):
+        _trophy(draw, cx, base - _px(13), cup, GOLD)
     left = min(left, cx - 0.54 * cup)
 
     if card.rank is not None:
@@ -2962,7 +3008,9 @@ def _smooth(points: Sequence[tuple[float, float]], steps: int = 12) -> list[tupl
     return out
 
 
-def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> None:
+def _season_trajectory(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard, images: _IconImages
+) -> None:
     """Trophies at the end of each day of the season so far (today: now), a smooth line broken
     where a day's aren't known, each point labelled with its trophies and global rank (on a long
     season, only the key points), and the day strip under it."""
@@ -3031,7 +3079,7 @@ def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Sea
         draw.ellipse((cx - r - ring, cy - r - ring, cx + r + ring, cy + r + ring), fill=PANEL_SURFACE)
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=GOLD_LIGHT if big else GOLD)
     for i, p in _labelled(tracked, x_at):
-        _trophy_label(draw, x_at(i), y_at(p.end), p.end)
+        _trophy_label(canvas, draw, x_at(i), y_at(p.end), p.end, images)
         if p.rank is not None:
             _rank_label(draw, x_at(i), y_at(p.end), p.rank)
     if not tracked:
@@ -3040,7 +3088,7 @@ def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Sea
         draw.text(
             (_px((PLOT_L + PLOT_R) / 2), mid), "No legend days recorded yet", font=f, fill=MUTED, anchor="ms"
         )
-    _day_strip(canvas, draw, card, x_at)
+    _day_strip(canvas, draw, card, x_at, images)
 
 
 def _chart_x(days: int) -> Callable[[int], float]:
@@ -3107,7 +3155,9 @@ def _trophy_label_width(value: int) -> float:
     return _inter(12, 700).getlength(f"{value:,}") / SCALE + 8 + 4 + 10 + 7
 
 
-def _trophy_label(draw: ImageDraw.ImageDraw, x: float, y: float, value: int) -> None:
+def _trophy_label(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, x: float, y: float, value: int, images: _IconImages
+) -> None:
     """A dark pill above a point: its trophies in gold and a small cup."""
     font = _inter(12, 700)
     text, w = f"{value:,}", _trophy_label_width(value)
@@ -3117,7 +3167,9 @@ def _trophy_label(draw: ImageDraw.ImageDraw, x: float, y: float, value: int) -> 
     draw.rounded_rectangle(box, radius=_px(10), fill=(*SURFACE, 240), outline=(*GOLD, 110), width=_px(1))
     tx = _px(cx - w / 2 + 8)
     draw.text((tx, _baseline(font, _px(cy))), text, font=font, fill=GOLD_LIGHT, anchor="ls")
-    _trophy(draw, tx + font.getlength(text) + _px(4 + 5), _px(cy + 1), _px(11), GOLD)
+    cup = tx + font.getlength(text) + _px(4 + 5)
+    if not images.paste(canvas, TROPHY_ICON, cup, _px(cy), 13):
+        _trophy(draw, cup, _px(cy + 1), _px(11), GOLD)
 
 
 def _rank_label(draw: ImageDraw.ImageDraw, x: float, y: float, rank: int) -> None:
@@ -3150,7 +3202,9 @@ def _season_area(canvas: Image.Image, runs: list[list[tuple[float, float]]]) -> 
     canvas.paste(_gradient((w, h), BRAND_GRADIENT), (ox, oy), alpha)
 
 
-def _day_strip(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard, x_at) -> None:
+def _day_strip(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard, x_at, images: _IconImages
+) -> None:
     """Each day of the season so far, a week a row: its date, net, trophies won / lost, how many attacks
     and defenses, and its final trophies and global rank unless the chart has them all. The days of the
     first week sit under their points. A day nobody tracked has a dash for its battles."""
@@ -3159,7 +3213,7 @@ def _day_strip(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard,
     row_h, ends = strip_row_height(card), _ends_in_strip(card)
     one_row = strip_rows(len(shown)) == 1
     w = (PLOT_R - PLOT_L if one_row else STRIP_R - STRIP_L) / WEEK
-    icons = [_contained_image(card.icons.get(name), _px(15)) for name in ("ui_sword", "ui_shield")]
+    icons = [images.get(name, _px(15)) for name in ("ui_sword", "ui_shield")]
     date_font, net_font = _inter(13, 700), _inter(24, 700)
     small, tiny = _inter(15, 500), _inter(14, 600)
     for i, p in enumerate(shown):
@@ -3234,6 +3288,7 @@ def _stars_panel(
     rate_label: str,
     stars: StarCounts,
     ramp: Sequence[RGB],
+    images: _IconImages,
     auto_defenses: int = 0,
 ) -> None:
     """A star breakdown (``where``: left, right and top): the triple rate big, then a row for
@@ -3261,7 +3316,9 @@ def _stars_panel(
     for k, s in enumerate((3, 2, 1, 0)):
         cy = top + 130 + k * 27
         for j in range(3):
-            _star(draw, _px(x0 + 30 + j * 20), _px(cy), _px(8), GOLD_LIGHT if j < s else EMPTY_STAR)
+            cx = _px(x0 + 30 + j * 20)
+            if j >= s or not images.paste(canvas, STAR_ICON, cx, _px(cy), 19):
+                _star(draw, cx, _px(cy), _px(8), GOLD_LIGHT if j < s else EMPTY_STAR)
         draw.rounded_rectangle(
             (_px(bx0), _px(cy - 5), _px(bx1), _px(cy + 5)), radius=_px(5), fill=(255, 255, 255, 10)
         )

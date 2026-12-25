@@ -99,6 +99,15 @@ _NEW_NAMES = {f"lt_legend_{n}": f"lt_legend_league_{n}" for n in ("i", "ii", "ii
 _OLD_NAMES = {new: old for old, new in _NEW_NAMES.items()}
 
 
+def league_key(tier: str | None) -> str | None:
+    """Emoji name of a ranked league's badge: "Legend League I", or "Legend I" as it was, ->
+    ``lt_legend_league_i``."""
+    if not tier:
+        return None
+    key = f"lt_{slug(tier)}"[:32]
+    return _NEW_NAMES.get(key, key)
+
+
 class EmojiRegistry:
     """name -> rendered emoji (``<:name:id>``). Empty strings for anything not uploaded."""
 
@@ -132,11 +141,12 @@ class EmojiRegistry:
 
     def emoji_id(self, name: str) -> int | None:
         """The Discord ID of the uploaded emoji ``name``, or None."""
-        m = re.fullmatch(r"<a?:\w+:(\d+)>", self._by_name.get(name, ""))
+        m = re.fullmatch(r"<a?:\w+:(\d+)>", self.get(name))
         return int(m.group(1)) if m else None
 
     def league(self, tier: str | None, fallback: str = "") -> str:
-        return self.get(f"lt_{slug(tier)}"[:32], fallback) if tier else fallback
+        key = league_key(tier)
+        return self.get(key, fallback) if key else fallback
 
     def label(self, name: str | None, fallback: str = "") -> str:
         return self.get(f"lbl_{slug(name)}"[:32], fallback) if name else fallback
