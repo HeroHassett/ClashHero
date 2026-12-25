@@ -757,20 +757,22 @@ class Rosters(BaseCog):
         tag = self.parse_tag(account)
         members = await repo.list_members(self.db, row["id"])
         member = next((m for m in members if m["player_tag"] == tag), None)
+        linked = tag in await self.db.get_linked_tags(interaction.user.id)
         if member is None:
-            raise ResolveError(f"`{tag}` isn't on **{md_name(row['name'])}**.")
+            await views.not_on_roster(interaction, row, tag, mine=linked)
+            return
         is_manager = await views.is_roster_manager(interaction)
-        mine = (
-            tag in await self.db.get_linked_tags(interaction.user.id)
-            or member["user_id"] == interaction.user.id
-        )
+        mine = linked or member["user_id"] == interaction.user.id
         if not mine and not is_manager:
             raise ResolveError("That account isn't yours.")
         await interaction.response.defer(ephemeral=True, thinking=True)
         removed = await views.opt_out(
             self.bot, interaction.guild, row, [tag], actor=interaction.user, as_manager=is_manager
         )
-        await interaction.followup.send(embed=views.removed_embed(removed, row["name"]), ephemeral=True)
+        page = views.removed_embed(removed, row["name"]), None
+        if mine:
+            page = await views.removed_page(interaction, removed, row)
+        await views.show_private(interaction, *page)
 
     # ------------------------------------------------------------------ manager actions
 
