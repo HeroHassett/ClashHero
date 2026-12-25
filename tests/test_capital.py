@@ -2,6 +2,8 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from test_name_last_tables import code_blocks
+from test_phone_tables import widest
 
 from clashhero.repos import capital as cr
 
@@ -386,6 +388,73 @@ async def test_a_season_from_before_the_clan_was_added_has_no_total_of_zero(coun
     assert "Season ended " in ended
     # This season goes on.
     assert (await counted_since(dec(22), word=""))[-1] == "No contributions recorded yet."
+
+
+@pytest.fixture
+async def contributions(db, monkeypatch):
+    """The description of /capital contributions on December 24, for what everybody gave this season:
+    (tag, name, gold, the clan they're in now)."""
+    from clashhero.cogs.capital import Capital
+
+    for module in ("utils.seasons", "cogs.capital"):
+        monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: dec(24, 10))
+    await add_clan(db)
+    await db.execute("UPDATE guild_clans SET added_at = '2026-10-01 12:00:00'")
+
+    async def page(*givers):
+        await db.executemany(
+            "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, ?, 'x')",
+            [(tag, name, clan) for tag, name, _, clan in givers],
+        )
+        await db.executemany(
+            "INSERT INTO season_stats (season_id, player_tag, clan_tag, capital_gold) "
+            "VALUES ('2026-11-30', ?, '#C', ?)",
+            [(tag, gold) for tag, _, gold, _ in givers],
+        )
+        inter, bot = interaction(db, guild_id=1)
+        await Capital.contributions.callback(Capital(bot), inter, None, None)
+        return inter.response.sent[0]["embed"].description
+
+    return page
+
+
+HAS_LEFT = "\n-# \\* = has left the clan since"
+
+
+async def test_contributions_mark_who_has_left_the_clan(contributions):
+    """Their gold counts, but they aren't its members any more, also when they're in a sister clan."""
+    text = await contributions(
+        ("#2PP", "Alice", 500, "#C"), ("#2QQ", "Bob", 900, "#2VV"), ("#2LL", "Carol", 100, None)
+    )
+    assert text.startswith("**1,500** from **3** players\n")
+    table = "```\n#  GOLD  NAME\n1   900  Bob *\n2   500  Alice\n3   100  Carol *\n```"
+    assert text.endswith(f"{table}{HAS_LEFT}")
+
+
+async def test_nothing_is_explained_while_everybody_is_still_there(contributions):
+    text = await contributions(("#2PP", "Alice", 1500, "#C"))
+    assert text.startswith("**1,500** from **1** player\n") and text.endswith("1  1,500  Alice\n```")
+
+
+async def test_the_mark_of_who_has_left_is_never_cut(contributions):
+    from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH
+
+    long = [(f"#2P{n}", name, 1_234_567, None) for n, name in enumerate(("Sir Lancelot 15", "江" * 15))]
+    text = await contributions(*long)
+    [_, *rows] = code_blocks(text)[0]
+    assert rows[0].endswith("  Sir Lancelot 15 *") and rows[1].endswith("江… *")
+    assert widest(text) <= SMALL_PHONE_WIDTH
+
+
+async def test_givers_with_one_name_show_their_tags(contributions):
+    text = await contributions(("#2PP", "Alice", 500, "#C"), ("#2QQ", "Alice", 900, None))
+    assert "Alice #2QQ *\n" in text and "Alice #2PP\n" in text
+
+
+async def test_a_new_season_starts_without_a_total_of_zero(contributions):
+    text = await contributions()
+    assert text.startswith("Season ends <t:") and "0" not in text.split("\n")[-1]
+    assert text.endswith("\nNo contributions recorded yet.") and "**0**" not in text
 
 
 @pytest.mark.parametrize(
