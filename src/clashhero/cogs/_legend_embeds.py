@@ -627,11 +627,11 @@ def history_embed(
     color: discord.Color | None = None,
 ) -> discord.Embed:
     """/legends history: the player as the title, a table of their seasons (each year above those that
-    ended in it), their all-time best trophies and their earlier names. A final that isn't the game's
-    own has ~ in front."""
+    ended in it), their all-time best trophies and their earlier names. A final that isn't ``certain``
+    has ~ in front."""
     e = _player_embed(name, tag, color)
     if seasons:
-        guesses = [not s["official"] and s["final_trophies"] is not None for s in seasons]
+        guesses = [not s["certain"] and s["final_trophies"] is not None for s in seasons]
         if any(guesses):
             e.set_footer(text=FINAL_KEY)
         years, spans = zip(*(_season_name(s["season_id"]) for s in seasons), strict=True)

@@ -862,11 +862,16 @@ def _past_league(league: str | None, trophies: int | None) -> str | None:
     return None if is_legend_one(league) else LEGEND_ONE
 
 
-async def _last_count(db, tag: str, window: Window, trophies: int | None) -> bool:
-    """Whether the ``trophies`` a season that's over ended with are ClashHero's last count, as the game's
-    final ranking isn't stored yet or doesn't have the player. The leagues below Legend I have none."""
+async def _last_count(
+    db, tag: str, window: Window, trophies: int | None, days: Sequence[repo.SeasonDay]
+) -> bool:
+    """Whether the ``trophies`` a season that's over ended with are only ClashHero's last count: the game's
+    final ranking isn't stored yet or doesn't have the player. The leagues below Legend I have none, so there
+    it's a count from before the end of the season's last day (``days``: the season's)."""
     last_day = legend_day_id(window.end - timedelta(seconds=1))
-    return _of_legend_one(trophies) is not None and last_day not in await ranks.final_trophies(db, tag)
+    if _of_legend_one(trophies) is None:
+        return trophies is not None and not any(d.day == last_day and d.end is not None for d in days)
+    return last_day not in await ranks.final_trophies(db, tag)
 
 
 async def _season_image(
@@ -903,7 +908,7 @@ async def _season_image(
             cut_short=await _season_cut_short(bot, tag, window, summary, day_ends),
         )
         if card.today is None:
-            estimated = await _last_count(bot.db, tag, window, card.trophies)
+            estimated = await _last_count(bot.db, tag, window, card.trophies, summary.days)
             card = dataclasses.replace(card, trophies_estimated=estimated)
         clan_name, clan_badge = await _player_clan(bot, player.row)
         if clan_name:
@@ -1136,6 +1141,22 @@ async def _season_summary(db, tag: str, season_id: str) -> repo.SeasonSummary:
         else:
             days += _legend_days(week)
     return repo.SeasonSummary(days)
+
+
+async def _player_seasons(db, tag: str) -> list[dict[str, Any]]:
+    """``repo.player_seasons``, with whether each final is ``certain``: the game's own, or below Legend
+    League I, which has none, the count at the end of the season's last day. A season that ended there has
+    the trophies of /legends logs: those stored with a week's last day can be from after its reset."""
+    seasons = await repo.player_seasons(db, tag)
+    for s in seasons:
+        window, s["certain"] = season_by_id(s["season_id"]), s["official"]
+        if window.contains(_now()) or (s["final_trophies"] or 0) >= LEGEND_ONE_LOWEST:
+            continue
+        ends = {d.day: d.end for d in (await _season_summary(db, tag, window.id)).days if d.end is not None}
+        s["final_trophies"] = ends[max(ends)] if ends else None
+        s["peak_trophies"] = max(ends.values(), default=None)
+        s["certain"] = legend_day_id(window.end - timedelta(seconds=1)) in ends
+    return seasons
 
 
 def _all_days(tag: str, days: Sequence[repo.SeasonDay], window: Window) -> list[repo.SeasonDay]:
@@ -1740,7 +1761,7 @@ async def _logs_season_view(
         league=league if today is not None else _past_league(league, trophies),
         trophies=trophies,
         trophies_day=player.trophies_day if today is not None else None,
-        trophies_estimated=today is None and await _last_count(bot.db, tag, window, trophies),
+        trophies_estimated=today is None and await _last_count(bot.db, tag, window, trophies, summary.days),
         window=window,
         summary=summary,
         today=today,
@@ -3750,7 +3771,7 @@ class Legends(BaseCog):
         user: discord.User | None = None,
     ) -> None:
         tag = await self._resolve_player(interaction, player, user)
-        seasons = await repo.player_seasons(self.db, tag)
+        seasons = await _player_seasons(self.db, tag)
         if player and not seasons and await answered_not_followed(interaction, tag):
             return
         row = await self.db.get_player_row(tag)

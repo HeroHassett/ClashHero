@@ -570,7 +570,7 @@ def test_history_embed():
         {
             "season_id": "2026-11-02",
             "final_trophies": 5300,
-            "official": True,
+            "certain": True,
             "peak_trophies": 5400,
             "days": 20,
             "attacks": 160,
@@ -595,7 +595,7 @@ def test_history_embed():
 def test_history_seasons_ending_in_the_same_month_read_apart():
     seasons = [
         {
-            **dict(final_trophies=5300, official=True, peak_trophies=5400, days=28, attacks=200),
+            **dict(final_trophies=5300, certain=True, peak_trophies=5400, days=28, attacks=200),
             "season_id": sid,
         }
         for sid in ("2027-11-01", "2027-10-04")  # both end in November 2027

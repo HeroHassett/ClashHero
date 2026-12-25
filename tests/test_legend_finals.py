@@ -86,13 +86,14 @@ async def test_history_goes_on_with_the_nightly_ranking(db):
 
 def test_history_marks_what_isnt_official():
     seasons = [
-        dict(season_id=SEASON, final_trophies=5110, official=False, peak_trophies=5210, days=12, attacks=90),
+        dict(season_id=SEASON, final_trophies=5110, certain=False, peak_trophies=5210, days=12, attacks=90),
         dict(
-            season_id=LAST_SEASON, final_trophies=5025, official=True, peak_trophies=5025, days=8, attacks=60
+            season_id=LAST_SEASON, final_trophies=5025, certain=True, peak_trophies=5025, days=8, attacks=60
         ),
         dict(
-            season_id="2026-10-05", final_trophies=None, official=False, peak_trophies=None, days=1, attacks=0
+            season_id="2026-10-05", final_trophies=None, certain=False, peak_trophies=None, days=1, attacks=0
         ),
+        dict(season_id="2026-09-07", final_trophies=571, certain=True, peak_trophies=640, days=9, attacks=70),
     ]
     e = E.history_embed(name="Amy", tag=TAG, seasons=seasons, best_trophies=None, names=[])
     assert e.description.split("\n")[2:-1] == [
@@ -101,8 +102,46 @@ def test_history_marks_what_isnt_official():
         "Nov 30–Dec 28 ~5110 5210   12  90",
         "Nov 2–Nov 30   5025 5025    8  60",
         "Oct 5–Nov 2       —    —    1   0",
+        "Sep 7–Oct 5     571  640    9  70",  # in a weekly league, which has no official final
     ]
     assert e.footer.text == "~ last count recorded, not the game's official final"
+
+
+async def weekly_battles(db, **won) -> None:
+    """Attacks in a weekly league that ClashHero saw, on days of last season."""
+    await db.execute("INSERT INTO player_names VALUES (?, 'Amy', '2026-11-01T12:00:00+00:00')", (TAG,))
+    for day, trophies in won.items():
+        day = f"2026-{day[1:3]}-{day[3:]}"
+        await db.execute(
+            "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+            "occurred_at, battle_type) VALUES (?, ?, ?, 'attack', ?, 0, ?, 'ranked')",
+            (TAG, day, LAST_SEASON, trophies, f"{day}T09:00:00+00:00"),
+        )
+
+
+@pytest.mark.parametrize(
+    ("stored", "won", "final", "peak"),
+    [
+        pytest.param(dict(d1128=30, d1129=0), dict(d1128=30, d1129=35), "65", 65, id="read after the reset"),
+        pytest.param(dict(d1128=30, d1129=65), dict(d1128=30, d1129=35), "65", 65, id="followed to the end"),
+        pytest.param(dict(d1124=38, d1125=70), dict(d1124=38, d1125=32), "~38", 38, id="left on a Wednesday"),
+        pytest.param(dict(d1111=40), {}, "—", None, id="only a count of some hour"),
+    ],
+)
+async def test_a_weekly_seasons_final_is_the_one_of_its_page(db, pages, stored, won, final, peak):
+    """The leagues below Legend I have no final ranking, and the count stored with a week's last day can be
+    from after its reset: the history had 0 there and the season page 65."""
+    await db.execute("DELETE FROM season_finishes")
+    await db.execute("UPDATE players SET league = 'Legend League II'")
+    await days(db, LAST_SEASON, **stored)
+    await weekly_battles(db, **won)
+    [season] = await cog._player_seasons(db, TAG)
+    text = E.history_embed(name="Amy", tag=TAG, seasons=[season], best_trophies=None, names=[]).description
+    assert text.split("\n")[4].split()[3:5] == [final, "—" if peak is None else str(peak)]
+    embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
+    shown, marked = pages[-1].trophies, pages[-1].trophies_estimated
+    assert "~" * marked + ("—" if shown is None else str(shown)) == final
+    assert says_not_official(embed) == marked == ("**~" in embed.description.split("\n")[0])
 
 
 @pytest.fixture
