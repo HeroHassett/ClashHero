@@ -460,12 +460,13 @@ async def test_the_status_page_waits_for_the_group_too(db, monkeypatch, answer):
 @pytest.mark.parametrize("answer", NO_GROUP.values(), ids=NO_GROUP)
 async def test_the_status_page_says_who_skips_a_month(db, monkeypatch, answer):
     _, pine, _ = await status_at(db, monkeypatch, (2027, 1, 4, 8), answer, answer)
-    assert pine == "❌ **Pine** · Not in CWL this season"
+    assert pine == "❌ **Pine** · Not in CWL"
 
 
 async def test_the_status_page_still_says_what_it_couldnt_read(db, monkeypatch):
     """A clan that has a round this month isn't searching any more."""
     await stored_round(db, "#2PP", "2027-01", 1, state="preparation")
     answers = gateway_error(), gateway_error()
-    _, pine, quartz = await status_at(db, monkeypatch, SIGNUP, *answers)
-    assert (pine, quartz) == ("⚠️ **Pine** · Couldn't be read right now", "❌ **Quartz** · No group yet")
+    _, pine, note, quartz = await status_at(db, monkeypatch, SIGNUP, *answers)
+    assert (pine, note) == ("✅ **Pine**", "-# Couldn't be read right now")
+    assert quartz == "❌ **Quartz** · No group yet"

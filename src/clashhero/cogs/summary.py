@@ -8,7 +8,7 @@ import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import coc
 import discord
@@ -113,12 +113,15 @@ def season_footer(w: Window, prefix: str = "Season") -> str:
     return f"{prefix} {season_label(w)}"
 
 
-def war_block(name: str, war: Mapping[str, Any] | None) -> list[str]:
+def war_block(name: str, war: Mapping[str, Any] | None, *, private: bool = False) -> list[str]:
     """/summary wars, one clan: the matchup (the opponent linked); the war and its size; the score
-    with a green ▲ when ahead or a red ▼ when behind (once battle day starts); and the day's end."""
-    if not war:
-        return [f"**{escape(name)}** · not in war"]
+    with a green ▲ when ahead or a red ▼ when behind (once battle day starts); and the day's end.
+    ``private``: its war log is, so the game doesn't show its wars, only CWL rounds."""
     head = f"**{escape(name)}**"
+    if not war:
+        if private:
+            return [head, f"{ICONS['warning']} The war log is private, so its wars can't be seen."]
+        return [f"{head} · not in war"]
     if war.get("opponent_name"):
         opponent = escape(war["opponent_name"], war.get("opponent_tag") or MISSING)
         if war.get("opponent_tag"):
@@ -140,6 +143,8 @@ def war_block(name: str, war: Mapping[str, Any] | None) -> list[str]:
     else:
         when = f"{STATE_LABELS.get(state) or 'Ended'} {ts(war.get('end_time'))}"
     lines.append(f"{ICONS['time']} {when}")
+    if private and war.get("war_type") != "cwl":
+        lines.append(f"{ICONS['warning']} The war log is private now, so this may be out of date.")
     return lines
 
 
@@ -155,48 +160,69 @@ def league_order(name: str) -> tuple[int, int]:
     return tier, _DIVISIONS.get(words[-1], 0) if len(words) > 1 else 0
 
 
+class CwlStatus(NamedTuple):
+    """What /summary cwl-status says about a clan."""
+
+    playing: bool | None  # in CWL this season; None when that can't be told
+    about: str = ""  # behind its name: its record, or why it has none
+    now: str = ""  # the line below: the round that is on
+    note: str = ""  # small print under that: what the bot doesn't know
+
+
+SEASON_OVER = "Season over"
+UNREAD = "Couldn't be read right now"
+RECORD_WORDS = (("win", "won"), ("lose", "lost"), ("tie", "tied"))
+
+
 def cwl_status_text(
     group: Any, rounds: Sequence[Mapping[str, Any]], season_now: str | None = None
-) -> tuple[bool | None, str]:
-    """(in CWL this season, or None when it can't be told; what it's doing) for /summary
-    cwl-status. ``group``: the clan's league group, None when it has none, "private" or "error"
-    when it couldn't be read. ``rounds``: its stored rounds this season (the round on battle day,
-    its end, the results so far, and which rounds those are when some aren't stored)."""
-    if group == "private":
-        return None, "War log private"
-    if isinstance(group, str):
-        return None, "Couldn't be read right now"
+) -> CwlStatus:
+    """One clan on /summary cwl-status. ``group``: the clan's league group, None when it has none,
+    "private" or "error" when it couldn't be read. ``rounds``: its stored rounds this season (the round
+    on battle day, its end, the results so far, and which rounds those are when some aren't stored);
+    with any of them, a clan that couldn't be read is still known to be in CWL."""
+    unread = {"private": "War log private", "error": UNREAD}[group] if isinstance(group, str) else ""
+    if unread and not rounds:
+        return CwlStatus(None, unread)
+    now = datetime.now(UTC)
     state = getattr(group, "state", None)
     state = str(getattr(state, "value", state) or "")
     ended = [r for r in rounds if r.get("state") == "warEnded"]
-    if state not in ("preparation", "inWar", "ended"):  # no group, groupNotFound, notInWar
+    if unread:
+        state = "ended" if war_repo.cwl_is_over(rounds, now) else ""
+    elif state not in ("preparation", "inWar", "ended"):  # no group, groupNotFound, notInWar
         if not ended:
-            return False, "No group yet" if utcnow() < cwl_search().end else "Not in CWL this season"
+            return CwlStatus(False, "No group yet" if utcnow() < cwl_search().end else "Not in CWL")
         state = "ended"  # it played this season: the game just doesn't give its group any more
     group_season = cwl_season_key(getattr(group, "season", None))
     if group_season and group_season < (season_now or cwl_season_id()):
-        return False, "Not spun yet · last season over"  # the API keeps an old group until a new search
-    total = getattr(group, "number_of_rounds", None) or 7
+        # The API keeps an old group until a new search.
+        return CwlStatus(False, now="Hasn't started this month's CWL yet")
+    noted = max((r.get("cwl_round_count") or 0 for r in rounds), default=0)
+    total = getattr(group, "number_of_rounds", None) or noted or 7
     announced = sum(1 for r in getattr(group, "rounds", None) or [] if any(t and t != "#0" for t in r))
+    if unread:  # as many as the bot has seen
+        announced = max(r.get("cwl_round") or 0 for r in rounds)
     counts = {word: sum(r.get("result") == result for r in ended) for result, word in RECORD_WORDS}
-    record = ", ".join(f"{n} {word}" for word, n in counts.items() if n)
-    now = datetime.now(UTC)
+    record = ", ".join(f"{n}\u00a0{word}" for word, n in counts.items() if n)
     on = [r for r in rounds if r.get("state") == "inWar" and not _over(r.get("end_time"), now)]
     battle = max(on, key=lambda r: r.get("cwl_round") or 0, default=None)
     if battle is not None:
         n = battle.get("cwl_round") or 0
-        parts = [f"Round {n} battle day", f"ends {ts(battle.get('end_time'))}"]
+        live = f"Round {n} ends {ts(battle.get('end_time'))}"
         if announced > n:
-            parts.append(f"round {announced} in prep")
+            live += SEP + f"round {announced} in prep".replace(" ", "\u00a0")
     elif state == "ended":
-        parts = ["Season over"]
+        live = SEASON_OVER
+    elif unread:
+        live = ""
     elif state == "preparation" and announced <= 1:
-        parts = ["Round 1 in preparation"]
+        live = "Round 1 in preparation"
     else:  # no stored round on battle day (the bot hasn't caught up): how far the group is
-        parts = [f"{announced} of {total} rounds announced"]
+        live = f"{announced} of {total} rounds announced"
     over = state == "ended" and battle is None  # the game may not give the group while a round is on
-    recorded = recorded_rounds_text(rounds, over=over, total=total).lower()
-    return True, SEP.join(x for x in (*parts, record, recorded) if x)
+    recorded = recorded_rounds_text(rounds, over=over, total=total)
+    return CwlStatus(True, record, live, unread if unread and not over else recorded)
 
 
 def _over(end: str | None, now: datetime) -> bool:
@@ -208,27 +234,36 @@ def _over(end: str | None, now: datetime) -> bool:
     return when is not None and (when if when.tzinfo else when.replace(tzinfo=UTC)) <= now
 
 
-RECORD_WORDS = (("win", "won"), ("lose", "lost"), ("tie", "tied"))
-
-
-def cwl_status_body(clans: Sequence[tuple[str, str, bool | None, str]]) -> str:
-    """/summary cwl-status: how many clans are in CWL, then the clans grouped by war league (best
-    first, Unranked last; the league's icon on its heading), each marked in CWL (✅), not (❌) or
-    unknown (⚠️) with what it's doing. ``clans``: (name, league, in CWL, status)."""
-    by_league: dict[str, list[tuple[str, bool | None, str]]] = {}
-    for name, league, spun, text in clans:
-        by_league.setdefault(league or "Unranked", []).append((name, spun, text))
+def cwl_status_body(clans: Sequence[tuple[str, str, CwlStatus]]) -> str:
+    """/summary cwl-status: how many clans are in CWL (of those it can be told of), then the clans grouped
+    by war league (best first, Unranked last; the league's icon on its heading), each marked in CWL (✅),
+    not (❌) or unknown (⚠️) with its record, and on the line below what it's doing. What goes for every
+    clan, that the season is over or that none could be read, is said once, on top. ``clans``: (name,
+    league, status)."""
+    playing = [c for *_, c in clans if c.playing]
+    known = sum(c.playing is not None for *_, c in clans)
+    count, said = f"**{len(playing)}** of {known} clan{'' if known == 1 else 's'}", ""
+    if not known:
+        head, said = f"The clan{'' if len(clans) == 1 else 's'} couldn't be read right now.", UNREAD
+    elif playing and all(c.now == SEASON_OVER for c in playing):
+        head, said = f"{SEASON_OVER}{SEP}{count} played", SEASON_OVER
+    else:
+        head = f"{count} in CWL this season"
+    if 0 < known < len(clans):
+        head += SEP + f"**{len(clans) - known}** couldn't be read".replace(" ", "\u00a0")
+    blocks = [f"{ICONS['cwl' if known else 'warning']} {head}"]
+    by_league: dict[str, list[tuple[str, CwlStatus]]] = {}
+    for name, league, status in clans:
+        by_league.setdefault(league or "Unranked", []).append((name, status))
     marks = {True: ICONS["done"], False: ICONS["not_done"], None: ICONS["warning"]}
-    blocks = []
     for league in sorted(by_league, key=league_order, reverse=True):
-        heading = " ".join(x for x in (EMOJIS.war_league(league), f"**{escape_markdown(league)}**") if x)
-        rows = sorted(by_league[league], key=lambda c: c[0].casefold())
-        blocks.append("\n".join([heading, *(f"{marks[spun]} **{escape(n)}** · {t}" for n, spun, t in rows)]))
-    spun = sum(1 for c in clans if c[2])
-    head = (
-        f"{ICONS['cwl']} **{spun}** of {len(clans)} clan{'' if len(clans) == 1 else 's'} in CWL this season"
-    )
-    return "\n\n".join([head, *blocks])
+        lines = [" ".join(x for x in (EMOJIS.war_league(league), f"**{escape_markdown(league)}**") if x)]
+        for name, c in sorted(by_league[league], key=lambda c: c[0].casefold()):
+            about, now = (text if text != said else "" for text in (c.about, c.now))
+            lines.append(SEP.join(x for x in (f"{marks[c.playing]} **{escape(name)}**", about) if x))
+            lines += [x for x in (now, f"-# {c.note}" if c.note else "") if x]
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
 
 
 def best_field(title: str, rows: Sequence[Mapping[str, Any]], when: str = "") -> tuple[str, str]:
@@ -581,7 +616,8 @@ class Summary(BaseCog):
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
     ) -> discord.Embed:
         rows = {r["clan_tag"]: dict(r) for r in await stats.current_wars(self.db, tags)}
-        blocks = ["\n".join(war_block(names.get(t, t), rows.get(t))) for t in tags]
+        private = await war_repo.private_war_logs(self.db, tags)
+        blocks = ["\n".join(war_block(names.get(t, t), rows.get(t), private=t in private)) for t in tags]
         body = fit("\n\n".join(blocks), 4000, "\n\n") or "No clans."
         return await self._embed(guild_id, with_icon(sym("ui_sword"), "Current wars"), body)
 
@@ -680,8 +716,8 @@ class Summary(BaseCog):
             league = (row["war_league"] if row else None) or "Unranked"
             if tag in by_season[cwl_season_id()]:  # it may have moved up or down since
                 league = await war_repo.season_league(self.db, tag, cwl_season_id()) or league
-            spun, text = cwl_status_text(g, stored.get(tag, []))
-            clans.append((names.get(tag) or (row["name"] if row else None) or tag, league, spun, text))
+            name = names.get(tag) or (row["name"] if row else None) or tag
+            clans.append((name, league, cwl_status_text(g, stored.get(tag, []))))
         title = with_icon(sym("ui_cwl_star"), f"CWL status · {cwl_season_label(cwl_season_id())}")
         return await self._embed(guild_id, title, fit(cwl_status_body(clans), 4000, "\n"))
 
