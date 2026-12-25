@@ -86,17 +86,17 @@ def test_place_line_has_the_place_stars_destruction_and_movement():
 
 def round_war(state):
     us = clan("#C", "Us", [19] * 14 + [18])
-    them = clan("#T", "noah clan", [19] * 15)
+    them = clan("#T", "Rivals", [19] * 15)
     return NS(state=state, clan=them, opponent=us, start_time=BATTLE_DAY, end_time=BATTLE_DAY)
 
 
 def test_next_round_line_compares_the_two_lineups():
     stamp = f"<t:{int(BATTLE_DAY.timestamp())}:R>"
     assert cwl_next_round_line(4, round_war("preparation"), "#C") == (
-        f"⚔️ **Round 4** vs noah clan · battle day {stamp} · TH19 **14**  TH18 **1** vs TH19 **15**"
+        f"⚔️ **Round 4** vs Rivals · battle day {stamp} · TH19 **14**  TH18 **1** vs TH19 **15**"
     )
     assert cwl_next_round_line(7, round_war("inWar"), "#C") == (
-        f"⚔️ **Round 7** vs noah clan · ends {stamp} · TH19 **14**  TH18 **1** vs TH19 **15**"
+        f"⚔️ **Round 7** vs Rivals · ends {stamp} · TH19 **14**  TH18 **1** vs TH19 **15**"
     )
 
 
@@ -284,15 +284,15 @@ def test_th_table_fits_a_phone_with_long_names():
     from clashhero.utils.fmt import display_width
 
     clans = [
-        clan("#C", "PineappleSxpres", [19, 19, 18, 17, 16, 15, 14]),
-        clan("#X", "LuxAeterna CWL!", [19, 13]),
+        clan("#C", "SunflowerFields", [19, 19, 18, 17, 16, 15, 14]),
+        clan("#X", "Moonlit Valley!", [19, 13]),
     ]
     lines = code_lines(cwl_th_table(clans, "#C"))
     assert lines[0] == "   19  18  17  16  ≤15  CLAN"
-    assert lines[1].endswith("PineappleSxpres")  # the whole name
+    assert lines[1].endswith("SunflowerFields")  # the whole name
     assert max(display_width(line) for line in lines) <= 40
-    without_lump = code_lines(cwl_th_table([clan("#C", "PineappleSxpres", [19, 18])], "#C"))
-    assert without_lump[1].endswith("PineappleSxpres")  # room for the whole name
+    without_lump = code_lines(cwl_th_table([clan("#C", "SunflowerFields", [19, 18])], "#C"))
+    assert without_lump[1].endswith("SunflowerFields")  # room for the whole name
 
 
 def test_roster_menu_shows_each_clans_top_town_hall(monkeypatch):

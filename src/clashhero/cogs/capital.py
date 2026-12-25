@@ -9,15 +9,17 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from clashhero.cogs._base import BaseCog
-from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text
-from clashhero.cogs._log_embeds import arrow
-from clashhero.cogs._war_embeds import resolve_player_tags
+from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
+from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text, since_lines
+from clashhero.cogs._log_embeds import arrow, raid_medal_lines
+from clashhero.cogs._war_embeds import bold_count, resolve_player_tags
 from clashhero.repos import capital as cap_repo
+from clashhero.repos.autoboards import from_iso
+from clashhero.services.collector import api_down
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import make_embed, player_link, ts
+from clashhero.utils.fmt import make_embed, player_link, saved_line, ts
 from clashhero.utils.resolve import clan_autocomplete, player_autocomplete, resolve_clan
-from clashhero.utils.seasons import game_season, previous_game_season, season_label, utcnow
+from clashhero.utils.seasons import game_season, previous_game_season, season_label, season_reach, utcnow
 
 SEASON_CHOICES = [
     app_commands.Choice(name="This season", value="current"),
@@ -33,22 +35,18 @@ def _stat(icon: str, value: Any, label: str) -> str:
 
 def raid_weekend_lines(summary: Mapping[str, Any]) -> list[str]:
     """When the raid weekend ran, then its loot, attacks, districts and (once paid) medals."""
-    gold, medal, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("res_raid_medal"), EMOJIS.get("ui_sword")
+    gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
     if summary.get("state") == "ongoing":
         when = icon_text(EMOJIS.get("ui_stopwatch"), f"**Ongoing** · ends {ts(summary['end_time'])}")
     else:
         when = f"**Ended** · {ts(summary['start_time'], 'd')} – {ts(summary['end_time'], 'd')}"
-    lines = [
+    return [
         when,
         _stat(gold, summary.get("total_loot") or 0, "Capital Gold looted"),
-        _stat(sword, summary.get("attack_count") or 0, "attacks")
-        + " · "
-        + _stat("", summary.get("districts_destroyed") or 0, "districts destroyed"),
+        icon_text(sword, bold_count(summary.get("attack_count") or 0, "attack"))
+        + f" · {bold_count(summary.get('districts_destroyed') or 0, 'district')} destroyed",
+        *raid_medal_lines(summary),
     ]
-    offense, defense = summary.get("offensive_reward") or 0, summary.get("defensive_reward") or 0
-    if offense or defense:
-        lines.append(_stat(medal, offense, "offense medals") + " · " + _stat("", defense, "defense medals"))
-    return lines
 
 
 def raid_weekend_text(summary: Mapping[str, Any], members: Sequence[Mapping[str, Any]]) -> str:
@@ -61,6 +59,30 @@ def raid_weekend_text(summary: Mapping[str, Any], members: Sequence[Mapping[str,
         for i, m in enumerate(members, 1)
     ]
     return f"{head}\n\n{fit_table(data, ['#', 'HITS', 'LOOT', 'PLAYER'], 4090 - len(head))}"
+
+
+def read_weekend(entry: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """A raid weekend from the game's log as it would be stored: its totals, and its raiders by loot."""
+    summary = {
+        "start_time": entry.start_time.time.isoformat(),
+        "end_time": entry.end_time.time.isoformat(),
+        "state": str(getattr(entry.state, "value", entry.state)),
+        "total_loot": entry.total_loot,
+        "attack_count": entry.attack_count,
+        "districts_destroyed": entry.destroyed_district_count,
+        "offensive_reward": entry.offensive_reward,
+        "defensive_reward": entry.defensive_reward,
+    }
+    members = [
+        {
+            "name": m.name,
+            "attacks": m.attack_count,
+            "attack_limit": m.attack_limit + (m.bonus_attack_limit or 0),
+            "loot": m.capital_resources_looted,
+        }
+        for m in entry.members or []
+    ]
+    return summary, sorted(members, key=lambda m: -m["loot"])
 
 
 def weekend_label(start: str, now: datetime | None = None) -> str:
@@ -83,7 +105,7 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
     head = (
         _stat(gold, sum(r["loot"] for r in rows), "Capital Gold looted")
         + f" in **{weekends}** raid weekend{'s' * (weekends != 1)}\n"
-        + _stat(sword, sum(r["attacks"] for r in rows), "attacks")
+        + icon_text(sword, bold_count(sum(r["attacks"] for r in rows), "attack"))
     )
     if one_player:
         data = [
@@ -114,55 +136,56 @@ class Capital(BaseCog):
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
         weekend = await cap_repo.raid_weekend(self.db, tag, weeks_back)
-        if weekend is not None:
-            members = await cap_repo.raid_members(self.db, tag, weekend["start_time"])
-            missing = await cap_repo.raid_non_participants(self.db, tag, weekend["start_time"])
-            summary = dict(weekend)
-        else:  # not collected yet (clan just added): read the API directly
-            log = await self.coc.get_raid_log(tag, limit=weeks_back + 1)
-            entries = list(log)
-            if len(entries) <= weeks_back:
-                await interaction.followup.send("No raid weekend found.")
-                return
-            entry = entries[weeks_back]
-            summary = {
-                "start_time": entry.start_time.time.isoformat(),
-                "end_time": entry.end_time.time.isoformat(),
-                "state": str(getattr(entry.state, "value", entry.state)),
-                "total_loot": entry.total_loot,
-                "attack_count": entry.attack_count,
-                "districts_destroyed": entry.destroyed_district_count,
-                "offensive_reward": entry.offensive_reward,
-                "defensive_reward": entry.defensive_reward,
-            }
-            members = sorted(
-                (
-                    {
-                        "name": m.name,
-                        "attacks": m.attack_count,
-                        "attack_limit": m.attack_limit + (m.bonus_attack_limit or 0),
-                        "loot": m.capital_resources_looted,
-                    }
-                    for m in entry.members or []
-                ),
-                key=lambda m: -m["loot"],
-            )
-            missing = []
+        tracked = tag in await self.db.all_clan_tags()
+        saved, entry = None, None
+        if weekend is None or not tracked:  # not collected yet, or not any more: ask the game
+            try:
+                log = list(await self.coc.get_raid_log(tag, limit=weeks_back + 1))
+            except Exception as e:
+                if weekend is None or not api_down(e):
+                    raise
+                at = weekend["end_time" if weekend["state"] == "ended" else "start_time"]
+                saved = saved_line(self.bot, at)
+            else:
+                if len(log) <= weeks_back:
+                    await interaction.followup.send("No raid weekend found.")
+                    return
+                entry = log[weeks_back]
+        missing = []
+        if entry is not None:
+            summary, members = read_weekend(entry)
+        else:
+            summary, members = weekend, await cap_repo.raid_members(self.db, tag, weekend["start_time"])
+            if tracked:  # else the stored members aren't the clan's
+                missing = await cap_repo.raid_non_participants(self.db, tag, weekend["start_time"])
+        text = raid_weekend_text(summary, members)
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(
             self.bot,
             interaction.guild_id,
             title=icon_text(EMOJIS.get("res_capital_gold"), "Raid weekend"),
-            description=raid_weekend_text(summary, members),
+            description=f"{saved}\n{text}" if saved else text,
         )
         clan_row_header(e, clan_row, tag)
         if missing:
             names = [discord.utils.escape_markdown(m["name"]) for m in missing]
-            label = "Not raided yet" if summary["state"] == "ongoing" else "Didn't raid"
+            label, note = "Not raided yet", ""
+            if summary["state"] != "ongoing":
+                label, note = "Didn't raid", await self._members_note(tag, summary)
             e.add_field(
-                name=f"{arrow('down')} {label} ({len(missing)})", value=fit_names(names), inline=False
+                name=f"{arrow('down')} {label} ({len(missing)})",
+                value=fit_names(names, 1024 - len(note)) + note,
+                inline=False,
             )
         await interaction.followup.send(embed=e)
+
+    async def _members_note(self, tag: str, weekend: Mapping[str, Any]) -> str:
+        """The line under who didn't raid in a weekend that ended before the clan was added: who joined or
+        left in between isn't known, so they are the members of the day it was added."""
+        since = await cap_repo.counted_since(self.db, tag, from_iso(weekend["start_time"]))
+        if since is None or since <= from_iso(weekend["end_time"]):
+            return ""
+        return f"\n-# Members as of {ts(since, 'D')}, when ClashHero started tracking this clan."
 
     @capital.command(name="contributions", description="Capital gold contributed per member this season")
     @app_commands.choices(season=SEASON_CHOICES)
@@ -181,21 +204,22 @@ class Capital(BaseCog):
         gold = EMOJIS.get("res_capital_gold")
         ended = s.end <= utcnow()
         givers = f"**{len(rows)}** member{'s' * (len(rows) != 1)}"
-        lines = [
-            _stat(gold, total, f"Capital Gold contributed by {givers}"),
+        when = [
             icon_text(EMOJIS.get("ui_stopwatch"), f"Season {'ended' if ended else 'ends'} {ts(s.end)}"),
+            *since_lines(s, {tag: await cap_repo.counted_since(self.db, tag, s.start)}, {}),
         ]
-        since = await cap_repo.gold_counted_since(self.db, tag, s.start)
-        if since is not None and s.start < since < s.end:
-            lines.append(f"-# Counted since {ts(since, 'D')}, when ClashHero started tracking this clan.")
-        head = "\n".join(lines)
-        body = fit_table(data, ["#", "GOLD", "PLAYER"], 4090 - len(head)) if data else ""
+        if ended and not rows:  # the bot may not have been there yet: no total of 0
+            text = "\n".join([f"ClashHero has no contributions recorded {season_reach(s)}.", *when])
+        else:
+            head = "\n".join([_stat(gold, total, f"Capital Gold contributed by {givers}"), *when])
+            body = fit_table(data, ["#", "GOLD", "PLAYER"], 4090 - len(head)) if data else ""
+            text = f"{head}\n\n{body or 'No contributions recorded yet.'}"
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(
             self.bot,
             interaction.guild_id,
             title=icon_text(gold, "Capital Gold contributions"),
-            description=f"{head}\n\n{body or 'No contributions recorded yet.'}",
+            description=text,
         )
         e.set_footer(text=f"Season {season_label(s)}")
         clan_row_header(e, clan_row, tag)
@@ -208,6 +232,8 @@ class Capital(BaseCog):
     ) -> None:
         tags = await resolve_player_tags(interaction, player, user)
         rows = await cap_repo.player_raid_history(self.db, tags)
+        if player and not rows and await answered_not_followed(interaction, tags[0]):
+            return
         one = len({r["player_tag"] for r in rows}) == 1
         if one:  # one player: "Name (#TAG)" linked to their profile
             name, tag = rows[0]["name"], rows[0]["player_tag"]
@@ -219,7 +245,7 @@ class Capital(BaseCog):
         )
         if one:
             e.set_footer(text="Raid history")
-        await interaction.response.send_message(embed=e)
+        await send_answer(interaction, embed=e)
 
 
 async def setup(bot) -> None:

@@ -29,16 +29,17 @@ SECTION_TITLES = {
     "ClanGames": "Clan Games",
     "Info": "Clan and player info",
     "Summary": "Family summaries",
-    "Boosts": "Super troop boosts",
-    "Army": "Armies and help",
+    "Army": "Armies and super troops",
+    "Boosts": "Armies and super troops",
     "Rosters": "Rosters",
     "Bases": "Bases",
     "Flags": "Bans and strikes",
     "Autoroles": "Autoroles and nicknames",
     "Export": "Exports",
-    "Privacy": "Privacy and about",
-    "Status": "Bot status",
+    "Status": "About, status and privacy",
+    "Privacy": "About, status and privacy",
 }
+MOVED = {"help": "About, status and privacy"}  # a command in a cog that is about something else
 # Topic -> (icon: a key of utils.style.ICONS, or an emoji; what it's for, kept to 60 characters for the
 # menu on a phone). Shown by /help and on the Commands page.
 SECTION_ABOUT = {
@@ -57,15 +58,13 @@ SECTION_ABOUT = {
     "Clan Games": ("games", "Everyone's points"),
     "Clan and player info": ("clan", "Clan and player profiles, upgrades, activity, donations"),
     "Family summaries": ("📊", "All your clans side by side"),
-    "Super troop boosts": ("super_troops", "Who has which super troop active"),
-    "Armies and help": ("troops", "See what's in an army link"),
-    "Rosters": ("📋", "Sign-ups for CWL and wars, suggested lineups, pings"),
+    "Armies and super troops": ("troops", "What's in an army link, and who has a super troop active"),
+    "Rosters": ("📋", "Signups for CWL and wars, suggested lineups, pings"),
     "Bases": ("🧱", "Your base library, and a new base for each player in CWL"),
     "Bans and strikes": ("warning", "Notes on players, and a warning when one joins"),
     "Autoroles and nicknames": ("🏷️", "Roles and nicknames that follow the game"),
     "Exports": ("📁", "Spreadsheets of members, wars, CWL and more"),
-    "Privacy and about": ("ℹ️", "See or delete the data stored about you"),
-    "Bot status": ("🩺", "Is everything running?"),
+    "About, status and privacy": ("ℹ️", "Is everything running? See or delete the data about you"),
 }
 # The commands most people want first; the rest of a topic follows alphabetically.
 FIRST = (
@@ -123,7 +122,7 @@ COMMON = (  # what people mostly come for, on the first page of /help
     ("war current", "the war right now"),
     ("stats attacks", "who triples most"),
     ("cwl stats", "the CWL standings"),
-    ("roster list", "CWL rosters and sign-ups"),
+    ("roster list", "CWL rosters and signups"),
     ("legends day", "your legend attacks today"),
     ("track add", "alerts for legend battles"),
     ("player info", "look up a player"),
@@ -178,9 +177,10 @@ def sections(bot) -> dict[str, list[app_commands.Command]]:
     them."""
     found: dict[str, list[app_commands.Command]] = {}
     for cog_name, cog in bot.cogs.items():
-        cmds = [cmd for cmd in cog.walk_app_commands() if not isinstance(cmd, app_commands.Group)]
-        if cmds:
-            found.setdefault(SECTION_TITLES.get(cog_name, cog_name), []).extend(cmds)
+        topic = SECTION_TITLES.get(cog_name, cog_name)
+        for cmd in cog.walk_app_commands():
+            if not isinstance(cmd, app_commands.Group):
+                found.setdefault(MOVED.get(cmd.qualified_name, topic), []).append(cmd)
     order = list(SECTION_TITLES.values())
     titles = sorted(found, key=lambda t: (order.index(t) if t in order else len(order), t))
     return {title: sorted(found[title], key=_rank) for title in titles}
@@ -188,7 +188,7 @@ def sections(bot) -> dict[str, list[app_commands.Command]]:
 
 def _anchor(title: str) -> str:
     """The id a heading gets on the website and on GitHub."""
-    return title.lower().replace(" ", "-")
+    return title.lower().replace(",", "").replace(" ", "-")
 
 
 def render(bot) -> str:

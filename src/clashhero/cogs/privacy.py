@@ -16,7 +16,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from clashhero import __version__
-from clashhero.cogs._base import BaseCog, ExpiringView
+from clashhero.cogs._base import BaseCog, ExpiringView, keep_running
 from clashhero.cogs._log_embeds import player_ref
 from clashhero.constants import COMMANDS_URL, SUPERCELL_DISCLAIMER, WEBSITE_URL
 from clashhero.services import privacy
@@ -34,7 +34,7 @@ _CLAIMED = ("claimed war target", "claimed war targets")
 _CLAIMED_FOR = ("war target you claimed for someone else", "war targets you claimed for someone else")
 RECORD_NAMES = {
     "legend_subscriptions": ("ranked battle alert", "ranked battle alerts"),
-    "roster_members": ("roster sign-up", "roster sign-ups"),
+    "roster_members": ("roster signup", "roster signups"),
     "war_calls": _CLAIMED,
     "war_callers": _CLAIMED,
     "autorole_pending_removals": ("role waiting to be removed", "roles waiting to be removed"),
@@ -106,7 +106,7 @@ class ConfirmDelete(ExpiringView):
         await interaction.response.edit_message(
             content=None,
             embed=ok_embed(
-                f"Done. Removed or anonymised **{report.total:,}** record(s) linked to your Discord "
+                f"Done. Removed or anonymized **{report.total:,}** record(s) linked to your Discord "
                 "account across all servers. Public Clash of Clans game data is no longer associated "
                 "with you."
             ),
@@ -135,12 +135,9 @@ class Privacy(BaseCog):
         summary = await privacy.user_data_summary(self.db, interaction.user.id)
         links = await self.db.get_links(interaction.user.id)
         e = await make_embed(self.bot, interaction.guild_id, title="Your data in ClashHero")
-        if links:
-            e.add_field(
-                name=f"Linked Clash accounts ({len(links)})",
-                value=fit_lines([account_line(r) for r in links]),
-                inline=False,
-            )
+        if links:  # in the description: a field holds only about eight of the 25 one can link
+            heading = f"**Linked Clash accounts ({len(links)})**\n"
+            e.description = heading + fit_lines([account_line(r) for r in links], 4096 - len(heading))
         made = {t: n for t, n in summary.items() if t.endswith(_MADE)}
         about = {t: n for t, n in summary.items() if t not in made and t != "player_links"}  # listed above
         if about or not made:
@@ -156,15 +153,19 @@ class Privacy(BaseCog):
                 value=fit_lines(record_lines(made)),
                 inline=False,
             )
-        e.set_footer(text="Use /privacy delete to delete your data.")
+        if summary:
+            e.set_footer(text="Use /privacy delete to delete your data.")
         await interaction.response.send_message(embed=e, ephemeral=True)
 
     @privacy_group.command(name="delete", description="Delete all data linked to your Discord account")
     async def delete(self, interaction: discord.Interaction) -> None:
+        if not await privacy.user_data_summary(self.db, interaction.user.id):
+            await interaction.response.send_message("Nothing is stored about you.", ephemeral=True)
+            return
         view = ConfirmDelete(self, interaction.user.id)
         await interaction.response.send_message(
             "This removes your linked accounts, alerts, roster signups and target calls in **every** "
-            "server, and anonymises things you configured for servers (such as reminders). "
+            "server, and anonymizes things you configured for servers (such as reminders). "
             "It can't be undone.",
             view=view,
             ephemeral=True,
@@ -225,6 +226,7 @@ class Privacy(BaseCog):
 
     # ------------------------------------------------------------------ retention
 
+    @keep_running
     @tasks.loop(hours=24)
     async def retention_loop(self) -> None:
         now = datetime.now(UTC)

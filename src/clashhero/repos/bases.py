@@ -235,6 +235,15 @@ async def newest_used_season(db: Database, guild_id: int, clan_tag: str | None =
     return await db.fetchval(sql, params)
 
 
+async def posted(db: Database, guild_id: int) -> list[Row]:
+    """The bases with a card in a channel; ``picture``: whether it has a screenshot attached."""
+    return await db.fetchall(
+        "SELECT b.*, i.base_id IS NOT NULL AS picture FROM war_bases b "
+        "LEFT JOIN base_images i ON i.base_id = b.id WHERE b.guild_id = ? AND b.message_id IS NOT NULL",
+        (guild_id,),
+    )
+
+
 async def get_voting(db: Database, guild_id: int) -> bool:
     return bool(await db.fetchval("SELECT voting FROM base_settings WHERE guild_id = ?", (guild_id,), 1))
 

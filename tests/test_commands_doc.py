@@ -40,13 +40,14 @@ async def test_commands_for_managers_have_a_lock():
 async def test_every_command_named_in_the_guides_exists():
     """Written out in full: `/live` alone is a group of commands, not one to use."""
     commands = set(re.findall(r"^\| `/([a-z -]+?)(?: [<\[].*)?` \|", await build(), re.MULTILINE))
-    for guide in ("README.md", "docs/index.html", "docs/self-hosting.md"):
+    legal = ("docs/privacy-policy.md", "docs/terms-of-service.md")
+    for guide in ("README.md", "docs/index.html", "docs/self-hosting.md", *legal):
         named = re.findall(r"(?:`|<code>)/([a-z][a-z -]*)(?:`|</code>)", (ROOT / guide).read_text())
         assert named and set(named) <= commands, (guide, set(named) - commands)
 
 
 def test_links_to_a_heading_in_the_guides_lead_to_one():
-    for page in (ROOT / "CONTRIBUTING.md", ROOT / "README.md", ROOT / "docs" / "self-hosting.md"):
+    for page in (ROOT / "CONTRIBUTING.md", ROOT / "README.md", *(ROOT / "docs").glob("*.md")):
         for path, anchor in re.findall(r"\]\(([\w./-]*)#([\w-]+)\)", page.read_text()):
             text = (page.parent / path if path else page).read_text()
             headings = re.findall(r"^#+ (.+)$", text, re.MULTILINE)

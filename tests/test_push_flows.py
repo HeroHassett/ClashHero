@@ -5,21 +5,23 @@ the winners, and the CWL check."""
 import asyncio
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import coc
 import discord
 import pytest
-from test_roster_flows import FakeBot, FakeChannel, FakeGuild, FakeInteraction
+from test_roster_flows import FakeBot, FakeChannel, FakeFollowup, FakeGuild, FakeInteraction, FakeMessage
 
 from clashhero.cogs import _push_views as views
 from clashhero.cogs import push_events as cog_mod
 from clashhero.repos import push_events as repo
 from clashhero.repos.push_rules import resets
+from clashhero.repos.push_text import read_prizes
 from clashhero.utils import checks
 from clashhero.utils.checks import MissingManagerRole
-from clashhero.utils.fmt import ts
+from clashhero.utils.fmt import player_link, ts
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import game_season, legend_day_id
 
@@ -72,6 +74,19 @@ class Channel(FakeChannel):
 
 class Guild(FakeGuild):
     me, default_role = NS(id=999), "everyone"
+
+
+class Followup(FakeFollowup):
+    """Keeps the messages it sent: those of a private page are edited later."""
+
+    def __init__(self):
+        super().__init__()
+        self.messages = []
+
+    async def send(self, content=None, **kw):
+        await super().send(content, **kw)
+        self.messages.append(FakeMessage(None, len(self.messages)))
+        return self.messages[-1]
 
 
 class Bot(FakeBot):
@@ -158,6 +173,7 @@ class World:
 
     def act(self, user=LEADER, guild=None, **options):
         it = FakeInteraction(self.bot, user, guild=guild or Guild(), namespace=NS(**options))
+        it.followup = Followup()
 
         async def send_modal(modal):
             it.response.calls.append(("modal", None, {"modal": modal}))
@@ -220,8 +236,10 @@ def embeds(kw):
 
 
 def text(e):
+    """What an embed says, without the links to the players' profiles behind their names."""
     parts = (e.title, e.description, *(x for f in e.fields for x in (f.name, f.value)))
-    return "\n".join(x for x in parts if x)
+    profile = r"\[([^]]+)\]\(https://link\.clashofclans\.com/\?action=OpenPlayerProfile&tag=\w+\)"
+    return re.sub(profile, r"\1", "\n".join(x for x in parts if x))
 
 
 def last_view(it):
@@ -266,6 +284,17 @@ async def test_create_opens_a_form_filled_in_with_the_clans_members(world):
     assert form.players.default.split("\n") == ["Alice #PQ0", "Bob #PQ2", "Cara #PQ8", "Dan #PQ9"]
     assert form.days.default == "14" and len(form.children) == 5
     assert form.title == "Push event · Nov 30 – Dec 28, 2026"
+
+
+async def test_the_form_shows_how_to_write_prizes_and_that_a_preview_comes_next(world):
+    form = await world.form()
+    places = read_prizes(form.clan_prizes.placeholder, ranks=False)
+    ranks = read_prizes(form.rank_prizes.placeholder, ranks=True)
+    assert places.brackets and ranks.brackets and not (places.problems or ranks.problems)
+    assert any(b.last > b.first for b in places.brackets)  # one prize for several places
+    assert any(part.text for b in places.brackets for part in b.prize)  # and one that isn't money
+    assert form.children[-1].description.endswith("A preview comes next.")
+    assert all(len(label.description) <= 100 for label in form.children)
 
 
 async def test_the_forms_name_the_season_and_fit_discord(world):
@@ -376,6 +405,38 @@ async def test_the_preview_warns_about_what_looks_odd(world):
     assert "3 of the season's 28" in shown  # Dec 1-3: before the bot read the clan
     assert "Everyone can read <#200>" in shown
     assert not button(view, "Post it").disabled  # warnings don't stop it
+
+
+async def test_the_preview_says_when_nobody_on_the_list_is_in_legend_one(world):
+    """Otherwise it reads as if they only had to stay long enough."""
+    told = "None of these players is in Legend I, so nobody has a place or a prize yet."
+    it, view = await world.preview(players="Dan")
+    assert told in said(it) and "can still reach" not in said(it)
+    assert not button(view, "Post it").disabled
+    later = await world.form(season="next")
+    assert told in said(await world.submit(later, clan_prizes=PRIZES, players="Dan"))
+    assert told not in said((await world.preview(players="Dan\nAlice"))[0])
+    # Someone the bot has never read may well be.
+    world.bot.coc.get_player = lambda tag: _answer(NS(name="Newbie"))
+    assert told not in said((await world.preview(players="Dan\n#PYL"))[0])
+    # Once the season is over it's the final ranking that counts.
+    await world.end_season()
+    over = await world.form(season="last")
+    assert told not in said(await world.submit(over, clan_prizes=PRIZES, players="Dan"))
+
+
+async def test_the_preview_says_who_would_win_but_isnt_on_the_list(world):
+    await world.db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        "VALUES (?, '#PQ8', 'join', '2026-12-20T12:00:00+00:00')",
+        (CLAN,),
+    )
+    it, _ = await world.preview(players="Alice\nDan")
+    # Cara came too late to win anything.
+    assert "In the clan and in Legend I, but not on the list: **Bob** (would be 2nd), **Cara**." in said(it)
+    await world.db.execute("UPDATE guild_clans SET added_at = '2026-12-15 12:00:00'")
+    it, _ = await world.preview(players="Alice\nDan", days="24")
+    assert "not on the list: **Bob** (may be 2nd), **Cara**." in said(it)
 
 
 async def test_the_preview_warns_when_a_worse_place_pays_more(world):
@@ -698,6 +759,52 @@ async def test_the_leaders_get_the_results_once_when_the_final_ranking_is_in(wor
     assert "**Alice** · skipped by <@" in shows(message) and "**$150**" not in shows(message)
 
 
+FORGOTTEN = "Not in the event, but on a prize place: **Bob** (would be 2nd, **$50**)."
+# The new season has begun: the game put everyone back to 5,000 trophies.
+NEW_SEASON = {tag: (name, rank, min(cups, 5000)) for tag, (name, rank, cups) in MEMBERS.items()}
+
+
+async def test_a_winner_who_isnt_in_the_event_is_pointed_out_until_a_leader_adds_them(world):
+    eid = await world.create(players="Alice\nCara")
+    await world.end_season(members=NEW_SEASON)
+    await world.tick()
+    ((_, sent),) = world.leaders.sent
+    post, page = text(embeds(sent)[0]), said(await world.run("results"))
+    for shown in (post, page):
+        assert FORGOTTEN in shown and "add them with `/pushevent add`: #PQ2" in shown
+    assert "**2nd** **Cara**" in post and "5,333 · global #551 · #PQ2" in page  # as the season ended
+    standings = world.post.messages[(await world.event(eid)).message_id]
+    assert "Alice" in shows(standings) and "Bob" not in shows(standings)
+
+    await world.run("add", "#PQ2")
+    post = shows(world.leaders.messages[(await world.event(eid)).leaders_message_id])
+    for shown in (post, said(await world.run("results"))):
+        assert "ot in the event" not in shown
+        assert "**2nd** **Bob**" in shown and "**3rd** **Cara**" in shown  # everyone below moved down
+    assert len(world.leaders.sent) == 1 and "Bob" in shows(standings)
+
+
+async def test_a_forgotten_winner_who_has_left_since_is_still_pointed_out(world):
+    await world.create(players="Alice\nCara")
+    await world.end_season()
+    world.at(OVER + timedelta(days=1))
+    await world.db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at, last_read) "
+        "VALUES (?, '#PQ2', 'leave', ?, ?)",
+        (CLAN, world.now.isoformat(), (world.now - timedelta(minutes=1)).isoformat()),
+    )
+    await world.read_clan({tag: m for tag, m in NEW_SEASON.items() if tag != "#PQ2"})
+    await world.tick()
+    assert FORGOTTEN in text(embeds(world.leaders.sent[0][1])[0])
+    it = await world.run("results")
+    assert FORGOTTEN in said(it)
+    await world.press(last_view(it), "Post winners")
+    winners = world.post.sent[-1][1]
+    assert "Cara" in text(embeds(winners)[0]) and "Bob" not in text(embeds(winners)[0])
+    await world.run("add", "#PQ2")  # by name it wouldn't work any more
+    assert "**2nd** **Bob**" in said(await world.run("results"))
+
+
 async def test_results_that_couldnt_be_sent_are_tried_again_an_hour_later(world):
     eid = await world.create()
     await world.end_season()
@@ -884,7 +991,7 @@ async def test_a_correction_the_game_takes_back_says_so(world):
     await world.final(first)
     await world.tick(OVER + timedelta(hours=2))
     post = text(embeds(world.leaders.sent[-1][1])[0])
-    assert "They're the same as in the first results again." in post and "Changed since" not in post
+    assert "The winners are the same as in the first results again." in post and "Changed since" not in post
 
 
 async def test_a_leaders_own_change_doesnt_hide_what_the_game_changed(world):
@@ -1074,14 +1181,18 @@ async def test_missed_cwl_attacks_reach_the_leaders(world):
     await world.create()
     await world.end_season()
     december = said(await world.run("results"))
-    assert "December's CWL: no missed attacks" in december and "January's CWL:" not in december
+    assert (
+        "\nDecember: " in december.split("CWL: no missed attacks")[1]
+        and "January" not in (december.split("CWL: not known")[1])
+    )
     await world.tick()
     await world.tick(repo.cwl_check_at(SEASON))
     post = text(embeds(world.leaders.sent[-1][1])[0])
+    assert "**2 of 3 winners** missed an attack in December's or January's CWL" in post
     for shown in (post, said(await world.run("results"))):
-        assert "**Bob** missed 1 of 1" in shown
-        assert "**Alice**'s account **Alice Two** (link not verified) missed 1 of 1" in shown
-        assert "**Cara**" in shown.split("January's CWL: no missed attacks")[1]
+        assert "**Bob** · January: 1 of 1" in shown
+        assert "**Alice**'s account **Alice Two** (link not verified) · January: 1 of 1" in shown
+        assert "\nJanuary: **Cara**" in shown.split("CWL: no missed attacks")[1]
     await _save_edit(world, cwl_check=False)
     assert "CWL:" not in said(await world.run("results"))
 
@@ -1096,10 +1207,9 @@ async def test_cwl_wars_the_bot_never_saw_are_said(world, seen):
     await world.create()
     await world.end_season()
     shown = said(await world.run("results"))
-    line = f"The bot saw {seen} of the 7 wars of **Test Clan**, so a missed attack in the rest isn't known."
-    assert (line in shown) is (seen == 4)
+    assert (f"December: the bot saw only {seen} of the 7 wars of **Test Clan**." in shown) is (seen == 4)
     # Alice's one war for another clan: six more of its wars may hold a miss of hers.
-    assert "The bot saw 1 of the 7 wars of **Other**, so" in shown
+    assert "December: the bot saw only 1 of the 7 wars of **Other**." in shown
 
 
 @pytest.mark.parametrize("seen", [3, 5])
@@ -1110,7 +1220,7 @@ async def test_a_cwl_of_six_clans_has_five_wars(world, seen):
     await world.create()
     await world.end_season()
     shown = said(await world.run("results"))
-    assert ("The bot saw 3 of the 5 wars of **Test Clan**, so" in shown) is (seen == 3)
+    assert ("the bot saw only 3 of the 5 wars of **Test Clan**." in shown) is (seen == 3)
     assert ("wars of **Test Clan**" in shown) is (seen == 3)
 
 
@@ -1128,7 +1238,7 @@ async def test_the_cwl_check_waits_until_the_wars_are_read_again(world):
     await world.db.execute("UPDATE wars SET state = 'warEnded'")
     world.bot.collector.last_success["wars"] = back
     await world.tick(back + timedelta(minutes=5))
-    assert "**Bob** missed 1 of 1" in text(embeds(world.leaders.sent[-1][1])[0])
+    assert "**Bob** · January: 1 of 1" in text(embeds(world.leaders.sent[-1][1])[0])
 
 
 @pytest.mark.parametrize("prizes, official", [(RANKS, False), ("Top 10 $5", True)])
@@ -1148,8 +1258,8 @@ async def test_a_cwl_that_is_still_going_isnt_judged_yet(world):
     for now, there in ((datetime(2027, 1, 1, 12, tzinfo=UTC), False), (repo.cwl_check_at(SEASON), True)):
         world.at(now)
         shown = said(await world.run("results"))
-        assert "December's CWL: no missed attacks" in shown
-        assert ("January's CWL:" in shown) is there
+        assert "\nDecember: **Alice**" in shown.split("CWL: no missed attacks")[1]
+        assert ("January, not in a lineup the bot saw: **Alice**" in shown) is there
 
 
 async def test_the_cwl_post_names_the_button_that_is_there(world):
@@ -1195,6 +1305,119 @@ async def test_posting_the_winners_and_updating_them(world):
     assert "Alice" not in shows(winners) and "missed CWL" not in shows(winners)
     assert [w["name"] for w in json.loads((await world.event(eid)).posted)] == ["Bob", "Cara"]
     assert len(world.post.sent) == 2  # the standings and the winners: edited, not sent again
+
+
+def page_now(opened, pressed):
+    """What the messages of a results page show after its button was pressed, from the top down."""
+    *above, last = zip(opened.followup.sent, opened.followup.messages, strict=True)
+    shown = [m.edits[-1] if m.edits else kw for (_, kw), m in above if not m.deleted]
+    shown.append(pressed.original_edits[-1] if pressed.original_edits else last[0][1])
+    return ["\n".join(map(text, embeds(kw))) for kw in shown]
+
+
+async def test_the_page_shows_what_its_button_did(world):
+    await world.create()
+    await world.end_season()
+    first = await world.run("results")
+    post = button(last_view(first), "Post winners")
+    assert post.style is discord.ButtonStyle.success and "aren't posted yet" in said(first)
+    (page,) = page_now(first, await world.press(last_view(first), "Post winners"))
+    assert "are posted in <#100>, and nothing has changed since." in page and "aren't posted" not in page
+    assert (post.label, post.style, post.disabled) == ("Update winners", discord.ButtonStyle.secondary, False)
+    # The leaders skip someone: the page says what has changed, until its button is pressed.
+    await world.run("decide", "#PQ0", "skip")
+    opened = await world.run("results")
+    view = last_view(opened)
+    assert button(view, "Update winners").style is discord.ButtonStyle.success
+    assert "Changed since the winners were posted" in said(opened)
+    (page,) = page_now(opened, await world.press(view, "Update winners"))
+    assert "Changed since the winners were posted" not in page and "nothing has changed since" in page
+    assert button(view, "Update winners").style is discord.ButtonStyle.secondary
+
+
+def _pages(world, monkeypatch, count):
+    """The results take this many messages: the same embeds on each."""
+    monkeypatch.setattr(views, "embed_pages", lambda embeds: [embeds] * count)
+
+
+@pytest.mark.parametrize("before, after", [(3, 3), (3, 2), (2, 1)])
+async def test_every_message_of_the_page_shows_what_its_button_did(world, monkeypatch, before, after):
+    await world.create()
+    await world.end_season()
+    _pages(world, monkeypatch, before)
+    opened = await world.run("results")
+    _pages(world, monkeypatch, after)
+    pressed = await world.press(last_view(opened), "Post winners")
+    shown = page_now(opened, pressed)
+    assert len(shown) == after and all("nothing has changed since" in page for page in shown)
+    assert [m.deleted for m in opened.followup.messages] == [True] * (before - after) + [False] * after
+    assert pressed.original_edits[-1]["view"] is last_view(opened)  # the button stays under the last one
+    assert len(pressed.followup.sent) == 1  # only the answer
+
+
+@pytest.mark.parametrize("before", [1, 2])
+async def test_a_page_that_cant_be_redrawn_is_sent_again(world, monkeypatch, before):
+    """A new message can't go above the button's, and one of an old page can't be edited any more."""
+    await world.create()
+    await world.end_season()
+    _pages(world, monkeypatch, before)
+    opened = await world.run("results")
+    _refuse_edits(opened.followup.messages[0])
+    _pages(world, monkeypatch, 2)
+    pressed = await world.press(last_view(opened), "Post winners")
+    *pages, answer = ["\n".join(map(text, embeds(kw))) for _, kw in pressed.followup.sent]
+    assert len(pages) == 2 and all("nothing has changed since" in page for page in pages)
+    assert "Posted the winners in <#100>." in answer
+    assert button(last_view(pressed), "Update winners")
+
+
+async def test_updating_winners_who_havent_changed_says_so(world):
+    eid = await world.create()
+    await world.end_season()
+    await world.press(last_view(await world.run("results")), "Post winners")
+    again = said(await world.press(last_view(await world.run("results")), "Update winners"))
+    assert "The winners' post in <#100> is up to date." in again and "Updated the winners" not in again
+    await world.post.messages[(await world.event(eid)).winners_message_id].delete()
+    again = said(await world.press(last_view(await world.run("results")), "Update winners"))
+    assert "Posted the winners in <#100> again." in again and "up to date" not in again
+
+
+async def test_the_page_offers_to_take_the_cwl_note_off_once(world):
+    eid = await world.create()
+    await world.end_season()
+    await world.tick()
+    await world.press(last_view(await world.run("results")), "Post winners")
+    assert (await world.event(eid)).cwl_noted is True
+    await world.tick(repo.cwl_check_at(SEASON))
+    offer = "**Update winners** takes the CWL note off the post."
+    opened = await world.run("results")
+    assert offer in said(opened)
+    assert button(last_view(opened), "Update winners").style is discord.ButtonStyle.success
+    pressed = await world.press(last_view(opened), "Update winners")
+    assert "Updated the winners in <#100>." in said(pressed) and offer not in page_now(opened, pressed)[0]
+    views._STATES.clear()  # a restart: what the post says has to be in the database
+    assert offer not in said(await world.run("results"))
+
+
+async def test_an_event_of_the_version_before_keeps_its_posts(world):
+    """After an update its posts are edited, never sent a second time."""
+    eid = await world.create()
+    await world.end_season()
+    await world.tick()
+    await world.press(last_view(await world.run("results")), "Post winners")
+    sent = (len(world.post.sent), len(world.leaders.sent))
+    await world.db.execute("ALTER TABLE push_events DROP COLUMN cwl_noted")
+    await world.db._add_missing_columns()
+    views._STATES.clear()
+    event = await world.event(eid)
+    assert event.cwl_noted is None and event.posted
+    await world.tick(OVER + timedelta(hours=1))
+    assert (len(world.post.sent), len(world.leaders.sent)) == sent
+    assert "nothing has changed since" in said(await world.run("results"))
+    await world.run("decide", "#PQ0", "skip")
+    await world.press(last_view(await world.run("results")), "Update winners")
+    assert (len(world.post.sent), len(world.leaders.sent)) == sent
+    assert "Alice" not in shows(world.post.messages[event.winners_message_id])
 
 
 async def test_a_list_that_changed_since_it_was_shown_is_shown_again_first(world):
@@ -1397,14 +1620,14 @@ async def test_leaders_read_when_to_pay_as_they_post_the_winners(world):
     await world.create()
     await world.end_season()
     it = await world.press(last_view(await world.run("results")), "Post winners")
-    assert "The bot checks January's CWL on" in said(it) and "pay after that" in said(it)
+    assert f"Pay after January's CWL check in <#{world.leaders.id}> on <t:" in said(it)
 
 
 async def test_nobody_winning_can_be_posted_too(world):
     eid = await world.create(clan_prizes="", rank_prizes="Top 10 $5")
     await world.end_season()
     it = await world.press(last_view(await world.run("results")), "Post winners")
-    assert (await world.event(eid)).posted == "[]" and "pay" not in said(it)
+    assert (await world.event(eid)).posted == "[]" and "Pay" not in said(it)
     assert "Nobody who qualifies" in text(embeds(world.post.sent[-1][1])[0])
 
 
@@ -1468,6 +1691,12 @@ async def test_adding_and_removing_players(world):
     assert "Cara" not in shows(message)
     with pytest.raises(ResolveError, match="nobody"):
         await world.run("add", "nobody at all")
+
+
+async def test_a_link_from_the_game_stands_for_its_player_beside_a_name(world):
+    await world.create(players="Alice")
+    it = await world.run("add", f"{player_link('#PQ2')}, Cara")
+    assert "**Bob**" in said(it) and "**Cara**" in said(it)
 
 
 async def _save_edit(world, *channels, typed=None, **options):
@@ -1720,7 +1949,10 @@ async def test_the_form_opens_with_what_was_last_saved(world):
 async def test_the_preview_of_an_edit_knows_the_event_is_public(world):
     await world.create()
     shown = said(await world.submit((await world.run("edit")).response.last("modal")["modal"]))
-    assert "Nothing has changed yet" in shown and "Nothing has been posted" not in shown
+    assert "**Save** updates the standings in <#100>." in shown and "**Post it**" not in shown
+    other = world.bot.channels[300] = Channel(300)
+    shown = said(await world.submit((await world.run("edit", other)).response.last("modal")["modal"]))
+    assert "**Save** moves the standings from <#100> to <#300>." in shown
 
 
 async def test_an_edit_that_wasnt_saved_isnt_the_next_events_draft(world):

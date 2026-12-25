@@ -20,7 +20,7 @@ import discord
 from discord import app_commands
 
 from clashhero.cogs import _war_views as war_views
-from clashhero.cogs._base import NOT_RESPONDING, BaseCog
+from clashhero.cogs._base import NOT_RESPONDING, BaseCog, answered_not_followed, send_answer
 from clashhero.cogs._war_embeds import (
     CWL_STAT_TITLES,
     attacks_embed,
@@ -48,6 +48,7 @@ from clashhero.cogs._war_embeds import (
 )
 from clashhero.cogs._war_views import CWL_ITEMS, cwl_page_view, round_options
 from clashhero.repos import war as war_repo
+from clashhero.repos.capital import counted_since
 from clashhero.repos.push_events import cwl_over
 from clashhero.services import cards, icons
 from clashhero.services.collector import api_down, unreachable
@@ -60,6 +61,7 @@ from clashhero.utils.fmt import (
     maintenance_notice,
     make_embed,
     player_link,
+    ts,
 )
 from clashhero.utils.resolve import (
     ResolveError,
@@ -475,7 +477,7 @@ class CWL(BaseCog):
             group, group_season = await self._current_group(clan_tag, season, run)
             return await self._season_wars(clan_tag, group), group_season, group
         except Exception as e:
-            if isinstance(e, ResolveError) or not api_down(e):
+            if isinstance(e, ResolveError) or not api_down(e, self.bot):
                 raise
             key = season or cwl_season_id()
             rows = await war_repo.stored_cwl_rounds(self.db, clan_tag, key)
@@ -941,7 +943,7 @@ class CWL(BaseCog):
             if season == latest < month and not picked:
                 description = f"{nothing_newer_line(month)}\n{description}"
         else:
-            description, footer = "No CWL data recorded for this season.", None
+            description, footer = await self._why_empty(clan_tag, season), None
         e = await make_embed(self.bot, guild_id, title=title, description=description)
         if footer:
             e.set_footer(text=footer)
@@ -949,6 +951,14 @@ class CWL(BaseCog):
         clans = await self._clan_options(guild_id, clan_tag)
         view = war_views.cwl_stat_view(stat, clan_tag, season, clans, battle.round_no if battle else None)
         return await self._with_clan(e, clan_tag), view
+
+    async def _why_empty(self, clan_tag: str, season: str) -> str:
+        """What a CWL season without any numbers says: whether the clan was only added after it."""
+        over = cwl_over(season)
+        since = await counted_since(self.db, clan_tag, over.replace(day=1, hour=0))
+        if since is None or since < over:
+            return "No CWL data recorded for this season."
+        return f"ClashHero started tracking this clan on {ts(since, 'D')}, after this CWL."
 
     async def _recorded_rounds(self, clan_tags: Sequence[str], season: str) -> dict[str, str]:
         """The line over a CWL season's numbers of each clan with rounds fought without the bot: which
@@ -1010,6 +1020,8 @@ class CWL(BaseCog):
         tags = await resolve_player_tags(interaction, player, user)
         season = _season(season)
         rows = await war_repo.player_cwl_history(self.db, tags, season)
+        if player and not rows and await answered_not_followed(interaction, tags[0]):
+            return
         if len(tags) == 1:
             latest = {r["player_tag"]: r["name"] for r in reversed(rows)}  # rows are newest first
             names = latest or await war_repo.player_names(self.db, tags)
@@ -1029,7 +1041,7 @@ class CWL(BaseCog):
             clans = sorted({r["clan_tag"] for r in rows if r["cwl_season"] == month})
             for clan_tag, line in (await self._recorded_rounds(clans, month)).items():
                 notes[month, clan_tag] = line
-        await interaction.response.send_message(embed=fill_cwl_history(e, rows, notes))
+        await send_answer(interaction, embed=fill_cwl_history(e, rows, notes))
 
 
 async def setup(bot) -> None:

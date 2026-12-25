@@ -7,6 +7,7 @@ import pytest
 
 from clashhero.cogs import flags as cog
 from clashhero.db import Database
+from clashhero.events import MemberJoined
 from clashhero.repos import flags as repo
 from clashhero.utils.fmt import player_link, ts
 
@@ -23,7 +24,8 @@ async def test_create_list_expire_delete(db):
     assert len(await repo.list_flags(db, 1, later, include_expired=True)) == 2
     assert [r["flag_type"] for r in await repo.list_flags(db, 1, NOW, flag_type="strike")] == ["strike"]
     assert len(await repo.active_flags(db, 1, "#P1", NOW)) == 1
-    assert not await repo.delete_flag(db, 2, f1)  # other guild's id space
+    assert await repo.get_flag(db, 2, f1) is None  # other guild's id space
+    assert not await repo.delete_flag(db, 2, f1)
     assert await repo.delete_flag(db, 1, f1)
     assert await repo.active_flags(db, 1, "#P1", NOW) == []
 
@@ -150,9 +152,15 @@ def test_flag_line_shows_weight():
     ban = cog.flag_line({**base, "flag_type": "ban", "weight": 1, "name": None})
     assert ban.startswith(f"`#3` ⛔ **Ban** · [#P1]({player_link('#P1')})\n")
     assert cog.flag_line(base, player=False).split("\n")[0] == "`#3` ⚠️ **Strike ×3**"
-    expiring = cog.flag_line({**base, "reason": None, "expires_at": NOW.isoformat()})
-    assert "missed war" not in expiring and expiring.endswith(":R>") and " · expires <t:" in expiring
-    assert len(expiring.split("\n")) == 2
+    no_reason = cog.flag_line({**base, "reason": None})
+    assert "missed war" not in no_reason and len(no_reason.split("\n")) == 2
+
+
+@pytest.mark.parametrize(("days", "says"), [(3, "expires"), (-3, "expired")])
+def test_a_flag_expires_or_has_expired(days, says):
+    until = (datetime.now(UTC) + timedelta(days=days)).isoformat()
+    line = cog.flag_line({**flagged(1, "ban"), "expires_at": until})
+    assert line.endswith(f" · {says} {ts(until, 'R')}")
 
 
 def test_a_flag_leaves_out_who_gave_it_once_they_deleted_their_data():
@@ -176,13 +184,36 @@ def test_flags_summary_counts_bans_and_strikes():
     assert cog.flags_summary([]) == "⛔ **0** bans · ⚠️ **0** strikes"
 
 
-def test_summary_line_pads_total():
+def test_a_summary_row_has_the_player_on_one_line_and_their_strikes_on_the_next():
     r = {"total": 7, "name": "A", "player_tag": "#P1", "strikes": 3, "last_strike": NOW.isoformat()}
-    line = cog.summary_line(1, {**r, "banned": 0}, width=2)
-    assert line.startswith(f"` 1.` ` 7` [A]({player_link('#P1')}) `#P1` · 3 strikes, latest <t:")
-    assert "banned" not in line
-    assert cog.summary_line(2, {**r, "strikes": 1, "banned": 1}).endswith(" · ⛔ banned")
-    assert "1 strike, latest" in cog.summary_line(2, {**r, "strikes": 1, "banned": 0})
+    latest = f"latest {ts(NOW.isoformat(), 'd')}"
+    assert cog.summary_line(1, {**r, "banned": 0}, width=2).split("\n") == [
+        f"` 1.` ` 7` [A]({player_link('#P1')}) `#P1`",
+        f"-# 3 strikes · {latest}",
+    ]
+    banned = cog.summary_line(12, {**r, "strikes": 1, "banned": 1})
+    assert banned.startswith("`12.` `7` [A]") and banned.endswith(f"\n-# 1 strike · {latest} · ⛔ banned")
+
+
+async def summary_page(db):
+    """What /flag summary shows."""
+    answers = []
+
+    async def send(**kw):
+        answers.extend(kw["embeds"])
+
+    i = NS(guild_id=1, response=NS(send_message=send, is_done=lambda: False), client=NS(db=db))
+    await cog.Flags.summary.callback(cog.Flags(NS(db=db)), i)
+    return answers[0].description
+
+
+async def test_the_summary_says_what_its_numbers_are(db):
+    assert await summary_page(db) == "No active strikes."
+    await repo.create_flag(db, 1, "#P1", "strike", None, 9, NOW, weight=3)
+    await repo.create_flag(db, 1, "#P1", "strike", None, 9, NOW, weight=2)
+    about, gap, row, _ = (await summary_page(db)).split("\n")
+    assert about == "-# The number is what a player's active strikes add up to (Strike ×3 counts as 3)."
+    assert gap == "" and row.startswith("` 1.` `5` ")
 
 
 def test_fit_blocks_notes_what_is_left_out():
@@ -224,10 +255,12 @@ def test_dm_embed():
         expires_at=None,
         total=5,
     )
-    fields = {f.name: f.value for f in e.fields}
-    assert "strike" in e.title and fields["Weight"] == "**2**" and fields["Active strike total"] == "**5**"
-    assert e.description == f"Account: [A]({player_link('#P1')}) `#P1`"
-    assert fields["Expires"] == "Never" and fields["Reason"] == "No reason given."
+    assert "strike" in e.title
+    assert e.description.split("\n") == [
+        f"Account: [A]({player_link('#P1')}) `#P1`",
+        "This strike counts as **2**. Your active strikes on this account add up to **5**.",
+    ]
+    assert {f.name: f.value for f in e.fields} == {"Reason": "No reason given.", "Expires": "Never"}
     ban = cog.dm_embed(
         guild_name="Family",
         player_name="A",
@@ -237,7 +270,8 @@ def test_dm_embed():
         weight=1,
         expires_at=None,
     )
-    assert "banned" in ban.title and "Weight" not in {f.name for f in ban.fields}
+    assert "banned" in ban.title and "strike" not in ban.description
+    assert [f.name for f in ban.fields] == ["Reason", "Expires"]
 
 
 class _User:
@@ -277,10 +311,10 @@ class _Server:
         raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
 
 
-async def flag_with_dm(db, server, reason="late to war", **link):
+async def flag_with_dm(db, server, kind="ban", *, verified=False, **options):
     """/flag create with the direct message on, for an account linked to user 7. Gives user 7 and
     what the manager reads about the message."""
-    await db.link_player("#P2Y", 7, **link)
+    await db.link_player("#P2Y", 7, verified=verified)
     player, answers = _User(), []
 
     async def send(**kw):
@@ -297,8 +331,9 @@ async def flag_with_dm(db, server, reason="late to war", **link):
         response=NS(defer=defer),
         followup=NS(send=send),
     )
-    ban = cog.TYPE_CHOICES[0]
-    await cog.Flags.create.callback(flags, interaction, ban, "#P2Y", reason=reason, dm=True)
+    [flag_type] = [choice for choice in cog.TYPE_CHOICES if choice.value == kind]
+    options = {"reason": "late to war", **options}
+    await cog.Flags.create.callback(flags, interaction, flag_type, "#P2Y", dm=True, **options)
     return player, answers[-1].fields[-1].value
 
 
@@ -306,6 +341,31 @@ async def test_a_flag_is_sent_to_a_member_of_the_server(db):
     player, status = await flag_with_dm(db, _Server(7))
     assert [kw["embed"].title for kw in player.sent] == ["You were banned from Family's clans"]
     assert status == "📨 Sent to <@7>."
+
+
+async def test_a_strikes_message_says_what_it_counts_and_what_the_active_ones_add_up_to(db):
+    await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES ('#P2Y', 'Alice', 'x')")
+    now = datetime.now(UTC)
+    await repo.create_flag(db, 1, "#P2Y", "strike", None, 9, now)
+    await repo.create_flag(db, 1, "#P2Y", "strike", None, 9, now - timedelta(days=9), expiry_days=2, weight=5)
+    await repo.create_flag(db, 2, "#P2Y", "strike", None, 9, now, weight=5)
+    player, _ = await flag_with_dm(db, _Server(7), "strike", weight=2, expiry_days=30)
+    [message] = player.sent
+    embed = message["embed"]
+    assert embed.title == "You received a strike in Family"
+    assert embed.description.split("\n") == [
+        f"Account: [Alice]({player_link('#P2Y')}) `#P2Y`",
+        "This strike counts as **2**. Your active strikes on this account add up to **3**.",
+    ]
+    reason, expires = embed.fields
+    assert reason.value == "late to war" and expires.value.startswith("<t:")
+
+
+async def test_a_bans_message_says_nothing_about_strikes(db):
+    await repo.create_flag(db, 1, "#P2Y", "strike", None, 9, datetime.now(UTC), weight=4)
+    player, _ = await flag_with_dm(db, _Server(7), "ban")
+    [message] = player.sent
+    assert message["embed"].description == f"Account: [#P2Y]({player_link('#P2Y')})"
 
 
 @pytest.mark.parametrize("verified", [False, True])
@@ -375,15 +435,75 @@ class _Channel:
         self.sent.append(kw)
 
 
-async def test_join_alert_still_fires_with_strike_total(db):
+def flagged(number, kind, *, weight=1, reason=None):
+    """A flag as the database gives it."""
+    return {
+        "id": number,
+        "flag_type": kind,
+        "weight": weight,
+        "reason": reason,
+        "player_tag": "#P1",
+        "name": "A",
+        "created_by": 9,
+        "created_at": NOW.isoformat(),
+        "expires_at": None,
+    }
+
+
+def alert(*flags):
+    """The post when a player with these flags joins: the lines at the top, and those of the flags."""
+    embed = cog.flag_alert_embed(NS(tag="#P1", name="A", town_hall=16), "Clan", "#C", flags)
+    [listed] = embed.fields
+    assert listed.name == "Flags" and len(listed.value) <= 1024
+    return embed.description.split("\n"), listed.value.split("\n")
+
+
+BAN, STRIKE, HEAVY = flagged(1, "ban"), flagged(2, "strike"), flagged(3, "strike", weight=4)
+
+
+@pytest.mark.parametrize(
+    ("flags", "first"),
+    [
+        ([BAN], ["⛔ **Banned player joined**"]),
+        ([HEAVY, STRIKE, BAN], ["⛔ **Banned player joined**", "⚠️ **2** active strikes (total **5**)"]),
+        ([STRIKE, BAN], ["⛔ **Banned player joined**", "⚠️ **1** active strike"]),
+        ([HEAVY, STRIKE], ["⚠️ Joined with **2** active strikes (total **5**)"]),
+        ([STRIKE, STRIKE], ["⚠️ Joined with **2** active strikes"]),
+        ([HEAVY], ["⚠️ Joined with **1** active strike (total **4**)"]),
+    ],
+)
+def test_the_alert_starts_with_what_matters(flags, first):
+    top, _ = alert(*flags)
+    assert top == [*first, "TH **16**"]
+
+
+def test_the_alert_lists_the_ban_before_newer_strikes():
+    _, listed = alert(HEAVY, STRIKE, BAN)
+    meta = f"-# by <@9> {ts(NOW.isoformat(), 'd')}"
+    assert listed == [
+        *("`#1` ⛔ **Ban**", meta, ""),
+        *("`#3` ⚠️ **Strike ×4**", meta, ""),
+        *("`#2` ⚠️ **Strike**", meta),
+    ]
+
+
+def test_many_strikes_never_push_the_ban_out_of_the_alert():
+    strikes = [flagged(n, "strike", reason="Missed both attacks in the war " * 9) for n in range(40, 1, -1)]
+    top, listed = alert(*strikes, flagged(1, "ban", reason="x" * 1000))
+    assert top[:2] == ["⛔ **Banned player joined**", "⚠️ **39** active strikes"]
+    assert listed[0] == "`#1` ⛔ **Ban**" and "`#40` ⚠️ **Strike**" in listed
+    assert listed[-1].startswith("-# … ") and listed[-1].endswith(" more not shown. See `/flag list`.")
+
+
+async def test_a_flagged_player_who_joins_is_posted_once(db):
     await db.add_guild_clan(1, "#C")
     await db.execute(
         "INSERT INTO clans (clan_tag, name, badge_url, updated_at) "
         "VALUES ('#C', 'Clan', 'https://b/c.png', 'x')"
     )
     await db.set_server_log(1, "flag_alert", 50)
-    await repo.create_flag(db, 1, "#P1", "strike", "late", 9, datetime.now(UTC), weight=4)
     await repo.create_flag(db, 1, "#P1", "ban", None, 9, datetime.now(UTC))
+    await repo.create_flag(db, 1, "#P1", "strike", "late", 9, datetime.now(UTC), weight=4)
     channel = _Channel()
     bot = NS(db=db, get_channel=lambda cid: channel if cid == 50 else None)
     flags = cog.Flags(bot)
@@ -393,13 +513,37 @@ async def test_join_alert_still_fires_with_strike_total(db):
     embed = channel.sent[0]["embed"]
     assert embed.title == "A (#P1)" and embed.url == player_link("#P1")
     assert embed.author.name == "Clan" and embed.author.icon_url == "https://b/c.png"
-    assert embed.description.split("\n") == ["🚩 Joined **Clan** with **2** active flags", "TH **16**"]
-    fields = {f.name: f.value for f in embed.fields}
-    assert "**Strike ×4**" in fields["Flags"] and "⛔ **Ban**" in fields["Flags"]
-    assert "#P1" not in fields["Flags"]  # the title already says who
-    assert fields["Active strike total"] == "⚠️ **4**"
+    assert embed.description.split("\n") == [
+        "⛔ **Banned player joined**",
+        "⚠️ **1** active strike (total **4**)",
+        "TH **16**",
+    ]
+    [listed] = embed.fields
+    assert listed.value.startswith("`#1` ⛔ **Ban**\n")
+    assert "\n\n`#2` ⚠️ **Strike ×4**\n> late\n" in listed.value
+    assert "#P1" not in listed.value  # the title already says who
+    [button] = channel.sent[0]["view"].children
+    assert (button.label, button.url) == ("Profile", player_link("#P1"))
     # Not flagged: no alert.
     await flags.on_clash_member_join(
         NS(clan_tag="#C", clan_name="Clan", member=NS(tag="#P2", name="B", town_hall=15), member_count=11)
     )
     assert len(channel.sent) == 1
+
+
+async def test_an_expired_ban_warns_nobody(db):
+    await db.add_guild_clan(1, "#C")
+    await db.set_server_log(1, "flag_alert", 50)
+    now = datetime.now(UTC)
+    await repo.create_flag(db, 1, "#P1", "ban", None, 9, now - timedelta(days=9), expiry_days=2)
+    channel = _Channel()
+    flags = cog.Flags(NS(db=db, get_channel={50: channel}.get))
+    joined = MemberJoined("#C", "Clan", NS(tag="#P1", name="A", town_hall=16), 9)
+    await flags.on_clash_member_join(joined)
+    assert channel.sent == []
+    # With a strike there is an alert, and the ban isn't in it.
+    await repo.create_flag(db, 1, "#P1", "strike", None, 9, now)
+    await flags.on_clash_member_join(joined)
+    [post] = channel.sent
+    assert post["embed"].description.startswith("⚠️ Joined with **1** active strike\n")
+    assert "Ban" not in post["embed"].fields[0].value

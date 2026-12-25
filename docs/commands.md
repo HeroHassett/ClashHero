@@ -34,15 +34,13 @@ matching role set with `/config roles`.
 <li><a href="#clan-games">Clan Games</a></li>
 <li><a href="#clan-and-player-info">Clan and player info</a></li>
 <li><a href="#family-summaries">Family summaries</a></li>
-<li><a href="#super-troop-boosts">Super troop boosts</a></li>
-<li><a href="#armies-and-help">Armies and help</a></li>
+<li><a href="#armies-and-super-troops">Armies and super troops</a></li>
 <li><a href="#rosters">Rosters</a></li>
 <li><a href="#bases">Bases</a></li>
 <li><a href="#bans-and-strikes">Bans and strikes</a></li>
 <li><a href="#autoroles-and-nicknames">Autoroles and nicknames</a></li>
 <li><a href="#exports">Exports</a></li>
-<li><a href="#privacy-and-about">Privacy and about</a></li>
-<li><a href="#bot-status">Bot status</a></li>
+<li><a href="#about-status-and-privacy">About, status and privacy</a></li>
 </ul>
 </div>
 
@@ -54,7 +52,7 @@ Link clans, choose manager roles, check permissions
 | --- | --- |
 | `/setup clan <clan_tag> [channel]` | 🔒 Link a clan to this server |
 | `/setup list` | Show linked clans and enabled features |
-| `/debug` | Check the bot's permissions in this channel |
+| `/debug` | Check the bot's permissions here and everywhere it posts |
 | `/config roles [bot_manager] [roster_manager] [links_manager] [flags_manager] [clear]` | 🔒 Set manager roles (omit to keep; use clear to unset) |
 | `/alias list` | List clan aliases |
 | `/alias remove <clan>` | 🔒 Remove a clan's alias |
@@ -73,12 +71,12 @@ Link and verify accounts, see who owns one
 | Command | What it does |
 | --- | --- |
 | `/link create <player_tag> [user] [is_default]` | Link a Clash account (to you or, for managers, a user) |
-| `/link default <player_tag>` | Choose your default account |
+| `/link default <player_tag>` | Choose which account is shown when you don't name one |
 | `/link delete <player_tag>` | Unlink a Clash account |
 | `/link list [clan]` | Show which clan members are linked |
 | `/profile [user]` | Show a user's linked accounts |
 | `/verify <player_tag> <token>` | Verify you own an account with its API token |
-| `/whois <player_tag>` | Who owns a Clash account, plus its name history |
+| `/whois <player_tag>` | Who owns a Clash account, plus its previous names |
 
 ## Logs
 
@@ -111,7 +109,7 @@ Ping members who still have attacks left
 
 | Command | What it does |
 | --- | --- |
-| `/reminders create <type> <duration> <message> [clans] [channel] [exclude_participant_list] [min_th] [max_th] [clan_roles] [war_type] [games_below] [raid_min_left]` | 🔒 Ping members who still have attacks before an event ends |
+| `/reminders create <type> <duration> [message] [clans] [channel] [exclude_participant_list] [min_th] [max_th] [clan_roles] [war_type] [games_below] [raid_min_left]` | 🔒 Ping members who still have attacks before an event ends |
 | `/reminders config <type> [role] [mode]` | 🔒 Limit who gets pinged with a role |
 | `/reminders delete <id>` | 🔒 Delete a reminder |
 | `/reminders edit <id> [duration] [message] [channel] [clans] [min_th] [max_th] [clan_roles] [war_type] [games_below] [raid_min_left]` | 🔒 Edit a reminder (0 or "any" clears a filter) |
@@ -264,26 +262,18 @@ All your clans side by side
 | `/summary war-results [season] [clans] [war_type]` | Season war wins/losses per clan |
 | `/summary wars [clans]` | Current war status for every clan |
 
-## Super troop boosts
+## Armies and super troops
 
-Who has which super troop active
-
-| Command | What it does |
-| --- | --- |
-| `/boosts [clan]` | Show which clan members have super troops boosted |
-
-## Armies and help
-
-See what's in an army link
+What's in an army link, and who has a super troop active
 
 | Command | What it does |
 | --- | --- |
 | `/army link <link> [name]` | Show the troops, spells, heroes and CC in an army link |
-| `/help` | Where to start, and every ClashHero command by topic |
+| `/boosts [clan]` | Show which clan members have super troops boosted |
 
 ## Rosters
 
-Sign-ups for CWL and wars, suggested lineups, pings
+Signups for CWL and wars, suggested lineups, pings
 
 | Command | What it does |
 | --- | --- |
@@ -291,7 +281,7 @@ Sign-ups for CWL and wars, suggested lineups, pings
 | `/roster post <roster> [channel]` | 🔒 Post a roster with Signup / Opt-out buttons (kept up to date) |
 | `/roster suggest <roster> [size] [substitutes] [cwl_seasons] [scoring] [apply]` | Rank eligible players by war history, strength and more |
 | `/roster show <roster>` | Show a roster |
-| `/roster ping <roster> [ping_option] [group] [message]` | 🔒 Ping roster members (asks for confirmation) |
+| `/roster ping <roster> [ping_option] [group] [message] [channel]` | 🔒 Ping roster members (asks for confirmation) |
 | `/roster autoping off <roster> [which]` | 🔒 Stop automatic pings for a roster |
 | `/roster autoping set <roster> [hours_before_end] [hours_before_start] [message] [channel]` | 🔒 Ping unregistered clan members before a roster starts or closes |
 | `/roster clear <roster>` | 🔒 Remove every signup from a roster (asks first) |
@@ -301,7 +291,7 @@ Sign-ups for CWL and wars, suggested lineups, pings
 | `/roster edit <roster> [name] [clan] [category] [max_members] [min_th] [max_th] [min_heroes] [max_accounts_per_user] [allow_unlinked] [allow_multi_signup] [allow_group_selection] [roster_role] [remove_role] [sort_by] [start_time] [end_time] [color] [scoring]` | 🔒 Change a roster's settings |
 | `/roster export <roster>` | Download a roster as CSV |
 | `/roster groups create <roster> <name> [managers_only]` | 🔒 Add a group to a roster |
-| `/roster groups delete <roster> <group>` | 🔒 Delete a roster group (its members become ungrouped) |
+| `/roster groups delete <roster> <group>` | 🔒 Delete a roster group (asks first; its players stay signed up) |
 | `/roster groups edit <roster> <group> [new_name] [managers_only]` | 🔒 Rename a roster group or change who can join it |
 | `/roster groups list <roster>` | List a roster's groups |
 | `/roster list [clan] [category]` | List rosters in this server |
@@ -339,7 +329,7 @@ Notes on players, and a warning when one joins
 | Command | What it does |
 | --- | --- |
 | `/flag create <flag_type> <player> [reason] [expiry_days] [weight] [dm]` | 🔒 Flag a player (Flags Manager) |
-| `/flag delete <flag_id>` | 🔒 Delete a flag by id (Flags Manager) |
+| `/flag delete <flag_id>` | 🔒 Delete a flag (Flags Manager) |
 | `/flag list [flag_type] [player] [clans] [include_expired] [min_strike_weight]` | List active flags |
 | `/flag summary [clans] [min_strike_weight]` | Players' active strike totals, highest first |
 
@@ -355,7 +345,7 @@ Roles and nicknames that follow the game
 | `/nickname config [family_format] [non_family_format] [preference] [enabled]` | 🔒 Nickname formats. Variables: {NAME} {TH} {ROLE} {ALIAS} {CLAN} {DISCORD} |
 | `/autorole builder-hall <level> [role]` | 🔒 Role for a Builder Hall level |
 | `/autorole builder-leagues <league> [role]` | 🔒 Role for a Builder Base league |
-| `/autorole config [auto_update] [removal_delay_hours] [allow_not_linked] [allow_non_family]` | 🔒 Autorole behaviour settings |
+| `/autorole config [auto_update] [removal_delay_hours] [allow_not_linked] [allow_non_family]` | 🔒 Autorole behavior settings |
 | `/autorole disable <kind> [clan]` | 🔒 Remove all autoroles of a type |
 | `/autorole family [family_role] [exclusive_family_role] [guest_role] [verified_role] [account_linked_role] [family_leaders_role]` | 🔒 Family / guest / verified / linked / leader roles |
 | `/autorole leagues [role] [league] [min_trophies] [max_trophies]` | 🔒 Role for a league, or a Legend trophy band |
@@ -379,22 +369,16 @@ Spreadsheets of members, wars, CWL and more
 | `/export users [clans]` | 🔒 Discord users and their linked accounts |
 | `/export wars [clans] [season]` | 🔒 Wars in the season with results |
 
-## Privacy and about
+## About, status and privacy
 
-See or delete the data stored about you
+Is everything running? See or delete the data about you
 
 | Command | What it does |
 | --- | --- |
 | `/about` | About ClashHero, its terms and privacy policy |
+| `/help` | Where to start, and every ClashHero command by topic |
 | `/privacy delete` | Delete all data linked to your Discord account |
 | `/privacy mydata` | See what ClashHero stores that is linked to you |
-
-## Bot status
-
-Is everything running?
-
-| Command | What it does |
-| --- | --- |
 | `/status` | Clash API status, data freshness and what's tracked |
 
 

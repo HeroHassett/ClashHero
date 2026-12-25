@@ -86,11 +86,21 @@ def sort_items(items: Iterable[TodoItem]) -> list[TodoItem]:
     return sorted(items, key=lambda i: KIND_ORDER.index(i.kind) if i.kind in KIND_ORDER else 99)
 
 
-def pick_inactive(rows: Iterable[Mapping[str, Any]], now: datetime, days: int) -> list[Mapping[str, Any]]:
-    """Rows whose ``last_seen`` is unknown or older than ``days``; unknown first, then oldest."""
-    cutoff = now - timedelta(days=days)
-    out = [r for r in rows if (seen := _dt(r["last_seen"])) is None or seen < cutoff]
+def pick_inactive(
+    rows: Iterable[Mapping[str, Any]], now: datetime, days: int, tracked: datetime | None = None
+) -> list[Mapping[str, Any]]:
+    """The members not seen for ``days``: those never seen first, then the longest gone. Somebody who was
+    never seen counts from the day the bot began to follow them: since it has ``tracked`` the clan (None:
+    for longer than that), or since they joined it. In a clan followed for less time than ``days`` it's
+    whoever wasn't seen since then."""
     floor = datetime.min.replace(tzinfo=UTC)
+    began = tracked or floor
+    since = max(now - timedelta(days=days), began)
+
+    def last_sign(r: Mapping[str, Any]) -> datetime:
+        return _dt(r["last_seen"]) or max(_dt(r["joined"]) or floor, began)
+
+    out = [r for r in rows if last_sign(r) <= since]
     return sorted(out, key=lambda r: (_dt(r["last_seen"]) or floor, (r["name"] or "").lower()))
 
 
@@ -265,11 +275,11 @@ async def account_todos(db: Database, tags: Sequence[str], now: datetime) -> lis
 
 
 async def clan_member_activity(db: Database, clan_tag: str) -> list[Row]:
+    """A clan's members with when they were last seen and when they last ``joined`` it (None: before the
+    bot followed the clan)."""
     return await db.fetchall(
-        "SELECT player_tag, name, town_hall, clan_role, last_seen FROM players WHERE clan_tag = ?",
+        "SELECT p.player_tag, p.name, p.town_hall, p.clan_role, p.last_seen, "
+        "(SELECT MAX(e.occurred_at) FROM clan_membership_events e WHERE e.player_tag = p.player_tag "
+        "AND e.clan_tag = p.clan_tag AND e.kind = 'join') AS joined FROM players p WHERE p.clan_tag = ?",
         (clan_tag,),
     )
-
-
-async def inactive_members(db: Database, clan_tag: str, now: datetime, days: int) -> list[Mapping[str, Any]]:
-    return pick_inactive(await clan_member_activity(db, clan_tag), now, days)

@@ -7,7 +7,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from clashhero.db.database import Database, Row
-from clashhero.utils.ranked import is_legend_tier, tier_key
+from clashhero.utils.ranked import is_legend_tier, tier_key, trophy_order
 
 KINDS = (
     "clan_role",
@@ -290,7 +290,7 @@ def pick_account(
     pool = family or list(accounts)
 
     def best(xs: Sequence[Account]) -> Account:
-        return max(xs, key=lambda a: (a.town_hall, a.trophies))
+        return min(xs, key=lambda a: (-a.town_hall, *trophy_order(a.league, a.trophies)))
 
     if preference == "best":
         chosen = best(pool)

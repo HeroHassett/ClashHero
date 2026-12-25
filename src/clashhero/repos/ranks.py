@@ -314,6 +314,11 @@ async def follow_day_end(db: Database, tag: str, legend_day: str, trophies: int)
     )
 
 
+async def has_full_ranking(db: Database, legend_day: str) -> bool:
+    row = await db.fetchone("SELECT 1 FROM legend_day_full_ranks WHERE legend_day = ? LIMIT 1", (legend_day,))
+    return row is not None
+
+
 async def store_full_ranking(db: Database, legend_day: str, ranked: Iterable[tuple[str, int, int]]) -> int:
     """Store one legend day's full Legend I ranking ((tag, rank, trophies)) and drop old days."""
     rows = [(tag, legend_day, rank, trophies) for tag, rank, trophies in ranked]

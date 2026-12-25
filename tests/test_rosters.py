@@ -1,11 +1,11 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import discord
 import pytest
 
 from clashhero.cogs._roster_views import render_roster_embed
 from clashhero.repos import rosters as repo
-from clashhero.utils.fmt import clan_link
+from clashhero.utils.fmt import clan_link, ts
 
 NOW_SUGGEST = datetime(2026, 11, 7, tzinfo=UTC)
 
@@ -27,6 +27,16 @@ def test_check_eligibility():
     assert "hero" in repo.check_eligibility(r, 15, 100)
     assert repo.check_eligibility(r, 15, 250) is None
     assert repo.check_eligibility(roster_row(), None, None) is None
+
+
+def test_a_broken_rule_has_a_heading_for_several_players():
+    r = roster_row(min_th=14, max_th=16, min_heroes=200)
+    reasons = [repo.check_eligibility(r, *player) for player in ((13, 300), (17, 300), (15, 100))]
+    assert [reason.heading for reason in reasons] == [
+        "Town Hall below 14",
+        "Town Hall above 16",
+        "Fewer than 200 hero levels",
+    ]
 
 
 def m(tag, user=None, group=None):
@@ -88,9 +98,11 @@ async def test_members_move_and_category_rule(db):
         db, a, "#P", user_id=None, group_id=gid, name=None, town_hall=None, heroes_total=None
     )
     assert (await repo.get_member(db, a, "#P"))["user_id"] == 7
-    other = await repo.other_roster_in_category(db, 1, "cwl", "#P", b)
+    rosters = {r["name"]: r for r in await repo.list_rosters(db, 1)}
+    other = await repo.other_roster_in_category(db, rosters["B"], "#P")
     assert other["name"] == "A"
-    assert await repo.other_roster_in_category(db, 1, "trophy", "#P", b) is None
+    assert await repo.other_roster_in_category(db, rosters["B"], "#P", leaving=a) is None
+    assert await repo.other_roster_in_category(db, rosters["T"], "#P") is None
     assert await repo.count_user_accounts(db, a, 7) == 1
     sub = (await repo.list_groups(db, b))[1]["id"]
     assert await repo.move_member(db, a, "#P", to_roster_id=b, group_id=sub)
@@ -143,7 +155,7 @@ def test_sort_and_csv_and_embed():
     assert [r["player_tag"] for r in repo.sort_members(rows, "th_heroes")] == ["#B", "#A"]
     assert [r["player_tag"] for r in repo.sort_members(rows, "heroes")] == ["#A", "#B"]
     assert [r["player_tag"] for r in repo.sort_members(rows, "signup_time")] == ["#B", "#A"]
-    csv = repo.members_csv(rows)
+    csv = repo.members_csv(rows).decode("utf-8-sig")
     assert csv.splitlines()[0].startswith("player_tag,name") and "#B,a,16" in csv
     roster = {
         "id": 3,
@@ -170,14 +182,16 @@ def test_sort_and_csv_and_embed():
     assert e.description.split("\n\n")[0].split("\n") == [
         "🏆 CWL · `2/15` signed up",
         "Min **TH14**",
-        "🔒 **Closed**: the lineup is locked",
+        "🔒 **Signups are closed**",
     ]
-    # each group: a bold header with its count, numbering restarting at 1, the name last
+    # the column heads, then each group: a bold header with its count, numbering restarting at 1,
+    # the name last
     assert e.description.split("\n\n")[1:] == [
-        "**Confirmed** · 1\n`1` `TH15` 🏆`10` 👑`200` `#A` b <@5>",
-        "**Substitute** · 1\n`1` `TH16` 🏆`50` 👑`100` `#B` a",
+        "`TH   HERO TAG       ` NAME\n**Confirmed** · 1\n`15  1 200 #A        ` b",
+        "**Substitute** · 1\n`16  1 100 #B        ` a",
     ]
-    assert not e.fields and e.footer.text == "Roster #3 · sorted by Town Hall"
+    assert not e.fields
+    assert e.footer.text == "Roster #3 · sorted by Town Hall · HERO = hero levels added up"
 
 
 async def test_signup_rules_end_to_end(db):
@@ -200,7 +214,7 @@ async def test_signup_rules_end_to_end(db):
     roster = await repo.get_roster(db, rid)
 
     res = await views.signup(bot, guild, roster, ["#A", "#B", "#U"], actor=me)
-    assert res.added == ["A"]
+    assert res.added == [("A", "Available all 7 days")]
     assert any("roster is full" in e for e in res.errors)
 
     await repo.update_roster(db, rid, max_members=10)
@@ -214,7 +228,7 @@ async def test_signup_rules_end_to_end(db):
     assert any("isn't linked to you" in e for e in res.errors)
 
     res = await views.signup(bot, guild, roster, ["#U"], actor=other, as_manager=True)
-    assert any("isn't linked to a Discord user" in e for e in res.errors)
+    assert any("not linked to a Discord user" in e for e in res.errors)
 
     await repo.update_roster(db, rid, closed=1)
     roster = await repo.get_roster(db, rid)
@@ -287,8 +301,41 @@ async def test_suggestion_candidates_and_other_rosters(db):
         14,
         9,
     )
-    assert await repo.tags_on_other_rosters(db, 1, "cwl", rid) == {"#IN": "Other"}
-    assert await repo.tags_on_other_rosters(db, 1, "trophy", rid) == {}
+    roster = await repo.get_roster(db, rid)
+    assert await repo.tags_on_other_rosters(db, roster) == {"#IN": "Other"}
+    assert await repo.tags_on_other_rosters(db, {**dict(roster), "category": "trophy"}) == {}
+    # who said no there may still play here, but has answered
+    no = await repo.get_group_by_name(db, other, "Not participating")
+    await repo.set_member_group(db, other, "#IN", no["id"], by_manager=False)
+    assert await repo.tags_on_other_rosters(db, roster) == {}
+    assert await repo.tags_on_other_rosters(db, roster, said_no=True) == {"#IN": "Other"}
+    assert await repo.other_roster_in_category(db, roster, "#IN") is None
+
+
+@pytest.mark.parametrize(
+    "category,mine,theirs,same",
+    [
+        ("cwl", {"start": "01-01T08"}, {"start": "01-02T20"}, True),
+        ("cwl", {"start": "01-01T08"}, {"start": "02-01T08"}, False),
+        ("cwl", {"start": "02-01T08"}, {"start": "01-01T08"}, False),
+        ("cwl", {"end": "01-01T00"}, {"start": "01-01T08"}, True),  # a deadline says it as well
+        ("cwl", {"start": "02-01T08"}, {"end": "01-01T00"}, False),
+        ("cwl", {"start": "02-01T08"}, {}, True),  # that one can be for any time
+        ("cwl", {}, {"start": "02-01T08"}, True),  # as this one can: it's only over that doesn't count
+        ("cwl", {}, {"start": "01-05T08"}, True),
+        ("cwl", {}, {"start": "01-03T08"}, False),
+        ("war", {"start": "01-03T18"}, {"start": "01-02T18"}, True),
+        ("war", {"start": "01-03T18"}, {"start": "01-01T18"}, False),  # one war after the other
+        ("trophy", {"start": "01-03T18"}, {"start": "01-01T18"}, True),
+    ],
+)
+def test_which_rosters_are_for_the_same_time(category, mine, theirs, same):
+    def row(times):
+        dates = {f"{k}_time": f"2027-{v}:00:00+00:00" for k, v in times.items()}
+        return {"category": category, "start_time": None, "end_time": None, **dates}
+
+    now = datetime(2027, 1, 10, 12, tzinfo=UTC)
+    assert repo.same_time(row(mine), row(theirs), now) is same
 
 
 async def test_suggestion_groups_fall_back_and_create(db):
@@ -309,6 +356,20 @@ async def test_suggestion_groups_fall_back_and_create(db):
     assert sub == (await repo.get_group_by_name(db, rid, "Substitute"))["id"]
 
 
+async def test_not_participating_is_never_a_group_by_default(db):
+    """It's an answer: only somebody who picks it gives it."""
+    rid = await make(db, category="cwl")
+    for g in await repo.list_groups(db, rid):
+        if g["name"] != "Not participating":
+            await repo.delete_group(db, g["id"])
+    assert await repo.default_group_id(db, rid) is None and await repo.self_group_id(db, rid) is None
+    assert await repo.find_suggestion_groups(db, rid) == (None, None)
+    lineup = await repo.create_group(db, rid, "Lineup", managers_only=True)
+    own = await repo.create_group(db, rid, "I can play")
+    assert await repo.default_group_id(db, rid) == lineup and await repo.self_group_id(db, rid) == own
+    assert await repo.find_suggestion_groups(db, rid) == (lineup, own)
+
+
 async def test_apply_suggestion_end_to_end(db):
     from types import SimpleNamespace as NS
 
@@ -326,7 +387,7 @@ async def test_apply_suggestion_end_to_end(db):
     roster = await repo.get_roster(db, rid)
     actor = NS(id=1, mention="<@1>")
 
-    text = await views.apply_suggestion(
+    done = await views.apply_suggestion(
         fake_bot(db), fake_guild(), roster, ["#A", "#B", "#C1"], ["#D"], actor=actor
     )
     groups = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
@@ -339,11 +400,12 @@ async def test_apply_suggestion_end_to_end(db):
     }
     placed = {m["player_tag"]: m["placed_by_manager"] for m in await repo.list_members(db, rid)}
     assert placed == {"#A": 0, "#B": 1, "#C1": 1, "#D": 1, "#OLD": 1}  # #A was left as it was
-    assert "Moved out of Confirmed**: OLD" in text and "Signed up: C1" in text
+    assert done.counts == {"Confirmed": 3, "Substitutes": 1}
+    assert done.added == ["C1", "D"] and done.demoted == ["OLD"] and not done.errors
     again = await views.apply_suggestion(
         fake_bot(db), fake_guild(), roster, ["#A", "#B", "#C1"], ["#D"], actor=actor
     )
-    assert again == "Roster already matches the suggestion."
+    assert not again.changed and again.counts == done.counts
 
 
 async def test_apply_suggestion_never_moves_locked_players(db):
@@ -362,12 +424,13 @@ async def test_apply_suggestion_never_moves_locked_players(db):
     await repo.set_locked(db, rid, "#KEEP", True)
     await repo.set_locked(db, rid, "#SUB", True)
     roster = await repo.get_roster(db, rid)
-    text = await views.apply_suggestion(
+    done = await views.apply_suggestion(
         fake_bot(db), fake_guild(), roster, ["#A", "#SUB"], ["#OUT"], actor=NS(id=1, mention="<@1>")
     )
     groups = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
     assert groups == {"#KEEP": "Confirmed", "#SUB": "Substitutes", "#A": "Confirmed", "#OUT": "Substitutes"}
-    assert "Moved out of Confirmed" not in text
+    assert done.demoted == [] and done.counts == {"Confirmed": 1, "Substitutes": 1}  # as they stand now
+    assert done.errors == ["**SUB** (`#SUB`): locked in Substitutes."]  # why a pick isn't in its group
 
 
 def test_render_suggestion_embeds():
@@ -389,7 +452,7 @@ def test_render_suggestion_embeds():
     ranked = S.score_candidates(cands, hist, now, setting.weights, roster_clan_tag="#C", clan_tracked=True)
     conf, subs = S.pick(ranked, 5, 2, confirmed_gid=1, substitute_gid=2)
     roster = {"name": "CWL", "clan_tag": "#C"}
-    excluded = [(S.Candidate("#LOW", "Low", 12), "needs TH14+ (is TH12)")]
+    excluded = [(S.Candidate("#LOW", "Low", 12), repo.check_eligibility(roster_row(min_th=14), 12, 0))]
 
     def render(**kw):
         args = dict(size=5, substitutes=2, setting=setting, counts=(4, 1), seasons=["2026-10"],
@@ -400,20 +463,20 @@ def test_render_suggestion_embeds():
     assert len(embeds) == 1
     e = embeds[0]
     assert e.title == "Suggested lineup · CWL"
-    assert "History on record: 4 CWL rounds · 1 war" in e.description
-    assert "**5** → Confirmed · **2** → Substitute" in e.description  # the picks, counted
+    assert "**8** players to choose from\n4 CWL rounds and 1 war on record" in e.description
+    headings = [x for x in e.description.split("\n") if x.startswith("**") and " · " in x]
+    assert headings == ["**Confirmed** · 5", "**Substitutes** · 2", "**Not picked** · 1"]
     short = render(size=10, substitutes=0)[0].description  # 8 eligible for 10 places
-    assert "**8** of 10 → Confirmed" in short and "→ Substitute" not in short
-    assert "-- Confirmed (5)" in e.description and "-- Substitutes" in e.description
-    assert "-- Not picked" in e.description and "Player'0*" in e.description
-    assert "`" not in e.description.split("```")[1]  # names can't break the code block
+    assert "**Confirmed** · 8 of 10" in short and "Substitutes" not in short
+    rows = [x for x in e.description.split("\n") if "Player" in x]
+    assert len(rows) == 8 and all(x.count("`") == 2 for x in rows)  # names can't break the boxes
     assert "locked players are already" not in e.description
-    assert [f.name for f in e.fields] == ["How the score works", "Not eligible (1)"]
+    assert [f.name for f in e.fields] == ["How the score works", "Not eligible"]
     how = e.fields[0].value
-    assert setting.label in how and describe(setting.weights) in how and "in CWL (Oct 2026) and" in how
-    assert "Low `#LOW`: needs TH14+" in e.fields[1].value
-    assert "History on record: none yet" in render(counts=(0, 0))[0].description
-    assert "History on record: 1 CWL round · 2 wars" in render(counts=(1, 2))[0].description
+    assert setting.label in how and describe(setting.weights) in how and "in CWL Oct 2026 and in wars" in how
+    assert e.fields[1].value == "**Low** (`#LOW`): needs TH14+ (is TH12)."
+    assert "No CWL round or war on record yet" in render(counts=(0, 0))[0].description
+    assert "1 CWL round and 2 wars on record" in render(counts=(1, 2))[0].description
     over = render(size=3, locked_confirmed=4)[0].description
     assert "-# 4 locked players are already in Confirmed (size 3)" in over
     assert "locked players are already" not in render(size=3, locked_confirmed=3)[0].description
@@ -421,7 +484,7 @@ def test_render_suggestion_embeds():
         roster, [], [], size=5, substitutes=0, setting=setting, counts=(0, 0), seasons=[],
         locked_confirmed=0, color=discord.Color.blue(),
     )  # fmt: skip
-    assert "Nobody eligible" in empty[0].description
+    assert empty[0].description == "Nobody eligible."
 
 
 def test_suggestion_footer_keeps_the_weights_for_managers():
@@ -468,7 +531,7 @@ def test_autoping_due_windows():
     assert repo.autoping_due(sent, later) == []
     moved = {**sent, "end_time": "2026-11-07T14:00:00+00:00"}  # editing the time re-arms it
     assert repo.autoping_due(moved, later) == [("end", "2026-11-07T14:00:00+00:00")]
-    assert repo.autoping_due(r, now.replace(hour=16)) == [("start", r["start_time"])]  # end passed
+    assert repo.autoping_due(r, now.replace(hour=16)) == []  # signups have closed
     assert repo.autoping_due({**r, "closed": 1}, later) == []
     assert repo.autoping_due({"closed": 0, "start_time": None, "end_time": None}, now) == []
 
@@ -494,10 +557,7 @@ async def test_autopings_stop_with_the_clan_and_come_back_with_it(db):
     assert [r["id"] for r in await repo.autoping_rosters(db)] == [rid]
 
 
-async def test_autoping_columns_and_clone(db):
-    from datetime import UTC, datetime
-
-    now = datetime(2026, 11, 7, tzinfo=UTC)
+async def test_autoping_columns(db):
     await db.add_guild_clan(1, "#C")
     rid = await make(db, end_time="2026-11-08T00:00:00+00:00")
     await repo.set_autoping(db, rid, start_hours=None, end_hours=3, message="go", channel_id=55)
@@ -505,14 +565,10 @@ async def test_autoping_columns_and_clone(db):
     row = await repo.get_roster(db, rid)
     assert (row["autoping_end_hours"], row["autoping_message"], row["autoping_channel_id"]) == (3, "go", 55)
     assert [r["id"] for r in await repo.autoping_rosters(db)] == [rid]
-    clone = await repo.get_roster(db, await repo.clone_roster(db, rid, "Next", now=now))
-    # the clone keeps the "sent" marker, so the window the original already pinged isn't pinged twice
-    assert clone["autoping_end_hours"] == 3 and clone["autoping_end_sent"] == "2026-11-08T00:00:00+00:00"
-    assert repo.autoping_due(clone, now.replace(hour=22)) == []
     await repo.set_autoping(db, rid, start_hours=None, end_hours=None, message=None, channel_id=None)
     row = await repo.get_roster(db, rid)
     assert row["autoping_end_hours"] is None and row["autoping_end_sent"] == "2026-11-08T00:00:00+00:00"
-    assert [r["id"] for r in await repo.autoping_rosters(db)] == [clone["id"]]
+    assert await repo.autoping_rosters(db) == []
     with pytest.raises(ValueError):
         await repo.mark_autoping_sent(db, rid, "middle", "x")
 
@@ -543,15 +599,17 @@ def test_ping_chunks_and_embed_line():
         "autoping_end_hours": 6,
         "autoping_start_hours": None,
     }
-    e = render_roster_embed(roster, [], [], None, discord.Color.blue())
+    now = datetime(2026, 11, 7, tzinfo=UTC)
+    e = render_roster_embed(roster, [], [], None, discord.Color.blue(), now=now)
     assert "🔔 Auto-ping unregistered members 6h before signups close" in e.description
 
 
-async def test_run_autopings_pings_unregistered_once(db):
+async def test_run_autopings_pings_unregistered_once(db, monkeypatch):
     from datetime import UTC, datetime
     from types import SimpleNamespace as NS
 
     from clashhero.cogs.rosters import Rosters
+    from clashhero.services import outbox
 
     sent = []
 
@@ -575,6 +633,7 @@ async def test_run_autopings_pings_unregistered_once(db):
 
     cog = Rosters(fake_bot(db, {77: channel}))
     now = datetime(2026, 11, 7, 12, tzinfo=UTC)
+    monkeypatch.setattr(outbox, "_now", lambda: now)  # nothing is posted once signups are closed
     assert await cog.run_autopings(now) == 1
     assert len(sent) == 1
     assert "Signups for **CWL** close" in sent[0] and "<@2>" in sent[0]
@@ -603,28 +662,48 @@ def test_roster_list_line():
         "member_count": 3,
         "max_members": 15,
         "closed": 1,
+        "end_time": None,
         "autoping_end_hours": 6,
+        "guild_id": 1,
+        "channel_id": None,
+        "message_id": None,
     }
-    assert roster_list_line(r, 5) == "` 3/15` **CWL main** · 🏆 CWL · #C · 🔔 · 🔒"
-    plain = {**r, "clan_name": "Clan", "closed": 0, "autoping_end_hours": None, "category": "esports"}
-    assert roster_list_line(plain) == "`3/15` **CWL main** · 🎮 E-Sports · Clan"
+    assert roster_list_line(r, 5) == "` 3/15` **CWL main**\n-# #C · 🏆 CWL · 🔒 closed"  # it won't ping
+    plain = {**r, "clan_name": "Clan_1", "closed": 0, "autoping_end_hours": None, "category": "esports"}
+    assert roster_list_line(plain) == "`3/15` **CWL main**\n-# Clan\\_1 · 🎮 E-Sports"
+    # posted, with a deadline: the name is the way to the post
+    end = datetime(2026, 12, 31, 20, tzinfo=UTC)
+    posted = {**plain, "name": "CWL_1", "end_time": end.isoformat(), "channel_id": 5, "message_id": 6}
+    name, about = roster_list_line(posted, now=end - timedelta(days=7)).split("\n")
+    assert name == "`3/15` **[CWL\\_1](https://discord.com/channels/1/5/6)**"
+    assert about == f"-# Clan\\_1 · 🎮 E-Sports · closes {ts(end, 'R')}"
+    assert roster_list_line(posted, now=end).endswith(" · 🔒 closed")
+    pings = {**plain, "end_time": end.isoformat(), "autoping_end_hours": 6}
+    assert roster_list_line(pings, now=end - timedelta(hours=7)).startswith("`3/15` **CWL main** 🔔\n")
+    pinged = {**pings, "autoping_end_sent": end.isoformat()}
+    assert roster_list_line(pinged, now=end - timedelta(hours=5)).startswith("`3/15` **CWL main**\n")
 
 
 def test_signup_result_embeds():
     from clashhero.cogs._roster_views import SignupResult
     from clashhero.utils.style import FAILURE, SUCCESS
 
-    ok = SignupResult(added=["A", "B_c"], moved=[("C", "Subs")], errors=["`#X`: player not found."])
-    e = ok.embed()
+    ok = SignupResult(
+        added=[("A", "Main"), ("B_c", "Main")],
+        moved=[("C", "Subs")],
+        errors=["`#X`: player not found."],
+    )
+    e = ok.embed("CWL")
     assert e.color == SUCCESS
-    assert e.description == "✅ Signed up **A**, **B\\_c**.\nMoved **C** to **Subs**."
-    assert e.fields[0].name == "Skipped (1)" and e.fields[0].value == "❌ `#X`: player not found."
-    one = SignupResult(errors=["This roster is closed."]).embed()
+    assert e.description == (
+        "✅ Signed up **A**, **B\\_c** for **CWL** in **Main**.\nMoved **C** to **Subs**.\n\n"
+        "Not added:\n`#X`: player not found."
+    )
+    one = SignupResult(errors=["This roster is closed."]).embed("CWL")
     assert one.color == FAILURE and one.description == "❌ This roster is closed." and not one.fields
-    many = SignupResult(errors=["a", "b"]).embed()
-    assert many.description == "❌ Nobody was signed up (2 skipped)." and many.fields[0].value == "• a\n• b"
-    assert SignupResult().embed().description == "❌ Nothing changed."
-    assert "❌ `#X`" in ok.summary()
+    many = SignupResult(errors=["a", "b"]).embed("CWL")
+    assert many.color == FAILURE and many.description == "❌ Nobody was signed up.\n\na\nb"
+    assert SignupResult().embed("CWL").description == "❌ Nothing changed."
 
 
 def test_roster_result_helpers():
@@ -634,17 +713,23 @@ def test_roster_result_helpers():
     assert views.clip_lines(["a", "b"]) == "a\nb"
     clipped = views.clip_lines([f"line {i:03}" for i in range(300)], limit=100)
     assert len(clipped) <= 100 and clipped.endswith("more") and clipped.startswith("line 000\n")
+    # An item with two lines goes as a whole, and counts once.
+    assert views.clip_items(["Alice\nfirst", "Bob\nsecond", "Cara\nthird"], limit=25) == [
+        "Alice\nfirst",
+        "… 2 more",
+    ]
+    assert views.clip_items(["Alice\nfirst"], limit=25) == ["Alice\nfirst"]
     assert views.names_text(["A", "B"]) == "**A**, **B**"
     assert views.names_text([f"N{i}" for i in range(50)], limit=30) == "**N0**, **N1**, **N2**, … 47 more"
     assert views.removed_embed(["A"], "CWL").description == "✅ Removed **A** from **CWL**."
     assert views.removed_embed([], "CWL").color == FAILURE
-    applied = views.apply_embed("CWL", "**Confirmed**\nSigned up: A")
-    assert applied.description == "✅ Lineup applied to **CWL**.\n\n**Confirmed**\nSigned up: A"
-    res = views.MoveResult(moved=["A"], unchanged=["C"], errors=["B `#B`: Subs is full (15)"])
+    res = views.MoveResult(moved=["A"], unchanged=["C"], errors=["**B** (`#B`): Subs is full (15)."])
     moved = views.move_embed(res, "Subs", "Confirmed")
     assert moved.color == SUCCESS
-    assert moved.description == "✅ Moved **A** to **Subs** · **Confirmed**.\nAlready there: **C**."
-    assert moved.fields[0].name == "Not moved (1)" and moved.fields[0].value == "B `#B`: Subs is full (15)"
+    assert moved.description == (
+        "✅ Moved **A** to **Subs** · **Confirmed**.\nAlready there: **C**."
+        "\n\nNot moved:\n**B** (`#B`): Subs is full (15)."
+    )
     assert views.move_embed(views.MoveResult(errors=["x"]), "Subs", None).color == FAILURE
 
 
@@ -684,39 +769,27 @@ def test_roster_embed_uses_game_icons(monkeypatch):
     icons = {"th14": "<:th14:14>", "th16": "<:th16:16>", "ui_heroes": "<:ui_heroes:9>"}
     icons |= {"ui_cwl_star": "<:ui_cwl_star:8>", "ui_stopwatch": "<:ui_stopwatch:7>", "res_trophy": "<:t:6>"}
     monkeypatch.setattr(EMOJIS, "_by_name", icons)
+    now = datetime(2026, 11, 7, tzinfo=UTC)
     e = render_roster_embed(
-        ROSTER, [{"id": 1, "name": "Confirmed"}], [_member(1)], "Clan", discord.Color.blue()
+        ROSTER, [{"id": 1, "name": "Confirmed"}], [_member(1)], "Clan", discord.Color.blue(), now=now
     )
     info = e.description.split("\n")
     assert info[0] == "<:ui_cwl_star:8> CWL · `1/65` signed up"
     assert info[1] == "<:th14:14>**14**–<:th16:16>**16** · <:ui_heroes:9> **250+** hero levels"
-    assert info[2].startswith("<:ui_stopwatch:7> Starts <t:") and " · signups " in info[2]
+    assert info[2].startswith("<:ui_stopwatch:7> Starts <t:")
+    assert info[3].startswith("<:ui_stopwatch:7> Signups ")
     # names are escaped so markdown in them can't break the line
-    assert (
-        info[-1] == "`1` <:th16:16> <:t:6>`5000` <:ui_heroes:9>`300` `#P001` Player\\_1 <@100000000000000001>"
-    )
+    assert info[-1] == "<:th16:16> ` 1 300 #P001     ` Player\\_1"
 
 
-def test_big_roster_steps_down_detail_to_fit(monkeypatch):
+def test_a_full_roster_shows_everybody_in_one_block(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
-    monkeypatch.setattr(
-        EMOJIS,
-        "_by_name",
-        {"th16": "<:th16:1234567890123456789>", "ui_heroes": "<:ui_heroes:1>", "res_trophy": "<:t:1>"},
-    )
+    monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:1234567890123456789>"})
     groups = [{"id": 1, "name": "Confirmed"}]
-    small = render_roster_embed(ROSTER, groups, [_member(i) for i in range(15)], "Clan", discord.Color.blue())
-    assert (
-        "<:th16:" in small.description
-        and "<@1000" in small.description
-        and "<:ui_heroes:1>" in small.description
-    )
     big = render_roster_embed(ROSTER, groups, [_member(i) for i in range(65)], "Clan", discord.Color.blue())
-    text = big.description + "".join(f.value for f in big.fields)
-    assert len(big) <= 6000 and all(len(f.value) <= 1024 for f in big.fields)
-    assert all(f"`#P{i:03}`" in text for i in range(65))  # nobody dropped
-    assert "<@1000" not in text  # mentions went first
+    assert len(big) <= 6000 and len(big.description) <= 4096 and not big.fields
+    assert all(f"#P{i:03} " in big.description for i in range(65))  # nobody dropped
 
 
 def test_roster_change_embed():
@@ -732,8 +805,9 @@ def test_roster_change_embed():
     left = change_embed(ROSTER, "left", ["A"], "<@7>")
     assert left.description.startswith("▼ **A** left") and left.color == discord.Color.red()
     assert left.author.name == "#C" and left.footer.text == "Roster #4"
-    moved = change_embed(ROSTER, "moved to Substitute", ["A"], "<@7>")
-    assert moved.description.startswith("**A** moved to Substitute") and moved.color == discord.Color.blue()
+    moved = change_embed(ROSTER, "moved", ["A"], "<@7>", groups=["Substitute"])
+    assert moved.description == "**A** moved to **Substitute**\nby <@7>"
+    assert moved.color == discord.Color.blue()
 
 
 # ------------------------------------------------------------------ roster scoring storage

@@ -1541,7 +1541,7 @@ def _game_text(
 
 def _spaced(text: str, size: float) -> str:
     """``text`` with the symbols no font can draw (emoji, mostly) turned into spaces, so names
-    like ``KT⚡ISHRAK`` keep their word break where the game shows an emoji."""
+    like ``Go⚡Banana`` keep their word break where the game shows an emoji."""
     fonts = _game_fonts(size)
     out = []
     for ch in text:

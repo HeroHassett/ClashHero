@@ -361,6 +361,7 @@ def add_fields(
 NAME_WIDTH = 18  # columns a name may take in a table before it's clipped
 CLAN_NAME_WIDTH = 15  # the longest clan name the game allows
 PHONE_WIDTH = 40  # columns a phone shows in a code block before wrapping
+SMALL_PHONE_WIDTH = 33  # the same on one that's 375 points wide
 
 
 def rank_table(
@@ -372,13 +373,16 @@ def rank_table(
     left: Iterable[int] = (),
     named: bool = True,
     empty: str = NO_ROWS,
+    gap: int = 2,
+    groups: Sequence[str] = (),
 ) -> str:
-    """Table in a code block: uppercase header, two spaces between columns, values right-aligned
+    """Table in a code block: uppercase header, ``gap`` spaces between columns, values right-aligned
     so digits line up (columns in ``left`` left-aligned), and the name LAST, unpadded and clipped
     to ``name_width`` columns, so a name drawn wider or narrower than it measures can't push other
     columns out of line (``named=False``: a table without names, every column aligned). Rows that
     would take it past ``limit`` characters are left off, with "… and N more" under the block.
-    Without rows it's the ``empty`` sentence: bare column heads look broken."""
+    Without rows it's the ``empty`` sentence: bare column heads look broken. ``groups``: each row's,
+    named on a line above the group's first row."""
     if not rows:
         return empty
     if named:
@@ -393,7 +397,7 @@ def rank_table(
 
     def line(r: Sequence[str], *, head: bool = False) -> str:
         cols = [pad(c, widths[i], right=not head and i not in lefts) for i, c in enumerate(r[:last])]
-        return "  ".join([*cols, *r[last:]]).rstrip()
+        return (" " * gap).join([*cols, *r[last:]]).rstrip()
 
     def more(n: int) -> str:
         return f"\n… and {n} more" if n else ""
@@ -402,6 +406,8 @@ def rank_table(
     size = len(lines[0]) + len("```\n\n```")
     for shown, r in enumerate(cells):
         text = line(r)
+        if groups and (not shown or groups[shown] != groups[shown - 1]):
+            text = f"{groups[shown]}\n{text}"
         if size + 1 + len(text) + len(more(len(cells) - shown - 1)) > limit:
             return "```\n" + "\n".join(lines) + "\n```" + more(len(cells) - shown)
         lines.append(text)
@@ -410,12 +416,18 @@ def rank_table(
 
 
 def name_room(
-    rows: Sequence[Sequence[object]], headers: Sequence[str], most: int = NAME_WIDTH, least: int = 10
+    rows: Sequence[Sequence[object]],
+    headers: Sequence[str],
+    most: int = NAME_WIDTH,
+    least: int = 10,
+    *,
+    gap: int = 2,
+    width: int = PHONE_WIDTH,
 ) -> int:
-    """How wide the name (last column) of a ``rank_table`` may be so that every line fits a phone:
-    what the other columns leave of ``PHONE_WIDTH``, at most ``most`` and at least ``least``."""
+    """How wide the name (last column) of a ``rank_table`` with this ``gap`` may be so that every line
+    fits a phone: what the other columns leave of ``width``, at most ``most`` and at least ``least``."""
     others = (max(display_width(str(r[i])) for r in (headers, *rows)) for i in range(len(headers) - 1))
-    return max(least, min(most, PHONE_WIDTH - sum(w + 2 for w in others)))
+    return max(least, min(most, width - sum(w + gap for w in others)))
 
 
 def _text(value: object) -> str | None:
@@ -1654,7 +1666,7 @@ def cwl_place_line(
 
 def cwl_next_round_line(round_no: int, war: Any, clan_tag: str) -> str:
     """Our war in a round: the opponent, when its battle day starts (or, on battle day, ends) and
-    both lineups' Town Halls: ``⚔️ Round 4 vs noah clan · battle day in 9 hours · <th19> 15 vs
+    both lineups' Town Halls: ``⚔️ Round 4 vs Rivals · battle day in 9 hours · <th19> 15 vs
     <th19> 15``."""
     ours, theirs = war_sides(war, clan_tag)
     if state_value(war) == "preparation":

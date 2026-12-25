@@ -17,7 +17,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, refresh_button
 from clashhero.cogs._info_embeds import fit, sym, with_icon
-from clashhero.cogs._live_embeds import games_cap, games_dates_lines
+from clashhero.cogs._live_embeds import games_cap, games_dates_lines, since_lines, trophy_table
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
 from clashhero.cogs._war_embeds import (
     CLAN_NAME_WIDTH,
@@ -36,7 +36,8 @@ from clashhero.cogs._war_views import answer_click
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals
 from clashhero.repos import stats
 from clashhero.repos import war as war_repo
-from clashhero.repos.capital import GAMES_GOAL, GAMES_TIERS
+from clashhero.repos.capital import GAMES_GOAL, GAMES_TIERS, counted_since
+from clashhero.services.collector import key_refused
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, NO_ROWS, clan_link, clip, make_embed, ts
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
@@ -534,15 +535,17 @@ class Summary(BaseCog):
             return await self._embed(guild_id, title, "No members recorded yet.")
         body = clan_table(
             [
-                (r["members"], f"{r['total'] or 0:,}", round(r["average"] or 0), r["name"] or r["clan_tag"])
+                (
+                    r["members"],
+                    f"{r['total'] or 0:,}",
+                    f"{r['average'] or 0:,.0f}",
+                    r["name"] or r["clan_tag"],
+                )
                 for r in per_clan
             ],
             ["MEM", "TOTAL", "AVG"],
         )
-        body += section("Top players") + player_table(
-            [(i + 1, r["trophies"] or 0, r["town_hall"] or MISSING, r["name"]) for i, r in enumerate(top)],
-            ["#", "CUPS", "TH"],
-        )
+        body += section("Top players") + trophy_table(top, TABLE_LIMIT)
         return await self._embed(guild_id, title, body)
 
     async def _page_wars(
@@ -622,9 +625,9 @@ class Summary(BaseCog):
                     return await self.coc.get_league_group(tag)
                 except coc.NotFound:  # the API's answer outside CWL
                     return None
-                except coc.PrivateWarLog:
-                    return "private"
                 except coc.ClashOfClansException as e:  # one clan's error never hides the rest
+                    if isinstance(e, coc.PrivateWarLog) and not key_refused(e, self.bot):
+                        return "private"
                     log.warning("CWL status: couldn't read %s's league group: %s", tag, e)
                     return "error"
 
@@ -715,13 +718,13 @@ class Summary(BaseCog):
             )
         body = clan_table(
             [
-                (r["activity"] or 0, names.get(r["clan_tag"], r["clan_tag"]))
+                (f"{r['activity'] or 0:,}", names.get(r["clan_tag"], r["clan_tag"]))
                 for r in sorted(per_clan, key=lambda r: -(r["activity"] or 0))
             ],
             ["ACTIVITY"],
         )
         body += section("Most active") + player_table(
-            [(i + 1, r["value"], r["name"]) for i, r in enumerate(top)], ["#", "SCORE"]
+            [(i + 1, f"{r['value']:,}", r["name"]) for i, r in enumerate(top)], ["#", "SCORE"]
         )
         return await self._embed(guild_id, title, body, season_footer(w))
 
@@ -734,7 +737,7 @@ class Summary(BaseCog):
             ("Donations", await stats.top_season_players(self.db, tags, w.id, "donations", 5)),
             ("War stars (new)", await stats.war_star_leaders(self.db, tags, w.start, w.end, 5)),
             ("Capital gold", await stats.top_season_players(self.db, tags, w.id, "capital_gold", 5)),
-            ("Attack wins", await stats.top_season_players(self.db, tags, w.id, "attack_wins", 5)),
+            ("Attack wins", await stats.top_attackers(self.db, tags, w.id, 5)),
             ("Activity", await stats.top_season_players(self.db, tags, w.id, "activity", 5)),
         ]
         for title, rows in sections:
@@ -747,8 +750,14 @@ class Summary(BaseCog):
             scores = [{"name": r["name"], "value": r["points"]} for r in cg]
             name, value = best_field("Clan Games", scores, f"{games.start:%b}")
             e.add_field(name=name, value=value)
-        if not e.fields:
-            e.description = f"Nothing recorded {season_reach(w)}."
+        lines = [] if e.fields else [f"Nothing recorded {season_reach(w)}."]
+        # The game counts a season's donations itself, the rest is only counted since a clan was added.
+        if any(rows for title, rows in sections if title != "Donations") or cg or season == "previous":
+            since = {t: await counted_since(self.db, t, w.start) for t in tags}
+            lines += since_lines(w, since, names)
+            if e.fields and any(at and w.start < at < w.end for at in since.values()):
+                lines.append("-# Donations cover the whole season.")
+        e.description = "\n".join(lines) or None
         e.set_footer(text=season_footer(w))
         return e
 

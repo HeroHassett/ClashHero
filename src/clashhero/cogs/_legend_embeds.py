@@ -27,7 +27,7 @@ from clashhero.utils.fmt import (
     ts,
 )
 from clashhero.utils.fmt import stars as text_stars
-from clashhero.utils.ranked import LEGEND_ONE, LEGEND_RESET_TROPHIES
+from clashhero.utils.ranked import LEGEND_ONE, LEGEND_RESET_TROPHIES, league_groups
 from clashhero.utils.seasons import Window, season_by_id, season_for_date, season_label
 from clashhero.utils.style import SEP
 
@@ -64,12 +64,18 @@ def _cell(value: object) -> str:
     return MISSING if value is None else str(value)
 
 
-def fit_table(rows: Sequence[Sequence[Any]], headers: Sequence[str], limit: int = TABLE_LIMIT) -> str:
+def fit_table(
+    rows: Sequence[Sequence[Any]],
+    headers: Sequence[str],
+    limit: int = TABLE_LIMIT,
+    leagues: Sequence[str | None] = (),
+) -> str:
     """``table()`` in at most ``limit`` characters: rows that don't fit are left off the end, the
-    code block still closed, and counted under it ("… 12 more")."""
-    keep = len(rows)
+    code block still closed, and counted under it ("… 12 more"). ``leagues``: each row's, named above
+    its players (a column would make lines that are as wide as a phone much wider)."""
+    keep, groups = len(rows), league_groups(leagues)
     while True:
-        text = table(rows[:keep], headers)
+        text = table(rows[:keep], headers, groups[:keep])
         if keep < len(rows):
             text += f"\n… {len(rows) - keep} more"
         if len(text) <= limit or keep == 0:
@@ -317,16 +323,20 @@ def reminder_embed(
     left: int,
     cap: int,
     ends_at: datetime,
+    now: datetime,
     weekly: bool,
     color: discord.Color | None = None,
 ) -> discord.Embed:
     """The one-hour reminder: "Name (#TAG)" linked as the title, then how long is left (the reset
-    as a relative Discord timestamp) and how many attacks are still to do, with game icons."""
+    as a relative Discord timestamp) and how many attacks are still to do, with game icons. One that
+    trouble held up says how long is left by then."""
     period = "ranked week" if weekly else "legend day"
+    minutes = max(1, round((ends_at - now).total_seconds() / 60))  # as Discord counts beside it
+    time_left = "1 hour" if minutes >= 45 else f"{minutes} minute{'' if minutes == 1 else 's'}"
     e = _player_embed(name, tag, color)
     e.description = "\n".join(
         (
-            f"{sym('ui_stopwatch', '⏱️')} **1 hour left** in the {period} · resets {ts(ends_at, 'R')}",
+            f"{sym('ui_stopwatch', '⏱️')} **{time_left} left** in the {period} · resets {ts(ends_at, 'R')}",
             f"{kind_icon('attack')} **{left}** of **{cap}** attacks left",
         )
     )
@@ -627,7 +637,8 @@ def board_embed(
     e = discord.Embed(title=title, color=color)
     L.clan_author(e, clan_name, clan_tag, badge_url)
     if entries:
-        e.description = fit_table(board_lines(entries), board_headers(entries))
+        leagues = [entry.league for entry in entries]
+        e.description = fit_table(board_lines(entries), board_headers(entries), leagues=leagues)
     else:
         e.description = "No players yet."
     battles = latest_battles(entries, latest) if latest > 0 else []
@@ -703,7 +714,7 @@ def clan_day_embed(
         line.append(cell_text(r["name"] or r.get("player_tag"), NAME_WIDTH))
         lines.append(line)
     headers = ["#", "Start", "End", "Off", "Def", "Net"] + (["3★"] if with_stars else []) + ["Name"]
-    e.description = fit_table(lines, headers)
+    e.description = fit_table(lines, headers, leagues=[r.get("league") for r in rows])
     tot_off = sum(r["offense"] for r in rows)
     tot_def = sum(r["defense"] for r in rows)
     e.add_field(name="Clan offense", value=_trophies(tot_off))

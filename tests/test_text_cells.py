@@ -21,8 +21,8 @@ FAMILY = "👨‍👩‍👧‍👦"
     [
         ("HeroHassett", 11),
         ("江上叶落", 8),  # wide
-        ("Xc✨Hassan", 10),  # ✨ is a wide emoji
-        ("☝PROKING☝", 11),  # drawn as colour emoji on phones
+        ("Bo✨Butter", 10),  # ✨ is a wide emoji
+        ("☝POINTER☝", 11),  # drawn as colour emoji on phones
         ("❤️Love", 6),  # heart + emoji variation selector
         ("👍🏽ok", 4),  # skin tone joins the emoji
         (FAMILY, 2),  # one emoji made of four
@@ -53,7 +53,7 @@ def test_cell_text():
     assert fmt.cell_text("‮evil`name") == "evil'name"
     assert fmt.cell_text("江上✨叶落", 7) == "江上✨…"
     assert fmt.cell_text(None) == fmt.cell_text("  ") == fmt.MISSING
-    assert fmt.cell_text("VM Jack™") == "VM Jack™"  # only letter styles are folded
+    assert fmt.cell_text("Old Jack™") == "Old Jack™"  # only letter styles are folded
 
 
 @pytest.mark.parametrize(
@@ -96,6 +96,12 @@ def test_list_embeds_page_whole_lines():
     assert list_embeds("One", ["a"])[0].title == "One"
 
 
+def test_list_embeds_set_notes_apart_from_the_list():
+    assert list_embeds("Boards", ["a", "b"], notes=["Up to date"])[0].description == "Up to date\n\na\nb"
+    assert list_embeds("Boards", ["a", "b"], notes=[])[0].description == "a\nb"
+    assert list_embeds("Boards", [], empty="None yet.", notes=["Up to date"])[0].description == "None yet."
+
+
 async def test_send_embeds_splits_messages():
     sent = []
 
@@ -131,7 +137,7 @@ def test_account_options(monkeypatch):
         opts[1].emoji.id == 1234567890123456789 and opts[1].description == "#P1"
     )  # the icon replaces "TH19"
     unnamed = ui.account_options([{"player_tag": "#X", "name": None, "town_hall": None}], None)[0]
-    assert (unnamed.label, unnamed.description, unnamed.default) == ("#X", "#X", False)
+    assert (unnamed.label, unnamed.description, unnamed.default) == ("#X", None, False)
 
 
 async def test_clans_autocomplete_completes_the_last_word():

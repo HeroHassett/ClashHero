@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -84,6 +85,9 @@ class FakeResponse:
     def __init__(self):
         self.sent = []
 
+    def is_done(self):
+        return False
+
     async def defer(self, **kwargs):
         pass
 
@@ -132,8 +136,8 @@ def test_raid_weekend_text():
         "total_loot": 50000,
         "attack_count": 30,
         "districts_destroyed": 12,
-        "offensive_reward": 1200,
-        "defensive_reward": 400,
+        "offensive_reward": 216,  # for each attack
+        "defensive_reward": 350,
     }
     members = [{"name": "Alice", "attacks": 6, "attack_limit": 6, "loot": 30000}]
     head, board = raid_weekend_text(summary, members).split("\n\n")
@@ -141,7 +145,8 @@ def test_raid_weekend_text():
         f"**Ended** · {ts(summary['start_time'], 'd')} – {ts(summary['end_time'], 'd')}",
         "**50,000** Capital Gold looted",
         "**30** attacks · **12** districts destroyed",
-        "**1,200** offense medals · **400** defense medals",
+        "**216** medals per attack · **350** for defense",
+        "**1,646** with all 6 attacks",
     ]
     assert board.startswith("```") and "30,000" in board and "6/6" in board
     ongoing = raid_weekend_text(
@@ -202,6 +207,93 @@ async def test_raids_and_history_commands(db):
     assert e.description.startswith("**30,000** Capital Gold looted in **1** raid weekend\n")
 
 
+# ------------------------------------------------------------------ who didn't raid
+
+
+def nov(day, hour=12):
+    return datetime(2026, 11, day, hour, tzinfo=UTC)
+
+
+async def moved(db, player, kind, at):
+    """Pretend that the bot saw a player join or leave the clan."""
+    await db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES ('#C', ?, ?, ?)",
+        (player, kind, at.isoformat()),
+    )
+
+
+async def raids_page(db, weeks_back=0):
+    """The embed /capital raids answers with for the clan."""
+    from clashhero.cogs.capital import Capital
+
+    inter, bot = interaction(db, guild_id=1)
+    await Capital.raids.callback(Capital(bot), inter, None, weeks_back)
+    return inter.followup.sent[-1]["embed"]
+
+
+@pytest.fixture
+async def clan(db):
+    """The clan with a weekend that ended on November 2 at 07:00 without anybody's attack, and one that
+    is on."""
+    await seed_raid(db)
+    await add_clan(db)
+    await db.execute("UPDATE guild_clans SET added_at = '2026-10-01 12:00:00'")
+
+
+@pytest.mark.parametrize(
+    ("moves", "member_now", "listed"),
+    [
+        ([], True, True),
+        ([("join", nov(1))], True, True),
+        ([("join", nov(3))], True, False),
+        ([("leave", nov(1))], False, False),
+        ([("leave", nov(3))], False, True),
+        ([("join", nov(3)), ("leave", nov(4))], False, False),  # only visited
+        ([("leave", nov(3)), ("join", nov(4))], True, True),  # was away for a day
+    ],
+)
+async def test_who_didnt_raid_was_a_member_when_the_weekend_ended(db, clan, moves, member_now, listed):
+    for kind, at in moves:
+        await moved(db, "#D", kind, at)
+    if not member_now:
+        await db.execute("UPDATE players SET clan_tag = NULL WHERE player_tag = '#D'")
+    [field] = (await raids_page(db, weeks_back=1)).fields
+    assert field.value == ("Alice, Bob, Dan" if listed else "Alice, Bob")
+    assert field.name == f"▼ Didn't raid ({3 if listed else 2})"
+
+
+async def test_who_can_still_raid_is_a_member_now(db, clan):
+    await moved(db, "#D", "join", nov(7))
+    [field] = (await raids_page(db)).fields
+    assert (field.name, field.value) == ("▼ Not raided yet (1)", "Dan")
+
+
+@pytest.mark.parametrize(("weeks_back", "start"), [(0, "2026-11-06"), (1, "2026-10-30")])
+async def test_who_raided_for_another_clan_isnt_listed(db, clan, weeks_back, start):
+    await db.execute(
+        "INSERT INTO raid_members (clan_tag, start_time, player_tag, name, attacks, attack_limit, loot) "
+        "VALUES ('#E', ?, '#D', 'Dan', 6, 6, 9)",
+        (f"{start}T07:00:00+00:00",),
+    )
+    assert not any("Dan" in field.value for field in (await raids_page(db, weeks_back)).fields)
+
+
+async def test_a_weekend_from_before_the_clan_was_added_says_whose_list_it_is(db, clan):
+    """The bot can't know who joined or left between its end and then."""
+    from clashhero.utils.fmt import ts
+
+    await db.execute("UPDATE guild_clans SET added_at = '2026-11-03 12:00:00'")
+    [field] = (await raids_page(db, weeks_back=1)).fields
+    assert field.value.split("\n") == [
+        "Alice, Bob, Dan",
+        f"-# Members as of {ts(nov(3), 'D')}, when ClashHero started tracking this clan.",
+    ]
+    assert "-#" not in (await raids_page(db)).fields[0].value
+
+
+# ------------------------------------------------------------------ since when it's counted
+
+
 def dec(day, hour=0):
     return datetime(2026, 12, day, hour, tzinfo=UTC)
 
@@ -216,29 +308,44 @@ async def counted_since(db, monkeypatch):
         monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: dec(24, 10))
     await add_clan(db)
 
-    async def lines(added, season=None):
+    async def lines(added, season=None, word="tracking"):
         await db.execute("UPDATE guild_clans SET added_at = ?", (added.isoformat(),))
         inter, bot = interaction(db, guild_id=1)
         await Capital.contributions.callback(Capital(bot), inter, None, season)
         shown = inter.response.sent[0]["embed"].description.split("\n")
-        return [line for line in shown if "tracking" in line]
+        return [line for line in shown if word in line]
 
     return lines
 
 
-def since_line(day):
+def since_line(day, clans="this clan"):
     from clashhero.utils.fmt import ts
 
-    return f"-# Counted since {ts(day, 'D')}, when ClashHero started tracking this clan."
+    return f"-# Counted since {ts(day, 'D')}, when ClashHero started tracking {clans}."
+
+
+def after_line(day, clans="this clan"):
+    from clashhero.utils.fmt import ts
+
+    return f"-# ClashHero started tracking {clans} on {ts(day, 'D')}, after that season."
+
+
+LAST = SimpleNamespace(value="last")  # /capital contributions season:Last season
 
 
 async def test_contributions_say_since_when_a_new_clan_is_counted(counted_since):
-    from types import SimpleNamespace as NS
-
     added = dec(22, 17)
     assert await counted_since(added) == [since_line(added)]
-    assert await counted_since(added, NS(value="last")) == []  # nothing was counted then
+    assert await counted_since(added, LAST) == [after_line(added)]
     assert await counted_since(datetime(2026, 11, 20, tzinfo=UTC)) == []
+
+
+async def test_a_season_from_before_the_clan_was_added_has_no_total_of_zero(counted_since):
+    head, ended, _ = await counted_since(dec(22), LAST, word="")
+    assert head == "ClashHero has no contributions recorded in the season Nov 2 – Nov 30, 2026."
+    assert "Season ended " in ended
+    # This season goes on.
+    assert (await counted_since(dec(22), word=""))[-1] == "No contributions recorded yet."
 
 
 @pytest.mark.parametrize(
@@ -258,6 +365,98 @@ async def test_a_clan_added_again_is_counted_since_it_was_first_tracked(db, coun
         [(at.isoformat(),) for at in moves],
     )
     assert await counted_since(dec(22)) == ([since_line(since)] if since else [])
+
+
+NAMES = {"#C": "Main", "#2": "Se_cond"}
+EARLIER = datetime(2026, 10, 1, tzinfo=UTC)
+WHOLE = "-# Donations cover the whole season."  # the game counts them itself
+
+
+async def added_on(db, days):
+    """The server's clans, each added at its time."""
+    for tag, at in days.items():
+        await db.add_guild_clan(1, tag)
+        await db.execute("UPDATE guild_clans SET added_at = ? WHERE clan_tag = ?", (at.isoformat(), tag))
+
+
+def counted(name, day):
+    from clashhero.utils.fmt import ts
+
+    return f"-# {name}: counted since {ts(day, 'D')}"
+
+
+@pytest.mark.parametrize(
+    ("days", "lines"),
+    [
+        ({"#C": EARLIER, "#2": EARLIER}, []),
+        ({"#C": dec(10)}, [since_line(dec(10))]),
+        ({"#C": dec(10, 9), "#2": dec(10, 8)}, [since_line(dec(10, 8), "these clans")]),
+        ({"#C": EARLIER, "#2": dec(12)}, [counted("Se\\_cond", dec(12))]),
+        ({"#C": dec(12), "#2": dec(10)}, [counted("Se\\_cond", dec(10)), counted("Main", dec(12))]),
+    ],
+)
+async def test_the_capital_board_says_since_when_new_clans_are_counted(db, days, lines):
+    from clashhero.cogs.autoboards import render_body
+
+    await added_on(db, days)
+    body = (await render_body(db, "capital", list(days), NAMES, dec(24, 10))).split("\n")
+    assert body[1 : 1 + len(lines)] == lines and body[-1].startswith("No capital gold contributions recorded")
+    await db.execute(
+        "INSERT INTO season_stats (season_id, player_tag, clan_tag, capital_gold) "
+        "VALUES ('2026-11-30', '#A', '#C', 900)"
+    )
+    body = (await render_body(db, "capital", list(days), NAMES, dec(24, 10))).split("\n")
+    assert [line for line in body if line.startswith("-#")] == lines and body[1 : 1 + len(lines)] == lines
+
+
+@pytest.fixture
+def best_lines(db, monkeypatch):
+    """The small print of /summary best on December 24, with some gold recorded in one season."""
+    from clashhero.cogs.summary import Summary
+
+    monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: dec(24, 10))
+
+    async def lines(days, season, recorded):
+        await added_on(db, days)
+        await db.execute(
+            "INSERT OR REPLACE INTO season_stats (season_id, player_tag, clan_tag, capital_gold) "
+            "VALUES (?, '#A', '#C', 900)",
+            (recorded,),
+        )
+        cog = Summary(SimpleNamespace(db=db, coc=None))
+        return ((await cog._page_best(1, list(days), NAMES, season)).description or "").splitlines()
+
+    return lines
+
+
+@pytest.mark.parametrize(
+    ("days", "current", "previous"),
+    [
+        ({"#C": dec(10)}, [since_line(dec(10)), WHOLE], [after_line(dec(10))]),
+        (
+            {"#C": EARLIER, "#2": dec(12)},
+            [counted("Se\\_cond", dec(12)), WHOLE],
+            [after_line(dec(12), "Se\\_cond")],
+        ),
+        (
+            {"#C": dec(10), "#2": dec(12)},
+            [counted("Main", dec(10)), counted("Se\\_cond", dec(12)), WHOLE],
+            ["-# ClashHero started tracking these clans after that season."],
+        ),
+        ({"#C": EARLIER}, [], []),
+    ],
+)
+async def test_the_best_performers_say_since_when_new_clans_are_counted(best_lines, days, current, previous):
+    assert await best_lines(days, "current", "2026-11-30") == current
+    nothing = "Nothing recorded in the season Nov 2 – Nov 30, 2026."
+    assert await best_lines(days, "previous", "2026-11-30") == [nothing, *previous]
+
+
+async def test_the_best_of_last_season_say_which_numbers_cover_it_all(best_lines):
+    added = datetime(2026, 11, 10, tzinfo=UTC)  # during that season
+    assert (await best_lines({"#C": added}, "previous", "2026-11-30"))[1:] == [since_line(added)]
+    assert await best_lines({"#C": added}, "previous", "2026-11-02") == [since_line(added), WHOLE]
+    assert await best_lines({"#C": dec(10)}, "previous", "2026-11-02") == [after_line(dec(10))]
 
 
 def test_games_embed_text():

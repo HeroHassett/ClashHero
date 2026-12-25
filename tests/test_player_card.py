@@ -102,6 +102,15 @@ async def test_profile_page_has_no_dead_fields(db):
     assert e.fields == [] and "**Season Stats**" in e.description and len(e.description) <= 4096
 
 
+async def test_profile_page_lists_the_names_a_player_had_before(db):
+    for day, name in enumerate(("One", "Al_ex", "Two"), 1):
+        await db.execute(
+            "INSERT INTO player_names VALUES ('#2PP', ?, ?)", (name, f"2026-11-0{day}T00:00:00+00:00")
+        )
+    [e], _ = await render_player_page(client(db, {"#2PP": card_player()}), None, "#2PP", "profile")
+    assert e.description.endswith("**Previous Names** One, Two")
+
+
 # ------------------------------------------------------------------ persistence
 
 
@@ -219,7 +228,7 @@ async def test_long_history_stays_within_discord_limits(db):
     clans = [f"#{a}{b}Q" for a in "PYLQGRJCUV" for b in "PYL"]
     for i, tag in enumerate(clans):
         await db.execute(
-            "INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, f"海神 Clan_{i} 👑")
+            "INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, f"青竹 Clan_{i} 👑")
         )
     events = [
         (clans[i % 30], "join" if i % 2 else "leave", f"2026-11-{1 + i % 28:02d}T00:00:00+00:00")

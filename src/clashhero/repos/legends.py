@@ -18,11 +18,13 @@ from clashhero.utils.ranked import (
     daily_attack_cap,
     is_legend_one,
     is_tracked_ranked,
+    trophy_order,
     weekly_attack_cap,
 )
 from clashhero.utils.seasons import (
     Window,
     game_season,
+    in_ranked_week,
     legend_day_bounds,
     legend_day_id,
     ranked_week,
@@ -220,7 +222,7 @@ def _fill_defenses(stats: DayStats, battles: Sequence[Battle], day: str, cap: in
 # ------------------------------------------------------------------ one-hour reminders
 
 REMINDER_LEAD = timedelta(hours=1)  # reminders go out this long before the day (or week) ends
-REMINDER_GRACE = timedelta(minutes=15)  # ... or up to this much later, e.g. after a restart
+REMINDER_GRACE = timedelta(minutes=55)  # ... or late, after trouble: while there's time for an attack
 
 
 @dataclass(frozen=True)
@@ -233,7 +235,7 @@ class ReminderWindow:
 def reminder_window(now: datetime, league: str | None) -> ReminderWindow | None:
     """The period a one-hour reminder is due for at ``now``, or None. Legend I attacks reset
     daily (05:00 UTC), the tracked tiers below it weekly (Monday 05:00 UTC); the reminder is due
-    from an hour before the reset until 45 minutes before it."""
+    from an hour before the reset until 5 minutes before it."""
     if not is_tracked_ranked(league):
         return None
     if is_legend_one(league):
@@ -342,11 +344,12 @@ class BoardEntry:
     town_hall: int | None
     trophies: int
     stats: DayStats
+    league: str | None = None
 
 
 def sort_board(entries: Iterable[BoardEntry]) -> list[BoardEntry]:
-    """Highest trophies first; ties broken by today's net, then name."""
-    return sorted(entries, key=lambda e: (-e.trophies, -e.stats.net, e.name.lower()))
+    """Highest league first, then trophies; ties broken by today's net, then name."""
+    return sorted(entries, key=lambda e: (*trophy_order(e.league, e.trophies), -e.stats.net, e.name.lower()))
 
 
 # ------------------------------------------------------------------ subscriptions
@@ -430,6 +433,11 @@ async def mark_reminder_sent(db: Database, sub_id: int, period: str) -> None:
     await db.execute(
         "INSERT OR IGNORE INTO legend_reminders_sent (sub_id, period) VALUES (?, ?)", (sub_id, period)
     )
+
+
+async def unmark_reminder_sent(db: Database, sub_id: int, period: str) -> None:
+    """It didn't go out after all: it's due again."""
+    await db.execute("DELETE FROM legend_reminders_sent WHERE sub_id = ? AND period = ?", (sub_id, period))
 
 
 async def list_subscriptions(
@@ -558,8 +566,14 @@ async def first_legend_days(db: Database, legend_day: str, tags: Sequence[str]) 
     return {r["player_tag"] for r in rows}
 
 
-async def day_stats(db: Database, player_tag: str, legend_day: str) -> DayStats:
+async def day_stats(
+    db: Database, player_tag: str, legend_day: str, *, up_to: tuple[datetime, int] | None = None
+) -> DayStats:
+    """The player's battles of a legend day. ``up_to``: only those up to that one (when it was, and its
+    row id), for a post about it: one read of a player can bring several."""
     rows = await day_events(db, legend_day, [player_tag])
+    if up_to is not None:
+        rows = [r for r in rows if (datetime.fromisoformat(r["occurred_at"]), r["id"]) <= up_to]
     stats = aggregate_day(rows).get(player_tag, DayStats(player_tag))
     first = player_tag in await first_legend_days(db, legend_day, [player_tag])
     stats.cap = daily_attack_cap(await player_league(db, player_tag, legend_day), first_day=first)
@@ -703,7 +717,7 @@ async def day_ends(db: Database, legend_day: str, tags: Sequence[str]) -> dict[s
 async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> list[BoardEntry]:
     """BoardEntry for each tag we have player data for, sorted for display. The trophies of a day
     that's over are the ones it ended with (the current ones are after its reset, but all there is for
-    a player without that day stored)."""
+    a player without that day stored). In an earlier week than this one no league is known."""
     if not tags:
         return []
     ends = await day_ends(db, legend_day, tags) if legend_day != legend_day_id() else {}
@@ -724,6 +738,7 @@ async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> l
             p["town_hall"],
             ends.get(p["player_tag"], p["trophies"] or 0),
             stats.get(p["player_tag"], DayStats(p["player_tag"])),
+            p["league"] if in_ranked_week(legend_day) else None,
         )
         for p in players
     )
@@ -834,11 +849,18 @@ async def mark_daily_posted(db: Database, clan_tag: str, legend_day: str) -> Non
     )
 
 
+async def unmark_daily_posted(db: Database, clan_tag: str, legend_day: str) -> None:
+    """It didn't go out after all: it's due again."""
+    await db.execute(
+        "DELETE FROM legend_daily_posted WHERE clan_tag = ? AND legend_day = ?", (clan_tag, legend_day)
+    )
+
+
 async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[dict]:
     """Per-member day summary for a clan: start/end trophies, offense, defense, net.
     Members are players currently in the clan with a legend_days row for that day."""
     rows = await db.fetchall(
-        "SELECT p.player_tag, p.name, d.start_trophies, d.end_trophies FROM players p "
+        "SELECT p.player_tag, p.name, p.league, d.start_trophies, d.end_trophies FROM players p "
         "JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ? "
         "WHERE p.clan_tag = ?",
         (legend_day, clan_tag),
@@ -852,6 +874,7 @@ async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[di
             dict(
                 player_tag=r["player_tag"],
                 name=r["name"],
+                league=r["league"] if in_ranked_week(legend_day) else None,
                 start=r["start_trophies"],
                 end=r["end_trophies"],
                 offense=s.offense,
@@ -862,5 +885,5 @@ async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[di
                 triples=s.triples if has_details(s.hits("attack")) else None,
             )
         )
-    out.sort(key=lambda x: -(x["end"] or 0))
+    out.sort(key=lambda x: trophy_order(x["league"], x["end"]))
     return out

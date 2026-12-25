@@ -291,9 +291,9 @@ def test_war_choice_names_say_which_war():
     from clashhero.cogs._war_embeds import war_choice_name
 
     row = {"war_type": "cwl", "cwl_round": 3, "opponent_name": "Rivals", "state": "warEnded",
-           "end_time": "2026-12-06T08:00:00+00:00", "clan_name": "Pineapple"}  # fmt: skip
+           "end_time": "2026-12-06T08:00:00+00:00", "clan_name": "Sunflower"}  # fmt: skip
     assert war_choice_name(row) == "CWL round 3 vs Rivals · ended Dec 6"
-    assert war_choice_name(row, with_clan=True) == "CWL round 3 vs Rivals · ended Dec 6 · Pineapple"
+    assert war_choice_name(row, with_clan=True) == "CWL round 3 vs Rivals · ended Dec 6 · Sunflower"
     live = {**row, "war_type": "random", "state": "inWar", "opponent_name": "R" * 120}
     name = war_choice_name(live)
     assert name.startswith("War vs RRR") and name.endswith("· on now") and len(name) <= 100

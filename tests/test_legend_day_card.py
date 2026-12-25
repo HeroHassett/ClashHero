@@ -39,7 +39,7 @@ def hit(trophies, opp="Opp", stars=2, pct=80):
 
 
 def render(attacks=(), defenses=(), cap=8, **kw):
-    args = dict(player_name="JoNico", day=DAY, today=True, trophies=5062, cap=cap, trophy_icon=png())
+    args = dict(player_name="Alice", day=DAY, today=True, trophies=5062, cap=cap, trophy_icon=png())
     return cards.render_legend_day(**{**args, **kw}, attacks=list(attacks), defenses=list(defenses))
 
 
@@ -125,7 +125,7 @@ def test_cjk_and_long_names():
     names = ["龍の騎士団の団長", "전설의 용사", "Supercalifragilistic Expialidocious", "⚡🔥", ""]
     im = open_png(
         render(
-            [hit(40, n, 3, 100) for n in names], [hit(-30, n) for n in names], player_name="龍の騎士 JoNico"
+            [hit(40, n, 3, 100) for n in names], [hit(-30, n) for n in names], player_name="龍の騎士 Alice"
         )
     )
     assert im.size == (1000, cards.legend_day_height(8))
@@ -475,10 +475,10 @@ def test_undrawable_symbols_keep_the_word_break():
     fonts = cards._game_fonts(14)
     if any(cards._has_glyph(f, "🔥") for f in fonts):
         pytest.skip("this host has a font that draws the emoji")
-    assert cards._spaced("KT🔥ISHRAK🔥(L)", 14) == "KT ISHRAK (L)"
+    assert cards._spaced("Go🔥Banana🔥(L)", 14) == "Go Banana (L)"
     assert cards._spaced("🔥🔥", 14) == ""
     cjk = any(cards._has_glyph(f, "戦") for f in fonts)  # without a CJK font, 戦 is a symbol too
-    assert cards._spaced("戦Eren  Yeager", 14) == ("戦Eren Yeager" if cjk else "Eren Yeager")
+    assert cards._spaced("戦Iron  Kettle", 14) == ("戦Iron Kettle" if cjk else "Iron Kettle")
 
 
 async def test_past_day_shows_bod(db, monkeypatch):

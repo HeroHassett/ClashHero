@@ -39,14 +39,14 @@ async def seed(db, clan, points: dict[str, int]) -> None:
 async def test_another_clans_over_count_doesnt_stop_reminders(db):
     await seed(db, "#AAA", {"#X": 4000, "#Y": 1200})
     await seed(db, "#ZZZ", {"#Q": 4300})  # some other server's clan, over-counted
-    _key, _end, pending = await Reminders(NS(db=db))._active_event("games", "#AAA", DURING)
-    assert [(p.player_tag, p.detail) for p in pending] == [("#Y", "1200/4000")]  # #X is done
+    event = await Reminders(NS(db=db))._active_event("games", "#AAA", DURING)
+    assert [(p.player_tag, p.detail) for p in event.pending] == [("#Y", "1,200/4,000")]  # #X is done
 
 
 async def test_reminders_stop_at_the_personal_goal(db):
     await seed(db, "#C", {"#A": 3900, "#B": 4000, "#D": 9000})
-    _key, _end, pending = await Reminders(NS(db=db))._active_event("games", "#C", DURING)
-    assert [(p.player_tag, p.detail) for p in pending] == [("#A", "3900/4000")]
+    event = await Reminders(NS(db=db))._active_event("games", "#C", DURING)
+    assert [(p.player_tag, p.detail) for p in event.pending] == [("#A", "3,900/4,000")]
 
 
 async def test_the_log_shows_the_way_to_the_goal_and_then_the_points(db, monkeypatch):

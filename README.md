@@ -42,7 +42,7 @@ won what and who didn't qualify.
 post when a CWL round's preparation starts, standings with promotion, demotion and projected medals,
 target calling, hit rates by Town Hall difference, defense holds and every member's history.
 
-**CWL rosters.** Sign-up buttons, groups and eligibility rules, with lineups suggested from your
+**CWL rosters.** Signup buttons, groups and eligibility rules, with lineups suggested from your
 members' real war and CWL hit rates. You decide what counts most, every suggestion says why, and
 players you lock stay where they are. Automatic reminders for anyone who hasn't signed up.
 
@@ -80,7 +80,8 @@ more.
 
 Commands that change server settings need **Manage Server**, or a manager role you choose with
 `/config roles`. To let ClashHero post in a private channel, add it to that channel, or to its
-category, in the channel's permissions. Run `/debug` in that channel to see what's missing.
+category, in the channel's permissions. Run `/debug` to see what's missing, in the channel you use it
+in and everywhere ClashHero posts.
 
 ## Good to know
 
@@ -121,7 +122,7 @@ access, updating ClashHero, backups, game icons and keeping up with game updates
 ## Contributing
 
 Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
-development setup and how the code is organised.
+development setup and how the code is organized.
 
 ## License
 

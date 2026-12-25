@@ -189,10 +189,12 @@ def pad(text: str, width: int, *, right: bool = False) -> str:
     return fill + text if right else text + fill
 
 
-def table(rows: Sequence[Sequence[object]], headers: Sequence[str] | None = None) -> str:
+def table(
+    rows: Sequence[Sequence[object]], headers: Sequence[str] | None = None, groups: Sequence[str] = ()
+) -> str:
     """Monospace table in a code block, column widths fitted to content (by display width, so
     names in Chinese, Japanese, Korean or with emoji stay aligned). A sentence without rows: bare
-    column heads look broken."""
+    column heads look broken. ``groups``: each row's, named on a line above the group's first row."""
     if not rows:
         return NO_ROWS
     data = [[str(c).replace("`", "'") for c in r] for r in rows]  # a ` would end the code block
@@ -200,6 +202,9 @@ def table(rows: Sequence[Sequence[object]], headers: Sequence[str] | None = None
         data.insert(0, list(headers))
     widths = [max(display_width(r[i]) for r in data if i < len(r)) for i in range(len(data[0]))]
     lines = [" ".join(pad(c, widths[i]) for i, c in enumerate(r)).rstrip() for r in data]
+    for i in reversed(range(len(groups))):
+        if i == 0 or groups[i] != groups[i - 1]:
+            lines.insert(i + bool(headers), groups[i])
     if headers:
         lines.insert(1, " ".join("-" * w for w in widths))
     return "```\n" + "\n".join(lines) + "\n```"
@@ -221,19 +226,22 @@ def chunk_lines(lines: Sequence[str], limit: int = 4000) -> list[str]:
 async def guild_color(client, guild_id: int | None) -> discord.Color:
     if guild_id is None:
         return discord.Color(DEFAULT_EMBED_COLOR)
-    s = await client.db.get_guild_settings(guild_id)
-    return discord.Color(s["embed_color"] or DEFAULT_EMBED_COLOR)
+    chosen = (await client.db.get_guild_settings(guild_id))["embed_color"]
+    return discord.Color(DEFAULT_EMBED_COLOR if chosen is None else chosen)  # black is 0
 
 
 def maintenance_notice(client) -> str | None:
-    """One-line notice while the Clash API is down (maintenance, or not responding), else None."""
+    """One-line notice while the Clash API is down (maintenance, not responding, or refusing the
+    bot's key), else None."""
     collector = getattr(client, "collector", None)
     if not getattr(collector, "in_maintenance", False):
         return None
     since = collector.maintenance_since
     when = f" since {since:%H:%M} UTC" if since else ""
+    if getattr(collector, "refused", False):
+        return f"⚠️ Clash of Clans API has refused the bot's key{when}: data is paused and may be out of date"
     if getattr(collector, "outage", False):
-        return f"⚠️ Clash of Clans API isn't responding{when}: data is paused and may be out of date"
+        return f"⚠️ Clash of Clans API hasn't responded{when}: data is paused and may be out of date"
     return f"🛠️ Clash of Clans API maintenance{when}: data is paused and may be out of date"
 
 
@@ -254,6 +262,13 @@ def stored_notice(client, stored: bool) -> str | None:
     """The notice for a page: the API's maintenance or outage, else, for a page shown from the
     bot's records because a read just failed, :data:`STORED_NOTICE`."""
     return maintenance_notice(client) or (STORED_NOTICE if stored else None)
+
+
+def saved_line(client, at: datetime | str) -> str:
+    """The first line of a page with what was saved at some time because the game can't be asked. While
+    :func:`maintenance_notice` stands above it, that already says why."""
+    why = "" if maintenance_notice(client) else "; the Clash API couldn't be reached"
+    return f"-# Saved data from {ts(at)}{why}."
 
 
 async def make_embed(client, guild_id: int | None, **kwargs) -> discord.Embed:

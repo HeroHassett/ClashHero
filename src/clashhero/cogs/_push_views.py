@@ -39,7 +39,7 @@ from clashhero.repos.push_rules import (
 )
 from clashhero.repos.push_text import read_days, read_players, read_prizes
 from clashhero.services.collector import api_down
-from clashhero.services.outbox import send_to_channel
+from clashhero.services.outbox import FAILURES, SHORT_PATIENCE, Undelivered, not_updated, send_to_channel
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import guild_color, ts
 from clashhero.utils.resolve import ResolveError
@@ -51,7 +51,7 @@ log = logging.getLogger(__name__)
 MAX_PLAYERS = 75
 PRIZES_MAX, NOTE_MAX, PLAYERS_MAX = 600, 500, 4000  # characters
 DEFAULT_DAYS = 14
-RETRY_AFTER = timedelta(hours=1)  # after a post that couldn't be sent
+RETRY_AFTER = timedelta(hours=1)  # after a post that was refused
 DRAFTS = 100  # filled-in forms kept in memory
 GONE = "That push event no longer exists."
 
@@ -67,7 +67,7 @@ class _State:
     def __init__(self) -> None:
         self.locks: dict[int, asyncio.Lock] = {}
         self.shown: dict[tuple[int, str], tuple[int, str]] = {}  # (event, post) -> message, content
-        self.retry: dict[tuple[int, str], datetime] = {}  # when a post that failed may go out again
+        self.retry: dict[tuple[int, str], datetime] = {}  # when a refused post may go out again
         self.drafts: dict[tuple[int, int, str, str], FormText] = {}
 
 
@@ -139,23 +139,30 @@ def _content(embeds: Sequence[discord.Embed]) -> str:
 
 
 async def _send(
-    bot, key: tuple[int, str], channel_id: int, embeds: list[discord.Embed]
+    bot, key: tuple[int, str], channel_id: int, embeds: list[discord.Embed], *, once: str | None = None
 ) -> discord.Message | None:
     """Post ``embeds``, remembering what the message shows; None when it couldn't be sent."""
-    message = await send_to_channel(bot, channel_id, embeds=embeds)
+    what = f"{key[1]} post of push event {key[0]}"
+    message = await send_to_channel(
+        bot, channel_id, embeds=embeds, what=what, once=once, patience=SHORT_PATIENCE
+    )
     if message is not None:
         _state().shown[key] = (message.id, _content(embeds))
     return message
 
 
 async def _send_or_wait(
-    bot, key: tuple[int, str], channel_id: int, embeds: list[discord.Embed], now: datetime
+    bot, key: tuple[int, str], channel_id: int, embeds: list[discord.Embed], now: datetime, news: str = ""
 ) -> discord.Message | None:
-    """``_send`` for what's due by itself: after a failure, the next try is an hour later."""
+    """``_send`` for what's due by itself: once refused, the next try is an hour later; what Discord
+    couldn't take is tried again on the next round. ``news``: tells two posts of one kind apart."""
     retry = _state().retry
     if now < retry.get(key, now):
         return None
-    message = await _send(bot, key, channel_id, embeds)
+    try:
+        message = await _send(bot, key, channel_id, embeds, once=f"push {key} {news}")
+    except Undelivered:
+        return None
     if message is None:
         retry[key] = now + RETRY_AFTER
     else:
@@ -185,8 +192,8 @@ async def _edit(
         await channel.get_partial_message(message_id).edit(embeds=embeds)
     except lost:
         return False
-    except discord.HTTPException as e:
-        log.warning("Couldn't edit the %s post of push event %s: %s", key[1], key[0], e)
+    except FAILURES as e:
+        not_updated(channel_id, f"{key[1]} post of push event {key[0]}", e)
         return None
     shown[key] = (message_id, content)
     return True
@@ -255,8 +262,8 @@ async def show_results(bot, r: Reading, now: datetime) -> None:
             # Always the first ones: the posts in between are gone, and what they said changed with them.
             before = event.results_before or event.results_shown
             state |= {"results_changed_at": now, "results_before": before}
-        embeds = post(replace(event, **state))
-        message = await _send_or_wait(bot, key, event.leaders_channel_id, embeds, now)
+        embeds, news = post(replace(event, **state)), f"{event.results_shown} {winners}"
+        message = await _send_or_wait(bot, key, event.leaders_channel_id, embeds, now, news)
         if message is not None:
             await repo.set_state(bot.db, event.id, leaders_message_id=message.id, **state)
             await _delete(bot, event.leaders_channel_id, event.leaders_message_id)
@@ -334,6 +341,7 @@ async def _post_winners(bot, r: Reading, now: datetime) -> tuple[int, int | None
         winners_channel_id=channel_id,
         winners_message_id=message_id,
         posted=winners,
+        cwl_noted=posts.cwl_noted(event, r.standings),
         winners_changed_at=event.winners_changed_at,
     )
     return channel_id, message_id, "" if channel_id == old[0] else await _delete(bot, *old)
@@ -462,21 +470,25 @@ async def read_form(bot, guild, event: PushEvent, text: FormText, now: datetime)
         repeated = [name for tag, name in listed if tag in typed.repeated]
         entrants = [Entrant(tag, name) for tag, name in listed]
     r = await read(bot, event, now, entrants)
-    warnings = await _warnings(bot, guild, r, repeated, new=event.id is None)
+    warnings = _warnings(bot, guild, r, repeated, now, new=event.id is None)
     return Setup(event, text, tuple(listed), tuple(problems), tuple(warnings)), r
 
 
-async def _warnings(bot, guild, r: Reading, repeated: Sequence[str], *, new: bool) -> list[str]:
+def _warnings(bot, guild, r: Reading, repeated: Sequence[str], now: datetime, *, new: bool) -> list[str]:
     """What's worth a second look, though it can be right."""
     event, facts = r.event, r.facts
     out = posts.upside_down_lines(event)
     if new and facts.entrants:
+        # Someone who was never read (None) may well be in it.
+        elsewhere = all(e.legend_one is False and e.rank is None for e in facts.entrants)
+        if elsewhere and now < event.season.end:
+            out.append("None of these players is in Legend I, so nobody has a place or a prize yet.")
         if repeated:
             out.append(f"Listed twice, counted once: {names_text(repeated, 200)}.")
         if away := [e.name for e in facts.entrants if not e.in_clan]:
             out.append(f"Not in the clan now: {names_text(away, 200)}.")
-        if missing := await repo.outside(bot.db, event, [e.tag for e in facts.entrants]):
-            names = names_text([name for _, name, _ in missing], 200)
+        if missing := posts.missing_names(event, facts):
+            names = names_text(missing, 200, bold=False)
             out.append(f"In the clan and in Legend I, but not on the list: {names}.")
     every = resets(event.season)
     known = sum(reset >= facts.known_from for reset in every)  # the last ones, if any
@@ -512,7 +524,7 @@ class PushForm(discord.ui.Modal):
             required=False,
             max_length=PRIZES_MAX,
             default=text.clan_prizes,
-            placeholder="1st $50\n2nd $40\n5th-10th $10",
+            placeholder="1st $50\n2nd $40\n3rd: Gold Pass\n4th-10th $10",
         )
         self.rank_prizes = discord.ui.TextInput(
             style=long,
@@ -531,7 +543,7 @@ class PushForm(discord.ui.Modal):
             ("Prizes by global rank", "One per line. They add up with the ones above.", self.rank_prizes),
             ("Players", "One per line: a tag, or a clan member's name", self.players),
             ("Days in the clan", "Daily resets (05:00 UTC) a player must be there for", self.days),
-            ("Note", "Shown with the rules (optional)", self.note),
+            ("Note", "Shown with the rules (optional). A preview comes next.", self.note),
         ):
             if item is not None:
                 self.add_item(discord.ui.Label(text=label, description=description, component=item))
@@ -546,9 +558,9 @@ class PushForm(discord.ui.Modal):
             self.note.value,
         )
         _keep_draft(interaction.user.id, self.event, text)
-        if self.preview is not None:  # its Edit button keeps this too, should the new preview fail
+        if self.preview is not None:  # opened from that one, which this updates
+            # Its Edit button keeps this too, should the new preview fail.
             self.preview.setup = replace(self.preview.setup, text=text)
-        if interaction.message is not None:  # opened from the preview, which this updates
             await interaction.response.defer()
         else:
             await interaction.response.defer(ephemeral=True, thinking=True)
@@ -562,12 +574,13 @@ class PushForm(discord.ui.Modal):
 
 async def show_preview(interaction: discord.Interaction, event: PushEvent, text: FormText) -> None:
     """The post as it would look, and what to fix or check before it goes out."""
-    now = _now()
-    setup, r = await read_form(interaction.client, interaction.guild, event, text, now)
+    bot, now = interaction.client, _now()
+    setup, r = await read_form(bot, interaction.guild, event, text, now)
     checks = posts.checks_embed(
         r.event,
         r.facts,
         r.standings,
+        old=None if event.id is None else await repo.get_event(bot.db, event.guild_id, event.id),
         problems=setup.problems,
         warnings=setup.warnings,
         color=r.color,
@@ -765,27 +778,23 @@ async def _save_changes(bot, setup: Setup, by: int, now: datetime) -> str:
 # ------------------------------------------------------------------ results
 
 
+async def _results(bot, r: Reading, now: datetime, notice: str | None = None) -> list[list[discord.Embed]]:
+    """The leaders' results: the embeds of each message they take."""
+    cwl = await cwl_flags(bot.db, r, now)
+    embeds = posts.results_embeds(r.event, r.facts, r.standings, r.clan, color=r.color, now=now, cwl=cwl)
+    if notice:
+        embeds.insert(0, discord.Embed(description=f"{ICONS['warning']} {notice}", color=r.color))
+    return embed_pages(embeds)
+
+
 async def send_results(
     interaction: discord.Interaction, r: Reading, now: datetime, *, notice: str | None = None
 ) -> None:
-    """The leaders' private results, with the button that posts the winners under the last page."""
-    db = interaction.client.db
-    embeds = posts.results_embeds(
-        r.event,
-        r.facts,
-        r.standings,
-        r.clan,
-        color=r.color,
-        now=now,
-        outside=await repo.outside(db, r.event, [e.tag for e in r.facts.entrants]),
-        cwl=await cwl_flags(db, r, now),
-    )
-    if notice:
-        embeds.insert(0, discord.Embed(description=f"{ICONS['warning']} {notice}", color=r.color))
+    """The leaders' private results, with the button that posts the winners under the last message."""
     view = ResultsView(r, now)
-    *first, last = embed_pages(embeds)
-    for page in first:
-        await interaction.followup.send(embeds=page, ephemeral=True)
+    *above, last = await _results(interaction.client, r, now, notice)
+    for page in above:
+        view.above.append(await interaction.followup.send(embeds=page, ephemeral=True, wait=True))
     sent = await interaction.followup.send(embeds=last, view=view, ephemeral=True, wait=True)
     await view.remember(interaction, sent)
 
@@ -795,16 +804,49 @@ class ResultsView(EphemeralView):
 
     def __init__(self, r: Reading, now: datetime) -> None:
         super().__init__(timeout=840)
-        self.event_id, self.seen = r.event.id, posts.winners_json(r.standings)
+        self.event_id = r.event.id
+        self.above: list[discord.Message] = []  # the results' other messages, from the top down
+        self._show(r, now)
+
+    def _show(self, r: Reading, now: datetime) -> None:
+        """Make the button fit the results it's under: green only when it changes something."""
+        self.seen = posts.winners_json(r.standings)
         self.post.label = "Update winners" if r.event.posted else "Post winners"
         self.post.disabled = blocked(r.event, r.facts, now) is not None
+        due = r.event.posted is None or posts.winners_due(r.event, r.standings)
+        green = due and not self.post.disabled
+        self.post.style = discord.ButtonStyle.success if green else discord.ButtonStyle.secondary
+
+    async def _redraw(self, interaction: discord.Interaction, r: Reading, now: datetime) -> None:
+        """Show how things are after a press: on every message of the results, or on new ones."""
+        *above, last = await _results(interaction.client, r, now)
+        if not await self._edit_above(above):
+            await send_results(interaction, r, now)
+            return
+        self._show(r, now)
+        await interaction.edit_original_response(embeds=last, view=self)
+
+    async def _edit_above(self, pages: list[list[discord.Embed]]) -> bool:
+        """Put ``pages`` on the messages above the button's. False when they can't show them."""
+        spare = len(self.above) - len(pages)
+        if spare < 0:
+            return False  # a new message would go below the button
+        extra, self.above = self.above[:spare], self.above[spare:]
+        try:
+            for message in extra:
+                await message.delete()
+            for message, page in zip(self.above, pages, strict=True):
+                await message.edit(embeds=page)
+        except discord.HTTPException:  # Discord takes changes of a private message for 15 minutes only
+            return False
+        return True
 
     @discord.ui.button(label="Post winners", style=discord.ButtonStyle.success)
     async def post(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await require(interaction)
         await interaction.response.defer()
         bot, now = interaction.client, _now()
-        where = None
+        where, due = None, []
         async with event_lock(self.event_id):
             event = await repo.get_event(bot.db, interaction.guild_id, self.event_id)
             if event is None:
@@ -813,6 +855,7 @@ class ResultsView(EphemeralView):
             r = await read(bot, event, now)
             same = posts.winners_key(posts.winners_json(r.standings)) == posts.winners_key(self.seen)
             if same and blocked(event, r.facts, now) is None:
+                due = posts.winners_due(event, r.standings) if event.posted else []
                 where = await _post_winners(bot, r, now)
         if where is None:
             notice = (
@@ -826,14 +869,18 @@ class ResultsView(EphemeralView):
             text += "." if event.posted else ", or pick another channel with `/pushevent edit`."
             await interaction.followup.send(embed=fail_embed(text), ephemeral=True)
             return
-        await keep_up(bot, event, now)  # the standings link to the winners
-        button.label = "Update winners"
-        await interaction.edit_original_response(view=self)
-        lines = [
-            f"{'Updated' if event.posted else 'Posted'} the winners in <#{channel_id}>.",
-            left,
-            posts.pay_note(event, r.standings, now),
-        ]
+        after = await keep_up(bot, event, now)  # the standings link to the winners
+        if after is not None:
+            await self._redraw(interaction, after, now)
+        if event.posted is None:
+            text = f"Posted the winners in <#{channel_id}>."
+        elif due:
+            text = f"Updated the winners in <#{channel_id}>."
+        elif message_id != event.winners_message_id:  # it had been deleted
+            text = f"Posted the winners in <#{channel_id}> again."
+        else:
+            text = f"The winners' post in <#{channel_id}> is up to date."
+        lines = [text, left, posts.pay_note(event, r.standings, now)]
         await interaction.followup.send(embed=done(event, "\n".join(filter(None, lines))), ephemeral=True)
 
 

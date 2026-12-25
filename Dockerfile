@@ -1,6 +1,6 @@
 # ClashHero container image.
 #   docker compose up -d --build      (see docker-compose.yml)
-FROM python:3.12-slim
+FROM python:3.12-slim-trixie
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.16 /uv /usr/local/bin/uv
 
@@ -18,7 +18,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY pyproject.toml uv.lock README.md ./
+# The packages first: Docker keeps this step until uv.lock changes, so an update of the bot's own
+# code doesn't install them again.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY README.md ./
 COPY src ./src
 RUN uv sync --frozen --no-dev \
     && useradd --create-home --uid 1000 clashhero \

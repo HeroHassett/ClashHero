@@ -19,8 +19,9 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections import ChainMap, Counter
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections import ChainMap, Counter, defaultdict
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -122,8 +123,10 @@ FINISH_SAME = 100  # as many first places the same, trophies and all: still the 
 FINISH_WAIT = timedelta(days=7)  # a ranking that never looked complete is then stored as it is
 LEGEND_LEAGUE_ID = 29000022  # the API's Legend League, whose seasons hold final rankings
 MAX_SEASON_PAGES = 200  # 1000 players a page; a season had about 12k
-# ClashHero's own daily Legend I ranking: read every known Legend I player just before the reset.
-LEGEND_RANK_TIME = dtime(4, 44, tzinfo=UTC)  # ~12k players took about 9 minutes
+# ClashHero's own daily Legend I ranking: read every known Legend I player just before the reset. The
+# times after the first are for a night on which it couldn't run then: a restart, or the API was down.
+LEGEND_RANK_TIMES = [dtime(4, minute, tzinfo=UTC) for minute in range(44, 51)]
+LEGEND_RANK_TAKES = timedelta(minutes=9)  # for ~12k players: it isn't begun with less time left
 LEGEND_RANK_CONCURRENCY = 10  # its own limit, so regular polling keeps going meanwhile
 LEGEND_RANK_STOP_BEFORE_RESET = timedelta(seconds=30)  # never read post-reset trophies
 # Share of each player cycle spent on due and quiet reads; followed and Legend I players are always
@@ -275,15 +278,34 @@ def finish_problem(
 
 
 # The API counts as down (as in maintenance) after this many reads in a row couldn't reach it
-# (server errors, timeouts, no connection) over at least this many seconds, and up again after
-# this many answers in a row: a flaky connection doesn't post "down" and "back" over and over.
+# (server errors, timeouts, no connection), or were refused, over at least this many seconds.
 OUTAGE_AFTER = 5
 OUTAGE_AFTER_SECONDS = 60
-LEGEND_RANK_RETRY_SECONDS = 20  # the Legend I ranking keeps this long to read failed players again
+# It's up again after this many answers over at least this many seconds, with fewer failed reads than
+# answers and no word of maintenance: its servers go down and come back one after the other, and each
+# "down" and "back" is a post in every server's log.
 OUTAGE_CLEAR_ANSWERS = 3
+OUTAGE_CLEAR_SECONDS = 60
+FAILURES_LOGGED = 5  # failed requests a minute, and tracebacks a cycle, written to the log
+START_RETRY_SECONDS = 30  # between tries to load what was last seen, when the database can't be read
+RAIDS_BACK = 9  # raid weekends before the newest that are read again after an outage, as far as pages go
+LEGEND_RANK_RETRY_SECONDS = 20  # the Legend I ranking keeps this long to read failed players again
 
 # The collector loop a read belongs to, for telling whether that loop's cycle got any answers.
 _LOOP: ContextVar[str | None] = ContextVar("collector_loop", default=None)
+
+
+@dataclass
+class _Update:
+    """What became of one clan's, player's, war's or raid's update (see :meth:`Collector._isolated`)."""
+
+    error: Exception | None = None  # its answers can't be processed
+    unanswered: bool = False
+
+
+_UPDATE: ContextVar[_Update | None] = ContextVar("current_update", default=None)
+# The events of the player being stored right now, held back until that's committed.
+_HELD: ContextVar[list[ev.ClashEvent] | None] = ContextVar("held_events", default=None)
 
 
 def _utcnow() -> datetime:
@@ -307,9 +329,18 @@ def unreachable(error: BaseException) -> bool:
     return isinstance(error, (aiohttp.ClientError, asyncio.TimeoutError, OSError))
 
 
-def api_down(error: BaseException) -> bool:
-    """Whether an error means the API is down: maintenance, or it couldn't be reached."""
-    return isinstance(error, coc.Maintenance) or unreachable(error)
+def key_refused(error: BaseException, client: Any = None) -> bool:
+    """Whether an error means the API refuses the bot's key. coc.py calls every refused war read a
+    private war log: for ``client`` (the bot) that counts too while the key is known to be refused."""
+    if isinstance(error, coc.PrivateWarLog):
+        return bool(getattr(getattr(client, "collector", None), "refused", False))
+    return isinstance(error, coc.Forbidden)
+
+
+def api_down(error: BaseException, client: Any = None) -> bool:
+    """Whether an error means the API is down: maintenance, it couldn't be reached, or it refuses
+    the bot's key (see :func:`key_refused`)."""
+    return isinstance(error, coc.Maintenance) or unreachable(error) or key_refused(error, client)
 
 
 class Collector:
@@ -349,18 +380,31 @@ class Collector:
         self._player_tried: dict[str, datetime] = {}
         self.pace = PaceMonitor(cfg.quiet_warn_seconds)
         self.api_errors = 0  # API errors and failed requests so far, for the per-cycle numbers
-        # The API is down: for maintenance, or (``outage``) not responding at all. Everything that
-        # pauses for maintenance pauses for an outage too.
+        # The API is down: for maintenance, or (``outage``) not responding at all, or refusing the bot's
+        # key (``refused``, an outage too). Everything that pauses for maintenance pauses for those too.
         self.in_maintenance = False
         self.outage = False
+        self.refused = False
         self.maintenance_since: datetime | None = None
-        self._failed_in_a_row = 0  # reads that couldn't reach the API, since the last answer
-        self._failing_since: datetime | None = None  # when that run of failures began
-        self._answers_in_a_row = 0  # answers since the last read that couldn't reach the API
+        # Reads since the last answer that were refused (True), or couldn't reach the API (False): how
+        # many, and since when.
+        self._failed_reads: dict[bool, tuple[int, datetime]] = {}
+        # While it's down: when it began to answer again, and the answers and failed reads since.
+        self._answering_since: datetime | None = None
+        self._answers = self._misses = 0
+        self._errors_before = 0  # api_errors when it went down
+        self._logged_failures = (0, 0)  # (minute, failed requests logged in it)
         self._tried: Counter[str | None] = Counter()  # loop name -> reads attempted
         self._answered: Counter[str | None] = Counter()  # loop name -> reads the API answered
         self._at_cycle: dict[str, tuple[int, int]] = {}  # loop name -> (tried, answered) last cycle
+        # Items whose answers can't be processed, by (kind, tag): since when, when that was last logged,
+        # and when it last happened. And per loop and kind: how many of this cycle's items there were,
+        # and how many of them failed.
+        self._failing: dict[tuple[str, str], tuple[datetime, datetime, datetime]] = {}
+        self._items: defaultdict[tuple[str | None, str], list[int]] = defaultdict(lambda: [0, 0])
+        self._stuck: set[str] = set()  # loops that could store nothing in their last cycle
         self._started = False
+        self.started_at: datetime | None = None  # when this run began to collect
         self.back_at: datetime | None = None  # when the API last came back after being down
         self.last_success: dict[str, datetime] = {}  # loop name -> end of last successful cycle
         # Requests kept in flight: the workers each cycle runs, and the cap across all loops.
@@ -374,7 +418,7 @@ class Collector:
         self.rank_loop = tasks.loop(seconds=RANK_POLL_SECONDS)(self._poll_ranks)
         self.country_rank_loop = tasks.loop(seconds=COUNTRY_RANK_POLL_SECONDS)(self._poll_country_ranks)
         self.season_finish_loop = tasks.loop(seconds=SEASON_FINISH_POLL_SECONDS)(self._poll_season_finishes)
-        self.legend_rank_loop = tasks.loop(time=LEGEND_RANK_TIME)(self._rank_legend_one)
+        self.legend_rank_loop = tasks.loop(time=LEGEND_RANK_TIMES)(self._rank_legend_one)
         self._loops = (
             self.clan_loop,
             self.player_loop,
@@ -403,7 +447,20 @@ class Collector:
     async def start(self) -> None:
         if self._started:  # on_ready and a late Clash sign-in can both ask
             return
-        self._started = True
+        self._started, self.started_at = True, _utcnow()
+        while True:
+            try:
+                await self._load()
+                break
+            except Exception:
+                log.exception("Couldn't load what was last seen; trying again in %d s", START_RETRY_SECONDS)
+                await asyncio.sleep(START_RETRY_SECONDS)
+        self.pace.hold(datetime.now(UTC))  # catching up after a restart isn't falling behind
+        for loop in self._loops:
+            loop.start()
+
+    async def _load(self) -> None:
+        """What the bot last saw, so the first read after a start finds what changed since then."""
         for key, data in (await self.db.load_snapshots("clan:")).items():
             self._clans[key[5:]] = ClanSnap.from_json(data)
             self._saved[key] = _digest(data)
@@ -422,73 +479,153 @@ class Collector:
             len(self._clans),
             len(self._players),
         )
-        self.pace.hold(datetime.now(UTC))  # catching up after a restart isn't falling behind
-        for loop in self._loops:
-            loop.start()
 
     def stop(self) -> None:
         for loop in self._loops:
             loop.cancel()
 
-    def note_maintenance(self, now: datetime, *, announce: bool = True, outage: bool = False) -> None:
-        """Mark the Clash API as down (idempotent): for maintenance, or with ``outage`` not
-        responding. Maintenance found during an outage turns it into maintenance (no new post)."""
-        if self.in_maintenance:
-            if self.outage and not outage:  # it's maintenance after all: say so (same stretch)
-                self.outage = False
-                self.dispatch(ev.MaintenanceChanged(started=True, at=now, since=self.maintenance_since))
+    def note_maintenance(
+        self, now: datetime, *, announce: bool = True, outage: bool = False, refused: bool = False
+    ) -> None:
+        """Mark the Clash API as down (idempotent): for maintenance, or with ``outage`` not responding
+        (with ``refused`` too: it refuses the bot's key). Finding out why while it's not responding,
+        or that it's something else now, is announced as part of the same stretch."""
+        why, since = (outage, refused), self.maintenance_since
+        if self.in_maintenance and why in ((self.outage, self.refused), (True, False)):
             return
-        self.in_maintenance, self.maintenance_since, self.outage = True, now, outage
+        if not self.in_maintenance:
+            self.in_maintenance, self.maintenance_since = True, now
+            self._errors_before = self.api_errors
+            self._restart_answers()
+            # coc.py answers from memory for as long as the API said that an answer stays good (10
+            # minutes for a war). One from before says nothing about whether it's back.
+            memory = getattr(getattr(self.coc, "http", None), "cache", None)
+            if hasattr(memory, "clear"):
+                memory.clear()
+        self.outage, self.refused = why
+        if not refused:  # that has its own line
+            log.warning(
+                "The Clash of Clans API is %s: data collection pauses until it's back",
+                "not responding" if outage else "in maintenance",
+            )
         if announce:
-            self.dispatch(ev.MaintenanceChanged(started=True, at=now, outage=outage))
+            self.dispatch(
+                ev.MaintenanceChanged(started=True, at=now, since=since, outage=outage, refused=refused)
+            )
 
-    def _note_unreachable(self) -> None:
-        """A read that couldn't reach the API (server error, timeout, no connection): enough of
-        them in a row, over long enough with no answer in between, mean it's down."""
+    def _restart_answers(self) -> None:
+        self._answering_since, self._answers, self._misses = None, 0, 0
+
+    def _note_failure(self, error: Exception) -> None:
+        """A read without an answer. Enough in a row that couldn't reach the API (server error,
+        timeout, no connection), or were refused, over long enough, mean it's down."""
         now = _utcnow()
-        self._answers_in_a_row = 0
-        self._failed_in_a_row += 1
-        self._failing_since = self._failing_since or now
-        if self._failed_in_a_row >= OUTAGE_AFTER and now - self._failing_since >= timedelta(
-            seconds=OUTAGE_AFTER_SECONDS
-        ):
-            self.note_maintenance(now, outage=True)
+        self.api_errors += 1
+        self._log_failure(error, now)
+        refused = isinstance(error, coc.Forbidden)
+        if not refused and not unreachable(error):
+            return
+        self._misses += 1
+        if self._misses > self._answers:
+            self._restart_answers()
+        failed, since = self._failed_reads.get(refused, (0, now))
+        self._failed_reads[refused] = (failed + 1, since)
+        if failed + 1 < OUTAGE_AFTER or now - since < timedelta(seconds=OUTAGE_AFTER_SECONDS):
+            return
+        if refused and not self.refused:
+            log.error(
+                "The Clash of Clans API refuses the bot's key (%s): nothing is updated until that's "
+                "fixed. The key was deleted or belongs to another IP address; a second copy of the bot "
+                "using the same login does that. With COC_EMAIL and COC_PASSWORD a restart makes a new "
+                "key; with COC_API_TOKENS add this machine's IP address to the key at "
+                "developer.clashofclans.com.",
+                error,
+            )
+        self.note_maintenance(now, outage=True, refused=refused)
+
+    def _log_failure(self, error: Exception, now: datetime) -> None:
+        """A few failed requests a minute say what's wrong. All of them, thousands a minute with many
+        players, would bury everything else (the API being down has its own line)."""
+        minute = int(now.timestamp() // 60)
+        logged = self._logged_failures[1] if self._logged_failures[0] == minute else 0
+        self._logged_failures = (minute, logged + 1)
+        quiet = self.in_maintenance or logged >= FAILURES_LOGGED
+        level = logging.DEBUG if quiet else logging.WARNING
+        if isinstance(error, coc.HTTPException):
+            log.log(level, "API error: %s", error)
+        else:
+            log.log(level, "Couldn't reach the Clash API: %r", error)  # no traceback for every request
 
     FRESH_LOOPS = ("clans", "players", "wars")
 
     def fresh_for(self, *loops: str) -> bool:
         """Whether the data from these loops (default: clans, players, wars) is current: the API
-        isn't down, and each has finished a cycle since it came back. What runs on stored data
-        (summaries, reminders) waits for its loops, so it doesn't go out on numbers from before
-        the outage."""
-        if self.in_maintenance:
+        isn't down, and each has finished a cycle begun since it came back and since the bot started.
+        What runs on stored data (summaries, reminders) waits for its loops, so it doesn't go out on
+        numbers from before the outage, or before the bot was off."""
+        loops = loops or self.FRESH_LOOPS
+        if self.in_maintenance or self.started_at is None or not self._stuck.isdisjoint(loops):
             return False
-        if self.back_at is None:
-            return True
-        return all(
-            (self.last_success.get(n) or self.back_at) > self.back_at for n in loops or self.FRESH_LOOPS
-        )
+        since = max(self.started_at, self.back_at or self.started_at)
+        return all(self.last_success.get(n, since) > since for n in loops)
 
     @property
     def fresh(self) -> bool:
         return self.fresh_for()
 
     def _note_answer(self, loop: str | None) -> None:
-        self._failed_in_a_row, self._failing_since = 0, None
-        self._answers_in_a_row += 1
+        self._failed_reads.clear()
         self._answered[loop] += 1
+        if not self.in_maintenance:
+            return
+        now = _utcnow()
+        self._answering_since = self._answering_since or now
+        self._answers += 1
+        if self._answers >= OUTAGE_CLEAR_ANSWERS and now - self._answering_since >= timedelta(
+            seconds=OUTAGE_CLEAR_SECONDS
+        ):
+            self._note_back(self._answering_since)
+
+    def _note_back(self, at: datetime) -> None:
+        """The API has answered for long enough: it's been up again since ``at``."""
+        since, outage, refused = self.maintenance_since or at, self.outage, self.refused
+        self.in_maintenance = self.outage = self.refused = False
+        self.maintenance_since, self.back_at = None, at
+        self.pace.hold(datetime.now(UTC))  # catching up after maintenance isn't falling behind
+        failed = self.api_errors - self._errors_before
+        log.warning(
+            "The Clash of Clans API is back after %.0f min%s",
+            (at - since).total_seconds() / 60,
+            f" ({failed:,} requests failed)" if failed else "",
+        )
+        self.dispatch(
+            ev.MaintenanceChanged(started=False, at=at, since=since, outage=outage, refused=refused)
+        )
 
     def _cycle_done(self, name: str, now: datetime) -> None:
-        """A loop finished a cycle: its data counts as fresh unless the API is down or every read
-        this loop tried since its last cycle failed (a cycle with nothing to read is fresh)."""
+        """A loop finished a cycle: its data counts as fresh unless the API is down, every read this
+        loop tried since its last cycle failed (a cycle with nothing to read is fresh), or not one of
+        its clans, players, wars or raids could be processed."""
+        items, failed = self._items[name, name.removesuffix("s")]  # not the look-ups on the side
+        for key in [k for k in self._items if k[0] == name]:
+            del self._items[key]
+        self._failing = {k: v for k, v in self._failing.items() if now - v[2] < timedelta(days=1)}
+        if stuck := 0 < items == failed:
+            self._stuck.add(name)
+        else:
+            self._stuck.discard(name)
         tried, answered = self._tried[name], self._answered[name]
         last_tried, last_answered = self._at_cycle.get(name, (0, 0))
-        if not self.in_maintenance and (answered > last_answered or tried == last_tried):
+        if not self.in_maintenance and not stuck and (answered > last_answered or tried == last_tried):
             self.last_success[name] = now
         self._at_cycle[name] = (tried, answered)
 
     def dispatch(self, event: ev.ClashEvent) -> None:
-        self.bot.dispatch(event.event_name, event)
+        held = _HELD.get()
+        if held is None:
+            self.bot.dispatch(event.event_name, event)
+        else:
+            held.append(event)
 
     def clan_snapshot(self, clan_tag: str) -> ClanSnap | None:
         """The clan as of its last poll (members with Town Hall, role and donations), if any."""
@@ -516,58 +653,74 @@ class Collector:
     async def _guarded(self, coro: Awaitable[Any]) -> Any:
         """Run one API-touching unit of work, tracking maintenance and swallowing per-item
         errors so one bad tag doesn't stop the cycle."""
-        loop = _LOOP.get()
+        loop, update = _LOOP.get(), _UPDATE.get() or _Update()
         async with self._sem:
             self._tried[loop] += 1
             try:
                 result = await coro
             except coc.Maintenance:
-                self._failed_in_a_row, self._failing_since, self._answers_in_a_row = 0, None, 0
+                update.unanswered = True
+                self._failed_reads.clear()
+                self._restart_answers()
                 self.note_maintenance(_utcnow())
                 return None
-            except (coc.NotFound, coc.PrivateWarLog, coc.Forbidden):
+            except coc.NotFound:
                 self._note_answer(loop)  # an answer: the API is up
                 return None
-            except coc.HTTPException as e:
-                self.api_errors += 1
-                log.warning("API error: %s", e)
-                if unreachable(e):
-                    self._note_unreachable()
+            except (coc.HTTPException, TimeoutError, aiohttp.ClientError, OSError) as e:
+                # A private war log is an answer too. coc.py calls any refused war read that, though:
+                # while other reads are refused, it's the key.
+                if isinstance(e, coc.PrivateWarLog) and not (self.refused or True in self._failed_reads):
+                    self._note_answer(loop)
+                else:
+                    update.unanswered = True
+                    self._note_failure(e)
                 return None
-            except (TimeoutError, aiohttp.ClientError, OSError) as e:
+            except Exception as e:  # coc.py can't make anything of the answer
                 self.api_errors += 1
-                log.warning("Couldn't reach the Clash API: %r", e)  # no traceback for every request
-                self._note_unreachable()
-                return None
-            except Exception:
-                self.api_errors += 1
-                log.exception("Collector task failed")
+                update.error = update.error or e
+                if _UPDATE.get() is None:
+                    log.exception("Collector task failed")
                 return None
         self._note_answer(loop)
-        if self.in_maintenance and (not self.outage or self._answers_in_a_row >= OUTAGE_CLEAR_ANSWERS):
-            since, outage = self.maintenance_since, self.outage
-            self.in_maintenance, self.outage, self.maintenance_since = False, False, None
-            self.back_at = _utcnow()
-            self.pace.hold(datetime.now(UTC))  # catching up after maintenance isn't falling behind
-            self.dispatch(
-                ev.MaintenanceChanged(started=False, at=datetime.now(UTC), since=since, outage=outage)
-            )
         return result
-
-    _failure_logged: set[tuple[str, str]] = set()
 
     async def _isolated(self, coro: Awaitable[Any], what: str, tag: str) -> None:
         """Run one clan/player/war/raid update; log and skip it on error instead of failing the
         whole cycle. Unexpected API data after a game update shows up here first."""
+        update = _Update()
+        token = _UPDATE.set(update)
         try:
             await coro
-        except Exception:
-            key = (what, tag)
-            if key not in self._failure_logged:  # log each failing item once, not every minute
-                self._failure_logged.add(key)
-                log.exception("Skipping %s %s: couldn't process its data", what, tag)
-        else:
-            self._failure_logged.discard((what, tag))
+        except Exception as e:
+            update.error = update.error or e
+        finally:
+            _UPDATE.reset(token)
+        if update.unanswered and update.error is None:
+            return
+        now, count = _utcnow(), self._items[_LOOP.get(), what]
+        count[0] += 1
+        if update.error is None:
+            if failing := self._failing.pop((what, tag), None):
+                log.warning("%s %s is processed again (failed since %s)", what, tag, _iso(failing[0]))
+            return
+        count[1] += 1
+        since, logged, _ = self._failing.get((what, tag), (now, None, now))
+        if logged is None or now - logged >= timedelta(days=1):  # not every minute
+            log.error(
+                "Skipping %s %s: couldn't process its data: %r",
+                what,
+                tag,
+                update.error,
+                exc_info=update.error if count[1] <= FAILURES_LOGGED else None,
+            )
+            logged = now
+        self._failing[what, tag] = (since, logged, now)
+
+    def failing_items(self, now: datetime) -> Counter[str]:
+        """How many clans, players, wars, raids... answer with something that can't be processed, by
+        kind. Those that last did so over an hour ago aren't read any more."""
+        return Counter(what for (what, _), v in self._failing.items() if now - v[2] < timedelta(hours=1))
 
     async def _record_activity(
         self, player_tag: str, clan_tag: str | None, now: datetime, amount: int = 1
@@ -897,10 +1050,34 @@ class Collector:
         elif change == "recovered":
             log.info("Collection has caught up")
 
+    def _player_memory(self) -> tuple[dict[str, Any], ...]:
+        """What a player's read changes in memory before it's stored."""
+        return self._battle_cursors, self._battlelog_fetched, self._rises, self._attack_counted
+
+    @asynccontextmanager
+    async def _storing_player(self, tag: str, before: Sequence[Any]) -> AsyncIterator[list[ev.ClashEvent]]:
+        """Store one read of a player as one batch, collecting its events: they're for sending once
+        it's committed. If that fails, the memory goes back to ``before`` (of :meth:`_player_memory`),
+        so the next read finds the same changes again, posts them once and has no trophies to explain."""
+        events: list[ev.ClashEvent] = []
+        token = _HELD.set(events)
+        try:
+            async with self.db.batch():
+                yield events
+        except BaseException:
+            for memory, value in zip(self._player_memory(), before, strict=True):
+                memory.pop(tag, None)
+                if value is not None:
+                    memory[tag] = value
+            raise
+        finally:
+            _HELD.reset(token)
+
     async def _poll_player(self, tag: str, now: datetime) -> None:
         player = await self._guarded(self.coc.get_player(tag))
         if player is None:
             return
+        before = [memory.get(tag) for memory in self._player_memory()]
         new = PlayerSnap.from_coc(player)
         old, seen = self._players.get(tag), self._player_seen.get(tag)
         crossing = crossing_between(seen, now) if old is not None else NO_CROSSING
@@ -919,7 +1096,7 @@ class Collector:
                     prev = None  # from an earlier stay up here: what they did below since is no news
                 first_look = prev is None or prev.timestamp is None
                 fresh, cursor = take_new(battles, prev)
-                self._battle_cursors[tag] = cursor
+                self._battle_cursors[tag] = replace(cursor)  # a copy: storing the battles changes it
                 note_unknown_types(fresh)
                 logged = ([b for b in battles if b.ranked], {b.key for b in fresh})
                 if first_look and seen is not None:
@@ -930,7 +1107,7 @@ class Collector:
             attacked = False  # if they did, the log's next read, minutes from now, tells
         elif old is not None and seen is not None:
             attacked = await self._attack_behind_rise(old, new, now, seen)
-        async with self.db.batch():
+        async with self._storing_player(tag, before) as events:
             await self._store_player(new, now)
             if logged is not None:
                 late = await self._sync_battles(old, new, *logged, now, crossing, first_look=first_look)
@@ -950,12 +1127,14 @@ class Collector:
             await self._update_legend_day(new, now)
             if crossing.prev_day is not None:
                 await self._settle_rank(tag, crossing.prev_day)
-            self._players[tag] = new
-            self._player_seen[tag] = now
-            self._active.discard(tag)
             await self._save_snapshot(f"player:{tag}", new.to_json(), now)
             if tag in self._battle_cursors:
                 await self._save_snapshot(f"battles:{tag}", self._battle_cursors[tag].to_json(), now)
+        self._players[tag] = new
+        self._player_seen[tag] = now
+        self._active.discard(tag)
+        for event in events:
+            self.dispatch(event)
 
     BATTLELOG_REFRESH = timedelta(minutes=10)
 
@@ -1186,12 +1365,16 @@ class Collector:
             running = old.trophies
             for b in battles:
                 running += b.trophies
-                await self.db.execute(
+                event_id = await self.db.execute(
                     "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, "
                     "trophies, trophies_after, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (new.tag, day, season, b.kind, b.trophies, running, _iso(now)),
                 )
-                self.dispatch(ev.LegendBattle(new.tag, new.name, clan, b.kind, b.trophies, running, now, day))
+                self.dispatch(
+                    ev.LegendBattle(
+                        new.tag, new.name, clan, b.kind, b.trophies, running, now, day, event_id=event_id
+                    )
+                )
 
     async def _sync_battles(
         self,
@@ -1599,12 +1782,12 @@ class Collector:
         await self._reread_rounds_closed_blind(now)
         await run_workers(
             tags,
-            lambda t: self._isolated(self._read_missing_rounds(t, now), "CWL rounds", t),
+            lambda t: self._isolated(self._read_missing_rounds(t, now), "past CWL round", t),
             workers=self._workers,
         )
         await run_workers(
             tags,
-            lambda t: self._isolated(self._poll_cwl_preparation(t), "cwl preparation", t),
+            lambda t: self._isolated(self._poll_cwl_preparation(t), "CWL round", t),
             workers=self._workers,
         )
         self._cycle_done("wars", now)
@@ -2095,6 +2278,7 @@ class Collector:
     async def _poll_country_ranks(self) -> None:
         """Every country's top 200 (players who set that country in-game): their flag and local
         rank. About 255 small requests, run every few hours through the usual concurrency limit."""
+        _LOOP.set("country_ranks")
         now = datetime.now(UTC)
         base = self.coc.http.base_url
         data = await self._guarded(
@@ -2199,8 +2383,10 @@ class Collector:
         it as that legend day's end-of-day ranking (the API's daily ranking stops at 200)."""
         now = _utcnow()
         day = legend_day_id(now)
+        if legend_day_bounds(now)[1] - now < LEGEND_RANK_TAKES or await ranks.has_full_ranking(self.db, day):
+            return
         if self.in_maintenance:  # the reads would fail: no ranking beats a wrong one
-            log.warning("Legend I ranking skipped: the Clash API is down")
+            log.warning("Legend I ranking has to wait: the Clash API is down")
             return
         self.ranking_running = True  # quiet player reads pause, leaving the API to the ranking
         try:
@@ -2229,7 +2415,7 @@ class Collector:
     async def build_legend_ranking(self, now: datetime) -> list[tuple[str, int, int]]:
         """(tag, rank, trophies) for every candidate still in Legend I, read before the reset."""
         # Stop before the reset: a time budget measured on the wall clock from now on.
-        stop_at = datetime.now(UTC) + (legend_day_bounds(now)[1] - LEGEND_RANK_STOP_BEFORE_RESET - now)
+        stop_at = _utcnow() + (legend_day_bounds(now)[1] - LEGEND_RANK_STOP_BEFORE_RESET - now)
         since = legend_day_id(now - timedelta(days=14))
         candidates = await ranks.legend_one_candidates(self.db, since)
         base = self.coc.http.base_url
@@ -2243,10 +2429,10 @@ class Collector:
 
         async def one(tag: str, until: datetime = first_stop) -> None:
             nonlocal aborted
-            if aborted or datetime.now(UTC) >= until:
+            if aborted or _utcnow() >= until:
                 return
             async with sem:
-                if aborted or datetime.now(UTC) >= until:
+                if aborted or _utcnow() >= until:
                     return
                 read.add(tag)
                 try:
@@ -2271,16 +2457,16 @@ class Collector:
         if aborted:
             log.warning("Legend I ranking skipped: the API is in maintenance")
             return []
-        # A player left out moves everyone below them up a place: past a few, store nothing.
-        if len(failed) > max(2, len(candidates) // 100):
+        # A player left out, without an answer or without time to ask, moves everyone below them up a
+        # place: past a few, store nothing.
+        left_out = len(failed) + len(candidates) - len(read)
+        if left_out > max(2, len(candidates) // 100):
             log.warning(
-                "Legend I ranking skipped: %d of %d players couldn't be read", len(failed), len(candidates)
+                "Legend I ranking skipped: %d of %d players couldn't be read before the reset",
+                left_out,
+                len(candidates),
             )
             return []
-        if missed := len(candidates) - len(read):
-            log.warning(
-                "Legend I ranking: %d of %d candidates not read before the reset", missed, len(candidates)
-            )
         return ranks.competition_ranks(found.items())
 
     # ------------------------------------------------------------------ capital raids
@@ -2299,7 +2485,29 @@ class Collector:
         log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=1))
         if not log_:
             return
-        entry = log_[0]
+        weekends, newest = [log_[0]], _ts(log_[0].start_time)
+        # An older one still stored as ongoing ended while the bot, or the API, was off until the next
+        # began: its final numbers are further down the log, with any weekend missed altogether.
+        unfinished = await self.db.fetchval(
+            "SELECT MIN(start_time) FROM raid_seasons WHERE clan_tag = ? AND state = 'ongoing' "
+            "AND start_time < ?",
+            (clan_tag, _iso(newest)),
+        )
+        if unfinished is not None:
+            weeks = round((newest - datetime.fromisoformat(unfinished)) / timedelta(weeks=1))
+            log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=min(weeks, RAIDS_BACK) + 1))
+            if log_:
+                weekends = [w for w in log_ if _iso(_ts(w.start_time)) >= unfinished]
+        for weekend in weekends:
+            await self._store_raid(clan_tag, weekend)
+        if unfinished is not None and log_:  # one that isn't in the log any more ended as last seen
+            await self.db.execute(
+                "UPDATE raid_seasons SET state = 'ended' WHERE clan_tag = ? AND state = 'ongoing' "
+                "AND start_time < ?",
+                (clan_tag, _iso(newest)),
+            )
+
+    async def _store_raid(self, clan_tag: str, entry: Any) -> None:
         start, end = _iso(_ts(entry.start_time)), _ts(entry.end_time)
         state = str(getattr(entry.state, "value", entry.state))
         async with self.db.batch():

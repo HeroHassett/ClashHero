@@ -8,7 +8,9 @@ from datetime import datetime
 
 from clashhero.db import Database
 from clashhero.repos.autoboards import from_iso
+from clashhero.repos.stats import in_clan_at
 
+RAID_ATTACKS = 6  # a raid weekend's attacks: 5, and a bonus one for finishing off a district
 # How many points of one player count for the clan (10,000 since December 2025). Pass ``cap`` for
 # Clan Games that raise it.
 GAMES_PLAYER_CAP = 10_000
@@ -43,12 +45,14 @@ async def raid_members(db: Database, clan_tag: str, start_time: str) -> list[dic
 
 
 async def raid_non_participants(db: Database, clan_tag: str, start_time: str) -> list[dict]:
-    """Current clan members (from players) with no raid attacks in that weekend."""
+    """Who was in the clan when a raid weekend ended (who is in it, while it's on) and has no attack in
+    it, neither for this clan nor for another one."""
     rows = await db.fetchall(
-        "SELECT p.player_tag, p.name, p.town_hall FROM players p WHERE p.clan_tag = ? "
-        "AND p.player_tag NOT IN (SELECT player_tag FROM raid_members WHERE clan_tag = ? "
-        "AND start_time = ? AND attacks > 0) ORDER BY p.name",
-        (clan_tag, clan_tag, start_time),
+        "SELECT p.player_tag, p.name, p.town_hall FROM raid_seasons s, players p "
+        f"WHERE s.clan_tag = ? AND s.start_time = ? AND {in_clan_at('s.clan_tag', 's.end_time')} "
+        "AND p.player_tag NOT IN (SELECT player_tag FROM raid_members WHERE start_time = ? "
+        "AND attacks > 0) ORDER BY p.name",
+        (clan_tag, start_time, start_time),
     )
     return [dict(r) for r in rows]
 
@@ -77,11 +81,14 @@ async def capital_contributions(db: Database, clan_tag: str, season_id: str) -> 
     return [dict(r) for r in rows]
 
 
-async def gold_counted_since(db: Database, clan_tag: str, season_start: datetime) -> datetime | None:
-    """Since when a clan's gold of a season is counted: since the clan was added (None: no server has
-    it). A clan that was removed and added again keeps its earlier gold. Joins and leaves are only seen
-    in a tracked clan: if there are any from that season before it was added, the first one ever seen
-    tells since when."""
+# ------------------------------------------------------------------ since when it's counted
+
+
+async def counted_since(db: Database, clan_tag: str, start: datetime) -> datetime | None:
+    """Since when what a clan does in the time from ``start`` on is counted: since the clan was added
+    (None: no server has it). A clan that was removed and added again keeps its earlier numbers. Joins and
+    leaves are only seen in a tracked clan: if there are any from that time before it was added, the first
+    one ever seen tells since when."""
     added = from_iso(
         await db.fetchval("SELECT MIN(added_at) FROM guild_clans WHERE clan_tag = ?", (clan_tag,))
     )
@@ -93,7 +100,13 @@ async def gold_counted_since(db: Database, clan_tag: str, season_start: datetime
         (clan_tag, added.isoformat()),
     )
     first, last = from_iso(moves["first"]), from_iso(moves["last"])
-    return first if last is not None and last >= season_start else added
+    return first if last is not None and last >= start else added
+
+
+async def games_counted_since(db: Database, clan_tag: str, games_id: str) -> datetime | None:
+    """:func:`counted_since` for a month's Clan Games. A join or leave earlier in the month is enough to
+    tell that the clan was tracked: during the games alone there may be none."""
+    return await counted_since(db, clan_tag, from_iso(f"{games_id}-01"))
 
 
 # ------------------------------------------------------------------ clan games
@@ -144,20 +157,16 @@ async def clan_games_months(db: Database, clan_tags: Sequence[str]) -> list[str]
     return [r["games_id"] for r in rows]
 
 
-async def games_counted_since(db: Database, clan_tag: str, games_id: str) -> datetime | None:
-    """Since when the clan's points in a month's Clan Games are counted: since a server added the clan
-    (None: no server has it). Removing a clan and adding it again gives it a later date, but its
-    earlier points stay, so a join or leave the bot saw before that in the same month goes first."""
-    added = from_iso(
-        await db.fetchval("SELECT MIN(added_at) FROM guild_clans WHERE clan_tag = ?", (clan_tag,))
+async def clan_games_elsewhere(db: Database, clan_tag: str, games_id: str) -> list[dict]:
+    """Current members whose points this month aren't the clan's (the game counts a player's points for one
+    clan only), most first. ``clan_tag``: whose they are, "" when that isn't known."""
+    rows = await db.fetchall(
+        "SELECT p.player_tag, p.name, g.points, g.clan_tag FROM players p JOIN clan_games_points g "
+        "ON g.player_tag = p.player_tag AND g.games_id = ? WHERE p.clan_tag = ? AND g.clan_tag != ? "
+        "ORDER BY g.points DESC, p.name",
+        (games_id, clan_tag, clan_tag),
     )
-    seen = from_iso(
-        await db.fetchval(
-            "SELECT MIN(occurred_at) FROM clan_membership_events WHERE clan_tag = ? AND occurred_at >= ?",
-            (clan_tag, games_id),
-        )
-    )
-    return min(added, seen) if added and seen else added
+    return [dict(r) for r in rows]
 
 
 async def clan_games_missing(db: Database, clan_tag: str, games_id: str) -> list[dict]:

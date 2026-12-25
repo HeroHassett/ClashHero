@@ -17,7 +17,7 @@ from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs import _push_views as views
-from clashhero.cogs._base import BaseCog, check_can_post
+from clashhero.cogs._base import BaseCog, check_can_post, keep_running
 from clashhero.cogs._roster_views import clip_lines, md_name, names_text
 from clashhero.cogs.rosters import _ask
 from clashhero.repos import push_events as repo
@@ -35,6 +35,7 @@ from clashhero.utils.seasons import (
     season_label,
 )
 from clashhero.utils.style import SEP, ok_embed
+from clashhero.utils.tags import player_links_to_tags
 
 log = logging.getLogger(__name__)
 
@@ -180,6 +181,7 @@ class PushEvents(BaseCog):
     async def cog_unload(self) -> None:
         self.push_loop.cancel()
 
+    @keep_running
     @tasks.loop(minutes=LOOP_MINUTES)
     async def push_loop(self) -> None:
         try:
@@ -308,6 +310,7 @@ class PushEvents(BaseCog):
         found = await pick_event(interaction, event)
         await interaction.response.defer(ephemeral=True, thinking=True)
         # Beside a tag, a comma is always between two players. Otherwise it can be part of a name.
+        players = player_links_to_tags(players)
         lines = players.replace(",", "\n") if "#" in players else players
         typed = read_players(lines, await views.clan_members(self.db, found.clan_tag))
         already = {e.tag for e in await repo.entrants(self.db, found.id)}

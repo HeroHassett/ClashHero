@@ -3,16 +3,16 @@ signup deadlines, auto-ping windows)."""
 
 from __future__ import annotations
 
-import csv
-import io
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from clashhero.db.database import Database, Row
 from clashhero.repos.roster_weights import ScoringSetting, encode
-from clashhero.utils.tags import is_valid_tag, normalize_tag
+from clashhero.utils.csv_file import to_csv
+from clashhero.utils.ranked import trophy_order
+from clashhero.utils.tags import is_valid_tag, normalize_tag, player_links_to_tags
 
 CATEGORIES = ("cwl", "war", "esports", "trophy")
 # (name, managers only) for a new roster's groups. Self signups go to the first group players
@@ -32,6 +32,9 @@ SUBSTITUTE_NAMES = ("substitute", "substitutes", "subs", "sub")
 # don't get the roster role, don't take a slot (max_members, the per-player limit, "N signed
 # up"), and aren't pinged as "everyone" or "missing"; an explicit ping of the group reaches them.
 NOT_PARTICIPATING = "not participating"
+# A group by this name (any case) holds players who only offered to step in. They are signed up like
+# everybody else; /roster suggest marks them, so that a leader sees it before confirming one.
+AVAILABLE_TO_SUB = "available to sub"
 # SQL: the signup ``m`` (a roster_members row) isn't in a "Not participating" group.
 PARTICIPATING_SQL = (
     "NOT EXISTS (SELECT 1 FROM roster_groups np WHERE np.id = m.group_id "
@@ -48,6 +51,9 @@ SORT_OPTIONS = {
 PING_OPTIONS = ("unregistered", "missing", "everyone")
 # A posted roster whose start is this long ago is history: the 5-minute refresh leaves it alone.
 POST_REFRESH_DAYS = 7
+# How long what a roster is for takes: a day of preparation and one of battle, else a week, like CWL.
+LASTS = {"war": timedelta(hours=47)}
+A_WEEK = timedelta(days=7)
 
 _EDITABLE = frozenset(
     {
@@ -80,8 +86,10 @@ _EDITABLE = frozenset(
         "scoring_weights",
     }
 )
-# A clone keeps the auto-ping "sent" markers, so it doesn't ping the same window a second time.
-_CLONE_COLUMNS = sorted(_EDITABLE - {"name", "channel_id", "message_id", "closed"})
+# A clone starts without the auto-ping: with it, everybody who hasn't answered would be pinged twice.
+_CLONE_COLUMNS = sorted(
+    k for k in _EDITABLE - {"name", "channel_id", "message_id", "closed"} if not k.startswith("autoping_")
+)
 AUTOPING_KINDS = ("start", "end")
 
 
@@ -92,6 +100,11 @@ def default_groups(category: str) -> tuple[tuple[str, bool], ...]:
 def is_not_participating(group_name: str | None) -> bool:
     """The group is the "Not participating" one (see ``NOT_PARTICIPATING``)."""
     return (group_name or "").strip().lower() == NOT_PARTICIPATING
+
+
+def is_available_to_sub(group_name: str | None) -> bool:
+    """The group is the "Available to sub" one (see ``AVAILABLE_TO_SUB``)."""
+    return (group_name or "").strip().lower() == AVAILABLE_TO_SUB
 
 
 def participates(member: Mapping[str, Any]) -> bool:
@@ -105,25 +118,44 @@ _TOKEN = re.compile(r"[#A-Za-z0-9]+")
 
 
 def parse_tags(text: str) -> list[str]:
-    """Extract valid player tags from free text ("#ABC, def | #GHI", newline lists, etc.).
-    Keeps first-seen order and drops duplicates/invalid tokens."""
+    """Extract valid player tags from free text ("#ABC, def | #GHI", newline lists, the game's links
+    to players, etc.). Keeps first-seen order and drops duplicates/invalid tokens."""
     out: list[str] = []
-    for token in _TOKEN.findall(text or ""):
+    for token in _TOKEN.findall(player_links_to_tags(text or "")):
         tag = normalize_tag(token)
         if is_valid_tag(tag) and len(tag) >= 4 and tag not in out:
             out.append(tag)
     return out
 
 
-def check_eligibility(roster: Mapping[str, Any], town_hall: int | None, heroes: int | None) -> str | None:
+class Reason(str):
+    """Why one player can't be on a roster ("needs TH14+ (is TH12)"), with the ``heading`` for
+    several with the same reason ("Town Hall below 14"; default: the text itself). Both may hold a
+    roster's name: escape them when shown."""
+
+    heading: str
+
+    def __new__(cls, text: str, heading: str = "") -> Reason:
+        reason = super().__new__(cls, text)
+        reason.heading = heading or text[:1].upper() + text[1:]
+        return reason
+
+
+NOT_LINKED = Reason("not linked to a Discord user")
+SITS_OUT = Reason("signed up as not participating", "Not participating")
+
+
+def check_eligibility(roster: Mapping[str, Any], town_hall: int | None, heroes: int | None) -> Reason | None:
     """Reason the account can't join, or None if it can."""
     th = town_hall or 0
-    if roster["min_th"] and th < roster["min_th"]:
-        return f"needs TH{roster['min_th']}+ (is TH{th})"
-    if roster["max_th"] and th > roster["max_th"]:
-        return f"max TH{roster['max_th']} (is TH{th})"
-    if roster["min_heroes"] and (heroes or 0) < roster["min_heroes"]:
-        return f"needs {roster['min_heroes']}+ combined hero levels (has {heroes or 0})"
+    low, high, levels = roster["min_th"], roster["max_th"], roster["min_heroes"]
+    if low and th < low:
+        return Reason(f"needs TH{low}+ (is TH{th})", f"Town Hall below {low}")
+    if high and th > high:
+        return Reason(f"max TH{high} (is TH{th})", f"Town Hall above {high}")
+    if levels and (heroes or 0) < levels:
+        text = f"needs {levels}+ combined hero levels (has {heroes or 0})"
+        return Reason(text, f"Fewer than {levels} hero levels")
     return None
 
 
@@ -174,53 +206,40 @@ def sort_members(members: Sequence[Mapping[str, Any]], sort_by: str) -> list[Map
     def heroes(m):
         return m["heroes_total"] or 0
 
+    def trophies(m):
+        return trophy_order(_get(m, "league"), _get(m, "trophies"))
+
     keys = {
         "th_heroes": lambda m: (-th(m), -heroes(m), (m["name"] or "").lower()),
         "th": lambda m: (-th(m), (m["name"] or "").lower()),
         "heroes": lambda m: (-heroes(m), (m["name"] or "").lower()),
-        "trophies": lambda m: (-(_get(m, "trophies") or 0), (m["name"] or "").lower()),
+        "trophies": lambda m: (*trophies(m), (m["name"] or "").lower()),
         "name": lambda m: ((m["name"] or "").lower(),),
         "signup_time": lambda m: (m["signed_up_at"],),
     }
     return sorted(members, key=keys.get(sort_by, keys["th_heroes"]))
 
 
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
-
-
-def csv_cell(value: Any) -> Any:
-    """``value`` for a CSV cell: None as empty, and text a spreadsheet would run as a formula
-    (a player or group name starting with =, +, -, @, tab or CR) quoted with a leading '.
-    Numbers are left alone."""
-    if value is None:
-        return ""
-    if isinstance(value, str) and value.startswith(_FORMULA_START):
-        return "'" + value
-    return value
-
-
-def members_csv(members: Sequence[Mapping[str, Any]]) -> str:
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(
-        ["player_tag", "name", "town_hall", "heroes_total", "group", "discord_user_id", "signed_up_at"]
+def members_csv(members: Sequence[Mapping[str, Any]], namer: Callable[[int], str] = lambda uid: "") -> bytes:
+    """``namer``: Discord user id -> their name ("" for who left), as in ``/export users``."""
+    cols = ["player_tag", "name", "town_hall", "heroes_total", "trophies", "group"]
+    return to_csv(
+        [*cols, "discord_user_id", "discord_name", "signed_up_at"],
+        [
+            (
+                m["player_tag"],
+                m["name"],
+                m["town_hall"] or "",
+                m["heroes_total"] or "",
+                m["trophies"],
+                m["group_name"],
+                m["user_id"] or "",
+                namer(m["user_id"]) if m["user_id"] else "",
+                m["signed_up_at"],
+            )
+            for m in members
+        ],
     )
-    for m in members:
-        w.writerow(
-            [
-                csv_cell(c)
-                for c in (
-                    m["player_tag"],
-                    m["name"] or "",
-                    m["town_hall"] or "",
-                    m["heroes_total"] or "",
-                    m["group_name"] or "",
-                    m["user_id"] or "",
-                    m["signed_up_at"],
-                )
-            ]
-        )
-    return buf.getvalue()
 
 
 def as_dt(value: str | datetime | None) -> datetime | None:
@@ -247,6 +266,17 @@ def post_is_live(roster: Mapping[str, Any], now: datetime) -> bool:
     return start is None or now - start < timedelta(days=POST_REFRESH_DAYS)
 
 
+def same_time(roster: Mapping[str, Any], other: Mapping[str, Any], now: datetime) -> bool:
+    """Whether two rosters of a category are for the same CWL, war or push, so that an account can only
+    be on one of them. Each counts by its start, or by its deadline without one. Without both, ``other``
+    can be for any time, and ``roster`` for any that isn't over."""
+    mine, theirs = (as_dt(_get(r, "start_time") or _get(r, "end_time")) for r in (roster, other))
+    if theirs is None:
+        return True
+    lasts = LASTS.get(roster["category"], A_WEEK)
+    return abs(mine - theirs) < lasts if mine else now - theirs < lasts
+
+
 def format_hours(hours: float) -> str:
     """1.5 -> '1h30m', 0.25 -> '15m', 24 -> '24h'."""
     minutes = round(hours * 60)
@@ -254,30 +284,40 @@ def format_hours(hours: float) -> str:
     return (f"{h}h" if h else "") + (f"{m}m" if m else "") or "0m"
 
 
+def autoping_at(roster: Mapping[str, Any], kind: str) -> datetime | None:
+    """When the auto-ping before the roster's start or deadline (``kind``) is due, or None when it's off
+    or that time isn't set."""
+    hours, when = _get(roster, f"autoping_{kind}_hours"), as_dt(_get(roster, f"{kind}_time"))
+    return when - timedelta(hours=hours) if hours and when else None
+
+
+def autoping_ahead(roster: Mapping[str, Any], kind: str, now: datetime) -> bool:
+    """That auto-ping can still go out: its time hasn't passed or been pinged for yet, and signups are
+    open when it's due (closed rosters never ping)."""
+    due, when = autoping_at(roster, kind), _get(roster, f"{kind}_time")
+    if due is None or now >= as_dt(when) or _get(roster, f"autoping_{kind}_sent") == when:
+        return False
+    return signups_open(roster, max(now, due))
+
+
 def autoping_due(roster: Mapping[str, Any], now: datetime) -> list[tuple[str, str]]:
     """(kind, time) pairs whose auto-ping window is open: ``now`` is within the configured hours
-    before the roster's start/end time and that exact time hasn't been pinged for yet. Closed
-    rosters never ping."""
-    if _get(roster, "closed"):
-        return []
-    due = []
-    for kind in AUTOPING_KINDS:
-        hours, when = _get(roster, f"autoping_{kind}_hours"), _get(roster, f"{kind}_time")
-        at = as_dt(when)
-        if not hours or at is None or _get(roster, f"autoping_{kind}_sent") == when:
-            continue
-        if at - timedelta(hours=hours) <= now < at:
-            due.append((kind, when))
-    return due
+    before the roster's start/end time, and the ping can go out."""
+    return [
+        (kind, roster[f"{kind}_time"])
+        for kind in AUTOPING_KINDS
+        if autoping_ahead(roster, kind, now) and autoping_at(roster, kind) <= now
+    ]
 
 
-def describe_autoping(roster: Mapping[str, Any]) -> str | None:
-    """Human summary of the auto-ping setting, or None when it's off."""
-    parts = []
-    if _get(roster, "autoping_end_hours"):
-        parts.append(f"{format_hours(roster['autoping_end_hours'])} before signups close")
-    if _get(roster, "autoping_start_hours"):
-        parts.append(f"{format_hours(roster['autoping_start_hours'])} before start")
+def describe_autoping(roster: Mapping[str, Any], now: datetime | None = None) -> str | None:
+    """Human summary of the auto-ping setting, or None when it's off. ``now``: only the pings that can
+    still go out."""
+    parts = [
+        f"{format_hours(roster[f'autoping_{kind}_hours'])} before {what}"
+        for kind, what in (("end", "signups close"), ("start", "start"))
+        if _get(roster, f"autoping_{kind}_hours") and (now is None or autoping_ahead(roster, kind, now))
+    ]
     if not parts:
         return None
     return "Auto-ping unregistered members " + " and ".join(parts)
@@ -409,21 +449,21 @@ async def get_group_by_name(db: Database, roster_id: int, name: str) -> Row | No
     )
 
 
+async def place_groups(db: Database, roster_id: int) -> list[Row]:
+    """The groups a signup can go to without anybody choosing one. Not "Not participating", even where
+    it comes first (a leader's own groups stand after it): that's an answer, for people to give."""
+    return [g for g in await list_groups(db, roster_id) if not is_not_participating(g["name"])]
+
+
 async def default_group_id(db: Database, roster_id: int) -> int | None:
     """Where a roster manager's add goes without a group: the first group."""
-    return await db.fetchval(
-        "SELECT id FROM roster_groups WHERE roster_id = ? ORDER BY position, id LIMIT 1", (roster_id,)
-    )
+    return next((g["id"] for g in await place_groups(db, roster_id)), None)
 
 
 async def self_group_id(db: Database, roster_id: int) -> int | None:
     """Where a player's own signup goes without a group: the first group players may pick (None
     when every group is for managers only, so the signup is shown ungrouped)."""
-    return await db.fetchval(
-        "SELECT id FROM roster_groups WHERE roster_id = ? AND managers_only = 0 "
-        "ORDER BY position, id LIMIT 1",
-        (roster_id,),
-    )
+    return next((g["id"] for g in await place_groups(db, roster_id) if not g["managers_only"]), None)
 
 
 async def create_group(db: Database, roster_id: int, name: str, *, managers_only: bool = False) -> int:
@@ -557,7 +597,7 @@ async def list_members(db: Database, roster_id: int) -> list[Row]:
         "SELECT m.roster_id, m.player_tag, m.group_id, m.signed_up_at, m.placed_by_manager, m.locked, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id, "
         "COALESCE(p.name, m.name) AS name, COALESCE(p.town_hall, m.town_hall) AS town_hall, "
-        "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.trophies, p.clan_tag, "
+        "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.trophies, p.league, p.clan_tag, "
         "g.name AS group_name, g.position AS group_position, g.managers_only, "
         "CASE WHEN c.clan_tag IS NULL OR p.player_tag IS NULL THEN NULL "
         "     WHEN p.clan_tag = r.clan_tag THEN 1 ELSE 0 END AS in_clan, "
@@ -617,20 +657,19 @@ async def user_accounts(db: Database, user_id: int) -> list[Row]:
 
 
 async def other_roster_in_category(
-    db: Database,
-    guild_id: int,
-    category: str,
-    player_tag: str,
-    exclude_roster_id: int,
-    also_exclude: int | None = None,
+    db: Database, roster: Mapping[str, Any], player_tag: str, *, leaving: int | None = None
 ) -> Row | None:
-    """Another roster of the same category this player is already on (for the multi-signup rule).
-    ``also_exclude``: a roster the player is leaving (a move)."""
-    return await db.fetchone(
+    """Another roster of the same category and time this player is already on (for the multi-signup
+    rule): one they said no on ("Not participating") doesn't count. ``leaving``: a roster the player is
+    being moved from."""
+    rows = await db.fetchall(
         "SELECT r.* FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
-        "WHERE r.guild_id = ? AND r.category = ? AND m.player_tag = ? AND r.id != ? AND r.id != ? LIMIT 1",
-        (guild_id, category, player_tag, exclude_roster_id, also_exclude or exclude_roster_id),
+        "WHERE r.guild_id = ? AND r.category = ? AND m.player_tag = ? AND r.id != ? AND r.id != ? "
+        f"AND {PARTICIPATING_SQL}",
+        (roster["guild_id"], roster["category"], player_tag, roster["id"], leaving or roster["id"]),
     )
+    now = datetime.now(UTC)
+    return next((r for r in rows if same_time(roster, r, now)), None)
 
 
 async def member_count(db: Database, roster_id: int) -> int:
@@ -655,12 +694,13 @@ async def suggestion_candidate_rows(db: Database, roster: Mapping[str, Any]) -> 
     """Everyone a roster suggestion considers: the roster clan's current members plus anyone
     already signed up, with live player data (falling back to the signup snapshot), last_seen,
     the scoring inputs (trophies, league, hero and rushed shares), the Discord link, the current
-    group and its lock."""
+    group, whether a manager put them there, and its lock."""
     return await db.fetchall(
         "SELECT t.player_tag, COALESCE(p.name, m.name, t.player_tag) AS name, "
         "COALESCE(p.town_hall, m.town_hall) AS town_hall, "
         "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.last_seen, p.clan_tag, "
         "p.trophies, p.league, p.hero_pct, p.rushed_pct, COALESCE(m.locked, 0) AS locked, "
+        "COALESCE(m.placed_by_manager, 0) AS placed_by_manager, "
         "m.group_id, g.name AS group_name, m.player_tag IS NOT NULL AS signed_up, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id "
         "FROM (SELECT player_tag FROM players WHERE clan_tag = ? "
@@ -674,24 +714,29 @@ async def suggestion_candidate_rows(db: Database, roster: Mapping[str, Any]) -> 
 
 
 async def tags_on_other_rosters(
-    db: Database, guild_id: int, category: str, exclude_roster_id: int
+    db: Database, roster: Mapping[str, Any], *, said_no: bool = False
 ) -> dict[str, str]:
-    """player_tag -> roster name for signups on other rosters of the same category."""
+    """player_tag -> roster name for signups on other rosters of the same category and time.
+    ``said_no``: with the "Not participating" ones, who have answered but may still play on this one."""
+    playing = "" if said_no else f"AND {PARTICIPATING_SQL} "
     rows = await db.fetchall(
-        "SELECT m.player_tag, r.name FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
-        "WHERE r.guild_id = ? AND r.category = ? AND r.id != ? ORDER BY r.created_at, r.id",
-        (guild_id, category, exclude_roster_id),
+        "SELECT m.player_tag, r.name, r.start_time, r.end_time "
+        "FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
+        f"WHERE r.guild_id = ? AND r.category = ? AND r.id != ? {playing}ORDER BY r.created_at, r.id",
+        (roster["guild_id"], roster["category"], roster["id"]),
     )
+    now = datetime.now(UTC)
     out: dict[str, str] = {}
     for r in rows:
-        out.setdefault(r["player_tag"], r["name"])
+        if same_time(roster, r, now):
+            out.setdefault(r["player_tag"], r["name"])
     return out
 
 
 async def find_suggestion_groups(db: Database, roster_id: int) -> tuple[int | None, int | None]:
     """(confirmed, substitute) group ids: the groups with those names ("Substitutes" counts), else
     the first and second groups by position; None for one that isn't there. Creates nothing."""
-    groups = await list_groups(db, roster_id)
+    groups = await place_groups(db, roster_id)
     by_name = {g["name"].lower(): g["id"] for g in groups}
     confirmed = by_name.get("confirmed") or (groups[0]["id"] if groups else None)
     sub = next((by_name[n] for n in SUBSTITUTE_NAMES if n in by_name), None)
@@ -709,6 +754,13 @@ async def suggestion_groups(db: Database, roster_id: int, *, managers_only: bool
     if sub is None:
         sub = await create_group(db, roster_id, "Substitute", managers_only=managers_only)
     return confirmed, sub
+
+
+async def suggestion_group_names(db: Database, roster_id: int) -> tuple[str, str]:
+    """What the two ``suggestion_groups`` are called; a missing one by the name it would get."""
+    names = {g["id"]: g["name"] for g in await list_groups(db, roster_id)}
+    confirmed, sub = await find_suggestion_groups(db, roster_id)
+    return names.get(confirmed, "Confirmed"), names.get(sub, "Substitute")
 
 
 async def set_scoring(db: Database, roster_id: int, setting: ScoringSetting) -> None:
@@ -739,16 +791,18 @@ async def set_autoping(
     end_hours: float | None = _KEEP,
     message: str | None = _KEEP,
     channel_id: int | None = _KEEP,
+    again: Iterable[str] = (),
 ) -> None:
     """Configure the auto-ping; only the settings passed change (None turns one off). Sent
     markers are kept, so turning it off and on again inside a window that already pinged
-    doesn't ping twice."""
+    doesn't ping twice; ``again`` names the kinds that are to ping once more."""
     fields = {
         "autoping_start_hours": start_hours,
         "autoping_end_hours": end_hours,
         "autoping_message": message,
         "autoping_channel_id": channel_id,
     }
+    fields |= {f"autoping_{kind}_sent": None for kind in again}
     await update_roster(db, roster_id, **{k: v for k, v in fields.items() if v is not _KEEP})
 
 
@@ -764,7 +818,8 @@ async def autoping_rosters(db: Database) -> list[Row]:
     )
 
 
-async def mark_autoping_sent(db: Database, roster_id: int, kind: str, when: str) -> None:
+async def mark_autoping_sent(db: Database, roster_id: int, kind: str, when: str | None) -> None:
+    """``when``: the start or end time that has been pinged for."""
     if kind not in AUTOPING_KINDS:
         raise ValueError(f"Unknown auto-ping kind {kind!r}")
     await update_roster(db, roster_id, **{f"autoping_{kind}_sent": when})

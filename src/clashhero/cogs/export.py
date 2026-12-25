@@ -2,32 +2,29 @@
 
 from __future__ import annotations
 
-import csv
 import io
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 import discord
 from discord import app_commands
 
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._info_embeds import rows_from
+from clashhero.cogs._log_embeds import month_label
+from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.cwl import season_title
 from clashhero.cogs.info import SEASON_CHOICES, season_window
 from clashhero.db.database import Database
 from clashhero.repos import stats
 from clashhero.repos.war import cwl_seasons
 from clashhero.utils.checks import manager
+from clashhero.utils.csv_file import to_csv
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import Window, cwl_season_id, day_range, latest_clan_games, season_label
 from clashhero.utils.style import SEP
 
 Export = tuple[str, bytes]
-
-# A cell starting with one of these is run as a formula by Excel, LibreOffice and Google Sheets
-# (a player could name themselves "=HYPERLINK(...)").
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 RAID_WEEKEND = timedelta(days=3)
 SEASON_KINDS = ("season", "wars", "attacks", "missed", "capital")  # exports of a 28-day season
@@ -40,27 +37,6 @@ CWL_CHOICES = [
     app_commands.Choice(name="Latest CWL", value="current"),
     app_commands.Choice(name="The CWL before", value="previous"),
 ]
-
-
-def safe_cell(value: Any) -> Any:
-    """``value`` for a CSV cell: None as empty, and text that a spreadsheet would run as a
-    formula quoted with a leading ' (numbers are left alone, so negative numbers stay numbers)."""
-    if value is None:
-        return ""
-    if isinstance(value, str) and value.startswith(_FORMULA_START):
-        return "'" + value
-    return value
-
-
-def to_csv(headers: Sequence[str], rows: Iterable[Sequence[Any]]) -> bytes:
-    """A CSV file (UTF-8 with a BOM so Excel reads player names right) safe to open in a
-    spreadsheet."""
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(headers)
-    for r in rows:
-        w.writerow([safe_cell(v) for v in r])
-    return buf.getvalue().encode("utf-8-sig")
 
 
 def games_window(choice: str | None, now: datetime | None = None) -> Window:
@@ -187,18 +163,9 @@ async def export_missed(db: Database, tags: Sequence[str], window: Window) -> Ex
     return f"missed-attacks-{window.id}.csv", to_csv(cols, rows_from(rows, cols))
 
 
-async def raid_rows(db: Database, tags: Sequence[str], window: Window) -> list:
-    """Raid weekends that ended in the season (a weekend can start up to 3 days before it)."""
-    return [
-        r
-        for r in await stats.raid_member_rows(db, tags, window.start - RAID_WEEKEND)
-        if _parse(r["start_time"]) + RAID_WEEKEND <= window.end
-    ]
-
-
 async def export_capital(db: Database, tags: Sequence[str], window: Window) -> Export:
     cols = ["clan_tag", "start_time", "player_tag", "name", "attacks", "attack_limit", "loot"]
-    rows = await raid_rows(db, tags, window)
+    rows = await stats.raid_member_rows(db, tags, window.start, window.end)
     return f"capital-raids-{window.id}.csv", to_csv(cols, rows_from(rows, cols))
 
 
@@ -207,13 +174,11 @@ def _parse(raw: str) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-async def export_clangames(
-    db: Database, tags: Sequence[str], window: Window, games: Window | None = None
-) -> Export:
-    games = games or games_window("current")
+async def export_clangames(db: Database, tags: Sequence[str], window: Window) -> Export:
+    """``window``: the Clan Games, see :func:`games_window`."""
     cols = ["games_id", "clan_tag", "player_tag", "name", "points", "updated_at"]
-    rows = await stats.clan_games_players(db, tags, games.id)
-    return f"clan-games-{games.id}.csv", to_csv(cols, rows_from(rows, cols))
+    rows = await stats.clan_games_players(db, tags, window.id)
+    return f"clan-games-{window.id}.csv", to_csv(cols, rows_from(rows, cols))
 
 
 def user_namer(guild: discord.Guild | None) -> Callable[[int], str]:
@@ -269,9 +234,12 @@ EXPORTERS: dict[str, Callable[..., Awaitable[Export]]] = {
 
 
 async def period(db: Database, kind: str, tags: Sequence[str], window: Window) -> str | None:
-    """What a file covers, for the reply: the season, or for the raids the weekends in it (a weekend
-    belongs to the season it ends in, so the season's own dates would name the wrong ones)."""
-    if kind == "capital" and (rows := await raid_rows(db, tags, window)):
+    """What a file covers, for the reply: the season, the month of the Clan Games, or for the raids the
+    weekends in the season (like a war, a weekend belongs to the season it starts in: the last one ends
+    two hours after the season)."""
+    if kind == "clangames":
+        return month_label(window.id)
+    if kind == "capital" and (rows := await stats.raid_member_rows(db, tags, window.start, window.end)):
         starts = [_parse(r["start_time"]) for r in rows]
         first, last = min(starts), max(starts)
         return f"weekend{'s' if first != last else ''} {day_range(first, last + RAID_WEEKEND)}"
@@ -308,12 +276,13 @@ class Exports(BaseCog, name="Export"):
     ) -> None:
         tags = await resolve_clans(interaction, clans)
         await interaction.response.defer(ephemeral=True)
-        window = season_window(season)
+        if kind == "clangames":
+            window = games_window(season.value if season else None)
+        else:
+            window = season_window(season)
         fn, what = EXPORTERS[kind], DESCRIPTIONS[kind]
         if kind == "users":
             filename, data = await fn(self.db, tags, window, user_namer(interaction.guild))
-        elif kind == "clangames":
-            filename, data = await fn(self.db, tags, window, games_window(season.value if season else None))
         elif kind == "cwl":
             month = await cwl_month(self.db, tags, season.value if season else None)
             filename, data = await fn(self.db, tags, window, month)
@@ -321,7 +290,7 @@ class Exports(BaseCog, name="Export"):
         else:
             filename, data = await fn(self.db, tags, window)
         lines = data.count(b"\n") - 1
-        about = [what, await period(self.db, kind, tags, window), f"**{max(lines, 0):,}** rows"]
+        about = [what, await period(self.db, kind, tags, window), bold_count(max(lines, 0), "row")]
         await interaction.followup.send(
             SEP.join(filter(None, about)),
             file=discord.File(io.BytesIO(data), filename=filename),

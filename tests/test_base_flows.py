@@ -33,6 +33,7 @@ from clashhero.cogs import bases as bases_cog
 from clashhero.cogs import cwl_bases as cwl_cog
 from clashhero.cogs._base_views import settings_embed
 from clashhero.cogs.bases import MAX_IMAGE_BYTES, Bases, render_base_card
+from clashhero.constants import NEWEST_TOWN_HALL
 from clashhero.repos import bases as base_repo
 from clashhero.repos import cwl_bases
 from clashhero.services import privacy
@@ -284,10 +285,10 @@ async def test_add_base_through_form_stores_image_and_cc_troops(db, monkeypatch)
     assert kw["ephemeral"] is True
     flow = kw["view"]
     assert isinstance(flow, views.AddBaseFlow)
-    # Highest Town Hall first; 19 when the game data doesn't know a higher one.
-    assert [o.value for o in flow.th_select.options] == [str(th) for th in range(19, 0, -1)]
-    monkeypatch.setattr(views, "static_top_town_hall", lambda client: 20)
-    assert views.AddBaseFlow(panel).th_select.options[0].value == "20"
+    # Highest Town Hall first; the newest one we know when the game data doesn't know a higher one.
+    assert [o.value for o in flow.th_select.options] == [str(th) for th in range(NEWEST_TOWN_HALL, 0, -1)]
+    monkeypatch.setattr(views, "static_top_town_hall", lambda client: NEWEST_TOWN_HALL + 1)
+    assert views.AddBaseFlow(panel).th_select.options[0].value == str(NEWEST_TOWN_HALL + 1)
 
     pick = act(bot)
     flow.th_select._values = ["16"]
@@ -345,6 +346,30 @@ async def test_slash_add_and_edit_take_cc_troops(db):
     assert (await base_repo.get_base_by_name(db, 1, "Ring"))["cc_troops"] == "2 Witches"
     await Bases.edit.callback(cog, act(bot), "Ring", None, None, None, None, None, None, "Archers")
     assert (await base_repo.get_base_by_name(db, 1, "Ring"))["cc_troops"] == "Archers"
+
+
+async def test_a_new_base_can_be_posted_from_its_answer(db, monkeypatch):
+    monkeypatch.setattr(checks, "has_permission", managers)
+    here = PostChannel(CHANNEL)
+    bot = FakeBot(db, [here])
+    added = act(bot)
+    await Bases.add.callback(Bases(bot), added, "Ring", 16)
+    answer = added.followup.sent[-1][1]
+    assert "Post it with `/bases post`." in answer["embed"].description  # the way for later
+    with pytest.raises(checks.MissingManagerRole):
+        await button(answer["view"], "Post").callback(act(bot, 7))
+    press = act(bot)
+    await button(answer["view"], "Post").callback(press)
+    asked = press.response.last("send")
+    assert asked["ephemeral"] is True and "Where should I post **Ring**?" in asked["embed"].description
+    asked["view"].channel_select._values = [NS(id=CHANNEL)]
+    where = act(bot, guild=ServerGuild())
+    await asked["view"].channel_select.callback(where)
+    assert [post["embed"].title for _, post in here.sent] == ["Ring"]
+    assert f"Posted **Ring** in <#{CHANNEL}>" in where.original_edits[-1]["embed"].description
+    await base_repo.delete_base(db, (await base_repo.get_base_by_name(db, 1, "Ring"))["id"])
+    with pytest.raises(ResolveError, match="This base was deleted"):
+        await button(answer["view"], "Post").callback(act(bot))
 
 
 async def test_slash_add_and_edit_take_only_links_to_a_base(db):
@@ -685,7 +710,7 @@ async def test_post_from_the_panel_checks_the_channel(db, monkeypatch):
     picker = kw["view"]
     where = act(bot, guild=ServerGuild())
     picker.channel_select._values = [NS(id=61)]
-    with pytest.raises(ResolveError, match="I need View Channel.* Give the ClashHero role those permissions"):
+    with pytest.raises(ResolveError, match=r"I'm missing \*\*View Channel\*\* there"):
         await picker.channel_select.callback(where)
     assert locked.sent == []
 
@@ -1163,7 +1188,7 @@ async def test_settings_save_each_toggle(db, monkeypatch):
         f"Channel: **<#{CLAN_CHANNEL}>** → **<#61>**",
     )
     it = await change(view.channel_select, NS(id=62))
-    assert "I need View Channel" in it.response.last("edit")["embeds"][0].description
+    assert "I'm missing **View Channel** there" in it.response.last("edit")["embeds"][0].description
     assert (await cwl_bases.get_settings(db, 1, "#C")).channel_id == 61
     assert [v.id for v in view.channel_select.default_values] == [61]  # the menu shows the saved one
 

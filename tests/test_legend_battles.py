@@ -119,15 +119,15 @@ def test_alert_embed_inferred_battle_has_no_battle_details():
         trophies=40,
         trophies_after=5040,
         stats=stats,
-        clan_name="Aurora",
+        clan_name="Meadow",
         badge_url="b",
     )
     assert e.description == "⚔️ **Attack** · ▲ **+40** → 🏆 **5,040**"
-    assert (e.footer.text, e.footer.icon_url) == ("Aurora", "b")
+    assert (e.footer.text, e.footer.icon_url) == ("Meadow", "b")
 
 
-OPP = "#8QGVGYV80"
-PLAYER = "#82G0GPLRV"
+OPP = "#8QQLLGGR0"
+PLAYER = "#80PPLLQQ2"
 
 
 def _event(**kw):

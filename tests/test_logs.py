@@ -11,12 +11,11 @@ from test_collector import FakeCoc
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs import logs as logs_mod
-from clashhero.cogs.logs import Logs, merge_unit_changes, parse_color
+from clashhero.cogs.logs import Logs, merge_unit_changes
 from clashhero.repos.war import TopAttacker, WarSummary, summarize_war
 from clashhero.services.collector import Collector
 from clashhero.services.snapshots import MemberSnap
 from clashhero.utils.fmt import player_link
-from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import Window
 
 M = MemberSnap(
@@ -54,14 +53,6 @@ WAR = {
 }
 
 
-def test_parse_color():
-    assert parse_color("#00ff88") == 0x00FF88
-    assert parse_color("0xFF0000") == 0xFF0000
-    assert parse_color(None) is None
-    with pytest.raises(ResolveError):
-        parse_color("nope")
-
-
 def test_missed_attacks():
     members = [
         {"player_tag": "#A", "name": "A", "map_position": 1, "is_opponent": 0},
@@ -87,11 +78,11 @@ CWL_WAR = {
     **WAR,
     "war_type": "cwl",
     "cwl_round": 7,
-    "clan_tag": "#2J8VGUCV2",
-    "clan_name": "Aurora",
+    "clan_tag": "#2PPLLRRQ0",
+    "clan_name": "Meadow",
     "clan_badge_url": "https://badge/ours.png",
     "opponent_tag": "#OPP",
-    "opponent_name": "VN WAR_PRO",
+    "opponent_name": "Red_Rocks",
     "opponent_badge_url": "https://badge/theirs.png",
     "team_size": 15,
     "attacks_per_member": 1,
@@ -112,8 +103,8 @@ def test_war_attack_post(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {**icons, "th18": "<:th18:1>"})
     attack = {
         "is_opponent": 0,
-        "attacker_tag": "#LVL",
-        "defender_tag": "#SK",
+        "attacker_tag": "#ANN",
+        "defender_tag": "#CAR",
         "attacker_pos": 15,
         "defender_pos": 13,
         "attacker_th": 18,
@@ -124,28 +115,28 @@ def test_war_attack_post(monkeypatch):
         "destruction": 88.0,
     }
     at = datetime(2026, 11, 11, 6, 37, tzinfo=UTC)
-    e = E.war_attack_embed(CWL_WAR, attack, "lvl", "SKING", at=at)
+    e = E.war_attack_embed(CWL_WAR, attack, "Ann", "Carol", at=at)
     line, result = e.description.split("\n")
     assert line == (
-        f"<:ui_sword:1> **15.** [lvl]({player_link('#LVL')}) <:th18:1>"
-        f"  →  **13.** [SKING]({player_link('#SK')}) <:th18:1>"
+        f"<:ui_sword:1> **15.** [Ann]({player_link('#ANN')}) <:th18:1>"
+        f"  →  **13.** [Carol]({player_link('#CAR')}) <:th18:1>"
     )
     assert result == "<:ui_star_old:1><:ui_star_new:1><:ui_star_empty:1> **88%**"  # 1 old, 1 new, 1 missed
-    assert (e.author.name, e.author.icon_url) == ("Aurora", "https://badge/ours.png")
+    assert (e.author.name, e.author.icon_url) == ("Meadow", "https://badge/ours.png")
     assert [(f.name, f.value) for f in e.fields] == [
-        ("Aurora", "<:ui_war_star:1> **42** · 95.33%"),  # ours first, named
-        ("VN WAR\\_PRO", "<:ui_war_star:1> **39** · 90.10%"),
+        ("Meadow", "<:ui_war_star:1> **42** · 95.33%"),  # ours first, named
+        ("Red\\_Rocks", "<:ui_war_star:1> **39** · 90.10%"),
     ]
-    assert e.footer.text == "vs VN WAR_PRO · CWL round 7 · 14/15 attacks"
+    assert e.footer.text == "vs Red_Rocks · CWL round 7 · 14/15 attacks"
     assert (e.footer.icon_url, e.timestamp, e.color) == ("https://badge/theirs.png", at, E.GREEN)
-    fresh = E.war_attack_embed(CWL_WAR, {**attack, "is_fresh": 1, "is_opponent": 1}, "SKING", "lvl")
+    fresh = E.war_attack_embed(CWL_WAR, {**attack, "is_fresh": 1, "is_opponent": 1}, "Carol", "Ann")
     assert fresh.description.endswith("· first hit on this base") and fresh.color == E.RED
 
 
 def test_war_state_posts():
     prep = E.war_state_embed(CWL_WAR, "preparation")
-    assert prep.title == "CWL round 7 vs VN WAR\\_PRO" and prep.url.endswith("tag=OPP")  # markdown escaped
-    assert prep.thumbnail.url == "https://badge/theirs.png" and prep.author.name == "Aurora"
+    assert prep.title == "CWL round 7 vs Red\\_Rocks" and prep.url.endswith("tag=OPP")  # markdown escaped
+    assert prep.thumbnail.url == "https://badge/theirs.png" and prep.author.name == "Meadow"
     assert prep.description.startswith("**Preparation day** · 15 vs 15") and not prep.fields
     battle = E.war_state_embed(CWL_WAR, "inWar")
     assert battle.description.startswith("**Battle day**") and len(battle.fields) == 2
@@ -177,12 +168,12 @@ def test_lineup_post():
         2,
         [E.LineupPlayer("Alice", "#A", 16)],
         [E.LineupPlayer("Bob", "#B")],
-        clan_name="Aurora",
+        clan_name="Meadow",
         clan_tag="#C",
         badge_url="https://badge",
     )
     assert e.title == "CWL round 2 lineup"
-    assert e.author.name == "Aurora" and e.author.icon_url == "https://badge"
+    assert e.author.name == "Meadow" and e.author.icon_url == "https://badge"
     assert [(f.name, f.value) for f in e.fields] == [
         ("▲ Added", f"TH16 [Alice]({player_link('#A')})"),
         ("▼ Removed", f"[Bob]({player_link('#B')})"),
@@ -244,35 +235,35 @@ def test_donations_post(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {f"th{n}": f"<:th{n}:{n}>" for n in (16, 17, 18)})
     at = datetime(2026, 11, 11, 7, 36, tzinfo=UTC)
     entries = [
-        E.Donation("H cat", 80, 119, town_hall=17),
-        E.Donation("MW Hjale", 154, 119, town_hall=18),
-        E.Donation("lvl", 59, 0, town_hall=16, in_clan=False),
-        E.Donation("Anurag", 0, 55),
+        E.Donation("B fox", 80, 119, town_hall=17),
+        E.Donation("MW Maple", 154, 119, town_hall=18),
+        E.Donation("Ann", 59, 0, town_hall=16, in_clan=False),
+        E.Donation("Dana", 0, 55),
     ]
     e = E.donations_embed(
-        "Aurora",
-        "#2J8VGUCV2",
+        "Meadow",
+        "#2PPLLRRQ0",
         entries,
         numbers={"d": {154: "<:nd_154:1>"}, "r": {}},
         badge_url="https://api-assets.clashofclans.com/badges/200/x.png",
         member_count=42,
         at=at,
     )
-    assert e.title == "Aurora (#2J8VGUCV2)" and e.url.endswith("tag=2J8VGUCV2")
+    assert e.title == "Meadow (#2PPLLRRQ0)" and e.url.endswith("tag=2PPLLRRQ0")
     assert e.thumbnail.url == e.footer.icon_url == "https://api-assets.clashofclans.com/badges/200/x.png"
     assert (e.footer.text, e.timestamp) == ("42/50", at)
     donated, received = e.description.split("\n\n")
     assert donated.split("\n") == [
         "▲ **Donated**",
-        "<:th18:18> <:nd_154:1> MW Hjale",  # most first; the coloured number when there is one
-        "<:th17:17> **80** H cat",
-        "<:th16:16> **59** ~~lvl~~",  # gone from the clan
+        "<:th18:18> <:nd_154:1> MW Maple",  # most first; the coloured number when there is one
+        "<:th17:17> **80** B fox",
+        "<:th16:16> **59** ~~Ann~~",  # gone from the clan
     ]
     assert received.split("\n") == [
         "▼ **Received**",
-        "<:th17:17> **119** H cat",  # a tie goes by name
-        "<:th18:18> **119** MW Hjale",
-        "**55** Anurag",  # no Town Hall known: no icon
+        "<:th17:17> **119** B fox",  # a tie goes by name
+        "<:th18:18> **119** MW Maple",
+        "**55** Dana",  # no Town Hall known: no icon
     ]
     assert "Received" not in E.donations_embed("C", "#C", [E.Donation("A", 5, 0)]).description
     plain = E.donations_embed("C", "#C", [E.Donation("A", 5, 0)])
@@ -309,10 +300,10 @@ async def test_donations_flush_uses_the_clan_poll(cog, sent, db, monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:1>", "th12": "<:th12:1>"})
     monkeypatch.setattr(EMOJIS, "loaded", False)  # no uploads from the fake bot
 
-    snap = ClanSnap("#C", "Aurora", 21, None, None, None, members={"#A": M})
+    snap = ClanSnap("#C", "Meadow", 21, None, None, None, members={"#A": M})
     cog.bot.collector = type("Col", (), {"clan_snapshot": lambda self, tag: snap if tag == "#C" else None})()
-    await cog.on_clash_donations(ev.DonationsChanged("#C", "Aurora", "#A", "Alice", 20, 5))
-    await cog.on_clash_donations(ev.DonationsChanged("#C", "Aurora", "#GONE", "Gone", 7, 0))
+    await cog.on_clash_donations(ev.DonationsChanged("#C", "Meadow", "#A", "Alice", 20, 5))
+    await cog.on_clash_donations(ev.DonationsChanged("#C", "Meadow", "#GONE", "Gone", 7, 0))
     await cog.flush_now()
     assert sent == []  # nobody follows the clan's donations: nothing sent
     await db.set_clan_log(1, "#C", "donations", 100)
@@ -320,11 +311,11 @@ async def test_donations_flush_uses_the_clan_poll(cog, sent, db, monkeypatch):
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) "
         "VALUES ('#GONE', 'Gone', 12, 3000, NULL, NULL, 'x')"
     )
-    await cog.on_clash_donations(ev.DonationsChanged("#C", "Aurora", "#A", "Alice", 20, 5))
-    await cog.on_clash_donations(ev.DonationsChanged("#C", "Aurora", "#GONE", "Gone", 7, 0))
+    await cog.on_clash_donations(ev.DonationsChanged("#C", "Meadow", "#A", "Alice", 20, 5))
+    await cog.on_clash_donations(ev.DonationsChanged("#C", "Meadow", "#GONE", "Gone", 7, 0))
     await cog.flush_now()
     [(_, clan, log_type, embed, _)] = sent
-    assert (clan, log_type, embed.title, embed.footer.text) == ("#C", "donations", "Aurora (#C)", "1/50")
+    assert (clan, log_type, embed.title, embed.footer.text) == ("#C", "donations", "Meadow (#C)", "1/50")
     assert embed.description.split("\n")[1:3] == [
         f"<:th{M.town_hall}:1> **20** Alice",  # Town Hall from the clan's poll
         "<:th12:1> **7** ~~Gone~~",  # left: struck through, Town Hall from the stored profile
@@ -334,9 +325,9 @@ async def test_donations_flush_uses_the_clan_poll(cog, sent, db, monkeypatch):
 def test_role_change_post():
     at = datetime(2026, 11, 11, 7, 23, tzinfo=UTC)
     e = E.role_change_embed(
-        "Aurora",
-        "Johnny_*",
-        "#Q808CLJCJ",
+        "Meadow",
+        "Sunny_*",
+        "#Q88PPLLYY",
         "member",
         "coLeader",
         town_hall=17,
@@ -345,17 +336,17 @@ def test_role_change_post():
         badge_url="https://api-assets.clashofclans.com/badges/70/x.png",
         at=at,
     )
-    assert e.title == "Johnny\\_\\* (#Q808CLJCJ)" and e.url == player_link("#Q808CLJCJ")
+    assert e.title == "Sunny\\_\\* (#Q88PPLLYY)" and e.url == player_link("#Q88PPLLYY")
     first, second = e.description.split("\n")
     assert first == "▲ Promoted to **Co-Leader** · was Member"
     assert "**17**" in second and "**5,227**" in second  # Town Hall and trophies
     assert (e.footer.text, e.footer.icon_url, e.timestamp) == (
-        "Aurora",
+        "Meadow",
         "https://api-assets.clashofclans.com/badges/70/x.png",
         at,
     )
     assert e.color == E.GREEN
-    down = E.role_change_embed("Aurora", "Kim", "#K", "coLeader", "member")
+    down = E.role_change_embed("Meadow", "Kim", "#K", "coLeader", "member")
     assert down.description == "▼ Demoted to **Member** · was Co-Leader" and down.color == E.RED
     assert down.footer.icon_url is None and down.timestamp is None  # no badge, no time: left out
 
@@ -453,13 +444,13 @@ def test_player_posts(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", icons)
     at = datetime(2026, 11, 11, 8, 0, tzinfo=UTC)
     ctx = E.PlayerContext(
-        town_hall=17, league="Legend I", trophies=5227, clan_name="Aurora", badge_url="b", at=at
+        town_hall=17, league="Legend I", trophies=5227, clan_name="Meadow", badge_url="b", at=at
     )
     renamed = E.name_change_embed("#A", "Old_*", "New", ctx)
     assert renamed.title == "New (#A)" and renamed.url == player_link("#A")
     assert renamed.description.startswith("Changed their name from **Old\\_\\***")
     assert "<:th17:1>" in renamed.description  # Town Hall and trophies from the stored profile
-    assert (renamed.footer.text, renamed.footer.icon_url, renamed.timestamp) == ("Aurora", "b", at)
+    assert (renamed.footer.text, renamed.footer.icon_url, renamed.timestamp) == ("Meadow", "b", at)
     th = E.town_hall_embed("Al", "#A", 17, 18, ctx)
     assert th.description.split("\n")[:2] == [
         "<:up:3> Upgraded to **Town Hall 18** · was 17",
@@ -544,6 +535,55 @@ async def test_a_raid_weekend_found_over_long_after_its_end_isnt_posted(
     assert await db.fetchval("SELECT attacks FROM raid_members WHERE player_tag = '#A'") == last_hits
 
 
+async def read_raids(db, log) -> tuple[list, list[int]]:
+    """Read a clan's raid log, newest weekend first: the events, and how many entries were asked for."""
+    coc, asked = FakeCoc(), []
+    collector_bot = CollectorBot(db, coc)
+
+    async def get_raid_log(tag, limit):
+        asked.append(limit)
+        return log[:limit]
+
+    coc.get_raid_log = get_raid_log
+    await Collector(collector_bot)._poll_raid("#C")
+    return [e for _, e in collector_bot.events], asked
+
+
+async def stored_raids(db) -> list[tuple]:
+    rows = await db.fetchall(
+        "SELECT s.state, s.attack_count, m.attacks FROM raid_seasons s JOIN raid_members m "
+        "USING (clan_tag, start_time) ORDER BY start_time DESC"
+    )
+    return [tuple(r) for r in rows]
+
+
+async def test_a_raid_weekend_that_ended_during_an_outage_gets_its_final_numbers(cog, sent, db):
+    """The bot was off from the Sunday until the weekend after the next had begun: "Ongoing, ends 11 days
+    ago" for good, with the Sunday's numbers."""
+    await db.set_clan_log(1, "#C", "capital_raids", 100)
+    await db.set_clan_log(1, "#C", "capital_summary", 100)
+    end = datetime.now(UTC) + timedelta(days=2)
+    week = timedelta(weeks=1)
+    await read_raids(db, raid_weekend(end - 2 * week, 3))
+    log = [weekend for i, hits in enumerate((1, 5, 5)) for weekend in raid_weekend(end - i * week, hits)]
+    events, asked = await read_raids(db, log)
+    assert await stored_raids(db) == [("ongoing", 1, 1), ("ended", 5, 5), ("ended", 5, 5)]
+    assert asked == [1, 3]
+    for e in events:
+        await getattr(cog, f"on_{e.event_name}")(e)
+    assert sent == []  # old news
+    assert (await read_raids(db, log))[1] == [1]  # nothing left to look for
+
+
+async def test_a_raid_weekend_that_is_gone_from_the_log_ends_as_last_seen(db):
+    end = datetime.now(UTC) + timedelta(days=2)
+    await read_raids(db, raid_weekend(end - timedelta(weeks=1), 3))
+    log = raid_weekend(end, 1)
+    await read_raids(db, log)
+    assert await stored_raids(db) == [("ongoing", 1, 1), ("ended", 3, 3)]
+    assert (await read_raids(db, log))[1] == [1]
+
+
 @pytest.mark.parametrize(("ended_ago", "posted"), [(-4, True), (0.2, True), (2, False)])
 async def test_clan_games_progress_found_long_after_their_end_isnt_posted(
     cog, sent, db, monkeypatch, ended_ago, posted
@@ -577,37 +617,37 @@ def test_clan_posts(monkeypatch):
         "res_raid_medal": "<:medal:8>",
     }
     monkeypatch.setattr(EMOJIS, "_by_name", icons)
-    level = E.clan_attribute_embed("Aurora", "#C", "level", 20, 21, badge_url="b")
+    level = E.clan_attribute_embed("Meadow", "#C", "level", 20, 21, badge_url="b")
     assert level.description == "<:up:1> Clan level: **21**\nwas 20" and level.color == E.GREEN
-    assert (level.author.name, level.author.icon_url) == ("Aurora", "b")
-    league = E.clan_attribute_embed("Aurora", "#C", "war_league", "Crystal League III", "Gold League I")
+    assert (level.author.name, level.author.icon_url) == ("Meadow", "b")
+    league = E.clan_attribute_embed("Meadow", "#C", "war_league", "Crystal League III", "Gold League I")
     assert (
         league.description
         == "<:down:2> War League: <:g1:4> **Gold League I**\nwas <:c3:3> Crystal League III"
     )
     assert league.color == E.RED
-    titan = E.clan_attribute_embed("Aurora", "#C", "war_league", "Champion League I", "Titan League III")
+    titan = E.clan_attribute_embed("Meadow", "#C", "war_league", "Champion League I", "Titan League III")
     assert (
         titan.description
         == "<:up:1> War League: <:t3:10> **Titan League III**\nwas <:ch1:9> Champion League I"
     )
     assert titan.color == E.GREEN
-    capital = E.clan_attribute_embed("Aurora", "#C", "capital_league", "Titan League I", "Legend League")
+    capital = E.clan_attribute_embed("Meadow", "#C", "capital_league", "Titan League I", "Legend League")
     assert (
         capital.description
         == "<:up:1> Capital League: <:cl:12> **Legend League**\nwas <:ct1:11> Titan League I"
     )
-    no_badge = E.clan_attribute_embed("Aurora", "#C", "capital_league", "Gold League I", "Gold League II")
+    no_badge = E.clan_attribute_embed("Meadow", "#C", "capital_league", "Gold League I", "Gold League II")
     assert no_badge.description == "<:down:2> Capital League: **Gold League II**\nwas Gold League I"
-    first = E.clan_attribute_embed("Aurora", "#C", "war_league", "Unranked", "Bronze League III")
+    first = E.clan_attribute_embed("Meadow", "#C", "war_league", "Unranked", "Bronze League III")
     assert first.description.startswith("<:up:1> War League: **Bronze League III**")
 
     games = E.clan_games_progress_embed(
-        "Aurora",
+        "Meadow",
         [E.GamesProgress("Bo", "#B", 50, 900), E.GamesProgress("Al", "#A", 300, 4000, 16)],
         clan_tag="#C",
     )
-    assert games.title == "<:cg:5> Clan Games progress" and games.author.name == "Aurora"
+    assert games.title == "<:cg:5> Clan Games progress" and games.author.name == "Meadow"
     assert games.description.split("\n") == [
         f"<:th16:6> **+300** [Al]({player_link('#A')}) · 4,000 <:up:1>",  # goal reached
         f"**+50** [Bo]({player_link('#B')}) · 900/4,000",
@@ -618,18 +658,23 @@ def test_clan_posts(monkeypatch):
     raid = E.raid_attack_embed("Al", 2, 4000, 6, 6, tag="#A")
     assert raid.title == "Al (#A)" and "**2** attacks · <:gold:7> **4,000** looted" in raid.description
     summary = E.raid_summary_embed(
-        "Aurora",
+        "Meadow",
         {
             "total_loot": 1_234_567,
             "attack_count": 150,
             "districts_destroyed": 50,
-            "offensive_reward": 1200,
-            "defensive_reward": 300,
+            "offensive_reward": 216,  # for each attack
+            "defensive_reward": 350,
         },
         [{"name": "Al", "loot": 24_000, "attacks": 6, "attack_limit": 6}],
         clan_tag="#C",
     )
-    assert summary.description.split("\n")[0] == "<:gold:7> **1,234,567** Capital Gold looted"
+    assert summary.description.split("\n") == [
+        "<:gold:7> **1,234,567** Capital Gold looted",
+        "**150** attacks · **50** districts destroyed",
+        "<:medal:8> **216** medals per attack · **350** for defense",
+        "<:medal:8> **1,646** with all 6 attacks",
+    ]
     assert summary.fields[0].value == "**1.** Al · <:gold:7> **24,000** · 6/6"
 
 
@@ -1089,17 +1134,17 @@ async def test_join_uses_the_full_profile(cog, sent, db):
 
 
 def test_join_and_leave_lines():
-    join = E.member_join_embed("Aurora", M, 30, STATS)
+    join = E.member_join_embed("Meadow", M, 30, STATS)
     head, more = join.description.split("\n")
     assert "TH **18**" in head and "**4,938**" in head
     assert "Barbarian King **110**" in head  # no emoji uploaded in tests: the name instead
     assert "**3,221**" in more and "**0.79%** rushed" in more
     assert "rushed" not in E.member_join_embed("A", M, 30, E.JoinStats(18, 1, None, (), 0, None)).description
-    leave = E.member_leave_embed("Aurora", M, 29, 12, 3, badge_url="https://x/b.png")
+    leave = E.member_leave_embed("Meadow", M, 29, 12, 3, badge_url="https://x/b.png")
     assert leave.description.endswith("**12** ▲ **3** ▼")
     assert leave.footer.icon_url == "https://x/b.png"
-    moved = E.with_new_clan(leave, "DifferentClass!", "#2JRYQCJRR")
-    assert moved.footer.text == "Left Aurora [29/50]\nJoined DifferentClass! (#2JRYQCJRR)"
+    moved = E.with_new_clan(leave, "Somewhere Else!", "#2CCUUVVJ9")
+    assert moved.footer.text == "Left Meadow [29/50]\nJoined Somewhere Else! (#2CCUUVVJ9)"
     assert moved.footer.icon_url == "https://x/b.png"
     assert "this server" in E.with_new_clan(leave, None, "#N", own_clan=True).footer.text
 
@@ -1165,8 +1210,8 @@ async def test_failed_edit_posts_the_move_instead(cog, sent, db):
     cog._left["#A"].posts[0][1].fail = True
     sent.clear()
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", "#OLD", "#X", "X"))
-    assert [(c[0], c[1]) for c in sent] == [("channel", 100), ("edit", 200)]
-    assert "now in" in sent[0][3].description
+    assert sorted((c[0], c[1]) for c in sent) == [("channel", 100), ("edit", 200)]
+    assert "now in" in next(c[3] for c in sent if c[0] == "channel").description
 
 
 async def test_move_seen_before_the_leave_goes_into_the_leave_post(cog, sent, db):
@@ -1203,10 +1248,10 @@ def test_log_list_shows_each_clan_with_its_badge_and_every_log_type():
         {"clan_tag": "#B", "log_type": "unknown_kind", "channel_id": 3, "ping_role_id": None},
     ]
     server_rows = [{"log_type": "welcome", "channel_id": 4}]
-    clans = [LogClan("#A", "Aurora", "https://badge/a.png"), LogClan("#C", "Quiet", None)]
+    clans = [LogClan("#A", "Meadow", "https://badge/a.png"), LogClan("#C", "Quiet", None)]
     a, c, b, server = log_list_embeds(clans, clan_rows, server_rows, 0x123456)
     assert (a.author.name, a.author.icon_url, a.author.url) == (
-        "Aurora (#A)",
+        "Meadow (#A)",
         "https://badge/a.png",
         "https://link.clashofclans.com/?action=OpenClanProfile&tag=A",
     )
@@ -1243,28 +1288,6 @@ def test_log_list_pages_stay_within_discord_limits():
     pages = embed_pages(embeds)
     assert [e for page in pages for e in page] == embeds and len(pages) > 1
     assert all(len(page) <= 10 and sum(len(e) for e in page) <= 6000 for page in pages)
-
-
-def test_missing_post_permissions():
-    assert logs_mod.missing_post_permissions(discord.Permissions.all()) == []
-    perms = discord.Permissions(view_channel=True, send_messages=False, embed_links=False)
-    assert logs_mod.missing_post_permissions(perms) == ["Send Messages", "Embed Links"]
-
-
-def test_check_can_post_refuses_a_channel_the_bot_cant_post_in():
-    class Channel:
-        mention = "#bots"
-
-        def __init__(self, perms):
-            self.perms = perms
-
-        def permissions_for(self, member):
-            return self.perms
-
-    logs_mod.check_can_post(Channel(discord.Permissions.all()), object())  # fine
-    logs_mod.check_can_post(Channel(discord.Permissions.none()), None)  # no member info: allowed
-    with pytest.raises(ResolveError, match="View Channel, Send Messages, Embed Links"):
-        logs_mod.check_can_post(Channel(discord.Permissions.none()), object())
 
 
 # ------------------------------------------------------------------ CWL round preparation and lineup log

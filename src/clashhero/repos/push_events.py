@@ -51,6 +51,7 @@ _STATE = (
     "winners_channel_id",
     "winners_message_id",
     "posted",
+    "cwl_noted",
     "winners_changed_at",
     "results_shown",
     "results_changed_at",
@@ -128,6 +129,7 @@ def _event(r: Row) -> PushEvent:
         winners_channel_id=r["winners_channel_id"],
         winners_message_id=r["winners_message_id"],
         posted=r["posted"],
+        cwl_noted=None if r["cwl_noted"] is None else bool(r["cwl_noted"]),
         winners_changed_at=from_iso(r["winners_changed_at"]),
         results_shown=r["results_shown"],
         results_changed_at=from_iso(r["results_changed_at"]),
@@ -365,17 +367,26 @@ async def _moves(
 
 async def load_facts(db: Database, event: PushEvent, players: Sequence[Entrant], now: datetime) -> Facts:
     """Everything the rules need to know about ``players`` (:func:`entrants`, or those typed in the
-    form: the event needn't be saved yet).
+    form: the event needn't be saved yet), and about the clan's others, whom leaders may have forgotten.
 
     One batch, though it only reads: all tasks share a connection, and in the middle of another's
     clan poll there'd be a leave without its new member list."""
-    season, tags = event.season, [p.tag for p in players]
+    season, own = event.season, {p.tag for p in players}
     async with db.batch():
         members, read_at = await _last_read(db, event.clan_tag)
         known_until = read_at or season.start  # never read: no reset of the season is known
         starts = (event.history_from, await history_start(db, event.clan_tag))
         known_from = min((t for t in starts if t), default=now)
         moves, gaps = await _moves(db, event.clan_tag, known_from)
+        others = [
+            Entrant(tag, m["name"], legend_one=is_legend_one(m["league"]))
+            for tag, m in members.items()
+            if tag not in own
+        ]
+        # Whoever left since the season ended was there at its last reset, or may have been.
+        gone = (tag for tag, made in moves.items() if any(m.at > season.end and not m.joined for m in made))
+        others += [Entrant(tag, tag) for tag in gone if tag not in own and tag not in members]
+        tags = [p.tag for p in (*players, *others)]
 
         official = await final_ranking_id(db, season) if now >= season.end else None
         as_of = await _as_of(db, season, now, known_from, known_until, official)
@@ -386,7 +397,7 @@ async def load_facts(db: Database, event: PushEvent, players: Sequence[Entrant],
             last_day = await _ranking(
                 db, "legend_day_full_ranks", "legend_day", _day_ending(season.end), tags
             )
-            dropped = tuple(t for t in tags if t in last_day and t not in ranking)
+            dropped = tuple(p.tag for p in players if p.tag in last_day and p.tag not in ranking)
         elif as_of:
             ranking = await _ranking(db, "legend_day_full_ranks", "legend_day", _day_ending(as_of), tags)
 
@@ -415,7 +426,7 @@ async def load_facts(db: Database, event: PushEvent, players: Sequence[Entrant],
             in_clan=p.tag in members,
             rank=rank,
             trophies=trophies,
-            legend_one=is_legend_one(account["league"]) if account else None,
+            legend_one=is_legend_one(account["league"]) if account else p.legend_one,
             linked_to=link["discord_user_id"] if link else None,
             link_verified=bool(link and link["verified"]),
         )
@@ -428,19 +439,8 @@ async def load_facts(db: Database, event: PushEvent, players: Sequence[Entrant],
         gaps=gaps,
         entrants=tuple(filled_in(p) for p in players),
         dropped=dropped,
+        others=tuple(filled_in(p) for p in others),
     )
-
-
-async def outside(db: Database, event: PushEvent, tags: Collection[str]) -> list[tuple[str, str, int]]:
-    """(tag, name, trophies) of the clan's Legend I members, as last read, who aren't among ``tags``,
-    best first: those leaders may have forgotten to add."""
-    members, _ = await _last_read(db, event.clan_tag)
-    rows = [
-        (tag, m["name"], m["trophies"])
-        for tag, m in members.items()
-        if tag not in tags and is_legend_one(m["league"])
-    ]
-    return sorted(rows, key=lambda r: (-r[2], r[1].casefold(), r[0]))
 
 
 # ------------------------------------------------------------------ missed CWL attacks

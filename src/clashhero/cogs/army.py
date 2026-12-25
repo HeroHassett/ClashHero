@@ -18,6 +18,7 @@ from clashhero.commands_doc import (
     server_only,
 )
 from clashhero.constants import COMMANDS_URL, SUPERCELL_DISCLAIMER
+from clashhero.repos import overview
 from clashhero.utils.checks import has_permission
 from clashhero.utils.fmt import chunk_lines, guild_color, make_embed
 from clashhero.utils.style import ICONS, SEP, embed_pages, list_embeds
@@ -88,7 +89,7 @@ class Army(BaseCog):
             raise app_commands.AppCommandError("Couldn't parse that army link.") from e
         summary = summarize_army(recipe)
         if not (summary.troops or summary.spells or summary.heroes or summary.cc_troops):
-            raise app_commands.AppCommandError("That army link is empty or unrecognised.")
+            raise app_commands.AppCommandError("That army link is empty or unrecognized.")
         e = await make_embed(self.bot, interaction.guild_id, title=name or "Army")
         for title, value in army_embed_fields(summary):
             for i, chunk in enumerate(chunk_lines(value.split("\n"), 1000)):
@@ -146,15 +147,40 @@ async def first_page(
     return e.set_footer(text=SUPERCELL_DISCLAIMER)
 
 
+async def next_steps(interaction: discord.Interaction, *, linked: bool) -> list[str]:
+    """What a manager still has to set up in a server with a clan; nothing more once it posts by itself and
+    reminds people. ``linked``: whether they have linked an account themselves."""
+    bot, steps = interaction.client, dict(GET_STARTED)
+    there = await overview.set_up(bot.db, interaction.guild_id)
+    done = {"logs panel": there.logs or there.server_logs or there.live, "reminders create": there.reminders}
+    if all(done.values()):
+        return []
+    lines = [_step(bot, name, steps[name]) for name in done if not done[name]]
+    so_far, members = await bot.db.count_linked(there.clans)
+    everybody = members and so_far == members
+    count = f" (**{so_far}** of {members} so far)" if members else ""
+    if not linked:
+        text = "link your account" if everybody else f"link your account, and ask your members to{count}"
+    else:
+        text = "" if everybody else f"{steps['link create']}{count}"
+    if text:
+        lines.append(_step(bot, "link create", text))
+    return lines
+
+
 async def start_here(interaction: discord.Interaction) -> tuple[str, list[str]] | None:
-    """The first page's heading and lines for whoever still has something to set up: the server while no
-    clan is linked to it, their own account."""
+    """The first page's heading and lines for whoever still has something to set up: the server, for its
+    managers, or their own account."""
     bot, gid = interaction.client, interaction.guild_id
     new_server = gid is not None and not await bot.db.get_guild_clans(gid)
-    if new_server and await has_permission(interaction):
-        return GET_STARTED_TITLE, [f"{i}. {_step(bot, *step)}" for i, step in enumerate(GET_STARTED, 1)]
+    linked = bool(await bot.db.get_linked_tags(interaction.user.id))
+    if gid is not None and await has_permission(interaction):
+        if new_server:
+            return GET_STARTED_TITLE, [f"{i}. {_step(bot, *step)}" for i, step in enumerate(GET_STARTED, 1)]
+        if lines := await next_steps(interaction, linked=linked):
+            return "Next steps for your server", lines
     lines = [_step(bot, "setup clan", "a manager links your clan first")] if new_server else []
-    if not await bot.db.get_linked_tags(interaction.user.id):
+    if not linked:
         lines.append(_step(bot, "link create", "link your account"))
     return ("Start here", lines) if lines else None
 

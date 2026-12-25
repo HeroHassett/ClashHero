@@ -111,7 +111,7 @@ def card(details=None):
     summary = season(
         day("2026-11-05", [40, 32], [-40], codes=[MAIN, OTHER]), day(DAY, [40], [-16], codes=[MAIN])
     )
-    base = cog.season_card(name="JoNico", tag=TAG, window=season_by_id(SEASON), summary=summary, now=NOW)
+    base = cog.season_card(name="Alice", tag=TAG, window=season_by_id(SEASON), summary=summary, now=NOW)
     if details is True:
         details = cog.season_details(summary)
     return base if details is None else cards.SeasonCard(**{**base.__dict__, "details": details})
@@ -292,14 +292,16 @@ async def test_the_logs_option_turns_levels_on(db, monkeypatch):
             pass
 
     interaction = NS(response=Response())
-    await cog.Legends.legends_logs.callback(cog.Legends(NS(db=db)), interaction, TAG, None, None, False, True)
+    await cog.Legends.legends_logs.callback(
+        cog.Legends(NS(db=db)), interaction, None, None, None, False, True
+    )
     assert sent == {"details": True, "levels": True}
 
 
 async def _detail_rows(db):
     await db.execute(
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) "
-        "VALUES (?, 'JoNico', 17, 5100, 'Legend I', NULL, 'x')",
+        "VALUES (?, 'Alice', 17, 5100, 'Legend I', NULL, 'x')",
         (TAG,),
     )
     await db.execute(
@@ -330,7 +332,7 @@ def _spy_season(monkeypatch):
 async def test_render_legend_view_draws_the_details(db, monkeypatch):
     await db.execute(
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, clan_tag, updated_at) "
-        "VALUES (?, 'JoNico', 17, 5100, 'Legend I', NULL, 'x')",
+        "VALUES (?, 'Alice', 17, 5100, 'Legend I', NULL, 'x')",
         (TAG,),
     )
     await db.execute(

@@ -9,6 +9,7 @@ and what's being tracked.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 import discord
@@ -16,10 +17,10 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from clashhero import __version__
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, keep_running
 from clashhero.events import MaintenanceChanged
 from clashhero.services.pace import PaceMonitor
-from clashhero.utils.fmt import duration, make_embed, ts
+from clashhero.utils.fmt import duration, guild_color, ts
 from clashhero.utils.style import ICONS, SEP
 
 log = logging.getLogger(__name__)
@@ -37,12 +38,20 @@ def _plural(n: int, word: str) -> str:
 
 
 def presence_for(
-    in_maintenance: bool, clans: int, servers: int = 1, phase: int = 0, outage: bool = False
+    in_maintenance: bool,
+    clans: int,
+    servers: int = 1,
+    phase: int = 0,
+    outage: bool = False,
+    refused: bool = False,
 ) -> tuple[discord.Status, discord.BaseActivity]:
     """What the member list shows under the bot's name. Rotates between a help hint and what's
-    being watched; the API being down (maintenance, or with ``outage`` not responding) always wins."""
+    being watched; the API being down (maintenance, with ``outage`` not responding, with ``refused``
+    refusing the bot's key) always wins."""
     if in_maintenance:
         name = "⚠️ Clash API not responding" if outage else "🛠️ Clash API maintenance"
+        if refused:
+            name = "⚠️ Clash API refuses the bot's key"
         return discord.Status.idle, discord.CustomActivity(name=name)
     if phase % 2 == 0:
         return discord.Status.online, discord.CustomActivity(name="/help for commands")
@@ -55,21 +64,20 @@ def status_fields(
     in_maintenance: bool,
     maintenance_since: datetime | None,
     last_success: dict[str, datetime],
-    now: datetime,
     pace: PaceMonitor | None = None,
     outage: bool = False,
+    refused: bool = False,
+    failing: Mapping[str, int] | None = None,
 ) -> list[tuple[str, str]]:
     """(name, value) embed fields describing API state and data freshness. ``pace`` adds a line
     when quiet players are read less often than every cycle, and one when collection is falling
-    behind."""
+    behind; ``failing`` (kind: how many) one for the data that can't be processed."""
     if in_maintenance:
-        since = (
-            f" since {ts(maintenance_since)} ({duration((now - maintenance_since).total_seconds())})"
-            if maintenance_since
-            else ""
-        )
+        since = f" since {ts(maintenance_since)}" if maintenance_since else ""
         down = "⚠️ **Not responding**" if outage else "🛠️ **Down for maintenance**"
         api = f"{down}{since}. ClashHero resumes automatically when it's back."
+        if refused:
+            api = f"⚠️ **Refusing the bot's key**{since}. Nothing updates until the bot's owner fixes it."
     else:
         api = "✅ Online"
     fresh = "\n".join(
@@ -81,6 +89,12 @@ def status_fields(
         fresh += f"\n{ICONS['time']} Quiet players every ~{minutes} min"
     if pace is not None and pace.behind:
         fresh += f"\n{ICONS['warning']} Falling behind: add API keys or a bigger server"
+    if failing:
+        what = ", ".join(_plural(n, kind) for kind, n in failing.items())
+        fresh += (
+            f"\n{ICONS['warning']} Not updating: {what}. Their data can't be processed; "
+            "the bot's log says why"
+        )
     return [("Clash of Clans API", api), ("Last updated", fresh)]
 
 
@@ -114,6 +128,7 @@ class Status(BaseCog):
             len(self.bot.guilds),
             self._phase % 2,
             getattr(self.collector, "outage", False),
+            getattr(self.collector, "refused", False),
         )
         if state == self._shown and not force:
             return
@@ -124,6 +139,7 @@ class Status(BaseCog):
         except Exception:  # not connected yet, or rate limited; the loop retries
             log.debug("Couldn't update presence", exc_info=True)
 
+    @keep_running
     @tasks.loop(minutes=5)
     async def presence_loop(self) -> None:
         await self.refresh_presence(rotate=True)
@@ -144,14 +160,17 @@ class Status(BaseCog):
     async def status(self, interaction: discord.Interaction) -> None:
         now = datetime.now(UTC)
         c = self.collector
-        e = await make_embed(self.bot, interaction.guild_id, title="ClashHero status")
+        # Without the notice other pages have during maintenance: the first field says it.
+        color = await guild_color(self.bot, interaction.guild_id)
+        e = discord.Embed(title="ClashHero status", color=color)
         for name, value in status_fields(
             in_maintenance=c.in_maintenance,
             outage=getattr(c, "outage", False),
+            refused=getattr(c, "refused", False),
             maintenance_since=c.maintenance_since,
             last_success=c.last_success,
-            now=now,
             pace=c.pace,
+            failing=c.failing_items(now),
         ):
             e.add_field(name=name, value=value, inline=False)
         players = await self.db.fetchval("SELECT COUNT(*) FROM players", (), 0)

@@ -3,7 +3,8 @@
 A board is either *fixed* (posted once per slot: daily, weekly, at season end or at the legend-day
 reset) or *live* (one message edited every N minutes). ``last_run`` stores the slot that was last
 posted for fixed boards and the time of the last edit for live ones; :func:`claim_run` updates it
-with a compare-and-swap so a slot is never posted twice.
+with a compare-and-swap so a slot is claimed only once, and :func:`release_run` takes that back when
+Discord couldn't take the board.
 
 Clan Games go by calendar months, so a 28-day season ends in the middle of them or days before they
 start: for a Clan Games board "season end" is the end of the Clan Games.
@@ -63,6 +64,8 @@ GRACE: dict[str, timedelta] = {
     "legend_reset": timedelta(hours=2),
     "season_end": timedelta(hours=24),
 }
+# A board waits for fresh data until this long before its window closes; then it shows what there is.
+LAST_CHANCE = timedelta(minutes=5)
 # The loop ticks once a minute; tolerate drift so a 10-minute live board isn't edited every 11.
 LIVE_SLACK = timedelta(seconds=30)
 
@@ -221,6 +224,11 @@ def due_slot(
     return slot
 
 
+def can_wait(s: Schedule, slot: datetime, now: datetime) -> bool:
+    """Whether a due board may as well go out later (a live one is simply edited again)."""
+    return not s.is_live and _utc(now) < post_time(s, slot) + GRACE[s.kind] - LAST_CHANCE
+
+
 def next_post_time(
     s: Schedule, now: datetime, last_run: datetime | None, anchor: datetime | None = None
 ) -> datetime:
@@ -321,6 +329,14 @@ async def claim_run(db: Database, board_id: int, expected: str | None, new: date
         (to_iso(new), board_id, expected),
     )
     return n > 0
+
+
+async def release_run(db: Database, board_id: int, claimed: datetime, last_run: str | None) -> None:
+    """Take a claim back: that slot wasn't posted after all, so it's due again."""
+    await db.execute(
+        "UPDATE autoboards SET last_run = ? WHERE id = ? AND last_run IS ?",
+        (last_run, board_id, to_iso(claimed)),
+    )
 
 
 async def set_message_id(db: Database, board_id: int, message_id: int | None) -> None:

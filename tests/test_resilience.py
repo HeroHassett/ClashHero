@@ -1,13 +1,20 @@
 """Behaviour that keeps the bot working through Clash of Clans updates."""
 
+import asyncio
 import logging
+import re
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
+from test_api_outage import maintenance
 from test_collector import NOW, FakeHttp, battle, legend_player, setup  # noqa: F401
+from test_shutdown import CONFIG
 
+from clashhero.bot import ClashHeroBot
 from clashhero.cogs._info_embeds import unit_levels
+from clashhero.events import MaintenanceChanged
 from clashhero.services import battlelog
 from clashhero.utils import ranked
 
@@ -26,6 +33,58 @@ def test_new_tiers_from_api_are_tracked(restore_tiers):
     assert ranked.is_tracked_ranked("Dragon League 28") and not ranked.is_tracked_ranked("Titan League 27")
 
 
+class UpdatedGame:
+    """The game's lists after an update that added a league; ``down`` until maintenance is over."""
+
+    base_url = "https://api.example"
+    down = False
+
+    async def request(self, route):
+        if self.down:
+            raise maintenance()
+        return {
+            "items": [{"id": i, "name": n} for i, n in enumerate([*ranked.LEAGUE_TIERS, "Legend Supreme"])]
+        }
+
+    async def search_locations(self, limit=1):
+        await self.request(None)
+
+
+@pytest.fixture
+async def updated(restore_tiers, monkeypatch):
+    """The bot, the updated game, and for each look for new icons whether the new league was known."""
+    bot, game, looked = ClashHeroBot(CONFIG), UpdatedGame(), []
+    bot.loop = asyncio.get_running_loop()
+    bot.coc = NS(http=game, search_locations=game.search_locations)
+
+    async def sync_emojis():
+        looked.append(ranked.is_tracked_ranked("Legend Supreme"))
+
+    monkeypatch.setattr(bot, "_sync_emojis", sync_emojis)
+    return bot, game, looked
+
+
+async def test_a_new_league_is_known_once_maintenance_ends(updated, caplog):
+    """Also when the bot starts during it: nobody in that league was followed until the next restart."""
+    bot, game, looked = updated
+    game.down = True
+    await bot._check_clash_api("a key")
+    assert "Traceback" not in caplog.text  # nothing is wrong with the bot
+    game.down = False
+    bot.dispatch("clash_maintenance", MaintenanceChanged(started=False, at=NOW))
+    await asyncio.sleep(0.01)
+    assert ranked.is_tracked_ranked("Legend Supreme")
+    assert looked == [True]  # its icon
+
+
+async def test_a_new_league_is_known_the_next_day_at_the_latest(updated):
+    bot, _, looked = updated
+    await bot.league_tier_loop()
+    assert ranked.is_tracked_ranked("Legend Supreme") and looked == [True]
+    await bot.league_tier_loop()
+    assert looked == [True]  # nothing new
+
+
 def test_broken_tier_list_is_ignored(restore_tiers):
     assert ranked.set_tiers([]) == [] and ranked.set_tiers(["Only one"]) == []
     assert ranked.is_tracked_ranked("Legend I")
@@ -39,6 +98,9 @@ def test_unknown_battle_types_logged_once(caplog):
         assert battlelog.note_unknown_types(b) == set()
     assert sum("brandNewMode" in r.message for r in caplog.records) == 1
     assert not b[0].ranked
+    [section] = re.findall(r"See '(.+)' in docs/self-hosting\.md", caplog.text)
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "self-hosting.md").read_text("utf-8")
+    assert "RANKED_TYPES" in guide.split(f"\n## {section}\n")[1].split("\n## ")[0]  # where to add it
 
 
 async def test_one_bad_player_doesnt_stop_the_cycle(setup):  # noqa: F811

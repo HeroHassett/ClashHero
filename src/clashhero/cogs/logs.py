@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,7 +22,13 @@ from discord.utils import escape_markdown
 
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import (
+    BaseCog,
+    check_can_post,
+    closed_channels,
+    closed_lines,
+    keep_running,
+)
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
 from clashhero.repos.war import (
     CWL_LENGTH,
@@ -33,12 +39,12 @@ from clashhero.repos.war import (
     summarize_war,
 )
 from clashhero.services import emojis
-from clashhero.services.outbox import send_clan_log, send_to_channel
+from clashhero.services.outbox import FAILURES, send_all, send_clan_log, send_to_channel
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import clan_link, guild_color, typed_text
-from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
+from clashhero.utils.fmt import clan_link, guild_color
+from clashhero.utils.resolve import clan_autocomplete, parse_color, resolve_clan
 from clashhero.utils.seasons import clan_games, game_season
-from clashhero.utils.style import embed_pages, ok_embed  # noqa: F401  (embed_pages: also used by setup)
+from clashhero.utils.style import embed_pages, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +52,7 @@ log = logging.getLogger(__name__)
 MOVE_WINDOW = timedelta(minutes=15)
 PLAYER_FETCH_TIMEOUT = 10  # seconds, for the full profile a join post shows
 PLACE_TIMEOUT = 20  # seconds a CWL round's result post waits for the clan's place
+UNLOAD_SECONDS = 4  # for the collected posts when the bot stops
 
 
 @dataclass
@@ -63,39 +70,6 @@ CLAN_LOG_CHOICES = [app_commands.Choice(name=label[:100], value=key) for key, la
 SERVER_LOG_CHOICES = [
     app_commands.Choice(name=label[:100], value=key) for key, label in SERVER_LOG_TYPES.items()
 ]
-
-
-def parse_color(raw: str | None) -> int | None:
-    if not raw:
-        return None
-    try:
-        return int(raw.strip().lstrip("#").removeprefix("0x"), 16) & 0xFFFFFF
-    except ValueError as e:
-        raise ResolveError(f"`{typed_text(raw)}` isn't a hex color like `#00ff88`.") from e
-
-
-POST_PERMISSIONS = (
-    ("view_channel", "View Channel"),
-    ("send_messages", "Send Messages"),
-    ("embed_links", "Embed Links"),
-)
-
-
-def missing_post_permissions(perms: discord.Permissions) -> list[str]:
-    """The permissions a log channel needs that the bot doesn't have there."""
-    return [label for attr, label in POST_PERMISSIONS if not getattr(perms, attr)]
-
-
-def check_can_post(channel, me) -> None:
-    """Refuse a log channel the bot couldn't post in (otherwise every post would silently fail)."""
-    if me is None or not hasattr(channel, "permissions_for"):
-        return
-    missing = missing_post_permissions(channel.permissions_for(me))
-    if missing:
-        raise ResolveError(
-            f"I can't post in {channel.mention}: I'm missing **{', '.join(missing)}** there. "
-            "Give the ClashHero role those permissions in the channel settings, then try again."
-        )
 
 
 # Field names for /logs list where the description is too long for a grid cell.
@@ -124,10 +98,16 @@ def log_field_name(kind: str, names: dict[str, str] = CLAN_LOG_TYPES) -> str:
 
 
 def log_list_embeds(
-    clans: Iterable[LogClan], clan_rows, server_rows, color: discord.Color | int | None = None
+    clans: Iterable[LogClan],
+    clan_rows,
+    server_rows,
+    color: discord.Color | int | None = None,
+    closed: Mapping[int, str] | None = None,
 ) -> list[discord.Embed]:
-    """/logs list: an embed per clan, its badge beside its name, the channels it posts to and
-    every log type in a grid with its channel ("—" when off); then the server's own logs."""
+    """/logs list: an embed per clan, its badge beside its name, the channels it posts to (with what's
+    wrong with the ``closed`` ones) and every log type in a grid with its channel ("—" when off); then
+    the server's own logs."""
+    closed = closed or {}
     by_clan: dict[str, dict[str, Any]] = defaultdict(dict)
     for r in clan_rows:
         by_clan[r["clan_tag"]][r["log_type"]] = r
@@ -144,7 +124,8 @@ def log_list_embeds(
             embeds.append(e)
             continue
         channels = dict.fromkeys(r["channel_id"] for r in logs.values())
-        e.description = "Posting to " + ", ".join(f"<#{c}>" for c in channels)
+        posting = "Posting to " + ", ".join(f"<#{c}>" for c in channels)
+        e.description = "\n".join([posting, *closed_lines(closed, channels)])
         kinds = [*CLAN_LOG_TYPES, *sorted(k for k in logs if k not in CLAN_LOG_TYPES)]
         for kind in kinds[:MAX_EMBED_FIELDS]:
             r = logs.get(kind)
@@ -158,6 +139,8 @@ def log_list_embeds(
     e = discord.Embed(title="Server logs", color=color)
     if not by_clan and not server:
         e.description = "No logs configured yet. Use `/logs panel`."
+    else:
+        e.description = "\n".join(closed_lines(closed, (r["channel_id"] for r in server.values()))) or None
     for kind in [*SERVER_LOG_TYPES, *sorted(k for k in server if k not in SERVER_LOG_TYPES)]:
         r = server.get(kind)
         e.add_field(
@@ -195,6 +178,7 @@ class Logs(BaseCog):
         # player_tag -> (move, seen_at): a move seen before the old clan's poll noticed the leave
         self._early_moves: dict[str, tuple[ev.PlayerClanChanged, datetime]] = {}
         self._clan_names: dict[str, str] = {}
+        self._flushing = asyncio.Lock()
 
     async def cog_load(self) -> None:
         # Leavers drop out of the collector's player set; keep them polled for a while so a
@@ -203,7 +187,14 @@ class Logs(BaseCog):
         self.flush_batches.start()
 
     async def cog_unload(self) -> None:
-        self.flush_batches.cancel()
+        """Send what was collected so far: it's stored as seen, so nothing would after a restart."""
+        try:
+            async with asyncio.timeout(UNLOAD_SECONDS):
+                await self.flush_batches()
+        except TimeoutError:
+            log.warning("The last log posts didn't go out before stopping")
+        finally:
+            self.flush_batches.cancel()
 
     # ------------------------------------------------------------------ commands
 
@@ -248,14 +239,14 @@ class Logs(BaseCog):
             )
             return
         target = channel or interaction.channel
-        check_can_post(target, interaction.guild and interaction.guild.me)
+        check_can_post(interaction, target, check_user=False)
         await self.db.set_clan_log(
             interaction.guild_id,
             tag,
             log_type.value,
             target.id,
             ping_role.id if ping_role else None,
-            parse_color(color),
+            parse_color(color, "the log's own colors"),
         )
         ping = f", pinging {ping_role.mention}" if ping_role else ""
         await interaction.response.send_message(
@@ -284,7 +275,7 @@ class Logs(BaseCog):
             )
             return
         target = channel or interaction.channel
-        check_can_post(target, interaction.guild and interaction.guild.me)
+        check_can_post(interaction, target, check_user=False)
         await self.db.set_server_log(interaction.guild_id, log_type.value, target.id)
         await interaction.response.send_message(
             embed=ok_embed(f"**{log_type.name}** will post in {target.mention}."), ephemeral=True
@@ -306,58 +297,64 @@ class Logs(BaseCog):
                 row = await self.db.get_clan_row(tag)
                 clans.append(LogClan(tag, row["name"] if row else None, row["badge_url"] if row else None))
         color = await guild_color(self.bot, interaction.guild_id)
-        first, *rest = embed_pages(log_list_embeds(clans, clan_rows, server_rows, color))
+        closed = await closed_channels(self.bot, [r["channel_id"] for r in (*clan_rows, *server_rows)])
+        first, *rest = embed_pages(log_list_embeds(clans, clan_rows, server_rows, color, closed))
         await interaction.response.send_message(embeds=first, ephemeral=True)
         for page in rest:
             await interaction.followup.send(embeds=page, ephemeral=True)
 
     # ------------------------------------------------------------------ batching
 
+    @keep_running
     @tasks.loop(seconds=60)
     async def flush_batches(self) -> None:
-        await self.flush_now()
+        async with self._flushing:  # when the bot stops, the batch on its way goes out first
+            await self.flush_now()
 
     async def flush_now(self) -> None:
+        """Post what was collected, every clan's at the same time."""
         donations, self._donations = self._donations, defaultdict(dict)
         games, self._games = self._games, defaultdict(dict)
         upgrades, self._upgrades = self._upgrades, defaultdict(dict)
         boosts, self._boosts = self._boosts, defaultdict(dict)
-        for clan_tag, by_player in donations.items():
-            if by_player:
-                await self._post_donations(clan_tag, by_player)
-        for clan_tag, by_player in games.items():
-            if by_player:
-                await self._post_clan_games(clan_tag, by_player)
-        for clan_tag, by_player in upgrades.items():
-            entries = [
-                (name, tag, th, [(kind, unit, old, new) for (kind, unit), (old, new) in changes.items()])
-                for tag, (name, th, changes) in by_player.items()
-            ]
-            embeds = E.upgrades_embeds(
-                self._clan_names.get(clan_tag, clan_tag),
-                entries,
-                clan_tag=clan_tag,
-                badge_url=await self._badge(clan_tag),
-                at=datetime.now(UTC),
+        await send_all(
+            post(clan_tag, by_player)
+            for post, collected in (
+                (self._post_donations, donations),
+                (self._post_clan_games, games),
+                (self._post_upgrades, upgrades),
+                (self._post_super_troops, boosts),
             )
-            for embed in embeds:
-                await send_clan_log(self.bot, clan_tag, "upgrades", embed)
-        for clan_tag, by_player in boosts.items():
-            entries = [(name, tag, troops) for tag, (name, troops) in by_player.items()]
-            embeds = E.super_troops_embeds(
-                self._clan_names.get(clan_tag, clan_tag),
-                entries,
-                clan_tag=clan_tag,
-                badge_url=await self._badge(clan_tag),
-                at=datetime.now(UTC),
-            )
-            for embed in embeds:
-                await send_clan_log(self.bot, clan_tag, "super_troops", embed)
+            for clan_tag, by_player in collected.items()
+            if by_player
+        )
 
-    @flush_batches.error
-    async def _flush_error(self, error: BaseException) -> None:
-        log.exception("Log batch flush failed", exc_info=error)
-        self.flush_batches.restart()
+    async def _post_upgrades(self, clan_tag: str, by_player: dict[str, list]) -> None:
+        entries = [
+            (name, tag, th, [(kind, unit, old, new) for (kind, unit), (old, new) in changes.items()])
+            for tag, (name, th, changes) in by_player.items()
+        ]
+        embeds = E.upgrades_embeds(
+            self._clan_names.get(clan_tag, clan_tag),
+            entries,
+            clan_tag=clan_tag,
+            badge_url=await self._badge(clan_tag),
+            at=datetime.now(UTC),
+        )
+        for embed in embeds:
+            await send_clan_log(self.bot, clan_tag, "upgrades", embed)
+
+    async def _post_super_troops(self, clan_tag: str, by_player: dict[str, list]) -> None:
+        entries = [(name, tag, troops) for tag, (name, troops) in by_player.items()]
+        embeds = E.super_troops_embeds(
+            self._clan_names.get(clan_tag, clan_tag),
+            entries,
+            clan_tag=clan_tag,
+            badge_url=await self._badge(clan_tag),
+            at=datetime.now(UTC),
+        )
+        for embed in embeds:
+            await send_clan_log(self.bot, clan_tag, "super_troops", embed)
 
     async def _clan_name(self, clan_tag: str) -> str:
         if clan_tag not in self._clan_names:
@@ -573,18 +570,20 @@ class Logs(BaseCog):
         if collector is not None and collector.clan_lists_member(from_clan, e.player_tag):
             self._early_moves[e.player_tag] = (e, now)  # the leave is posted on the next clan poll
             return
-        for target in targets:
-            await self._post_move(target, e, from_clan)
+        await send_all(self._post_move(target, e, from_clan) for target in targets)
 
     async def _add_new_clan(self, leave: LeavePost, e: ev.PlayerClanChanged) -> None:
         own_guilds = set(await self.db.guilds_for_clan(e.new_clan_tag))
-        for target, message, embed in leave.posts:
+
+        async def add(target: Any, message: discord.Message, embed: discord.Embed) -> None:
             own = target["guild_id"] in own_guilds
             try:
                 await message.edit(embed=E.with_new_clan(embed, e.new_clan_name, e.new_clan_tag, own))
-            except discord.HTTPException as error:  # deleted, or no access any more
+            except FAILURES as error:  # deleted, or no access any more, or Discord has trouble
                 log.info("Couldn't add the new clan to leave post %s: %s", message.id, error)
                 await self._post_move(target, e, leave.clan_tag)
+
+        await send_all(add(*post) for post in leave.posts)
 
     async def _post_move(self, target: Any, e: ev.PlayerClanChanged, from_clan: str) -> None:
         """The move as its own post (same color/ping handling as outbox.send_clan_log)."""
@@ -602,7 +601,12 @@ class Logs(BaseCog):
             embed.color = discord.Color(target["color"])
         ping = f"<@&{target['ping_role_id']}>" if target["ping_role_id"] else None
         await send_to_channel(
-            self.bot, target["channel_id"], content=ping, embed=embed, view=E.profile_view(e.player_tag)
+            self.bot,
+            target["channel_id"],
+            content=ping,
+            embed=embed,
+            view=E.profile_view(e.player_tag),
+            what=f"join_leave log of {from_clan} (server {target['guild_id']})",
         )
 
     @commands.Cog.listener()
@@ -818,7 +822,7 @@ class Logs(BaseCog):
                 try:
                     summary = summarize_war(e.war, members, attacks)
                 except Exception:  # the result post goes out without the extras
-                    log.exception("Couldn't summarise the war of %s", e.clan_tag)
+                    log.exception("Couldn't summarize the war of %s", e.clan_tag)
             if await self.db.clan_log_targets(e.clan_tag, "war_state"):
                 place = await self._cwl_place(e.war)
         embed = E.war_state_embed(war, e.new_state, at=now, summary=summary, place=place)
@@ -888,9 +892,13 @@ class Logs(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_maintenance(self, e: ev.MaintenanceChanged) -> None:
-        embed = E.maintenance_embed(e.started, e.at, e.since, outage=e.outage)
-        for row in await self.db.server_log_targets("maintenance"):
-            await send_to_channel(self.bot, row["channel_id"], embed=embed)
+        embed = E.maintenance_embed(e.started, e.at, e.since, outage=e.outage, refused=e.refused)
+        await send_all(
+            send_to_channel(
+                self.bot, row["channel_id"], embed=embed, what=f"maintenance log (server {row['guild_id']})"
+            )
+            for row in await self.db.server_log_targets("maintenance")
+        )
 
 
 async def setup(bot) -> None:

@@ -30,13 +30,17 @@ from clashhero.cogs._base import (
     BaseCog,
     ExpiringView,
     add_maintenance_notice,
-    check_user_can_post,
+    answered_not_followed,
+    check_can_post,
+    closed_channels,
+    closed_lines,
+    keep_running,
+    send_answer,
     send_embeds,
     send_error,
 )
 from clashhero.cogs._info_embeds import summarize_army
 from clashhero.cogs.army import army_embed_fields
-from clashhero.cogs.logs import check_can_post
 from clashhero.events import LegendBattle
 from clashhero.repos import legends as repo
 from clashhero.repos import ranks
@@ -44,9 +48,17 @@ from clashhero.services import cards, country_flags
 from clashhero.services import icons as unit_icons
 from clashhero.services.army import common_army, hero_usage, kind_names, parse_army
 from clashhero.services.battlelog import Battle, army_link, estimate_legend_result, fetch_battles, log_reaches
-from clashhero.services.collector import LEGEND_RANK_TIME
+from clashhero.services.collector import LEGEND_RANK_TIMES
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.outbox import send_clan_log, send_dm, send_to_channel, update_live_message
+from clashhero.services.outbox import (
+    NOT_SENT,
+    Undelivered,
+    send_all,
+    send_clan_log,
+    send_dm,
+    send_to_channel,
+    update_live_message,
+)
 from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import (
     MISSING,
@@ -66,6 +78,8 @@ from clashhero.utils.ranked import (
     is_legend_one,
     is_tracked_ranked,
     league_name,
+    short_league,
+    trophy_order,
     weekly_attack_cap,
 )
 from clashhero.utils.resolve import (
@@ -215,13 +229,6 @@ def fit_lines(lines: Sequence[str], limit: int) -> str:
         if len(text) <= limit:
             return text
     return f"{len(lines)} alerts"
-
-
-def _check_channel(interaction: discord.Interaction, channel: Any) -> None:
-    """Refuse a channel for alerts or the live leaderboard that the caller can't post in themselves,
-    or ClashHero can't post in."""
-    check_user_can_post(channel, interaction.user)
-    check_can_post(channel, interaction.guild and interaction.guild.me)
 
 
 def check_alert_edit(sub: Any, changes: Mapping[str, Any], guild_id: int | None) -> None:
@@ -456,7 +463,7 @@ def _trophies_now(player, nights: Mapping[str, int]) -> int | None:
     now = _now()
     since = game_season(now).start  # which starts everyone at 5000: a count from before it is over
     if night := max((day for day in nights if day < legend_day_id(now)), default=None):
-        since = datetime.combine(date.fromisoformat(night) + timedelta(days=1), LEGEND_RANK_TIME)
+        since = datetime.combine(date.fromisoformat(night) + timedelta(days=1), LEGEND_RANK_TIMES[0])
     if player is None or player["updated_at"] < since.isoformat():
         return None
     return player["trophies"]
@@ -1564,11 +1571,12 @@ BOARD_MENU_SIZE = 25  # options in a select menu
 
 
 def board_option(rank: int, e: repo.BoardEntry) -> discord.SelectOption:
-    """A leaderboard player in the menu: the name, their Town Hall icon, and rank, trophies and
+    """A leaderboard player in the menu: the name, their Town Hall icon, and rank, league, trophies and
     today's net as the description."""
     emoji = th_emoji(e.town_hall)
     facts = [
         f"#{rank}",
+        short_league(e.league) if e.league else "",
         f"{e.trophies:,} trophies" if e.trophies is not None else "",
         f"today {net_change(e.stats.net)}",
     ]
@@ -1764,6 +1772,8 @@ class Legends(BaseCog):
     def __init__(self, bot) -> None:
         super().__init__(bot)
         self._locations: list[Any] | None = None
+        # (clan tag, legend day) -> the channels Discord couldn't take that day's summary for yet
+        self._daily_missing: dict[tuple[str, str], list[int]] = {}
 
     async def cog_load(self) -> None:
         self.collector.register_player_source(self._tracked_tags)
@@ -1793,7 +1803,8 @@ class Legends(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_legend_battle(self, event: LegendBattle) -> None:
-        stats = await repo.day_stats(self.db, event.player_tag, event.legend_day)
+        up_to = (event.occurred_at, event.event_id) if event.event_id is not None else None
+        stats = await repo.day_stats(self.db, event.player_tag, event.legend_day, up_to=up_to)
         embed = E.alert_embed(
             name=event.name,
             tag=event.player_tag,
@@ -1810,12 +1821,14 @@ class Legends(BaseCog):
             battle_type=event.battle_type,
             **await self._clan_footer(event.clan_tag),
         )
+        posts = []
         if event.clan_tag:
-            await send_clan_log(self.bot, event.clan_tag, "legend_battles", embed, view=alert_view(event))
+            view = alert_view(event)
+            posts.append(send_clan_log(self.bot, event.clan_tag, "legend_battles", embed, view=view))
         for sub in await repo.subscriptions_for_player(self.db, event.player_tag):
-            if not (sub["attacks"] if event.kind == "attack" else sub["defenses"]):
-                continue
-            await self._deliver(sub, embed, event)
+            if sub["attacks"] if event.kind == "attack" else sub["defenses"]:
+                posts.append(self._deliver(sub, embed, event))
+        await send_all(posts)
 
     async def _clan_footer(self, clan_tag: str | None) -> dict[str, Any]:
         """The clan's name and badge for an alert's footer (nothing without a clan)."""
@@ -1831,10 +1844,13 @@ class Legends(BaseCog):
             await send_dm(self.bot, sub["user_id"], embed=embed, view=view, what="legend alert")
             return
         ping = f"<@&{sub['ping_role_id']}>" if kind == "defense" and sub["ping_role_id"] else None
-        await send_to_channel(self.bot, sub["channel_id"], content=ping, embed=embed, view=view)
+        await send_to_channel(
+            self.bot, sub["channel_id"], content=ping, embed=embed, view=view, what="legend alert"
+        )
 
     # -------------------------------------------------------------- background loops
 
+    @keep_running
     @tasks.loop(minutes=2)
     async def board_loop(self) -> None:
         for row in await self.db.live_messages(BOARD_KIND):
@@ -1857,6 +1873,7 @@ class Legends(BaseCog):
         add_maintenance_notice(self.bot, embed)
         await update_live_message(self.bot, row, embeds=[embed], view=board_view(gid, entries))
 
+    @keep_running
     @tasks.loop(minutes=1)
     async def daily_loop(self) -> None:
         if not data_fresh(self.bot, "players"):  # the day's last battles may not be in: next minute
@@ -1871,36 +1888,61 @@ class Legends(BaseCog):
         if since_reset < timedelta(minutes=3) or (since_reset > timedelta(hours=3) and not held):
             return
         prev_day = (start - timedelta(days=1)).date().isoformat()
+        self._daily_missing = {key: v for key, v in self._daily_missing.items() if key[1] == prev_day}
         for clan_tag in await repo.clans_with_daily_log(self.db):
-            if await repo.daily_posted(self.db, clan_tag, prev_day):
+            key = (clan_tag, prev_day)
+            if key not in self._daily_missing and await repo.daily_posted(self.db, *key):
                 continue
-            rows = await repo.clan_day_rows(self.db, clan_tag, prev_day)
+            try:
+                await self._post_daily(clan_tag, prev_day)
+            except Undelivered:
+                pass  # next minute again
+            except Exception:
+                log.exception("Daily legend summary failed for %s", clan_tag)
+
+    async def _post_daily(self, clan_tag: str, day: str) -> None:
+        """Post a clan's summary of the legend day, once in each server that follows it. Where
+        Discord couldn't take it, it goes out on a later round."""
+        missing = self._daily_missing.pop((clan_tag, day), None)  # None: nobody has it yet
+        await repo.mark_daily_posted(self.db, clan_tag, day)
+        try:
+            rows = await repo.clan_day_rows(self.db, clan_tag, day)
             clan = await self.db.get_clan_row(clan_tag)
             embed = E.clan_day_embed(
                 clan_name=clan["name"] if clan else clan_tag,
                 clan_tag=clan_tag,
-                day=prev_day,
+                day=day,
                 rows=rows,
                 color=discord.Color.gold(),
                 badge_url=clan["badge_url"] if clan else None,
             )
-            await send_clan_log(self.bot, clan_tag, "legend_daily", embed)
-            await repo.mark_daily_posted(self.db, clan_tag, prev_day)
+            await send_clan_log(
+                self.bot, clan_tag, "legend_daily", embed, once=f"legend day {day}", only=missing
+            )
+        except NOT_SENT as e:
+            if isinstance(e, Undelivered) and (missing or e.posts):  # some servers have it
+                self._daily_missing[clan_tag, day] = e.channels
+            elif missing is None:  # due again, for all of them
+                await repo.unmark_daily_posted(self.db, clan_tag, day)
+            raise
 
+    @keep_running
     @tasks.loop(minutes=1)
     async def reminder_loop(self) -> None:
         if not data_fresh(self.bot, "players"):  # stored attacks may be behind: nobody is reminded on them
             return
-        now = _now()
         for sub in await repo.reminder_subscriptions(self.db):
             try:
-                await self._remind(sub, now)
+                await self._remind(sub, _now())  # one that Discord can't take holds up those after it
+            except Undelivered:
+                pass  # next minute again
             except Exception:
                 log.exception("Legend reminder failed for subscription %s", sub["id"])
 
     async def _remind(self, sub, now: datetime) -> bool:
         """Send ``sub``'s one-hour reminder if one is due and the player has attacks left; True
-        when it went out. Recorded before sending, so a crash or restart never sends it twice."""
+        when it went out. Recorded before sending, so a crash doesn't repeat it; one that Discord
+        couldn't take is due again."""
         window = repo.reminder_window(now, sub["league"])
         if window is None or await repo.reminder_sent(self.db, sub["id"], window.period):
             return False
@@ -1914,35 +1956,40 @@ class Legends(BaseCog):
         if not cap or done >= cap:
             return False
         await repo.mark_reminder_sent(self.db, sub["id"], window.period)
-        day = legend_day_id(now)
+        try:
+            await self._send_reminder(sub, window, cap - done, cap, now)
+        except NOT_SENT:
+            await repo.unmark_reminder_sent(self.db, sub["id"], window.period)
+            raise
+        return True
+
+    async def _send_reminder(
+        self, sub, window: repo.ReminderWindow, left: int, cap: int, now: datetime
+    ) -> None:
+        tag, day = sub["player_tag"], legend_day_id(now)
         card = await stored_day_card(self.bot, tag, day, sub["guild_id"])
         embed = E.reminder_embed(
             name=sub["name"] or tag,
             tag=tag,
-            left=cap - done,
+            left=left,
             cap=cap,
             ends_at=window.ends_at,
+            now=now,
             weekly=window.weekly,
             color=await guild_color(self.bot, sub["guild_id"]),
         )
         if card.file is not None:
             embed.set_image(url=f"attachment://{card.file.filename}")
         view = day_card_view(tag, day, card, today=day)  # the reminder's day, not the clock's
+        # The player's linked Discord account, if any, is mentioned (not the subscriber or a ping role).
+        linked = (await self.db.links_for_tags([tag])).get(tag)
+        post = {"embed": embed, "view": view, "file": card.file, "what": "legend reminder"}
+        post |= {"once": f"legend reminder {sub['id']} {window.period}", "until": window.ends_at}
         if sub["channel_id"] == 0:
-            await send_dm(
-                self.bot, sub["user_id"], embed=embed, view=view, file=card.file, what="legend reminder"
-            )
-        else:  # the player's linked Discord account, if any (not the subscriber or a ping role)
-            linked = (await self.db.links_for_tags([tag])).get(tag)
-            await send_to_channel(
-                self.bot,
-                sub["channel_id"],
-                content=f"<@{linked}>" if linked else None,
-                embed=embed,
-                file=card.file,
-                view=view,
-            )
-        return True
+            await send_dm(self.bot, sub["user_id"], **post)
+        else:
+            ping = f"<@{linked}>" if linked else None
+            await send_to_channel(self.bot, sub["channel_id"], content=ping, **post)
 
     @board_loop.before_loop
     @daily_loop.before_loop
@@ -2016,7 +2063,7 @@ class Legends(BaseCog):
             if interaction.guild_id is None:
                 raise ResolveError("Channel alerts can only be set up inside a server.")
             target = channel or interaction.channel
-            _check_channel(interaction, target)
+            check_can_post(interaction, target)
             channel_id = target.id  # type: ignore[union-attr]
         if ping_role and not to_channel:
             raise ResolveError("A ping role only applies to channel alerts.")
@@ -2080,11 +2127,13 @@ class Legends(BaseCog):
         gid = interaction.guild_id if await has_permission(interaction) else None
         subs = await repo.list_subscriptions(self.db, user_id=interaction.user.id, guild_id=gid)
         lines = [alert_line(s, "DM" if s["channel_id"] == 0 else f"<#{s['channel_id']}>") for s in subs]
+        closed = await closed_channels(self.bot, [s["channel_id"] for s in subs if s["channel_id"]])
         embeds = list_embeds(
             f"Legend alerts ({len(subs)})" if subs else "Legend alerts",
             lines,
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No alerts set up. Use `/track add`.",
+            notes=closed_lines(closed),
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
@@ -2113,7 +2162,7 @@ class Legends(BaseCog):
         if channel is not None:
             if interaction.guild_id is None:
                 raise ResolveError("Channel alerts can only be set up inside a server.")
-            _check_channel(interaction, channel)
+            check_can_post(interaction, channel)
         changes: dict[str, Any] = {}
         if attacks is not None:
             changes["attacks"] = int(attacks)
@@ -2285,6 +2334,9 @@ class Legends(BaseCog):
             if not window.contains(_now()):  # another season: up to its last day
                 day = legend_day_id(min(window.end, _now()) - timedelta(seconds=1))
         await interaction.response.defer()
+        if player and not await repo.seasons_for_player(self.db, tag):
+            if await answered_not_followed(interaction, tag):
+                return
         await _send_view(interaction, "season", tag, day, details=details or levels, levels=levels)
 
     @legends.command(name="history", description="A player's legend results across seasons")
@@ -2296,17 +2348,20 @@ class Legends(BaseCog):
         user: discord.User | None = None,
     ) -> None:
         tag = await self._resolve_player(interaction, player, user)
+        seasons = await repo.player_seasons(self.db, tag)
+        if player and not seasons and await answered_not_followed(interaction, tag):
+            return
         row = await self.db.get_player_row(tag)
         names = [r["name"] for r in await self.db.name_history(tag)]
         embed = E.history_embed(
             name=row["name"] if row else tag,
             tag=tag,
-            seasons=await repo.player_seasons(self.db, tag),
+            seasons=seasons,
             best_trophies=row["best_trophies"] if row else None,
             names=names,
             color=await guild_color(self.bot, interaction.guild_id),
         )
-        await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
+        await send_answer(interaction, embed=add_maintenance_notice(self.bot, embed))
 
     @legends.command(
         name="clan", description="A clan's legend leaderboard: today's, or a past season's final standings"
@@ -2380,7 +2435,7 @@ class Legends(BaseCog):
     @legendboard.command(name="setchannel", description="Post the live legend leaderboard in a channel")
     @manager()
     async def board_setchannel(self, interaction: discord.Interaction, channel: discord.TextChannel) -> None:
-        _check_channel(interaction, channel)  # before the old board goes
+        check_can_post(interaction, channel)  # before the old board goes
         old = await self._board_row(interaction.guild_id)
         if old and old["message_id"] and old["channel_id"] != channel.id:
             ch = self.bot.get_channel(old["channel_id"])
@@ -2429,7 +2484,9 @@ class Legends(BaseCog):
         await interaction.response.defer(ephemeral=True)
         c = await self.coc.get_clan(tag)
         tags = [
-            m.tag for m in sorted(c.members, key=lambda m: -m.trophies) if is_tracked_ranked(league_name(m))
+            m.tag
+            for m in sorted(c.members, key=lambda m: trophy_order(league_name(m), m.trophies))
+            if is_tracked_ranked(league_name(m))
         ]
         if mode and mode.value == "replace":
             await repo.board_clear(self.db, interaction.guild_id)

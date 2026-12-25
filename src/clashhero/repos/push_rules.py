@@ -73,6 +73,7 @@ class PushEvent:
     winners_channel_id: int | None = None
     winners_message_id: int | None = None
     posted: str | None = None  # the winners as last posted (JSON)
+    cwl_noted: bool | None = None  # their post warns of missed CWL attacks (None: not recorded)
     winners_changed_at: datetime | None = None  # when other winners last replaced those
     results_shown: str | None = None  # the winners in the leaders' post (JSON); None: not sent yet
     results_changed_at: datetime | None = None  # when a corrected ranking last changed those
@@ -123,6 +124,7 @@ class Facts:
     gaps: tuple[tuple[datetime, datetime], ...]  # holes between two reads in a row: (last, next)
     entrants: tuple[Entrant, ...]
     dropped: tuple[str, ...] = ()  # tags the bot ranked on the last day but the final ranking lacks
+    others: tuple[Entrant, ...] = ()  # not in the event: in the clan now, or since the season ended
 
 
 @dataclass(frozen=True)
@@ -276,6 +278,33 @@ def evaluate(event: PushEvent, facts: Facts, undecided: Literal["keep", "skip"] 
             )
         lines.append(line)
     return Standings(tuple(lines), tuple(e for e in facts.entrants if e.rank is None))
+
+
+def outside(event: PushEvent, facts: Facts) -> Standings:
+    """The clan's players who aren't in the event, judged as if all of them were: leaders may have
+    forgotten them. While the season runs that's everyone in the clan (without a rank: in Legend I),
+    after it everyone who was, or may have been, there at its last reset."""
+    everyone = evaluate(event, replace(facts, entrants=(*facts.entrants, *facts.others)))
+    tags = {e.tag for e in facts.others}
+    running = facts.known_until < event.season.end  # the member list is from before the season's end
+    lines = tuple(
+        x
+        for x in everyone.lines
+        if x.entrant.tag in tags
+        and (running or attendance(event, facts, x.entrant)[facts.as_of] is not False)
+    )
+    unranked = (e for e in everyone.unranked if e.tag in tags and e.legend_one and running)
+    return Standings(lines, tuple(unranked))
+
+
+def next_in_line(event: PushEvent, others: Standings) -> list[Entrant]:
+    """Who of the ``outside`` players would win a prize only without those ahead of them there: leaders
+    may have left those out on purpose."""
+    return [
+        x.entrant
+        for ahead, x in enumerate(others.running)
+        if not x.wins and prize_for(event.clan_prizes, x.place - ahead)
+    ]
 
 
 def undecided_matter(event: PushEvent, facts: Facts) -> bool:

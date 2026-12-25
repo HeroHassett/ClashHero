@@ -284,8 +284,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
-    { name = "coc-py", specifier = ">=3.6" },
-    { name = "discord-py", specifier = ">=2.4" },
+    { name = "coc-py", specifier = ">=4.0" },
+    { name = "discord-py", specifier = ">=2.7" },
     { name = "pillow", specifier = ">=11" },
     { name = "python-dotenv", specifier = ">=1.0" },
 ]

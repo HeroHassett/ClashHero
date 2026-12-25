@@ -14,7 +14,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._info_embeds import rush_report, unit_levels
 from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
-from clashhero.repos.capital import GAMES_GOAL
+from clashhero.repos.capital import GAMES_GOAL, RAID_ATTACKS
 from clashhero.repos.war import WarSummary, attacks_per
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import (
@@ -1174,6 +1174,20 @@ def raid_attack_embed(
     return discord.Embed(title=escape_markdown(name), description="\n".join(lines), color=BLUE)
 
 
+def raid_medal_lines(season: Mapping[str, Any]) -> list[str]:
+    """What the weekend pays a member. The game gives the raid medals of one attack, and those for
+    defense on top; both are 0 until the weekend is fully counted, then there's nothing to say."""
+    per_attack, defense = _get(season, "offensive_reward", 0), _get(season, "defensive_reward", 0)
+    if not (per_attack or defense):
+        return []
+    lines = (
+        f"**{per_attack:,}** medals per attack · **{defense:,}** for defense",
+        f"**{per_attack * RAID_ATTACKS + defense:,}** with all {RAID_ATTACKS} attacks",
+    )
+    medal = EMOJIS.get("res_raid_medal")
+    return [f"{medal} {line}" if medal else line for line in lines]
+
+
 def raid_summary_embed(
     clan_name: str,
     season: Mapping[str, Any],
@@ -1184,32 +1198,16 @@ def raid_summary_embed(
     at: datetime | None = None,
 ) -> discord.Embed:
     """A raid weekend's totals with their icons, then the raiders by loot."""
-    gold, medal = EMOJIS.get("res_capital_gold"), EMOJIS.get("res_raid_medal")
-    sword = EMOJIS.get("ui_sword")
+    from clashhero.cogs._war_embeds import bold_count  # _war_embeds imports this module
 
-    def stat(icon: str, value: Any, label: str) -> str:
-        shown = f"{value:,}" if isinstance(value, int) else str(value)
-        return " ".join(x for x in (icon, f"**{shown}**", label) if x)
-
+    gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
+    attacks = bold_count(_get(season, "attack_count", 0), "attack")
+    districts = bold_count(_get(season, "districts_destroyed", 0), "district")
     lines = [
-        stat(gold, _get(season, "total_loot", 0), "Capital Gold looted"),
-        " · ".join(
-            (
-                stat(sword, _get(season, "attack_count", 0), "attacks"),
-                stat("", _get(season, "districts_destroyed", 0), "districts destroyed"),
-            )
-        ),
+        f"{gold} **{_get(season, 'total_loot', 0):,}** Capital Gold looted".strip(),
+        f"{sword} {attacks} · {districts} destroyed".strip(),
+        *raid_medal_lines(season),
     ]
-    medals = [  # the rewards are only known once the weekend is fully counted
-        stat(icon, value, label)
-        for icon, key, label in (
-            (medal, "offensive_reward", "offense medals"),
-            ("", "defensive_reward", "defense medals"),
-        )
-        if (value := _get(season, key)) is not None
-    ]
-    if medals:
-        lines.append(" · ".join(medals))
     ranked = sorted(members, key=lambda m: -(m["loot"] or 0))
 
     def raiders(icons: bool) -> list[str]:
@@ -1242,11 +1240,22 @@ def raid_summary_embed(
 
 
 def maintenance_embed(
-    started: bool, at: datetime, since: datetime | None = None, *, outage: bool = False
+    started: bool,
+    at: datetime,
+    since: datetime | None = None,
+    *,
+    outage: bool = False,
+    refused: bool = False,
 ) -> discord.Embed:
     """The "maintenance" log post when the API goes down and when it's back. ``outage``: it
-    stopped responding, rather than maintenance."""
+    stopped responding, rather than maintenance; ``refused``: it refuses the bot's key."""
     if started:
+        if refused:  # it doesn't come back by itself
+            return discord.Embed(
+                title="⚠️ Clash of Clans API refuses the bot's key",
+                description=f"Since {ts(at)}. Logs, alerts and stats pause until the bot's owner fixes it.",
+                color=RED,
+            )
         if outage:
             return discord.Embed(
                 title="⚠️ Clash of Clans API isn't responding",
@@ -1261,13 +1270,14 @@ def maintenance_embed(
             color=RED,
         )
     took = duration((at - since).total_seconds()) if since else None
-    if outage:
+    after = f" after {took}" if took else ""
+    if refused:
+        description = f"The bot's key was accepted again {ts(at)}{after}. Data collection has resumed."
+    elif outage:
         how_long = f"Not responding for {took}" if took else "It's answering again"
         description = f"{how_long}, back {ts(at)}. Data collection has resumed."
     else:
-        description = (
-            f"Maintenance ended {ts(at)}{f' after {took}' if took else ''}. Data collection has resumed."
-        )
+        description = f"Maintenance ended {ts(at)}{after}. Data collection has resumed."
     return discord.Embed(title="✅ Clash of Clans API is back", description=description, color=GREEN)
 
 

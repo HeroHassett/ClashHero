@@ -7,9 +7,10 @@ import pytest
 from discord.app_commands import Choice
 from test_info import seed_wars
 
-from clashhero.cogs._info_embeds import rows_from, to_csv
+from clashhero.cogs._info_embeds import rows_from
 from clashhero.cogs.export import EXPORTERS, Exports, export_missed, export_season, export_users
 from clashhero.utils import seasons
+from clashhero.utils.csv_file import to_csv
 from clashhero.utils.seasons import Window
 
 WINDOW = Window("2026-11-30", datetime(2026, 11, 2, 5, tzinfo=UTC), datetime(2026, 11, 30, 5, tzinfo=UTC))
@@ -55,9 +56,9 @@ async def test_export_users(db):
     assert [r[2] for r in rows[1:]] == ["#A", "#Z"] and rows[1][1] == "ann#0"
 
 
-async def exported(db, monkeypatch, kind, season):
-    """What ``/export <kind> season:<season>`` answers on January 2, 2027: (the text, the file's name)."""
-    monkeypatch.setattr(seasons, "utcnow", lambda: datetime(2027, 1, 2, tzinfo=UTC))
+async def exported(db, monkeypatch, kind, season, now=datetime(2027, 1, 2, tzinfo=UTC)):
+    """What ``/export <kind> season:<season>`` answers (on January 2, 2027): (the text, the file's name)."""
+    monkeypatch.setattr(seasons, "utcnow", lambda: now)
     await db.add_guild_clan(1, "#C")
     sent = []
 
@@ -91,17 +92,33 @@ async def test_an_export_says_which_season_it_is(db, monkeypatch, kind, file):
     assert " · Nov 30 – Dec 28, 2026 · " in text and name == f"{file}-2026-11-30.csv"
 
 
-async def test_the_raid_export_says_which_weekends_are_in_it(db, monkeypatch):
-    """A weekend belongs to the season it ends in, on a Monday two hours after a season may have ended."""
+async def test_the_clan_games_export_says_which_month_it_is(db, monkeypatch):
+    text, name = await exported(db, monkeypatch, "clangames", "current")
+    assert text == "Clan Games points · December 2026 · **0** rows" and name == "clan-games-2026-12.csv"
+    text, name = await exported(db, monkeypatch, "clangames", "previous")
+    assert text == "Clan Games points · November 2026 · **0** rows" and name == "clan-games-2026-11.csv"
+
+
+async def raided(db, *days):
     await db.executemany(
         "INSERT INTO raid_members (clan_tag, start_time, player_tag, name, attacks, attack_limit, loot) "
         "VALUES ('#C', ?, '#A', 'Ann', 6, 6, 1)",
-        [(f"{day}T07:00:00+00:00",) for day in ("2026-11-27", "2026-12-04", "2026-12-18", "2026-12-25")],
+        [(f"{day}T07:00:00+00:00",) for day in days],
     )
+
+
+async def test_the_raid_export_says_which_weekends_are_in_it(db, monkeypatch):
+    await raided(db, "2026-11-27", "2026-12-04", "2026-12-18", "2026-12-25", "2027-01-01")
     text, _ = await exported(db, monkeypatch, "capital", "previous")
-    assert " · weekends Nov 27 – Dec 21 · **3** rows" in text
+    assert " · weekends Dec 4 – 28 · **3** rows" in text
     text, _ = await exported(db, monkeypatch, "capital", "current")
-    assert " · weekend Dec 25 – 28 · **1** rows" in text
+    assert " · weekend Jan 1 – 4 · **1** row" in text and "rows" not in text
+
+
+async def test_a_running_weekend_is_in_the_export_at_the_end_of_a_season_too(db, monkeypatch):
+    await raided(db, "2026-12-25")  # it ends two hours after the season
+    text, _ = await exported(db, monkeypatch, "capital", "current", datetime(2026, 12, 27, tzinfo=UTC))
+    assert " · weekend Dec 25 – 28 · **1** row" in text
 
 
 async def test_all_exporters_run_on_empty_db(db):

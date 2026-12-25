@@ -12,11 +12,12 @@ import pytest
 from test_base_flows import MANAGER, PostChannel, ServerGuild, act, button, buttons, managers
 from test_roster_flows import FakeBot, FakeFollowup
 
-from clashhero.cogs import _log_panel as panel_mod
+from clashhero.cogs import _base
 from clashhero.cogs import setup as setup_cog
 from clashhero.cogs._log_panel import BUTTON_ICONS, CLAN_GROUPS, LOGS, SERVER_LOGS, USUAL_LOGS
 from clashhero.cogs.logs import Logs, log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
+from clashhero.repos import reminders
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils import checks
 from clashhero.utils.checks import MissingManagerRole
@@ -72,7 +73,7 @@ class Followup(FakeFollowup):
 
 def text_channel(cid, perms=None, kind=discord.ChannelType.text):
     channel = PostChannel(cid, perms)
-    channel.type = kind
+    channel.type, channel.guild = kind, ServerGuild()
     return channel
 
 
@@ -128,10 +129,13 @@ def page(it):
     return it.response.last("edit")["embeds"][0]
 
 
+NEXT = "\nNext: `/reminders create` pings members who still have attacks left."
+
+
 def said(it):
-    """The line a click put under the page, or None."""
+    """The line a click put under the page, or None. Without what comes next (its own test is below)."""
     embeds = it.response.last("edit")["embeds"]
-    return embeds[1].description if len(embeds) == 2 else None
+    return embeds[1].description.removesuffix(NEXT) if len(embeds) == 2 else None
 
 
 def where(embed):
@@ -217,12 +221,29 @@ async def test_a_log_whose_channel_was_deleted_is_marked(db):
     embed = it.response.last("send")["embed"]
     logs = where(embed)
     assert logs["War start / end"] == "⚠️ <#13>" and logs["Member join / leave"] == "<#12>"
-    assert "whose channel is gone" in embed.description
+    lines = embed.description.splitlines()
+    at = lines.index("⚠️ Nothing arrives in <#13>: deleted, or hidden from me.")
+    assert "pick another channel and press **Switch on**" in lines[at + 1]
     # Moved to a channel that's there, the warning goes; Discord is asked about a channel only once.
     await tick(panel, "war_state")
     embed = page(await press(panel, "Switch on"))
-    assert where(embed)["War start / end"] == "<#10>" and "is gone" not in embed.description
+    assert where(embed)["War start / end"] == "<#10>" and "⚠️" not in embed.description
     assert bot.asked == [GONE]
+
+
+async def test_a_log_whose_channel_was_closed_to_the_bot_is_marked_until_its_open_again(db):
+    await link(db, ALPHA)
+    await db.set_clan_log(1, ALPHA, "war_state", WAR_LOG)
+    bot = server_bot(db)
+    channel = bot.get_channel(WAR_LOG)
+    channel.perms = discord.Permissions(view_channel=True, embed_links=True)
+    panel, it = await open_panel(bot)
+    embed = it.response.last("send")["embed"]
+    assert where(embed)["War start / end"] == "⚠️ <#11>"
+    assert "⚠️ Nothing arrives in <#11>: I need Send Messages." in embed.description.splitlines()
+    channel.perms = discord.Permissions.all()
+    embed = page(await tick(panel, "war_state"))
+    assert where(embed)["War start / end"] == "<#11>" and "⚠️" not in embed.description
 
 
 async def test_a_thread_the_bot_was_taken_out_of_is_marked_too(db):
@@ -230,7 +251,8 @@ async def test_a_thread_the_bot_was_taken_out_of_is_marked_too(db):
     await db.set_clan_log(1, ALPHA, "war_state", 14)  # it's there, but closed to the bot: no post arrives
     _, it = await open_panel(Bot(db, text_channel(HERE), closed=(14,)))
     embed = it.response.last("send")["embed"]
-    assert where(embed)["War start / end"] == "⚠️ <#14>" and "whose channel is gone" in embed.description
+    assert where(embed)["War start / end"] == "⚠️ <#14>"
+    assert "⚠️ Nothing arrives in <#14>: deleted, or hidden from me." in embed.description.splitlines()
 
 
 async def test_an_archived_thread_isnt_marked_as_deleted(db):
@@ -238,11 +260,11 @@ async def test_an_archived_thread_isnt_marked_as_deleted(db):
     await db.set_clan_log(1, ALPHA, "war_state", 14)  # /logs clan used in a thread
     _, it = await open_panel(Bot(db, text_channel(HERE), archived=(14,)))
     embed = it.response.last("send")["embed"]
-    assert where(embed)["War start / end"] == "<#14>" and "is gone" not in embed.description
+    assert where(embed)["War start / end"] == "<#14>" and "⚠️" not in embed.description
 
 
 async def test_the_page_opens_when_discord_is_slow_about_a_channel(db, monkeypatch):
-    monkeypatch.setattr(panel_mod, "ASK_TIMEOUT", 0.01)
+    monkeypatch.setattr(_base, "ASK_TIMEOUT", 0.01)
     await link(db, ALPHA)
     await db.set_clan_log(1, ALPHA, "war_state", 14)
     bot = server_bot(db)
@@ -335,7 +357,7 @@ def test_every_log_type_has_a_group_an_icon_and_a_short_description():
 def test_the_servers_logs_say_all_that_they_post():
     about = {kind: text for kind, (_, _, text) in SERVER_LOGS.items()}
     assert "outage" in about["maintenance"]  # an API that stops answering is posted too
-    for change in ("sign-up", "move", "removal", "lock", "scoring"):  # _roster_views._log_change
+    for change in ("signup", "move", "removal", "lock", "scoring"):  # _roster_views._log_change
         assert change in about["roster_change"]
     assert "linked or verified" in about["welcome"]  # /verify posts it too
 
@@ -374,6 +396,42 @@ async def test_switch_on_for_all_clans(db):
     assert [c[0] for c in it.response.calls] == ["edit"] and it.followup.sent == []
     # The line belongs to the press: the next pick shows the page alone.
     assert said(await tick(panel, "war_state")) is None
+
+
+async def test_after_the_logs_come_the_reminders(db):
+    """While the server has none."""
+    await reminders.create_reminder(db, 2, "clan_war", [ALPHA], 3600, "Attack!", HERE, False, MANAGER)
+    await link(db, ALPHA)
+    panel, _ = await open_panel(server_bot(db))
+    await tick(panel, "war_state")
+
+    async def answer(label):
+        return (await press(panel, label)).response.last("edit")["embeds"][1].description
+
+    assert (await answer("Switch on")).endswith(f"for **Alpha**.{NEXT}")
+    assert NEXT not in await answer("Switch off")
+    await pick_channel(panel, 999)
+    assert NEXT not in await answer("Switch on")  # refused: there is no such channel
+    await pick_channel(panel, WAR_LOG)
+    await reminders.create_reminder(db, 1, "clan_war", [ALPHA], 3600, "Attack!", HERE, False, MANAGER)
+    assert (await answer("Switch on")).endswith("for **Alpha**.")
+
+
+async def test_a_reminder_whose_clan_was_taken_off_the_server_is_none(db):
+    await reminders.create_reminder(db, 1, "clan_war", [BRAVO], 3600, "Attack!", HERE, False, MANAGER)
+    await link(db, ALPHA)
+    panel, _ = await open_panel(server_bot(db))
+    await tick(panel, "war_state")
+    it = await press(panel, "Switch on")
+    assert it.response.last("edit")["embeds"][1].description.endswith(NEXT)
+
+
+async def test_without_a_clan_nothing_leads_to_reminders(db):
+    panel, _ = await open_panel(server_bot(db))
+    await tick(panel, *SERVER_LOGS)
+    it = await press(panel, "Switch on")
+    assert it.response.last("edit")["embeds"][1].description.startswith("✅")
+    assert NEXT not in it.response.last("edit")["embeds"][1].description
 
 
 async def test_switch_on_for_one_clan_leaves_the_others(db):
@@ -754,12 +812,18 @@ async def test_the_fullest_page_is_within_discords_limits(db, monkeypatch):
     tags = many_tags(99)
     await link(db, *tags)
     channels = [text_channel(big + i) for i in range(2)]
+    kinds = list(CLAN_LOG_TYPES)
     for i, tag in enumerate(tags[1:]):
-        await db.set_clan_logs(1, [tag], CLAN_LOG_TYPES, big + i % 3)  # one of the three is gone
+        for half in (0, 1):  # two channels for each clan, and most of them are gone
+            await db.set_clan_logs(1, [tag], kinds[half::2], big + 2 * i + half)
     panel, it = await open_panel(Bot(db, *channels), channel=channels[0])
     embed = it.response.last("send")["embed"]
-    assert where(embed)["War start / end"] == "⚠️ 3 channels `98/99`"
-    assert len(embed.description) <= 4096
+    assert where(embed)["War start / end"] == "⚠️ 98 channels `98/99`"
+    assert " and 182 more: deleted, or hidden from me." in embed.description
+    needed = [f"I need {name}" for name in _base.POST_PERMISSIONS.values()]
+    panel.closed = {big + i: [*needed, "deleted, or hidden from me"][i % 5] for i in range(196)}
+    embed = panel.embed()
+    assert embed.description.count(" arrives in ") == 5 and len(embed.description) <= 4096
     rows = panel.to_components()
     assert len(rows) == 4 and all(len(row["components"]) <= 5 for row in rows)
     [menu] = rows[1]["components"]
@@ -799,6 +863,28 @@ async def test_setup_clan_offers_the_panel_for_the_clan_just_linked(db):
     sent = it.response.last("send")
     assert sent["ephemeral"] is True and sent["embed"].author.name == "Bravo (#2QQ)"
     assert sent["view"].origin is it
+
+
+async def test_setup_clan_says_when_the_clan_was_linked_before(db):
+    """And offers its logs as long as it has none."""
+    await db.add_guild_clan(1, BRAVO)
+    [(_, answer)] = (await linked(db)).followup.sent
+    assert answer["embed"].description.splitlines() == [
+        "✅ **Bravo** is already linked to this server.",
+        "Next: `/logs panel` to pick the logs you want.",
+    ]
+    assert button(answer["view"], "Set up logs")
+
+
+async def test_setup_clan_offers_no_logs_to_a_clan_that_has_some(db):
+    await db.add_guild_clan(1, BRAVO)
+    await db.set_clan_log(1, BRAVO, "donations", CLAN_LOG)
+    [(_, answer)] = (await linked(db, channel=text_channel(HERE))).followup.sent
+    assert answer["embed"].description == (
+        f"✅ **Bravo** is already linked to this server. Default clan for <#{HERE}>."
+    )
+    assert "view" not in answer
+    assert await db.get_channel_clan(HERE) == BRAVO
 
 
 async def test_the_set_up_button_checks_the_role_again(db):

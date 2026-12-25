@@ -335,7 +335,8 @@ async def test_an_old_round_the_api_couldnt_give_is_asked_for_again(world, answe
     await world.cycle(AFTER)
     assert "#W2" not in [r[0] for r in await stored_rounds(world.db)]
     setattr(world.api, answer, set())
-    await world.cycle(AFTER + HOUR)
+    for minutes in (0, 2, 4):  # it counts as back once it has answered for a minute
+        await world.cycle(AFTER + HOUR + timedelta(minutes=minutes))
     assert [r[1] for r in await stored_rounds(world.db) if r[1]] == [1, 2, 3, 4, 5, 6, 7]
 
 

@@ -15,7 +15,7 @@ import discord
 import pytest
 
 from clashhero import cogs, commands_doc
-from clashhero.cogs import _base, autoboards, bases, logs, rosters
+from clashhero.cogs import _base, autoboards, bases, rosters
 from clashhero.cogs import army as army_cog
 from clashhero.cogs import legends as cog
 from clashhero.cogs import reminders as rem
@@ -28,7 +28,7 @@ from clashhero.repos.autoroles import Mapping
 from clashhero.repos.legends import BoardEntry, DayStats
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.ranked import LEAGUE_TIERS
-from clashhero.utils.resolve import ResolveError, parse_tag, resolve_player
+from clashhero.utils.resolve import ResolveError, parse_color, parse_tag, resolve_player
 
 
 class Response:
@@ -574,15 +574,6 @@ def test_track_edit_follows_the_add_rules():
         cog.check_alert_edit(sub(guild_id=None), {"channel_id": 3}, 5)
 
 
-def test_alert_channels_must_be_open_to_the_caller():
-    closed = NS(mention="#secret", permissions_for=lambda who: NS(view_channel=True, send_messages=False))
-    with pytest.raises(discord.app_commands.AppCommandError, match="can't post in #secret"):
-        _base.check_user_can_post(closed, NS(id=1, guild=NS()))
-    _base.check_user_can_post(closed, NS(id=1, guild=None))  # not in a server: nothing to check
-    open_ = NS(mention="#general", permissions_for=lambda who: NS(view_channel=True, send_messages=True))
-    _base.check_user_can_post(open_, NS(id=1, guild=NS()))
-
-
 def used_in(channel, *, person, bot):
     """A command used in ``channel``, with what the person and the bot may do there."""
     return NS(channel=channel, permissions=perms(*person), app_permissions=perms(*bot))
@@ -598,7 +589,7 @@ WRITER = ("view_channel", "send_messages", "embed_links")
 def test_plain_text_posts_need_no_embed_links():
     here = used_in(NS(), person=WRITER, bot=("view_channel", "send_messages"))
     _base.check_can_post(here, None, embeds=False)
-    with pytest.raises(ResolveError, match="I need View Channel, Send Messages and Embed Links here."):
+    with pytest.raises(ResolveError, match=r"I can't post here: I'm missing \*\*Embed Links\*\*\."):
         _base.check_can_post(here, None)
 
 
@@ -609,7 +600,7 @@ def test_a_thread_has_its_own_permission_to_write():
     _base.check_can_post(used_in(thread, person=writer, bot=writer), None)
     with pytest.raises(ResolveError, match="You can't send messages here"):
         _base.check_can_post(used_in(thread, person=WRITER, bot=writer), None)
-    with pytest.raises(ResolveError, match="I need View Channel, Send Messages in Threads and Embed Links"):
+    with pytest.raises(ResolveError, match=r"I'm missing \*\*Send Messages in Threads\*\*\."):
         _base.check_can_post(used_in(thread, person=writer, bot=WRITER), None)
 
 
@@ -632,8 +623,7 @@ PAGE = "x" * 5900
     [
         parse_tag,
         rosters.parse_time,
-        rosters.parse_color,
-        logs.parse_color,
+        lambda text: parse_color(text, "gold"),
         rem.Reminders._roles,
         lambda text: rem.Reminders._duration("war", text),
     ],
@@ -690,6 +680,14 @@ def test_section_embeds_split_by_fields_and_characters():
     assert all(f"line {i} " in values for i in range(200))
 
 
+def test_a_section_can_go_on_without_its_name_until_the_next_embed():
+    lines = [f"line {i} " + "x" * 90 for i in range(200)]
+    first, *more = _base.section_embeds("Roles", [("Town Hall", lines)], continued="\u200b")
+    assert more
+    for name, e in [("Town Hall", first), *(("Town Hall (cont.)", e) for e in more)]:
+        assert [f.name for f in e.fields] == [name, *["\u200b"] * (len(e.fields) - 1)]
+
+
 def test_autorole_list_shows_every_mapping_within_limits(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {f"th{t}": f"<:th{t}:1234567890123456789>" for t in range(1, 20)})
     maps = [Mapping("town_hall", "", str(t), 900000000000000000 + t) for t in range(3, 20)]
@@ -736,13 +734,15 @@ def test_alias_and_category_lists():
 
 def test_reminder_pings_are_plain_text_and_fit():
     pending = [R.Pending("#A", "*_King_*", "0/2"), R.Pending("#B", "@everyone", "0/2")]
-    text = "".join(rem.build_messages("Go!", [("__Clan__", pending)], {"#A": 1}, True))
-    assert "<@1> \\*\\_King\\_\\* 0/2" in text and "**\\_\\_Clan\\_\\_**" in text
-    assert "@everyone" not in text  # a name can't ping anyone
-    long = rem.build_messages("x" * 2500, [("Clan", pending)], {}, True)
+    war = rem.Event("war:1", None, pending, "@here")
+    text = "".join(rem.build_messages("war", "Go!", [("__Clan__", war)], {"#A": 1}))
+    assert "<@1> \\*\\_King\\_\\* (" in text and "**\\_\\_Clan\\_\\_**" in text
+    assert "@everyone" not in text and "@here" not in text  # a name can't ping anyone
+    long = rem.build_messages("war", "x" * 2500, [("Clan", war)], {})
     assert all(len(m) <= 2000 for m in long) and len(long) == 2
     many = [R.Pending(f"#P{i}", f"Player number {i:02d}", "0/2") for i in range(200)]
-    pieces = rem.build_messages("Go!", [("Clan", many)], {f"#P{i}": 1 for i in range(200)}, True)
+    crowd = [("Clan", war._replace(pending=many))]
+    pieces = rem.build_messages("war", "Go!", crowd, {f"#P{i}": 1 for i in range(200)})
     assert all(len(m) <= 2000 for m in pieces) and "".join(pieces).count("Player number") == 200
 
 
@@ -775,7 +775,7 @@ async def test_games_reminders_list_who_is_below_the_goal(db):
     assert sorted(p.player_tag for p in usual) == ["#C"]
     raised = await R.games_pending(db, "#CLAN", "2026-11", 5000)
     assert sorted(p.player_tag for p in raised) == ["#A", "#B", "#C"]  # 4,000 isn't done in a 5,000 event
-    assert next(p.detail for p in raised if p.player_tag == "#A") == "4000/5000"
+    assert next(p.detail for p in raised if p.player_tag == "#A") == "4,000/5,000"
 
 
 # ------------------------------------------------------------------ maintenance notice

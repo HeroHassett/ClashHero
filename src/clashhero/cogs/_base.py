@@ -1,24 +1,26 @@
 """Common base for feature cogs, plus the friendly error replies used by the bot-wide handler
-(bot.tree.on_error = send_error). Cogs don't add their own handler: Discord.py calls both, which
+(``_which_clan.command_error``). Cogs don't add their own handler: Discord.py calls both, which
 would answer an error twice."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Self
 
+import aiohttp
 import coc
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
-from clashhero.services.collector import ClashNotSignedIn, unreachable
-from clashhero.utils.fmt import MISSING, chunk_lines, maintenance_notice
-from clashhero.utils.resolve import ResolveError, parse_tag
-from clashhero.utils.style import SEP, embed_pages, fail_embed
+from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
+from clashhero.services.outbox import FAILURES
+from clashhero.utils.fmt import MISSING, and_list, chunk_lines, maintenance_notice, make_embed, player_link
+from clashhero.utils.resolve import ResolveError, WrongKind, give_tag, parse_tag, tag_or_none
+from clashhero.utils.style import ICONS, SEP, embed_pages, fail_embed
 
 if TYPE_CHECKING:
     from clashhero.bot import ClashHeroBot
@@ -26,6 +28,25 @@ if TYPE_CHECKING:
     from clashhero.services.collector import Collector
 
 log = logging.getLogger(__name__)
+
+LOOP_RESTART_SECONDS = 30
+
+
+def keep_running(loop: tasks.Loop) -> tasks.Loop:
+    """Above every ``tasks.loop`` of a cog: an error that escapes one would stop it for good, until the
+    bot is restarted. This logs it and starts the loop again after half a minute, as the collector does
+    with its own."""
+    name, full_name = loop.coro.__name__, loop.coro.__qualname__
+
+    async def failed(cog: commands.Cog, error: BaseException) -> None:
+        log.error("%s failed; starting it again", full_name, exc_info=error)
+        await asyncio.sleep(LOOP_RESTART_SECONDS)
+        ended = getattr(cog, name)
+        ended.get_task().add_done_callback(lambda task: task.cancelled() or task.exception())  # logged above
+        ended.restart()
+
+    loop.error(failed)
+    return loop
 
 
 class BaseCog(commands.Cog):
@@ -61,11 +82,16 @@ NOT_RESPONDING = (
 )
 
 
-def error_message(error: BaseException) -> str | None:
+def error_message(error: BaseException, client: Any = None) -> str | None:
     """User-facing text for an error, or None if it's unexpected (a bug)."""
     original = getattr(error, "original", error)
     if isinstance(original, coc.NotFound):
         return "Couldn't find that tag in Clash of Clans."
+    if key_refused(original, client):
+        return (
+            "The Clash of Clans API refuses the bot's key, so nothing can be read from the game right "
+            "now. The bot's owner has to fix it; `/status` shows when it works again."
+        )
     if isinstance(original, coc.PrivateWarLog):
         return "That clan's war log is private."
     if isinstance(original, coc.Maintenance):
@@ -104,20 +130,55 @@ async def _drop_public_placeholder(interaction: discord.Interaction) -> None:
         pass
 
 
+# What a question to the game can fail with (a timeout is an OSError too).
+API_ERRORS = (coc.ClashOfClansException, aiohttp.ClientError, OSError)
+# The options that take a tag, and what it has to be the tag of.
+TAG_OPTIONS = {"clan": "clan", "clan_tag": "clan", "player": "player", "player_tag": "player"}
+
+
+def _typed_tag(interaction: discord.Interaction) -> tuple[str, str] | None:
+    """The tag somebody typed in a command, and what it has to be the tag of."""
+    typed = getattr(interaction, "namespace", None)
+    for option, wanted in TAG_OPTIONS.items():
+        if tag := tag_or_none(getattr(typed, option, None) or ""):
+            return tag, wanted
+    return None
+
+
+async def _about_typed_tag(interaction: discord.Interaction, error: BaseException) -> str | None:
+    """What is wrong with the tag somebody typed, when the game doesn't know it as what the command
+    needs: it's often a player's tag where a clan's belongs, or the other way round, so the game is
+    asked for that once. None for any other error, and when no tag was typed."""
+    original = getattr(error, "original", error)
+    typed = _typed_tag(interaction) if isinstance(original, coc.NotFound) else None
+    if isinstance(original, WrongKind):
+        typed = original.tag, original.wanted
+    if typed is None:
+        return None
+    tag, wanted = typed
+    if not interaction.response.is_done():  # the question may take longer than Discord waits
+        await interaction.response.defer(ephemeral=True)
+    kind = "player" if wanted == "clan" else "clan"
+    try:
+        found = await getattr(interaction.client.coc, f"get_{kind}")(tag)
+    except API_ERRORS:
+        if isinstance(original, WrongKind):
+            return None
+        return f"No {wanted} has that tag in Clash of Clans. Check it for typos."
+    name = discord.utils.escape_markdown(found.name)
+    return f"`{tag}` is the {kind} **{name}**, not a {wanted}. {give_tag(wanted)}"
+
+
 async def send_error(interaction: discord.Interaction, error: BaseException) -> None:
     """The friendly error reply, always private (only whoever ran the command or clicked sees it)."""
-    msg = error_message(error)
+    msg = error_message(error, interaction.client)
     name = getattr(interaction.command, "qualified_name", "?")
     if msg is None:
         log.error("Unhandled error in /%s", name, exc_info=error)
         msg = "Something went wrong running that command. It's been logged; try again in a moment."
-    embed = fail_embed(msg)
     try:
-        if interaction.response.is_done():
-            await _drop_public_placeholder(interaction)
-            await interaction.followup.send(embed=embed, ephemeral=True)
-        else:
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+        embed = fail_embed(await _about_typed_tag(interaction, error) or msg)
+        await answer_privately(interaction, embed)
     except discord.HTTPException as e:
         # The user then sees "The application did not respond" (Discord waits 3 seconds for the
         # first reply), so say what they should have seen and how long after it was used.
@@ -126,6 +187,21 @@ async def send_error(interaction: discord.Interaction, error: BaseException) -> 
         log.warning(
             "Couldn't send the error reply for /%s (%s after it was used): %s. It said: %s", name, age, e, msg
         )
+
+
+async def answer_privately(interaction: discord.Interaction, embed: discord.Embed) -> None:
+    """Answer only the person who used the command, also when it deferred for everybody."""
+    if interaction.response.is_done():
+        await _drop_public_placeholder(interaction)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+    else:
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+async def send_answer(interaction: discord.Interaction, **message: Any) -> None:
+    """Send a command's answer: as the reply, or as a follow-up when the command already deferred."""
+    response = interaction.response
+    await (interaction.followup.send if response.is_done() else response.send_message)(**message)
 
 
 async def send_embeds(
@@ -140,11 +216,41 @@ async def send_embeds(
     follow-ups. ``notice``: show the API maintenance notice on them, as ``make_embed`` does."""
     if notice:
         embeds = [add_maintenance_notice(getattr(interaction, "client", None), e) for e in embeds]
-    for i, page in enumerate(embed_pages(embeds)):
-        if i == 0 and not interaction.response.is_done():
-            await interaction.response.send_message(embeds=page, ephemeral=ephemeral)
-        else:
-            await interaction.followup.send(embeds=page, ephemeral=ephemeral)
+    for page in embed_pages(embeds):
+        await send_answer(interaction, embeds=page, ephemeral=ephemeral)
+
+
+# ------------------------------------------------------------------ players ClashHero doesn't follow
+
+
+def no_record(name: str, when: str = "yet") -> str:
+    """What a page says of a player when ClashHero has nothing about the time it's for."""
+    name = discord.utils.escape_markdown(name)
+    who = "It follows members of linked clans and linked accounts."
+    return f"ClashHero has no record of **{name}** {when}. {who}"
+
+
+async def answered_not_followed(interaction: discord.Interaction, tag: str) -> bool:
+    """Instead of an empty page about a player ClashHero doesn't follow: say so, with their name from the
+    game. False for one it does follow, and while the game can't be asked. A tag nobody has raises
+    coc.NotFound, as in /player info. This may defer the command: send the page with ``send_answer``."""
+    client = interaction.client
+    if await client.db.knows_player(tag):
+        return False
+    if not interaction.response.is_done():  # the question may take longer than Discord waits
+        await interaction.response.defer()
+    try:
+        name = (await client.coc.get_player(tag)).name
+    except coc.NotFound:
+        raise
+    except API_ERRORS:
+        return False
+    title = f"{discord.utils.escape_markdown(name)} ({tag})"
+    page = await make_embed(
+        client, interaction.guild_id, title=title, url=player_link(tag), description=no_record(name)
+    )
+    await interaction.followup.send(embed=page)
+    return True
 
 
 # ------------------------------------------------------------------ shared reply helpers
@@ -161,10 +267,12 @@ def section_embeds(
     color: discord.Color | int | None = None,
     description: str | None = None,
     empty: str = "Nothing here yet.",
+    continued: str | None = None,
 ) -> list[discord.Embed]:
     """Headed lists as embed fields, never cut: each (name, lines) section in fields of whole
     lines ("Name (cont.)" when one field isn't enough), as many embeds as the 25 fields and
-    6,000 characters an embed may hold need ("Title (2/3)"). Send them with ``send_embeds``."""
+    6,000 characters an embed may hold need ("Title (2/3)"). Send them with ``send_embeds``.
+    ``continued``: what to call a field in which a list only goes on from the one above it."""
     embeds = [discord.Embed(title=title, description=description, color=color)]
     if not any(lines for _, lines in sections):
         embeds[0].description = "\n\n".join(x for x in (description, empty) if x)
@@ -177,6 +285,8 @@ def section_embeds(
             if len(e.fields) >= EMBED_FIELDS or len(e) + len(field_name) + len(value) > EMBED_CHARS:
                 e = discord.Embed(title=title, color=color)
                 embeds.append(e)
+            elif i and continued:
+                field_name = continued
             e.add_field(name=field_name, value=value, inline=False)
     if len(embeds) > 1:
         for n, e in enumerate(embeds, 1):
@@ -224,16 +334,28 @@ def add_maintenance_notice(client: Any, embed: discord.Embed) -> discord.Embed:
     return embed
 
 
-def check_user_can_post(channel: Any, user: Any) -> None:
-    """Refuse a channel the user couldn't post in themselves (so a command can't be used to post
-    where they have no access)."""
-    if not hasattr(channel, "permissions_for") or getattr(user, "guild", None) is None:
-        return  # not a server member (a DM): nothing to check
-    perms = channel.permissions_for(user)
-    if not (perms.view_channel and perms.send_messages):
-        raise app_commands.AppCommandError(
-            f"You can't post in {channel.mention} yourself, so I won't post there for you."
-        )
+# What a post needs, by its name in Discord.
+POST_PERMISSIONS = {
+    "view_channel": "View Channel",
+    "send_messages": "Send Messages",
+    "send_messages_in_threads": "Send Messages in Threads",
+    "embed_links": "Embed Links",
+    "attach_files": "Attach Files",
+}
+
+
+def missing_to_post(
+    perms: discord.Permissions, channel: Any, *, embeds: bool = True, files: bool = False
+) -> list[str]:
+    """What's missing for posting in ``channel``, by its names in Discord. View Channel, else Send
+    Messages, stands alone: without it Discord takes the others away too, so nobody can tell which of
+    them is really missing. ``embeds=False``: the posts are plain text; ``files``: with a picture."""
+    write = "send_messages_in_threads" if isinstance(channel, discord.Thread) else "send_messages"
+    content = [p for p, there in (("embed_links", embeds), ("attach_files", files)) if there]
+    for needed in (["view_channel"], [write], content):
+        if missing := [POST_PERMISSIONS[p] for p in needed if not getattr(perms, p)]:
+            return missing
+    return []
 
 
 def check_can_post(
@@ -246,35 +368,90 @@ def check_can_post(
 ) -> None:
     """Raise unless both the caller and the bot can see ``channel`` (default: where the command
     was run) and post there, so a command can't be used to post where its caller can't, and never
-    confirms posts that couldn't arrive. ``embeds=False``: the posts are plain text.
+    confirms posts that couldn't arrive. ``embeds`` and ``files``: see ``missing_to_post``.
     ``check_user=False``: the caller didn't pick the channel, so only the bot's rights count."""
     if channel is None:
         mine, bots = interaction.permissions, interaction.app_permissions
-        where = "here"
+        where, there = "here", ""
     else:
         user, me = interaction.user, interaction.guild.me if interaction.guild else None
         mine = channel.permissions_for(user) if isinstance(user, discord.Member) else None
         bots = channel.permissions_for(me) if me is not None else None
-        where = f"in {channel.mention}"
-    if isinstance(channel or interaction.channel, discord.Thread):  # Send Messages does nothing there
-        write, write_name = "send_messages_in_threads", "Send Messages in Threads"
-    else:
-        write, write_name = "send_messages", "Send Messages"
-    if check_user and mine is not None and not (mine.view_channel and getattr(mine, write)):
+        where, there = f"in {channel.mention}", " there"
+    target = channel or interaction.channel
+    if check_user and mine is not None and missing_to_post(mine, target, embeds=False):
         raise ResolveError(f"You can't send messages {where}, so I won't post there for you.")
     if bots is None:
         return
-    if not (bots.view_channel and getattr(bots, write) and (bots.embed_links or not embeds)):
-        needs = f"View Channel, {write_name} and Embed Links" if embeds else f"View Channel and {write_name}"
+    if missing := missing_to_post(bots, target, embeds=embeds, files=files):
+        that = "that permission" if len(missing) == 1 else "those permissions"
         raise ResolveError(
-            f"I need {needs} {where}. Give the ClashHero role those permissions in the channel settings, "
-            "then try again."
+            f"I can't post {where}: I'm missing {and_list([f'**{name}**' for name in missing])}{there}. "
+            f"Give the ClashHero role {that} in the channel's settings, then try again."
         )
-    if files and not bots.attach_files:
-        raise ResolveError(
-            f"I need Attach Files {where} to post the base's screenshot. Give the ClashHero role that "
-            "permission in the channel settings, then try again."
-        )
+
+
+ASK_TIMEOUT = 1.5  # seconds to wait for what Discord is asked: a reply has to go out within 3
+CHANNELS_NAMED = 12  # in one line about closed channels, at most: a full page has no room for more
+
+
+async def rights_in(
+    bot: Any, channel_ids: Iterable[int]
+) -> dict[int, tuple[Any, discord.Permissions] | None]:
+    """Each of these channels with what the bot may do there, None for one that was deleted or is hidden
+    from it. One the bot doesn't know may be an archived thread, which still takes posts, so Discord is
+    asked about it; without an answer the channel is left out."""
+    ids, found = list(dict.fromkeys(channel_ids)), {}
+
+    async def look(channel_id: int) -> None:
+        try:
+            channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+            me = getattr(getattr(channel, "guild", None), "me", None)
+            known = me is not None and hasattr(channel, "permissions_for")
+            perms = channel.permissions_for(me) if known else discord.Permissions.all()
+            found[channel_id] = channel, perms
+        except (discord.NotFound, discord.Forbidden):
+            found[channel_id] = None
+        except FAILURES:
+            pass
+
+    if ids:
+        # Left to go on after that time: breaking a request off can leave discord.py holding back all
+        # the others.
+        await asyncio.wait([asyncio.create_task(look(c)) for c in ids], timeout=ASK_TIMEOUT)
+    return {c: found[c] for c in ids if c in found}
+
+
+async def closed_channels(bot: Any, channel_ids: Iterable[int], *, embeds: bool = True) -> dict[int, str]:
+    """The channels among these that take no posts, each with the reason (``closed_lines`` says it)."""
+    closed = {}
+    for channel_id, there in (await rights_in(bot, channel_ids)).items():
+        why = "deleted, or hidden from me"
+        if there is not None:
+            channel, perms = there
+            missing = missing_to_post(perms, channel, embeds=embeds)
+            if not missing:
+                continue
+            why = f"I need {missing[0]}"
+        closed[channel_id] = why
+    return closed
+
+
+def closed_lines(
+    closed: Mapping[int, str], channel_ids: Iterable[int] | None = None, *, what: str = "Nothing"
+) -> list[str]:
+    """The warnings for a list that names where the bot posts: a line for each reason why nothing
+    arrives in the ``closed`` channels, or in those of them among ``channel_ids``."""
+    reasons: dict[str, list[str]] = {}
+    for channel_id in dict.fromkeys(closed if channel_ids is None else channel_ids):
+        if channel_id in closed:
+            reasons.setdefault(closed[channel_id], []).append(f"<#{channel_id}>")
+    lines = []
+    for why, channels in reasons.items():
+        names, more = ", ".join(channels[:CHANNELS_NAMED]), len(channels) - CHANNELS_NAMED
+        names += f" and {more} more" if more > 0 else ""
+        lines.append(f"{ICONS['warning']} {what} arrives in {names}: {why}.")
+    return lines
 
 
 TOKEN_MARGIN = timedelta(minutes=1)  # grey out a view this long before the token editing it runs out
@@ -369,15 +546,20 @@ class ExpiringView(discord.ui.View):
         super().stop()
         self._keep_persistent()
 
-    async def on_timeout(self) -> None:
-        self._keep_persistent()  # first: the edit below can take long, or fail
-        self._cancel_cutoff()
+    def at_timeout(self) -> dict[str, Any]:
+        """What the message is edited to at the timeout: the same, with greyed-out controls."""
         for item in self.expiring_items():
             if hasattr(item, "disabled"):
                 item.disabled = True
+        return {"view": self}
+
+    async def on_timeout(self) -> None:
+        self._keep_persistent()  # first: the edit below can take long, or fail
+        self._cancel_cutoff()
+        final = self.at_timeout()
         for target in self._edit_targets():
             try:
-                await target.edit(view=self)
+                await target.edit(**final)
                 return
             except discord.HTTPException:
                 continue

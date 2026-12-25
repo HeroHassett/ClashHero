@@ -37,7 +37,8 @@ signs in to a game account. Then choose one:
   and `COC_PASSWORD`. The bot creates an API key for whatever IP it runs on, so a changing home IP
   is fine.
 - **Your own key.** Create a key that allows your machine's public IP and put its token in
-  `COC_API_TOKENS`. The key stops working if your IP changes.
+  `COC_API_TOKENS`. The key stops working if your IP changes; `/status` then says that the API
+  refuses the bot's key.
 
 ## 3. Configure
 
@@ -240,9 +241,11 @@ Clash of Clans changes often: new Town Halls, new ranked tiers, new troop levels
 built to keep running through updates rather than break:
 
 - Unknown troops, heroes, equipment or Town Hall levels don't stop data collection. A player or
-  clan that can't be processed is logged once and skipped; everyone else keeps updating.
-- Ranked league tiers are loaded from the API at startup, so new tiers are recognised.
-- Unknown battle log types are logged once. If trophies move without a recognised ranked battle,
+  clan that can't be processed is logged once and skipped; everyone else keeps updating. `/status`
+  shows how many are skipped.
+- Ranked league tiers are loaded from the API at startup, after maintenance and once a day, so new
+  tiers are recognized without a restart.
+- Unknown battle log types are logged once. If trophies move without a recognized ranked battle,
   the battle is recorded from the trophy change after 30 minutes.
 - Starting up during maintenance waits for the API instead of exiting.
 - coc.py's bundled game data (max levels per Town Hall) can lag behind the game. `/player upgrades`
@@ -254,21 +257,41 @@ After an update, once maintenance ends, run the compatibility check:
 docker compose exec clashhero clashhero-check   # or: uv run clashhero-check
 ```
 
-It makes a few real API calls and lists anything this version doesn't recognise: new tiers,
+It makes a few real API calls and lists anything this version doesn't recognize: new tiers,
 battle types, units missing from coc.py's data, or a season schedule change. Then:
 
 1. [Update ClashHero](#updating-clashhero). A newer version may already know what changed and bring
    a newer coc.py.
 2. Watch the logs for "Skipping ..." or "Unknown ..." warnings.
 3. If there's no newer ClashHero yet but a newer coc.py, update that yourself and rebuild:
-   `uv lock --upgrade-package coc.py && docker compose up -d --build`
-4. If ranked rules changed (battle caps, tracked tiers), edit `src/clashhero/utils/ranked.py`. If
-   the season schedule moved, set `SEASON_ANCHOR` in `.env`.
+   `uv lock --upgrade-package coc.py && docker compose up -d --build`. Undo it before you update
+   ClashHero: `git checkout uv.lock`
+4. If rules, lists or dates changed, see
+   [What to change after a game update](#what-to-change-after-a-game-update).
 
-Steps 3 and 4 change files that come with ClashHero. Undo that before your next update:
-`git checkout uv.lock src/clashhero/utils/ranked.py`
+Command options that take a Town Hall already accept the next one.
 
-Command options that take a Town Hall already accept up to Town Hall 20.
+## What to change after a game update
+
+Most of an update arrives by itself, from the API or with a newer coc.py. The rest are these lists
+and numbers in `src/clashhero/`. Look for a newer ClashHero first: it may have them already. After a
+change of your own, rebuild with `docker compose up -d --build`, or restart the bot if it runs
+without Docker. Undo the change before you update ClashHero, with `git checkout` and the file's name.
+
+| New in the game, and what people see until it's changed | Where to change it |
+| --- | --- |
+| **Town Hall:** it's missing in the menu for a new base, and the one after it can't be picked anywhere | `NEWEST_TOWN_HALL` in `constants.py` |
+| **Troop, squad, spell, hero, pet or equipment:** armies show a question mark; the log names the ID to add | `NEWER_IDS` in `services/army.py`, and its housing space in `NEWER_HOUSING`; a squad in `SQUADS` |
+| **Siege machine:** the same, and it's listed under Troops | As above, and `NEWER_SIEGES` in `services/units.py` |
+| **Higher levels:** `/player upgrades` calls a unit maxed too early | coc.py; until it has them, `NEWER_LEVELS` in `services/units.py` (`NEWER_UNITS` for units it doesn't have) |
+| **Ranked leagues, their battles per day or week, trophies at the season reset:** wrong or missing numbers on legend pages, in to-do lists and in reminders | `utils/ranked.py`; the 8 battles a day of Legend League I also in `repos/legends.py`, `cogs/legends.py` and `services/snapshots.py` |
+| **Trophies per battle:** wrong trophies on legend pages | The rules in `services/battlelog.py`. Also empty `db/fixes.sql`, which gives stored battles the old trophies again at every start. The most a battle brings, 40, is also in `repos/legends.py`, `services/cards.py`, `services/snapshots.py` and `utils/ranked.py` |
+| **Kind of battle:** if it brings trophies, legend pages show it 30 minutes late, without stars or opponent | `RANKED_TYPES` in `services/battlelog.py`; if it brings none, `KNOWN_TYPES` |
+| **War league:** CWL pages show no medals and no promotion, and the clan log no arrow | `_ROWS` in `utils/cwl_leagues.py`, `LEAGUE_TIERS` in `cogs/summary.py` and `CLAN_LEAGUES` in `cogs/_log_embeds.py`; for its badge, `CWL_LEAGUES` in `scripts/game_icons.py` |
+| **Dates of seasons and events:** they begin and end at the wrong time | `SEASON_ANCHOR` in `.env` for seasons, `utils/seasons.py` for the rest, and the days of CWL for push events in `repos/push_events.py` |
+| **Clan Games points:** wrong totals, rewards and check marks | `GAMES_PLAYER_CAP`, `GAMES_GOAL` and `GAMES_TIERS` in `repos/capital.py` |
+| **Raid attacks:** reminders and to-do lists give the old number | `RAID_BASE_ATTACKS` in `repos/reminders.py` and `repos/todo.py` |
+| **Pictures:** names or signs instead of game icons | Run `scripts/game_icons.py` again, see [Game icons](#game-icons) |
 
 ## Privacy and policies
 

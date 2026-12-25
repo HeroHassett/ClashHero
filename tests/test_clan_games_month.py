@@ -260,6 +260,25 @@ async def test_missing_members_while_the_games_run_can_still_score(db, clan, clo
     assert field.name == "▼ No points yet (1)" and field.value == "Carol"
 
 
+async def test_members_whose_points_arent_the_clans_are_listed_too(db, clan, clock):
+    """The game counts a player's points for one clan only: Dan's and Eve's are another clan's, and for
+    which clan Fay scored isn't known. None of them is on the leaderboard."""
+    dan, eve, fay = "#2GG", "#2RR", "#2JJ"
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, '#2CC', 'x')",
+        [(dan, "Dan"), (eve, "E_ve"), (fay, "Fay")],
+    )
+    await add_points(db, "2026-12", {dan: 850, eve: 1500}, clan="#2VV")
+    await add_points(db, "2026-12", {fay: 300}, clan="")
+    e = await run_clangames(db, "2026-12", show_missing=True)
+    assert "Dan" not in e.description and "Fay" not in e.description
+    assert [(f.name, f.value) for f in e.fields] == [
+        ("▼ No points yet (1)", "Carol"),
+        ("Points for another clan (2)", "E\\_ve (1,500), Dan (850)"),
+        ("Points, clan not known (1)", "Fay (300)"),
+    ]
+
+
 # ------------------------------------------------------------------ Clan Games without points
 
 

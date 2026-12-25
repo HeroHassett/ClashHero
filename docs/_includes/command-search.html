@@ -1,0 +1,49 @@
+<div class="search" hidden>
+  <input type="search" placeholder="Search commands" aria-label="Search commands" autocomplete="off" enterkeyhint="search">
+  <p role="status"></p>
+</div>
+<script>
+// Puts the search box above the list of topics. Without JavaScript the page shows everything, as before.
+(() => {
+  const box = document.querySelector('.search');
+  const [input, found] = box.children;
+  const list = document.querySelector('.topics');
+  const heading = list.previousElementSibling; // "All commands by topic"
+  const page = list.parentElement;
+  // Apostrophes are curly on the page and from a phone, but straight from a keyboard. Hyphens don't count:
+  // the page says "signup" and "to-do", and people also type "sign-up" and "todo".
+  const plain = text => text.toLowerCase().replaceAll('’', "'").replaceAll('-', '');
+
+  const topics = [...document.querySelectorAll('.prose h2')].map(title => {
+    const parts = [title];
+    for (let next = title.nextElementSibling; next && next.tagName !== 'H2'; next = next.nextElementSibling) {
+      parts.push(next);
+    }
+    const rows = parts.flatMap(part => [...part.querySelectorAll('tbody tr')]);
+    return { parts, rows: rows.map(row => ({ row, text: plain(`${title.textContent} ${row.textContent}`) })) };
+  });
+
+  input.addEventListener('input', () => {
+    // With few results the page still reaches the end of the screen, so that the box doesn't jump while you type.
+    page.style.minHeight = `${innerHeight - page.getBoundingClientRect().top}px`;
+    const words = plain(input.value).split(/\s+/).filter(Boolean);
+    let count = 0;
+    for (const { parts, rows } of topics) {
+      let here = 0;
+      for (const { row, text } of rows) {
+        row.hidden = !words.every(word => text.includes(word));
+        if (!row.hidden) here++;
+      }
+      for (const part of parts) part.hidden = !here;
+      count += here;
+    }
+    heading.hidden = list.hidden = words.length > 0;
+    found.textContent = !words.length ? '' : !count ? 'No command matches.' : `${count} command${count === 1 ? '' : 's'}`;
+  });
+  // Enter has nothing left to do, but it puts a phone's keyboard away.
+  input.addEventListener('keydown', event => { if (event.key === 'Enter') input.blur(); });
+
+  heading.before(box);
+  box.hidden = false;
+})();
+</script>

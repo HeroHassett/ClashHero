@@ -5,13 +5,13 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import discord
 from discord.utils import escape_markdown
 
-from clashhero.cogs._info_embeds import progress_bar
+from clashhero.cogs._info_embeds import number, progress_bar
 from clashhero.cogs._log_embeds import (
     arrow,
     clan_author,
@@ -26,6 +26,7 @@ from clashhero.repos.capital import GAMES_GOAL, GAMES_PLAYER_CAP, GAMES_TIERS
 from clashhero.repos.war import attacks_per, end_unseen
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, plain_text, ts
+from clashhero.utils.ranked import league_groups
 from clashhero.utils.seasons import Window, next_clan_games, utcnow
 from clashhero.utils.style import GOLD as STYLE_GOLD
 from clashhero.utils.style import ICONS, SEP
@@ -92,6 +93,17 @@ def fit_table(
     cut to the first rows that fit ``limit`` characters, with "… and N more" under the code block
     when rows were left out."""
     return rank_table(rows, headers, limit=limit, name_width=name_width, left=left, named=named)
+
+
+def trophy_table(players: Sequence[Mapping[str, Any]], limit: int) -> str:
+    """Players in the order of ``ranked.trophy_order``, each league named above its players: 173 in
+    Legend League III is more than 862 in Electro League 33. (As a column it would make the lines wider
+    than most phones.)"""
+    rows = [
+        (i, number(p["trophies"]), p["town_hall"] or MISSING, p["name"]) for i, p in enumerate(players, 1)
+    ]
+    groups = league_groups([p["league"] for p in players])
+    return rank_table(rows, ["#", "CUPS", "TH", "NAME"], limit=limit, groups=groups)
 
 
 def fit_names(names: Sequence[str], limit: int = 1024) -> str:
@@ -229,7 +241,7 @@ def war_embed(
 def games_cap(cap: int | None = None) -> int:
     """How many points of one player count in this Clan Games, the one rule every Clan Games display
     uses: ``cap`` when someone gave one (the /clangames or /live option, for an event that raises
-    it), else the usual 10,000. The API doesn't say, and stored points can't tell: a single
+    it), else the usual one. The API doesn't say, and stored points can't tell: a single
     over-counted total would change it for every clan."""
     return cap or GAMES_PLAYER_CAP
 
@@ -284,6 +296,28 @@ def games_since_line(games: Window, since: datetime | None) -> str:
     return f"-# ClashHero started tracking this clan on {ts(since, 'D')}, after these games."
 
 
+def since_lines(season: Window, since: Mapping[str, datetime | None], names: Mapping[str, str]) -> list[str]:
+    """Small print for the clans (``since`` by tag) that were only added after the season began, so what
+    came before isn't counted: a line for each day, which names the clans unless it's all of them."""
+    days: dict[date | None, list[str]] = {}  # None: after the season
+    for at, tag in sorted((at, tag) for tag, at in since.items() if at is not None and at > season.start):
+        days.setdefault(at.date() if at < season.end else None, []).append(tag)
+    lines = []
+    for day, tags in days.items():
+        when, every = ts(since[tags[0]], "D"), len(tags) == len(since)
+        who = fit_names([escape_markdown(names.get(t) or t) for t in tags], 200)
+        if every:
+            who = "this clan" if len(tags) == 1 else "these clans"
+        if day is None:
+            on = f" on {when}," if len(tags) == 1 else ""
+            lines.append(f"-# ClashHero started tracking {who}{on} after that season.")
+        elif every:
+            lines.append(f"-# Counted since {when}, when ClashHero started tracking {who}.")
+        else:
+            lines.append(f"-# {who}: counted since {when}")
+    return lines
+
+
 def no_games_points(games: Window) -> str:
     """What Clan Games that are over show when no points were recorded for the clan, instead of a tier
     and a bar at 0 (the bot may not have been there yet)."""
@@ -317,6 +351,7 @@ def clan_games_embed(
     badge_url: str | None = None,
     cap: int | None = None,
     since: datetime | None = None,
+    color: discord.Color = STYLE_GOLD,
 ) -> discord.Embed:
     """The live Clan Games board; ``since``: since when the clan's points are counted."""
     when = [games_window_line(games), games_since_line(games, since)]
@@ -333,7 +368,7 @@ def clan_games_embed(
     e = discord.Embed(
         title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games {month_label(games.id)}"),
         description=text,
-        color=GOLD,
+        color=color,
     )
     clan_author(e, clan_name, clan_tag, badge_url)
     e.timestamp = datetime.now(UTC)
@@ -349,6 +384,7 @@ def last_seen_embed(
     *,
     clan_tag: str | None = None,
     badge_url: str | None = None,
+    color: discord.Color = STYLE_GOLD,
 ) -> discord.Embed:
     """rows: name, last_seen (iso or None), day (activity count 24h), week (7d)."""
 
@@ -357,11 +393,14 @@ def last_seen_embed(
 
     lines = []
     for r in sorted(rows, key=key, reverse=True):
-        lines.append((_ago(r["last_seen"]), r["day"] or 0, r["week"] or 0, r["name"]))
+        lines.append((_ago(r["last_seen"]), f"{r['day'] or 0:,}", f"{r['week'] or 0:,}", r["name"]))
     body = fit_table(lines, ["SEEN", "24H", "7D", "NAME"], 4000) if lines else "No members tracked yet."
-    e = discord.Embed(title=icon_text(EMOJIS.get("ui_stopwatch"), "Last seen"), description=body, color=BLUE)
+    e = discord.Embed(title=icon_text(EMOJIS.get("ui_stopwatch"), "Last seen"), description=body, color=color)
     clan_author(e, clan_name, clan_tag, badge_url)
-    e.set_footer(text="Estimated from observed activity")
+    e.set_footer(
+        text="Estimated from observed activity. 24H, 7D: times seen active in the last day and week. "
+        "— means not seen since tracking began."
+    )
     e.timestamp = datetime.now(UTC)
     return e
 

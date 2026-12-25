@@ -100,6 +100,7 @@ async def test_commands_buttons_direct_messages_and_edits_work_with_those_events
             state.parsers["INTERACTION_CREATE"]({**about, **who, **limit, "channel": channel, **data})
             return asyncio.wait_for(sent.get(), 5)
 
+        await bot.db.link_player("#2PP", ALICE)  # with nothing stored about her there is no question
         delete = {"type": 1, "name": "privacy", "options": [{"type": 1, "name": "delete", "options": []}]}
         asked = await alice(2, data={"id": "8", **delete})
         assert asked["content"].startswith("This removes your linked accounts")
@@ -108,6 +109,7 @@ async def test_commands_buttons_direct_messages_and_edits_work_with_those_events
         press = {"component_type": 2, "custom_id": button["custom_id"]}
         done = await alice(3, data=press, message=message(60))
         assert done["embeds"][0]["description"].startswith("✅ Done.")
+        assert await bot.db.get_link("#2PP") is None
 
         # The server's list of members is there, so the bot needn't look Alice up.
         assert await outbox.send_dm(bot, ALICE, embed=discord.Embed(title="Hi"))

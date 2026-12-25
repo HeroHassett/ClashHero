@@ -62,7 +62,7 @@ def is_due(now: datetime, end: datetime, duration_seconds: int, already_sent: bo
 
 @dataclass
 class Pending:
-    """Someone who still has something to do. ``detail`` e.g. "1/2" or "1200/4000"; ``done`` and
+    """Someone who still has something to do. ``detail`` e.g. "1/2" or "1,200/4,000"; ``done`` and
     ``total`` are the same numbers. ``role`` is the API clan role (member/admin/coLeader/leader)
     in the event's clan, or None when unknown. ``outside``: in its war, but now in another clan or
     none."""
@@ -306,6 +306,13 @@ async def mark_sent(db: Database, reminder_id: int, event_key: str) -> None:
     )
 
 
+async def unmark_sent(db: Database, reminder_id: int, event_key: str) -> None:
+    """It didn't go out after all: it's due again."""
+    await db.execute(
+        "DELETE FROM reminder_sent WHERE reminder_id = ? AND event_key = ?", (reminder_id, event_key)
+    )
+
+
 async def set_config(db: Database, guild_id: int, type_: str, role_id: int | None, mode: str) -> None:
     if role_id is None:
         await db.execute("DELETE FROM reminder_config WHERE guild_id = ? AND type = ?", (guild_id, type_))
@@ -429,7 +436,13 @@ async def games_pending(db: Database, clan_tag: str, games_id: str, goal: int = 
         if pts < goal:
             out.append(
                 Pending(
-                    p["player_tag"], p["name"], f"{pts}/{goal}", p["town_hall"], p["clan_role"], pts, goal
+                    p["player_tag"],
+                    p["name"],
+                    f"{pts:,}/{goal:,}",
+                    p["town_hall"],
+                    p["clan_role"],
+                    pts,
+                    goal,
                 )
             )
     return out

@@ -17,6 +17,8 @@ from typing import Any, TypeVar
 
 import aiosqlite
 
+from clashhero.utils.ranked import trophy_order
+
 Row = aiosqlite.Row
 T = TypeVar("T")
 
@@ -188,15 +190,19 @@ class Database:
         if isinstance(self.path, Path):
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(self.path)
-        self._conn.row_factory = aiosqlite.Row
-        await self._conn.execute("PRAGMA foreign_keys = ON")
-        await self._conn.execute("PRAGMA journal_mode = WAL")
-        for script in self._schema_scripts():
-            await self._conn.executescript(script)
-        await self._add_missing_columns()
-        await self._conn.executescript(resources.files("clashhero.db").joinpath("fixes.sql").read_text())
-        await self._run_one_time_fixes()
-        await self._conn.commit()
+        try:
+            self._conn.row_factory = aiosqlite.Row
+            await self._conn.execute("PRAGMA foreign_keys = ON")
+            await self._conn.execute("PRAGMA journal_mode = WAL")
+            for script in self._schema_scripts():
+                await self._conn.executescript(script)
+            await self._add_missing_columns()
+            await self._conn.executescript(resources.files("clashhero.db").joinpath("fixes.sql").read_text())
+            await self._run_one_time_fixes()
+            await self._conn.commit()
+        except BaseException:  # left open, its thread would keep the program from ending
+            await self.close()
+            raise
 
     @staticmethod
     def _schema_scripts() -> list[str]:
@@ -503,6 +509,26 @@ class Database:
         )
         return {r["player_tag"]: r["discord_user_id"] for r in rows}
 
+    async def link_rows(self, tags: Iterable[str]) -> dict[str, Row]:
+        """Like :meth:`links_for_tags`, but the whole link of each account: also whether it's verified."""
+        tags = list(tags)
+        if not tags:
+            return {}
+        q = ",".join("?" * len(tags))
+        rows = await self.fetchall(f"SELECT * FROM player_links WHERE player_tag IN ({q})", tags)
+        return {r["player_tag"]: r for r in rows}
+
+    async def count_linked(self, clan_tags: Iterable[str]) -> tuple[int, int]:
+        """How many of these clans' members are linked to a Discord user, and how many members there are."""
+        tags = list(clan_tags)
+        row = await self.fetchone(
+            "SELECT COUNT(l.player_tag), COUNT(*) FROM players p "
+            "LEFT JOIN player_links l ON l.player_tag = p.player_tag "
+            f"WHERE p.clan_tag IN ({','.join('?' * len(tags))})",
+            tags,
+        )
+        return row[0], row[1]
+
     async def all_linked_tags(self) -> list[str]:
         return [r["player_tag"] for r in await self.fetchall("SELECT player_tag FROM player_links")]
 
@@ -627,6 +653,14 @@ class Database:
     async def get_player_row(self, player_tag: str) -> Row | None:
         return await self.fetchone("SELECT * FROM players WHERE player_tag = ?", (player_tag,))
 
+    async def knows_player(self, player_tag: str) -> bool:
+        """Whether ClashHero follows a player, or did: it keeps their wars longer than their profile."""
+        return await self.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM players WHERE player_tag = ?) "
+            "OR EXISTS (SELECT 1 FROM war_members WHERE player_tag = ? AND is_opponent = 0)",
+            (player_tag, player_tag),
+        )
+
     _PLAYER_COLUMNS = frozenset(
         {
             "name",
@@ -682,9 +716,9 @@ class Database:
         return await self.fetchone("SELECT * FROM clans WHERE clan_tag = ?", (clan_tag,))
 
     async def clan_member_rows(self, clan_tag: str) -> list[Row]:
-        return await self.fetchall(
-            "SELECT * FROM players WHERE clan_tag = ? ORDER BY trophies DESC", (clan_tag,)
-        )
+        """The clan's members in the order of the game: by league, then trophies."""
+        rows = await self.fetchall("SELECT * FROM players WHERE clan_tag = ?", (clan_tag,))
+        return sorted(rows, key=lambda r: trophy_order(r["league"], r["trophies"]))
 
     async def name_history(self, player_tag: str) -> list[Row]:
         return await self.fetchall(

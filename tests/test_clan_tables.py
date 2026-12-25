@@ -1,0 +1,222 @@
+"""The lists of the clan pages: numbers lined up on the right with separators and the name last, lines that
+fit a phone, and a word about what is left out or what a dash means."""
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as NS
+
+import pytest
+from test_info import command_interaction, info_cog
+
+from clashhero.cogs import _live_embeds as L
+from clashhero.cogs._info_embeds import compact, render_th_distribution
+from clashhero.cogs._log_embeds import raid_summary_embed
+from clashhero.cogs.autoboards import RENDERERS
+from clashhero.cogs.boosts import boosts_embeds
+from clashhero.cogs.capital import history_text, raid_weekend_lines
+from clashhero.cogs.summary import Summary
+from clashhero.cogs.todo import Todo
+from clashhero.repos.reminders import games_pending
+from clashhero.utils.fmt import display_width
+from clashhero.utils.seasons import game_season
+
+CLAN = "#2CC"
+NOW = datetime.now(UTC)
+
+
+@pytest.fixture
+async def clan(db) -> str:
+    """The server's clan with its three members."""
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, 'Main', 'x')", (CLAN,))
+    await db.add_guild_clan(1, CLAN)
+    seen = [(NOW - timedelta(hours=3)).isoformat(), (NOW - timedelta(days=12)).isoformat(), None]
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, town_hall, clan_tag, clan_role, heroes_total, war_opted_in, "
+        "last_seen, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'x')",
+        [
+            ("#2PP", "Alice", 18, CLAN, "leader", 482, 1, seen[0]),
+            ("#2QQ", "Bob", 9, CLAN, "admin", 95, 0, seen[1]),
+            ("#2LL", "Carol", 4, CLAN, "member", None, None, seen[2]),
+        ],
+    )
+    return CLAN
+
+
+async def season_numbers(db, rows) -> None:
+    """(tag, donations, received, activity) of this season."""
+    await db.executemany(
+        "INSERT INTO season_stats (season_id, clan_tag, player_tag, donations, received, activity) "
+        f"VALUES ('{game_season().id}', '{CLAN}', ?, ?, ?, ?)",
+        rows,
+    )
+
+
+async def page(db, command: str, *options):
+    """The embed a /clan command answers with."""
+    cog = info_cog(db)
+    interaction, sent = command_interaction(db)
+    await getattr(cog, f"clan_{command}").callback(cog, interaction, CLAN, *options)
+    return sent[0]["embed"]
+
+
+def table_lines(embed) -> list[str]:
+    [block] = embed.description.split("```")[1::2]
+    return block.strip("\n").split("\n")
+
+
+# ------------------------------------------------------------------ /clan donations
+
+
+async def test_the_donations_line_up_on_the_right(db, clan):
+    await season_numbers(db, [("#2PP", 14221, 9866, 0), ("#2QQ", 950, 1210, 0), ("#2LL", 8, 0, 0)])
+    assert table_lines(await page(db, "donations")) == [
+        "# DON    REC   RATIO NAME",
+        "1 14,221 9,866   1.4 Alice",
+        "2    950 1,210   0.8 Bob",
+        "3      8     0     ∞ Carol",
+    ]
+
+
+async def test_the_donations_say_how_many_are_left_out(db, clan):
+    await season_numbers(db, [(f"#{i}", 1000 - i, 5, 0) for i in range(88)])
+    embed = await page(db, "donations")
+    assert table_lines(embed)[-1].split() == ["50", "951", "5", "190.2", "#49"]
+    assert embed.description.endswith("```\n… and 38 more")
+
+
+async def test_the_donations_fit_a_phone(db, clan):
+    """One that's 393 points wide shows 36 letters of a table in a row."""
+    await db.execute("UPDATE players SET name = 'Sir Lancelot 15'")
+    await season_numbers(db, [("#2PP", 114221, 109866, 0), ("#2QQ", 90, 81210, 0)])
+    lines = table_lines(await page(db, "donations"))
+    assert max(map(display_width, lines)) == 36 and lines[1].endswith(" Sir Lancelo…")
+
+
+# ------------------------------------------------------------------ /clan members and /clan lastseen
+
+
+@pytest.mark.parametrize(
+    ("view", "lines"),
+    [
+        ("role", ["ROLE    NAME", "Leader  Alice", "Elder   Bob", "Member  Carol"]),
+        ("heroes", ["TH  HEROES  NAME", "18     482  Alice", " 9      95  Bob", " 4       —  Carol"]),
+        ("war-pref", ["WAR  TH  NAME", "IN   18  Alice", "OUT   9  Bob", "—     4  Carol"]),
+        ("join-date", ["JOINED  NAME", "    5d  Bob", "   40d  Alice", "     —  Carol"]),
+    ],
+)
+async def test_every_view_of_the_members_is_the_same_kind_of_table(db, clan, view, lines):
+    joined = [("#2PP", NOW - timedelta(days=40)), ("#2QQ", NOW - timedelta(days=5))]
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        f"VALUES ('{CLAN}', ?, 'join', ?)",
+        [(tag, at.isoformat()) for tag, at in joined],
+    )
+    embed = await page(db, "members", NS(value=view))
+    assert table_lines(embed) == lines
+    assert ("only known for joins observed by the bot" in embed.description) == (view == "join-date")
+
+
+async def test_last_seen_is_the_same_kind_of_table(db, clan):
+    hour = f"{NOW:%Y-%m-%dT%H}"
+    await db.execute("INSERT INTO activity (player_tag, hour, count) VALUES ('#2PP', ?, 1234)", (hour,))
+    assert table_lines(await page(db, "lastseen")) == [
+        "SEEN  24H    NAME",
+        "  3h  1,234  Alice",
+        " 12d      0  Bob",
+        "   —      0  Carol",
+    ]
+
+
+async def test_last_seen_explains_its_columns(db, clan):
+    live = L.last_seen_embed("Main", [{"name": "Alice", "last_seen": None, "day": 1, "week": 2}])
+    dash = " — means not seen since tracking began."
+    assert (await page(db, "lastseen")).footer.text.endswith(
+        " 24H: times seen active in the last day." + dash
+    )
+    assert live.footer.text.endswith(" 24H, 7D: times seen active in the last day and week." + dash)
+
+
+# ------------------------------------------------------------------ activity
+
+
+async def test_activity_has_separators(db, clan):
+    await season_numbers(db, [("#2PP", 0, 0, 10183), ("#2QQ", 0, 0, 2831)])
+    pages = Summary(NS(db=db, coc=None))
+    summary = (await pages._page_activity(1, [CLAN], {CLAN: "Main"}, None)).description
+    board = await RENDERERS["activity"](db, [CLAN, "#2VV"], {CLAN: "Main"}, NOW)
+    for text in (summary, board):
+        assert "13,014  Main" in text and "10,183  Alice" in text and " 2,831  Bob" in text
+
+
+# ------------------------------------------------------------------ Town Halls
+
+
+def test_a_full_clans_bar_has_at_most_twelve_blocks():
+    lines = render_th_distribution([(19, 40), (18, 9), (17, 1)]).split("\n")
+    assert [line.count("▰") for line in lines] == [12, 3, 1]
+
+
+def test_a_small_clans_bar_has_a_block_for_each_member():
+    lines = render_th_distribution([(18, 12), (17, 5)]).split("\n")
+    assert [line.count("▰") for line in lines] == [12, 5]
+
+
+def test_shares_are_rounded_to_the_nearest_percent():
+    lines = render_th_distribution([(19, 46), (18, 1)]).split("\n")
+    assert [line.split()[-1] for line in lines] == ["(98%)", "(2%)"]
+
+
+# ------------------------------------------------------------------ one of something
+
+
+async def test_one_member_is_one_member(db, clan):
+    await db.execute("DELETE FROM players WHERE player_tag != '#2QQ'")
+    await db.execute("UPDATE guild_clans SET added_at = ?", ((NOW - timedelta(days=30)).isoformat(),))
+    assert (await page(db, "compo")).footer.text == "1 member · average TH 9.00"
+    interaction, sent = command_interaction(db)
+    await Todo.inactive.callback(Todo(interaction.client), interaction, CLAN)
+    assert sent[0]["embed"].description.startswith("**1** of 1 member not seen for **3+** days\n")
+
+
+@pytest.mark.parametrize(
+    ("boosted", "members", "text"),
+    [
+        (1, 1, "**1** of 1 member has a super troop active."),
+        (1, 48, "**1** of 48 members has a super troop active."),
+        (2, 48, "**2** of 48 members have a super troop active."),
+    ],
+)
+def test_boosts_count_in_plain_english(boosted, members, text):
+    [embed] = boosts_embeds("Main", CLAN, {"Super Archer": [("Alice", 16)]}, boosted, members)
+    assert embed.description == text
+
+
+def test_one_raid_attack_is_one_attack():
+    weekend = {
+        "start_time": "2026-12-18",
+        "end_time": "2026-12-21",
+        "attack_count": 1,
+        "districts_destroyed": 1,
+    }
+    page, post = raid_weekend_lines(weekend), raid_summary_embed("Main", weekend, []).description.split("\n")
+    assert page[2] == post[1] == "**1** attack · **1** district destroyed"
+    raided = {"start_time": "2026-12-18", "name": "Alice", "attacks": 1, "attack_limit": 6, "loot": 900}
+    assert history_text([raided], one_player=True).split("\n")[1] == "**1** attack"
+
+
+# ------------------------------------------------------------------ numbers
+
+
+@pytest.mark.parametrize(
+    ("n", "text"), [(999_949_999, "999.9M"), (999_960_000, "1B"), (1_000_000_000, "1B"), (999_960, "999,960")]
+)
+def test_almost_a_billion_is_a_billion(n, text):
+    assert compact(n) == text
+
+
+async def test_a_reminders_points_have_separators(db, clan):
+    await db.execute(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES ('2026-12', '#2PP', ?, 1200, 'x')",
+        (CLAN,),
+    )
+    assert {p.name: p.detail for p in await games_pending(db, CLAN, "2026-12")}["Alice"] == "1,200/4,000"

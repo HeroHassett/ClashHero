@@ -12,10 +12,17 @@ from discord.ext import commands, tasks
 
 from clashhero import events as ev
 from clashhero.cogs import _live_embeds as L
-from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
+from clashhero.cogs._base import (
+    BaseCog,
+    check_can_post,
+    closed_channels,
+    closed_lines,
+    keep_running,
+    send_embeds,
+)
 from clashhero.cogs._war_embeds import with_notice
 from clashhero.constants import LIVE_KINDS
-from clashhero.repos.capital import games_counted_since
+from clashhero.repos.capital import GAMES_PLAYER_CAP, games_counted_since
 from clashhero.services.outbox import update_live_message
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import guild_color, maintenance_notice, ts
@@ -94,7 +101,7 @@ class Live(BaseCog):
         self, kind: str, clan_tag: str, options: dict | None = None, *, guild_id: int | None = None
     ) -> discord.Embed:
         """The live embed, with the API maintenance notice while the API is down. ``guild_id``: the
-        server it's for, whose embed colour the clan embed takes."""
+        server it's for, whose embed colour it takes (a war's shows how it stands)."""
         embed = await self._render(kind, clan_tag, options, guild_id)
         return with_notice(embed, maintenance_notice(self.bot))
 
@@ -115,6 +122,7 @@ class Live(BaseCog):
                 attacks = await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war["id"],))
             names = {m["player_tag"]: m["name"] for m in members}
             return L.war_embed(war, name, members, attacks, names, **badge)
+        color = await guild_color(self.bot, guild_id)
         if kind == "clan_games":
             games = latest_clan_games()
             rows = await self.db.fetchall(
@@ -125,7 +133,7 @@ class Live(BaseCog):
             )
             since = await games_counted_since(self.db, clan_tag, games.id)
             cap = board_cap(options, games.id)
-            return L.clan_games_embed(name, rows, games, cap=cap, since=since, **badge)
+            return L.clan_games_embed(name, rows, games, cap=cap, since=since, color=color, **badge)
         if kind == "last_seen":
             rows = await self.db.fetchall(
                 "SELECT p.name, p.last_seen, "
@@ -136,10 +144,9 @@ class Live(BaseCog):
                 "FROM players p WHERE p.clan_tag = ?",
                 (clan_tag,),
             )
-            return L.last_seen_embed(name, rows, **badge)
+            return L.last_seen_embed(name, rows, color=color, **badge)
         if kind == "clan_embed":
             members = await self.db.clan_member_rows(clan_tag)
-            color = await guild_color(self.bot, guild_id)
             return L.clan_showcase_embed(clan, members, (options or {}).get("description"), color)
         raise ValueError(kind)
 
@@ -176,10 +183,12 @@ class Live(BaseCog):
         for kind in ("war_embed", "cwl_embed", "clan_games", "last_seen", "clan_embed"):
             await self.refresh_kind(kind)
 
+    @keep_running
     @tasks.loop(minutes=10)
     async def games_loop(self) -> None:
         await self.refresh_kind("clan_games")
 
+    @keep_running
     @tasks.loop(minutes=30)
     async def slow_loop(self) -> None:
         await self.refresh_kind("last_seen")
@@ -258,7 +267,9 @@ class Live(BaseCog):
         await self._create(interaction, "cwl_embed", clan, channel)
 
     @live.command(name="clan-games", description="Live Clan Games leaderboard")
-    @app_commands.describe(cap="Per-player points cap when this Clan Games raises it (default 10000)")
+    @app_commands.describe(
+        cap=f"Per-player points cap when this Clan Games raises it (default {GAMES_PLAYER_CAP})"
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
     async def live_games(
@@ -334,7 +345,9 @@ class Live(BaseCog):
             names[tag] = clan["name"] if clan else None
         lines = [live_line(r, names.get(r["scope"])) for r in rows]
         color = await guild_color(self.bot, interaction.guild_id)
-        embeds = list_embeds("Live embeds", lines, color=color, empty="None yet. Try `/live war`.")
+        closed = await closed_channels(self.bot, [r["channel_id"] for r in rows])
+        empty = "None yet. Try `/live war`."
+        embeds = list_embeds("Live embeds", lines, color=color, empty=empty, notes=closed_lines(closed))
         notice = maintenance_notice(self.bot)
         await send_embeds(interaction, [with_notice(e, notice) for e in embeds], ephemeral=True)
 

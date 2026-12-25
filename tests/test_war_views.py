@@ -274,18 +274,23 @@ def test_fit_lines():
 def test_rank_table_header_and_alignment():
     rows = [
         (1, 18, "100.0", "12/12", "Bob"),
-        (2, 17, "93.9", "31/33", "海神 a very long name indeed"),
+        (2, 17, "93.9", "31/33", "青竹 a very long name indeed"),
         (10, 9, "5.0", "1/20", "Carl"),
     ]
     lines = code_lines(rank_table(rows, ("#", "TH", "RATE", "HITS", "NAME")))
     assert lines[0] == "#   TH  RATE   HITS   NAME"
     assert lines[1:] == [
         " 1  18  100.0  12/12  Bob",
-        " 2  17   93.9  31/33  海神 a very long …",  # clipped to 18 columns (the CJK take 2 each)
+        " 2  17   93.9  31/33  青竹 a very long …",  # clipped to 18 columns (the CJK take 2 each)
         "10   9    5.0   1/20  Carl",
     ]
     # Names start in the same column whatever their length or script.
-    assert {name_column(lines, n) for n in ("NAME", "Bob", "海神 a very long …", "Carl")} == {22}
+    assert {name_column(lines, n) for n in ("NAME", "Bob", "青竹 a very long …", "Carl")} == {22}
+
+
+def test_rank_table_can_stand_closer_together():
+    lines = code_lines(rank_table([(1, 5414, "Bob"), (10, 99, "Al")], ("#", "CUPS", "NAME"), gap=1))
+    assert lines == ["#  CUPS NAME", " 1 5414 Bob", "10   99 Al"]
 
 
 def test_rank_table_escapes_backticks_and_respects_limit():

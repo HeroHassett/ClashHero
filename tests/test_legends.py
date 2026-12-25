@@ -132,7 +132,7 @@ async def track(db, monkeypatch):
         return interaction.user.id == MANAGER
 
     monkeypatch.setattr(cog, "has_permission", managers)
-    monkeypatch.setattr(cog, "_check_channel", lambda interaction, channel: None)
+    monkeypatch.setattr(cog, "check_can_post", lambda interaction, channel: None)
     for tag, name in ((AMY, "Amy"), (BOB, "Bob"), (CAT, "Cat")):
         await insert_player(db, tag, name, 5000)
     for who, tag, channel in ((ALICE, AMY, 0), (ALICE, AMY, 7), (ALICE, BOB, 0), (MANAGER, CAT, 0)):
@@ -279,11 +279,12 @@ async def test_todays_board_has_the_trophies_now(db):
     assert [e.trophies for e in await repo.board_entries(db, ["#A"], today)] == [4960]
 
 
-PERSON, BOT = NS(id=7, guild=NS()), NS(id=99)
+PERSON, BOT = discord.Member.__new__(discord.Member), NS(id=99)
+PERSON._user = NS(id=7)
 
 
 @pytest.mark.parametrize(
-    ("closed_to", "refusal"), [(PERSON, "You can't post in #new"), (BOT, "I can't post in #new")]
+    ("closed_to", "refusal"), [(PERSON, "You can't send messages in #new"), (BOT, "I can't post in #new")]
 )
 async def test_the_board_only_moves_to_a_channel_it_can_be_in(db, closed_to, refusal):
     """The board that works is only taken down once the new one can go up."""

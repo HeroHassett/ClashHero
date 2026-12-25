@@ -36,7 +36,7 @@ def hit(trophies, stars):
 
 
 def render(attacks=(), defenses=(), cap=30, **kw):
-    args = dict(player_name="海神", trophies=975, cap=cap, trophy_icon=png())
+    args = dict(player_name="青竹", trophies=975, cap=cap, trophy_icon=png())
     return cards.render_ranked_week(**{**args, **kw}, attacks=list(attacks), defenses=list(defenses))
 
 
@@ -113,7 +113,7 @@ def test_inferred_tiles_have_no_stars():
 
 
 def test_overflow_cjk_and_missing_values():
-    im = open_png(render([hit(30, 2)] * 33, [hit(0, 3)] * 2, player_name="전설의 용사 海神 with a long name"))
+    im = open_png(render([hit(30, 2)] * 33, [hit(0, 3)] * 2, player_name="전설의 용사 青竹 with a long name"))
     assert im.height == cards.ranked_week_height(6)
     assert open_png(render(trophies=None, player_name="", trophy_icon=None, rank=43)).width == 1000
 

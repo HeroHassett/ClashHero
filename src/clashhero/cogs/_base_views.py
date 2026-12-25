@@ -19,10 +19,11 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS, th_emoji
-from clashhero.cogs._base import check_can_post, send_error
+from clashhero.cogs._base import check_can_post, closed_channels, closed_lines, send_error
 from clashhero.cogs._log_embeds import star_icon
-from clashhero.cogs._roster_views import EphemeralView
+from clashhero.cogs._roster_views import ChannelPicker, EphemeralView
 from clashhero.cogs._war_embeds import bold_count, cwl_season_label, plural
+from clashhero.constants import NEWEST_TOWN_HALL
 from clashhero.repos import bases as base_repo
 from clashhero.repos import cwl_bases as cwl_repo
 from clashhero.repos.cwl_bases import CwlBaseSettings
@@ -308,7 +309,7 @@ class RoundButton(
             await interaction.followup.send(embed=fail_embed(rounds.locked_text(rnd)), ephemeral=True)
             await rounds.refresh_panel(bot, rnd["id"])
             return
-        if report.sent or report.undelivered:
+        if report.sent or report.undelivered or report.held_up:
             color = await guild_color(bot, rnd["guild_id"])
             embed = discord.Embed(
                 description=rounds.send_summary(rnd, report, interaction.user.id), color=color
@@ -489,6 +490,11 @@ def change_embed(change: Any) -> discord.Embed:
             f"Sent **{base}** to **{who}** {VIA_TEXTS[change.via]}. The **Base set ✅** button on "
             "their old base's message no longer works."
         )
+    if change.outcome == "later":
+        return fail_embed(
+            f"**{who}** now has **{base}**, but Discord can't take the message right now. I keep trying "
+            "until the round locks."
+        )
     return fail_embed(
         f"**{who}** now has **{base}**, but it reached nobody (no DM and no post in the clan's "
         "channel). Check that I can post there with Embed Links and Attach Files, then press "
@@ -498,7 +504,6 @@ def change_embed(change: Any) -> discord.Embed:
 
 # ------------------------------------------------------------------ the base library panel
 
-FALLBACK_TOP_TH = 19  # the newest Town Hall in the game when this was written
 NAME_MAX = 60  # characters of a base name (as /bases add)
 CC_TROOPS_MAX = 200  # characters of a base's clan castle troops
 NOTES_MAX = 500  # characters of a base's notes (as /bases add)
@@ -520,7 +525,7 @@ PANEL_ICONS = {
 def top_town_hall(client: Any) -> int:
     """The highest Town Hall a base can be for: the newest one coc.py's game data knows, but
     never below the newest one in the game when this was written (the game data lags behind)."""
-    return max(static_top_town_hall(getattr(client, "coc", None)) or 0, FALLBACK_TOP_TH)
+    return max(static_top_town_hall(getattr(client, "coc", None)) or 0, NEWEST_TOWN_HALL)
 
 
 def _md(name: str | None) -> str:
@@ -769,9 +774,11 @@ def delay_label(minutes: int) -> str:
     return plural(minutes // 60, "hour") if minutes % 60 == 0 else plural(minutes, "minute")
 
 
-def settings_embed(s: CwlBaseSettings, *, clan_name: str, color: discord.Color | None) -> discord.Embed:
+def settings_embed(
+    s: CwlBaseSettings, *, clan_name: str, color: discord.Color | None, closed: Sequence[str] = ()
+) -> discord.Embed:
     """A clan's CWL base layout settings, one line each, and who changed them last and when
-    (left out until they're first saved)."""
+    (left out until they're first saved). ``closed``: why the channel takes no posts."""
     channel = f"<#{s.channel_id}>" if s.channel_id else MISSING
     lines = [
         f"{ICONS['cwl']} CWL base layouts: {_on_off(s.enabled)}",
@@ -789,6 +796,7 @@ def settings_embed(s: CwlBaseSettings, *, clan_name: str, color: discord.Color |
             f"-# {ICONS['warning']} Only if 3-starred has no effect until a swap schedule is chosen: "
             "with New bases **never**, nobody is swapped.",
         )
+    lines[2:2] = closed  # under the channel
     if s.updated_by:  # 0 once the person asked for their data to be deleted
         when = parse_time(s.updated_at)  # stored by SQLite as UTC without an offset
         lines += ["", f"-# Last changed by <@{s.updated_by}>" + (f" {ts(when, 'R')}" if when else "")]
@@ -886,6 +894,7 @@ class SettingsView(EphemeralView):
         super().__init__(timeout=900)
         self.bot, self.guild_id, self.clan_tag, self.settings = bot, guild_id, clan_tag, settings
         self.clan_name, self.color = clan_name, color
+        self.closed: dict[int, str] = {}  # the channel, when it takes no posts, and why
         self.toggles = {key: _Toggle(key) for key in TOGGLES}
         self.delivery_select = discord.ui.Select(placeholder="Delivery", row=1)
         self.channel_select = discord.ui.ChannelSelect(
@@ -934,11 +943,13 @@ class SettingsView(EphemeralView):
         settings = await cwl_repo.get_settings(db, guild_id, clan_tag)
         color = color if color is not None else await guild_color(bot, guild_id)
         view = cls(bot, guild_id, clan_tag, settings, clan_name=clan_name, color=color)
+        view.closed = await closed_channels(bot, filter(None, [settings.channel_id]))
         await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
         view.origin = interaction
 
     def embed(self) -> discord.Embed:
-        return settings_embed(self.settings, clan_name=self.clan_name, color=self.color)
+        closed = closed_lines(self.closed, [self.settings.channel_id])
+        return settings_embed(self.settings, clan_name=self.clan_name, color=self.color, closed=closed)
 
     def _draw(self) -> None:
         """Show the settings on the controls."""
@@ -1472,37 +1483,29 @@ class ConfirmDelete(EphemeralView):
         self.card.origin = interaction
 
 
-class PostPicker(EphemeralView):
-    """Where to post a base: a channel menu. The caller and the bot must both be able to post
-    there (as ``/bases post``)."""
+class PostPicker(ChannelPicker):
+    """Where to post a base (as ``/bases post``)."""
 
     def __init__(self, base: Mapping[str, Any], *, color: discord.Color | None) -> None:
-        super().__init__(timeout=600)
-        self.base_id, self.name, self.color = base["id"], base["name"], color
-        self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Channel",
-            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
-        )
-        self.channel_select.callback = self.pick
-        self.add_item(self.channel_select)
+        super().__init__(_md(base["name"]), color=color)
+        self.base_id = base["id"]
 
-    def embed(self) -> discord.Embed:
-        return discord.Embed(description=f"📨 Where should I post **{_md(self.name)}**?", color=self.color)
+    @classmethod
+    async def open(cls, base_id: int, interaction: discord.Interaction) -> PostPicker:
+        await require(interaction)
+        base = await base_repo.get_base(interaction.client.db, base_id)
+        if base is None:
+            raise ResolveError(GONE)
+        return cls(base, color=await guild_color(interaction.client, interaction.guild_id))
 
-    async def pick(self, interaction: discord.Interaction) -> None:
+    async def post(self, interaction: discord.Interaction, channel) -> str:
         from clashhero.cogs.bases import load_image, post_base
 
-        await require(interaction)
         db = interaction.client.db
-        channel = interaction.client.get_channel(self.channel_select.values[0].id)
-        if channel is None:
-            raise ResolveError("I can't see that channel.")
         base = await base_repo.get_base(db, self.base_id)
         if base is None:
             raise ResolveError(GONE)
         check_can_post(interaction, channel, files=await load_image(db, base["id"]) is not None)
         await interaction.response.defer()  # posting uploads the screenshot
         await post_base(interaction.client, base, channel)
-        self.stop()
-        text = f"Posted **{_md(base['name'])}** in {channel.mention}."
-        await interaction.edit_original_response(embed=ok_embed(text), view=None)
+        return f"Posted **{_md(base['name'])}** in {channel.mention}."

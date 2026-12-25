@@ -148,6 +148,9 @@ class FakeResponse:
     def __init__(self):
         self.sent = []
 
+    def is_done(self):
+        return False
+
     async def defer(self, **kwargs):
         pass
 

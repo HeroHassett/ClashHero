@@ -1,8 +1,14 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+from test_roster_flows import FakeBot, FakeInteraction
+
+from clashhero.cogs import todo as todo_mod
 from clashhero.cogs.todo import account_block, item_line, ping_lines, todo_pages
 from clashhero.repos import todo as T
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils.fmt import display_width
+from clashhero.utils.resolve import ResolveError
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)  # Saturday: raid weekend on, Clan Games off
 GAMES_NOW = datetime(2026, 11, 24, 12, tzinfo=UTC)  # Clan Games running, war/raid above are over
@@ -136,17 +142,35 @@ def test_ranked_item():
     assert T.ranked_item(None, 0, 0, NOW) is None
 
 
+def days_ago(n):
+    return None if n is None else (NOW - timedelta(days=n)).isoformat()
+
+
 def test_pick_inactive():
-    def row(name, ago):
-        seen = None if ago is None else (NOW - timedelta(days=ago)).isoformat()
-        return {"player_tag": "#" + name, "name": name, "last_seen": seen}
+    def row(name, seen, joined=None):
+        return {
+            "player_tag": "#" + name,
+            "name": name,
+            "last_seen": days_ago(seen),
+            "joined": days_ago(joined),
+        }
+
+    def picked(days, tracked=None):
+        tracked = tracked and NOW - timedelta(days=tracked)
+        return [r["name"] for r in T.pick_inactive(rows, NOW, days, tracked)]
 
     rows = [row("fresh", 1), row("old", 10), row("never", None), row("mid", 4), row("edge", 2.9)]
-    assert [r["name"] for r in T.pick_inactive(rows, NOW, 3)] == ["never", "old", "mid"]
-    assert [r["name"] for r in T.pick_inactive(rows, NOW, 30)] == ["never"]
+    assert picked(3) == picked(3, tracked=60) == ["never", "old", "mid"]
+    assert picked(30) == picked(30, tracked=60) == ["never"]
+    # Somebody who joined and was never seen since counts from that day.
+    rows += [row("new", None, joined=1), row("newer", None, joined=5)]
+    assert picked(3, tracked=60) == ["never", "newer", "old", "mid"]
+    # Followed for only 4 days: whoever hasn't been seen in that time.
+    assert picked(30, tracked=4) == ["never", "newer", "old", "mid"]
+    assert picked(30, tracked=2) == ["never", "newer", "old", "mid", "edge"]
 
 
-async def test_inactive_members(db):
+async def test_the_members_and_when_they_joined(db):
     await db.executemany(
         "INSERT INTO players (player_tag, name, town_hall, clan_role, clan_tag, last_seen, updated_at) "
         "VALUES (?, ?, 15, 'member', ?, ?, 'x')",
@@ -157,7 +181,11 @@ async def test_inactive_members(db):
             ("#E", "e", "#C", None),
         ],
     )
-    assert [r["player_tag"] for r in await T.inactive_members(db, "#C", NOW, 3)] == ["#E", "#A"]
+    for kind, ago in (("join", 9), ("leave", 8), ("join", 7)):
+        await move(db, "#A", kind, ago)
+    await move(db, "#E", "join", 3, clan="#OTHER")
+    rows = {r["player_tag"]: r["joined"] for r in await T.clan_member_activity(db, "#C")}
+    assert rows == {"#A": days_ago(7), "#B": None, "#E": None}
 
 
 def test_item_lines():
@@ -249,8 +277,6 @@ class Sent:
 async def test_todo_command(db, monkeypatch):
     from types import SimpleNamespace as NS
 
-    from clashhero.cogs import todo as todo_mod
-
     await seed(db)
     for tag in ("#A", "#E"):
         await db.link_player(tag, 7)
@@ -273,6 +299,24 @@ async def test_todo_command(db, monkeypatch):
     assert sent.messages[-1]["embed"].title == "To-do · \\_\\_mr\\_x\\_\\_"  # as they wrote it
 
 
+@pytest.mark.parametrize(
+    ("asked_about", "answer"),
+    [
+        (7, "You have no linked accounts. Use `/link create` first."),
+        (20, "<@20> has no linked accounts."),
+    ],
+)
+async def test_todo_hints_at_linking_only_for_yourself(db, asked_about, answer):
+    from types import SimpleNamespace as NS
+
+    from clashhero.cogs.todo import Todo
+
+    you, target = (NS(id=uid, mention=f"<@{uid}>") for uid in (7, asked_about))
+    with pytest.raises(ResolveError) as e:
+        await Todo.todo.callback(Todo(NS(db=db)), NS(user=you), target)
+    assert str(e.value) == answer
+
+
 async def test_a_war_without_its_attack_count_uses_the_game_rule(db):
     for kind, prep in (("random", "2026-11-06T00:00:00+00:00"), ("cwl", "2026-11-06T01:00:00+00:00")):
         war_id = await db.execute(
@@ -287,3 +331,132 @@ async def test_a_war_without_its_attack_count_uses_the_game_rule(db):
         )
     items = (await T.war_items(db, ["#B"], NOW))["#B"]
     assert sorted((i.kind, i.total) for i in items) == [("cwl", 1), ("war", 2)]
+
+
+# ------------------------------------------------------------------ /inactive
+
+
+async def inactive_world(db, monkeypatch, tracked, *members):
+    """Clan #C, linked ``tracked`` days ago, with ``members`` (name, last seen, joined: days ago)."""
+
+    async def allowed(interaction, scope):
+        return None
+
+    monkeypatch.setattr(todo_mod, "utcnow", lambda: NOW)
+    monkeypatch.setattr(todo_mod, "require", allowed)
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'Main', 'x')")
+    await db.add_guild_clan(1, "#C")
+    await db.execute("UPDATE guild_clans SET added_at = ?", (days_ago(tracked),))
+    for i, (name, seen, joined) in enumerate(members):
+        await db.execute(
+            "INSERT INTO players (player_tag, name, town_hall, clan_role, clan_tag, last_seen, updated_at) "
+            "VALUES (?, ?, 17, 'coLeader', '#C', ?, 'x')",
+            (f"#P{i}", name, days_ago(seen)),
+        )
+        if joined is not None:
+            await move(db, f"#P{i}", "join", joined)
+
+
+async def move(db, player, kind, ago, clan="#C"):
+    await db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES (?, ?, ?, ?)",
+        (clan, player, kind, days_ago(ago)),
+    )
+
+
+async def inactive(db, days=3, ping=False):
+    """What /inactive answers: (the text with the pings, the embeds)."""
+    it = FakeInteraction(FakeBot(db))
+    await todo_mod.Todo.inactive.callback(todo_mod.Todo(it.client), it, None, days, ping)
+    [(_, text, kw)] = it.response.calls
+    return text, kw.get("embeds") or [kw["embed"]]
+
+
+def names(embed):
+    """The names in the table, and its first line."""
+    head, *rows = embed.description.split("```")[1].strip().splitlines()
+    return [r.split(maxsplit=head.split().index("NAME"))[-1] for r in rows], head
+
+
+SINCE = f"<t:{int((NOW - timedelta(days=2)).timestamp())}:D>"  # two days ago
+
+
+@pytest.mark.parametrize("days", [3, 30])
+async def test_inactive_in_a_clan_followed_for_less_time(db, monkeypatch, days):
+    await inactive_world(db, monkeypatch, 2, ("Ann", None, None), ("Ben", 0.5, None), ("Cay", None, 1))
+    await db.link_player("#P0", 70)
+    text, [embed] = await inactive(db, days, ping=True)
+    assert embed.title == "Not seen yet"
+    assert embed.description.startswith(
+        f"**1** of 3 members not seen since {SINCE}, when ClashHero started tracking this clan.\n"
+    )
+    assert names(embed)[0] == ["Ann"]  # Cay only joined yesterday
+    assert text.splitlines() == [f"Not seen in Main since {SINCE}:", "<@70> Ann"]
+
+
+async def test_inactive_for_a_time_the_clan_was_followed(db, monkeypatch):
+    await inactive_world(db, monkeypatch, 2, ("Ann", None, None), ("Ben", 0.5, None), ("Dan", 1.5, None))
+    await db.link_player("#P0", 70)
+    text, [embed] = await inactive(db, 1, ping=True)
+    assert embed.title == "Inactive 1+ days"
+    assert embed.description.startswith("**2** of 3 members not seen for **1+** days\n")
+    assert names(embed) == (["Ann", "Dan"], "SEEN TH ROLE      NAME")
+    assert "— means not seen since tracking began." in embed.footer.text
+    assert text.splitlines() == ["Not seen in Main for 1+ days:", "<@70> Ann", "(1 more not linked)"]
+
+
+async def test_inactive_leaves_out_an_empty_column(db, monkeypatch):
+    """With nobody on the list ever seen there would only be dashes, and a line about what they mean."""
+    for tracked, days in ((60, 30), (2, 30)):
+        await db.execute("DELETE FROM guild_clans")
+        await db.execute("DELETE FROM players")
+        await db.execute("DELETE FROM clans")
+        await inactive_world(db, monkeypatch, tracked, ("Ann", None, None), ("Ben", 0.5, None))
+        _, [embed] = await inactive(db, days)
+        assert names(embed) == (["Ann"], "TH ROLE      NAME")
+        assert embed.footer.text == "Last seen is estimated from observed activity."
+
+
+@pytest.mark.parametrize("ping", [False, True])
+async def test_inactive_in_a_clan_linked_today_names_nobody(db, monkeypatch, ping):
+    await inactive_world(db, monkeypatch, 0.001, ("Ann", None, None), ("Ben", None, None))
+    await db.link_player("#P0", 70)
+    text, [embed] = await inactive(db, 3, ping)
+    began = f"<t:{int((NOW - timedelta(days=0.001)).timestamp())}:R>"
+    assert embed.description == (
+        f"ClashHero started tracking **Main** {began}, so it can't tell yet who's inactive."
+    )
+    assert text is None and not embed.fields
+
+
+async def test_inactive_when_everybody_was_seen(db, monkeypatch):
+    await inactive_world(db, monkeypatch, 2, ("Ann", 1, None), ("Cay", None, 1))
+    _, [embed] = await inactive(db, 30)
+    assert embed.description == (
+        f"✅ Everyone in **Main** has been seen since {SINCE}, when ClashHero started tracking this clan."
+    )
+    _, [embed] = await inactive(db, 2)
+    assert embed.description == "✅ Everyone in **Main** has been seen in the last 2 days."
+
+
+async def test_inactive_in_a_clan_that_was_taken_off_and_added_again(db, monkeypatch):
+    """It was followed before, so it doesn't start from nothing."""
+    await inactive_world(db, monkeypatch, 1.5, ("Ann", None, None))
+    await move(db, "#X", "leave", 50)
+    await move(db, "#X", "join", 40)
+    _, [embed] = await inactive(db, 30)
+    assert embed.title == "Not seen yet"  # nothing tells whether it was followed in these 30 days
+    await move(db, "#X", "leave", 20)
+    _, [embed] = await inactive(db, 30)
+    assert embed.title == "Inactive 30+ days" and names(embed)[0] == ["Ann"]
+
+
+async def test_inactive_rows_fit_a_small_phone(db, monkeypatch):
+    """33 letters on one that is 375 points wide: the longest role beside the longest names. A Chinese
+    letter is as wide as two others, so that name is shortened."""
+    longest = [(letter * 15, 120, None) for letter in "W王"]
+    await inactive_world(db, monkeypatch, 365, *longest, ("Ann", None, None))
+    _, [embed] = await inactive(db)
+    lines = embed.description.split("```")[1].strip().splitlines()
+    assert lines[-2:] == [f"120d 17 Co-Leader {'W' * 15}", f"120d 17 Co-Leader {'王' * 7}…"]
+    assert max(map(display_width, lines)) == 33

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import math
 import re
 from collections import Counter
@@ -115,11 +113,18 @@ def th_distribution(town_halls: Iterable[int | None]) -> list[tuple[int, int]]:
     return sorted(c.items(), reverse=True)
 
 
+TH_BAR = 12  # blocks in the longest bar: more would wrap on a phone
+
+
 def render_th_distribution(dist: Sequence[tuple[int, int]]) -> str:
+    """A line for each Town Hall: a bar, how many and their share. The bars have a block for each member,
+    or are to scale where that would be more than ``TH_BAR``."""
     total = sum(n for _, n in dist) or 1
+    scale = TH_BAR / max([TH_BAR, *(n for _, n in dist)])
     return (
         "\n".join(
-            f"{EMOJIS.town_hall(th)}`TH{th:>2}` {'▰' * n} **{n}** ({n * 100 // total}%)" for th, n in dist
+            f"{EMOJIS.town_hall(th)}`TH{th:>2}` {'▰' * max(1, round(n * scale))} **{n}** ({n / total:.0%})"
+            for th, n in dist
         )
         or "—"
     )
@@ -654,8 +659,9 @@ def achievement_values(p: Any) -> dict[str, int]:
 def compact(n: int) -> str:
     """``18,282`` · ``74.5M`` · ``2B+`` (full numbers below a million)."""
     plus = "+" if n >= ACHIEVEMENT_CAP else ""
-    for size, suffix in ((1_000_000_000, "B"), (1_000_000, "M")):
-        if n >= size:
+    # From 999,950,000 on it would round to "1000M".
+    for start, size, suffix in ((999_950_000, 1_000_000_000, "B"), (1_000_000, 1_000_000, "M")):
+        if n >= start:
             return f"{n / size:.1f}".removesuffix(".0") + suffix + plus
     return f"{n:,}"
 
@@ -702,6 +708,14 @@ def builder_base_line(p: Any) -> str | None:
     return _stat(sym("res_trophy", "🏆"), "Builder Base", SEP.join(parts))
 
 
+def previous_names(history: Sequence[Any], current: str) -> list[tuple[str, str | None]]:
+    """The names stored for a player (``Database.name_history``) other than ``current``, oldest
+    first, each with the day the next one was first seen. None for the last stored name: they
+    changed it while the bot didn't follow them, or went back to an older one."""
+    next_seen = [r["first_seen"] for r in history[1:]] + [None]
+    return [(r["name"], until) for r, until in zip(history, next_seen, strict=False) if r["name"] != current]
+
+
 def profile_text(
     p: Any,
     *,
@@ -709,6 +723,7 @@ def profile_text(
     verified: bool = False,
     last_seen: str | datetime | None = None,
     season: tuple[int, int] | None = None,
+    wins: tuple[int | None, int | None] = (None, None),
     names: Sequence[str] = (),
     country: Any = None,
     best_finish: Any = None,
@@ -717,9 +732,10 @@ def profile_text(
     heroes), one stat per line.
 
     ``p`` is a coc.py Player; the rest comes from the database (linked Discord user, last seen,
-    ``season``: donations given/received tracked this season, earlier names, ``country``: a
-    ``repos.ranks.Country`` once the player has been seen in their country's top 200; ``best_finish``:
-    a ``repos.ranks.Finish``, the best season-end global rank in Legend I)."""
+    ``season``: donations given/received tracked this season, ``wins``: ranked attacks and defenses won
+    in it (None: not known), earlier names, ``country``: a ``repos.ranks.Country`` once the player has
+    been seen in their country's top 200; ``best_finish``: a ``repos.ranks.Finish``, the best season-end
+    global rank in Legend I)."""
     # _log_embeds imports this module, so its helpers are imported where they're used.
     from clashhero.cogs._log_embeds import arrow
 
@@ -749,8 +765,8 @@ def profile_text(
     lines += ["", "**Season Stats**"]
     lines.append(_stat(castle, "Donated", f"{arrow('up', 'blue')} {given:,}"))
     lines.append(_stat(castle, "Received", f"{arrow('down')} {received:,}"))
-    lines.append(_stat(sword, "Attacks Won", number(getattr(p, "attack_wins", None) or 0)))
-    lines.append(_stat(shield, "Defense Won", number(getattr(p, "defense_wins", None) or 0)))
+    lines.append(_stat(sword, "Attacks Won", number(wins[0])))
+    lines.append(_stat(shield, "Defense Won", number(wins[1])))
 
     # Other: the all-time trophy high (the API's bestTrophies, not a season finish), clan, etc.
     lines += ["", "**Other Stats**"]
@@ -909,32 +925,6 @@ def history_blocks(
 
 
 # ------------------------------------------------------------------ CSV
-
-
-# Text starting with one of these is run as a formula by Excel and Google Sheets.
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
-
-
-def safe_cell(value: Any) -> Any:
-    """``value`` for a CSV cell: None as empty, and text a spreadsheet would run as a formula
-    (a player named ``=HYPERLINK(...)``) quoted with a leading '. Numbers are left alone, so
-    negative numbers stay numbers. (cogs/export.py has the same rule; it imports this module.)"""
-    if value is None:
-        return ""
-    if isinstance(value, str) and value.startswith(_FORMULA_START):
-        return "'" + value
-    return value
-
-
-def to_csv(headers: Sequence[str], rows: Iterable[Sequence[Any]]) -> bytes:
-    """A CSV file (UTF-8 with a BOM so Excel reads player names right) safe to open in a
-    spreadsheet."""
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow([safe_cell(h) for h in headers])
-    for r in rows:
-        w.writerow([safe_cell(v) for v in r])
-    return buf.getvalue().encode("utf-8-sig")
 
 
 def rows_from(records: Iterable[Any], columns: Sequence[str]) -> list[list[Any]]:

@@ -1,0 +1,150 @@
+"""What has to hold for every slash command, also for the next one."""
+
+import asyncio
+import re
+from pathlib import Path
+from unittest.mock import create_autospec
+
+import discord
+import pytest
+from discord import app_commands
+
+from clashhero.bot import ClashHeroBot, discover_extensions
+from clashhero.config import Config
+from clashhero.constants import MAX_TOWN_HALL
+from clashhero.repos import capital, reminders
+from clashhero.utils.checks import MissingManagerRole
+
+# The commands anyone may use. All others refuse people without a manager role. Some of these keep a
+# part for managers, which needs a test of its own: see "who may do what" in test_event_to_post.py.
+FOR_EVERYONE = """
+about
+alias: list
+army: link
+autoboard: list
+autorole: list, refresh
+bases: list, post, usage
+boosts
+caller: assign, clear, list
+capital: contributions, history, raids
+category: list
+clan: activity, compo, donations, history, info, lastseen, members
+clangames
+config: show
+cwl: attacks, history, lineup, members, round, stars, stats
+debug
+flag: list, summary
+help
+inactive
+legendboard: list
+legends: armies, clan, day, history, leaderboard, logs, week
+link: create, default, delete, list
+live: list
+logs: list
+nickname: preview
+player: info, rushed, units, upgrades
+privacy: delete, mydata
+profile
+reminders: list
+roster: export, groups list, list, optout, show, signup, suggest
+setup: clan, list
+stats: attacks, defense
+status
+summary: activity, best, capital, clan-games, cwl-status, donations, missed-wars, trophies, war-results, wars
+todo
+top: clans, players, today
+track: add, edit, list, remove
+verify
+war: current, history, lineup, log, remaining
+whois
+"""
+
+
+def for_everyone():
+    groups = (line.partition(": ")[::2] for line in FOR_EVERYONE.strip().splitlines())
+    return {f"{group} {name}".strip() for group, names in groups for name in names.split(", ")}
+
+
+@pytest.fixture
+async def bot():
+    b = ClashHeroBot(Config("-", "-", "-", "-", Path(":memory:"), None, 60, 60, 120, 600, "WARNING"))
+    b.wait_until_ready = asyncio.Event().wait  # it never connects, so the cogs' jobs don't begin
+    await b.db.connect()
+    for ext in discover_extensions():
+        await b.load_extension(ext)
+    yield b
+    for name in list(b.cogs):
+        await b.remove_cog(name)
+    await b.db.close()
+
+
+def commands(bot):
+    return [c for c in bot.tree.walk_commands() if not isinstance(c, app_commands.Group)]
+
+
+async def open_to(bot, *, role=None, manage_guild=False):
+    """The commands that let somebody in who has this role, or Manage Server."""
+    member = create_autospec(discord.Member, instance=True)
+    member.guild_permissions = discord.Permissions(manage_guild=manage_guild)
+    member.roles = [] if role is None else [discord.Object(id=role)]
+    who = create_autospec(discord.Interaction, instance=True)
+    who.user, who.guild_id, who.client = member, 1, bot
+    names = set()
+    for command in commands(bot):
+        try:
+            for check in command.checks:
+                assert await check(who)
+        except MissingManagerRole:
+            continue
+        names.add(command.qualified_name)
+    return names
+
+
+async def test_only_managers_can_use_what_isnt_for_everyone(bot):
+    anyone = await open_to(bot)
+    new, gone = sorted(anyone - for_everyone()), sorted(for_everyone() - anyone)
+    assert not new, (
+        f"Anyone can use {new}. A command that changes a server's settings needs `@manager()`; one that "
+        "really is for everyone goes on the list FOR_EVERYONE in this file."
+    )
+    assert not gone, f"{gone}: renamed, removed or for managers now. Take it off the list FOR_EVERYONE."
+    assert await open_to(bot, manage_guild=True) == {c.qualified_name for c in commands(bot)}
+
+
+async def test_a_manager_role_opens_its_own_commands_only(bot):
+    columns = ("bot_manager_role", "roster_manager_role", "links_manager_role", "flags_manager_role")
+    for role, column in enumerate(columns, 1):
+        await bot.db.set_guild_setting(1, column, role)
+    everyone = await open_to(bot)
+    more = [await open_to(bot, role=role) - everyone for role in range(1, len(columns) + 1)]
+    assert more[0] == {c.qualified_name for c in commands(bot)} - everyone
+    for names, group in zip(more[1:], ("roster", "", "flag"), strict=True):
+        assert names == {name for name in more[0] if name.split()[0] == group}
+
+
+async def test_every_town_hall_option_goes_up_to_the_newest_one(bot):
+    about_town_halls = re.compile(r"town.?hall|(\b|_)th\b", re.IGNORECASE)
+    highest = {
+        f"/{command.qualified_name} {option.display_name}": option.max_value
+        for command in commands(bot)
+        for option in command.parameters
+        if option.type is discord.AppCommandOptionType.integer
+        and about_town_halls.search(f"{command.qualified_name} {option.display_name} {option.description}")
+    }
+    assert len(highest) > 10  # it does find them
+    stuck = {option: top for option, top in highest.items() if top != MAX_TOWN_HALL}
+    assert not stuck, f"{stuck}: a Town Hall option ends at MAX_TOWN_HALL (constants.py), not at a number"
+
+
+async def test_options_follow_the_numbers_of_clan_games_and_raids(bot, monkeypatch):
+    """After a game update only the numbers change that the self-hosting guide names."""
+    monkeypatch.setattr(capital, "GAMES_PLAYER_CAP", 12_500)
+    monkeypatch.setattr(reminders, "RAID_BASE_ATTACKS", 7)
+    for cog in ("clangames", "live", "reminders"):
+        await bot.reload_extension(f"clashhero.cogs.{cog}")
+    options = {(command.qualified_name, o.name): o for command in commands(bot) for o in command.parameters}
+    for command in ("reminders create", "reminders edit"):
+        assert options[command, "games_below"].max_value == 12_500
+        assert options[command, "raid_min_left"].max_value == 8  # one more: the bonus attack
+    for command in ("clangames", "live clan-games"):
+        assert "(default 12500)" in options[command, "cap"].description

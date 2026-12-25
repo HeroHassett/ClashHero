@@ -16,7 +16,7 @@ from clashhero.utils.style import (
 def test_chips_align():
     w = chip_width(["78%", "100%"])
     assert chip("78%", w) == "` 78%`" and chip("100%", w) == "`100%`"
-    assert chip("海神", 6, right=False) == "`海神  `"
+    assert chip("青竹", 6, right=False) == "`青竹  `"
     assert chip("a`b") == "`a'b`"
 
 
