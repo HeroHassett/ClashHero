@@ -902,14 +902,17 @@ def cwl_stat_view(
     season: str | None,
     clans: Sequence[discord.SelectOption],
     battle_round: int | None = None,
+    *,
+    empty: bool = False,
 ) -> discord.ui.View:
     """🔄 (and, with ``battle_round``, a button to that round's Attacks page), "Standings", the stat
-    menu and the clan menu under a /cwl stars page."""
+    menu and the clan menu under a /cwl stars page. ``empty``: nothing of that season is recorded, so
+    the clan may have been in no group at all: "Standings" then opens what /cwl stats does."""
     view = discord.ui.View(timeout=None)
     view.add_item(SeasonRefreshButton(stat, tag, season, row=0))
     if battle_round:
         view.add_item(RoundAttacksButton(tag, season, battle_round, row=0))
-    view.add_item(_standings_button(tag, season))
+    view.add_item(_standings_button(tag, None if empty else season))
     view.add_item(CwlStatSelect(tag, season, stat, row=1))
     _add_clan_menu(view, stat, tag, season, clans, row=2)
     return view

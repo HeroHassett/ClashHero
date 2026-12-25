@@ -329,6 +329,20 @@ async def test_the_way_to_old_standings_ends_at_our_rounds(db, monkeypatch, seas
     assert ids(msg["view"])[0] == f"cv:overview:2PP:{V.season_id(season)}:{last}"
 
 
+async def test_the_standings_of_a_month_without_a_cwl_are_those_of_cwl_stats(db, monkeypatch):
+    """The button under the players' stars when nothing of the month is recorded: the clan may have been
+    in no group at all, so nobody still looks for its opponents."""
+    at(monkeypatch, 2027, 1, 5, 9)
+    errors = errors_to(monkeypatch)
+    cog = await cwl_with(db, NO_GROUP["not found"])
+    interaction, edited, _ = clicker(cog)
+    _, view = await cog.render_season_page(1, A, "stars", "2027-01")
+    [button] = [b for b in view.children if getattr(b.item, "label", None) == "Standings"]
+    await button.callback(interaction)
+    assert edited == [] and errors == [await answer_of(cog, "stats")]
+    assert errors[0].startswith("**Heroes** isn't in a CWL group. The next CWL starts ")
+
+
 async def test_stars_before_the_first_battle_arent_missing(db, monkeypatch):
     """The page behind "Players' stars" while round 1 is in preparation."""
     at(monkeypatch, 2027, 1, 2, 9)
