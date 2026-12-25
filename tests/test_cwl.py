@@ -2,6 +2,7 @@ import io
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
+import pytest
 from PIL import Image
 
 from clashhero.cogs import cwl as cwl_mod
@@ -379,6 +380,42 @@ async def test_place_after_round_says_when_the_last_war_is_over():
     api.wars["#W20"].end_time = NS(time=end.replace(tzinfo=None))  # the game's times come without a zone
     api.wars["#W21"].end_time = NS(time=(end + timedelta(minutes=5)).replace(tzinfo=None))
     assert await place_cog(api).place_after_round(A, 3) == RoundPlace(over_at=end + timedelta(minutes=5))
+
+
+OVER = [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0)]  # round 3: A is 1st with 27 stars
+
+
+@pytest.mark.parametrize(("rounds", "final"), [(3, True), (5, False), (7, False)])
+async def test_the_place_after_the_groups_last_round_is_final(db, rounds, final):
+    """Eight clans play seven rounds, six play five."""
+    api = CountingCoc([ROUND_1, ROUND_2, OVER])
+    api.group.number_of_rounds = rounds
+    cog = CWL(NS(db=db, coc=api))
+    place = await cog.place_after_round(A, 3)
+    assert place.final is final and ("promoted" if final else "promotion spot") in place.line
+    before = await cog.place_after_round(A, 2)
+    assert before.final is False and "demotion spot" in before.line
+
+
+@pytest.mark.parametrize("page", ["stats", "members"])
+@pytest.mark.parametrize(
+    ("last", "rounds", "state", "over"),
+    [
+        (OVER, 3, "ended", True),
+        (OVER, 3, "inWar", True),  # the game calls the season over a while after its last war
+        (OVER, 7, "inWar", False),
+        ([OVER[0], {**OVER[1], "state": "inWar"}], 3, "inWar", False),
+    ],
+)
+async def test_the_pages_say_promoted_once_the_last_round_is_over(db, page, last, rounds, state, over):
+    await war_repo.record_season_league(db, A, "2026-11", "Crystal League I")
+    interaction = fake_interaction(db)
+    api = interaction.client.coc = CountingCoc([ROUND_1, ROUND_2, last])
+    api.group.number_of_rounds, api.group.state = rounds, state
+    await getattr(CWL, page).callback(CWL(interaction.client), interaction, A)
+    text = interaction.followup.sent[0]["embed"].description
+    assert ("▲ promoted" in text, "promotion spot" in text) == (over, not over)
+    assert ("Final standings" in text) == (over and page == "stats")
 
 
 async def test_place_after_round_reuses_finished_wars():

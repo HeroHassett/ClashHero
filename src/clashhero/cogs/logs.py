@@ -1183,7 +1183,7 @@ class Logs(BaseCog):
         place = await self._cwl_place(result.war)
         if place is not None and place.line:
             await send_all(
-                self._update(target, message, E.with_place(embed, place.line))
+                self._update(target, message, E.with_place(embed, place.line, final=place.final))
                 for target, message, embed in result.posts
             )
             return
