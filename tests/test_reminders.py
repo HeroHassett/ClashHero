@@ -908,6 +908,14 @@ async def test_a_reminder_pings_nobody_who_isnt_on_the_server(db, channel):
     assert "Not on this server: Alice" in post and "<@" not in post
 
 
+async def test_whoever_left_the_server_no_longer_has_the_role(db, channel):
+    await one_left(db)
+    await R.set_config(db, 1, "war", 77, "optin")
+    guild = FakeGuild(without=[PERSON])
+    await Reminders(NS(db=db, get_channel=lambda cid: channel, get_guild=lambda gid: guild)).reminder_loop()
+    assert not channel.posts
+
+
 async def test_reminders_now_pings_nobody_who_isnt_on_the_server(server, caught_up):  # noqa: F811
     await server.bot.db.link_player(ALPHA + "0", 4321)
     [post] = await server.use("reminders now", option("type", "war"), option("clans", "a1"))
@@ -1161,6 +1169,14 @@ async def test_the_list_shows_the_same_as_the_answers(db):
     created = await ask(it, "create", RAID, "1d", "Raid!", raid_min_left=2)
     assert created == "✅ Reminder created:\n" + (await ask(it, "list_")).strip()
     assert created == (await ask(it, "edit", 1, "1d")).replace("updated", "created")
+
+
+async def test_a_reminder_for_hundreds_of_clans_still_has_an_answer(db):
+    """Discord takes 4,096 characters, and by then the reminder is stored."""
+    await named(db, **{f"C{n}": f"Clan Number {n}" for n in range(100, 400)})
+    answer = await ask(Interaction(db), "create", WAR, "2h", "go")
+    assert "**Clan Number 198**, **Clan Number 199** and 200 more\n> go" in answer
+    assert len(answer) < 4096
 
 
 async def test_the_list_may_take_longer_than_discord_waits(db, monkeypatch):
