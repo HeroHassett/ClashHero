@@ -201,13 +201,13 @@ Standings, rounds, stars and missed attacks
 
 | Command | What it does |
 | --- | --- |
-| `/cwl stats [clan] [user]` | Group standings (stars incl. +10 per win, destruction) and our rounds |
-| `/cwl stars [clan] [user] [season]` | The clan's CWL season ranked by stars, triples, destruction or defense |
-| `/cwl attacks [clan] [user] [season]` | Season participation: attacks used and missed, and who's still to attack this round |
-| `/cwl history [player] [user] [season]` | A player's round-by-round CWL attacks and defenses |
-| `/cwl lineup [clan] [user] [round]` | Both lineups for a CWL round, with hero levels |
-| `/cwl members [clan] [user]` | Every clan's Town Halls in the CWL group, our place, the next round, rosters |
-| `/cwl round [clan] [user] [round]` | Score and timers for a CWL round |
+| `/cwl stats [clan] [user]` | How we're doing: the group's standings, medals and the result of each round |
+| `/cwl stars [clan] [user] [season]` | Each player's stars, triples, destruction and defense in a CWL season |
+| `/cwl attacks [clan] [user] [season]` | Who has attacked, who missed and who still has to attack this round |
+| `/cwl history [player] [user] [season]` | A player's CWL attacks and defenses, round by round |
+| `/cwl lineup [clan] [user] [round]` | Both lineups of a round, with Town Halls and hero levels |
+| `/cwl members [clan] [user]` | The clans in our group: Town Halls and every clan's roster |
+| `/cwl round [clan] [user] [round]` | One round's war: score, lineups, matchup and attacks |
 
 ## Clan Capital
 
