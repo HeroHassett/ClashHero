@@ -320,13 +320,14 @@ class SeasonRounds:
     season: str | None
     group: Any = None  # None: the wars are the bot's own copies
     total: int | None = None  # how many this CWL has: 7, or 5 in a group of six clans; None: unknown
-    over: bool = False  # the CWL is, by the group; without one, by the copies once the game gives none
+    over: bool = False  # the CWL is, by the group or else by the copies
+    gone: bool = False  # the game gives no group of it (any more)
     latest: bool = True  # the clan's latest CWL, as far as known
 
     @property
     def past(self) -> bool:
-        """Whether the game no longer gives this CWL: what isn't recorded of it is gone."""
-        return self.over and self.group is None
+        """Whether what isn't recorded of this CWL is gone, and not just out of reach right now."""
+        return self.over and self.gone
 
 
 def pick_round(found: SeasonRounds, round_no: int | None, *, prefer_prep: bool) -> tuple[int, Any]:
@@ -595,12 +596,17 @@ class CWL(BaseCog):
             if not rows:
                 raise
             copies = {r["cwl_round"]: await war_repo.stored_war_object(self.db, r) for r in rows}
+            newest, over = max(copies), war_repo.cwl_is_over(rows, utcnow())
+            if not (gone and over):  # one may have begun since: it's only out of reach right now
+                begun = war_repo.cwl_rounds_begun(rows, utcnow()) + 1  # with the one in preparation
+                newest = max(newest, min(begun, war_repo.cwl_round_count(rows)))
             return SeasonRounds(
-                [(n, copies.get(n)) for n in range(1, max(copies) + 1)],
+                [(n, copies.get(n)) for n in range(1, newest + 1)],
                 key,
                 total=max(r["cwl_round_count"] or 0 for r in rows) or None,
-                over=gone and war_repo.cwl_is_over(rows, utcnow()),
-                latest=key == latest and not (gone and e.newer),
+                over=over,
+                gone=gone,
+                latest=gone and key == latest and not e.newer,
             )
 
     async def round_war(

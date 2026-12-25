@@ -228,6 +228,40 @@ async def test_a_round_without_a_record_isnt_one_to_try_again(db, monkeypatch):
         )
 
 
+@pytest.mark.parametrize(("when", "season"), [((2026, 12, 24, 9), None), (SIGNUP, "2026-12")])
+async def test_a_finished_cwl_names_its_month_while_the_game_is_down_too(db, monkeypatch, when, season):
+    """/cwl round after December's last round, and a button under that message on January 1st."""
+    at(monkeypatch, *when)
+    cog = await cwl_with(db, gateway_error(), down=True)
+    await stored_december(db, range(3, 8))
+    e, _ = await cog.render_page(1, A, "overview", season=season)
+    assert e.title == "CWL round 7 vs Opp · December 2026"
+    assert "No round of" not in e.description  # nobody can tell now
+    with pytest.raises(ResolveError) as raised:
+        await cog.render_page(1, A, "overview", 2, season=season)
+    assert str(raised.value) == "Couldn't load round 2 from Clash of Clans right now. Try again soon."
+
+
+async def test_a_round_the_game_has_begun_since_isnt_called_yet_to_come(db, monkeypatch):
+    """🔄 under round 5's lineup while the game is down: the bot's newest copy is of round 4, on its
+    battle day."""
+    at(monkeypatch, 2027, 1, 5, 9)
+    errors = errors_to(monkeypatch)
+    cog = await cwl_with(db, gateway_error(), down=True)
+    for n in range(1, 5):
+        await add_round(db, "2027-01", "inWar" if n == 4 else "warEnded", n)
+    interaction, edited, _ = clicker(cog)
+    await V.CwlPageButton("lineup", A, "2027-01", 5, refresh=True).callback(interaction)
+    await V.CwlPageButton("lineup", A, "2027-01", 6).callback(interaction)
+    assert errors == [
+        "Couldn't load round 5 from Clash of Clans right now. Try again soon.",
+        "Round 6 hasn't started yet. Rounds so far: 1–5.",
+    ]
+    await V.CwlPageButton("lineup", A, "2027-01", 4).callback(interaction)
+    [msg] = edited
+    assert [o.value for o in msg["view"].children[-1].item.options] == list("1234")
+
+
 async def test_a_recorded_cwl_of_five_rounds_had_no_sixth(db, monkeypatch):
     at(monkeypatch, 2026, 12, 24, 9)
     cog = await cwl_with(db, NO_GROUP["not found"])
