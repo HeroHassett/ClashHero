@@ -279,6 +279,7 @@ ONE_TIME_FIXES = (
     "date(d.legend_day, '-6 days', 'weekday 1') ORDER BY d.legend_day) AS total "
     "FROM legend_days d LEFT JOIN legend_events e USING (player_tag, legend_day) "
     "WHERE d.start_trophies < 2760 AND d.end_trophies < 2760 GROUP BY d.player_tag, d.legend_day",
+    "CREATE UNIQUE INDEX temp.week_fix_key ON week_fix (player_tag, legend_day)",
     "UPDATE legend_days SET (start_trophies, end_trophies) = (SELECT f.total - f.net, f.total "
     "FROM week_fix f WHERE f.player_tag = legend_days.player_tag AND f.legend_day = legend_days.legend_day) "
     "WHERE (player_tag, legend_day) IN (SELECT f.player_tag, f.legend_day FROM week_fix f JOIN week_fix p "
@@ -371,6 +372,7 @@ class Database:
         return out
 
     async def _run_one_time_fixes(self) -> None:
+        await self.conn.execute("BEGIN IMMEDIATE")  # a second bot starting now waits, and finds them done
         async with self.conn.execute("PRAGMA user_version") as cur:
             done = (await cur.fetchone())[0]
         for sql in ONE_TIME_FIXES[done:]:
