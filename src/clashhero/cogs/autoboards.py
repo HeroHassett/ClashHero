@@ -266,6 +266,13 @@ async def _final_legends(db: Database, tags: Sequence[str], season: Window) -> s
     return head + "Legend League I only\n" + player_table(rows, ["#", "CUPS"])
 
 
+async def _legend_one_clans(db: Database, tags: Sequence[str], season: Window) -> bool:
+    """Whether a season's final standings have most of the players that the usual table would have. They only
+    list Legend League I, so for clans that play below it there would be next to nothing."""
+    finished = sum(bool(s.final) for s in await legends.final_standings(db, tags, season))
+    return 2 * finished > min(TOP, len(await legends.legend_members(db, tags)))
+
+
 async def _open_wars(db: Database, board_type: str, tags: Sequence[str], w: Window) -> int:
     """How many wars of a season that a board counts aren't over yet."""
     kind = BOARD_WARS.get(board_type)
@@ -629,12 +636,17 @@ class Autoboards(BaseCog):
         return repo.shown_clans(row, await self.db.get_guild_clans(row["guild_id"]))
 
     async def build_embed(self, row, ref: datetime, now: datetime) -> discord.Embed | None:
+        """A board's post (None: no clan of it is linked any more)."""
         tags = await self._clan_tags(row)
         if not tags:
             return None
+        if row["board_type"] == "legends" and row["schedule"] == "weekly" and _is_final(row, ref, now):
+            if not await _legend_one_clans(self.db, tags, game_season(ref)):
+                ref = now  # the table of any other week
         clan_rows = {r["clan_tag"]: r for r in await self.db.get_guild_clan_rows(row["guild_id"])}
         names = {t: r["name"] or t for t, r in clan_rows.items()}
-        body = await render_body(self.db, row["board_type"], tags, names, ref, final=_is_final(row, ref, now))
+        final = _is_final(row, ref, now)
+        body = await render_body(self.db, row["board_type"], tags, names, ref, final=final)
         title = board_name(row["board_type"])
         if row["board_type"] == "clan_games":
             title += f" {month_label(latest_clan_games(ref).id)}"
