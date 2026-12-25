@@ -1284,9 +1284,9 @@ def happened(at: datetime | str | None, now: datetime | None) -> datetime | None
     return min(_as_time(at), now) if at and now else now
 
 
-def _ended(at: datetime | str | None, now: datetime | None) -> list[str]:
+def _ended(at: datetime | str | None, now: datetime | None, words: str = "Ended") -> list[str]:
     """``Ended 4 hours ago``, a line in a post that comes late; else nothing."""
-    return [f"Ended {ts(at)}"] if at and now and now - _as_time(at) > LATE else []
+    return [f"{words} {ts(at)}"] if at and now and now - _as_time(at) > LATE else []
 
 
 def missed_attacks(
@@ -1341,7 +1341,7 @@ def missed_attacks_embed(
             f"{_arrow('down')} **{total}** attacks missed · **{len(missed)}** players"
             + outside_count(gone, ended=True)
         )
-    head += _ended(war.get("end_time"), at)
+    head += _ended(war.get("end_time"), at, "War ended")
 
     def build() -> discord.Embed:
         e = discord.Embed(title="Missed attacks", color=RED if missed else GREEN)

@@ -472,9 +472,9 @@ async def test_posts_about_a_wars_end_say_when_that_was(world, cwl, off, late):
     world.channel.messages.clear()
     await world.look(war.end + off)
     result, missed = world.channel.messages
-    for message in (result, missed):
+    for message, ended in ((result, "Ended"), (missed, "War ended")):
         assert message.embed.timestamp == war.end
-        assert (f"Ended {stamp(war.end)}" in message.text.split("\n")) is late
+        assert (f"{ended} {stamp(war.end)}" in message.text.split("\n")) is late
 
 
 async def test_the_posts_of_a_wars_start_have_its_time(world):
