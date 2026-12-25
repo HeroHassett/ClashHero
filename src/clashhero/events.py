@@ -26,9 +26,9 @@ class ClashEvent:
 
 @dataclass(frozen=True)
 class Change(ClashEvent):
-    """Something that differs between two reads of a clan or a player. ``since``: the earlier read, when
-    that was a while ago (the bot was off, the API down, the player not followed): it happened some time
-    after that. None: it was minutes ago, so this is news."""
+    """Something that differs between two reads of a clan, a player, a war or a raid weekend. ``since``: the
+    earlier read, when that was a while ago (the bot was off, the API down, the player not followed): it
+    happened some time after that. None: it was minutes ago, so this is news."""
 
     since: datetime | None = field(default=None, kw_only=True)
 
@@ -231,7 +231,7 @@ class PlayerClanChanged(Change):
 
 
 @dataclass(frozen=True)
-class WarAttackMade(ClashEvent):
+class WarAttackMade(Change):
     """A new attack in a tracked clan's war (by either side). ``attack`` is a war_attacks row
     as a dict; ``war`` is a wars row as a dict, with the score right after this attack."""
 
@@ -285,7 +285,7 @@ class CWLRoundPrepared(ClashEvent):
 
 
 @dataclass(frozen=True)
-class RaidAttacksMade(ClashEvent):
+class RaidAttacksMade(Change):
     event_name: ClassVar[str] = "clash_raid_attack"
     clan_tag: str
     player_tag: str

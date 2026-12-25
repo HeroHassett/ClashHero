@@ -593,7 +593,8 @@ class Logs(BaseCog):
     async def _post_crowd(self, clan_tag: str, log_type: str, posts: Sequence[E.MemberPost]) -> None:
         """One post about all of them, with where leavers went as far as that's known by now."""
         clan = (await self._clan_name(clan_tag), clan_tag, await self._badge(clan_tag))
-        pages = E.crowd_embeds(log_type, posts, clan, at=datetime.now(UTC))
+        at = max((post.embed.timestamp for post in posts if post.embed.timestamp), default=datetime.now(UTC))
+        pages = E.crowd_embeds(log_type, posts, clan, at=at)
         for post in posts:
             if post.leave is not None:
                 post.leave.who = post.who
@@ -1162,8 +1163,9 @@ class Logs(BaseCog):
         if not await self.db.clan_log_targets(e.clan_tag, log_type):
             return
         war = await self._war_with_clan(e.clan_tag, e.war)
-        embed = E.war_attack_embed(war, e.attack, e.attacker_name, e.defender_name, at=datetime.now(UTC))
-        yield WarPost(log_type, embed)
+        at = E.happened(e.war.get("end_time"), datetime.now(UTC))  # at the latest
+        embed = E.war_attack_embed(war, e.attack, e.attacker_name, e.defender_name, at=at)
+        yield WarPost(log_type, E.found_late(embed, e.since, at))
 
     async def _cwl_place(self, war: Mapping[str, Any]) -> RoundPlace | None:
         """The clan's place in its CWL group after the war's round. None: no CWL cog, no answer within
@@ -1357,6 +1359,7 @@ class Logs(BaseCog):
             return
 
         def build(ctx: E.PlayerContext) -> discord.Embed:
+            ctx = replace(ctx, at=E.happened(e.weekend_end, ctx.at))  # at the latest
             return E.raid_attack_embed(
                 e.name, e.attacks, e.loot, e.total_attacks, e.attack_limit, tag=e.player_tag, ctx=ctx
             )
