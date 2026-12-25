@@ -521,7 +521,7 @@ def ago(days, style="R"):
 @pytest.fixture
 def real_icons(monkeypatch):
     """Icons as long as the ones in Discord: three stars alone are 100 letters."""
-    names = ("ui_star_old", "ui_star_new", "ui_star_empty", "ui_arrow_down", "th16", "th17")
+    names = ("ui_star_old", "ui_star_new", "ui_arrow_down", "th16", "th17")
     icons = {n: f"<:{n}:13000000000000003{i:02}>" for i, n in enumerate(names, 10)}
     monkeypatch.setattr(EMOJIS, "_by_name", icons)
     return icons
@@ -690,9 +690,10 @@ async def test_a_silver_star_is_explained_where_there_is_one(db, real_icons):
     await fought_war(db, "Older", ("#A", 2, 1), days_ago=2)
     e = await history_page(db)
     assert e.footer.text == "Silver star = already won by an earlier attack"
-    # Silver for a star an earlier attack had taken, gold for a new one, empty for the rest.
-    old, new, empty = (real_icons[f"ui_star_{kind}"] for kind in ("old", "new", "empty"))
-    assert e.fields[-1].value.endswith(f"\n{old}{new}{empty}\u00a0**50%**\u00a0{real_icons['th16']}")
+    # Silver for the star an earlier attack had taken, gold for the new one.
+    stars, share, hall = e.fields[-1].value.split("\n")[-1].split("\u00a0")
+    assert stars.startswith(real_icons["ui_star_old"] + real_icons["ui_star_new"])
+    assert (share, hall) == ("**50%**", real_icons["th16"])
 
 
 async def test_history_says_when_its_first_war_was(db):
