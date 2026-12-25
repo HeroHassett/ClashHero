@@ -1675,6 +1675,7 @@ async def _logs_day_view(
             weekly=True,
             missing=week.missing,
             trophies_day=player.trophies_day if week.window.contains(_now()) else None,
+            over=not week.window.contains(_now()),
             **common,
         )
         if week.trophies is None:
@@ -1703,6 +1704,7 @@ async def _logs_day_view(
         estimate=is_legend_one(league),
         tracked=stats.tracked,
         note=note,
+        over=not today,
         **common,
     )
     if stats.partial:

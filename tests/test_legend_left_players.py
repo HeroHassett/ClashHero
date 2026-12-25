@@ -314,6 +314,13 @@ async def test_a_week_nobody_recorded(left_in_a_weekly_league, drawn):
     assert embed.description.startswith(f"{NO_RECORD} in the week of Dec 21.")
 
 
+async def test_nothing_more_comes_on_a_day_or_in_a_week_that_is_over(left_in_a_weekly_league):
+    """It said "No attacks yet" about a day of three weeks ago."""
+    for day in ("2026-12-03", "2026-12-18"):  # in Legend League I, and the week in Legend League II
+        text = (await page(left_in_a_weekly_league, "day", day)).description
+        assert "No attacks\n" in text and "No defenses\n" in text and " yet" not in text, day
+
+
 async def test_no_battles_yet_is_not_the_same_as_none_recorded(left_in_a_weekly_league, drawn):
     """A player ClashHero follows has a day on record from the first minutes on, also without a battle."""
     db = left_in_a_weekly_league
