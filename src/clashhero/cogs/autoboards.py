@@ -26,7 +26,7 @@ from clashhero.cogs._base import (
     send_answer,
     send_embeds,
 )
-from clashhero.cogs._legend_embeds import nobody_ranked, not_here
+from clashhero.cogs._legend_embeds import nobody_ranked, not_final, not_here
 from clashhero.cogs._live_embeds import (
     ACTIVITY,
     GAMES_CLAN_HEADERS,
@@ -59,7 +59,7 @@ from clashhero.cogs._war_embeds import (
 from clashhero.cogs.army import command_link
 from clashhero.db.database import Database, Row
 from clashhero.repos import autoboards as repo
-from clashhero.repos import legends, stats, war
+from clashhero.repos import legends, ranks, stats, war
 from clashhero.services.outbox import (
     FAILURES,
     Undelivered,
@@ -114,6 +114,8 @@ BOARD_ICONS = {
 }
 # The wars that a war board counts.
 BOARD_WARS = {"war_stats": war.COMPETITIVE, "war_results": "random"}
+# The boards of which the game has a final ranking, about an hour after a season.
+RANKED_BOARDS = ("trophies", "legends")
 # The schedules that an option of /autoboard create counts for.
 COUNTS_FOR = {"time": ("daily", "weekly"), "weekday": ("weekly",), "interval": ("live",)}
 BOARD_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.BOARD_TYPES.items()]
@@ -135,8 +137,9 @@ def _heading(text: str) -> str:
     return f"**{text}**\n"
 
 
-def _final_heading(w: Window) -> str:
-    return _heading(f"Final standings{SEP}{season_label(w)}")
+def _final_heading(w: Window, final: bool = True) -> str:
+    """``final``: False on the boards of the game's ranking until it's out."""
+    return _heading(f"{'Final' if final else 'Season'} standings{SEP}{season_label(w)}")
 
 
 def _season_line(w: Window, final: bool) -> str:
@@ -216,11 +219,11 @@ async def _trophies(
     db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime, final: bool = False
 ) -> str:
     """The trophies now, or for a day that's over the ones it ended with."""
-    day, w = legend_day_id(ref), game_season(ref)
+    day = legend_day_id(ref)
     if day == legend_day_id():
         return await _trophy_tables(db, tags)
     if final:
-        return await _trophy_tables(db, tags, day, _final_heading(w), _nothing("trophies", w, ref, final))
+        return await _final_trophies(db, tags, names, game_season(ref))
     return await _trophy_tables(db, tags, day, _day_heading(day), "No trophies recorded for this day.")
 
 
@@ -258,6 +261,27 @@ async def _trophy_tables(
     return body + trophy_table(top, PLAYER_TABLE_LIMIT)
 
 
+async def _final_trophies(db: Database, tags: Sequence[str], names: Mapping[str, str], season: Window) -> str:
+    """The clans' totals (of more than one) and the top players when the season ended. Whoever has gone since
+    counts too: the best ones visit other clans right after the reset."""
+    # Asked first: if the ranking comes in between, the board isn't called final with other numbers.
+    official = await ranks.final_ranking_id(db, season) is not None
+    players = await legends.final_trophies(db, tags, season)
+    body = _final_heading(season, official)
+    if not players:
+        return body + "No trophies recorded in that season."
+    body += ("" if official else not_final()) + "Dragon League 28 or higher only\n"
+    if len(tags) > 1:
+        by_clan = {tag: [p["trophies"] for p in players if p["clan_tag"] == tag] for tag in tags}
+        clans = [(len(each), sum(each), names.get(tag, tag)) for tag, each in by_clan.items()]
+        rows = [
+            (members, f"{total:,}", f"{total / (members or 1):,.0f}", name)
+            for members, total, name in sorted(clans, key=lambda c: -c[1])
+        ]
+        body += clan_table(rows, ["MEM", "TOTAL", "AVG"]) + "\n" + _heading("Top players")
+    return body + trophy_table(players[:TOP], PLAYER_TABLE_LIMIT)
+
+
 async def _legends(
     db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime, final: bool = False
 ) -> str:
@@ -280,8 +304,10 @@ async def _legends(
 async def _final_legends(db: Database, tags: Sequence[str], season: Window) -> str:
     """How the season ended, as /legends clan lists it, without those not recorded to the end. Offense and
     defense would only be its last day's."""
+    # Asked first: if the ranking comes in between, the board isn't called final with other numbers.
+    official = await ranks.final_ranking_id(db, season) is not None
     standings = [s for s in await legends.final_standings(db, tags, season) if s.final]
-    head = _final_heading(season)
+    head = _final_heading(season, official)
     if not standings:
         return head + "No finishes in Legend League I recorded."
     shown = standings[:TOP]
@@ -291,7 +317,8 @@ async def _final_legends(db: Database, tags: Sequence[str], season: Window) -> s
         limit=PLAYER_TABLE_LIMIT,
         tails=[LEFT_MARK * s.gone for s in shown],
     )
-    return f"{head}Legend League I only\n{table}{not_here(shown, len(tags))}"
+    note = "" if official else not_final()
+    return f"{head}{note}Legend League I only\n{table}{not_here(shown, len(tags))}"
 
 
 async def _legend_one_clans(db: Database, tags: Sequence[str], season: Window) -> bool:
@@ -572,7 +599,7 @@ def clans_label(names: Sequence[str], limit: int = FOOTER_CLANS) -> str:
 
 def _is_final(row, ref: datetime, now: datetime) -> bool:
     """Whether a board shows how a season ended. At the legend-day reset two of them are about the day."""
-    about_the_day = row["schedule"] == "legend_reset" and row["board_type"] in ("trophies", "legends")
+    about_the_day = row["schedule"] == "legend_reset" and row["board_type"] in RANKED_BOARDS
     return game_season(ref).end <= now and not about_the_day
 
 
@@ -683,9 +710,6 @@ class Autoboards(BaseCog):
         tags = await self._clan_tags(row)
         if not tags:
             return None
-        if row["board_type"] == "legends" and row["schedule"] == "weekly" and _is_final(row, ref, now):
-            if not await _legend_one_clans(self.db, tags, game_season(ref)):
-                ref = now  # the table of any other week
         clan_rows = {r["clan_tag"]: r for r in await self.db.get_guild_clan_rows(row["guild_id"])}
         names = {t: r["name"] or t for t, r in clan_rows.items()}
         final = _is_final(row, ref, now)
@@ -721,11 +745,22 @@ class Autoboards(BaseCog):
         except discord.NotFound:
             return None
 
-    async def _waits_for_wars(self, row, ref: datetime, now: datetime) -> bool:
-        """Whether a board has the final standings but for wars that are still on."""
+    async def _about(self, row, ref: datetime, now: datetime) -> datetime:
+        """The moment a new post describes: ``ref``, but now for a weekly legend board that shows the table of
+        any other week after a season too."""
+        if row["board_type"] == "legends" and row["schedule"] == "weekly" and _is_final(row, ref, now):
+            if not await _legend_one_clans(self.db, await self._clan_tags(row), game_season(ref)):
+                return now
+        return ref
+
+    async def _waits(self, row, ref: datetime, now: datetime) -> bool:
+        """Whether a board has the final standings but for wars that are still on, or the game's ranking."""
         if not _is_final(row, ref, now):
             return False
-        return await _open_wars(self.db, row["board_type"], await self._clan_tags(row), game_season(ref)) > 0
+        season = game_season(ref)
+        if row["board_type"] in RANKED_BOARDS:
+            return await ranks.final_ranking_id(self.db, season) is None
+        return await _open_wars(self.db, row["board_type"], await self._clan_tags(row), season) > 0
 
     async def deliver(self, row, embed: discord.Embed, slot: datetime, *, unfinished: bool = False) -> str:
         """Post (fixed) or edit-or-repost (live). ``unfinished``: a post that :meth:`complete_post` will
@@ -776,8 +811,8 @@ class Autoboards(BaseCog):
             return None
         status = "later"
         try:
-            ref = repo.reference_time(schedule, slot, now)
-            unfinished = await self._waits_for_wars(row, ref, now)
+            ref = await self._about(row, repo.reference_time(schedule, slot, now), now)
+            unfinished = await self._waits(row, ref, now)
             # At the legend-day reset the next post comes a day later, before most wars are over.
             embed = await self.build_embed(row, ref, now, edited=schedule.kind != "legend_reset")
             if embed is not None:  # None: its last clan was taken off a moment ago
@@ -793,12 +828,12 @@ class Autoboards(BaseCog):
         return status
 
     async def complete_post(self, row, now: datetime) -> None:
-        """Edit a final war board once, when the last war it was posted without is over. If the post or
-        its channel is gone, that's that: a second post would be one too many."""
+        """Edit a final board once, when the last war it was posted without is over or the game's ranking is
+        out. If the post or its channel is gone, that's that: a second post would be one too many."""
         if row["schedule"] == "live" or not row["message_id"]:
             return
         ref = repo.reference_time(repo.Schedule.from_row(row), repo.from_iso(row["last_run"]), now)
-        if await self._waits_for_wars(row, ref, now):
+        if await self._waits(row, ref, now):
             return
         embed = await self.build_embed(row, ref, now)
         try:
@@ -1020,11 +1055,12 @@ class Autoboards(BaseCog):
         await interaction.response.defer(ephemeral=True)
         now, schedule = _now(), repo.Schedule.from_row(row)
         ref = repo.reference_time(schedule, None, now)
-        # A final war board is edited after the season's last war, unless the scheduled post, which will be
-        # edited too, waits already or is still to come.
+        # A final board that still waits for numbers is edited when they're there, unless the scheduled post,
+        # which will be edited too, waits already or is still to come.
         last = repo.from_iso(row["last_run"])
         coming = repo.next_post_time(schedule, now, last, failed=bool(row["failed"]))
         alone = not row["message_id"] and repo.reference_time(schedule, None, coming) != ref
+        ref = await self._about(row, ref, now)
         embed = await self.build_embed(row, ref, now, edited=alone)
         if embed is None:
             raise ResolveError("None of this board's clans are linked to the server any more.")
@@ -1033,7 +1069,7 @@ class Autoboards(BaseCog):
             # posted it and stored a new message id).
             await repo.claim_run(self.db, row["id"], row["last_run"], now)
             row = await repo.get_board(self.db, interaction.guild_id, row["id"]) or row
-        unfinished = alone and await self._waits_for_wars(row, ref, now)
+        unfinished = alone and await self._waits(row, ref, now)
         status = await self.deliver(row, embed, now, unfinished=unfinished)
         if status == "gone":
             raise ResolveError(f"Board `#{row['id']}`'s channel no longer exists, so the board was removed.")

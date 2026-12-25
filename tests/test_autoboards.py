@@ -953,9 +953,14 @@ async def test_the_war_boards_say_which_wars_they_count(db):
 # ------------------------------------------------------------------ boards about a day that's over
 
 
-async def _posted_after_the_season(db, board: str, schedule: str, clans=None) -> str:
-    """What a board posts a quarter of an hour after the reset of November 30. Ann ended the season with 5,611
-    trophies and has 4,960 now, Cid 5,420 and 5,000; Bob's league has no stored days."""
+NOT_FINAL = (
+    "⏱️ **Not final yet.** The game hasn't published its final ranking. These are the bot's own numbers.\n"
+)
+
+
+async def _season_ended(db) -> None:
+    """The reset of November 30 is over. Ann ended the season with 5,611 trophies and has 4,960 now, Cid
+    5,420 and 5,000; Bob's league has no stored days."""
     await _seed(db, "2026-11-02")
     await db.execute("UPDATE players SET trophies = 4960 WHERE player_tag = '#P1'")
     await db.execute(
@@ -971,6 +976,26 @@ async def _posted_after_the_season(db, board: str, schedule: str, clans=None) ->
         "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
         "occurred_at) VALUES ('#P1', '2026-11-29', '2026-11-02', 'attack', 40, 5611, 'x')"
     )
+
+
+async def _move(db, tag: str, old: str, new: str, when: datetime) -> None:
+    """Somebody leaves a clan for another one."""
+    await db.execute("UPDATE players SET clan_tag = ? WHERE player_tag = ?", (new, tag))
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES (?, ?, ?, ?)",
+        [(old, tag, "leave", when.isoformat()), (new, tag, "join", when.isoformat())],
+    )
+
+
+async def _publish(db, **finishes: int) -> None:
+    """The game's final ranking of that season, from the first place on: the trophies of ``P1``, ``P3``."""
+    items = [{"tag": f"#{p}", "rank": 811 + i, "trophies": n} for i, (p, n) in enumerate(finishes.items())]
+    await ranks.store_season_finishes(db, "v2-2026-11-23T05:00:00Z", items)
+
+
+async def _posted_after_the_season(db, board: str, schedule: str, clans=None) -> str:
+    """What a board posts a quarter of an hour after that reset (see :func:`_season_ended`)."""
+    await _season_ended(db)
     ch = _Channel()
     boards = cog.Autoboards(_Bot(db, {100: ch}))
     sched = Schedule(*{"daily": ("daily", 5, 15), "weekly": ("weekly", 5, 15, 0)}.get(schedule, (schedule,)))
@@ -991,20 +1016,49 @@ def that_monday(monkeypatch):
 
 
 @pytest.mark.parametrize("schedule", ["season_end", "weekly"])
-async def test_the_season_end_board_has_the_final_standings(db, schedule):
+async def test_the_season_end_board_has_how_the_season_ended(db, schedule):
+    """Not as its final standings: the game publishes its ranking about an hour later."""
     body = await _posted_after_the_season(db, "legends", schedule)
-    assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
+    assert body.startswith(
+        f"**Season standings · Nov 2 – Nov 30, 2026**\n{NOT_FINAL}Legend League I only\n```\n"
+    )
     assert _rows(body) == [["1", "5611", "Ann"], ["2", "5420", "Cid"]]
     assert "ATK" not in body  # what was won and lost is the last day's only
 
 
-async def test_the_season_end_trophies_board_has_the_final_trophies(db):
+async def test_the_season_end_trophies_board_has_how_the_season_ended(db):
     """Bob isn't in it: the days of his league aren't stored, and the trophies he has now are of the new
     season."""
     body = await _posted_after_the_season(db, "trophies", "season_end")
-    assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\nDragon League 28 or higher only\n")
+    assert body.startswith(
+        f"**Season standings · Nov 2 – Nov 30, 2026**\n{NOT_FINAL}Dragon League 28 or higher only\n```\n"
+    )
     assert _rows(body)[:2] == [["1", "5,611", "5,611", "Alpha"], ["1", "5,420", "5,420", "Beta"]]
     assert _rows(body)[2:] == [["1", "5,611", "16", "Ann"], ["2", "5,420", "17", "Cid"]]
+
+
+async def test_with_the_games_final_ranking_the_season_end_board_is_final(db):
+    """As /legends clan is."""
+    await _publish(db, P3=5630, P1=5608)
+    body = await _posted_after_the_season(db, "legends", "season_end")
+    assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\nLegend League I only\n```\n")
+    assert _rows(body) == [["1", "5630", "Cid"], ["2", "5608", "Ann"]]
+
+
+async def test_the_trophies_board_has_the_numbers_of_that_ranking_too(db):
+    """It would contradict the legend board. Eve's league isn't in the ranking."""
+    await _add_eve(db, "#C2")
+    await _publish(db, P3=5630, P1=5608)
+    body = await _posted_after_the_season(db, "trophies", "season_end")
+    assert body.startswith(
+        "**Final standings · Nov 2 – Nov 30, 2026**\nDragon League 28 or higher only\n```\n"
+    )
+    assert _rows(body)[:2] == [["2", "6,522", "3,261", "Beta"], ["1", "5,608", "5,608", "Alpha"]]
+    assert _rows(body)[2:] == [
+        ["1", "5,630", "17", "Cid"],
+        ["2", "5,608", "16", "Ann"],
+        ["3", "892", "17", "Eve"],
+    ]
 
 
 async def test_a_weekly_trophies_board_has_the_trophies_of_now_on_that_monday_too(db, that_monday):
@@ -1205,6 +1259,89 @@ async def test_the_next_post_ends_the_wait_for_the_last_war(db, tick):
     assert (len(ch.sent), ch.edits) == (2, [])
 
 
+async def _season_ends_before_the_ranking(db, tick, board="legends", schedule=("season_end",)):
+    """The board that is posted on November 30 while the game's final ranking isn't out, and its channel."""
+    await _season_ended(db)
+    ch = _Channel()
+    boards = cog.Autoboards(_Bot(db, {100: ch}))
+    await repo.create_board(db, 1, board, None, 100, Schedule(*schedule), 9, at(29, 12))
+    await tick(boards, at(30, 5, 15))
+    assert [NOT_FINAL in sent["embed"].description for sent in ch.sent] == [True]
+    return boards, ch
+
+
+@pytest.mark.parametrize(
+    ("board", "schedule", "first"),
+    [
+        ("legends", ("season_end",), ["1", "5630", "Cid"]),
+        ("legends", ("weekly", 5, 15, 0), ["1", "5630", "Cid"]),
+        ("trophies", ("season_end",), ["1", "5,630", "17", "Cid"]),
+    ],
+)
+async def test_the_final_post_is_edited_once_when_the_games_ranking_is_stored(
+    db, tick, board, schedule, first
+):
+    boards, ch = await _season_ends_before_the_ranking(db, tick, board, schedule)
+    await tick(boards, at(30, 6, 1))
+    assert ch.edits == []  # until then nothing changes
+    await _publish(db, P3=5630, P1=5608)
+    await tick(boards, at(30, 6, 31))
+    [(message, edit)] = ch.edits
+    body = edit["embed"].description
+    assert message == 1001 and body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
+    assert first in _rows(body) and NOT_FINAL not in body
+    await tick(boards, at(30, 6, 32))
+    assert (len(ch.edits), len(ch.sent)) == (1, 1)
+
+
+@pytest.mark.parametrize(("board", "ann"), [("legends", "Ann*"), ("trophies", "Ann")])
+async def test_the_edit_keeps_who_has_left_since_the_post(db, tick, board, ann):
+    """Players visit other clans right after the reset, the best ones too."""
+    boards, ch = await _season_ends_before_the_ranking(db, tick, board)
+    await _move(db, "#P1", "#C1", "#ELSE", at(30, 5, 40))
+    await _publish(db, P1=5608, P3=5419)
+    await tick(boards, at(30, 6, 31))
+    [(_, edit)] = ch.edits
+    assert [row[-1] for row in _rows(edit["embed"].description)][-2:] == [ann, "Cid"]
+
+
+async def test_without_a_ranking_from_the_game_the_final_post_stays_as_it_is(db, tick):
+    boards, ch = await _season_ends_before_the_ranking(db, tick)
+    await tick(boards, at(20, 12, month=12))
+    await tick(boards, at(28, 5, 15, month=12))  # the next season's post, and the end of the wait
+    await _publish(db, P3=5630, P1=5608)
+    await tick(boards, at(28, 5, 16, month=12))
+    assert (len(ch.sent), ch.edits) == (2, [])
+
+
+async def test_a_weekly_legend_board_keeps_the_final_standings_it_was_posted_with(db, tick):
+    """Most of its players were in Legend League I. It must not turn into the usual table when others join."""
+    boards, ch = await _season_ends_before_the_ranking(db, tick, schedule=("weekly", 5, 15, 0))
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, trophies, league, clan_tag, updated_at) "
+        "VALUES (?, 'Flo', 12, 'Electro League 31', '#C1', 'x')",
+        [(f"#F{n}",) for n in range(9)],
+    )
+    await _publish(db, P3=5630, P1=5608)
+    await tick(boards, at(30, 6, 31))
+    [(_, edit)] = ch.edits
+    assert _rows(edit["embed"].description) == [["1", "5630", "Cid"], ["2", "5608", "Ann"]]
+
+
+async def test_the_usual_legend_board_of_that_monday_isnt_edited(db, tick, that_monday):
+    """It has nothing of the season that ended."""
+    await db.add_guild_clan(1, "#C3")
+    await _add_eve(db, "#C3")
+    await _season_ended(db)
+    ch = _Channel()
+    boards = cog.Autoboards(_Bot(db, {100: ch}))
+    await repo.create_board(db, 1, "legends", ["#C3"], 100, Schedule("weekly", 5, 15, 0), 9, at(29, 12))
+    await tick(boards, at(30, 5, 15))
+    await _publish(db, P3=5630, P1=5608)
+    await tick(boards, at(30, 6, 31))
+    assert (len(ch.sent), ch.edits) == (1, [])
+
+
 async def test_the_recent_wars_are_the_last_ten_that_ended(db):
     """In whichever season they started: the one won on the first day of a season is on that day's board."""
     await _seed(db, "2026-11-02")
@@ -1227,10 +1364,29 @@ async def test_final_standings_list_no_war_of_the_next_season(db):
     assert "New" not in await final_body(db, "war_results") and "Old" in await final_body(db, "war_results")
 
 
+async def test_the_final_trophies_are_those_of_the_clans_when_the_season_ended(db):
+    """Ann went from Alpha to Beta after the reset. Her trophies were Alpha's."""
+    await _season_ended(db)
+    await _move(db, "#P1", "#C1", "#C2", at(30, 5, 10))
+    body = await final_body(db, "trophies")
+    assert _rows(body)[:2] == [["1", "5,611", "5,611", "Alpha"], ["1", "5,420", "5,420", "Beta"]]
+    assert _rows(body)[2:] == [["1", "5,611", "16", "Ann"], ["2", "5,420", "17", "Cid"]]
+    body = await cog.render_body(db, "trophies", ["#C2"], ALPHA_BETA, at(30, 4, 59, 59), final=True)
+    assert _rows(body) == [["1", "5,420", "17", "Cid"]]
+
+
+@pytest.mark.parametrize("board", ["legends", "trophies"])
+async def test_equal_final_trophies_are_in_the_games_order(db, board):
+    await _publish(db, P3=5608, P1=5608)
+    body = await _posted_after_the_season(db, board, "season_end")
+    assert [row[-1] for row in _rows(body)][-2:] == ["Cid", "Ann"]
+
+
 async def test_a_single_clans_final_trophies_need_one_heading(db):
+    await _publish(db, P1=5608)
     body = await _posted_after_the_season(db, "trophies", "season_end", ["#C1"])
     assert body.count("**") == 2 and "Final standings" in body
-    assert _rows(body) == [["1", "5,611", "16", "Ann"]]
+    assert _rows(body) == [["1", "5,608", "16", "Ann"]]
 
 
 async def test_the_daily_reset_board_shows_the_day_that_ended(db):
@@ -1310,14 +1466,14 @@ async def test_final_standings_leave_out_the_leagues_below_and_say_so(db):
     await _add_eve(db, "#C1")
     body = await _posted_after_the_season(db, "legends", "season_end")
     assert [r[-1] for r in _rows(body)] == ["Ann", "Cid"]
-    assert body.splitlines()[1] == "Legend League I only"
+    assert "\nLegend League I only\n" in body
 
 
 async def test_final_standings_without_a_finish_in_legend_league_one(db):
     await db.add_guild_clan(1, "#C3")
     await _add_eve(db, "#C3")
     assert await _posted_after_the_season(db, "legends", "season_end", ["#C3"]) == (
-        "**Final standings · Nov 2 – Nov 30, 2026**\nNo finishes in Legend League I recorded."
+        "**Season standings · Nov 2 – Nov 30, 2026**\nNo finishes in Legend League I recorded."
     )
 
 
@@ -1342,15 +1498,7 @@ async def test_that_legend_board_is_the_usual_one_too_unless_most_were_in_legend
     )
     await _add_dee(db)  # she's in the final standings too, but that says nothing about the clans
     body = await _posted_after_the_season(db, "legends", "weekly")
-    assert ("Final standings" in body) == final and len(_rows(body)) == (3 if final else 4)
-
-
-async def test_a_season_end_board_posted_late_has_the_games_final_ranking(db):
-    """As /legends clan has for the season, once the game's ranking is stored."""
-    finishes = [{"tag": "#P3", "rank": 811, "trophies": 5630}, {"tag": "#P1", "rank": 902, "trophies": 5608}]
-    await ranks.store_season_finishes(db, "v2-2026-11-23T05:00:00Z", finishes)
-    body = await _posted_after_the_season(db, "legends", "season_end")
-    assert _rows(body) == [["1", "5630", "Cid"], ["2", "5608", "Ann"]]
+    assert ("Season standings" in body) == final and len(_rows(body)) == (3 if final else 4)
 
 
 # ------------------------------------------------------------------ boards posted by hand
@@ -1374,6 +1522,7 @@ async def _board(db, board: str, schedule: Schedule, created: datetime) -> cog.A
 async def test_a_season_end_board_posted_by_hand_shows_the_last_season(db, monkeypatch, board):
     """As its scheduled posts do: the running season has no final standings yet."""
     await _seed(db, "2026-11-02")
+    await _publish(db, P1=5608)
     now = at(10, 12, month=12)
     boards = await _board(db, board, Schedule("season_end"), now)
     body = await _by_hand(boards, monkeypatch, now)
@@ -1386,7 +1535,7 @@ async def test_final_trophies_posted_by_hand_are_never_todays(db, monkeypatch):
     now = at(10, 12, month=12)
     boards = await _board(db, "trophies", Schedule("season_end"), now)
     assert await _by_hand(boards, monkeypatch, now) == (
-        "**Final standings · Nov 2 – Nov 30, 2026**\nNo trophies recorded in that season."
+        "**Season standings · Nov 2 – Nov 30, 2026**\nNo trophies recorded in that season."
     )
 
 
@@ -1446,6 +1595,26 @@ async def test_a_post_by_hand_leaves_the_scheduled_one_its_edit(
     await _war_ends(db)
     await tick(boards, at(1, 8, 5, month=12))
     assert len(ch.sent) == 3 and [message for message, _ in ch.edits] == [1002]
+
+
+async def test_a_weekly_legend_board_posted_by_hand_on_that_monday_is_completed_too(db, tick, monkeypatch):
+    """Its scheduled post was on Sunday, before the season ended."""
+    await _season_ended(db)
+    boards = await _board(db, "legends", Schedule("weekly", 18, 0, 6), at(30, 5, 20))
+    assert NOT_FINAL in await _by_hand(boards, monkeypatch, at(30, 5, 30))
+    await _publish(db, P3=5630, P1=5608)
+    await tick(boards, at(30, 6, 31))
+    [(message, edit)] = boards.bot.channels[100].edits
+    assert message == 1001 and _rows(edit["embed"].description)[0] == ["1", "5630", "Cid"]
+
+
+async def test_a_weekly_legend_board_of_other_leagues_posted_by_hand_is_the_usual_one(
+    db, monkeypatch, that_monday
+):
+    await _season_ended(db)
+    await db.execute("DELETE FROM legend_days WHERE season_id = '2026-11-02'")
+    boards = await _board(db, "legends", Schedule("weekly", 18, 0, 6), at(30, 5, 20))
+    assert (await _by_hand(boards, monkeypatch, at(30, 5, 30))).startswith("**Legend day Nov 30**\n")
 
 
 # ------------------------------------------------------------------ the commands
