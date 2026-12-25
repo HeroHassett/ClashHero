@@ -13,12 +13,12 @@ from clashhero.cogs._base import BaseCog
 from clashhero.cogs._info_embeds import rows_from
 from clashhero.cogs._log_embeds import month_label
 from clashhero.cogs._options import CLANS_OPTION, SEASON_OPTION
-from clashhero.cogs._war_embeds import bold_count
+from clashhero.cogs._war_embeds import LAST_SCORE_SEEN, bold_count, wars_left_out_line
 from clashhero.cogs.cwl import season_title
 from clashhero.cogs.info import SEASON_CHOICES, season_window
 from clashhero.db.database import Database
 from clashhero.repos import stats
-from clashhero.repos.war import cwl_seasons
+from clashhero.repos.war import cwl_seasons, end_unseen
 from clashhero.utils.checks import manager
 from clashhero.utils.csv_file import to_csv
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
@@ -117,10 +117,12 @@ async def export_wars(db: Database, tags: Sequence[str], window: Window) -> Expo
         "opponent_destruction",
         "opponent_attacks",
         "result",
+        "note",
     ]
-    return f"wars-{window.id}.csv", to_csv(
-        cols, rows_from(await stats.wars_rows(db, tags, window.start, window.end), cols)
-    )
+    wars = [dict(r) for r in await stats.wars_rows(db, tags, window.start, window.end)]
+    for w in wars:
+        w["note"] = LAST_SCORE_SEEN if end_unseen(w) else None
+    return f"wars-{window.id}.csv", to_csv(cols, rows_from(wars, cols))
 
 
 _ATTACK_COLS = [
@@ -289,8 +291,13 @@ class Exports(BaseCog, name="Export"):
             filename, data = await fn(self.db, tags, window)
         lines = data.count(b"\n") - 1
         about = [what, await period(self.db, kind, tags, window), bold_count(max(lines, 0), "row")]
+        text = SEP.join(filter(None, about))
+        if kind == "missed":  # only from wars the bot saw every attack of
+            ended, seen = await stats.finished_wars(self.db, tags, window.start, window.end)
+            if ended > seen:
+                text += f"\n{wars_left_out_line(ended - seen)}"
         await interaction.followup.send(
-            SEP.join(filter(None, about)),
+            text,
             file=discord.File(io.BytesIO(data), filename=filename),
             ephemeral=True,
         )

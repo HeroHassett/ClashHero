@@ -8,7 +8,14 @@ from discord.app_commands import Choice
 from test_info import seed_wars
 
 from clashhero.cogs._info_embeds import rows_from
-from clashhero.cogs.export import EXPORTERS, Exports, export_missed, export_season, export_users
+from clashhero.cogs.export import (
+    EXPORTERS,
+    Exports,
+    export_missed,
+    export_season,
+    export_users,
+    export_wars,
+)
 from clashhero.utils import seasons
 from clashhero.utils.csv_file import to_csv
 from clashhero.utils.seasons import Window
@@ -90,6 +97,42 @@ async def test_an_export_says_which_season_it_is(db, monkeypatch, kind, file):
     assert " · Dec 28 – Jan 25, 2027 · " in text and name == f"{file}-2026-12-28.csv"
     text, name = await exported(db, monkeypatch, kind, "previous")
     assert " · Nov 30 – Dec 28, 2026 · " in text and name == f"{file}-2026-11-30.csv"
+
+
+async def add_war(db, opponent, state="warEnded", result=None):
+    await db.execute(
+        "INSERT INTO wars (clan_tag, opponent_name, war_type, state, result, attacks_per_member, "
+        "preparation_start, end_time) VALUES ('#C', ?, 'random', ?, ?, 2, ?, 'x')",
+        (opponent, state, result, f"2026-12-{10 + len(opponent)}T08:00:00+00:00"),
+    )
+
+
+async def test_the_wars_export_marks_a_war_whose_end_the_bot_didnt_see(db):
+    """Its score is only the last one the bot saw, as the pages say too."""
+    await add_war(db, "Won", result="win")
+    await add_war(db, "Unseen")
+    await add_war(db, "OnNow", state="inWar")
+    december = Window("2026-11-30", utc(2026, 11, 30, 5), utc(2026, 12, 28, 5))
+    header, *rows = parse((await export_wars(db, ["#C"], december))[1])
+    assert header[-2:] == ["result", "note"]
+    assert {r[header.index("opponent_name")]: r[-2:] for r in rows} == {
+        "Won": ["win", ""],
+        "Unseen": ["", "The bot didn't see the end: this is the last score it saw."],
+        "OnNow": ["", ""],
+    }
+
+
+async def test_the_missed_attacks_export_says_how_many_wars_arent_in_it(db, monkeypatch):
+    await add_war(db, "Won", result="win")
+    await add_war(db, "OnNow", state="inWar")
+    text, _ = await exported(db, monkeypatch, "missed", "previous")
+    assert text == "Missed war attacks in the season · Nov 30 – Dec 28, 2026 · **0** rows"
+    await add_war(db, "Unseen")
+    text, _ = await exported(db, monkeypatch, "missed", "previous")
+    assert text.split("\n")[1] == (
+        "⚠️ **1** more finished war isn't counted: "
+        "the bot didn't see every attack there, so it can't tell who missed."
+    )
 
 
 async def test_the_clan_games_export_says_which_month_it_is(db, monkeypatch):

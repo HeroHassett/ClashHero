@@ -847,9 +847,13 @@ def cant_tell_line(*, end_unseen: bool = False) -> str:
     return f"{ICONS['warning']} The bot didn't see {what} this war, so it can't tell who missed."
 
 
+# About the score of a war that ended unseen (``repos.war.end_unseen``).
+LAST_SCORE_SEEN = "The bot didn't see the end: this is the last score it saw."
+
+
 def last_score_line() -> str:
-    """Over the score of a war that ended unseen (``repos.war.end_unseen``)."""
-    return f"{ICONS['warning']} The bot didn't see the end: this is the last score it saw."
+    """Over the score of a war that ended unseen."""
+    return f"{ICONS['warning']} {LAST_SCORE_SEEN}"
 
 
 BEFORE_BATTLE_DAY = "Nobody can attack until battle day starts."
