@@ -292,6 +292,28 @@ async def test_the_roles_of_a_clan_that_was_taken_off_the_server_arent_given(db,
     assert "Roles it gives" not in await debug(bot)
 
 
+async def test_autoroles_with_a_role_that_was_deleted_are_counted(db, bot):
+    await autoroles.set_mapping(db, 1, "town_hall", "", "18", MEMBER)
+    await autoroles.set_mapping(db, 1, "town_hall", "", "17", 90)  # a role the server doesn't have
+    assert (await debug(bot))["Roles it gives"] == [
+        "❌ **1** autorole gives a role that was deleted in Discord. `/autorole list` shows which."
+    ]
+    await autoroles.set_mapping(db, 1, "town_hall", "", "18", 91)
+    assert (await debug(bot))["Roles it gives"] == [
+        "❌ **2** autoroles give roles that were deleted in Discord. `/autorole list` shows which."
+    ]
+
+
+async def test_a_roster_whose_role_was_deleted_is_named_while_it_is_open(db, bot):
+    rid = await rosters.create_roster(db, 1, CLAN, "CWL *1*", role_id=90)
+    assert (await debug(bot))["Roles it gives"] == [
+        r"❌ The roster **CWL \*1\*** gives a role that was deleted in Discord. Pick another with "
+        "`/roster edit`."
+    ]
+    await rosters.update_roster(db, rid, closed=1)  # it takes no signups, so nobody misses the role
+    assert "Roles it gives" not in await debug(bot)
+
+
 async def test_the_permission_to_give_roles_is_missed_once(db, bot):
     await autoroles.set_mapping(db, 1, "town_hall", "", "18", MEMBER)
     fields = await debug(bot, Server(manage_roles=False))
