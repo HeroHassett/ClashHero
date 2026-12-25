@@ -895,7 +895,7 @@ def roster_options(clans: Sequence[Any], shown: str | None = None) -> list[disco
         top = f" · {ths.count(max(ths))} at TH{max(ths)}" if ths else ""
         options.append(
             discord.SelectOption(
-                label=(c.name or c.tag)[:100],
+                label=shown_name(c.name, c.tag)[:100],
                 value=c.tag,
                 description=f"{size}{top}",
                 emoji=_option_emoji(f"th{max(ths)}") if ths else None,
@@ -980,7 +980,7 @@ def round_options(wars: Sequence[tuple[int, Any]], clan_tag: str, shown: int) ->
     for round_no, war in wars:
         ours, theirs = war_sides(war, clan_tag)
         state = state_value(war)
-        vs = f"vs {theirs.name}"
+        vs = f"vs {shown_name(theirs.name, theirs.tag)}"
         emoji = None
         if state == "preparation":
             parts = ["Preparation", vs]
