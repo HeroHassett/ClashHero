@@ -544,11 +544,11 @@ def _missed(days: Days, read: Read, cursor: Cursor, day: str, fights: list[Fight
     end = days.start[day] + net - sum(f.trophies for f in fights)
     if any(f.autofill for f in days.fights[day]):
         days.book(day, days.by_rule(day))
-    _move(days, day, end - days.start[day] - days.net(day), cursor.first_day or day)
+    _move(days, read, day, end - days.start[day] - days.net(day), cursor.first_day or day)
     return True
 
 
-def _move(days: Days, day: str, by: int, first: str) -> None:
+def _move(days: Days, read: Read, day: str, by: int, first: str) -> None:
     """Move what ``day`` began with, and with it the days before that were worked out from it: back to
     ``first``, or to a reset that hides what was before."""
     start = None
@@ -559,11 +559,13 @@ def _move(days: Days, day: str, by: int, first: str) -> None:
         if day == _monday(day) and (start is None or hides(day, start)):
             return
         day = _plus(day, -1)
-    if start is not None and day in days.start and days.end(day) == start:  # it was read off that start
-        if days.is_legend(day):
-            _refill(days, day, start + by)
-        else:
-            days.set_end(day, start + by)
+    if start is None or day not in days.start:
+        return
+    if not days.is_legend(day):
+        if shows_day(read.log or (), _plus(day, 1)):  # battles the log lost were of this day, not the next
+            days.set_end(day, max(days.played_out(day), start + by))
+    elif days.end(day) == start:  # it was read off that start
+        _refill(days, day, start + by)
 
 
 # ------------------------------------------------------------------ a day begins
@@ -704,7 +706,7 @@ def _miscounted(days: Days, read: Read, cursor: Cursor, day: str, off: int, sinc
     known = [f.trophies for f in reversed(days.played(day)) if f.battle_type and f.at <= cursor.first_look]
     if abs(off) not in map(abs, accumulate(known)) or _from_reset(days, cursor, day):
         return False
-    _move(days, day, off, cursor.first_day or day)
+    _move(days, read, day, off, cursor.first_day or day)
     return True
 
 
