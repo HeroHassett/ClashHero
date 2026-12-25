@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+import aiohttp
 import coc
 import discord
 from discord import app_commands
@@ -539,7 +540,7 @@ class Accounts(BaseCog):
         fetched, failed = None, None
         try:
             fetched = await self.coc.get_player(tag)
-        except (TimeoutError, coc.ClashOfClansException) as e:
+        except (coc.ClashOfClansException, aiohttp.ClientError, OSError) as e:  # OSError: also TimeoutError
             if row is None and link is None:
                 raise
             failed = e
