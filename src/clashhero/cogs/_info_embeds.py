@@ -317,8 +317,9 @@ def chip_grid(
     cells: Sequence[tuple[str, str, str]], *, columns: int = GRID_COLUMNS, max_per_row: int = 3
 ) -> list[str]:
     """Rows of ``Name  10/14✓`` chips, with the unit's icon in place of its name once that is
-    uploaded. Cells are (name, level text, mark). Takes as many chips per row as fit in ``columns``
-    monospace columns, and pads each column's chips to one width so the columns line up."""
+    uploaded. Cells are (name, level text, mark). Takes as many icons per row as fit on a phone, or as
+    many names as fit in ``columns`` monospace columns (``max_per_row`` at most), and pads each column's
+    chips to one width so the columns line up."""
     if not cells:
         return []
     icons = [unit_icon(name) for name, _, _ in cells]
@@ -597,7 +598,8 @@ def upgrades_blocks(
             for u in todo
         ]
         done = f"· {percent(gp.done, gp.total, digits=0, empty=100)} done"
-        blocks.append([group_header(group, done), *chip_grid(cells)])
+        # Until icons are uploaded, a line for each name: a phone has no room for two and their levels.
+        blocks.append([group_header(group, done), *chip_grid(cells, max_per_row=1)])
     return blocks + still_locked
 
 
