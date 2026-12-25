@@ -243,7 +243,8 @@ async def test_a_direct_message_offers_nothing_that_only_asks_for_a_clan(bot):
     for name in offered:
         if not any(p.required for p in commands[name].parameters):  # those Discord itself asks for
             assert "Pick a clan" not in await answer(name), name
-    assert "war remaining" not in offered and "Pick a clan" in await answer("war remaining")
+    assert "war remaining" not in offered
+    assert await answer("war remaining") == "Pick a clan: type its tag in the `clan` option."
 
 
 # ------------------------------------------------------------------ the topics

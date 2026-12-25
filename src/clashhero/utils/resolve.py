@@ -58,6 +58,9 @@ def parse_tag(raw: str, kind: str = "player") -> str:
     return tag
 
 
+# To whoever asks for something of the server's clans before one is linked. Not everybody may link one.
+NO_CLANS = "No clans are linked to this server yet. A manager can link one with `/setup clan`."
+
 CLEAR_WORDS = frozenset({"none", "clear", "off", "-"})  # typed to take an option's value away again
 _COLOR = re.compile(r"(?:#|0x)?([0-9a-f]{6})", re.IGNORECASE)
 
@@ -123,11 +126,14 @@ async def resolve_clan(
         tag = await db.get_channel_clan(interaction.channel_id)
         if tag:
             return tag
-    clans = await db.get_guild_clans(gid) if gid is not None else []
+    if gid is None:
+        raise ResolveError("Pick a clan: type its tag in the `clan` option.")
+    clans = await db.get_guild_clans(gid)
+    if not clans:
+        raise ResolveError(NO_CLANS)
     if len(clans) == 1:
         return clans[0]
-    error = PickClan if clans else ResolveError
-    raise error("Pick a clan (tag or alias). Tip: `/setup clan` can set a channel default.")
+    raise PickClan("Pick a clan (tag or alias). Tip: `/setup clan` can set a channel default.")
 
 
 async def resolve_clan_for(
@@ -184,7 +190,7 @@ async def resolve_clans(interaction: discord.Interaction, raw: str | None) -> li
     if not raw:
         clans = await interaction.client.db.get_guild_clans(interaction.guild_id)
         if not clans:
-            raise ResolveError("No clans are linked to this server yet. Use `/setup clan`.")
+            raise ResolveError(NO_CLANS)
         return clans
     parts = [p for p in raw.replace(",", " ").split() if p]
     return list(dict.fromkeys([await resolve_clan(interaction, p) for p in parts]))

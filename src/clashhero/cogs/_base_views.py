@@ -32,7 +32,7 @@ from clashhero.services.emojis import EMOJIS
 from clashhero.services.units import static_top_town_hall
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import MISSING, cell_text, clip, guild_color, ts
-from clashhero.utils.resolve import ResolveError
+from clashhero.utils.resolve import NO_CLANS, ResolveError
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import FAILURE, ICONS, SEP, chip, chip_width, fail_embed, ok_embed
 
@@ -566,7 +566,6 @@ CC_TROOPS_MAX = 200  # characters of a base's clan castle troops
 NOTES_MAX = 500  # characters of a base's notes (as /bases add)
 LINK_MAX = 500  # characters of its copy link: Discord takes at most 512 on a button
 NO_BASES = "No bases yet. Press **Add base** to add one."
-NO_CLANS = "No clans are linked to this server yet. Use `/setup clan`."
 GONE = "This base was deleted."
 ALL_ROUNDS = 100  # above any CWL round number: "handed out in an earlier round" then means any round
 SWAP_LABELS = {0: "never", 1: "every round"}
