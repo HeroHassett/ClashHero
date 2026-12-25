@@ -668,13 +668,13 @@ class Reminders(BaseCog):
 
     @reminders.command(
         name="create",
-        description="Ping members with attacks (or Clan Games points) left before an event ends",
+        description="Ping members before an event ends, if they have attacks (or Clan Games points) left",
     )
     @app_commands.describe(
         type="What to remind about",
         duration="How long before the end to remind, e.g. 2h, 1h30m, 1d",
         message="Message to send (default: a short reminder)",
-        clans="Clan tags or aliases, separated by spaces (default: all clans the server has now)",
+        clans="Clan tags or aliases (default: all clans the server has now), separated by spaces",
         channel=CHANNEL_OPTION,
         exclude_participant_list="Only send the message, without names and pings (default: no)",
         **FILTER_HELP,
@@ -761,7 +761,7 @@ class Reminders(BaseCog):
         duration="How long before the end to remind, e.g. 2h, 1h30m, 1d (default: no change)",
         message="Message to send (default: no change)",
         channel="Where to post it (default: no change)",
-        clans="Clan tags or aliases, separated by spaces (default: no change)",
+        clans="Clan tags or aliases (default: no change), separated by spaces",
         exclude_participant_list="Only send the message, without names and pings (default: no change)",
         min_th="Only ping members at this Town Hall or above (0 = any; default: no change)",
         max_th="Only ping members at this Town Hall or below (0 = any; default: no change)",
@@ -846,7 +846,8 @@ class Reminders(BaseCog):
         await self._answer(interaction, "deleted", rem, gone=True)
 
     @reminders.command(
-        name="now", description="Ping members with attacks (or Clan Games points) left right now"
+        name="now",
+        description="Ping members right now, if they have attacks (or Clan Games points) left",
     )
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.autocomplete(clans=clans_autocomplete)

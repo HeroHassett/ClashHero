@@ -164,6 +164,32 @@ async def test_no_text_is_longer_than_discord_takes(bot):
     assert not long
 
 
+# Discord shows a command's text in its list, and an option's text, on one line. This much of it fits on a
+# phone, more or less.
+ON_A_PHONE = 45
+
+
+async def test_no_two_commands_look_the_same_on_a_phone(bot):
+    shown = {}
+    for command in commands(bot):
+        shown.setdefault(command.description[:ON_A_PHONE], []).append(command.qualified_name)
+    assert not {text: names for text, names in shown.items() if len(names) > 1}
+
+
+def shared_texts():
+    """The texts of cogs/_options.py."""
+    texts = {text for name, text in vars(_options).items() if name.endswith("_OPTION")}
+    return texts | {_options.games_cap_option()}
+
+
+async def test_a_phone_shows_the_default_of_what_many_commands_ask_for(bot):
+    """How to type it and other details come after the default, or a phone cuts that off."""
+    clans = {text for (_, option), text in option_texts(bot).items() if option == "clans"}
+    texts = {text for text in shared_texts() | clans if "(default: " in text}
+    assert _options.CLANS_OPTION in texts  # it does find them
+    assert not {text for text in texts if not re.search(r"\(default: \w+", text[:ON_A_PHONE])}
+
+
 async def test_an_option_says_what_happens_without_it(bot):
     optional = {
         (c.qualified_name, o.display_name) for c in commands(bot) for o in c.parameters if not o.required
@@ -216,8 +242,7 @@ OTHER_MEANING = {
 
 
 async def test_the_same_option_has_the_same_text_in_every_command(bot):
-    shared = {text for name, text in vars(_options).items() if name.endswith("_OPTION")}
-    shared.add(_options.games_cap_option())
+    shared = shared_texts()
     own = {name: set() for name in OTHER_MEANING}
     for (command, option), text in option_texts(bot).items():
         if option in own and text not in shared:
