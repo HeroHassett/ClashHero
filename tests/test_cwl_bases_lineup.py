@@ -604,7 +604,9 @@ async def test_leaders_are_told_when_the_newcomers_base_reaches_nobody(db, monke
     playing(w, BRAVO, CHARLIE)
     await minute_check(w)
     (_, post), *more = w.channel.sent[posts:]
-    assert "Still to send" in post["embed"].description and "Charlie" in post["embed"].description
+    head, still = post["embed"].description.split("\n")
+    assert "Round **1**: 1 base couldn't be sent" in head  # the others have theirs
+    assert "Still to send" in still and "Charlie" in still
     assert more == []
 
 

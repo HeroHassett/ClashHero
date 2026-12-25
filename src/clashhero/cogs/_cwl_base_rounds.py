@@ -618,7 +618,8 @@ def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> 
     if report.sent:
         head = f"📨 Round **{round_no}** bases sent to {plural(report.sent, 'player')}"
     else:
-        head = f"{ICONS['warning']} Round **{round_no}** bases couldn't be sent"
+        failed = plural(len(report.undelivered) + len(report.held_up), "base")
+        head = f"{ICONS['warning']} Round **{round_no}**: {failed} couldn't be sent"
     lines = [head + SEP + sender]
     if report.dm_failed:
         names = ", ".join(escape_markdown(n) for n in report.dm_failed)
