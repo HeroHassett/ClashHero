@@ -214,6 +214,43 @@ def test_a_day_recorded_only_in_part_has_the_mark_of_the_text_page(monkeypatch):
     assert f"+120{E.PART_MARK}" in _texts_in(monkeypatch, "_today_tile", last_day)
 
 
+DATE_CHIP = (255, 255, 255, 8)  # what a date in the day strip stands on
+
+
+@pytest.mark.parametrize("sunday_recorded", [True, False])
+def test_a_weekly_reset_has_the_mark_of_the_text_page(monkeypatch, sunday_recorded):
+    """The first week ended at 4,864: with +52, Monday ended at 5,052 and not at 4,916."""
+    summary, _ = build(15, start=4500)
+    summary.days[7].start, summary.days[7].end = 5000, 5052
+    ends = {}
+    if not sunday_recorded:
+        ends = {"2026-11-08": summary.days.pop(6).end}  # known from the nightly ranking
+    card = card_for(summary, now=datetime(2026, 11, 16, 18, tzinfo=UTC), day_ends=ends)
+    [row] = [r for r in E.season_table(summary, season_by_id(SEASON), None, ends) if E.RESET_MARK in r]
+    assert "11/09" in row and [p.day for p in card.shown if p.reset] == [date(2026, 11, 9)]
+    [mark] = [t for t in _drawn_in(monkeypatch, "_day_strip", card) if t.text == E.RESET_MARK]
+    chips = _boxes(monkeypatch, card, lambda kw: kw.get("fill") == DATE_CHIP)[-15:]
+    (_, top, right, bottom), (left, *_) = chips[7:9]  # beside its own date
+    assert right + 3 < mark.left and mark.right < left - 3 and top < mark.y < bottom
+    assert " ".join(_texts_in(monkeypatch, "_season_trajectory", card)).count(E.RESET_KEY) == 1
+
+
+def test_without_a_weekly_reset_there_is_no_mark_and_no_key(monkeypatch):
+    """A season's first day began at 5000 for everybody, and a week that ended over it goes on from there."""
+    card = card_for(build(15)[0], now=datetime(2026, 11, 16, 18, tzinfo=UTC))
+    texts = _texts_in(monkeypatch, "_season_trajectory", card)
+    assert not any(p.reset for p in card.shown) and not [t for t in texts if E.RESET_MARK in t]
+
+
+def test_both_keys_and_the_rank_fit_the_line_above_the_chart(monkeypatch):
+    card = card_for(build(1)[0])
+    day = replace(card.days[0], rank=88888, reset=True, partial=True)
+    drawn = _drawn_in(monkeypatch, "_season_trajectory", replace(card, days=(day,), today=None))
+    [line] = [t for t in drawn if E.RESET_KEY in t.text]
+    assert line.text == f"Trophies at the end of each day · global rank · {E.RESET_KEY} · {E.PART_KEY}"
+    assert line.right <= cards.WIDTH - cards.PAD - 22
+
+
 def test_untracked_days_are_gaps():
     summary, _ = build(22, skip=(4, 5, 6, 15), inferred=(9,))
     card = card_for(summary, now=datetime(2026, 11, 23, 18, tzinfo=UTC), trophies_now=9999)
@@ -621,11 +658,19 @@ def _texts_in(monkeypatch, part: str, card) -> list[str]:
 
 def _longest_days(days: int) -> cards.SeasonCard:
     """A card whose every day has the longest numbers there are: 30 attacks on one day of a weekly league,
-    the defenses of a day in Legend League I and a five-digit rank."""
+    the defenses of a day in Legend League I and a five-digit rank, and the mark of a weekly reset."""
     first = date(2026, 11, 2)
     points = [
         cards.SeasonPoint(
-            first + timedelta(i), 6888 - i % 2 * 800, 0, 1102, -278, attacks=30, defenses=15, rank=88888
+            first + timedelta(i),
+            6888 - i % 2 * 800,
+            0,
+            1102,
+            -278,
+            attacks=30,
+            defenses=15,
+            rank=88888,
+            reset=days > 7,
         )
         for i in range(days)
     ]
@@ -638,7 +683,8 @@ def test_the_longest_numbers_fit_a_day_of_the_strip(monkeypatch, days):
     drawn = _drawn_in(monkeypatch, "_day_strip", card)
     assert "+1,102/−278" in [t.text for t in drawn]
     assert ("#88,888" in [t.text for t in drawn]) == (days > 13)
-    boxes = _boxes(monkeypatch, card, lambda kw: kw.get("fill") == (255, 255, 255, 8))[-days:]  # the dates'
+    assert (E.RESET_MARK in [t.text for t in drawn]) == (days > 7)
+    boxes = _boxes(monkeypatch, card, lambda kw: kw.get("fill") == DATE_CHIP)[-days:]
     middles = sorted({(left + right) / 2 for left, _, right, _ in boxes})
     assert len(middles) == min(days, 7)
     room = min(b - a for a, b in itertools.pairwise(middles)) if days > 1 else 118

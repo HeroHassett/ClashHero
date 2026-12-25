@@ -693,6 +693,7 @@ def season_card(
     count = (window.end.date() - first).days
     by_day = {d.day: d for d in summary.days}
     ranks_by_day, ends_by_day = day_ranks or {}, day_ends or {}
+    resets = E.weekly_resets(summary, day_ends)
     today = None
     if window.contains(now):
         today = min(count - 1, max(0, (date.fromisoformat(legend_day_id(now)) - first).days))
@@ -723,6 +724,7 @@ def season_card(
                 weekly=weekly,
                 tracked=stats is not None,
                 partial=day.isoformat() in cut_short,
+                reset=day.isoformat() in resets,
             )
         )
     ends = [p.end for p in points if p.end is not None]

@@ -2675,7 +2675,8 @@ class SeasonPoint:
     knows them), the day's net (None without battles), trophies won and lost (``defense`` is
     signed), battles fought, the global rank at the end of the day (None when unknown), whether the
     day was a weekly tournament's (below Legend League I), where defenses earn trophies, whether
-    it was ``tracked``: if not, nobody knows its battles, and whether only ``partial``: it had more."""
+    it was ``tracked``: if not, nobody knows its battles, whether only ``partial``: it had more, and
+    whether it's a Monday that the weekly ``reset`` began at 5000."""
 
     day: date
     end: int | None = None
@@ -2688,6 +2689,7 @@ class SeasonPoint:
     weekly: bool = False
     tracked: bool = True
     partial: bool = False
+    reset: bool = False
 
     @property
     def defense_text(self) -> str:
@@ -3194,6 +3196,8 @@ def _season_trajectory(
     sub = "Trophies at the end of each day"
     if any(p.rank is not None for _, p in _chart_points(card)):
         sub += " · global rank"
+    if any(p.reset for p in card.shown):
+        sub += " · ↺ beginning of day trophies reset to 5000"
     if any(p.partial for p in card.shown):
         sub += " · * only part of this day was recorded"
     draw.text((_px(PAD + 22), _px(top + 54)), sub, font=_inter(13, 500), fill=MUTED, anchor="ls")
@@ -3385,7 +3389,7 @@ def _day_strip(
     """Each day of the season so far, a week a row: its date, net, trophies won / lost, how many attacks
     and defenses, and its final trophies and global rank unless the chart has them all. The days of the
     first week sit under their points. A day nobody tracked has a dash for its battles, one recorded only
-    in part a * after its net."""
+    in part a * after its net, and one that the weekly reset began a ↺ beside its date."""
     shown = card.shown
     top = PLOT_TOP + PLOT_H + STRIP_GAP
     row_h, ends = strip_row_height(card), _ends_in_strip(card)
@@ -3408,6 +3412,8 @@ def _day_strip(
         _tracked(
             draw, _px(cx), _baseline(date_font, _px(ry + 11.5)), label, date_font, color, _px(0.8), "center"
         )
+        if p.reset:
+            draw.text((_px(cx + 43), _px(ry + 18)), "↺", font=_inter(15, 600), fill=MUTED, anchor="ls")
         if p.tracked and (p.end is not None or p.attacks or p.defenses):
             net, y = p.offense + p.defense, _px(ry + 51)
             text = _signed(net) + "*" * p.partial
