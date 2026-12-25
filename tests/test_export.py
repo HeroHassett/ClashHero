@@ -284,7 +284,26 @@ async def test_a_file_says_who_is_still_in_the_clan(db, export, kind, now_in, st
     await link(db, ALPHA, "Alpha")
     await link(db, BETA, "Beta")
     await play(db, ALPHA, now_in=now_in)
-    assert set((await export(kind)).column("in_clan_now")) == {still}
+    await play(db, BETA, BOB, "Bob")
+    rows = (await export(kind)).rows
+    assert {(r["clan_tag"], r["in_clan_now"]) for r in rows} == {(ALPHA, still), (BETA, "yes")}
+
+
+async def test_a_player_who_went_to_a_sister_clan_is_still_in_that_one(db, export):
+    """The file of the season has a row for each of the two clans."""
+    await link(db, ALPHA, "Alpha")
+    await link(db, BETA, "Beta")
+    await play(db, ALPHA, now_in=BETA)
+    await db.execute(
+        "INSERT INTO season_stats (season_id, player_tag, clan_tag, donations) "
+        "VALUES ('2026-11-30', ?, ?, 7)",
+        (ALICE, BETA),
+    )
+    rows = (await export("season")).rows
+    assert {r["clan_tag"]: (r["name"], r["in_clan_now"]) for r in rows} == {
+        ALPHA: ("Alice", "no"),
+        BETA: ("Alice", "yes"),
+    }
 
 
 # ------------------------------------------------------------------ what the answer says
