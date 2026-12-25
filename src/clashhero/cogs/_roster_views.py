@@ -222,16 +222,6 @@ class SignupResult:
         items = [f"**{md_name(n)}**" + (f" ({md_name(g)})" if g else "") for n, g in self.unchanged]
         return f"Already signed up: {names_text(items, bold=False)}."
 
-    def summary(self) -> str:
-        lines = []
-        if self.added:
-            lines.append("Signed up: " + ", ".join(md_name(n) for n in self.added))
-        lines += self._moved_lines()
-        if self.unchanged:
-            lines.append(self._unchanged_text())
-        lines += [f"❌ {e}" for e in self.errors]
-        return "\n".join(lines) or "Nothing changed."
-
     def embed(self) -> discord.Embed:
         """Green with what changed or was already done (then who wasn't added), or red when nothing
         was."""
