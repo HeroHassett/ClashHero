@@ -1,6 +1,7 @@
 """``/logs clan`` and ``/logs server``: what isn't given stays as it was, and the answer says where the log
 posts now. And the check of a role to ping, which ``/track add`` and ``/track edit`` share."""
 
+import asyncio
 from types import SimpleNamespace as NS
 
 import discord
@@ -17,6 +18,7 @@ from clashhero.utils.resolve import ResolveError
 ALPHA, ALICE = "#2PP", "#2QQ"
 HERE, WAR_LOG, CLAN_LOG, THREAD = 10, 11, 12, 13  # channels; the bot forgot the archived thread
 SERVER, LEGENDS, WAR_PING, QUIET = 1, 7, 8, 9  # roles: @everyone has the server's id
+DELETED = 6  # a role the server doesn't have any more
 GREEN, RED = 0x00FF88, 0xFF0000
 WAR_FEED = NS(name="War attack feed", value="war_attacks")
 NOTHING_YET = (
@@ -124,6 +126,32 @@ async def test_a_log_keeps_what_isnt_given(bot, given, saved, says):
     assert await stored(bot) == [saved]
 
 
+@pytest.mark.parametrize("word", ["none", " None", "clear", "off", "-"])
+async def test_a_color_can_be_taken_away_again(bot, word):
+    """With the words that take a roster's color away. Joins are green and leaves red again."""
+    await bot.db.set_clan_log(SERVER, ALPHA, "war_attacks", CLAN_LOG, LEGENDS, GREEN)
+    assert (await logs_clan(bot, color=word)).endswith("`#2PP` posts in <#12>, pinging <@&7>.")
+    assert await stored(bot) == [(CLAN_LOG, LEGENDS, None)]
+
+
+@pytest.mark.parametrize(
+    "given", [{"clear_ping": True}, {"color": "none"}, {"clear_ping": True, "color": "none"}]
+)
+async def test_taking_something_away_from_a_log_that_is_off_leaves_it_off(bot, given):
+    off = r"^\*\*War attack feed\*\* for \*\*Alpha\*\* `#2PP` is off, so there's nothing to take away\.$"
+    with pytest.raises(ResolveError, match=off):
+        await logs_clan(bot, **given)
+    assert await stored(bot) == []
+    assert (await logs_clan(bot, channel=PostChannel(WAR_LOG), **given)).startswith("✅")
+    assert await stored(bot) == [(WAR_LOG, None, None)]
+
+
+async def test_two_managers_at_once_dont_undo_each_others_change(bot):
+    await bot.db.set_clan_log(SERVER, ALPHA, "war_attacks", CLAN_LOG)
+    await asyncio.gather(logs_clan(bot, color="#ff0000"), logs_clan(bot, ping_role=role(WAR_PING)))
+    assert await stored(bot) == [(CLAN_LOG, WAR_PING, RED)]
+
+
 async def test_a_log_that_was_off_posts_where_the_command_is_used(bot):
     answer = await logs_clan(bot, color="#ff0000")
     assert answer.endswith("`#2PP` will post in <#10>, in the color `#ff0000`." + NOTHING_YET)
@@ -229,3 +257,34 @@ async def test_a_moved_log_says_so_too(db, bot):
     await db.set_clan_log(SERVER, ALPHA, "war_attacks", CLAN_LOG, QUIET)
     answer = await logs_clan(Bot(db, NO_PING_RIGHT), channel=PostChannel(WAR_LOG, NO_PING_RIGHT))
     assert answer.endswith(CANT_PING)
+
+
+@pytest.mark.parametrize(
+    ("ping_role", "why"),
+    [(SERVER, "I never ping @everyone"), (DELETED, "the role it pinged was deleted")],
+    ids=["everyone", "deleted"],
+)
+async def test_a_stored_role_that_nobody_is_pinged_with_is_dropped(bot, ping_role, why):
+    """An earlier version took @everyone. Neither may keep the rest from being changed."""
+    note = f"\n⚠️ It pings nobody now: {why}."
+    for given, saved, says in (
+        ({"color": "#ff0000"}, (CLAN_LOG, None, RED), "posts in <#12>, in the color `#ff0000`."),
+        (
+            {"channel": PostChannel(WAR_LOG)},
+            (WAR_LOG, None, GREEN),
+            "now posts in <#11> (before: <#12>), in the color `#00ff88`." + NOTHING_YET,
+        ),
+        ({"clear_ping": True}, (CLAN_LOG, None, GREEN), "posts in <#12>, in the color `#00ff88`."),
+    ):
+        await bot.db.set_clan_log(SERVER, ALPHA, "war_attacks", CLAN_LOG, ping_role, GREEN)
+        about_it = "" if "clear_ping" in given else note  # taken away on purpose
+        assert (await logs_clan(bot, **given)).endswith(f"`#2PP` {says}{about_it}")
+        assert await stored(bot) == [saved]
+
+
+async def test_a_role_stays_while_the_bot_doesnt_know_the_servers_roles(bot):
+    """In the first seconds after a start."""
+    await bot.db.set_clan_log(SERVER, ALPHA, "war_attacks", CLAN_LOG, LEGENDS)
+    bot.server.roles = {}
+    assert (await logs_clan(bot, color="#ff0000")).endswith("pinging <@&7>, in the color `#ff0000`.")
+    assert await stored(bot) == [(CLAN_LOG, LEGENDS, RED)]
