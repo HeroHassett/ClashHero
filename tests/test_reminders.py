@@ -4,10 +4,14 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
+from test_help import bot  # noqa: F401
+from test_which_clan import LEADERS, MEMBER, SERVER, server, text  # noqa: F401
 
-from clashhero.cogs.reminders import Reminders, build_messages, reminder_block
+from clashhero.cogs import reminders as reminders_cog
+from clashhero.cogs.reminders import Event, Reminders, build_messages, nobody_text, reminder_block
 from clashhero.repos import reminders as R
 from clashhero.utils.resolve import ResolveError
+from clashhero.utils.style import ICONS
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 PERSON, BOT = 7, 99
@@ -55,6 +59,7 @@ class Posts:
 
 
 WAR = NS(name="Clan War", value="war")
+GAMES = NS(name="Clan Games", value="games")
 CLOSED = [
     (PERSON, "You can't send messages in <#60>, so I won't post there for you."),
     (BOT, "I can't post in <#60>: I'm missing **Send Messages** there."),
@@ -85,19 +90,123 @@ def test_is_due():
     assert not R.is_due(end, end, 3600, False)  # already over
 
 
-def test_build_messages():
-    pending = [R.Pending("#A", "Alice", "1/2"), R.Pending("#B", "Bob", "0/2"), R.Pending("#C", "Cara", "0/2")]
-    msgs = build_messages("Attack!", [("Clan", pending)], {"#A": 1, "#B": 1}, True)
-    text = "".join(msgs)
-    assert "<@1> Alice 1/2, Bob 0/2" in text and "Not linked: Cara 0/2" in text
-    assert "\n**Clan** · **3** remaining\n" in text
-    with_icon = "".join(build_messages("Attack!", [("Clan", pending)], {}, True, icon="<:ui_sword:1>"))
-    assert with_icon.startswith("Attack!\n<:ui_sword:1> **Clan** · **3** remaining\n")
-    assert build_messages("Attack!", [("Clan", pending)], {}, False) == ["Attack!"]
-    assert build_messages("Attack!", [("Clan", [])], {}, True) == []
-    # role filter drops user 1 entirely
-    filtered = "".join(build_messages("x", [("Clan", pending)], {"#A": 1}, True, lambda uid: False))
-    assert "<@1>" not in filtered
+# ------------------------------------------------------------------ what a reminder says
+
+END = datetime(2026, 11, 8, tzinfo=UTC)
+ENDS = "<t:1794096000:R>"
+HINT = "-# Not linked yet? `/link create` gets you pinged."
+
+
+def left(tag, name, attacks):
+    """Somebody with this many attacks left."""
+    return R.Pending(tag, name, "", done=0, total=attacks)
+
+
+def points(tag, name, so_far):
+    return R.Pending(tag, name, "", done=so_far, total=4000)
+
+
+def posts(sections, links, type_="war", **options):
+    return build_messages(type_, "Attack!", sections, links, **options)
+
+
+def test_a_war_reminder_says_who_has_what_left_and_until_when():
+    pending = [left("#A", "Alice", 2), left("#B", "Bob", 2), left("#A2", "Alina", 1), left("#C", "Cara", 1)]
+    war = Event("war:1", END, pending, "Rivals")
+    [post] = posts([("Clan", war)], {"#A": 1, "#A2": 1, "#B": 2})
+    assert post.splitlines() == [
+        "Attack!",
+        "",
+        f"{ICONS['war']} **Clan** vs **Rivals** · ends {ENDS}",
+        "**4** accounts have attacks left",
+        "<@1> Alice (2 attacks left), Alina (1 attack left)",
+        "<@2> Bob (2 attacks left)",
+        "Not linked: Cara (1 attack left)",
+        "",
+        HINT,
+    ]
+
+
+def test_a_war_against_a_clan_without_a_name_yet():
+    [post] = posts([("Clan", Event("war:1", END, [left("#A", "Alice", 1)]))], {"#A": 1}, "cwl")
+    assert post.splitlines()[2:] == [
+        f"{ICONS['cwl']} **Clan** · ends {ENDS}",
+        "**1** account has attacks left",
+        "<@1> Alice (1 attack left)",
+    ]
+
+
+def test_a_raid_weekend_ends_for_every_clan_at_once():
+    raid = [("One", Event("raid:1", END, [left("#A", "Alice", 5)]))]
+    raid += [("Two", Event("raid:2", END, [left("#B", "Bob", 1), left("#C", "Cara", 6)]))]
+    [post] = posts(raid, {"#A": 1}, "raid")
+    assert post.splitlines() == [
+        "Attack!",
+        f"{ICONS['time']} Ends {ENDS}",
+        "",
+        f"{ICONS['capital']} **One**",
+        "**1** account has attacks left",
+        "<@1> Alice (5 attacks left)",
+        "",
+        f"{ICONS['capital']} **Two**",
+        "**2** accounts have attacks left",
+        "Not linked: Bob (1 attack left), Cara (6 attacks left)",
+        "",
+        HINT,
+    ]
+
+
+def test_a_clan_games_reminder_counts_points():
+    games = Event("games:1", END, [points("#A", "Alice", 1200), points("#B", "Bob", 0)])
+    [post] = posts([("Clan", games)], {"#A": 1, "#B": 1}, "games")
+    assert post.splitlines() == [
+        "Attack!",
+        f"{ICONS['time']} Ends {ENDS}",
+        "",
+        f"{ICONS['games']} **Clan**",
+        "**2** accounts are under 4,000 points",
+        "<@1> Alice (1,200 points), Bob (no points yet)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("with_the_role", "count", "listed"),
+    [
+        ({1, 2}, "**3** accounts have attacks left", ["Alice", "Bob", "Cara"]),
+        ({2}, "**2** accounts have attacks left", ["Bob", "Cara"]),
+        (set(), "**1** account has attacks left", ["Cara"]),
+    ],
+)
+def test_a_reminder_counts_who_it_lists(with_the_role, count, listed):
+    """A role decides who is pinged. Cara isn't linked, so nobody knows whether she has it."""
+    names = ["Alice", "Bob", "Cara"]
+    war = Event("war:1", END, [left(f"#{n}", n, 2) for n in names])
+    links = {"#Alice": 1, "#Bob": 2}
+    [post] = posts([("Clan", war)], links, allowed_user=with_the_role.__contains__)
+    assert count in post and [n for n in names if n in post] == listed
+
+
+def test_nobody_left_to_list_is_no_post():
+    """Everybody is done, or their role keeps them out of it. A clan like that isn't in it either."""
+    alice = Event("war:1", END, [left("#A", "Alice", 2)])
+    nobody = Event("war:2", END, [])
+    out = {"allowed_user": lambda uid: False}
+    assert posts([("Clan", alice)], {"#A": 1}, **out) == posts([("Clan", nobody)], {}) == []
+    [post] = posts([("One", nobody), ("Two", alice)], {"#A": 1})
+    assert "One" not in post and "Two" in post
+
+
+def test_a_reminder_that_lists_nobody_is_only_its_message():
+    """An announcement: it also goes out when everybody is done."""
+    for pending in ([left("#A", "Alice", 2)], []):
+        assert posts([("Clan", Event("war:1", END, pending))], {}, include_list=False) == ["Attack!"]
+
+
+def test_fifty_players_without_a_link_fit_and_hear_once_how_to_get_one():
+    pending = [left(f"#P{n}", f"A player's name {n:02}", 2) for n in range(50)]
+    pieces = posts([("Clan", Event("war:1", END, pending, "Rivals"))], {})
+    assert max(map(len, pieces)) <= 2000 and "".join(pieces).count("A player's name") == 50
+    assert "".join(pieces).count(HINT) == 1 and pieces[-1].endswith(HINT)
 
 
 async def test_reminder_crud_and_sent(db):
@@ -303,10 +412,9 @@ async def test_war_reminders_say_who_is_outside_the_clan(db):
         [("#A", "Alice", "#OTHER"), ("#B", "Bob", None), ("#K", "Cara", "#C")],  # New isn't known yet
     )
     pending = await R.war_pending(db, await R.active_war(db, "#C", cwl=False))
-    text = "".join(build_messages("Attack!", [("Clan", pending)], {"#A": 1, "#K": 1}, True))
-    assert "**4** remaining" in text
-    assert "<@1> Alice 0/2 (outside the clan), Cara 0/2\n" in text
-    assert "Not linked: Bob 0/2 (outside the clan), New 0/2\n" in text
+    [post] = posts([("Clan", Event("war:1", END, pending))], {"#A": 1, "#K": 1})
+    assert "<@1> Alice (2 attacks left · outside the clan), Cara (2 attacks left)" in post
+    assert "Not linked: Bob (2 attacks left · outside the clan), New (2 attacks left)" in post
 
 
 def test_reminder_block():
@@ -361,8 +469,8 @@ async def test_war_pending_without_an_attack_count_uses_the_game_rule(db):
 # ------------------------------------------------------------------ a clan taken off the server
 
 
-async def test_reminders_stop_with_the_clan_and_come_back_with_it(db):
-    """An hour before the end of a war, one player still has attacks."""
+async def one_left(db):
+    """A war that ends within the hour, and Alice still has both attacks."""
     end = datetime.now(UTC) + timedelta(minutes=59)
     war_id = await db.execute(
         "INSERT INTO wars (clan_tag, war_type, state, preparation_start, end_time) "
@@ -375,8 +483,12 @@ async def test_reminders_stop_with_the_clan_and_come_back_with_it(db):
     )
     await db.link_player("#A", PERSON)
     await db.add_guild_clan(1, "#C")
-    await db.add_guild_clan(2, "#C")  # another server's clan stays another server's
     await R.create_reminder(db, 1, "war", ["#C"], 3600, "Attack!", 50, False, 9)
+
+
+async def test_reminders_stop_with_the_clan_and_come_back_with_it(db):
+    await one_left(db)
+    await db.add_guild_clan(2, "#C")  # another server's clan stays another server's
     channel = Posts()
     cog = Reminders(NS(db=db, get_channel=lambda cid: channel, get_guild=lambda gid: None))
 
@@ -388,6 +500,157 @@ async def test_reminders_stop_with_the_clan_and_come_back_with_it(db):
     await cog.reminder_loop()
     [post] = channel.posts
     assert f"<@{PERSON}>" in post
+
+
+# ------------------------------------------------------------------ when nobody is left to ping
+
+
+@pytest.mark.parametrize(("role", "posts"), [(77, 1), (78, 0)])
+async def test_a_reminder_stays_quiet_when_its_role_leaves_nobody(db, role, posts):
+    await one_left(db)
+    await R.set_config(db, 1, "war", 77, "optin")
+    channel, guild = Posts(), NS(get_member=lambda uid: NS(roles=[NS(id=role)]))
+    cog = Reminders(NS(db=db, get_channel=lambda cid: channel, get_guild=lambda gid: guild))
+    await cog.reminder_loop()
+    assert len(channel.posts) == posts
+
+
+# ------------------------------------------------------------------ /reminders now
+
+
+def option(name, value):
+    return {"name": name, "type": 3, "value": value}
+
+
+async def test_reminders_now_is_for_everybody(server):  # noqa: F811
+    [post] = await server.use("reminders now", option("type", "war"), option("clans", "a1"))
+    assert not post.private
+    assert text(post).splitlines()[:4] == [
+        "Reminder: please use your attacks!",
+        "",
+        f"{ICONS['war']} **Alpha** vs **Them** · ends <t:4100284800:R>",
+        "**1** account has attacks left",
+    ]
+
+
+@pytest.fixture
+def clan_games(monkeypatch):
+    """They end within the hour."""
+    end = datetime.now(UTC) + timedelta(minutes=59)
+    window = NS(id="2026-11", end=end, contains=lambda now: True)
+    monkeypatch.setattr(reminders_cog, "clan_games", lambda now: window)
+
+
+async def test_clan_games_have_a_message_of_their_own(server, clan_games):  # noqa: F811
+    [post] = await server.use("reminders now", option("type", "games"))
+    assert text(post).startswith("Reminder: please finish your Clan Games!\n")
+
+
+async def test_only_the_leader_hears_that_nothing_is_on(server):  # noqa: F811
+    [answer] = await server.use("reminders now", option("type", "cwl"))
+    assert answer.private and text(answer) == "❌ No active Clan War League for those clans."
+
+
+async def test_only_the_leader_hears_that_everybody_is_done(server):  # noqa: F811
+    await server.bot.db.execute("DELETE FROM war_members")
+    [answer] = await server.use("reminders now", option("type", "war"))
+    assert answer.private and text(answer) == "✅ Everyone is done. 🎉"
+
+
+async def test_only_the_leader_hears_that_a_role_leaves_nobody(server):  # noqa: F811
+    db = server.bot.db
+    await R.set_config(db, SERVER, "war", LEADERS, "optin")
+    for row in await db.fetchall("SELECT player_tag FROM war_members"):
+        await db.link_player(row["player_tag"], MEMBER)
+    [answer] = await server.use("reminders now", option("type", "war"))
+    assert answer.private and text(answer) == "❌ " + nobody_text("war", 2, f"<@&{LEADERS}>", True)
+
+
+@pytest.mark.parametrize(
+    ("type_", "accounts", "optin", "said"),
+    [
+        ("war", 9, True, "**9** accounts still have attacks, but none of their owners has @Ping."),
+        ("raid", 1, True, "**1** account still has attacks, but its owner doesn't have @Ping."),
+        ("cwl", 9, False, "**9** accounts still have attacks, but all their owners have @Ping."),
+        ("games", 9, False, "**9** accounts are still under 4,000 points, but all their owners have @Ping."),
+        ("games", 1, False, "**1** account is still under 4,000 points, but its owner has @Ping."),
+    ],
+)
+def test_why_a_role_leaves_nobody(type_, accounts, optin, said):
+    assert nobody_text(type_, accounts, "@Ping", optin) == f"Nobody to ping: {said}"
+
+
+# ------------------------------------------------------------------ what a new reminder can do
+
+
+async def members(db, clan, *names, linked=()):
+    for name in names:
+        await db.execute(
+            "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, ?, 'x')",
+            (f"#{name}", name, clan),
+        )
+        if name in linked:
+            await db.link_player(f"#{name}", PERSON)
+
+
+async def test_a_new_reminder_says_how_many_it_can_ping(db):
+    """In all its clans together."""
+    await members(db, "#C", "Alice", "Bob", linked=["Alice"])
+    await db.add_guild_clan(1, "#D")
+    await members(db, "#D", "Cara")
+    it = Interaction(db)
+    await create(db, it)
+    assert it.answers[0].splitlines()[1:] == [
+        "Only linked accounts can be pinged: **1** of 3 members so far, the others are listed by name. "
+        "Members link themselves with `/link create`."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("linked", "options"),
+    [(["Alice", "Bob"], {}), ([], {"exclude_participant_list": True})],
+    ids=["everybody is linked", "it pings nobody anyway"],
+)
+async def test_a_new_reminder_says_nothing_of_links_when_there_is_nothing_to_say(db, linked, options):
+    await members(db, "#C", "Alice", "Bob", linked=linked)
+    it = Interaction(db)
+    await create(db, it, **options)
+    assert len(it.answers[0].splitlines()) == 1
+
+
+async def test_a_new_clan_without_known_members_isnt_counted(db):
+    it = Interaction(db)
+    await create(db, it)
+    assert len(it.answers[0].splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("type_", "message"),
+    [(WAR, "Reminder: please use your attacks!"), (GAMES, "Reminder: please finish your Clan Games!")],
+)
+async def test_a_reminder_needs_no_message(db, type_, message):
+    await db.add_guild_clan(1, "#C")
+    it = Interaction(db)
+    cog = Reminders(it.client)
+    await cog.create.callback(cog, it, type_, "2h")
+    [reminder] = await R.list_reminders(db, 1)
+    assert reminder["message"] == message
+
+
+async def test_a_clan_games_reminder_names_its_own_limit(db, clan_games):
+    """Its leader wants to hear only of those below 1,000 points, so 4,000 would count too many."""
+    await members(db, "#C", "Alice", "Bob")
+    await db.execute(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES ('2026-11', '#Bob', '#C', 1200, 'x')"
+    )
+    await db.add_guild_clan(1, "#C")
+    below = R.Filters(games_below=1000)
+    await R.create_reminder(db, 1, "games", ["#C"], 3600, "Go!", 50, False, 9, below)
+    channel = Posts()
+    await Reminders(NS(db=db, get_channel=lambda cid: channel, get_guild=lambda gid: None)).reminder_loop()
+    [post] = channel.posts
+    assert "**1** account is under 1,000 points\nNot linked: Alice (no points yet)" in post
 
 
 # ------------------------------------------------------------------ where a reminder goes
