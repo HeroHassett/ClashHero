@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import coc
+import discord
 import pytest
 from PIL import ImageDraw
 from test_cards import CYAN, LIME, PINK, contrast, open_png, picture, spot
@@ -929,6 +930,54 @@ async def test_logs_of_a_season_that_cant_be_shown(season_db, season):
     """One that hasn't begun showed the running season, as if that were the one asked for."""
     with pytest.raises(ResolveError, match="Pick a season from the list, or type a date like 2026-11-02"):
         await run_logs(season_db, season)
+
+
+async def suggested(db, **options):
+    """The seasons Discord lists for user 1, who has filled in ``options`` of /legends logs."""
+    interaction = NS(client=NS(db=db), guild_id=1, user=NS(id=1), namespace=NS(**options))
+    season = cog.Legends.legends_logs._params["season"]
+    return [c.value for c in await season.autocomplete(cog.Legends(interaction.client), interaction, "")]
+
+
+@pytest.mark.parametrize(
+    ("options", "seasons"),
+    [
+        ({}, [SEASON]),
+        ({"user": discord.Object(2)}, [SEASON, "2026-09-07"]),  # while it asks, Discord gives the id alone
+        ({"player": "<@2>"}, [SEASON, "2026-09-07"]),
+        ({"player": "bo"}, [SEASON, "2026-09-07"]),
+        ({"player": "#8PP"}, [SEASON, "2026-09-07"]),
+    ],
+)
+async def test_the_seasons_suggested_are_those_of_the_player_meant(season_db, options, seasons):
+    """As the command understands it: a user's default account, or a name typed out."""
+    await season_db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'Home', 'x')")
+    await season_db.add_guild_clan(1, "#C")
+    await season_db.execute(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES ('#8PP', 'Bo', '#C', 'x')"
+    )
+    await season_db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies) "
+        "VALUES ('#8PP', '2026-09-08', '2026-09-07', 5000)"
+    )
+    await season_db.link_player(TAG, 1)
+    await season_db.link_player("#8PP", 2)
+    assert await suggested(season_db, **options) == seasons
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},  # with no account linked
+        {"player": "Nobody"},
+        {"player": "#!!"},
+        {"player": "#8PP"},  # nothing is recorded for them
+        {"player": TAG, "user": discord.Object(2)},  # not one of that user's accounts
+    ],
+)
+async def test_the_season_before_is_suggested_when_it_isnt_clear_whose(season_db, options):
+    """Not an empty list: right after a season ends, it's the one people look for."""
+    assert await suggested(season_db, **options) == [SEASON, "2026-10-05"]
 
 
 BADGES = {
