@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
@@ -355,19 +355,90 @@ _VARS = {
     "DISCORD_NAME": "discord",
 }
 CLAN_VARS = {"ROLE", "CLAN_ROLE", "ALIAS", "CLAN", "CLAN_NAME"}
+_VAR = re.compile(r"\{([^{}]*)\}")
+LEAVE_OUT = ("clan", "role", "th", "alias")  # in this order when a nickname is too long; the names stay
+
+# A format is made of pieces with a bar between them; a bracket holds pieces of its own. A bar is one of
+# these signs, or any other sign that stands on its own.
+_BARS = "|·•/~,:;–—-"
+_BRACKETS = dict(["()", "[]", "{}", "<>", "«»", "「」", "『』", "【】", "《》", "（）"])
+_GAP = "\0"  # a variable without a value, while the format is tidied; \1 to \6 are the ones with one
+_MARKS = "\0-\6"
+
+
+def _variables(fmt: str) -> set[str]:
+    return {v.strip().upper() for v in _VAR.findall(fmt)}
+
+
+def uses_alias(fmt: str | None) -> bool:
+    return "ALIAS" in _variables(fmt or "")
 
 
 def validate_format(fmt: str, *, family: bool) -> str | None:
     """Error message for an invalid nickname format, or None."""
-    used = set(re.findall(r"\{([A-Z_]+)\}", fmt))
-    unknown = used - set(_VARS)
-    if unknown:
-        return f"Unknown variable(s): {', '.join('{' + u + '}' for u in sorted(unknown))}"
+    if unknown := {f"{{{v}}}" for v in _VAR.findall(fmt) if v.strip().upper() not in _VARS}:
+        return f"Unknown variable(s): {', '.join(sorted(unknown))}"
+    rest = _VAR.sub("", fmt)
+    if rest.count("{") != rest.count("}"):
+        return "A variable needs both brackets, for example {NAME}."
+    used = _variables(fmt)
     if not used & {"NAME", "PLAYER_NAME", "DISCORD", "DISCORD_NAME"}:
         return "The format must include {NAME} or {DISCORD}."
     if not family and used & CLAN_VARS:
         return "Non-family formats can't use clan variables ({ROLE}, {ALIAS}, {CLAN})."
     return None
+
+
+def _without_gaps(text: str) -> str:
+    """The format without its gaps, so that ``Alice [] TH18`` or ``Alice | | TH18`` can't come out. The
+    words that belong to a gap go with it (``TH{TH}``), and a piece or bracket that held nothing else goes
+    with the bar in front of it."""
+    if _GAP not in text:
+        return text
+    pairs = {o: c for o, c in _BRACKETS.items() if o in text and c in text}
+    brackets = "".join(re.escape(o + c) for o, c in pairs.items())
+    bars = rf"[{_BARS}]+|(?<!\S)(?:[^\w\s{_MARKS}{brackets}]|_)+(?!\S)"
+    parts = re.split(rf"(\s*(?:{bars})\s*{f'|[{brackets}]' if pairs else ''})", text)
+    return _tidied(iter(parts), pairs, "")
+
+
+def _tidied(parts: Iterator[str], pairs: dict[str, str], closing: str) -> str:
+    """The pieces up to the ``closing`` bracket, "" when all of them were gaps."""
+    out = bar = piece = ""
+    gap = False
+    while True:
+        words, sign = next(parts, ""), next(parts, "")  # the bar or bracket stands behind the words
+        if _GAP in words:
+            gap = True
+            others = re.search(r"[\1-\6]", words)
+            words = re.sub(rf"[^{_MARKS}]*{_GAP}[^\s{_MARKS}]*", "", words) if others else " "
+        piece += words
+        if sign in pairs:
+            inside = _tidied(parts, pairs, pairs[sign])
+            piece += f"{sign}{inside}{pairs[sign]}" if inside else " "
+            gap = gap or not inside
+            continue
+        if piece.strip() or not gap:
+            out += bar + piece.strip()
+            bar = sign
+        elif bar == f" {sign.rstrip()}":  # Alice |{ALIAS}|
+            bar = " "
+        else:
+            bar = sign if out else ""
+        if sign in ("", closing):
+            return out
+        piece, gap = "", False
+
+
+def _filled(fmt: str, values: dict[str, str]) -> str:
+    marks = {key: chr(n) for n, key in enumerate(values, 1)}  # so that only the format is tidied, no name
+
+    def mark(m: re.Match[str]) -> str:
+        key = _VARS.get(m[1].strip().upper())
+        return marks[key] if key and values[key] else _GAP
+
+    text = _without_gaps(_VAR.sub(mark, fmt)).translate({ord(m): values[key] for key, m in marks.items()})
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def format_nickname(
@@ -380,14 +451,21 @@ def format_nickname(
     clan: str | None = None,
     discord: str = "",
 ) -> str:
+    """The nickname a format gives. What has no value leaves nothing behind, and in a nickname that is too
+    long whole parts are left out before anything is cut."""
     values = {
         "name": name,
-        "th": str(th),
+        "th": str(th or ""),  # 0: the bot doesn't know it yet
         "role": NICK_ROLE_LABELS.get(role or "", role or ""),
         "alias": alias or "",
         "clan": clan or "",
         "discord": discord,
     }
-    out = re.sub(r"\{([A-Z_]+)\}", lambda m: values.get(_VARS.get(m.group(1), ""), m.group(0)), fmt)
-    out = re.sub(r"\s+", " ", out).strip(" |-")
+    out = _filled(fmt, values)
+    for key in LEAVE_OUT:
+        if len(out) > NICK_MAX:
+            values[key] = ""
+            out = _filled(fmt, values)
+    if 0 < (over := len(out) - NICK_MAX) < len(discord):
+        out = _filled(fmt, values | {"discord": discord[:-over]})
     return out[:NICK_MAX].strip()
