@@ -163,7 +163,9 @@ async def track(db, monkeypatch):
     async def get_player(tag):
         return NS(tag=tag, name="Someone", league=None, league_tier=None)
 
-    legends = cog.Legends(NS(db=db, coc=NS(get_player=get_player)))
+    known = {"get_channel": lambda cid: NS(name="general")}
+    known["get_guild"] = lambda gid: NS(get_member=lambda uid: NS(display_name="Alice"))
+    legends = cog.Legends(NS(db=db, coc=NS(get_player=get_player), **known))
 
     async def run(command, who, *args, server=1, pages=False, **options):
         """What the command answers; ``server`` None: in a direct message with the bot. ``pages``: each of
@@ -184,9 +186,9 @@ async def track(db, monkeypatch):
         return texts if pages else "\n".join(texts)
 
     async def offered(who):
-        """The players Discord suggests for /track remove and edit."""
+        """The alerts Discord suggests for /track remove and edit."""
         interaction = NS(client=legends.bot, guild_id=1, user=NS(id=who))
-        return [choice.value for choice in await legends._sub_autocomplete(interaction, "")]
+        return [choice.name for choice in await legends._sub_autocomplete(interaction, "")]
 
     return NS(run=run, offered=offered)
 
@@ -201,7 +203,10 @@ async def test_managers_dont_see_alerts_to_other_peoples_dms(track):
     assert "Amy" in seen and "<#7>" in seen  # the server's channel
     assert "Cat" in seen and seen.count("DM") == 1  # the manager's own
     assert "Bob" not in seen
-    assert await track.offered(MANAGER) == [AMY, CAT]
+    assert await track.offered(MANAGER) == [
+        "Cat (#PY9): your DMs",
+        "Amy (#PY2): #general, set up by Alice",
+    ]
 
 
 async def test_the_list_has_an_empty_line_after_each_alert(track):
@@ -228,14 +233,19 @@ async def test_managers_cant_remove_or_change_alerts_to_other_peoples_dms(track,
     assert await alerts_left(db, BOB) == [(ALICE, 0, 1)]
     await track.run("edit", MANAGER, AMY, attacks=False)
     assert await alerts_left(db, AMY) == [(ALICE, 0, 1), (ALICE, 7, 0)]  # only the one in the channel
-    assert "Removed **1** alert " in await track.run("remove", MANAGER, AMY)
+    assert (await track.run("remove", MANAGER, AMY)).startswith("✅ Alert removed:\n[Amy]")
     assert await alerts_left(db, AMY) == [(ALICE, 0, 1)]
 
 
 async def test_people_still_see_and_change_the_alerts_to_their_own_dms(track, db):
     seen = await track.run("list", ALICE)
     assert seen.count("Amy") == 2 and "Bob" in seen and "Cat" not in seen
-    assert await track.offered(ALICE) == [AMY, BOB]
+    assert await track.offered(ALICE) == [
+        "Amy (#PY2): your DMs",
+        "Amy (#PY2): #general",
+        "Amy (#PY2): all 2 alerts",
+        "Bob (#PY8): your DMs",
+    ]
     await track.run("edit", ALICE, BOB, attacks=False)
     assert await alerts_left(db, BOB) == [(ALICE, 0, 0)]
     await track.run("remove", ALICE, BOB)
@@ -410,25 +420,30 @@ async def test_top_today_and_daily_posted(db):
     assert await repo.clans_with_daily_log(db) == ["#C"]
 
 
+def alert(**more):
+    """An alert to Alice's DMs as she reads it: the text of the list and of every answer."""
+    sub = {"name": "Amy", "player_tag": "#P", "channel_id": 0, "guild_id": 1, "user_id": ALICE}
+    sub |= {"attacks": 1, "defenses": 0, "ping_role_id": None, **more}
+    return cog.alert_block(NS(user=NS(id=ALICE), guild_id=1), sub)
+
+
 def test_an_alert_has_its_player_and_place_first_and_its_switches_below():
     """One long line broke anywhere on a phone, often between an icon and its "on"."""
-    sub = {"id": 12, "name": "Amy", "player_tag": "#P", "attacks": 1, "defenses": 0, "ping_role_id": None}
     amy = f"[Amy]({player_link('#P')}) `#P`"
-    assert cog.alert_block(sub, "DM") == f"{amy} → DM\n⚔️ on · 🛡️ off"
-    everything = {**sub, "day_end_reminder": 1, "ping_role_id": 7}
-    assert cog.alert_block(everything, "<#5>") == (f"{amy} → <#5>\n⚔️ on · 🛡️ off · ⏱️ 1h reminder\nPings <@&7>")
+    assert alert() == f"{amy} → DM\n⚔️ on · 🛡️ off"
+    assert alert(channel_id=5, day_end_reminder=1, ping_role_id=7) == (
+        f"{amy} → <#5>\n⚔️ on · 🛡️ off · ⏱️ 1h reminder\nPings <@&7>"
+    )
 
 
 @pytest.mark.parametrize("name", [None, "", "\u200b", "ㅤ"])
 def test_a_player_whose_name_shows_nothing_is_listed_with_the_tag_alone(name):
-    sub = {"name": name, "player_tag": "#P", "attacks": 1, "defenses": 1, "ping_role_id": None}
-    assert cog.alert_block(sub, "<#5>").startswith("`#P` → <#5>\n")
+    assert alert(name=name).startswith("`#P` → DM\n")
 
 
 def test_an_alert_has_the_games_icons(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"ui_sword": "<:ui_sword:1>", "ui_shield": "<:ui_shield:2>"})
-    sub = {"name": "Amy", "player_tag": "#P", "attacks": 0, "defenses": 1, "ping_role_id": None}
-    assert cog.alert_block(sub, "DM").endswith("→ DM\n<:ui_sword:1> off · <:ui_shield:2> on")
+    assert alert(attacks=0, defenses=1).endswith("→ DM\n<:ui_sword:1> off · <:ui_shield:2> on")
 
 
 def test_fit_lines_cuts_long_lists():

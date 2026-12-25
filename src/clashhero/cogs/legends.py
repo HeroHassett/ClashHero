@@ -98,6 +98,7 @@ from clashhero.utils.fmt import (
     data_fresh,
     guild_color,
     maintenance_notice,
+    name_and_tag,
     net_change,
     shown_name,
     stored_notice,
@@ -138,7 +139,7 @@ from clashhero.utils.seasons import (
     season_for_date,
     season_label,
 )
-from clashhero.utils.style import SEP, fail_embed, header, list_embeds, ok_embed
+from clashhero.utils.style import LIST_CHUNK, SEP, SUCCESS, fail_embed, header, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -211,13 +212,16 @@ def _who(name: str | None, tag: str) -> str:
     return f"{L.player_ref(name, tag)} `{tag}`" if shown_name(name, "") else f"`{tag}`"
 
 
-def _alerts(n: int) -> str:
-    return f"**{n}** alert{'s' if n != 1 else ''}"
-
-
-def alert_block(sub, where: str) -> str:
-    """One alert in /track list: the player (linked) with their tag and where it goes, below that which
-    battles it's for (``⚔️ on · 🛡️ off``, game icons), then the role pinged on defenses."""
+def alert_block(interaction: discord.Interaction, sub: Mapping[str, Any]) -> str:
+    """One alert as the list and every answer show it: the player (linked) with their tag and where it
+    goes, below that which battles it's for (``⚔️ on · 🛡️ off``, game icons), then the role pinged on
+    defenses. One that posts on another server has that server's name, somebody else's who set it up."""
+    where, role = f"<#{sub['channel_id']}>" if sub["channel_id"] else "DM", f"<@&{sub['ping_role_id']}>"
+    if sub["channel_id"] and sub["guild_id"] != interaction.guild_id:
+        escape, guild = discord.utils.escape_markdown, interaction.client.get_guild(sub["guild_id"])
+        where += f" on **{escape(guild.name)}**" if guild else " on another server"
+        if there := guild and guild.get_role(sub["ping_role_id"]):
+            role = f"**@{escape(there.name)}**"  # here its mention only says "@unknown-role"
     switches = [
         f"{E.kind_icon('attack')} {'on' if sub['attacks'] else 'off'}",
         f"{E.kind_icon('defense')} {'on' if sub['defenses'] else 'off'}",
@@ -225,8 +229,12 @@ def alert_block(sub, where: str) -> str:
     if _reminder_on(sub):
         switches.append(f"{E.sym('ui_stopwatch', '⏱️')} 1h reminder")
     lines = [f"{_who(sub['name'], sub['player_tag'])} → {where}", SEP.join(switches)]
-    if sub["ping_role_id"]:
-        lines.append(f"Pings <@&{sub['ping_role_id']}>")
+    more = [f"pings {role}"] if sub["ping_role_id"] else []
+    if sub["user_id"] != interaction.user.id:
+        more.append(f"set up by <@{sub['user_id']}>")
+    if more:
+        last = SEP.join(more)
+        lines.append(last[0].upper() + last[1:])
     return "\n".join(lines)
 
 
@@ -331,19 +339,35 @@ def fit_lines(lines: Sequence[str], limit: int) -> str:
     return f"{len(lines)} alerts"
 
 
-def check_alert_edit(sub: Any, changes: Mapping[str, Any], guild_id: int | None) -> None:
-    """Refuse a /track edit that leaves an alert in a state /track add wouldn't create: nothing
-    on, a ping role on a DM alert, or a channel in a server other than the alert's."""
-    merged = {**{k: sub[k] for k in ("attacks", "defenses", "ping_role_id", "channel_id")}, **changes}
-    merged.setdefault("day_end_reminder", _reminder_on(sub))
-    if not (merged["attacks"] or merged["defenses"] or merged["day_end_reminder"]):
-        raise ResolveError("Turn on at least one of attacks, defenses or the reminder.")
-    if merged["ping_role_id"] and not merged["channel_id"]:
-        raise ResolveError("A ping role only applies to channel alerts.")
-    if "channel_id" in changes and sub["guild_id"] != guild_id:
-        raise ResolveError(
-            "That alert was set up in a direct message or another server. Use `/track add` here instead."
-        )
+def alert_edits(
+    subs: Sequence[Mapping[str, Any]], changes: Mapping[str, Any], guild_id: int | None
+) -> list[tuple[Mapping[str, Any], dict[str, Any]]]:
+    """The alerts that /track edit changes, each with what changes in it. A channel and a ping role belong
+    to a server, so only alerts set up on it get them, and the role only those in a channel. Refused: a
+    change that fits none of the alerts, or one that leaves an alert with nothing on."""
+    edits = []
+    for s in subs:
+        edit = dict(changes)
+        if s["guild_id"] != guild_id:
+            edit = {k: v for k, v in edit.items() if k not in ("channel_id", "ping_role_id")}
+        elif edit.get("ping_role_id") and not edit.get("channel_id", s["channel_id"]):
+            del edit["ping_role_id"]
+        if not edit:
+            continue
+        after = {k: s[k] for k in ("attacks", "defenses")} | {"day_end_reminder": _reminder_on(s)} | edit
+        if not (after["attacks"] or after["defenses"] or after["day_end_reminder"]):
+            raise ResolveError("Turn on at least one of attacks, defenses or the reminder.")
+        edits.append((s, edit))
+    elsewhere = "That alert was set up in a direct message or another server"
+    for change in ("channel_id", "ping_role_id"):
+        if change not in changes or any(change in edit for _, edit in edits):
+            continue
+        if changes[change] is None:
+            raise ResolveError(f"{elsewhere}, so its ping role can't be changed here.")
+        if change == "ping_role_id" and not any(s["channel_id"] for s in subs):
+            raise ResolveError("A ping role only applies to channel alerts.")
+        raise ResolveError(f"{elsewhere}. Use `/track add` here instead.")
+    return edits
 
 
 async def _can_manage_sub(interaction: discord.Interaction, sub) -> bool:
@@ -2595,6 +2619,8 @@ DESTINATIONS = [
     app_commands.Choice(name="Channel", value="channel"),
 ]
 REMINDER_HELP = "Remind 1 hour before the legend day (or ranked week) ends, if attacks are left"
+ALERT_OPTION = "The alert: pick it from the list, or give a player's tag to mean all of yours"
+ONE_ALERT, ALL_ALERTS = "alert:", "all:"  # what a suggestion stands for: an alert's id, or a player's tag
 SIDES = [
     app_commands.Choice(name="Defenses", value="defense"),
     app_commands.Choice(name="Attacks", value="attack"),
@@ -2852,25 +2878,83 @@ class Legends(BaseCog):
 
     # -------------------------------------------------------------- /track
 
-    async def _sub_autocomplete(self, interaction: discord.Interaction, current: str):
-        subs = await repo.list_subscriptions(
+    async def _manageable_subs(self, interaction: discord.Interaction) -> list:
+        """The alerts this person looks after: their own, and a manager also those in this server's
+        channels."""
+        everybodys = await has_permission(interaction)
+        return await repo.list_subscriptions(
             self.db,
             user_id=interaction.user.id,
-            guild_id=interaction.guild_id if await has_permission(interaction) else None,
+            guild_id=interaction.guild_id if everybodys else None,
         )
-        seen, out = set(), []
-        for s in subs:
-            if s["player_tag"] in seen:
-                continue
-            seen.add(s["player_tag"])
-            label = f"{s['name']} ({s['player_tag']})" if s["name"] else s["player_tag"]
-            if current.lower() in label.lower():
-                out.append(app_commands.Choice(name=label[:100], value=s["player_tag"]))
-        return out[:25]
 
-    async def _manageable_subs(self, interaction: discord.Interaction, tag: str) -> list:
-        subs = await repo.subscriptions_for_player(self.db, tag)
-        return [s for s in subs if await _can_manage_sub(interaction, s)]
+    async def _sub_autocomplete(self, interaction: discord.Interaction, current: str):
+        """The alerts for /track edit and remove, one's own first: each on its own, then all of a player's.
+        Shown are those with every typed word in them."""
+        # Without the "…" of a long one: a picked alert comes back as it was shown.
+        words, me = current.casefold().rstrip("…").split(), interaction.user.id
+        players: dict[str, list] = {}
+        for s in sorted(await self._manageable_subs(interaction), key=lambda s: s["user_id"] != me):
+            players.setdefault(s["player_tag"], []).append(s)
+        offers = []
+        for tag, subs in players.items():
+            who = name_and_tag(subs[0]["name"], tag, escape=False)
+            offers += [(f"{who}: {self._place(interaction, s)}", f"{ONE_ALERT}{s['id']}") for s in subs]
+            if len(subs) > 1:
+                offers.append((f"{who}: all {len(subs)} alerts", f"{ALL_ALERTS}{tag}"))
+        return [
+            app_commands.Choice(name=name[:100], value=value)
+            for name, value in offers
+            if all(word in name.casefold() for word in words)
+        ][:25]
+
+    def _place(self, interaction: discord.Interaction, sub) -> str:
+        """Where an alert goes, in a suggestion: with the server's name on another one, and with who set it
+        up if somebody else did."""
+        if not sub["channel_id"]:
+            return "your DMs"
+        channel, guild = self.bot.get_channel(sub["channel_id"]), self.bot.get_guild(sub["guild_id"])
+        place = clip(f"#{channel.name}", 30) if channel else "an unknown channel"
+        if sub["guild_id"] != interaction.guild_id:
+            return f"{place} on {clip(guild.name, 30) if guild else 'another server'}"
+        if sub["user_id"] != interaction.user.id:
+            member = guild and guild.get_member(sub["user_id"])
+            place += f", set up by {clip(member.display_name, 20) if member else 'somebody else'}"
+        return place
+
+    async def _chosen_subs(self, interaction: discord.Interaction, picked: str, do: str) -> list:
+        """The alerts that /track edit or remove is about: the one that was picked, all of a player's, or,
+        for a tag that was typed, the person's own. Only a manager who has none for that player means
+        those in the server's channels with it."""
+        subs = await self._manageable_subs(interaction)
+        if picked.startswith(ONE_ALERT):
+            if one := [s for s in subs if f"{ONE_ALERT}{s['id']}" == picked]:
+                return one
+            raise ResolveError("That alert doesn't exist any more. See `/track list`.")
+        tag = parse_tag(picked.removeprefix(ALL_ALERTS))
+        subs = [s for s in subs if s["player_tag"] == tag]
+        if not subs:
+            raise ResolveError(f"You have no alerts for `{tag}` that you can {do}.")
+        own = [s for s in subs if s["user_id"] == interaction.user.id]
+        return subs if picked.startswith(ALL_ALERTS) or not own else own
+
+    async def _answer_alerts(
+        self,
+        interaction: discord.Interaction,
+        done: str,
+        subs: Sequence[Mapping[str, Any]],
+        *notes: str | None,
+    ) -> None:
+        """Tell the person what was done, with each alert as the list shows it, and ``notes`` on it."""
+        what = f"Alert {done}" if len(subs) == 1 else f"{len(subs)} alerts {done}"
+        blocks, notes = [alert_block(interaction, s) for s in subs], [note for note in notes if note]
+        text = "\n\n".join([f"{what}:\n{blocks[0]}", *blocks[1:], *(["\n".join(notes)] if notes else [])])
+        if len(text) <= LIST_CHUNK:
+            await send_answer(interaction, embed=ok_embed(text), ephemeral=True)
+            return
+        lines = [f"{block}\n" for block in blocks]
+        embeds = list_embeds(f"✅ {what}", lines, color=SUCCESS, notes=notes)
+        await send_embeds(interaction, embeds, ephemeral=True)
 
     async def _check_room(self, interaction: discord.Interaction, *, dms: bool = False) -> None:
         """Refuse one more alert when there are enough: each makes the bot read its player in every
@@ -2960,17 +3044,13 @@ class Legends(BaseCog):
 
     @track.command(name="remove", description="Stop alerts for a player")
     @app_commands.autocomplete(player=_sub_autocomplete)
-    @app_commands.describe(player=NEEDED_PLAYER_OPTION)
+    @app_commands.describe(player=ALERT_OPTION)
     async def track_remove(self, interaction: discord.Interaction, player: str) -> None:
-        tag = parse_tag(player)
-        subs = await self._manageable_subs(interaction, tag)
-        if not subs:
-            raise ResolveError(f"You have no alerts for `{tag}` that you can remove.")
-        for s in subs:
-            await repo.delete_subscription(self.db, s["id"])
-        await interaction.response.send_message(
-            embed=ok_embed(f"Removed {_alerts(len(subs))} for {await self._stored_who(tag)}."), ephemeral=True
-        )
+        subs = await self._chosen_subs(interaction, player, "remove")
+        async with self.db.batch():
+            for s in subs:
+                await repo.delete_subscription(self.db, s["id"])
+        await self._answer_alerts(interaction, "removed", subs)
 
     async def _stored_who(self, tag: str) -> str:
         """A stored player in a reply: their name linked to their profile, and the tag."""
@@ -2981,13 +3061,11 @@ class Legends(BaseCog):
         name="list", description="List your alerts (managers also see those in this server's channels)"
     )
     async def track_list(self, interaction: discord.Interaction) -> None:
-        gid = interaction.guild_id if await has_permission(interaction) else None
-        subs = await repo.list_subscriptions(self.db, user_id=interaction.user.id, guild_id=gid)
-        blocks = [alert_block(s, "DM" if s["channel_id"] == 0 else f"<#{s['channel_id']}>") for s in subs]
+        subs = await self._manageable_subs(interaction)
         closed = await closed_channels(self.bot, [s["channel_id"] for s in subs if s["channel_id"]])
         embeds = list_embeds(
             f"Legend alerts ({len(subs)})" if subs else "Legend alerts",
-            [f"{block}\n" for block in blocks],
+            [f"{alert_block(interaction, s)}\n" for s in subs],
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No alerts set up. Use `/track add`.",
             notes=closed_lines(closed),
@@ -2999,7 +3077,7 @@ class Legends(BaseCog):
     )
     @app_commands.autocomplete(player=_sub_autocomplete)
     @app_commands.describe(
-        player=NEEDED_PLAYER_OPTION,
+        player=ALERT_OPTION,
         attacks="Alerts for attacks on or off (default: no change)",
         defenses="Alerts for defenses on or off (default: no change)",
         channel="Post the alerts in this channel instead (default: no change)",
@@ -3018,10 +3096,7 @@ class Legends(BaseCog):
         clear_ping: bool = False,
         reminder: bool | None = None,
     ) -> None:
-        tag = parse_tag(player)
-        subs = await self._manageable_subs(interaction, tag)
-        if not subs:
-            raise ResolveError(f"You have no alerts for `{tag}` that you can edit.")
+        subs = await self._chosen_subs(interaction, player, "edit")
         if ping_role and not await has_permission(interaction):
             raise ResolveError("Only managers can set a ping role.")
         if ping_role and clear_ping:
@@ -3045,28 +3120,23 @@ class Legends(BaseCog):
             changes["day_end_reminder"] = int(reminder)
         if not changes:
             raise ResolveError("Nothing to change.")
-        note = ""
-        for s in subs:  # the same rules as /track add
-            check_alert_edit(s, changes, interaction.guild_id)
-            if channel is not None and not s["channel_id"]:  # so far to the person's DMs
+        edits, cant_ping = alert_edits(subs, changes, interaction.guild_id), None
+        for s, edit in edits:  # the same rules as /track add
+            if "channel_id" in edit and not s["channel_id"]:  # so far to the person's DMs
                 await self._check_room(interaction)
-            if ping_role:
+            if edit.get("ping_role_id"):
                 where = channel or self.bot.get_channel(s["channel_id"])
-                if cant_ping := check_can_ping(interaction, ping_role, where):
-                    note = f"\n{cant_ping}"
+                cant_ping = check_can_ping(interaction, ping_role, where) or cant_ping
         try:
             async with self.db.batch():  # all of them or none
-                for s in subs:
-                    await repo.update_subscription(self.db, s["id"], **changes)
+                for s, edit in edits:
+                    await repo.update_subscription(self.db, s["id"], **edit)
         except sqlite3.IntegrityError as e:  # a person has one alert for a player in a channel
-            who = L.player_ref(await _player_name(self.bot, tag), tag)
+            who = L.player_ref(subs[0]["name"], subs[0]["player_tag"])
             raise ResolveError(
                 f"Two alerts for {who} would post in {channel.mention}, so nothing was changed."
             ) from e
-        await interaction.response.send_message(
-            embed=ok_embed(f"Updated {_alerts(len(subs))} for {await self._stored_who(tag)}.{note}"),
-            ephemeral=True,
-        )
+        await self._answer_alerts(interaction, "updated", [{**s, **edit} for s, edit in edits], cant_ping)
 
     # -------------------------------------------------------------- /legends
 

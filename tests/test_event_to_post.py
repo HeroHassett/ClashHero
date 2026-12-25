@@ -47,7 +47,8 @@ class Channel:
     """A Discord channel that keeps what is sent to it and which of its messages are edited."""
 
     def __init__(self, channel_id):
-        self.id, self.mention, self.posts, self.edited = channel_id, f"<#{channel_id}>", [], []
+        self.id, self.name, self.mention = channel_id, "legends", f"<#{channel_id}>"
+        self.posts, self.edited = [], []
 
     async def send(self, **kwargs):
         self.posts.append(kwargs)
@@ -248,7 +249,7 @@ async def test_only_a_manager_sees_someone_elses_alerts(track, db, manager):
     [embed] = sam.response.send_message.call_args.kwargs["embeds"]
     assert (ALICE in embed.description) == manager
     offered = await cog._sub_autocomplete(sam, "")  # by /track edit and /track remove
-    assert [choice.value for choice in offered] == [ALICE] * manager
+    assert [choice.name for choice in offered] == [f"{ALICE}: #legends, set up by somebody else"] * manager
 
 
 # ------------------------------------------------------------------ privacy

@@ -245,7 +245,7 @@ OTHER_MEANING = {
     "logs panel, roster edit, roster list, setup channel",
     "clans": "flag list, flag summary, reminders create, reminders edit",
     "player": "bases use, caller assign, flag list, pushevent decide, pushevent remove, roster manage lock, "
-    "roster manage unlock, war remaining",
+    "roster manage unlock, track edit, track remove, war remaining",
     "season": "bases usage, cwl attacks, cwl history, cwl stars, export cwl, legends clan, "
     "legends leaderboard, legends logs",
     "user": "autorole refresh, cwl attacks, cwl lineup, cwl members, cwl round, cwl stars, cwl stats, "
