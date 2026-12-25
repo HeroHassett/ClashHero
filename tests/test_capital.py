@@ -188,7 +188,7 @@ def test_raid_weekend_text(raid_saturday):
         "offensive_reward": 216,  # for each attack
         "defensive_reward": 350,
     }
-    members = [{"name": "Alice", "attacks": 6, "attack_limit": 6, "loot": 30000}]
+    members = [{"player_tag": "#A", "name": "Alice", "attacks": 6, "attack_limit": 6, "loot": 30000}]
     head, board = raid_weekend_text(summary, members).split("```", 1)
     assert head.splitlines() == [
         f"Ended {ts(summary['end_time'])}",
@@ -230,7 +230,10 @@ async def test_raids_and_history_commands(db, raid_saturday):
     assert e.title == "Raid Weekend · Nov 6 – 9"
     assert e.author.name == "Main" and e.author.icon_url == "https://badge/c.png"
     assert "**50,000** Capital Gold looted" in e.description and "Alice" in e.description
-    assert e.fields[0].name == "▼ Not raided yet (1)" and e.fields[0].value == "Dan"  # still on
+    assert [(f.name, f.value) for f in e.fields] == [  # still on
+        ("▼ Attacks left (1)", "Bob 2/6"),
+        ("▼ Not raided yet (1)", "Dan"),
+    ]
     await Capital.raids.callback(Capital(bot), inter, None, 1)
     assert inter.followup.sent[-1]["embed"].fields[0].name == "▼ Didn't raid (3)"
 
@@ -301,7 +304,7 @@ async def test_who_didnt_raid_was_a_member_when_the_weekend_ended(db, clan, move
 
 async def test_who_can_still_raid_is_a_member_now(db, clan):
     await moved(db, "#D", "join", nov(7))
-    [field] = (await raids_page(db)).fields
+    field = (await raids_page(db)).fields[-1]
     assert (field.name, field.value) == ("▼ Not raided yet (1)", "Dan")
 
 
@@ -325,7 +328,7 @@ async def test_a_weekend_from_before_the_clan_was_added_says_whose_list_it_is(db
         "Alice, Bob, Dan",
         f"-# Members as of {ts(nov(3), 'D')}, when ClashHero started tracking this clan.",
     ]
-    assert "-#" not in (await raids_page(db)).fields[0].value
+    assert not any("-#" in field.value for field in (await raids_page(db)).fields)
 
 
 # ------------------------------------------------------------------ since when it's counted

@@ -79,6 +79,7 @@ class Game:
             defensive_reward=100,
             members=[
                 NS(
+                    tag="#P1",
                     name="Alice",
                     attack_count=6,
                     attack_limit=5,
