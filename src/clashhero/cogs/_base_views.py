@@ -11,7 +11,7 @@ from __future__ import annotations
 import secrets
 import sqlite3
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Self
@@ -105,6 +105,23 @@ def row_state(a: Mapping[str, Any]) -> str:
     return status
 
 
+def count_without_base(rows: Iterable[Mapping[str, Any]]) -> int:
+    """How many of a round's players have no base."""
+    return sum(row_state(a) == "none" for a in rows)
+
+
+def no_bases_text(without: int) -> str:
+    """Why nothing is sent or picked while players have no base."""
+    who = plural(without, "player")
+    return f"There are no bases for {who}. Add some with `/bases panel`, then press **Re-pick**."
+
+
+def without_base_line(without: int) -> str:
+    """The same, below what did go out or was picked."""
+    who = plural(without, "player")
+    return f"{_icon('warning')} No base for {who}: add some with `/bases panel`, then press **Re-pick**."
+
+
 def _base_text(a: Mapping[str, Any], bases: Mapping[int, Mapping[str, Any]]) -> str:
     base = bases.get(a["base_id"])
     if base is None:
@@ -150,16 +167,30 @@ def _auto_send_due(round_row: Mapping[str, Any], settings: CwlBaseSettings) -> d
     return auto_send_at(round_row, settings.auto_send_after_minutes)
 
 
-def _send_line(round_row: Mapping[str, Any], settings: CwlBaseSettings, to_send: int) -> str:
+def _send_line(
+    round_row: Mapping[str, Any], settings: CwlBaseSettings, states: Mapping[str, int], *, locked: bool
+) -> str:
+    """Whether the round's bases went out, when they will, or why there's nothing to send. ``states``:
+    how many of its players are in each of the ROW_STATES."""
+    given = states["sent"] + states["listed"] + states["set"]
+    went_out = given and round_row["sent_at"]
+    if not (states["draft"] or went_out):
+        if states["none"]:
+            none = f"there {'were' if locked else 'are'} no bases for {plural(states['none'], 'player')}"
+            return f"{_icon('warning')} Nothing to send: {none}"
+        # A swap after a 3-star goes out at once, also in a round where nobody else gets a new base.
+        return f"{_icon('done')} Nothing to send: everyone {'else ' if given else ''}keeps their base"
+    if locked and not went_out:
+        return f"{_icon('warning')} Never sent: the round locked first"
     if round_row["sent_at"]:
-        return f"📨 Sent {ts(round_row['sent_at'], 'R')}"
-    if not to_send:
-        return f"{_icon('done')} Nothing to send: everyone keeps their base."
-    if not settings.enabled:
-        return f"{_icon('warning')} CWL bases are off: no auto-send (a leader can still send it)"
-    if (due := _auto_send_due(round_row, settings)) is not None:
-        return f"{_icon('time')} Auto-send {ts(due, 'R')} unless a leader sends it sooner"
-    return f"{_icon('time')} Waiting for a leader to send it"
+        text = f"📨 Sent {ts(round_row['sent_at'], 'R')}"
+    elif not settings.enabled:
+        text = f"{_icon('warning')} CWL bases are off: no auto-send (a leader can still send it)"
+    elif (due := _auto_send_due(round_row, settings)) is not None:
+        text = f"{_icon('time')} Auto-send {ts(due, 'R')} unless a leader sends it sooner"
+    else:
+        text = f"{_icon('time')} Waiting for a leader to send it"
+    return f"{text}{SEP}Delivery: {DELIVERY_LABELS[settings.delivery]}"
 
 
 def round_panel_message(
@@ -178,16 +209,18 @@ def round_panel_message(
     ``now``, default the clock), only Settings still works."""
     rows = [a for a in assignments if a["status"] != "withdrawn"]
     states = Counter(row_state(a) for a in rows)
-    locks = parse_time(round_row["locks_at"])
+    locks, locked = parse_time(round_row["locks_at"]), round_locked(round_row, now or datetime.now(UTC))
+    meanings = {key: meaning for key, (_, meaning) in ROW_STATES.items()}
+    if locked:
+        meanings["draft"] = "not sent"
     season = cwl_season_label(round_row["season_id"])
     lines = [
         f"{_icon('cwl')} **CWL {season}**{SEP}Round **{round_row['round_no']}**",
-        f"{_icon('lock')} Bases lock {ts(locks, 'f')} ({ts(locks, 'R')})",
-        _send_line(round_row, settings, states["draft"])
-        + f"{SEP}Delivery: {DELIVERY_LABELS[settings.delivery]}",
+        f"{_icon('lock')} Bases {'locked' if locked else 'lock'} {ts(locks, 'f')} ({ts(locks, 'R')})",
+        _send_line(round_row, settings, states, locked=locked),
         SEP.join(
             [plural(len(rows), "player")]
-            + [f"{n} {ROW_STATES[key][1]}" for key in ROW_STATES if (n := states[key])]
+            + [f"{n} {meaning}" for key, meaning in meanings.items() if (n := states[key])]
         ),
         "",
     ]
@@ -195,13 +228,12 @@ def round_panel_message(
     base_width = chip_width(_base_text(a, bases) for a in rows)
     lines += [panel_row(a, bases, th_width=th_width, base_width=base_width) for a in rows]
     if rows:
-        legend = [f"{_icon(icon)} {meaning}" for key, (icon, meaning) in ROW_STATES.items() if states[key]]
+        legend = [f"{_icon(ROW_STATES[key][0])} {text}" for key, text in meanings.items() if states[key]]
         lines += ["", "-# " + SEP.join(legend)]
     title = f"Round {round_row['round_no']} bases"
     if clan_name:
         title += f"{SEP}{escape_markdown(clan_name)}"
     embed = discord.Embed(title=title[:256], description="\n".join(lines), color=color)
-    locked = round_locked(round_row, now or datetime.now(UTC))
     view = discord.ui.View(timeout=None)
     for action in ROUND_ACTIONS:
         view.add_item(RoundButton(round_row["id"], action, disabled=locked and action != "settings"))
@@ -336,6 +368,8 @@ class RoundButton(
             embed = rounds.send_answer(
                 rnd, report, interaction.user.id, color=await guild_color(bot, rnd["guild_id"])
             )
+        elif report.without:
+            embed = fail_embed(no_bases_text(report.without))
         else:
             embed = ok_embed("Nothing to send: every base drafted for this round has gone out.")
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -362,6 +396,8 @@ def repick_embed(report: Any, round_row: Mapping[str, Any], settings: CwlBaseSet
         return ok_embed(
             "Nothing to re-pick: no base the bot picked is waiting to be sent, and no swap is paused."
         )
+    if not report.changes and report.without:
+        return fail_embed(no_bases_text(report.without))
     if not report.changes:
         return ok_embed("Nothing changed: the bot's picks are still the best fresh bases.")
     lines = [f"Re-picked {plural(len(report.changes), 'base')}:"]
@@ -370,6 +406,8 @@ def repick_embed(report: Any, round_row: Mapping[str, Any], settings: CwlBaseSet
         lines.append(f"**{_md(c.player)}**: {_md(c.old)} → {new}")
     if any(c.new and not c.kept for c in report.changes):
         lines.append(_going_out(round_row, settings))
+    if report.without:
+        lines.append(without_base_line(report.without))
     lines.append("-# A leader's picks and bases sent, set or kept stay as they are.")
     return ok_embed("\n".join(lines))
 

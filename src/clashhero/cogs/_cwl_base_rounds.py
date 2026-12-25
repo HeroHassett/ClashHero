@@ -27,10 +27,12 @@ from clashhero.cogs._base_views import (
     LISTED,
     BaseSetButton,
     auto_send_at,
+    count_without_base,
     panel_link,
     parse_time,
     round_locked,
     round_panel_message,
+    without_base_line,
 )
 from clashhero.cogs._war_embeds import plural
 from clashhero.cogs.bases import (
@@ -542,6 +544,7 @@ class SendReport:
     outsiders: list[str] = field(default_factory=list)  # linked to someone who isn't in this server
     undelivered: list[str] = field(default_factory=list)  # reached nobody: still to send (draft)
     held_up: list[str] = field(default_factory=list)  # Discord couldn't take it: sent again by itself
+    without: int = 0  # how many players of the round have no base to send
     locked: bool = False  # nothing was sent: the round had locked
     summary_in: int | None = None  # the channel that has the summary
 
@@ -677,6 +680,8 @@ def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> 
         failed = plural(len(report.undelivered) + len(report.held_up), "base")
         head = f"{ICONS['warning']} Round **{round_no}**: {failed} couldn't be sent"
     lines = [head + SEP + sender]
+    if report.without:
+        lines.append(without_base_line(report.without))
     if report.dm_failed:
         lines.append(f"{ICONS['warning']} Couldn't DM (pinged here instead): {', '.join(report.dm_failed)}")
     if report.unlinked:
@@ -886,9 +891,12 @@ async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = Fals
             return report
         settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
         color = await guild_color(bot, rnd["guild_id"])
-        drafts = [a for a in await repo.assignments(db, round_id) if a["status"] == "draft"]
+        rows = await repo.assignments(db, round_id)
+        drafts = [a for a in rows if a["status"] == "draft"]
         if held_up:
             drafts = [a for a in drafts if a["delivered_via"] == LATER]
+        else:
+            report.without = count_without_base(rows)
         summary = partial(send_summary, rnd, by=by)
         await _send_drafts(bot, rnd, drafts, settings, color, report, summary=summary)
         # With no base to send yet the round hasn't gone out: bases picked later still go by themselves.
@@ -1223,6 +1231,7 @@ class Repicked:
 class RepickReport:
     redrafted: int = 0  # bot-picked drafts drafted again
     changes: list[Repicked] = field(default_factory=list)
+    without: int = 0  # how many players of the round still have no base
 
 
 def _withdrawn_bases(rows: Iterable[Mapping[str, Any]]) -> set[int]:
@@ -1326,6 +1335,7 @@ async def repick_round(bot, round_id: int) -> RepickReport:
                     a["player_name"] or a["player_tag"], names.get(a["base_id"]), names.get(base_id), kept
                 )
         report.changes = [changes[a["id"]] for a in redo if a["id"] in changes]
+        report.without = count_without_base(await repo.assignments(db, round_id))
     if report.changes:
         await refresh_panel(bot, round_id)
     return report

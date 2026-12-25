@@ -1242,6 +1242,38 @@ async def test_send_now_without_any_base_leaves_the_round_to_the_auto_send(db, m
     assert (await cwl_bases.get_round(db, rid))["sent_at"] is not None
 
 
+NO_BASES = "❌ There are no bases for {}. Add some with `/bases panel`, then press **Re-pick**."
+
+
+@pytest.mark.parametrize("action", ["send", "repick"])
+async def test_leaders_hear_that_there_are_no_bases(db, monkeypatch, action):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    rid = await rounds.prepare_round(w.bot, event(1))
+    it = await press_round(await panel_view(w, rid), action, act(w.bot))
+    assert reply(it) == NO_BASES.format("2 players")
+
+
+async def test_send_now_after_the_round_went_out_says_who_is_left_without_a_base(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring")  # one base for two players
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, rid, by=None)
+    it = await press_round(await panel_view(w, rid), "send", act(w.bot))
+    assert reply(it) == NO_BASES.format("1 player")
+
+
+async def test_repick_says_how_many_still_have_no_base(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    rid = await rounds.prepare_round(w.bot, event(1, (*LINEUP, ("#P3", "Charlie", 16))))
+    text = await repicked(w, rid)
+    assert "**Alpha**: — → Ring" in text
+    assert "⚠️ No base for 2 players: add some with `/bases panel`, then press **Re-pick**." in text
+
+
 async def test_send_now_with_nothing_left_keeps_when_the_round_went_out(db, monkeypatch):
     w = await sent_round(db, monkeypatch)
     leaders(monkeypatch)
