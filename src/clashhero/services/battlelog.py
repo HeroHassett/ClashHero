@@ -128,6 +128,15 @@ def parse_battles(items: Iterable[dict[str, Any]]) -> list[Battle]:
     return out
 
 
+def known_opponent(
+    tag: str | None, name: str | None, town_hall: int | None
+) -> tuple[str | None, str | None, int | None]:
+    """A stored opponent's tag, name and Town Hall, as far as the game gave them. For about one battle in a
+    thousand its log names nobody: ``parse_battles`` made "", "?" and a Town Hall 1 of that."""
+    name = None if name == "?" else name
+    return tag or None, name, town_hall if tag or name else None
+
+
 async def fetch_battles(client: coc.Client, tag: str) -> tuple[list[Battle], int]:
     """A player's battle log and how many items the API returned (see :func:`log_reaches`).
     Raises coc.py's errors (maintenance, not found, ...); the collector guards its own calls."""

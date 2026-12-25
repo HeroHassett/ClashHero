@@ -12,7 +12,13 @@ from clashhero.db.database import Database, Row
 from clashhero.repos import ranks
 from clashhero.repos.capital import counted_since
 from clashhero.repos.stats import in_clan_at, members_now, seen_in_clan
-from clashhero.services.battlelog import LOG_BATTLES_PER_SIDE, Battle, Cursor, rule_trophies
+from clashhero.services.battlelog import (
+    LOG_BATTLES_PER_SIDE,
+    Battle,
+    Cursor,
+    known_opponent,
+    rule_trophies,
+)
 from clashhero.utils.ranked import (
     LEGEND_ONE,
     LEGEND_ONE_LOWEST,
@@ -81,14 +87,17 @@ class Hit:
 
     @classmethod
     def from_row(cls, r: Any) -> Hit:
+        tag, name, town_hall = known_opponent(
+            _col(r, "opponent_tag"), _col(r, "opponent_name"), _col(r, "opponent_th")
+        )
         return cls(
             kind=r["kind"],
             trophies=r["trophies"],
             occurred_at=_col(r, "occurred_at"),
             event_id=_col(r, "id"),
-            opponent_tag=_col(r, "opponent_tag"),
-            opponent_name=_col(r, "opponent_name"),
-            opponent_th=_col(r, "opponent_th"),
+            opponent_tag=tag,
+            opponent_name=name,
+            opponent_th=town_hall,
             stars=_col(r, "stars"),
             destruction=_col(r, "destruction"),
             army_share_code=_col(r, "army_share_code"),
@@ -195,13 +204,14 @@ def live_day_stats(
     battles = list(battles)
     stats = DayStats(player_tag, cap=cap, weekly=cap is None)
     for b in sorted((b for b in battles if b.ranked and b.legend_day == day), key=lambda b: b.timestamp):
+        tag, name, town_hall = known_opponent(b.opponent_tag, b.opponent_name, b.opponent_th)
         hit = Hit(
             kind=b.kind,
             trophies=rule_trophies(b) or 0,
             occurred_at=b.occurred_at.isoformat(),
-            opponent_tag=b.opponent_tag or None,
-            opponent_name=b.opponent_name,
-            opponent_th=b.opponent_th,
+            opponent_tag=tag,
+            opponent_name=name,
+            opponent_th=town_hall,
             stars=b.stars,
             destruction=b.destruction,
             army_share_code=b.army_share_code,
