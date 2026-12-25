@@ -50,7 +50,7 @@ from clashhero.cogs._info_embeds import (
     upgrades_blocks,
 )
 from clashhero.cogs._live_embeds import clan_header
-from clashhero.cogs._log_embeds import arrow
+from clashhero.cogs._log_embeds import arrow, result_arrow
 from clashhero.cogs._options import CLAN_OPTION, PLAYER_OPTION, SEASON_OPTION, USER_OPTION
 from clashhero.cogs._war_embeds import phone_table, plural, rank_table
 from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
@@ -79,6 +79,7 @@ from clashhero.utils.resolve import (
     resolve_player,
 )
 from clashhero.utils.seasons import game_season, previous_game_season, season_label, season_reach
+from clashhero.utils.style import ICONS
 
 __all__ = ["membership_lines"]  # /clan history's list, shared with the player card's Clan History
 
@@ -134,7 +135,7 @@ def _bold_icon(icon: str, value: str) -> str:
 
 def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
     """(name, value, inline) fields for /clan info from a coc.py Clan: numbers in bold beside
-    their game icons, the war record with green ▲ wins and red ▼ losses, one fact per line."""
+    their game icons, the war record with a sign in front of every line, one fact per line."""
     trophy = EMOJIS.get("res_trophy", "🏆")
     war_league = getattr(getattr(c, "war_league", None), "name", None)
     capital_league = getattr(getattr(c, "capital_league", None), "name", None)
@@ -144,8 +145,11 @@ def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
     )
     record = [f"{arrow('up')} **{c.war_wins or 0:,}** won"]
     if c.public_war_log:
-        record += [f"{arrow('down')} **{c.war_losses or 0:,}** lost", f"**{c.war_ties or 0:,}** tied"]
-    record.append(f"**{c.war_win_streak or 0}** win streak")
+        record += [
+            f"{arrow('down')} **{c.war_losses or 0:,}** lost",
+            f"{result_arrow('tie')} **{c.war_ties or 0:,}** tied",
+        ]
+    record.append(f"{ICONS['war']} **{c.war_win_streak or 0}** win streak")
     asks = ("required_townhall", "required_trophies", "required_builder_base_trophies")
     fields = [
         ("Level", f"**{c.level}**", True),
@@ -163,7 +167,7 @@ def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
         ("War Log", "Public" if c.public_war_log else "Private", True),
         ("Requirements", requirements(*(getattr(c, need, None) for need in asks)), True),
         ("Clan Points", _bold_icon(trophy, f"{c.points or 0:,}"), True),
-        ("Capital Points", f"**{getattr(c, 'capital_points', 0) or 0:,}**", True),
+        ("Capital Trophies", _bold_icon(trophy, f"{getattr(c, 'capital_points', 0) or 0:,}"), True),
     ]
     labels = (getattr(c, "_raw_data", None) or {}).get("labels") or []
     if labels:
