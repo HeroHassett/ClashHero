@@ -4,7 +4,7 @@ season history view, and the clan on the season card."""
 import dataclasses
 import io
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import coc
@@ -252,6 +252,63 @@ async def test_days_around_a_reset_show_its_both_sides(db, monkeypatch, spy):
     await cog._day_reply(NS(db=db), TAG, "2026-12-07", None)
     kw = spy["day"]  # began at the floor, ranked where the day before ended
     assert (kw["eod"], kw["bod"], kw["bod_rank"]) == (5070, 5000, 6148)
+
+
+@pytest.mark.parametrize(
+    ("day", "ended", "began", "reset"),
+    [
+        ("2026-12-07", 4992, 5000, True),  # a Monday after a week that ended under 5000
+        ("2026-11-30", 5176, 5000, True),  # a season's first day, for everybody
+        ("2026-12-07", 5034, 5034, False),  # a Monday that goes on where Sunday ended
+        ("2026-12-07", None, 5000, False),  # nobody knows where Sunday ended
+        ("2026-12-08", 5002, 5000, False),  # a Tuesday, after a reading that missed a battle
+    ],
+)
+async def test_todays_card_says_that_the_trophies_were_reset(db, monkeypatch, spy, day, ended, began, reset):
+    """EOD: 4992, +70 and Total: 5070 don't add up without it."""
+    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    await _setup(db, monkeypatch)
+    await db.execute("DELETE FROM legend_days")
+    for d, start, end in ((before, 5011, ended), (day, began, began + 70)):
+        await db.execute("INSERT INTO legend_days VALUES (?, ?, ?, ?, ?)", (TAG, d, SEASON, start, end))
+    monkeypatch.setattr(cog, "_now", lambda: datetime.fromisoformat(f"{day}T20:00:00+00:00"))
+    await cog._day_reply(NS(db=db), TAG, day, None)
+    assert spy["day"]["reset"] is reset
+
+
+async def test_a_past_day_needs_no_word_about_a_reset(db, monkeypatch, spy):
+    """BOD: 5000, +70 and EOD: 5070 add up."""
+    await _reset_week(db, monkeypatch, datetime(2026, 12, 8, 6, tzinfo=UTC))
+    await cog._day_reply(NS(db=db), TAG, "2026-12-07", None)
+    assert (spy["day"]["bod"], spy["day"]["eod"], spy["day"]["reset"]) == (5000, 5070, False)
+
+
+async def test_a_promotion_is_no_reset(db, monkeypatch, spy):
+    """It begins at 5000 too, but the day before counted a tournament of the league below."""
+    await _reset_week(db, monkeypatch, datetime(2026, 12, 8, 4, tzinfo=UTC))
+    await db.execute("INSERT INTO legend_promotions VALUES (?, '2026-12-07')", (TAG,))
+    await cog._day_reply(NS(db=db), TAG, "2026-12-07", None)
+    assert (spy["day"]["eod"], spy["day"]["reset"]) == (5000, False)
+
+
+def test_the_reset_is_written_in_the_right_half_of_the_band(monkeypatch):
+    texts = {}
+    real = cards._game_text
+
+    def game_text(draw, x, cy, text, *args, **kw):
+        width = real(draw, x, cy, text, *args, **kw)
+        texts[str(text)] = (x, cy, width)
+        return width
+
+    monkeypatch.setattr(cards, "_game_text", game_text)
+    card = dict(player_name="Alice", day=DAY, today=True, trophies=5070, eod=4992, cap=8)
+    cards.render_legend_day(**card, attacks=[], defenses=[])
+    assert not any("reset" in text for text in texts)
+    cards.render_legend_day(**card, attacks=[], defenses=[], reset=True)
+    x, cy, width = texts["\u21ba Beginning of day trophies reset to 5000"]
+    left, right = cards.SUB_COLS[1]
+    assert cards._px(left) < x and x + width < cards._px(right)
+    assert cy == texts["Current League Day"][1]
 
 
 async def test_promotion_day_shows_where_it_began(db, monkeypatch, spy):

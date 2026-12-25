@@ -234,6 +234,26 @@ async def test_a_day_after_a_reset_begins_at_5000(db, now, drawn, sunday, ended)
     assert (drawn[-1]["bod"], drawn[-1]["bod_estimated"]) == (5000, False)
 
 
+@pytest.mark.parametrize(
+    ("sunday", "ended", "began", "reset"),
+    [
+        ("2026-12-06", 4990, 5000, True),  # below 5000
+        ("2026-12-06", 5140, 5140, False),  # above it
+        ("2026-12-06", None, 5000, False),  # nobody knows
+        ("2026-11-29", 5300, 5000, True),  # the last day of a season
+    ],
+)
+async def test_todays_card_says_that_the_trophies_were_reset(db, now, drawn, sunday, ended, began, reset):  # noqa: F811
+    monday = (datetime.fromisoformat(sunday) + timedelta(days=1)).date()
+    now(f"{monday}T18:00")
+    if ended:
+        await nightly_ranking(db, sunday, ended)
+    older = [api_battle("2026-11-28T04:00", kind="homeVillage")]
+    log = older + battles(sunday, 8) + battles(monday, 1, stars=1, pct=71)
+    await live(db, log, str(monday), trophies=began - 12)
+    assert (drawn[-1]["eod"], drawn[-1]["reset"]) == (ended or began, reset)
+
+
 async def test_a_day_the_log_has_lost_the_beginning_of(db, now, drawn):  # noqa: F811
     """Nobody can tell whether a battle came after Monday's reading, so Tuesday only likely began there."""
     now("2026-12-03T18:00")
