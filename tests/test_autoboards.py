@@ -978,10 +978,11 @@ async def test_every_board_about_a_season_thats_over_says_that_its_standings_are
 
 
 @pytest.mark.parametrize("board", SEASONAL)
-async def test_a_final_board_without_numbers_names_its_season(db, board):
-    """Not "since the season started", as if it were still on."""
+async def test_a_final_board_without_numbers_names_its_season_once(db, board):
+    """In its heading. And not "since the season started", as if it were still on."""
     body = await cog.render_body(db, board, ["#C1"], {"#C1": "Alpha"}, at(30, 4, 59, 59), final=True)
-    assert body.endswith(" recorded in the season Nov 2 – Nov 30, 2026.")
+    assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
+    assert body.endswith(" recorded in that season.") and body.count("Nov 30") == 1
 
 
 @pytest.mark.parametrize("board", SEASONAL)
@@ -1303,7 +1304,7 @@ async def test_final_trophies_posted_by_hand_are_never_todays(db, monkeypatch):
     now = at(10, 12, month=12)
     boards = await _board(db, "trophies", Schedule("season_end"), now)
     assert await _by_hand(boards, monkeypatch, now) == (
-        "**Final standings · Nov 2 – Nov 30, 2026**\nNo trophies recorded in the season Nov 2 – Nov 30, 2026."
+        "**Final standings · Nov 2 – Nov 30, 2026**\nNo trophies recorded in that season."
     )
 
 
