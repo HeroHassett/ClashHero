@@ -188,14 +188,22 @@ def test_emoji_image_is_square_png():
         assert out.size == (emojis.EMOJI_SIZE, emojis.EMOJI_SIZE) and out.mode == "RGBA"
 
 
-def test_unit_grid_uses_icons_only_when_complete(registry):
-    cells = [("Barbarian", "13/13", "✓"), ("Archer", "12/13", "")]
-    registry.load([E("barbarian")])
-    assert "`Barbarian" in info.chip_grid(cells)[0]  # one icon missing: keep the text grid
+def test_unit_grid_names_only_the_units_without_an_icon(registry):
+    """A new unit has no icon until somebody makes the pictures again. The others keep theirs."""
+    cells = [("Barbarian", "13/13", "✓"), ("New Troop", "2/5", ""), ("Archer", "12/13", "")]
+    assert info.chip_grid(cells) == ["`Barbarian 13/13✓` `New Troop 2/5` `Archer 12/13`"]  # none has one
     registry.load([E("barbarian"), E("archer")])
-    row = info.chip_grid(cells)[0]
     # The level and the ✓ are padded apart, so every "/" lines up.
-    assert row.startswith("<:barbarian:1>`13/13✓`") and "<:archer:1>`12/13 `" in row
+    icons = "<:barbarian:1>`13/13✓` <:archer:1>`12/13 `"
+    assert info.chip_grid(cells) == [icons, "`New Troop 2/5`"]
+    # A line each: two names in a row are too wide for a phone.
+    newer = [("Another New Troop", "1/3", "✓"), ("Third", "10/12", "")]
+    assert info.chip_grid([*cells, *newer]) == [
+        icons,
+        "`New Troop           2/5 `",
+        "`Another New Troop   1/3✓`",
+        "`Third             10/12 `",
+    ]
 
 
 def test_th_spread_and_profile_icons(registry):
