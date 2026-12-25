@@ -134,13 +134,20 @@ async def activity_hours(db: Database, clan_tags: Sequence[str], since: datetime
 # ------------------------------------------------------------------ season stats
 
 
-async def clan_donations(db: Database, clan_tag: str, season_id: str) -> list[Row]:
+async def clan_donations(db: Database, clan_tag: str, season_id: str, at: datetime) -> list[Row]:
+    """A season's donations in a clan, most first: of everybody who was a member then (``here``), also
+    without any, and of who else gave or took some there."""
+    here = in_clan_at("?", "?")
     return await db.fetchall(
-        "SELECT s.player_tag, COALESCE(p.name, s.player_tag) AS name, s.donations, s.received "
-        "FROM season_stats s LEFT JOIN players p ON p.player_tag = s.player_tag "
-        "WHERE s.season_id = ? AND s.clan_tag = ? AND (s.donations > 0 OR s.received > 0) "
-        "ORDER BY s.donations DESC, s.received ASC",
-        (season_id, clan_tag),
+        "WITH listed AS (SELECT player_tag FROM season_stats "
+        "WHERE season_id = ? AND clan_tag = ? AND (donations > 0 OR received > 0) "
+        f"UNION SELECT player_tag FROM players p WHERE {here}) "
+        "SELECT l.player_tag, COALESCE(p.name, l.player_tag) AS name, "
+        f"COALESCE(s.donations, 0) AS donations, COALESCE(s.received, 0) AS received, {here} AS here "
+        "FROM listed l LEFT JOIN players p ON p.player_tag = l.player_tag LEFT JOIN season_stats s "
+        "ON s.player_tag = l.player_tag AND s.season_id = ? AND s.clan_tag = ? "
+        "ORDER BY donations DESC, received, name COLLATE NOCASE",
+        (season_id, clan_tag, *[clan_tag, _iso(at), clan_tag] * 2, season_id, clan_tag),
     )
 
 
