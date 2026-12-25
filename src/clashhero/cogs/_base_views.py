@@ -21,7 +21,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._accounts_ui import MAX_OPTIONS, th_emoji
 from clashhero.cogs._base import check_can_post, closed_channels, closed_lines, send_error
 from clashhero.cogs._log_embeds import star_icon
-from clashhero.cogs._roster_views import EphemeralView
+from clashhero.cogs._roster_views import ChannelPicker, EphemeralView
 from clashhero.cogs._war_embeds import bold_count, cwl_season_label, plural
 from clashhero.constants import NEWEST_TOWN_HALL
 from clashhero.repos import bases as base_repo
@@ -1483,37 +1483,29 @@ class ConfirmDelete(EphemeralView):
         self.card.origin = interaction
 
 
-class PostPicker(EphemeralView):
-    """Where to post a base: a channel menu. The caller and the bot must both be able to post
-    there (as ``/bases post``)."""
+class PostPicker(ChannelPicker):
+    """Where to post a base (as ``/bases post``)."""
 
     def __init__(self, base: Mapping[str, Any], *, color: discord.Color | None) -> None:
-        super().__init__(timeout=600)
-        self.base_id, self.name, self.color = base["id"], base["name"], color
-        self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Channel",
-            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
-        )
-        self.channel_select.callback = self.pick
-        self.add_item(self.channel_select)
+        super().__init__(_md(base["name"]), color=color)
+        self.base_id = base["id"]
 
-    def embed(self) -> discord.Embed:
-        return discord.Embed(description=f"📨 Where should I post **{_md(self.name)}**?", color=self.color)
+    @classmethod
+    async def open(cls, base_id: int, interaction: discord.Interaction) -> PostPicker:
+        await require(interaction)
+        base = await base_repo.get_base(interaction.client.db, base_id)
+        if base is None:
+            raise ResolveError(GONE)
+        return cls(base, color=await guild_color(interaction.client, interaction.guild_id))
 
-    async def pick(self, interaction: discord.Interaction) -> None:
+    async def post(self, interaction: discord.Interaction, channel) -> str:
         from clashhero.cogs.bases import load_image, post_base
 
-        await require(interaction)
         db = interaction.client.db
-        channel = interaction.client.get_channel(self.channel_select.values[0].id)
-        if channel is None:
-            raise ResolveError("I can't see that channel.")
         base = await base_repo.get_base(db, self.base_id)
         if base is None:
             raise ResolveError(GONE)
         check_can_post(interaction, channel, files=await load_image(db, base["id"]) is not None)
         await interaction.response.defer()  # posting uploads the screenshot
         await post_base(interaction.client, base, channel)
-        self.stop()
-        text = f"Posted **{_md(base['name'])}** in {channel.mention}."
-        await interaction.edit_original_response(embed=ok_embed(text), view=None)
+        return f"Posted **{_md(base['name'])}** in {channel.mention}."

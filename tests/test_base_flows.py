@@ -348,6 +348,30 @@ async def test_slash_add_and_edit_take_cc_troops(db):
     assert (await base_repo.get_base_by_name(db, 1, "Ring"))["cc_troops"] == "Archers"
 
 
+async def test_a_new_base_can_be_posted_from_its_answer(db, monkeypatch):
+    monkeypatch.setattr(checks, "has_permission", managers)
+    here = PostChannel(CHANNEL)
+    bot = FakeBot(db, [here])
+    added = act(bot)
+    await Bases.add.callback(Bases(bot), added, "Ring", 16)
+    answer = added.followup.sent[-1][1]
+    assert "Post it with `/bases post`." in answer["embed"].description  # the way for later
+    with pytest.raises(checks.MissingManagerRole):
+        await button(answer["view"], "Post").callback(act(bot, 7))
+    press = act(bot)
+    await button(answer["view"], "Post").callback(press)
+    asked = press.response.last("send")
+    assert asked["ephemeral"] is True and "Where should I post **Ring**?" in asked["embed"].description
+    asked["view"].channel_select._values = [NS(id=CHANNEL)]
+    where = act(bot, guild=ServerGuild())
+    await asked["view"].channel_select.callback(where)
+    assert [post["embed"].title for _, post in here.sent] == ["Ring"]
+    assert f"Posted **Ring** in <#{CHANNEL}>" in where.original_edits[-1]["embed"].description
+    await base_repo.delete_base(db, (await base_repo.get_base_by_name(db, 1, "Ring"))["id"])
+    with pytest.raises(ResolveError, match="This base was deleted"):
+        await button(answer["view"], "Post").callback(act(bot))
+
+
 async def test_slash_add_and_edit_take_only_links_to_a_base(db):
     bot = FakeBot(db)
     cog = Bases(bot)

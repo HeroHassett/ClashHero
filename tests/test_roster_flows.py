@@ -16,6 +16,7 @@ from clashhero.cogs import rosters as cog_mod
 from clashhero.cogs._log_embeds import arrow
 from clashhero.repos import rosters as repo
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils import checks
 from clashhero.utils.checks import MissingManagerRole
 from clashhero.utils.fmt import ts
 from clashhero.utils.resolve import ResolveError
@@ -191,6 +192,18 @@ def still_manager(monkeypatch):
         return None
 
     monkeypatch.setattr(cog_mod, "require", allowed)
+
+
+@pytest.fixture
+def roster_managers(monkeypatch):
+    """The ids of the roster managers; every press asks again."""
+    ids = {7}
+
+    async def has_permission(interaction, scope="bot"):
+        return scope == "roster" and interaction.user.id in ids
+
+    monkeypatch.setattr(checks, "has_permission", has_permission)
+    return ids
 
 
 def text_of(embed: discord.Embed) -> str:
@@ -843,6 +856,86 @@ async def test_create_and_edit_read_the_times_back(db, settings):
     assert (await edited(end_time=FUTURE)).endswith(f"Signups close {at}")
     assert (await edited(start_time=FUTURE)).endswith(f"Starts {at}")
     assert "<t:" not in await edited(max_members=20)
+
+
+async def new_roster(cog, how) -> dict:
+    """The answer to the command that made the roster "New"."""
+    it = FakeInteraction(cog.bot)
+    if how == "clone":
+        await cog.clone.callback(cog, it, str(await make(cog.db, "Old")), "New")
+    else:
+        await cog.create.callback(cog, it, "#C", "New", import_members=how == "import")
+    return it.followup.sent[-1][1] if it.followup.sent else it.response.last("send")
+
+
+async def pick_channel(picker, channel_id, bot, user=None):
+    it = FakeInteraction(bot)
+    it.user = user or it.user
+    (menu,) = picker.children
+    menu._values = [NS(id=channel_id)]
+    await menu.callback(it)
+    return it
+
+
+@pytest.mark.parametrize("how", ["create", "import", "clone"])
+async def test_a_new_roster_can_be_posted_from_its_answer(db, settings, roster_managers, how):
+    """With the words and the steps of a base layout's Post button."""
+    here, bot = FakeChannel(60), settings.bot
+    bot.channels[60] = here
+    answer = await new_roster(settings, how)
+    assert "Post it with `/roster post`." in answer["embed"].description  # the way for later
+    assert buttons(answer["view"]) == ["Post"]
+    asked = (await click(answer["view"], "Post", bot)).response.last("send")
+    assert asked["ephemeral"] is True
+    assert asked["embed"].description == "📨 Where should I post **New**?" and here.sent == []
+    done = (await pick_channel(asked["view"], 60, bot)).original_edits[-1]
+    assert done["embed"].description == "✅ Posted **New** in <#60>." and done["view"] is None
+    ((_, post),) = here.sent
+    assert post["embed"].title == "New" and post["view"] is not None
+    row = await repo.get_roster_by_name(db, 1, "New")
+    assert (row["channel_id"], row["message_id"]) == (60, 5000)
+
+
+async def test_a_roster_is_only_posted_where_both_can_write(db, settings, roster_managers):
+    bots, mine, open_to_both = (
+        FakeChannel(61, closed_to=[BOT]),
+        FakeChannel(62, closed_to=[7]),
+        FakeChannel(63),
+    )
+    bot = settings.bot
+    bot.channels |= {c.id: c for c in (bots, mine, open_to_both)}
+    answer = await new_roster(settings, "create")
+    picker = (await click(answer["view"], "Post", bot)).response.last("send")["view"]
+    leader = discord.Member.__new__(discord.Member)  # a real one: the channel check applies
+    leader._user, leader.guild = FakeMember(7), FakeGuild()
+    with pytest.raises(ResolveError, match=r"I can't post in <#61>: I'm missing \*\*Send Messages\*\* there"):
+        await pick_channel(picker, 61, bot, leader)
+    with pytest.raises(ResolveError, match="You can't send messages in <#62>"):
+        await pick_channel(picker, 62, bot, leader)
+    with pytest.raises(ResolveError, match="I can't see that channel"):
+        await pick_channel(picker, 64, bot, leader)
+    assert bots.sent == mine.sent == []
+    await pick_channel(picker, 63, bot, leader)  # and the menu still works
+    assert len(open_to_both.sent) == 1
+
+
+async def test_posting_a_new_roster_checks_the_roster_and_the_role_again(db, settings, roster_managers):
+    here, bot = FakeChannel(60), settings.bot
+    bot.channels[60] = here
+    answer = await new_roster(settings, "create")
+    picker = (await click(answer["view"], "Post", bot)).response.last("send")["view"]
+    roster_managers.clear()
+    with pytest.raises(MissingManagerRole):
+        await click(answer["view"], "Post", bot)
+    with pytest.raises(MissingManagerRole):
+        await pick_channel(picker, 60, bot)
+    roster_managers.add(7)
+    await repo.delete_roster(db, (await repo.get_roster_by_name(db, 1, "New"))["id"])
+    with pytest.raises(ResolveError, match="That roster no longer exists"):
+        await click(answer["view"], "Post", bot)
+    with pytest.raises(ResolveError, match="That roster no longer exists"):
+        await pick_channel(picker, 60, bot)
+    assert here.sent == []
 
 
 async def test_a_new_deadline_doesnt_open_a_closed_roster(db):

@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import sqlite3
 from collections.abc import Mapping
+from functools import partial
 from pathlib import PurePath
 from typing import Any
 
@@ -14,8 +15,9 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
-from clashhero.cogs._base_views import CC_TROOPS_MAX, LINK_MAX, LibraryPanel
+from clashhero.cogs._base_views import CC_TROOPS_MAX, LINK_MAX, LibraryPanel, PostPicker
 from clashhero.cogs._log_embeds import player_ref, star_icon
+from clashhero.cogs._roster_views import PostButton
 from clashhero.cogs._war_embeds import cwl_season_label
 from clashhero.cogs.cwl import _season, cwl_season_autocomplete, season_title
 from clashhero.constants import MAX_TOWN_HALL
@@ -318,12 +320,15 @@ class Bases(BaseCog):
         if picture:
             await save_image(self.db, base_id, *picture)
         kind = type.name if type else "War"
+        view = PostButton(partial(PostPicker.open, base_id))
         await interaction.followup.send(
             embed=ok_embed(
                 f"Added base **{_name(name)}** (TH{town_hall}, {kind}). Post it with `/bases post`."
             ),
+            view=view,
             ephemeral=True,
         )
+        view.origin = interaction
 
     @bases.command(name="edit", description="Edit a base layout")
     @app_commands.choices(type=TYPE_CHOICES)
