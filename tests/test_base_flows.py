@@ -176,6 +176,20 @@ async def test_base_set_refused_for_a_replaced_base(db, monkeypatch):
     assert "deleted" in refusal(it)
 
 
+async def test_the_button_of_a_deleted_base_says_so_until_there_is_a_newer_one(db, monkeypatch):
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    old = w.dms.to(101)[0]
+    await base_repo.delete_base(db, (await rows_by_tag(db, w.rid))["#P1"]["base_id"])
+    deleted = "❌ That base was deleted. Ask a leader for another one."
+    assert refusal(await press(old.view, in_dm(w.bot, 101))) == deleted
+    (spiral,) = await add_bases(db, "Spiral")
+    await press_round(await panel_view(w, w.rid), "repick", act(w.bot))  # not sent yet
+    assert refusal(await press(old.view, in_dm(w.bot, 101))) == deleted
+    await rounds.send_round(w.bot, w.rid, by=MANAGER)
+    assert REPLACED in refusal(await press(old.view, in_dm(w.bot, 101)))
+
+
 async def test_base_set_reattaches_the_screenshot(db, monkeypatch):
     w = await sent_round(db, monkeypatch)
     alpha = (await rows_by_tag(db, w.rid))["#P1"]
@@ -829,6 +843,58 @@ async def test_slash_delete_names_who_would_lose_the_base(db, monkeypatch):
     assert "**Alpha** (round 1) has it in an open CWL round and will lose it." in question
 
 
+async def test_the_question_before_deleting_says_that_the_post_stays(db, monkeypatch):
+    ring, _ = await add_bases(db, "Ring", "Moat")
+    await base_repo.update_base(db, ring, channel_id=CHANNEL, message_id=5)
+    bot = FakeBot(db)
+    question = (await slash_delete(bot, "Ring"))["embeds"][0].description
+    assert question.endswith(f"this can't be undone. Its post in <#{CHANNEL}> stays.")
+    assert "post" not in (await slash_delete(bot, "Moat"))["embeds"][0].description
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [("\u3164", "#P1"), ("\u202ecilA", "cilA"), ("*A* @here", "\\*A\\* @\u200bhere")],
+)
+async def test_the_question_before_deleting_shows_odd_names_plainly(db, monkeypatch, name, shown):
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring")
+    await rounds.prepare_round(w.bot, event(1, [("#P1", name, 16)]))
+    question = (await slash_delete(w.bot, "Ring"))["embeds"][0].description
+    assert question.endswith(f"\n**{shown}** (round 1) has it in an open CWL round and will lose it.")
+
+
+@pytest.mark.parametrize("where", ["panel", "slash"])
+async def test_deleting_a_base_redraws_the_round_in_which_somebody_has_it(db, monkeypatch, where):
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.add_guild_clan(1, "#C")
+    if where == "slash":
+        asked = await slash_delete(w.bot, "Ring")
+    else:
+        panel, _ = await open_panel(w.bot)
+        ring = (await base_repo.get_base_by_name(db, 1, "Ring"))["id"]
+        pick, _ = await browse_to(w.bot, panel, 16, ring)
+        it = act(w.bot)
+        await button(pick.followup.sent[-1][1]["view"], "Delete").callback(it)
+        asked = it.response.last("edit")
+    await button(asked["view"], "Delete").callback(act(w.bot))
+    text = await panel_text(w, w.rid)
+    assert "2 players · 1 no base · 1 sent" in text and "`TH16` ⚠️ `—   ` Alpha" in text
+
+
+async def test_deleting_a_base_leaves_the_panel_of_a_locked_round_alone(db, monkeypatch):
+    """It's the record of who had which base."""
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    started = (NOW - timedelta(minutes=5)).isoformat()
+    await db.execute("UPDATE cwl_base_rounds SET locks_at = ? WHERE id = ?", (started, w.rid))
+    before = await panel_text(w, w.rid)
+    asked = await slash_delete(w.bot, "Ring")
+    await button(asked["view"], "Delete").callback(act(w.bot))
+    assert await panel_text(w, w.rid) == before and "`Ring` Alpha" in before
+
+
 async def test_post_from_the_panel_checks_the_channel(db, monkeypatch):
     monkeypatch.setattr(checks, "has_permission", managers)
     await clans(db)
@@ -1195,6 +1261,75 @@ async def test_repick_answers_in_the_order_of_the_lineup(db, monkeypatch):
     await add_bases(db, "Tower", "Box")
     text = await repick()
     assert text.index("**Alpha**: Spiral → Box") < text.index("**Bravo**: Moat → Tower")
+
+
+async def test_repick_replaces_a_base_that_was_deleted_after_it_went_out(db, monkeypatch):
+    """Even one that the player has set already. They hear why there's another one."""
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    await press(w.dms.to(101)[0].view, in_dm(w.bot, 101))
+    before = await rows_by_tag(db, w.rid)
+    assert before["#P1"]["status"] == "set"
+    await base_repo.delete_base(db, before["#P1"]["base_id"])
+    (spiral,) = await add_bases(db, "Spiral")
+    text = reply(await press_round(await panel_view(w, w.rid), "repick", act(w.bot)))
+    assert "**Alpha**: — → Spiral\nPress **Send now** to send them." in text and "Bravo" not in text
+    alpha, bravo = (await rows_by_tag(db, w.rid)).values()
+    assert (alpha["base_id"], alpha["status"], alpha["set_at"]) == (spiral, "draft", None)
+    assert dict(bravo) == dict(before["#P2"])
+    await rounds.send_round(w.bot, w.rid, by=MANAGER)
+    new = w.dms.to(101)[-1]
+    assert new.embed.title == "Spiral"
+    assert "Your earlier base was deleted: set this one instead." in new.embed.description
+
+
+async def test_repick_serves_whoever_lost_a_deleted_base_first(db, monkeypatch):
+    """Before the swaps that are paused, though Alpha has had a base in every round."""
+    w, repick = await out_of_bases(db, monkeypatch)
+    rows = await rows_by_tag(db, w.rid)
+    await base_repo.delete_base(db, rows["#P1"]["base_id"])
+    (tower,) = await add_bases(db, "Tower")
+    assert "**Alpha**: — → Tower" in await repick()
+    assert (await rows_by_tag(db, w.rid))["#P2"]["reason"] == "paused"
+
+
+async def test_repick_without_a_base_for_a_deleted_one_changes_nothing(db, monkeypatch):
+    """Alpha doesn't get the base back that this one was sent instead of."""
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    await add_bases(db, "Spiral", "Tower")
+    rid = await rounds.prepare_round(w.bot, event(2))
+    await rounds.send_round(w.bot, rid, by=MANAGER)
+    await base_repo.delete_base(db, (await rows_by_tag(db, rid))["#P1"]["base_id"])
+    before = {tag: dict(r) for tag, r in (await rows_by_tag(db, rid)).items()}
+    text = reply(await press_round(await panel_view(w, rid), "repick", act(w.bot)))
+    assert text == NO_BASES.format("1 player")
+    assert {tag: dict(r) for tag, r in (await rows_by_tag(db, rid)).items()} == before
+
+
+async def test_repick_replaces_a_leaders_pick_that_was_deleted(db, monkeypatch):
+    """The panel says to press Re-pick for players without a base."""
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    ring, _, spiral = await add_bases(db, "Ring", "Moat", "Spiral")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await change_to(w, rid, "#P1", spiral)
+    await base_repo.delete_base(db, spiral)
+    text = reply(await press_round(await panel_view(w, rid), "repick", act(w.bot)))
+    assert "**Alpha**: — → Ring" in text
+    await rounds.send_round(w.bot, rid, by=MANAGER)
+    [dm] = w.dms.to(101)
+    assert dm.embed.title == "Ring" and "leader" not in dm.embed.description
+
+
+async def test_send_now_names_whoever_has_no_base_though_there_is_one(db, monkeypatch):
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    await base_repo.delete_base(db, (await rows_by_tag(db, w.rid))["#P1"]["base_id"])
+    await add_bases(db, "Spiral")
+    it = await press_round(await panel_view(w, w.rid), "send", act(w.bot))
+    assert reply(it) == "❌ No base: Alpha. Give them one with **Change a base**."
 
 
 async def test_send_button_requires_manager(db, monkeypatch):

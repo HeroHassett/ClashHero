@@ -1661,6 +1661,145 @@ async def test_nothing_goes_out_by_itself_for_a_clan_turned_off(db, monkeypatch)
     assert (await cwl_bases.get_round(db, drafted))["sent_at"] is None
 
 
+# ------------------------------------------------------------------ a deleted base
+
+
+async def panel_after(w, rid):
+    """The lines of the round's panel once it's redrawn."""
+    await rounds.refresh_panel(w.bot, rid)
+    panel = (await cwl_bases.get_round(w.bot.db, rid))["panel_message_id"]
+    return w.channel.messages[panel].edits[-1]["embed"].description.split("\n")
+
+
+def had(rows):
+    return {tag: (r["status"], r["reason"], r["base_id"]) for tag, r in rows.items()}
+
+
+async def test_a_sent_base_that_was_deleted_counts_as_no_base(db, monkeypatch):
+    w = await world(db, monkeypatch, closed={102})
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    ring, _ = await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    await rounds.send_round(w.bot, rid, by=7)
+    await bases.delete_base(db, ring)
+    _, _, _, counts, _, alpha, bravo, _, legend = await panel_after(w, rid)
+    assert counts == "2 players · 1 no base · 1 sent"
+    assert (alpha, bravo) == ("`TH16` ⚠️ `—   ` Alpha", "`TH16` 📨 `Moat` Bravo")
+    assert legend == "-# ⚠️ no base · 📨 sent"
+
+
+@pytest.mark.parametrize("fresh", [(), ("Spiral", "Tower")])
+async def test_a_kept_base_that_was_deleted_counts_as_no_base(db, monkeypatch, fresh):
+    """Also where the player's swap was paused: nothing says any more that they have one."""
+    w = await world(db, monkeypatch, swap_every=0 if fresh else 1)
+    ring, _ = await add_bases(db, "Ring", "Moat")
+    await next_round(w, 1)
+    await add_bases(db, *fresh)
+    rid = await rounds.prepare_round(w.bot, event(2))
+    assert {r["status"] for r in (await rows_by_tag(db, rid)).values()} == {"kept"}
+    await bases.delete_base(db, ring)
+    lines = await panel_after(w, rid)
+    assert "`TH16` ⚠️ `—   ` Alpha" in lines and "1 no base" in lines[3]
+
+
+async def test_a_deleted_base_isnt_marked_as_used_earlier(db, monkeypatch):
+    w = await world(db, monkeypatch, reuse_when_out=True)
+    lineup = LINEUP[:1]
+    ring, moat = await add_bases(db, "Ring", "Moat")
+    await next_round(w, 1, lineup)
+    await next_round(w, 2, lineup)
+    rid = await rounds.prepare_round(w.bot, event(3, lineup))
+    assert (await rows_by_tag(db, rid))["#P1"]["reused"] == 1
+    await bases.delete_base(db, ring)
+    assert "♻️" not in "\n".join(await panel_after(w, rid))
+
+
+async def test_the_summary_names_whoever_has_no_base_though_there_is_one(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P2", 102)
+    ring, _, spiral = await add_bases(db, "Ring", "Moat", "Spiral")
+    rid = await rounds.prepare_round(w.bot, event())
+    await bases.delete_base(db, ring)
+    await rounds.send_round(w.bot, rid, by=7)
+    assert summaries(w.channel) == [
+        "📨 Round **1** bases sent to 1 player · by <@7>\n"
+        "⚠️ No base: Alpha. Give them one with **Change a base**."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("spare", "reuse", "line"),
+    [
+        ("nothing", False, "No base for 1 player: add some"),
+        ("another Town Hall's", False, "No base for 1 player: add some"),
+        ("one of another kind", False, "No base for 1 player: add some"),
+        ("a used one", False, "No base for 1 player: add some"),
+        ("a used one", True, "No base: Alpha. Give them one"),
+    ],
+)
+async def test_a_base_nobody_would_be_given_isnt_offered(db, monkeypatch, spare, reuse, line):
+    w = await world(db, monkeypatch, reuse_when_out=reuse)
+    await db.link_player("#P2", 102)
+    ring, _ = await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    await bases.delete_base(db, ring)
+    if spare == "another Town Hall's":
+        await add_bases(db, "Spiral", th=15)
+    elif spare == "one of another kind":
+        await bases.add_base(db, 1, "Farm", 16, added_by=7, type="farming", link=LINK)
+    elif spare == "a used one":
+        (used,) = await add_bases(db, "Used")
+        await bases.record_usage(db, used, SEASON, None, None, clan_tag="#C")
+    await rounds.send_round(w.bot, rid, by=7)
+    assert line in summaries(w.channel)[0]
+
+
+async def test_whoever_lost_a_deleted_base_gets_another_one_in_the_next_round(db, monkeypatch):
+    """Also in a clan that never swaps bases, and when it was deleted one round later."""
+    w = await world(db, monkeypatch, swap_every=0)
+    ring, moat, spiral, tower = await add_bases(db, "Ring", "Moat", "Spiral", "Tower")
+    await next_round(w, 1)
+    await bases.delete_base(db, ring)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    assert had(await rows_by_tag(db, r2)) == {
+        "#P1": ("draft", "initial", spiral),
+        "#P2": ("kept", "kept", moat),
+    }
+    await bases.delete_base(db, moat)
+    r3 = await rounds.prepare_round(w.bot, event(3))
+    assert had(await rows_by_tag(db, r3))["#P2"] == ("draft", "initial", tower)
+
+
+async def test_a_base_that_isnt_known_stays_so_when_others_are_deleted(db, monkeypatch):
+    """Turned on in round 3: nobody's base is known. It isn't a deleted one, in the round after it
+    (no fresh base for a swap) and in the next."""
+    w = await world(db, monkeypatch)
+    (box,) = await add_bases(db, "Box", th=15)
+    r3 = await rounds.prepare_round(w.bot, event(3))
+    r4 = await rounds.prepare_round(w.bot, event(4))
+    await bases.delete_base(db, box)
+    assert "2 unknown base" in (await panel_after(w, r3))[3]
+    assert "2 swap paused" in (await panel_after(w, r4))[3]
+    r5 = await rounds.prepare_round(w.bot, event(5))
+    for rid, reason in ((r3, "unknown"), (r4, "paused"), (r5, "paused")):
+        assert set(had(await rows_by_tag(db, rid)).values()) == {("kept", reason, None)}
+
+
+async def test_a_three_star_on_a_deleted_base_pauses_no_swap(db, monkeypatch):
+    """There's nothing to keep, and no fresh base for them."""
+    w = await world(db, monkeypatch, only_three_starred=True)
+    ring, _ = await add_bases(db, "Ring", "Moat")
+    await next_round(w, 1)
+    r2 = await rounds.prepare_round(w.bot, event(2))
+    await bases.delete_base(db, ring)
+    await rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW)
+    assert "1 no base" in (await panel_after(w, r2))[3]
+    (spiral,) = await add_bases(db, "Spiral")
+    r3 = await rounds.prepare_round(w.bot, event(3))
+    assert had(await rows_by_tag(db, r3))["#P1"] == ("draft", "initial", spiral)
+
+
 # ------------------------------------------------------------------ the cog
 
 

@@ -29,10 +29,12 @@ from clashhero.cogs._base_views import (
     BaseSetButton,
     auto_send_at,
     count_without_base,
+    missing_base_text,
     panel_link,
     parse_time,
     round_locked,
     round_panel_message,
+    row_state,
     short_names,
     without_base_line,
 )
@@ -82,10 +84,13 @@ NEEDS_CHANNEL = "Pick a channel for base messages first."
 NOT_LINKED = "This clan isn't linked to this server any more. Link it again with `/setup clan`."
 NOT_YOURS = "Only the player this base is for, or a manager, can mark it set."
 REPLACED = "This base was replaced; use your newer message."
+DELETED = "That base was deleted. Ask a leader for another one."
 NOT_PLAYING = "This player isn't in the round's lineup any more, so there's no base to set."
 ROUND_GONE = "This round's bases were deleted."
 HELD = ("sent", "set", "kept")  # a base the player was given or kept
 GIVEN = ("sent", "set")  # a new base the player was given
+# The row of a base that takes the place of one a player had: nothing of the old one counts any more.
+UNSENT = {"status": "draft", "sent_at": None, "set_at": None, "reminded_at": None, "delivered_via": None}
 # ``delivered_via`` of what ``tick`` still has to send. A draft that Discord couldn't take, or whose
 # player came in after the round went out: its ``sent_at`` is only part of the post's name then, so that
 # Discord knows it again. For a withdrawn player: the word that there's no base to set any more.
@@ -105,6 +110,7 @@ REASON_TEXTS = {
     "schedule": "Time to swap: here's a fresh base.",
     "three_star": "Your base was 3-starred, so here's a fresh one.",
     "leader": "Your leader picked this base for you.",
+    "deleted": "Your earlier base was deleted: set this one instead.",
 }
 REUSED_TEXTS = {  # no fresh base was left for the swap
     "schedule": "Time to swap. No fresh base was left, so this one was used earlier this season.",
@@ -156,10 +162,14 @@ def _set_all_the_same(r: Mapping[str, Any]) -> bool:
 def previous_bases(history: Sequence[Mapping[str, Any]]) -> dict[str, int | None]:
     """Each player's base as of their latest round this season: the one they were sent or kept
     (UNKNOWN when it isn't known). Unsent drafts and withdrawn bases don't count, unless they'd set
-    theirs."""
+    theirs. Whoever had one that was deleted has none."""
     previous: dict[str, int | None] = {}
     for r in history:  # in round order, so a later round wins
-        if r["status"] in HELD or _set_all_the_same(r):
+        if not (r["status"] in HELD or _set_all_the_same(r)):
+            continue
+        if r["base_id"] is None and r["reason"] not in ("paused", "unknown"):
+            previous.pop(r["player_tag"], None)
+        else:
             previous[r["player_tag"]] = r["base_id"]  # None (UNKNOWN) for an unknown base
     return previous
 
@@ -546,7 +556,8 @@ class SendReport:
     outsiders: list[str] = field(default_factory=list)  # linked to someone who isn't in this server
     undelivered: list[str] = field(default_factory=list)  # reached nobody: still to send (draft)
     held_up: list[str] = field(default_factory=list)  # Discord couldn't take it: sent again by itself
-    without: int = 0  # how many players of the round have no base to send
+    without: int = 0  # how many players of the round have no base, for lack of one
+    missing: list[str] = field(default_factory=list)  # have none, though there is one for them
     locked: bool = False  # nothing was sent: the round had locked
     summary_in: int | None = None  # the channel that has the summary
 
@@ -682,6 +693,8 @@ def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> 
         failed = plural(len(report.undelivered) + len(report.held_up), "base")
         head = f"{ICONS['warning']} Round **{round_no}**: {failed} couldn't be sent"
     lines = [head + SEP + sender]
+    if report.missing:
+        lines.append(f"{ICONS['warning']} {missing_base_text(report.missing)}")
     if report.without:
         lines.append(without_base_line(report.without))
     if report.dm_failed:
@@ -861,8 +874,8 @@ async def _post_list(
             if n == 0 and summary is not None:
                 report.summary_in = settings.channel_id
         else:
-            names = report.held_up if via == LATER else report.undelivered
-            names += [p.name for p in listed]
+            reached_nobody = report.held_up if via == LATER else report.undelivered
+            reached_nobody += [p.name for p in listed]
     return went
 
 
@@ -879,6 +892,24 @@ async def _post_summary(
         summary = discord.Embed(description=send_summary(rnd, report, by), color=color)
         if await send_to_channel(bot, settings.channel_id, embed=summary) is not None:
             report.summary_in = settings.channel_id
+
+
+async def _without_base(
+    db, rnd: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], settings: repo.CwlBaseSettings
+) -> tuple[int, list[str]]:
+    """The round's players who have no base (``rows``: everybody's): how many there is none for, and the
+    names of the others. Their base was deleted, or bases were added since."""
+    none = [a for a in rows if row_state(a) == "none"]
+    if not none:
+        return 0, []
+    guild_id = rnd["guild_id"]
+    out = {a["base_id"] for a in rows if a["status"] != "withdrawn"}
+    if not settings.reuse_when_out:
+        used, _, _ = await _freshness(db, guild_id, rnd["clan_tag"], rnd["season_id"], rnd["round_no"])
+        out |= used
+    spare = {b.town_hall for b in _library(await base_repo.all_bases(db, guild_id)) if b.id not in out}
+    names = [plain_name(a["player_name"], a["player_tag"]) for a in none if a["town_hall"] in spare]
+    return len(none) - len(names), names
 
 
 async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = False) -> SendReport:
@@ -910,7 +941,7 @@ async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = Fals
         if held_up:
             drafts = [a for a in drafts if a["delivered_via"] == LATER]
         else:
-            report.without = count_without_base(rows)
+            report.without, report.missing = await _without_base(db, rnd, rows, settings)
         summary = partial(send_summary, rnd, by=by)
         await _send_drafts(bot, rnd, drafts, settings, color, report, summary=summary)
         # With no base to send yet the round hasn't gone out: bases picked later still go by themselves.
@@ -1128,9 +1159,15 @@ BASE_GONE = "That base was deleted."
 async def refresh_clan_panels(bot, guild_id: int, clan_tag: str) -> None:
     """Redraw the panels of the clan's rounds in this server that haven't locked yet (after its
     settings changed: a panel shows the delivery and when it sends by itself)."""
-    for rnd in await repo.open_rounds(bot.db, guild_id, clan_tag):
-        if rnd["panel_message_id"] and not is_locked(rnd):
-            await refresh_panel(bot, rnd["id"])
+    await refresh_open_panels(bot, [r["id"] for r in await repo.open_rounds(bot.db, guild_id, clan_tag)])
+
+
+async def refresh_open_panels(bot, round_ids: Iterable[int]) -> None:
+    """Redraw the panels of those of these rounds that haven't locked yet."""
+    for round_id in round_ids:
+        rnd = await repo.get_round(bot.db, round_id)
+        if rnd is not None and not is_locked(rnd):
+            await refresh_panel(bot, round_id)
 
 
 @dataclass(frozen=True)
@@ -1208,18 +1245,11 @@ async def change_base(bot, round_id: int, assignment_id: int, base_id: int) -> B
             change = BaseChange(player, base["name"], "draft")
         else:
             # Saved as a draft first, so a send cut short leaves it for leaders to send.
-            unsent = {
-                "status": "draft",
-                "sent_at": None,
-                "set_at": None,
-                "reminded_at": None,
-                "delivered_via": None,
-            }
-            await repo.update_assignment(db, a["id"], **pick, **unsent)
+            await repo.update_assignment(db, a["id"], **pick, **UNSENT)
             settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
             color = await guild_color(bot, rnd["guild_id"])
             # The time tells this post from an earlier one: changed back, a base goes out a second time.
-            row = {**a, **pick, **unsent, "sent_at": _now().isoformat()}
+            row = {**a, **pick, **UNSENT, "sent_at": _now().isoformat()}
             report = SendReport()
             went = await _send_drafts(bot, rnd, [row], settings, color, report)
             if report.sent:
@@ -1255,31 +1285,36 @@ def _withdrawn_bases(rows: Iterable[Mapping[str, Any]]) -> set[int]:
 
 
 def _repickable(a: Mapping[str, Any]) -> bool:
-    """A base the bot picked that hasn't gone out (not a leader's pick), or a swap paused because
-    no fresh base was left."""
-    if a["status"] == "draft":
-        return a["reason"] != "leader"
-    return a["status"] == "kept" and a["reason"] == "paused"
+    """A base the bot picked that hasn't gone out (not a leader's pick), a swap paused because no
+    fresh base was left, or no base at all: there was none, or it was deleted."""
+    return row_state(a) in ("none", "paused") or (a["status"] == "draft" and a["reason"] != "leader")
 
 
-def _swap_reason(
+def _new_reason(
     a: Mapping[str, Any], previous: Mapping[str, int | None], town_halls: Mapping[int, int], three_star: bool
 ) -> str:
-    """Why a paused swap was due, as drafting says it: a new Town Hall, else the clan's swaps."""
-    prev = previous.get(a["player_tag"])
+    """Why a re-pick gives a base to a player whose base, or leader's pick, was deleted or whose swap
+    was paused: a swap is said to be due as drafting says it, for a new Town Hall or else by the clan's
+    settings."""
+    if a["status"] in GIVEN or a["reason"] == "deleted":
+        return "deleted"
+    if a["player_tag"] not in previous:
+        return "initial"
+    prev = previous[a["player_tag"]]
     if prev is not None and town_halls.get(prev, a["town_hall"]) != a["town_hall"]:
         return "schedule"
-    return "three_star" if three_star else "schedule"
+    return "three_star" if three_star and a["reason"] == "paused" else "schedule"
 
 
 async def repick_round(bot, round_id: int) -> RepickReport:
     """Draft again the bases the bot picked that haven't gone out (``draft`` rows other than a
-    leader's picks) and the swaps paused for lack of fresh bases, by the drafting rules and with
-    the library and the season's use as they are now. A paused swap that gets a base becomes a draft,
-    to go out with the round (or with **Send now** once the round went out). A leader's picks and the
-    bases players were sent, set or keep stay as they are, and nobody else can be given them; nor
-    anyone's base from before this round. A swap left with nothing fresh is paused: the player keeps
-    their earlier base. Refused once the round has locked."""
+    leader's picks), the swaps paused for lack of fresh bases, and those of players whose base was
+    deleted, by the drafting rules and with the library and the season's use as they are now. A paused
+    swap or a deleted base that gets a base becomes a draft, to go out with the round (or with **Send
+    now** once the round went out). A leader's picks and the bases players were sent, set or keep stay
+    as they are, and nobody else can be given them; nor anyone's base from before this round. A swap
+    left with nothing fresh is paused: the player keeps their earlier base. Refused once the round has
+    locked."""
     db = bot.db
     report = RepickReport()
     async with _lock(("send", round_id)):
@@ -1315,6 +1350,8 @@ async def repick_round(bot, round_id: int) -> RepickReport:
         since, given = held_since(history), _given(rows)
 
         def picks_at(a: Mapping[str, Any]) -> tuple[int, int]:
+            if a["status"] in GIVEN:  # what they were sent was deleted
+                return 0, 0
             player = LineupPlayer(a["player_tag"], a["player_name"], a["town_hall"])
             return turn(player, previous, town_halls, given, since)
 
@@ -1331,17 +1368,19 @@ async def repick_round(bot, round_id: int) -> RepickReport:
                     reuse_when_out=settings.reuse_when_out,
                     avoid=_withdrawn_bases(everybody),
                 )
-                kept = base_id is None and a["reason"] != "initial"
+                kept = base_id is None and a["player_tag"] in previous
                 if base_id is not None:
                     taken.add(base_id)
                     fields = {"base_id": base_id, "reused": int(reused)}
-                    if a["status"] == "kept":  # a paused swap goes ahead, to send with the round
-                        reason = _swap_reason(a, previous, town_halls, settings.only_three_starred)
-                        fields |= {"reason": reason, "status": "draft"}
+                    if a["status"] != "draft" or a["reason"] == "leader":
+                        reason = _new_reason(a, previous, town_halls, settings.only_three_starred)
+                        fields |= {"reason": reason, **UNSENT}
+                elif a["status"] in GIVEN:  # they were told to swap the base from before this round
+                    continue
                 elif kept:  # a swap with nothing fresh left is paused: they keep their base
                     base_id = previous.get(a["player_tag"])
                     fields = {"base_id": base_id, "reused": 0, "reason": "paused", "status": "kept"}
-                else:  # a new player with nothing fresh left gets no base
+                else:  # nor is there one for a new player, or in place of a deleted one
                     fields = {"base_id": None, "reused": 0}
                 if all(a[k] == v for k, v in fields.items()):
                     continue
@@ -1381,8 +1420,8 @@ async def press_base_set(interaction: discord.Interaction, assignment_id: int, b
     """**Base set ✅** pressed on a base message: the player it's for, or a manager, marks it set
     and the message shows when; anyone else is refused privately. A message whose base was
     replaced since (the assignment now holds another base, or isn't sent any more) is refused
-    too, and so is one of a player who isn't in the lineup any more. Pressed again, it shows the
-    first time it was set."""
+    too, and so is one whose base was deleted, or of a player who isn't in the lineup any more.
+    Pressed again, it shows the first time it was set."""
     bot = interaction.client
     db = bot.db
     a = await repo.get_assignment(db, assignment_id)
@@ -1403,6 +1442,9 @@ async def press_base_set(interaction: discord.Interaction, assignment_id: int, b
         a = await repo.get_assignment(db, assignment_id)
     if a is not None and a["status"] == "withdrawn":
         await _refuse(interaction, NOT_PLAYING)
+        return
+    if base is None and (a is None or a["base_id"] is None or a["status"] not in GIVEN):
+        await _refuse(interaction, DELETED)
         return
     if base is None or a is None or a["base_id"] != base_id or a["status"] != "set":
         await _refuse(interaction, REPLACED)
@@ -1766,7 +1808,7 @@ async def _three_star_swap(
     )
     base = await base_repo.get_base(db, base_id) if base_id is not None else None
     if base is None:  # nothing fresh left: paused, and the 3-star still counts at the next swap
-        if row["reason"] == "paused":
+        if row_state(row) in ("none", "paused"):
             return False
         known = {a["town_hall"] for a in rows if a["reason"] == "paused" or _got_none(a)}
         await repo.update_assignment(db, row["id"], reason="paused")

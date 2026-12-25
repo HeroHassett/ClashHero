@@ -92,7 +92,15 @@ async def update_base(db: Database, base_id: int, **fields: Any) -> None:
 
 
 async def delete_base(db: Database, base_id: int) -> None:
-    await db.execute("DELETE FROM war_bases WHERE id = ?", (base_id,))
+    """Delete a base. Whoever keeps it in a CWL round has none then, which isn't the same as one that
+    isn't known."""
+    async with db.batch():
+        await db.execute(
+            "UPDATE cwl_base_assignments SET reused = 0, "
+            "reason = CASE status WHEN 'kept' THEN 'deleted' ELSE reason END WHERE base_id = ?",
+            (base_id,),
+        )
+        await db.execute("DELETE FROM war_bases WHERE id = ?", (base_id,))
 
 
 async def list_bases_with_usage(
