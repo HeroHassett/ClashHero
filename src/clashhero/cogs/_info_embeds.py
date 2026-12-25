@@ -957,14 +957,6 @@ def history_blocks(
     return blocks
 
 
-# ------------------------------------------------------------------ CSV
-
-
-def rows_from(records: Iterable[Any], columns: Sequence[str]) -> list[list[Any]]:
-    """Pick ``columns`` out of sqlite Rows / dicts."""
-    return [[r[c] for c in columns] for r in records]
-
-
 # ------------------------------------------------------------------ armies
 
 

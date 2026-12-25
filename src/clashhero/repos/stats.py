@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime, timedelta
 from functools import cache
 
@@ -15,7 +15,7 @@ from clashhero.utils.ranked import trophy_order
 from clashhero.utils.seasons import in_ranked_week, season_by_id
 
 
-def _in(values: Sequence[str]) -> str:
+def _in(values: Collection[str]) -> str:
     return ",".join("?" * len(values)) or "NULL"
 
 
@@ -31,6 +31,22 @@ def _iso(dt: datetime) -> str:
 
 
 # ------------------------------------------------------------------ members
+
+
+async def clan_names(db: Database, clan_tags: Collection[str]) -> dict[str, str]:
+    """The names of those of these clans that the bot has one for."""
+    rows = await db.fetchall(
+        f"SELECT clan_tag, name FROM clans WHERE clan_tag IN ({_in(clan_tags)})", tuple(clan_tags)
+    )
+    return {r["clan_tag"]: r["name"] for r in rows}
+
+
+async def members_now(db: Database, clan_tags: Collection[str]) -> dict[str, str]:
+    """Everybody who is in one of these clans, with the clan."""
+    rows = await db.fetchall(
+        f"SELECT player_tag, clan_tag FROM players WHERE clan_tag IN ({_in(clan_tags)})", tuple(clan_tags)
+    )
+    return {r["player_tag"]: r["clan_tag"] for r in rows}
 
 
 def in_clan_at(clan: str, at: str) -> str:

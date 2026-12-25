@@ -6,6 +6,7 @@ import csv
 import io
 import re
 from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 # A cell starting with one of these is run as a formula by Excel, LibreOffice and Google Sheets
@@ -13,6 +14,7 @@ from typing import Any
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 # What Windows, macOS or Linux don't take in a file name.
 _NOT_IN_FILE_NAMES = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]+')
+_ROUNDED = 10**15  # Excel keeps 15 digits of a number, which would change the last ones of a Discord id
 
 
 def csv_name(title: str, fallback: str) -> str:
@@ -20,13 +22,24 @@ def csv_name(title: str, fallback: str) -> str:
     return f"{_NOT_IN_FILE_NAMES.sub('-', title).strip(' .-') or fallback}.csv"
 
 
+def csv_time(stored: str | None) -> str | None:
+    """A stored time as spreadsheets read one, in UTC: "2026-12-25 05:52"."""
+    if not stored:
+        return None
+    at = datetime.fromisoformat(stored)
+    return f"{at.astimezone(UTC) if at.tzinfo else at:%Y-%m-%d %H:%M}"
+
+
 def safe_cell(value: Any) -> Any:
-    """``value`` for a CSV cell: None as empty, and text that a spreadsheet would run as a
-    formula quoted with a leading ' (numbers are left alone, so negative numbers stay numbers)."""
+    """``value`` for a CSV cell: None as empty, and quoted with a leading ' what a spreadsheet would
+    change: text it would run as a formula, and a number too long for it (the others are left alone, so
+    negative numbers stay numbers)."""
     if value is None:
         return ""
     if isinstance(value, str) and value.startswith(_FORMULA_START):
         return "'" + value
+    if isinstance(value, int) and value >= _ROUNDED:
+        return f"'{value}"
     return value
 
 
