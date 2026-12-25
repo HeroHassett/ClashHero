@@ -1248,8 +1248,9 @@ STATE_NEWS_WINDOW = timedelta(minutes=30)
 # over. A war found ended long ago (the bot was down, or missed the end) is updated without posts.
 # The same goes for a raid weekend and for the Clan Games.
 RESULT_NEWS_WINDOW = timedelta(hours=6)
-# A post that comes this long after the end it's about (the bot was off) says how long ago that was.
-LATE = timedelta(minutes=10)
+# A post that comes this long after the end it's about (the bot was off) says how long ago that was. Some
+# minutes are as usual: the raid log is read every ten minutes, and the API's answers can be minutes old.
+LATE = timedelta(minutes=15)
 # What a stored war's states began with.
 WAR_TIMES = {"preparation": "preparation_start", "inWar": "start_time", "warEnded": "end_time"}
 

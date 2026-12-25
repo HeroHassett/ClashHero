@@ -463,7 +463,7 @@ def stamp(at: datetime, style: str = "R") -> str:
 
 
 @pytest.mark.parametrize("cwl", [True, False])
-@pytest.mark.parametrize(("off", "late"), [(9 * MINUTE, False), (timedelta(hours=4), True)])
+@pytest.mark.parametrize(("off", "late"), [(13 * MINUTE, False), (timedelta(hours=4), True)])
 async def test_posts_about_a_wars_end_say_when_that_was(world, cwl, off, late):
     """The bot was off as it ended. The time in their footers is the end's, not the one they were found at."""
     war = War(PREP, war_tag="#W1" if cwl else None)
