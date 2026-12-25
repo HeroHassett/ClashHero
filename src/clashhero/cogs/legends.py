@@ -1595,15 +1595,15 @@ def _is_weekly(league: str | None) -> bool:
 class DayCard:
     """A day card reply: the image (or a text embed when it can't be drawn, or nobody knows the day)
     and an optional note line above it. ``weekly``: the weekly tournament grid; ``live``: read from the
-    API at click time for a player ClashHero doesn't track (the battle log only reaches so far back);
-    ``history``: there's season history of them all the same, from when it did or from its rankings."""
+    API at click time, as ClashHero's records don't have the day; ``known``: of somebody it reads or once
+    did all the same, or has in its rankings."""
 
     embed: discord.Embed | None
     file: discord.File | None
     note: str | None = None
     weekly: bool = False
     live: bool = False
-    history: bool = False
+    known: bool = False
 
 
 async def stored_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
@@ -1667,7 +1667,7 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
     weekly, league = await _kind(bot, tag, day, player)
     card = DayCard(None, None, weekly=weekly, live=True)
     nights = await ranks.eod_trophies_by_day(bot.db, tag, game_season(now).start.date().isoformat(), today)
-    card.history = bool(nights or await repo.seasons_for_player(bot.db, tag))
+    card.known = bool(nights or player.recorded_at or await repo.seasons_for_player(bot.db, tag))
     rank = await ranks.current_rank(bot.db, tag, now=now)
     flag = await _country_flag(bot, tag)
     if weekly:
@@ -1910,11 +1910,11 @@ def day_card_items(tag: str, shown: str, card: DayCard, today: str | None = None
     items: list[discord.ui.Item] = []
     if not _routable(tag):
         return items
-    recorded = card.history or not card.live  # else there's no season history
-    if recorded or not card.weekly:  # a live battle log can't reach last week
+    known = card.known or not card.live
+    if known or not card.weekly:  # a stranger's battle log rarely reaches back to last week
         target, label = toggle_target(shown, today or legend_day_id(_now()), weekly=card.weekly)
         items.append(DayCardToggle(tag, target, live=card.live, label=label))
-    if recorded:
+    if known:  # and of theirs there's no season history
         items.append(LegendLogsButton(tag))
     return items
 

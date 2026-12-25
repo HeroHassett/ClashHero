@@ -962,6 +962,20 @@ async def test_a_weekly_card_keeps_the_buttons_to_their_history(left, week_card)
     assert [b.item.label for b in msg["view"].children] == ["Last Week", "Legend Logs"]
 
 
+@pytest.mark.parametrize("read", [A_MOMENT_AGO, LEFT_AT])
+async def test_a_player_in_a_league_without_records_keeps_the_buttons(db, week_card, read):  # noqa: F811
+    """ClashHero has none of their battles, but the pages behind the buttons have what is in the log."""
+    await store_player(db, trophies=80, read=read, league="Golem League 20")
+    log = [api_battle(f"{day}T06:00", kind="ranked") for day in ("2026-12-16", "2026-12-22", TODAY)]
+    api = Api(log, trophies=80, league="Golem League 20")
+    for days_ago, total, toggle in ((0, 80, "Last Week"), (7, 40, "This Week")):
+        msg = await day_command(db, api, days_ago=days_ago)
+        assert week_card[-1]["trophies"] == total
+        assert [b.item.label for b in msg["view"].children] == [toggle, "Legend Logs"]
+    rows = season_rows(await logs(db, api))
+    assert [rows[day][3] for day in ("12/16", "12/22", "12/24")] == ["40", "40", "80"]
+
+
 async def test_last_week_with_only_part_of_it_in_the_log(db, week_card):  # noqa: F811
     log = [
         api_battle(f"2026-12-{day}T{hour:02d}:00", kind="ranked") for day in (18, 22) for hour in range(6, 14)
