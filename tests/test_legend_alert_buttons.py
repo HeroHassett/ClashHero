@@ -234,7 +234,7 @@ class Followup:
         self.sent.append(kw)
 
 
-def click(bot, *, private=False):
+def click(bot, *, private=False, posted=NOW):
     """An interaction on a button that sits on a private (ephemeral) message or a shared one."""
     i = NS(
         client=bot,
@@ -242,7 +242,7 @@ def click(bot, *, private=False):
         command=None,
         response=Response(),
         followup=Followup(),
-        message=NS(flags=NS(ephemeral=private)),
+        message=NS(flags=NS(ephemeral=private), created_at=posted),
         edits=[],
     )
 
@@ -289,9 +289,12 @@ def test_day_card_items():
     def row(card, shown=TODAY, tag=TAG):
         return [i.custom_id for i in cog.day_card_items(tag, shown, card, TODAY)]
 
-    assert row(cog.DayCard(None, None)) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", "lg:logs:80PPLLQQ2"]
-    assert row(cog.DayCard(None, None), shown=YESTERDAY)[0] == f"lg:dc:80PPLLQQ2:{TODAY}"
-    assert row(cog.DayCard(None, None, weekly=True)) == ["lg:dc:80PPLLQQ2:2026-11-23", "lg:logs:80PPLLQQ2"]
+    day, week = cog.DayCard(None, None), cog.DayCard(None, None, weekly=True)
+    assert row(day) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", f"lg:logs:80PPLLQQ2:{TODAY}"]
+    assert row(day, shown=YESTERDAY) == [f"lg:dc:80PPLLQQ2:{TODAY}", f"lg:logs:80PPLLQQ2:{YESTERDAY}"]
+    # Legend Logs under a week's grid has the week's last day.
+    assert row(week) == ["lg:dc:80PPLLQQ2:2026-11-23", "lg:logs:80PPLLQQ2:2026-12-06"]
+    assert row(week, shown="2026-11-25") == [f"lg:dc:80PPLLQQ2:{TODAY}", "lg:logs:80PPLLQQ2:2026-11-29"]
     assert row(cog.DayCard(None, None, live=True)) == [f"lg:dcl:80PPLLQQ2:{YESTERDAY}"]  # no season history
     assert row(cog.DayCard(None, None, live=True, weekly=True)) == []  # the log can't reach last week
     assert row(cog.DayCard(None, None), tag="#A") == []  # not a real tag: no buttons rather than an error
@@ -308,13 +311,42 @@ def test_day_card_items():
         cog.DayCardToggle(TAG, TODAY),
         cog.DayCardToggle(TAG, TODAY, live=True),
         cog.LegendLogsButton(TAG),
+        cog.LegendLogsButton(TAG, TODAY),
     ],
 )
-async def test_buttons_survive_a_restart(item):
-    """Rebuilt from the custom_id alone, as discord.py does for old messages after a restart."""
-    match = type(item).__discord_ui_compiled_template__.fullmatch(item.custom_id)
-    again = await type(item).from_custom_id(None, item.item, match)
+async def test_buttons_survive_a_restart(clock, item):
+    again = await rebuilt(item)
     assert again.custom_id == item.custom_id and len(item.custom_id) <= 100
+
+
+async def rebuilt(item):
+    """From the custom_id and the button on the message, as discord.py does for every press."""
+    match = type(item).__discord_ui_compiled_template__.fullmatch(item.custom_id)
+    return await type(item).from_custom_id(None, item.item, match)
+
+
+@pytest.mark.parametrize(
+    ("label", "day", "opens"),
+    [
+        ("Today", YESTERDAY, TODAY),
+        ("This Week", "2026-11-25", TODAY),
+        ("Yesterday", YESTERDAY, YESTERDAY),
+        ("Last Week", "2026-11-20", "2026-11-20"),
+    ],
+)
+async def test_today_under_an_older_message_is_today(clock, label, day, opens):
+    """It opened the day its message was posted on: at 00:12 in New York, yesterday."""
+    assert (await rebuilt(cog.DayCardToggle(TAG, day, label=label))).day == opens
+
+
+async def test_today_under_older_logs_is_today(clock, monkeypatch):
+    monkeypatch.setattr(cog, "_now", lambda: NOW - timedelta(days=1))
+    today, armies = (cog.LegendViewButton(view, TAG, YESTERDAY) for view in ("day", "def"))
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
+    assert (await rebuilt(today)).day == TODAY
+    assert (await rebuilt(armies)).day == YESTERDAY  # they don't say which day they're of
+    named = cog.LegendViewButton("day", TAG, YESTERDAY)
+    assert named.item.label == "Nov 29" and (await rebuilt(named)).day == YESTERDAY
 
 
 async def test_legend_day_button_replies_privately(db, clock, drawn):
@@ -324,7 +356,7 @@ async def test_legend_day_button_replies_privately(db, clock, drawn):
     assert inter.response.deferred == {"ephemeral": True, "thinking": True}
     [msg] = inter.followup.sent
     assert msg["ephemeral"] and msg["file"].filename == "legend-day.png"
-    assert ids(msg["view"]) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", "lg:logs:80PPLLQQ2"]
+    assert ids(msg["view"]) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", f"lg:logs:80PPLLQQ2:{TODAY}"]
     assert (drawn[-1]["player_name"], drawn[-1]["today"]) == ("Hero", True)
 
 
@@ -390,17 +422,59 @@ async def test_a_week_has_no_note_about_one_of_its_days(db, clock):
     assert (card.weekly, card.note) == (True, None)
 
 
-async def test_legend_logs_button(db, clock, monkeypatch):
+@pytest.fixture
+def logs_of(monkeypatch):
+    """Presses a Legend Logs button on a message of ``posted``: the answer."""
+
     async def fake_view(bot, guild_id, view, tag, day, *, details=False):
         return discord.Embed(title=f"{view} {tag} {day}"), None
 
+    async def press(button, posted=NOW):
+        inter = click(NS(db=None), posted=posted)
+        await (await rebuilt(button)).callback(inter)
+        [msg] = inter.followup.sent
+        return msg
+
     monkeypatch.setattr(cog, "render_legend_view", fake_view)
-    inter = click(NS(db=db))
-    await cog.LegendLogsButton(TAG).callback(inter)
-    [msg] = inter.followup.sent
+    return press
+
+
+async def test_legend_logs_button(clock, logs_of):
+    msg = await logs_of(cog.LegendLogsButton(TAG, TODAY))
     # Opens where /legends logs does: the season's history, with today a click away.
     assert msg["ephemeral"] and msg["embed"].title == f"season {TAG} {TODAY}"
     assert ids(msg["view"])[:2] == [f"lg:v:day:80PPLLQQ2:{TODAY}", f"lg:v:season:80PPLLQQ2:{TODAY}"]
+
+
+@pytest.mark.parametrize(
+    ("day", "opens"),
+    [
+        (YESTERDAY, YESTERDAY),  # the last day of the season before
+        ("2026-11-10", "2026-11-10"),
+        ("2026-12-06", TODAY),  # under the grid of the running week, which ends on Sunday
+    ],
+)
+async def test_legend_logs_stay_with_the_day_of_the_card(clock, logs_of, day, opens):
+    """They opened the season of now, and Defense Armies in it the armies of today."""
+    msg = await logs_of(cog.LegendLogsButton(TAG, day))
+    assert msg["embed"].title == f"season {TAG} {opens}"
+    assert ids(msg["view"])[2] == f"lg:v:def:80PPLLQQ2:{opens}"
+
+
+@pytest.mark.parametrize(
+    ("posted", "now", "opens"),
+    [
+        ("2026-11-30T04:10", "2026-11-30T05:05", YESTERDAY),  # a reminder of the season's last hour
+        ("2026-11-10T12:00", "2026-11-30T18:00", YESTERDAY),
+        ("2026-11-30T12:00", "2026-12-10T18:00", "2026-12-10"),  # the season is still on
+    ],
+)
+async def test_legend_logs_from_before_their_button_had_a_day(monkeypatch, logs_of, posted, now, opens):
+    """They go by the date of their message: once its season has ended, they open how it ended."""
+    posted, now = (datetime.fromisoformat(when).replace(tzinfo=UTC) for when in (posted, now))
+    monkeypatch.setattr(cog, "_now", lambda: now)
+    msg = await logs_of(cog.LegendLogsButton(TAG), posted)
+    assert msg["embed"].title == f"season {TAG} {opens}"
 
 
 # ------------------------------------------------------------------ Opponent Day
@@ -608,7 +682,7 @@ async def test_opponent_day_uses_records_when_tracked(db, clock, drawn):
     await cog.OpponentDayButton(OPP, TODAY).callback(inter)
     [msg] = inter.followup.sent
     assert drawn[-1]["player_name"] == "Tracked"
-    assert ids(msg["view"])[-1] == "lg:logs:8QQLLGGR0"
+    assert ids(msg["view"])[-1] == f"lg:logs:8QQLLGGR0:{TODAY}"
 
 
 async def test_opponent_day_during_maintenance(db, clock):
@@ -677,7 +751,7 @@ async def test_reminder_dm_when_attacks_are_left(db, sent):
     ]
     assert dm.embed.title == f"Hero ({TAG})"
     assert dm.file.filename == "legend-day.png" and dm.embed.image.url == "attachment://legend-day.png"
-    assert ids(dm.view) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", "lg:logs:80PPLLQQ2"]
+    assert ids(dm.view) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", f"lg:logs:80PPLLQQ2:{DUE_DAY}"]
 
 
 async def test_reminder_goes_out_once(db, sent):

@@ -369,7 +369,7 @@ async def test_day_command_has_the_day_card_row(day):
     [msg] = interaction.followup.sent
     assert set(msg) == {"file", "view"} and msg["file"].filename == "legend-day.png"
     ids = [c.custom_id for c in msg["view"].children]
-    assert ids[0].startswith(f"lg:dc:{TAG[1:]}:") and ids[1] == f"lg:logs:{TAG[1:]}"
+    assert ids[0].startswith(f"lg:dc:{TAG[1:]}:") and ids[1] == f"lg:logs:{TAG[1:]}:{DAY}"
 
 
 async def test_the_buttons_are_registered():

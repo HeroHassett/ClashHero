@@ -906,7 +906,7 @@ async def test_a_player_only_the_ranking_knows_has_a_season_page(db, drawn, nigh
     """Its nights of this season are there to look at. It had no button to them."""
     await ranks.store_full_ranking(db, night, [(TAG, 606, 5324)])
     msg = await day_command(db, Api(today_log(), name="Zoe"))
-    assert (ids(msg["view"])[-1] == f"lg:logs:{TAG[1:]}") is known
+    assert (ids(msg["view"])[-1] == f"lg:logs:{TAG[1:]}:{TODAY}") is known
 
 
 async def test_a_day_followed_to_its_end_needs_no_read(left, drawn):  # noqa: F811
@@ -914,7 +914,7 @@ async def test_a_day_followed_to_its_end_needs_no_read(left, drawn):  # noqa: F8
     msg = await day_command(left, api, days_ago=15)
     assert api.reads == 0
     assert (drawn[-1]["day"], len(drawn[-1]["attacks"])) == ("2026-12-09", 2)
-    assert ids(msg["view"])[-1] == f"lg:logs:{TAG[1:]}"
+    assert ids(msg["view"])[-1] == f"lg:logs:{TAG[1:]}:2026-12-09"
 
 
 async def test_the_day_they_left_while_the_log_has_it(db, drawn):  # noqa: F811
@@ -933,7 +933,7 @@ async def test_a_day_nobody_recorded(left, drawn):  # noqa: F811
     msg = await day_command(left, Api(today_log()), days_ago=9)
     assert not drawn and "file" not in msg
     assert msg["embed"].description == NO_RECORD.format("on Dec 15")
-    assert ids(msg["view"]) == [f"lg:dcl:{TAG[1:]}:{TODAY}", f"lg:logs:{TAG[1:]}"]
+    assert ids(msg["view"]) == [f"lg:dcl:{TAG[1:]}:{TODAY}", f"lg:logs:{TAG[1:]}:2026-12-15"]
 
 
 async def test_a_day_only_the_ranking_knows(left, drawn):  # noqa: F811
@@ -1024,7 +1024,7 @@ async def test_a_member_right_after_the_reset_while_the_api_is_down(member, draw
     """It was only a private error, although yesterday is in the records."""
     msg = await day_command(member, Api(error=coc.Maintenance()))
     assert msg["embed"].description == "ClashHero has no record of **Alice** on Dec 24 yet."
-    assert ids(msg["view"]) == [f"lg:dc:{TAG[1:]}:{YESTERDAY}", f"lg:logs:{TAG[1:]}"]
+    assert ids(msg["view"]) == [f"lg:dc:{TAG[1:]}:{YESTERDAY}", f"lg:logs:{TAG[1:]}:{TODAY}"]
 
 
 async def test_known_maintenance_on_the_day_card(member):
@@ -1063,7 +1063,7 @@ async def test_the_day_of_a_player_only_the_ranking_knows_while_the_api_is_down(
 
     msg = await day_command(ranked, Api(error=coc.Maintenance()))
     assert "on Dec 24" in msg["embed"].description and msg["embed"].author.name == NO_ANSWER
-    assert ids(msg["view"]) == [f"lg:dc:{TAG[1:]}:{YESTERDAY}", f"lg:logs:{TAG[1:]}"]
+    assert ids(msg["view"]) == [f"lg:dc:{TAG[1:]}:{YESTERDAY}", f"lg:logs:{TAG[1:]}:{TODAY}"]
 
 
 async def test_the_week_of_a_player_only_the_ranking_knows_while_the_api_is_down(ranked):
@@ -1115,7 +1115,7 @@ async def test_the_account_menu_chooses_the_same_way(left, drawn):  # noqa: F811
     await view._on_select(switch)
     assert (drawn[-1]["player_name"], drawn[-1]["trophies"], len(drawn[-1]["attacks"])) == ("Alice", 5380, 2)
     [edit] = switch.edits
-    assert ids(edit["view"])[1:] == [f"lg:dcl:{TAG[1:]}:{YESTERDAY}", f"lg:logs:{TAG[1:]}"]
+    assert ids(edit["view"])[1:] == [f"lg:dcl:{TAG[1:]}:{YESTERDAY}", f"lg:logs:{TAG[1:]}:{TODAY}"]
 
 
 async def test_the_account_menu_changes_the_line_above_the_card(db, drawn):  # noqa: F811
