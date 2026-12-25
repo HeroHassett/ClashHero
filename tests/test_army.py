@@ -52,6 +52,16 @@ def test_army_param():
         quote(LINK + CODE, safe=""),
         f"{CODE} is my army",
         f" {CODE}\n",
+        # Words that could be taken for more of the code, or for the start of it.
+        f"{LINK}{CODE} 5 stars",
+        f"{LINK}{CODE} 3x3 wars",
+        f"{LINK}{CODE} 2026-12-25",
+        f"{LINK}{CODE} v2b1",
+        f"{LINK}{CODE} - 5 stars",
+        f"My army= {LINK}{CODE}",
+        f"army={LINK}{CODE}",
+        f"army=th17 {LINK}{CODE}",
+        f"{LINK} {CODE}",
     ],
 )
 def test_only_the_code_is_taken_from_what_was_pasted(typed):
@@ -59,8 +69,28 @@ def test_only_the_code_is_taken_from_what_was_pasted(typed):
     assert army_param(typed) == CODE
 
 
+@pytest.mark.parametrize("blank", [" ", "\n", "\u200b"], ids=["blank", "line", "invisible"])
 @pytest.mark.parametrize(
-    "typed", ["", "army", "hello world 5", "https://example.com/5", LINK, f"{LINK}(u1x0)"]
+    "broken",
+    [
+        "u4x58-|6x7s2x5",  # behind a sign or a letter, where no code ends
+        "u4x58-6x7s|2x5",
+        "h0p8e14_|8",
+        "u4x58|-6x7s2x5",  # before more of the code
+        "u4x58-6x7|s2x5",
+        "u4x5|8-6x7s2x5",
+        "h0p8e14_8|-1p7e4_32|-6m1p9",
+        "h0|p8e14_8|-1e4_32",
+    ],
+)
+def test_a_code_with_a_blank_in_it_opens_whole(broken, blank):
+    """As in a link that was broken into two lines: only half the army opened, without a word."""
+    typed = broken.replace("|", blank)
+    assert army_param(LINK + typed) == army_param(typed) == broken.replace("|", "")
+
+
+@pytest.mark.parametrize(
+    "typed", ["", "army", "hello world 5", "a 5 star army", "https://example.com/5", LINK, f"{LINK}(u1x0)"]
 )
 def test_without_a_code_it_doesnt_look_like_an_army_link(typed):
     with pytest.raises(ValueError, match="doesn't look like an army link"):
