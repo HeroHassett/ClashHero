@@ -27,7 +27,7 @@ from clashhero.repos.war import attacks_per, end_unseen
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, name_and_tag, plain_text, shown_name, ts
 from clashhero.utils.ranked import league_groups
-from clashhero.utils.seasons import Window, next_clan_games, utcnow
+from clashhero.utils.seasons import Window, next_clan_games, season_label, utcnow
 from clashhero.utils.style import GOLD as STYLE_GOLD
 from clashhero.utils.style import ICONS, SEP
 
@@ -301,9 +301,10 @@ def games_window_line(games: Window, now: datetime | None = None) -> str:
 def games_dates_lines(games: Window, now: datetime | None = None) -> list[str]:
     """As :func:`games_window_line`, in dates, for tables that are read long after they're posted:
     when the Clan Games run, and once they're over a second line with the next start."""
-    lines = [f"{ICONS['time']} {ts(games.start, 'D')} → {ts(games.end, 'D')}"]
+    lines = [f"{ICONS['time']} {season_label(games)}"]
     if (now or utcnow()) >= games.end:
-        lines.append(f"{ICONS['games']} Next Clan Games start {ts(next_clan_games(games).start, 'D')}")
+        start = next_clan_games(games).start
+        lines.append(f"{ICONS['games']} Next Clan Games start {start:%b} {start.day}, {start.year}")
     return lines
 
 

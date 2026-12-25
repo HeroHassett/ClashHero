@@ -164,6 +164,11 @@ class Schedule:
         return f"Live, every {self.interval_minutes} min"
 
 
+def games_over(games: Window, now: datetime) -> bool:
+    """Whether Clan Games are over and their last points in (as SETTLE says, that takes some minutes)."""
+    return _utc(now) >= games.end + SETTLE
+
+
 def _ended_games(now: datetime) -> Window:
     """The Clan Games that ended last at ``now``."""
     return latest_clan_games(now - CLAN_GAMES_LENGTH)
