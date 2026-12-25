@@ -15,6 +15,7 @@ from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
 from clashhero.cogs._log_embeds import outside_note
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import reminders as R
+from clashhero.repos.capital import GAMES_PLAYER_CAP
 from clashhero.services.outbox import send_to_channel
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clip, data_fresh, guild_color, typed_text
@@ -54,6 +55,7 @@ WAR_TYPE_CHOICES = [
 ROLE_WORDS = ("member", "elder", "co-leader", "leader")
 MESSAGE_LIMIT = 1000  # characters of a reminder's own message: the pings fill the rest of 2,000
 DISCORD_LIMIT = 2000  # characters in a Discord message
+MAX_RAID_ATTACKS = R.RAID_BASE_ATTACKS + 1  # with the bonus attack
 PING_MENTIONS = discord.AllowedMentions(everyone=False, roles=True, users=True)
 FILTER_HELP = {
     "min_th": "Only ping members at this Town Hall or above",
@@ -380,8 +382,8 @@ class Reminders(BaseCog):
         max_th: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
         clan_roles: str | None = None,
         war_type: app_commands.Choice[str] | None = None,
-        games_below: app_commands.Range[int, 1, 10000] | None = None,
-        raid_min_left: app_commands.Range[int, 1, 6] | None = None,
+        games_below: app_commands.Range[int, 1, GAMES_PLAYER_CAP] | None = None,
+        raid_min_left: app_commands.Range[int, 1, MAX_RAID_ATTACKS] | None = None,
     ) -> None:
         seconds = self._duration(type.value, duration)
         roles = self._roles(clan_roles) if clan_roles else None
@@ -472,8 +474,8 @@ class Reminders(BaseCog):
         max_th: app_commands.Range[int, 0, MAX_TOWN_HALL] | None = None,
         clan_roles: str | None = None,
         war_type: app_commands.Choice[str] | None = None,
-        games_below: app_commands.Range[int, 0, 10000] | None = None,
-        raid_min_left: app_commands.Range[int, 0, 6] | None = None,
+        games_below: app_commands.Range[int, 0, GAMES_PLAYER_CAP] | None = None,
+        raid_min_left: app_commands.Range[int, 0, MAX_RAID_ATTACKS] | None = None,
     ) -> None:
         rem = await R.get_reminder(self.db, interaction.guild_id, id)
         if rem is None:

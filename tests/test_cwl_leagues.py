@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from clashhero.cogs._log_embeds import CLAN_LEAGUES
+from clashhero.cogs.summary import league_order
 from clashhero.utils.cwl_leagues import RULES, bonuses, league_rules, place_medals, zone
 
 LEAGUES = (
@@ -20,6 +22,12 @@ def test_every_league_is_there():
     assert league_rules("Legend League") is RULES["Legend League"]
     assert league_rules("Mystery League") is None
     assert league_rules(None) is None
+
+
+def test_the_other_lists_have_every_league():
+    """A new one goes into all of them: docs/self-hosting.md, "What to change after a game update"."""
+    assert [name for name in CLAN_LEAGUES if name in RULES] == list(RULES)  # the arrow in the clan log
+    assert sorted(RULES, key=league_order) == list(RULES)  # /summary cwl-status
 
 
 def test_medal_rows_are_the_wikis():

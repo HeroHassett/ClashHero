@@ -12,6 +12,7 @@ from discord import app_commands
 from clashhero.bot import ClashHeroBot, discover_extensions
 from clashhero.config import Config
 from clashhero.constants import MAX_TOWN_HALL
+from clashhero.repos import capital, reminders
 from clashhero.utils.checks import MissingManagerRole
 
 # The commands anyone may use; some of them ask inside for more. All others refuse people without a
@@ -132,3 +133,17 @@ async def test_every_town_hall_option_goes_up_to_the_newest_one(bot):
     assert len(highest) > 10  # it does find them
     stuck = {option: top for option, top in highest.items() if top != MAX_TOWN_HALL}
     assert not stuck, f"{stuck}: a Town Hall option ends at MAX_TOWN_HALL (constants.py), not at a number"
+
+
+async def test_options_follow_the_numbers_of_clan_games_and_raids(bot, monkeypatch):
+    """After a game update only the numbers change that the self-hosting guide names."""
+    monkeypatch.setattr(capital, "GAMES_PLAYER_CAP", 12_500)
+    monkeypatch.setattr(reminders, "RAID_BASE_ATTACKS", 7)
+    for cog in ("clangames", "live", "reminders"):
+        await bot.reload_extension(f"clashhero.cogs.{cog}")
+    options = {(command.qualified_name, o.name): o for command in commands(bot) for o in command.parameters}
+    for command in ("reminders create", "reminders edit"):
+        assert options[command, "games_below"].max_value == 12_500
+        assert options[command, "raid_min_left"].max_value == 8  # one more: the bonus attack
+    for command in ("clangames", "live clan-games"):
+        assert "(default 12500)" in options[command, "cap"].description

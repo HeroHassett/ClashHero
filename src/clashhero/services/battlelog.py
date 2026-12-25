@@ -43,7 +43,7 @@ def note_unknown_types(battles: Iterable[Battle]) -> set[str]:
     for t in sorted(new):
         log.warning(
             "Unknown battle log type %r; it isn't treated as ranked. "
-            "See 'Keeping up with game updates' in docs/self-hosting.md.",
+            "See 'What to change after a game update' in docs/self-hosting.md.",
             t,
         )
     _warned_types.update(new)

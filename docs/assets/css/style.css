@@ -179,6 +179,7 @@ code {
   .prose tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
   .prose td { border: 0; padding: 2px 0; }
   .prose td:first-child { white-space: normal; color: var(--text); font-weight: 600; }
+  .prose td:first-child:has(strong) { font-weight: 400; } /* only its label is bold */
   .prose tr:hover td { background: none; }
 }
 
