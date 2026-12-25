@@ -399,17 +399,13 @@ def test_clan_header_keeps_the_maintenance_notice():
     assert e.author.name == "#C" and e.author.icon_url is None
 
 
-def test_live_line():
-    from clashhero.cogs.live import live_line
+def test_a_live_message_of_a_kind_or_clan_nothing_is_known_about_is_listed_too():
+    from clashhero.cogs.live import live_list_embeds
 
-    assert (
-        live_line({"kind": "war_embed", "scope": "#A", "channel_id": 5}, "Main")
-        == "⚔️ **Current war** · **Main** (#A) → <#5>"
-    )
-    assert live_line({"kind": "clan_games", "scope": "#A", "channel_id": 5}) == (
-        "🎯 **Clan Games leaderboard** · #A → <#5>"
-    )
-    assert live_line({"kind": "other", "scope": "", "channel_id": 5}) == "🏰 **other** · this server → <#5>"
+    row = {"guild_id": 1, "kind": "other", "scope": "#A", "channel_id": 5, "message_id": 6}
+    [e] = live_list_embeds([row], {"#A": None}, {}, None)
+    assert e.author.name == "#A" and e.author.icon_url is None
+    assert e.description == "🏰 [other](https://discord.com/channels/1/5/6) → <#5>"
 
 
 async def test_render_reads_database_rows(db):

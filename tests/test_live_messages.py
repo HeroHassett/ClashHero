@@ -458,6 +458,84 @@ async def test_the_live_legend_leaderboard_can_be_stopped_with_the_others(cog, w
         await remove()
 
 
+# ------------------------------------------------------------------ /live list
+
+
+async def lists(cog, room):
+    """/live list: (heading, lines) of each block."""
+    embeds = (await use(cog, Live.live_list, room))["embeds"]
+    return [(e.author.name or e.title, e.description.split("\n")) for e in embeds]
+
+
+async def test_the_list_has_a_block_for_each_clan(cog, war_log, general, db):
+    await clan(db, BRAVO, "Bravo")
+    for tag, kind, channel, message in (
+        ("", BOARD_KIND, GENERAL, 1),
+        (BRAVO, "war_embed", WAR_LOG, 2),
+        (ALPHA, "last_seen", GENERAL, 3),
+        (ALPHA, "clan_games", GENERAL, 4),
+        (ALPHA, "cwl_embed", WAR_LOG, 5),
+        (ALPHA, "war_embed", WAR_LOG, 6),
+        (ALPHA, "clan_embed", GENERAL, 7),
+    ):
+        await db.upsert_live_message(1, kind, tag, channel, message)
+
+    def line(icon, name, channel, message):
+        return f"{icon} [{name}](https://discord.com/channels/1/{channel}/{message}) → <#{channel}>"
+
+    assert await lists(cog, war_log) == [
+        (
+            f"Alpha ({ALPHA})",
+            [
+                line("🏰", "Clan overview", GENERAL, 7),
+                line("⚔️", "Current war", WAR_LOG, 6),
+                line("🏆", "CWL round", WAR_LOG, 5),
+                line("🎯", "Clan Games", GENERAL, 4),
+                line("⏱️", "Last seen / activity", GENERAL, 3),
+            ],
+        ),
+        (f"Bravo ({BRAVO})", [line("⚔️", "Current war", WAR_LOG, 2)]),
+        ("Whole server", [line("🏅", "Legend leaderboard", GENERAL, 1)]),
+    ]
+
+
+async def test_the_list_links_a_clan_and_shows_its_badge(cog, war_log):
+    await use(cog, Live.live_war, war_log, ALPHA)
+    [block] = (await use(cog, Live.live_list, war_log))["embeds"]
+    assert block.author.icon_url == "https://badge/x.png" and block.author.url.endswith("2PP")
+
+
+async def test_the_list_says_what_isnt_posted_yet(cog, war_log):
+    war_log.answers = {"send": REFUSED}
+    await use(cog, Live.live_war, war_log, ALPHA)
+    [(_, lines)] = await lists(cog, war_log)
+    assert lines == [f"⚔️ Current war → <#{WAR_LOG}> · not posted yet, I keep trying"]
+
+
+async def test_a_closed_channel_is_named_under_its_clan(cog, war_log, general, db):
+    await clan(db, BRAVO, "Bravo")
+    await use(cog, Live.live_war, war_log, ALPHA)
+    await use(cog, Live.live_war, general, BRAVO)
+    general.rights = discord.Permissions(view_channel=True, embed_links=True)
+    (_, alpha), (_, bravo) = await lists(cog, war_log)
+    assert len(alpha) == 1
+    assert bravo[1:] == [f"⚠️ Nothing arrives in <#{GENERAL}>: I need Send Messages."]
+
+
+async def test_an_empty_list_says_how_to_begin(cog, war_log):
+    assert await lists(cog, war_log) == [("Live messages", ["None yet. Try `/live war`."])]
+
+
+async def test_the_list_says_once_that_the_api_is_down(cog, war_log, db):
+    await clan(db, BRAVO, "Bravo")
+    for tag in (ALPHA, BRAVO):
+        await use(cog, Live.live_war, war_log, tag)
+    cog.bot.collector.in_maintenance = True
+    [(_, [notice]), (alpha, _), (bravo, _)] = await lists(cog, war_log)
+    assert notice.startswith("🛠️ Clash of Clans API maintenance") and alpha.startswith("Alpha")
+    assert bravo.startswith("Bravo")
+
+
 # ------------------------------------------------------------------ what a clan's leader changes in the game
 
 

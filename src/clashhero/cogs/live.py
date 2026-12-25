@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import discord
@@ -30,10 +31,17 @@ from clashhero.repos.capital import games_counted_since
 from clashhero.repos.war import cwl_is_over, private_war_logs, stored_cwl_rounds
 from clashhero.services.outbox import take_down, update_live_message
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import guild_color, maintenance_notice, shown_name, ts
+from clashhero.utils.fmt import (
+    clan_link,
+    guild_color,
+    maintenance_notice,
+    name_and_tag,
+    shown_name,
+    ts,
+)
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.seasons import clan_games, latest_clan_games, utcnow
-from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
+from clashhero.utils.style import ICONS, SEP, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -60,11 +68,39 @@ def clan_label(name: str | None, tag: str | None) -> str:
     return tag if shown == tag else f"**{discord.utils.escape_markdown(shown)}** ({tag})"
 
 
-def live_line(r, clan_name: str | None = None) -> str:
-    """One /live list row: ``⚔ **Current war** · **Clan** (#TAG) → #channel``."""
-    kind = LIVE_KINDS.get(r["kind"], r["kind"])
-    icon = ICONS[KIND_ICONS[r["kind"]]] if r["kind"] in KIND_ICONS else ICONS["clan"]
-    return f"{icon} **{kind}**{SEP}{clan_label(clan_name, r['scope'])} → <#{r['channel_id']}>"
+def live_line(r) -> str:
+    """One /live list row, linked to its message: ``⚔ Current war → #channel``."""
+    kind = "Clan Games" if r["kind"] == "clan_games" else LIVE_KINDS.get(r["kind"], r["kind"])
+    icon = ICONS[KIND_ICONS.get(r["kind"], "clan")]
+    there = f"<#{r['channel_id']}>"
+    if not r["message_id"]:
+        return f"{icon} {kind} → {there}{SEP}not posted yet, I keep trying"
+    link = f"https://discord.com/channels/{r['guild_id']}/{r['channel_id']}/{r['message_id']}"
+    return f"{icon} [{kind}]({link}) → {there}"
+
+
+def live_list_embeds(
+    rows: Sequence, clans: Mapping[str, Any], closed: Mapping[int, str], color: discord.Color | None
+) -> list[discord.Embed]:
+    """/live list: an embed per clan with its badge and a line for each of its live messages, then one for
+    the whole server's. ``clans``: their stored rows (None for one without) in the order they're shown.
+    What's wrong with a ``closed`` channel stands under its clan."""
+    order, embeds = list(LIVE_KINDS), []
+    for tag, clan in [*clans.items(), ("", None)]:
+        its = [r for r in rows if r["scope"] == tag]
+        if not its:
+            continue
+        its.sort(key=lambda r: order.index(r["kind"]) if r["kind"] in order else len(order))
+        lines = [*map(live_line, its), *closed_lines(closed, [r["channel_id"] for r in its])]
+        e = discord.Embed(description="\n".join(lines), color=color)
+        if tag:
+            name = name_and_tag(clan["name"] if clan else None, tag, escape=False)
+            e.set_author(name=name, url=clan_link(tag), icon_url=clan["badge_url"] if clan else None)
+        else:
+            e.title = "Whole server"
+        embeds.append(e)
+    empty = discord.Embed(title="Live messages", description="None yet. Try `/live war`.", color=color)
+    return embeds or [empty]
 
 
 def board_options(cap: int | None) -> dict:
@@ -366,20 +402,17 @@ class Live(BaseCog):
 
     @live.command(name="list", description="List this server's live messages")
     async def live_list(self, interaction: discord.Interaction) -> None:
-        rows = await self.db.fetchall(
-            "SELECT * FROM live_messages WHERE guild_id = ? ORDER BY kind, scope", (interaction.guild_id,)
-        )
-        names = {}
-        for tag in {r["scope"] for r in rows if r["scope"]}:
-            clan = await self.db.get_clan_row(tag)
-            names[tag] = clan["name"] if clan else None
-        lines = [live_line(r, names.get(r["scope"])) for r in rows]
-        color = await guild_color(self.bot, interaction.guild_id)
+        guild_id = interaction.guild_id
+        rows = await self.db.fetchall("SELECT * FROM live_messages WHERE guild_id = ?", (guild_id,))
+        clans = {r["clan_tag"]: r for r in await self.db.get_guild_clan_rows(guild_id)}
+        for tag in sorted({r["scope"] for r in rows} - {"", *clans}):
+            clans[tag] = await self.db.get_clan_row(tag)
         closed = await closed_channels(self.bot, [r["channel_id"] for r in rows])
-        empty = "None yet. Try `/live war`."
-        embeds = list_embeds("Live embeds", lines, color=color, empty=empty, notes=closed_lines(closed))
-        notice = maintenance_notice(self.bot)
-        await send_embeds(interaction, [with_notice(e, notice) for e in embeds], ephemeral=True)
+        color = await guild_color(self.bot, guild_id)
+        embeds = live_list_embeds(rows, clans, closed, color)
+        if notice := maintenance_notice(self.bot):
+            embeds.insert(0, discord.Embed(description=notice, color=color))
+        await send_embeds(interaction, embeds, ephemeral=True)
 
 
 async def setup(bot) -> None:
