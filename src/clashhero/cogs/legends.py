@@ -394,16 +394,17 @@ async def _last_known(bot, row, *, answered: bool = False) -> PlayerNow:
 
 async def _kind(bot, tag: str, day: str, player: PlayerNow) -> tuple[bool, str | None]:
     """(weekly, league) of a legend day, as ``repo.day_kind`` has it from the records; the battle log and
-    the league that came with it say it better."""
+    the league that came with it say it better, but for a week in which ClashHero still read the player."""
     if player.battles is None:
         return await repo.day_kind(bot.db, tag, day)
-    week = ranked_week(_noon(day)).id
+    week = ranked_week(_noon(day))
     types = [
-        b.battle_type for b in player.battles if b.ranked and ranked_week(_noon(b.legend_day)).id == week
+        b.battle_type for b in player.battles if b.ranked and ranked_week(_noon(b.legend_day)).id == week.id
     ]
     if types:
         return repo.league_then(types, player.row["league"])
-    return await repo.day_kind(bot.db, tag, day, player.row["league"])
+    read_then = player.recorded_at >= week.start.isoformat()
+    return await repo.day_kind(bot.db, tag, day, None if read_then else player.row["league"])
 
 
 def _in_log(player: PlayerNow, day: str) -> bool:
