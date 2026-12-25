@@ -377,12 +377,18 @@ async def test_the_hit_rate_board_before_anybody_attacked(db):
     assert body.splitlines()[2:] == ["No attacks yet · ▼ **4** missed"]
 
 
-async def test_boards_with_nothing_to_count_yet_say_what_and_since_when(db):
+@pytest.mark.parametrize(
+    ("now", "since", "games"),
+    [
+        (at(23, 12, month=12), "Nov 30", "No Clan Games points yet."),
+        # The games end three hours into the first day of a season.
+        (at(28, 12, month=12), "Dec 28", "ClashHero has no points recorded for December 2026."),
+    ],
+    ids=["during the Clan Games", "after them"],
+)
+async def test_boards_with_nothing_to_count_yet_say_what_and_since_when(db, now, since, games):
     """The first days of a season: one sentence, never bare column heads (or tables of zeros)."""
-    now = datetime.now(UTC)
-    season = game_season(now)
-    await _seed(db, season.id)
-    since = f"{season.start:%b} {season.start.day}"
+    await _seed(db, game_season(now).id)
     await db.execute("UPDATE season_stats SET donations = 0, received = 0, capital_gold = 0, activity = 0")
     names = {"#C1": "Alpha", "#C2": "Beta"}
     for board, text in (
@@ -390,13 +396,18 @@ async def test_boards_with_nothing_to_count_yet_say_what_and_since_when(db):
         ("capital", f"No capital gold contributions recorded since the season started on {since}."),
         ("activity", f"No activity recorded since the season started on {since}."),
         ("war_results", f"No regular war results recorded this season (wars started since {since})."),
-        ("clan_games", "No Clan Games points yet."),
+        ("clan_games", games),
     ):
         for tags in (["#C1", "#C2"], ["#C1"]):
             body = await cog.render_body(db, board, tags, names, now)
             assert body.splitlines()[-1] == text and "```" not in body, board
+
+
+async def test_a_trophies_board_without_members_says_so(db, that_monday):
+    await _seed(db, "2026-11-30")
     await db.execute("DELETE FROM players")
-    assert await cog.render_body(db, "trophies", ["#C1", "#C2"], names, now) == "No members recorded yet."
+    body = await cog.render_body(db, "trophies", list(ALPHA_BETA), ALPHA_BETA, at(30, 5, 15))
+    assert body == "No members recorded yet."
 
 
 WON = {
