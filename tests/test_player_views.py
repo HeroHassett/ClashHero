@@ -178,7 +178,8 @@ def test_upgrades_page():
     ]
     assert "-# `R` rushed: below the TH16 max" in top
     assert sections == [  # maxed units are left out, and so are sections without an upgrade
-        ["🟣 **Troops** · 80% done", "`Archer 10/13 R` `Brand New Troop 2/~5`"],  # 25 of 31 levels
+        # 25 of 31 levels. No icon is uploaded in a test, so it's a line for each name.
+        ["🟣 **Troops** · 80% done", "`Archer          10/13 R`", "`Brand New Troop  2/~5  `"],
         ["⚫ **Dark Troops** · 92% done", "`Minion 12/13`"],  # not rushed: no R
         ["👑 **Heroes** · 80% done", "`Archer Queen 80/100 R`"],
         ["🛡️ **Hero Equipment** · 18% done", "`Giant Gauntlet 5/27`"],  # never rushed
@@ -396,6 +397,15 @@ def test_no_row_of_icons_is_wider_than_a_phone(monkeypatch, level, max_level):
         assert rows
         for row in rows:
             assert points(row) <= 244, row
+
+
+def test_upgrades_without_uploaded_icons_have_a_line_each():
+    """Two names in a row are too wide for a phone: the second one's level stood on the next line."""
+    units = newest_account(105, 115)
+    rows = [line for block in upgrades_blocks(units, 19) for line in block if line.startswith("`")]
+    assert len(rows) == len(units)
+    for row in rows:
+        assert points(row) <= 244, row
 
 
 def test_short_levels_still_take_four_icons_a_row(monkeypatch):
