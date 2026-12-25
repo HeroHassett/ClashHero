@@ -268,6 +268,8 @@ async def test_posts_that_discord_holds_up_dont_hold_up_another_servers(quick_cl
 
 async def test_a_try_that_fails_after_it_was_given_up_leaves_nothing_in_the_log(quick_clock, caplog):
     app = App(clock=quick_clock)
+    gc.collect()  # what earlier tests left behind says so now
+    caplog.clear()
 
     class Slow(Place):
         async def send(self, **kw):
