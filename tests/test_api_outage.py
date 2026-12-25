@@ -16,7 +16,7 @@ from clashhero.cogs._log_embeds import maintenance_embed
 from clashhero.cogs.status import presence_for, status_fields
 from clashhero.services import collector as C
 from clashhero.services.pace import CycleStats
-from clashhero.utils.fmt import maintenance_notice
+from clashhero.utils.fmt import maintenance_notice, ts
 from clashhero.utils.resolve import ResolveError
 
 
@@ -277,7 +277,7 @@ def test_outage_texts():
     since = datetime(2026, 12, 8, 12, tzinfo=UTC)
     client = NS(collector=NS(in_maintenance=True, outage=True, maintenance_since=since))
     assert maintenance_notice(client) == (
-        "⚠️ Clash of Clans API isn't responding since 12:00 UTC: data is paused and may be out of date"
+        "⚠️ Clash of Clans API hasn't responded since 12:00 UTC: data is paused and may be out of date"
     )
     status, activity = presence_for(True, 3, 1, 0, outage=True)
     assert status is discord.Status.idle and activity.name == "⚠️ Clash API not responding"
@@ -295,7 +295,8 @@ def test_refused_key_texts():
     since = datetime(2026, 12, 8, 12, tzinfo=UTC)
     client = NS(collector=NS(in_maintenance=True, outage=True, refused=True, maintenance_since=since))
     assert maintenance_notice(client) == (
-        "⚠️ Clash of Clans API refuses the bot's key since 12:00 UTC: data is paused and may be out of date"
+        "⚠️ Clash of Clans API has refused the bot's key since 12:00 UTC: data is paused and may be "
+        "out of date"
     )
     status, activity = presence_for(True, 3, 1, 0, outage=True, refused=True)
     assert status is discord.Status.idle and activity.name == "⚠️ Clash API refuses the bot's key"
@@ -316,8 +317,12 @@ def test_refused_key_texts():
     started = maintenance_embed(True, since, outage=True, refused=True)
     assert started.title == "⚠️ Clash of Clans API refuses the bot's key"
     assert started.description.endswith("Logs, alerts and stats pause until the bot's owner fixes it.")
-    back = maintenance_embed(False, since + timedelta(minutes=25), since, outage=True, refused=True)
-    assert back.title == "✅ Clash of Clans API is back" and "refused for 25m" in back.description
+    at = since + timedelta(minutes=25)
+    back = maintenance_embed(False, at, since, outage=True, refused=True)
+    assert back.title == "✅ Clash of Clans API is back"
+    assert back.description == (
+        f"The bot's key was accepted again {ts(at)} after 25m. Data collection has resumed."
+    )
 
 
 async def test_commands_name_a_refused_key(db):
@@ -331,7 +336,7 @@ async def test_commands_name_a_refused_key(db):
     cog = war_bot(db, private)
     cog.bot.collector.refused = True
     e, _ = await cog.render_page(1, "#2QQ", "overview")
-    assert "Rivals" in e.title and "refuses the bot's key" in e.author.name
+    assert "Rivals" in e.title and "has refused the bot's key" in e.author.name
     assert "refuses the bot's key" in error_message(private, cog.bot)
 
 

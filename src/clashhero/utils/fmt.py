@@ -239,9 +239,9 @@ def maintenance_notice(client) -> str | None:
     since = collector.maintenance_since
     when = f" since {since:%H:%M} UTC" if since else ""
     if getattr(collector, "refused", False):
-        return f"⚠️ Clash of Clans API refuses the bot's key{when}: data is paused and may be out of date"
+        return f"⚠️ Clash of Clans API has refused the bot's key{when}: data is paused and may be out of date"
     if getattr(collector, "outage", False):
-        return f"⚠️ Clash of Clans API isn't responding{when}: data is paused and may be out of date"
+        return f"⚠️ Clash of Clans API hasn't responded{when}: data is paused and may be out of date"
     return f"🛠️ Clash of Clans API maintenance{when}: data is paused and may be out of date"
 
 

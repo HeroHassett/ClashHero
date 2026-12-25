@@ -1270,17 +1270,14 @@ def maintenance_embed(
             color=RED,
         )
     took = duration((at - since).total_seconds()) if since else None
+    after = f" after {took}" if took else ""
     if refused:
-        description = (
-            f"The bot's key was refused for {took}, and works again {ts(at)}. Data collection has resumed."
-        )
+        description = f"The bot's key was accepted again {ts(at)}{after}. Data collection has resumed."
     elif outage:
         how_long = f"Not responding for {took}" if took else "It's answering again"
         description = f"{how_long}, back {ts(at)}. Data collection has resumed."
     else:
-        description = (
-            f"Maintenance ended {ts(at)}{f' after {took}' if took else ''}. Data collection has resumed."
-        )
+        description = f"Maintenance ended {ts(at)}{after}. Data collection has resumed."
     return discord.Embed(title="✅ Clash of Clans API is back", description=description, color=GREEN)
 
 
