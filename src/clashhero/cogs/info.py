@@ -573,7 +573,7 @@ class Info(BaseCog):
         256 characters a title may have)."""
         if len(tags) != 1:
             return f"Activity · {len(tags)} clans"
-        name, _ = await self._clan_name_badge(tags[0])
+        name = shown_name((await self._clan_name_badge(tags[0]))[0], "")
         return clip(f"Activity · {escape_markdown(name) if name else tags[0]}", 256)
 
     async def _activity_image(

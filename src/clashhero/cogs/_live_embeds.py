@@ -458,7 +458,7 @@ def since_lines(
     lines = []
     for day, tags in days.items():
         when, every = ts(since[tags[0]], "D"), len(tags) == len(since)
-        who = fit_names([escape_markdown(names.get(t) or t) for t in tags], 200)
+        who = fit_names([escape_markdown(shown_name(names.get(t), t)) for t in tags], 200)
         if every:
             who = "this clan" if len(tags) == 1 else "these clans"
         if day is None:

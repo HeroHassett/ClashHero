@@ -20,7 +20,7 @@ from clashhero.cogs._info_embeds import membership_lines
 from clashhero.cogs._war_embeds import remaining_embed, set_clan, war_choice_name, with_notice
 from clashhero.cogs.accounts import link_list_lines
 from clashhero.cogs.autoboards import recent_war_line
-from clashhero.cogs.info import clan_heading
+from clashhero.cogs.info import Info, clan_heading
 from clashhero.cogs.logs import LogClan, log_list_embeds
 from clashhero.cogs.war import War
 from clashhero.utils import fmt
@@ -30,6 +30,7 @@ from clashhero.utils.resolve import (
     clans_autocomplete,
     player_choice_label,
 )
+from clashhero.utils.seasons import Window
 
 TAG = "#2PP0"
 MARK = "\u200e"  # invisible: what follows a name written from right to left stays on its right
@@ -297,6 +298,21 @@ def test_summary_pages(name, shown):
     assert body.endswith(f"**{clan}** · 3 won")
     best = summary.best_field("Donations", [{"player_tag": TAG, "name": name, "value": 30}])
     assert best[1] == f"`30` {md(shown)}"
+
+
+@odd_names
+def test_since_when_one_of_several_clans_is_counted(name, shown):
+    week = Window("", datetime(2026, 12, 18, tzinfo=UTC), datetime(2026, 12, 26, tzinfo=UTC))
+    since = {TAG: datetime(2026, 12, 23, tzinfo=UTC), "#8QQ2": datetime(2026, 11, 1, tzinfo=UTC)}
+    [line] = _live_embeds.since_lines(week, since, {TAG: name})
+    assert line == f"-# {md(shown)}: counted since {fmt.ts(since[TAG], 'D')}"
+
+
+@odd_names
+async def test_the_title_of_a_clans_activity(db, name, shown):
+    """It's only there without the picture."""
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (TAG, name))
+    assert await Info(NS(db=db, coc=None))._activity_title([TAG]) == f"Activity · {shown}"
 
 
 @odd_names
