@@ -33,6 +33,7 @@ from clashhero.utils.seasons import (
     next_clan_games,
     utcnow,
 )
+from clashhero.utils.style import SEP
 
 
 def games_embed_text(summary: cap_repo.GamesSummary, when: str = "", limit: int = 50) -> str:
@@ -41,7 +42,7 @@ def games_embed_text(summary: cap_repo.GamesSummary, when: str = "", limit: int 
     lines = [*games_summary_lines(summary.total), when, games_cap_line(summary.cap)]
     head = "\n".join(line for line in lines if line)
     rows = summary.rows[:limit]
-    return f"{head}\n\n{games_table(rows, 4090 - len(head))}"
+    return f"{head}\n{games_table(rows, 4090 - len(head))}"
 
 
 def picked_games(month: str | None) -> Window:
@@ -109,7 +110,7 @@ class ClanGames(BaseCog):
         e = await make_embed(
             self.bot,
             interaction.guild_id,
-            title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games {month_label(games.id)}"),
+            title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games{SEP}{month_label(games.id)}"),
             description=text,
         )
         clan_row_header(e, clan_row, tag)

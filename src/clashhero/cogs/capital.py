@@ -13,7 +13,7 @@ from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
 from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text, since_lines
 from clashhero.cogs._log_embeds import arrow, raid_medal_lines
 from clashhero.cogs._options import CLAN_OPTION, PLAYERS_OPTION, SEASON_OPTION, USERS_OPTION
-from clashhero.cogs._war_embeds import bold_count, resolve_player_tags
+from clashhero.cogs._war_embeds import bold_count, phone_table, resolve_player_tags
 from clashhero.repos import capital as cap_repo
 from clashhero.repos.autoboards import from_iso
 from clashhero.services.collector import api_down
@@ -59,7 +59,7 @@ def raid_weekend_text(summary: Mapping[str, Any], members: Sequence[Mapping[str,
         (i, f"{m['attacks']}/{m['attack_limit']}", f"{m['loot']:,}", m["name"])
         for i, m in enumerate(members, 1)
     ]
-    return f"{head}\n\n{fit_table(data, ['#', 'HITS', 'LOOT', 'PLAYER'], 4090 - len(head))}"
+    return f"{head}\n{phone_table(data, ['#', 'ATK', 'LOOT', 'NAME'], limit=4090 - len(head))}"
 
 
 def read_weekend(entry: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -113,13 +113,13 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
             (weekend_label(r["start_time"]), f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}")
             for r in rows
         ]
-        table = fit_table(data, ["WEEKEND", "HITS", "LOOT"], 4090 - len(head), left=(0,), named=False)
-        return f"{head}\n\n{table}"
+        table = fit_table(data, ["WEEKEND", "ATK", "LOOT"], 4090 - len(head), left=(0,), named=False)
+        return f"{head}\n{table}"
     data = [
         (weekend_label(r["start_time"]), f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}", r["name"])
         for r in rows
     ]
-    return f"{head}\n\n{fit_table(data, ['WEEKEND', 'HITS', 'LOOT', 'PLAYER'], 4090 - len(head), left=(0,))}"
+    return f"{head}\n{fit_table(data, ['WEEKEND', 'ATK', 'LOOT', 'NAME'], 4090 - len(head), left=(0,))}"
 
 
 class Capital(BaseCog):
@@ -220,8 +220,8 @@ class Capital(BaseCog):
             text = "\n".join([f"ClashHero has no contributions recorded {season_reach(s)}.", *when])
         else:
             head = "\n".join([_stat(gold, total, f"Capital Gold contributed by {givers}"), *when])
-            body = fit_table(data, ["#", "GOLD", "PLAYER"], 4090 - len(head)) if data else ""
-            text = f"{head}\n\n{body or 'No contributions recorded yet.'}"
+            none = "No contributions recorded yet."
+            text = f"{head}\n{phone_table(data, ['#', 'GOLD', 'NAME'], limit=4090 - len(head), empty=none)}"
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(
             self.bot,

@@ -670,7 +670,7 @@ class Autoboards(BaseCog):
         body = await render_body(self.db, row["board_type"], tags, names, ref, final=final, edited=edited)
         title = board_name(row["board_type"])
         if row["board_type"] == "clan_games":
-            title += f" {month_label(latest_clan_games(ref).id)}"
+            title += f"{SEP}{month_label(latest_clan_games(ref).id)}"
         e = await make_embed(
             self.bot,
             row["guild_id"],

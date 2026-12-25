@@ -109,7 +109,7 @@ NEW_YEAR = [
 async def test_clangames_keeps_a_result_until_the_next_games_start(db, clan, clock, now, month):
     clock.now = now
     e = await run_clangames(db)
-    assert e.title.endswith(f"Clan Games {month}")
+    assert e.title.endswith(f"Clan Games · {month}")
     assert ("**5,200** clan points" in e.description) == (month == "December 2026")
 
 
@@ -117,7 +117,7 @@ async def test_clangames_keeps_a_result_until_the_next_games_start(db, clan, clo
 async def test_the_live_message_keeps_a_result_and_names_the_month(db, clan, clock, now, month):
     clock.now = now
     e = await live_message(db)
-    assert e.title.endswith(f"Clan Games {month}")
+    assert e.title.endswith(f"Clan Games · {month}")
     assert ("**5,200** clan points" in e.description) == (month == "December 2026")
 
 
@@ -146,7 +146,7 @@ async def test_every_display_says_how_many_points_count_per_player(db, clan, clo
 async def test_a_board_keeps_a_result_and_names_the_month(db, clan, clock, now, month):
     clock.now = now
     e = await board(db, now)
-    assert e.title.endswith(f"Clan Games {month}")
+    assert e.title.endswith(f"Clan Games · {month}")
     assert ("5,200" in e.description) == (month == "December 2026")
 
 
@@ -207,7 +207,7 @@ async def test_the_best_of_a_season_are_from_its_latest_clan_games(db, clan, clo
 async def test_a_month_can_be_typed_by_name_or_number(db, clan, clock, typed):
     clock.now = at(1, 2, year=2027)
     e = await run_clangames(db, typed)
-    assert e.title.endswith("Clan Games December 2026") and "**5,200** clan points" in e.description
+    assert e.title.endswith("Clan Games · December 2026") and "**5,200** clan points" in e.description
 
 
 @pytest.mark.parametrize("typed", ["2026-13", "2026-00", "nope", "December"])
@@ -226,7 +226,7 @@ async def test_months_further_ahead_than_the_next_clan_games_are_refused(db, cla
 async def test_the_next_clan_games_can_be_opened(db, clan, clock, now):
     clock.now = now
     e = await run_clangames(db, "January 2027")
-    assert e.title.endswith("Clan Games January 2027") and "Starts <t:" in e.description
+    assert e.title.endswith("Clan Games · January 2027") and "Starts <t:" in e.description
     assert e.footer.text == "Clan Games haven't started yet."
 
 
@@ -295,7 +295,7 @@ async def test_members_whose_points_arent_the_clans_are_listed_too(db, clan, clo
 
 async def test_a_month_from_before_the_clan_was_added_shows_no_tier_or_bar(db, clan, clock):
     e = await run_clangames(db, "January 2025", show_missing=True)
-    assert e.title.endswith("Clan Games January 2025")
+    assert e.title.endswith("Clan Games · January 2025")
     assert e.description.split("\n") == [
         "ClashHero has no points recorded for January 2025.",
         f"-# ClashHero started tracking this clan on {ts(at(11, 1), 'D')}, after these games.",

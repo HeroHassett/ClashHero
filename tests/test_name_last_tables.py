@@ -144,7 +144,7 @@ def test_capital_tables_names_last(monkeypatch):
         "end_time": "2026-11-30T07:00:00+00:00",
     }
     members = [{"name": n, "attacks": 6, "attack_limit": 6, "loot": 30000 - i} for i, n in enumerate(FANCY)]
-    assert assert_names_last(raid_weekend_text(summary, members), "PLAYER") == len(FANCY)
+    assert assert_names_last(raid_weekend_text(summary, members), "NAME") == len(FANCY)
     rows = [
         {
             "start_time": f"2026-11-{27 - i:02d}T07:00:00+00:00",
@@ -156,7 +156,7 @@ def test_capital_tables_names_last(monkeypatch):
         for i, n in enumerate(FANCY)
     ]
     several = history_text(rows, one_player=False)
-    assert assert_names_last(several, "PLAYER") == len(FANCY)
+    assert assert_names_last(several, "NAME") == len(FANCY)
     assert code_blocks(several)[0][1].startswith("Nov 27  ")  # a date label, not 2026-11-27
     monkeypatch.setattr(capital, "utcnow", lambda: datetime(2027, 1, 1, tzinfo=UTC))
     assert code_blocks(history_text(rows, one_player=False))[0][1].startswith("Nov 27 2026  ")
@@ -171,7 +171,7 @@ def test_capital_raid_fits_fifty_raiders():
 def test_clan_games_and_last_seen_names_last():
     rows = [{"player_tag": f"#P{i}", "name": n, "points": 4000 - 100 * i} for i, n in enumerate(FANCY)]
     games = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"))
-    assert assert_names_last(games.description, "PLAYER") == len(FANCY)
+    assert assert_names_last(games.description, "NAME") == len(FANCY)
     assert "Bo✨Butter ✅" in games.description  # the cap mark after the name, nothing after it
     seen = [{"name": n, "last_seen": None, "day": 1, "week": 2} for n in FANCY]
     assert assert_names_last(L.last_seen_embed("Clan", seen).description, "NAME") == len(FANCY)

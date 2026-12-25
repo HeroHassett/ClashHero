@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -25,6 +25,12 @@ GAMES_TIERS = (3000, 7500, 12000, 18000, 30000, 50000)
 def can_take_part(town_hall: int | None) -> bool:
     """Whether the game lets this Town Hall raid and play Clan Games. An unknown one may."""
     return town_hall is None or town_hall >= RAIDS_AND_GAMES_MIN_TH
+
+
+def by_name(row: Mapping) -> tuple[str, str]:
+    """The order of a list of players: by name, without regard to capital letters (the database's own
+    way to leave them out only knows the letters A to Z)."""
+    return (row["name"] or row["player_tag"]).casefold(), row["player_tag"]
 
 
 # ------------------------------------------------------------------ raids
@@ -58,10 +64,10 @@ async def raid_non_participants(db: Database, clan_tag: str, start_time: str) ->
         "SELECT p.player_tag, p.name, p.town_hall FROM raid_seasons s, players p "
         f"WHERE s.clan_tag = ? AND s.start_time = ? AND {in_clan_at('s.clan_tag', 's.end_time')} "
         "AND p.player_tag NOT IN (SELECT player_tag FROM raid_members WHERE start_time = ? "
-        "AND attacks > 0) ORDER BY p.name",
+        "AND attacks > 0)",
         (clan_tag, start_time, start_time),
     )
-    return [dict(r) for r in rows if can_take_part(r["town_hall"])]
+    return sorted((dict(r) for r in rows if can_take_part(r["town_hall"])), key=by_name)
 
 
 async def player_raid_history(db: Database, player_tags: Sequence[str], limit: int = 12) -> list[dict]:
@@ -81,11 +87,10 @@ async def capital_contributions(db: Database, clan_tag: str, season_id: str) -> 
     rows = await db.fetchall(
         "SELECT s.player_tag, s.capital_gold, COALESCE(p.name, s.player_tag) AS name "
         "FROM season_stats s LEFT JOIN players p ON p.player_tag = s.player_tag "
-        "WHERE s.season_id = ? AND s.clan_tag = ? AND s.capital_gold > 0 "
-        "ORDER BY s.capital_gold DESC",
+        "WHERE s.season_id = ? AND s.clan_tag = ? AND s.capital_gold > 0",
         (season_id, clan_tag),
     )
-    return [dict(r) for r in rows]
+    return sorted(map(dict, rows), key=lambda r: (-r["capital_gold"], *by_name(r)))
 
 
 # ------------------------------------------------------------------ since when it's counted
@@ -138,7 +143,7 @@ def summarize_games(rows: Sequence[dict], cap: int = GAMES_PLAYER_CAP) -> GamesS
     for r in rows:
         counted = min(r["points"], cap)
         out.append({**r, "counted": counted, "goal": r["points"] >= GAMES_GOAL})
-    out.sort(key=lambda r: (-r["points"], r["name"]))
+    out.sort(key=lambda r: (-r["points"], *by_name(r)))
     total = sum(r["counted"] for r in out)
     tier, nxt = games_tier(total)
     return GamesSummary(out, total, tier, nxt, cap)
@@ -169,18 +174,17 @@ async def clan_games_elsewhere(db: Database, clan_tag: str, games_id: str) -> li
     clan only), most first. ``clan_tag``: whose they are, "" when that isn't known."""
     rows = await db.fetchall(
         "SELECT p.player_tag, p.name, g.points, g.clan_tag FROM players p JOIN clan_games_points g "
-        "ON g.player_tag = p.player_tag AND g.games_id = ? WHERE p.clan_tag = ? AND g.clan_tag != ? "
-        "ORDER BY g.points DESC, p.name",
+        "ON g.player_tag = p.player_tag AND g.games_id = ? WHERE p.clan_tag = ? AND g.clan_tag != ?",
         (games_id, clan_tag, clan_tag),
     )
-    return [dict(r) for r in rows]
+    return sorted(map(dict, rows), key=lambda r: (-r["points"], *by_name(r)))
 
 
 async def clan_games_missing(db: Database, clan_tag: str, games_id: str) -> list[dict]:
     """Current members with no recorded Clan Games points this month."""
     rows = await db.fetchall(
         "SELECT player_tag, name, town_hall FROM players WHERE clan_tag = ? AND player_tag NOT IN "
-        "(SELECT player_tag FROM clan_games_points WHERE games_id = ?) ORDER BY name",
+        "(SELECT player_tag FROM clan_games_points WHERE games_id = ?)",
         (clan_tag, games_id),
     )
-    return [dict(r) for r in rows if can_take_part(r["town_hall"])]
+    return sorted((dict(r) for r in rows if can_take_part(r["town_hall"])), key=by_name)

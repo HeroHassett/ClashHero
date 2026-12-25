@@ -786,7 +786,7 @@ async def test_a_clan_games_board_posts_the_final_result(db):
     await db.execute("UPDATE clan_games_points SET points = 4200")
     assert await boards.run_board(row, at(28, 8, 15, month=12)) == "ok"
     [embed] = [sent["embed"] for sent in ch.sent]
-    assert embed.title == "🎯 Clan Games December 2026" and "4,200" in embed.description
+    assert embed.title == "🎯 Clan Games · December 2026" and "4,200" in embed.description
     assert embed.description.startswith(
         "**Final standings · Dec 22 – Dec 28, 2026**\n🎯 Next Clan Games start Jan 22, 2027\n"
     )

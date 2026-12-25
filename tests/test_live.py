@@ -270,11 +270,11 @@ def test_clan_games_embed():
     now = datetime.now(UTC)
     running = Window("2026-12", now - timedelta(days=4), now + timedelta(days=2))
     e = L.clan_games_embed("Clan", rows, running, clan_tag="#C")
-    assert e.title == "Clan Games December 2026" and e.author.name == "Clan"
-    head, board = e.description.split("\n\n")
+    assert e.title == "Clan Games · December 2026" and e.author.name == "Clan"
+    head, board = e.description.split("\n```", 1)
     assert head.split("\n")[0] == "**7,600** clan points · tier **2**/6"
     assert "**4,400** to tier 3" in head and "Ends <t:" in head
-    assert code_lines(board) == ["#  POINTS  PLAYER", "1   4,000  A ✅", "2   3,600  #B"]  # name last
+    assert code_lines(f"```{board}") == ["#  POINTS  NAME", "1   4,000  A ✅", "2   3,600  #B"]  # name last
     soon = L.clan_games_embed("Clan", [], Window("2027-01", now + timedelta(days=1), now + timedelta(days=7)))
     assert "Starts <t:" in soon.description and "No points recorded yet." in soon.description
     over = Window("2026-11", now - timedelta(days=9), now - timedelta(days=3))
@@ -287,7 +287,7 @@ def test_the_clan_games_medal_is_shown_once(monkeypatch):
     """The title has it."""
     monkeypatch.setattr(EMOJIS, "_by_name", {"ui_clan_games": "<:ui_clan_games:1>"})
     e = L.clan_games_embed("Clan", [], Window("2026-12", *([datetime.now(UTC) + timedelta(days=1)] * 2)))
-    assert e.title == "<:ui_clan_games:1> Clan Games December 2026"
+    assert e.title == "<:ui_clan_games:1> Clan Games · December 2026"
     assert e.description.startswith("**0** clan points · tier **0**/6\n")
 
 
