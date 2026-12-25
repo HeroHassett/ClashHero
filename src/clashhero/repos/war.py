@@ -521,6 +521,14 @@ def recent_war(war: Mapping[str, Any], now: datetime | None = None) -> bool:
     return end is None or end > (now or datetime.now(UTC)) - STORED_WAR_RECENT
 
 
+def by_the_clock(war: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored war, as over once its end has passed, also while the bot hasn't noted that yet: after an end
+    it didn't see, it waits up to an hour for the war log. Until then it counts as :func:`end_unseen`."""
+    end = _stored_time(war.get("end_time"))
+    over = end is not None and end <= datetime.now(UTC)
+    return {**war, "state": "warEnded"} if over else dict(war)
+
+
 def _stored_time(raw: str | None) -> datetime | None:
     try:
         when = datetime.fromisoformat(raw) if raw else None
