@@ -147,7 +147,7 @@ Legend days and seasons, armies, alerts, leaderboards
 | `/legends leaderboard [clans] [season]` | Legend ranking across this server's clans: today's, or a past season's final standings |
 | `/track add <player> [destination] [channel] [attacks] [defenses] [ping_role] [reminder]` | Get an alert after every ranked attack/defense of a player |
 | `/legendboard add <player>` | 🔒 Add a player to the leaderboard |
-| `/legendboard disable` | 🔒 Stop updating the live leaderboard |
+| `/legendboard disable` | 🔒 Stop the live legend leaderboard and delete its message |
 | `/legendboard import <clan> [mode]` | 🔒 Add a clan's ranked members (Dragon League 28 or higher) to the leaderboard |
 | `/legendboard list` | Players on the leaderboard |
 | `/legendboard post` | 🔒 Refresh (or re-post) the live leaderboard now |

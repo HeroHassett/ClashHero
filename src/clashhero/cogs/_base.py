@@ -516,6 +516,39 @@ def closed_lines(
     return lines
 
 
+def live_posted(what: str, channel: Any, shown: int | None, before: int | None) -> str:
+    """The answer to a command that posts a live message (``what``) in ``channel``: ``shown`` is its id, or
+    None when Discord didn't take it, and ``before`` the one that stood there already."""
+    if shown is None:
+        return (
+            f"{what} is set up for {channel.mention}.\n{ICONS['warning']} Discord didn't take the message "
+            "just now. I keep trying, so it shows up there by itself."
+        )
+    done = "updated" if shown == before else "posted"
+    return f"{what} is {done} in {channel.mention} and keeps itself up to date."
+
+
+def live_stopped(what: str, row: Any, stayed: Sequence[int]) -> str:
+    """The answer to a command that stops the live message of a ``live_messages`` row. ``stayed``: what
+    ``outbox.take_down`` said of it."""
+    text = f"Stopped {what}"
+    if row["message_id"] and not stayed:
+        text += f" and removed its message in <#{row['channel_id']}>"
+    return "\n".join(filter(None, [f"{text}.", stayed_line(stayed)]))
+
+
+def stayed_line(channel_ids: Sequence[int]) -> str:
+    """Under an answer: the old live messages in these channels couldn't be deleted; "" for none."""
+    where = [f"<#{channel_id}>" for channel_id in dict.fromkeys(channel_ids)]
+    if not where:
+        return ""
+    if len(channel_ids) == 1:
+        text = "message in {}. Please delete it yourself: it isn't updated any more."
+    else:
+        text = "messages in {}. Please delete them yourself: they aren't updated any more."
+    return f"{ICONS['warning']} I couldn't delete the old {text.format(and_list(where))}"
+
+
 TOKEN_MARGIN = timedelta(minutes=1)  # grey out a view this long before the token editing it runs out
 _UPDATES_IN_PLACE = (
     discord.InteractionResponseType.message_update,

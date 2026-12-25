@@ -185,17 +185,17 @@ async def test_live_clan_games_cap_clears_when_run_again_without_one(db, monkeyp
     assert board_cap({"cap": 12000}, now) == 12000 and board_cap(None, now) is None
 
 
-CAP_NOTE = (
-    f" The cap is for the next Clan Games, which start {ts(datetime(2027, 1, 22, 8, tzinfo=UTC), 'D')}."
-)
+CAP_NOTE = [
+    f"The cap is for the next Clan Games, which start {ts(datetime(2027, 1, 22, 8, tzinfo=UTC), 'D')}."
+]
 
 
 @pytest.mark.parametrize(
     ("now", "cap", "note"),
     [
         (datetime(2027, 1, 2, tzinfo=UTC), 12000, CAP_NOTE),  # December's result is still up
-        (datetime(2027, 1, 2, tzinfo=UTC), None, ""),
-        (datetime(2026, 12, 24, tzinfo=UTC), 12000, ""),
+        (datetime(2027, 1, 2, tzinfo=UTC), None, []),
+        (datetime(2026, 12, 24, tzinfo=UTC), 12000, []),
     ],
 )
 async def test_a_cap_given_between_two_clan_games_says_when_it_counts(db, monkeypatch, now, cap, note):
@@ -207,7 +207,7 @@ async def test_a_cap_given_between_two_clan_games_says_when_it_counts(db, monkey
     here = Channel(10)
     inter, bot, reply = interaction(db, [here], channel=here)
     await Live.live_games.callback(Live(bot), inter, None, None, cap)
-    assert reply.sent[-1]["embed"].description.endswith(f" posted in <#10>.{note}")
+    assert reply.sent[-1]["embed"].description.split("\n")[1:] == note
 
 
 async def test_live_clan_games_uses_the_raised_cap():

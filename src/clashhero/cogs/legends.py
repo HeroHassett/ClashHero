@@ -40,10 +40,13 @@ from clashhero.cogs._base import (
     closed_channels,
     closed_lines,
     keep_running,
+    live_posted,
+    live_stopped,
     no_record,
     send_answer,
     send_embeds,
     send_error,
+    stayed_line,
 )
 from clashhero.cogs._info_embeds import summarize_army
 from clashhero.cogs._options import (
@@ -81,6 +84,7 @@ from clashhero.services.outbox import (
     send_clan_log,
     send_dm,
     send_to_channel,
+    take_down,
     update_live_message,
 )
 from clashhero.utils.checks import has_permission, manager
@@ -3241,19 +3245,16 @@ class Legends(BaseCog):
     @app_commands.describe(channel="Channel for the leaderboard")
     async def board_setchannel(self, interaction: discord.Interaction, channel: discord.TextChannel) -> None:
         check_can_post(interaction, channel)  # before the old board goes
+        await interaction.response.defer(ephemeral=True)
         old = await self._board_row(interaction.guild_id)
-        if old and old["message_id"] and old["channel_id"] != channel.id:
-            ch = self.bot.get_channel(old["channel_id"])
-            if ch is not None:
-                try:
-                    await ch.get_partial_message(old["message_id"]).delete()
-                except discord.HTTPException:
-                    pass
-        await self.db.upsert_live_message(interaction.guild_id, BOARD_KIND, "", channel.id, None)
-        await interaction.response.send_message(
-            embed=ok_embed(f"The live legend leaderboard will post in {channel.mention}."), ephemeral=True
-        )
-        await self._refresh_board(await self._board_row(interaction.guild_id), again=True)
+        moved = old is not None and old["channel_id"] != channel.id
+        keep = None if old is None or moved else old["message_id"]  # the message already there goes on
+        await self.db.upsert_live_message(interaction.guild_id, BOARD_KIND, "", channel.id, keep)
+        stayed = await take_down(self.bot, [old]) if moved else []
+        shown = await self._refresh_board(await self._board_row(interaction.guild_id), again=True)
+        text = live_posted("The live legend leaderboard", channel, shown, keep)
+        lines = filter(None, [text, stayed_line(stayed)])
+        await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
 
     @legendboard.command(name="add", description="Add a player to the leaderboard")
     @app_commands.autocomplete(player=player_autocomplete)
@@ -3348,11 +3349,20 @@ class Legends(BaseCog):
         )
         await self._refresh_board(row, again=True)
 
-    @legendboard.command(name="disable", description="Stop updating the live leaderboard")
+    @legendboard.command(
+        name="disable", description="Stop the live legend leaderboard and delete its message"
+    )
     @manager()
     async def board_disable(self, interaction: discord.Interaction) -> None:
+        row = await self._board_row(interaction.guild_id)
+        if row is None:
+            raise ResolveError(
+                "There's no live legend leaderboard here. `/legendboard setchannel` starts one."
+            )
+        await interaction.response.defer(ephemeral=True)
         await self.db.delete_live_message(interaction.guild_id, BOARD_KIND, "")
-        await interaction.response.send_message(embed=ok_embed("Live leaderboard disabled."), ephemeral=True)
+        text = live_stopped("the live legend leaderboard", row, await take_down(self.bot, [row]))
+        await interaction.followup.send(embed=ok_embed(text), ephemeral=True)
 
     # -------------------------------------------------------------- /top
 
