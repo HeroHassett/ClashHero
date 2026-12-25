@@ -211,6 +211,27 @@ def test_rush_report_percentages():
     assert fine[0][0] == "✅ **Not rushed** 🎉" and len(fine) == 1
 
 
+def test_the_overall_rushed_share_can_be_followed_from_the_lines_above_it():
+    """With only the Lab's and the Heroes' share above it, rushed pets come out of nowhere."""
+    units = [
+        UnitLevel("Archer", "troops", 10, 13, 10),
+        UnitLevel("Archer Queen", "heroes", 90, 100, 90),
+        UnitLevel("L.A.S.S.I", "pets", 5, 15, 10),
+        UnitLevel("Diggy", "pets", 10, 15, 10),
+    ]
+    r = rush_report(units)
+    assert (r.pets.done, r.pets.total) == (5, 20)
+    assert rushed_blocks(units, 17)[0][1:5] == [
+        "🧪 Lab **0.0%**",
+        "👑 Heroes **0.0%**",
+        "🐾 Pets **25.0%**",
+        "📊 Overall **4.2%**",  # 5 of 120 levels
+    ]
+    # Pets come with Town Hall 14: there's nothing to be behind in yet.
+    units[2:] = [UnitLevel("L.A.S.S.I", "pets", 5, 10, None)]
+    assert "Pets" not in "\n".join(rushed_blocks([UnitLevel("Giant", "troops", 1, 3, 2), *units], 14)[0])
+
+
 def test_page_headers_use_town_hall_icon(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 

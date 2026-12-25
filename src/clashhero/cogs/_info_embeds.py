@@ -589,6 +589,7 @@ def upgrades_blocks(
 class RushReport:
     lab: Progress  # done = levels missing below the previous TH's max
     heroes: Progress
+    pets: Progress
     overall: Progress
     rushed: list[UnitLevel]
     skipped: int  # units whose previous-TH max isn't known (coc.py's data is behind the game)
@@ -601,14 +602,15 @@ def prev_max_unknown(u: UnitLevel) -> bool:
 
 
 def rush_report(units: Iterable[UnitLevel]) -> RushReport:
-    """Rushed % for the lab (troops, spells, siege machines), heroes and overall (also pets).
-    Equipment isn't counted (see rushed_progress)."""
+    """Rushed % for the lab (troops, spells, siege machines), heroes, pets and overall. Equipment
+    isn't counted (see rushed_progress)."""
     units = list(units)
     rushed, overall = rushed_progress(units)
     _, lab = rushed_progress(u for u in units if u.category in LAB_CATEGORIES)
     _, heroes = rushed_progress(u for u in units if u.category == "heroes")
+    _, pets = rushed_progress(u for u in units if u.category == "pets")
     skipped = sum(1 for u in units if u.category in RUSH_CATEGORIES and prev_max_unknown(u))
-    return RushReport(lab, heroes, overall, rushed, skipped)
+    return RushReport(lab, heroes, pets, overall, rushed, skipped)
 
 
 def rushed_blocks(
@@ -621,17 +623,14 @@ def rushed_blocks(
     r = rush_report(units)
     prev = town_hall - 1
     if r.rushed:
+        shares = [("🧪", "Lab", r.lab), (ICONS["heroes"], "Heroes", r.heroes)]
+        if r.pets.total:
+            shares.append((ICONS["pets"], "Pets", r.pets))
+        shares.append((th_header_icon(town_hall, "📊"), "Overall", r.overall))
         # One short line each, the percentage in bold beside its icon.
         top = [
             header("Rushed", "rushed", f"vs TH{prev} max"),
-            *(
-                f"{icon} {name} **{percent(p.done, p.total, round_up=True)}**"
-                for icon, name, p in (
-                    ("🧪", "Lab", r.lab),
-                    (ICONS["heroes"], "Heroes", r.heroes),
-                    (th_header_icon(town_hall, "📊"), "Overall", r.overall),
-                )
-            ),
+            *(f"{icon} {name} **{percent(p.done, p.total, round_up=True)}**" for icon, name, p in shares),
         ]
     else:
         top = [header("Not rushed", "done", "🎉")]
