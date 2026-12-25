@@ -414,6 +414,27 @@ async def test_what_cant_be_seen_is_named_once(db, monkeypatch):
     assert small.splitlines() == [BELOW + "(F\\*y, #G).", ELSEWHERE + "(F\\*y, #G).", PRIVATE]
 
 
+@pytest.mark.parametrize(
+    ("clans", "named"),
+    [(2, "**Clan 1** and **Clan 2**"), (14, "**Clan 1**, **Clan 2**, ")],
+)
+async def test_one_line_names_every_private_war_log(db, monkeypatch, clans, named):
+    for n in range(1, clans + 1):
+        await db.execute(
+            "INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (f"#C{n}", f"Clan {n}")
+        )
+        await db.add_guild_clan(1, f"#C{n}")
+        await private_log(db, f"#C{n}")
+        await account(db, f"#P{n}", f"Player {n}", None, f"#C{n}")
+    *_, page = await pages(db, monkeypatch, *(f"#P{n}" for n in range(1, clans + 1)))
+    [small] = page[-1].splitlines()
+    assert small.startswith(f"-# Not counted: wars of {named}")
+    assert small.endswith(
+        ", their war logs are private. Their leaders can make them public in the clan settings in the game."
+    )
+    assert (" and 2 more, their war logs" in small) == (clans == 14)
+
+
 async def test_a_war_that_went_private_isnt_counted(db):
     """Its attacks can't be seen any more. The rounds of the Clan War League always can."""
     await seed(db)

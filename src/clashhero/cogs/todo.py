@@ -10,7 +10,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from clashhero.cogs._base import MAKE_LOG_PUBLIC, BaseCog
+from clashhero.cogs._base import BaseCog, clans_text, make_log_public
 from clashhero.cogs._info_embeds import ago
 from clashhero.cogs._live_embeds import clan_row_header
 from clashhero.cogs._log_embeds import player_ref, th_icon
@@ -92,8 +92,9 @@ def small_lines(accounts: Sequence[T.AccountTodo]) -> list[str]:
         lines.append(f"-# Not counted: ranked attacks below Dragon League 28 ({ranked}).")
     if elsewhere := names("clan"):
         lines.append(f"-# Not counted: wars and raids in clans ClashHero doesn't follow ({elsewhere}).")
-    for clan in dict.fromkeys(plain_name(a.clan) for a in accounts if "wars" in a.unseen):
-        lines.append(f"-# Not counted: wars of **{clan}**, its war log is private. {MAKE_LOG_PUBLIC}")
+    if hidden := list(dict.fromkeys(plain_name(a.clan) for a in accounts if "wars" in a.unseen)):
+        why = "its war log is private" if len(hidden) == 1 else "their war logs are private"
+        lines.append(f"-# Not counted: wars of {clans_text(hidden)}, {why}. {make_log_public(len(hidden))}")
     late = [(i.since, plain_name(a.name, a.player_tag)) for a in accounts for i in a.items if i.since]
     for _, day in groupby(sorted(late, key=lambda x: x[0]), lambda x: x[0].date()):
         since, who = zip(*day, strict=True)

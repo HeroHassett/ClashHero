@@ -651,9 +651,11 @@ class Setup(BaseCog):
                 out.append(("Roles it gives", lines or [all_good(len(roles), "role")]))
         clans = await self.db.get_guild_clan_rows(guild.id)
         private = await private_war_logs(self.db, [r["clan_tag"] for r in clans])
-        names = [shown_name(r["name"], r["clan_tag"]) for r in clans if r["clan_tag"] in private]
+        names = [
+            escape_markdown(shown_name(r["name"], r["clan_tag"])) for r in clans if r["clan_tag"] in private
+        ]
         if names:
-            out.append(("Clan Wars", [private_log_line(escape_markdown(name)) for name in names]))
+            out.append(("Clan Wars", [f"{ICONS['warning']} {private_log_line(names)}"]))
         return out
 
 
