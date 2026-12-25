@@ -26,6 +26,7 @@ from clashhero.services.battlelog import estimate_legend_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import (
     MISSING,
+    NO_ROWS,
     cell_text,
     chunk_lines,
     clip,
@@ -670,11 +671,12 @@ def board_embed(
     clan_name: str | None = None,
     clan_tag: str | None = None,
     badge_url: str | None = None,
+    empty: str = NO_ROWS,
 ) -> discord.Embed:
     """Leaderboard table, a box for each league (a column would take the room of their names); with
     ``latest`` > 0 also a "Latest battles" field listing that many of today's most recent battles
     (opponent, stars and % when known). A board of one clan has the clan (badge and name, linked) as its
-    author."""
+    author. ``empty``: what it says without players."""
     e = discord.Embed(title=title, color=color)
     L.clan_author(e, clan_name, clan_tag, badge_url)
     e.description = grouped_table(
@@ -682,7 +684,7 @@ def board_embed(
         BOARD_HEADS,
         league_headings([entry.league for entry in entries]),
         limit=TABLE_LIMIT,
-        empty="No players yet.",
+        empty=empty,
     )
     battles = latest_battles(entries, latest) if latest > 0 else []
     if battles:
@@ -690,6 +692,23 @@ def board_embed(
     if updated:
         e.add_field(name="Updated", value=ts(updated))
     return e
+
+
+def empty_board(waiting: int) -> str:
+    """What the live leaderboard says without a row. ``waiting``: players on it the bot hasn't read yet."""
+    if waiting:
+        who = "1 player" if waiting == 1 else f"{waiting} players"
+        return f"{who} added. Their trophies follow within a few minutes."
+    return (
+        "Nobody is on this leaderboard yet. `/legendboard import` adds a clan's players, "
+        "`/legendboard add` one player."
+    )
+
+
+def nobody_ranked(clans: int) -> str:
+    """What today's boards of ``clans`` clans say without a player in the leagues they list."""
+    whose = "this clan" if clans == 1 else "these clans"
+    return f"Nobody in {whose} is in Dragon League 28 or higher at the moment."
 
 
 def not_final() -> str:

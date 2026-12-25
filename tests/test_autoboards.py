@@ -410,6 +410,17 @@ async def test_a_trophies_board_without_members_says_so(db, that_monday):
     assert body == "No members recorded yet."
 
 
+@pytest.mark.parametrize(("tags", "clans"), [(["#C2"], "this clan"), (["#C1", "#C2"], "these clans")])
+async def test_a_legend_board_of_clans_without_such_players(db, tags, clans):
+    """In the words of /legends clan and /legends leaderboard."""
+    now = datetime.now(UTC)
+    await _seed(db, game_season(now).id)
+    await db.execute("UPDATE players SET league = 'Titan League 27'")
+    body = await cog.render_body(db, "legends", tags, ALPHA_BETA, now)
+    _, text = body.split("\n", 1)
+    assert text == f"Nobody in {clans} is in Dragon League 28 or higher at the moment."
+
+
 WON = {
     "war_type": "random",
     "result": "win",

@@ -2430,6 +2430,28 @@ def board_view(guild_id: int, entries: list[repo.BoardEntry]) -> discord.ui.View
     return view
 
 
+def import_answer(clan: str, ranked: int, added: int, listed: int) -> discord.Embed:
+    """What /legendboard import did with a clan's ``ranked`` players: ``added`` of them are on the
+    leaderboard now, ``listed`` were there before, and for the others there was no room."""
+    players = f"{clan}'s **{ranked}** {'player' if ranked == 1 else 'players'} in Dragon League 28 or higher"
+    if listed == ranked:
+        there = "is" if ranked == 1 else "are"
+        return ok_embed(f"Nothing to add: {players} {there} on the leaderboard already.")
+    make_room = "Take some off with `/legendboard remove`. `mode: Replace` takes everybody off first."
+    if not added:
+        return fail_embed(
+            f"The leaderboard is full ({repo.BOARD_LIMIT} players), so nobody was added. {make_room}"
+        )
+    text = f"Added {players}." if added == ranked else f"Added **{added}** of {players}."
+    if listed:
+        text += f" {listed} {'was' if listed == 1 else 'were'} on the leaderboard already."
+    if left := ranked - listed - added:
+        text += (
+            f" There was no room for {left}: the leaderboard holds {repo.BOARD_LIMIT} players. {make_room}"
+        )
+    return ok_embed(text)
+
+
 # ------------------------------------------------------------------ ephemeral views
 
 
@@ -2695,6 +2717,7 @@ class Legends(BaseCog):
             updated=_now(),
             color=await guild_color(self.bot, gid),
             latest=E.LATEST_BATTLES,
+            empty=E.empty_board(len(tags)),
         )
         add_maintenance_notice(self.bot, embed)
         view = board_view(gid, entries)
@@ -3289,7 +3312,13 @@ class Legends(BaseCog):
         members = await repo.legend_members(self.db, tags)
         entries = await repo.board_entries(self.db, members, legend_day_id())
         return _with_season_end(
-            E.board_embed(title="Legends today", entries=entries, latest=E.LATEST_BATTLES, **look)
+            E.board_embed(
+                title="Legends today",
+                entries=entries,
+                latest=E.LATEST_BATTLES,
+                empty=E.nobody_ranked(1),
+                **look,
+            )
         )
 
     @legends.command(
@@ -3320,9 +3349,14 @@ class Legends(BaseCog):
             return await self._season_standings(tags, past, color=color)
         members = await repo.legend_members(self.db, tags)
         entries = await repo.board_entries(self.db, members, legend_day_id())
-        title = "Family legend leaderboard"
         return _with_season_end(
-            E.board_embed(title=title, entries=entries, color=color, latest=E.LATEST_BATTLES)
+            E.board_embed(
+                title="Family legend leaderboard",
+                entries=entries,
+                color=color,
+                latest=E.LATEST_BATTLES,
+                empty=E.nobody_ranked(len(tags)),
+            )
         )
 
     # -------------------------------------------------------------- /legendboard
@@ -3361,11 +3395,15 @@ class Legends(BaseCog):
         p = await self.coc.get_player(tag)
         added = await repo.board_add(self.db, interaction.guild_id, [p.tag])
         who = _who(p.name, p.tag)
-        embed = (
-            ok_embed(f"Added {who} to the leaderboard.")
-            if added
-            else fail_embed(f"Not added: {who} is already listed, or the board is full ({repo.BOARD_LIMIT}).")
-        )
+        if added:
+            embed = ok_embed(f"Added {who} to the leaderboard.")
+        elif p.tag in await repo.board_tags(self.db, interaction.guild_id):
+            embed = fail_embed(f"{who} is on the leaderboard already.")
+        else:
+            embed = fail_embed(
+                f"The leaderboard is full ({repo.BOARD_LIMIT} players). Take someone off with "
+                f"`/legendboard remove` to make room for {who}."
+            )
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @legendboard.command(
@@ -3395,13 +3433,17 @@ class Legends(BaseCog):
             for m in sorted(c.members, key=lambda m: trophy_order(league_name(m), m.trophies))
             if is_tracked_ranked(league_name(m))
         ]
+        clan_ref = f"[{discord.utils.escape_markdown(c.name)}]({clan_link(c.tag)})"
+        if not tags:
+            raise ResolveError(
+                f"Nobody in {clan_ref} is in Dragon League 28 or higher. The leaderboard stays as it is."
+            )
         if mode and mode.value == "replace":
             await repo.board_clear(self.db, interaction.guild_id)
+        listed = set(tags).intersection(await repo.board_tags(self.db, interaction.guild_id))
         added = await repo.board_add(self.db, interaction.guild_id, tags)
-        clan_ref = f"[{discord.utils.escape_markdown(c.name)}]({clan_link(c.tag)})"
         await interaction.followup.send(
-            embed=ok_embed(f"Imported **{added}/{len(tags)}** ranked members (Dragon 28+) from {clan_ref}."),
-            ephemeral=True,
+            embed=import_answer(clan_ref, len(tags), added, len(listed)), ephemeral=True
         )
 
     @legendboard.command(name="remove", description="Remove a player from the leaderboard")
@@ -3427,6 +3469,7 @@ class Legends(BaseCog):
             title=f"Legend leaderboard players ({len(tags)}/{repo.BOARD_LIMIT})",
             entries=entries,
             color=await guild_color(self.bot, interaction.guild_id),
+            empty=E.empty_board(len(tags)),
         )
         missing = sorted(set(tags) - {e.player_tag for e in entries})
         if missing:  # at most 50 tags: always within a field

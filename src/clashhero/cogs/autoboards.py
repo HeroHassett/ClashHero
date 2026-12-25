@@ -26,7 +26,7 @@ from clashhero.cogs._base import (
     send_answer,
     send_embeds,
 )
-from clashhero.cogs._legend_embeds import not_here
+from clashhero.cogs._legend_embeds import nobody_ranked, not_here
 from clashhero.cogs._live_embeds import (
     ACTIVITY,
     GAMES_CLAN_HEADERS,
@@ -267,7 +267,7 @@ async def _legends(
     entries = await legends.board_entries(db, await legends.legend_members(db, tags), day)
     head = _day_heading(day)
     if not entries:
-        return head + "No ranked players in these clans yet."
+        return head + nobody_ranked(len(tags))
     rows = [
         (i, e.trophies, net_change(e.stats.offense), net_change(e.stats.defense), e.name)
         for i, e in enumerate(entries[:TOP], 1)
