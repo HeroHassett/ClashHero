@@ -1265,6 +1265,17 @@ async def test_send_now_after_the_round_went_out_says_who_is_left_without_a_base
     assert reply(it) == NO_BASES.format("1 player")
 
 
+async def test_repick_leaves_out_what_the_names_of_a_pack_have_in_common(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    ring, _ = await add_bases(db, "Oak December CWL | 1 | ring", "Oak December CWL | 2 | box")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await base_repo.update_base(db, ring, type="farming")  # not one for CWL any more
+    await add_bases(db, "Oak December CWL | 3 | spread")
+    text = reply(await press_round(await panel_view(w, rid), "repick", act(w.bot)))
+    assert "**Alpha**: 1 \\| ring → 2 \\| box\n**Bravo**: 2 \\| box → 3 \\| spread" in text
+
+
 async def test_repick_says_how_many_still_have_no_base(db, monkeypatch):
     w = await world(db, monkeypatch)
     leaders(monkeypatch)

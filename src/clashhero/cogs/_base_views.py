@@ -8,6 +8,8 @@ functions."""
 
 from __future__ import annotations
 
+import os
+import re
 import secrets
 import sqlite3
 from collections import Counter
@@ -31,12 +33,13 @@ from clashhero.repos.cwl_bases import CwlBaseSettings
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.units import static_top_town_hall
 from clashhero.utils.checks import require
-from clashhero.utils.fmt import MISSING, cell_text, clip, guild_color, ts
+from clashhero.utils.fmt import MISSING, cell_text, clip, display_width, guild_color, ts
 from clashhero.utils.resolve import NO_CLANS, ResolveError
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import FAILURE, ICONS, SEP, chip, chip_width, fail_embed, ok_embed
 
-BASE_WIDTH = 16  # columns of a base name in a round panel row
+BASE_WIDTH = 12  # columns of a base name in a round panel row: on a phone the player still fits beside it
+LIST_NAME_WIDTH = 40  # and at most in a list, where names aren't in a column
 NAME_WIDTH = 20  # columns of a player name (game names are at most 15 characters)
 AUTO_SEND_BEFORE_LOCK = timedelta(hours=1)  # a round drafted late still sends by itself this early
 
@@ -53,7 +56,10 @@ ROW_STATES = {
     "paused": ("⏸️", "swap paused"),  # no fresh base was left for their swap: Re-pick retries it
     "unknown": ("❔", "unknown base"),
 }
+REUSED = "♻️"  # behind the player's name: the base was used before
 DELIVERY_LABELS = {"dm": "DM", "channel": "channel", "both": "DM and channel"}
+# A word of a base's name: a number with the few letters before it ("TH19", "v2"), or letters.
+WORD = re.compile(r"[(\[{#]*([^\W\d_]{0,3}\d+|[^\W\d_]+(?:[-'’][^\W\d_]+)*)")
 
 
 def _icon(key: str) -> str:
@@ -122,28 +128,67 @@ def without_base_line(without: int) -> str:
     return f"{_icon('warning')} No base for {who}: add some with `/bases panel`, then press **Re-pick**."
 
 
-def _base_text(a: Mapping[str, Any], bases: Mapping[int, Mapping[str, Any]]) -> str:
-    base = bases.get(a["base_id"])
-    if base is None:
-        return MISSING
-    name = cell_text(base["name"], BASE_WIDTH)
-    return f"{name} (reused)" if a["reused"] else name
+def short_names(bases: Iterable[Mapping[str, Any]], shown: Iterable[int], width: int) -> dict[int, str]:
+    """What stands for each of the ``shown`` bases in at most ``width`` columns. A name that fits a round
+    panel stays whole. The names of a pack start alike ("Pack CWL | 14 | box"), so a longer one loses the
+    words that another base of its Town Hall starts with too, except its last two. Where that makes two
+    bases read the same (two packs with a "14 | box"), the first word that tells them apart goes in
+    front."""
+    names = {b["id"]: cell_text(b["name"]) for b in bases}
+    words = {i: list(WORD.finditer(name)) for i, name in names.items()}
+    keys = {i: tuple(m[1].casefold() for m in found) for i, found in words.items()}
+    halls = {b["id"]: b["town_hall"] for b in bases}
+    starts = Counter((halls[i], key[:n]) for i, key in keys.items() for n in range(1, len(key) + 1))
+    drop, texts = {}, {}  # how many words each loses, and what is left
+
+    def rest(i: int) -> str:
+        return names[i][words[i][drop[i]].start() :] if drop[i] else names[i]
+
+    for i in set(shown) & names.keys():
+        shared = sum(starts[halls[i], keys[i][:n]] > 1 for n in range(1, len(keys[i]) + 1))
+        whole = display_width(names[i]) <= BASE_WIDTH
+        drop[i] = 0 if whole else max(0, min(shared, len(keys[i]) - 2))
+        texts[i] = clip(rest(i), width)
+    for _ in range(3):  # what tells the bases apart may be the same again for some of them
+        alike: dict[tuple[int, str], list[int]] = {}
+        for i, text in texts.items():
+            alike.setdefault((halls[i], text), []).append(i)
+        for group in alike.values():
+            if len(group) == 1:
+                continue
+            first = len(os.path.commonprefix([keys[i] for i in group]))
+            for i in group:
+                if first < drop[i]:
+                    lead = clip(words[i][first][1], max(4, width - display_width(rest(i)) - 1))
+                    texts[i] = clip(f"{lead} {rest(i)}", width)
+                else:
+                    texts[i] = _clip_start(names[i], width)
+    return texts
+
+
+def _clip_start(text: str, width: int) -> str:
+    """The end of ``text`` in at most ``width`` columns, after an ellipsis when it's cut."""
+    if display_width(text) <= width:
+        return text
+    while display_width(text) >= width:
+        text = text[1:]
+    return f"…{text}"
 
 
 def _th_text(level: int | None) -> str:
     return f"TH{level}" if level else MISSING
 
 
-def panel_row(
-    a: Mapping[str, Any], bases: Mapping[int, Mapping[str, Any]], *, th_width: int, base_width: int
-) -> str:
+def panel_row(a: Mapping[str, Any], names: Mapping[int, str], *, th_width: int, base_width: int) -> str:
     """``<th16> 📝 `Ring    ` Alpha``: the Town Hall, the state, the base in a padded chip, and
-    the player's name last, so a wide name can't push the other columns out of line."""
+    the player's name last, so a wide name can't push the other columns out of line. ``names``: as
+    ``short_names`` gives them."""
     th = a["town_hall"]
     th_txt = EMOJIS.town_hall(th) or chip(_th_text(th), th_width, right=False)
     icon = _icon(ROW_STATES[row_state(a)][0])
+    base = chip(names.get(a["base_id"], MISSING), base_width, right=False)
     name = escape_markdown(cell_text(a["player_name"] or a["player_tag"], NAME_WIDTH))
-    return " ".join((th_txt, icon, chip(_base_text(a, bases), base_width, right=False), name))
+    return " ".join((th_txt, icon, base, name, *([REUSED] if a["reused"] else [])))
 
 
 def auto_send_at(round_row: Mapping[str, Any], minutes: int) -> datetime | None:
@@ -224,11 +269,14 @@ def round_panel_message(
         ),
         "",
     ]
+    names = short_names(bases.values(), {a["base_id"] for a in rows}, BASE_WIDTH)
     th_width = chip_width(_th_text(a["town_hall"]) for a in rows)
-    base_width = chip_width(_base_text(a, bases) for a in rows)
-    lines += [panel_row(a, bases, th_width=th_width, base_width=base_width) for a in rows]
+    base_width = chip_width(names.get(a["base_id"], MISSING) for a in rows)
+    lines += [panel_row(a, names, th_width=th_width, base_width=base_width) for a in rows]
     if rows:
         legend = [f"{_icon(ROW_STATES[key][0])} {text}" for key, text in meanings.items() if states[key]]
+        if any(a["reused"] for a in rows):
+            legend.append(f"{REUSED} used earlier this season")
         lines += ["", "-# " + SEP.join(legend)]
     title = f"Round {round_row['round_no']} bases"
     if clan_name:
