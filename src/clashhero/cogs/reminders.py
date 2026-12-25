@@ -80,6 +80,7 @@ USUAL_HOURS = {  # before the end: what the time of a reminder is usually
 }
 MESSAGE_LIMIT = 1000  # characters of a reminder's own message: the pings fill the rest of 2,000
 DISCORD_LIMIT = 2000  # characters in a Discord message
+CLANS_LISTED = 100  # for one reminder, at most: with all of them its answer may not fit in an embed
 PING_MENTIONS = discord.AllowedMentions(everyone=False, roles=True, users=True)
 NOT_LINKED_YET = "-# Not linked yet? `/link create` gets you pinged."
 WARS = ("war", "cwl")
@@ -123,11 +124,14 @@ def reminder_block(
     ``removed`` them), then the message and whom it's for as quotes, with the ``role`` that decides."""
     type_, filters, names = r["type"], R.Filters.from_row(r), names or {}
     time = f"{ICONS['time']} **{R.format_duration(r['duration_seconds'])}** before the end"
+    tags = (r["clans"] or "").split()
     clans = ", ".join(
         (f"**{escape_markdown(names[t])}**" if names.get(t) else chip(t))
         + (" (removed)" if t in removed else "")
-        for t in (r["clans"] or "").split()
+        for t in tags[:CLANS_LISTED]
     )
+    if len(tags) > CLANS_LISTED:
+        clans += f" and {len(tags) - CLANS_LISTED} more"
     quotes = [clip(" ".join((r["message"] or "").split()), 80)]  # one line, whole characters
     if r["exclude_participant_list"]:
         waits_for = filters.waits_for(type_)
