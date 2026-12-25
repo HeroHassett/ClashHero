@@ -756,25 +756,18 @@ async def _recorded_week(
     read of each day. ``first_read``: when it first read them."""
     week, known = ranked_week(_noon(days[0].day)), sum(d.stats.net for d in days)
     last, trophies = next((d for d in reversed(days) if d.start is not None), None), known
-    if last is not None:
+    if last is not None and await _own_count(db, tag, week, first_read):
         count = last.end if last.end is not None else last.start
-        if await _own_count(db, tag, week, last.day, count, first_read):
-            trophies = _total(week, days, known, count, last.day)
+        trophies = _total(week, days, known, count, last.day)
     joined = legend_day_id(first_read) if first_read is not None and first_read > week.start else None
     first, end = _gap(days, trophies - known, joined)
     return RankedWeek(week, _add_up(days, 0, trophies, first, end), trophies, trophies - known)
 
 
-async def _own_count(db, tag: str, week: Window, day: str, count: int, first_read: datetime | None) -> bool:
-    """Whether the ``count`` stored on ``day``, the last one recorded of a weekly tournament, is of that
-    week: not of a read after it, which stored what the battle log still had of it, nor on Monday still
-    the week's before."""
-    if first_read is None or first_read >= week.end or await repo.stored_after(db, tag, week):
-        return False
-    if day != week.id:
-        return True
-    sunday = await repo.legend_day_row(db, tag, (week.start - timedelta(days=1)).date().isoformat())
-    return sunday is None or sunday["end_trophies"] != count
+async def _own_count(db, tag: str, week: Window, first_read: datetime | None) -> bool:
+    """Whether the trophies stored with a weekly tournament are of that week, not of a read after it that
+    stored what the battle log still had of it."""
+    return first_read is not None and first_read < week.end and not await repo.stored_after(db, tag, week)
 
 
 def _total(week: Window, days: Sequence[Any], known: int, count: int | None, counted_on: str) -> int:

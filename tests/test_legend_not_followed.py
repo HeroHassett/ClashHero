@@ -729,6 +729,15 @@ async def test_a_quiet_day_right_after_a_battle(db):
     assert "**0/8** attacks" in embed.description
 
 
+async def test_a_quiet_day_before_they_were_followed(db):
+    """Only the nightly ranking has it, and it doesn't say how many battles there were."""
+    await store_player(db, trophies=5364, read=A_MOMENT_AGO)
+    await store_day(db, TODAY, 5324, 5364, attacks=[40])
+    await ranks.store_full_ranking(db, YESTERDAY, [(TAG, 606, 5324)])
+    embed = await logs(db, Api(log_of({TODAY: 1, "2026-12-20": 3})), "att", YESTERDAY)
+    assert "**0/8** attacks" in embed.description
+
+
 async def test_a_weekly_card_keeps_the_buttons_to_their_history(left, week_card):  # noqa: F811
     msg = await day_command(
         left, Api([api_battle(f"{TODAY}T06:00", kind="ranked")], league="Legend League II")
