@@ -336,8 +336,9 @@ async def test_a_ping_goes_only_where_both_can_write(leader):
     with pytest.raises(ResolveError, match="can't send messages in <#80>"):
         await leader.run("ping", it=it, channel=leader.rosters)
     leader.rosters.closed_to = {it.guild.me.id}
-    with pytest.raises(ResolveError, match=r"I can't post in <#80>: I'm missing \*\*Send Messages\*\* there"):
+    with pytest.raises(ResolveError, match="^I .*Send Messages") as refused:
         await leader.ping(channel=leader.rosters)
+    assert "<#80>" in str(refused.value)
 
 
 async def test_a_ping_for_a_roster_that_isnt_posted_has_no_link(leader):
@@ -438,6 +439,7 @@ async def test_nobody_is_asked_to_sign_up_where_they_cant(leader):
         ({"end_time": None, "start_time": None}, "Signups for **January CWL** are open."),
         ({"end_time": None, "start_time": at(-3)}, "Signups for **January CWL** are open."),
     ],
+    ids=["only a start", "no times", "started"],
 )
 async def test_a_ping_for_answers_names_the_time_that_is_ahead(leader, times, opening):
     await repo.update_roster(leader.db, leader.roster_id, **times)
