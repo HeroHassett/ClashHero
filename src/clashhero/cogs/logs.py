@@ -305,8 +305,8 @@ class Logs(BaseCog):
                 "SELECT * FROM clan_logs WHERE guild_id = ? AND clan_tag = ? AND log_type = ?",
                 (interaction.guild_id, tag, log_type.value),
             )
-            takes_away = clear_ping or bool(color and tint is None)
-            if old is None and takes_away and channel is None and ping_role is None and tint is None:
+            takes_away = (clear_ping or color) and channel is None and ping_role is None and tint is None
+            if old is None and takes_away:
                 raise ResolveError(
                     f"**{log_type.name}** for {label} is off, so there's nothing to take away."
                 )
