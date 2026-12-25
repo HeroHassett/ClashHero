@@ -285,12 +285,10 @@ async def test_accounts_of_more_people_than_one_question_takes(db):
 
 def test_settings_read_like_sentences():
     s = {
-        "auto_update": 1,
         "removal_delay_hours": 24,
         "allow_not_linked": 0,
         "allow_non_family": 0,
         "only_verified_clan_roles": 1,
-        "nick_enabled": 0,
     }
     assert cog_mod.settings_lines(s) == [
         "Take away a role that no longer fits: **after 24 hours**",
@@ -300,11 +298,6 @@ def test_settings_read_like_sentences():
     ]
     assert cog_mod.settings_lines(s | {"removal_delay_hours": 0})[0].endswith("**at once**")
     assert cog_mod.settings_lines(s | {"removal_delay_hours": 1})[0].endswith("**after 1 hour**")
-    assert cog_mod.update_line(s) == "✅ Roles update by themselves every 10 minutes."
-    assert cog_mod.update_line(s | {"auto_update": 0}) == (
-        "⚠️ Updates are off: roles only change when somebody links an account or you run "
-        "`/autorole refresh everyone:True`. To switch them on: `/autorole config auto_update:True`"
-    )
 
 
 def test_autorole_list_lines(monkeypatch):
@@ -663,7 +656,7 @@ async def test_the_settings_are_shown_when_they_are_saved(db):
     assert answer.split("\n") == [
         "✅ Autorole settings saved.",
         "",
-        cog_mod.update_line(s),
+        "✅ Roles update by themselves every 10 minutes.",
         *cog_mod.settings_lines(s),
     ]
 

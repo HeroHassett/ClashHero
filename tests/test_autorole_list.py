@@ -139,7 +139,21 @@ async def test_whether_the_roles_update_is_the_first_thing_said(db):
         "Clan and family leader roles only for verified accounts: **off**",
     ]
     await run("config", auto_update=False)
-    assert (await run("list")).startswith("⚠️ Updates are off: roles only change when ")
+    assert await run("list") == (
+        "⚠️ Updates are off: roles only change when somebody links an account or you run "
+        "`/autorole refresh everyone:True`. To switch them on: `/autorole config auto_update:True`"
+    )
+
+
+async def test_war_roles_go_on_while_updates_are_off(db):
+    server, run = await world(db)
+    await run("wars", clan=OTHER, role=server.roles[MEMBER])
+    assert await run("list") == "✅ Roles update by themselves every 10 minutes."
+    still = "⚔️ War roles still follow the wars."
+    assert (await run("config", auto_update=False)).split("\n")[3] == still
+    assert (await run("list")).split("\n")[1:] == [still]
+    await db.remove_guild_clan(1, OTHER)  # its wars don't count here any more
+    assert still not in await run("list")
 
 
 async def test_with_nothing_set_up_the_list_says_how_to_start(db):
