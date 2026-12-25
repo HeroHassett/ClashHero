@@ -675,6 +675,19 @@ def with_icon(icon: str, text: str) -> str:
     return f"{icon} {text}" if icon else text
 
 
+def requirements(town_hall: int | None, trophies: int | None, builder_trophies: int | None) -> str:
+    """What a clan asks of who wants to join, a line each. The game has Town Hall 1 and 0 trophies for a
+    clan that asks for nothing."""
+    lines = []
+    if town_hall and town_hall > 1:
+        lines.append(with_icon(EMOJIS.town_hall(town_hall), f"**TH{town_hall}+**"))
+    if trophies:
+        lines.append(f"{ICONS['trophy']} **{trophies:,}**")
+    if builder_trophies:
+        lines.append(f"{ICONS['trophy']} **{builder_trophies:,}** Builder Base")
+    return "\n".join(lines) or "None"
+
+
 def _stat(icon: str, label: str, value: str) -> str:
     """One profile line: ``{icon} **Label** value`` (one stat per line, so nothing wraps mid-value
     on phones)."""

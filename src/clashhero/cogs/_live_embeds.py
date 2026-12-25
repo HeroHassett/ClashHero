@@ -11,7 +11,7 @@ from typing import Any
 import discord
 from discord.utils import escape_markdown
 
-from clashhero.cogs._info_embeds import number, progress_bar
+from clashhero.cogs._info_embeds import number, progress_bar, requirements
 from clashhero.cogs._log_embeds import (
     arrow,
     clan_author,
@@ -23,6 +23,7 @@ from clashhero.cogs._log_embeds import (
     war_stars,
 )
 from clashhero.cogs._war_embeds import LIVE_WORDS, last_score_line, rank_table
+from clashhero.constants import CLAN_TYPE_LABELS
 from clashhero.db.database import Database
 from clashhero.repos.capital import (
     GAMES_GOAL,
@@ -511,24 +512,27 @@ def _ago(iso: str | None, now: datetime | None = None) -> str:
 def clan_showcase_embed(
     clan: Mapping[str, Any] | None,
     members: Sequence[Mapping[str, Any]],
-    description: str | None,
+    settings: Mapping[str, Any],
     color: discord.Color = STYLE_GOLD,
 ) -> discord.Embed:
+    """The live clan message. ``settings``: what its leader set in the game (``snapshots.clan_settings``)."""
     if clan is None:
         return discord.Embed(title="Clan not collected yet", color=GREY)
     e = discord.Embed(
         title=_truncate(name_and_tag(clan["name"], clan["clan_tag"]), 256),
         url=clan_link(clan["clan_tag"]),
-        description=_truncate(plain_text(description), 4096) or None,
+        description=_truncate(plain_text(settings.get("description")), 4096) or None,
         color=color,
     )
     if clan["badge_url"]:
         e.set_thumbnail(url=clan["badge_url"])
     e.add_field(name="Level", value=f"**{clan['level'] or MISSING}**")
     e.add_field(name="Members", value=f"**{clan['member_count'] or len(members)}**/50")
-    league = clan["war_league"]
-    capital = clan["capital_league"]
+    kind, league, capital = settings.get("type"), clan["war_league"], clan["capital_league"]
+    asks = ("required_town_hall", "required_trophies", "required_builder_trophies")
+    e.add_field(name="Type", value=CLAN_TYPE_LABELS.get(kind, kind or MISSING))
     e.add_field(name="War League", value=icon_text(EMOJIS.war_league(league), league or "—"))
     e.add_field(name="Capital League", value=icon_text(EMOJIS.capital_league(capital), capital or "—"))
+    e.add_field(name="Requirements", value=requirements(*(settings.get(need) for need in asks)))
     e.add_field(name="Town Halls", value=th_breakdown(members)[:1024], inline=False)
     return live_footer(e, f"Live, every {SLOW_MINUTES} min")

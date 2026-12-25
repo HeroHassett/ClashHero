@@ -301,39 +301,73 @@ def test_the_last_seen_message_explains_what_it_shows():
     assert e.footer.text == f"{counts} · — not seen since tracking began · Live, every 30 min"
 
 
-def test_clan_showcase(monkeypatch):
-    clan = {
-        "clan_tag": "#C",
-        "name": "Clan",
-        "badge_url": None,
-        "level": 10,
-        "member_count": 2,
-        "war_league": "Gold League I",
-        "capital_league": None,
-    }
-    e = L.clan_showcase_embed(clan, [{"town_hall": 16}, {"town_hall": 16}], "desc")
-    assert e.fields[-1].value == "TH16×2"
-    assert e.fields[2].value == "Gold League I"
+CLAN = {
+    "clan_tag": "#C",
+    "name": "Clan",
+    "badge_url": None,
+    "level": 10,
+    "member_count": 2,
+    "war_league": "Gold League I",
+    "capital_league": None,
+}
+
+
+def showcase(**settings):
+    """The live clan message's fields by name, for a clan with these settings."""
+    members = [{"town_hall": 16}, {"town_hall": 16}]
+    return {f.name: f.value for f in L.clan_showcase_embed(CLAN, members, settings).fields}
+
+
+def test_the_live_clan_message():
+    e = L.clan_showcase_embed(CLAN, [{"town_hall": 16}, {"town_hall": 16}], {"type": "inviteOnly"})
+    assert [(f.name, f.value) for f in e.fields] == [
+        ("Level", "**10**"),
+        ("Members", "**2**/50"),
+        ("Type", "Invite only"),
+        ("War League", "Gold League I"),
+        ("Capital League", "—"),  # none yet
+        ("Requirements", "None"),
+        ("Town Halls", "TH16×2"),
+    ]
     assert e.footer.text == "Live, every 30 min" and e.timestamp is not None
-    assert L.clan_showcase_embed(None, [], None).title
-    assert e.fields[3].value == "—"  # no capital league yet
-    icons = {
-        "th16": "<:th16:1>",
-        "cwl_gold_i": "<:cwl_gold_i:2>",
-        "capital_titan_ii": "<:capital_titan_ii:3>",
-    }
-    monkeypatch.setattr(EMOJIS, "_by_name", icons)
-    clan["capital_league"] = "Titan League II"
-    e = L.clan_showcase_embed(clan, [{"town_hall": 16}, {"town_hall": 16}], "desc")
-    assert e.fields[-1].value == "<:th16:1>×2"
-    assert e.fields[2].value == "<:cwl_gold_i:2> Gold League I"
-    assert e.fields[3].value == "<:capital_titan_ii:3> Titan League II"
+    assert L.clan_showcase_embed(None, [], {}).title
 
 
-def test_clan_showcase_shows_the_description_as_typed():
+def test_the_live_clan_message_has_the_games_icons(monkeypatch):
+    names = ("th16", "th13", "res_trophy", "cwl_gold_i", "capital_titan_ii")
+    monkeypatch.setattr(EMOJIS, "_by_name", {name: f"<:{name}:1>" for name in names})
+    monkeypatch.setitem(CLAN, "capital_league", "Titan League II")
+    shown = showcase(required_town_hall=13, required_trophies=2000)
+    assert shown["Town Halls"] == "<:th16:1>×2"
+    assert shown["War League"] == "<:cwl_gold_i:1> Gold League I"
+    assert shown["Capital League"] == "<:capital_titan_ii:1> Titan League II"
+    assert shown["Requirements"] == "<:th13:1> **TH13+**\n<:res_trophy:1> **2,000**"
+
+
+@pytest.mark.parametrize(
+    ("asks", "shown"),
+    [
+        ({"required_town_hall": 13, "required_trophies": 2000}, "**TH13+**\n🏆 **2,000**"),
+        ({"required_town_hall": 13, "required_trophies": 0}, "**TH13+**"),
+        ({"required_town_hall": 1, "required_trophies": 2000}, "🏆 **2,000**"),
+        ({"required_builder_trophies": 1200}, "🏆 **1,200** Builder Base"),
+        # What the game has for a clan that asks for nothing.
+        ({"required_town_hall": 1, "required_trophies": 0, "required_builder_trophies": 0}, "None"),
+        ({}, "None"),
+    ],
+)
+def test_the_live_clan_message_says_what_a_clan_asks_for(asks, shown):
+    assert showcase(type="open", **asks)["Requirements"] == shown
+
+
+def test_the_live_clan_message_of_a_closed_clan():
+    assert showcase(type="closed", required_town_hall=13)["Type"] == "Closed"
+    assert showcase()["Type"] == "—"  # not read yet
+
+
+def test_the_live_clan_message_shows_the_description_as_typed():
     typed = "*** WAR CLAN *** [loot](https://a.example) [gems](https://evil.example)"
-    clan = {"clan_tag": "#C", "name": "Clan", "badge_url": None, "level": 10, "member_count": 2}
-    e = L.clan_showcase_embed({**clan, "war_league": None, "capital_league": None}, [], typed)
+    e = L.clan_showcase_embed(CLAN, [], {"description": typed})
     assert e.description.startswith("\\*\\*\\* WAR CLAN") and "](" not in e.description
 
 
