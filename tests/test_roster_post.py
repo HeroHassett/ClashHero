@@ -1,14 +1,17 @@
 """The roster post (layout, Discord limits, step-by-step degrading), its buttons, the suggestion
 table and the CSV export: pure rendering, no database."""
 
+import re
 from datetime import UTC, datetime
 
 import discord
 import pytest
 
 from clashhero.cogs import _roster_views as views
+from clashhero.cogs._info_embeds import BOX_POINTS, ICON_POINTS, LETTER_POINTS, SPACE_POINTS
 from clashhero.repos import rosters as repo
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils.style import ICONS
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=UTC)
 GAME_ICONS = (
@@ -72,7 +75,7 @@ def members(n, groups, *, names=NAMES, ugly=False):
     for i in range(n):
         out.append(
             {
-                "player_tag": f"#9PQ8GCC{i:03}",
+                "player_tag": f"#9PQ8GC{i:03}",
                 "name": ("_*" * 7 + "_") if ugly else names[i % len(names)],
                 "town_hall": 19 - i % 4,
                 "heroes_total": 480 - i,
@@ -114,11 +117,18 @@ def assert_within_limits(e: discord.Embed) -> None:
     assert len(e.title) <= 256 and len(e.author.name) <= 256 and len(e.footer.text) <= 2048
 
 
-def shown_and_hidden(e: discord.Embed, ms) -> tuple[int, int]:
-    import re
+def player_rows(e: discord.Embed) -> list[str]:
+    return [line for line in body(e).split("\n") if "#9PQ8GC" in line]
 
+
+def seen(line: str) -> str:
+    """A line as people see it: Discord finds an icon by its number, whatever its name is."""
+    return re.sub(r"<:\w+:(\d+)>", r"<\1>", line)
+
+
+def shown_and_hidden(e: discord.Embed, ms) -> tuple[int, int]:
     text = body(e)
-    shown = sum(f"`{m['player_tag']}`" in text for m in ms)
+    shown = sum(m["player_tag"] in text for m in ms)
     hidden = sum(int(x) for x in re.findall(r"… (\d+) more", text))
     return shown, hidden
 
@@ -156,8 +166,8 @@ def test_roster_post_fits_discord_and_drops_nobody_silently(name, icons):
     assert_within_limits(e)
     shown, hidden = shown_and_hidden(e, ms)
     assert shown + hidden == len(ms)
-    if len(ms) <= 65 and name != "65 worst case":
-        assert hidden == 0  # realistic rosters always show everyone
+    if len(ms) <= 65:
+        assert hidden == 0  # as many as can sign up are always all shown
     if not ms:
         assert "Nobody has signed up yet." in e.description and " · 0" not in body(e)
         return
@@ -185,40 +195,167 @@ def test_roster_post_layout(monkeypatch):
     assert e.title == "CWL December" and e.url and "2UUVVJJC0" in e.url
     info, *sections = e.description.split("\n\n")
     lines = info.split("\n")
-    assert lines[0] == (
-        "<:cwl_champion_i:1234567890123456789> **Champion League I** · `4/65` signed up"
-        " · Role <@&987654321098765432>"
-    )
-    assert lines[1] == (
+    assert lines == [
+        "<:cwl_champion_i:1234567890123456789> **Champion League I**",
+        "`4/65` signed up",
+        "Role <@&987654321098765432>",
         "Min <:th14:1314567890123456789>**14** · <:ui_heroes:1234567890123456789> **300+** hero levels"
-        " · Max **2** per player"
-    )
-    assert (
-        lines[2]
-        == "<:ui_stopwatch:1234567890123456789> Starts <t:1796198400:f> · signups close <t:1796155200:R>"
-    )
-    assert lines[3] == "🔔 Auto-ping unregistered members 2h before signups close"
-    assert lines[4] == f"-# Updated <t:{int(NOW.timestamp())}:R>"
-    arrow = "<:ui_arrow_down:1234567890123456789>"
-    assert sections[0].split("\n") == [
-        "**Confirmed** · 2",
-        "`1` <:th19:1319567890123456789> <:res_trophy:1234567890123456789>`   —` "
-        "<:ui_heroes:1234567890123456789>`480` `#9PQ8GCC000` Alpha <@123456789012345678>",
-        "`2` <:th17:1317567890123456789> <:res_trophy:1234567890123456789>`5159` "
-        "<:ui_heroes:1234567890123456789>`478` `#9PQ8GCC002` Gamma <@123456789012345680>",
+        " · Max **2** per player",
+        "<:ui_stopwatch:1234567890123456789> Starts <t:1796198400:f>",
+        "<:ui_stopwatch:1234567890123456789> Signups close <t:1796155200:R>",
+        "🔔 Auto-ping unregistered members 2h before signups close",
+        f"-# Updated <t:{int(NOW.timestamp())}:R>",
     ]
-    assert sections[1].split("\n")[0] == f"**Substitutes** · 2 · {arrow} 1 left clan · 1 not in clan"
-    assert sections[1].split("\n")[1].startswith("`1` ")  # numbering restarts per group
-    assert f"`#9PQ8GCC001` Beta {arrow} left clan <@" in sections[1]
-    assert "`#9PQ8GCC003` Delta *not in clan* <@" in sections[1]
-    assert e.footer.text == "Roster #12345 · sorted by Town Hall + heroes"
+    # one title row, over the columns of every group; numbering restarts per group
+    assert sections[0].split("\n") == [
+        f"{ICONS['clan']} `  HERO TAG       ` NAME",
+        "**Confirmed** · 2",
+        "<:th19:1319567890123456789> ` 1 480 #9PQ8GC000` Alpha",
+        "<:th17:1317567890123456789> ` 2 478 #9PQ8GC002` Gamma",
+    ]
+    # only a mark behind a name; the group's heading, which counts them, says what it means
+    arrow = "<:ui_arrow_down:1234567890123456789>"
+    assert sections[1].replace("\xa0", " ").split("\n") == [
+        f"**Substitutes** · 2 · {arrow} 1 left clan · ○ 1 not in clan",
+        f"<:th18:1318567890123456789> ` 1 479 #9PQ8GC001` Beta {arrow}",
+        "<:th16:1316567890123456789> ` 2 477 #9PQ8GC003` Delta ○",
+    ]
+    assert e.footer.text == "Roster #12345 · sorted by Town Hall + heroes · HERO = hero levels added up"
+
+
+@pytest.mark.parametrize("sort_by", list(repo.SORT_OPTIONS))
+def test_a_row_shows_the_number_its_list_is_sorted_by(sort_by, monkeypatch):
+    monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
+    ms = [members(2, CWL_GROUPS[:1], names=["Alpha"])[1]]
+    e = render(roster(sort_by=sort_by), CWL_GROUPS, ms)
+    title, _heading, row = e.description.split("\n\n")[1].split("\n")
+    if sort_by == "trophies":
+        assert title.endswith(" `   CUPS TAG       ` NAME")
+        assert row.endswith("` 1 5196 #9PQ8GC001` Alpha")
+        assert e.footer.text.endswith(" · sorted by Trophies · CUPS = trophies")
+    else:
+        assert title.endswith(" `  HERO TAG       ` NAME")
+        assert row.endswith("` 1 479 #9PQ8GC001` Alpha")
+        assert e.footer.text.endswith(" · HERO = hero levels added up")
+
+
+def test_a_list_by_trophies_names_each_league(monkeypatch):
+    """Below Legend League I trophies count from 0 every week: they only compare within a league."""
+    icons = {"lt_legend_league_iii": "<:lt_legend_league_iii:1234567890123456789>"}
+    monkeypatch.setattr(EMOJIS, "_by_name", GAME_ICONS | icons)
+    ms = members(4, CWL_GROUPS[:1], names=["Alpha", "Beta", "Gamma", "Delta"])
+    for m, league, trophies in zip(
+        ms, ["Electro League 33", "Legend III", "Legend III", None], [862, 173, 20, None], strict=True
+    ):
+        m |= {"league": league, "trophies": trophies, "in_clan": 1}
+    e = render(roster(sort_by="trophies"), CWL_GROUPS, ms)
+    assert e.description.split("\n\n")[1].split("\n")[1:] == [
+        "**Confirmed** · 4",
+        "-# <:lt_legend_league_iii:1234567890123456789> Legend League III",
+        "<:th18:1318567890123456789> ` 1  173 #9PQ8GC001` Beta",
+        "<:th17:1317567890123456789> ` 2   20 #9PQ8GC002` Gamma",
+        "-# Electro League 33",
+        "<:th19:1319567890123456789> ` 3  862 #9PQ8GC000` Alpha",
+        "-# League not known",
+        "<:th16:1316567890123456789> ` 4    — #9PQ8GC003` Delta",
+    ]
+    assert "-# League" not in render(roster(), CWL_GROUPS, ms).description
+
+
+def test_a_league_stands_right_above_a_player(monkeypatch):
+    """Also where a long post goes on in the next block, or leaves players out."""
+    monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
+    leagues = ["Legend League I", "Legend League II", "Legend League III", "Electro League 33"]
+    for count in (40, 65, 120):
+        ms = [m | {"league": leagues[i % 4]} for i, m in enumerate(members(count, CWL_GROUPS))]
+        e = render(roster(sort_by="trophies"), CWL_GROUPS, ms)
+        assert_within_limits(e)
+        found = 0
+        for block in [e.description, *(f.value for f in e.fields)]:
+            lines = block.split("\n")
+            for i, line in enumerate(lines):
+                if line.startswith("-# ") and "League" in line:
+                    found += 1
+                    assert "#9PQ8GC" in lines[i + 1]
+        assert found == 4 * len(CWL_GROUPS)
+        assert sum(shown_and_hidden(e, ms)) == count
+
+
+def test_a_row_leaves_a_name_room_on_a_phone(monkeypatch):
+    monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
+    rows = player_rows(render(roster(), CWL_GROUPS, members(12, CWL_GROUPS[:1], names=["Alpha"])))
+    assert len(rows) == 12
+    for row in rows:
+        box = re.match(r"<:th\d+:\d+> `([^`]+)` Alpha", row)[1]
+        start = ICON_POINTS + SPACE_POINTS + BOX_POINTS + LETTER_POINTS * len(box) + SPACE_POINTS
+        assert start <= 155
+
+
+@pytest.mark.parametrize("signups", [36, 42, 56, 58])
+def test_a_row_looks_the_same_with_one_signup_and_with_many(signups, monkeypatch):
+    monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
+    names = ["Valkyries"]  # a letter more than the average name in the game
+    alone = render(roster(), CWL_GROUPS, members(1, CWL_GROUPS, names=names))
+    title, _, row = alone.description.split("\n\n")[1].split("\n")
+    many = render(roster(), CWL_GROUPS, members(signups, CWL_GROUPS, names=names))
+    assert many.fields == []  # one block: Discord leaves a gap between two
+    assert many.description.split("\n\n")[1].split("\n")[0] == title
+    rows = player_rows(many)
+    assert len(rows) == signups and seen(rows[0]) == seen(row)
+    assert all(re.match(r"<:\w+:\d+> `[ \d]\d [ \d]{3} #\w{9}` Valkyries", x) for x in rows)
+
+
+@pytest.mark.parametrize("signups", [59, 62, 65])
+@pytest.mark.parametrize("groups", [CWL_GROUPS, CWL_GROUPS[:1]], ids=["five groups", "one group"])
+def test_a_second_block_never_starts_inside_a_group(signups, groups, icons):
+    e = render(roster(), groups, members(signups, groups, names=["Fifteen letters"]))
+    assert_within_limits(e)
+    found = 0
+    for block in [e.description, *(f.value for f in e.fields)]:
+        lines = block.split("\n")
+        for i, line in enumerate(lines):
+            if heading := re.match(r"\*\*.+\*\* · (\d+)", line):
+                rows = lines[i + 1 : i + 1 + int(heading[1])]
+                assert len(rows) == int(heading[1]) and all("#9PQ8GC" in row for row in rows)
+                found += len(rows)
+    assert found == signups
+
+
+def test_a_town_hall_without_an_icon_is_a_number_in_every_box(monkeypatch):
+    # a new Town Hall before its icon is uploaded: all rows change together, so they stay in line
+    monkeypatch.setattr(EMOJIS, "_by_name", {k: v for k, v in GAME_ICONS.items() if k != "th18"})
+    ms = members(3, CWL_GROUPS[:1], names=["Alpha", "Beta", "Gamma"])
+    ms[2]["town_hall"] = None
+    assert render(roster(), CWL_GROUPS, ms).description.split("\n\n")[1].split("\n") == [
+        "`TH   HERO TAG       ` NAME",
+        "**Confirmed** · 3",
+        "`19  1 480 #9PQ8GC000` Alpha",
+        "`18  2 479 #9PQ8GC001` Beta",
+        "` —  3 478 #9PQ8GC002` Gamma",
+    ]
+
+
+def test_the_count_gets_its_own_line_when_a_phone_is_too_narrow():
+    def top(league):
+        e = views.render_roster_embed(
+            roster(), [], [], "Clan", discord.Color.blue(), war_league=league, now=NOW
+        )
+        return e.description.split("\nRole")[0]
+
+    assert top("Legend League") == "**Legend League** · `0/65` signed up"
+    assert top("Champion League III") == "**Champion League III**\n`0/65` signed up"
+
+
+def test_an_empty_roster_explains_no_columns():
+    e = render(roster(), CWL_GROUPS, [])
+    assert "NAME" not in e.description and "HERO" not in e.footer.text
 
 
 def test_empty_groups_share_one_line():
     ms = members(3, CWL_GROUPS[2:3], names=["Alpha", "Beta", "Gamma"])
     e = render(roster(), CWL_GROUPS, ms)
     blocks = e.description.split("\n\n")
-    assert blocks[1].split("\n")[0] == "**Available all 7 days** · 3"
+    assert blocks[1].split("\n")[1] == "**Available all 7 days** · 3"
     assert blocks[-1] == "-# No one yet: Confirmed · Substitutes · Available to sub · Not participating"
     assert e.description.count(" · 0") == 0
     # every group filled: no line
@@ -238,58 +375,29 @@ def test_not_participating_signups_are_listed_but_not_counted():
     e = render(roster(), CWL_GROUPS, ms)
     assert "`4/65` signed up" in e.description
     assert "**Not participating** · 3" in e.description  # still shown, under their group
-    assert all(f"`#NP{i}" in body(e) for i in range(3))
+    assert all(f"#NP{i}" in body(e) for i in range(3))
 
 
 def test_roster_post_names_are_safe_and_last():
-    w = views._Widths(num=2, th=4, trophies=4, heroes=3, tag=11)
-    row = {
-        "player_tag": "#9PPLLRRQ8",
-        "town_hall": 19,
-        "heroes_total": 400,
-        "trophies": 5233,
-        "user_id": None,
-    }
-    plain = views.Detail(mentions=False, heroes=False, th_icon=False, game_trophy=False)
-    assert (
-        views.member_row(1, {**row, "name": "Ｈ Ｉ Ｍ"}, w, plain)
-        == "` 1` `TH19` 🏆`5233` `#9PPLLRRQ8 ` H I M"
-    )
-    assert views.member_row(1, {**row, "name": "`a`b"}, w, plain).endswith("'a'b")
-    assert views.member_row(1, {**row, "name": "‮evil"}, w, plain).endswith(" evil")
-    assert views.member_row(1, {**row, "name": "*x*_y_"}, w, plain).endswith(r"\*x\*\_y\_")
-    assert views.member_row(1, {**row, "name": None}, w, plain).endswith(" —")
-    long = views.member_row(1, {**row, "name": "厶" * 15}, w, plain)
-    assert long.endswith("厶" * 9 + "…")  # clipped by width (20 columns), never mid-character
+    def name_of(name):
+        ms = [members(1, CWL_GROUPS[:1])[0] | {"name": name}]
+        return player_rows(render(roster(), CWL_GROUPS, ms))[0].split("` ", 1)[1]
 
-
-def test_roster_post_degrades_one_step_at_a_time(monkeypatch):
-    monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
-    m = members(1, [])[0] | {"trophies": 5000}
-    w = views._Widths(num=1, th=4, trophies=4, heroes=3, tag=11)
-    rows = [views.member_row(1, m, w, d) for d in views.DETAIL_LEVELS]
-    assert "<@" in rows[0] and "<@" not in rows[1]  # 1. mentions
-    assert "ui_heroes" in rows[1] and "ui_heroes" not in rows[2]  # 2. hero levels
-    assert "<:th19:" in rows[2] and "`TH19`" in rows[3]  # 3. Town Hall icon -> chip
-    assert "res_trophy" in rows[3] and "🏆`5000`" in rows[4]  # 4. small standard trophy
-    assert all(len(a) > len(b) for a, b in zip(rows, rows[1:], strict=False))
-
-    def level(n):
-        e = render(roster(), CWL_GROUPS, members(n, CWL_GROUPS))
-        rows = "\n".join(x for x in body(e).split("\n") if x.startswith("`"))
-        return ("<@1" in rows, "ui_heroes" in rows, "<:th1" in rows)
-
-    assert level(10) == (True, True, True)
-    assert level(65) == (False, False, False)
+    assert name_of("Ｈ Ｉ Ｍ") == "H I M"
+    assert name_of("`a`b") == "'a'b"
+    assert name_of("‮evil") == "evil"
+    assert name_of("*x*_y_") == r"\*x\*\_y\_"
+    assert name_of(None) == "—"
+    assert name_of("厶" * 15) == "厶" * 9 + "…"  # clipped by width (20 columns), never mid-character
 
 
 def test_roster_post_truncates_with_more_only_as_a_last_resort(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
-    r, groups, ms = SCENARIOS["65 worst case"]
-    e = render(r, groups, ms)
+    # "Not participating" isn't counted, so more than 65 can be on a roster
+    e = render(roster(), CWL_GROUPS, ms := members(130, CWL_GROUPS, ugly=True))
     assert_within_limits(e)
     shown, hidden = shown_and_hidden(e, ms)
-    assert hidden > 0 and shown + hidden == 65
+    assert shown >= 65 and hidden > 0 and shown + hidden == 130
     assert "-# … " in body(e)
 
 
@@ -298,7 +406,7 @@ def test_roster_post_info_states():
         end_time="2026-11-29T00:00:00+00:00", role_id=None, max_accounts_per_user=None, min_heroes=None
     )
     e = render(passed, [], [])
-    assert "signups closed <t:" in e.description
+    assert "Signups closed <t:" in e.description
     assert "Role" not in e.description and "per player" not in e.description
     closed = render(roster(closed=1), [], [])
     assert "🔒 **Closed**: the lineup is locked" in closed.description and "🔔" not in closed.description

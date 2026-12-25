@@ -172,12 +172,14 @@ def test_sort_and_csv_and_embed():
         "Min **TH14**",
         "🔒 **Closed**: the lineup is locked",
     ]
-    # each group: a bold header with its count, numbering restarting at 1, the name last
+    # the column heads, then each group: a bold header with its count, numbering restarting at 1,
+    # the name last
     assert e.description.split("\n\n")[1:] == [
-        "**Confirmed** · 1\n`1` `TH15` 🏆`10` 👑`200` `#A` b <@5>",
-        "**Substitute** · 1\n`1` `TH16` 🏆`50` 👑`100` `#B` a",
+        "`TH   HERO TAG       ` NAME\n**Confirmed** · 1\n`15  1 200 #A        ` b",
+        "**Substitute** · 1\n`16  1 100 #B        ` a",
     ]
-    assert not e.fields and e.footer.text == "Roster #3 · sorted by Town Hall"
+    assert not e.fields
+    assert e.footer.text == "Roster #3 · sorted by Town Hall · HERO = hero levels added up"
 
 
 async def test_signup_rules_end_to_end(db):
@@ -698,33 +700,20 @@ def test_roster_embed_uses_game_icons(monkeypatch):
     info = e.description.split("\n")
     assert info[0] == "<:ui_cwl_star:8> CWL · `1/65` signed up"
     assert info[1] == "<:th14:14>**14**–<:th16:16>**16** · <:ui_heroes:9> **250+** hero levels"
-    assert info[2].startswith("<:ui_stopwatch:7> Starts <t:") and " · signups " in info[2]
+    assert info[2].startswith("<:ui_stopwatch:7> Starts <t:")
+    assert info[3].startswith("<:ui_stopwatch:7> Signups ")
     # names are escaped so markdown in them can't break the line
-    assert (
-        info[-1] == "`1` <:th16:16> <:t:6>`5000` <:ui_heroes:9>`300` `#P001` Player\\_1 <@100000000000000001>"
-    )
+    assert info[-1] == "<:th16:16> ` 1 300 #P001     ` Player\\_1"
 
 
-def test_big_roster_steps_down_detail_to_fit(monkeypatch):
+def test_a_full_roster_shows_everybody_in_one_block(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
-    monkeypatch.setattr(
-        EMOJIS,
-        "_by_name",
-        {"th16": "<:th16:1234567890123456789>", "ui_heroes": "<:ui_heroes:1>", "res_trophy": "<:t:1>"},
-    )
+    monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:1234567890123456789>"})
     groups = [{"id": 1, "name": "Confirmed"}]
-    small = render_roster_embed(ROSTER, groups, [_member(i) for i in range(15)], "Clan", discord.Color.blue())
-    assert (
-        "<:th16:" in small.description
-        and "<@1000" in small.description
-        and "<:ui_heroes:1>" in small.description
-    )
     big = render_roster_embed(ROSTER, groups, [_member(i) for i in range(65)], "Clan", discord.Color.blue())
-    text = big.description + "".join(f.value for f in big.fields)
-    assert len(big) <= 6000 and all(len(f.value) <= 1024 for f in big.fields)
-    assert all(f"`#P{i:03}`" in text for i in range(65))  # nobody dropped
-    assert "<@1000" not in text  # mentions went first
+    assert len(big) <= 6000 and len(big.description) <= 4096 and not big.fields
+    assert all(f"#P{i:03} " in big.description for i in range(65))  # nobody dropped
 
 
 def test_roster_change_embed():

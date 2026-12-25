@@ -637,7 +637,7 @@ async def test_loop_closes_past_deadlines_and_refreshes_changed_posts(db):
     assert await cog.refresh_posts(now) == 0  # nothing changed since it was posted
     await db.execute("UPDATE players SET town_hall = 17, name = 'A2' WHERE player_tag = '#A'")
     assert await cog.refresh_posts(now) == 1  # R19: a Town Hall upgrade / rename shows up
-    assert "`#A` A2" in msg.edits[-1]["embed"].description
+    assert "#A        ` A2" in msg.edits[-1]["embed"].description
     assert await cog.refresh_posts(now) == 0
     later = now + timedelta(minutes=11)
     assert await cog.close_deadlines(later) == [rid]  # R4
@@ -1199,7 +1199,7 @@ async def test_delete_asks_first_takes_roles_back_and_retires_the_post(db, monke
     assert not guild.has_role(7, 500) and guild.has_role(8, 500)  # #B is still on another roster with it
     final = msg.edits[-1]
     assert final["view"] is None and "🗑️ **Deleted**" in final["embed"].description
-    assert "`#A` A" in final["embed"].description  # the final lineup stays readable
+    assert "#A        ` A" in final["embed"].description  # the final lineup stays readable
     # confirming again after it's gone
     click = FakeInteraction(bot, guild=guild)
     await it.response.last("send")["view"].confirm.callback(click)
