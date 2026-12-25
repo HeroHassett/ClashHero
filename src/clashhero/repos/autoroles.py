@@ -6,7 +6,6 @@ import re
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import batched
 
 from clashhero.db.database import Database, Row
 from clashhero.utils.ranked import is_legend_tier, tier_key, trophy_order
@@ -230,10 +229,11 @@ async def accounts_by_user(db: Database, user_ids: Iterable[int] | None = None) 
     if user_ids is None:
         rows = await db.fetchall(sql.format(""))
     else:
-        rows = []
-        for ids in batched(user_ids, IDS_AT_ONCE):
-            where = f" WHERE l.discord_user_id IN ({','.join('?' * len(ids))})"
-            rows += await db.fetchall(sql.format(where), ids)
+        ids, rows = list(user_ids), []
+        for i in range(0, len(ids), IDS_AT_ONCE):
+            chunk = ids[i : i + IDS_AT_ONCE]
+            where = f" WHERE l.discord_user_id IN ({','.join('?' * len(chunk))})"
+            rows += await db.fetchall(sql.format(where), chunk)
     out: dict[int, list[Account]] = {}
     for r in rows:
         out.setdefault(r["discord_user_id"], []).append(Account.from_row(r))
