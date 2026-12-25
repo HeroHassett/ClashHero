@@ -14,7 +14,7 @@ Conventions:
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 
 import discord
 
@@ -161,12 +161,16 @@ def list_embeds(
     *,
     color: discord.Color | None = None,
     empty: str = "Nothing here yet.",
+    notes: Collection[str] = (),
     limit: int = LIST_CHUNK,
 ) -> list[discord.Embed]:
     """A list as embeds of whole lines, never cut mid-line or silently shortened: one embed when
-    it fits, else "Title (1/3)", "Title (2/3)", ... Send them with ``_base.send_embeds``."""
+    it fits, else "Title (1/3)", "Title (2/3)", ... ``notes``: lines above the list, set apart from
+    it. Send them with ``_base.send_embeds``."""
     if not lines:
         return [discord.Embed(title=title, description=empty, color=color)]
+    if notes:
+        lines = [*notes, "", *lines]
     chunks, cur = [], ""
     for line in lines:
         line = line if len(line) <= limit else line[: limit - 1] + "…"

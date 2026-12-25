@@ -96,6 +96,12 @@ def test_list_embeds_page_whole_lines():
     assert list_embeds("One", ["a"])[0].title == "One"
 
 
+def test_list_embeds_set_notes_apart_from_the_list():
+    assert list_embeds("Boards", ["a", "b"], notes=["Up to date"])[0].description == "Up to date\n\na\nb"
+    assert list_embeds("Boards", ["a", "b"], notes=[])[0].description == "a\nb"
+    assert list_embeds("Boards", [], empty="None yet.", notes=["Up to date"])[0].description == "None yet."
+
+
 async def test_send_embeds_splits_messages():
     sent = []
 
