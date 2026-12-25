@@ -15,6 +15,7 @@ from test_legend_not_followed import Api
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
 from clashhero.services import cards
+from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import season_by_id
 
 SEASON = "2026-11-02"
@@ -665,6 +666,13 @@ async def test_logs_attach_the_season_card(season_db, monkeypatch):
     assert [p.rank for p in card.days[:2]] == [431, None] and card.rank == 7  # live top-200 rank
     assert card.rank_day is None and card.cap == 8
     assert card.attack_stars.counts == (0, 0, 2, 2)
+
+
+@pytest.mark.parametrize("season", ["last one", "2026-12-01", "2099-01-01"])
+async def test_logs_of_a_season_that_cant_be_shown(season_db, season):
+    """One that hasn't begun showed the running season, as if that were the one asked for."""
+    with pytest.raises(ResolveError, match="Pick a season from the list, or type a date like 2026-11-02"):
+        await run_logs(season_db, season)
 
 
 async def test_logs_of_a_player_who_left_go_on_with_the_nightly_ranking(season_db, monkeypatch):
