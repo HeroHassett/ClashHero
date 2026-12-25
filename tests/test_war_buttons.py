@@ -783,8 +783,11 @@ async def test_remaining_mentions_nobody_who_isnt_on_the_server(db):
     await db.link_player("#B", 77)
     elsewhere = FakeGuild(without=[77])
     cog = War(NS(db=db, coc=WarCoc(regular_war()), get_guild=lambda gid: elsewhere))
-    pings, e, _ = await cog.render_remaining(1, "#2QQ", mention=True)
-    assert pings == [] and "Bob" in e.description and "<@" not in e.description
+    above, e, _ = await cog.render_remaining(1, "#2QQ", mention=True)
+    assert above == [
+        "None of them have a linked Discord account on this server, so nobody was pinged."  # as /inactive
+    ]
+    assert "Bob" in e.description and "<@" not in e.description
 
 
 async def test_remaining_refresh_shows_who_is_left_without_pinging_again(db):
@@ -792,8 +795,8 @@ async def test_remaining_refresh_shows_who_is_left_without_pinging_again(db):
 
     await db.link_player("#B", 77)
     cog = War(NS(db=db, coc=WarCoc(regular_war()), get_guild=lambda gid: FakeGuild(gid)))
-    pings, e, view = await cog.render_remaining(1, "#2QQ", mention=True)
-    assert pings == ["<@77>"] and "Bob <@77>" in e.description
+    above, e, view = await cog.render_remaining(1, "#2QQ", mention=True)
+    assert above == ["<@77>", "(1 more not linked)"] and "Bob <@77>" in e.description
     assert ids(view) == ["wv:left:2QQ:m", "wv:atk:2QQ"]
     interaction, edited, _, _ = click(5, runner=5)
     interaction.client = cog.bot

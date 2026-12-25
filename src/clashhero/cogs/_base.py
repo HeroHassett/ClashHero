@@ -107,6 +107,17 @@ def private_log_line(clans: Sequence[str]) -> str:
     return f"{clans_text(clans)} {text} {make_log_public(len(clans))}"
 
 
+# In place of the pings, when a command was asked to ping people and can reach none of them.
+NOBODY_PINGED = "None of them have a linked Discord account on this server, so nobody was pinged."
+
+
+def not_pinged_lines(away: Sequence[str], unlinked: int) -> list[str]:
+    """Below the pings, whom they don't reach: the players (their names, ready to show) whose Discord user
+    isn't on the server, and how many have no linked one."""
+    lines = ["Not on this server: " + ", ".join(away)] if away else []
+    return [*lines, f"({unlinked} more not linked)"] if unlinked else lines
+
+
 def error_message(error: BaseException, client: Any = None) -> str | None:
     """User-facing text for an error, or None if it's unexpected (a bug)."""
     original = getattr(error, "original", error)

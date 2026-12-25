@@ -11,6 +11,8 @@ import coc as coc_lib
 import discord
 import pytest
 from test_api_outage import gateway_error, maintenance, war_bot
+from test_roster_flows import FakeGuild
+from test_war import interaction_for
 from test_war_buttons import WarCoc, click, ids, regular_war, store_round
 
 from clashhero.cogs import _war_views as V
@@ -20,7 +22,7 @@ from clashhero.utils.resolve import ResolveError
 
 
 def cog_for(db, war):
-    return War(NS(db=db, coc=WarCoc(war), get_guild=lambda gid: None))
+    return War(NS(db=db, coc=WarCoc(war), get_guild=lambda gid: None, get_cog=lambda name: None))
 
 
 async def store_war(
@@ -76,8 +78,8 @@ async def test_remaining_in_preparation_lists_and_pings_nobody(db):
     await db.link_player("#B", 77)
     w = regular_war()
     w.state, w.attacks, w.opponent.attacks = "preparation", [], []
-    pings, e, _ = await cog_for(db, w).render_remaining(1, "#2QQ", mention=True)
-    assert pings == []
+    above, e, _ = await cog_for(db, w).render_remaining(1, "#2QQ", mention=True)
+    assert above == []
     assert "battle day starts" in e.description and "until battle day" in e.description
     assert "attack left" not in e.description and "Bob" not in e.description
 
@@ -86,10 +88,129 @@ async def test_remaining_after_the_war_ended_names_who_missed_and_pings_nobody(d
     await db.link_player("#B", 77)
     w = regular_war()
     w.state = "warEnded"
-    pings, e, _ = await cog_for(db, w).render_remaining(1, "#2QQ", mention=True)
-    assert pings == []
+    above, e, _ = await cog_for(db, w).render_remaining(1, "#2QQ", mention=True)
+    assert above == []
     assert "ended" in e.description and "**2 attacks missed**" in e.description
     assert "left" not in e.description
+
+
+# ------------------------------------------------------------------ mention
+
+
+@pytest.fixture
+def manager(monkeypatch):
+    """Whoever runs the command may ping."""
+    from clashhero.utils import checks
+
+    async def may(interaction, scope="bot"):
+        return True
+
+    monkeypatch.setattr(checks, "has_permission", may)
+
+
+async def remaining(cog, **options):
+    """/war remaining with these options: the messages it sends."""
+    _, interaction, sent = interaction_for(cog.bot.db)
+    interaction.client = cog.bot
+    await War.remaining.callback(cog, interaction, **options)
+    return sent
+
+
+async def test_mention_says_when_nobody_could_be_pinged(db, manager):
+    """The answer looked just like the one without mention."""
+    [message] = await remaining(cog_for(db, regular_war()), clan="#2QQ", mention=True)
+    assert message["content"] == (
+        "None of them have a linked Discord account on this server, so nobody was pinged."
+    )
+    assert "Bob" in message["embed"].description
+
+
+async def test_mention_names_whom_it_could_not_ping(db, manager):
+    w = regular_war()
+    w.opponent.members.append(NS(tag="#C", name="Cy", town_hall=17, map_position=3))  # not linked
+    w.opponent.members[0].name = "@everyone"
+    await db.link_player("#A", 66)  # has left the server
+    await db.link_player("#B", 77)
+    cog = cog_for(db, w)
+    cog.bot.get_guild = lambda gid: FakeGuild(gid, without=[66])
+    [message] = await remaining(cog, clan="#2QQ", mention=True)
+    assert message["content"] == "<@77>\nNot on this server: @\u200beveryone\n(1 more not linked)"
+    assert message["allowed_mentions"].users is True and message["allowed_mentions"].everyone is False
+
+
+async def test_mention_adds_nothing_when_everybody_has_attacked(db, manager):
+    w = regular_war()
+    w.attacks_per_member = 1
+    w.attacks = [NS(attacker_tag=t, defender_tag="#X", stars=3) for t in ("#A", "#B")]
+    [message] = await remaining(cog_for(db, w), clan="#2QQ", mention=True)
+    assert message["content"] is None and "Everyone has used all" in message["embed"].description
+
+
+async def test_mention_pings_for_a_picked_war_that_is_on(db, manager):
+    await db.add_guild_clan(1, "#2QQ")
+    await db.link_player("#B", 77)
+    war_id = await store_war(db, state="inWar", members=LINEUP)
+    cog = cog_for(db, begun(regular_war()))
+    cog.bot.get_guild = FakeGuild
+    [message] = await remaining(cog, war_id=str(war_id), mention=True)
+    assert message["content"] == "<@77>\n(1 more not linked)"
+    assert message["allowed_mentions"].users is True
+
+
+async def test_mention_with_a_picked_war_the_game_no_longer_shows(db, manager):
+    """Its log went private on battle day: somebody may have attacked since the bot last saw it."""
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, state="inWar", members=LINEUP)
+    [message] = await remaining(cog_for(db, None), war_id=str(war_id), mention=True)
+    assert message["content"].startswith("Nobody was pinged: these are the last attacks the bot saw")
+
+
+ACCOUNTS = "`mention` pings a clan's players. Leave out `player` and `user` to use it."
+
+
+@pytest.mark.parametrize(
+    ("options", "why"),
+    [
+        ({"player": "#2PP"}, ACCOUNTS),
+        ({"user": NS(id=77)}, ACCOUNTS),
+        (
+            {"kind": NS(value="missed")},
+            "`mention` is for attacks that are left. Nobody can make up a missed one.",
+        ),
+    ],
+    ids=["player", "user", "missed"],
+)
+async def test_mention_is_refused_where_there_is_nobody_to_ping(db, manager, options, why):
+    await db.link_player("#A", 77)
+    with pytest.raises(ResolveError) as refused:
+        await remaining(cog_for(db, regular_war()), clan="#2QQ", mention=True, **options)
+    assert str(refused.value) == why
+
+
+@pytest.mark.parametrize("picked", [False, True], ids=["the newest", "picked"])
+async def test_mention_is_refused_once_the_war_is_over(db, manager, picked):
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, members=LINEUP)
+    w = regular_war()
+    w.state = "warEnded"
+    with pytest.raises(ResolveError) as refused:
+        await remaining(cog_for(db, w), war_id=str(war_id) if picked else None, mention=True)
+    assert str(refused.value) == "`mention` is for attacks that are left. This war is over."
+
+
+async def test_refresh_goes_on_after_the_war_under_a_message_with_pings(db):
+    w = regular_war()
+    w.state = "warEnded"
+    cog = cog_for(db, w)
+    cog.bot.get_cog = {"War": cog}.get
+    interaction, edited, _, _ = click(5, runner=5)
+    interaction.client, interaction.guild_id = cog.bot, 1
+    await V.RemainingRefreshButton("#2QQ", mention=True).callback(interaction)
+    [edit] = edited
+    assert edit["content"] is None and edit["embed"].title == "Missed attacks"
+
+
+# ------------------------------------------------------------------ who missed
 
 
 async def test_missed_in_the_clans_last_ended_war(db):
@@ -217,10 +338,10 @@ async def test_the_live_war_marks_who_is_outside_the_clan(db):
     )
     await db.link_player("#A", 77)
     w = regular_war()  # it ends on December 5 at 09:00
-    pings, e, _ = await cog_for(db, w).render_remaining(1, "#2QQ", mention=True)
+    above, e, _ = await cog_for(db, w).render_remaining(1, "#2QQ", mention=True)
     assert line_of(e, "Alice").endswith("<@77> · outside the clan") and "clan" not in line_of(e, "Bob")
     assert "**3** attacks left · **2** players (**1** outside the clan)" in e.description
-    assert pings == ["<@77>"]  # still pinged: most come back
+    assert above == ["<@77>", "(1 more not linked)"]  # still pinged: most come back
     await membership(db, ("#2QQ", "#B", "leave", "2026-12-05T08:00:00+00:00"))
     await db.execute("UPDATE players SET clan_tag = NULL WHERE player_tag = '#B'")
     w.state = "warEnded"
@@ -692,8 +813,8 @@ async def test_remaining_on_round_ones_preparation_day_shows_the_round(db):
     await db.link_player("#B", 77)
     cog = no_current_war(cwl_war_cog(db))
     cog.bot.coc.group.rounds = [["#W5", "#W6"], ["#0", "#0"]]
-    pings, e, view = await cog.render_remaining(1, "#2QQ", mention=True)
-    assert pings == []
+    above, e, view = await cog.render_remaining(1, "#2QQ", mention=True)
+    assert above == []
     assert e.description.startswith("CWL round 1 vs **Them#W5** · battle day starts")
     assert "Nobody can attack until battle day starts." in e.description
     assert ids(view) == ["wv:left:2QQ"]

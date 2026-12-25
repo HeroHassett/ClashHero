@@ -10,7 +10,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from clashhero.cogs._base import BaseCog, clans_text, make_log_public
+from clashhero.cogs._base import NOBODY_PINGED, BaseCog, clans_text, make_log_public, not_pinged_lines
 from clashhero.cogs._info_embeds import ago
 from clashhero.cogs._live_embeds import clan_row_header
 from clashhero.cogs._log_embeds import player_ref, th_icon
@@ -253,15 +253,10 @@ class Todo(BaseCog):
         absent = await not_on_server(interaction.guild, links.values())
         lines, away, unlinked = ping_lines(rows, links, absent)
         if not lines:
-            why = "None of them have a linked Discord account on this server, so nobody was pinged."
-            await interaction.response.send_message(embeds=[embed, fail_embed(why)])
+            await interaction.response.send_message(embeds=[embed, fail_embed(NOBODY_PINGED)])
             return
         head = f"Not seen in {clan_name} {f'since {began}' if began else f'for {days}+ days'}:"
-        if away:
-            lines.append("Not on this server: " + ", ".join(away))
-        if unlinked:
-            lines.append(f"({unlinked} more not linked)")
-        chunks = chunk_lines([head, *lines], limit=1900)
+        chunks = chunk_lines([head, *lines, *not_pinged_lines(away, unlinked)], limit=1900)
         mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
         await interaction.response.send_message(chunks[0], embed=embed, allowed_mentions=mentions)
         for text in chunks[1:]:
