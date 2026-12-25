@@ -27,6 +27,7 @@ from clashhero.cogs._base_views import (
     LISTED,
     BaseSetButton,
     auto_send_at,
+    panel_link,
     parse_time,
     round_locked,
     round_panel_message,
@@ -66,7 +67,7 @@ from clashhero.services.outbox import (
     send_to_channel,
 )
 from clashhero.utils.checks import has_permission
-from clashhero.utils.fmt import guild_color, plain_name, plain_text, ts
+from clashhero.utils.fmt import and_list, guild_color, plain_name, plain_text, ts
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.style import ICONS, SEP, chip_width, fail_embed, ok_embed
 
@@ -248,22 +249,26 @@ def _given(rows: Iterable[Mapping[str, Any]]) -> set[int]:
     return {a["base_id"] for a in rows if a["base_id"] is not None and a["reason"] not in KEPT_REASONS}
 
 
-def add_bases_text(town_hall: int) -> str:
-    """What leaders do about a swap paused for lack of fresh bases."""
-    return f"Add TH{town_hall} war or CWL bases to the library, then press **Re-pick** on the round panel."
-
-
-def out_of_fresh_text(town_hall: int, without_base: int) -> str:
-    th = f"TH{town_hall}"
-    text = f"No fresh {th} bases left; {th} swaps are paused."
-    if without_base:
-        text += f" {plural(without_base, f'{th} player')} got no base this round."
-    return f"{text} {add_bases_text(town_hall)}"
+def out_of_fresh_text(
+    rnd: Mapping[str, Any], town_halls: Collection[int], rows: Iterable[Mapping[str, Any]]
+) -> str:
+    """What leaders read when these Town Halls have no fresh base left in a round: what it means for
+    their players (``rows``: the round's), and what to do about it."""
+    theirs = [a for a in rows if a["status"] != "withdrawn" and a["town_hall"] in town_halls]
+    text = f"No fresh bases left for {and_list([f'**TH{th}**' for th in town_halls])}"
+    if any(a["reason"] == "paused" for a in theirs):
+        text += ", so those players keep the base they have"
+    without = Counter(a["town_hall"] for a in theirs if a["status"] == "draft" and a["base_id"] is None)
+    if without:
+        who = and_list([plural(without[th], f"TH{th} player") for th in town_halls if without[th]])
+        text += f". {who} {'has' if without.total() == 1 else 'have'} no base for this round"
+    panel = panel_link(rnd, f"round {rnd['round_no']}'s panel")
+    return f"{text}. Add bases with `/bases panel`, then press **Re-pick** on {panel}."
 
 
 async def prepare_round(bot, event: CWLRoundPrepared) -> int | None:
     """Draft the round's bases (kept, unknown and paused bases as ``kept``, fresh picks as ``draft``),
-    then post the round panel and one notice per Town Hall that ran out of fresh bases. Returns
+    then post the round panel and one notice about the Town Halls that ran out of fresh bases. Returns
     the round id, or None when no server has the clan turned on. A round drafted already isn't
     drafted again (it's announced again after a restart, and on the poll after the clan was
     turned on); only what it couldn't post the first time is posted."""
@@ -334,8 +339,8 @@ def _pending_notices(rnd: Mapping[str, Any]) -> list[int]:
 
 async def publish_round(bot, round_id: int) -> None:
     """Post what a drafted round still owes the clan's channel: its panel (unless it has one) and
-    the out-of-fresh notices not posted yet. Whatever fails to post is tried again next time, and
-    within a minute when it was Discord's fault."""
+    the notice about Town Halls that ran out of fresh bases. Whatever fails to post is tried again next
+    time, and within a minute when it was Discord's fault."""
     db = bot.db
     unpublished = _unpublished.setdefault(asyncio.get_running_loop(), set())
     unpublished.discard(round_id)
@@ -350,29 +355,25 @@ async def publish_round(bot, round_id: int) -> None:
             await post_panel(bot, round_id)
         except Undelivered:
             unpublished.add(round_id)
+    rnd = await repo.get_round(db, round_id) or rnd  # the notice links to the panel
     pending = _pending_notices(rnd)
     if not pending:
         return
-    without = Counter(  # new players who got no base at all
-        a["town_hall"]
-        for a in await repo.assignments(db, round_id)
-        if a["status"] == "draft" and a["base_id"] is None
+    text = out_of_fresh_text(rnd, pending, await repo.assignments(db, round_id))
+    notice = discord.Embed(
+        description=f"{ICONS['warning']} {text}", color=await guild_color(bot, rnd["guild_id"])
     )
-    color = await guild_color(bot, rnd["guild_id"])
-    left = []
-    for th in pending:
-        notice = discord.Embed(
-            description=f"{ICONS['warning']} {out_of_fresh_text(th, without[th])}", color=color
+    once = f"cwl round {round_id} out of {rnd['pending_notices']}"
+    try:
+        posted = await send_to_channel(bot, settings.channel_id, embed=notice, once=once)
+    except Undelivered:
+        unpublished.add(round_id)
+        return
+    if posted is not None:  # unless another Town Hall ran out while it was being posted
+        await db.execute(
+            "UPDATE cwl_base_rounds SET pending_notices = NULL WHERE id = ? AND pending_notices = ?",
+            (round_id, rnd["pending_notices"]),
         )
-        once = f"cwl round {round_id} out of TH{th}"
-        try:
-            posted = await send_to_channel(bot, settings.channel_id, embed=notice, once=once)
-        except Undelivered:
-            posted = None
-            unpublished.add(round_id)
-        if posted is None:
-            left.append(th)
-    await _update_round(db, round_id, pending_notices=_join_notices(left))
 
 
 # ------------------------------------------------------------------ the round panel
@@ -994,7 +995,7 @@ async def _change_lineup(
     picks = list(zip(new, draft.picks, strict=True))
     # A Town Hall that ran out of bases is news, unless a player of it got none before.
     without = {p.town_hall for p, pick in picks if pick.reason == "initial" and pick.base_id is None}
-    without -= {a["town_hall"] for a in rows.values() if a["reason"] == "initial" and a["base_id"] is None}
+    without -= {a["town_hall"] for a in rows.values() if _got_none(a)}
     now, went_out = _now().isoformat(), rnd["sent_at"] is not None
     async with db.batch():
         for a in out:
@@ -1007,6 +1008,11 @@ async def _change_lineup(
             notices = _join_notices(without.union(_pending_notices(rnd)))
             await _update_round(db, rnd["id"], pending_notices=notices)
     return came_in
+
+
+def _got_none(a: Mapping[str, Any]) -> bool:
+    """Whether a player got no base in the round, for lack of fresh ones."""
+    return a["reason"] == "initial" and a["base_id"] is None
 
 
 def _still_theirs(a: Mapping[str, Any], taken: Collection[int | None]) -> bool:
@@ -1665,8 +1671,8 @@ async def on_three_star(bot, war: Mapping[str, Any], attack: Mapping[str, Any], 
     marked on their round-N row. Then, if round N+1 is a swap round, is drafted, still has them
     keeping that base and hasn't locked, they get a fresh base in place and it's sent at once (no
     leader step); with no fresh base left the swap is paused (a re-pick retries it) and the
-    channel is told once. Returns True when their base was swapped. A round N+1 not drafted yet
-    reads the mark when it is; after its lock nothing is sent."""
+    channel is told, once for each Town Hall. Returns True when their base was swapped. A round N+1
+    not drafted yet reads the mark when it is; after its lock nothing is sent."""
     if not _is_cwl_round(war) or attack.get("stars") != 3:
         return False
     db = bot.db
@@ -1683,7 +1689,6 @@ async def on_three_star(bot, war: Mapping[str, Any], attack: Mapping[str, Any], 
         hit = await _assignment(db, rnd["id"], attack.get("defender_tag")) if rnd else None
         if hit is None:
             return False  # the defender isn't one of our round-N players
-        first = not hit["three_starred"]  # later 3-stars on the same base don't repeat a notice
         await repo.update_assignment(db, hit["id"], three_starred=1)
         if not is_swap_round(round_no + 1, settings.swap_every):
             return False  # remembered for the next swap round
@@ -1691,7 +1696,7 @@ async def on_three_star(bot, war: Mapping[str, Any], attack: Mapping[str, Any], 
     if nxt is None:
         return False  # round N+1's drafting swaps them
     async with _lock(("send", nxt["id"])):
-        return await _three_star_swap(bot, nxt, hit["player_tag"], settings, now, notify=first)
+        return await _three_star_swap(bot, nxt, hit["player_tag"], settings, now)
 
 
 async def _three_star_swap(
@@ -1700,13 +1705,11 @@ async def _three_star_swap(
     player_tag: str,
     settings: repo.CwlBaseSettings,
     now: datetime,
-    *,
-    notify: bool,
 ) -> bool:
     """Give a 3-starred player a fresh base for ``rnd`` in place of the one they'd keep, and send
     it. One that reaches nobody stays a draft for leaders to send again, and the channel is told.
     With no fresh base left the swap is paused (they keep theirs, and Re-pick retries it), and the
-    channel is told if ``notify``."""
+    channel is told unless it knows that this Town Hall is out of them."""
     # The caller's time may be from before waiting for the locks (other sends for this round).
     now = max(now, _now())
     db = bot.db
@@ -1732,26 +1735,23 @@ async def _three_star_swap(
         avoid=_withdrawn_bases(rows),
     )
     base = await base_repo.get_base(db, base_id) if base_id is not None else None
-    color = await guild_color(bot, guild_id)
     if base is None:  # nothing fresh left: paused, and the 3-star still counts at the next swap
-        if row["reason"] != "paused":
-            await repo.update_assignment(db, row["id"], reason="paused")
-            await refresh_panel(bot, rnd["id"])
-        if notify and settings.channel_id:
-            who = escape_markdown(row["player_name"] or player_tag)
-            text = (
-                f"{ICONS['warning']} No fresh TH{row['town_hall']} base left for **{who}**'s "
-                f"round {rnd['round_no']} swap; they keep their base. {add_bases_text(row['town_hall'])}"
-            )
-            await send_to_channel(
-                bot, settings.channel_id, embed=discord.Embed(description=text, color=color)
-            )
+        if row["reason"] == "paused":
+            return False
+        known = {a["town_hall"] for a in rows if a["reason"] == "paused" or _got_none(a)}
+        await repo.update_assignment(db, row["id"], reason="paused")
+        await refresh_panel(bot, rnd["id"])
+        if row["town_hall"] not in known:
+            rnd = await repo.get_round(db, rnd["id"]) or rnd
+            notices = _join_notices({row["town_hall"], *_pending_notices(rnd)})
+            await _update_round(db, rnd["id"], pending_notices=notices)
+            await publish_round(bot, rnd["id"])
         return False
     swap = {"base_id": base_id, "reason": "three_star", "reused": int(reused)}
     # Saved as a draft first, so a send cut short leaves it for leaders to send. Recording use
     # waits for this round's send lock, so it never sees the row half-way.
     await repo.update_assignment(db, row["id"], **swap, status="draft")
-    report = SendReport()
+    report, color = SendReport(), await guild_color(bot, guild_id)
     await _send_drafts(bot, rnd, [{**row, **swap}], settings, color, report, now=now)
     await refresh_panel(bot, rnd["id"])
     if report.undelivered:

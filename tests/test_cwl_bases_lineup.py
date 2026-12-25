@@ -481,7 +481,7 @@ async def test_no_base_left_for_the_newcomer_is_said_once(db, monkeypatch):
     for _ in range(3):
         await minute_check(w)
     (notice,) = notices(w.channel)
-    assert "No fresh TH15 bases left" in notice and "1 TH15 player got no base this round" in notice
+    assert "No fresh bases left for **TH15**. 1 TH15 player has no base for this round." in notice
     assert "Charlie" in await panel_text(w)
     assert got(w, CHARLIE) == []
 
