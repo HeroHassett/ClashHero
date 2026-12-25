@@ -2375,6 +2375,7 @@ TRAJ_Y = STATS_Y + STATS_H + 14
 TRAJ_HEAD = 92  # panel top to the plot
 PLOT_L = PAD + 70  # y-axis labels sit in the gutter left of this
 PLOT_R = WIDTH - PAD - 26
+LABEL_R = PLOT_R + 18  # a point's label may stand in the panel's margin beside the chart
 PLOT_TOP = TRAJ_Y + TRAJ_HEAD
 PLOT_H = 236
 STRIP_GAP = 26  # plot bottom to the day strip
@@ -2830,7 +2831,8 @@ def _labelled(tracked: Sequence[tuple[int, SeasonPoint]], x_at) -> list[tuple[in
     kept: list[tuple[int, SeasonPoint]] = []
     for same in ([tracked[-1]], peaks, lows, [tracked[0]], *([t] for t in _turning_points(tracked))):
         for i, p in same:
-            if all(abs(x_at(i) - x_at(j)) >= LABEL_MIN_GAP for j, _ in kept):
+            x = _label_x(x_at(i), _trophy_label_width(p.end))
+            if all(abs(x - _label_x(x_at(j), _trophy_label_width(q.end))) >= LABEL_MIN_GAP for j, q in kept):
                 kept.append((i, p))
                 break
     return kept
@@ -2849,12 +2851,20 @@ def _turning_points(tracked: Sequence[tuple[int, SeasonPoint]]) -> list[tuple[in
     return [t for _, t in sorted(turns, key=lambda turn: -turn[0])]
 
 
+def _label_x(x: float, width: float) -> float:
+    """The middle of a label ``width`` wide for a point at ``x``: over it, unless it would leave the panel."""
+    return min(max(x, PLOT_L + width / 2), LABEL_R - width / 2)
+
+
+def _trophy_label_width(value: int) -> float:
+    return _inter(12, 700).getlength(f"{value:,}") / SCALE + 8 + 4 + 10 + 7
+
+
 def _trophy_label(draw: ImageDraw.ImageDraw, x: float, y: float, value: int) -> None:
     """A dark pill above a point: its trophies in gold and a small cup."""
     font = _inter(12, 700)
-    text = f"{value:,}"
-    w = font.getlength(text) / SCALE + 8 + 4 + 10 + 7
-    cx = min(max(x, PLOT_L + w / 2), PLOT_R - w / 2)
+    text, w = f"{value:,}", _trophy_label_width(value)
+    cx = _label_x(x, w)
     cy = y - 21
     box = (_px(cx - w / 2), _px(cy - 10), _px(cx + w / 2), _px(cy + 10))
     draw.rounded_rectangle(box, radius=_px(10), fill=(*SURFACE, 240), outline=(*GOLD, 110), width=_px(1))
@@ -2868,7 +2878,7 @@ def _rank_label(draw: ImageDraw.ImageDraw, x: float, y: float, rank: int) -> Non
     font = _inter(11, 600)
     text = f"#{rank:,}"
     w = font.getlength(text) / SCALE + 14
-    cx = min(max(x, PLOT_L + w / 2), PLOT_R - w / 2)
+    cx = _label_x(x, w)
     cy = y + 21
     box = (_px(cx - w / 2), _px(cy - 9), _px(cx + w / 2), _px(cy + 9))
     draw.rounded_rectangle(box, radius=_px(5), fill=(*SURFACE, 235), outline=(*BORDER, 255), width=_px(1))
