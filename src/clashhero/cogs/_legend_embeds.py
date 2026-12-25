@@ -215,7 +215,8 @@ def week_embed(
 ) -> discord.Embed:
     """A ranked week (Monday 05:00 UTC to Monday): the player as the title, the league (its icon)
     and the week's dates, one table row per legend day (dashes for battles nobody recorded, and
-    for a day still to come), then the attacks, defenses and net with green up / red down arrows.
+    for a day still to come; ``~-175`` when it's not certain what its auto defenses cost), then the
+    attacks, defenses and net with green up / red down arrows.
     ``missing``: the trophies of battles that aren't in ``days``; the net counts them, and a line
     says so. ``cut_short``: days recorded only in part, their end marked * and explained in the
     footer."""
@@ -229,14 +230,15 @@ def week_embed(
         if not s.tracked:
             rows.append([_date(d.day), _cell(d.start), _cell(d.end), *[MISSING] * 3])
             continue
+        about = "~" if any(h.estimated for h in s.defense_hits) else ""
         rows.append(
             [
                 _date(d.day),
                 _cell(d.start),
                 _cell(d.end) + (PART_MARK if d.day in cut_short else ""),
                 f"{len(s.attacks)} ({signed(s.offense)})",
-                f"{len(s.defenses)} ({defense_change(s.defense, gains=s.weekly)})",
-                net_change(s.net),
+                f"{len(s.defenses)} ({about}{defense_change(s.defense, gains=s.weekly)})",
+                about + net_change(s.net),
             ]
         )
     e = _player_embed(name, tag, color)

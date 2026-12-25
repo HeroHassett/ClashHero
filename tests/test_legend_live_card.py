@@ -10,7 +10,7 @@ from test_legend_alert_buttons import OPP, api_battle, drawn, fake_coc  # noqa: 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
 from clashhero.repos import ranks
-from clashhero.repos.legends import Hit
+from clashhero.repos.legends import DayStats, Hit, WeekDay
 from clashhero.services import cards
 
 MON, TUE, WED = "2026-11-30", "2026-12-01", "2026-12-02"
@@ -311,3 +311,20 @@ def test_an_estimate_is_drawn_with_a_tilde(monkeypatch, estimated, mark):
 def test_an_estimate_in_the_text_version(estimated, text):
     line = E.hit_line(Hit("defense", -28, autofill=True, estimated=estimated))
     assert line.split("`")[1].strip() == text
+
+
+@pytest.mark.parametrize("estimated", [True, False])
+def test_an_estimate_in_the_table_of_the_week(estimated):
+    """Nothing but the day's row tells of its Auto Defenses there."""
+    auto = Hit("defense", -28, autofill=True, estimated=estimated)
+    held, lost = Hit("defense", 0, stars=0, destruction=40), Hit("defense", -40, stars=3, destruction=100)
+    days = [
+        WeekDay(MON, 5000, 4960, DayStats("#A", defenses=[0, -40], defense_hits=[held, lost])),
+        WeekDay(TUE, 4960, None, DayStats("#A", defenses=[-40, -28], defense_hits=[lost, auto])),
+    ]
+    e = E.week_embed(
+        name="Alice", tag="#A", league="Legend League I", week_id=MON, days=days, weekly_cap=None
+    )
+    rows = [line.split() for line in e.description.split("```")[1].split("\n") if line[:3] in ("Nov", "Dec")]
+    assert rows[0][6:] == ["2", "(-40)", "-40"]
+    assert rows[1][6:] == (["2", "(~-68)", "~-68"] if estimated else ["2", "(-68)", "-68"])
