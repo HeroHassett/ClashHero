@@ -12,6 +12,7 @@ from test_legend_days_add_up import (
     battle,
     defenses,
     hit,
+    next_day,
     promote,
     rank,
     utc,
@@ -111,6 +112,40 @@ async def test_the_days_first_battle_before_the_count_shows_the_auto_defenses(ga
     assert game.alerts()[-1] == ("attack", 40, 5112 + 40)
     await game.read("12-09 05:14", 5112 + 40)
     assert await game.day("12-08") == (5000, 5112) and await game.day("12-09") == (5112, 5152)
+
+
+@pytest.mark.parametrize("real", [6, 7])
+async def test_auto_defenses_shown_after_the_days_first_battle(game, real):
+    """A count that drops by two at once can't be a battle the log hasn't listed yet. By one it can: that
+    waits for the log."""
+    await game.follow("12-08", attacks=attacks("12-08", 8), defenses=defenses("12-08", real))
+    end = 5320 - 26 * real
+    await game.read("12-09 05:11", end + 40, hit("12-09 05:10", 40))
+    await game.read("12-09 05:16", 5152)
+    await game.keep_reading("12-09 05:20", "12-09 05:50")
+    assert await game.day("12-08") == (5000, 5112) and await game.day("12-09") == (5112, 5152)
+    assert (await game.battles("12-08"))[-1] == ("auto", -26) and await game.invented() == 0
+
+
+async def test_an_auto_defense_as_dear_as_the_days_first_attack(game):
+    """The count then looks as if it only lacked that attack."""
+    await game.follow("12-08", attacks=attacks("12-08", 8), defenses=defenses("12-08", 7))
+    await game.read("12-09 05:11", 5138 + 26, hit("12-09 05:10", 26))
+    await game.read("12-09 05:16", 5138)
+    await game.keep_reading("12-09 05:20", "12-09 07:50", every=10)
+    assert await game.day("12-08") == (5000, 5112) and await game.day("12-09") == (5112, 5138)
+    assert (await game.battles("12-08"))[-1] == ("auto", -26) and await game.invented() == 0
+
+
+async def test_a_defense_worth_an_auto_defense_is_listed_late(game):
+    """The game filled nothing in for the day before, which had 7 defenses."""
+    await game.follow("12-08", attacks=attacks("12-08", 8), defenses=defenses("12-08", 7))
+    await game.read("12-09 05:11", 5178, hit("12-09 05:10", 40))
+    await game.read("12-09 06:01", 5152)
+    await game.read("12-09 06:06", 5152, hit("12-09 06:00", 26, attack=False))
+    await game.keep_reading("12-09 06:10", "12-09 06:50")
+    assert await game.day("12-08") == (5000, 5138) and await game.day("12-09") == (5138, 5152)
+    assert await game.battles("12-09") == [("attack", 40), ("defense", -26)]
 
 
 async def test_a_day_the_game_filled_nothing_in(game):
@@ -237,6 +272,35 @@ async def test_an_absence_longer_than_the_battle_log(game):
     assert await game.day("12-08") == (5000, 5160)
 
 
+@pytest.mark.parametrize(("known", "end", "battles"), [(5, 5112, 16), (4, 5030, 9)])
+async def test_the_last_day_before_an_absence(game, known, end, battles):
+    """Alice fights on for two days where nobody reads her. The log still lists her last 3 attacks and 2
+    defenses of the first day: with 5 attacks known before that's all of it, with 4 one is lost."""
+    await game.read("12-08 05:30", 5000)
+    seen = [*attacks("12-08", known), *defenses("12-08", 5)]
+    await game.read("12-08 14:00", 5000 + 40 * known - 130, *seen)
+    away = [*attacks("12-08", 8 - known, hour=20), *defenses("12-08", 2, hour=21)]
+    away += [*attacks("12-09", 8), *defenses("12-09", 8), *attacks("12-10", 5), *defenses("12-10", 5)]
+    await game.read("12-10 15:00", 5224 + 200 - 130, *away)
+    assert await game.day("12-10") == (5224, 5294) and await game.day("12-09") == (5112, 5224)
+    assert await game.day("12-08") == (5000, end) and len(await game.battles("12-08")) == battles
+
+
+@pytest.mark.parametrize("real", [8, 5])
+async def test_an_absence_that_ends_with_the_count_behind(game, real):
+    """What the later days began with moves when the count catches up, not the day followed before, nor what
+    its auto defenses cost."""
+    await game.follow("12-08", attacks=attacks("12-08", 8), defenses=defenses("12-08", real))
+    game.log += [*attacks("12-09", 8), *defenses("12-09", 8)]
+    await game.read("12-10 15:00", 5224 + 280, *attacks("12-10", 7), hit("12-10 14:58", 40))
+    await game.keep_reading("12-10 15:01", "12-10 15:03", every=1)
+    game.count += 40
+    await game.keep_reading("12-10 15:04", "12-10 15:20", every=2)
+    assert await game.day("12-10") == (5224, 5544) and await game.day("12-09") == (5112, 5224)
+    assert await game.day("12-08") == (5000, 5112)
+    assert (await game.battles("12-08"))[8 + real :] == [("auto", -26)] * (8 - real)
+
+
 async def test_a_week_the_log_shows_but_for_one_small_battle(game):
     """17 attacks since Monday: the log lost the first, worth 26."""
     monday = [hit("12-07 09:00", 26, kind="ranked"), *attacks("12-07", 15, kind="ranked")]
@@ -251,3 +315,106 @@ async def test_a_weekly_day_worked_back_from_the_count(game, count, thursday):
     await game.read("12-11 12:00", count, *attacks("12-11", 2, hour=9, kind="ranked"), league=TWO)
     assert await game.day("12-11") == (count - 80, count) and await game.day("12-10") == thursday
     assert await game.day("12-09") is None
+
+
+# ------------------------------------------------------------------ nothing could be read for hours
+
+
+@pytest.mark.parametrize("behind", [0, 40])
+@pytest.mark.parametrize(("before", "start"), [("12-07", 5224), ("12-12", 5224), ("12-26", 5000)])
+async def test_an_outage_with_a_whole_log_of_new_attacks(game, before, start, behind):
+    """Alice plays her 8 attacks of the day just before the reset and 8 more after it. The log keeps 16, so it
+    has lost the attack known last, but nothing in between. ``behind``: the count lacks the newest one."""
+    day, today = next_day(before), next_day(next_day(before))
+    await game.follow(before, attacks=attacks(before, 8), defenses=defenses(before, 8))
+    await game.read(f"{today} 02:59", 5112 - 208, *defenses(day, 8))
+    told = len(game.alerts())
+    new = [*attacks(today, 8, hour=3), *attacks(today, 8, hour=6)]
+    await game.read(f"{today} 09:00", start + 320 - behind, *new)
+    await game.read(f"{today} 09:05", start + 320)
+    assert await game.day(day) == (5112, 5224) and await game.day(today) == (start, start + 320)
+    totals = [*range(4944, 5225, 40), *range(start + 40, start + 321, 40)]
+    assert game.alerts()[told:] == [("attack", 40, total) for total in totals]
+
+
+async def test_an_outage_in_which_the_log_loses_battles(game):
+    """Below Legend League I a day has no limit: 20 attacks in one night, and the log keeps 16."""
+    await game.read("12-08 10:00", 0, league=TWO)
+    await game.read("12-08 11:00", 40, hit("12-08 10:55", 40, kind="ranked"))
+    await game.read("12-09 09:00", 840, *attacks("12-09", 20, hour=3, kind="ranked"))
+    assert game.alerts()[1:] == [("attack", 40, total) for total in range(240, 841, 40)]
+    assert await game.day("12-08") == (0, 840) and await game.day("12-09") == (840, 840)
+    assert len(await game.battles("12-08")) == 17
+
+
+@pytest.mark.parametrize("behind", [40, 0, -40])
+async def test_an_outage_that_ends_while_a_battle_is_on_its_way(game, behind):
+    """The newest attack isn't in the count yet, or the count has one that the log lists five minutes later.
+    What the day before ended with was read off that count, so it is put right too."""
+    await game.read("12-08 11:00", 40, hit("12-08 10:55", 40, kind="ranked"), league=TWO)
+    new = [*attacks("12-09", 20, hour=3, kind="ranked"), *attacks("12-09", 5, hour=8, kind="ranked")]
+    late = hit("12-09 08:50", 40, kind="ranked")
+    await game.read("12-09 09:00", 1040 - behind, *new)
+    await game.read("12-09 09:05", 1080, late)
+    await game.keep_reading("12-09 09:10", "12-09 09:30")
+    assert await game.day("12-08") == (0, 840) and await game.day("12-09") == (840, 1080)
+
+
+@pytest.mark.parametrize("after", [0, 5])
+@pytest.mark.parametrize(("before", "start"), [("12-08", 840), ("12-13", 0)])
+async def test_a_log_down_over_a_reset_loses_battles(game, before, start, after):
+    """The count shows 20 attacks before the reset and some after it. The log is back with the last 16."""
+    today = next_day(before)
+    await game.read(f"{before} 11:00", 40, hit(f"{before} 10:55", 40, kind="ranked"), league=TWO)
+    working, game.coc.http.request = game.coc.http.request, _down
+    await game.read(f"{today} 04:30", 840, *attacks(today, 20, hour=3, kind="ranked"))
+    await game.read(f"{today} 05:30", start)
+    await game.read(f"{today} 07:00", start + 40 * after, *attacks(today, after, hour=6, kind="ranked"))
+    game.coc.http.request = working
+    await game.keep_reading(f"{today} 07:30", f"{today} 08:00")
+    totals = [*range(240 + 40 * after, 841, 40), *range(start + 40, start + 40 * after + 1, 40)]
+    assert game.alerts() == [("attack", 40, total) for total in totals]
+    assert await game.day(before) == (0, 840) and await game.day(today) == (start, start + 40 * after)
+
+
+@pytest.mark.parametrize(("before", "begins"), [("12-08", 40), ("12-13", 0)])
+async def test_a_day_whose_first_battles_the_log_lost(game, before, begins):
+    """Until it is over its start stands in for them, so that the totals are right. Then it is what the day
+    before ended with, or Monday's 0."""
+    day = next_day(before)
+    await game.read(f"{before} 11:00", 40, hit(f"{before} 10:55", 40, kind="ranked"), league=TWO)
+    await game.read(f"{day} 09:00", begins + 800, *attacks(day, 20, hour=6, kind="ranked"))
+    assert await game.day(day) == (begins + 160, begins + 800)
+    await game.read(f"{day} 10:05", begins + 840, hit(f"{day} 10:00", 40, kind="ranked"))
+    assert game.alerts() == [("attack", 40, begins + total) for total in range(200, 841, 40)]
+    await game.read(f"{next_day(day)} 05:30")
+    assert await game.day(day) == (begins, begins + 840)
+    assert await game.day(next_day(day)) == (begins + 840, begins + 840)
+
+
+async def test_an_outage_that_ends_just_after_a_reset(game):
+    """The first look back waits until the count shows the reset, and still tells what was fought before."""
+    await game.read("12-08 11:00", 40, hit("12-08 10:55", 40, kind="ranked"), league=TWO)
+    await game.read("12-09 05:05", 840, *attacks("12-09", 20, hour=3, kind="ranked"))
+    await game.keep_reading("12-09 05:10", "12-09 05:40")
+    assert game.alerts() == [("attack", 40, total) for total in range(240, 841, 40)]
+
+
+@pytest.mark.parametrize("known", [2, 5])
+async def test_a_log_down_for_two_days(game, known):
+    """Only the count could be read. The log then lists the last 3 attacks of the first day: with 5 known
+    before that is all of it, with 2 the three in between are lost."""
+    await game.read("12-08 05:30", 5000)
+    await game.read("12-08 12:00", 5000 + 40 * known, *attacks("12-08", known))
+    working, game.coc.http.request = game.coc.http.request, _down
+    await game.read("12-08 21:30", 5320, *attacks("12-08", 8 - known, hour=20))
+    await game.read("12-08 22:30", 5112, *defenses("12-08", 8, hour=21))
+    await game.read("12-09 05:30")
+    await game.read("12-09 21:00", 5224, *attacks("12-09", 8), *defenses("12-09", 8))
+    await game.read("12-10 05:30")
+    await game.read("12-10 13:59", 5424, *attacks("12-10", 5))
+    game.coc.http.request = working
+    await game.keep_reading("12-10 14:00", "12-10 15:00")
+    assert await game.day("12-10") == (5224, 5424) and await game.day("12-09") == (5112, 5224)
+    assert await game.day("12-08") == ((5000, 5112) if known == 5 else (5000, 5080))
+    assert await game.invented() == 0

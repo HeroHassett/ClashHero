@@ -36,6 +36,7 @@ from clashhero.services.battlelog import (
     even_split,
     log_reaches,
     rule_trophies,
+    shows_day,
 )
 from clashhero.utils.ranked import (
     LEGEND_ONE,
@@ -160,6 +161,7 @@ class Days:
         self.counted: dict[str, int] = {}  # what the count says a day below Legend League I ended with
         self.promoted: set[str] = set()  # days that began with a promotion to Legend League I
         self.not_kept: dict[str, list[int]] = defaultdict(list)  # the log's defenses of days not stored
+        self.unseen: dict[str, int] = {}  # what a day's battles brought that the log lost before its new ones
         self.keys: set[str] = set()  # of the battles stored from the log
         self._stored: dict[str, tuple[int, int | None]] = {}
         self._changed: set[str] = set()
@@ -365,7 +367,7 @@ class Days:
             return
         season, total = game_season(_noon(day)).id, start
         for f in self.fights[day]:
-            total += f.trophies
+            total += f.trophies + (self.unseen.pop(day, 0) if f.id is None else 0)
             moved, f.after = f.after != total, total
             if f.id is None:
                 f.id = await self._insert(db, day, season, f)
@@ -460,8 +462,8 @@ async def follow(db: Database, read: Read, cursor: Cursor) -> tuple[Cursor, list
         elif day < yesterday and day in days.start and days.is_legend(day):
             _refill(days, day, days.start.get(_plus(day, 1)))
     if not settled:
-        base = yesterday if yesterday in days.start else last
-        if base == today or base not in days.start:  # nothing to go on from
+        base = min(last, yesterday)
+        if base not in days.start:  # nothing to go on from
             return await _first_look(db, read, cursor) if read.log is not None else (cursor, [])
         cursor = _open(days, read, replace(cursor, settled_day=base), confirmed)
     if legend:
@@ -495,6 +497,8 @@ def _adopt(days: Days, read: Read, cursor: Cursor, day: str) -> str:
             days.remove(day, guess)
         days.start.pop(day, None)
         return before
+    if legend and days.start.get(day) == count - net:
+        return day  # its battles explain the count, whatever change that version still carries
     if legend or day not in days.start:
         days.set_start(day, count - cursor.pending_delta - net)
     elif week_begins:
@@ -547,6 +551,7 @@ def _missed(days: Days, read: Read, cursor: Cursor, day: str, fights: list[Fight
 def _move(days: Days, day: str, by: int, first: str) -> None:
     """Move what ``day`` began with, and with it the days before that were worked out from it: back to
     ``first``, or to a reset that hides what was before."""
+    start = None
     while day >= first:
         start = days.start.get(day)
         if start is not None:
@@ -554,6 +559,11 @@ def _move(days: Days, day: str, by: int, first: str) -> None:
         if day == _monday(day) and (start is None or hides(day, start)):
             return
         day = _plus(day, -1)
+    if start is not None and day in days.start and days.end(day) == start:  # it was read off that start
+        if days.is_legend(day):
+            _refill(days, day, start + by)
+        else:
+            days.set_end(day, start + by)
 
 
 # ------------------------------------------------------------------ a day begins
@@ -576,7 +586,11 @@ def _open(days: Days, read: Read, cursor: Cursor, confirmed: int | None) -> Curs
     net = days.net(today)
     done = replace(cursor, settled_day=today, pending_delta=0, pending_since=None)
     if not days.is_legend(day):
-        last = days.end(day)
+        last, before = days.end(day), _plus(day, -1)
+        began = begin(day, days.end(before) if before in days.start else days.start[day], False)
+        if began < days.start[day]:  # it stood in for battles that the log had lost by the first look
+            days.set_end(day, last)
+            days.set_start(day, began)
         start = begin(today, last, legend)
         days.set_start(today, start)
         old = read.count == last != start + net  # still last week's count
@@ -675,6 +689,8 @@ def _check(days: Days, read: Read, cursor: Cursor) -> Cursor:
         return settled
     if not waited:
         return cursor
+    if _reprice_fills(days, read, today, net, waited=True):
+        return settled
     if not days.guess(legend_day_id(since), off, since) and possible:
         days.set_start(today, left)
     return settled
@@ -692,15 +708,18 @@ def _miscounted(days: Days, read: Read, cursor: Cursor, day: str, off: int, sinc
     return True
 
 
-def _reprice_fills(days: Days, read: Read, today: str, net: int) -> bool:
-    """Whether yesterday's auto defenses, booked at a price the count seemed to show, cost what the rule
-    says after all: a battle listed since explains the rest."""
-    day = _plus(today, -1)
-    if read.now - legend_day_bounds(read.now)[0] > LATE or day not in days.start or not days.is_legend(day):
+def _reprice_fills(days: Days, read: Read, today: str, net: int, *, waited: bool = False) -> bool:
+    """Whether yesterday's auto defenses cost what the rule says after all: booked at a price the count
+    seemed to show, before a battle listed since explained the rest, or not booked, as the count shows them
+    only now. What may as well be one battle must have ``waited`` for the log."""
+    day, late = _plus(today, -1), read.now - legend_day_bounds(read.now)[0] > LATE
+    if (late and not waited) or day not in days.start or not days.is_legend(day):
         return False
     booked = [f.trophies for f in days.fights[day] if f.autofill]
     costs = days.by_rule(day)
-    if not booked or booked == costs or len(booked) != len(costs):
+    if booked == costs or (booked and len(booked) != len(costs)):
+        return False
+    if not booked and not waited and -sum(costs) <= RANKED_BATTLE_TROPHIES:
         return False
     start = begin(today, days.played_out(day) + sum(costs), True)
     if start + net != read.count:
@@ -739,17 +758,27 @@ def _count_week(days: Days, read: Read, cursor: Cursor) -> Cursor:
 
 async def _first_look(db: Database, read: Read, cursor: Cursor) -> tuple[Cursor, list[Fight]]:
     """Work the days out from today's count back, as far as the battle log shows them in full: it keeps the
-    last 16 attacks and as many defenses, so the oldest day is often cut. Nobody is told of these battles,
-    except those fought while the look had to wait for the reset."""
+    last 16 attacks and as many defenses, so the oldest day is often cut. People are told of what wasn't
+    stored yet, and of a new player's battles since the first look, if it had to wait for the reset."""
     now, today, legend = read.now, legend_day_id(read.now), is_legend_one(read.league)
     log_ = read.log or ()
-    waiting = cursor.first_look if cursor.settled_day is None else None
+    since = read.seen if is_tracked_ranked(read.old_league) else None
+    looked = datetime.fromisoformat(cursor.first_look) if cursor.first_look else None
+    if cursor.settled_day and since:  # the player may have been read all the time, only not the log
+        since = min(since, now - DAY)
+        since = max(since, looked or since)
+    elif looked:
+        since = looked
     if now - legend_day_bounds(now)[0] < RESET_SHOWN:
-        return Cursor(first_look=waiting or _iso(now)), []
+        return Cursor(first_look=_iso(since or now)), []
     lowest = game_season(now).start.date().isoformat()
+    if since:
+        lowest = min(lowest, legend_day_id(since))  # it may have been in the season before
     if read.old_league and not is_tracked_ranked(read.old_league):  # not a league that is followed
         lowest = max(lowest, _monday(today))
     days = await Days.load(db, read.tag, _plus(lowest, -1))
+    if cursor.settled_day:  # the days after it were worked out without the battles that are listed now
+        days.start = {day: start for day, start in days.start.items() if day <= cursor.settled_day}
     days.note(log_)
     before = [b for b in log_ if b.ranked and b.legend_day < _monday(today)]
     if legend and before and all(b.battle_type == "ranked" for b in before):
@@ -787,7 +816,7 @@ async def _first_look(db: Database, read: Read, cursor: Cursor) -> tuple[Cursor,
     cursor = _check(days, read, cursor) if legend else _count_week(days, read, cursor)
     await days.save(db, today)
     new = [f for day in sorted(days.fights) for f in days.played(day) if f.battle]
-    return cursor, [f for f in new if waiting and f.at > waiting]
+    return cursor, _stored(f for f in new if since and f.at > _iso(max(since, now - DAY)))
 
 
 async def _ranked_ends(db: Database, tag: str, since: str, battles: Sequence[Battle]) -> dict[str, int]:
@@ -808,20 +837,12 @@ async def _ranked_ends(db: Database, tag: str, since: str, battles: Sequence[Bat
 def _from_ranking(battles: Sequence[Battle], ranked: dict[str, int], today: str) -> int | None:
     """What today began with by ClashHero's own ranking of yesterday."""
     day, days = _plus(today, -1), Days("")
-    if day not in ranked or not _whole(battles, day):
+    if day not in ranked or not shows_day(battles, day):
         return None
     days.note(battles)
     if not _work_back(days, battles, day, None, ranked[day]):
         return None
     return begin(today, days.end(day), True)
-
-
-def _whole(battles: Sequence[Battle], day: str, *, defenses: bool = False) -> bool:
-    """Whether the battle log shows every battle (or every defense) of a day in Legend League I."""
-    start, end = legend_day_bounds(_noon(day))
-    shown = [b for b in battles if not (defenses and b.ranked and b.attack)]
-    cap = daily_attack_cap(LEGEND_ONE)
-    return log_reaches(shown, start + BATTLE_OVERRUN, len(battles), end + BATTLE_OVERRUN, cap)
 
 
 def _whole_since(battles: Sequence[Battle], day: str) -> bool:
@@ -836,19 +857,24 @@ def _add(days: Days, battles: Iterable[Battle], day: str) -> list[Fight]:
 
 def _look_back(days: Days, battles: Sequence[Battle], ranked: dict[str, int], day: str, lowest: str) -> str:
     """Add the days before ``day``, newest first, as long as the battle log shows them in full and it is
-    known what they ended with. Returns the first one that is stored."""
+    known what they ended with, and what it still has of the last day followed before. Returns the first day
+    that was worked out here."""
     first = day
     end = None if hides(day, days.start[day]) else days.start[day]
     oldest = min((b.legend_day for b in battles if b.ranked), default=day)
     while (day := _plus(day, -1)) >= max(lowest, oldest):
         types = {b.battle_type for b in battles if b.ranked and b.legend_day == day}
-        whole = _whole(battles, day) if "legend" in types else _whole_since(battles, day)
-        if day in days.start:  # the player was followed before
-            if whole:
+        whole = shows_day(battles, day)
+        if day in days.start:  # the player was followed before: what it began with stays
+            if whole or _completes(days, battles, day, ranked.get(day)):
                 days.drop_guesses(day, _add(days, battles, day))
                 if days.is_legend(day):
                     _refill(days, day, end)
-                first = day
+            elif not days.is_legend(day):
+                _add(days, battles, day)
+                if end is not None and end > days.end(day) and shows_day(battles, _plus(day, 1)):
+                    days.set_end(day, end)  # the lost ones were of this day
+                days.unseen[day] = days.end(day) - days.start[day] - days.net(day)
             return first
         if not types:
             end = ranked.get(day) if end is None else end
@@ -859,7 +885,8 @@ def _look_back(days: Days, battles: Sequence[Battle], ranked: dict[str, int], da
         elif _whole_since(battles, _monday(day)):
             first, day, end = _add_week(days, battles, day), _monday(day), 0
         elif end is not None and whole:
-            start = end - sum(f.trophies for f in _add(days, battles, day))
+            _add(days, battles, day)
+            start = end - days.net(day)
             if start < 0:  # the count doesn't have them all
                 return first
             days.set_start(day, start)
@@ -869,6 +896,23 @@ def _look_back(days: Days, battles: Sequence[Battle], ranked: dict[str, int], da
         if end is not None and hides(day, end):
             end = None
     return first
+
+
+def _completes(days: Days, battles: Sequence[Battle], day: str, known: int | None) -> bool:
+    """Whether the battle log has all of a day's battles that aren't stored: each side goes back to a stored
+    one or fills the day up, or they lead to what the ranking read before the auto defenses (``known``)."""
+    new = [b for b in battles if b.ranked and b.legend_day == day and b.key not in days.keys]
+    if known == days.played_out(day) + sum(rule_trophies(b) or 0 for b in new):
+        return True
+    for kind in ("attack", "defense"):
+        stored = [datetime.fromisoformat(f.at) for f in days.played(day, kind) if f.battle_type]
+        if days.is_legend(day) and len(stored) + sum(b.kind == kind for b in new) >= days.cap(day):
+            continue
+        last = max(stored, default=legend_day_bounds(_noon(day))[0] + BATTLE_OVERRUN)
+        side = [b for b in battles if b.kind == kind or not b.ranked]
+        if not log_reaches(side, last + timedelta(seconds=1), len(battles)):
+            return False
+    return True
 
 
 def _add_week(days: Days, battles: Sequence[Battle], last: str) -> str:
@@ -887,11 +931,12 @@ def _work_back(days: Days, battles: Sequence[Battle], day: str, end: int | None,
     """Add a Legend League I day the battle log shows in full, from what it ended with (``end``) or what the
     ranking read before its auto defenses (``known``). False if that doesn't tell what it began with."""
     before = _plus(day, -1)
-    net = sum(f.trophies for f in _add(days, battles, day))
+    _add(days, battles, day)
+    net = days.net(day)
     costs, days.start[day] = None, (known or 0) - net
     if known is not None and end is not None:
         costs = days.by_count(day, end)
-    known_before = before in days.start or _whole(battles, before, defenses=True)
+    known_before = before in days.start or shows_day(battles, before, defenses=True)
     if costs is None and (known_before or not days.missing(day)):
         costs = days.by_rule(day)
     if costs is not None and (end is not None or known is not None):
