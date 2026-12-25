@@ -180,7 +180,7 @@ class War(BaseCog):
     async def _clan(self, clan_tag: str) -> str:
         """The clan's name for a sentence, or its tag when the bot has no name of it."""
         row = await self.db.get_clan_row(clan_tag)
-        return f"**{escape(row['name'])}**" if row and row["name"] else f"`{clan_tag}`"
+        return f"**{escape(row['name'], clan_tag)}**" if row and row["name"] else f"`{clan_tag}`"
 
     async def _live_war(self, clan_tag: str):
         w = await self.coc.get_current_war(clan_tag)
@@ -714,7 +714,7 @@ class War(BaseCog):
         name = (
             names.get(tags[0], tags[0])
             if len(tags) == 1
-            else f"{(user or interaction.user).display_name} ({len(tags)} accounts)"
+            else f"{escape((user or interaction.user).display_name)} ({len(tags)} accounts)"
         )
         color = await guild_color(self.bot, interaction.guild_id)
         tag = tags[0] if len(tags) == 1 else None
