@@ -218,6 +218,15 @@ async def test_raiders_with_one_name_show_their_tags(db, clan, clock):
     assert fields(e) == [("▼ Attacks left (1)", "Alice (#2LL) 2/5")]
 
 
+async def test_names_that_look_the_same_in_the_table_show_their_tags(db, clan, clock):
+    """It draws decorated letters as plain ones, and a dash for a name that shows nothing."""
+    names = {"#2PP": "Alice", "#2QQ": "𝓐𝓵𝓲𝓬𝓮", "#2LL": "\u3164", "#2GG": "\u200b", "#2RR": "Eve"}
+    await members(db, names)
+    await weekend(db, LIVE, [(tag, name, 6, 6) for tag, name in names.items()], state="ongoing")
+    [rows] = code_blocks((await raids(db)).description)
+    assert [r.split("  ")[-1] for r in rows[1:]] == ["Alice #2PP", "Alice #2QQ", "— #2LL", "— #2GG", "Eve"]
+
+
 async def test_a_name_that_stands_in_the_table_too_shows_its_tag_in_the_list(db, clan, clock):
     await members(db, {"#2PP": "Alice", "#2QQ": "Alice", "#2GG": "Dan", "#2JJ": "Dan", "#2RR": "Eve"})
     await weekend(db, LIVE, [("#2PP", "Alice", 6, 6)], state="ongoing")
