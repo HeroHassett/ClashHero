@@ -240,9 +240,29 @@ async def test_stats_attaches_the_card(db, monkeypatch):
         A,
     )
     assert [(r.rank, r.tag, r.zone) for r in kw["rows"]][:2] == [(1, C, "up"), (2, A, "up")]
-    assert [r.zone for r in kw["rows"]][2:] == [None] * 4 + ["down", "down"]
+    assert [r.zone for r in kw["rows"]][2:] == ["same"] * 4 + ["down", "down"]
     assert kw["final"] is False
     assert kw["medals"] == f"Medals projected: {place_medals('Crystal League I', 2):,}"
+
+
+@pytest.mark.parametrize(("clans", "league"), [(6, "Crystal League I"), (8, "Unranked")])
+async def test_the_card_has_no_zones_where_they_arent_known(db, monkeypatch, clans, league):
+    """In a group of fewer than eight clans, and in a league without rules of its own."""
+
+    async def no_badges(urls):
+        return dict.fromkeys(urls)
+
+    async def get_clan(tag):
+        return NS(war_league=NS(name=league))
+
+    rows = []
+    monkeypatch.setattr(cards, "fetch_badges", no_badges)
+    monkeypatch.setattr(cards, "render_cwl_standings", lambda **kw: rows.extend(kw["rows"]) or b"png")
+    interaction = fake_interaction(db)
+    interaction.client.coc.get_clan = get_clan
+    del interaction.client.coc.group.clans[clans:]
+    await CWL.stats.callback(CWL(interaction.client), interaction, A)
+    assert [(r.rank, r.zone) for r in rows] == [(place, None) for place in range(1, clans + 1)]
 
 
 async def test_stats_card_shows_the_league_badge(db, monkeypatch, tmp_path):

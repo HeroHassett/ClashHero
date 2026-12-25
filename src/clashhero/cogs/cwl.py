@@ -56,7 +56,7 @@ from clashhero.repos.push_events import cwl_over
 from clashhero.services import cards, icons
 from clashhero.services.collector import api_down, unreachable
 from clashhero.services.emojis import war_league_key
-from clashhero.utils.cwl_leagues import place_medals, zone
+from clashhero.utils.cwl_leagues import group_rules, place_medals, zone
 from clashhero.utils.fmt import (
     MISSING,
     STORED_NOTICE,
@@ -978,6 +978,7 @@ class CWL(BaseCog):
     ) -> bytes | None:
         """The standings as a PNG image, or None if it can't be drawn (the text embed still goes
         out). ``ranked``: False while nobody has fought: no places, zones or medals."""
+        zones = ranked and group_rules(league, len(rows)) is not None
         try:
             badge_urls = {}
             for c in group.clans:
@@ -989,7 +990,7 @@ class CWL(BaseCog):
             card_rows = [
                 cards.CardRow(
                     rank=i + 1 if ranked else None,
-                    zone=zone(league, i + 1, len(rows)) if ranked else None,
+                    zone=(zone(league, i + 1, len(rows)) or "same") if zones else None,
                     name=s.name,
                     badge=badges.get(badge_urls.get(s.tag) or ""),
                     stars=s.total_stars,
