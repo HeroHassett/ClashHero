@@ -196,7 +196,8 @@ async def test_a_name_without_a_letter_to_see(db, clan):
     await add_player(db, "#PQL", name="\u3164\u200b")
     way = Way(db)
     await way.start()
-    assert way.menus()[0].options[0].label == "#PQL"
+    [option] = way.menus()[0].options
+    assert (option.label, option.description) == ("#PQL", "TH16")  # the tag stands there once
     await way.choose("#PQL")
     assert way.text == "Are you `#PQL`, Town Hall 16?"
 

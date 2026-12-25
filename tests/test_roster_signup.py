@@ -278,6 +278,17 @@ async def test_an_account_a_manager_placed_isnt_offered(db, two_accounts):
     assert me.page["embed"].fields[0].value.splitlines()[0] == placed
 
 
+async def test_a_name_that_cant_be_seen_has_its_tag_in_the_menus_once(db, two_accounts):
+    await add_player(db, "#2QQ", name="\u3164", link=ME)
+    await put(db, two_accounts, "#2QQ", SUB)
+    await put(db, two_accounts, "#PQL", SUB)
+    me = Member(db, two_accounts)
+    for start in (me.sign_up, me.opt_out):
+        await start()
+        [said] = [o.description for o in me.menus()[0].options if o.label == "#2QQ"]
+        assert said == "signed up (Available to sub)"
+
+
 async def test_a_form_that_ran_out_says_that_nothing_was_saved(db, two_accounts):
     for start, name in (("sign_up", "Sign up"), ("opt_out", "Opt out")):
         await put(db, two_accounts, "#PQL", SUB)

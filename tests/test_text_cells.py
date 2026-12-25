@@ -137,7 +137,7 @@ def test_account_options(monkeypatch):
         opts[1].emoji.id == 1234567890123456789 and opts[1].description == "#P1"
     )  # the icon replaces "TH19"
     unnamed = ui.account_options([{"player_tag": "#X", "name": None, "town_hall": None}], None)[0]
-    assert (unnamed.label, unnamed.description, unnamed.default) == ("#X", "#X", False)
+    assert (unnamed.label, unnamed.description, unnamed.default) == ("#X", None, False)
 
 
 async def test_clans_autocomplete_completes_the_last_word():
