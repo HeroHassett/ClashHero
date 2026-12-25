@@ -406,7 +406,7 @@ async def test_season_summary_from_db_mixes_rows(db):
     assert round(s.triple_rate, 3) == round(2 / 3, 3)
 
 
-async def test_board_and_clan_views_with_battles(db):
+async def test_board_with_battles(db):
     await insert_player(db, "#A", "Amy", 5070)
     await insert_player(db, "#B", "Bob", 5100)
     await insert(db, logged("attack", 40, 3, 100, at="2026-11-07T08:00:00+00:00", opp="Zed"))
@@ -428,6 +428,3 @@ async def test_board_and_clan_views_with_battles(db):
     assert "🛡️ **Amy**" in latest[1] and "★☆☆ 55% by Raider TH17" in latest[1]
     assert "★★★ 100% vs Zed TH17" in latest[2]
     assert not [f for f in E.board_embed(title="t", entries=entries).fields if f.name == "Latest battles"]
-
-    rows = await repo.clan_day_rows(db, "#C", DAY)
-    assert {r["player_tag"]: r["triples"] for r in rows} == {"#A": 1, "#B": None}

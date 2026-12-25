@@ -573,7 +573,7 @@ async def promote(game, n_attacks, n_defenses):
 
 
 async def limits(game, day):
-    """The day's limit where people see it: on the player's day, in the clan's list and in /todo."""
+    """The day's limit: on the player's day, in what a clan's list is made from, and in /todo."""
     db, at = game.bot.db, utc(f"{day} 16:00")
     (entry,) = await board_entries(db, ["#A"], f"2026-{day}")
     items = await todo.ranked_items(db, await todo.player_rows(db, ["#A"]), at)

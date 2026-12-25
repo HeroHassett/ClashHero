@@ -170,7 +170,7 @@ async def test_the_leaderboard_has_all_players(clan):  # noqa: F811
 
 
 def test_the_final_standings_are_one_row_each():
-    standings = [Standing("Alice", 18, 5611, 5640, 28), Standing("Carol", 18, None, 5700, 9)]
+    standings = [Standing("Alice", 5611, 5640, 28), Standing("Carol", None, 5700, 9)]
     e = E.standings_embed(season=season_by_id("2026-11-30"), standings=standings)
     assert code_blocks(e.description) == [
         ["# CUPS PEAK DAYS NAME", "1 5611 5640   28 Alice", "—    — 5700    9 Carol"]
@@ -331,7 +331,7 @@ WIDEST = {
     ),
     "final standings": lambda: (
         E.standings_embed(
-            season=season_by_id("2026-11-30"), standings=[Standing(LONG, 18, 5611, 5640, 28)] * 99
+            season=season_by_id("2026-11-30"), standings=[Standing(LONG, 5611, 5640, 28)] * 99
         ).description
     ),
     "the top players": lambda: top_players(ranked(200, LONG, tag="#2")),
