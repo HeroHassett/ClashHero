@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 from test_event_to_post import Channel, bot
-from test_legend_phone_tables import week_rows
+from test_legend_phone_tables import week_rows, week_totals
 
 from clashhero.cogs import legends as cog
 from clashhero.events import LegendBattle
@@ -123,8 +123,8 @@ async def test_the_total_has_the_battles_that_were_missed(db, show):
 async def test_the_table_and_the_picture_have_the_same_total(db, show):
     await joined_midweek(db)
     week = await show(cog.Legends.legends_week, 0)
-    [net] = [f.value for f in week.embed.fields if f.name == "Net"]
-    assert rows(week.embed)["Dec 23"][1] == str(week.total) and net.endswith(f"**+{week.total}**")
+    assert rows(week.embed)["Dec 23"][1] == str(week.total)
+    assert week_totals(week.embed)[-1] == f"🏆 ▲ **+{week.total}** net"
     today = await cog._logs_day_view(NS(db=db), TAG, THU, None)
     assert "Net +995" in today.footer.text
     assert re.search(r"^NET +\+995$", today.description, re.M)
@@ -143,8 +143,7 @@ async def test_the_day_card_works_the_week_out_once(db, show, monkeypatch):
 async def test_missed_battles_are_mentioned(db, show):
     await joined_midweek(db)
     week, day = await show(cog.Legends.legends_week, 0), await show(cog.Legends.legends_day, 0)
-    assert week.embed.description.endswith(f"```\n{BATTLES_MISSING}")
-    assert day.content == BATTLES_MISSING
+    assert week_totals(week.embed)[0] == day.content == BATTLES_MISSING
     today = await cog._logs_day_view(NS(db=db), TAG, THU, None)
     assert today.description.startswith(f"{BATTLES_MISSING}\n")
     assert "**995** trophies" in today.description
@@ -155,7 +154,7 @@ async def test_nothing_is_mentioned_when_the_battles_make_the_total(db, show):
     await add_player(db, 40)
     week, day = await show(cog.Legends.legends_week, 0), await show(cog.Legends.legends_day, 0)
     assert (week.total, day.total, day.content) == (40, 40, None)
-    assert week.embed.description.endswith("```")
+    assert week_totals(week.embed)[0].startswith("⚔️")
 
 
 async def test_a_count_behind_the_battles_is_not_the_total(db, show):
@@ -258,7 +257,9 @@ async def test_a_past_week_that_the_log_can_have_lost_battles_of(db, show, attac
     the sum of what was left."""
     await full_log(db, attacks)
     shown = await show(cog.Legends.legends_week, 1)
-    assert shown.total is None and shown.embed.description.endswith(f"```\n{MAY_BE_MISSING}")
+    assert shown.total is None
+    note, *totals = week_totals(shown.embed)  # the picture's total is a dash, and there's none here either
+    assert note == MAY_BE_MISSING and [line[:2] for line in totals] == ["⚔️", "🛡️"]
     assert rows(shown.embed)["Dec 19"] == ["—", "—", "+51"]
     day = await show(cog.Legends.legends_day, 7)
     assert (day.total, day.content) == (None, MAY_BE_MISSING)

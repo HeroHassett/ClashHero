@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
-from test_legend_phone_tables import week_rows
+from test_legend_phone_tables import week_rows, week_totals
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -519,16 +519,37 @@ def test_week_embed_layout():
     e = _week()
     assert e.title == "P\\* (#P)" and e.url == player_link("#P")  # the name markdown-escaped
     assert e.description.startswith("**Legend II** · Week of Nov\xa02 – Nov\xa09\n```")
-    fields = {f.name: f.value for f in e.fields}
-    assert fields == {
-        "Attacks": "**7/30** · ▲ **+280**",
-        "Defenses": "**7** · ▼ **-70**",
-        "Net": "▲ **+210**",
-    }
+    assert week_totals(e) == [
+        "⚔️ **7/30** attacks · ▲ **+280**",
+        "🛡️ **7/30** defenses · ▼ **-70**",
+        "🏆 ▲ **+210** net",
+    ]
     assert e.footer.text == "battles are inferred from trophy changes · days reset 05:00 UTC"
     assert _week(league=None, weekly_cap=None).description.startswith(
         "**Ranked week of Nov\xa02 – Nov\xa09**"
     )
+
+
+@pytest.mark.parametrize(
+    ("attacks", "defenses", "attacked", "defended", "net"),
+    [
+        (
+            [40] * 32,
+            [-30] * 40,
+            "**32** attacks · ▲ **+1,280**",
+            "**40** defenses · ▼ **-1,200**",
+            "▲ **+80**",
+        ),
+        ([30], [-30], "**1** attack · ▲ **+30**", "**1** defense · ▼ **-30**", "**0**"),
+        ([0], [], "**1** attack · **0**", "**0** defenses", "**0**"),
+        ([], [], "**0** attacks", "**0** defenses", None),
+    ],
+)
+def test_the_totals_of_a_week(attacks, defenses, attacked, defended, net):
+    """A week without a battle read "0 · 0", and "+1280" had no comma."""
+    day = repo.WeekDay("2026-11-02", 5000, 5080, repo.DayStats("#P", attacks, defenses))
+    totals = [f"⚔️ {attacked}", f"🛡️ {defended}", *([f"🏆 {net} net"] if net else [])]
+    assert week_totals(_week(league="Legend League I", days=[day], weekly_cap=None)) == totals
 
 
 def test_week_embed_marks_a_day_recorded_only_in_part():

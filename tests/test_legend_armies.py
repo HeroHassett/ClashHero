@@ -254,7 +254,7 @@ def test_army_battles_and_text_embed():
     assert (battles[0].opponent, battles[0].opponent_tag) == (None, "#OPP")  # the card shows the tag
     assert battles[0].army.troops[0].name == "Archer" and battles[1].army is None
     e = E.armies_embed(name="Amy", tag=TAG, day=DAY, kind="defense", hits=[], cap=8, trophies=None)
-    assert e.description == "🛡️ **Defense armies** · Legend day Nov\xa07\n**0/8** defenses · **0**"
+    assert e.description == "🛡️ **Defense armies** · Legend day Nov\xa07\n**0/8** defenses"
     assert e.fields[0].value == "None recorded for this day." and e.footer.text is None
 
 
@@ -293,7 +293,7 @@ async def week(db, spy, monkeypatch):
         ("attack", 0, THIS_WEEK, "🏆 **132** · **3/30** attacks · ▲ **+120**"),
         ("defense", 0, THIS_WEEK, "🏆 **132** · **1/30** defenses · ▲ **+12**"),
         ("attack", 3, f"{THIS_WEEK} · through Dec\xa021", "🏆 **80** · **2/30** attacks · ▲ **+80**"),
-        ("defense", 3, f"{THIS_WEEK} · through Dec\xa021", "🏆 **80** · **0/30** defenses · **0**"),
+        ("defense", 3, f"{THIS_WEEK} · through Dec\xa021", "🏆 **80** · **0/30** defenses"),
         ("attack", 4, LAST_WEEK, "🏆 **40** · **1/30** attacks · ▲ **+40**"),
         ("attack", 9, f"{LAST_WEEK} · through Dec\xa015", "— attacks"),  # nobody recorded those days
     ],

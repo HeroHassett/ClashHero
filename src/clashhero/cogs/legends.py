@@ -3517,10 +3517,9 @@ class Legends(BaseCog):
             weekly_cap=_week_cap(league, days),
             color=await guild_color(self.bot, interaction.guild_id),
             missing=played.missing if played else 0,
+            note=_lost_note(played, who) if played and played.trophies is None else None,
             cut_short=await _cut_short(self.bot, tag, days),
         )
-        if played and played.trophies is None:
-            embed.description += f"\n{_lost_note(played, who)}"
         with_notice(embed, stored_notice(self.bot, who.stored))
         file = None
         if played:  # Legend I is shown day by day (/legends day), as in the game

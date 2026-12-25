@@ -9,7 +9,7 @@ import pytest
 from PIL import ImageDraw
 from test_legend_alert_buttons import api_battle, click, drawn, ids, log_of, week_card  # noqa: F401
 from test_legend_day_card import _interaction
-from test_legend_phone_tables import week_rows
+from test_legend_phone_tables import week_rows, week_totals
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import ranks
@@ -437,7 +437,7 @@ async def week(db, api, weeks_ago=0):
 async def test_the_week_below_legend_one_is_read_live(db, week_card):  # noqa: F811
     log = [api_battle(f"{day}T06:00", kind="ranked") for day in ("2026-12-21", "2026-12-22", TODAY)]
     embed = (await week(db, Api(log, trophies=120, league="Legend League II", name="Zoe")))["embed"]
-    assert embed.title == f"Zoe ({TAG})" and embed.fields[0].value.startswith("**3/30**")
+    assert embed.title == f"Zoe ({TAG})" and week_totals(embed)[0].startswith("⚔️ **3/30** attacks")
     shown = week_rows(embed)
     assert [shown[f"Dec {d}"][:2] for d in (21, 22, 23, 24)] == [
         ["0", "40"],
@@ -458,7 +458,7 @@ async def test_the_week_in_a_league_without_records(db, week_card):  # noqa: F81
     await store_player(db, trophies=300, read=A_MOMENT_AGO, league="Golem League 10")
     log = [api_battle(f"{TODAY}T0{hour}:00", kind="ranked") for hour in (6, 7)]
     embed = (await week(db, Api(log, trophies=80, league="Golem League 10")))["embed"]
-    assert embed.fields[0].value.startswith("**2") and week_card[-1]["trophies"] == 80
+    assert week_totals(embed)[0].startswith("⚔️ **2") and week_card[-1]["trophies"] == 80
 
 
 async def test_last_weeks_count_after_mondays_first_battle(db, week_card, monkeypatch):  # noqa: F811
@@ -557,7 +557,7 @@ async def test_battles_missing_after_they_left_change_nothing_before(db, week_ca
     shown = week_rows(embed)
     assert shown["Dec 21"][:2] == ["0", "0"] and shown["Dec 22"][:2] == ["0", "400"]
     assert shown["Dec 23"][:2] == ["400", "800*"] and shown["Dec 24"][:2] == ["800", "1200"]
-    assert embed.description.endswith("ℹ️ Some battles of this week are missing here.")
+    assert week_totals(embed)[0] == "ℹ️ Some battles of this week are missing here."
     assert week_card[-1]["trophies"] == 1200
 
 
@@ -629,7 +629,7 @@ async def test_a_past_week_they_left_in(db, week_card):  # noqa: F811
     assert [shown[f"Dec {d}"][:2] for d in (14, 15, 16)] == [["0", "80"], ["80", "80"], ["80", "160"]]
     assert shown["Dec 17"][:2] == ["160", "—"] and shown["Dec 20"][:2] == ["—", "—"]
     assert week_card[-1]["trophies"] is None
-    assert embed.description.endswith("ℹ️ Only part of this week is still in **Alice**'s battle log.")
+    assert week_totals(embed)[0] == "ℹ️ Only part of this week is still in **Alice**'s battle log."
 
 
 async def test_the_armies_of_a_past_week_they_left_in(db):
@@ -839,7 +839,7 @@ async def test_last_weeks_total_with_only_part_of_it_in_the_log(db, week_card): 
     log = log_of({TODAY: 4, "2026-12-20": 8, "2026-12-19": 4}, kind="ranked")
     api = Api(log, trophies=160, league="Legend League II")
     embed = (await week(db, api, weeks_ago=1))["embed"]
-    assert embed.description.endswith("ℹ️ Only part of this week is still in **Alice**'s battle log.")
+    assert week_totals(embed)[0] == "ℹ️ Only part of this week is still in **Alice**'s battle log."
     embed = await logs(db, api, "day", "2026-12-20")
     assert embed.description.startswith("ℹ️ Only part of this week is still in **Alice**'s battle log.\n")
     embed = (await week(db, api))["embed"]
