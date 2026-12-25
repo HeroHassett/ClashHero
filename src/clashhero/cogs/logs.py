@@ -232,7 +232,7 @@ class Logs(BaseCog):
         # player_tag -> (move, seen_at): a move seen before the old clan's poll noticed the leave
         self._early_moves: dict[str, tuple[ev.PlayerClanChanged, datetime]] = {}
         self._clan_names: dict[str, str] = {}
-        self._flushing = asyncio.Lock()
+        self._batches: set[asyncio.Task[None]] = set()  # every minute's posts, while they go out
         self._stopping = asyncio.Event()
 
     async def cog_load(self) -> None:
@@ -244,13 +244,13 @@ class Logs(BaseCog):
 
     async def cog_unload(self) -> None:
         """Send what was collected so far: it's stored as seen, so nothing would after a restart."""
-        try:
-            async with asyncio.timeout(UNLOAD_SECONDS):
-                await self.flush_batches()
-        except TimeoutError:
+        self.flush_batches.cancel()
+        self._send_batch()
+        _, late = await asyncio.wait(self._batches, timeout=UNLOAD_SECONDS)
+        for batch in late:
+            batch.cancel()
+        if late:
             log.warning("The last log posts didn't go out before stopping")
-        finally:
-            self.flush_batches.cancel()
 
     # ------------------------------------------------------------------ commands
 
@@ -398,8 +398,14 @@ class Logs(BaseCog):
     @keep_running
     @tasks.loop(seconds=60)
     async def flush_batches(self) -> None:
-        async with self._flushing:  # when the bot stops, the batch on its way goes out first
-            await self.flush_now()
+        self._send_batch()
+
+    def _send_batch(self) -> None:
+        """Nobody waits for it but a bot that stops: a channel that Discord has trouble with can hold its
+        posts up for longer than the minute after which the next batch is due."""
+        batch = asyncio.create_task(self.flush_now())
+        self._batches.add(batch)
+        batch.add_done_callback(self._batches.discard)
 
     async def flush_now(self) -> None:
         """Post what was collected, every clan's at the same time."""
