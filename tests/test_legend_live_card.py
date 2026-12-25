@@ -275,6 +275,16 @@ async def test_a_count_from_before_mondays_reset(db, now, drawn, monday, at, cou
     assert drawn[-1]["trophies"] == total
 
 
+async def test_a_rank_from_before_a_seasons_reset(db, now, drawn):  # noqa: F811
+    """The card said #3 beside 5000 trophies until the top 200 was read again."""
+    top = [{"tag": OPP, "rank": 3, "trophies": 6120}]
+    await ranks.store_rankings(db, top, "2026-11-29", datetime(2026, 11, 30, 4, 45, tzinfo=UTC))
+    for at, day, trophies, rank in (("04:50", "2026-11-29", 6120, 3), ("05:01", MON, 5000, None)):
+        now(f"{MON}T{at}")
+        await live(db, FULL_LOG, day, trophies=trophies)
+        assert (drawn[-1]["trophies"], drawn[-1]["rank"]) == (trophies, rank)
+
+
 async def test_an_attack_without_a_star_on_a_seasons_first_day(db, now, drawn):  # noqa: F811
     """It can bring some trophies, which only the count says."""
     now(f"{MON}T06:10")

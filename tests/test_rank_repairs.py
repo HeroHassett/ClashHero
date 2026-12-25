@@ -174,7 +174,7 @@ async def test_top_200_lists_read_hours_too_early_go(db):
     """They would stand in for a night without a ranking. The others fit the season's later nights."""
     days = [f"2026-{day}" for day in ("11-08", "11-09", "11-11", "11-30", "12-01", "12-02", "12-03")]
     for rank, day in enumerate(days, 101):
-        item = {"tag": "#A", "rank": rank, "trophies": 5400}
+        item = {"tag": "#A", "rank": rank, "trophies": 5300}
         await ranks.store_rankings(db, [item], day, ranks.datetime(2026, 12, 3, 4, 50))
     await repair(db)
     assert await ranks.eod_ranks(db, "#A", days[0], days[-1]) == {
