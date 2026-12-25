@@ -291,9 +291,13 @@ async def test_capital_compares_the_clans_on_one_weekend(db):
     e, _ = await cog.render_page(interaction, "capital", None, None)
     assert e.title.endswith("Capital raids")  # none on record
     await raided(db, "#2PP", "2026-10-30", "2026-11-02", 900_000)
+    e, _ = await cog.render_page(interaction, "capital", None, None)
+    assert table_rows(e, 0)[1] == ["0", "—", "—", "Quartz"]
+    assert e.description.endswith("\n-# — = not in this Raid Weekend")
     await raided(db, "#2QQ", "2026-10-30", "2026-11-02", 700_000)
     e, _ = await cog.render_page(interaction, "capital", None, None)
     assert e.title.endswith("Capital raids · Oct 30 – Nov 2") and "Ends" not in e.description
+    assert "not in" not in e.description
     assert [row[0] for row in table_rows(e, 0)] == ["900,000", "700,000"]
     await raided(db, "#2PP", "2099-12-25", "2099-12-28", 41_250)
     e, _ = await cog.render_page(interaction, "capital", None, None)
@@ -301,6 +305,7 @@ async def test_capital_compares_the_clans_on_one_weekend(db):
     assert f"Ends {ts('2099-12-28T07:00:00+00:00')}" in e.description
     assert "⚔️ **0** attacks · **5** districts destroyed" in e.description
     assert table_rows(e, 0) == [["41,250", "0", "0", "Pine"], ["0", "—", "—", "Quartz"]]
+    assert e.description.endswith("\n-# — = not in this Raid Weekend yet")
 
 
 def test_war_pages_carry_the_war_type_in_their_refresh_id():
@@ -403,7 +408,7 @@ async def test_pages_with_nothing_to_count_yet_say_what_and_since_when(db):
         ("missed-wars", "friendly", f"No finished friendly wars {season}"),
         ("missed-wars", "all", f"No finished wars {season}"),
         ("trophies", None, "No members recorded yet."),
-        ("capital", None, "No raid weekend recorded yet."),
+        ("capital", None, "No Raid Weekend recorded yet."),
     ):
         e, _ = await cog.render_page(interaction, page, "current", None, kind)
         assert (e.description, e.fields) == (text, []), page

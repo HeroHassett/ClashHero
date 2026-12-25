@@ -26,7 +26,7 @@ from clashhero.cogs._base import (
     private_log_line,
     send_embeds,
 )
-from clashhero.cogs._live_embeds import games_since_line
+from clashhero.cogs._live_embeds import RAID_STARTER, games_since_line, raid_not_started
 from clashhero.cogs._log_embeds import outside_note
 from clashhero.cogs._options import CHANNEL_OPTION, CLANS_OPTION
 from clashhero.cogs._war_embeds import bold_count, plural
@@ -880,7 +880,11 @@ class Reminders(BaseCog):
         if not sections:
             if len(hidden) == len(tags):
                 raise ResolveError(private_log_line(hidden))
-            raise ResolveError("\n".join([f"No active {type.name} for those clans.", *unseen]))
+            why = f"No active {type.name} for those clans."
+            if type.value == "raid" and (weekend := raid_weekend(now)).contains(now):
+                whose = "that clan isn't" if len(tags) == 1 else "those clans aren't"
+                why = f"{raid_not_started(weekend, whose)} {RAID_STARTER}"
+            raise ResolveError("\n".join([why, *unseen]))
         accounts = sum(len(s.pending) for s in sections)
         if not accounts:
             done = ["Everyone I can see is done.", *unseen] if unseen else ["Everyone is done. 🎉"]

@@ -4,6 +4,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
+import coc
 import pytest
 from test_capital import interaction
 from test_name_last_tables import code_blocks
@@ -50,10 +51,57 @@ async def weekend(db, start: datetime, raiders=(), state: str = "ended", clan: s
     )
 
 
-async def raids(db, weeks_back: int = 0):
+def entry(start: datetime, raiders=(), state: str = "ended") -> NS:
+    """A weekend in the game's own log."""
+    return NS(
+        start_time=NS(time=start.replace(tzinfo=None)),
+        end_time=NS(time=(start + LENGTH).replace(tzinfo=None)),
+        state=state,
+        total_loot=77777,
+        attack_count=40,
+        destroyed_district_count=15,
+        offensive_reward=0,
+        defensive_reward=0,
+        members=[
+            NS(
+                tag=tag,
+                name=name,
+                attack_count=attacks,
+                attack_limit=5,
+                bonus_attack_limit=limit - 5,
+                capital_resources_looted=20000 - 100 * i,
+            )
+            for i, (tag, name, attacks, limit) in enumerate(raiders)
+        ],
+    )
+
+
+class Game:
+    """The Clash API: a clan's raid log, newest first, and its members. ``down``: what it answers with
+    instead."""
+
+    def __init__(self, *log: NS, members=(), down: Exception | None = None):
+        self.log, self.members, self.down = log, members, down
+        self.asked = 0  # how often for the log
+
+    async def get_raid_log(self, tag, limit):
+        self.asked += 1
+        if self.down:
+            raise self.down
+        return iter(self.log[:limit])
+
+    async def get_clan(self, tag):
+        if self.down:
+            raise self.down
+        badge = NS(url="https://badge/far.png")
+        return NS(name="Far_Away", tag=tag, badge=badge, members=[NS(tag=t) for t in self.members])
+
+
+async def raids(db, weeks_back: int = 0, *, game: Game | None = None, clan: str | None = None):
     """The page as it's sent."""
     inter, bot = interaction(db, guild_id=1)
-    await Capital.raids.callback(Capital(bot), inter, None, weeks_back)
+    bot.coc = game
+    await Capital.raids.callback(Capital(bot), inter, clan, weeks_back)
     [sent] = inter.followup.sent
     return sent["embed"]
 
@@ -117,6 +165,7 @@ async def test_who_has_attacks_left_is_named_before_who_hasnt_raided(db, clan, c
 
 
 async def test_after_the_end_the_same_attacks_were_missed(db, clan, clock):
+    clock.now = LAST + timedelta(days=4)
     await members(db, EVERYBODY)
     await weekend(db, LAST, RAIDERS)
     assert fields(await raids(db)) == [
@@ -172,7 +221,165 @@ async def test_a_name_makes_room_for_its_tag_on_a_small_phone(db, clan, clock):
     raiders = [("#2PPLLQQ28", "Sir Lancelot 15", 6, 6), ("#2PPLLQQ29", "Sir Lancelot 15", 6, 6)]
     raiders += [(f"#2G{n}", f"Lady Guineve {n}", 6, 6) for n in range(10, 58)]
     await members(db, {tag: name for tag, name, *_ in raiders})
-    await weekend(db, LAST, raiders)
+    await weekend(db, LIVE, raiders, state="ongoing")
     text = (await raids(db)).description
     assert " #2PPLLQQ28\n" in text and " #2PPLLQQ29\n" in text and "Lady Guineve 10\n" in text
     assert widest(text) <= SMALL_PHONE_WIDTH
+
+
+# ------------------------------------------------------------------ a weekend that has just begun or ended
+
+FRIDAY = LIVE + timedelta(minutes=3)
+MONDAY = LIVE + LENGTH + timedelta(minutes=4)
+NOT_IN_IT = [
+    "The Raid Weekend **Dec 25 – 28** is on, but this clan isn't in it yet.",
+    "-# A leader or co-leader starts it in the game. Below is the last one.",
+    "",
+]
+NOT_FINAL = "-# The final numbers aren't in yet."
+
+
+async def test_a_clan_that_isnt_in_the_weekend_yet_reads_why_it_sees_the_last_one(db, clan, clock):
+    clock.now = FRIDAY
+    await members(db, EVERYBODY)
+    await weekend(db, LAST, RAIDERS)
+    e = await raids(db, game=Game(entry(LAST, RAIDERS)))
+    assert e.title == "Raid Weekend · Dec 18 – 21"
+    assert e.description.split("\n")[:4] == [*NOT_IN_IT, f"Ended {ts(LAST + LENGTH)}"]
+    assert [name for name, _ in fields(e)] == ["▼ Attacks missed (2)", "▼ Didn't raid (1)"]
+
+
+async def test_a_weekend_that_was_just_started_is_read_from_the_game(db, clan, clock):
+    """The bot looks every ten minutes; whoever just started it would read that the clan isn't in it."""
+    clock.now = FRIDAY
+    await members(db, EVERYBODY)
+    await weekend(db, LAST, RAIDERS)
+    game = Game(entry(LIVE, RAIDERS[1:2], "ongoing"), entry(LAST, RAIDERS))
+    e = await raids(db, game=game)
+    assert e.title == "Raid Weekend · Dec 25 – 28" and game.asked == 1
+    assert "**77,777** Capital Gold looted" in e.description and "Bo_b" in e.description
+    assert fields(e) == [
+        ("▼ Attacks left (1)", "Bo\\_b 4/5"),
+        ("▼ Not raided yet (4)", "Alice, Dan, Eve, \u0633\u0627\u0631\u0629\u200e"),
+    ]
+
+
+async def test_a_clan_in_the_weekend_needs_no_question(db, clan, clock):
+    clock.now = FRIDAY
+    await weekend(db, LAST, RAIDERS)
+    await weekend(db, LIVE, state="ongoing")
+    e = await raids(db, game=(game := Game()))
+    assert e.title == "Raid Weekend · Dec 25 – 28" and e.description.endswith("Nobody has raided yet.")
+    assert not game.asked
+
+
+async def test_an_older_weekend_picked_on_purpose_has_no_note(db, clan, clock):
+    clock.now = FRIDAY
+    await weekend(db, LAST - timedelta(weeks=1), RAIDERS)
+    await weekend(db, LAST, RAIDERS)
+    e = await raids(db, 1, game=(game := Game()))
+    assert e.title == "Raid Weekend · Dec 11 – 14" and e.description.startswith("Ended <t:")
+    assert not game.asked
+
+
+async def test_once_it_is_over_nobody_can_start_it_any_more(db, clan, clock):
+    clock.now = MONDAY
+    await weekend(db, LAST, RAIDERS)
+    e = await raids(db, game=(game := Game()))
+    assert e.title == "Raid Weekend · Dec 18 – 21" and e.description.startswith("Ended <t:")
+    assert not game.asked
+
+
+async def test_the_final_numbers_come_from_the_game_right_after_the_end(db, clan, clock):
+    clock.now = MONDAY
+    await members(db, EVERYBODY)
+    await weekend(db, LIVE, [("#2PP", "Alice", 1, 5)], state="ongoing")
+    e = await raids(db, game=(game := Game(entry(LIVE, RAIDERS), entry(LAST))))
+    assert e.description.startswith(f"Ended {ts(LIVE + LENGTH)}\n**77,777** Capital Gold looted\n")
+    assert [name for name, _ in fields(e)] == ["▼ Attacks missed (2)", "▼ Didn't raid (1)"]
+    assert game.asked == 1
+
+
+DOWN = [TimeoutError(), coc.Maintenance(NS(status=503, reason="down"), "maintenance")]
+
+
+@pytest.mark.parametrize("down", DOWN)
+async def test_without_the_final_numbers_nobody_is_named_as_absent(db, clan, clock, down):
+    clock.now = MONDAY
+    await members(db, EVERYBODY)
+    await weekend(db, LIVE, RAIDERS, state="ongoing")
+    e = await raids(db, game=Game(down=down))
+    assert e.description.startswith(f"Ended {ts(LIVE + LENGTH)}\n{NOT_FINAL}\n**50,000** Capital Gold looted")
+    assert "Bo_b" in e.description and not e.fields
+
+
+async def test_the_game_itself_can_take_a_while_to_have_the_final_numbers(db, clan, clock):
+    clock.now = MONDAY
+    await weekend(db, LIVE, state="ongoing")
+    e = await raids(db, game=Game(entry(LIVE, state="ongoing")))
+    assert e.description.split("\n")[1] == NOT_FINAL and not e.fields
+    assert "Nobody" not in e.description
+
+
+@pytest.mark.parametrize("down", DOWN)
+async def test_nothing_is_said_about_a_weekend_the_game_couldnt_be_asked_for(db, clan, clock, down):
+    clock.now = FRIDAY
+    await weekend(db, LAST, RAIDERS)
+    e = await raids(db, game=Game(down=down))
+    assert e.title == "Raid Weekend · Dec 18 – 21" and e.description.startswith("Ended <t:")
+
+
+async def test_a_weekend_nobody_raided_in_doesnt_say_yet(db, clan, clock):
+    await weekend(db, LAST)
+    clock.now = MONDAY
+    assert (await raids(db)).description.endswith("\n\nNobody raided.")
+
+
+# ------------------------------------------------------------------ nothing to show
+
+
+async def test_a_clan_without_any_weekend_has_a_page_that_says_so(db, clan, clock):
+    clock.now = MONDAY
+    e = await raids(db, game=Game())
+    assert e.title == "Raid Weekend" and e.author.name == "Main"
+    assert e.description == "This clan hasn't been in a Raid Weekend yet."
+    clock.now = FRIDAY
+    assert (await raids(db, game=Game())).description.split("\n") == [
+        NOT_IN_IT[0],
+        "-# A leader or co-leader starts it in the game.",
+    ]
+
+
+async def test_a_weekend_from_before_the_games_log_says_how_far_it_goes(db, clan, clock):
+    clock.now = MONDAY
+    e = await raids(db, 4, game=Game(entry(LIVE), entry(LAST)))
+    assert e.description == "The game only has **2** Raid Weekends of this clan."
+
+
+# ------------------------------------------------------------------ a clan that the bot doesn't follow
+
+FAR = "#2YY"
+
+
+async def test_a_clan_that_was_never_followed_has_its_name_and_badge(db, clan, clock):
+    e = await raids(db, clan=FAR, game=Game(entry(LAST, RAIDERS)))
+    assert (e.author.name, e.author.icon_url) == ("Far_Away", "https://badge/far.png")
+    assert (await raids(db, clan=FAR, game=Game())).author.name == "Far_Away"  # also without a weekend
+
+
+async def test_its_raiders_with_one_name_and_attacks_left_are_told_apart(db, clan, clock):
+    """Its members come from the game, too: Bob has left it."""
+    raiders = [("#2PP", "Alice", 6, 6), ("#2QQ", "Alice", 3, 5), ("#2LL", "Bob", 1, 5)]
+    e = await raids(db, clan=FAR, game=Game(entry(LIVE, raiders, "ongoing"), members=["#2PP", "#2QQ"]))
+    assert "Alice #2PP\n" in e.description and "Alice #2QQ\n" in e.description
+    assert fields(e) == [("▼ Attacks left (1)", "Alice (#2QQ) 3/5")]
+
+
+@pytest.mark.parametrize("state", ["ended", "ongoing"])
+async def test_a_saved_page_doesnt_say_who_can_still_attack(db, clan, clock, state):
+    """What's stored of such a clan is from when it was removed from its server."""
+    await weekend(db, LIVE if state == "ongoing" else LAST, RAIDERS, state=state, clan=FAR)
+    e = await raids(db, clan=FAR, game=Game(down=TimeoutError()))
+    assert e.description.startswith("-# The Clash of Clans API couldn't be reached. Saved data from <t:")
+    missed = [("▼ Attacks missed (2)", "\u0633\u0627\u0631\u0629\u200e 1/5, Bo\\_b 4/5")]
+    assert fields(e) == (missed if state == "ended" else [])

@@ -708,19 +708,23 @@ class Summary(BaseCog):
             )
             for r in rows
         ]
-        title, head = "Capital raids", ""
+        title, head, small = "Capital raids", "", ""
         if rows:  # the same weekend for every clan, who hasn't raided in it (yet) at the end
             raided = {r["clan_tag"] for r in rows}
-            data += [("0", MISSING, MISSING, names.get(t, t)) for t in tags if t not in raided]
+            absent = [("0", MISSING, MISSING, names.get(t, t)) for t in tags if t not in raided]
+            data += absent
             start, end = (datetime.fromisoformat(rows[0][k]) for k in ("start_time", "end_time"))
             title += f" · {day_range(start, end)}"
-            if end > datetime.now(UTC):
+            on = end > datetime.now(UTC)
+            if on:
                 head = f"{ICONS['time']} Ends {ts(end)}\n"
+            if absent:
+                small = f"\n-# {MISSING} = not in this Raid Weekend{' yet' * on}"
             attacks = bold_count(sum(r["member_attacks"] or 0 for r in rows), "attack")
             districts = bold_count(sum(r["districts_destroyed"] or 0 for r in rows), "district")
             totals = [attacks] if len(set(tags)) > 1 else []  # of one clan the table says it
             head += f"{ICONS['war']} {SEP.join([*totals, districts])} destroyed\n"
-        body = head + clan_table(data, ["LOOT", "ATK", "PLR"], empty="No raid weekend recorded yet.")
+        body = head + clan_table(data, ["LOOT", "ATK", "PLR"], empty="No Raid Weekend recorded yet.") + small
         return await self._embed(guild_id, with_icon(sym("res_capital_gold"), title), body)
 
     async def _page_activity(

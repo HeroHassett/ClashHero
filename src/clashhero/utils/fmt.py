@@ -310,8 +310,8 @@ def stored_notice(client, stored: bool) -> str | None:
 def saved_line(client, at: datetime | str) -> str:
     """The first line of a page with what was saved at some time because the game can't be asked. While
     :func:`maintenance_notice` stands above it, that already says why."""
-    why = "" if maintenance_notice(client) else "; the Clash API couldn't be reached"
-    return f"-# Saved data from {ts(at)}{why}."
+    why = "" if maintenance_notice(client) else "The Clash of Clans API couldn't be reached. "
+    return f"-# {why}Saved data from {ts(at)}."
 
 
 async def make_embed(client, guild_id: int | None, **kwargs) -> discord.Embed:

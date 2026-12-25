@@ -18,7 +18,8 @@ SAVED = "2026-11-30T12:00:00+00:00"
 
 
 def saved_from(at: str) -> str:
-    return f"-# Saved data from {ts(at)}; the Clash API couldn't be reached."
+    """The words of /whois."""
+    return f"-# The Clash of Clans API couldn't be reached. Saved data from {ts(at)}."
 
 
 DOWN = [TimeoutError(), coc.Maintenance(NS(status=503, reason="down"), "maintenance")]
@@ -170,7 +171,9 @@ async def test_a_clan_that_is_gone_isnt_shown_from_the_records(db, stored, comma
 
 
 @pytest.mark.parametrize("command", ["clan_members", "clan_compo", "raids"])
-async def test_a_tracked_clans_pages_need_no_request(db, stored, command):
+async def test_a_tracked_clans_pages_need_no_request(db, stored, command, monkeypatch):
+    """Unless a Raid Weekend is on that the clan isn't in: a leader may just have started it."""
+    monkeypatch.setattr("clashhero.cogs.capital.utcnow", lambda: datetime(2026, 12, 2, tzinfo=UTC))
     await db.add_guild_clan(2, CLAN)  # on another server
     game = Game()
     await run(db, game, command)
