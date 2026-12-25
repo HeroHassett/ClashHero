@@ -442,7 +442,7 @@ async def test_a_clans_description_is_shown_as_typed(db):
 async def test_member_tables_show_dashes_not_question_marks(db):
     cog = info_cog(db)
     rows = [
-        {"player_tag": "#A", "name": "海神_`x`", "town_hall": None, "trophies": None, "clan_role": None,
+        {"player_tag": "#A", "name": "青竹_`x`", "town_hall": None, "trophies": None, "clan_role": None,
          "heroes_total": None, "war_opted_in": None},
         {"player_tag": "#B", "name": "Bo", "town_hall": 15, "trophies": 4000, "clan_role": "admin",
          "heroes_total": 200, "war_opted_in": 1},
