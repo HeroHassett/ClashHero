@@ -118,7 +118,7 @@ async def test_setup_list_names_everything_that_is_on(db):
             "🔔 **2** reminders",
             "📅 **1** scheduled board",
             "📋 **1** roster",
-            "🧱 CWL base layouts",
+            "🧱 CWL bases",
         ],
         "#D": ["📜 No logs yet: `/logs panel`", "🔔 **2** reminders"],
         "Whole server": [
@@ -266,7 +266,7 @@ async def test_removing_a_clan_names_what_has_stopped(db):
     await set_everything_up(db, 1, "#2PP")
     assert await remove_clan(db, "#2PP") == (
         "✅ Unlinked `#2PP`. Its logs, live messages, scheduled boards, reminders, roster pings, war role "
-        "and CWL base layouts have stopped."
+        "and CWL bases have stopped."
     )
     assert not (await cwl_bases.get_settings(db, 1, "#2PP")).enabled
 

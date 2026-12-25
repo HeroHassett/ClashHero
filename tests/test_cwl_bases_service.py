@@ -1034,7 +1034,7 @@ async def test_auto_send_comes_before_the_lock_when_drafted_late(db, monkeypatch
     locks = NOW + timedelta(hours=2)
     rid = await rounds.prepare_round(w.bot, event(locks_at=locks))
     due = locks - timedelta(hours=1)
-    assert f"Sends by itself {ts(due, 'R')}" in w.channel.sent[0][1]["embed"].description
+    assert f"Auto-send {ts(due, 'R')}" in w.channel.sent[0][1]["embed"].description
     await rounds.tick(w.bot, due - timedelta(minutes=1))
     assert w.dms.calls == [] and (await cwl_bases.get_round(db, rid))["sent_at"] is None
     await rounds.tick(w.bot, due)
@@ -1050,7 +1050,7 @@ async def test_auto_send_on_the_next_tick_when_drafted_under_an_hour_before_the_
     locks = NOW + timedelta(minutes=30)
     rid = await rounds.prepare_round(w.bot, event(locks_at=locks))
     prepared = views.parse_time((await cwl_bases.get_round(db, rid))["prepared_at"])
-    assert f"Sends by itself {ts(prepared, 'R')}" in w.channel.sent[0][1]["embed"].description
+    assert f"Auto-send {ts(prepared, 'R')}" in w.channel.sent[0][1]["embed"].description
     await rounds.tick(w.bot, prepared + timedelta(minutes=1))
     assert [c.user_id for c in w.dms.calls] == [101]
     assert (await cwl_bases.get_round(db, rid))["sent_at"] is not None
@@ -1066,9 +1066,9 @@ async def test_panel_says_a_turned_off_clan_wont_send_by_itself(db, monkeypatch)
     await rounds.refresh_clan_panels(w.bot, 1, "#C")  # as the settings view does after a change
     panel = w.channel.messages[(await cwl_bases.get_round(db, rid))["panel_message_id"]]
     text = panel.edits[-1]["embed"].description
-    assert "Turned off: won't send by itself" in text and "Sends by itself" not in text
+    assert "CWL bases are off: no auto-send" in text and "unless a leader sends it sooner" not in text
     assert await rounds.enable_clan(w.bot, 1, "#C", by=7) is None
-    assert "Sends by itself" in panel.edits[-1]["embed"].description
+    assert "Auto-send <t:" in panel.edits[-1]["embed"].description
 
 
 async def test_auto_send_off_waits_for_leader(db, monkeypatch):

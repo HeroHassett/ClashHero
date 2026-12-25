@@ -61,7 +61,7 @@ class SetUp:
             "reminders": its.reminders,
             "roster pings": its.pinging,
             "war role": [r for r in its.autoroles if r["kind"] == "war"],
-            "CWL base layouts": its.cwl_bases,
+            "CWL bases": its.cwl_bases,
         }
         return [name for name, there in stops.items() if there]
 

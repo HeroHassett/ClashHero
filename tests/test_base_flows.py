@@ -1139,6 +1139,10 @@ async def test_settings_save_each_toggle(db, monkeypatch):
         "Auto-send: on",
         "Reuse when out: off",
     ]
+    # The page above them calls each setting the same.
+    menus = (view.delivery_select, view.swap_select)
+    for label in [i.label for i in view.toggles.values()] + [m.options[0].label for m in menus]:
+        assert f"{label.partition(': ')[0]}: **" in kw["embed"].description
     expected = await cwl_bases.get_settings(db, 1, "#C")
 
     async def change(control, value=None):
@@ -1479,9 +1483,20 @@ def test_three_star_switch_and_setting_use_the_game_star(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"ui_war_star": star})
     assert views._Toggle("only_three_starred").emoji.id == 1316567890123456789
     text = settings_embed(cwl_bases.CwlBaseSettings(), clan_name="Alpha", color=None).description
-    assert f"{star} only after a 3-star" in text
+    assert f"{star} Only if 3-starred: **off**" in text
     monkeypatch.setattr(EMOJIS, "_by_name", {})
     assert str(views._Toggle("only_three_starred").emoji) == "⭐"
+
+
+def test_settings_say_that_no_channel_is_set():
+    text = settings_embed(cwl_bases.CwlBaseSettings(), clan_name="Alpha", color=None).description
+    assert "channel: **not set**" in text
+    assert views.SettingsView._change_text("channel_id", None, 5) == "Channel: **not set** → **<#5>**"
+
+
+def test_settings_say_what_reuse_when_out_does():
+    text = settings_embed(cwl_bases.CwlBaseSettings(), clan_name="Alpha", color=None).description
+    assert "Reuse when out: **off** · sends a used base again when no fresh one is left" in text
 
 
 def test_settings_say_the_three_star_switch_needs_a_swap_schedule():

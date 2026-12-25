@@ -135,10 +135,10 @@ def _send_line(round_row: Mapping[str, Any], settings: CwlBaseSettings, to_send:
     if not to_send:
         return f"{_icon('done')} Nothing to send: everyone keeps their base."
     if not settings.enabled:
-        return f"{_icon('warning')} Turned off: won't send by itself (a leader can still send it)"
+        return f"{_icon('warning')} CWL bases are off: no auto-send (a leader can still send it)"
     due = auto_send_at(round_row, settings.auto_send_after_minutes) if settings.auto_send else None
     if due is not None:
-        return f"{_icon('time')} Sends by itself {ts(due, 'R')} unless a leader sends it sooner"
+        return f"{_icon('time')} Auto-send {ts(due, 'R')} unless a leader sends it sooner"
     return f"{_icon('time')} Waiting for a leader to send it"
 
 
@@ -762,10 +762,6 @@ class LibraryPanel(EphemeralView):
         browser.origin = interaction
 
 
-def _on_off(value: bool) -> str:
-    return f"**{'on' if value else 'off'}**"
-
-
 def swap_label(every: int) -> str:
     return SWAP_LABELS.get(every, f"every {every} rounds")
 
@@ -777,18 +773,20 @@ def delay_label(minutes: int) -> str:
 def settings_embed(
     s: CwlBaseSettings, *, clan_name: str, color: discord.Color | None, closed: Sequence[str] = ()
 ) -> discord.Embed:
-    """A clan's CWL base layout settings, one line each, and who changed them last and when
-    (left out until they're first saved). ``closed``: why the channel takes no posts."""
-    channel = f"<#{s.channel_id}>" if s.channel_id else MISSING
+    """A clan's CWL base settings, one line each, and who changed them last and when (left out until
+    they're first saved). ``closed``: why the channel takes no posts."""
+
+    def switch(key: str) -> str:  # by the name on its button
+        return f"{TOGGLES[key][0]}: **{'on' if getattr(s, key) else 'off'}**"
+
+    channel = f"<#{s.channel_id}>" if s.channel_id else f"**{NOT_SET}**"
     lines = [
-        f"{ICONS['cwl']} CWL base layouts: {_on_off(s.enabled)}",
+        f"{ICONS['cwl']} {switch('enabled')}",
         f"📨 Delivery: **{DELIVERY_LABELS.get(s.delivery, s.delivery)}**{SEP}channel: {channel}",
-        f"🔄 New bases: **{swap_label(s.swap_every)}**"
-        f"{SEP}{star_icon()} only after a 3-star: {_on_off(s.only_three_starred)}",
-        f"{ICONS['time']} Send by itself: {_on_off(s.auto_send)}"
-        f"{SEP}after **{delay_label(s.auto_send_after_minutes)}**",
-        f"🔔 Reminders: {_on_off(s.reminders)}",
-        f"♻️ Reuse bases when none are fresh: {_on_off(s.reuse_when_out)}",
+        f"🔄 New bases: **{swap_label(s.swap_every)}**{SEP}{star_icon()} {switch('only_three_starred')}",
+        f"{ICONS['time']} {switch('auto_send')}{SEP}after **{delay_label(s.auto_send_after_minutes)}**",
+        f"🔔 {switch('reminders')}",
+        f"♻️ {switch('reuse_when_out')}{SEP}sends a used base again when no fresh one is left",
     ]
     if s.only_three_starred and s.swap_every == 0:  # it picks who is swapped on a swap round
         lines.insert(
@@ -826,6 +824,7 @@ SETTING_LABELS = {
     "swap_every": "New bases",
     "auto_send_after_minutes": "Auto-send delay",
 }
+NOT_SET = "not set"  # the channel
 
 
 def _setting_text(key: str, value: Any) -> str:
@@ -835,7 +834,7 @@ def _setting_text(key: str, value: Any) -> str:
     if key == "delivery":
         return DELIVERY_LABELS.get(value, value)
     if key == "channel_id":
-        return f"<#{value}>" if value else MISSING
+        return f"<#{value}>" if value else NOT_SET
     if key == "swap_every":
         return swap_label(value)
     return delay_label(value)
@@ -874,12 +873,11 @@ class _Toggle(discord.ui.Button):
 
 
 class SettingsView(EphemeralView):
-    """A clan's CWL base layout settings, for managers: switches (on, only after a 3-star,
-    reminders, sending by itself, reusing bases when none are fresh) and menus for the delivery,
-    the channel, how often bases are swapped and the auto-send delay. Every change is saved at
-    once and the reply says what changed. Turning it on goes through the same checks as anywhere
-    (a channel first; one server per clan). In a server other than the one running the clan's
-    bases it offers nothing."""
+    """A clan's CWL base settings, for managers: the switches (``TOGGLES``) and menus for the
+    delivery, the channel, how often bases are swapped and the auto-send delay. Every change is
+    saved at once and the reply says what changed. Turning it on goes through the same checks as
+    anywhere (a channel first; one server per clan). In a server other than the one running the
+    clan's bases it offers nothing."""
 
     def __init__(
         self,

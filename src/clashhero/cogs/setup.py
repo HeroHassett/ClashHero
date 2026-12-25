@@ -290,7 +290,7 @@ def setup_list_embeds(
             _count_line("🔔", its.reminders, "reminder") or (NO_REMINDERS if there.reminders else ""),
             _count_line("📅", its.boards, "scheduled board"),
             _count_line("📋", its.rosters, "roster"),
-            "🧱 CWL base layouts" if its.cwl_bases else "",
+            "🧱 CWL bases" if its.cwl_bases else "",
         ]
         add(e, lines, its.posts())
     if not rows:
@@ -426,11 +426,11 @@ class Setup(BaseCog):
         if stopped:
             text += f" Its {and_list(stopped)} {'has' if stopped == ['war role'] else 'have'} stopped."
         await interaction.response.send_message(embed=ok_embed("\n".join([text, *roles])), ephemeral=True)
-        if "CWL base layouts" in stopped:
+        if "CWL bases" in stopped:
             # Imported here: that module pulls in the bases cog and its views.
             from clashhero.cogs._cwl_base_rounds import refresh_clan_panels
 
-            await refresh_clan_panels(self.bot, interaction.guild_id, tag)  # "won't send by itself"
+            await refresh_clan_panels(self.bot, interaction.guild_id, tag)  # "no auto-send"
         if "scheduled boards" in stopped:
             await mark_stopped(self.bot, interaction.guild_id, tag)
 
