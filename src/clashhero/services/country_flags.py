@@ -19,12 +19,13 @@ MAX_BYTES = 64 * 1024
 CACHE_SIZE = 300
 
 _CODE = re.compile(r"^[A-Za-z]{2}$")
+_NO_FLAG = "AP"  # "Asia", which the game lists among its countries: it would show as these two letters
 _cache: OrderedDict[str, bytes] = OrderedDict()
 
 
 def flag_emoji(code: str | None) -> str:
     """``"US"`` -> 🇺🇸 (regional indicator letters, which Discord renders as the flag)."""
-    if not code or not _CODE.match(code):
+    if not code or not _CODE.match(code) or code.upper() == _NO_FLAG:
         return ""
     return "".join(chr(0x1F1E6 + ord(c) - ord("A")) for c in code.upper())
 

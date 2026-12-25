@@ -3511,8 +3511,8 @@ class Legends(BaseCog):
         return out[:25]
 
     async def _location(self, raw: str | None) -> tuple[Any, str]:
-        """(location id for the API, display name). A picked country comes as its id; a typed one is good
-        too when it's clear which is meant."""
+        """(location id for the API, display name with the flag). A picked country comes as its id; a typed
+        one is good too when it's clear which is meant."""
         if not raw or _plain(raw) == "global":
             return "global", "Global"
         countries = await self._countries()
@@ -3529,7 +3529,8 @@ class Legends(BaseCog):
             )
         if len(found) > 1:
             raise ResolveError(f"Several countries fit `{typed_text(raw)}`: pick one from the list.")
-        return found[0].id, found[0].name
+        [country] = found
+        return country.id, f"{country_flags.flag_emoji(country.country_code)} {country.name}".strip()
 
     async def _family_tags(self, guild_id: int | None) -> tuple[set[str], set[str]]:
         """(player tags, clan tags) tracked by this server, for highlighting."""

@@ -851,8 +851,16 @@ def top_players_embed(
         rows = [[place, _cell(p.trophies), p.name] for place, p in zip(places, players, strict=True)]
         body = phone_table(rows, ["#", "CUPS", "NAME"], empty=NO_RANKING)
     e = discord.Embed(title=title, color=color, description=body)
-    e.set_footer(text=f"Page {page + 1}/{max(pages, 1)} · ★ = tracked here")
+    star = "★ = in this server's clans or on its leaderboard"
+    e.set_footer(text=_page_and_star(page, pages, star, places))
     return e
+
+
+def _page_and_star(page: int, pages: int, star: str, places: Sequence[str]) -> str:
+    """The footer of a page of /top players or clans, with what the ``star`` before a place means only
+    where there is one: a name can have a star of its own, and a private chat has no server."""
+    marked = any(place.startswith("★") for place in places)
+    return f"Page {page + 1}/{max(pages, 1)}" + (SEP + star if marked else "")
 
 
 def top_clans_embed(
@@ -870,7 +878,8 @@ def top_clans_embed(
     ]
     body = phone_table(rows, ["#", "POINTS", "MEM", "CLAN"], empty=NO_RANKING)
     e = discord.Embed(title=title, color=color, description=body)
-    e.set_footer(text=f"Page {page + 1}/{max(pages, 1)} · ★ = linked to this server")
+    star = "★ = linked to this server"
+    e.set_footer(text=_page_and_star(page, pages, star, [row[0] for row in rows]))
     return e
 
 

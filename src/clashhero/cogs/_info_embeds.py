@@ -813,7 +813,8 @@ def profile_text(
     ]
     lines = [" ".join(head), f"{EMOJIS.league(league)} {league}".strip()]
     if country:
-        lines[-1] += f"{SEP}{flag_emoji(country.country_code)} {country.country_name}"
+        flag = flag_emoji(country.country_code)
+        lines[-1] += SEP + f"{flag} {country.country_name}".strip()
 
     # Season: donations (blue ▲ given, red ▼ received, as in the donation log) and wins.
     given, received = season_donations(season, p)
