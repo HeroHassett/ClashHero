@@ -239,20 +239,28 @@ async def top_attackers(db: Database, clan_tags: Sequence[str], season_id: str, 
     return [{"name": name, "value": wins} for (_, name), wins in won.most_common(limit) if wins]
 
 
-# Players and one legend day of theirs, and their trophies at its end: the current ones for who hasn't
-# that day stored, and for everyone when no day is given (NULL).
-_ON_DAY = "players p LEFT JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ?"
-_TROPHIES = "COALESCE(d.end_trophies, p.trophies)"
+# One legend day (none: NULL) of the players ``p``.
+_ON_DAY = "LEFT JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ?"
+
+
+def _trophies(legend_day: str | None) -> str:
+    """SQL: the trophies of the player ``p`` now, or at the end of ``legend_day`` (``_ON_DAY``). Days are only
+    stored from Dragon League 28 up. For the others the trophies they have now stand in, but not for a day
+    before this week: the reset on Monday set them back, so theirs are unknown (NULL)."""
+    if legend_day is None or in_ranked_week(legend_day):
+        return "COALESCE(d.end_trophies, p.trophies)"
+    return "d.end_trophies"
 
 
 async def clan_trophy_summary(
     db: Database, clan_tags: Sequence[str], legend_day: str | None = None
 ) -> list[Row]:
-    """Each clan's trophies, now or at the end of ``legend_day``."""
+    """Each clan's trophies, now or at the end of ``legend_day``, and of how many members they're known."""
+    trophies = _trophies(legend_day)
     return await db.fetchall(
-        f"{_asked(clan_tags)}SELECT a.clan_tag, c.name, COUNT(p.player_tag) AS members, "
-        f"SUM({_TROPHIES}) AS total, AVG({_TROPHIES}) AS average, MAX({_TROPHIES}) AS best "
-        f"FROM asked a LEFT JOIN ({_ON_DAY}) ON p.clan_tag = a.clan_tag "
+        f"{_asked(clan_tags)}SELECT a.clan_tag, c.name, COUNT({trophies}) AS members, "
+        f"SUM({trophies}) AS total, AVG({trophies}) AS average, MAX({trophies}) AS best "
+        f"FROM asked a LEFT JOIN players p ON p.clan_tag = a.clan_tag {_ON_DAY} "
         "LEFT JOIN clans c ON c.clan_tag = a.clan_tag GROUP BY a.clan_tag ORDER BY total DESC",
         (*clan_tags, legend_day),
     )
@@ -263,10 +271,11 @@ async def top_trophy_players(
 ) -> list[Row]:
     """The best players, by league and then trophies: now, or at the end of ``legend_day``. In an earlier
     week than this one no league is known, so it's by trophies alone."""
+    trophies = _trophies(legend_day)
     league = "p.league" if legend_day is None or in_ranked_week(legend_day) else "NULL"
     rows = await db.fetchall(
-        f"SELECT p.player_tag, p.name, p.town_hall, {league} AS league, {_TROPHIES} AS trophies, p.clan_tag "
-        f"FROM {_ON_DAY} WHERE p.clan_tag IN ({_in(clan_tags)})",
+        f"SELECT p.player_tag, p.name, p.town_hall, {league} AS league, {trophies} AS trophies, p.clan_tag "
+        f"FROM players p {_ON_DAY} WHERE p.clan_tag IN ({_in(clan_tags)}) AND {trophies} IS NOT NULL",
         (legend_day, *clan_tags),
     )
     return sorted(rows, key=lambda r: trophy_order(r["league"], r["trophies"]))[:limit]
