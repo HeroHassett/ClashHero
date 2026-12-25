@@ -51,6 +51,9 @@ SORT_OPTIONS = {
 PING_OPTIONS = ("unregistered", "missing", "everyone")
 # A posted roster whose start is this long ago is history: the 5-minute refresh leaves it alone.
 POST_REFRESH_DAYS = 7
+# How long what a roster is for takes: a day of preparation and one of battle, else a week, like CWL.
+LASTS = {"war": timedelta(hours=47)}
+A_WEEK = timedelta(days=7)
 
 _EDITABLE = frozenset(
     {
@@ -261,6 +264,17 @@ def post_is_live(roster: Mapping[str, Any], now: datetime) -> bool:
     """A posted roster still worth keeping up to date (it didn't start over a week ago)."""
     start = as_dt(_get(roster, "start_time"))
     return start is None or now - start < timedelta(days=POST_REFRESH_DAYS)
+
+
+def same_time(roster: Mapping[str, Any], other: Mapping[str, Any], now: datetime) -> bool:
+    """Whether two rosters of a category are for the same CWL, war or push, so that an account can only
+    be on one of them. Each counts by its start, or by its deadline without one. Without both, ``other``
+    can be for any time, and ``roster`` for any that isn't over."""
+    mine, theirs = (as_dt(_get(r, "start_time") or _get(r, "end_time")) for r in (roster, other))
+    if theirs is None:
+        return True
+    lasts = LASTS.get(roster["category"], A_WEEK)
+    return abs(mine - theirs) < lasts if mine else now - theirs < lasts
 
 
 def format_hours(hours: float) -> str:
@@ -643,22 +657,19 @@ async def user_accounts(db: Database, user_id: int) -> list[Row]:
 
 
 async def other_roster_in_category(
-    db: Database,
-    guild_id: int,
-    category: str,
-    player_tag: str,
-    exclude_roster_id: int,
-    also_exclude: int | None = None,
+    db: Database, roster: Mapping[str, Any], player_tag: str, *, leaving: int | None = None
 ) -> Row | None:
-    """Another roster of the same category this player is already on (for the multi-signup rule): one
-    they said no on ("Not participating") doesn't count. ``also_exclude``: a roster the player is
-    leaving (a move)."""
-    return await db.fetchone(
+    """Another roster of the same category and time this player is already on (for the multi-signup
+    rule): one they said no on ("Not participating") doesn't count. ``leaving``: a roster the player is
+    being moved from."""
+    rows = await db.fetchall(
         "SELECT r.* FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
         "WHERE r.guild_id = ? AND r.category = ? AND m.player_tag = ? AND r.id != ? AND r.id != ? "
-        f"AND {PARTICIPATING_SQL} LIMIT 1",
-        (guild_id, category, player_tag, exclude_roster_id, also_exclude or exclude_roster_id),
+        f"AND {PARTICIPATING_SQL}",
+        (roster["guild_id"], roster["category"], player_tag, roster["id"], leaving or roster["id"]),
     )
+    now = datetime.now(UTC)
+    return next((r for r in rows if same_time(roster, r, now)), None)
 
 
 async def member_count(db: Database, roster_id: int) -> int:
@@ -703,19 +714,22 @@ async def suggestion_candidate_rows(db: Database, roster: Mapping[str, Any]) -> 
 
 
 async def tags_on_other_rosters(
-    db: Database, guild_id: int, category: str, exclude_roster_id: int, *, said_no: bool = False
+    db: Database, roster: Mapping[str, Any], *, said_no: bool = False
 ) -> dict[str, str]:
-    """player_tag -> roster name for signups on other rosters of the same category. ``said_no``: with
-    the "Not participating" ones, who have answered but may still play on this roster."""
+    """player_tag -> roster name for signups on other rosters of the same category and time.
+    ``said_no``: with the "Not participating" ones, who have answered but may still play on this one."""
     playing = "" if said_no else f"AND {PARTICIPATING_SQL} "
     rows = await db.fetchall(
-        "SELECT m.player_tag, r.name FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
+        "SELECT m.player_tag, r.name, r.start_time, r.end_time "
+        "FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
         f"WHERE r.guild_id = ? AND r.category = ? AND r.id != ? {playing}ORDER BY r.created_at, r.id",
-        (guild_id, category, exclude_roster_id),
+        (roster["guild_id"], roster["category"], roster["id"]),
     )
+    now = datetime.now(UTC)
     out: dict[str, str] = {}
     for r in rows:
-        out.setdefault(r["player_tag"], r["name"])
+        if same_time(roster, r, now):
+            out.setdefault(r["player_tag"], r["name"])
     return out
 
 
