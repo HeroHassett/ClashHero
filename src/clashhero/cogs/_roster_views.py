@@ -231,10 +231,36 @@ def move_embed(res: MoveResult, roster_name: str, group: str | None) -> discord.
     return e
 
 
-def apply_embed(roster_name: str, summary: str) -> discord.Embed:
-    """Result of applying a suggested lineup (``summary`` from ``apply_suggestion``)."""
-    e = ok_embed(f"Lineup applied to **{md_name(roster_name)}**.")
-    e.description += "\n\n" + clip_lines(summary.split("\n"), 3800)
+@dataclass
+class Applied:
+    """What applying a suggested lineup did (names raw: escaped when shown)."""
+
+    confirmed: int = 0  # picks that are in Confirmed now
+    substitutes: int = 0  # and in Substitutes
+    added: list[str] = field(default_factory=list)  # new on the roster
+    demoted: list[str] = field(default_factory=list)  # moved from Confirmed to Substitutes
+    errors: list[str] = field(default_factory=list)  # why a pick isn't in its group
+    changed: bool = False
+
+
+def apply_embed(roster_name: str, done: Applied) -> discord.Embed:
+    """Result of applying a suggested lineup: what the lineup itself doesn't show."""
+    name = md_name(roster_name)
+    counts = ((done.confirmed, "Confirmed"), (done.substitutes, "Substitutes"))
+    if done.changed:
+        now = ", ".join(f"**{n}** {group}" for n, group in counts if n)
+        lines = [f"Applied to **{name}**: {now or 'nobody'}."]
+        if done.added:
+            lines.append(f"New on the roster: {names_text(done.added, 600)}")
+        if done.demoted:
+            lines.append(f"{arrow('down')} From Confirmed to Substitutes: {names_text(done.demoted, 600)}")
+        e = ok_embed("\n".join(lines))
+    elif done.errors:
+        e = fail_embed(f"Nothing changed on **{name}**.")
+    else:
+        e = ok_embed(f"**{name}** already has this lineup.")
+    if done.errors:
+        e.add_field(name=f"Not added ({len(done.errors)})", value=clip_lines(done.errors), inline=False)
     return e
 
 
@@ -699,19 +725,19 @@ async def apply_suggestion(
     *,
     actor: discord.abc.User,
     now: datetime | None = None,
-) -> str:
+) -> Applied:
     """Make the Confirmed group exactly ``confirmed`` and put ``substitutes`` in Substitute(s), as
     a roster manager's placement (rules, roles and logs apply). Other signups in Confirmed move
-    to Substitute; nobody is removed, and locked signups stay where they are. Returns a summary."""
+    to Substitute(s); nobody is removed, locked signups stay where they are, and so does who has
+    answered "Not participating" since the suggestion was made."""
     db = bot.db
     now = now or datetime.now(UTC)
     on_roster = {m["player_tag"] for m in await repo.list_members(db, roster["id"])}
     infos = {  # before taking the lock: this may ask the API
         t: await player_info(bot, t) for t in dict.fromkeys([*confirmed, *substitutes]) if t not in on_roster
     }
-    lines: list[str] = []
+    done = Applied()
     results: list[SignupResult] = []
-    demoted: list[str] = []
     roles = RoleChanges()
     async with guild_lock(roster["guild_id"]):
         current_roster = await repo.get_roster(db, roster["id"])
@@ -720,16 +746,27 @@ async def apply_suggestion(
         conf_gid, sub_gid = await repo.suggestion_groups(
             db, roster["id"], managers_only=current_roster["category"] == "cwl"
         )
+        groups = {g["id"]: g["name"] for g in await repo.list_groups(db, roster["id"])}
         current = {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])}
-        picked = set(confirmed) | set(substitutes)
+        picked = dict.fromkeys([*confirmed, *substitutes])
         locked = {tag for tag, m in current.items() if m["locked"]}  # a manager's lock: never moved
+        declined = {tag for tag, m in current.items() if repo.is_not_participating(m["group_name"])}
+        done.errors += [
+            f"**{md_name(current[t]['name'], t)}** signed up as not participating."
+            for t in picked
+            if t in declined
+        ]
         for tag, m in current.items():
             if m["group_id"] == conf_gid and tag not in picked and tag not in locked:
                 await repo.set_member_group(db, roster["id"], tag, sub_gid, by_manager=True)
-                demoted.append(safe_name(m["name"], tag))
-        for label, tags, gid in (("Confirmed", confirmed, conf_gid), ("Substitute", substitutes, sub_gid)):
+                done.demoted.append(safe_name(m["name"], tag))
+        for tags, gid in ((confirmed, conf_gid), (substitutes, sub_gid)):
             todo = [
-                t for t in tags if t not in locked and (t not in current or current[t]["group_id"] != gid)
+                t
+                for t in tags
+                if t not in locked
+                and t not in declined
+                and (t not in current or current[t]["group_id"] != gid)
             ]
             if not todo:
                 continue
@@ -746,16 +783,20 @@ async def apply_suggestion(
             )
             results.append(res)
             roles.update(changes)
-            lines.append(f"**{label}**\n{res.summary()}")
+        placed = {m["player_tag"]: m["group_id"] for m in await repo.list_members(db, roster["id"])}
     merged = SignupResult(
         added=[n for r in results for n in r.added], moved=[x for r in results for x in r.moved]
     )
     await _after_signup(bot, guild, current_roster, merged, roles, actor)
-    if demoted:
-        await _log_change(bot, guild, current_roster, actor, "moved to Substitute", demoted)
+    if done.demoted:
+        await _log_change(bot, guild, current_roster, actor, f"moved to {groups[sub_gid]}", done.demoted)
         await refresh_post(bot, roster["id"])
-        lines.append("**Moved out of Confirmed**: " + ", ".join(md_name(n) for n in demoted))
-    return "\n".join(lines) or "Roster already matches the suggestion."
+    done.confirmed = sum(placed.get(t) == conf_gid for t in confirmed)
+    done.substitutes = sum(placed.get(t) == sub_gid for t in substitutes)
+    done.added = merged.added
+    done.errors += [x for r in results for x in r.errors]
+    done.changed = merged.changed or bool(done.demoted)
+    return done
 
 
 async def set_lock(bot, guild: discord.Guild, roster, raw: str, *, locked: bool, actor) -> str:
@@ -1747,6 +1788,64 @@ def scoring_text(
     if show_scoring:
         lines.append("Change the weights: `/roster scoring`.")
     return "\n".join(lines)[:FIELD_LIMIT]
+
+
+async def apply_question(
+    db, roster, confirmed: Sequence[scoring.Scored], substitutes: Sequence[scoring.Scored]
+) -> str:
+    """What is asked before a suggested lineup is applied, from the signups as they are now: where the
+    picks go, who of them only offered to sub or never signed up, and who leaves Confirmed."""
+    signups = {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])}
+    conf_gid, _ = await repo.find_suggestion_groups(db, roster["id"])
+    picks = {
+        s.candidate.tag: safe_name(s.candidate.name, s.candidate.tag) for s in (*confirmed, *substitutes)
+    }
+    stand_ins = [
+        picks[s.candidate.tag]
+        for s in confirmed
+        if s.candidate.tag in signups and repo.is_available_to_sub(signups[s.candidate.tag]["group_name"])
+    ]
+    new = [name for tag, name in picks.items() if tag not in signups]
+    leaving = [
+        safe_name(m["name"], tag)
+        for tag, m in signups.items()
+        if conf_gid is not None and m["group_id"] == conf_gid and tag not in picks and not m["locked"]
+    ]
+    groups = ((confirmed, "Confirmed"), (substitutes, "Substitutes"))
+    lines = [
+        f"Apply this lineup to **{md_name(roster['name'])}**?",
+        SEP.join(f"**{len(group)}** → {name}" for group, name in groups if group),
+        "",
+    ]
+    if stand_ins:
+        n = f"{SUB_ONLY} **{len(stand_ins)}** for Confirmed"
+        lines.append(f'{n} said "Available to sub": {names_text(stand_ins, 300)}')
+    if new:
+        n = f"{ICONS['time']} **{len(new)}** {'has' if len(new) == 1 else 'have'}n't"
+        lines.append(f"{n} signed up: {names_text(new, 300)}")
+        free = roster["max_members"] - await repo.signed_up_count(db, roster["id"])
+        if len(new) > free:
+            room = f"has room for only **{free}** of them" if free > 0 else "is full"
+            lines.append(
+                f"{ICONS['warning']} The roster {room}. Remove signups first, or raise `max_members` "
+                "with `/roster edit`."
+            )
+    if leaving:
+        n = f"{arrow('down')} **{len(leaving)}** move{'s' if len(leaving) == 1 else ''}"
+        lines.append(f"{n} from Confirmed to Substitutes: {names_text(leaving, 300)}")
+    lines.append("-# Nobody is removed, and locked players stay where they are.")
+    return "\n".join(lines)
+
+
+def below_suggestion(suggestion: Sequence[discord.Embed], embed: discord.Embed) -> list[discord.Embed]:
+    """A suggestion with ``embed`` below it, next to the buttons: above such a long message nobody would
+    see it on a phone. When both are too much for one message, the notes under the lineup go, then
+    the lineup."""
+    lineup = [discord.Embed(title=e.title, description=e.description, color=e.color) for e in suggestion]
+    for shown in (suggestion, lineup):
+        if sum(len(e) for e in (*shown, embed)) <= EMBED_LIMIT:
+            return [*shown, embed]
+    return [embed]
 
 
 # ------------------------------------------------------------------ ephemeral pickers
