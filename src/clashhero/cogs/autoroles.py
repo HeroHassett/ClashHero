@@ -9,10 +9,13 @@ war state events instead of the loop.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections import defaultdict
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import discord
 from discord import app_commands
@@ -35,7 +38,7 @@ from clashhero.repos.autoroles import Account, Mapping
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils import ranked
 from clashhero.utils.checks import manager, require
-from clashhero.utils.fmt import bold_name_and_tag, guild_color, make_embed, role_name
+from clashhero.utils.fmt import bold_name_and_tag, guild_color, make_embed, plain_text, role_name, ts
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan, tag_or_none
 from clashhero.utils.style import ICONS, SEP, fail_embed, ok_embed
 
@@ -61,6 +64,11 @@ NO_AUTOROLES = "No autoroles yet. Start with `/autorole clan-roles` or `/autorol
 NO_NICKNAMES = "I need the Manage Nicknames permission to set nicknames."
 NOTHING_GIVEN = "Nothing changed. Fill in at least one option."
 REFRESH = "`/autorole refresh everyone:True`"  # without the option it updates only who runs it
+ANSWER_WITHIN = 14 * 60  # seconds; Discord takes a command's answer for 15 minutes
+STILL_WORKING = (
+    "Still working: this server needs many role changes, and Discord takes them one after another. "
+    "The rest follows on its own."
+)
 ROLE_LINES = 20  # roles named below each other in one answer
 ROW_CHARS = 900  # of the list, before the role; a field holds 1,024
 LIST_CHARS = 1500  # of the list repeated in another answer
@@ -118,15 +126,6 @@ def when_lost(s) -> str:
     if hours:  # the first one only notes the time
         return f"when you run {REFRESH} twice, at least **{hours}h** apart"
     return f"at the next {REFRESH}"
-
-
-def sync_text(added: int, removed: int, who: str | None = None, nick_changed: bool = False) -> str:
-    """``Roles synced for @user.`` then ``▲ **2** added · ▼ **1** removed · nickname updated``
-    (green and red arrows)."""
-    parts = [f"{arrow('up')} **{added}** added", f"{arrow('down')} **{removed}** removed"]
-    if nick_changed:
-        parts.append("nickname updated")
-    return (f"Roles synced for {who}." if who else "Roles synced.") + "\n" + SEP.join(parts)
 
 
 def _league_title(key: str) -> str:
@@ -296,25 +295,89 @@ def keeping_text(guild: discord.Guild, role_ids: Collection[int]) -> str:
 
 @dataclass
 class SyncResult:
+    """What an update did for one person."""
+
+    added: list[discord.Role] = field(default_factory=list)
+    removed: list[discord.Role] = field(default_factory=list)
+    waiting: dict[discord.Role, datetime] = field(default_factory=dict)  # role -> when it goes
+    nick_changed: bool = False
+    refused: bool = False  # Discord didn't take a change
+
+    def lines(self) -> list[str]:
+        """What changed: ``▲ @Elder``, ``▼ @Member`` (green and red arrows)."""
+        ways = [(arrow("up"), self.added), (arrow("down"), self.removed)]
+        lines = [" ".join([way, *(role.mention for role in roles)]) for way, roles in ways if roles]
+        return [*lines, "Nickname changed"] if self.nick_changed else lines
+
+    def waiting_lines(self, settings) -> list[str]:
+        """``⏱️ @Elder goes in 24 hours``: the roles that only wait for the removal delay."""
+        by_time: dict[datetime, list[str]] = {}
+        for role, when in self.waiting.items():
+            by_time.setdefault(when, []).append(role.mention)
+        lines = []
+        for when, roles in sorted(by_time.items()):
+            if settings["auto_update"]:
+                text = f"{'goes' if len(roles) == 1 else 'go'} {ts(when)}"
+            else:
+                text = f"can go {ts(when)}: refresh again then"
+            lines.append(f"{ICONS['time']} {' '.join(roles)} {text}")
+        return lines
+
+
+@dataclass
+class Totals:
+    """What an update did in a whole server."""
+
     added: int = 0
     removed: int = 0
-    nick_changed: bool = False
+    waiting: int = 0
+    nicknames: int = 0
     refused: int = 0  # people Discord refused a change for
 
+    def add(self, r: SyncResult) -> None:
+        self.added += len(r.added)
+        self.removed += len(r.removed)
+        self.waiting += len(r.waiting)
+        self.nicknames += r.nick_changed
+        self.refused += r.refused
 
-def refresh_embed(r: SyncResult, who: str | None, notes: list[str]) -> discord.Embed:
-    """/autorole refresh's answer for ``who`` (None: everyone), then the ``notes``: a cross when
-    Discord refused the one person's change, or everybody's."""
-    changed = r.added or r.removed or r.nick_changed
-    synced = sync_text(r.added, r.removed, who or "everyone", r.nick_changed and who is not None)
-    if not r.refused:
-        return ok_embed("\n".join([synced, *notes]))
-    people = f"**{r.refused}** {'person' if r.refused == 1 else 'people'}"
-    refused = f"Discord refused the change for {who or people}. Try again in a few minutes."
-    if who is None and changed:
-        return ok_embed("\n".join([synced, f"{ICONS['warning']} {refused}", *notes]))
-    counts = synced.split("\n")[1:] if changed else []
-    return fail_embed("\n".join([refused, *counts, *notes]))
+    def lines(self) -> list[str]:
+        lines = []
+        if self.added or self.removed:
+            given = f"{arrow('up')} {_counted(self.added, 'role given', 'roles given')}"
+            lines.append(f"{given}{SEP}{arrow('down')} **{self.removed:,}** taken away")
+        if self.nicknames:
+            lines.append(_counted(self.nicknames, "nickname changed", "nicknames changed"))
+        return lines
+
+    def waiting_lines(self, settings) -> list[str]:
+        if not self.waiting:
+            return []
+        if settings["auto_update"]:
+            text = f"{_counted(self.waiting, 'role goes', 'roles go')} when the removal delay is over."
+        else:
+            roles = _counted(self.waiting, "role", "roles")
+            text = f"{roles} can go when the removal delay is over: refresh again then."
+        return [f"{ICONS['time']} {text}"]
+
+
+def everyone_embed(done: Totals, settings, notes: list[str]) -> discord.Embed:
+    """The answer of /autorole refresh for everybody, a cross when Discord refused it for them all."""
+    changed, waiting = done.lines(), done.waiting_lines(settings)
+    if not done.refused:
+        nothing = "" if changed or waiting else " There was nothing to change."
+        return ok_embed("\n".join([f"Everyone is up to date.{nothing}", *changed, *waiting, *notes]))
+    people = _counted(done.refused, "person", "people")
+    refused = f"Discord refused the change for {people}. Try again in a few minutes."
+    if changed:
+        warning = f"{ICONS['warning']} {refused}"
+        return ok_embed("\n".join(["Roles updated.", *changed, *waiting, warning, *notes]))
+    return fail_embed("\n".join([refused, *waiting, *notes]))
+
+
+def _log_failure(guild_id: int, task: asyncio.Task) -> None:
+    if not task.cancelled() and (error := task.exception()):
+        log.error("Autorole refresh failed for guild %s", guild_id, exc_info=error)
 
 
 class Autoroles(BaseCog):
@@ -325,11 +388,19 @@ class Autoroles(BaseCog):
         name="nickname", description="Automatic nicknames from Clash data", guild_only=True
     )
 
+    def __init__(self, bot) -> None:
+        super().__init__(bot)
+        self._updating: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)  # one per server
+        self._refreshes: dict[int, asyncio.Task[Totals]] = {}  # server -> the one that hasn't begun yet
+        self._tasks: set[asyncio.Task] = set()  # every refresh that isn't done
+
     async def cog_load(self) -> None:
         self.sync_loop.start()
 
     async def cog_unload(self) -> None:
         self.sync_loop.cancel()
+        for task in self._tasks:
+            task.cancel()
 
     # ------------------------------------------------------------------ sync engine
 
@@ -371,10 +442,25 @@ class Autoroles(BaseCog):
             notes.append(f"{ICONS['warning']} {NO_NICKNAMES}")
         return notes
 
-    def nickname_for(self, member: discord.Member, accounts: list[Account], ctx: GuildContext) -> str | None:
-        s = ctx.settings
-        if not s["nick_enabled"]:
+    @staticmethod
+    def _cant_rename(member: discord.Member) -> str:
+        """Why Discord doesn't let the bot rename this person, "" when it does."""
+        if member.id == member.guild.owner_id:
+            return "Discord doesn't let bots rename the server's owner."
+        if member.top_role >= member.guild.me.top_role:
+            return "I can only rename people whose highest role is below mine."
+        return ""
+
+    def _new_nick(self, member: discord.Member, accounts: list[Account], ctx: GuildContext) -> str | None:
+        """The nickname to give the person now, None when theirs stays."""
+        if not ctx.settings["nick_enabled"] or not member.guild.me.guild_permissions.manage_nicknames:
             return None
+        nick = self.nickname_for(member, accounts, ctx)
+        return nick if nick != member.nick else None
+
+    def nickname_for(self, member: discord.Member, accounts: list[Account], ctx: GuildContext) -> str | None:
+        """The nickname the format gives the person, None without an account or a format for them."""
+        s = ctx.settings
         account, is_family = repo.pick_account(accounts, ctx.family, s["nick_preference"])
         if account is None:
             return None
@@ -427,7 +513,6 @@ class Autoroles(BaseCog):
         self, member: discord.Member, ctx: GuildContext, accounts: list[Account]
     ) -> SyncResult:
         result = SyncResult()
-        s = ctx.settings
         guild = member.guild
         desired = self._fitting(member, accounts, ctx)
         if desired is None:
@@ -435,42 +520,41 @@ class Autoroles(BaseCog):
         current = {r.id for r in member.roles}
         to_add, to_remove = repo.role_diff(current, desired, ctx.managed)
         await repo.cancel_removals(self.db, guild.id, member.id, desired)
-        delay = s["removal_delay_hours"] or 0
+        delay = ctx.settings["removal_delay_hours"] or 0
         if to_remove and delay:
             now = datetime.now(UTC)
             for rid in to_remove:
                 await repo.schedule_removal(
                     self.db, guild.id, member.id, rid, (now + timedelta(hours=delay)).isoformat()
                 )
-            to_remove = to_remove & await repo.due_removals(self.db, guild.id, member.id, now.isoformat())
+            pending = await repo.pending_removals(self.db, guild.id, member.id)
+            to_remove &= pending.keys()  # another update of the person may just have called one off
+            waiting = self._assignable(guild, {rid for rid in to_remove if pending[rid] > now})
+            result.waiting = {role: pending[role.id] for role in waiting}
+            to_remove = {rid for rid in to_remove if pending[rid] <= now}
         try:  # one role at a time, so that the ones Discord took before it refused are counted
             for role in self._assignable(guild, to_add):
                 await member.add_roles(role, reason="ClashHero autoroles")
-                result.added += 1
+                result.added.append(role)
             for role in self._assignable(guild, to_remove):
                 await member.remove_roles(role, reason="ClashHero autoroles")
-                result.removed += 1
+                result.removed.append(role)
                 await repo.clear_removal(self.db, guild.id, member.id, role.id)
         except discord.HTTPException as e:  # one member's trouble mustn't stop the others
             log.info("Couldn't change the roles of member %s in server %s: %s", member.id, guild.id, e)
-            result.refused = 1
-        may_rename = guild.me.guild_permissions.manage_nicknames
-        nick = self.nickname_for(member, accounts, ctx) if may_rename else None
-        if nick and nick != member.nick and member.id != guild.owner_id:
-            if member.top_role < guild.me.top_role:
-                try:
-                    await member.edit(nick=nick, reason="ClashHero nickname")
-                    result.nick_changed = True
-                except discord.HTTPException as e:
-                    log.info(
-                        "Couldn't set the nickname of member %s in server %s: %s", member.id, guild.id, e
-                    )
-                    result.refused = 1
+            result.refused = True
+        if (nick := self._new_nick(member, accounts, ctx)) and not self._cant_rename(member):
+            try:
+                await member.edit(nick=nick, reason="ClashHero nickname")
+                result.nick_changed = True
+            except discord.HTTPException as e:
+                log.info("Couldn't set the nickname of member %s in server %s: %s", member.id, guild.id, e)
+                result.refused = True
         return result
 
-    async def sync_guild(self, guild: discord.Guild) -> SyncResult:
+    async def sync_guild(self, guild: discord.Guild) -> Totals:
         ctx = await self.context(guild.id)
-        total = SyncResult()
+        total = Totals()
         if not ctx.mappings and not ctx.settings["nick_enabled"]:
             return total
         accounts = await repo.accounts_by_user(self.db)
@@ -478,12 +562,29 @@ class Autoroles(BaseCog):
             holds_managed = any(r.id in ctx.managed for r in member.roles)
             if member.id not in accounts and not holds_managed:
                 continue
-            r = await self.sync_member(member, ctx, accounts.get(member.id, []))
-            total.added += r.added
-            total.removed += r.removed
-            total.nick_changed |= r.nick_changed
-            total.refused += r.refused
+            total.add(await self.sync_member(member, ctx, accounts.get(member.id, [])))
         return total
+
+    async def _refresh_everyone(self, guild: discord.Guild) -> Totals | None:
+        """Update everybody in the server as it's set up now, or None when that takes longer than Discord
+        waits for an answer: then it goes on by itself."""
+        task = self._refreshes.get(guild.id)
+        if task is None:
+            task = self._refreshes[guild.id] = asyncio.create_task(self._refresh(guild))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        done, _ = await asyncio.wait({task}, timeout=ANSWER_WITHIN)
+        if done:
+            return task.result()
+        task.add_done_callback(partial(_log_failure, guild.id))
+        return None
+
+    async def _refresh(self, guild: discord.Guild) -> Totals:
+        # Two updates at once would ask Discord for most roles twice. The one at work may have begun
+        # before the last change to the settings, so this one follows it.
+        async with self._updating[guild.id]:
+            self._refreshes.pop(guild.id, None)  # from now on a change needs another one
+            return await self.sync_guild(guild)
 
     async def without_clan(self, guild: discord.Guild, clan_tag: str) -> list[str]:
         """What taking the clan off the server will do to people's roles, for the answer of /setup
@@ -514,8 +615,10 @@ class Autoroles(BaseCog):
         for guild in self.bot.guilds:
             try:
                 settings = await repo.get_settings(self.db, guild.id)
-                if settings["auto_update"]:
-                    await self.sync_guild(guild)
+                updating = self._updating[guild.id]
+                if settings["auto_update"] and not updating.locked():  # else a refresh is at work
+                    async with updating:
+                        await self.sync_guild(guild)
             except Exception:
                 log.exception("Autorole sync failed for guild %s", guild.id)
 
@@ -985,22 +1088,68 @@ class Autoroles(BaseCog):
         self, interaction: discord.Interaction, user: discord.Member | None = None, everyone: bool = False
     ) -> None:
         target = user or interaction.user
-        if everyone:
-            await require(interaction, "bot")
-        elif target.id != interaction.user.id:
-            await require(interaction, "links")
+        if everyone or target.id != interaction.user.id:
+            await require(interaction, "bot" if everyone else "links")
         ctx = await self.context(interaction.guild_id)
-        if not ctx.mappings and not ctx.settings["nick_enabled"]:  # "0 added" would look like it worked
+        if not ctx.mappings and not ctx.settings["nick_enabled"]:
             raise ResolveError(NO_AUTOROLES)
         await interaction.response.defer(ephemeral=True)
-        if everyone:
-            r = await self.sync_guild(interaction.guild)
-        else:
-            accounts = (await repo.accounts_by_user(self.db, [target.id])).get(target.id, [])
-            r = await self.sync_member(target, ctx, accounts)
         notes = self._refresh_notes(interaction.guild, ctx)
-        who = None if everyone else target.mention
-        await interaction.followup.send(embed=refresh_embed(r, who, notes))
+        if not everyone:
+            accounts = (await repo.accounts_by_user(self.db, [target.id])).get(target.id, [])
+            done = await self.sync_member(target, ctx, accounts)
+            embed = self._person_embed(target, accounts, ctx, done, notes)
+        elif done := await self._refresh_everyone(interaction.guild):
+            embed = everyone_embed(done, ctx.settings, notes)
+        else:
+            color = await guild_color(self.bot, interaction.guild_id)
+            embed = discord.Embed(description=f"{ICONS['time']} {STILL_WORKING}", color=color)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    def _person_embed(
+        self,
+        member: discord.Member,
+        accounts: list[Account],
+        ctx: GuildContext,
+        done: SyncResult,
+        notes: list[str],
+    ) -> discord.Embed:
+        """The answer of /autorole refresh for one person: what changed, or why nothing did."""
+        who, changed = member.mention, done.lines()
+        if done.refused:
+            refused = f"Discord refused the change for {who}. Try again in a few minutes."
+            return fail_embed("\n".join([refused, *changed, *notes]))
+        lines = [f"{who} is up to date." if changed else f"Nothing to change for {who}.", *changed]
+        lines += done.waiting_lines(ctx.settings)
+        if (not changed or not accounts) and (why := self._why(member, accounts, ctx)):
+            lines.append(why)
+        if self._new_nick(member, accounts, ctx) and (why := self._cant_rename(member)):
+            lines.append(f"{ICONS['warning']} The nickname stays: {why}")
+        return ok_embed("\n".join([*lines, *notes]))
+
+    def _why(self, member: discord.Member, accounts: list[Account], ctx: GuildContext) -> str:
+        """Why the update gives the person nothing."""
+        if member.bot:
+            return "Bots don't get roles or nicknames from me."
+        if not accounts:
+            if not ctx.mappings:
+                return "No linked account, so the nickname stays as it is. Link one with `/link create`."
+            if ctx.settings["allow_not_linked"]:
+                return "No linked account, so the roles stay as they are."
+            return "No linked account, so no role fits. Link one with `/link create`."
+        if not ctx.mappings:
+            nick = self.nickname_for(member, accounts, ctx)
+            if nick is None:
+                return self._no_format(accounts, ctx)
+            return "The nickname fits already." if nick == member.nick else ""
+        fits = self._desired(accounts, ctx)
+        if roles := self._assignable(member.guild, fits):
+            return f"The roles fit already: {' '.join(role.mention for role in roles)}"
+        if fits:
+            return ""  # none that the bot can give: the notes say why
+        if ctx.managed:
+            return "None of the roles set up fits the linked accounts."
+        return "War roles come with the clan's wars, not with a refresh."
 
     @autorole.command(name="config", description="Autorole behavior settings")
     @app_commands.describe(
@@ -1100,19 +1249,42 @@ class Autoroles(BaseCog):
         target = user or interaction.user
         ctx = await self.context(interaction.guild_id)
         accounts = (await repo.accounts_by_user(self.db, [target.id])).get(target.id, [])
-        s = ctx.settings
-        enabled = bool(s["nick_enabled"])
-        # Preview even when disabled.
-        ctx.settings = {**dict(s), "nick_enabled": 1}
-        nick = self.nickname_for(target, accounts, ctx)
-        status = "" if enabled else "\nℹ️ Nicknames are currently disabled."
         embed = await make_embed(
             self.bot,
             interaction.guild_id,
             title="Nickname preview",
-            description=(f"{target.mention} → `{nick}`" if nick else "No nickname would be set.") + status,
+            description="\n".join(self._preview_lines(target, accounts, ctx)),
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @staticmethod
+    def _no_format(accounts: list[Account], ctx: GuildContext) -> str:
+        """For whom the format is missing that would name somebody with these accounts."""
+        _, is_family = repo.pick_account(accounts, ctx.family)
+        who = "people in your clans" if is_family else "people without an account in your clans"
+        option = "family_format" if is_family else "non_family_format"
+        return f"No format is set for {who}: `/nickname config {option}:`"
+
+    def _preview_lines(self, member: discord.Member, accounts: list[Account], ctx: GuildContext) -> list[str]:
+        """``@Mia → **Mia | 18**``, or why there's no nickname, and what keeps it from being set."""
+        s = ctx.settings
+        if member.bot:
+            return ["Bots don't get roles or nicknames from me."]
+        if not s["family_format"] and not s["non_family_format"]:
+            return ["No format is set yet: `/nickname config`"]
+        if not accounts:
+            return [f"{member.mention} has no linked account, so the nickname stays as it is."]
+        nick = self.nickname_for(member, accounts, ctx)
+        if nick is None:
+            return [self._no_format(accounts, ctx)]
+        lines = [f"{member.mention} → **{plain_text(nick)}**"]
+        if why := self._cant_rename(member):
+            lines.append(f"{ICONS['warning']} The nickname stays: {why}")
+        if not s["nick_enabled"]:
+            lines.append("Nicknames are **off**. To switch them on: `/nickname config enabled:True`")
+        elif not member.guild.me.guild_permissions.manage_nicknames:
+            lines.append(f"{ICONS['warning']} {NO_NICKNAMES}")
+        return lines
 
 
 async def setup(bot) -> None:
