@@ -36,7 +36,7 @@ from clashhero.services.emojis import EMOJIS
 from clashhero.utils import ranked
 from clashhero.utils.checks import manager, require
 from clashhero.utils.fmt import bold_name_and_tag, guild_color, make_embed, role_name
-from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
+from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan, tag_or_none
 from clashhero.utils.style import ICONS, SEP, fail_embed, ok_embed
 
 log = logging.getLogger(__name__)
@@ -63,6 +63,7 @@ NOTHING_GIVEN = "Nothing changed. Fill in at least one option."
 REFRESH = "`/autorole refresh everyone:True`"  # without the option it updates only who runs it
 ROLE_LINES = 20  # roles named below each other in one answer
 ROW_CHARS = 900  # of the list, before the role; a field holds 1,024
+LIST_CHARS = 1500  # of the list repeated in another answer
 
 FAMILY_LABELS = {
     "family": "Family",
@@ -144,7 +145,9 @@ def th_label(level: int, prefix: str = "TH") -> str:
 
 
 def _label(m: Mapping) -> str:
-    """What gives the role, with its game icon (for a war lineup it's the clan, see ``kind_lines``)."""
+    """What gives the role (in the clan ``m.scope``, if it has one), with its game icon."""
+    if m.kind == "war":
+        return KIND_LABEL["war"]
     if m.kind in ("town_hall", "builder_hall"):
         return th_label(int(m.key), "TH" if m.kind == "town_hall" else "BH")
     if m.kind == "league":
@@ -187,6 +190,10 @@ def _joined(names: Iterable[str]) -> list[str]:
     return lines
 
 
+def _role_text(role_id: int, deleted: Collection[int]) -> str:
+    return f"{ICONS['warning']} **a deleted role**" if role_id in deleted else f"<@&{role_id}>"
+
+
 def _rows(labels: Iterable[tuple[str, int]], deleted: Collection[int]) -> list[str]:
     """``Leader, Co-Leader → @X``: everything that gives the same role together."""
     by_role: dict[int, list[str]] = {}
@@ -195,8 +202,7 @@ def _rows(labels: Iterable[tuple[str, int]], deleted: Collection[int]) -> list[s
     rows = []
     for role_id, names in by_role.items():
         *more, last = _joined(names)
-        role = f"{ICONS['warning']} **a deleted role**" if role_id in deleted else f"<@&{role_id}>"
-        rows += [*more, f"{last} → {role}"]
+        rows += [*more, f"{last} → {_role_text(role_id, deleted)}"]
     return rows
 
 
@@ -341,6 +347,11 @@ class Autoroles(BaseCog):
         """The ones the bot can give and take, highest first."""
         roles = [role for rid in role_ids if (role := guild.get_role(rid)) is not None]
         return sorted((role for role in roles if not role_problems(guild, [role])), reverse=True)
+
+    @staticmethod
+    def _deleted(guild: discord.Guild, ctx: GuildContext) -> set[int]:
+        """The roles that are set up but aren't in Discord any more."""
+        return {m.role_id for m in ctx.mappings if guild.get_role(m.role_id) is None}
 
     def _blocked(self, guild: discord.Guild, ctx: GuildContext) -> list[str]:
         """What keeps the bot from giving roles that are set up, for the answers of /autorole
@@ -904,29 +915,66 @@ class Autoroles(BaseCog):
                 ctx.mappings,
                 await self._clan_names(ctx),
                 ctx.settings,
-                {m.role_id for m in ctx.mappings if interaction.guild.get_role(m.role_id) is None},
+                self._deleted(interaction.guild, ctx),
             ),
             color=await guild_color(self.bot, interaction.guild_id),
             description="\n".join(top) if ctx.mappings else NO_AUTOROLES,
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
-    @autorole.command(name="disable", description="Remove all autoroles of a type")
+    async def _disable_clan_autocomplete(self, interaction: discord.Interaction, current: str):
+        """The server's clans, then the ones taken off it that still have autoroles."""
+        gone = await self._removed_clans(await self.context(interaction.guild_id))
+        choices = [
+            app_commands.Choice(name=f"{name} ({tag}) (removed)", value=tag) for tag, name in gone.items()
+        ]
+        choices = [c for c in choices if current.lower() in c.name.lower()]
+        return [*await clan_autocomplete(interaction, current), *choices][:25]
+
+    @autorole.command(name="disable", description="Remove autoroles of a type: all, one clan's or one role's")
+    @app_commands.describe(
+        clan="Only this clan's (clan roles and war lineup)", role="Only autoroles that give this role"
+    )
     @app_commands.choices(kind=KIND_CHOICES)
-    @app_commands.autocomplete(clan=clan_autocomplete)
+    @app_commands.autocomplete(clan=_disable_clan_autocomplete)
     @manager()
     async def disable(
         self,
         interaction: discord.Interaction,
         kind: app_commands.Choice[str],
         clan: str | None = None,
+        role: discord.Role | None = None,
     ) -> None:
-        scope = await resolve_clan(interaction, clan) if clan else None
         before = await self.context(interaction.guild_id)
-        n = await repo.delete_kind(self.db, interaction.guild_id, kind.value, scope)
-        if not n:
+        scope = None
+        if clan:
+            try:
+                scope = await resolve_clan(interaction, clan)
+            except ResolveError:  # taken off the server, but its autoroles are still in the list
+                scope = tag_or_none(clan)
+                if scope is None or scope not in await self._removed_clans(before):
+                    raise
+        gone = [
+            m
+            for m in before.mappings
+            if m.kind == kind.value
+            and (scope is None or m.scope == scope)
+            and (role is None or m.role_id == role.id)
+        ]
+        if not gone:
             raise ResolveError("There was nothing to remove.")
-        text = f"Removed {_counted(n, 'autorole', 'autoroles')}: {kind.name}."
+        clans, deleted = await self._clan_names(before), self._deleted(interaction.guild, before)
+        await repo.delete_kind(
+            self.db, interaction.guild_id, kind.value, scope, role.id if role is not None else None
+        )
+        if len(gone) == 1:
+            what = SEP.join(x for x in (clans.get(gone[0].scope), _label(gone[0])) if x)
+            text = f"Removed: {what} → {_role_text(gone[0].role_id, deleted)}"
+        else:
+            text = f"Removed **{len(gone)}** autoroles ({kind.name})"
+            lines = kind_lines(kind.value, gone, clans, deleted)
+            short = len(lines) <= ROLE_LINES and sum(map(len, lines)) <= LIST_CHARS
+            text += "\n".join([":", *lines]) if short else "."
         await self._answer(interaction, text + await self._effects(interaction.guild, before))
 
     @autorole.command(name="refresh", description="Re-apply roles and nicknames now")

@@ -69,12 +69,18 @@ async def get_mappings(db: Database, guild_id: int) -> list[Row]:
     )
 
 
-async def delete_kind(db: Database, guild_id: int, kind: str, scope: str | None = None) -> int:
+async def delete_kind(
+    db: Database, guild_id: int, kind: str, scope: str | None = None, role_id: int | None = None
+) -> int:
+    """Take off all autoroles of a kind, or only one clan's (``scope``) or the ones that give a role."""
     sql = "DELETE FROM autoroles WHERE guild_id = ? AND kind = ?"
     params: list = [guild_id, kind]
     if scope is not None:
         sql += " AND scope = ?"
         params.append(scope)
+    if role_id is not None:
+        sql += " AND role_id = ?"
+        params.append(role_id)
     return await db.execute_rowcount(sql, params)
 
 
