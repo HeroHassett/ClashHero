@@ -80,6 +80,7 @@ def test_emoji_id_accessor():
     r.load([E("barbarian_king", 42), E("lt_legend_i", 7)])
     assert r.emoji_id("barbarian_king") == 42
     assert r.emoji_id("archer_queen") is None
+    assert r.emoji_id("lt_legend_league_i") == 7  # renamed since it was uploaded
     r._by_name["animated"] = "<a:animated:99>"
     assert r.emoji_id("animated") == 99
 

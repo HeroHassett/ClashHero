@@ -994,7 +994,7 @@ class CWL(BaseCog):
                 badge_urls[c.tag] = getattr(badge, "medium", None) or getattr(badge, "url", None)
             badges = await cards.fetch_badges(badge_urls.values())
             key = war_league_key(league)
-            league_icon = (await icons.fetch_icons([key])).get(key) if key else None
+            pictures = await icons.fetch_icons([key, icons.STAR_ICON])
             card_rows = [
                 cards.CardRow(
                     rank=i + 1 if ranked else None,
@@ -1016,7 +1016,8 @@ class CWL(BaseCog):
                 league=league,
                 rows=card_rows,
                 highlight=clan_tag,
-                league_icon=league_icon,
+                league_icon=pictures.get(key),
+                star_icon=pictures.get(icons.STAR_ICON),
                 final=final,
                 medals=None if medals is None else f"{'Medals' if final else 'Medals projected'}: {medals:,}",
             )

@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 import coc
 import pytest
 from PIL import Image, ImageDraw
+from test_cards import CYAN, LIME, PINK, picture, spot
 from test_legend_not_followed import Api
 
 from clashhero.cogs import legends as cog
@@ -29,12 +30,6 @@ def open_png(data: bytes) -> Image.Image:
     im = Image.open(io.BytesIO(data))
     im.load()
     return im
-
-
-def png(color) -> bytes:
-    buf = io.BytesIO()
-    Image.new("RGBA", (64, 64), color).save(buf, "PNG")
-    return buf.getvalue()
 
 
 def ev(day, kind, trophies, stars=None, battle_type=None):
@@ -507,7 +502,7 @@ def _drawn_in(monkeypatch, part: str, card) -> list[NS]:
     draw_text, draw_part = ImageDraw.ImageDraw.text, getattr(cards, part)
 
     def text(self, xy, text, *args, **kw):
-        if drawing:
+        if drawing and "anchor" in kw:  # without one it's a sign drawn aside, to see if a font has it
             font = kw["font"]
             width = font.getlength(text)
             left = xy[0] - {"l": 0, "m": width / 2, "r": width}[kw["anchor"][0]]
@@ -584,7 +579,7 @@ def test_the_strip_can_be_read_on_a_phone(monkeypatch, days):
 def test_the_strip_counts_attacks_and_defenses_with_the_games_pictures(monkeypatch):
     """8/8 under a day was 8 attacks and 8 defenses, in the tile above it 8 of 8."""
     plain = card_for(build(3)[0])
-    sword, shield = png((255, 0, 255)), png((0, 255, 255))
+    sword, shield = picture(PINK), picture(CYAN)
     for icons in ({}, {"ui_sword": sword}, {"ui_sword": b"not a png", "ui_shield": shield}):
         card = replace(plain, icons=icons)
         assert _texts_in(monkeypatch, "_day_strip", card).count("8/8") == 3  # without both pictures
@@ -594,7 +589,7 @@ def test_the_strip_counts_attacks_and_defenses_with_the_games_pictures(monkeypat
     im = open_png(cards.render_legend_season(card)).convert("RGB")
     for i, t in enumerate(drawn):  # each picture stands before its number
         color = im.getpixel((round(t.left) - 11, round(t.y) - 5))
-        assert _contrast(color, (0, 255, 255) if i % 2 else (255, 0, 255)) < 1.1, (i, color)
+        assert _contrast(color, CYAN if i % 2 else PINK) < 1.1, (i, color)
 
 
 @pytest.mark.parametrize(
@@ -673,6 +668,54 @@ def test_a_short_season_has_each_number_once(monkeypatch):
     texts, card = _season_texts(monkeypatch, 13, ranks)
     drawn = " ".join(texts)
     assert len(card.shown) == 13 and all(drawn.count(f"#{r:,}") == 1 for r in list(ranks.values())[:-1])
+
+
+def with_pictures(card: cards.SeasonCard, data=None) -> cards.SeasonCard:
+    """The card with a pink trophy, a cyan league's badge and lime stars."""
+    colours = dict.fromkeys(card.icon_names(), CYAN) | {"res_trophy": PINK, "ui_cwl_star": LIME}
+    colours |= {"ui_sword": PINK, "ui_shield": PINK}
+    return replace(card, icons={name: data or picture(color) for name, color in colours.items()})
+
+
+def test_the_card_has_the_games_trophy_and_the_leagues_badge(monkeypatch):
+    """It drew a flat cup, and named the league without its badge."""
+    card = with_pictures(card_for(build(3)[0], trophies_now=5100, league="Legend League I"))
+    im = open_png(cards.render_legend_season(card))
+    head = {t.text: t for t in _drawn_in(monkeypatch, "_season_header", card)}
+    left, top, right, bottom = spot(im, PINK, (0, 0, 1000, cards.HEAD_RULE_Y))
+    assert left > cards.SEASON_CENTER_X and bottom - top == pytest.approx(34, abs=1)
+    left, top, right, bottom = spot(im, CYAN)
+    assert head["|"].right < left and right < head["Legend League I"].left < right + 10
+    assert bottom - top == pytest.approx(26, abs=1)
+    x_at = cards._chart_x(len(card.shown))
+    for i, _ in cards._chart_points(card):  # and in the label of each point
+        x = round(x_at(i))
+        left, top, right, bottom = spot(im, PINK, (x, cards.PLOT_TOP, x + 40, cards.PLOT_TOP + cards.PLOT_H))
+        assert bottom - top == pytest.approx(13, abs=1)
+
+
+def test_the_stars_on_the_season_card_are_the_games(monkeypatch):
+    """Yellow for a star that was won, and drawn dark for one that wasn't."""
+    card, drawn, star = card_for(build(3)[0]), [], cards._star
+    monkeypatch.setattr(cards, "_star", lambda *a: drawn.append(a[-1]) or star(*a))
+    plain = cards.render_legend_season(card)
+    assert drawn.count(cards.GOLD_LIGHT) == drawn.count(cards.EMPTY_STAR) == 2 * (3 + 2 + 1)
+    drawn.clear()
+    im = open_png(cards.render_legend_season(with_pictures(card)))
+    assert drawn == [cards.EMPTY_STAR] * 12
+    middle, top = cards.WIDTH // 2, cards.stars_top(card)
+    assert spot(im, LIME, (0, top, middle, im.height)) and spot(im, LIME, (middle, top, 1000, im.height))
+    assert cards.render_legend_season(with_pictures(card, b"not a png")) == plain  # drawn, as without them
+
+
+LEAGUES = ("Legend League III", "Electro League 33", "P.E.K.K.A League 24", "Barbarian League 6")
+
+
+@pytest.mark.parametrize("league", LEAGUES)
+def test_the_longest_tag_and_league_fit_with_the_badge(monkeypatch, league):
+    card = with_pictures(replace(card_for(build(3)[0], league=league), player_tag="#QQQQQQQQQ"))
+    head = {t.text: t for t in _drawn_in(monkeypatch, "_season_header", card)}
+    assert "#QQQQQQQQQ" in head and head[league].right <= cards.SEASON_CENTER_X - 14
 
 
 def test_the_line_is_smooth_but_never_overshoots():
@@ -790,7 +833,16 @@ async def test_logs_of_a_season_that_cant_be_shown(season_db, season):
         await run_logs(season_db, season)
 
 
-async def test_the_season_card_gets_the_games_pictures(season_db, monkeypatch):
+BADGES = {
+    "Legend League I": "lt_legend_league_i",
+    "Legend I": "lt_legend_league_i",  # stored before the game renamed it
+    "Electro League 33": "lt_electro_league_33",
+    None: None,
+}
+
+
+@pytest.mark.parametrize("league", BADGES)
+async def test_the_season_card_gets_the_games_pictures(season_db, monkeypatch, league):
     async def icons(names):
         return {name: f"picture of {name}".encode() for name in names}
 
@@ -798,9 +850,10 @@ async def test_the_season_card_gets_the_games_pictures(season_db, monkeypatch):
     real = cards.render_legend_season
     monkeypatch.setattr(cards, "render_legend_season", lambda card: (seen.update(card=card), real(card))[1])
     monkeypatch.setattr(unit_icons, "fetch_icons", icons)
+    await season_db.execute("UPDATE players SET league = ?", (league,))
     await run_logs(season_db)
-    icons = seen["card"].icons
-    assert (icons["ui_sword"], icons["ui_shield"]) == (b"picture of ui_sword", b"picture of ui_shield")
+    names = {"res_trophy", "ui_cwl_star", "ui_sword", "ui_shield", BADGES[league]} - {None}
+    assert seen["card"].icons == {name: f"picture of {name}".encode() for name in names}
 
 
 async def test_the_season_card_has_the_tag_of_a_clan_whose_name_shows_nothing(season_db):

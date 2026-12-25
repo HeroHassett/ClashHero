@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 from PIL import Image
+from test_cards import LIME, PINK, picture, spot
 
 from clashhero.services import cards
 from clashhero.services.army import parse_army
@@ -114,6 +115,26 @@ def test_missing_and_unknown_units_get_placeholder_tiles():
 def test_undecodable_icons_fall_back_to_placeholders():
     b = [battle("u2x0", opponent="Test")]
     assert render(b, icons={"Barbarian": b"not a png"}) == render(b, icons={})
+
+
+def test_the_trophies_and_the_stars_won_are_the_games():
+    """The card drew a flat cup, red or green on the battles, and flat stars."""
+    battles = [battle(army=None, stars=n, trophies=t) for n, t in ((2, -32), (0, 40), (None, -24))]
+    icons = {"res_trophy": picture(PINK), "ui_cwl_star": picture(LIME)}
+    im = open_png(render(battles, icons=icons))
+    header = spot(im, PINK, (0, 0, 1000, cards.ARMY_TOP))
+    assert header[3] - header[1] == pytest.approx(28, abs=1)
+    for i, won in enumerate((2, 0, 0)):
+        top = cards.ARMY_TOP + i * (cards.COMPACT_H + cards.PANEL_GAP)
+        bottom = top + cards.COMPACT_H
+        trophy = spot(im, PINK, (0, top, 1000, bottom))
+        assert trophy[0] > cards.COL_PILL and trophy[3] - trophy[1] == pytest.approx(20, abs=1)
+        for k in range(3):  # each star in a place of its own; the ones not won stay dark
+            left = cards.COL_STARS - (3 - k) * cards.STAR_STEP
+            star = spot(im, LIME, (left + 3, top, left + cards.STAR_STEP, bottom))
+            assert (star is not None) == (k < won), (i, k)
+    broken = dict.fromkeys(icons, b"not a png")
+    assert render(battles, icons=broken) == render(battles)  # drawn, as without them
 
 
 def test_initials():

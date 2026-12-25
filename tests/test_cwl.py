@@ -265,12 +265,13 @@ async def test_the_card_has_no_zones_where_they_arent_known(db, monkeypatch, cla
     assert [(r.rank, r.zone) for r in rows] == [(place, None) for place in range(1, clans + 1)]
 
 
-async def test_stats_card_shows_the_league_badge(db, monkeypatch, tmp_path):
+async def test_stats_card_shows_the_league_badge_and_the_games_star(db, monkeypatch, tmp_path):
     from clashhero.services import icons
 
     badge = io.BytesIO()
     Image.new("RGBA", (64, 64), (200, 120, 40, 255)).save(badge, "PNG")
     (tmp_path / "cwl_crystal_i.png").write_bytes(badge.getvalue())
+    (tmp_path / "ui_cwl_star.png").write_bytes(b"star")
     monkeypatch.setenv(icons.ICON_DIR_ENV, str(tmp_path))
     monkeypatch.setattr(icons, "icon_cache", icons.IconCache())
     seen = {}
@@ -289,6 +290,7 @@ async def test_stats_card_shows_the_league_badge(db, monkeypatch, tmp_path):
 
     assert msg["file"].filename == "cwl.png"
     assert (seen["league"], seen["league_icon"]) == ("Crystal League I", badge.getvalue())
+    assert seen["star_icon"] == b"star"
 
 
 async def test_stats_falls_back_to_text_when_the_card_fails(db, monkeypatch, caplog):
