@@ -57,7 +57,7 @@ from clashhero.cogs._options import (
     PLAYER_OPTION,
     USER_OPTION,
 )
-from clashhero.cogs._war_embeds import with_notice
+from clashhero.cogs._war_embeds import phone_table, with_notice
 from clashhero.cogs._war_views import Page
 from clashhero.cogs.army import army_embed_fields
 from clashhero.events import LegendBattle
@@ -92,7 +92,6 @@ from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import (
     MISSING,
     NO_ANSWER,
-    cell_text,
     clan_link,
     clip,
     data_fresh,
@@ -110,6 +109,7 @@ from clashhero.utils.ranked import (
     daily_attack_cap,
     is_legend_one,
     is_tracked_ranked,
+    league_groups,
     league_name,
     short_league,
     trophy_order,
@@ -222,32 +222,42 @@ TOP_ROWS = 25  # players in /top today, over both of its tables
 TOP_TABLE_LIMIT = 1900  # characters per table: two of them share a description
 
 
-def top_today_tables(legend_one: Sequence[Any], weekly: Sequence[Any]) -> str:
+def top_today_tables(legend_one: Sequence[Any], weekly: Sequence[Any], mode: str) -> str:
     """/top today: Legend League I, then the weekly leagues, whose days can't be compared with it. A
     table nobody is in is left out, and the other has all the rows."""
+    icon = EMOJIS.league("Electro League 33")  # Legend League II looks like Legend League I
     leagues = [
-        (header(LEGEND_ONE, EMOJIS.league(LEGEND_ONE)), legend_one),
-        (header("Weekly leagues", EMOJIS.league("Electro League 33")), weekly),  # Legend II looks like I
+        (header(LEGEND_ONE, EMOJIS.league(LEGEND_ONE)), legend_one, False),
+        (header("Weekly leagues", icon), weekly, True),
     ]
-    shown = [(heading, rows) for heading, rows in leagues if rows]
+    shown = [table for table in leagues if table[1]]
     return "\n".join(
-        f"{heading}\n{top_today_table(rows[: TOP_ROWS // len(shown)])}" for heading, rows in shown
+        f"{heading}\n{top_today_table(rows[: TOP_ROWS // len(shown)], mode, by_league=by_league)}"
+        for heading, rows, by_league in shown
     )
 
 
-def top_today_table(rows: Sequence[Any]) -> str:
-    """One table of /top today: rank, trophies, the day's total and battles, the name last."""
+def top_today_table(rows: Sequence[Any], mode: str, *, by_league: bool = False) -> str:
+    """One table of /top today: place, trophies, the day's total, its attacks or defenses and the name.
+    ``by_league``: only players of the same league are ranked together, below its name."""
+    leagues: list[str] = []
+    if by_league:
+        rows = sorted(rows, key=lambda r: (trophy_order(r["league"], None), -r["total"], -r["battles"]))
+        leagues = league_groups([r["league"] for r in rows])
+    same = itertools.groupby(leagues or [""] * len(rows))
+    places = [place for _, group in same for place, _ in enumerate(group, 1)]
     lines = [
         [
-            i,
+            place,
             r["trophies"] if r["trophies"] is not None else MISSING,
             net_change(r["total"]),
             r["battles"],
-            cell_text(r["name"] or r["player_tag"], E.NAME_WIDTH),
+            r["name"] or r["player_tag"],
         ]
-        for i, r in enumerate(rows, 1)
+        for place, r in zip(places, rows, strict=True)
     ]
-    return E.fit_table(lines, ["#", "Cups", "Total", "N", "Name"], TOP_TABLE_LIMIT)
+    heads = ["#", "CUPS", "TOTAL", "ATK" if mode == "offense" else "DEF", "NAME"]
+    return phone_table(lines, heads, limit=TOP_TABLE_LIMIT, groups=leagues)
 
 
 def _reminder_on(sub) -> bool:
@@ -3490,10 +3500,12 @@ class Legends(BaseCog):
             await repo.top_today(self.db, day, mode.value, min_battles, TOP_ROWS, weekly=weekly)
             for weekly in (False, True)
         ]
+        kind = "attacks" if mode.value == "offense" else "defenses"
+        nobody = f"Nobody has {min_battles} {kind} yet today." if min_battles > 1 else f"No {kind} yet today."
         embed = discord.Embed(
             title=f"{mode.name} · Legend day {E._date(day)}",
             color=await guild_color(self.bot, interaction.guild_id),
-            description=top_today_tables(legend_one, weekly) or "No battles yet today.",
+            description=top_today_tables(legend_one, weekly, mode.value) or nobody,
         )
         embed.set_footer(text="Among players ClashHero tracks · days reset 05:00 UTC")
         await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))

@@ -127,10 +127,10 @@ def test_top_today_table_and_title():
         {"player_tag": "#A", "name": RTL, "trophies": None, "total": 120, "battles": 3},
         {"player_tag": "#B", "name": None, "trophies": 5600, "total": 80, "battles": 2},
     ]
-    table = code_rows(cog.top_today_table(rows))
-    assert table[0].split() == ["#", "Cups", "Total", "N", "Name"]
-    assert table[2].split()[:4] == ["1", "—", "+120", "3"] and table[2].endswith(" evil")
-    assert table[3].endswith("#B")  # no stored name: the tag
+    table = code_rows(cog.top_today_table(rows, "offense"))
+    assert table[0].split() == ["#", "CUPS", "TOTAL", "ATK", "NAME"]
+    assert table[1].split()[:4] == ["1", "—", "+120", "3"] and table[1].endswith(" evil")
+    assert table[2].endswith("#B")  # no stored name: the tag
 
 
 def test_battle_lines_clean_names():
