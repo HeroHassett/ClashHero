@@ -923,7 +923,7 @@ async def test_stats_lists_our_rounds_and_has_refresh(db, monkeypatch):
         "★ **3**–1 · ⚔️ **5**–5 · **90.00%**–40.00%",
         f"▼ **Round 2** · Defeat vs **Clan {C}**",
         "★ **1**–3 · ⚔️ **5**–5 · **30.00%**–100.00%",
-        f"▲ **Round 3** · Battle day · Winning vs **Clan {D}**",
+        f"▲ **Round 3** · Winning vs **Clan {D}**",
         "★ **3**–0 · ⚔️ **5**–5 · **100.00%**–0.00%",
     ]
     assert ids(msg["view"]) == ["cs:r:stats:2PP:2611", "cv:overview:2PP:2611:3", "cm:group:2PP:2611"]
@@ -1164,7 +1164,7 @@ async def test_our_rounds_that_dont_load_are_the_bots_copy_or_named(db, monkeypa
         "⚠️ **Round 1** · Couldn't be loaded",
         f"▼ **Round 2** · Defeat vs **Clan {C}**",
         "★ **1**–3 · ⚔️ **5**–5 · **30.00%**–100.00%",
-        f"▲ **Round 3** · Battle day · Winning vs **Clan {D}**",
+        f"▲ **Round 3** · Winning vs **Clan {D}**",
         "★ **3**–0 · ⚔️ **5**–5 · **100.00%**–0.00%",
     ]
     assert picture is None and lines[: lines.index("```", 3)] == before[: before.index("```", 3)]

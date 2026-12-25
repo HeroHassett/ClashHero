@@ -1687,8 +1687,8 @@ def cwl_round_results(
             continue
         attacks = [w.get(f"{side}_attacks") or 0 for side in (us, them)]
         result = war_result(stars[0], stars[1], dest[0], dest[1])
-        word = f"Battle day · {LIVE_WORDS[result]}" if state == "inWar" else RESULT_WORDS[result]
-        lines.append(_join(result_arrow(result), f"**Round {n}** · {word} {opponent}"))
+        words = LIVE_WORDS if state == "inWar" else RESULT_WORDS  # "Battle day" wouldn't fit a phone
+        lines.append(_join(result_arrow(result), f"**Round {n}** · {words[result]} {opponent}"))
         of = f" of {w['team_size']}" if not size and w.get("team_size") else ""
         lines.append(f"{score} · {ICONS['war']} **{attacks[0]}**–{attacks[1]}{of} · {percent}")
     heading = header(f"{escape(name)} by round", "war", f"· {size} vs {size}" if size else None)
