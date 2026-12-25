@@ -5,6 +5,7 @@ through discord.py's own client."""
 import asyncio
 import importlib.util
 import sys
+from types import SimpleNamespace as NS
 
 import discord
 import pytest
@@ -16,6 +17,7 @@ from clashhero.cogs import _base_views as views
 from clashhero.cogs import _cwl_base_rounds as rounds
 from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs.bases import Bases
+from clashhero.repos import bases as base_repo
 
 
 def running(monkeypatch, module):
@@ -116,6 +118,29 @@ async def test_an_old_change_of_a_base_sends_leaders_back_to_the_round_panel(db,
     assert set(said) == {"Player", "Base"}
     for [(text, view, _)] in said.values():
         assert text.endswith("Press **Change a base** on the round's panel again.") and view is None
+
+
+async def test_the_round_menu_of_a_usage_list_still_works(db, monkeypatch, restarted):
+    await db.add_guild_clan(1, "#2PP")
+    ring, moat = await add_bases(db, "Ring", "Moat")
+    await base_repo.record_usage(db, ring, "2026-12", 1, "#P1", "#2PP")
+    await base_repo.record_usage(db, moat, "2026-12", 2, "#P1", "#2PP")
+    asked = act(NS(db=db))
+    await Bases.usage.callback(Bases(asked.client), asked, season="2026-12")
+    [menu] = asked.response.last("send")["view"].children
+    shown = []
+
+    async def answer(interaction, render):
+        interaction.guild_id = 1
+        embeds, _ = await render()
+        shown.extend(e.description for e in embeds)
+
+    monkeypatch.setattr(sys.modules["views_after_the_restart"], "answer_click", answer)
+    restarted.db = db
+    press(restarted, menu, 7, values=["1"])
+    for _ in range(100):
+        await asyncio.sleep(0)
+    assert len(shown) == 1 and shown[0].startswith("**Round 1**") and "Ring" in shown[0]
 
 
 async def test_a_panel_opened_since_the_restart_works(db, monkeypatch):

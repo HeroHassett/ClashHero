@@ -326,10 +326,12 @@ async def test_bases_list_pages_and_labels_the_season(db):
     inter, bot, reply = interaction(db)
     await Bases.list_.callback(Bases(bot), inter, None, None, False)
     embeds = [e for msg in reply.sent for e in msg["embeds"]]
-    assert len(embeds) > 1 and sum(e.description.count("\n") + 1 for e in embeds) == 150
+    assert len(embeds) > 1 and sum(e.description.strip().count("\n") for e in embeds) == 150
+    # A page starts with the heading of the bases on it.
+    assert all(e.description.startswith("**Town Hall 17 · 150 not used yet**\n") for e in embeds)
     assert "CWL 20" not in embeds[0].title and embeds[0].title.startswith("War bases · CWL ")
-    assert "Base\\_000" in embeds[0].description  # names are escaped
-    assert sum(e.description.count("[Copy base](https://") for e in embeds) == 150
+    assert "[Base\\_000" in embeds[0].description  # names are escaped
+    assert sum(e.description.count("](https://") for e in embeds) == 150
 
 
 # ------------------------------------------------------------------ S15, S16 /export

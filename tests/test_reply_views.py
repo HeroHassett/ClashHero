@@ -262,9 +262,9 @@ async def test_a_private_reply_times_out_before_its_token_runs_out():
 # ------------------------------------------------------------------ persistent buttons on a view that ends
 
 
-def press(client, item, mid):
-    """A click on ``item`` on message ``mid``, as Discord reports it: ``client``'s own view store
-    finds what answers it."""
+def press(client, item, mid, values=()):
+    """A click on ``item`` on message ``mid`` (``values``: what was picked in a menu), as Discord reports
+    it: ``client``'s own view store finds what answers it."""
     client._connection.parse_interaction_create(
         {
             "type": 3,
@@ -273,7 +273,11 @@ def press(client, item, mid):
             "token": "token",
             "version": 1,
             "attachment_size_limit": 0,
-            "data": {"component_type": item.type.value, "custom_id": item.custom_id},
+            "data": {
+                "component_type": item.type.value,
+                "custom_id": item.custom_id,
+                "values": list(values),
+            },
             "message": {
                 "id": str(mid),
                 "type": 0,

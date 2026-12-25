@@ -36,6 +36,7 @@ from clashhero.cogs import _cwl_base_rounds as rounds
 from clashhero.cogs import bases as bases_cog
 from clashhero.cogs import cwl_bases as cwl_cog
 from clashhero.cogs._base_views import settings_embed
+from clashhero.cogs._war_embeds import cwl_season_label
 from clashhero.cogs.bases import MAX_IMAGE_BYTES, Bases, render_base_card
 from clashhero.constants import NEWEST_TOWN_HALL
 from clashhero.repos import bases as base_repo
@@ -45,7 +46,7 @@ from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import Undelivered
 from clashhero.utils import checks, seasons
 from clashhero.utils.checks import MissingManagerRole
-from clashhero.utils.fmt import ts
+from clashhero.utils.fmt import player_link, ts
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import cwl_season_id
 
@@ -1692,30 +1693,239 @@ async def test_usage_report_filters_clan_and_shows_stars_conceded(db, monkeypatc
     }
 
     bot = FakeBot(db)
+    await db.execute("UPDATE base_usages SET used_at = '2026-12-07 08:00:00'")
+    day = f" · {ts('2026-12-07 08:00:00', 'd')}"
+    [alpha] = await usage_lists(bot, clan=ALPHA)  # only Alpha's
+    assert alpha.text.splitlines() == ["**Round 2**" + day, "`TH16` Spiral · " + tagged("#P3")]
+    page = (await pick_round(bot, alpha, 1)).original_edits[-1]["embeds"][0].description
+    assert page.splitlines() == [
+        "**Round 1**" + day,
+        "`TH16` Moat · " + tagged("#P2") + " · not attacked",
+        "`TH16` ★★★ Ring · " + tagged("#P1"),
+        "-# ★ stars against",
+    ]
+
+
+def tagged(tag):
+    """A player without a name to show, linked to their profile."""
+    return rf"[\{tag}]({player_link(tag)})"
+
+
+async def usage_lists(bot, **options):
+    """What ``/bases usage`` answers: the title, the text and the menu of each message."""
     it = act(bot)
-    await Bases.usage.callback(Bases(bot), it, ALPHA)
-    lines = {
-        name: line
-        for embed in it.response.last("send")["embeds"]
-        for line in embed.description.splitlines()
-        for name in ("Ring", "Moat", "Spiral", "Wall")
-        if f"**{name}**" in line
-    }
-    assert set(lines) == {"Ring", "Moat", "Spiral"}  # clan filter: Alpha's usages only
-    assert "conceded" in lines["Ring"] and "**3**" in lines["Ring"]
-    assert "not attacked" in lines["Moat"]
-    assert "conceded" not in lines["Spiral"] and "attacked" not in lines["Spiral"]
+    await Bases.usage.callback(Bases(bot), it, **options)
+    first = it.response.last("send")
+    return [
+        NS(
+            title=kw["embeds"][0].title,
+            text="\n".join(e.description for e in kw["embeds"]),
+            embeds=kw["embeds"],
+            menu=next(iter(kw["view"].children), None) if kw.get("view") else None,
+        )
+        for kw in [first, *(kw for _, kw in it.followup.sent)]
+    ]
 
-    it = act(bot)  # no clan: every row, as before
-    await Bases.usage.callback(Bases(bot), it)
-    text = "\n".join(e.description for e in it.response.last("send")["embeds"])
-    assert text.count("**Wall**") == 2
 
-    it = act(bot)  # /bases list with a clan: that clan's uses per base
-    await Bases.list_.callback(Bases(bot), it, None, None, False, ALPHA)
-    text = "\n".join(e.description for e in it.response.last("send")["embeds"])
-    line = {n: next(ln for ln in text.splitlines() if f"**{n}**" in ln) for n in ("Ring", "Wall")}
-    assert "used **1×**" in line["Ring"] and "used **1×**" in line["Wall"]  # Wall: the no-clan use counts
+async def pick_round(bot, shown, value, *, it=None):
+    """Pick a round in the menu of a usage list the way discord.py does: rebuilt from its custom id."""
+    match = views.UsageRoundSelect.__discord_ui_compiled_template__.fullmatch(shown.menu.custom_id)
+    it = it or act(bot)
+    menu = await views.UsageRoundSelect.from_custom_id(it, shown.menu.item, match)
+    menu.item._values = [str(value)]
+    await menu.callback(it)
+    return it
+
+
+def choices(menu):
+    return [(o.label, o.description, o.default) for o in menu.item.options]
+
+
+async def test_usage_is_one_list_per_clan(db, monkeypatch):
+    await clans(db)
+    ring, moat, wall = await add_bases(db, "Ring", "Moat", "Wall")
+    season, label = cwl_season_id(), cwl_season_label(cwl_season_id())
+    await base_repo.record_usage(db, moat, season, 1, "#P2", BRAVO)
+    await base_repo.record_usage(db, wall, season, 1, None, None)  # marked by hand, without a clan
+    await base_repo.record_usage(db, ring, season, 1, "#P1", ALPHA)
+    lists = await usage_lists(FakeBot(db))
+    assert [x.title for x in lists] == [
+        f"Base usage · Alpha · CWL {label}",
+        f"Base usage · Bravo · CWL {label}",
+        f"Base usage · No clan · CWL {label}",
+    ]
+    assert [[n for n in ("Ring", "Moat", "Wall") if n in x.text] for x in lists] == [
+        ["Ring"],
+        ["Moat"],
+        ["Wall"],
+    ]
+
+
+async def played(db, *rounds, clan=ALPHA):
+    """These rounds of the clan's CWL, each with the bases "Pack | 1 | box", "Pack | 2 | box" … used."""
+    await clans(db)
+    for n, count in rounds:
+        for base in range(1, count + 1):
+            name = f"Pack December CWL | {base} | box"
+            row = await base_repo.get_base_by_name(db, 1, name)
+            base_id = row["id"] if row else (await add_bases(db, name))[0]
+            await base_repo.record_usage(db, base_id, cwl_season_id(), n, f"#P{base}", clan)
+
+
+async def test_usage_shows_the_newest_round_and_a_menu_of_the_others(db, monkeypatch):
+    await played(db, (1, 12), (3, 1), (2, 2))
+    bot = FakeBot(db)
+    [shown] = await usage_lists(bot)
+    assert shown.text.startswith("**Round 3** · <t:") and shown.text.count("TH16") == 1
+    assert shown.menu.item.placeholder == "Pick a round"
+    assert choices(shown.menu) == [
+        ("Round 1", "12 bases", False),
+        ("Round 2", "2 bases", False),
+        ("Round 3", "1 base", True),
+    ]
+    edit = (await pick_round(bot, shown, 1)).original_edits[-1]
+    heading, *rows = edit["embeds"][0].description.splitlines()
+    assert heading.startswith("**Round 1** · <t:") and "<t:" not in "".join(rows)
+    assert [row.split(" · ")[0] for row in rows] == [f"`TH16` {n} \\| box" for n in range(1, 13)]
+    assert [o.default for o in edit["view"].children[0].item.options] == [True, False, False]
+
+
+async def test_a_round_is_dated_by_the_first_base_used_in_it(db, monkeypatch):
+    """A leader marked another one the day after."""
+    await played(db, (1, 2))
+    await db.execute("UPDATE base_usages SET used_at = '2026-12-07 08:00:00' WHERE player_tag = '#P2'")
+    [shown] = await usage_lists(FakeBot(db))
+    assert shown.text.startswith(f"**Round 1** · {ts('2026-12-07 08:00:00', 'd')}\n")
+
+
+async def test_usage_of_one_round_needs_no_menu(db, monkeypatch):
+    await played(db, (2, 3))
+    [shown] = await usage_lists(FakeBot(db))
+    assert shown.menu is None
+
+
+async def test_another_member_gets_the_round_in_private(db, monkeypatch):
+    """The list stays as whoever asked for it sees it."""
+    await played(db, (1, 2), (2, 3))
+    bot = FakeBot(db)
+    [shown] = await usage_lists(bot)
+    public = NS(flags=NS(ephemeral=False), interaction_metadata=NS(user=NS(id=MANAGER)))
+    it = await pick_round(bot, shown, 1, it=act(bot, 555, message=public))
+    assert it.original_edits == []
+    [(_, kw)] = it.followup.sent
+    assert kw["ephemeral"] is True and kw["embeds"][0].description.startswith("**Round 1**")
+
+
+async def test_uses_without_a_round_have_a_page_with_their_dates(db, monkeypatch):
+    await played(db, (1, 1))
+    (ring,) = await add_bases(db, "Ring")
+    await base_repo.record_usage(db, ring, cwl_season_id(), None, None, ALPHA)
+    bot = FakeBot(db)
+    [shown] = await usage_lists(bot)
+    assert choices(shown.menu) == [("Round 1", "1 base", True), ("Without a round", "1 base", False)]
+    text = (await pick_round(bot, shown, 0)).original_edits[-1]["embeds"][0].description
+    assert text.startswith("**Without a round**\n`TH16` Ring · <t:")
+
+
+async def test_a_round_whose_bases_were_deleted_shows_the_newest_one(db, monkeypatch):
+    await played(db, (1, 2), (2, 1))
+    bot = FakeBot(db)
+    [shown] = await usage_lists(bot)
+    await db.execute("DELETE FROM base_usages WHERE war_round = 1")
+    edit = (await pick_round(bot, shown, 1)).original_edits[-1]
+    assert edit["embeds"][0].description.startswith("**Round 2**") and edit["view"].children == []
+    await db.execute("DELETE FROM war_bases")
+    edit = (await pick_round(bot, shown, 1)).original_edits[-1]
+    assert edit["embeds"][0].description == "No bases used yet this CWL." and edit["view"].children == []
+
+
+async def test_usage_names_players_whose_names_are_odd(db, monkeypatch):
+    await played(db, (1, 3))
+    for tag, name in (("#P1", "\u3164"), ("#P2", "\u202ecilA"), ("#P3", "*A*")):
+        await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
+    [shown] = await usage_lists(FakeBot(db))
+    who = [line.split(" · ")[1] for line in shown.text.splitlines()[1:]]
+    assert who == [tagged("#P1"), f"[cilA]({player_link('#P2')})", rf"[\*A\*]({player_link('#P3')})"]
+
+
+def game_icons(monkeypatch):
+    """Uploaded icons: what they are in a text counts, and that's long."""
+    ids = {name: f"<:{name}:1300000000000000000>" for name in ("th16", "ui_star_new", "ui_star_empty")}
+    monkeypatch.setattr(EMOJIS, "_by_name", ids)
+
+
+async def test_a_round_of_thirty_is_one_message(db, monkeypatch):
+    """With the game's icons a row is long: the links to the profiles give way first."""
+    game_icons(monkeypatch)
+    await played(db, (1, 30), (2, 15))
+    hits = [(f"#X{n}", f"#P{n}", 2, True) for n in range(1, 31)]
+    for round_no in (1, 2):
+        await add_cwl_war(db, ALPHA, round_no, "warEnded", hits)
+    bot = FakeBot(db)
+    [shown] = await usage_lists(bot)
+    assert len(shown.embeds) == 1 and shown.text.count("OpenPlayerProfile") == 15
+    embeds = (await pick_round(bot, shown, 1)).original_edits[-1]["embeds"]
+    assert sum(len(e) for e in embeds) <= 6000 and all(len(e.description) <= 4096 for e in embeds)
+    text = "\n".join(e.description for e in embeds)
+    assert [f" {n} \\| box · \\#P{n}\n" in text for n in range(1, 31)] == [True] * 30
+    assert "OpenPlayerProfile" not in text and [e.title for e in embeds[1:]] == [None]
+
+
+async def test_more_uses_than_a_message_holds_are_counted(db, monkeypatch):
+    """Marked by hand, without a round."""
+    game_icons(monkeypatch)
+    await played(db, (None, 120))
+    [shown] = await usage_lists(FakeBot(db))
+    rows = shown.text.count("<:th16")
+    assert sum(len(e) for e in shown.embeds) <= 6000 and 60 < rows < 120
+    assert shown.text.endswith(f"… {120 - rows} more")
+
+
+async def base_list(bot, **options):
+    """What ``/bases list`` answers: the title and the lines."""
+    it = act(bot)
+    await Bases.list_.callback(Bases(bot), it, **options)
+    [e] = it.response.last("send")["embeds"]
+    return e.title, e.description.splitlines()
+
+
+async def test_the_list_has_a_heading_for_each_town_hall_and_what_was_used(db, monkeypatch):
+    await clans(db)
+    ring, moat, wall, spiral = await add_bases(db, "Ring", "Moat", "Wall", "Spiral")
+    (box,) = await add_bases(db, "Box", th=15)
+    for base_id in (ring, moat, wall, box):
+        await base_repo.update_base(db, base_id, type="cwl")
+    await base_repo.update_base(db, moat, link=None)
+    season = cwl_season_id()
+    for base_id, clan in ((ring, ALPHA), (ring, None), (spiral, ALPHA), (wall, BRAVO)):
+        await base_repo.record_usage(db, base_id, season, 1, None, clan)
+    bot, label = FakeBot(db), cwl_season_label(season)
+    title, lines = await base_list(bot)
+    assert title == f"War bases · CWL {label}"
+    assert lines == [
+        "**Town Hall 16 · 1 not used yet**",
+        "Moat",
+        "",
+        "**Town Hall 16 · 3 used**",
+        f"[Spiral]({LINK}) · ⚔️ War",
+        f"[Wall]({LINK})",
+        f"[Ring]({LINK}) · used **2×**",
+        "",
+        "**Town Hall 15 · 1 not used yet**",
+        f"[Box]({LINK})",
+    ]
+    title, lines = await base_list(bot, clan=ALPHA)  # the clan's own uses, and those without a clan
+    assert title == f"War bases · Alpha · CWL {label}"
+    assert lines[:3] == ["**Town Hall 16 · 2 not used yet**", "Moat", f"[Wall]({LINK})"]
+
+
+async def test_the_list_doesnt_tell_which_bases_are_in_the_next_round(db, monkeypatch):
+    """Everybody in the server can ask for it."""
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat", "Wall")
+    before = await base_list(w.bot)
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1)), by=None)
+    assert await base_list(w.bot) == before
 
 
 async def new_year_usage(db, monkeypatch):
@@ -1739,15 +1949,15 @@ async def new_year_usage(db, monkeypatch):
 async def test_usage_shows_the_last_cwl_with_bases_until_the_new_one_has_some(db, monkeypatch):
     usage = await new_year_usage(db, monkeypatch)
     title, text = await usage()
-    assert title == "Base usage · CWL Dec 2026"
-    assert text.startswith("January's CWL has no bases yet.\n") and "**Ring**" in text
+    assert title == "Base usage · Alpha · CWL Dec 2026"
+    assert text.startswith("January's CWL has no bases yet.\n\n**Round 1**") and "Ring" in text
     title, text = await usage(clan=BRAVO)  # that clan's last one
-    assert title == "Base usage · CWL Nov 2026"
-    assert text.startswith("January's CWL has no bases for **Bravo** yet.\n") and "**Moat**" in text
+    assert title == "Base usage · Bravo · CWL Nov 2026"
+    assert text.startswith("January's CWL has no bases for **Bravo** yet.\n") and "Moat" in text
     moat = await db.fetchval("SELECT id FROM war_bases WHERE name = 'Moat'")
     await base_repo.record_usage(db, moat, "2027-01", 1, "#P1", ALPHA)
     title, text = await usage()
-    assert title == "Base usage · CWL Jan 2027" and "no bases" not in text
+    assert title == "Base usage · Alpha · CWL Jan 2027" and "no bases" not in text
 
 
 async def test_another_servers_bases_dont_choose_the_season_shown(db, monkeypatch):
@@ -1757,15 +1967,17 @@ async def test_another_servers_bases_dont_choose_the_season_shown(db, monkeypatc
     await base_repo.record_usage(db, theirs, "2027-01", 1, "#P1", ALPHA)
     for options in ({}, {"clan": ALPHA}):
         title, text = await usage(**options)
-        assert title == "Base usage · CWL Dec 2026" and "Theirs" not in text
+        assert title == "Base usage · Alpha · CWL Dec 2026" and "Theirs" not in text
 
 
 async def test_usage_of_a_picked_season(db, monkeypatch):
     usage = await new_year_usage(db, monkeypatch)
     title, text = await usage(season="November 2026")
-    assert title == "Base usage · CWL Nov 2026" and "**Moat**" in text and "January" not in text
+    assert title == "Base usage · Bravo · CWL Nov 2026" and "Moat" in text and "January" not in text
     assert await usage(season="2027-01") == ("Base usage · CWL Jan 2027", "No bases used yet this CWL.")
     assert await usage(season="2026-10") == ("Base usage · CWL Oct 2026", "No bases used in that CWL.")
+    title, _ = await usage(clan=BRAVO, season="2026-10")
+    assert title == "Base usage · Bravo · CWL Oct 2026"
     with pytest.raises(ResolveError, match="Season must look like"):
         await usage(season="last winter")
 
