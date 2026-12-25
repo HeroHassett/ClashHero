@@ -1770,30 +1770,18 @@ def standings_description(
     ranked: bool = True,
 ) -> str:
     """The war league (icon and name) and round (0: round 1 is in preparation, None: it can't be told;
-    ``Final standings`` once the season is over); our clan's place (with a green up / red down arrow
-    when it moved in the last round) and stars; then the standings table, the league's promotion and
-    demotion zones and our place's medals and bonuses (each only when the league, and for bonuses the
-    war size, is known). ``no_place``: a line saying why there's no place to show, instead of the
-    place, its zones in the table, the medals and the bonuses. ``ranked``: False while nobody has
-    fought (see :func:`standings_table`)."""
+    ``Final standings`` once the season is over); our clan's place and stars (:func:`cwl_place_line`);
+    then the standings table, the league's promotion and demotion zones and our place's medals and
+    bonuses (each only when the league, and for bonuses the war size, is known). ``no_place``: a line
+    saying why there's no place to show, instead of the place, its zones in the table, the medals and
+    the bonuses. ``ranked``: False while nobody has fought (see :func:`standings_table`)."""
     now = f"Round **{round_no or 1}**/{rounds}{'' if round_no else ' in preparation'}"
     if final or round_no is None:
         now = "**Final standings**" if final else ""
     lines = [x for x in (league_line(league, now), no_place) if x]
     place = None if no_place else next((i for i, s in enumerate(rows) if s.tag == clan_tag), None)
     if place is not None:
-        s = rows[place]
-        move = (movement or {}).get(clan_tag)
-        spot = zone_spot(league, place + 1, len(rows), final=final)
-        lines.append(
-            _join(
-                arrow(move) if move in ("up", "down") else "",
-                f"**{escape(s.name)}** · **{ordinal(place + 1)}** of {len(rows)} ·",
-                f"{spot} ·" if spot else "",
-                star_icon(),
-                bold_count(s.total_stars, "star"),
-            )
-        )
+        lines.append(cwl_place_line(rows, clan_tag, movement, league, final=final, destruction=False))
     text = "\n".join(lines) + "\n" + standings_table(rows, None if no_place else league, ranked=ranked)
     extra = [zones_line(league, len(rows))]
     if place is not None:
@@ -1926,26 +1914,32 @@ def cwl_place_line(
     league: str | None = None,
     *,
     final: bool = False,
+    destruction: bool = True,
     narrow: bool = False,
 ) -> str:
-    """Our place in the group (with a green up / red down arrow when it moved in the last round, and what
-    it means in ``league``: see :func:`zone_spot`), then the stars with the win bonus and the destruction,
-    in two lines that fit a phone: ``🏆 3rd of 8 · ▲ promotion spot``, ``★ 129 stars · 4,005%``. In three
-    beside a badge (``narrow``), where the first is too long. Empty when the clan isn't in the standings."""
+    """Our place in the group and its zone in ``league`` (:func:`zone_spot`), then the stars with the win
+    bonus, the ``destruction`` and whether the place moved in the last round, in two lines that fit a
+    phone: ``🏆 2nd of 8 · ▲ promotion spot``, ``★ 129 stars · 4,005% · moved down``. The arrows are only
+    ever the zone's. One line is enough with neither a zone nor the destruction (a table under it has
+    that). Three beside a badge (``narrow``): the place and its move, the zone, the stars. Empty when the
+    clan isn't in the standings."""
     place = next((i for i, s in enumerate(rows) if s.tag == clan_tag), None)
     if place is None:
         return ""
     s, move = rows[place], (movement or {}).get(clan_tag)
-    ours = _join(
-        ICONS["cwl"],
-        arrow(move) if move in ("up", "down") else "",
-        f"**{ordinal(place + 1)}** of {len(rows)}",
-    )
+    ours = _join(ICONS["cwl"], f"**{ordinal(place + 1)}** of {len(rows)}")
     spot = zone_spot(league, place + 1, len(rows), final=final)
-    lines = [ours, spot] if narrow else [SEP.join(x for x in (ours, spot) if x)]
-    stars = _join(star_icon(), bold_count(s.total_stars, "star"))
-    lines.append(f"{stars}{SEP}**{s.destruction:,.0f}%**")
-    return "\n".join(x for x in lines if x)
+    stars = [_join(star_icon(), bold_count(s.total_stars, "star"))]
+    if destruction:
+        stars.append(f"**{s.destruction:,.0f}%**")
+    moved = [f"moved {move}"] if move in ("up", "down") else []
+    if narrow:
+        lines = [[ours, *moved], [spot], stars]
+    elif spot or destruction:
+        lines = [[ours, spot], [*stars, *moved]]
+    else:
+        lines = [[ours, *stars, *moved]]
+    return "\n".join(text for line in lines if (text := SEP.join(filter(None, line))))
 
 
 def cwl_next_round_line(round_no: int, war: Any, clan_tag: str) -> str:

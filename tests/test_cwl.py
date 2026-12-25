@@ -215,10 +215,11 @@ async def test_stats_attaches_the_card(db, monkeypatch):
         f"Clan {A}",
         "https://api-assets.clashofclans.com/b/2PP.png",
     )
-    head, ours = e.description.split("\n")[:2]
-    assert head == "**Crystal League I** · Round **3**/7"  # round 3 is on its battle day
-    # 3rd when round 2 ended
-    assert ours == f"▲ **Clan {A}** · **2nd** of 8 · ▲ promotion spot · ★ **17** stars"
+    assert e.description.split("\n")[:3] == [
+        "**Crystal League I** · Round **3**/7",  # round 3 is on its battle day
+        "🏆 **2nd** of 8 · ▲ promotion spot",
+        "★ **17** stars · moved up",  # 3rd when round 2 ended
+    ]
     assert seen["urls"] == [f"https://api-assets.clashofclans.com/b/{t[1:]}.png" for t in GROUP]
 
     kw = seen["render"]
@@ -373,6 +374,13 @@ async def test_place_after_round_counts_only_finished_rounds():
     assert await place(cog, 4) == ""
 
 
+async def test_the_place_after_the_last_round_still_says_whether_the_clan_moved():
+    cog = place_cog(CountingCoc([ROUND_1, ROUND_2, [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0)]]))
+    cog.coc.group.state, cog.coc.group.number_of_rounds = "ended", 3
+    place = await cog.place_after_round(A, 3)
+    assert place.line.split("\n")[0] == "🏆 **1st** of 8 · moved up"  # 3rd when round 2 ended
+
+
 async def test_place_after_round_waits_for_every_war_of_the_round():
     r3 = [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0, state="inWar")]
     cog = place_cog(CountingCoc([ROUND_1, ROUND_2, r3]))
@@ -403,8 +411,8 @@ async def test_the_place_after_the_groups_last_round_is_final(db, rounds, final)
     assert place.final is final
     # in lines of their own: beside the opponent's badge a phone has no room for both
     assert place.line.split("\n")[1] == ("▲ promoted" if final else "▲ promotion spot")
-    before = await cog.place_after_round(A, 2)
-    assert before.final is False and "demotion spot" in before.line
+    first = await cog.place_after_round(A, 1)
+    assert first.final is False and first.line.split("\n")[1] == "▲ promotion spot"
 
 
 @pytest.mark.parametrize("page", ["stats", "members"])

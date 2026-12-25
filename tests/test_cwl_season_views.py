@@ -935,10 +935,11 @@ async def test_no_place_on_battle_day_until_somebody_has_a_star(db, monkeypatch)
 async def test_the_first_star_or_destruction_brings_the_places(db, monkeypatch, us):
     coc = in_round_one("inWar", us)
     lines, picture = await stats_page(db, monkeypatch, coc)
-    assert lines[1].startswith(f"**Clan {A}** · **1st** of 8 · ▲ promotion spot · ★ **{us[0]}** star")
+    assert lines[1] == "🏆 **1st** of 8 · ▲ promotion spot"
+    assert lines[2].startswith(f"★ **{us[0]}** star")
     assert any("medals for 1st" in line for line in lines)
     assert [r.rank for r in picture["rows"]] == list(range(1, 9)) and picture["medals"]
-    assert (await members_page(db, coc))[0].startswith("🏆 **1st** of 8 · ▲ promotion spot")
+    assert (await members_page(db, coc))[0] == "🏆 **1st** of 8 · ▲ promotion spot"
 
 
 # ------------------------------------------------------------------ a war of the group doesn't load
