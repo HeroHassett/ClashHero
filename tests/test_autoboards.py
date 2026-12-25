@@ -1375,6 +1375,42 @@ async def test_the_final_trophies_are_those_of_the_clans_when_the_season_ended(d
     assert _rows(body) == [["1", "5,420", "17", "Cid"]]
 
 
+async def test_final_trophies_are_those_of_the_clans_that_were_followed_then(db):
+    """The server added Gamma later, so who was in it isn't known: it had 0 members. And Ann, who had gone
+    there after the reset, was on the board twice."""
+    await _season_ended(db)
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C3', 'Gamma', 'x')")
+    await db.add_guild_clan(1, "#C3")
+    await tracked_since(db, at(2, 12, month=12), "#C3")
+    await db.execute("UPDATE players SET clan_tag = '#C3' WHERE player_tag = '#P1'")
+    await db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES "
+        "('#C1', '#P1', 'leave', '2026-11-30T10:00:00+00:00')"
+    )
+    names = {**ALPHA_BETA, "#C3": "Gamma"}
+    body = await cog.render_body(db, "trophies", list(names), names, at(30, 4, 59, 59), final=True)
+    assert _rows(body) == [
+        ["1", "5,611", "5,611", "Alpha"],
+        ["1", "5,420", "5,420", "Beta"],
+        ["1", "5,611", "16", "Ann"],
+        ["2", "5,420", "17", "Cid"],
+    ]
+
+
+async def test_who_moves_at_the_reset_is_on_the_final_trophies_once(db):
+    """The clans are read one after the other: Ann was seen in Beta before she was seen leaving Alpha."""
+    await _season_ended(db)
+    await db.execute("UPDATE players SET clan_tag = '#C2' WHERE player_tag = '#P1'")
+    await db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES "
+        "('#C2', '#P1', 'join', '2026-11-30T04:59:55+00:00'), "
+        "('#C1', '#P1', 'leave', '2026-11-30T05:00:05+00:00')"
+    )
+    body = await final_body(db, "trophies")
+    assert _rows(body)[2:] == [["1", "5,611", "16", "Ann"], ["2", "5,420", "17", "Cid"]]
+    assert sum(int(members) for members, *_ in _rows(body)[:2]) == 2
+
+
 @pytest.mark.parametrize("board", ["legends", "trophies"])
 async def test_equal_final_trophies_are_in_the_games_order(db, board):
     await _publish(db, P3=5608, P1=5608)
@@ -1536,6 +1572,20 @@ async def test_final_trophies_posted_by_hand_are_never_todays(db, monkeypatch):
     boards = await _board(db, "trophies", Schedule("season_end"), now)
     assert await _by_hand(boards, monkeypatch, now) == (
         "**Season standings · Nov 2 – Nov 30, 2026**\nNo trophies recorded in that season."
+    )
+
+
+@pytest.mark.parametrize("followed", [at(1, month=9), at(3, month=12)])
+async def test_final_trophies_need_the_seasons_last_day(db, monkeypatch, followed):
+    """It isn't stored if the clans were added later, or if ClashHero was off that day. The game's ranking has
+    only the players in Legend League I: the board was about a few, as if the clans had no others."""
+    await _seed(db, "2026-11-30")
+    await tracked_since(db, followed, "#C1", "#C2")
+    await _publish(db, P1=5608)
+    now = at(10, 12, month=12)
+    boards = await _board(db, "trophies", Schedule("season_end"), now)
+    assert await _by_hand(boards, monkeypatch, now) == (
+        "**Final standings · Nov 2 – Nov 30, 2026**\nNo trophies recorded in that season."
     )
 
 
