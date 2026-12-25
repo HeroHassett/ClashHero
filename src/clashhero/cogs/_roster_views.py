@@ -122,6 +122,16 @@ def player_text(name: str | None, tag: str) -> str:
     return f"**{shown}** (`{tag}`)" if shown else f"`{tag}`"
 
 
+def shown_name(player: Mapping[str, Any]) -> str:
+    """What a menu calls a player: the tag of one whose name is empty or can't be seen."""
+    return safe_name(player["name"], player["player_tag"])
+
+
+def player_options(players: Sequence[Mapping[str, Any]]) -> list[discord.SelectOption]:
+    """``account_options`` with ``shown_name``."""
+    return account_options([{**dict(p), "name": shown_name(p)} for p in players], None)
+
+
 def clip_items(items: Sequence[str], limit: int = FIELD_LIMIT) -> list[str]:
     """The items (each may have several lines) that stay under ``limit`` characters when joined, and
     then "… N more" for the rest."""
@@ -2007,6 +2017,7 @@ class EphemeralView(ExpiringView):
     the interaction whose response carries it."""
 
     _origin: discord.Interaction | None = None
+    _working = False
 
     @property
     def origin(self) -> discord.Interaction | None:
@@ -2020,6 +2031,17 @@ class EphemeralView(ExpiringView):
             self.message = UpdatedReply(interaction)
             self.message_expires = getattr(interaction, "expires_at", None)
             self._schedule_cutoff()
+
+    async def once(self, interaction: discord.Interaction, work: Callable[[], Awaitable[None]]) -> None:
+        """Do ``work`` for a press. Another press before it's done (a double tap) changes nothing."""
+        if self._working:
+            await interaction.response.defer()
+            return
+        self._working = True
+        try:
+            await work()
+        finally:
+            self._working = False
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:
         await send_error(interaction, error)
