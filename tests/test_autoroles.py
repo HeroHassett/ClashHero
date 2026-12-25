@@ -317,35 +317,32 @@ def test_autorole_result_text():
 
 
 def test_autorole_list_lines(monkeypatch):
-    from clashhero.cogs.autoroles import _mapping_order, mapping_line
+    from clashhero.cogs.autoroles import kind_lines
     from clashhero.services.emojis import EMOJIS
 
     monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:1>", "lt_crystal_league_ii": "<:lt_c2:2>"})
-    names = {"#C": "Alpha"}
 
-    def lines(*maps):
-        return [mapping_line(m, names) for m in sorted(maps, key=_mapping_order)]
+    def lines(kind, *rows):
+        maps = [Mapping(kind, scope, key, role_id) for role_id, (scope, key) in enumerate(rows, 1)]
+        return kind_lines(kind, maps, {"#C": "**Alpha**"})
 
-    assert lines(
-        Mapping("town_hall", "", "9", 1), Mapping("town_hall", "", "16", 2), Mapping("town_hall", "", "10", 3)
-    ) == [
+    assert lines("town_hall", ("", "9"), ("", "16"), ("", "10")) == [
         "<:th16:1>**16** → <@&2>",
         "TH **10** → <@&3>",
         "TH **9** → <@&1>",
     ]
-    assert lines(Mapping("clan_role", "#C", "member", 1), Mapping("clan_role", "#C", "coLeader", 2)) == [
-        "**Alpha** · Co-Leader → <@&2>",
-        "**Alpha** · Member → <@&1>",
+    assert lines("clan_role", ("#C", "member"), ("#C", "coLeader"), ("#C", "everyone")) == [
+        "**Alpha**",
+        "Co-Leader → <@&2>",
+        "Member → <@&1>",
+        "Every rank → <@&3>",
     ]
-    assert lines(Mapping("clan_role", "#GONE", "everyone", 4)) == ["**#GONE** · Everyone → <@&4>"]
-    assert (
-        mapping_line(Mapping("league", "", "crystal league ii", 5), names)
-        == "<:lt_c2:2> **Crystal League II** → <@&5>"
-    )
-    assert mapping_line(Mapping("trophy_band", "", "5200-5249", 6), names) == "🏆 **5,200–5,249** → <@&6>"
-    assert mapping_line(Mapping("builder_hall", "", "10", 7), names) == "BH **10** → <@&7>"
-    assert mapping_line(Mapping("family", "", "linked", 8), names) == "**Account linked** → <@&8>"
-    assert mapping_line(Mapping("war", "#C", "war", 9), names) == "⚔️ **Alpha** → <@&9>"
+    assert lines("league", ("", "crystal league ii")) == ["<:lt_c2:2> **Crystal League II** → <@&1>"]
+    assert lines("trophy_band", ("", "5200-5249")) == ["🏆 **5,200–5,249** → <@&1>"]
+    assert lines("builder_hall", ("", "10")) == ["BH **10** → <@&1>"]
+    assert lines("builder_league", ("", "emerald league iii")) == ["**Emerald League III** → <@&1>"]
+    assert lines("family", ("", "linked")) == ["**Account linked** → <@&1>"]
+    assert lines("war", ("#C", "war")) == ["**Alpha** → <@&1>"]
 
 
 # ------------------------------------------------------------------ instant updates on clan changes
@@ -946,9 +943,8 @@ async def test_the_list_marks_the_roles_of_a_removed_clan(db):
     run = RoleCommands(db, Server())
     await run("list")
     fields = {f.name: f.value for e in run.embeds for f in e.fields}
-    assert fields["Clan roles (3)"].split("\n") == [
-        "**Alpha** · Everyone → <@&50>",
-        "**Bravo** (removed) · Everyone → <@&50>",
-        "**#C9Q** (removed) · Everyone → <@&50>",
+    assert fields["Clan roles"].split("\n") == [
+        "**Alpha**, **#C9Q** (removed), **Bravo** (removed)",
+        "Every rank → <@&50>",
     ]
-    assert fields["War lineup (1)"] == "⚔️ **Bravo** (removed) → <@&51>"
+    assert fields["War lineup"] == "**Bravo** (removed) → <@&51>"
