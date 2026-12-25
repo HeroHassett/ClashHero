@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 import coc
 import discord
 import pytest
+import test_legend_week_totals as week
 from test_roster_flows import FakeGuild
 
 from clashhero.cogs import legends as cog
@@ -722,6 +723,7 @@ async def test_weekly_tier_reminder(db, sent, monkeypatch):
 
     monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
     await add_player(db, league="Legend League II", day="2026-11-29")
+    await db.execute("INSERT INTO player_names VALUES (?, 'Hero', '2026-11-01T12:00:00+00:00')", (TAG,))
     await attacks(db, 26, day="2026-11-27")
     await _sub(db, player=TAG)
     week_end = datetime(2026, 11, 30, 5, tzinfo=UTC)
@@ -732,6 +734,18 @@ async def test_weekly_tier_reminder(db, sent, monkeypatch):
         f"⏱️ End of the ranked week: <t:{int(week_end.timestamp())}:R>",
     ]
     assert dm.file.filename == "ranked-week.png"
+
+
+async def test_a_weekly_reminder_doesnt_count_too_exactly_when_battles_are_missing(db, sent):
+    """Somebody who was done read that 14 attacks are left. The card says already that some are missing."""
+    await week.joined_midweek(db)
+    await _sub(db, player=week.TAG)
+    await reminders(db, SEASON_END - timedelta(minutes=50))
+    [dm] = sent.dms
+    assert dm.embed.description.split("\n")[::2] == [
+        "⚔️ At most **14** of **30** attacks left",
+        f"-# {week.BATTLES_MISSING}",
+    ]
 
 
 SEASON_END = datetime(2026, 12, 28, 5, tzinfo=UTC)  # a Monday: the ranked week ends with it
