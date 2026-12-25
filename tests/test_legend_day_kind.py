@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
+from test_legend_phone_tables import week_totals
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
@@ -286,7 +287,7 @@ async def test_week_before_a_demotion(db, drawn):
     await legend_week(db)
     msg = await run(db, cog.Legends.legends_week, TAG, None, 1)
     assert "**Legend League I** · Week of Dec\xa014 – Dec\xa021" in msg["embed"].description
-    assert msg["embed"].fields[0].value.startswith("**56** ·")
+    assert week_totals(msg["embed"])[0].startswith("⚔️ **56** attacks")
     assert "file" not in msg and not drawn
 
 
@@ -296,7 +297,7 @@ async def test_week_before_a_promotion(db, drawn):
     await ranked_week(db)
     msg = await run(db, cog.Legends.legends_week, TAG, None, 1)
     assert msg["embed"].description.startswith("**Ranked week of Dec\xa014 – Dec\xa021**\n")
-    assert msg["embed"].fields[0].value.startswith("**12** ·")
+    assert week_totals(msg["embed"])[0].startswith("⚔️ **12** attacks")
     assert msg["file"].filename == "ranked-week.png"
 
 
@@ -305,9 +306,9 @@ async def test_no_limit_on_a_past_week_with_more_attacks_than_the_league_now_all
     await add_player(db, "Electro League 33")
     await ranked_week(db, attacks=22)
     msg = await run(db, cog.Legends.legends_week, TAG, None, 1)
-    assert msg["embed"].fields[0].value.startswith("**22** ·")
+    assert week_totals(msg["embed"])[1].startswith("⚔️ **22** attacks")
     e = await cog._logs_day_view(NS(db=db), TAG, "2026-12-16", None)
     assert "Attacks 22**" in e.description
     await ranked_week(db, MONDAY, attacks=18)
     msg = await run(db, cog.Legends.legends_week, TAG, None, 0)
-    assert msg["embed"].fields[0].value.startswith("**18/18** ·")
+    assert week_totals(msg["embed"])[1].startswith("⚔️ **18/18** attacks")

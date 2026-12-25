@@ -21,7 +21,7 @@ from test_legend_not_followed import (  # noqa: F401
     week,
     wins,
 )
-from test_legend_phone_tables import week_rows
+from test_legend_phone_tables import week_rows, week_totals
 
 LAST_WEEK = "2026-12-14"
 SOME_IN_LOG = "ℹ️ Only part of this week is still in **Alice**'s battle log."
@@ -62,7 +62,7 @@ async def test_the_week_they_left_in_is_read_live(back, week_card):  # noqa: F81
     shown = week_rows(embed)
     assert shown["Dec 16"][:2] == ["80", "160"] and shown["Dec 17"][:2] == ["160", "—"]
     assert shown["Dec 20"][:3] == ["—", "—", "+400¹⁰"]
-    assert week_card[-1]["trophies"] is None and embed.description.endswith(SOME_IN_LOG)
+    assert week_card[-1]["trophies"] is None and week_totals(embed)[0] == SOME_IN_LOG
 
 
 async def test_the_day_card_of_the_week_they_left_in(back, week_card):  # noqa: F811
@@ -83,7 +83,7 @@ async def test_the_week_they_left_in_once_the_log_has_none_of_it(back, week_card
     """Whether it is full, comes without the battles it should have, or doesn't come at all."""
     embed = (await week(back, api, weeks_ago=1))["embed"]
     assert week_rows(embed)["Dec 17"][:2] == ["160", "—"] and week_card[-1]["trophies"] is None
-    assert embed.description.endswith(f"```\n{MAY_BE_MISSING}")
+    assert week_totals(embed)[0] == MAY_BE_MISSING
     msg = await day_command(back, api, days_ago=7)
     assert week_card[-1]["trophies"] is None and msg["content"].splitlines()[-1] == MAY_BE_MISSING
     embed = await logs(back, api, "day", "2026-12-15")
@@ -99,7 +99,7 @@ async def test_a_week_they_left_in_and_never_came_back(db, week_card):  # noqa: 
     """While the API is down there's only what ClashHero has: 200 trophies on Thursday."""
     await left_last_week(db)
     embed = (await week(db, Api(error=TimeoutError()), weeks_ago=1))["embed"]
-    assert embed.author.name == DOWN and embed.description.endswith(f"```\n{MAY_BE_MISSING}")
+    assert embed.author.name == DOWN and week_totals(embed)[0] == MAY_BE_MISSING
     assert week_rows(embed)["Dec 17"][:2] == ["160", "—"] and week_card[-1]["trophies"] is None
 
 
@@ -113,7 +113,7 @@ async def test_back_within_the_week(db, week_card):  # noqa: F811
     api = Api()
     embed = (await week(db, api, weeks_ago=1))["embed"]
     assert (api.reads, week_card[-1]["trophies"]) == (0, 600)
-    assert embed.description.endswith(f"```\n{BATTLES_MISSING}")
+    assert week_totals(embed)[0] == BATTLES_MISSING
 
 
 # ------------------------------------------------------------------ left on the last day of a week

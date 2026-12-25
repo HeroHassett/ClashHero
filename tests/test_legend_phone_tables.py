@@ -52,6 +52,11 @@ def week_rows(embed) -> dict[str, list[str]]:
     return days
 
 
+def week_totals(embed) -> list[str]:
+    """The lines under that table."""
+    return embed.description.split("```")[-1].split("\n")[1:]
+
+
 # ------------------------------------------------------------------ /legends week
 
 

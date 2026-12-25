@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 import pytest
 from PIL import Image
 from test_cards import open_png
+from test_legend_phone_tables import week_rows
 
 from clashhero.cogs import legends as cog
 from clashhero.services import cards
@@ -230,7 +231,7 @@ async def test_week_attaches_the_grid(db, monkeypatch, spy):
     embed, file = msg["embed"], msg["file"]
     assert embed.image.url == "attachment://ranked-week.png" and file.filename == "ranked-week.png"
     assert open_png(file.fp.read()).size == (1000, cards.ranked_week_height(5))
-    assert embed.fields  # the text embed and its day table stay
+    assert week_rows(embed)["Nov 2"][1] == "40"  # the text and its day table stay
     kw = spy["week"]
     assert (kw["player_name"], kw["trophies"], kw["cap"]) == ("Amy", 67, 30)  # the week's battles
     assert [(b.trophies, b.stars) for b in kw["attacks"]] == [(40, 3), (1, 0)]
@@ -263,7 +264,7 @@ async def test_week_falls_back_to_text(db, monkeypatch, caplog):
     monkeypatch.setattr(cards, "render_ranked_week", broken)
     with caplog.at_level(logging.ERROR):
         msg = await run(db, cog.Legends.legends_week, 0)
-    assert "file" not in msg and msg["embed"].fields
+    assert "file" not in msg and week_rows(msg["embed"])
     assert any("ranked week card" in r.getMessage() for r in caplog.records)
 
 

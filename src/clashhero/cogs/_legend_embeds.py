@@ -239,6 +239,13 @@ def _counted(change: str, battles: int, digits: int) -> str:
     return change + str(battles).translate(SUPERSCRIPT).ljust(digits)
 
 
+def _fought(kind: str, hits: Sequence[int], cap: int | None) -> str:
+    """The attacks or the defenses of a day or a week, and what they made when there were any:
+    ``**24/30** attacks · ▲ **+960**``."""
+    noun = kind if len(hits) == 1 and not cap else f"{kind}s"
+    return SEP.join([f"**{count(hits, cap)}** {noun}", *([_trophies(sum(hits))] if hits else [])])
+
+
 WEEK_HEADS = ("DAY", "END", "ATK", "DEF", "NET")
 
 
@@ -252,26 +259,25 @@ def week_embed(
     weekly_cap: int | None,
     color: discord.Color | None = None,
     missing: int = 0,
+    note: str | None = None,
     cut_short: Collection[str] = (),
 ) -> discord.Embed:
     """A ranked week (Monday 05:00 UTC to Monday): the player as the title, the league (its icon)
     and the week's dates, one table row per legend day (dashes for battles nobody recorded, and
-    for a day still to come; ``~-175`` when it's not certain what its auto defenses cost), then the
-    attacks, defenses and net with green up / red down arrows. A day starts where the row above ends;
-    where it doesn't, a row says what it starts with.
+    for a day still to come; ``~-175`` when it's not certain what its auto defenses cost), then a line
+    each for the attacks, the defenses and the net, with green up / red down arrows. A day starts where
+    the row above ends; where it doesn't, a row says what it starts with.
     ``missing``: the trophies of battles that aren't in ``days``; the net counts them, and a line
-    says so. ``cut_short``: days recorded only in part, their end marked * and explained in the
-    footer."""
-    rows, att, dfn, offense, defense = [], 0, 0, 0, 0
+    says so. ``note``: the line about a week that nobody knows the total of, which has no net then.
+    ``cut_short``: days recorded only in part, their end marked * and explained in the footer."""
+    rows = []
+    attacks = [trophies for d in days for trophies in d.stats.attacks]
+    defenses = [trophies for d in days for trophies in d.stats.defenses]
     att_digits = max(len(str(len(d.stats.attacks))) for d in days)
     dfn_digits = max(len(str(len(d.stats.defenses))) for d in days)
     unmarked = " " * any(d.day in cut_short for d in days)  # keeps the numbers in line with a marked one
     for before, d in zip((None, *days), days, strict=False):
         s = d.stats
-        att += len(s.attacks)
-        dfn += len(s.defenses)
-        offense += s.offense
-        defense += s.defense
         known = s.tracked or d.start is not None or d.end is not None
         if known and (before is None or d.start != before.end):
             rows.append(["Start", _cell(d.start) + unmarked, "", "", ""])
@@ -295,16 +301,19 @@ def week_embed(
         head = " ".join(x for x in (EMOJIS.league(league), f"**{league}**", f"· Week of {span}") if x)
     else:
         head = f"**Ranked week of {span}**"
-    e.description = f"{head}\n{phone_table(rows, WEEK_HEADS, left=(0,), named=False)}"
-    if missing:
-        e.description += f"\n{BATTLES_MISSING}"
+    lines = [head, phone_table(rows, WEEK_HEADS, left=(0,), named=False)]
+    if missing or note:
+        lines.append(note or BATTLES_MISSING)
     if not any(d.stats.tracked for d in days):  # nothing to add up
+        e.description = "\n".join(lines)
         e.set_footer(text="days reset 05:00 UTC")
         return e
-    attacks = f"{att}/{weekly_cap}" if weekly_cap else str(att)
-    e.add_field(name="Attacks", value=f"**{attacks}** · {_trophies(offense)}")
-    e.add_field(name="Defenses", value=f"**{dfn}** · {_trophies(defense)}")
-    e.add_field(name="Net", value=_trophies(offense + defense + missing))
+    lines.append(f"{kind_icon('attack')} {_fought('attack', attacks, weekly_cap)}")
+    lines.append(f"{kind_icon('defense')} {_fought('defense', defenses, weekly_cap)}")
+    if (attacks or defenses or missing) and not note:
+        net = _trophies(sum(attacks) + sum(defenses) + missing)
+        lines.append(f"{EMOJIS.get('res_trophy', '🏆')} {net} net")
+    e.description = "\n".join(lines)
     hits = [h for d in days for h in _day_hits(d.stats)]
     footer = [source_note(hits), "days reset 05:00 UTC"]
     if any(d.day in cut_short for d in days):
@@ -424,10 +433,10 @@ def reminder_embed(
 
 
 def _trophies(n: int) -> str:
-    """A day's trophies with a green up or red down arrow."""
+    """Trophies won or lost with a green up or red down arrow."""
     if not n:
         return "**0**"
-    return f"{L.arrow('up' if n > 0 else 'down')} **{signed(n)}**"
+    return f"{L.arrow('up' if n > 0 else 'down')} **{n:+,d}**"
 
 
 def _arrowed(n: int) -> str:
@@ -539,7 +548,7 @@ def armies_embed(
     if trophies is not None:
         totals.append(f"{EMOJIS.get('res_trophy', '🏆')} **{_about(trophies, estimated)}**")
     if tracked:
-        totals += [f"**{count(values, cap)}** {noun.lower()}", _trophies(sum(values))]
+        totals.append(_fought(kind, values, cap))
     else:
         totals.append(f"{MISSING} {noun.lower()}")
     e.description = head + "\n" + SEP.join(totals)
