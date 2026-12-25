@@ -1,6 +1,7 @@
 """/track: which alerts a command is about, what it changes in them, and what it answers."""
 
 import re
+from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import discord
@@ -10,7 +11,7 @@ from test_roster_flows import FakeBot
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
-from clashhero.utils.fmt import player_link
+from clashhero.utils.fmt import player_link, ts
 from clashhero.utils.resolve import ResolveError
 
 EVE, KAI = "#2PP", "#8QQ"  # players
@@ -22,6 +23,7 @@ CHANNELS = {GENERAL: (HOME, "general"), LEGENDS: (HOME, "legends"), ABROAD: (AWA
 PING, AWAY_PING = 7, 8  # a role of each server
 ON = "⚔️ on · 🛡️ on"
 ELSEWHERE = "That alert was set up in a direct message or another server"
+NOW = datetime(2026, 11, 26, 12, tzinfo=UTC)  # a Thursday; days end at 05:00 UTC, weeks on Monday then
 
 
 class Server(ServerGuild):
@@ -43,7 +45,12 @@ class Track:
         self.bot.get_guild = self.servers.get
         for cid, (server, name) in CHANNELS.items():
             self.bot.channels[cid].name, self.bot.channels[cid].guild = name, self.servers[server]
-        self.legends = cog.Legends(self.bot)
+        self.legends, self.league = cog.Legends(self.bot), "Legend League I"
+        self.bot.coc.get_player = self.get_player
+
+    async def get_player(self, tag):
+        """A player as the game knows them now."""
+        return NS(tag=tag, name="Eve", league=NS(name=self.league))
 
     async def alert(self, who, channel=0, *, player=EVE, server=HOME, role=None, **options):
         """Somebody has an alert: to a channel, or to their DMs, set up on ``server``."""
@@ -89,6 +96,11 @@ class Track:
         rows = await repo.list_subscriptions(self.db)
         return [(r["user_id"], r["channel_id"], r["attacks"], r["ping_role_id"]) for r in rows]
 
+    async def switches(self):
+        """What the alerts there are are for: attacks, defenses, the reminder, and the role."""
+        rows = await repo.list_subscriptions(self.db)
+        return [(r["attacks"], r["defenses"], r["day_end_reminder"], r["ping_role_id"]) for r in rows]
+
     def to(self, channel):
         return self.bot.channels[channel]
 
@@ -99,6 +111,7 @@ async def track(db, monkeypatch):
         return interaction.guild_id is not None and interaction.user.id == LEA
 
     monkeypatch.setattr(cog, "has_permission", managers)
+    monkeypatch.setattr(cog, "_now", lambda: NOW)
     for tag, name in ((EVE, "Eve"), (KAI, "Kai")):
         await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
     return Track(db)
@@ -111,6 +124,104 @@ def role(rid):
 def block(where, switches=ON, *more, player=EVE, name="Eve"):
     """An alert as the list shows it."""
     return "\n".join([f"[{name}]({player_link(player)}) `{player}` → {where}", switches, *more])
+
+
+# ------------------------------------------------------------------ adding one
+
+
+async def test_a_new_alert_is_for_attacks_and_defenses(track):
+    assert await track.run("add", ANN, EVE) == ["✅ Alert created:\n" + block("DM")]
+    assert await track.switches() == [(1, 1, 0, None)]
+
+
+@pytest.mark.parametrize(
+    ("given", "switches", "shown"),
+    [
+        ({}, (0, 1, 1, PING), "⚔️ off · 🛡️ on · ⏱️ 1h reminder\nPings <@&7>"),
+        ({"attacks": True}, (1, 1, 1, PING), "⚔️ on · 🛡️ on · ⏱️ 1h reminder\nPings <@&7>"),
+        ({"defenses": False}, (0, 0, 1, PING), "⚔️ off · 🛡️ off · ⏱️ 1h reminder\nPings <@&7>"),
+        ({"reminder": False}, (0, 1, 0, PING), "⚔️ off · 🛡️ on\nPings <@&7>"),
+        ({"ping_role": 9}, (0, 1, 1, 9), "⚔️ off · 🛡️ on · ⏱️ 1h reminder\nPings <@&9>"),
+    ],
+)
+async def test_adding_an_alert_again_changes_only_what_is_given(track, given, switches, shown):
+    """The role and the reminder were gone, attacks came back, and the answer didn't tell."""
+    given = {name: role(value) if name == "ping_role" else value for name, value in given.items()}
+    await track.alert(LEA, LEGENDS, role=PING, attacks=False, reminder=True)
+    [answer] = await track.run("add", LEA, EVE, channel=track.to(LEGENDS), **given)
+    assert answer.split("\n\n")[0] == "✅ Alert updated:\n" + block("<#101>", shown)
+    assert await track.switches() == [switches]
+
+
+async def test_adding_an_alert_again_doesnt_leave_it_without_anything_to_tell(track):
+    await track.alert(ANN, defenses=False)
+    with pytest.raises(ResolveError, match="Turn on at least one of attacks, defenses or the reminder."):
+        await track.run("add", ANN, EVE, attacks=False)
+    assert await track.switches() == [(1, 0, 0, None)]
+
+
+async def test_somebody_elses_alert_for_the_same_channel_is_another_one(track):
+    await track.alert(SAM, LEGENDS, role=PING, attacks=False)
+    assert "Alert created" in (await track.run("add", ANN, EVE, channel=track.to(LEGENDS)))[0]
+    assert await track.switches() == [(0, 1, 0, PING), (1, 1, 0, None)]
+
+
+def on_day(day, hour, minute=0):
+    return datetime(2026, 11, day, hour, minute, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("league", "now", "due"),
+    [
+        ("Legend League I", NOW, on_day(27, 4)),
+        ("Legend League I", on_day(27, 3, 59), on_day(27, 4)),
+        ("Legend League I", on_day(27, 4, 30), on_day(27, 4, 30)),  # it still goes out
+        ("Legend League I", on_day(27, 4, 55), on_day(28, 4)),
+        ("Electro League 33", NOW, on_day(30, 4)),
+        ("Electro League 33", on_day(30, 4, 55), datetime(2026, 12, 7, 4, tzinfo=UTC)),
+    ],
+)
+async def test_the_answer_says_when_the_next_reminder_comes(track, monkeypatch, league, now, due):
+    """In the weekly leagues only on Mondays: "1 hour before the reset" sounded like every day."""
+    monkeypatch.setattr(cog, "_now", lambda: now)
+    track.league = league
+    [answer] = await track.run("add", ANN, EVE, reminder=True)
+    assert answer.endswith(f"\n\n⏱️ Next reminder {ts(due, 'f')}, if attacks are left.")
+
+
+async def test_a_reminder_that_went_out_already_comes_next_the_day_after(track, monkeypatch):
+    monkeypatch.setattr(cog, "_now", lambda: on_day(27, 4, 30))
+    sent = await track.alert(ANN, reminder=True)
+    await repo.mark_reminder_sent(track.db, sent, "2026-11-26")
+    [answer] = await track.run("add", ANN, EVE)
+    assert answer.endswith(f"\n\n⏱️ Next reminder {ts(on_day(28, 4), 'f')}, if attacks are left.")
+
+
+async def test_a_player_without_ranked_battles_yet_has_no_next_reminder(track):
+    track.league = "Titan League 25"
+    [answer] = await track.run("add", ANN, EVE, reminder=True)
+    later = "ℹ️ Alerts start once the player reaches Dragon League 28 or higher."
+    assert answer == f"✅ Alert created:\n{block('DM', f'{ON} · ⏱️ 1h reminder')}\n\n{later}"
+
+
+async def test_an_edited_reminder_says_when_it_comes_next_too(track):
+    await track.db.execute("UPDATE players SET league = 'Electro League 33' WHERE player_tag = ?", (EVE,))
+    await track.alert(ANN)
+    [answer] = await track.run("edit", ANN, EVE, reminder=True)
+    assert answer.endswith(f"\n\n⏱️ Next reminder {ts(on_day(30, 4), 'f')}, if attacks are left.")
+    assert "Next reminder" not in (await track.run("edit", ANN, EVE, reminder=False))[0]
+
+
+async def test_nobody_gets_public_posts_who_picked_direct_messages(track):
+    """The channel won without a word: everybody could read what was meant for one."""
+    direct = cog.DESTINATIONS[0]
+    with pytest.raises(ResolveError, match="^Pick your DMs or a channel, not both.$"):
+        await track.run("add", ANN, EVE, destination=direct, channel=track.to(GENERAL))
+    assert await track.stored() == []
+    await track.run("add", ANN, EVE, destination=direct)
+    await track.run("add", ANN, EVE, channel=track.to(GENERAL))  # a channel alone is enough
+    await track.run("add", SAM, EVE, destination=cog.DESTINATIONS[1])  # this one
+    assert [(who, where) for who, where, *_ in await track.stored()] == [(ANN, 0), (ANN, 100), (SAM, 100)]
 
 
 # ------------------------------------------------------------------ picking one
