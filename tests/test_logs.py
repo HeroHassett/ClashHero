@@ -341,7 +341,7 @@ def test_arrows_are_coloured_emojis_when_uploaded(monkeypatch):
     )
     assert E._arrow("up") == "<:ui_arrow_up:1>" and E._arrow("up", "blue") == "▲"
     leave = E.member_leave_embed("Clan", M, 39, 74, 0)
-    assert "**74** <:ui_arrow_up:1> **0** <:ui_arrow_down:2>" in leave.description
+    assert "**74**\xa0<:ui_arrow_up:1> **0**\xa0<:ui_arrow_down:2>" in leave.description
     assert E.role_change_embed("C", "A", "#A", "admin", "member").description.startswith(
         "<:ui_arrow_down:2> Demoted"
     )
@@ -519,7 +519,7 @@ def test_player_posts(monkeypatch):
     assert up.color == E.GREEN and up.description.split("\n") == [
         "<:up:3> Promoted to **Legend I**",
         "was Legend II",
-        "<:th17:1>**17**",  # no trophies: after the weekly change they're 0 for everybody
+        "<:th17:1>\u2060**17**",  # no trophies: after the weekly change they're 0 for everybody
     ]
     down = E.league_change_embed("Al", "#A", "Legend I", "Legend II")
     assert down.description.startswith("<:down:4> Dropped to") and down.color == E.RED
@@ -1297,12 +1297,39 @@ def test_join_and_leave_lines():
     assert "**3,221**" in more and "**0.79%** rushed" in more
     assert "rushed" not in E.member_join_embed("A", M, 30, E.JoinStats(18, 1, None, (), 0, None)).description
     leave = E.member_leave_embed("Meadow", M, 29, 12, 3, badge_url="https://x/b.png")
-    assert leave.description.endswith("**12** ▲ **3** ▼")
+    assert leave.description.endswith("**12**\xa0▲ **3**\xa0▼")
     assert leave.footer.icon_url == "https://x/b.png"
     moved = E.with_new_clan(leave, "Somewhere Else!", "#2CCUUVVJ9")
     assert moved.footer.text == "Left Meadow [29/50]\nJoined Somewhere Else! (#2CCUUVVJ9)"
     assert moved.footer.icon_url == "https://x/b.png"
     assert "this server" in E.with_new_clan(leave, None, "#N", own_clan=True).footer.text
+
+
+def test_a_phone_never_parts_an_icon_from_its_number(monkeypatch):
+    """Its app may end a line right after a picture: the last hero's level then stood alone on the next
+    one. The invisible U+2060, or a no-break space, holds the two together."""
+    from clashhero.services.emojis import EMOJIS
+
+    icons = "th16 th18 lt_legend_i barbarian_king archer_queen ui_war_star ui_donate_troops super_archer"
+    arrows = {"ui_arrow_up": "<:up:2>", "ui_arrow_down": "<:down:3>"}
+    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1>" for n in icons.split()} | arrows)
+    join = E.member_join_embed("Meadow", M, 30, STATS).description.split("\n")
+    heroes = "<:barbarian_king:1>\u2060**110** <:archer_queen:1>\u2060**110**"
+    # The two lines hold what they always did, in the same order.
+    assert join[0] == f"<:th18:1>\u2060**18** <:lt_legend_i:1>\u2060**4,938** {heroes}"
+    assert join[1].startswith("<:ui_war_star:1>\u2060**3,221** ")
+    leave = E.member_leave_embed("Meadow", M, 29, 12_345, 6_789).description
+    donated = "<:ui_donate_troops:1>\u2060**12,345**\xa0<:up:2> **6,789**\xa0<:down:3>"
+    assert leave.startswith("<:th16:1>\u2060**16** ") and leave.endswith(donated)
+    ctx = E.PlayerContext(town_hall=18, league="Legend I", trophies=5227)
+    for post in (
+        E.name_change_embed("#A", "Al", "Alice", ctx),
+        E.war_preference_embed("Alice", "#A", True, ctx),
+        E.role_change_embed("Meadow", "Alice", "#A", "member", "admin", town_hall=18, trophies=5227),
+    ):
+        assert "<:th18:1>\u2060**18**" in post.description
+    [boosts] = E.super_troops_embeds("Clan", [("Bob", "#B", ["Super Archer"])])
+    assert boosts.description.endswith("boosted <:super_archer:1>\xa0**Super Archer**")
 
 
 async def _setup_move_logs(db):
