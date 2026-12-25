@@ -97,10 +97,12 @@ class Game:
         return NS(name="Far_Away", tag=tag, badge=badge, members=[NS(tag=t) for t in self.members])
 
 
-async def raids(db, weeks_back: int = 0, *, game: Game | None = None, clan: str | None = None):
+async def raids(
+    db, weeks_back: int = 0, *, game: Game | None = None, clan: str | None = None, collector=None
+):
     """The page as it's sent."""
     inter, bot = interaction(db, guild_id=1)
-    bot.coc = game
+    bot.coc, bot.collector = game, collector
     await Capital.raids.callback(Capital(bot), inter, clan, weeks_back)
     [sent] = inter.followup.sent
     return sent["embed"]
@@ -300,7 +302,8 @@ async def test_the_final_numbers_come_from_the_game_right_after_the_end(db, clan
     assert game.asked == 1
 
 
-DOWN = [TimeoutError(), coc.Maintenance(NS(status=503, reason="down"), "maintenance")]
+REFUSED = coc.PrivateWarLog(NS(status=403, reason="Forbidden"), "accessDenied")  # as coc.py calls it
+DOWN = [TimeoutError(), coc.Maintenance(NS(status=503, reason="down"), "maintenance"), REFUSED]
 
 
 @pytest.mark.parametrize("down", DOWN)
@@ -383,3 +386,11 @@ async def test_a_saved_page_doesnt_say_who_can_still_attack(db, clan, clock, sta
     assert e.description.startswith("-# The Clash of Clans API couldn't be reached. Saved data from <t:")
     missed = [("▼ Attacks missed (2)", "\u0633\u0627\u0631\u0629\u200e 1/5, Bo\\_b 4/5")]
     assert fields(e) == (missed if state == "ended" else [])
+
+
+async def test_its_saved_page_is_there_while_the_bots_key_is_refused(db, clan, clock):
+    await weekend(db, LAST, RAIDERS, clan=FAR)
+    refusing = NS(in_maintenance=True, maintenance_since=None, outage=True, refused=True)
+    e = await raids(db, clan=FAR, game=Game(down=REFUSED), collector=refusing)
+    assert "has refused the bot's key" in e.description and "\n-# Saved data from <t:" in e.description
+    assert "Bo_b" in e.description
