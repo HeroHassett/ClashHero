@@ -394,7 +394,7 @@ def rank_table(
     empty: str = NO_ROWS,
     gap: int = 2,
     groups: Sequence[str] = (),
-    marks: Sequence[str] = (),
+    tails: Sequence[str] = (),
 ) -> str:
     """Table in a code block: uppercase header, ``gap`` spaces between columns, values right-aligned
     so digits line up (columns in ``left`` left-aligned), and the name LAST, unpadded and clipped
@@ -402,14 +402,14 @@ def rank_table(
     columns out of line (``named=False``: a table without names, every column aligned). Rows that
     would take it past ``limit`` characters are left off, with "… and N more" under the block.
     Without rows it's the ``empty`` sentence: bare column heads look broken. ``groups``: each row's,
-    named on a line above the group's first row. ``marks``: what stands right behind each row's name (a
-    star, a tag) and is never cut; the name makes room for it."""
+    named on a line above the group's first row. ``tails``: what stands right behind each row's name
+    (`` #2PP``) and is never cut; the name makes room for it."""
     if not rows:
         return empty
     if named:
         cells = [
-            [str(c).replace("`", "'") for c in r[:-1]] + [_name_cell(r[-1], name_width, mark)]
-            for r, mark in zip(rows, marks or [""] * len(rows), strict=True)
+            [str(c).replace("`", "'") for c in r[:-1]] + [_name_cell(r[-1], name_width, tail)]
+            for r, tail in zip(rows, tails or [""] * len(rows), strict=True)
         ]
     else:
         cells = [[str(c).replace("`", "'") for c in r] for r in rows]
@@ -460,15 +460,15 @@ def phone_table(
     left: Iterable[int] = (),
     empty: str = NO_ROWS,
     groups: Sequence[str] = (),
-    marks: Sequence[str] = (),
+    tails: Sequence[str] = (),
 ) -> str:
     """A ``rank_table`` that fits a small phone (``SMALL_PHONE_WIDTH``): a longer line would tear the name
     off its numbers. Two spaces between the columns where the longest name still fits beside them, else
     one; numbers that are too long even for that take their room from the name."""
     need = LONGEST_NAME
-    for r, mark in zip(rows, marks, strict=False):
+    for r, tail in zip(rows, tails, strict=False):
         name = min(LONGEST_NAME, display_width(cell_text(_text(r[-1]))))
-        need = max(need, name + display_width(mark))
+        need = max(need, name + display_width(tail))
     for gap in (2, 1):
         room = name_room(rows, headers, most=max(NAME_WIDTH, need), least=8, gap=gap, width=SMALL_PHONE_WIDTH)
         if room >= need:
@@ -482,11 +482,20 @@ def phone_table(
         empty=empty,
         gap=gap,
         groups=groups,
-        marks=marks,
+        tails=tails,
     )
 
 
-LEFT_MARK = " *"  # behind the name of somebody who isn't in the clan any more
+def _name_cell(name: object, width: int | None, tail: str = "") -> str:
+    """The last cell of a table's row: the name clipped to ``width`` columns together with the ``tail``
+    behind it. After an Arabic or Hebrew name an invisible mark keeps the tail on its right."""
+    if not tail:
+        return cell_text(_text(name), width)
+    room = None if width is None else width - display_width(tail)
+    return shown_name(cell_text(_text(name), room)) + tail
+
+
+LEFT_MARK = "*"  # behind the name of somebody who isn't in the clan any more
 
 
 def same_names(players: Iterable[Mapping[str, Any]]) -> set[str]:
@@ -504,7 +513,7 @@ def listed(player: Mapping[str, Any], same: Collection[str]) -> str:
 
 
 def name_marks(rows: Sequence[Mapping[str, Any]], same: Collection[str] | None = None) -> list[str]:
-    """What stands behind the names of a table's players (its ``marks``): the tag of whoever shares their
+    """What stands behind the names of a table's players (its ``tails``): the tag of whoever shares their
     name (is in ``same``), and :data:`LEFT_MARK` for whoever is ``gone``."""
     same = same_names(rows) if same is None else same
     return [
@@ -515,16 +524,7 @@ def name_marks(rows: Sequence[Mapping[str, Any]], same: Collection[str] | None =
 
 def left_note(rows: Iterable[Mapping[str, Any]], what: str = "the clan") -> str:
     """The small line under such a table that says what the mark means, when it's there."""
-    return f"\n-# \\{LEFT_MARK.strip()} = has left {what} since" if any(r.get("gone") for r in rows) else ""
-
-
-def _name_cell(name: object, width: int | None, mark: str = "") -> str:
-    """The last cell of a table's row: the name clipped to ``width`` columns together with the ``mark``
-    behind it. After an Arabic or Hebrew name an invisible sign keeps the mark on its right."""
-    if not mark:
-        return cell_text(_text(name), width)
-    room = None if width is None else width - display_width(mark)
-    return shown_name(cell_text(_text(name), room)) + mark
+    return f"\n-# \\{LEFT_MARK} = has left {what} since" if any(r.get("gone") for r in rows) else ""
 
 
 def _text(value: object) -> str | None:

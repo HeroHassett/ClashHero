@@ -380,7 +380,7 @@ def test_the_tier_and_the_bar_go_once_every_tier_is_unlocked(clock):
 async def test_a_player_who_has_left_since_is_marked(db, clan, clock):
     await moved(db, ALICE, "leave", at(12, 23))
     for e in (await run_clangames(db), await live_message(db)):
-        assert "1   4,000  Alice * ✅\n2   1,200  Bob\n```\n-# \\* = has left the clan since" in e.description
+        assert "1   4,000  Alice* ✅\n2   1,200  Bob\n```\n-# \\* = has left the clan since" in e.description
         assert "**5,200** clan points" in e.description  # the points still count
     await moved(db, ALICE, "join", at(12, 24))
     for e in (await run_clangames(db), await live_message(db)):

@@ -450,7 +450,7 @@ async def test_contributions_mark_who_has_left_the_clan(contributions):
         ("#2PP", "Alice", 500, "#C"), ("#2QQ", "Bob", 900, "#2VV"), ("#2LL", "Carol", 100, None)
     )
     assert text.startswith("**1,500** from **3** players\n")
-    table = "```\n#  GOLD  NAME\n1   900  Bob *\n2   500  Alice\n3   100  Carol *\n```"
+    table = "```\n#  GOLD  NAME\n1   900  Bob*\n2   500  Alice\n3   100  Carol*\n```"
     assert text.endswith(f"{table}{HAS_LEFT}")
 
 
@@ -465,13 +465,13 @@ async def test_the_mark_of_who_has_left_is_never_cut(contributions):
     long = [(f"#2P{n}", name, 1_234_567, None) for n, name in enumerate(("Sir Lancelot 15", "江" * 15))]
     text = await contributions(*long)
     [_, *rows] = code_blocks(text)[0]
-    assert rows[0].endswith("  Sir Lancelot 15 *") and rows[1].endswith("江… *")
+    assert rows[0].endswith("  Sir Lancelot 15*") and rows[1].endswith("江…*")
     assert widest(text) <= SMALL_PHONE_WIDTH
 
 
 async def test_givers_with_one_name_show_their_tags(contributions):
     text = await contributions(("#2PP", "Alice", 500, "#C"), ("#2QQ", "Alice", 900, None))
-    assert "Alice #2QQ *\n" in text and "Alice #2PP\n" in text
+    assert "Alice #2QQ*\n" in text and "Alice #2PP\n" in text
 
 
 async def test_a_new_season_starts_without_a_total_of_zero(contributions):

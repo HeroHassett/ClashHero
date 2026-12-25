@@ -109,8 +109,8 @@ def raid_weekend_text(
         (i, f"{m['attacks']}/{m['attack_limit']}", f"{m['loot']:,}", m["name"])
         for i, m in enumerate(members, 1)
     ]
-    heads, marks = ["#", "ATK", "LOOT", "NAME"], name_marks(members, same)
-    return f"{head}\n{phone_table(data, heads, limit=PAGE_LIMIT - len(head), marks=marks)}"
+    heads, tails = ["#", "ATK", "LOOT", "NAME"], name_marks(members, same)
+    return f"{head}\n{phone_table(data, heads, limit=PAGE_LIMIT - len(head), tails=tails)}"
 
 
 def attacks_left(members: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -209,7 +209,7 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
         table = fit_table(data, ["WEEKEND", "ATK", "LOOT"], room, left=(0,), named=False)
     else:
         data = [(*numbers, r["name"]) for numbers, r in zip(done, recent, strict=True)]
-        table = phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, marks=name_marks(recent))
+        table = phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, tails=name_marks(recent))
     return f"{text}\n{table}"
 
 
@@ -420,7 +420,7 @@ class Capital(BaseCog):
             total = f"**{sum(r['capital_gold'] for r in rows):,}** from {bold_count(len(rows), 'player')}"
             head, note = "\n".join([total, *when]), left_note(rows)
             room = PAGE_LIMIT - len(head) - len(note)
-            table = phone_table(data, ["#", "GOLD", "NAME"], limit=room, marks=name_marks(rows))
+            table = phone_table(data, ["#", "GOLD", "NAME"], limit=room, tails=name_marks(rows))
             text = f"{head}\n{table}{note}"
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(

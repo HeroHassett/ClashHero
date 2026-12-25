@@ -500,7 +500,7 @@ def games_table(rows: Sequence[Mapping[str, Any]], limit: int) -> str:
         ["#", "POINTS", "NAME"],
         limit=limit - len(note),
         empty="No points recorded yet.",
-        marks=[a + b for a, b in zip(name_marks(rows), goal, strict=True)],
+        tails=[a + b for a, b in zip(name_marks(rows), goal, strict=True)],
     )
     return table + note
 
