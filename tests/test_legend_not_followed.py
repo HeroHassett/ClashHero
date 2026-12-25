@@ -24,7 +24,8 @@ SEASON = "2026-11-30"
 LEFT_AT = f"{LEFT}T14:00:00+00:00"
 A_MOMENT_AGO = "2026-12-24T10:24:30+00:00"
 NO_RECORD = "ClashHero has no record of **Alice** {}. It follows members of linked clans and linked accounts."
-DOWN = "⚠️ The Clash of Clans API didn't answer: shown from the bot's records"
+NO_ANSWER = "⚠️ The Clash of Clans API didn't answer"
+DOWN = f"{NO_ANSWER}: shown from the bot's records"
 
 
 class Api:
@@ -285,9 +286,10 @@ async def test_today_is_read_live(left):
 
 
 async def test_today_when_nobody_can_say(left):
-    """It said "Attacks 0/8, No attacks yet"."""
+    """It said "Attacks 0/8, No attacks yet", and then "shown from the bot's records" above a line that
+    they have nothing."""
     embed = await logs(left, Api(error=TimeoutError()), "day")
-    assert embed.author.name == STORED_NOTICE
+    assert embed.author.name == NO_ANSWER
     assert embed.description == NO_RECORD.format("on Dec 24")
 
 
@@ -362,7 +364,7 @@ async def test_a_linked_account_is_not_told_that_only_those_are_followed(left):
 async def test_a_new_day_that_nobody_can_read_yet(member):
     embed = await logs(member, Api(error=TimeoutError()), "def")
     assert (embed.author.name, embed.description) == (
-        DOWN,
+        NO_ANSWER,
         "ClashHero has no record of **Alice** on Dec 24 yet.",
     )
 
@@ -382,7 +384,7 @@ async def test_an_earlier_day_says_when_the_api_did_not_answer(db):
     await store_day(db, YESTERDAY, 5180, 5206, attacks=[26])
     await store_day(db, TODAY, 5206, 5206)
     embed = await logs(db, Api(error=TimeoutError()), "day", "2026-12-22")
-    assert embed.author.name == STORED_NOTICE
+    assert (embed.author.name, embed.description) == (NO_ANSWER, NO_RECORD.format("on Dec 22"))
 
 
 # ------------------------------------------------------------------ /legends armies and /legends week
@@ -434,8 +436,23 @@ async def test_last_weeks_count_after_mondays_first_battle(db, week_card, monkey
 async def test_a_week_nobody_recorded(db):
     api = Api(today_log())
     msg = await week(db, api, weeks_ago=2)
-    assert "file" not in msg
+    assert "file" not in msg and msg["embed"].author.name is None
     assert msg["embed"].description == NO_RECORD.format("in the week of Dec 7")
+
+
+async def test_a_week_nobody_recorded_while_the_api_is_down(left):
+    embed = (await week(left, Api(error=TimeoutError()), weeks_ago=3))["embed"]
+    assert (embed.author.name, embed.description) == (NO_ANSWER, NO_RECORD.format("in the week of Nov 30"))
+
+
+@pytest.mark.parametrize("view", ["day", "def"])
+async def test_known_maintenance_above_a_day_nobody_recorded(left, view):
+    """Its line is there once."""
+    down = NS(in_maintenance=True, maintenance_since=None, outage=False)
+    bot = NS(db=left, coc=Api(), collector=down)
+    embed, _ = await cog.render_legend_view(bot, None, view, TAG, TODAY)
+    assert embed.author.name.startswith("🛠️ Clash of Clans API maintenance")
+    assert embed.description == NO_RECORD.format("on Dec 24") and not embed.footer.text
 
 
 # ------------------------------------------------------------------ what ClashHero recorded before they left
@@ -1000,7 +1017,7 @@ async def test_a_day_after_the_last_read_while_the_api_is_down(left, drawn):  # 
     """An empty card would say they haven't fought today, which nobody knows."""
     msg = await day_command(left, Api(error=coc.Maintenance()))
     assert not drawn and "file" not in msg
-    assert (msg["embed"].author.name, msg["embed"].description) == (DOWN, NO_RECORD.format("on Dec 24"))
+    assert (msg["embed"].author.name, msg["embed"].description) == (NO_ANSWER, NO_RECORD.format("on Dec 24"))
 
 
 async def test_a_member_right_after_the_reset_while_the_api_is_down(member, drawn):  # noqa: F811

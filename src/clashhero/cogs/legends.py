@@ -84,6 +84,7 @@ from clashhero.services.outbox import (
 from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import (
     MISSING,
+    NO_ANSWER,
     cell_text,
     clan_link,
     clip,
@@ -476,7 +477,7 @@ async def _no_record(
     bot, player: PlayerNow, day: str, guild_id: int | None, *, week: bool = False
 ) -> discord.Embed:
     """What a page says about a day (or ranked ``week``) that neither ClashHero nor the battle log has,
-    and why, when that's certain."""
+    and why, when that's certain. Above it, whether the API couldn't be asked."""
     name = discord.utils.escape_markdown(player.row["name"])
     when = f"in the week of {E._date(ranked_week(_noon(day)).id)}" if week else f"on {E._date(day)}"
     window = ranked_week(_noon(day)) if week else Window(day, *legend_day_bounds(_noon(day)))
@@ -487,10 +488,19 @@ async def _no_record(
         when += " yet"
     elif not is_tracked_ranked(player.row["league"]):
         why = " It records ranked battles from Dragon League 28 up."
-    return discord.Embed(
+    embed = discord.Embed(
         description=f"ClashHero has no record of **{name}** {when}.{why}",
         color=await guild_color(bot, guild_id),
     )
+    return with_notice(embed, maintenance_notice(bot) or (NO_ANSWER if player.stored else None))
+
+
+def _say_stored(bot, embed: discord.Embed, stored: bool) -> None:
+    """Say above a page that it's from ClashHero's records, unless it's :func:`_no_record`'s about a day
+    that they don't have either."""
+    notice = stored_notice(bot, stored)
+    if embed.author.name not in (notice, NO_ANSWER):
+        with_notice(embed, notice)
 
 
 def army_battles(
@@ -1497,7 +1507,7 @@ async def render_legend_view(
         kind = "defense" if view == "def" else "attack"
         player = await _player_now(bot, tag, day)
         embed, card = await _armies_card(bot, tag, day, kind, guild_id, player)
-        with_notice(embed, stored_notice(bot, player.stored))
+        _say_stored(bot, embed, player.stored)
         if card is None:
             return embed, None
         embed.set_image(url="attachment://armies.png")
@@ -1520,7 +1530,7 @@ async def render_legend_view(
         player = dataclasses.replace(player, row={**player.row, "trophies": today.end})
     if view != "day":
         embed = await _logs_season_view(bot, tag, name, season.id, summary, guild_id, player)
-    with_notice(embed, stored_notice(bot, stored))
+    _say_stored(bot, embed, stored)
     file = await _season_image(
         bot, tag, name, season.id, summary, details=details or levels, levels=levels, player=player
     )
@@ -1887,7 +1897,7 @@ async def player_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayC
                 raise
     if not some:
         embed = await _no_record(bot, await _last_known(bot, row), day, guild_id, week=weekly)
-        return DayCard(with_notice(embed, stored_notice(bot, True)), None, weekly=weekly)
+        return DayCard(embed, None, weekly=weekly)
     card = await stored_day_card(bot, tag, day, guild_id)
     notes = [f"{stored_notice(bot, True)}, last read {ts(row['updated_at'])}", card.note]
     return dataclasses.replace(card, note="\n".join(filter(None, notes)))
@@ -3028,7 +3038,6 @@ class Legends(BaseCog):
             played, days = None, await _with_log(self.bot, days, who)
         if not any(map(_known, days)):
             embed = await _no_record(self.bot, who, week.id, interaction.guild_id, week=True)
-            with_notice(embed, stored_notice(self.bot, who.stored))
             await interaction.followup.send(embed=embed)
             return
         embed = E.week_embed(
