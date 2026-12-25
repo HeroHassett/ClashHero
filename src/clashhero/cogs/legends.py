@@ -864,15 +864,20 @@ async def _week_record(bot, tag: str, day: str, player: PlayerNow) -> RankedWeek
     if player.battles is None:
         return stored
     week, today = stored.window, legend_day_id(_now())
-    before, days = [], []
-    for d in stored.days:
-        seen = repo.live_day_stats(tag, player.battles, d.day, cap=None)
-        if not days and player.recorded(d, seen.fought):
-            before.append(d)
-            continue
+    seen = [repo.live_day_stats(tag, player.battles, d.day, cap=None) for d in stored.days]
+    followed = 0
+    for i, d in enumerate(stored.days):
+        if player.recorded(d, seen[i].fought):
+            followed = i + 1
+        elif _in_log(player, d.day):
+            break
+        else:  # nobody knows all of it, as before they joined, but the days after it can be recorded
+            d.stats.partial = True
+    before, days = stored.days[:followed], []
+    for d, live in zip(stored.days[followed:], seen[followed:], strict=True):
         if d.day <= today:
-            if _in_log(player, d.day) and seen.fought >= d.stats.fought:
-                d = dataclasses.replace(d, stats=seen)
+            if _in_log(player, d.day) and live.fought >= d.stats.fought:
+                d = dataclasses.replace(d, stats=live)
             d.stats.partial = not _log_has(player.battles, player.items, d.day)
         days.append(d)
     if not days:
@@ -886,7 +891,7 @@ async def _week_record(bot, tag: str, day: str, player: PlayerNow) -> RankedWeek
         count = player.row["trophies"] if lost or today != week.id else None
         trophies = _total(week, before + days, added, count, today)
     else:
-        trophies = None if lost else added
+        trophies = None if lost or began is None else added
     if trophies == added:
         lost = [len(days)]
     days = _add_up(days, began, trophies, lost[0] if lost else 0, lost[-1] if lost else 0)
@@ -951,20 +956,19 @@ def _all_days(tag: str, days: Sequence[repo.SeasonDay], window: Window) -> list[
 
 async def _with_today(bot, tag: str, summary: repo.SeasonSummary, player: PlayerNow) -> repo.SeasonSummary:
     """The current season's recorded days, and from the battle log today and every finished day it has all
-    of, below Legend League I those of this week. A day it has only a part of keeps the battles ClashHero
-    recorded."""
+    of. Below Legend League I they are as in /legends week, the day ClashHero last read the player too: the
+    trophies stored with it are those of then, not what it ended with."""
     if player.battles is None:
         return summary
-    today = legend_day_id(_now())
-    days = await _with_log(bot, _all_days(tag, summary.days, game_season(_now())), player)
-    if (await _kind(bot, tag, today, player))[0]:
-        days += (await _week_record(bot, tag, today, player)).days
+    today, season = legend_day_id(_now()), _all_days(tag, summary.days, game_season(_now()))
+    days = await _with_log(bot, season, player)
+    for week in (d.day for d in season[::7] if d.day <= today):
+        if (await _kind(bot, tag, week, player))[0]:
+            days += (await _week_record(bot, tag, week, player)).days
     by_day = {d.day: d for d in summary.days}
     for d in filter(_known, days):
-        if d.day == today or not d.stats.partial:
+        if d.day in by_day or d.day == today or not d.stats.partial:
             by_day[d.day] = repo.SeasonDay(d.day, d.start, d.end, d.stats)
-        elif d.day in by_day:
-            by_day[d.day] = dataclasses.replace(by_day[d.day], start=d.start, end=d.end)
     return repo.SeasonSummary([by_day[day] for day in sorted(by_day)])
 
 
