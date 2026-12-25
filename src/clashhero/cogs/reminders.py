@@ -154,21 +154,6 @@ def pinged(guild: discord.Guild, cfg: Row | None) -> str:
     return f"{'only' if optin else 'everyone except'} members with {role.mention}"
 
 
-def _split_list(line: str, limit: int) -> list[str]:
-    """A line longer than ``limit`` split between its comma-separated entries."""
-    if len(line) <= limit:
-        return [line]
-    out, cur = [], ""
-    for part in line.split(", "):
-        if cur and len(cur) + 2 + len(part) > limit:
-            out.append(cur)
-            cur = part
-        else:
-            cur = f"{cur}, {part}" if cur else part
-    out.append(cur)
-    return [clip(x, limit) if len(x) > limit else x for x in out]
-
-
 class Event(NamedTuple):
     """A clan's running war, raid weekend or Clan Games."""
 
@@ -213,12 +198,16 @@ def _unseen_lines(clans: list[str]) -> list[str]:
     return [f"{ICONS['warning']} {private_log_line(clans)}"] if clans else []
 
 
+def _ends(event: Event) -> str:
+    return f"{ICONS['time']} Ends {ts(event.end)}\n"
+
+
 def _heading(type_: str, section: Section) -> str:
     clan, event = f"{type_icon(type_)} **{plain_name(section.clan)}**", section.event
-    if type_ in WARS:  # each has its own end; a raid weekend and Clan Games end for every clan at once
-        clan += f" vs **{plain_name(event.opponent)}**" if event.opponent else ""
-        clan += f"{SEP}ends {ts(event.end)}"
-    return clan
+    if type_ not in WARS:
+        return f"{clan}\n"
+    # Each war has its own end; a raid weekend and Clan Games end for every clan at once.
+    return clan + (f" vs **{plain_name(event.opponent)}**" if event.opponent else "") + f"\n{_ends(event)}"
 
 
 def _groups(type_: str, section: Section) -> list[tuple[str, list[R.Pending]]]:
@@ -237,9 +226,9 @@ def _name_lines(
     links: Mapping[str, int],
     allowed_user: Callable[[int], bool],
     absent: Collection[int],
-) -> tuple[list[str], int]:
-    """A line for each person to ping, with their accounts, then who can't be pinged; and how many
-    accounts that names."""
+) -> list[tuple[str, list[str]]]:
+    """A line for each person to ping, with their accounts, then who can't be pinged: what it begins
+    with, and the names."""
     by_user: dict[int, list[str]] = {}
     unlinked, away = [], []
     for p in pending:
@@ -252,12 +241,22 @@ def _name_lines(
             unlinked.append(name)
         elif allowed_user(uid):
             (away if uid in absent else by_user.setdefault(uid, [])).append(name)
-    lines = [f"<@{uid}> " + ", ".join(names) for uid, names in by_user.items()]
-    if unlinked:
-        lines.append("Not linked: " + ", ".join(unlinked))
-    if away:
-        lines.append("Not on this server: " + ", ".join(away))
-    return lines, len(unlinked) + len(away) + sum(map(len, by_user.values()))
+    lines = [(f"<@{uid}> ", names) for uid, names in by_user.items()]
+    lines += [("Not linked: ", unlinked), ("Not on this server: ", away)]
+    return [(start, names) for start, names in lines if names]
+
+
+def _split_lines(lines: list[tuple[str, list[str]]], limit: int) -> list[str]:
+    """These lines as text: one that's longer than ``limit`` becomes several that begin alike."""
+    out: list[str] = []
+    for start, (first, *others) in lines:
+        out.append(start + first)
+        for name in others:
+            if len(out[-1]) + len(name) + 3 > limit:
+                out.append(start + name)
+            else:
+                out[-1] += f", {name}"
+    return [f"{line}\n" for line in out]
 
 
 def build_messages(
@@ -273,41 +272,38 @@ def build_messages(
     """Render reminder text, each piece within Discord's 2,000 characters; nothing when nobody is left
     to remind. Linked players are mentioned (grouped per Discord user) if ``allowed_user`` lets them and
     they aren't ``absent`` from the server; the others are listed by name. Names are plain text (no
-    markdown or mentions)."""
+    markdown or mentions), and every piece says whose names it has."""
     sections = [s for s in sections if s.pending]
     if not sections:
         return []
     head = message if len(message) <= DISCORD_LIMIT else clip(message, DISCORD_LIMIT)
     if not include_list:
         return [head]
-    rows: list[tuple[str, str, str]] = []  # names, with what has to stand right above and below them
-    for section in sections:
-        above = f"\n{_heading(type_, section)}\n"
-        for title, pending in _groups(type_, section):
-            lines, accounts = _name_lines(type_, pending, links, allowed_user, absent)
-            for n, line in enumerate(lines):
-                rows.append((f"{above}**{title} ({accounts})**\n" if n == 0 else "", line, ""))
-                above = ""
-        if section.note and not above:
-            rows[-1] = (*rows[-1][:2], f"\n{section.note}")
-    if not rows:
-        return []
     out: list[str] = []
-    cur = head + "\n"
+    cur, anybody = head + "\n", False
     if len(cur) > limit:  # a long message goes alone, the list after it
         out.append(head)
         cur = ""
     if type_ not in WARS:
-        cur += f"{ICONS['time']} Ends {ts(sections[0].event.end)}\n"
-    for above, line, below in rows:
-        parts = _split_list(line, limit - len(above) - len(below))
-        parts[0] = above + parts[0]
-        parts[-1] += below
-        for part in parts:
-            if cur and len(cur) + len(part) + 1 > limit:
-                out.append(cur)
-                cur = ""
-            cur += part + "\n"
+        cur += _ends(sections[0].event)
+    for section in sections:
+        clan, begun = _heading(type_, section), False
+        room = limit - len(section.note)  # it stands right below the clan's names, wherever they end
+        for title, pending in _groups(type_, section):
+            lines = _name_lines(type_, pending, links, allowed_user, absent)
+            above = f"**{title} ({sum(len(names) for _, names in lines)})**\n"
+            for line in _split_lines(lines, room - len(clan) - len(above)):
+                text = ("" if begun else f"\n{clan}") + above + line
+                if cur and len(cur) + len(text) > room:
+                    out.append(cur)
+                    cur, text = "", clan + (above or f"**{title}**\n") + line
+                cur += text
+                begun, above = True, ""
+        if section.note and begun:
+            cur += f"{section.note}\n"
+        anybody = anybody or begun
+    if not anybody:
+        return []
     all_linked = all(p.player_tag in links for s in sections for p in s.pending)
     out.append(cur if all_linked else f"{cur}\n{NOT_LINKED_YET}")
     return [text.strip("\n") for text in out]
