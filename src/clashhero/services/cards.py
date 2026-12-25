@@ -900,10 +900,10 @@ HEAD_NAME = 21  # the opponent's name there
 BODY_TOP = 66  # first icon line, from the panel's top
 BODY_BOTTOM = 16
 COMPACT_H = 68  # a panel without icons
-LINE_H = 62
+LINE_H = 68
 LINE_GAP = 6
-TILE = 52
-SMALL_TILE = 40  # a hero's pet and equipment
+TILE = 58
+SMALL_TILE = 43  # a hero's pet and equipment
 TILE_GAP = 8
 GROUP_PAD = 6
 NOTE_H = 36
@@ -1031,16 +1031,16 @@ def _label_width(text: str) -> float:
     return (sum(font.getlength(c) for c in text) + _px(1.2) * (len(text) - 1)) / SCALE
 
 
-def _flow(blocks: Sequence[_Block], width: float = CONTENT_W) -> list[Line]:
-    """Lay blocks out left to right, wrapping onto new lines; a clan castle pill too long for
-    the rest of a line is split across two."""
+def _flow(blocks: Sequence[_Block], width: float = CONTENT_W, gap: float = TILE_GAP) -> list[Line]:
+    """Lay blocks out left to right, ``gap`` apart, wrapping onto new lines; a clan castle pill too long
+    for the rest of a line is split across two."""
     lines: list[Line] = [[]]
     x = 0.0
     queue = list(blocks)
     while queue:
         block = queue.pop(0)
         line = lines[-1]
-        start = x + TILE_GAP if line else 0.0
+        start = x + gap if line else 0.0
         fits = start + block.width <= width
         parts = None if fits or block.style != "cc" else block.split(width - start)
         if fits or (not line and parts is None):
@@ -1061,7 +1061,7 @@ def _hero_block(loadout: HeroLoadout) -> _Block:
     extras = [loadout.pet] if loadout.pet else []
     extras += list(loadout.equipment)
     tiles = [_Tile(loadout.hero, TILE), *(_Tile(u, SMALL_TILE) for u in extras)]
-    gaps = [8] + [4] * (len(extras) - 1) if extras else []
+    gaps = [9] + [4] * (len(extras) - 1) if extras else []  # four heroes fill the line exactly
     return _Block(tiles, gaps, "hero")
 
 
@@ -1073,7 +1073,8 @@ def army_lines(army: Army | None) -> list[Line]:
     lines: list[Line] = []
     troops = [_Block([_Tile(u, TILE, True)]) for u in army.troops]
     if troops:
-        lines += _flow(troops)
+        # 14 kinds stand a little closer together, so that the last isn't alone on a line.
+        lines += _flow(troops, gap=5 if len(troops) == 14 else TILE_GAP)
     spells = [_Block([_Tile(u, TILE, True)]) for u in army.spells]
     cc_units = [*army.cc_troops, *army.cc_spells]
     cc = None
@@ -1512,7 +1513,8 @@ def _draw_tile(
     portrait covers the whole tile, even a tall one."""
     unit = tile.unit
     s = _px(tile.size)
-    radius = _px(10 if tile.size >= TILE else 8)
+    large = tile.size > 50  # not the army on the season card
+    radius = _px(10 if large else 8)
     tint = KIND_TINT.get(unit.kind, MUTED) if unit.name else None
     border = _mix(BORDER, tint, 0.4) if tint else BORDER
     _panel(canvas, (x, y, x + s, y + s), radius, _tile_fill(s, tint), border, _px(1))
@@ -1526,12 +1528,12 @@ def _draw_tile(
         canvas.paste(layer.convert("RGB"), (x + b, y + b), alpha)
     else:
         text = initials(unit.name) if unit.name else "?"
-        font = _inter(19 if tile.size >= TILE else 15, 700)
+        font = _inter(19 if large else 15, 700)
         color = _mix(TEXT, tint, 0.35) if tint else DIM
         cy = y + s / 2 - (_px(4) if tile.count else 0)  # clear of the count badge
         draw.text((x + s / 2, _baseline(font, cy)), text, font=font, fill=color, anchor="ms")
     if tile.count:
-        _count_badge(draw, x + s, y + s, unit.count)
+        _count_badge(draw, x + s, y + s, unit.count, 15 if large else 13)
     if tile.level:
         _level_badge(draw, x, y + s, tile.level)
 
@@ -1557,10 +1559,10 @@ def _level_badge(draw: ImageDraw.ImageDraw, left: int, bottom: int, level: int) 
     )
 
 
-def _count_badge(draw: ImageDraw.ImageDraw, right: int, bottom: int, n: int) -> None:
-    font = _inter(13, 700)
+def _count_badge(draw: ImageDraw.ImageDraw, right: int, bottom: int, n: int, size: int) -> None:
+    font = _inter(size, 700)
     text = f"×{n}"
-    h, pad = _px(18), _px(5)
+    h, pad = _px(size + 5), _px(5)
     x1, y1 = right - _px(2), bottom - _px(2)
     x0, y0 = x1 - font.getlength(text) - 2 * pad, y1 - h
     draw.rounded_rectangle(
