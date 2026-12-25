@@ -120,15 +120,18 @@ async def lastseen_rows(db: Database, clan_tag: str, now: datetime) -> list[Row]
     )
 
 
-async def activity_hours(db: Database, clan_tags: Sequence[str], since: datetime) -> list[tuple[str, int]]:
-    """(hour bucket "YYYY-MM-DDTHH", total count) for players currently in ``clan_tags``."""
+async def activity_week(db: Database, clan_tags: Sequence[str], now: datetime) -> list[tuple[str, int]]:
+    """(hour "YYYY-MM-DDTHH", total count) of the last seven days, for players currently in ``clan_tags``.
+    Without the running hour: it would be the only one that counts on eight days, or on less than seven.
+    A clan that was only just added has nothing else yet, so there it's shown."""
+    this_hour = now.strftime("%Y-%m-%dT%H")
     rows = await db.fetchall(
-        f"SELECT a.hour, SUM(a.count) AS n FROM activity a "
-        f"JOIN players p ON p.player_tag = a.player_tag "
-        f"WHERE p.clan_tag IN ({_in(clan_tags)}) AND a.hour >= ? GROUP BY a.hour",
-        (*clan_tags, since.strftime("%Y-%m-%dT%H")),
+        "SELECT a.hour, SUM(a.count) AS n FROM activity a JOIN players p ON p.player_tag = a.player_tag "
+        f"WHERE p.clan_tag IN ({_in(clan_tags)}) AND a.hour >= ? GROUP BY a.hour ORDER BY a.hour",
+        (*clan_tags, (now - timedelta(days=7)).strftime("%Y-%m-%dT%H")),
     )
-    return [(r["hour"], r["n"]) for r in rows]
+    week = [(r["hour"], r["n"]) for r in rows]
+    return [(hour, n) for hour, n in week if hour < this_hour] or week
 
 
 # ------------------------------------------------------------------ season stats

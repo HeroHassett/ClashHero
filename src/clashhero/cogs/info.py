@@ -31,6 +31,7 @@ from clashhero.cogs._info_embeds import (
     activity_days,
     activity_histogram,
     ago,
+    busiest_hours,
     fit,
     history_blocks,
     membership_lines,
@@ -50,6 +51,7 @@ from clashhero.cogs._info_embeds import (
     units_blocks,
     upgrades_blocks,
     with_icon,
+    zone_label,
 )
 from clashhero.cogs._live_embeds import ACTIVITY, clan_header
 from clashhero.cogs._log_embeds import arrow, result_arrow
@@ -68,12 +70,14 @@ from clashhero.utils.fmt import (
     MISSING,
     clan_link,
     clip,
+    maintenance_notice,
     make_embed,
     name_and_tag,
     plain_text,
     player_link,
     role_name,
     saved_line,
+    shown_name,
     ts,
 )
 from clashhero.utils.ranked import league_groups, league_name, short_league, trophy_order
@@ -476,22 +480,24 @@ class Info(BaseCog):
             if not tags:
                 tags = [await resolve_clan(interaction, None)]
         settings = await self.db.get_guild_settings(interaction.guild_id)
-        offset = settings["timezone_offset_min"] or 0
-        rows = await stats.activity_hours(self.db, tags, datetime.now(UTC) - timedelta(days=7))
-        buckets = activity_histogram(rows, offset)
-        sign = "+" if offset >= 0 else "-"
-        tz = f"UTC{sign}{abs(offset) // 60:02d}:{abs(offset) % 60:02d}"
-        image = await self._activity_image(tags, buckets, tz, days=activity_days(rows, datetime.now(UTC)))
+        offset, now = settings["timezone_offset_min"] or 0, datetime.now(UTC)
+        rows = await stats.activity_week(self.db, tags, now)
+        buckets, tz = activity_histogram(rows, offset), zone_label(offset)
+        days = activity_days(rows, now.replace(minute=0, second=0, microsecond=0))
+        busiest, counted = busiest_hours(buckets, offset, now), f"Activity: {ACTIVITY}"
+        image = await self._activity_image(tags, buckets, tz, days=days)
         if image is not None:
-            await interaction.response.send_message(file=image)
+            notice = maintenance_notice(self.bot)
+            above = [f"-# {notice}" if notice else None, busiest, f"-# {counted}"]
+            await interaction.response.send_message(content="\n".join(filter(None, above)), file=image)
             return
         e = await make_embed(
             self.bot,
             interaction.guild_id,
             title=await self._activity_title(tags),
-            description=render_histogram(buckets),
+            description="\n".join(filter(None, [busiest, render_histogram(buckets)])),
         )
-        e.set_footer(text=f"Last 7 days, hours in {tz}")
+        e.set_footer(text=f"Last {plural(days, 'day')}, hours in {tz} · {counted}")
         await interaction.response.send_message(embed=e)
 
     async def _activity_title(self, tags: list[str]) -> str:
@@ -507,13 +513,14 @@ class Info(BaseCog):
     ) -> discord.File | None:
         """The activity chart as an image, or None (logged) if it can't be drawn."""
         try:
-            title, badge = f"{len(tags)} clans", None
+            found = {tag: await self.db.get_clan_row(tag) for tag in tags}
+            names = tuple(shown_name(row["name"] if row else None, tag) for tag, row in found.items())
+            title, clans, badge = f"{len(tags)} clans", names, None
             if len(tags) == 1:
-                row = await self.db.get_clan_row(tags[0])
-                title = (row["name"] if row else None) or tags[0]
-                url = row["badge_url"] if row else None
+                [title], clans = names, (tags[0],)
+                url = found[tags[0]]["badge_url"] if found[tags[0]] else None
                 badge = (await cards.fetch_badges([url])).get(url) if url else None
-            card = cards.ActivityCard(title, ", ".join(tags), tuple(buckets), tz, days=days, badge=badge)
+            card = cards.ActivityCard(title, clans, tuple(buckets), tz, days=days, badge=badge)
             png = await asyncio.to_thread(cards.render_activity, card)
         except Exception:
             log.exception("Couldn't draw the activity chart for %s", tags)

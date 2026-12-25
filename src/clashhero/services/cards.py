@@ -3465,11 +3465,12 @@ async def fetch_badges(urls: Iterable[str | None]) -> dict[str, bytes | None]:
 class ActivityCard:
     """One or more clans' activity by local hour of day.
 
-    ``buckets``: 24 counts, hour 0 first; ``tz``: the label for those hours ("UTC+02:00");
-    ``badge``: the clan badge (PNG/JPEG bytes) when it's a single clan."""
+    ``clans``: a single clan's tag, or the names of several; ``buckets``: 24 counts, hour 0 first;
+    ``tz``: the label for those hours ("UTC", "UTC+02:00"); ``badge``: the clan badge (PNG/JPEG bytes)
+    when it's a single clan."""
 
     title: str
-    tags: str
+    clans: tuple[str, ...]
     buckets: tuple[int, ...]
     tz: str
     days: int = 7
@@ -3487,6 +3488,7 @@ ACT_PLOT_TOP = ACT_CHART_TOP + 62  # room for the panel's heading and the peak l
 ACT_PLOT_BOTTOM = ACT_CHART_TOP + ACT_CHART_H - 46  # room for the hour labels
 ACT_BAR_FILL = 0.68  # share of an hour's slot the bar takes
 ACT_BADGE = 84
+ACT_NAMED = 3  # clans whose names are under the title
 
 
 def nice_ticks(top: int, target: int = 4) -> list[int]:
@@ -3506,6 +3508,37 @@ def busiest_window(buckets: Sequence[int], width: int = 3) -> int:
     return max(range(n), key=lambda h: (sum(buckets[(h + i) % n] for i in range(width)), -h))
 
 
+def activity_buckets(card: ActivityCard) -> list[int]:
+    return [*card.buckets, *[0] * 24][:24]
+
+
+def activity_tiles(card: ActivityCard) -> list[tuple[str, str, str | None]]:
+    """Each tile's label, value and the small number beside the label. The hours come with their time
+    zone: without it everybody reads them as their own."""
+    buckets = activity_buckets(card)
+    total = sum(buckets)
+    if not total:
+        return [("ACTIVITY", "0", None), ("BUSIEST HOUR", "—", None), ("BUSIEST 3 HOURS", "—", None)]
+    peak, start = _peak(buckets), busiest_window(buckets)
+    return [
+        (
+            "ACTIVITY",
+            f"{total:,}",
+            f"about {round(total / card.days):,} a day" if card.days > 1 else None,
+        ),
+        ("BUSIEST HOUR", f"{peak:02d}:00 {card.tz}", f"{buckets[peak]:,}"),
+        (
+            "BUSIEST 3 HOURS",
+            f"{start:02d}:00–{(start + 3) % 24:02d}:00 {card.tz}",
+            f"{sum(buckets[(start + i) % 24] for i in range(3)):,}",
+        ),
+    ]
+
+
+def _peak(buckets: Sequence[int]) -> int:
+    return max(range(24), key=lambda h: (buckets[h], -h))
+
+
 def render_activity(card: ActivityCard) -> bytes:
     """PNG: header (logo, clan, hours' time zone, badge), three stat tiles, then a bar per hour."""
     with _RENDER_LOCK:
@@ -3516,31 +3549,13 @@ def render_activity(card: ActivityCard) -> bytes:
 
 
 def _render_activity(card: ActivityCard) -> Image.Image:
-    buckets = list(card.buckets) + [0] * (24 - len(card.buckets))
-    buckets = buckets[:24]
     canvas = Image.new("RGB", (_px(WIDTH), _px(ACT_HEIGHT)), BG)
     draw = ImageDraw.Draw(canvas, "RGBA")
     _backdrop(canvas)
     _activity_header(canvas, draw, card)
 
-    total = sum(buckets)
-    peak = max(range(24), key=lambda h: (buckets[h], -h))
-    start = busiest_window(buckets)
     tile_w = (WIDTH - 2 * PAD - 2 * STAT_GAP) / 3
-    tiles = [
-        (
-            "ACTIONS",
-            f"{total:,}",
-            f"about {round(total / card.days):,} a day" if total and card.days > 1 else None,
-        ),
-        ("BUSIEST HOUR", f"{peak:02d}:00" if total else "—", f"{buckets[peak]:,} actions" if total else None),
-        (
-            "BUSIEST 3 HOURS",
-            f"{start:02d}:00–{(start + 3) % 24:02d}:00" if total else "—",
-            f"{sum(buckets[(start + i) % 24] for i in range(3)):,} actions" if total else None,
-        ),
-    ]
-    for i, (label, value, aside) in enumerate(tiles):
+    for i, (label, value, aside) in enumerate(activity_tiles(card)):
         _activity_tile(canvas, draw, PAD + i * (tile_w + STAT_GAP), tile_w, label, value, aside)
 
     _card_panel(canvas, ACT_CHART_TOP, ACT_CHART_H)
@@ -3548,13 +3563,14 @@ def _render_activity(card: ActivityCard) -> Image.Image:
         draw,
         _px(PAD + 22),
         _px(ACT_CHART_TOP + 34),
-        f"ACTIONS BY HOUR · {card.tz}".upper(),
-        _inter(12, 700),
-        DIM,
+        f"ACTIVITY BY HOUR · {card.tz}",
+        _inter(15, 700),
+        MUTED,
         _px(1.6),
         "left",
     )
-    _activity_bars(draw, buckets, peak if total else None)
+    buckets = activity_buckets(card)
+    _activity_bars(draw, buckets, _peak(buckets) if any(buckets) else None)
     return canvas.resize((WIDTH, ACT_HEIGHT), Image.Resampling.LANCZOS)
 
 
@@ -3569,7 +3585,7 @@ def _activity_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Activ
         right = bx - _px(24)
     max_w = right - x
     _tracked(draw, x, _px(HEADER_TOP + 18), "CLAN ACTIVITY", _inter(13, 600), GOLD, _px(1.9), "left")
-    name = card.title.strip() or card.tags
+    name = card.title.strip() or ", ".join(card.clans)
     runs: list[Run] = []
     for size in range(34, 23, -1):
         runs = _runs(name, (_cinzel(size), *_fallback_fonts(size)))
@@ -3578,14 +3594,24 @@ def _activity_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Activ
     else:
         runs = fit_runs(name, (_cinzel(24), *_fallback_fonts(24)), max_w)
     _gradient_runs(canvas, x, _px(HEADER_TOP + 58), runs)
-    span = "last 24 hours" if card.days == 1 else f"last {card.days} days"
-    sub = f"{card.tags} · {span}"
-    _draw_runs(draw, x, _px(HEADER_TOP + 88), fit_runs(sub, _text_fonts(17, 500), max_w), MUTED)
+    _draw_runs(draw, x, _px(HEADER_TOP + 88), _activity_clans(card, max_w), MUTED)
+
+
+def _activity_clans(card: ActivityCard, max_w: float) -> list[Run]:
+    """The line under the title: "#2PP · last 7 days", for several clans "Meadow, Harbor, Echo and 9 more
+    · last 7 days". When it's too long only the names are cut."""
+    fonts = _text_fonts(17, 500)
+    more = len(card.clans) - ACT_NAMED
+    end = [f"and {more} more"] if more > 0 else []
+    end += ["·", "last 24 hours" if card.days == 1 else f"last {card.days} days"]
+    tail = [(" ", fonts[0]), *_runs(" ".join(end), fonts)]
+    names = fit_runs(", ".join(card.clans[:ACT_NAMED]), fonts, max_w - _runs_width(tail))
+    return [*names, *tail]
 
 
 def _activity_tile(canvas, draw, left: float, width: float, label: str, value: str, aside: str | None):
-    """A stat panel: a tracked label (with ``aside`` on the right, smaller when it's long) over a
-    big value."""
+    """A stat panel: a tracked label (with ``aside`` on the right) over a big value, each smaller when
+    it's long."""
     box = (_px(left), _px(ACT_TILES_TOP), _px(left + width), _px(ACT_TILES_TOP + ACT_TILE_H))
     _panel(canvas, box, _px(RADIUS), _row_fill(box[2] - box[0], box[3] - box[1]), BORDER, _px(1))
     lb, font, gap = _px(ACT_TILES_TOP + 28), _inter(12, 700), _px(1.6)
@@ -3595,7 +3621,10 @@ def _activity_tile(canvas, draw, left: float, width: float, label: str, value: s
         room = right - _px(left + 18 + 10) - sum(font.getlength(c) + gap for c in label)
         size = next((n for n in range(13, 8, -1) if _inter(n, 700).getlength(aside) <= room), 8)
         draw.text((right, lb), aside, font=_inter(size, 700), fill=MUTED, anchor="rs")
-    font = _inter(30, 700)
+    font = next(
+        (f for n in range(30, 18, -1) if (f := _inter(n, 700)).getlength(value) <= _px(width - 36)), None
+    )
+    font = font or _inter(18, 700)
     base = _baseline(font, _px(ACT_TILES_TOP + 58))
     draw.text((_px(left + 18), base), value, font=font, fill=TEXT, anchor="ls")
 

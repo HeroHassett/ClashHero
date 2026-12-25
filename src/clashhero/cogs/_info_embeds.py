@@ -23,6 +23,7 @@ from coc import (
 from discord.utils import escape_markdown
 
 from clashhero.services.army import housing_space, parse_army
+from clashhero.services.cards import busiest_window
 from clashhero.services.country_flags import flag_emoji
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_units
@@ -93,6 +94,24 @@ def activity_days(rows: Iterable[tuple[str, int]], now: datetime, window: int = 
         return window
     span = (now - min(hours)).total_seconds() / 86400
     return max(1, min(window, math.ceil(span)))
+
+
+def zone_label(offset_minutes: int) -> str:
+    """ "UTC", "UTC+05:30"."""
+    if not offset_minutes:
+        return "UTC"
+    hours, minutes = divmod(abs(offset_minutes), 60)
+    return f"UTC{'+' if offset_minutes > 0 else '-'}{hours:02d}:{minutes:02d}"
+
+
+def busiest_hours(buckets: Sequence[int], offset_minutes: int, now: datetime) -> str | None:
+    """The busiest three hours of an ``activity_histogram`` as a line of text, where Discord shows
+    everybody their own time; None without any activity."""
+    if not any(buckets):
+        return None
+    hour = (busiest_window(buckets) - offset_minutes // 60) % 24  # of UTC
+    start = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    return f"{ICONS['time']} Busiest for you: {ts(start, 't')} to {ts(start + timedelta(hours=3), 't')}"
 
 
 def render_histogram(buckets: Sequence[int], width: int = 20) -> str:

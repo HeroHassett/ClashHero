@@ -18,6 +18,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._base import BaseCog, refresh_button
 from clashhero.cogs._info_embeds import fit, sym, with_icon
 from clashhero.cogs._live_embeds import (
+    ACTIVITY,
     GAMES_CLAN_HEADERS,
     games_cap,
     games_cap_line,
@@ -749,7 +750,7 @@ class Summary(BaseCog):
         body += section("Most active") + player_table(
             [(i + 1, f"{r['value']:,}", r["name"]) for i, r in enumerate(top)], ["#", "ACTIVITY"]
         )
-        return await self._embed(guild_id, title, body, season_footer(w))
+        return await self._embed(guild_id, title, body, f"Activity: {ACTIVITY} · {season_footer(w)}")
 
     async def _page_best(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None

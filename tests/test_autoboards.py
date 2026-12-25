@@ -557,12 +557,16 @@ def test_the_choices_say_which_boards_are_about_the_season():
 
 
 @pytest.mark.parametrize(
-    "board", ["donations", "trophies", "war_results", "clan_games", "capital", "activity"]
+    ("board", "footer"),
+    [
+        *((kind, "") for kind in ("donations", "trophies", "war_results", "clan_games", "capital")),
+        ("activity", "Activity: how often ClashHero saw a member donate, attack or upgrade · "),
+    ],
 )
-async def test_the_footer_leaves_the_clans_to_the_table(db, board):
+async def test_the_footer_leaves_the_clans_to_the_table(db, board, footer):
     await seed_three(db, datetime.now(UTC))
     embed = await _embed(db, board)
-    assert embed.footer.text == "Daily at 18:00 UTC"
+    assert embed.footer.text == f"{footer}Daily at 18:00 UTC"
     assert all(name in embed.description for name in THREE.values())
 
 

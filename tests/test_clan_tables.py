@@ -259,10 +259,13 @@ async def test_a_dash_among_the_last_seen_says_since_when_the_bot_looks(db, clan
 async def test_activity_has_separators(db, clan):
     await season_numbers(db, [("#2PP", 0, 0, 10183), ("#2QQ", 0, 0, 2831)])
     pages = Summary(NS(db=db, coc=None))
-    summary = (await pages._page_activity(1, [CLAN], {CLAN: "Main"}, None)).description
+    summary = await pages._page_activity(1, [CLAN], {CLAN: "Main"}, None)
     board = await RENDERERS["activity"](db, [CLAN, "#2VV"], {CLAN: "Main"}, NOW)
-    for text in (summary, board):
+    for text in (summary.description, board):
         assert "13,014  Main" in text and "10,183  Alice" in text and " 2,831  Bob" in text
+    assert summary.footer.text.startswith(
+        "Activity: how often ClashHero saw a member donate, attack or upgrade · Season "
+    )
 
 
 # ------------------------------------------------------------------ Town Halls

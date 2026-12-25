@@ -185,8 +185,7 @@ async def test_stats_season_and_activity(db):
     assert [r["name"] for r in don] == ["Bob", "Ann"]
     seen = await stats.lastseen_rows(db, "#C", NOW)
     assert [(r["name"], r["day_activity"]) for r in seen] == [("Ann", 2), ("Bob", 0)]
-    hours = await stats.activity_hours(db, ["#C"], NOW - timedelta(days=1))
-    assert hours == [("2026-11-07T10", 2)]
+    assert await stats.activity_week(db, ["#C"], NOW) == [("2026-11-01T10", 9), ("2026-11-07T10", 2)]
     top = await stats.top_season_players(db, ["#C"], "s1", "donations", 1)
     assert top[0]["name"] == "Bob"
     trophies = await stats.clan_trophy_summary(db, ["#C"])
