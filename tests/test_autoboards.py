@@ -861,6 +861,165 @@ async def test_the_first_board_after_a_season_isnt_final(db, board):
     assert body.startswith("Season Nov 30 – Dec 28, 2026\n")
 
 
+# ------------------------------------------------------------------ the season's last war
+
+ALPHA_BETA = {"#C1": "Alpha", "#C2": "Beta"}
+
+
+async def add_war(db, start: datetime, result: str | None = "win", *, state="warEnded", kind="random", **row):
+    """A war of Alpha's with one attack by Ann, who has another. It takes 47 hours."""
+    row = {
+        "clan_tag": "#C1",
+        "opponent_name": "Rivals",
+        "end_time": (start + timedelta(hours=47)).isoformat(),
+        "clan_stars": 3,
+        **row,
+    }
+    war_id = await db.execute(
+        f"INSERT INTO wars (preparation_start, result, state, war_type, team_size, attacks_per_member, "
+        f"{', '.join(row)}) VALUES (?, ?, ?, ?, 1, 2, {', '.join('?' * len(row))})",
+        (start.isoformat(), result, state, kind, *row.values()),
+    )
+    await db.execute(
+        "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+        "VALUES (?, '#P1', 'Ann', 16, 1, 0)",
+        (war_id,),
+    )
+    await db.execute(
+        "INSERT INTO war_attacks (war_id, attack_order, attacker_tag, defender_tag, stars, destruction, "
+        "is_fresh, is_opponent, seen_at) VALUES (?, 1, '#P1', '#X1', 3, 100, 1, 0, 'x')",
+        (war_id,),
+    )
+    return war_id
+
+
+async def final_body(db, board: str) -> str:
+    """What is posted at the reset of November 30."""
+    return await cog.render_body(db, board, list(ALPHA_BETA), ALPHA_BETA, at(30, 4, 59, 59), final=True)
+
+
+@pytest.mark.parametrize("board", ["war_stats", "war_results"])
+async def test_a_final_war_board_says_that_wars_are_still_on(db, board):
+    """They started this season, so no other season's board has them."""
+    await _seed(db, "2026-11-02")
+    await add_war(db, at(10))
+    assert (await final_body(db, board)).startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
+    await add_war(db, at(29, 9), None, state="inWar")
+    body = await final_body(db, board)
+    assert body.startswith("Season Nov 2 – Nov 30, 2026\n")  # not final yet
+    line = "-# 1 war that started this season is still on and not fully counted yet."
+    assert body.splitlines()[2] == line
+    await add_war(db, at(29, 20), None, state="preparation", clan_tag="#C2")
+    line = "-# 2 wars that started this season are still on and not fully counted yet."
+    assert (await final_body(db, board)).splitlines()[2] == line
+    during = await cog.render_body(db, board, list(ALPHA_BETA), ALPHA_BETA, at(29, 23))
+    assert "still on" not in during  # there's always one, and the season goes on
+
+
+@pytest.mark.parametrize(("kind", "boards"), [("cwl", ["war_stats"]), ("friendly", [])])
+async def test_a_final_war_board_waits_only_for_wars_it_counts(db, kind, boards):
+    await _seed(db, "2026-11-02")
+    await add_war(db, at(29, 9), None, state="inWar", kind=kind)
+    waiting = [b for b in ("war_stats", "war_results") if "still on" in await final_body(db, b)]
+    assert waiting == boards
+
+
+@pytest.fixture
+def tick(monkeypatch):
+    """A round of the boards' loop at some time."""
+
+    async def tick(boards, now: datetime) -> None:
+        monkeypatch.setattr(cog, "_now", lambda: now)
+        await cog.Autoboards.board_loop.coro(boards)
+
+    return tick
+
+
+async def _season_ends_during_a_war(db, tick, board="war_results"):
+    """The board that is posted on November 30 while a war of Alpha is on, and its channel."""
+    await _seed(db, "2026-11-02")
+    await add_war(db, at(29, 9), None, state="inWar")
+    ch = _Channel()
+    boards = cog.Autoboards(_Bot(db, {100: ch}))
+    await repo.create_board(db, 1, board, ["#C1"], 100, Schedule("season_end"), 9, at(29, 12))
+    await tick(boards, at(30, 5, 15))
+    assert ["still on" in sent["embed"].description for sent in ch.sent] == [True]
+    return boards, ch
+
+
+async def _war_ends(db) -> None:
+    await db.execute("UPDATE wars SET state = 'warEnded', result = 'win', clan_stars = 45")
+
+
+@pytest.mark.parametrize(
+    ("board", "result"),
+    [("war_results", "1  0  0  100%  Alpha"), ("war_stats", "**100%** tripled (1/1) · ▼ **1** missed")],
+)
+async def test_the_final_post_is_edited_once_when_the_last_war_is_over(db, tick, board, result):
+    boards, ch = await _season_ends_during_a_war(db, tick, board)
+    await tick(boards, at(1, 8, month=12))
+    assert ch.edits == []  # until then nothing changes
+    await _war_ends(db)
+    await tick(boards, at(1, 8, 5, month=12))
+    [(message, edit)] = ch.edits
+    body = edit["embed"].description
+    assert message == 1001 and body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
+    assert result in body and "still on" not in body
+    await tick(boards, at(1, 8, 6, month=12))
+    assert (len(ch.edits), len(ch.sent)) == (1, 1)
+
+
+async def test_a_final_post_that_was_deleted_is_left_alone(db, tick):
+    boards, ch = await _season_ends_during_a_war(db, tick)
+    ch.deleted.add(1001)
+    await _war_ends(db)
+    await tick(boards, at(1, 8, 5, month=12))
+    [row] = await repo.all_boards(db)
+    assert len(ch.sent) == 1 and row["message_id"] is None  # nor tried again
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["deleted", "hidden"])
+async def test_a_final_post_in_a_channel_thats_gone_is_left_alone(db, tick, caplog, hidden):
+    boards, ch = await _season_ends_during_a_war(db, tick)
+    boards.bot.channels.clear()
+    boards.bot.forbidden = {100} if hidden else set()
+    await _war_ends(db)
+    await tick(boards, at(1, 8, 5, month=12))
+    [row] = await repo.all_boards(db)  # the board stays until its next post, like any other
+    assert row["message_id"] is None and not caplog.records
+
+
+async def test_the_next_post_ends_the_wait_for_the_last_war(db, tick):
+    """A war whose end the bot never learned doesn't have it edit the wrong post."""
+    boards, ch = await _season_ends_during_a_war(db, tick)
+    await tick(boards, at(28, 5, 15, month=12))
+    await _war_ends(db)
+    await tick(boards, at(28, 5, 16, month=12))
+    assert (len(ch.sent), ch.edits) == (2, [])
+
+
+async def test_the_recent_wars_are_the_last_ten_that_ended(db):
+    """In whichever season they started: the one won on the first day of a season is on that day's board."""
+    await _seed(db, "2026-11-02")
+    for day in range(1, 12):
+        await add_war(db, at(day), opponent_name=f"W{day}")
+    await add_war(db, at(29, 7), opponent_name="Last")
+    short = {"kind": "friendly", "end_time": at(29, 9).isoformat()}  # started later, over long before
+    await add_war(db, at(29, 8), opponent_name="Short", **short)
+    now = at(1, 18, month=12)
+    body = await cog.render_body(db, "war_results", ["#C1"], ALPHA_BETA, now)
+    assert "No regular war results recorded this season" in body
+    recent = [line.rsplit(" ", 1)[1] for line in body.split("**Recent wars**\n")[1].splitlines()]
+    assert recent == ["Last", "Short", *(f"W{day}" for day in range(11, 3, -1))]
+
+
+async def test_final_standings_list_no_war_of_the_next_season(db):
+    await _seed(db, "2026-11-02")
+    await add_war(db, at(20), opponent_name="Old")
+    await add_war(db, at(30, 6), opponent_name="New")
+    assert "New" not in await final_body(db, "war_results") and "Old" in await final_body(db, "war_results")
+
+
 async def test_a_single_clans_final_trophies_need_one_heading(db):
     body = await _posted_after_the_season(db, "trophies", "season_end", ["#C1"])
     assert body.count("**") == 2 and "Final standings" in body

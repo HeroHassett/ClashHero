@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS autoboards (
     minute       INTEGER,
     weekday      INTEGER,                       -- weekly: 0 = Monday
     interval_min INTEGER,                       -- live: minutes between edits
-    message_id   INTEGER,                       -- live: the message edited in place
+    message_id   INTEGER,                       -- the message to edit: a live one, or a final war board
     last_run     TEXT,                          -- slot last posted (fixed) / last edit (live)
     created_by   INTEGER NOT NULL,
     created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
