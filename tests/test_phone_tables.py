@@ -50,21 +50,21 @@ RAID = ["#", "ATK", "LOOT", "NAME"]
 
 def test_what_stands_behind_a_name_is_never_cut():
     rows = [(1, "5/6", "24,000", "Sir Lancelot 15"), (2, "5/6", "23,000", "Bob")]
-    text = phone_table(rows, RAID, marks=[" #2PPLLQQ28", ""])
+    text = phone_table(rows, RAID, tails=[" #2PPLLQQ28", ""])
     assert code_blocks(text)[0][1:] == ["1 5/6 24,000 Sir Lanc… #2PPLLQQ28", "2 5/6 23,000 Bob"]
     assert widest(text) == SMALL_PHONE_WIDTH
 
 
 def test_what_is_short_enough_leaves_two_spaces_between_the_columns():
-    text = phone_table([(1, "5/6", "24,000", "Bob")], RAID, marks=[" #2PPLLQQ28"])
+    text = phone_table([(1, "5/6", "24,000", "Bob")], RAID, tails=[" #2PPLLQQ28"])
     assert code_blocks(text)[0][1] == "1  5/6  24,000  Bob #2PPLLQQ28"
-    text = phone_table([(50, "10,450", "Sir Lancelot 15")], ["#", "POINTS", "NAME"], marks=[" * ✅"])
-    assert code_blocks(text)[0][1] == "50  10,450  Sir Lancelot 15 * ✅"
+    text = phone_table([(50, "10,450", "Sir Lancelot 15")], ["#", "POINTS", "NAME"], tails=["* ✅"])
+    assert code_blocks(text)[0][1] == "50  10,450  Sir Lancelot 15* ✅"
 
 
 def test_what_stands_behind_a_name_from_right_to_left_stays_on_its_right():
     """An invisible sign keeps it there."""
-    text = phone_table([(1, "24,000", "\u0633\u0644\u0627\u0645")], ["#", "LOOT", "NAME"], marks=[" #2PP"])
+    text = phone_table([(1, "24,000", "\u0633\u0644\u0627\u0645")], ["#", "LOOT", "NAME"], tails=[" #2PP"])
     assert "\u0633\u0644\u0627\u0645\u200e #2PP" in text
 
 
