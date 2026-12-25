@@ -22,7 +22,9 @@ from clashhero.cogs._live_embeds import (
     games_cap,
     games_clan_rows,
     games_dates_lines,
+    games_since_text,
     since_lines,
+    since_text,
     trophy_table,
 )
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
@@ -595,9 +597,11 @@ class Summary(BaseCog):
             )
             for r in rows
         ]
-        body = no_results_text(w, war_type)
+        body = await since_text(self.db, tags, names, w, war_type)
         if any(r["total"] for r in rows):
-            body = clan_table(counts, ["W", "L", "T", "WIN%"])
+            body += clan_table(counts, ["W", "L", "T", "WIN%"])
+        else:
+            body += no_results_text(w, war_type)
         title = with_icon(sym("ui_sword"), "War results")
         return await self._embed(
             guild_id, title, body, type_footer(war_type, season_footer(w, "Wars started in the season"))
@@ -615,10 +619,12 @@ class Summary(BaseCog):
         rows = await stats.missed_attacks(self.db, tags, w.start, w.end, war_type=war_type)
         ended, seen = await stats.finished_wars(self.db, tags, w.start, w.end, war_type=war_type)
         title, footer = f"{arrow('down')} Missed attacks", type_footer(war_type, season_footer(w))
+        body = await since_text(self.db, tags, names, w, war_type)
         if not rows:
-            return await self._embed(guild_id, title, nobody_missed_text(w, war_type, ended, seen), footer)
+            body += nobody_missed_text(w, war_type, ended, seen)
+            return await self._embed(guild_id, title, body, footer)
         per_clan = missed_by_clan(rows)
-        body = clan_table(
+        body += clan_table(
             [
                 (d["attacks"], d["players"], d["wars"], names.get(t, t))
                 for t, d in sorted(per_clan.items(), key=lambda kv: -kv[1]["attacks"])
@@ -684,7 +690,7 @@ class Summary(BaseCog):
             )
         dates = games_dates_lines(games)
         dates[0] += f"{SEP}up to **{cap:,}** count per player"
-        body += "\n" + "\n".join(dates)
+        body += "\n" + "\n".join(dates) + "\n" + await games_since_text(self.db, tags, names, games)
         title = with_icon(sym("ui_clan_games"), f"Clan Games · {cwl_season_label(games.id)}")
         return await self._embed(guild_id, title, body)
 
@@ -722,11 +728,11 @@ class Summary(BaseCog):
         per_clan = await stats.season_totals_by_clan(self.db, tags, w.id)
         top = await stats.top_season_players(self.db, tags, w.id, "activity", 20)
         title = with_icon(sym("ui_stopwatch"), "Activity")
+        body = await since_text(self.db, tags, names, w)
         if not top:
-            return await self._embed(
-                guild_id, title, f"No activity recorded {season_reach(w)}.", season_footer(w)
-            )
-        body = clan_table(
+            body += f"No activity recorded {season_reach(w)}."
+            return await self._embed(guild_id, title, body, season_footer(w))
+        body += clan_table(
             [
                 (f"{r['activity'] or 0:,}", names.get(r["clan_tag"], r["clan_tag"]))
                 for r in sorted(per_clan, key=lambda r: -(r["activity"] or 0))

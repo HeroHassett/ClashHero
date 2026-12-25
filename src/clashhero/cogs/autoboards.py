@@ -28,8 +28,9 @@ from clashhero.cogs._live_embeds import (
     GAMES_CLAN_HEADERS,
     games_clan_rows,
     games_dates_lines,
+    games_since_text,
     no_games_points,
-    since_lines,
+    since_text,
     trophy_table,
 )
 from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
@@ -43,7 +44,7 @@ from clashhero.cogs._war_embeds import (
 )
 from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
-from clashhero.repos import capital, legends, stats, war
+from clashhero.repos import legends, stats, war
 from clashhero.services.outbox import FAILURES, Undelivered, discord_down, not_updated, send_to_channel
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import (
@@ -248,6 +249,7 @@ async def _war_stats(
     triples = sum(s.triples for _, s in board)
     missed = sum(s.missed for _, s in board)
     body = _season_line(w, final) + f"{DEFAULT_TYPE_LABEL}\n"
+    body += await since_text(db, tags, names, w, war.COMPETITIVE)
     if not attacks and not missed:
         return body + _nothing("war attacks", w, ref, final)
     unused = f"{arrow('down')} **{missed:,}** missed" if missed else "none missed"
@@ -305,7 +307,7 @@ async def _war_results(
         )
         for r in rows
     ]
-    body = _season_line(w, final) + f"{TYPE_NAMES['random']}\n"
+    body = _season_line(w, final) + f"{TYPE_NAMES['random']}\n" + await since_text(db, tags, names, w)
     if any(r["total"] for r in rows):
         body += clan_table(counts, ["W", "L", "T", "WIN%"])
     else:
@@ -327,6 +329,7 @@ async def _clan_games(
     over = repo.games_over(games, ref)
     dates, *following = (f"{line}\n" for line in games_dates_lines(games, ref))
     body = "".join([_final_heading(games) if over else dates, *following])
+    body += await games_since_text(db, tags, names, games)
     players = await stats.clan_games_players(db, tags, games.id)
     if not players:
         return body + (no_games_points(games) if over else "No Clan Games points yet.")
@@ -344,8 +347,7 @@ async def _capital(
     db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime, final: bool = False
 ) -> str:
     w = game_season(ref)
-    since = {t: await capital.counted_since(db, t, w.start) for t in tags}
-    body = _season_line(w, final) + "".join(f"{line}\n" for line in since_lines(w, since, names))
+    body = _season_line(w, final) + await since_text(db, tags, names, w)
     top = await stats.top_season_players(db, tags, w.id, "capital_gold", TOP)
     if not top:
         return body + _nothing("capital gold contributions", w, ref, final)
@@ -370,7 +372,7 @@ async def _activity(
     db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime, final: bool = False
 ) -> str:
     w = game_season(ref)
-    body = _season_line(w, final)
+    body = _season_line(w, final) + await since_text(db, tags, names, w)
     top = await stats.top_season_players(db, tags, w.id, "activity", TOP)
     if not top:
         return body + _nothing("activity", w, ref, final)

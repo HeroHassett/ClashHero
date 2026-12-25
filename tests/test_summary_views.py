@@ -8,12 +8,18 @@ from types import SimpleNamespace as NS
 import coc as coc_lib
 import discord
 import pytest
-from test_autoboards import seed_three
+from test_autoboards import seed_three, tracked_since
 from test_war_buttons import click
 
 from clashhero.cogs import summary as S
 from clashhero.utils.fmt import ts
-from clashhero.utils.seasons import cwl_season_id, game_season, previous_game_season, season_label
+from clashhero.utils.seasons import (
+    cwl_season_id,
+    game_season,
+    latest_clan_games,
+    previous_game_season,
+    season_label,
+)
 
 END = "2099-12-08T08:07:42+00:00"  # a battle day still on, whenever the tests run
 SEASON = cwl_season_id()
@@ -202,6 +208,36 @@ async def test_a_clan_without_numbers_has_a_row_too(db, name, row):
     assert len(table_rows(e, 0)) == 3 and table_rows(e, 0)[-1] == row
 
 
+@pytest.mark.parametrize(
+    ("page", "kind", "counted"),
+    [
+        ("war-results", None, "Counted"),
+        ("war-results", "friendly", "Counted"),
+        ("war-results", "all", "Regular and friendly wars counted"),
+        ("war-results", "cwl", None),  # the rounds from before are loaded too
+        ("missed-wars", None, "Counted"),
+        ("missed-wars", "all", "Regular and friendly wars counted"),
+        ("missed-wars", "cwl", None),
+        ("activity", None, "Counted"),
+        ("clan-games", None, "Counted"),
+        ("donations", None, None),  # the game counts the whole season itself
+    ],
+)
+async def test_a_page_says_since_when_a_new_clan_is_counted(db, page, kind, counted):
+    await seed_three(db, datetime.now(UTC))
+    cog = await summary_cog(db, {})
+
+    async def small_print():
+        e, _ = await cog.render_page(guild_interaction(db, cog)[0], page, None, ["#C1"], kind)
+        return [line for line in e.description.splitlines() if line.startswith("-#")]
+
+    assert await small_print() == []
+    added = (latest_clan_games() if page == "clan-games" else game_season()).start + timedelta(hours=9)
+    await tracked_since(db, added, "#C1")
+    line = f"-# {counted} since {ts(added, 'D')}, when ClashHero started tracking this clan."
+    assert await small_print() == ([line] if counted else [])
+
+
 async def raided(db, tag, start, end, loot):
     await db.execute(
         "INSERT INTO raid_seasons (clan_tag, start_time, end_time, state, total_loot, districts_destroyed) "
@@ -316,8 +352,9 @@ def day(moment):
 
 
 async def test_pages_with_nothing_to_count_yet_say_what_and_since_when(db):
-    """The first days of a season, or a clan just added: never bare column heads."""
+    """The first days of a season: never bare column heads."""
     await db.add_guild_clan(1, "#2PP")
+    await tracked_since(db, previous_game_season().start, "#2PP")
     cog = await summary_cog(db, {})
     interaction, _, _ = guild_interaction(db, cog)
     since = day(game_season().start)
@@ -346,6 +383,7 @@ async def test_pages_with_nothing_to_count_yet_say_what_and_since_when(db):
 
 async def test_missed_attacks_when_nobody_missed_or_the_bot_cant_tell(db):
     await db.add_guild_clan(1, "#2PP")
+    await tracked_since(db, previous_game_season().start, "#2PP")
     cog = await summary_cog(db, {})
     interaction, _, _ = guild_interaction(db, cog)
     await ended_war(db, "random", "win", 1, [])

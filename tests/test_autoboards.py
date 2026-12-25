@@ -172,9 +172,18 @@ async def test_board_crud_and_claim(db):
 # ------------------------------------------------------------------ rendering
 
 
+async def tracked_since(db, when: datetime, *tags: str) -> None:
+    """These clans were added to the server then."""
+    await db.executemany(
+        "UPDATE guild_clans SET added_at = ? WHERE clan_tag = ?",
+        [(f"{when:%Y-%m-%d %H:%M:%S}", tag) for tag in tags],
+    )
+
+
 async def _seed(db, season_id: str):
     await db.add_guild_clan(1, "#C1")
     await db.add_guild_clan(1, "#C2")
+    await tracked_since(db, at(1, month=9), "#C1", "#C2")
     await db.execute(
         "INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C1','Alpha','x'), ('#C2','Beta','x')"
     )
@@ -317,6 +326,7 @@ async def seed_three(db, now: datetime) -> None:
     start = game_season(now).start.isoformat()
     await _seed(db, game_season(now).id)
     await db.add_guild_clan(1, "#C3")
+    await tracked_since(db, at(1, month=9), "#C3")
     await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C3', 'Gamma', 'x')")
     await db.executemany(
         "INSERT INTO wars (id, clan_tag, opponent_name, war_type, state, team_size, attacks_per_member, "
@@ -423,6 +433,62 @@ async def test_a_single_clan_is_named_once(db):
     down = NS(in_maintenance=True, maintenance_since=None)
     embed = await _embed(db, "legends", ["#C1"], collector=down)
     assert "maintenance" in embed.author.name and embed.footer.text == "Alpha · Daily at 18:00 UTC"
+
+
+# ------------------------------------------------------------------ since when it's counted
+
+
+async def _small_print(db, board: str, clans, now: datetime) -> list[str]:
+    body = await cog.render_body(db, board, clans, THREE, now)
+    return [line for line in body.splitlines() if line.startswith("-#")]
+
+
+@pytest.mark.parametrize(
+    ("board", "counted"),
+    [
+        ("war_stats", "Regular wars counted"),  # the CWL rounds from before are loaded too
+        ("war_results", "Counted"),
+        ("capital", "Counted"),
+        ("activity", "Counted"),
+    ],
+)
+async def test_a_board_says_since_when_a_new_clan_is_counted(db, board, counted):
+    """Added in the middle of the season, a clan has far fewer wars than its players remember."""
+    now = at(20)
+    await seed_three(db, now)
+    assert await _small_print(db, board, ["#C1"], now) == []  # added before the season
+    await tracked_since(db, at(9, 12), "#C1")
+    since = ts(at(9, 12), "D")
+    assert await _small_print(db, board, ["#C1"], now) == [
+        f"-# {counted} since {since}, when ClashHero started tracking this clan."
+    ]
+    await tracked_since(db, at(12, 12), "#C2", "#C3")
+    assert await _small_print(db, board, list(THREE), now) == [
+        f"-# Alpha: {counted.lower()} since {since}",
+        f"-# Beta, Gamma: {counted.lower()} since {ts(at(12, 12), 'D')}",
+    ]
+
+
+async def test_a_clan_games_board_says_since_when_a_new_clan_is_counted(db):
+    await seed_three(db, at(24))
+    await tracked_since(db, at(10), "#C1")  # in the middle of the season, but before the games
+    assert await _small_print(db, "clan_games", ["#C1"], at(24)) == []
+    await tracked_since(db, at(23, 12), "#C1")
+    assert await _small_print(db, "clan_games", ["#C1"], at(24)) == [
+        f"-# Counted since {ts(at(23, 12), 'D')}, when ClashHero started tracking this clan."
+    ]
+    await tracked_since(db, at(29), "#C1")
+    assert await _small_print(db, "clan_games", ["#C1"], at(29, 12)) == [
+        f"-# ClashHero started tracking this clan on {ts(at(29), 'D')}, after these games."
+    ]
+
+
+@pytest.mark.parametrize("board", ["donations", "trophies", "legends"])
+async def test_boards_that_miss_nothing_of_a_new_clan_dont_say_when_it_was_added(db, board):
+    """The game counts the donations of the whole season itself, the other two show today."""
+    await seed_three(db, at(20))
+    await tracked_since(db, at(9), "#C1")
+    assert await _small_print(db, board, ["#C1"], at(20)) == []
 
 
 # ------------------------------------------------------------------ posting
