@@ -427,6 +427,27 @@ async def test_the_armies_of_a_week_nobody_recorded(db):
     assert embed.description == NO_RECORD.format("in the week of Dec 14")
 
 
+@pytest.mark.parametrize(
+    ("league", "kind", "label"),
+    [("Legend League III", "ranked", "This Week"), ("Legend League I", "legend", "Today")],
+)
+async def test_the_button_to_the_page_of_a_strangers_day(db, league, kind, label):
+    """In a weekly league it opens the whole week. Only the game knows which league they're in."""
+    api = Api([api_battle(f"{TODAY}T06:00", kind=kind)], league=league)
+    row = await cog._view_row(NS(db=db, coc=api), "def", TAG, TODAY)
+    assert row.children[0].item.label == label
+    api.error = TimeoutError()  # it answered for the page, and not for the name of a button
+    row = await cog._view_row(NS(db=db, coc=api), "def", TAG, TODAY)
+    assert row.children[0].item.label == "Today"
+
+
+async def test_the_buttons_of_a_followed_player_need_no_answer(db):
+    await store_player(db, trophies=80, league="Legend League II")
+    api = Api()
+    row = await cog._view_row(NS(db=db, coc=api), "def", TAG, "2026-12-16")
+    assert row.children[0].item.label == "Week of Dec 14" and api.reads == 0
+
+
 async def week(db, api, weeks_ago=0):
     inter = _interaction(db)
     await cog.Legends.legends_week.callback(cog.Legends(NS(db=db, coc=api)), inter, TAG, None, weeks_ago)

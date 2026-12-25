@@ -362,8 +362,9 @@ async def test_today_under_older_logs_is_today(clock, monkeypatch):
     assert (await rebuilt(armies)).day == YESTERDAY  # they don't say which day they're of
     this_season = cog.LegendViewButton("season", TAG, YESTERDAY, label="This season")
     assert (await rebuilt(this_season)).day == TODAY
-    named = cog.LegendViewButton("day", TAG, YESTERDAY)
-    assert named.item.label == "Nov 29" and (await rebuilt(named)).day == YESTERDAY
+    for weekly, label in ((False, "Nov 29"), (True, "Week of Nov 23")):
+        named = cog.LegendViewButton("day", TAG, YESTERDAY, weekly=weekly)
+        assert named.item.label == label and (await rebuilt(named)).day == YESTERDAY
 
 
 async def test_legend_day_button_replies_privately(db, clock, drawn):
@@ -447,7 +448,7 @@ def logs_of(db, monkeypatch):
         return discord.Embed(title=f"{view} {tag} {day}"), None
 
     async def press(button, posted=NOW):
-        inter = click(NS(db=db), posted=posted)
+        inter = click(NS(db=db, coc=fake_coc([])), posted=posted)
         await (await rebuilt(button)).callback(inter)
         [msg] = inter.followup.sent
         return msg
