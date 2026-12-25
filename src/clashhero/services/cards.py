@@ -3414,7 +3414,8 @@ def _day_strip(
         )
         if p.reset:
             draw.text((_px(cx + 43), _px(ry + 18)), "↺", font=_inter(15, 600), fill=MUTED, anchor="ls")
-        if p.tracked and (p.end is not None or p.attacks or p.defenses):
+        recorded = p.tracked and (p.end is not None or p.attacks or p.defenses)
+        if recorded:
             net, y = p.offense + p.defense, _px(ry + 51)
             text = _signed(net) + "*" * p.partial
             draw.text((_px(cx), y), text, font=net_font, fill=_sign_color(net), anchor="ms")
@@ -3423,8 +3424,8 @@ def _day_strip(
             _day_counts(canvas, draw, _px(cx), _px(ry + 92), p, icons, tiny)
         else:
             draw.text((_px(cx), _px(ry + 51)), "—", font=net_font, fill=DIM, anchor="ms")
-        if ends and p.end is not None:
-            _day_end(draw, _px(cx), _px(ry + 113), p)
+        if ends and p.end is not None:  # right under a dash: further down it's on the next week's date
+            _day_end(draw, _px(cx), _px(ry + (113 if recorded else 72)), p)
 
 
 def _day_counts(
