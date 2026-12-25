@@ -1,8 +1,10 @@
 """Log feeds: configuration commands plus listeners that render collector events into the
 channels subscribed via ``clan_logs`` / ``server_logs``.
 
-Donations, Clan Games progress, unit upgrades and super troop boosts are batched per clan and
-flushed every minute. Legend feeds (legend_battles, legend_daily) are rendered by the legends cog.
+Donations and what the reads of the players find (new names, leagues, upgrades, ...) are collected per
+clan and flushed every minute. What a read of a clan finds about its members goes out right away. Either
+way it's one post from CROWD changes of a kind on. Legend feeds (legend_battles, legend_daily) are
+rendered by the legends cog.
 """
 
 from __future__ import annotations
@@ -10,8 +12,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -30,7 +32,7 @@ from clashhero.cogs._base import (
     closed_lines,
     keep_running,
 )
-from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
+from clashhero.constants import CLAN_LOG_TYPES, ROLE_RANK, SERVER_LOG_TYPES
 from clashhero.repos.war import (
     CWL_LENGTH,
     attacks_per,
@@ -40,9 +42,17 @@ from clashhero.repos.war import (
     summarize_war,
 )
 from clashhero.services import emojis
-from clashhero.services.outbox import FAILURES, send_all, send_clan_log, send_to_channel
+from clashhero.services.outbox import (
+    FAILURES,
+    discord_down,
+    edit_post,
+    send_all,
+    send_clan_log,
+    send_to_channel,
+)
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clan_link, guild_color, shown_name
+from clashhero.utils.ranked import tier_number
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, resolve_clan
 from clashhero.utils.seasons import clan_games, game_season
 from clashhero.utils.style import embed_pages, ok_embed
@@ -54,19 +64,22 @@ MOVE_WINDOW = timedelta(minutes=15)
 PLAYER_FETCH_TIMEOUT = 10  # seconds, for the full profile a join post shows
 PLACE_TIMEOUT = 20  # seconds a CWL round's result post waits for the clan's place
 UNLOAD_SECONDS = 4  # for the collected posts when the bot stops
+CROWD = 5  # this many changes of a kind at once in a clan are one post, instead of one each
 
 
 @dataclass
 class LeavePost:
     """A leave being posted, or posted within the last MOVE_WINDOW (``posts`` is None if that was before the
     bot restarted: it doesn't know the messages any more). ``moved``: where they went, once the bot has seen
-    it. Known before the post goes out, it's in there from the start; else it's added."""
+    it. Known before the post goes out, it's in there from the start; else it's added. ``who``: their line,
+    when the post is about many (``E.MemberPost.who``)."""
 
     clan_tag: str
     left_at: datetime
     posts: list[tuple[Any, discord.Message, discord.Embed]] | None = field(default_factory=list)
     sending: bool = True
     moved: ev.PlayerClanChanged | None = None
+    who: str | None = None
 
 
 CLAN_LOG_CHOICES = [app_commands.Choice(name=label[:100], value=key) for key, label in CLAN_LOG_TYPES.items()]
@@ -189,12 +202,19 @@ class Logs(BaseCog):
         self._boosts: dict[str, dict[str, list]] = defaultdict(dict)
         # (log type, clan_tag) -> player_tag -> since when, for what of these was found late
         self._late: dict[tuple[str, str], dict[str, datetime]] = {}
+        # (clan_tag, log type) -> what the reads of its members found
+        self._members: dict[tuple[str, str], list[E.MemberPost]] = defaultdict(list)
+        # (clan_tag, log type) -> what a read of the clan found, while it's being told: makers of posts
+        self._found: dict[tuple[str, str], list[Callable[[], Awaitable[E.MemberPost]]]] = {}
+        # message id -> a post about many that knows more by now: its subscription, itself, how it should be
+        self._outdated: dict[int, tuple[Any, discord.Message, discord.Embed]] = {}
         # player_tag -> their leave, for recent leavers of clans with a join/leave log
         self._left: dict[str, LeavePost] = {}
         # player_tag -> (move, seen_at): a move seen before the old clan's poll noticed the leave
         self._early_moves: dict[str, tuple[ev.PlayerClanChanged, datetime]] = {}
         self._clan_names: dict[str, str] = {}
         self._flushing = asyncio.Lock()
+        self._stopping = asyncio.Event()
 
     async def cog_load(self) -> None:
         # Leavers drop out of the collector's player set; keep them polled for a while so a
@@ -356,7 +376,9 @@ class Logs(BaseCog):
         upgrades, self._upgrades = self._upgrades, defaultdict(dict)
         boosts, self._boosts = self._boosts, defaultdict(dict)
         late, self._late = self._late, {}
-        await send_all(
+        members, self._members = self._members, defaultdict(list)
+        outdated, self._outdated = self._outdated, {}
+        lists = (
             post(clan_tag, by_player, late.get((log_type, clan_tag), E.NOBODY))
             for log_type, post, collected in (
                 ("donations", self._post_donations, donations),
@@ -367,6 +389,8 @@ class Logs(BaseCog):
             for clan_tag, by_player in collected.items()
             if by_player
         )
+        about_members = (self._post_members(*where, posts) for where, posts in members.items())
+        await send_all([*lists, *about_members, *(self._update(*post) for post in outdated.values())])
 
     def _note_late(self, log_type: str, e: Any) -> None:
         """Remember since when something collected may have happened, if that's not just now."""
@@ -388,8 +412,7 @@ class Logs(BaseCog):
             at=datetime.now(UTC),
             late=late,
         )
-        for embed in embeds:
-            await send_clan_log(self.bot, clan_tag, "upgrades", embed)
+        await self._send_pages(clan_tag, "upgrades", embeds)
 
     async def _post_super_troops(
         self, clan_tag: str, by_player: dict[str, list], late: Mapping[str, datetime] = E.NOBODY
@@ -403,8 +426,88 @@ class Logs(BaseCog):
             at=datetime.now(UTC),
             late=late,
         )
-        for embed in embeds:
-            await send_clan_log(self.bot, clan_tag, "super_troops", embed)
+        await self._send_pages(clan_tag, "super_troops", embeds)
+
+    async def _send_pages(self, clan_tag: str, log_type: str, embeds: Sequence[discord.Embed]) -> None:
+        for i, embed in enumerate(embeds):
+            await send_clan_log(self.bot, clan_tag, log_type, embed, ping=i == 0)
+
+    # ------------------------------------------------------------------ about one member, or many
+
+    async def _tell(self, clan_tag: str, log_type: str, make: Callable[[], Awaitable[E.MemberPost]]) -> bool:
+        """Post what a read of a clan found about one of its members, on its own or in one post with what
+        else of the kind it found. False when no channel gets it."""
+        found = self._found.setdefault((clan_tag, log_type), [])
+        found.append(make)
+        await asyncio.sleep(0)  # a read is told all at once: by now each of its listeners has come by here
+        first = found[0] is make
+        if first:
+            del self._found[clan_tag, log_type]
+        if not await self.db.clan_log_targets(clan_tag, log_type):
+            return False
+        if len(found) < CROWD:
+            await self._post_members(clan_tag, log_type, [await make()])
+        elif first:  # the others leave theirs to it
+            posts = []
+            for post in await asyncio.gather(*(each() for each in found), return_exceptions=True):
+                if isinstance(post, BaseException):
+                    log.error("One of many in the %s log of %s is missing", log_type, clan_tag, exc_info=post)
+                else:
+                    posts.append(post)
+            await self._post_members(clan_tag, log_type, posts)
+        return True
+
+    async def _post_members(self, clan_tag: str, log_type: str, posts: Sequence[E.MemberPost]) -> None:
+        if len(posts) >= CROWD:
+            await self._post_crowd(clan_tag, log_type, posts)
+        else:
+            await send_all(self._post_member(clan_tag, log_type, post) for post in posts)
+
+    async def _post_member(self, clan_tag: str, log_type: str, post: E.MemberPost) -> None:
+        embed = E.found_late(post.embed, post.since, post.embed.timestamp)
+        view = E.profile_view(post.tag)
+        if post.leave is not None:
+            await self._send_leave(post.leave, embed, view)
+        else:
+            await send_clan_log(self.bot, clan_tag, log_type, embed, view=view)
+
+    async def _post_crowd(self, clan_tag: str, log_type: str, posts: Sequence[E.MemberPost]) -> None:
+        """One post about all of them, with where leavers went as far as that's known by now."""
+        clan = (await self._clan_name(clan_tag), clan_tag, await self._badge(clan_tag))
+        pages = E.crowd_embeds(log_type, posts, clan, at=datetime.now(UTC))
+        for post in posts:
+            if post.leave is not None:
+                post.leave.who = post.who
+        leaves = [(post.leave, post.leave.moved) for post in posts if post.leave is not None]
+        own = {e.new_clan_tag: await self.db.guilds_for_clan(e.new_clan_tag) for _, e in leaves if e}
+
+        async def send(target: Any) -> None:
+            for i, page in enumerate(pages):
+                page = page.copy()
+                here = [(leave, e) for leave, e in leaves if E.is_about(page, leave.who)]
+                for leave, e in here:
+                    if e is not None:
+                        ours = target["guild_id"] in own[e.new_clan_tag]
+                        E.write_new_clan(page, leave.who, e.new_clan_name, e.new_clan_tag, ours)
+                only = [target["channel_id"]]
+                sent = await send_clan_log(self.bot, clan_tag, log_type, page, only=only, ping=i == 0)
+                for leave, _ in here:
+                    leave.posts.extend(sent)
+
+        await send_all(send(target) for target in await self.db.clan_log_targets(clan_tag, log_type))
+        for leave, e in leaves:
+            leave.sending = False
+            if leave.moved is not e:  # found meanwhile
+                await self._add_new_clan(leave, leave.moved)
+
+    async def _update(self, target: Any, message: discord.Message, embed: discord.Embed) -> None:
+        try:
+            await edit_post(target["channel_id"], message, embed)
+        except FAILURES as error:
+            if discord_down(error):
+                self._outdated.setdefault(message.id, (target, message, embed))  # again with the next batch
+            else:  # deleted, or no access any more
+                log.info("Couldn't update log post %s: %s", message.id, error)
 
     async def _clan_name(self, clan_tag: str) -> str:
         if clan_tag not in self._clan_names:
@@ -537,20 +640,20 @@ class Logs(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_member_join(self, e: ev.MemberJoined) -> None:
-        if not await self.db.clan_log_targets(e.clan_tag, "join_leave"):
-            return
+        await self._tell(e.clan_tag, "join_leave", lambda: self._join_post(e))
+
+    async def _join_post(self, e: ev.MemberJoined) -> E.MemberPost:
         player = await self._fetch_player(e.member.tag)
-        at = datetime.now(UTC)
         embed = E.member_join_embed(
             e.clan_name,
             e.member,
             e.member_count,
             E.join_stats(player) if player is not None else None,
             badge_url=await self._badge(e.clan_tag),
-            at=at,
+            at=datetime.now(UTC),
         )
-        E.found_late(embed, e.since, at)
-        await send_clan_log(self.bot, e.clan_tag, "join_leave", embed, view=E.profile_view(e.member.tag))
+        order = -(e.member.town_hall or 0)
+        return E.MemberPost(e.member.tag, embed, embed, e.since, order, e.member_count)
 
     async def _fetch_player(self, tag: str) -> Any:
         """The player's full profile (the clan's member list has no heroes or war stars), or None."""
@@ -558,10 +661,27 @@ class Logs(BaseCog):
         if client is None:
             return None
         try:
-            return await asyncio.wait_for(client.get_player(tag), PLAYER_FETCH_TIMEOUT)
+            return await self._soon(client.get_player(tag), PLAYER_FETCH_TIMEOUT)
         except Exception as error:  # noqa: BLE001 - post what the member list has instead
             log.info("Couldn't fetch %s for a join post: %s", tag, error)
             return None
+
+    async def _soon(self, extra: Awaitable[Any], seconds: float) -> Any:
+        """Something a post is nicer with, but goes out without if it takes longer than that, or when the bot
+        stops: that leaves its posts a few seconds, and nothing would send them after a restart."""
+        getting, stopping = asyncio.ensure_future(extra), asyncio.ensure_future(self._stopping.wait())
+        try:
+            await asyncio.wait((getting, stopping), timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+            if not getting.done():
+                raise TimeoutError("no answer in time")
+            return getting.result()
+        finally:
+            getting.cancel()
+            stopping.cancel()
+
+    @commands.Cog.listener()
+    async def on_clashhero_stopping(self) -> None:
+        self._stopping.set()
 
     async def _badge(self, clan_tag: str) -> str | None:
         row = await self.db.get_clan_row(clan_tag)
@@ -573,17 +693,18 @@ class Logs(BaseCog):
         # From the start: the read that finds them in another clan may be on its way already.
         before, leave = self._left.get(tag), LeavePost(e.clan_tag, datetime.now(UTC))
         self._left[tag] = leave
-        if not await self.db.clan_log_targets(e.clan_tag, "join_leave"):
+        if not await self._tell(e.clan_tag, "join_leave", lambda: self._leave_post(e, leave)):
             self._left.pop(tag, None)
             if before is not None:  # from a clan with a log, minutes ago
                 self._left[tag] = before
-            return
+
+    async def _leave_post(self, e: ev.MemberLeft, leave: LeavePost) -> E.MemberPost:
+        tag = e.member.tag
         row = await self.db.fetchone(
             "SELECT donations, received FROM season_stats WHERE season_id = ? AND player_tag = ? "
             "AND clan_tag = ?",
             (game_season().id, tag, e.clan_tag),
         )
-        at = datetime.now(UTC)
         embed = E.member_leave_embed(
             e.clan_name,
             e.member,
@@ -591,12 +712,12 @@ class Logs(BaseCog):
             row["donations"] if row else 0,
             row["received"] if row else 0,
             badge_url=await self._badge(e.clan_tag),
-            at=at,
+            at=datetime.now(UTC),
         )
-        E.found_late(embed, e.since, at)
         seen = await self._seen_elsewhere(e)
         leave.moved = leave.moved or seen  # the other read may have been faster
-        await self._send_leave(leave, embed, E.profile_view(tag))
+        order = -(e.member.town_hall or 0)
+        return E.MemberPost(tag, embed, embed, e.since, order, e.member_count, leave)
 
     async def _seen_elsewhere(self, e: ev.MemberLeft) -> ev.PlayerClanChanged | None:
         """Where somebody went whose new clan the bot saw before it saw them leave: in their own profile, or
@@ -703,6 +824,12 @@ class Logs(BaseCog):
             await self._post_moves(e, leave.clan_tag)
             return
         own_guilds = set(await self.db.guilds_for_clan(e.new_clan_tag))
+        if leave.who is not None:  # among many: others are often found within the same minute
+            for target, message, embed in leave.posts:
+                own = target["guild_id"] in own_guilds
+                E.write_new_clan(embed, leave.who, e.new_clan_name, e.new_clan_tag, own)
+                self._outdated[message.id] = (target, message, embed)
+            return
 
         async def add(target: Any, message: discord.Message, embed: discord.Embed) -> None:
             own = target["guild_id"] in own_guilds
@@ -746,28 +873,25 @@ class Logs(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_role_change(self, e: ev.RoleChanged) -> None:
-        if not await self.db.clan_log_targets(e.clan_tag, "role_change"):
-            return
-        player = await self.db.get_player_row(e.player_tag)  # Town Hall and trophies, if polled
-        at = datetime.now(UTC)
-        embed = E.role_change_embed(
-            e.clan_name,
-            e.name,
-            e.player_tag,
-            e.old_role,
-            e.new_role,
-            town_hall=player["town_hall"] if player else None,
-            trophies=player["trophies"] if player else None,
-            league=player["league"] if player else None,
-            badge_url=await self._badge(e.clan_tag),
-            at=at,
-        )
-        E.found_late(embed, e.since, at)
-        await send_clan_log(self.bot, e.clan_tag, "role_change", embed, view=E.profile_view(e.player_tag))
+        def build(ctx: E.PlayerContext) -> discord.Embed:
+            return E.role_change_embed(
+                e.clan_name,
+                e.name,
+                e.player_tag,
+                e.old_role,
+                e.new_role,
+                town_hall=ctx.town_hall,
+                trophies=ctx.trophies,
+                league=ctx.league,
+                badge_url=ctx.badge_url,
+                at=ctx.at,
+                brief=ctx.brief,
+            )
 
-    async def _player_context(
-        self, clan_tag: str, player_tag: str, since: datetime | None = None
-    ) -> E.PlayerContext:
+        order = -ROLE_RANK.get(e.new_role, 0)
+        await self._tell(e.clan_tag, "role_change", lambda: self._player_post(e, build, order))
+
+    async def _player_context(self, clan_tag: str, player_tag: str) -> E.PlayerContext:
         """The player's stored profile and clan for a player post."""
         player = await self.db.get_player_row(player_tag)
         return E.PlayerContext(
@@ -777,17 +901,21 @@ class Logs(BaseCog):
             clan_name=await self._clan_name(clan_tag),
             badge_url=await self._badge(clan_tag),
             at=datetime.now(UTC),
-            since=since,
         )
 
-    async def _player_log(self, e: Any, log_type: str, build) -> None:
-        """Post ``build(context)`` to the clan's ``log_type`` log with a Profile button, if anyone
-        follows it."""
-        if not e.clan_tag or not await self.db.clan_log_targets(e.clan_tag, log_type):
-            return
+    async def _player_post(self, e: Any, build: Callable[[E.PlayerContext], discord.Embed], order: int = 0):
+        ctx = await self._player_context(e.clan_tag, e.player_tag)
         since = e.since if isinstance(e, ev.Change) else None
-        embed = build(await self._player_context(e.clan_tag, e.player_tag, since))
-        await send_clan_log(self.bot, e.clan_tag, log_type, embed, view=E.profile_view(e.player_tag))
+        return E.MemberPost(e.player_tag, build(ctx), build(replace(ctx, brief=True)), since, order)
+
+    async def _player_log(
+        self, e: Any, log_type: str, build: Callable[[E.PlayerContext], discord.Embed], order: int = 0
+    ) -> None:
+        """Collect ``build(context)`` for the clan's ``log_type`` log, if anyone follows it. ``order``: its
+        place among many."""
+        if e.clan_tag and await self.db.clan_log_targets(e.clan_tag, log_type):
+            post = await self._player_post(e, build, order)
+            self._members[e.clan_tag, log_type].append(post)
 
     @commands.Cog.listener()
     async def on_clash_name_change(self, e: ev.NameChanged) -> None:
@@ -803,6 +931,7 @@ class Logs(BaseCog):
             e,
             "town_hall",
             lambda ctx: E.town_hall_embed(e.name, e.player_tag, e.old_level, e.new_level, ctx),
+            order=-e.new_level,
         )
 
     @commands.Cog.listener()
@@ -839,6 +968,7 @@ class Logs(BaseCog):
             e,
             "league_change",
             lambda ctx: E.league_change_embed(e.name, e.player_tag, e.old_league, e.new_league, ctx),
+            order=-(tier_number(e.new_league) or 0),
         )
 
     # ------------------------------------------------------------------ war listeners
@@ -875,9 +1005,7 @@ class Logs(BaseCog):
             cog = self.bot.get_cog("CWL")
             if cog is None:
                 return ""
-            return await asyncio.wait_for(
-                cog.place_after_round(war["clan_tag"], war["cwl_round"]), timeout=PLACE_TIMEOUT
-            )
+            return await self._soon(cog.place_after_round(war["clan_tag"], war["cwl_round"]), PLACE_TIMEOUT)
         except Exception as err:
             log.debug("No CWL place for %s: %r", war.get("clan_tag"), err)
             return ""
@@ -986,6 +1114,7 @@ class Logs(BaseCog):
             e,
             "capital_contributions",
             lambda ctx: E.capital_contribution_embed(e.name, e.player_tag, e.amount, ctx),
+            order=-e.amount,
         )
 
     @commands.Cog.listener()
@@ -994,13 +1123,13 @@ class Logs(BaseCog):
         # stored.
         if not E.is_news(e.weekend_end, datetime.now(UTC)):
             return
-        await self._player_log(
-            e,
-            "capital_raids",
-            lambda ctx: E.raid_attack_embed(
+
+        def build(ctx: E.PlayerContext) -> discord.Embed:
+            return E.raid_attack_embed(
                 e.name, e.attacks, e.loot, e.total_attacks, e.attack_limit, tag=e.player_tag, ctx=ctx
-            ),
-        )
+            )
+
+        await self._tell(e.clan_tag, "capital_raids", lambda: self._player_post(e, build, -e.loot))
 
     @commands.Cog.listener()
     async def on_clash_raid_end(self, e: ev.RaidWeekendEnded) -> None:
