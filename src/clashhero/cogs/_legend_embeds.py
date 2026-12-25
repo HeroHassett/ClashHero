@@ -41,7 +41,7 @@ from clashhero.utils.fmt import (
 from clashhero.utils.fmt import stars as text_stars
 from clashhero.utils.ranked import LEGEND_ONE, LEGEND_RESET_TROPHIES
 from clashhero.utils.seasons import Window, season_by_id, season_for_date, season_label
-from clashhero.utils.style import SEP
+from clashhero.utils.style import ICONS, SEP
 
 GAIN_COLOR = discord.Color.green()
 LOSS_COLOR = discord.Color.red()
@@ -691,10 +691,19 @@ def board_embed(
     return e
 
 
+def not_final() -> str:
+    """The line above a finished season's standings until the game's final ranking is stored."""
+    return (
+        f"{ICONS['time']} **Not final yet.** The game hasn't published its final ranking. "
+        "These are the bot's own numbers.\n"
+    )
+
+
 def standings_embed(
     *,
     season: Window,
     standings: Sequence[Standing],
+    official: bool,
     clans: int = 1,
     color: discord.Color | None = None,
     clan_name: str | None = None,
@@ -702,8 +711,11 @@ def standings_embed(
     badge_url: str | None = None,
 ) -> discord.Embed:
     """How the members of ``clans`` clans finished a season, best first; one clan is the author, as on
-    :func:`board_embed`. A player who wasn't recorded to the end has no place."""
-    e = discord.Embed(title=f"Final standings · {season_label(season)}", color=color)
+    :func:`board_embed`. ``official``: by the game's final ranking. A player who wasn't recorded to the
+    end has no place."""
+    e = discord.Embed(
+        title=f"{'Final' if official else 'Season'} standings · {season_label(season)}", color=color
+    )
     L.clan_author(e, clan_name, clan_tag, badge_url)
     if not standings:
         e.description = "No finishes in Legend League I recorded for today's members."
@@ -712,7 +724,9 @@ def standings_embed(
         [i if s.final else MISSING, _cell(s.final), _cell(s.peak), _cell(s.days or None), s.name]
         for i, s in enumerate(standings, 1)
     ]
-    e.description = phone_table(rows, ["#", "CUPS", "PEAK", "DAYS", "NAME"], limit=TABLE_LIMIT)
+    head = "" if official else not_final()
+    heads = ["#", "CUPS", "PEAK", "DAYS", "NAME"]
+    e.description = head + phone_table(rows, heads, limit=TABLE_LIMIT - len(head))
     e.set_footer(text=f"Today's members{f' of {clans} clans' if clans > 1 else ''} · Legend League I only")
     return e
 

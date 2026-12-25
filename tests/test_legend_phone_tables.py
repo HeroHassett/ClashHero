@@ -171,10 +171,19 @@ async def test_the_leaderboard_has_all_players(clan):  # noqa: F811
 
 def test_the_final_standings_are_one_row_each():
     standings = [Standing("Alice", 5611, 5640, 28), Standing("Carol", None, 5700, 9)]
-    e = E.standings_embed(season=season_by_id("2026-11-30"), standings=standings)
+    e = E.standings_embed(season=season_by_id("2026-11-30"), standings=standings, official=True)
     assert code_blocks(e.description) == [
         ["# CUPS PEAK DAYS NAME", "1 5611 5640   28 Alice", "—    — 5700    9 Carol"]
     ]
+
+
+def test_the_line_above_the_standings_takes_its_room_from_the_table():
+    """Discord allows 4,096 characters for both."""
+    standings = [Standing(LONG, 5611, 5640, 28)] * 300
+    kw = dict(season=season_by_id("2026-11-30"), standings=standings)
+    for official in (True, False):
+        text = E.standings_embed(official=official, **kw).description
+        assert len(text) <= E.TABLE_LIMIT and text.endswith(" more")
 
 
 # ------------------------------------------------------------------ a clan's daily post
@@ -331,7 +340,7 @@ WIDEST = {
     ),
     "final standings": lambda: (
         E.standings_embed(
-            season=season_by_id("2026-11-30"), standings=[Standing(LONG, 5611, 5640, 28)] * 99
+            season=season_by_id("2026-11-30"), standings=[Standing(LONG, 5611, 5640, 28)] * 99, official=True
         ).description
     ),
     "the top players": lambda: top_players(ranked(200, LONG, tag="#2")),

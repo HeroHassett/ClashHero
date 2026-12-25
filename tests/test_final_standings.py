@@ -15,6 +15,9 @@ OFFICIAL = "v2-2026-12-21T05:00:00Z"  # the game names a season's final ranking 
 CLAN, OTHER = "#2PP", "#8QQ"
 ALICE, BOB, CAROL, DAVE = "#2P", "#8P", "#9P", "#UP"
 HEADERS = ["#", "CUPS", "PEAK", "DAYS", "NAME"]
+NOT_FINAL = (
+    "⏱️ **Not final yet.** The game hasn't published its final ranking. These are the bot's own numbers.\n"
+)
 
 
 async def member(db, tag, name, days, clan=CLAN, season=SEASON):
@@ -78,16 +81,33 @@ async def family_page(db, season=SEASON, clans=None):
 
 
 def rows(embed):
-    header, *lines = embed.description.strip("`\n").split("\n")
+    _, table, _ = embed.description.split("```")
+    header, *lines = table.strip("\n").split("\n")
     assert header.split() == HEADERS
     return [" ".join(line.split()) for line in lines]
 
 
+async def publish(db, *finishes):
+    """The game's final ranking: (tag, trophies) from the first place on."""
+    items = [{"tag": tag, "rank": 7001 + i, "trophies": n} for i, (tag, n) in enumerate(finishes)]
+    await ranks.store_season_finishes(db, OFFICIAL, items)
+
+
 async def test_a_finished_season_shows_how_it_ended(clan):
     e = await clan_page(clan)
-    assert e.title == "Final standings · Nov 30 – Dec 28, 2026" and e.author.name == "Home"
+    assert e.title == "Season standings · Nov 30 – Dec 28, 2026" and e.author.name == "Home"
     assert rows(e) == ["1 5611 5640 2 Alice", "2 5524 5524 1 Bob"]
     assert e.footer.text == "Today's members · Legend League I only"
+
+
+@pytest.mark.parametrize("page", [clan_page, family_page])
+async def test_only_the_games_final_ranking_makes_the_standings_final(clan, page):
+    e = await page(clan)
+    assert e.title == "Season standings · Nov 30 – Dec 28, 2026"
+    assert e.description.startswith(NOT_FINAL + "```")
+    await publish(clan, (ALICE, 5611), (BOB, 5524))
+    e = await page(clan)
+    assert e.title == "Final standings · Nov 30 – Dec 28, 2026" and e.description.startswith("```")
 
 
 async def test_who_wasnt_recorded_to_the_end_has_no_place(clan):
@@ -104,9 +124,7 @@ async def test_who_finished_in_another_league_isnt_listed(clan):
 async def test_the_games_final_ranking_decides_once_its_stored(clan):
     await member(clan, CAROL, "Carol", {"2026-12-20": 5650})
     await member(clan, DAVE, "Dave", {})
-    finishes = ((CAROL, 5703), (DAVE, 5608), (ALICE, 5608))
-    items = [{"tag": t, "rank": 7001 + i, "trophies": n} for i, (t, n) in enumerate(finishes)]
-    await ranks.store_season_finishes(clan, OFFICIAL, items)
+    await publish(clan, (CAROL, 5703), (DAVE, 5608), (ALICE, 5608))
     e = await clan_page(clan)
     # Bob isn't in it: he finished in another league. Equal trophies are in the game's order.
     assert rows(e) == ["1 5703 5703 1 Carol", "2 5608 — — Dave", "3 5608 5640 2 Alice"]
@@ -124,7 +142,7 @@ async def test_the_running_season_is_todays_board(clan, season):
 async def test_the_final_standings_of_several_clans(clan):
     await member(clan, CAROL, "Carol", {LAST_DAY: 5570}, clan=OTHER)
     e = await family_page(clan)
-    assert e.title == "Final standings · Nov 30 – Dec 28, 2026" and not e.fields
+    assert e.title == "Season standings · Nov 30 – Dec 28, 2026" and not e.fields
     assert [r.split()[-1] for r in rows(e)] == ["Alice", "Carol", "Bob"]
     assert e.footer.text == "Today's members of 2 clans · Legend League I only"
     e = await family_page(clan, clans=OTHER)
@@ -134,7 +152,7 @@ async def test_the_final_standings_of_several_clans(clan):
 
 async def test_a_season_without_a_recorded_finish(clan):
     e = await clan_page(clan, "2026-11-02")
-    assert e.title == "Final standings · Nov 2 – Nov 30, 2026"
+    assert e.title == "Season standings · Nov 2 – Nov 30, 2026"
     assert e.description == "No finishes in Legend League I recorded for today's members."
     assert e.footer.text is None
 
