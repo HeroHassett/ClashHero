@@ -726,9 +726,18 @@ def test_a_player_in_the_leaders_views_is_never_split_in_two():
     assert re.search(r"\n… \d+ more$", post.fields[-1].value)
     for e in (post, *results(ev, fx, done)):
         for f in e.fields:
-            if f.name.startswith("Winners"):
+            if f.name != "Next":  # everyone wins, so all the others hold winners
                 lines = [x for x in f.value.split("\n") if not x.startswith("… ")]
                 assert [x.startswith("-# ") for x in lines] == [False, True] * (len(lines) // 2)
+
+
+def test_a_long_list_of_winners_reads_as_one():
+    """Their links fill more than a field, and a second heading would look like another list."""
+    many = [player(f"#P{i}", f"Player {i}", 100 + i, 5400 - i, linked_to=10**18) for i in range(9)]
+    ev, fx, done = final(*many, LATE)
+    for e in (leaders(ev, fx, done), *results(ev, fx, done)):
+        names = [f.name for f in e.fields if f.name != "Next"]
+        assert names == ["Winners (9)", "\u200b", "Not counted (1)"]
 
 
 def test_leaders_can_open_the_profile_of_whoever_they_have_to_look_at():
