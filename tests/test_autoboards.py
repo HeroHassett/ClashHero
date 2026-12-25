@@ -544,15 +544,29 @@ async def test_a_clan_games_board_posts_the_final_result(db):
         "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
         "VALUES ('2026-12', '#P1', '#C1', 3900, 'x')"
     )
-    assert await boards.run_board(row, at(28, 5, 16, month=12)) is None  # three hours to go
+    now = at(28, 5, 16, month=12)
+    assert await boards.run_board(row, now) is None  # three hours to go
+    running = (await boards.build_embed(row, now, now)).description
+    assert running.startswith("⏱️ Dec 22 – Dec 28, 2026\n")
     await db.execute("UPDATE clan_games_points SET points = 4200")
     assert await boards.run_board(row, at(28, 8, 15, month=12)) == "ok"
     [embed] = [sent["embed"] for sent in ch.sent]
     assert embed.title == "🎯 Clan Games December 2026" and "4,200" in embed.description
-    assert "Next Clan Games start" in embed.description
+    assert embed.description.startswith(
+        "**Final standings · Dec 22 – Dec 28, 2026**\n🎯 Next Clan Games start Jan 22, 2027\n"
+    )
     assert embed.footer.text == "When the Clan Games end"
     row = await repo.get_board(db, 1, bid)
     assert await boards.run_board(row, at(28, 8, 6, month=12)) is None
+
+
+async def test_clan_games_that_are_over_have_no_points_yet_to_come(db):
+    for now, text in (
+        (at(27, month=12), "No Clan Games points yet."),
+        (at(29, month=12), "ClashHero has no points recorded for December 2026."),
+    ):
+        body = await cog.render_body(db, "clan_games", ["#C1"], {"#C1": "Alpha"}, now)
+        assert body.splitlines()[-1] == text
 
 
 async def test_creating_a_clan_games_board_says_when_it_posts(db, monkeypatch):
@@ -684,7 +698,8 @@ async def _posted_after_the_season(db, board: str, schedule: str, clans=None) ->
     )
     ch = _Channel()
     boards = cog.Autoboards(_Bot(db, {100: ch}))
-    bid = await repo.create_board(db, 1, board, clans, 100, Schedule(schedule), 9, at(29, 12))
+    sched = Schedule(schedule, 5, 15) if schedule == "daily" else Schedule(schedule)
+    bid = await repo.create_board(db, 1, board, clans, 100, sched, 9, at(29, 12))
     assert await boards.run_board(await repo.get_board(db, 1, bid), at(30, 5, 15)) == "ok"
     return ch.sent[0]["embed"].description
 
@@ -708,6 +723,37 @@ async def test_the_season_end_trophies_board_has_the_final_trophies(db):
     assert _rows(body)[:2] == [["2", "9,520", "4,760", "Beta"], ["1", "5,611", "5,611", "Alpha"]]
     top = [["1", "5,611", "16", "Ann"], ["2", "5,420", "17", "Cid"], ["3", "4,100", "15", "Bob"]]
     assert _rows(body)[2:] == top
+
+
+SEASONAL = ["donations", "war_stats", "war_results", "capital", "activity"]
+
+
+@pytest.mark.parametrize("board", SEASONAL)
+async def test_a_season_has_the_same_dates_for_every_reader(db, board):
+    """It starts at midnight in New York: as a Discord timestamp that's the day before in Chicago."""
+    await _seed(db, "2026-11-02")
+    body = await cog.render_body(db, board, ["#C1"], {"#C1": "Alpha"}, at(7))
+    assert body.splitlines()[0] == "Season Nov 2 – Nov 30, 2026"
+
+
+@pytest.mark.parametrize("board", SEASONAL)
+async def test_every_season_end_board_says_that_its_standings_are_final(db, board):
+    body = await _posted_after_the_season(db, board, "season_end")
+    assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n") and "Season" not in body
+
+
+@pytest.mark.parametrize("board", SEASONAL)
+async def test_a_final_board_without_numbers_names_its_season(db, board):
+    """Not "since the season started", as if it were still on."""
+    body = await cog.render_body(db, board, ["#C1"], {"#C1": "Alpha"}, at(30, 4, 59, 59), final=True)
+    assert body.endswith(" recorded in the season Nov 2 – Nov 30, 2026.")
+
+
+@pytest.mark.parametrize("board", SEASONAL)
+async def test_the_first_board_after_a_season_isnt_final(db, board):
+    """Posted at the reset too, but it's about the season that has just begun."""
+    body = await _posted_after_the_season(db, board, "daily")
+    assert body.startswith("Season Nov 30 – Dec 28, 2026\n")
 
 
 async def test_a_single_clans_final_trophies_need_one_heading(db):

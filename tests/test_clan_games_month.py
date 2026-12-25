@@ -159,12 +159,11 @@ async def test_an_older_months_page_has_no_such_line(db, clan, clock):
 
 
 async def test_tables_that_stay_up_say_when_the_next_games_start_once_theirs_are_over(db, clan, clock):
-    dates = f"{ts(at(12, 22, 8), 'D')} → {ts(at(12, 28, 8), 'D')}"
-    next_start = ts(at(1, 22, 8, year=2027), "D")
-    following = f"{ICONS['games']} Next Clan Games start {next_start}"  # a line of its own
+    following = f"{ICONS['games']} Next Clan Games start Jan 22, 2027"  # a line of its own
     for clock.now, shown in ((at(12, 24), False), (at(12, 29), True)):
         for e in (await board(db, clock.now), await summary_page(db, "clan_games")):
-            assert dates in e.description and (following in e.description.split("\n")) == shown
+            assert "Dec 22 – Dec 28, 2026" in e.description
+            assert (following in e.description.split("\n")) == shown
 
 
 # ------------------------------------------------------------------ /summary best
