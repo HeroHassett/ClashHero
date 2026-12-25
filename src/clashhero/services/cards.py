@@ -3359,9 +3359,7 @@ def _tile_name_lines(unit: Unit, size: int, widths: Sequence[float]) -> list[lis
 def _army_unit_name(unit: Unit) -> str:
     """A unit's name under its tile; spells drop "Spell", as they sit under SPELLS (or the clan
     castle) anyway."""
-    if unit.name is None:
-        return "Unknown"
-    return unit.name.removesuffix(" Spell") if unit.kind == "spell" else unit.name
+    return unit.label.removesuffix(" Spell") if unit.kind == "spell" else unit.label
 
 
 def _name_lines(text: str, fonts: Sequence[ImageFont.FreeTypeFont], max_width: float) -> list[list[Run]]:

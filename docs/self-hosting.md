@@ -282,7 +282,7 @@ without Docker. Undo the change before you update ClashHero, with `git checkout`
 | New in the game, and what people see until it's changed | Where to change it |
 | --- | --- |
 | **Town Hall:** it's missing in the menu for a new base, and the one after it can't be picked anywhere | `NEWEST_TOWN_HALL` in `constants.py` |
-| **Troop, squad, spell, hero, pet or equipment:** armies show a question mark; the log names the ID to add | `NEWER_IDS` in `services/army.py`, and its housing space in `NEWER_HOUSING`; a squad in `SQUADS` |
+| **Troop, squad, spell, hero, pet or equipment:** armies say "New troop", "New spell" and so on; the log names the ID to add | `NEWER_IDS` in `services/army.py`, and its housing space in `NEWER_HOUSING`; a squad in `SQUADS` |
 | **Siege machine:** the same, and it's listed under Troops | As above, and `NEWER_SIEGES` in `services/units.py` |
 | **Higher levels:** `/player upgrades` calls a unit maxed too early | coc.py; until it has them, `NEWER_LEVELS` in `services/units.py` (`NEWER_UNITS` for units it doesn't have) |
 | **Hero equipment:** `/player units` and `/player upgrades` show its limit with a `~` when it isn't of a known kind | Common and Epic pieces get the limits and ore costs of the ones coc.py has; Epic pieces from late 2026 on cost less, so their Glowy Ore shows about 5 % and their Starry Ore about 12 % too high until coc.py has them. Another kind, such as Legendary: `NEWER_EQUIPMENT` in `services/units.py` |

@@ -112,8 +112,8 @@ async def run(cfg: Config) -> int:
         unknown_ids = sorted(set().union(*(a.unknown() for a in armies)))
         if unknown_ids:
             r.warn(
-                f"army codes have unit IDs this version can't name: {unknown_ids}. They show as '?'; "
-                "add them to NEWER_IDS in services/army.py"
+                f"army codes have unit IDs this version can't name: {unknown_ids}. They show as "
+                "'New troop', 'New spell' and so on; add them to NEWER_IDS in services/army.py"
             )
         elif armies:
             r.ok(f"every unit in {len(armies)} attack armies is known")
