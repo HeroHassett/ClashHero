@@ -11,6 +11,9 @@ from clashhero.db.database import Database, Row
 FLAG_TYPES = ("ban", "strike")
 MIN_WEIGHT, MAX_WEIGHT = 1, 10
 
+# Each flag with the player's name and clan, as far as the bot knows them.
+_FLAGS = "SELECT f.*, p.name, p.clan_tag FROM flags f LEFT JOIN players p ON p.player_tag = f.player_tag"
+
 
 def _in(values: list) -> str:
     return ",".join("?" * len(values)) or "NULL"
@@ -47,6 +50,11 @@ async def delete_flag(db: Database, guild_id: int, flag_id: int) -> bool:
     )
 
 
+async def get_flag(db: Database, guild_id: int, flag_id: int) -> Row | None:
+    """One of the server's flags, expired or not."""
+    return await db.fetchone(f"{_FLAGS} WHERE f.guild_id = ? AND f.id = ?", (guild_id, flag_id))
+
+
 async def list_flags(
     db: Database,
     guild_id: int,
@@ -60,10 +68,7 @@ async def list_flags(
 ) -> list[Row]:
     """Flags, newest first. ``min_strike_weight`` keeps only players whose strike total (over the
     strikes this listing covers, i.e. expired ones too with ``include_expired``) is at least that."""
-    sql = (
-        "SELECT f.*, p.name, p.clan_tag FROM flags f "
-        "LEFT JOIN players p ON p.player_tag = f.player_tag WHERE f.guild_id = ?"
-    )
+    sql = f"{_FLAGS} WHERE f.guild_id = ?"
     params: list = [guild_id]
     if not include_expired:
         sql += " AND (f.expires_at IS NULL OR f.expires_at > ?)"
