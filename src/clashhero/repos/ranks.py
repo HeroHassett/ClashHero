@@ -60,6 +60,11 @@ async def current_rank(db: Database, tag: str, now: datetime | None = None) -> i
     return row["rank"]
 
 
+async def top_200_read_at(db: Database) -> str | None:
+    """When the current ranking was read (ISO time)."""
+    return await db.fetchval("SELECT MAX(fetched_at) FROM player_ranks")
+
+
 # The rankings a day ended with, the best one last: the API's top 200 (the last fetch before the reset),
 # ClashHero's own of all of Legend I, and for a season's last day the game's final one, whose id is the
 # start of the season's last week.

@@ -1045,6 +1045,51 @@ async def test_the_day_of_a_player_never_seen_while_the_api_is_down(db):
         await day_command(db, Api(error=coc.Maintenance()))
 
 
+@pytest.fixture
+async def ranked(db):
+    """ClashHero never read Alice, but its own ranking had her two nights ago and last night."""
+    await ranks.store_full_ranking(db, "2026-12-22", [(TAG, 700, 5300)])
+    await ranks.store_full_ranking(db, YESTERDAY, [(TAG, 606, 5324)])
+    return db
+
+
+async def test_the_day_of_a_player_only_the_ranking_knows_while_the_api_is_down(ranked, drawn):  # noqa: F811
+    """They got nothing but a private error."""
+    msg = await day_command(ranked, Api(error=coc.Maintenance()), days_ago=1)
+    day = drawn[-1]
+    assert (day["bod"], day["eod"], day["eod_rank"], day["tracked"]) == (5300, 5324, 606, False)
+    night = int(datetime(2026, 12, 24, 4, 44, tzinfo=UTC).timestamp())
+    assert msg["content"].splitlines()[0] == f"{DOWN}, last read <t:{night}:R>"
+
+    msg = await day_command(ranked, Api(error=coc.Maintenance()))
+    assert "on Dec 24" in msg["embed"].description and msg["embed"].author.name == NO_ANSWER
+    assert ids(msg["view"]) == [f"lg:dc:{TAG[1:]}:{YESTERDAY}", f"lg:logs:{TAG[1:]}"]
+
+
+async def test_the_week_of_a_player_only_the_ranking_knows_while_the_api_is_down(ranked):
+    embed = (await week(ranked, Api(error=coc.Maintenance())))["embed"]
+    assert (embed.title, embed.author.name) == (TAG, DOWN)
+    rows = week_rows(embed)
+    assert (rows["Dec 22"][:2], rows["Dec 23"][:2]) == (["—", "5300"], ["5300", "5324"])
+
+
+async def test_todays_top_200_of_a_player_never_read_while_the_api_is_down(ranked, drawn):  # noqa: F811
+    read = datetime(2026, 12, 24, 10, 5, tzinfo=UTC)
+    await ranks.store_rankings(ranked, [{"tag": TAG, "rank": 150, "trophies": 5633}], TODAY, read)
+    msg = await day_command(ranked, Api(error=coc.Maintenance()))
+    assert (drawn[-1]["trophies"], drawn[-1]["rank"], drawn[-1]["eod"]) == (5633, 150, 5324)
+    assert msg["content"].splitlines()[0] == f"{DOWN}, last read <t:{int(read.timestamp())}:R>"
+    assert "**5,633** trophies\n" in (await logs(ranked, Api(error=coc.Maintenance()))).description
+
+
+async def test_an_account_only_the_ranking_knows_that_is_gone(ranked, drawn):  # noqa: F811
+    gone = Api(error=coc.NotFound(NS(status=404), {}))
+    msg = await day_command(ranked, gone, days_ago=1)
+    assert "last read" not in msg["content"] and drawn[-1]["eod"] == 5324
+    embed = await logs(ranked, gone)
+    assert embed.author.name is None and "**5,324** trophies on Dec 23" in embed.description
+
+
 async def test_the_day_of_an_account_that_is_gone(left, drawn):  # noqa: F811
     msg = await day_command(left, Api(error=coc.NotFound(NS(status=404), {})), days_ago=14)
     assert "content" not in msg and drawn[-1]["day"] == LEFT
