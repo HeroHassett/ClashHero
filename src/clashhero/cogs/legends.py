@@ -420,22 +420,29 @@ async def _with_log(
 ) -> list[repo.WeekDay]:
     """Recorded days of Legend League I, each as in the player's battle log where that has it with as many
     battles or more, unless the records have all of it. An earlier day it has lost some battles of counts
-    only with ``partial``, for a page that can say so."""
+    only with ``partial``, for a page that can say so; else just its end, which the day after tells: the
+    nightly ranking is read before the last battles and the auto defenses."""
     if player.battles is None:
         return list(days)
     today = legend_day_id(_now())
     told = [d.day for d in days if d.day <= today and _in_log(player, d.day)]
-    live = await _live_days(bot, player, min(told)) if told else {}
+    live = {}
+    if told:
+        before = (date.fromisoformat(min(told)) - timedelta(days=1)).isoformat()
+        live = await _live_days(bot, player, max(before, days[0].day))
     out = []
     for d in days:
-        seen = live.get(d.day) if d.day in told else None
-        if seen is not None and seen.stats.partial and d.day != today and not partial:
-            seen = None
-        fought = seen.stats.fought if seen is not None else -1
-        if fought >= d.stats.fought and not player.recorded(d, fought):
+        seen = live.get(d.day)
+        whole = seen is not None and d.day in told and (partial or d.day == today or not seen.stats.partial)
+        fought = seen.stats.fought if whole else -1
+        if seen is None or player.recorded(d, fought):
+            pass
+        elif fought >= d.stats.fought:
             start = None if seen.began_estimated else seen.began
             end, about = (None, seen.end) if seen.estimated else (seen.end, None)
             d = repo.WeekDay(d.day, start, end, seen.stats, about)
+        elif not seen.estimated:
+            d = dataclasses.replace(d, end=seen.end)
         out.append(d)
     return out
 
@@ -543,7 +550,7 @@ def season_card(
             end = ends_by_day.get(day.isoformat())
         if day == counted and trophies_now is not None:
             end = trophies_now
-        stats = sd.stats if sd is not None else None
+        stats = sd.stats if sd is not None and sd.stats.tracked else None
         played = stats is not None and bool(stats.attacks or stats.defenses)
         weekly = stats.weekly if stats is not None else _is_weekly(league)
         points.append(
@@ -557,7 +564,7 @@ def season_card(
                 defenses=len(stats.defenses) if stats else 0,
                 rank=ranks_by_day.get(day.isoformat()),
                 weekly=weekly,
-                tracked=sd is not None,
+                tracked=stats is not None,
             )
         )
     ends = [p.end for p in points if p.end is not None]
@@ -664,13 +671,21 @@ async def _unit_levels(db, tag: str) -> dict[str, int]:
     return out
 
 
-async def _season_nights(bot, tag: str, window: Window) -> tuple[dict[str, int], dict[str, int]]:
+async def _season_nights(
+    bot, tag: str, window: Window, summary: repo.SeasonSummary, player: PlayerNow
+) -> tuple[dict[str, int], dict[str, int]]:
     """The player's global rank and trophies at the end of the season's days, by legend day, from the
-    nightly rankings."""
+    nightly rankings. An end in the ``summary`` that their battle log corrected takes its place among the
+    others."""
     span = window.start.date().isoformat(), (window.end.date() - timedelta(days=1)).isoformat()
     ends = await ranks.eod_trophies_by_day(bot.db, tag, *span)
     ends = {day: end for day, end in ends.items() if _of_legend_one(end) is not None}
-    return await ranks.eod_ranks(bot.db, tag, *span), ends
+    day_ranks = await ranks.eod_ranks(bot.db, tag, *span)
+    if player.battles is not None and window.contains(_now()):
+        for d in summary.days:
+            if d.end is not None and ends.get(d.day, d.end) != d.end:
+                day_ranks[d.day] = await ranks.place(bot.db, d.day, d.end, tag)
+    return day_ranks, ends
 
 
 def _past_league(league: str | None, trophies: int | None) -> str | None:
@@ -700,7 +715,7 @@ async def _season_image(
         player = player or await _player_now(bot, tag)
         now = _now()
         window = season_by_id(season_id)
-        day_ranks, day_ends = await _season_nights(bot, tag, window)
+        day_ranks, day_ends = await _season_nights(bot, tag, window, summary, player)
         card = season_card(
             name=name,
             tag=tag,
@@ -918,35 +933,34 @@ async def _season_summary(db, tag: str, season_id: str) -> repo.SeasonSummary:
     for _, group in itertools.groupby(summary.days, lambda d: ranked_week(_noon(d.day)).id):
         week = list(group)
         if week[0].stats.weekly:
-            days += filter(_known, (await _recorded_week(db, tag, _all_days(tag, week), first_read)).days)
+            week = _all_days(tag, week, ranked_week(_noon(week[0].day)))
+            days += filter(_known, (await _recorded_week(db, tag, week, first_read)).days)
         else:
             days += _legend_days(week)
     return repo.SeasonSummary(days)
 
 
-def _all_days(tag: str, week: Sequence[repo.SeasonDay]) -> list[repo.SeasonDay]:
-    """The seven days of a recorded ``week``, with those nobody recorded: they can have had battles too."""
-    monday, recorded = ranked_week(_noon(week[0].day)).start, {d.day: d for d in week}
-    days = [(monday + timedelta(days=i)).date().isoformat() for i in range(7)]
-    blank = repo.DayStats(tag, tracked=False)
-    return [recorded.get(day) or repo.SeasonDay(day, None, None, blank) for day in days]
+def _all_days(tag: str, days: Sequence[repo.SeasonDay], window: Window) -> list[repo.SeasonDay]:
+    """The recorded ``days`` of a ranked week or a season, with those nobody recorded: they can have had
+    battles too."""
+    recorded, blank = {d.day: d for d in days}, repo.DayStats(tag, tracked=False)
+    count = (window.end - window.start).days
+    ids = [(window.start + timedelta(days=i)).date().isoformat() for i in range(count)]
+    return [recorded.get(day) or repo.SeasonDay(day, None, None, blank) for day in ids]
 
 
 async def _with_today(bot, tag: str, summary: repo.SeasonSummary, player: PlayerNow) -> repo.SeasonSummary:
-    """The current season's recorded days, and from the battle log today, or below Legend League I every
-    day of this week it has all of: the total needs them. A day it has only a part of keeps the battles
-    ClashHero recorded."""
+    """The current season's recorded days, and from the battle log today and every finished day it has all
+    of, below Legend League I those of this week. A day it has only a part of keeps the battles ClashHero
+    recorded."""
     if player.battles is None:
         return summary
     today = legend_day_id(_now())
+    days = await _with_log(bot, _all_days(tag, summary.days, game_season(_now())), player)
     if (await _kind(bot, tag, today, player))[0]:
-        week = [d for d in (await _week_record(bot, tag, today, player)).days if d.day <= today]
-        days = [d for d in week if _known(d)]
-    else:
-        record = await _day_record(bot, tag, today, player)
-        days = [record] if record is not None else []
+        days += (await _week_record(bot, tag, today, player)).days
     by_day = {d.day: d for d in summary.days}
-    for d in days:
+    for d in filter(_known, days):
         if d.day == today or not d.stats.partial:
             by_day[d.day] = repo.SeasonDay(d.day, d.start, d.end, d.stats)
         elif d.day in by_day:
@@ -1419,7 +1433,7 @@ async def _logs_season_view(
     today = None
     if window.contains(now):
         today = (date.fromisoformat(legend_day_id(now)) - window.start.date()).days
-    day_ranks, day_ends = await _season_nights(bot, tag, window)
+    day_ranks, day_ends = await _season_nights(bot, tag, window, summary, player)
     trophies = player.row["trophies"] if today is not None else None
     if trophies is None:
         known = {**day_ends, **{d.day: d.end for d in summary.days if d.end is not None}}
@@ -1440,7 +1454,7 @@ async def _logs_season_view(
         ranks=day_ranks,
         ends=day_ends,
         rank_now=await ranks.current_rank(bot.db, tag, now) if today is not None else None,
-        cut_short=await repo.days_cut_short(bot.db, tag, window.id, legend_day_id(now)),
+        cut_short=await _cut_short(bot, tag, summary.days),
     )
 
 
