@@ -20,6 +20,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
+from clashhero.cogs._info_embeds import PHONE_POINTS, row_width
 from clashhero.cogs._log_embeds import (
     arrow,
     clan_author,
@@ -51,6 +52,7 @@ from clashhero.utils.fmt import (
     MISSING,
     NO_ROWS,
     cell_text,
+    chunk_lines,
     clan_link,
     display_width,
     name_and_tag,
@@ -138,6 +140,7 @@ FIELD_LIMIT = 1024
 DESCRIPTION_LIMIT = 4096
 MAX_FIELDS = 25
 EMBED_LIMIT = 6000  # all titles, descriptions, fields, footers and authors in one message
+NOTICE_ROOM = 200  # of them for a notice about the API, which moves the clan's name to the footer
 BLANK = "\u200b"  # an empty field name
 
 
@@ -282,33 +285,35 @@ def fit_lines(lines: Iterable[str], limit: int = FIELD_LIMIT) -> str:
     return "\n".join(out)
 
 
-def fit_more(lines: Sequence[str], limit: int = FIELD_LIMIT) -> str:
-    """Lines joined, the last ones replaced by "… and N more" when they'd pass ``limit``."""
+def _first_lines(lines: Sequence[str], limit: int) -> list[str]:
+    """The lines, the last ones replaced by "… and N more" when joined they'd pass ``limit``."""
     for keep in range(len(lines), -1, -1):
         rest = len(lines) - keep
-        text = "\n".join([*lines[:keep], *([f"… and {rest} more"] if rest else [])])
-        if len(text) <= limit:
-            return text
-    return f"{len(lines)} more"
+        out = [*lines[:keep], *([f"… and {rest} more"] if rest else [])]
+        if len("\n".join(out)) <= limit:
+            return out
+    return [f"{len(lines)} more"]
 
 
-def fit_sections(sections: Sequence[tuple[str, Sequence[str]]], limit: int = DESCRIPTION_LIMIT) -> str:
-    """Headed sections separated by a blank line. Until it all fits ``limit`` characters, the
-    longest section loses its last line (noting how many it left off)."""
-    keep = [len(lines) for _, lines in sections]
+def fit_more(lines: Sequence[str], limit: int = FIELD_LIMIT) -> str:
+    """Lines joined, the last ones replaced by "… and N more" when they'd pass ``limit``."""
+    return "\n".join(_first_lines(lines, limit))
 
-    def render() -> str:
-        parts = []
-        for (head, lines), n in zip(sections, keep, strict=True):
-            body = [*lines[:n], *([f"… and {len(lines) - n} more"] if n < len(lines) else [])]
-            parts.append("\n".join([head, *body]))
-        return "\n\n".join(parts)
 
-    text = render()
-    while len(text) > limit and any(keep):
-        keep[max(range(len(keep)), key=lambda i: keep[i])] -= 1
-        text = render()
-    return text[:limit]
+def fill_sections(e: discord.Embed, sections: Sequence[tuple[str, Sequence[str]]]) -> None:
+    """Headed sections, a blank line between them, as the text of ``e``. What doesn't fit there goes on
+    in fields, so that a list of names is whole; a heading stays with the first line below it. Set the
+    title, author and footer first: they count too."""
+    rows: list[str] = []
+    for head, lines in sections:
+        rows += ["\n".join([*([""] if rows else []), head, *lines[:1]]), *lines[1:]]
+    fits = len(rows)
+    while len("\n".join(rows[:fits])) > DESCRIPTION_LIMIT:
+        fits -= 1
+    e.description = "\n".join(rows[:fits])
+    if fits < len(rows):
+        rest = _first_lines(rows[fits:], EMBED_LIMIT - NOTICE_ROOM - len(e))
+        add_fields(e, [(BLANK, part.strip("\n")) for part in chunk_lines(rest, FIELD_LIMIT)])
 
 
 def split_block(block: str, limit: int = FIELD_LIMIT) -> list[str]:
@@ -694,8 +699,9 @@ def attacks_embed(
 ) -> discord.Embed:
     """Our attacks in a war, by map position: the stars (as text), destruction and the enemy base
     hit, name last. Above them the timer, attacks used and how many took three, two, one and no
-    stars; under them who's still to attack (on battle day) or missed (once it's over), those
-    ``outside`` the clan marked. Our clan as the author, the opponent's badge as the thumbnail."""
+    stars; under them everybody who's still to attack (on battle day) or missed (once it's over),
+    by how many attacks, those ``outside`` the clan marked. Our clan as the author, the opponent's
+    badge as the thumbnail."""
     ours, theirs = war_sides(war, clan_tag)
     state = state_value(war)
     is_cwl = bool(getattr(war, "is_cwl", False))
@@ -707,7 +713,8 @@ def attacks_embed(
         color=color,
     )
     clan_author(e, ours.name, ours.tag, side_badge(ours))
-    if badge := side_badge(theirs):
+    badge = side_badge(theirs)
+    if badge:
         e.set_thumbnail(url=badge)
     if state == "preparation":
         e.description = (
@@ -722,11 +729,14 @@ def attacks_embed(
     )
     battle, unseen = state == "inWar", getattr(war, "end_unseen", False)
     counted = getattr(ours, "attacks_used", None)
+    room = PHONE_POINTS - (BADGE_POINTS if badge else 0)
     head = [
         f"**Battle day** · ends {ts(_when(war.end_time))}"
         if battle
         else f"**Ended** {ts(_when(war.end_time))}",
-        attacks_used_line([a.stars for a in made], war.team_size * per, counted, end_unseen=unseen),
+        *attacks_used_rows(
+            [a.stars for a in made], war.team_size * per, counted, end_unseen=unseen, room=room
+        ),
     ]
     members = [
         {"tag": m.tag, "name": m.name, "map_position": our_pos[m.tag], "town_hall": m.town_hall}
@@ -738,8 +748,14 @@ def attacks_embed(
         left = []
     elif not left:
         head.append(f"{ICONS['done']} {'Everyone has attacked.' if battle else 'No missed attacks.'}")
-    text = "\n".join(head)
+    text, groups = "\n".join(head), []
+    for n, lines in _by_attacks_left(left, outside, ended=not battle):
+        what = f"{plural(n, 'attack')} {'left' if battle else 'missed'}"
+        if per == 1:
+            what = "Still to attack" if battle else "Missed"
+        groups.append((f"**{what} ({len(lines)})**", lines))
     if made:
+        e.set_footer(text="BASE = the enemy base attacked (its map position)")
         rows = [
             [
                 our_pos[a.attacker_tag],
@@ -750,22 +766,11 @@ def attacks_embed(
             ]
             for a in made
         ]
-        table = rank_table(
-            rows, ["#", "★", "DEST", "BASE", "NAME"], limit=DESCRIPTION_LIMIT - len(text) - 8, left=(1,)
-        )
-        text += "\n" + table
-        e.set_footer(text="BASE = the enemy base attacked (its map position)")
-    e.description = text
-    if left:
-        word = "left" if battle else "missed"
-        lines = [
-            _join(f"**{m['map_position']}.**", th_icon(m.get("town_hall")), escape(m["name"], m["tag"]))
-            + (f" · {n} {word}" if per > 1 else "")
-            + (outside_note(ended=not battle) if m["tag"] in outside else "")
-            for m, n in left
-        ]
-        name = "Still to attack" if battle else "Missed"
-        e.add_field(name=f"{name} ({len(left)})", value=fit_more(lines), inline=False)
+        below = sum(len(line) + 1 for title, lines in groups for line in ("", title, *lines))
+        # The names below always fit: rows of the table give way to them.
+        limit = min(DESCRIPTION_LIMIT, EMBED_LIMIT - NOTICE_ROOM - len(e) - below) - len(text) - 8
+        text += "\n" + rank_table(rows, ["#", "★", "DEST", "BASE", "NAME"], limit=limit, left=(1,))
+    fill_sections(e, [(text, []), *groups])
     return e
 
 
@@ -790,13 +795,22 @@ def still_to_attack_line(
     return f"{head} · still to attack: {names}{more}"
 
 
-def attacks_used_line(
-    stars: Sequence[int], total: int, counted: int | None = None, *, end_unseen: bool = False
-) -> str:
-    """``⚔️ **14**/15 attacks used · ★★★ **10** · ★★ **4**``: the attacks made (``stars``, one per
-    attack) out of ``total``, and how many took three, two, one and no stars. When the war itself
-    ``counted`` more, its count, and how many of them the bot saw. ``end_unseen``: only how many it
-    saw, as more may have followed."""
+BADGE_POINTS = 96  # what the opponent's badge takes from the text beside it on a phone, in points
+
+
+def attacks_used_rows(
+    stars: Sequence[int],
+    total: int,
+    counted: int | None = None,
+    *,
+    end_unseen: bool = False,
+    room: float = PHONE_POINTS,
+) -> list[str]:
+    """``⚔️ **14**/15 attacks used``: the attacks made (``stars``, one per attack) out of ``total``;
+    when the war itself ``counted`` more, its count, and how many of them the bot saw. ``end_unseen``:
+    only how many it saw, as more may have followed. Below it ``★★★ **10** · ★★ **4**``, how many took
+    three, two, one and no stars: in two rows when one is wider than the ``room`` for text on a phone,
+    which would part the stars from their number."""
     counts, made = Counter(stars), max(counted or 0, len(stars))
     if end_unseen:
         used = f"{ICONS['war']} {bold_count(len(stars), 'attack')} seen"
@@ -804,7 +818,11 @@ def attacks_used_line(
         used = f"{ICONS['war']} **{made}**/{total} attacks used"
         if made > len(stars):
             used += f", the bot saw **{len(stars)}** of them"
-    return SEP.join([used, *(f"{war_stars(n)} **{counts[n]}**" for n in (3, 2, 1, 0) if counts[n])])
+    kinds = [f"{war_stars(n)} **{counts[n]}**" for n in (3, 2, 1, 0) if counts[n]]
+    rows = [SEP.join(kinds)]
+    if row_width(rows[0]) > room:
+        rows = [SEP.join(kinds[:2]), SEP.join(kinds[2:])]
+    return [used, *(row for row in rows if row)]
 
 
 def cant_tell_line(*, end_unseen: bool = False) -> str:
@@ -821,6 +839,25 @@ def last_score_line() -> str:
 BEFORE_BATTLE_DAY = "Nobody can attack until battle day starts."
 
 
+def _by_attacks_left(
+    left: Sequence[tuple[Mapping[str, Any], int]],
+    outside: Collection[str],
+    mentions: Mapping[str, int] | None = None,
+    *,
+    ended: bool,
+) -> list[tuple[int, list[str]]]:
+    """The players who still have attacks (who missed them, once the war has ``ended``) by how many,
+    most first: map position, Town Hall icon, name, their Discord user when ``mentions`` has them, and
+    a note on those ``outside`` the clan."""
+    groups: dict[int, list[str]] = {}
+    for m, n in left:
+        user = f"<@{mentions[m['tag']]}>" if mentions and m["tag"] in mentions else ""
+        who = escape(m["name"], m["tag"])
+        line = _join(f"**{m['map_position']}.**", th_icon(m.get("town_hall")), who, user)
+        groups.setdefault(n, []).append(line + (outside_note(ended=ended) if m["tag"] in outside else ""))
+    return sorted(groups.items(), reverse=True)
+
+
 def _who_is_left(
     head: list[str],
     state: str,
@@ -829,8 +866,7 @@ def _who_is_left(
     outside: Collection[str] = (),
 ) -> list[tuple[str, list[str]]]:
     """The sections under a /war remaining head: nobody before battle day; on battle day who still
-    has attacks, once it's over who missed, grouped by how many (map position, Town Hall icon,
-    name, their Discord user when ``mentions`` has them, and a note on those ``outside`` the clan)."""
+    has attacks, once it's over who missed, grouped by how many."""
     missed = state == "warEnded"
     word = "missed" if missed else "left"
     if state == "preparation":
@@ -844,18 +880,8 @@ def _who_is_left(
     icon = arrow("down") if missed else ICONS["time"]
     gone = outside_count(sum(m["tag"] in outside for m, _ in left), ended=missed)
     head.append(f"{icon} {bold_count(total, 'attack')} {word} · {bold_count(len(left), 'player')}{gone}")
-    groups: dict[int, list[str]] = {}
-    for m, n in left:
-        user = f"<@{mentions[m['tag']]}>" if m["tag"] in mentions else ""
-        who = escape(m["name"], m["tag"])
-        line = _join(f"**{m['map_position']}.**", th_icon(m.get("town_hall")), who, user)
-        line += outside_note(ended=missed) if m["tag"] in outside else ""
-        groups.setdefault(n, []).append(line)
-    sections = [("\n".join(head), [])]
-    sections += [
-        (f"**{plural(n, 'attack')} {word}**", lines) for n, lines in sorted(groups.items(), reverse=True)
-    ]
-    return sections
+    groups = _by_attacks_left(left, outside, mentions, ended=missed)
+    return [("\n".join(head), []), *((f"**{plural(n, 'attack')} {word}**", lines) for n, lines in groups)]
 
 
 def remaining_embed(
@@ -888,13 +914,13 @@ def remaining_embed(
         our_tags = {m.tag for m in ours.members}
         stars = [a.stars for a in getattr(war, "attacks", None) or [] if a.attacker_tag in our_tags]
         counted = getattr(ours, "attacks_used", None)
-        head.append(attacks_used_line(stars, war.team_size * per, counted, end_unseen=unseen))
+        head += attacks_used_rows(stars, war.team_size * per, counted, end_unseen=unseen)
     if getattr(war, "all_seen", True):
         sections = _who_is_left(head, state, left, mentions or {}, outside)
     else:
         sections = [("\n".join([*head, cant_tell_line(end_unseen=unseen)]), [])]
-    e.description = fit_sections(sections, DESCRIPTION_LIMIT - 96)
     set_clan(e, ours.name, ours.tag, side_badge(ours))
+    fill_sections(e, sections)
     return e
 
 
@@ -919,14 +945,14 @@ def stored_remaining_embed(
     per = attacks_per(war)
     if state != "preparation":
         total = (war.get("team_size") or 0) * per
-        head.append(attacks_used_line(stars, total, war.get("clan_attacks"), end_unseen=end_unseen(war)))
+        head += attacks_used_rows(stars, total, war.get("clan_attacks"), end_unseen=end_unseen(war))
     if state == "warEnded" and not war.get("all_seen"):
         head.append(cant_tell_line(end_unseen=end_unseen(war)))
         sections: list[tuple[str, list[str]]] = [("\n".join(head), [])]
     else:
         sections = _who_is_left(head, state, left, {}, outside)
-    e.description = fit_sections(sections, DESCRIPTION_LIMIT - 96)
     set_clan(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
+    fill_sections(e, sections)
     return e
 
 
@@ -1020,7 +1046,7 @@ def accounts_remaining_embed(
         lines = [_account_line(a) for a in accounts if a.state == state]
         if lines:
             sections.append((f"**{title}**", lines))
-    e.description = fit_sections(sections, DESCRIPTION_LIMIT - 96)
+    fill_sections(e, sections)
     return e
 
 
