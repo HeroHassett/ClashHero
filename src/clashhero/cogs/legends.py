@@ -16,7 +16,7 @@ import itertools
 import logging
 import re
 import sqlite3
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -309,14 +309,15 @@ API_ERRORS = (coc.ClashOfClansException, aiohttp.ClientError, OSError)  # a time
 class PlayerNow:
     """A player for a page about them. ``row``: their profile, as in the players table. ``battles`` (and
     ``items``, see :func:`log_reaches`): their battle log, when it was read because ClashHero's records
-    don't have what the page is about; ``recorded_at``: then, when they last did (ISO time). ``stored``: the
-    API didn't answer, so the records are all there is. ``trophies_day``: the legend day the trophies are
-    from, None when today's."""
+    don't have what the page is about; ``recorded_at``: then, when they last did (ISO time), and ``away``: the
+    days it didn't follow them before that. ``stored``: the API didn't answer, so the records are all there
+    is. ``trophies_day``: the legend day the trophies are from, None when today's."""
 
     row: Mapping[str, Any]
     battles: Sequence[Battle] | None = None
     items: int = 0
     recorded_at: str = ""
+    away: Collection[str] = ()
     stored: bool = False
     trophies_day: str | None = None
 
@@ -324,7 +325,8 @@ class PlayerNow:
         """Whether ClashHero's records have all of a legend day, auto defenses included: it followed them
         until that was over, and the battle log hasn't more battles of it than the day has (``fought``)."""
         over = legend_day_bounds(_noon(d.day))[1].isoformat()
-        return self.recorded_at >= over and d.stats.tracked and fought <= d.stats.fought
+        followed = self.recorded_at >= over and d.day not in self.away
+        return followed and d.stats.tracked and fought <= d.stats.fought
 
 
 async def _player_now(bot, tag: str, day: str | None = None, *, week: bool = False) -> PlayerNow:
@@ -347,14 +349,20 @@ async def _player_now(bot, tag: str, day: str | None = None, *, week: bool = Fal
 
 async def _in_records(db, row, day: str, week: bool = False) -> tuple[bool, bool]:
     """Whether ClashHero's records have anything of a player's legend day (or of the ranked ``week`` with
-    it), and whether they have all of it: it follows them, or did until that was over."""
+    it), and whether they have all there is to know: it follows them, or did when that was over."""
     if row is None:
         return False, False
     window = ranked_week(_noon(day))
     start, end = (window.start, window.end) if week else legend_day_bounds(_noon(day))
     last = (end - timedelta(days=1)).date().isoformat()
     some = await repo.has_day_data(db, row["player_tag"], start.date().isoformat(), last)
-    return some, some and row["updated_at"] >= min(end, _now() - READ_LATELY).isoformat()
+    if not some or row["updated_at"] < min(end, _now() - READ_LATELY).isoformat():
+        return some, False
+    return True, last not in await _days_away(db, row["player_tag"])
+
+
+async def _days_away(db, tag: str) -> Collection[str]:
+    return await repo.days_away(db, tag, legend_day_id(_now()))
 
 
 async def _read_player(bot, tag: str) -> PlayerNow:
@@ -371,7 +379,8 @@ async def _read_player(bot, tag: str) -> PlayerNow:
         "clan_tag": getattr(getattr(p, "clan", None), "tag", None),
     }
     before = await bot.db.get_player_row(p.tag)
-    return PlayerNow(row, battles, items, recorded_at=before["updated_at"] if before is not None else "")
+    read = before["updated_at"] if before is not None else ""
+    return PlayerNow(row, battles, items, recorded_at=read, away=await _days_away(bot.db, p.tag))
 
 
 async def _last_known(bot, row, *, answered: bool = False) -> PlayerNow:
@@ -766,18 +775,31 @@ class RankedWeek:
 
 
 async def _recorded_week(
-    db, tag: str, days: Sequence[repo.WeekDay | repo.SeasonDay], first_read: datetime | None
+    db,
+    tag: str,
+    days: Sequence[repo.WeekDay | repo.SeasonDay],
+    first_read: datetime | None,
+    away: Collection[str],
 ) -> RankedWeek:
     """The tournament of ``days`` from ClashHero's records, which have the player's trophies at the last
-    read of each day. ``first_read``: when it first read them."""
+    read of each day. ``first_read``: when it first read them; ``away``: the days it didn't follow them after
+    that. Nobody knows the total if it didn't when the week ended, or first read them after it and their
+    battle log can have lost battles by then."""
     week, known = ranked_week(_noon(days[0].day)), sum(d.stats.net for d in days)
     last, trophies = next((d for d in reversed(days) if d.start is not None), None), known
-    if last is not None and await _own_count(db, tag, week, first_read):
+    if not await _own_count(db, tag, week, first_read):
+        if await repo.log_was_full(db, tag, week):
+            return RankedWeek(week, _add_up(days, 0, None, 0, 0), None, 0)
+    elif last is not None:
         count = last.end if last.end is not None else last.start
         trophies = _total(week, days, known, count, last.day)
     joined = legend_day_id(first_read) if first_read is not None and first_read > week.start else None
     first, end = _gap(days, trophies - known, joined)
-    return RankedWeek(week, _add_up(days, 0, trophies, first, end), trophies, trophies - known)
+    played = _add_up(days, 0, trophies, first, end)
+    if last is not None and days[-1].day in away:
+        played = [dataclasses.replace(d, end=None) if d.day == last.day else d for d in played]
+        return RankedWeek(week, played, None, 0)
+    return RankedWeek(week, played, trophies, trophies - known)
 
 
 async def _own_count(db, tag: str, week: Window, first_read: datetime | None) -> bool:
@@ -853,7 +875,8 @@ async def _first_read(db, tag: str) -> datetime | None:
 async def _stored_week(bot, tag: str, day: str) -> RankedWeek:
     """The weekly tournament with ``day``, from ClashHero's records."""
     days = await repo.week_days(bot.db, tag, ranked_week(_noon(day)).start)
-    week = await _recorded_week(bot.db, tag, days, await _first_read(bot.db, tag))
+    first_read, away = await _first_read(bot.db, tag), await _days_away(bot.db, tag)
+    week = await _recorded_week(bot.db, tag, days, first_read, away)
     return week if _tracked(days) else dataclasses.replace(week, trophies=None)
 
 
@@ -877,9 +900,10 @@ async def _week_record(bot, tag: str, day: str, player: PlayerNow) -> RankedWeek
     before, days = stored.days[:followed], []
     for d, live in zip(stored.days[followed:], seen[followed:], strict=True):
         if d.day <= today:
-            if _in_log(player, d.day) and live.fought >= d.stats.fought:
+            behind = live.fought < d.stats.fought  # it lacks battles that ClashHero has
+            if _in_log(player, d.day) and not behind:
                 d = dataclasses.replace(d, stats=live)
-            d.stats.partial = not _log_has(player.battles, player.items, d.day)
+            d.stats.partial = behind or not _log_has(player.battles, player.items, d.day)
         days.append(d)
     if not days:
         return stored
@@ -934,13 +958,13 @@ def _legend_days(days: Sequence[repo.WeekDay | repo.SeasonDay]) -> list:
 async def _season_summary(db, tag: str, season_id: str) -> repo.SeasonSummary:
     """The season's recorded days; those of weekly tournaments begin and end as in /legends week."""
     summary = await repo.season_summary(db, tag, season_id)
-    first_read = await _first_read(db, tag)
+    first_read, away = await _first_read(db, tag), await _days_away(db, tag)
     days = []
     for _, group in itertools.groupby(summary.days, lambda d: ranked_week(_noon(d.day)).id):
         week = list(group)
         if week[0].stats.weekly:
             week = _all_days(tag, week, ranked_week(_noon(week[0].day)))
-            days += filter(_known, (await _recorded_week(db, tag, week, first_read)).days)
+            days += filter(_known, (await _recorded_week(db, tag, week, first_read, away)).days)
         else:
             days += _legend_days(week)
     return repo.SeasonSummary(days)
@@ -1389,7 +1413,7 @@ async def _logs_day_view(
             **common,
         )
         if week.trophies is None:
-            embed.description = f"{_partial_note(player.row['name'], 'this week')}\n{embed.description}"
+            embed.description = f"{_lost_note(week, player)}\n{embed.description}"
         return embed
     record = await _day_record(bot, tag, day, player)
     if record is None:
@@ -1486,8 +1510,9 @@ async def render_legend_view(
     name, stored = player.row["name"], player.stored
     if view == "day":
         of_day = player
-        if player.battles is None and day != legend_day_id(_now()):
-            of_day = await _player_now(bot, tag, day)  # if followed only since then, their log may have it
+        if player.battles is None and day != legend_day_id(_now()):  # their log may have more of it
+            weekly, _ = await repo.day_kind(bot.db, tag, day)
+            of_day = await _player_now(bot, tag, day, week=weekly)
         embed, stored = await _logs_day_view(bot, tag, day, guild_id, of_day), stored or of_day.stored
     today = next((d for d in summary.days if d.day == legend_day_id(_now())), None)
     if today is not None and today.stats.weekly and today.end is not None:
@@ -1596,6 +1621,8 @@ async def _day_note(bot, tag: str, day: str, week: RankedWeek | None) -> str | N
     if week is not None:
         if not _tracked(week.days):
             return "ℹ️ No battles recorded for this week."
+        if week.trophies is None:
+            return MAY_BE_MISSING
         return E.BATTLES_MISSING if week.missing else None
     if not await repo.has_day_data(bot.db, tag, day):
         return NOT_RECORDED
@@ -1605,6 +1632,7 @@ async def _day_note(bot, tag: str, day: str, week: RankedWeek | None) -> str | N
 
 
 NOT_RECORDED = "ℹ️ No battles recorded for this day."
+MAY_BE_MISSING = "ℹ️ Some battles of this week may be missing here."
 
 
 def _cut_short_note(name: str) -> str:
@@ -1650,8 +1678,9 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
         card.file = await _week_image(tag, name, league, played.days, played.trophies, rank, flag)
         if card.file is None:
             card.embed = fail_embed(f"Couldn't draw {discord.utils.escape_markdown(name)}'s week.")
-        lost = played.missing > 0 and any(d.stats.partial for d in played.days)  # else they make the total
-        if lost or played.trophies is None:
+        if played.trophies is None:
+            card.note = _lost_note(played, player)
+        elif played.missing > 0 and any(d.stats.partial for d in played.days):  # else they make the total
             card.note = _partial_note(name, "this week")
         return card
     if day != today:
@@ -1826,6 +1855,14 @@ def _beginning(day: str, shown: LiveDay, before: LiveDay | None) -> tuple[int | 
 
 def _partial_note(name: str, what: str) -> str:
     return f"ℹ️ Only part of {what} is still in **{discord.utils.escape_markdown(name)}**'s battle log."
+
+
+def _lost_note(week: RankedWeek, player: PlayerNow) -> str:
+    """The line about a ``week`` that nobody knows the total of."""
+    days = {d.day for d in week.days}
+    if any(b.ranked and b.legend_day in days for b in player.battles or ()):
+        return _partial_note(player.row["name"], "this week")
+    return MAY_BE_MISSING
 
 
 async def player_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
@@ -3006,7 +3043,7 @@ class Legends(BaseCog):
             cut_short=await _cut_short(self.bot, tag, days),
         )
         if played and played.trophies is None:
-            embed.description += f"\n{_partial_note(name, 'this week')}"
+            embed.description += f"\n{_lost_note(played, who)}"
         with_notice(embed, stored_notice(self.bot, who.stored))
         file = None
         if played:  # Legend I is shown day by day (/legends day), as in the game

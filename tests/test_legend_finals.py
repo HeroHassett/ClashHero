@@ -168,12 +168,12 @@ async def test_last_seasons_trophies_stand_beside_their_league(
     await db.execute("UPDATE players SET trophies = 97, league = ?", (league,))
     if recorded:
         await db.execute("DELETE FROM season_finishes")
-        await days(db, LAST_SEASON, d1111=recorded)
+        await days(db, LAST_SEASON, d1129=recorded)
         await db.execute("INSERT INTO player_names VALUES (?, 'Amy', '2026-11-01T12:00:00+00:00')", (TAG,))
         await db.execute(
             "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
-            "occurred_at, battle_type) VALUES (?, '2026-11-11', ?, 'attack', 40, ?, "
-            "'2026-11-11T09:00:00+00:00', ?)",
+            "occurred_at, battle_type) VALUES (?, '2026-11-29', ?, 'attack', 40, ?, "
+            "'2026-11-29T09:00:00+00:00', ?)",
             (TAG, LAST_SEASON, recorded, "legend" if recorded > 5000 else "ranked"),
         )
     embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
