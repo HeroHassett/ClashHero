@@ -113,9 +113,9 @@ async def test_an_alert_that_isnt_for_this_battle_pings_nobody(server):
 
 
 @pytest.mark.parametrize("league", ["Legend League I", "Legend League II"])
-async def test_a_battle_that_is_for_nobody_takes_two_questions(server, monkeypatch, league):
-    """Whose alerts it's for, and which logs. Most battles are for nobody, and each of them had the whole
-    week read and a post built."""
+async def test_for_a_battle_that_nobody_wants_only_that_is_looked_up(server, monkeypatch, league):
+    """In the clan's logs and the alerts for the player. That goes for most battles, and for each of them the
+    whole week was read and a post built."""
     await server.db.execute("UPDATE players SET league = ?", (league,))
     await server.follow(1, defenses=False)
     await server.db.set_clan_log(1, "#C", "legend_daily", HERE)

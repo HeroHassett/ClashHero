@@ -519,8 +519,8 @@ async def closed_channels(
 def closed_among(
     rights: Mapping[int, tuple[Any, discord.Permissions] | None], *, embeds: bool = True, files: bool = False
 ) -> dict[int, str]:
-    """``closed_channels`` for whoever has the ``rights_in`` them: with posts of two kinds, Discord needn't
-    be asked about a channel for each."""
+    """``closed_channels`` among those whose ``rights_in`` are known already: for posts of two kinds, Discord
+    is asked about them once."""
     closed = {}
     for channel_id, there in rights.items():
         why = "deleted, or hidden from me"
