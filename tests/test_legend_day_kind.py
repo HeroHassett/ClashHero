@@ -215,7 +215,7 @@ async def test_day_card_of_a_day_before_a_demotion(db, drawn):
     [(which, kw)] = drawn
     assert (which, kw["cap"], len(kw["attacks"]), len(kw["defenses"])) == ("day", 8, 8, 8)
     assert [b.autofill for b in kw["defenses"]] == [False] * 7 + [True]
-    assert labels("2026-12-16", card) == ["Today", "Legend Logs"]  # one day, so not "This Week"
+    assert labels("2026-12-16", card) == ["This Week", "Legend Logs"]  # today's card is the week's grid
 
 
 async def test_day_card_of_a_day_before_a_promotion(db, drawn):
@@ -224,7 +224,7 @@ async def test_day_card_of_a_day_before_a_promotion(db, drawn):
     card = await cog.stored_day_card(NS(db=db), TAG, "2026-12-16", None)
     [(which, kw)] = drawn
     assert (which, kw["cap"], len(kw["attacks"]), len(kw["defenses"])) == ("week", None, 12, 7)
-    assert labels("2026-12-16", card) == ["This Week", "Legend Logs"]
+    assert labels("2026-12-16", card) == ["Today", "Legend Logs"]  # today's card is one day
 
 
 async def test_today_after_a_demotion_is_the_week(db, drawn):
@@ -232,7 +232,17 @@ async def test_today_after_a_demotion_is_the_week(db, drawn):
     await legend_week(db)
     card = await cog.stored_day_card(NS(db=db), TAG, "2026-12-24", None)
     assert [which for which, _ in drawn] == ["week"] and drawn[0][1]["cap"] == 30
-    assert labels("2026-12-24", card)[0] == "Last Week"
+    assert labels("2026-12-24", card)[0] == "Dec 20"  # last week was shown day by day, up to that one
+
+
+@pytest.mark.parametrize(("today", "label"), [(MONDAY, "Last Week"), ("2026-12-22", "Yesterday")])
+async def test_the_first_days_after_a_promotion(db, drawn, monkeypatch, today, label):
+    """On Monday, "Yesterday" was the grid of the week before."""
+    monkeypatch.setattr(cog, "_now", lambda: datetime.fromisoformat(f"{today}T10:00:00+00:00"))
+    await add_player(db, "Legend League I")
+    await ranked_week(db)
+    card = await cog.stored_day_card(NS(db=db), TAG, today, None)
+    assert [i.item.label for i in cog.day_card_items(TAG, today, card)] == [label, "Legend Logs"]
 
 
 async def run(db, command, *args):
@@ -261,7 +271,7 @@ async def test_the_account_menus_buttons_follow_the_card(db, drawn):
     msg = await run(db, cog.Legends.legends_day, None, None, 8)
     await msg["view"].render(TAG)
     items = await msg["view"].buttons(TAG)
-    assert [i.item.label for i in items] == ["Today", "Legend Logs"]
+    assert [i.item.label for i in items] == ["This Week", "Legend Logs"]
 
 
 async def test_text_of_a_day_before_a_demotion(db, drawn):

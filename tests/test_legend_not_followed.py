@@ -1033,6 +1033,13 @@ async def test_a_weekly_card_keeps_the_buttons_to_their_history(left, week_card)
     assert [b.item.label for b in msg["view"].children] == ["Last Week", "Legend Logs"]
 
 
+async def test_a_weekly_card_after_a_week_in_legend_one(left, week_card):  # noqa: F811
+    """Only the battle log knows when they went down."""
+    log = [api_battle(f"{TODAY}T06:00", kind="ranked"), *log_of({"2026-12-20": 2})]
+    msg = await day_command(left, Api(log, league="Legend League II"))
+    assert [b.item.label for b in msg["view"].children] == ["Dec 20", "Legend Logs"]
+
+
 @pytest.mark.parametrize("read", [A_MOMENT_AGO, LEFT_AT])
 async def test_a_player_in_a_league_without_records_keeps_the_buttons(db, week_card, read):  # noqa: F811
     """ClashHero has none of their battles, but the pages behind the buttons have what is in the log."""
