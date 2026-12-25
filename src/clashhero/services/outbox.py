@@ -54,6 +54,13 @@ SLOT_SECONDS = 1
 # Rate limits Discord reports with an error code rather than (or as well as) a 429: slowmode, the
 # channel write limit, opening direct messages too fast.
 RATE_LIMIT_CODES = frozenset({20016, 20028, 40003})
+# Too many edits of a message older than an hour: waiting would hold up all else that goes to its channel,
+# and the message gets its next update soon enough.
+TOO_MANY_EDITS = 30046
+# A live message with nothing new to show is left alone for so many seconds, because of that limit. Then it's
+# edited all the same: its time stays true, and one that somebody deleted comes back. (A little less than the
+# ten minutes that some of them are refreshed in.)
+UNCHANGED_SECONDS = 9.5 * 60
 # What a request to Discord fails with; all but the first mean that it got no answer.
 FAILURES = (discord.DiscordException, aiohttp.ClientError, OSError)  # OSError: also TimeoutError
 
@@ -82,10 +89,12 @@ class _Lane:
 
 
 class _Lanes(dict[tuple[str, int], _Lane]):
-    """Every destination so far, and the tries that may be made at the same time."""
+    """Every destination so far, the tries that may be made at the same time, and what each live message
+    shows (``_apart_from_time``) since when."""
 
     def __init__(self) -> None:
         self.tries = asyncio.Semaphore(AT_ONCE)
+        self.shown: dict[int, tuple[Any, datetime]] = {}
 
     def __missing__(self, key: tuple[str, int]) -> _Lane:
         lane = self[key] = _Lane()
@@ -106,7 +115,9 @@ def _lanes() -> _Lanes:
 def _retry_after(e: Exception) -> float | None:
     """Seconds Discord asked us to wait if ``e`` is a rate limit (0 when it didn't say), or None
     for any other error."""
-    if not isinstance(e, discord.HTTPException) or (e.status != 429 and e.code not in RATE_LIMIT_CODES):
+    if not isinstance(e, discord.HTTPException) or e.code == TOO_MANY_EDITS:
+        return None
+    if e.status != 429 and e.code not in RATE_LIMIT_CODES:
         return None
     try:
         return max(0.0, float(e.response.headers.get("Retry-After") or 0))
@@ -450,30 +461,55 @@ async def send_server_log(
         await send_to_channel(bot, channel_id, embed=embed, view=view, what=what, patience=patience)
 
 
+def _apart_from_time(embeds: Sequence[discord.Embed], view: discord.ui.View | None) -> Any:
+    """What a live message shows, without when it was updated: its timestamp, or a field "Updated"."""
+    said = [e.to_dict() for e in embeds]
+    for e in said:
+        e.pop("timestamp", None)
+        e["fields"] = [f for f in e.get("fields", ()) if f["name"] != "Updated"]
+    return said, None if view is None else view.to_components()
+
+
 async def update_live_message(
     bot: ClashHeroBot,
     row,
     *,
     embeds: list[discord.Embed],
     view: discord.ui.View | None = None,
-) -> None:
-    """Edit the live message described by a ``live_messages`` row, reposting it if it was
-    deleted. Removes the row if the channel is gone."""
-    channel_id, message_id = row["channel_id"], row["message_id"]
+    again: bool = False,
+) -> int | None:
+    """Edit the live message described by a ``live_messages`` row, reposting it if it was deleted.
+    Removes the row if the channel is gone. While only its time would change it's left alone for
+    ``UNCHANGED_SECONDS``, unless somebody asked for it (``again``). Returns the id of the message that
+    shows ``embeds`` now, None when there is none: Discord didn't take it, or it has no place any more."""
+    channel_id, which = row["channel_id"], (row["guild_id"], row["kind"], row["scope"])
     key = ("channel", channel_id)
     what = f"live {row['kind']} of {row['scope'] or 'the server'} (server {row['guild_id']})"
-    nonce = _nonce(key, f"{what} after {message_id}")  # so that a repost whose answer got lost is found
+    shown, now, news = _lanes().shown, _now(), _apart_from_time(embeds, view)
+    before, since = shown.get(row["message_id"], (None, now))
+    if before == news and not again and (now - since).total_seconds() < UNCHANGED_SECONDS:
+        return row["message_id"]
+
+    async def here() -> Any:
+        """Its row as it is by now, None when somebody stopped it or moved it to another channel."""
+        return await bot.db.fetchone(
+            "SELECT * FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ? AND channel_id = ?",
+            (*which, channel_id),
+        )
 
     async def show() -> int | None:
-        """The message that shows ``embeds`` now, or None when the channel is gone."""
+        """The message that shows ``embeds`` now, or None when it has no place any more."""
+        if (stored := await here()) is None:
+            return None
         ch = bot.get_channel(channel_id)
         if ch is None:
             try:
                 ch = await bot.fetch_channel(channel_id)
             except (discord.NotFound, discord.Forbidden) as e:
                 log.warning("Live message channel %s can't be reached: %s", channel_id, e)
+                await bot.db.delete_live_message(*which)
                 return None
-        if message_id:
+        if message_id := stored["message_id"]:
             try:
                 await ch.get_partial_message(message_id).edit(embeds=embeds, view=view)  # type: ignore[union-attr]
                 return message_id
@@ -483,14 +519,46 @@ async def update_live_message(
         async def post(nonce: str) -> discord.Message:
             return await ch.send(embeds=embeds, view=view, nonce=nonce)  # type: ignore[union-attr]
 
-        return (await _once(bot, key, nonce, post)).id
+        # So that a repost whose answer got lost is found.
+        return (await _once(bot, key, _nonce(key, f"{what} after {message_id}"), post)).id
 
+    shown.pop(row["message_id"], None)  # if this fails, the answer may have got lost: nobody knows
     try:
-        shown = await _one_at_a_time(key, show, patience=SHORT_PATIENCE)
+        message_id = await _one_at_a_time(key, show, patience=SHORT_PATIENCE)
     except FAILURES as e:  # it stays as it is until its next update
         not_updated(channel_id, what, e)
-        return
-    if shown is None:
-        await bot.db.delete_live_message(row["guild_id"], row["kind"], row["scope"])
-    elif shown != message_id:
-        await bot.db.set_live_message_id(row["guild_id"], row["kind"], row["scope"], shown)
+        return None
+    if message_id is None:
+        return None
+    if (stored := await here()) is None:  # stopped or moved while this was on its way
+        await take_down(bot, [{"channel_id": channel_id, "message_id": message_id}])
+        return None
+    if stored["message_id"] != message_id:
+        await bot.db.set_live_message_id(*which, message_id)
+    shown[message_id] = news, now
+    return message_id
+
+
+async def take_down(bot: ClashHeroBot, rows: Iterable[Any]) -> list[int]:
+    """Delete the messages of ``live_messages`` rows that aren't kept up to date any more, so that nobody
+    takes one for current. Take the rows out of the database first, or the next round posts them again.
+    Returns the channels where one stayed, because Discord refused or had trouble. (One that somebody
+    deleted before, or its whole channel, is gone.)"""
+
+    async def delete(channel_id: int, message_id: int) -> int | None:
+        async def ask() -> None:
+            ch = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+            await ch.get_partial_message(message_id).delete()  # type: ignore[union-attr]
+
+        try:
+            await _one_at_a_time(("channel", channel_id), ask, patience=SHORT_PATIENCE)
+        except discord.NotFound:
+            pass
+        except FAILURES as e:
+            log.info("Couldn't delete live message %s in channel %s: %s", message_id, channel_id, _reason(e))
+            return channel_id
+        _lanes().shown.pop(message_id, None)
+        return None
+
+    posted = [(r["channel_id"], r["message_id"]) for r in rows if r["message_id"]]
+    return [c for c in await asyncio.gather(*(delete(*place) for place in posted)) if c is not None]

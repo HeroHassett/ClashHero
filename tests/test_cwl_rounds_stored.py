@@ -209,7 +209,7 @@ async def test_the_war_pages_show_round_one_on_its_preparation_day(world):
 async def test_the_live_messages_are_redrawn_on_round_ones_preparation_day(world, monkeypatch):
     drawn = []
 
-    async def edit(bot, row, *, embeds, view=None):
+    async def edit(bot, row, *, embeds, **how):
         drawn.append((row["kind"], embeds[0].title))
 
     monkeypatch.setattr(live_mod, "update_live_message", edit)
