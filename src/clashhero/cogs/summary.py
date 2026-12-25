@@ -473,7 +473,7 @@ class Summary(BaseCog):
     async def clan_games_summary(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         await self._show(interaction, "clan-games", None, clans)
 
-    @summary.command(name="capital", description="Last raid weekend results per clan")
+    @summary.command(name="capital", description="Last Raid Weekend results per clan")
     @app_commands.describe(clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def capital(self, interaction: discord.Interaction, clans: str | None = None) -> None:

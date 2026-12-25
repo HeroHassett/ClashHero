@@ -892,7 +892,9 @@ class Autoroles(BaseCog):
         effects = await self._effects(interaction.guild, before, role)
         await self._answer(interaction, f"{label} → {role.mention if role else 'removed'}.{effects}")
 
-    @autorole.command(name="clan-roles", description="Roles by in-game clan role")
+    @autorole.command(
+        name="clan-roles", description="Roles for the Leader, Co-Leaders, Elders and Members of a clan"
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.describe(
         clan=NEEDED_CLAN_OPTION,
@@ -950,7 +952,7 @@ class Autoroles(BaseCog):
         row = await self.db.get_clan_row(tag)
         return bold_name_and_tag(row["name"] if row else None, tag)
 
-    @autorole.command(name="town-hall", description="Role for a Town Hall level (omit role to remove)")
+    @autorole.command(name="town-hall", description="Role for a Town Hall level")
     @manager()
     @app_commands.describe(
         level="Town Hall level",
@@ -1035,7 +1037,10 @@ class Autoroles(BaseCog):
     ) -> None:
         await self._save(interaction, "builder_league", league.strip().lower(), league, role)
 
-    @autorole.command(name="family", description="Family / guest / verified / linked / leader roles")
+    @autorole.command(
+        name="family",
+        description="Roles for people in this server's clans (family), guests, verified accounts and leaders",
+    )
     @app_commands.describe(
         family_role="Any linked account is in a family clan (default: no change)",
         exclusive_family_role="All linked accounts are in family clans (default: no change)",
@@ -1113,7 +1118,7 @@ class Autoroles(BaseCog):
             for tag, name in (here | gone).items()
         }
 
-    @autorole.command(name="list", description="Show autorole configuration")
+    @autorole.command(name="list", description="Show this server's autoroles and their settings")
     async def list_(self, interaction: discord.Interaction) -> None:
         ctx = await self.context(interaction.guild_id)
         top = [*update_lines(ctx), *self._refresh_notes(interaction.guild, ctx)]
@@ -1190,7 +1195,9 @@ class Autoroles(BaseCog):
             text += "\n".join([":", *lines]) if short else "."
         await self._answer(interaction, text + await self._effects(interaction.guild, before))
 
-    @autorole.command(name="refresh", description="Re-apply roles and nicknames now")
+    @autorole.command(
+        name="refresh", description="Update roles and nicknames now: yours, someone's or everyone's"
+    )
     @app_commands.describe(
         user="One user (default: you)",
         everyone="Everybody in the server instead (Bot Managers only; default: no)",
@@ -1269,7 +1276,7 @@ class Autoroles(BaseCog):
             return "None of the roles set up fits the linked accounts."
         return "War roles come with the clan's wars, not with a refresh."
 
-    @autorole.command(name="config", description="Autorole behavior settings")
+    @autorole.command(name="config", description="Change how autoroles are given and removed")
     @app_commands.describe(
         auto_update="Update roles every 10 minutes; off: only on refresh and linking (default: no change)",
         removal_delay_hours="Hours to keep a role that no longer fits (default: no change)",

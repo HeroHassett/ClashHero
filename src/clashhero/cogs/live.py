@@ -246,7 +246,7 @@ class Live(BaseCog):
         text = f"Live **{LIVE_KINDS[kind]}** for {label} {verb} in {target.mention}."
         await interaction.followup.send(embed=ok_embed(f"{text} {note}" if note else text))
 
-    @live.command(name="war", description="Live embed of the clan's current war")
+    @live.command(name="war", description="Post the clan's current war and keep it up to date")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
     @app_commands.describe(
@@ -261,7 +261,7 @@ class Live(BaseCog):
     ) -> None:
         await self._create(interaction, "war_embed", clan, channel)
 
-    @live.command(name="cwl", description="Live embed of the clan's current CWL round")
+    @live.command(name="cwl", description="Post the clan's current CWL round and keep it up to date")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
     @app_commands.describe(
@@ -276,7 +276,7 @@ class Live(BaseCog):
     ) -> None:
         await self._create(interaction, "cwl_embed", clan, channel)
 
-    @live.command(name="clan-games", description="Live Clan Games leaderboard")
+    @live.command(name="clan-games", description="Post a Clan Games leaderboard and keep it up to date")
     @app_commands.describe(
         clan=CLAN_OPTION,
         channel=CHANNEL_OPTION,
@@ -297,7 +297,9 @@ class Live(BaseCog):
             note = f"The cap is for the next Clan Games, which start {ts(clan_games().start, 'D')}."
         await self._create(interaction, "clan_games", clan, channel, options, note)
 
-    @live.command(name="last-seen", description="Live last-seen / activity board")
+    @live.command(
+        name="last-seen", description="Post when each member was last active and keep it up to date"
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
     @app_commands.describe(
@@ -312,7 +314,7 @@ class Live(BaseCog):
     ) -> None:
         await self._create(interaction, "last_seen", clan, channel)
 
-    @live.command(name="clan", description="Live clan showcase embed")
+    @live.command(name="clan", description="Post a clan overview and keep it up to date")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
     @app_commands.describe(
@@ -333,7 +335,7 @@ class Live(BaseCog):
             log.debug("Could not fetch clan description", exc_info=True)
         await self._create(interaction, "clan_embed", tag, channel, {"description": description or ""})
 
-    @live.command(name="remove", description="Stop a live embed and delete its message")
+    @live.command(name="remove", description="Stop a live message and delete it")
     @app_commands.choices(kind=KIND_CHOICES)
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
@@ -358,7 +360,7 @@ class Live(BaseCog):
             ephemeral=True,
         )
 
-    @live.command(name="list", description="List live embeds in this server")
+    @live.command(name="list", description="List this server's live messages")
     async def live_list(self, interaction: discord.Interaction) -> None:
         rows = await self.db.fetchall(
             "SELECT * FROM live_messages WHERE guild_id = ? ORDER BY kind, scope", (interaction.guild_id,)

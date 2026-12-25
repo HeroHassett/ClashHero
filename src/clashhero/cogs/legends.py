@@ -2155,7 +2155,9 @@ class Legends(BaseCog):
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
-    @track.command(name="edit", description="Change alerts for a player")
+    @track.command(
+        name="edit", description="Change alerts for a player (what you leave empty stays as it is)"
+    )
     @app_commands.autocomplete(player=_sub_autocomplete)
     @app_commands.describe(
         player=NEEDED_PLAYER_OPTION,
@@ -2523,7 +2525,8 @@ class Legends(BaseCog):
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @legendboard.command(
-        name="import", description="Add a clan's ranked members (Dragon 28+) to the leaderboard"
+        name="import",
+        description="Add a clan's ranked members (Dragon League 28 or higher) to the leaderboard",
     )
     @app_commands.choices(
         mode=[

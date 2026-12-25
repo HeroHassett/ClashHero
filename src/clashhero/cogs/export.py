@@ -295,14 +295,16 @@ class Exports(BaseCog, name="Export"):
             ephemeral=True,
         )
 
-    @export.command(name="members", description=DESCRIPTIONS["members"])
+    @export.command(name="members", description="Download your clans' current members (CSV)")
     @manager("bot")
     @app_commands.describe(clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_members(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         await self._run(interaction, "members", clans)
 
-    @export.command(name="season", description=DESCRIPTIONS["season"])
+    @export.command(
+        name="season", description="Download a season's donations, Capital Gold and activity per member (CSV)"
+    )
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(
@@ -318,7 +320,7 @@ class Exports(BaseCog, name="Export"):
     ) -> None:
         await self._run(interaction, "season", clans, season)
 
-    @export.command(name="wars", description=DESCRIPTIONS["wars"])
+    @export.command(name="wars", description="Download a season's wars with their results (CSV)")
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(
@@ -334,7 +336,7 @@ class Exports(BaseCog, name="Export"):
     ) -> None:
         await self._run(interaction, "wars", clans, season)
 
-    @export.command(name="attacks", description=DESCRIPTIONS["attacks"])
+    @export.command(name="attacks", description="Download every war attack your clans made in a season (CSV)")
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(
@@ -350,7 +352,9 @@ class Exports(BaseCog, name="Export"):
     ) -> None:
         await self._run(interaction, "attacks", clans, season)
 
-    @export.command(name="cwl", description=DESCRIPTIONS["cwl"])
+    @export.command(
+        name="cwl", description="Download your clans' attacks in the latest CWL, or the one before (CSV)"
+    )
     @manager("bot")
     @app_commands.choices(season=CWL_CHOICES)
     @app_commands.describe(
@@ -366,7 +370,7 @@ class Exports(BaseCog, name="Export"):
     ) -> None:
         await self._run(interaction, "cwl", clans, season)
 
-    @export.command(name="missed", description=DESCRIPTIONS["missed"])
+    @export.command(name="missed", description="Download a season's missed war attacks (CSV)")
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(
@@ -382,7 +386,7 @@ class Exports(BaseCog, name="Export"):
     ) -> None:
         await self._run(interaction, "missed", clans, season)
 
-    @export.command(name="capital", description=DESCRIPTIONS["capital"])
+    @export.command(name="capital", description="Download who took part in a season's Raid Weekends (CSV)")
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.describe(
@@ -398,7 +402,7 @@ class Exports(BaseCog, name="Export"):
     ) -> None:
         await self._run(interaction, "capital", clans, season)
 
-    @export.command(name="clangames", description=DESCRIPTIONS["clangames"])
+    @export.command(name="clangames", description="Download Clan Games points (CSV)")
     @manager("bot")
     @app_commands.choices(games=GAMES_CHOICES)
     @app_commands.describe(
@@ -414,7 +418,7 @@ class Exports(BaseCog, name="Export"):
     ) -> None:
         await self._run(interaction, "clangames", clans, games)
 
-    @export.command(name="users", description=DESCRIPTIONS["users"])
+    @export.command(name="users", description="Download Discord users and their linked accounts (CSV)")
     @manager("bot")
     @app_commands.describe(clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)

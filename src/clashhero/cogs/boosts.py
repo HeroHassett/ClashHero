@@ -91,7 +91,7 @@ def boosts_embeds(
 class Boosts(BaseCog):
     """Super troop boosts."""
 
-    @app_commands.command(name="boosts", description="Show which clan members have super troops boosted")
+    @app_commands.command(name="boosts", description="Show which clan members have Super Troops boosted")
     @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def boosts(self, interaction: discord.Interaction, clan: str | None = None) -> None:
