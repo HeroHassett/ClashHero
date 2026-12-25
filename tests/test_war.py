@@ -43,6 +43,15 @@ async def add_member(db, war_id, tag, name, th, pos, opp=False):
     )
 
 
+async def in_clan(db, *players, clan="#C"):
+    """The clan's members now (tag, name). Whoever isn't one has left it."""
+    for player in players:
+        await db.execute(
+            "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, ?, 'x')",
+            (*player, clan),
+        )
+
+
 async def add_attack(
     db, war_id, order, att, dfn, stars, dest, att_th, def_th, *, opp=False, fresh=True, new_stars=None
 ):
@@ -1112,9 +1121,7 @@ async def test_stats_commands_default_to_regular_wars_and_cwl(db):
 
 
 async def test_stats_attacks_counts_and_lists_players_who_never_attacked(db, seeded):
-    await db.execute(
-        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES ('#B', 'Bob', '#C', 'x')"
-    )
+    await in_clan(db, ("#B", "Bob"))
     e = await _run_command(db, "stats_attacks", period=NS(value="all"))
     totals, _, table = e.description.partition("```")
     assert "**2** attacks · ▼ **2** missed" in totals  # both missed by Bob
@@ -1142,10 +1149,13 @@ async def test_defenders_with_equal_numbers_keep_their_order(db):
 
 
 async def test_a_typed_minimum_hides_players_from_the_table_not_from_the_totals(db, seeded):
+    await in_clan(db, ("#B", "Bob"))
     e = await _run_command(db, "stats_attacks", period=NS(value="all"), min_attacks=2)
     totals, _, table = e.description.partition("```")
     assert "**2** attacks · ▼ **2** missed" in totals
     assert "Alice" in table and "Bob" not in table
+    never = "▼ **1** player never attacked (**2** of the missed attacks): Bob\u00a0**2**\n"
+    assert never in totals
     # Nobody made that many: the totals stay, and a sentence says why there's no table.
     e = await _run_command(db, "stats_attacks", period=NS(value="all"), min_attacks=50)
     assert "**2** attacks · ▼ **2** missed" in e.description and "```" not in e.description
@@ -1160,6 +1170,7 @@ async def test_the_worst_of_those_who_never_attacked_are_named_when_there_are_mo
         await add_attack(db, w, i, f"#A{i}", "#X", 3, 100.0, 16, 16)
     for i, name in enumerate(("Bob", "Cy_1", "Dee"), 51):
         await add_member(db, w, f"#A{i}", name, 15, i)
+        await in_clan(db, (f"#A{i}", name))
     second = await add_war(db, days_ago=3, opp="Second")
     await add_member(db, second, "#A52", "Cy_1", 15, 1)
     e = await _run_command(db, "stats_attacks", period=NS(value="all"))
@@ -1179,6 +1190,7 @@ async def test_with_a_town_hall_picked_the_line_says_never_attacked_at_that_one(
     await add_member(db, first, "#Z", "Zed", 15, 1)
     await add_attack(db, first, 1, "#Z", "#X", 3, 100.0, 15, 15)
     await add_member(db, second, "#Z", "Zed", 16, 51)  # upgraded, and missed that war
+    await in_clan(db, ("#Z", "Zed"))
     e = await _run_command(db, "stats_attacks", period=NS(value="all"), town_hall=16)
     line = "▼ **1** player never attacked at TH16 (**2** of the missed attacks): Zed\u00a0**2**\n"
     assert line in e.description

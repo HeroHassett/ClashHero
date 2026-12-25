@@ -1022,7 +1022,8 @@ class War(BaseCog):
         everyone = await ranking(self.db, tags, **counted, town_hall=shown.town_hall or None)
         wars = await war_repo.count_wars(self.db, tags, **counted)
         names = await war_repo.player_names(self.db, [t for t, _ in everyone])
-        players = {t: {"player_tag": t, "name": names.get(t)} for t, _ in everyone}
+        known = [{"player_tag": t, "name": names.get(t)} for t, _ in everyone]
+        players = {p["player_tag"]: p for p in await stats_repo.with_gone(self.db, list(here), known)}
         same = same_names(players.values())
 
         listed = [r for r in everyone if r[1].attacks >= shown.least] if shown.least else everyone
@@ -1039,15 +1040,16 @@ class War(BaseCog):
             above.append(f"No war {'attacks' if attacks else 'defenses'} recorded for these filters.")
         else:
             above.append(no_history_text(kind, period.reach))
+        on_page = [players[t] for t, _ in rows]
+        named: list[Mapping[str, Any]] = []
         idle = [(players[t], s) for t, s in everyone if not s.attacks] if attacks else []
         if idle and (pages > 1 or shown.least):  # else the table shows them all
-            above.append(never_attacked_line(idle, same, shown.town_hall))
+            line, named = never_attacked_line(idle, same, shown.town_hall)
+            above.append(line)
         text = picked_line(tags, clan_names) + "\n".join(above)
 
-        table = note = ""
+        table, note = "", left_note([*on_page, *named], "the clans" if len(here) > 1 else "the clan")
         if rows:
-            on_page = await stats_repo.with_gone(self.db, list(here), [players[t] for t, _ in rows])
-            note = left_note(on_page, "the clans" if len(here) > 1 else "the clan")
             draw = attack_rank_table if attacks else defense_rank_table
             table = draw(
                 rows,

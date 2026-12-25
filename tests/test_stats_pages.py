@@ -565,12 +565,41 @@ async def test_who_has_left_the_clans_has_a_star(db, clans, clock, board):
 
 async def test_the_star_is_only_explained_on_the_page_it_is_on(db, clans, clock):
     await fought(db, MAIN, range(1, 51))
-    await fought(db, MAIN, range(51, 53), hits=0, clan_now=FAR)
+    await fought(db, MAIN, range(51, 53), hits=2, clan_now=FAR)  # half of theirs: they come last
     page = await Page(db).run()
     assert page.text.endswith("```")
     await page.press("▶")
     assert {row[-1] for row in page.rows} == {"P51*", "P52*"}
     assert page.text.endswith("\n-# \\* = has left the clans since")
+
+
+async def test_who_never_attacked_and_has_left_has_a_star_in_the_line_too(db, clans, clock):
+    """The line is on every page, so what the star means is too: also where the table has none, and where
+    there is no table."""
+    await fought(db, MAIN, range(1, 52))
+    await fought(db, MAIN, range(52, 53), hits=0)
+    await fought(db, MAIN, range(53, 54), hits=0, clan_now=FAR)
+    line = "▼ **2** players never attacked (**4** of the missed attacks): P52\u00a0**2**, P53\\*\u00a0**2**"
+    note = "-# \\* = has left the clans since"
+    page = await Page(db).run()
+    assert line in page.lines and page.small == [note]
+    assert not any(row[-1].endswith("*") for row in page.rows)
+    await page.press("▶")
+    assert line in page.lines and page.small == [note]
+    assert [row[-1] for row in page.rows if row[-1].endswith("*")] == ["P53*"]
+    nobody = await Page(db).run(min_attacks=50)
+    assert line in nobody.lines and nobody.text.endswith(f"\nNobody made 50 attacks or more.\n{note}")
+
+
+async def test_the_star_isnt_explained_for_somebody_who_isnt_named(db, clans, clock):
+    """The line names the five who missed most."""
+    await fought(db, MAIN, range(1, 52))
+    for _ in range(2):
+        await fought(db, MAIN, range(52, 57), hits=0)
+    await fought(db, MAIN, range(57, 58), hits=0, clan_now=FAR)
+    page = await Page(db).run()
+    [line] = [text for text in page.lines if "never attacked" in text]
+    assert line.endswith("P56\u00a0**4** and 1 more") and page.small == []
 
 
 async def test_a_server_with_one_clan_has_only_that_one_to_leave(db, clock):

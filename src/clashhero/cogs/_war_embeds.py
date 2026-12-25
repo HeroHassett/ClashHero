@@ -1520,21 +1520,24 @@ def never_attacked_line(
     idle: Sequence[tuple[Mapping[str, Any], AttackSummary]],
     same: Collection[str] = (),
     town_hall: int | None = None,
-) -> str:
-    """``▼ **6** players never attacked (**28** of the missed attacks): Bob **10**, Cy **6**``, the
-    most missed first, for those the table under the totals stops before. The players as for
-    :func:`listed`. ``town_hall``: the one picked, as they may have attacked at another."""
-    worst = sorted(
-        ((listed(player, same), s.missed) for player, s in idle), key=lambda x: (-x[1], x[0].casefold())
-    )
-    # A no-break space, so that a phone doesn't put a number in front of the next name.
-    named = ", ".join(f"{name}\u00a0**{missed}**" for name, missed in worst[:NEVER_ATTACKED_NAMES])
+) -> tuple[str, list[Mapping[str, Any]]]:
+    """``▼ **6** players never attacked (**28** of the missed attacks): Bob **10**, Cy\\* **6**``, the
+    most missed first, for those the table under the totals stops before; and the players it names, for
+    the :func:`left_note`. The players as for :func:`listed` and :func:`name_marks`. ``town_hall``: the
+    one picked, as they may have attacked at another."""
+    worst = sorted(idle, key=lambda x: (-x[1].missed, listed(x[0], same).casefold()))
+    names = []
+    for player, s in worst[:NEVER_ATTACKED_NAMES]:
+        star = f"\\{LEFT_MARK}" * bool(player.get("gone"))
+        # A no-break space, so that a phone doesn't put a number in front of the next name.
+        names.append(f"{listed(player, same)}{star}\u00a0**{s.missed}**")
     at = f" at TH{town_hall}" if town_hall else ""
     more = f" and {len(worst) - NEVER_ATTACKED_NAMES} more" if len(worst) > NEVER_ATTACKED_NAMES else ""
-    return (
+    line = (
         f"{arrow('down')} {bold_count(len(worst), 'player')} never attacked{at} "
-        f"(**{sum(missed for _, missed in worst)}** of the missed attacks): {named}{more}"
+        f"(**{sum(s.missed for _, s in worst)}** of the missed attacks): {', '.join(names)}{more}"
     )
+    return line, [player for player, _ in worst[:NEVER_ATTACKED_NAMES]]
 
 
 def defense_totals(rows: Sequence[tuple[str, DefenseSummary]]) -> str:
