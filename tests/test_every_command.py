@@ -158,8 +158,9 @@ async def test_the_texts_use_the_words_of_the_game(bot):
 
 
 async def test_no_text_is_longer_than_discord_takes(bot):
+    """discord.py cuts an option's text to 100 characters by itself, and ends it with "…"."""
     texts = {c.qualified_name: str(c.description) for c in bot.tree.walk_commands()} | option_texts(bot)
-    long = {name: len(text) for name, text in texts.items() if len(text) > 100}
+    long = {name: text for name, text in texts.items() if len(text) > 100 or text.endswith("…")}
     assert not long
 
 
