@@ -16,6 +16,7 @@ from clashhero.cogs.boosts import boosts_embeds
 from clashhero.cogs.capital import history_text, raid_weekend_lines
 from clashhero.cogs.summary import Summary
 from clashhero.cogs.todo import Todo
+from clashhero.repos import stats
 from clashhero.repos.reminders import games_pending
 from clashhero.services.emojis import EMOJIS, slug
 from clashhero.services.privacy import HISTORY_DAYS
@@ -108,6 +109,13 @@ async def test_who_has_left_the_clan_has_a_star_on_the_donation_list(db, clan):
     assert legend == "-# \\* = has left the clan since"
 
 
+async def test_the_star_stays_on_the_right_of_an_arabic_name(db, clan):
+    """An invisible mark between them keeps it there."""
+    await left(db, ("#2RR", "\u0633\u0644\u0627\u0645"))
+    await season_numbers(db, [("#2RR", 200, 10, 0)])
+    assert table_lines(await page(db, "donations"))[1].endswith(" \u0633\u0644\u0627\u0645\u200e*")
+
+
 async def test_the_members_dont_make_room_for_those_who_left(db, clan):
     """Ten of these have a line, those who gave most."""
     await season_numbers(db, [(f"#{i}", 1000 - i, 5, 0) for i in range(88)])
@@ -125,9 +133,9 @@ async def test_the_members_dont_make_room_for_those_who_left(db, clan):
 
 
 async def test_last_seasons_donations_are_of_those_who_were_members_at_its_end(db, clan):
-    """Alice joined since and Bob has left since, Dan left while it was running."""
+    """Alice joined since, Bob and Eve have left since, Dan left while it was running."""
     last = previous_game_season()
-    await left(db, ("#2RR", "Dan"))
+    await left(db, ("#2RR", "Dan"), ("#2UU", "Eve"))
     await db.execute("UPDATE players SET clan_tag = NULL WHERE name = 'Bob'")
     await db.executemany(
         "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
@@ -136,6 +144,7 @@ async def test_last_seasons_donations_are_of_those_who_were_members_at_its_end(d
             ("#2RR", "leave", (last.end - timedelta(days=3)).isoformat()),
             ("#2PP", "join", (last.end + timedelta(minutes=1)).isoformat()),
             ("#2QQ", "leave", (last.end + timedelta(minutes=2)).isoformat()),
+            ("#2UU", "leave", (last.end + timedelta(minutes=3)).isoformat()),
         ],
     )
     await season_numbers(db, [("#2QQ", 90, 50, 0), ("#2RR", 200, 10, 0)], last)
@@ -144,8 +153,38 @@ async def test_last_seasons_donations_are_of_those_who_were_members_at_its_end(d
         "200   10   20.0  Dan*",
         " 90   50    1.8  Bob",
         "  0    0      —  Carol",
+        "  0    0      —  Eve",
     ]
     assert embed.description.endswith("```\n-# \\* = left before the season ended")
+
+
+@pytest.mark.parametrize("which", ["this season", "last season"])
+async def test_the_donations_dont_look_through_the_players_of_other_clans(db, clan, which):
+    """The bot knows those of every server, and all other queries wait meanwhile."""
+    season, at = game_season(), NOW
+    if which == "last season":
+        season, at = previous_game_season(), season.start
+
+    async def steps() -> int:
+        """How much work the list is for the database, on any computer."""
+        done = []
+        await db.conn.set_progress_handler(lambda: done.append(1), 1)
+        await stats.clan_donations(db, CLAN, season.id, at)
+        await db.conn.set_progress_handler(None, 1)
+        return len(done)
+
+    alone = await steps()
+    others = [f"#{i}" for i in range(500)]
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, 'x', '#2VV', 'x')",
+        [(tag,) for tag in others],
+    )
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        "VALUES ('#2VV', ?, 'join', ?)",
+        [(tag, NOW.isoformat()) for tag in others],
+    )
+    assert await steps() - alone < len(others)  # not even one step for each of them
 
 
 @pytest.mark.parametrize(

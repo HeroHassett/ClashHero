@@ -140,17 +140,23 @@ async def activity_week(db: Database, clan_tags: Sequence[str], now: datetime) -
 async def clan_donations(db: Database, clan_tag: str, season_id: str, at: datetime) -> list[Row]:
     """A season's donations in a clan, most first: of everybody who was a member then (``here``), also
     without any, and of who else gave or took some there."""
-    here = in_clan_at("?", "?")
+    # Who can be on it: whoever was a member then is one now, or has come or gone since. To work out
+    # ``here`` for every player the bot knows would hold up all other queries.
+    candidates = (
+        "SELECT player_tag FROM season_stats WHERE season_id = ? AND clan_tag = ? "
+        "UNION SELECT player_tag FROM players WHERE clan_tag = ? "
+        "UNION SELECT player_tag FROM clan_membership_events WHERE clan_tag = ? AND occurred_at > ?"
+    )
+    then = _iso(at)
     return await db.fetchall(
-        "WITH listed AS (SELECT player_tag FROM season_stats "
-        "WHERE season_id = ? AND clan_tag = ? AND (donations > 0 OR received > 0) "
-        f"UNION SELECT player_tag FROM players p WHERE {here}) "
-        "SELECT l.player_tag, COALESCE(p.name, l.player_tag) AS name, "
-        f"COALESCE(s.donations, 0) AS donations, COALESCE(s.received, 0) AS received, {here} AS here "
-        "FROM listed l LEFT JOIN players p ON p.player_tag = l.player_tag LEFT JOIN season_stats s "
-        "ON s.player_tag = l.player_tag AND s.season_id = ? AND s.clan_tag = ? "
+        "SELECT * FROM (SELECT c.player_tag, COALESCE(p.name, c.player_tag) AS name, "
+        "COALESCE(s.donations, 0) AS donations, COALESCE(s.received, 0) AS received, "
+        f"{in_clan_at('?', '?')} AS here FROM ({candidates}) c "
+        "LEFT JOIN players p ON p.player_tag = c.player_tag LEFT JOIN season_stats s "
+        "ON s.player_tag = c.player_tag AND s.season_id = ? AND s.clan_tag = ?) "
+        "WHERE here OR donations > 0 OR received > 0 "
         "ORDER BY donations DESC, received, name COLLATE NOCASE",
-        (season_id, clan_tag, *[clan_tag, _iso(at), clan_tag] * 2, season_id, clan_tag),
+        (clan_tag, then, clan_tag, season_id, *[clan_tag] * 3, then, season_id, clan_tag),
     )
 
 
