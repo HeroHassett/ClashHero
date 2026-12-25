@@ -55,8 +55,8 @@ MAX_LIVE_MINUTES = 1440
 DEFAULT_LIVE_MINUTES = 30
 MAX_BOARDS_PER_GUILD = 25
 
-# Season-end and reset boards wait a few minutes so the final polls of the period land first.
-SETTLE = timedelta(minutes=5)
+# Season-end and reset boards wait for the period's last battles: the game shows some of them minutes later.
+SETTLE = timedelta(minutes=15)
 # A fixed slot missed (e.g. bot offline) is still posted if we're back within this window.
 GRACE: dict[str, timedelta] = {
     "daily": timedelta(hours=2),

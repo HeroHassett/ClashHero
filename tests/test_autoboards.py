@@ -83,15 +83,15 @@ def test_season_end_waits_for_final_polls():
     s = Schedule("season_end")
     last = repo.initial_last_run(s, at(7), ANCHOR)
     assert last == ANCHOR
-    assert repo.due_slot(s, at(30, 5, 2), last, ANCHOR) is None
-    slot = repo.due_slot(s, at(30, 5, 5), last, ANCHOR)
+    assert repo.due_slot(s, at(30, 5, 14), last, ANCHOR) is None  # the last battles are still coming in
+    slot = repo.due_slot(s, at(30, 5, 15), last, ANCHOR)
     assert slot == at(30, 5)
     assert repo.due_slot(s, at(30, 20), last, ANCHOR) == at(30, 5)  # 24h grace
     assert repo.due_slot(s, at(1, 6, month=12), last, ANCHOR) is None
     # The post describes the season that just ended.
-    ref = repo.reference_time(s, slot, at(30, 5, 5))
+    ref = repo.reference_time(s, slot, at(30, 5, 15))
     assert ref < at(30, 5) and game_season(ref, ANCHOR).id == "2026-11-02"
-    assert repo.next_post_time(s, at(7), last, ANCHOR) == at(30, 5, 5)
+    assert repo.next_post_time(s, at(7), last, ANCHOR) == at(30, 5, 15)
 
 
 def test_a_clan_games_board_ends_with_the_clan_games():
@@ -103,19 +103,19 @@ def test_a_clan_games_board_ends_with_the_clan_games():
     assert repo.previous_slot(s, december) == december
     assert repo.next_slot(s, december) == datetime(2027, 1, 28, 8, tzinfo=UTC)
     last = repo.initial_last_run(s, at(24, month=12))
-    assert repo.next_post_time(s, at(24, month=12), last) == at(28, 8, 5, month=12)
-    assert repo.due_slot(s, at(28, 5, 5, month=12), last) is None  # only the season has ended
-    assert repo.due_slot(s, at(28, 8, 4, month=12), last) is None
-    assert repo.due_slot(s, at(28, 8, 5, month=12), last) == december
+    assert repo.next_post_time(s, at(24, month=12), last) == at(28, 8, 15, month=12)
+    assert repo.due_slot(s, at(28, 5, 15, month=12), last) is None  # only the season has ended
+    assert repo.due_slot(s, at(28, 8, 14, month=12), last) is None
+    assert repo.due_slot(s, at(28, 8, 15, month=12), last) == december
 
 
 def test_legend_reset_created_just_after_reset_still_posts():
     s = Schedule("legend_reset")
     last = repo.initial_last_run(s, at(7, 5, 2))  # within the settle window
     assert last == at(6, 5)
-    assert repo.due_slot(s, at(7, 5, 4), last) is None
-    assert repo.due_slot(s, at(7, 5, 5), last) == at(7, 5)
-    ref = repo.reference_time(s, at(7, 5), at(7, 5, 5))
+    assert repo.due_slot(s, at(7, 5, 14), last) is None
+    assert repo.due_slot(s, at(7, 5, 15), last) == at(7, 5)
+    ref = repo.reference_time(s, at(7, 5), at(7, 5, 15))
     assert legend_day_bounds(ref)[0] == at(6, 5)
 
 
@@ -376,9 +376,9 @@ async def test_a_clan_games_board_posts_the_final_result(db):
         "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
         "VALUES ('2026-12', '#P1', '#C1', 3900, 'x')"
     )
-    assert await boards.run_board(row, at(28, 5, 6, month=12)) is None  # three hours to go
+    assert await boards.run_board(row, at(28, 5, 16, month=12)) is None  # three hours to go
     await db.execute("UPDATE clan_games_points SET points = 4200")
-    assert await boards.run_board(row, at(28, 8, 5, month=12)) == "ok"
+    assert await boards.run_board(row, at(28, 8, 15, month=12)) == "ok"
     [embed] = [sent["embed"] for sent in ch.sent]
     assert embed.title == "Clan Games December 2026" and "4,200" in embed.description
     assert "Next Clan Games start" in embed.description
@@ -399,8 +399,8 @@ async def test_creating_a_clan_games_board_says_when_it_posts(db, monkeypatch):
     channel = NS(id=100)
     monkeypatch.setattr(cog.discord.abc, "Messageable", NS)
     for board, when, nxt in (
-        ("clan_games", "When the Clan Games end", at(28, 8, 5, month=12)),
-        ("donations", "At season end", at(28, 5, 5, month=12)),
+        ("clan_games", "When the Clan Games end", at(28, 8, 15, month=12)),
+        ("donations", "At season end", at(28, 5, 15, month=12)),
     ):
         inter = NS(client=NS(db=db), guild_id=1, user=NS(id=9), channel=channel, response=AsyncMock())
         inter.followup = AsyncMock()
@@ -497,7 +497,7 @@ async def test_the_war_boards_say_which_wars_they_count(db):
 
 
 async def _posted_after_the_season(db, board: str, schedule: str, clans=None) -> str:
-    """What a board posts five minutes after the reset of November 30. Ann ended the season with 5,611
+    """What a board posts a quarter of an hour after the reset of November 30. Ann ended the season with 5,611
     trophies and has 4,960 now, Cid 5,420 and 5,000; Bob's league has no stored days."""
     await _seed(db, "2026-11-02")
     await db.execute("UPDATE players SET trophies = 4960 WHERE player_tag = '#P1'")
@@ -517,7 +517,7 @@ async def _posted_after_the_season(db, board: str, schedule: str, clans=None) ->
     ch = _Channel()
     boards = cog.Autoboards(_Bot(db, {100: ch}))
     bid = await repo.create_board(db, 1, board, clans, 100, Schedule(schedule), 9, at(29, 12))
-    assert await boards.run_board(await repo.get_board(db, 1, bid), at(30, 5, 5)) == "ok"
+    assert await boards.run_board(await repo.get_board(db, 1, bid), at(30, 5, 15)) == "ok"
     return ch.sent[0]["embed"].description
 
 
