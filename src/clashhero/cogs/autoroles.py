@@ -72,6 +72,7 @@ STILL_WORKING = (
     "The rest follows on its own."
 )
 ROLE_LINES = 20  # roles named below each other in one answer
+CLAN_NAMES = 20  # clans named in one answer
 ROW_CHARS = 900  # of the list, before the role; a field holds 1,024
 LIST_CHARS = 1500  # of the list repeated in another answer
 
@@ -1340,9 +1341,12 @@ class Autoroles(BaseCog):
         bare = [tag for tag, clan in ctx.family.items() if not clan["alias"]]
         if bare and repo.uses_alias(s["family_format"]):
             names = await self._clan_names(ctx)
+            which = ", ".join(names[tag] for tag in bare[:CLAN_NAMES])
+            if (more := len(bare) - CLAN_NAMES) > 0:
+                which += f" and **{more}** more"
             paragraphs.append(
-                f"{ICONS['warning']} No alias yet, so `{{ALIAS}}` is left out: "
-                f"{', '.join(names[tag] for tag in bare)}. Set one with `/alias set`."
+                f"{ICONS['warning']} No alias yet, so `{{ALIAS}}` is left out: {which}. "
+                "Set one with `/alias set`."
             )
         return "".join(f"\n\n{p}" for p in paragraphs)
 

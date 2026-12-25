@@ -328,6 +328,15 @@ async def test_clans_without_an_alias_are_named(run, db):
     assert await hint(family_format="{NAME} | {CLAN}") == []
 
 
+async def test_a_great_many_clans_without_an_alias_are_cut_short(run, db):
+    for i in range(30):
+        await db.add_guild_clan(1, f"#C{i}")
+    answer = await run("nickname config", family_format="{NAME} | {ALIAS}", enabled=True)
+    names = paragraphs(answer)[-1].removeprefix("⚠️ No alias yet, so `{ALIAS}` is left out: ")
+    assert names.count("**, **") == 19
+    assert names.endswith("** and **12** more. Set one with `/alias set`.")
+
+
 async def test_a_format_with_a_backtick_is_shown_whole(run):
     answer = await run("nickname config", family_format="{NAME} `{TH}`")
     assert "In your clans: `` {NAME} `{TH}` ``\n" in answer
