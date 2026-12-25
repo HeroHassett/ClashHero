@@ -261,6 +261,8 @@ def test_arrows_and_numbers_are_drawn_in_colour():
     draw = Image.open(io.BytesIO(emojis.arrow_image(*emojis.ARROWS["ui_draw"]))).convert("RGBA")
     left, top, right, bottom = draw.getbbox()
     assert right - left > 3 * (bottom - top) and draw.getpixel((64, 65)) == (*emojis.DRAW_GREY, 255)  # a dash
+    blank = Image.open(io.BytesIO(emojis.arrow_image(*emojis.ARROWS["ui_blank"]))).convert("RGBA")
+    assert blank.size == draw.size and blank.getbbox() is None  # nothing to see
     assert emojis.DONATED_BLUE in _colours(emojis.number_image(119, emojis.DONATED_BLUE))
     assert (255, 196, 54) in _colours(emojis.star_image(*emojis.STARS["ui_star_new"]))
 
@@ -364,10 +366,11 @@ async def test_drawn_arrows_upload_when_missing(registry, monkeypatch):
     monkeypatch.setattr(emojis, "_upload", _fast_upload)
     registry.load([E("ui_arrow_up", 3)])
     bot = Uploader()
-    assert await emojis.sync_drawn(bot) == 6
+    assert await emojis.sync_drawn(bot) == 7
     assert sorted(bot.made) == [
         "ui_arrow_down",
         "ui_arrow_up_blue",
+        "ui_blank",
         "ui_draw",
         "ui_star_empty",
         "ui_star_new",

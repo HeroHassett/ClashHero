@@ -17,11 +17,12 @@ Naming (2-32 chars, lowercase letters, digits, underscores):
 - units: slug of the in-game name (``barbarian_king``, ``rage_spell``, ``l_a_s_s_i``)
 - town halls: ``th1`` ... ``th20``
 - drawn by the bot itself: coloured arrows (``ui_arrow_up``, ``ui_arrow_down``,
-  ``ui_arrow_up_blue``), a dash for a drawn war (``ui_draw``) and war stars (``ui_star_new``,
-  ``ui_star_old``, ``ui_star_empty``), uploaded at startup, and coloured numbers up to 999 for the
-  donation log (``n2d_119`` donated, ``n2r_119`` received), uploaded the first time an amount comes
-  up. After a change of how they're drawn they need a new prefix (what's uploaded already is never
-  replaced), and the old one goes into ``_OLD_NUMBER``
+  ``ui_arrow_up_blue``), a dash for a drawn war (``ui_draw``), an empty one that keeps the place of
+  an icon (``ui_blank``) and war stars (``ui_star_new``, ``ui_star_old``, ``ui_star_empty``),
+  uploaded at startup, and coloured numbers up to 999 for the donation log (``n2d_119`` donated,
+  ``n2r_119`` received), uploaded the first time an amount comes up. After a change of how they're
+  drawn they need a new prefix (what's uploaded already is never replaced), and the old one goes
+  into ``_OLD_NUMBER``
 """
 
 from __future__ import annotations
@@ -245,13 +246,15 @@ GAIN_GREEN = (87, 204, 130)
 LOSS_RED = (240, 98, 90)
 DONATED_BLUE = (88, 166, 255)
 DRAW_GREY = (168, 176, 190)
-# name -> (direction, colour): ▲ / ▼ in the log posts, coloured like gains and losses, and a dash for a
-# draw (Discord's own ➖ can hardly be seen on its dark background).
+# name -> (direction, colour): ▲ / ▼ in the log posts, coloured like gains and losses, a dash for a
+# draw (Discord's own ➖ can hardly be seen on its dark background), and nothing at all above a column
+# of these.
 ARROWS = {
     "ui_arrow_up": ("up", GAIN_GREEN),
     "ui_arrow_down": ("down", LOSS_RED),
     "ui_arrow_up_blue": ("up", DONATED_BLUE),
     "ui_draw": ("flat", DRAW_GREY),
+    "ui_blank": ("none", DRAW_GREY),
 }
 # name -> (fill, outline): war stars, gold for a new star, silver for one an earlier attack
 # already took, and an empty slot for a star not won.
@@ -276,8 +279,8 @@ def _png(im) -> bytes:
 
 
 def arrow_image(direction: str, color: tuple[int, int, int]) -> bytes:
-    """A small solid triangle pointing ``up`` or ``down``, or a dash (``flat``), drawn 4x and scaled down
-    for smooth edges; it sits about text-high in a message."""
+    """A small solid triangle pointing ``up`` or ``down``, a dash (``flat``) or nothing (``none``), drawn 4x
+    and scaled down for smooth edges; it sits about text-high in a message."""
     from PIL import Image, ImageDraw
 
     big = EMOJI_SIZE * 4
@@ -290,7 +293,8 @@ def arrow_image(direction: str, color: tuple[int, int, int]) -> bytes:
     else:
         top, bottom = big * 0.45, big * 0.57
         points = [(left, top), (right, top), (right, bottom), (left, bottom)]
-    ImageDraw.Draw(im).polygon(points, fill=(*color, 255))
+    if direction != "none":
+        ImageDraw.Draw(im).polygon(points, fill=(*color, 255))
     return _png(im.resize((EMOJI_SIZE, EMOJI_SIZE), Image.Resampling.LANCZOS))
 
 

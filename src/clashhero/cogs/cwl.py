@@ -762,8 +762,6 @@ class CWL(BaseCog):
             no_place = no_stars_line(
                 next((w for w in first if clan_tag in (w.clan.tag, w.opponent.tag)), None)
             )
-        if not wars.fought:
-            rows = sorted(rows, key=lambda s: s.name.casefold())
         final = season_over(group, self._round_tags(group), by_round)
         try:
             league = await self._season_league(clan_tag, group_season, running=not group_ended(group))

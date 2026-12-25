@@ -1712,16 +1712,39 @@ def cwl_round_results(
     return [heading, *lines] if lines else []
 
 
-def standings_table(rows: Sequence[Standing], *, ranked: bool = True) -> str:
-    """The group's clans by standing: stars (with the win bonus), destruction, wins-losses-ties,
-    the clan's name last. Only their names while they aren't ``ranked`` (nobody has fought)."""
+ZONE_ICONS = {"up": "ui_arrow_up", "down": "ui_arrow_down", None: "ui_draw"}
+ZONE_ROW_WIDTH = 31  # letters of inline code beside an icon that fit a line of a phone 375 points wide
+
+
+def standings_table(rows: Sequence[Standing], league: str | None = None, *, ranked: bool = True) -> str:
+    """The group's clans by standing: stars (with the win bonus), destruction, wins and losses (and
+    draws, once a clan has one), the clan's name last. Where the zones of the ``league`` are known, each
+    row is a line of code of its own behind its zone's arrow or a dash, as Discord draws no icons inside
+    code. Only their names while they aren't ``ranked`` (nobody has fought)."""
     if not ranked:
         return rank_table([(s.name,) for s in rows], ["CLAN"])
+    drawn = any(s.ties for s in rows)
     data = [
-        (i + 1, s.total_stars, f"{s.destruction:,.0f}%", f"{s.wins}-{s.losses}-{s.ties}", s.name)
-        for i, s in enumerate(rows)
+        (
+            i,
+            s.total_stars,
+            f"{s.destruction:.0f}",
+            f"{s.wins}-{s.losses}" + (f"-{s.ties}" if drawn else ""),
+            s.name,
+        )
+        for i, s in enumerate(rows, 1)
     ]
-    return rank_table(data, ["#", "★", "DEST", "W-L-T", "CLAN"])
+    headers = ["#", "★", "DEST%", "W-L-D" if drawn else "W-L", "CLAN"]
+    icons = ["ui_blank", *(ZONE_ICONS[zone(league, i, len(rows))] for i in range(1, len(rows) + 1))]
+    if group_rules(league, len(rows)) is None or any(name not in EMOJIS for name in icons):
+        return phone_table(data, headers)
+    room = name_room(data, headers, gap=1, width=ZONE_ROW_WIDTH)
+    block = rank_table(data, headers, gap=1, name_width=room)
+    lines = block.removeprefix("```\n").removesuffix("\n```").split("\n")
+    width = max(map(display_width, lines))
+    return "\n".join(
+        f"{EMOJIS.get(name)} `{pad(line, width)}`" for name, line in zip(icons, lines, strict=True)
+    )
 
 
 def league_line(league: str | None, now: str = "") -> str:
@@ -1751,8 +1774,8 @@ def standings_description(
     when it moved in the last round) and stars; then the standings table, the league's promotion and
     demotion zones and our place's medals and bonuses (each only when the league, and for bonuses the
     war size, is known). ``no_place``: a line saying why there's no place to show, instead of the
-    place, the medals and the bonuses. ``ranked``: False while nobody has fought (see
-    :func:`standings_table`)."""
+    place, its zones in the table, the medals and the bonuses. ``ranked``: False while nobody has
+    fought (see :func:`standings_table`)."""
     now = f"Round **{round_no or 1}**/{rounds}{'' if round_no else ' in preparation'}"
     if final or round_no is None:
         now = "**Final standings**" if final else ""
@@ -1771,7 +1794,7 @@ def standings_description(
                 bold_count(s.total_stars, "star"),
             )
         )
-    text = "\n".join(lines) + "\n" + standings_table(rows, ranked=ranked)
+    text = "\n".join(lines) + "\n" + standings_table(rows, None if no_place else league, ranked=ranked)
     extra = [zones_line(league, len(rows))]
     if place is not None:
         extra.append(medals_line(league, place + 1, final=final))

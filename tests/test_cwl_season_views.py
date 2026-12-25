@@ -997,7 +997,7 @@ async def test_a_war_that_doesnt_load_takes_the_places_away(db, monkeypatch, err
     assert lines[1] == (
         "⚠️ The game didn't answer for 1 of 6 wars, so the places may be wrong. Try again in a minute."
     )
-    assert lines[3].split() == ["#", "★", "DEST", "W-L-T", "CLAN"]  # the table stays
+    assert lines[3].split() == ["#", "★", "DEST%", "W-L", "CLAN"]  # the table stays
     text = "\n".join(lines)
     assert " of 8" not in text and "spot" not in text and "medals" not in text
     assert text.endswith("**100.00%**–0.00%")  # and so do our rounds
