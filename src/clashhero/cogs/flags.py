@@ -12,7 +12,7 @@ from discord.ext import commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, closed_channels, send_embeds
-from clashhero.cogs._log_embeds import clan_author, player_embed, player_ref
+from clashhero.cogs._log_embeds import clan_author, player_embed, player_ref, profile_view
 from clashhero.cogs.logs import log_field_name
 from clashhero.constants import SERVER_LOG_TYPES
 from clashhero.events import MemberJoined
@@ -139,20 +139,22 @@ def flag_alert_embed(
     at: datetime | None = None,
 ) -> discord.Embed:
     """A flagged player joined one of the server's clans: the player (linked to their profile) as
-    the title, the clan with its badge as the author, their Town Hall and trophies, then the flags
-    and their strike total."""
-    n = len(flags)
-    lines = [
-        f"🚩 Joined **{escape_markdown(clan_name)}** with **{n}** active flag{'s' if n != 1 else ''}",
-        _profile(member),
-    ]
-    e = player_embed(member.name, member.tag, lines, discord.Color.red())
+    the title, the clan with its badge as the author. First whether they're banned and how many
+    strikes they have, then their Town Hall and trophies, then the flags: bans before strikes."""
+    bans = [r for r in flags if r["flag_type"] == "ban"]
+    strikes = [r for r in flags if r["flag_type"] == "strike"]
+    count = f"**{len(strikes)}** active strike{'s' if len(strikes) != 1 else ''}"
+    total = sum(r["weight"] for r in strikes)
+    if total != len(strikes):
+        count += f" (total **{total}**)"
+    lines = [f"{FLAG_ICONS['ban']} **Banned player joined**"] if bans else []
+    if strikes:
+        lines.append(f"{FLAG_ICONS['strike']} {count if bans else f'Joined with {count}'}")
+    e = player_embed(member.name, member.tag, [*lines, _profile(member)], discord.Color.red())
     clan_author(e, clan_name, clan_tag, badge_url)
-    blocks = fit_blocks([flag_line(r, player=False) for r in flags], 1024, hint="See `/flag list`.")
-    e.add_field(name="Flags", value="\n".join(blocks), inline=False)
-    total = sum(r["weight"] for r in flags if r["flag_type"] == "strike")
-    if total:
-        e.add_field(name="Active strike total", value=f"{FLAG_ICONS['strike']} **{total}**")
+    listed = [flag_line(r, player=False) for r in (*bans, *strikes)]
+    blocks = fit_blocks(listed, 1024, sep="\n\n", hint="See `/flag list`.")
+    e.add_field(name="Flags", value="\n\n".join(blocks), inline=False)
     e.timestamp = at
     return e
 
@@ -404,7 +406,7 @@ class Flags(BaseCog):
             badge_url=clan["badge_url"] if clan else None,
             at=now,
         )
-        await send_server_log(self.bot, guild_id, ALERT_LOG, embed)
+        await send_server_log(self.bot, guild_id, ALERT_LOG, embed, view=profile_view(event.member.tag))
 
 
 async def setup(bot) -> None:
