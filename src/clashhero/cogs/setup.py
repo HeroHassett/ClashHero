@@ -422,10 +422,11 @@ class Setup(BaseCog):
         await interaction.response.defer(ephemeral=True)
         row = await self.db.get_clan_row(tag)
         # Looked up before the clan is gone: the answer says what its removal ends and changes.
-        there = await overview.set_up(self.db, interaction.guild_id)
-        stopped, live = there.ends_with(tag), there.of(tag).live
         roles = await self.bot.get_cog("Autoroles").without_clan(interaction.guild, tag)
-        await self.db.remove_guild_clan(interaction.guild_id, tag)
+        async with self.db.batch():  # in one step, as in delete_live_message
+            there = await overview.set_up(self.db, interaction.guild_id)
+            await self.db.remove_guild_clan(interaction.guild_id, tag)
+        stopped, live = there.ends_with(tag), there.of(tag).live
         stayed = await take_down(self.bot, live)
         deleted = any(r["message_id"] for r in live) and not stayed
         if deleted:

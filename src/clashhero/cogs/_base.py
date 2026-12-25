@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Self
 
 import aiohttp
@@ -17,10 +18,10 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
-from clashhero.services.outbox import FAILURES
+from clashhero.services.outbox import FAILURES, take_down
 from clashhero.utils.fmt import MISSING, and_list, chunk_lines, maintenance_notice, make_embed, player_link
 from clashhero.utils.resolve import ResolveError, WrongKind, give_tag, parse_tag, tag_or_none
-from clashhero.utils.style import ICONS, SEP, embed_pages, fail_embed
+from clashhero.utils.style import ICONS, SEP, embed_pages, fail_embed, ok_embed
 
 if TYPE_CHECKING:
     from clashhero.bot import ClashHeroBot
@@ -516,16 +517,44 @@ def closed_lines(
     return lines
 
 
-def live_posted(what: str, channel: Any, shown: int | None, before: int | None) -> str:
-    """The answer to a command that posts a live message (``what``) in ``channel``: ``shown`` is its id, or
-    None when Discord didn't take it, and ``before`` the one that stood there already."""
-    if shown is None:
-        return (
+async def set_up_live(
+    bot: Any,
+    which: tuple[int, str, str],
+    channel: Any,
+    draw: Callable[..., Awaitable[int | None]],
+    what: str,
+    *notes: str,
+    options: dict | None = None,
+) -> discord.Embed:
+    """Set a live message up in ``channel`` and return what to answer. One that's there already goes on, one
+    in another channel is deleted. ``which``: its server, kind and scope. ``draw(row, again=True)`` draws it
+    and returns the id of its message, None when Discord didn't take it. ``what`` names it in the answer,
+    and ``notes`` are further lines."""
+    async with bot.db.batch():  # in one step, as in delete_live_message
+        old = await bot.db.live_message(*which)
+        moved = old is not None and old["channel_id"] != channel.id
+        before = None if old is None or moved else old["message_id"]
+        await bot.db.upsert_live_message(*which, channel.id, before, options)
+    stayed = stayed_line(await take_down(bot, [old]) if moved else [])
+    here = partial(bot.db.live_message, *which, channel.id)  # None once somebody else stops or moves it
+    row = await here()
+    shown = await draw(row, again=True) if row is not None else None
+    if shown is not None:
+        done = "updated" if shown == before else "posted"
+        text = f"{what} is {done} in {channel.mention} and keeps itself up to date."
+    elif await here() is not None:
+        text = (
             f"{what} is set up for {channel.mention}.\n{ICONS['warning']} Discord didn't take the message "
             "just now. I keep trying, so it shows up there by itself."
         )
-    done = "updated" if shown == before else "posted"
-    return f"{what} is {done} in {channel.mention} and keeps itself up to date."
+    else:
+        text = f"{what} isn't set up in {channel.mention}"
+        if closed := closed_lines(await closed_channels(bot, [channel.id])):
+            text = "\n".join([f"{text}.", *closed])
+        else:
+            text += ": somebody stopped or moved it meanwhile. See `/live list`."
+        return fail_embed("\n".join(filter(None, [text, stayed])))
+    return ok_embed("\n".join(filter(None, [text, *notes, stayed])))
 
 
 def live_stopped(what: str, row: Any, stayed: Sequence[int]) -> str:

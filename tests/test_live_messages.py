@@ -17,6 +17,7 @@ from clashhero.cogs.autoroles import Autoroles
 from clashhero.cogs.legends import BOARD_KIND, Legends
 from clashhero.cogs.live import OUR_KINDS, Live
 from clashhero.cogs.setup import Setup
+from clashhero.repos import overview
 from clashhero.services import outbox
 from clashhero.services.collector import Collector
 from clashhero.utils.resolve import ResolveError
@@ -453,6 +454,97 @@ async def test_a_live_message_that_moves_says_that_the_old_one_stayed(cog, war_l
     await use(cog, Live.live_war, war_log, ALPHA)
     war_log.answers = {"delete": REFUSED}
     assert (await answer_to(cog, Live.live_war, war_log, ALPHA, general)).split("\n")[1:] == [STAYED]
+
+
+@pytest.fixture(params=["war_embed", BOARD_KIND])
+def set_up(request, cog, war_log):
+    """``await set_up(room)``: the lines somebody reads who sets a live message up in ``room``. One of a clan,
+    and the whole server's. ``await set_up.stop()`` stops it."""
+    ours, legends = request.param != BOARD_KIND, Legends(cog.bot)
+
+    async def lines(room):
+        if ours:
+            return (await answer_to(cog, Live.live_war, war_log, ALPHA, room)).split("\n")
+        return (await answer_to(legends, Legends.board_setchannel, war_log, room)).split("\n")
+
+    lines.stop = partial(answer_to, legends, Legends.board_disable, war_log)
+    if ours:
+        lines.stop = partial(answer_to, cog, Live.live_remove, war_log, picked("war_embed"), ALPHA)
+    lines.which = (1, request.param, ALPHA if ours else "")
+    lines.what = f"Live **Current war** for **Alpha** ({ALPHA})" if ours else "The live legend leaderboard"
+    return lines
+
+
+MEANWHILE = "somebody stopped or moved it meanwhile. See `/live list`."
+
+
+@pytest.mark.parametrize("moved_to", [None, GENERAL])
+async def test_a_live_message_stopped_or_moved_meanwhile_isnt_promised(set_up, war_log, db, moved_to):
+    """Discord takes its time with the post, and somebody else uses /live remove or /live war."""
+    send = war_log.send
+
+    async def slowly(**post):
+        await db.delete_live_message(*set_up.which)
+        if moved_to:
+            await db.upsert_live_message(*set_up.which, moved_to, 7)
+        return await send(**post)
+
+    war_log.send = slowly
+    assert await set_up(war_log) == [f"❌ {set_up.what} isn't set up in <#{WAR_LOG}>: {MEANWHILE}"]
+    assert war_log.messages == {}
+
+
+@pytest.mark.parametrize("moved_to", [None, 300])
+async def test_a_live_message_stopped_or_moved_while_the_old_one_is_deleted(
+    set_up, war_log, general, db, moved_to
+):
+    """The old message can't be deleted either, and that's still said."""
+    await set_up(war_log)
+    delete, war_log.answers = war_log.delete, {"delete": REFUSED}
+
+    async def slowly(message_id):
+        await db.delete_live_message(*set_up.which)
+        if moved_to:
+            await db.upsert_live_message(*set_up.which, moved_to, 7)
+        await delete(message_id)
+
+    war_log.delete = slowly
+    assert await set_up(general) == [
+        f"❌ {set_up.what} isn't set up in <#{GENERAL}>: {MEANWHILE}",
+        STAYED,
+    ]
+    assert general.messages == {}
+
+
+@pytest.mark.parametrize("moved", [False, True])
+async def test_a_live_message_stopped_or_moved_right_after_its_post_is_gone(
+    set_up, war_log, general, db, monkeypatch, moved
+):
+    """Its id is noted a moment later, and somebody else comes in between."""
+    read, others = db.live_message, []
+
+    async def slowly(*which):
+        row = await read(*which)
+        if war_log.messages and not others:
+            others.append(asyncio.create_task(set_up(general) if moved else set_up.stop()))
+            await asyncio.sleep(1)
+        return row
+
+    monkeypatch.setattr(db, "live_message", slowly)
+    await set_up(war_log)
+    await others[0]
+    assert war_log.messages == {} and len(general.messages) == moved
+    assert [r["message_id"] for r in await db.live_messages(set_up.which[1])] == list(general.messages)
+
+
+async def test_a_live_message_where_the_bot_cant_look_isnt_promised(set_up, cog, war_log, db):
+    """In a private thread it isn't in, say. It gives up at once."""
+    cog.bot.rooms.clear()
+    assert await set_up(war_log) == [
+        f"❌ {set_up.what} isn't set up in <#{WAR_LOG}>.",
+        f"⚠️ Nothing arrives in <#{WAR_LOG}>: deleted, or hidden from me.",
+    ]
+    assert await db.live_messages(set_up.which[1]) == []
 
 
 async def test_a_stopped_live_message_is_gone(cog, war_log, db):
@@ -911,6 +1003,26 @@ async def test_an_unlinked_clans_live_message_that_stays_is_named(cog, war_log, 
         STAYED,
     ]
     assert general.messages == {}
+
+
+async def test_unlinking_a_clan_takes_a_message_along_that_is_just_being_posted(
+    cog, war_log, db, monkeypatch
+):
+    """It arrives between the look at what the clan has and the moment when that's gone."""
+    look = overview.set_up
+
+    async def slowly(*server):
+        there = await look(*server)
+        await asyncio.sleep(10)
+        return there
+
+    monkeypatch.setattr(overview, "set_up", slowly)
+    war_log.takes = 5
+    posting = asyncio.create_task(use(cog, Live.live_war, war_log, ALPHA))
+    await asyncio.sleep(1)
+    await unlink(cog, war_log)
+    await posting
+    assert war_log.messages == {} and await db.live_messages("war_embed") == []
 
 
 async def test_unlinking_a_clan_with_one_live_message(cog, war_log):
