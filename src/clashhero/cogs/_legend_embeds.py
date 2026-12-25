@@ -10,6 +10,8 @@ import discord
 
 from clashhero.cogs import _log_embeds as L
 from clashhero.cogs._war_embeds import (
+    LONGEST_NAME,
+    NAME_WIDTH,
     SMALL_PHONE_WIDTH,
     grouped_table,
     league_headings,
@@ -43,7 +45,6 @@ from clashhero.utils.style import SEP
 GAIN_COLOR = discord.Color.green()
 LOSS_COLOR = discord.Color.red()
 LATEST_BATTLES = 8
-NAME_WIDTH = 15  # display columns for a player's name in a table (names go last, so they never misalign)
 TABLE_LIMIT = 4000  # characters of table in an embed description (Discord allows 4,096)
 NO_RANKING = "The game has no ranking for this location."
 BATTLES_MISSING = "ℹ️ Some battles of this week are missing here."
@@ -63,7 +64,7 @@ def _hits(values: Sequence[int]) -> str:
     return " ".join(signed(v) for v in values) or "—"
 
 
-def _esc(text: str | None, width: int = 2 * NAME_WIDTH) -> str:
+def _esc(text: str | None, width: int = 2 * LONGEST_NAME) -> str:
     """A name for markdown text: cut to ``width`` columns (never inside an emoji or accent; a
     15-character name in wide letters fits), markdown escaped; MISSING when unknown."""
     return discord.utils.escape_markdown(shown_name(clip(text or "", width)))
@@ -761,7 +762,7 @@ def clan_day_embed(
 
 
 def _player_and_clan(p: Any) -> str:
-    """The name, then the clan when they have one."""
+    """The name, as wide as in every table, then the clan when they have one."""
     clan = getattr(p.clan, "name", None) if getattr(p, "clan", None) else None
     name = cell_text(p.name, NAME_WIDTH)
     return f"{name} · {cell_text(clan)}" if clan else name
