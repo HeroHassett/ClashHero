@@ -10,6 +10,7 @@ import discord
 
 from clashhero.cogs import _log_embeds as L
 from clashhero.cogs._war_embeds import (
+    LEFT_MARK,
     LONGEST_NAME,
     NAME_WIDTH,
     SMALL_PHONE_WIDTH,
@@ -699,35 +700,52 @@ def not_final() -> str:
     )
 
 
+def not_here(standings: Sequence[Standing], clans: int) -> str:
+    """The small line under a season's standings that says what a star behind a name means, if there's one."""
+    if not any(s.gone for s in standings):
+        return ""
+    return f"\n-# \\{LEFT_MARK} = not in the clan{'s' if clans > 1 else ''} now"
+
+
 def standings_embed(
     *,
     season: Window,
     standings: Sequence[Standing],
     official: bool,
+    then: bool = True,
     clans: int = 1,
     color: discord.Color | None = None,
     clan_name: str | None = None,
     clan_tag: str | None = None,
     badge_url: str | None = None,
 ) -> discord.Embed:
-    """How the members of ``clans`` clans finished a season, best first; one clan is the author, as on
-    :func:`board_embed`. ``official``: by the game's final ranking. A player who wasn't recorded to the
-    end has no place."""
+    """How the players of ``clans`` clans finished a season, best first; one clan is the author, as on
+    :func:`board_embed`. ``official``: by the game's final ranking. ``then``: with those who were there at
+    its end, not only who is now. A player who wasn't recorded to the end has no place."""
     e = discord.Embed(
         title=f"{'Final' if official else 'Season'} standings · {season_label(season)}", color=color
     )
     L.clan_author(e, clan_name, clan_tag, badge_url)
     if not standings:
-        e.description = "No finishes in Legend League I recorded for today's members."
+        whose = "this clan" if clans == 1 else "these clans"
+        e.description = f"No finishes in Legend League I recorded for {whose}."
         return e
     rows = [
         [i if s.final else MISSING, _cell(s.final), _cell(s.peak), _cell(s.days or None), s.name]
         for i, s in enumerate(standings, 1)
     ]
-    head = "" if official else not_final()
-    heads = ["#", "CUPS", "PEAK", "DAYS", "NAME"]
-    e.description = head + phone_table(rows, heads, limit=TABLE_LIMIT - len(head))
-    e.set_footer(text=f"Today's members{f' of {clans} clans' if clans > 1 else ''} · Legend League I only")
+    head, note = "" if official else not_final(), not_here(standings, clans)
+    table = phone_table(
+        rows,
+        ["#", "CUPS", "PEAK", "DAYS", "NAME"],
+        limit=TABLE_LIMIT - len(head) - len(note),
+        tails=[LEFT_MARK * s.gone for s in standings],
+    )
+    e.description = head + table + note
+    whose = f"{clans} clans" if clans > 1 else ""
+    if not then:
+        whose = "Today's members" + (f" of {whose}" if whose else "")
+    e.set_footer(text=SEP.join(x for x in (whose, "Legend League I only") if x))
     return e
 
 

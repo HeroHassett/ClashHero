@@ -26,6 +26,7 @@ from clashhero.cogs._base import (
     send_answer,
     send_embeds,
 )
+from clashhero.cogs._legend_embeds import not_here
 from clashhero.cogs._live_embeds import (
     ACTIVITY,
     GAMES_CLAN_HEADERS,
@@ -45,6 +46,7 @@ from clashhero.cogs._log_embeds import arrow, clan_author, month_label, result_a
 from clashhero.cogs._options import CHANNEL_OPTION, CLANS_OPTION
 from clashhero.cogs._war_embeds import (
     DEFAULT_TYPE_LABEL,
+    LEFT_MARK,
     TYPE_NAMES,
     fit_body,
     grouped_table,
@@ -282,14 +284,21 @@ async def _final_legends(db: Database, tags: Sequence[str], season: Window) -> s
     head = _final_heading(season)
     if not standings:
         return head + "No finishes in Legend League I recorded."
-    rows = [(i, s.final, s.name) for i, s in enumerate(standings[:TOP], 1)]
-    return head + "Legend League I only\n" + player_table(rows, ["#", "CUPS"])
+    shown = standings[:TOP]
+    table = phone_table(
+        [(i, s.final, s.name) for i, s in enumerate(shown, 1)],
+        ["#", "CUPS", "NAME"],
+        limit=PLAYER_TABLE_LIMIT,
+        tails=[LEFT_MARK * s.gone for s in shown],
+    )
+    return f"{head}Legend League I only\n{table}{not_here(shown, len(tags))}"
 
 
 async def _legend_one_clans(db: Database, tags: Sequence[str], season: Window) -> bool:
     """Whether a season's final standings have most of the players that the usual table would have. They only
     list Legend League I, so for clans that play below it there would be next to nothing."""
-    finished = sum(bool(s.final) for s in await legends.final_standings(db, tags, season))
+    standings = await legends.final_standings(db, tags, season)
+    finished = sum(bool(s.final) and not s.gone for s in standings)
     return 2 * finished > min(TOP, len(await legends.legend_members(db, tags)))
 
 

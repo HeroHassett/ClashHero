@@ -177,13 +177,16 @@ def test_the_final_standings_are_one_row_each():
     ]
 
 
-def test_the_line_above_the_standings_takes_its_room_from_the_table():
-    """Discord allows 4,096 characters for both."""
+def test_the_lines_around_the_standings_take_their_room_from_the_table():
+    """Discord allows 4,096 characters for all of it."""
     standings = [Standing(LONG, 5611, 5640, 28)] * 300
     kw = dict(season=season_by_id("2026-11-30"), standings=standings)
     for official in (True, False):
         text = E.standings_embed(official=official, **kw).description
         assert len(text) <= E.TABLE_LIMIT and text.endswith(" more")
+    kw["standings"] = [Standing(LONG, 5611, 5640, 28, gone=True)] * 300
+    text = E.standings_embed(official=False, **kw).description
+    assert len(text) <= E.TABLE_LIMIT and text.endswith(" more\n-# \\* = not in the clan now")
 
 
 # ------------------------------------------------------------------ a clan's daily post
@@ -341,6 +344,13 @@ WIDEST = {
     "final standings": lambda: (
         E.standings_embed(
             season=season_by_id("2026-11-30"), standings=[Standing(LONG, 5611, 5640, 28)] * 99, official=True
+        ).description
+    ),
+    "final standings with a star": lambda: (
+        E.standings_embed(
+            season=season_by_id("2026-11-30"),
+            standings=[Standing(LONG, 5611, 5640, 28, gone=True)] * 99,
+            official=False,
         ).description
     ),
     "the top players": lambda: top_players(ranked(200, LONG, tag="#2")),

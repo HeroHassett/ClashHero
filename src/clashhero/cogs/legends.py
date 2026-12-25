@@ -3210,9 +3210,13 @@ class Legends(BaseCog):
         """How the clans finished a season that's over."""
         # Asked first: if the ranking comes in between, the page isn't called final with other numbers.
         official = await ranks.final_ranking_id(self.db, season) is not None
-        standings = await repo.final_standings(self.db, tags, season)
         return E.standings_embed(
-            season=season, standings=standings, official=official, clans=len(tags), **look
+            season=season,
+            standings=await repo.final_standings(self.db, tags, season),
+            official=official,
+            then=bool(await repo.clans_followed_then(self.db, tags, season)),
+            clans=len(tags),
+            **look,
         )
 
     async def _clan_board(self, guild_id: int | None, tags: list[str], past: Window | None) -> discord.Embed:

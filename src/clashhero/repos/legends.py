@@ -10,6 +10,8 @@ from typing import Any
 
 from clashhero.db.database import Database, Row
 from clashhero.repos import ranks
+from clashhero.repos.capital import counted_since
+from clashhero.repos.stats import in_clan_at, members_now
 from clashhero.services.battlelog import LOG_BATTLES_PER_SIDE, Battle, Cursor, rule_trophies
 from clashhero.utils.ranked import (
     LEGEND_ONE,
@@ -971,34 +973,66 @@ class Standing:
     final: int | None  # None: not recorded to the end
     peak: int | None  # the most at the end of a day; None without stored days
     days: int  # how many are stored
+    gone: bool = False  # in none of the clans now
+
+
+async def clans_followed_then(db: Database, clan_tags: Sequence[str], season: Window) -> list[str]:
+    """Those of the clans whose joins and leaves ClashHero saw already when the season ended."""
+    last_day = season.end - timedelta(days=1)
+    since = {clan: await counted_since(db, clan, last_day) for clan in clan_tags}
+    return [clan for clan, at in since.items() if at is not None and at < season.end]
+
+
+async def _there_on_the_last_day(db: Database, clan_tags: Sequence[str], season: Window) -> set[str]:
+    """Who was in one of the clans at some time on the season's last day: players visit other clans for an
+    hour or a night, often over the reset. Only those with that day stored: the joins and leaves are kept
+    as long as the days, and without the first of them the others tell wrong things."""
+    start = season.end - timedelta(days=1)
+    found: set[str] = set()
+    for clan in await clans_followed_then(db, clan_tags, season):
+        rows = await db.fetchall(
+            "SELECT p.player_tag FROM players p JOIN legend_days d ON d.player_tag = p.player_tag "
+            f"WHERE d.legend_day = ?2 AND ({in_clan_at('?1', '?3')} OR EXISTS (SELECT 1 FROM "
+            "clan_membership_events e WHERE e.player_tag = p.player_tag AND e.clan_tag = ?1 "
+            "AND e.kind = 'join' AND e.occurred_at > ?3 AND e.occurred_at < ?4))",
+            (clan, legend_day_id(start), start.isoformat(), season.end.isoformat()),
+        )
+        found.update(r["player_tag"] for r in rows)
+    return found
 
 
 async def final_standings(db: Database, clan_tags: Sequence[str], season: Window) -> list[Standing]:
-    """Those in the clans now who finished ``season`` in Legend I, best first. The trophies are the
-    ones in the game's final ranking; until that's stored, those at the end of the season's last day,
-    and players whose days stop earlier come last, without any."""
+    """Those in the clans now, or on the last day of ``season``, who finished it in Legend I, best first.
+    The trophies are the ones in the game's final ranking; until that's stored, those at the end of the
+    season's last day. Players whose days stop earlier come last, without any, and so does whoever is gone
+    and wasn't read since the reset: it fills in the last defenses, so what's recorded is too much."""
     official = await ranks.final_ranking_id(db, season)
     last_day = legend_day_id(season.end - timedelta(seconds=1))
+    here = await members_now(db, clan_tags)
+    players = sorted(here.keys() | await _there_on_the_last_day(db, clan_tags, season))
     rows = await db.fetchall(
-        "SELECT p.name, f.rank, f.trophies, COUNT(d.legend_day) AS days, "
-        "MAX(d.end_trophies) AS peak, MAX(d.legend_day) AS last_day, "
+        "SELECT p.player_tag, p.name, f.rank, f.trophies, COUNT(d.legend_day) AS days, "
+        "MAX(CASE WHEN d.legend_day < ?3 THEN d.end_trophies END) AS peak, MAX(d.legend_day) AS last_day, "
         "(SELECT end_trophies FROM legend_days x WHERE x.player_tag = p.player_tag "
-        " AND x.season_id = ?1 ORDER BY legend_day DESC LIMIT 1) AS last_end "
+        " AND x.season_id = ?1 ORDER BY legend_day DESC LIMIT 1) AS last_end, "
+        "EXISTS (SELECT 1 FROM legend_days x WHERE x.player_tag = p.player_tag "
+        " AND x.legend_day = ?4) AS read_since "
         "FROM players p LEFT JOIN legend_days d ON d.player_tag = p.player_tag AND d.season_id = ?1 "
         "LEFT JOIN season_finishes f ON f.player_tag = p.player_tag AND f.season_id = ?2 "
-        f"WHERE p.clan_tag IN ({','.join('?' * len(clan_tags))}) GROUP BY p.player_tag",
-        (season.id, official, *clan_tags),
+        f"WHERE p.player_tag IN ({','.join('?' * len(players))}) GROUP BY p.player_tag",
+        (season.id, official, last_day, legend_day_id(season.end), *players),
     )
     finished = []
     for r in rows:
-        final = r["trophies"]
+        final, gone = r["trophies"], r["player_tag"] not in here
         if final is None:
             if official or (r["last_end"] or 0) < LEGEND_ONE_LOWEST:
                 continue  # in another league at the end
-            final = r["last_end"] if r["last_day"] == last_day else None
-        peak = max(r["peak"], final or 0) if r["peak"] else None
+            to_the_end = r["last_day"] == last_day and (r["read_since"] or not gone)
+            final = r["last_end"] if to_the_end else None
+        peak = max(r["peak"] or 0, final or 0) or None if r["days"] else None
         place = (-(final or 0), r["rank"] or 0, r["name"].casefold())  # equal trophies: the game's order
-        finished.append((place, Standing(r["name"], final, peak, r["days"])))
+        finished.append((place, Standing(r["name"], final, peak, r["days"], gone)))
     return [standing for _, standing in sorted(finished, key=lambda f: f[0])]
 
 
