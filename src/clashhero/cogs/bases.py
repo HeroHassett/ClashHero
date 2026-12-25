@@ -136,9 +136,9 @@ def th_cell(level: int, width: int | None = None) -> str:
     return EMOJIS.town_hall(level) or chip(f"TH{level}", width)
 
 
-def base_link(base) -> str:
-    """The base's name, which opens it in the game when it has a copy link."""
-    name = escape_markdown(shown_name(base["name"]))
+def base_link(base, name: str) -> str:
+    """The base's ``name``, as a line calls it, which opens it in the game when it has a copy link."""
+    name = escape_markdown(shown_name(name))
     if not repo.is_copy_link(base["link"]):
         return name
     return f"[{name.replace('[', '(').replace(']', ')')}]({base['link']})"  # a lone [ would break the link

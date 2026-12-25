@@ -24,6 +24,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base_views import (
+    LIST_NAME_WIDTH,
     LISTED,
     BaseSetButton,
     auto_send_at,
@@ -32,6 +33,7 @@ from clashhero.cogs._base_views import (
     parse_time,
     round_locked,
     round_panel_message,
+    short_names,
     without_base_line,
 )
 from clashhero.cogs._war_embeds import plural
@@ -725,10 +727,14 @@ def send_answer(
     return ok_embed("\n".join([text, *_not_out(report)]))
 
 
-def _base_lines(player: Listed, th_width: int | None = None, *, troops: bool = True) -> str:
-    """``<th16> **Alpha** · [14 | box](copy link)``, and below it what goes into the clan castle."""
+def _base_lines(
+    player: Listed, names: Mapping[int, str], th_width: int | None = None, *, troops: bool = True
+) -> str:
+    """``<th16> **Alpha** · [14 | box](copy link)``, and below it what goes into the clan castle.
+    ``names``: what the list calls the bases."""
     a, base = player.a, player.base
-    text = f"{th_cell(a['town_hall'], th_width)} **{player.name}**{SEP}{base_link(base)}"
+    link = base_link(base, names.get(base["id"], base["name"]))  # it may have been deleted meanwhile
+    text = f"{th_cell(a['town_hall'], th_width)} **{player.name}**{SEP}{link}"
     if player.outsider:
         text += " (linked to somebody who isn't in this server)"
     if troops and base["cc_troops"]:
@@ -737,7 +743,7 @@ def _base_lines(player: Listed, th_width: int | None = None, *, troops: bool = T
 
 
 def _list_posts(
-    players: Sequence[Listed], top: str, end: str = "", *, troops: bool = True
+    players: Sequence[Listed], names: Mapping[int, str], top: str, end: str = "", *, troops: bool = True
 ) -> list[tuple[str, list[Listed]]]:
     """The posts it takes to list these players' bases: the text of each, and who is in it. A player's
     lines stay together. ``top`` stands above the first, ``end`` below the last."""
@@ -745,7 +751,7 @@ def _list_posts(
     posts: list[tuple[list[str], list[Listed]]] = [([top], [])]
     for player in players:
         text, listed = posts[-1]
-        lines = _base_lines(player, width, troops=troops)
+        lines = _base_lines(player, names, width, troops=troops)
         if listed and len("\n".join((*text, lines))) > LIST_MAX:
             text, listed = [], []
             posts.append((text, listed))
@@ -753,6 +759,12 @@ def _list_posts(
         listed.append(player)
     posts[-1][0].append(end)
     return [("\n".join(filter(None, text)), listed) for text, listed in posts]
+
+
+async def _names(db, guild_id: int, players: Iterable[Listed]) -> dict[int, str]:
+    """What a list calls these players' bases."""
+    library = await base_repo.all_bases(db, guild_id)
+    return short_names(library, {p.base["id"] for p in players}, LIST_NAME_WIDTH)
 
 
 def _list_name(what: str, players: Iterable[Listed]) -> str:
@@ -817,13 +829,15 @@ async def _post_list(
     """Post the bases of the players nobody can message (``report.listed``) in the clan's channel, in one
     go, and mark them ``sent`` once they're out. The other arguments and the answer: ``_send_drafts``."""
     players, went = report.listed, {}
+    names = await _names(bot.db, rnd["guild_id"], players)
     if summary is not None:
         intro, hint = _not_messaged(players)
-        posts = _list_posts(players, f"{summary(report)}\n{intro}", hint)
+        posts = _list_posts(players, names, f"{summary(report)}\n{intro}", hint)
     elif len(players) == 1:
-        posts = [(f"🔁 New base for round **{rnd['round_no']}**: {_base_lines(players[0])}", players)]
+        lines = _base_lines(players[0], names)
+        posts = [(f"🔁 New base for round **{rnd['round_no']}**: {lines}", players)]
     else:
-        posts = _list_posts(players, f"🔁 New bases for round **{rnd['round_no']}**:")
+        posts = _list_posts(players, names, f"🔁 New bases for round **{rnd['round_no']}**:")
     report.listed = []
     for n, (text, listed) in enumerate(posts):
         try:
@@ -1291,7 +1305,7 @@ async def repick_round(bot, round_id: int) -> RepickReport:
         taken = {a["base_id"] for a in rows if a["id"] not in redo_ids and a["base_id"] is not None}
         taken |= {b for tag, b in previous.items() if tag in players and b is not None}
         library = await base_repo.all_bases(db, guild_id)
-        names, pool = {b["id"]: b["name"] for b in library}, _library(library)
+        pool = _library(library)
         town_halls = {b["id"]: b["town_hall"] for b in library}
         used, past_uses, last_used = await _freshness(
             db, guild_id, clan_tag, rnd["season_id"], rnd["round_no"]
@@ -1303,7 +1317,7 @@ async def repick_round(bot, round_id: int) -> RepickReport:
             player = LineupPlayer(a["player_tag"], a["player_name"], a["town_hall"])
             return turn(player, previous, town_halls, given, since)
 
-        changes: dict[int, Repicked] = {}
+        changes: dict[int, tuple[Mapping[str, Any], int | None, bool]] = {}  # their new base, if they keep it
         async with db.batch():
             for a in sorted(redo, key=picks_at):
                 base_id, reused = pick_fresh(
@@ -1331,10 +1345,14 @@ async def repick_round(bot, round_id: int) -> RepickReport:
                 if all(a[k] == v for k, v in fields.items()):
                     continue
                 await repo.update_assignment(db, a["id"], **fields)
-                changes[a["id"]] = Repicked(
-                    a["player_name"] or a["player_tag"], names.get(a["base_id"]), names.get(base_id), kept
-                )
-        report.changes = [changes[a["id"]] for a in redo if a["id"] in changes]
+                changes[a["id"]] = (a, base_id, kept)
+        changed = [changes[a["id"]] for a in redo if a["id"] in changes]
+        shown = {b for a, new, _ in changed for b in (a["base_id"], new)}
+        names = short_names(library, shown, LIST_NAME_WIDTH)
+        report.changes = [
+            Repicked(a["player_name"] or a["player_tag"], names.get(a["base_id"]), names.get(new), kept)
+            for a, new, kept in changed
+        ]
         report.without = count_without_base(await repo.assignments(db, round_id))
     if report.changes:
         await refresh_panel(bot, round_id)
@@ -1587,6 +1605,7 @@ async def _remind_in_channel(bot, round_id: int, due: Collection[int], now: date
         then = ", then press **Base set ✅** on the post with your base."
         posts = _list_posts(
             players,
+            await _names(db, rnd["guild_id"], players),
             f"{ICONS['time']} **Reminder**: these bases aren't marked as set yet.",
             _deadline(rnd["locks_at"], now, then) or "",
             troops=False,

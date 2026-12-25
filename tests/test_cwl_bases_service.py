@@ -22,7 +22,7 @@ from clashhero.events import CWLRoundPrepared
 from clashhero.repos import bases, cwl_bases
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import Undelivered
-from clashhero.utils.fmt import ts
+from clashhero.utils.fmt import display_width, ts
 from clashhero.utils.resolve import ResolveError
 
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -391,8 +391,11 @@ async def test_reused_pick_shown_in_panel_without_notice(db, monkeypatch):
     assert (rows["#P1"]["base_id"], rows["#P1"]["reused"]) == (c, 0)
     assert (rows["#P2"]["base_id"], rows["#P2"]["reused"]) == (d, 1)  # #P3's old base, not in the lineup
     panel = w.channel.sent[0][1]["embed"].description
-    bravo = next(line for line in panel.splitlines() if line.endswith("Bravo"))
-    assert "reused" in bravo
+    assert panel.splitlines()[-3:] == [
+        "`TH16` 📝 `D` Bravo ♻️",
+        "",
+        "-# 📝 to send · ♻️ used earlier this season",
+    ]
     assert notices(w.channel) == []
 
 
@@ -555,6 +558,33 @@ async def test_players_nobody_can_message_share_one_post_with_the_summary(db, mo
     assert {t: (r["status"], r["delivered_via"]) for t, r in stored.items()} == {
         tag: ("sent", "dm" if tag == "#P1" else "list") for tag, *_ in lineup
     }
+
+
+async def test_a_list_leaves_out_what_the_names_of_a_pack_have_in_common(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Oak December CWL | 1 | box", "Oak December CWL | 2 | ring")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, rid, by=None)
+    players = [line for line in lines_of(w.channel.sent[-1]) if line.startswith("`TH16`")]
+    assert players == [row("Alpha", "1 \\| box"), row("Bravo", "2 \\| ring")]
+
+
+async def test_a_base_deleted_while_its_round_goes_out_holds_nobody_up(db, monkeypatch):
+    """A leader deletes Alpha's base while Bravo's message is being sent."""
+    w = await world(db, monkeypatch)
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    alphas = (await rows_by_tag(db, rid))["#P1"]["base_id"]
+
+    async def dm_while_a_leader_deletes(*args, **kw):
+        await bases.delete_base(db, alphas)
+        return await w.dms(*args, **kw)
+
+    monkeypatch.setattr(rounds, "send_dm", dm_while_a_leader_deletes)
+    await rounds.send_round(w.bot, rid, by=7)
+    assert len(w.dms.to(102)) == 1
+    assert any("**Alpha** · " in (e.description or "") for e in embeds_sent(w.channel)[1:])
 
 
 async def test_a_list_says_what_goes_into_the_clan_castle(db, monkeypatch):
@@ -1813,7 +1843,7 @@ def test_round_panel_table_names_last(monkeypatch):
         "Alpha": ("📝", "Ring"),
         "abc'\\*def": ("📌", "Moat"),
         "Charlie": ("❔", "—"),
-        "Delta": ("📨", "reused"),
+        "Delta ♻️": ("📨", "A very long…"),  # a base that was used before
         "Echo": ("✅", "Box"),
         "Foxtrot": ("⚠️", "—"),
         "Golf": ("⏸️", "Wall"),  # a swap paused for lack of fresh bases
@@ -1826,11 +1856,97 @@ def test_round_panel_table_names_last(monkeypatch):
     assert not any("Gone" in line for line in lines)  # withdrawn rows aren't shown
     alpha = next(line for line in lines if line.endswith(" Alpha"))
     assert alpha.startswith("<:th16:1316567890123456789> ")
-    delta = next(line for line in lines if line.endswith(" Delta"))
+    delta = next(line for line in lines if line.endswith(" Delta ♻️"))
     assert delta.startswith("`TH15` ")
-    chips = [re.findall(r"`[^`]*`", line)[-1] for line in lines if line.endswith((" Alpha", " Echo"))]
+    chips = [re.findall(r"`[^`]*`", line)[-1] for line in lines if line.endswith((" Alpha", " Delta ♻️"))]
     assert len({len(c) for c in chips}) == 1  # base names padded to one width
     assert "Ring\\*" in embed.title
+
+
+def short(*names, width=views.BASE_WIDTH, halls=None):
+    """What stands for each of these bases, all of one Town Hall unless ``halls`` names theirs."""
+    library = [
+        {"id": i, "name": name, "town_hall": halls[i] if halls else 19} for i, name in enumerate(names)
+    ]
+    texts = views.short_names(library, range(len(names)), width)
+    assert all(display_width(text) <= width for text in texts.values())
+    return [texts[i] for i in range(len(names))]
+
+
+STYLES = (
+    "logger or long shot",
+    "long shot or smasher",
+    "anti rocket loon",
+    "anti root rider",
+    "box",
+    "ring",
+    "anti fireball",
+    "island",
+    "anti dragon",
+    "teaser",
+    "anti hog",
+    "spread",
+    "anti blimp",
+    "troll",
+)
+
+
+def test_bases_of_one_pack_read_differently_in_the_panel():
+    texts = short(*(f"Oak December CWL | {n} | {style}" for n, style in enumerate(STYLES, 1)))
+    assert len(set(texts)) == 14
+    assert texts[:2] == ["1 | logger …", "2 | long sh…"] and texts[4:6] == ["5 | box", "6 | ring"]
+
+
+def test_a_base_name_that_fits_stays_whole():
+    assert short("Ring", "TH19 box 1", "TH19 box 2", "TH19 box number three") == [
+        "Ring",
+        "TH19 box 1",
+        "TH19 box 2",
+        "number three",
+    ]
+
+
+def test_two_packs_with_the_same_endings_read_differently():
+    pack = ("14 | box", "15 | ring")
+    names = [f"{name} | {end}" for name in ("Oak December CWL", "Ox December legends CWL") for end in pack]
+    assert short(*names) == ["Oak 14 | box", "Oak 15 | ri…", "Ox 14 | box", "Ox 15 | ring"]
+
+
+def test_two_months_of_one_pack_read_differently():
+    names = [f"Oak {month} CWL | {n} | box" for month in ("December", "November") for n in (14, 15)]
+    assert short(*names) == ["Dec… 14 | b…", "Dec… 15 | b…", "Nov… 14 | b…", "Nov… 15 | b…"]
+
+
+def test_base_names_that_differ_only_at_the_end_keep_two_words():
+    names = [f"War base pack December {n}" for n in (1, 2, 13)]
+    assert short(*names) == ["December 1", "December 2", "December 13"]
+
+
+def test_long_words_dont_hide_the_end_that_tells_two_bases_apart():
+    names = [f"anti-rider-and-smasher {n}" for n in (1, 2)]
+    assert short(*names) == ["…d-smasher 1", "…d-smasher 2"]
+
+
+@pytest.mark.parametrize("name", ["OakDecemberCWL{}logger", "Oak_December_CWL_{}logger"])
+def test_base_names_without_spaces_read_differently(name):
+    assert short(name.format(14), name.format(15)) == ["14logger", "15logger"]
+
+
+def test_a_base_name_that_begins_like_another_one_keeps_two_words():
+    assert short("Oak December CWL pack", "Oak December CWL pack | 2") == ["CWL pack", "pack | 2"]
+
+
+def test_a_base_of_another_town_hall_takes_no_words_away():
+    names = ("Oak December | box", "Oak December | ring")
+    assert short(*names, halls=(19, 18)) == ["Oak Decembe…", "Oak Decembe…"]
+
+
+def test_a_list_has_room_for_the_whole_end_of_a_base_name():
+    names = [f"Oak December CWL | {n} | {STYLES[0]}" for n in (14, 15)]
+    assert short(*names, width=views.LIST_NAME_WIDTH) == [
+        "14 | logger or long shot",
+        "15 | logger or long shot",
+    ]
 
 
 def top_of_panel(*players, sent_at=None, locked=False):
@@ -1870,10 +1986,10 @@ SENT = ("sent", "three_star", True)
 LOCK = f"{ts(LOCKS, 'f')} ({ts(LOCKS, 'R')})"
 
 
-@pytest.mark.parametrize("sent_at", [None, NOW.isoformat()])
-def test_the_panel_says_that_there_are_no_bases(sent_at):
+@pytest.mark.parametrize("sent", [False, True])
+def test_the_panel_says_that_there_are_no_bases(sent):
     """Also where nothing went out although a leader pressed Send now."""
-    assert top_of_panel(*[NONE] * 14, KEPT, sent_at=sent_at) == [
+    assert top_of_panel(*[NONE] * 14, KEPT, sent_at=NOW.isoformat() if sent else None) == [
         f"🔒 Bases lock {LOCK}",
         "⚠️ Nothing to send: there are no bases for 14 players",
         "15 players · 14 no base · 1 kept",
