@@ -1757,7 +1757,30 @@ async def test_send_now_names_whoever_has_no_base_though_there_is_one(db, monkey
     await base_repo.delete_base(db, (await rows_by_tag(db, w.rid))["#P1"]["base_id"])
     await add_bases(db, "Spiral")
     it = await press_round(await panel_view(w, w.rid), "send", act(w.bot))
-    assert reply(it) == "❌ No base: Alpha. Give them one with **Change a base**."
+    assert reply(it) == "❌ No base: Alpha. Give them one with **Re-pick** or **Change a base**."
+
+
+@pytest.mark.parametrize(
+    ("added", "answer"),
+    [
+        (1, "There's a base for 1 of the 5 players without one: press **Re-pick**, or add more with"),
+        (3, "There are bases for 3 of the 5 players without one: press **Re-pick**, or add more with"),
+        (9, "There are bases for all 5 players without one: press **Re-pick**."),
+    ],
+)
+async def test_send_now_says_how_many_can_get_a_base_by_now(db, monkeypatch, added, answer):
+    """There was none for the round; a leader added some since. Re-pick does what the answer says."""
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    names = ("Alpha", "Bravo", "Charlie", "Delta", "Echo")
+    lineup = [(f"#P{n}", name, 16) for n, name in enumerate(names, 1)]
+    rid = await rounds.prepare_round(w.bot, event(1, lineup))
+    await add_bases(db, *(f"Base {n}" for n in range(added)))
+    text = reply(await press_round(await panel_view(w, rid), "send", act(w.bot)))
+    assert text.startswith(f"❌ {answer}") and "\n" not in text
+    await press_round(await panel_view(w, rid), "repick", act(w.bot))
+    got = [r["base_id"] for r in (await rows_by_tag(db, rid)).values() if r["base_id"] is not None]
+    assert len(got) == min(added, 5)
 
 
 async def test_send_button_requires_manager(db, monkeypatch):
