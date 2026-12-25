@@ -1,6 +1,7 @@
 """The roster post (layout, Discord limits, step-by-step degrading), its buttons, the suggestion
 table and the CSV export: pure rendering, no database."""
 
+import dataclasses
 import re
 from datetime import UTC, datetime
 
@@ -526,7 +527,7 @@ def suggested(ranked, picked, *, preset="cwl_first", manager=True, **kw):
     args = {"size": len(picked[0]), "substitutes": len(picked[1]), "counts": (11, 6), "locked_confirmed": 0}
     args |= {"seasons": ["2026-12", "2026-11"], "setting": preset_setting(preset), "color": None}
     return views.render_suggestion_embeds(
-        {"name": "January CWL", "clan_tag": "#C"},
+        {"name": kw.pop("name", "January CWL"), "clan_tag": "#C"},
         ranked,
         kw.pop("excluded", []),
         picked=picked,
@@ -845,6 +846,45 @@ def test_scoring_panel_embed():
     assert progress_bar(35, 100, 10) == "▰▰▰▱▱▱▱▱▱▱"
     assert f"{ICONS['time']} Activity · off" in e.description
     assert f"-# {EXPLAIN['reliability']}" in e.description
+
+
+TYPED = "**Boom** [gems](https://x.y) [more](https://x.y)"
+AS_TYPED = r"\*\*Boom\*\* [gems]\(https://x.y) [more]\(https://x.y)"
+
+
+def _roster_titles():
+    """The title of everything that is headed with a name, for one with signs of formatting in it."""
+    from clashhero.repos.roster_weights import preset_setting
+
+    setting = preset_setting("cwl_first")
+    player = dataclasses.replace(_breakdown_subject().candidate, name=TYPED)
+    why = dataclasses.replace(_breakdown_subject(), candidate=player)
+    return {
+        "post": render(roster(name=TYPED), [], []),
+        "log": views.change_embed(roster(name=TYPED), "joined", ["Alice"], "<@7>"),
+        "suggestion": suggested([], ([], []), name=TYPED)[0],
+        "why": views.breakdown_embed(why, rank=3, setting=setting, elsewhere=[], seasons=[], color=None),
+        "scoring": views.scoring_panel_embed({"name": TYPED}, setting, None),
+    }
+
+
+@pytest.mark.parametrize(
+    ("where", "title"),
+    [
+        ("post", AS_TYPED),
+        ("log", AS_TYPED),
+        ("suggestion", f"Suggested lineup · {AS_TYPED}"),
+        ("why", f"Why #3 · {AS_TYPED}"),
+        ("scoring", f"Scoring · {AS_TYPED}"),
+    ],
+)
+def test_a_title_shows_the_name_as_it_was_typed(where, title):
+    """It was bold, and had links that hide where they lead."""
+    assert _roster_titles()[where].title == title
+
+
+def test_a_name_in_a_text_hides_no_link_either():
+    assert views.md_name(TYPED) == AS_TYPED
 
 
 @pytest.mark.parametrize(("text", "value"), [("35", 35), (" 7 ", 7), ("35%", 35), ("0", 0), ("100", 100)])
