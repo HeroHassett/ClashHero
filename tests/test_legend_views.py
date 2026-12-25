@@ -316,10 +316,10 @@ async def test_armies(day, view, head):
 
 
 async def test_a_past_day(day):
-    await day.execute("INSERT INTO legend_days VALUES (?, '2026-11-05', ?, 5200, 5200)", (TAG, SEASON))
-    edit = await press(day, "day", day="2026-11-05")
-    assert edit["embed"].author.name == "LEGEND I · NOV 05"
-    assert edit["embed"].footer.text.startswith("Nov 05 · Net 0")
+    await day.execute("INSERT INTO legend_days VALUES (?, '2026-11-06', ?, 5200, 5200)", (TAG, SEASON))
+    edit = await press(day, "day", day="2026-11-06")
+    assert edit["embed"].author.name == "LEGEND I · NOV 06"
+    assert edit["embed"].footer.text.startswith("Nov 06 · Net 0")
 
 
 async def test_weekly_tiers_list_the_week(day):
