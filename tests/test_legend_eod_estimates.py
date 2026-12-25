@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 import coc
 import pytest
 from PIL import Image, ImageDraw
+from test_cards import open_png
 from test_legend_not_followed import Api
 
 from clashhero.cogs import _legend_embeds as E
@@ -28,13 +29,6 @@ B = cards.ArmyBattle
 TAG = "#2PQ8VLYC0"
 DAY, PREV, SEASON = "2026-11-07", "2026-11-06", "2026-11-02"
 NOW = datetime(2026, 11, 7, 18, tzinfo=UTC)
-
-
-def open_png(data: bytes) -> Image.Image:
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    im = Image.open(io.BytesIO(data))
-    im.load()
-    return im
 
 
 def badge_png() -> bytes:

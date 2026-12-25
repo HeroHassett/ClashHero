@@ -13,7 +13,7 @@ import test_legend_day_card as day
 import test_legend_season_card as season
 import test_ranked_week_card as week
 from PIL import Image, ImageChops, ImageDraw
-from test_cards import NAME_FONTS, joins_letters, open_png
+from test_cards import NAME_FONTS, joins_letters
 
 from clashhero.services import cards
 
@@ -59,6 +59,33 @@ PLACES = {
     ),
 }
 everywhere = pytest.mark.parametrize("draw", PLACES.values(), ids=PLACES)
+
+
+@everywhere
+def test_every_shape_has_a_smooth_edge(draw, monkeypatch):
+    """Pillow draws edges in steps, which show at the size the cards are sent in: only a mask may have them,
+    drawn larger than it is used."""
+    in_mask = []
+    make_mask = cards._mask
+
+    def mask(*args):
+        in_mask.append(True)
+        made = make_mask(*args)
+        in_mask.pop()
+        return made
+
+    def watched(shape):
+        def draw_it(self, *args, **kw):
+            wash = self.im.size[1] == cards._px(cards.PLOT_H)  # its edge is under the line of the chart
+            assert in_mask or wash
+            return shape(self, *args, **kw)
+
+        return draw_it
+
+    monkeypatch.setattr(cards, "_mask", mask)
+    for name in ("polygon", "ellipse", "chord", "arc", "pieslice", "rounded_rectangle"):
+        monkeypatch.setattr(ImageDraw.ImageDraw, name, watched(getattr(ImageDraw.ImageDraw, name)))
+    draw("Alice", TAG)
 
 
 # ------------------------------------------------------------------ names that show nothing
@@ -151,8 +178,8 @@ def in_colour(runs) -> str:
 
 @everywhere
 def test_a_name_has_its_emojis_in_colour(emoji_font, draw):
-    assert pink(open_png(draw("Al⭐ice", TAG))) is not None
-    assert pink(open_png(draw("Alice", TAG))) is None
+    assert pink(armies.open_png(draw("Al⭐ice", TAG))) is not None
+    assert pink(armies.open_png(draw("Alice", TAG))) is None
 
 
 def test_an_emoji_stands_where_it_is_in_the_name(emoji_font):

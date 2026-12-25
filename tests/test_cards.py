@@ -15,10 +15,12 @@ def badge_png(color=(40, 90, 200)) -> bytes:
 
 
 def open_png(data: bytes) -> Image.Image:
+    """A card at half the size it is sent in, which is the one it is drawn in: so that the tests count in
+    the same pixels as the code."""
     assert data.startswith(b"\x89PNG\r\n\x1a\n")
     im = Image.open(io.BytesIO(data))
-    im.load()
-    return im
+    assert im.width == cards.WIDTH * cards.SCALE == 2000
+    return im.resize((cards.WIDTH, im.height // cards.SCALE), Image.Resampling.LANCZOS)
 
 
 # Pictures of the game in colours that no card has.
@@ -41,6 +43,37 @@ def spot(im: Image.Image, color, box=None) -> tuple[int, int, int, int] | None:
     return found and (found[0] + left, found[1] + top, found[2] + left, found[3] + top)
 
 
+INK = (0, 0, 0)
+SHAPES = {
+    "dot": lambda pen: pen.ellipse((10, 10, 50, 50), fill=INK),
+    "ring": lambda pen: pen.ellipse((10, 10, 50, 50), outline=INK, width=4),
+    "bar": lambda pen: pen.rounded_rectangle((10, 10, 70, 30), radius=10, fill=INK),
+    "outline": lambda pen: pen.rounded_rectangle((10, 10, 70, 30), radius=10, outline=INK, width=2),
+    "star": lambda pen: cards._star(pen, 40, 40, 28, INK),
+    "triangle": lambda pen: cards._zone_mark(pen, 40, 40, "down"),
+    "line": lambda pen: pen.line([(10, 10), (30, 60), (70, 20)], fill=INK, width=4, joint="curve"),
+    "cup": lambda pen: cards._trophy(pen, 40, 40, 50, INK),
+}
+
+
+@pytest.mark.parametrize("shape", SHAPES.values(), ids=SHAPES)
+def test_a_shape_has_a_smooth_edge(shape):
+    """Pillow draws it in steps, which show at the size the cards are sent in."""
+    steps, smooth = (Image.new("RGB", (80, 80), "white") for _ in range(2))
+    shape(ImageDraw.Draw(steps))
+    shape(cards._Pen(smooth))
+    colors = [len(im.getcolors(maxcolors=6400)) for im in (steps, smooth)]
+    assert colors[0] == 2 and colors[1] > 5
+    # Nothing but its edge is different: a sharp point ends in a pixel or two that are half as dark.
+    assert all(abs(a - b) <= 2 for a, b in zip(*(_dark_box(im) for im in (steps, smooth)), strict=True))
+    ink = [sum(255 - v for v in im.convert("L").tobytes()) for im in (steps, smooth)]
+    assert ink[1] == pytest.approx(ink[0], rel=0.12)
+
+
+def _dark_box(im: Image.Image) -> tuple[int, int, int, int]:
+    return im.convert("L").point(lambda v: 255 * (v < 128)).getbbox()
+
+
 ROWS = [
     cards.CardRow(1, "up", "The Iron Legion", badge_png(), 87, 9123.4, "#IRON"),
     cards.CardRow(2, "down", "龍の騎士団", badge_png((160, 30, 40)), 84, 8970, "#DRAGON"),
@@ -58,7 +91,6 @@ def test_render_full_group_is_a_png_of_the_expected_size():
         season="November 2026", round_label="4/7", league="Master League II", rows=ROWS, highlight="#IRON"
     )
     im = open_png(data)
-    assert im.format == "PNG"
     assert im.size == (cards.WIDTH, cards.card_height(8))
     assert im.width == 1000
 
