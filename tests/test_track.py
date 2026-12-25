@@ -38,15 +38,22 @@ class Server(ServerGuild):
         return NS(id=uid, display_name=PEOPLE[uid]) if uid in PEOPLE else None
 
 
+class Thread(discord.Thread):
+    """One in the channel ``parent``, if the bot knows that."""
+
+    def __init__(self, cid, name, parent, bot):
+        self.id, self.name, self.parent_id, self.guild = cid, name, parent, NS(get_channel=bot.get_channel)
+
+
 class Track:
     """/track as the people on the two servers use it."""
 
     def __init__(self, db):
-        self.db, self.bot = db, FakeBot(db, [PostChannel(cid) for cid in CHANNELS])
+        self.db, self.bot = db, FakeBot(db)
         self.servers = {HOME: Server(HOME, "Home"), AWAY: Server(AWAY, "Second Server")}
         self.bot.get_guild = self.servers.get
         for cid, (server, name) in CHANNELS.items():
-            self.bot.channels[cid].name, self.bot.channels[cid].guild = name, self.servers[server]
+            self.open(cid, name, server=server)
         self.legends, self.league = cog.Legends(self.bot), "Legend League I"
         self.bot.coc.get_player = self.get_player
 
@@ -88,7 +95,9 @@ class Track:
     async def offered(self, who, typed="", server=HOME):
         """The suggestions for /track edit and remove: what they say -> what is picked."""
         choices = await self.legends._sub_autocomplete(self.asked(who, server), typed)
-        return {choice.name: choice.value for choice in choices}
+        offers = {choice.name: choice.value for choice in choices}
+        assert len(offers) == len(choices)  # nobody could tell two of the same apart
+        return offers
 
     async def pick(self, who, name, server=HOME):
         return (await self.offered(who, server=server))[name]
@@ -105,6 +114,12 @@ class Track:
 
     def to(self, channel):
         return self.bot.channels[channel]
+
+    def open(self, cid, name, category=None, server=HOME):
+        """One more channel."""
+        there = self.bot.channels[cid] = PostChannel(cid)
+        there.name, there.guild = name, self.servers[server]
+        there.category = NS(name=category) if category else None
 
 
 @pytest.fixture
@@ -301,6 +316,69 @@ async def test_long_names_fit_into_a_suggestion(track):
     assert abroad.startswith("Eve (#2PP): #legend-battle-alerts-") and "… on The Second Server" in abroad
     assert "…, set up by Somebody With" in anns
     assert max(len(abroad), len(anns)) <= 100
+
+
+async def test_channels_of_the_same_name_are_offered_with_their_category(track):
+    """All three were "#chat"."""
+    await track.alert(ANN, LEGENDS)
+    for cid, category in ((102, "Clan One"), (103, "Clan Two"), (104, None)):
+        track.open(cid, "chat", category)
+        await track.alert(ANN, cid)
+    assert list(await track.offered(ANN))[:4] == [
+        "Eve (#2PP): #legends",
+        "Eve (#2PP): #chat in Clan One",
+        "Eve (#2PP): #chat in Clan Two",
+        "Eve (#2PP): #chat",
+    ]
+    [two] = (await track.offered(ANN, "chat two")).values()
+    assert await track.run("remove", ANN, two) == ["✅ Alert removed:\n" + block("<#103>")]
+
+
+async def test_a_channels_name_is_only_cut_where_theres_no_room(track):
+    """Both were "#legend-battle-alerts-of-our-…"."""
+    names = [f"legend-battle-alerts-of-our-{n}-clan" for n in ("first", "second")]
+    for cid, name in enumerate(names, 102):
+        track.open(cid, name)
+        await track.alert(ANN, cid)
+    assert list(await track.offered(ANN))[:2] == [f"Eve (#2PP): #{name}" for name in names]
+
+
+async def test_threads_of_the_same_name_are_offered_with_their_channel(track):
+    for cid, parent in ((102, GENERAL), (103, LEGENDS), (104, 999)):  # one in a channel nobody knows
+        track.bot.channels[cid] = Thread(cid, "Pushing", parent, track.bot)
+        await track.alert(ANN, cid)
+    assert list(await track.offered(ANN))[:3] == [
+        "Eve (#2PP): #Pushing in #general",
+        "Eve (#2PP): #Pushing in #legends",
+        "Eve (#2PP): #Pushing",
+    ]
+
+
+async def test_what_reads_the_same_even_so_has_a_number(track):
+    """Two in one category, deleted ones, and those of people who left."""
+    for cid in (102, 103):
+        track.open(cid, "chat", "Clan One")
+    for cid in (102, 103, 998, 999):
+        await track.alert(LEA, cid)
+    for left in (77, 78):
+        await track.alert(left, GENERAL)
+    assert list(await track.offered(LEA))[:6] == [
+        "Eve (#2PP): #chat in Clan One",
+        "Eve (#2PP): #chat in Clan One (2)",
+        "Eve (#2PP): an unknown channel",
+        "Eve (#2PP): an unknown channel (2)",
+        "Eve (#2PP): #general, set up by somebody else",
+        "Eve (#2PP): #general, set up by somebody else (2)",
+    ]
+
+
+async def test_long_names_that_are_the_same_fit_into_a_suggestion_too(track):
+    for cid in (102, 103):
+        track.open(cid, "legend-battle-alerts-" * 4, "Clan One")
+        await track.alert(ANN, cid)
+    one, two, _ = await track.offered(ANN)
+    assert one.endswith("… in Clan One") and two.endswith("… in Clan One (2)")
+    assert max(len(one), len(two)) <= 100
 
 
 @pytest.mark.parametrize(
