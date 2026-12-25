@@ -26,6 +26,8 @@ from clashhero.cogs._base import (
 )
 from clashhero.cogs._live_embeds import (
     GAMES_CLAN_HEADERS,
+    games_cap,
+    games_cap_line,
     games_clan_rows,
     games_dates_lines,
     games_since_text,
@@ -336,6 +338,7 @@ async def _clan_games(
     top = [(i, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:TOP], 1)]
     return (
         body
+        + f"{games_cap_line(games_cap())}\n"
         + clan_table(games_clan_rows(players, tags, names), GAMES_CLAN_HEADERS)
         + "\n"
         + _heading("Top scorers")

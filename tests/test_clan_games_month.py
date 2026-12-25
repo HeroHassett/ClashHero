@@ -125,9 +125,21 @@ async def test_a_cap_given_between_two_clan_games_is_for_the_next_ones(db, clan,
     clock.now = at(1, 5, year=2027)
     options = board_options(12000)
     december = await live_message(db, options)
-    assert december.title.endswith("December 2026") and "cap" not in december.description
+    assert december.title.endswith("December 2026") and "Up to **10,000** points" in december.description
     clock.now = at(1, 22, 8, year=2027)
-    assert "cap **12,000** per player" in (await live_message(db, options)).description
+    assert "Up to **12,000** points" in (await live_message(db, options)).description
+
+
+@pytest.mark.parametrize("display", ["board", "summary", "clangames", "live"])
+async def test_every_display_says_how_many_points_count_per_player(db, clan, clock, display):
+    """The scorers' points can add up to more than their clan's."""
+    if display == "board":
+        e = await board(db, clock.now)
+    elif display == "summary":
+        e = await summary_page(db, "clan_games")
+    else:
+        e = await (run_clangames(db) if display == "clangames" else live_message(db))
+    assert "-# Up to **10,000** points count per player" in e.description.split("\n")
 
 
 @pytest.mark.parametrize(("now", "month"), NEW_YEAR)

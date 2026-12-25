@@ -254,6 +254,11 @@ def games_cap(cap: int | None = None) -> int:
     return cap or GAMES_PLAYER_CAP
 
 
+def games_cap_line(cap: int) -> str:
+    """Small print on every Clan Games display: the players' points can add up to more than the clan's."""
+    return f"-# Up to **{cap:,}** points count per player"
+
+
 def games_total(rows: Sequence[Mapping[str, Any]], cap: int) -> int:
     """The clan's points: each player counts up to the cap."""
     return sum(min(_val(r, "points", 0), cap) for r in rows)
@@ -420,9 +425,7 @@ def clan_games_embed(
     if rows or utcnow() < games.end:
         cap = games_cap(cap)
         head = games_summary_lines(games_total(rows, cap))
-        if cap != GAMES_PLAYER_CAP:  # an event with a raised cap
-            head[0] += f" · cap **{cap:,}** per player"
-        text = "\n".join(filter(None, [*head, *when]))
+        text = "\n".join(filter(None, [*head, *when, games_cap_line(cap)]))
         top = sorted(rows, key=lambda r: (-r["points"], r["name"] or r["player_tag"]))
         text += f"\n\n{games_table(top, 4000 - len(text))}"
     else:

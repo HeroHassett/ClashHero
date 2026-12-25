@@ -11,6 +11,7 @@ from clashhero.cogs._live_embeds import (
     clan_row_header,
     fit_names,
     games_cap,
+    games_cap_line,
     games_since_line,
     games_summary_lines,
     games_table,
@@ -37,10 +38,8 @@ from clashhero.utils.seasons import (
 def games_embed_text(summary: cap_repo.GamesSummary, when: str = "", limit: int = 50) -> str:
     """The clan's points and tier, when the games start or end and since when they're counted
     (``when``), then the leaderboard."""
-    lines = games_summary_lines(summary.total)
-    if summary.cap != cap_repo.GAMES_PLAYER_CAP:  # an event with a raised cap
-        lines[0] += f" · cap **{summary.cap:,}** per player"
-    head = "\n".join([*lines, *([when] if when else [])])
+    lines = [*games_summary_lines(summary.total), when, games_cap_line(summary.cap)]
+    head = "\n".join(line for line in lines if line)
     rows = summary.rows[:limit]
     return f"{head}\n\n{games_table(rows, 4090 - len(head))}"
 

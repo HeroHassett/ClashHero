@@ -280,7 +280,7 @@ async def test_summaries_put_the_clan_last_and_fit(db):
     assert reply.sent[0]["embed"].footer.text == f"Season {season_label(game_season(now))}"
     games = reply.sent[-1]["embed"]
     assert re.search(r"Clan Games · [A-Z][a-z]{2} 20\d\d$", games.title)  # "Nov 2026", not 2026-11
-    assert "up to **10,000** count per player" in games.description
+    assert "Up to **10,000** points count per player" in games.description
     for msg in reply.sent:
         e = msg["embed"]
         assert len(e.description) <= 4096 and len(e) <= 6000
