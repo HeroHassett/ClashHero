@@ -927,11 +927,16 @@ async def test_the_notice_goes_when_the_maintenance_ended_while_the_bot_was_off(
     assert war_log.messages[message].author.name == "Alpha"
 
 
-async def test_during_maintenance_the_messages_go_on_and_say_so(cog, seen):
-    """Also after a start in the middle of it."""
+@pytest.mark.parametrize("told", [True, False])
+async def test_during_maintenance_the_messages_say_so_at_once(cog, seen, quick_clock, told):
+    """Also when it begins before everything was read after a start, or the start was in the middle of it."""
     cog.bot.collector.in_maintenance, cog.bot.collector.read = True, set()
-    await cog.slow_loop.coro(cog)
-    assert "maintenance" in seen().author.name
+    began = quick_clock()
+    if told:
+        await cog.on_clash_maintenance(ev.MaintenanceChanged(True, datetime.now(UTC)))
+    else:
+        await cog.slow_loop.coro(cog)
+    assert "maintenance" in seen().author.name and quick_clock() - began < 1
 
 
 async def test_a_live_message_doesnt_stand_still_when_something_cant_be_read_at_all(cog, seen, quick_clock):

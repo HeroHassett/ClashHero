@@ -265,6 +265,14 @@ def test_clan_info_fields_private_log_and_no_icons():
     assert fields["Capital League"] == "Gold League II"  # no badge uploaded: just the name
 
 
+def test_clan_info_of_a_clan_that_asks_for_builder_base_trophies():
+    from clashhero.cogs.info import clan_info_fields
+
+    asks = sample_clan(required_townhall=13, required_trophies=2000, required_builder_base_trophies=5500)
+    fields = {name: value for name, value, _ in clan_info_fields(asks)}
+    assert fields["Requirements"] == "**TH13+**\n🏆 **2,000**\n🏆 **5,500** Builder Base"
+
+
 def test_clan_info_of_a_clan_that_asks_for_nothing():
     """The game has Town Hall 1 and 0 trophies for it."""
     from clashhero.cogs.info import clan_info_fields
