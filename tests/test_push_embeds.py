@@ -27,6 +27,7 @@ from clashhero.repos.push_rules import (
 )
 from clashhero.utils.fmt import display_width, player_link, ts
 from clashhero.utils.seasons import game_season
+from clashhero.utils.style import embed_pages
 
 SEASON = game_season(datetime(2026, 12, 10, tzinfo=UTC))  # Nov 30 – Dec 28, 2026
 MID = datetime(2026, 12, 24, 5, tzinfo=UTC)
@@ -604,8 +605,8 @@ LATE_START = datetime(2026, 12, 12, tzinfo=UTC)
 
 
 def test_leaders_post_adds_up_the_total_and_names_who_to_decide():
-    linked = player("#A", "Alice", 219, 5414, linked_to=42)
-    ev, fx, done = final(linked, UNSURE, CARA, GONE, LOW, known_from=LATE_START)
+    alice = player("#A", "Alice", 219, 5414, linked_to=42)
+    ev, fx, done = final(alice, UNSURE, CARA, GONE, LOW, known_from=LATE_START)
     e = leaders(ev, fx, done)
     text = text_of(e)
     assert "<@42>" in text and "**$70** ($50 + $20)" in text
@@ -613,7 +614,7 @@ def test_leaders_post_adds_up_the_total_and_names_who_to_decide():
     assert field(e, "Undecided (1)").split("\n") == [
         f"The bot wasn't reading the clan at 11 daily resets: {first} – {last}.",
         "Ask the players or another leader: `/clan history` doesn't know either.",
-        "**Unsure** · would be 2nd, **$50**",
+        f"{linked('Unsure', '#U')} · would be 2nd, **$50**",
         "10 days seen, 11 not known, 14 needed",
         "-# 5,350 · global #700 · #U",
     ]
@@ -678,6 +679,32 @@ def test_a_player_in_the_leaders_views_is_never_split_in_two():
                 assert [x.startswith("-# ") for x in lines] == [False, True] * (len(lines) // 2)
 
 
+def test_leaders_can_open_the_profile_of_whoever_they_have_to_look_at():
+    """Who gets a prize, who to decide on, and who may be missing by mistake."""
+    ev, fx, done = final(
+        *(ALICE, UNSURE, CARA, player("#D", "Dan", None, None)),
+        known_from=LATE_START,
+        others=(player("#F", "Fay", 600, 5320),),
+        dropped=("#D",),
+    )
+    for view in (leaders(ev, fx, done), results(ev, fx, done)):
+        text = text_of(view)
+        for name, tag in (("Alice", "#A"), ("Unsure", "#U"), ("Fay", "#F"), ("Dan", "#D")):
+            assert linked(name, tag) in text, name
+
+
+def test_the_links_to_the_profiles_never_cost_a_name_or_a_message():
+    many = [
+        player(f"#PPPPPP{i}", f"{'W' * 12}{i}", 100 + i, 5400 - i, linked_to=10**18) for i in range(10, 50)
+    ]
+    ev, fx, done = final(*many, ev=event(clan_prizes=(Bracket(1, 40, money(10)),)))
+    post, private = leaders(ev, fx, done), results(ev, fx, done)
+    assert len(embed_pages(private)) == 1
+    for view in (post, private):
+        text = text_of(view)
+        assert all(p.name in text for p in many) and "](https://" not in text
+
+
 def test_the_warning_with_more_names_says_where_they_all_are():
     forgotten = [player(f"#F{i}", f"Forgotten {i}", 600 + i, 5300 - i) for i in range(4)]
     for n, told in ((3, False), (4, True)):
@@ -729,7 +756,7 @@ def test_leaders_are_only_asked_to_decide_what_changes_a_prize():
     first = post(Bracket(1, 1, money(50)))
     note, who = field(first, "Undecided (1)").split("\n")[:2]
     assert note == "Whether they count or not, the same players win the same prizes."
-    assert who == "**Unsure** · would be 2nd, no prize"
+    assert who == f"{linked('Unsure', '#U')} · would be 2nd, no prize"
     assert "decide" not in field(first, "Next")
     third = post(Bracket(3, 3, money(50)))
     assert "same prizes" not in field(third, "Undecided (1)") and "decide" in field(third, "Next")
@@ -758,7 +785,8 @@ def test_leaders_post_says_where_everyone_finished():
     ev = event(clan_prizes=PLACES[:1], rank_prizes=())
     _, fx, done = final(ALICE, BOB, CARA, LATE, GONE, LOW, ev=ev)
     e = leaders(ev, fx, done)
-    assert field(e, "Winners (1)") == "**1st** **Alice** · **$50**\n-# 5,414 · global #219 · #A"
+    alice = linked("Alice", "#A")
+    assert field(e, "Winners (1)") == f"**1st** {alice} · **$50**\n-# 5,414 · global #219 · #A"
     assert field(e, "No prize (2)").split("\n") == [
         "**2nd** **Bob**",
         "-# 5,333 · global #551 · #B",
@@ -850,7 +878,8 @@ def test_results_explain_every_player():
 def test_leaders_are_warned_about_a_member_on_a_prize_place_who_isnt_in_the_event():
     ev, fx, done = final(ALICE, CARA, others=(BOB,))
     for head in (leaders(ev, fx, done).description, results(ev, fx, done)[0].description):
-        assert "⚠️ Not in the event, but on a prize place: **Bob** (would be 2nd, **$50**).\n" in head
+        who = f"{linked('Bob', '#B')} (would be 2nd, **$50**)"
+        assert f"⚠️ Not in the event, but on a prize place: {who}.\n" in head
         # The tag, because by name only someone who is still in the clan can be added.
         assert "\nIf they should count, add them with `/pushevent add`: #B" in head
 
@@ -859,16 +888,18 @@ def test_the_warning_names_three_and_counts_the_others():
     forgotten = [player(f"#F{i}", f"Forgotten {i}", 600 + i, 5300 - i) for i in range(5)]
     ev, fx, done = final(ALICE, others=forgotten)
     head = leaders(ev, fx, done).description
-    assert "**Forgotten 0** (would be 2nd, **$50**), **Forgotten 1** (would be 3rd, **$40**)" in head
-    assert "**Forgotten 2** (would be 4th, **$30**) and 2 more.\n" in head and "Forgotten 3" not in head
+    first, second, third = [linked(f"Forgotten {i}", f"#F{i}") for i in range(3)]
+    assert f"{first} (would be 2nd, **$50**), {second} (would be 3rd, **$40**)" in head
+    assert f"{third} (would be 4th, **$30**) and 2 more.\n" in head and "Forgotten 3" not in head
     assert head.endswith("add them with `/pushevent add`: #F0, #F1, #F2")
 
 
 def test_a_forgotten_player_whose_days_arent_certain_only_may_win():
     ev, fx, done = final(ALICE, others=(UNSURE,), known_from=LATE_START)
-    assert "**Unsure** (may be 2nd, **$50**)" in leaders(ev, fx, done).description
+    may = f"{linked('Unsure', '#U')} (may be 2nd, **$50**)"
+    assert may in leaders(ev, fx, done).description
     text = text_of(results(ev, fx, done))
-    assert "**Unsure** (may be 2nd, **$50**)" in text and "would be" not in text
+    assert may in text and "would be" not in text
     assert "**Unsure** · may be 2nd, **$50**\n10 days seen, 11 not known, 14 needed\n" in text
 
 
@@ -971,8 +1002,14 @@ def test_results_say_what_the_numbers_are_based_on():
 def test_leaders_hear_who_the_final_ranking_lacks():
     """A finish the game left out by mistake is money someone should have won."""
     ev, fx, done = final(ALICE, BOB, player("#D", "Dan", None, None), dropped=("#D",))
-    warning = "Missing from the final ranking, but in Legend I on the last day: **Dan**.\nCheck their profile"
-    assert warning in leaders(ev, fx, done).description and warning in text_of(results(ev, fx, done))
+    lacks, dan = "Missing from the final ranking, but in Legend I on the last day", linked("Dan", "#D")
+    for head in (leaders(ev, fx, done).description, results(ev, fx, done)[0].description):
+        assert f"⚠️ {lacks}: {dan}.\nCheck their profiles in the game." in head
+    # A long list goes without the links, or it would name fewer.
+    gone = [player(f"#D{i}", f"Dropped {i}", None, None) for i in range(10)]
+    ev, fx, done = final(ALICE, *gone, dropped=tuple(x.tag for x in gone))
+    assert "**Dropped 0**, **Dropped 1**, " in (head := leaders(ev, fx, done).description)
+    assert "**Dropped 9**.\n" in head
 
 
 def test_a_decision_about_someone_without_a_rank_is_listed():
@@ -1006,7 +1043,7 @@ def test_results_have_every_player_and_where_they_finished():
     _, fx, done = final(*everyone, ev=ev)
     shown = results(ev, fx, done)
     text = text_of(shown)
-    assert all(f"**{e.name}**" in text for e in everyone)
+    assert all(e.name in text for e in everyone)
     rest = "\n".join(f.value for e in shown for f in e.fields if f.name == "No prize (2)")
     assert rest.split("\n")[:2] == ["**2nd** **Bob**", "-# 5,333 · global #551 · #B"]
 
@@ -1021,9 +1058,9 @@ def test_results_name_everyone_without_a_rank():
 
 
 def test_leaders_read_the_prize_or_the_reason_right_after_the_name():
-    linked = player("#A", "Alice", 219, 5414, linked_to=42, link_verified=True)
-    ev, fx, done = final(linked, LATE)
-    won = "**1st** **Alice** · **$70** ($50 + $20)\n-# 5,414 · global #219 · #A · <@42>\n"
+    alice = player("#A", "Alice", 219, 5414, linked_to=42, link_verified=True)
+    ev, fx, done = final(alice, LATE)
+    won = f"**1st** {linked('Alice', '#A')} · **$70** ($50 + $20)\n-# 5,414 · global #219 · #A · <@42>\n"
     text = text_of(results(ev, fx, done))
     assert won in text and "**Late** · 8 of 14 days\n-# 5,400 · global #300 · #L" in text
     assert won in text_of(leaders(ev, fx, done))
@@ -1045,7 +1082,7 @@ def test_results_say_what_the_winners_post_is_waiting_for():
     ev, fx, done = final(ALICE, UNSURE, CARA, known_from=LATE_START, ev=event(message_id=1))
     text = text_of(results(ev, fx, done))
     assert "Decide on them first with `/pushevent decide`." in text and "post is gone" not in text
-    assert text.count("**Unsure**") == 1  # undecided, so not under "No prize" as well
+    assert text.count("Unsure") == 1  # undecided, so not under "No prize" as well
     assert "`/pushevent edit` brings it back" in text_of(results(event(), fx, done))  # no message
 
 
@@ -1171,8 +1208,8 @@ def test_the_cwl_check_starts_with_who_missed_an_attack():
     )
     assert [f.name for f in e.fields] == [MISSES, "CWL: not known", "CWL: no missed attacks", "Next"]
     assert field(e, MISSES).split("\n") == [
-        "**Alice**'s account **Alice Two** (link not verified) · January: 2 of 6",
-        "**Bob** · December: 1 of 7, January: 2 of 7",
+        f"**Alice**'s account {linked('Alice Two', '#A2')} (link not verified) · January: 2 of 6",
+        f"{linked('Bob', '#B')} · December: 1 of 7, January: 2 of 7",
     ]
     assert field(e, "CWL: not known").split("\n") == [
         "December: the bot saw only 4 of the 7 wars of **Test Clan**.",
@@ -1253,7 +1290,8 @@ def test_the_cwl_check_of_many_winners_keeps_every_kind_of_fact():
     december = {f"#P{i}": CwlRecord(f"#P{i}", 7, int(i < 20), int(20 <= i < 30)) for i in range(40)}
     months = [("2026-12", december, {}, [("Test Clan", 4, 7)]), ("2027-01", {}, {}, [])]
     text = text_of(posts.cwl_embed(ev, done, CLAN, months, color=COLOR))
-    assert all(f"**{'W' * 13}{i:02}** · December: 1 of 7" in text for i in range(20))
+    for x in many[:20]:
+        assert f"{linked(x.name, x.tag)} · December: 1 of 7" in text
     for fact in (
         "**20 of 50 winners** missed",
         "December: the bot saw only 4 of the 7 wars of **Test Clan**.",

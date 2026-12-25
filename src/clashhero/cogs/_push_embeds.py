@@ -57,7 +57,7 @@ from clashhero.utils.fmt import (
     ts,
 )
 from clashhero.utils.seasons import season_label
-from clashhero.utils.style import ICONS, MAX_MESSAGE_CHARS, SEP
+from clashhero.utils.style import ICONS, MAX_MESSAGE_CHARS, SEP, embed_pages
 
 DESCRIPTION = 4096  # Discord's limit for an embed's description
 # In the table, a prize takes up to 9 columns (they're listed in full below it) and leaves a name 9.
@@ -95,11 +95,14 @@ def _post(title: str, event: PushEvent, clan: Clan, color: discord.Color) -> dis
     return clan_author(e, clan.name, clan.tag, clan.badge_url)
 
 
-def _name(e: Entrant) -> str:
+Naming = Callable[[Entrant | OtherAccount], str]  # _linked, or _name where the links take too much room
+
+
+def _name(e: Entrant | OtherAccount) -> str:
     return f"**{md_name(e.name)}**"
 
 
-def _linked(e: Entrant) -> str:
+def _linked(e: Entrant | OtherAccount) -> str:
     """The name, opening the player's profile in the game."""
     return f"**[{md_name(e.name)}]({player_link(e.tag)})**"
 
@@ -399,7 +402,7 @@ def _won(x: Line) -> str:
     return f"**{_prize(won(x))}**{both}"
 
 
-def _winner_card(x: Line, name: Callable[[Entrant], str] = _name) -> str:
+def _winner_card(x: Line, name: Naming = _name) -> str:
     place = MEDALS.get(x.place or 0) or f"**{ordinal(x.place or 0)}**"
     return f"{place} {name(x.entrant)}{SEP}{_won(x)}\n-# {ICONS['trophy']} {_finish(x.entrant)}"
 
@@ -516,12 +519,12 @@ def _corrected(event: PushEvent, standings: Standings, changes: Sequence[str]) -
     return [] if corrected == list(changes) else corrected
 
 
-def _payout_line(x: Line) -> str:
+def _payout_line(x: Line, name: Naming) -> str:
     """``1st Alice · $70 ($50 + $20)``, and below it ``5,414 · global #219 · #TAG · @user``."""
     e = x.entrant
     # Anyone can say an account is theirs, so who gets the money mustn't rest on that alone.
     user = f"{SEP}<@{e.linked_to}>{'' if e.link_verified else ' (link not verified)'}" if e.linked_to else ""
-    return _entry(f"**{ordinal(x.place or 0)}** {_name(e)}{SEP}{_won(x)}", e) + user
+    return _entry(f"**{ordinal(x.place or 0)}** {name(e)}{SEP}{_won(x)}", e) + user
 
 
 def _entry(line: str, e: Entrant) -> str:
@@ -541,8 +544,8 @@ def _seen(event: PushEvent, x: Line) -> str:
     return f"Last reset not known{SEP}{days}" if x.why == "unseen" else days
 
 
-def _undecided_line(event: PushEvent, x: Line) -> str:
-    return _entry(f"{_name(x.entrant)}{SEP}would be {_placed(x)}\n{_seen(event, x)}", x.entrant)
+def _undecided_line(event: PushEvent, x: Line, name: Naming) -> str:
+    return _entry(f"{name(x.entrant)}{SEP}would be {_placed(x)}\n{_seen(event, x)}", x.entrant)
 
 
 def _unread(event: PushEvent, facts: Facts, standings: Standings) -> list[str]:
@@ -562,9 +565,11 @@ def _unread(event: PushEvent, facts: Facts, standings: Standings) -> list[str]:
     ]
 
 
-def _undecided(event: PushEvent, facts: Facts, standings: Standings, now: datetime) -> list[str]:
+def _undecided(
+    event: PushEvent, facts: Facts, standings: Standings, now: datetime, name: Naming
+) -> list[str]:
     """Who the leaders must decide about, and what helps them to: only if it changes who wins what."""
-    lines = [_undecided_line(event, x) for x in standings.undecided]
+    lines = [_undecided_line(event, x, name) for x in standings.undecided]
     if not lines:
         return []
     if not undecided_matter(event, facts):
@@ -618,9 +623,10 @@ def _payout(standings: Standings) -> tuple[list[Line], str]:
 
 
 def _everyone(
-    event: PushEvent, facts: Facts, standings: Standings, now: datetime
+    event: PushEvent, facts: Facts, standings: Standings, now: datetime, name: Naming
 ) -> list[tuple[str, list[str]]]:
-    """Every player in the event: where they finished, and what came of it."""
+    """Every player in the event: where they finished, and what came of it. ``name``: how to write the
+    names of those who get a prize or whom the leaders must decide about."""
     sure, _ = _payout(standings)
     placed = [x for x in standings.running if x.status == COUNTS and not x.wins]
     counted = [x.entrant for x in standings.lines if x.entrant.decision == COUNT]
@@ -629,8 +635,8 @@ def _everyone(
         if e.decision:
             unranked.append(f"{_name(e)}{SEP}{_decided(e, 'counted' if e.decision == COUNT else 'skipped')}")
     return [
-        (f"Winners ({len(sure)})", [_payout_line(x) for x in sure]),
-        (f"Undecided ({len(standings.undecided)})", _undecided(event, facts, standings, now)),
+        (f"Winners ({len(sure)})", [_payout_line(x, name) for x in sure]),
+        (f"Undecided ({len(standings.undecided)})", _undecided(event, facts, standings, now, name)),
         (f"No prize ({len(placed)})", [_placed_line(x) for x in placed]),
         (f"Not counted ({len(standings.out)})", [_out_line(event, facts, x) for x in standings.out]),
         ("Counted by the leaders", [f"{_name(e)}{SEP}{_decided(e, 'counted')}" for e in counted]),
@@ -649,7 +655,7 @@ def _forgotten_lines(event: PushEvent, facts: Facts) -> list[str]:
     winners = outside(event, facts).winners
     if not winners:
         return []
-    who = [f"{_name(x.entrant)} ({_would(x)} be {_placed(x)})" for x in winners[:NAMED]]
+    who = [f"{_linked(x.entrant)} ({_would(x)} be {_placed(x)})" for x in winners[:NAMED]]
     more = len(winners) - NAMED
     names = and_list([*who, f"{more} more"] if more > 0 else who)
     # With the tags, because by name only someone who is still in the clan can be added.
@@ -688,9 +694,10 @@ def _dropped_lines(facts: Facts) -> list[str]:
     """Who the game's ranking may have left out by mistake."""
     if not facts.dropped:
         return []
-    gone = _names(x for x in facts.entrants if x.tag in facts.dropped)
+    gone = [x for x in facts.entrants if x.tag in facts.dropped]
+    names = names_text([_linked(x) if len(gone) <= NAMED else _name(x) for x in gone], 450, bold=False)
     return [
-        f"{ICONS['warning']} Missing from the final ranking, but in Legend I on the last day: {gone}.",
+        f"{ICONS['warning']} Missing from the final ranking, but in Legend I on the last day: {names}.",
         "Check their profiles in the game.",
     ]
 
@@ -716,12 +723,19 @@ def _next(event: PushEvent, facts: Facts, standings: Standings, now: datetime) -
 
 
 def _one_embed(
-    title: str, sections: Callable[[int], list[tuple[str, list[str]]]], color: discord.Color, head: str
+    title: str,
+    sections: Callable[[Naming, int], list[tuple[str, list[str]]]],
+    color: discord.Color,
+    head: str,
 ) -> discord.Embed:
-    """For a post that has to be a single embed. ``sections``: the headed lists, given how many
-    characters each may have, which is less and less until they all fit."""
-    for most in range(MAX_MESSAGE_CHARS, 0, -100):
-        e, *more = section_embeds(title, sections(most), color=color, description=head)
+    """For a post that has to be a single embed. ``sections``: the headed lists, given how to write the
+    names that matter most and how many characters each list may have. The links to the profiles give
+    way first, then the longest lists, until they all fit."""
+    for name, most in [
+        (_linked, MAX_MESSAGE_CHARS),
+        *((_name, n) for n in range(MAX_MESSAGE_CHARS, 0, -100)),
+    ]:
+        e, *more = section_embeds(title, sections(name, most), color=color, description=head)
         if not more:
             break
     return e
@@ -744,14 +758,17 @@ def leaders_embed(
         if event.results_before and not (corrected or changes):
             head.append("The winners are the same as in the first results again.")
     head += [*_forgotten_lines(event, facts), *_dropped_lines(facts)]
-    everything = [(CHANGED, changes), (CORRECTED, corrected), *_everyone(event, facts, standings, now)]
-    lists = [(name, entries) for name, entries in everything if entries]
+    changed = [x for x in ((CHANGED, changes), (CORRECTED, corrected)) if x[1]]
+    lists = {
+        name: [*changed, *(x for x in _everyone(event, facts, standings, now, name) if x[1])]
+        for name in (_linked, _name)
+    }
     steps = _next(event, facts, standings, now)
     unnamed = len(outside(event, facts).winners) > NAMED
 
-    def sections(most: int) -> list[tuple[str, list[str]]]:
-        shown = [(name, clip_items(entries, most)) for name, entries in lists]
-        return [("Next", steps if shown == lists and not unnamed else [*steps, FULL_LISTS]), *shown]
+    def sections(name: Naming, most: int) -> list[tuple[str, list[str]]]:
+        shown = [(title, clip_items(entries, most)) for title, entries in lists[name]]
+        return [("Next", steps if shown == lists[name] and not unnamed else [*steps, FULL_LISTS]), *shown]
 
     title = f"Push event results{SEP}{season_label(event.season)}"
     e = _one_embed(title, sections, color, "\n".join(head))
@@ -838,23 +855,26 @@ def results_embeds(
     """Everything the leaders need, on as many embeds as it takes: who wins what, who to decide on,
     who isn't counted and why, and who isn't in the event."""
     changes = winners_changes(event.posted, standings)
-    sections = [
-        (CHANGED, changes),
-        (CORRECTED, _corrected(event, standings, changes)),
-        *_everyone(event, facts, standings, now),
-        _others(event, facts),
-        *_cwl_sections(standings, cwl),
-    ]
     total = f"{ICONS['trophy']} {_payout(standings)[1]}." if facts.as_of else ""
     head = [*_basis(event, facts, now), total, *_forgotten_lines(event, facts)]
     head += _winners_post(event, facts, standings, now)
     head.append(pay_note(event, standings, now) if facts.official else "")
-    embeds = section_embeds(
-        f"Push event results{SEP}{season_label(event.season)}",
-        [(name, lines) for name, lines in sections if lines],
-        color=color,
-        description="\n".join(x for x in head if x),
-    )
+    for name in (_linked, _name):  # without the links to the profiles if they'd take another message
+        sections = [
+            (CHANGED, changes),
+            (CORRECTED, _corrected(event, standings, changes)),
+            *_everyone(event, facts, standings, now, name),
+            _others(event, facts),
+            *_cwl_sections(standings, cwl, name),
+        ]
+        embeds = section_embeds(
+            f"Push event results{SEP}{season_label(event.season)}",
+            [(title, lines) for title, lines in sections if lines],
+            color=color,
+            description="\n".join(x for x in head if x),
+        )
+        if len(embed_pages(embeds)) == 1:
+            break
     for e in embeds:
         clan_author(e, clan.name, clan.tag, clan.badge_url)
     return embeds
@@ -863,22 +883,22 @@ def results_embeds(
 # ------------------------------------------------------------------ the CWL check
 
 
-def _accounts(e: Entrant, cwl: Sequence[CwlMonth]) -> list[tuple[str, str]]:
+def _accounts(e: Entrant, cwl: Sequence[CwlMonth], name: Naming = _name) -> list[tuple[str, str]]:
     """The accounts of a winner that count, each as (tag, how to name it): their own first, then those
     linked to the same Discord user."""
     linked = {other.tag: other for _, _, others, _ in cwl for other in others.get(e.tag, ())}
-    return [(e.tag, _name(e))] + [
-        (tag, f"{_name(e)}'s account **{md_name(o.name)}**" + ("" if o.verified else " (link not verified)"))
+    return [(e.tag, name(e))] + [
+        (tag, f"{_name(e)}'s account {name(o)}" + ("" if o.verified else " (link not verified)"))
         for tag, o in linked.items()
     ]
 
 
-def _cwl_missed(standings: Standings, cwl: Sequence[CwlMonth]) -> list[list[str]]:
+def _cwl_missed(standings: Standings, cwl: Sequence[CwlMonth], name: Naming = _name) -> list[list[str]]:
     """The winners who missed an attack: for each of them, a line per account."""
     out = []
     for x in standings.winners:
         lines = []
-        for tag, who in _accounts(x.entrant, cwl):
+        for tag, who in _accounts(x.entrant, cwl, name):
             missed = [(m, r) for m, records, _, _ in cwl if (r := records.get(tag)) and r.missed]
             if missed:
                 months = ", ".join(f"{_month(m)}: {r.missed} of {r.rounds}" for m, r in missed)
@@ -937,17 +957,17 @@ def _cwl_clean(standings: Standings, cwl: Sequence[CwlMonth]) -> list[str]:
     return out
 
 
-def _cwl_sections(standings: Standings, cwl: Sequence[CwlMonth]) -> list[tuple[str, list[str]]]:
+def _cwl_sections(standings: Standings, cwl: Sequence[CwlMonth], name: Naming) -> list[tuple[str, list[str]]]:
     """What leaders should know about the winners' CWLs, for them to judge: first what can cost a prize."""
     sections = [
         (
             f"{ICONS['warning']} Missed CWL attacks",
-            [x for lines in _cwl_missed(standings, cwl) for x in lines],
+            [x for lines in _cwl_missed(standings, cwl, name) for x in lines],
         ),
         ("CWL: not known", _cwl_unknown(standings, cwl)),
         ("CWL: no missed attacks", _cwl_clean(standings, cwl)),
     ]
-    return [(name, lines) for name, lines in sections if lines]
+    return [(title, lines) for title, lines in sections if lines]
 
 
 def cwl_embed(
@@ -968,11 +988,11 @@ def cwl_embed(
     after = f"Skip someone with `/pushevent decide`, then press **{button}** in `/pushevent results`."
     if event.posted:
         after += " Press it even if you skip nobody: that takes the CWL note off the winners' post."
-    lists = _cwl_sections(standings, cwl)
+    lists = {name: _cwl_sections(standings, cwl, name) for name in (_linked, _name)}
 
-    def sections(most: int) -> list[tuple[str, list[str]]]:
-        shown = [(name, clip_items(lines, most)) for name, lines in lists]
-        return [*shown, ("Next", [after] if shown == lists else [after, FULL_LISTS])]
+    def sections(name: Naming, most: int) -> list[tuple[str, list[str]]]:
+        shown = [(title, clip_items(lines, most)) for title, lines in lists[name]]
+        return [*shown, ("Next", [after] if shown == lists[name] else [after, FULL_LISTS])]
 
     title = f"Push event CWL check{SEP}{season_label(event.season)}"
     return clan_author(_one_embed(title, sections, color, head), clan.name, clan.tag, clan.badge_url)
