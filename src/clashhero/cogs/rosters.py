@@ -8,7 +8,7 @@ from __future__ import annotations
 import io
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Container, Mapping
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
@@ -35,6 +35,7 @@ from clashhero.db.database import Database
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights
 from clashhero.repos import rosters as repo
+from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import NOT_SENT, Undelivered
 from clashhero.utils.checks import has_permission, manager, require
 from clashhero.utils.csv_file import csv_name
@@ -138,6 +139,71 @@ def times_line(start_time: str | None, end_time: str | None) -> str | None:
     if end_time:
         times.append(f"{'signups' if times else 'Signups'} close {ts(end_time, 'f')}")
     return f"{ICONS['time']} {SEP.join(times)}" if times else None
+
+
+# What the answer to /roster edit calls the settings (columns of ``rosters``).
+SETTING_LABELS = {
+    "name": "Name",
+    "clan_tag": "Clan",
+    "category": "Category",
+    "max_members": "Limit",
+    "min_th": "Minimum Town Hall",
+    "max_th": "Maximum Town Hall",
+    "min_heroes": "Minimum hero levels",
+    "max_accounts_per_user": "Accounts per player",
+    "allow_unlinked": "Players without a link",
+    "allow_multi_signup": "Being on several rosters",
+    "allow_group_selection": "Picking a group",
+    "role_id": "Role",
+    "sort_by": "Sorted by",
+    "start_time": "Starts",
+    "end_time": "Signups close",
+    "color": "Color",
+    "scoring_preset": "Scoring",
+}
+NOT_SET = {"max_accounts_per_user": "no limit", "color": "the server's"}  # else "none"
+
+
+def setting_text(roster, key: str, clans: Mapping[str, str]) -> str:
+    """How a roster's setting reads in the answer to /roster edit. ``clans``: tag -> name."""
+    value = roster[key]
+    if key == "scoring_preset":
+        return weights.scoring_setting(roster).label
+    if key.startswith("allow_"):
+        return "allowed" if value else "not allowed"
+    if value is None:
+        return NOT_SET.get(key, "none")
+    if key == "name":
+        return md_name(value)
+    if key == "clan_tag":
+        return f"{md_name(clans[value])} ({value})" if clans.get(value) else value
+    if key == "category":
+        return views.category_label(value)
+    if key in ("min_th", "max_th"):
+        return f"{EMOJIS.town_hall(value)} {value}".strip()
+    if key == "role_id":
+        return f"<@&{value}>"
+    if key == "sort_by":
+        return repo.SORT_OPTIONS.get(value, value)
+    if key in ("start_time", "end_time"):
+        return ts(value, "f")
+    return f"#{value:06x}" if key == "color" else str(value)
+
+
+async def settings_lines(db: Database, old, new, typed: Container[str]) -> tuple[list[str], bool]:
+    """What it was and what it is, a line for every setting that was ``typed`` or changed (the scoring
+    can follow the category), and whether any changed."""
+    tags = {old["clan_tag"], new["clan_tag"]}
+    clans = {c["clan_tag"]: c["name"] for tag in tags if (c := await db.get_clan_row(tag))}
+    lines, changed = [], False
+    for key, label in SETTING_LABELS.items():
+        was, now = setting_text(old, key, clans), setting_text(new, key, clans)
+        if was != now:
+            changed = True
+            lines.append(f"{label}: **{was}** → **{now}**")
+        elif key in typed:
+            lines.append(f"{label}: **{now}** (unchanged)")
+    return lines, changed
 
 
 def roster_count(r) -> str:
@@ -522,11 +588,12 @@ class Rosters(BaseCog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         await repo.update_roster(self.db, row["id"], **fields)
         await views.refresh_post(self.bot, row["id"])
-        lines = [f"Updated roster **{md_name(fields.get('name', row['name']))}**."]
-        if times := times_line(fields.get("start_time"), fields.get("end_time")):
-            lines.append(times)
-        if preset:
-            lines.append(scoring_line(await repo.get_roster(self.db, row["id"])))
+        new = await _existing(self.db, row["id"])
+        settings, changed = await settings_lines(self.db, row, new, fields)
+        head = "Updated roster" if changed else "Nothing changed on"
+        lines = [f"{head} **{md_name(new['name'])}**.", *settings]
+        if row["category"] != new["category"]:
+            lines.append("-# Its groups stay as they are: see `/roster groups list`.")
         if fields.get("end_time") and row["closed"]:
             lines.append("🔒 It's still closed; use `/roster open` to take signups again.")
         await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
@@ -546,6 +613,10 @@ class Rosters(BaseCog):
             f"Cloned **{md_name(row['name'])}** → **{md_name(new_name)}** `#{rid}`. "
             "Post it with `/roster post`."
         ]
+        copied = [times_line(new["start_time"], new["end_time"])]
+        copied.append(f"Role <@&{new['role_id']}>" if new["role_id"] else None)
+        if any(copied):
+            lines += ["Copied too, change it with `/roster edit`:", *filter(None, copied)]
         dropped = [k for k in ("start_time", "end_time") if row[k] and not new[k]]
         if dropped:
             lines.append("-# Times that had already passed weren't copied; set new ones with `/roster edit`.")

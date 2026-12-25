@@ -847,20 +847,113 @@ async def test_a_roster_that_already_started_can_still_be_edited(db, settings):
     assert (row["start_time"], row["end_time"]) == (PAST, FUTURE)
 
 
+async def edited(cog, roster, **typed) -> list[str]:
+    """The lines of the answer to ``/roster edit``."""
+    it = FakeInteraction(cog.bot)
+    await cog.edit.callback(cog, it, str(roster), **typed)
+    return it.followup.sent[-1][1]["embed"].description.split("\n")
+
+
 async def test_create_and_edit_read_the_times_back(db, settings):
     at = ts(FUTURE, "f")
     it = FakeInteraction(settings.bot)
     await settings.create.callback(settings, it, "#C", "X", start_time=FUTURE, end_time=FUTURE)
     assert f"Starts {at} · signups close {at}\n" in it.response.last("send")["embed"].description
+    # also when it's the time the roster had
+    same = await edited(settings, "X", start_time=FUTURE, end_time=FUTURE)
+    assert same[1:] == [f"Starts: **{at}** (unchanged)", f"Signups close: **{at}** (unchanged)"]
 
-    async def edited(**typed):
-        it = FakeInteraction(settings.bot)
-        await settings.edit.callback(settings, it, "X", **typed)
-        return it.followup.sent[-1][1]["embed"].description
 
-    assert (await edited(end_time=FUTURE)).endswith(f"Signups close {at}")
-    assert (await edited(start_time=FUTURE)).endswith(f"Starts {at}")
-    assert "<t:" not in await edited(max_members=20)
+async def test_edit_lists_what_changed_old_and_new(db, settings):
+    rid = await make(db, "January_CWL", max_members=65)
+    assert await edited(settings, rid, max_members=30) == [
+        "✅ Updated roster **January\\_CWL**.",
+        "Limit: **65** → **30**",
+    ]
+    several = await edited(
+        settings, rid, name="Jan CWL", min_th=17, allow_unlinked=True, sort_by=NS(value="trophies"),
+        end_time=FUTURE, max_members=30,
+    )  # fmt: skip
+    assert several == [
+        "✅ Updated roster **Jan CWL**.",
+        "Name: **January\\_CWL** → **Jan CWL**",
+        "Limit: **30** (unchanged)",
+        "Minimum Town Hall: **none** → **17**",
+        "Players without a link: **not allowed** → **allowed**",
+        "Sorted by: **Town Hall + heroes** → **Trophies**",
+        f"Signups close: **none** → **{ts(FUTURE, 'f')}**",
+    ]
+    assert (await edited(settings, rid, max_members=30))[0] == "✅ Nothing changed on **Jan CWL**."
+
+
+@pytest.mark.parametrize(
+    ("before", "typed", "line"),
+    [
+        ({}, {"min_heroes": 200}, "Minimum hero levels: **none** → **200**"),
+        ({"max_th": 17}, {"max_th": 0}, "Maximum Town Hall: **17** → **none**"),
+        ({}, {"max_accounts_per_user": 2}, "Accounts per player: **no limit** → **2**"),
+        ({}, {"allow_multi_signup": True}, "Being on several rosters: **not allowed** → **allowed**"),
+        ({}, {"allow_group_selection": False}, "Picking a group: **allowed** → **not allowed**"),
+        ({}, {"roster_role": NS(id=500)}, "Role: **none** → **<@&500>**"),
+        ({"role_id": 500}, {"remove_role": True}, "Role: **<@&500>** → **none**"),
+        ({}, {"color": "#0f8800"}, "Color: **the server's** → **#0f8800**"),
+        ({"start_time": FUTURE}, {"start_time": "none"}, f"Starts: **{ts(FUTURE, 'f')}** → **none**"),
+        ({}, {"preset": NS(value="legends")}, "Scoring: **CWL first** → **Legends**"),
+    ],
+)
+async def test_edit_reads_back_every_setting(db, settings, monkeypatch, before, typed, line):
+    monkeypatch.setattr(cog_mod, "check_can_give", lambda interaction, role: None)
+    assert (await edited(settings, await make(db, **before), **typed))[1:] == [line]
+
+
+async def test_edit_names_the_old_and_the_new_clan(db, settings):
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'New_Clan', 'x')")
+    rid = await repo.create_roster(db, 1, "#OLD", "CWL")
+    assert (await edited(settings, rid, clan="#C"))[1:] == ["Clan: **#OLD** → **New\\_Clan (#C)**"]
+
+
+async def test_edit_says_that_another_category_keeps_the_groups(db, settings):
+    rid = await make(db, category="cwl")
+    before = await group_ids(db, rid)
+    changed = await edited(settings, rid, category=NS(value="war"))
+    assert changed[1:] == [
+        f"Category: **{views.category_label('cwl')}** → **{views.category_label('war')}**",
+        "Scoring: **CWL first** → **Balanced**",  # nobody had chosen one: it follows the category
+        "-# Its groups stay as they are: see `/roster groups list`.",
+    ]
+    assert await group_ids(db, rid) == before
+    assert len(await edited(settings, rid, category=NS(value="war"))) == 2  # nothing changed, no note
+
+
+async def cloned(cog, **settings) -> list[str]:
+    """The lines of the answer to ``/roster clone`` for a roster with these settings."""
+    it = FakeInteraction(cog.bot)
+    await cog.clone.callback(cog, it, str(await make(cog.db, **settings)), "Next")
+    return it.response.last("send")["embed"].description.split("\n")
+
+
+async def test_clone_names_the_times_and_the_role_it_copied(db, settings):
+    at = ts(FUTURE, "f")
+    assert await cloned(settings, start_time=FUTURE, end_time=FUTURE, role_id=500) == [
+        "✅ Cloned **CWL** → **Next** `#2`. Post it with `/roster post`.",
+        "Copied too, change it with `/roster edit`:",
+        f"{ICONS['time']} Starts {at} · signups close {at}",
+        "Role <@&500>",
+    ]
+
+
+async def test_clone_only_names_what_there_is(db, settings):
+    assert len(await cloned(settings)) == 1
+    await repo.delete_roster(db, 2)
+    assert (await cloned(settings, name="Passed", start_time=PAST, end_time=FUTURE))[1:] == [
+        "Copied too, change it with `/roster edit`:",
+        f"{ICONS['time']} Signups close {ts(FUTURE, 'f')}",
+        "-# Times that had already passed weren't copied; set new ones with `/roster edit`.",
+    ]
+    await repo.delete_roster(db, 4)
+    assert (await cloned(settings, name="All passed", start_time=PAST, end_time=PAST))[1:] == [
+        "-# Times that had already passed weren't copied; set new ones with `/roster edit`.",
+    ]
 
 
 async def new_roster(cog, how) -> dict:
@@ -2270,7 +2363,7 @@ async def test_create_and_edit_take_a_scoring_preset(db):
     it = FakeInteraction(cog.bot)
     strength = discord.app_commands.Choice(name="Strength first", value="strength_first")
     await cog.edit.callback(cog, it, str(top["id"]), preset=strength)
-    assert "Scoring · Strength first" in it.followup.sent[-1][1]["embed"].description
+    assert "Scoring: **Legends** → **Strength first**" in it.followup.sent[-1][1]["embed"].description
     assert scoring_setting(await repo.get_roster(db, top["id"])).label == "Strength first"
 
 
