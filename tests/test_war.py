@@ -1027,3 +1027,23 @@ async def test_a_round_in_preparation_isnt_a_war_played(db):
     await db.execute("UPDATE wars SET state = 'inWar'")
     assert (await wr.player_war_history(db, ["#A"])).wars == 1
     assert [r["cwl_round"] for r in await wr.player_cwl_history(db, ["#A"])] == [1]
+
+
+@pytest.mark.parametrize(
+    ("hours", "begun"),
+    [(-26, 2), (-1, 2), (0.5, 2), (2, 3), (24.5, 3), (27, 4), (24 * 20, 7)],
+)
+def test_how_many_rounds_of_a_cwl_have_begun(hours, begun):
+    """By the end of round 2, the newest one that was fought: maintenance can move it by some hours."""
+    end = NOW - timedelta(hours=hours)
+    rounds = [
+        {
+            "cwl_round": n,
+            "cwl_round_count": 7,
+            "state": state,
+            "end_time": (end + timedelta(days=d)).isoformat(),
+        }
+        for n, state, d in ((1, "warEnded", -1), (2, "inWar", 0), (3, "preparation", 1))
+    ]
+    assert wr.cwl_rounds_begun(rounds, NOW) == begun
+    assert wr.cwl_rounds_begun(rounds[2:], NOW) == 0  # nothing was fought yet

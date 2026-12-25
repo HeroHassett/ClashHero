@@ -337,6 +337,31 @@ async def test_the_rounds_still_to_come_arent_missing(db, monkeypatch):
     assert "recorded" not in e.description
 
 
+@pytest.mark.parametrize(
+    ("day", "hour", "of", "line"),
+    [
+        (4, 6, 7, "Only rounds 1–2 of 3 recorded"),  # round 3 is on
+        (5, 6, 7, "Only rounds 1–2 of 4 recorded"),  # and over by now
+        (20, 0, 7, "Only rounds 1–2 of 7 recorded"),
+        (4, 6, 2, None),  # there's no round 3
+        (4, 6, None, None),  # the bot doesn't know whether there is
+    ],
+)
+async def test_a_round_the_bot_couldnt_read_is_missing(db, monkeypatch, day, hour, of, line):
+    """Round 2 ended on the 4th at midnight. All the bot has of the next one is its lineup, if anything."""
+    await db.add_guild_clan(1, A)
+    for n in (1, 2):
+        await add_round(db, "2026-12", "warEnded", n, of=of)
+    at(monkeypatch, 2026, 12, day, hour)
+    cog = CWL(fake_interaction(db).client)
+    pages = [await cog.render_season_page(1, A, "attacks", None)]
+    if of == 7:
+        await add_round(db, "2026-12", "preparation", 3)
+        pages.append(await cog.render_season_page(1, A, "attacks", None))
+    for e, _ in pages:
+        assert e.description.split("\n```")[0].split("\n")[1:] == ([f"⚠️ {line}"] if line else [])
+
+
 async def test_the_attacks_page_says_both_which_rounds_it_has_and_who_is_left(db, monkeypatch):
     await db.add_guild_clan(1, A)
     at(monkeypatch, 2026, 12, 4, 9)

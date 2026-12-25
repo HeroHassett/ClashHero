@@ -459,6 +459,21 @@ def cwl_is_over(rounds: Sequence[Mapping[str, Any]], now: datetime) -> bool:
     return datetime.fromisoformat(newest["end_time"]) + left * CWL_ROUND_EVERY <= now
 
 
+def cwl_rounds_begun(rounds: Sequence[Mapping[str, Any]], now: datetime) -> int:
+    """How many rounds of a CWL must have reached their battle day by now, going by the newest of the
+    clan's stored ``rounds`` of it that has: the next one's begins as that one's ends. It counts an
+    hour later, as the bot needs some minutes to see it."""
+    fought = [r for r in rounds if r["state"] != "preparation"]
+    newest = max(fought, key=lambda r: r["cwl_round"] or 0, default=None)
+    if newest is None:
+        return 0
+    begun = newest["cwl_round"] or 0
+    if newest["end_time"]:
+        since = now - datetime.fromisoformat(newest["end_time"])
+        begun += max(0, (since + timedelta(days=1)) // CWL_ROUND_EVERY)
+    return min(begun, cwl_round_count(rounds))
+
+
 def recorded_rounds(
     rounds: Sequence[Mapping[str, Any]], *, over: bool, total: int | None = None
 ) -> tuple[list[int], list[int]]:
