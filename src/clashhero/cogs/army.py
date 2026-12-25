@@ -69,7 +69,9 @@ class Army(BaseCog):
 
     army = app_commands.Group(name="army", description="Army link tools")
 
-    @army.command(name="link", description="Show the troops, spells, heroes and CC in an army link")
+    @army.command(
+        name="link", description="Show the troops, spells, heroes and Clan Castle troops in an army link"
+    )
     @app_commands.describe(
         link="In-game 'share army' link",
         name="Name for this army (optional)",

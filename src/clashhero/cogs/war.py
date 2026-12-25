@@ -382,7 +382,7 @@ class War(BaseCog):
 
     # ------------------------------------------------------------------ /war
 
-    @war.command(name="current", description="Score, timers and TH matchup of the current war")
+    @war.command(name="current", description="Score, timers and Town Hall matchup of the current war")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.describe(clan=CLAN_OPTION)
     async def current(self, interaction: discord.Interaction, clan: str | None = None) -> None:
@@ -484,7 +484,10 @@ class War(BaseCog):
         war_log_embed(e, entries)
         await interaction.followup.send(embed=set_clan(e, name, tag, badge))
 
-    @war.command(name="history", description="A player's war performance (hit rate, 3★%, defense)")
+    @war.command(
+        name="history",
+        description="A player's war attacks and defenses: stars, three-star rate, recent attacks",
+    )
     @app_commands.describe(
         player=PLAYERS_OPTION,
         user=USERS_OPTION,
@@ -661,7 +664,7 @@ class War(BaseCog):
 
     # ------------------------------------------------------------------ /stats
 
-    @stats.command(name="attacks", description="War 3★ hit rates per player")
+    @stats.command(name="attacks", description="Three-star rate of each player's war attacks")
     @app_commands.describe(
         clans=CLANS_OPTION,
         period=PERIOD_OPTION,
@@ -710,7 +713,7 @@ class War(BaseCog):
         e.set_footer(text=stats_footer(war_type_label(war_type), label, wars, town_hall, len(rows)))
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 
-    @stats.command(name="defense", description="War defense hold rates per player")
+    @stats.command(name="defense", description="How often each player's base held in war (not tripled)")
     @app_commands.describe(
         clans=CLANS_OPTION,
         period=PERIOD_OPTION,

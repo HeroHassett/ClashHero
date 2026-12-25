@@ -237,7 +237,7 @@ async def dm_users(bot, user_ids: Iterable[int], embed: discord.Embed) -> tuple[
 class Flags(BaseCog):
     flag = app_commands.Group(name="flag", description="Ban/strike flags for players", guild_only=True)
 
-    @flag.command(name="create", description="Flag a player (Flags Manager)")
+    @flag.command(name="create", description="Record a ban or a strike for a player")
     @app_commands.choices(flag_type=TYPE_CHOICES)
     @app_commands.describe(
         flag_type="Ban or strike",
@@ -348,7 +348,7 @@ class Flags(BaseCog):
             )
         return "\n".join(parts)
 
-    @flag.command(name="delete", description="Delete a flag (Flags Manager)")
+    @flag.command(name="delete", description="Delete a ban or strike")
     @app_commands.describe(flag_id="Type a name, tag, reason or number and pick the flag")
     @app_commands.autocomplete(flag_id=flag_autocomplete)
     @manager("flags")
@@ -367,7 +367,7 @@ class Flags(BaseCog):
         deleted = f"{kind} deleted.\n\n{flag_line(flag, reason_chars=REASON_MAX)}"
         await interaction.response.send_message(embed=ok_embed(deleted), ephemeral=True)
 
-    @flag.command(name="list", description="List active flags")
+    @flag.command(name="list", description="List active bans and strikes")
     @app_commands.choices(flag_type=TYPE_CHOICES)
     @app_commands.describe(
         flag_type="Only bans or only strikes (default: both)",

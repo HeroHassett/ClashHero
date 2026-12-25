@@ -335,7 +335,9 @@ class Accounts(BaseCog):
 
     # ------------------------------------------------------------------ /link
 
-    @link.command(name="create", description="Link a Clash account (to you or, for managers, a user)")
+    @link.command(
+        name="create", description="Link a Clash account to yourself (Links Managers: or to someone else)"
+    )
     @app_commands.describe(
         player_tag=TAG_OPTION,
         user="Who to link it to (Links Managers only; default: you)",

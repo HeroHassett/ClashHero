@@ -666,7 +666,10 @@ class Reminders(BaseCog):
             out.append(app_commands.Choice(name=value, value=value))
         return out[:25]
 
-    @reminders.command(name="create", description="Ping members who still have attacks before an event ends")
+    @reminders.command(
+        name="create",
+        description="Ping members with attacks (or Clan Games points) left before an event ends",
+    )
     @app_commands.describe(
         type="What to remind about",
         duration="How long before the end to remind, e.g. 2h, 1h30m, 1d",
@@ -733,7 +736,7 @@ class Reminders(BaseCog):
             )
         await self._answer(interaction, "created", rem, *notes)
 
-    @reminders.command(name="list", description="List reminders")
+    @reminders.command(name="list", description="List this server's reminders")
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.describe(type="Only this kind (default: all)")
     async def list_(
@@ -842,7 +845,9 @@ class Reminders(BaseCog):
         await R.delete_reminder(self.db, interaction.guild_id, id)
         await self._answer(interaction, "deleted", rem, gone=True)
 
-    @reminders.command(name="now", description="Ping members with remaining attacks right now")
+    @reminders.command(
+        name="now", description="Ping members with attacks (or Clan Games points) left right now"
+    )
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.autocomplete(clans=clans_autocomplete)
     @manager("bot")
@@ -900,7 +905,7 @@ class Reminders(BaseCog):
             embed = discord.Embed(description="\n".join(unseen), color=color)
             await interaction.followup.send(embed=embed, ephemeral=True)
 
-    @reminders.command(name="config", description="Limit who gets pinged with a role")
+    @reminders.command(name="config", description="Choose by role who gets pinged")
     @app_commands.describe(
         type="Which reminders",
         role="Role that decides who is pinged (default: keep the current one)",

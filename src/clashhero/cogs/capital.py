@@ -125,7 +125,7 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
 class Capital(BaseCog):
     capital = app_commands.Group(name="capital", description="Clan Capital raids and contributions")
 
-    @capital.command(name="raids", description="Raid weekend summary with per-member attacks and loot")
+    @capital.command(name="raids", description="Raid Weekend summary with each member's attacks and loot")
     @app_commands.describe(
         clan=CLAN_OPTION,
         weeks_back="0 = latest Raid Weekend (default), 1 = the one before, ...",
@@ -191,7 +191,7 @@ class Capital(BaseCog):
             return ""
         return f"\n-# Members as of {ts(since, 'D')}, when ClashHero started tracking this clan."
 
-    @capital.command(name="contributions", description="Capital gold contributed per member this season")
+    @capital.command(name="contributions", description="Capital Gold contributed per member this season")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.describe(
@@ -233,7 +233,7 @@ class Capital(BaseCog):
         clan_row_header(e, clan_row, tag)
         await interaction.response.send_message(embed=e)
 
-    @capital.command(name="history", description="A player's raid weekends (attacks and loot)")
+    @capital.command(name="history", description="A player's Raid Weekends (attacks and loot)")
     @app_commands.autocomplete(player=player_autocomplete)
     @app_commands.describe(
         player=PLAYERS_OPTION,

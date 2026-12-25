@@ -156,7 +156,9 @@ class Status(BaseCog):
     async def on_clash_maintenance(self, _: MaintenanceChanged) -> None:
         await self.refresh_presence(force=True)
 
-    @app_commands.command(name="status", description="Clash API status, data freshness and what's tracked")
+    @app_commands.command(
+        name="status", description="Whether the Clash of Clans API is up and how fresh ClashHero's data is"
+    )
     async def status(self, interaction: discord.Interaction) -> None:
         now = datetime.now(UTC)
         c = self.collector

@@ -125,6 +125,13 @@ async def test_a_manager_role_opens_its_own_commands_only(bot):
 
 # ------------------------------------------------------------------ what people read while they fill one in
 
+# Names the game doesn't use (it says Town Hall, Clan Castle, Raid Weekend, Capital Gold, Super Troop) and
+# technical words. A text doesn't need to say who may use the command: /help marks those for managers.
+OTHER_WORDS = re.compile(
+    r"(?<!\{)\b(TH|CC)\b|raid weekend|[Cc]apital gold|super troop"
+    r"|\bembeds?\b|3★|\bhit rate|\((Bot|Flags) Manager\)"
+)
+
 # How an option that may be left out says what happens then: "(default: this channel)", "0 = today
 # (default)", "(0 = any; default: no change)", "(leave empty to remove it)", "(optional)", "(needed for
 # weekly boards)".
@@ -143,6 +150,11 @@ async def test_every_command_and_option_says_what_it_does(bot):
     texts = {c.qualified_name: str(c.description) for c in bot.tree.walk_commands()} | option_texts(bot)
     silent = [name for name, text in texts.items() if not text.strip("….- ")]
     assert not silent, f"{silent}: give it a text with description= or @app_commands.describe"
+
+
+async def test_the_texts_use_the_words_of_the_game(bot):
+    texts = {c.qualified_name: str(c.description) for c in commands(bot)} | option_texts(bot)
+    assert not {name: text for name, text in texts.items() if OTHER_WORDS.search(text)}
 
 
 async def test_no_text_is_longer_than_discord_takes(bot):

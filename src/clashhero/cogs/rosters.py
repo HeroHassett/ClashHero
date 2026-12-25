@@ -413,7 +413,7 @@ class Rosters(BaseCog):
 
     # ------------------------------------------------------------------ lifecycle
 
-    @roster.command(name="create", description="Create a roster")
+    @roster.command(name="create", description="Create a roster: a signup list for CWL, a war or an event")
     @app_commands.describe(
         clan=NEEDED_CLAN_OPTION,
         name="Name of the roster",
@@ -523,7 +523,9 @@ class Rosters(BaseCog):
             lines.append(views.with_skipped(text, "Not added:", res.errors))
         await _answer_new(interaction, rid, ok_embed("\n".join(lines)))
 
-    @roster.command(name="edit", description="Change a roster's settings")
+    @roster.command(
+        name="edit", description="Change a roster's settings (what you leave empty stays as it is)"
+    )
     @app_commands.choices(category=CATEGORY_CHOICES, sort_by=SORT_CHOICES)
     @app_commands.autocomplete(roster=roster_autocomplete, clan=clan_autocomplete)
     @app_commands.describe(
@@ -702,7 +704,9 @@ class Rosters(BaseCog):
 
     # ------------------------------------------------------------------ viewing / posting
 
-    @roster.command(name="post", description="Post a roster with Signup / Opt-out buttons (kept up to date)")
+    @roster.command(
+        name="post", description="Post a roster with Sign up and Opt out buttons (kept up to date)"
+    )
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
     @app_commands.describe(
@@ -847,14 +851,16 @@ class Rosters(BaseCog):
 
     # ------------------------------------------------------------------ manager actions
 
-    @roster.command(name="close", description="Lock a roster (no self signups or opt-outs)")
+    @roster.command(
+        name="close", description="Close a roster: players can't sign up or opt out by themselves"
+    )
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
     @app_commands.describe(roster=ROSTER_OPTION)
     async def close(self, interaction: discord.Interaction, roster: str) -> None:
         await self._set_closed(interaction, roster, True)
 
-    @roster.command(name="open", description="Unlock a roster")
+    @roster.command(name="open", description="Open a closed roster for signups again")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
     @app_commands.describe(roster=ROSTER_OPTION)
@@ -904,7 +910,9 @@ class Rosters(BaseCog):
 
         await _ask(interaction, f"Remove all **{count}** signup(s) from **{name}**?", "Clear roster", go)
 
-    @roster.command(name="ping", description="Ping roster members (asks for confirmation)")
+    @roster.command(
+        name="ping", description="Ping a roster's players, or clan members who haven't signed up (asks first)"
+    )
     @app_commands.choices(ping_option=PING_CHOICES)
     @app_commands.autocomplete(roster=roster_autocomplete, group=group_autocomplete)
     @app_commands.describe(
@@ -1029,7 +1037,7 @@ class Rosters(BaseCog):
     # ------------------------------------------------------------------ auto-ping
 
     @autoping.command(
-        name="set", description="Ping unregistered clan members before a roster starts or closes"
+        name="set", description="Ping clan members who haven't signed up, before a roster starts or closes"
     )
     @app_commands.autocomplete(roster=roster_autocomplete)
     @app_commands.describe(

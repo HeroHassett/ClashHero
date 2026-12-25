@@ -281,7 +281,7 @@ class Bases(BaseCog):
         await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
         panel.origin = interaction
 
-    @bases.command(name="add", description="Register a base layout")
+    @bases.command(name="add", description="Add a base to the library")
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.describe(
         name="Name of the base",
@@ -334,7 +334,7 @@ class Bases(BaseCog):
         )
         view.origin = interaction
 
-    @bases.command(name="edit", description="Edit a base layout")
+    @bases.command(name="edit", description="Edit a base (what you leave empty stays as it is)")
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.autocomplete(name=base_autocomplete)
     @app_commands.describe(
@@ -387,7 +387,7 @@ class Bases(BaseCog):
             embed=ok_embed(f"Updated base **{_name(fields.get('name', base['name']))}**."), ephemeral=True
         )
 
-    @bases.command(name="delete", description="Delete a base layout and its usage history")
+    @bases.command(name="delete", description="Delete a base and its usage history")
     @app_commands.autocomplete(name=base_autocomplete)
     @manager()
     @app_commands.describe(name=BASE_OPTION)

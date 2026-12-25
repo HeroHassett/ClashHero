@@ -257,7 +257,7 @@ class Info(BaseCog):
 
     # ------------------------------------------------------------------ /clan
 
-    @clan.command(name="info", description="Clan overview: leagues, war record, requirements, TH spread")
+    @clan.command(name="info", description="Clan overview: leagues, war record, requirements, Town Halls")
     @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def clan_info(self, interaction: discord.Interaction, clan: str | None = None) -> None:
@@ -528,7 +528,9 @@ class Info(BaseCog):
     ) -> None:
         await self._send_page(interaction, player, user, "profile")
 
-    @player.command(name="units", description="Troop, spell, hero and pet levels vs max for the TH")
+    @player.command(
+        name="units", description="Troop, spell, hero and pet levels compared with the Town Hall's max"
+    )
     @app_commands.describe(player=PLAYER_OPTION, user=USER_OPTION)
     @app_commands.autocomplete(player=player_autocomplete)
     async def player_units(

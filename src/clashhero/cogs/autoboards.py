@@ -570,7 +570,9 @@ class Autoboards(BaseCog):
 
     # ------------------------------------------------------------------ commands
 
-    @autoboard.command(name="create", description="Post a board on a schedule or keep it live (Bot Manager)")
+    @autoboard.command(
+        name="create", description="Post a board on a schedule, or one that keeps itself up to date"
+    )
     @app_commands.choices(board=BOARD_CHOICES, schedule=SCHEDULE_CHOICES, weekday=WEEKDAY_CHOICES)
     @app_commands.rename(at="time")
     @app_commands.describe(
@@ -684,7 +686,7 @@ class Autoboards(BaseCog):
         )
         await send_embeds(interaction, embeds, ephemeral=True)
 
-    @autoboard.command(name="delete", description="Stop and remove a board (Bot Manager)")
+    @autoboard.command(name="delete", description="Stop and remove a board")
     @app_commands.autocomplete(board_id=board_autocomplete)
     @manager("bot")
     @app_commands.describe(board_id=BOARD_OPTION)
@@ -703,9 +705,7 @@ class Autoboards(BaseCog):
             embed=ok_embed(f"Deleted board `#{board_id}`."), ephemeral=True
         )
 
-    @autoboard.command(
-        name="post-now", description="Post (or refresh, if live) a board right now (Bot Manager)"
-    )
+    @autoboard.command(name="post-now", description="Post a board right now (a live board: refresh it)")
     @app_commands.autocomplete(board_id=board_autocomplete)
     @manager("bot")
     @app_commands.describe(board_id=BOARD_OPTION)

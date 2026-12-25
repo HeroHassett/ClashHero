@@ -256,7 +256,7 @@ class Logs(BaseCog):
 
     # ------------------------------------------------------------------ commands
 
-    @logs.command(name="panel", description="Switch logs on or off from menus (private)")
+    @logs.command(name="panel", description="Switch logs on or off from menus (only you see it)")
     @app_commands.describe(clan="Clan to start with (default: this channel's clan, else all clans)")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")

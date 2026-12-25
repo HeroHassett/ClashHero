@@ -410,7 +410,7 @@ class Setup(BaseCog):
         view = SetUpLogs(clan.tag)
         await view.remember(interaction, await interaction.followup.send(embed=embed, view=view, wait=True))
 
-    @setup_group.command(name="remove-clan", description="Unlink a clan and all its features")
+    @setup_group.command(name="remove-clan", description="Unlink a clan and stop its logs and live messages")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
     @app_commands.describe(clan=NEEDED_CLAN_OPTION)
@@ -554,7 +554,7 @@ class Setup(BaseCog):
 
     # ------------------------------------------------------------------ /config
 
-    @config.command(name="roles", description="Set manager roles (omit to keep; use clear to unset)")
+    @config.command(name="roles", description="Choose which roles manage the bot, rosters, links and flags")
     @app_commands.choices(
         clear=[app_commands.Choice(name=k.replace("_", " "), value=k) for k in ROLE_OPTIONS]
     )
@@ -602,7 +602,9 @@ class Setup(BaseCog):
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @config.command(name="color", description="Set the embed color (hex, e.g. #FF8800)")
+    @config.command(
+        name="color", description="Set the color of ClashHero's posts in this server, e.g. #FF8800"
+    )
     @app_commands.describe(color="Hex color like #FF8800, or 'none' for ClashHero's gold")
     @manager()
     async def config_color(self, interaction: discord.Interaction, color: str) -> None:
@@ -616,7 +618,7 @@ class Setup(BaseCog):
         embed.color = await guild_color(self.bot, interaction.guild_id)  # preview the new color
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @config.command(name="show", description="Show current bot configuration")
+    @config.command(name="show", description="Show this server's manager roles and color")
     async def config_show(self, interaction: discord.Interaction) -> None:
         s = await self.db.get_guild_settings(interaction.guild_id)
         embed = await make_embed(self.bot, interaction.guild_id, title="Configuration")
