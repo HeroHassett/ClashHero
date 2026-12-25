@@ -483,78 +483,205 @@ def _scored(cands, hist=None, weights=None, *, now=None):
     )
 
 
-def test_suggestion_table_puts_the_name_last():
-    from clashhero.repos import roster_scoring as S
-    from clashhero.repos.roster_weights import PRESETS, preset_setting
+def suggested(ranked, picked, *, preset="cwl_first", manager=True, **kw):
+    from clashhero.repos.roster_weights import preset_setting
 
-    now = datetime(2026, 11, 7, tzinfo=UTC)
-    cands = [
-        S.Candidate("#P1", "Ｈ Ｉ Ｍ Ａ Ｗ Ａ Ｒ Ｉ", 17, 400, now.isoformat()),
-        S.Candidate("#P2", "厶" * 15, None, None, None),
+    args = {"size": len(picked[0]), "substitutes": len(picked[1]), "counts": (11, 6), "locked_confirmed": 0}
+    args |= {"seasons": ["2026-12", "2026-11"], "setting": preset_setting(preset), "color": None}
+    return views.render_suggestion_embeds(
+        {"name": "January CWL", "clan_tag": "#C"},
+        ranked,
+        kw.pop("excluded", []),
+        picked=picked,
+        show_scoring=manager,
+        **args | kw,
+    )
+
+
+def table(embeds) -> list[str]:
+    """A suggestion's lines from the column heads on."""
+    lines = "\n".join(e.description for e in embeds).split("\n")
+    return lines[next(i for i, line in enumerate(lines) if line.endswith("` NAME")) :]
+
+
+def boxes(lines) -> list[str]:
+    return [m[1] for line in lines if (m := re.search(r"`([^`]+)` ", line))]
+
+
+def test_a_suggestion_has_rows_like_the_roster_post(monkeypatch):
+    from clashhero.repos import roster_scoring as S
+
+    monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
+    signed = {"signed_up": True, "group": "Available all 7 days"}
+    ranked = _scored([
+        S.Candidate("#TOP", "Top", 17, 400, **signed),
+        S.Candidate("#MID", "*Mid*", 16, 300, **signed),
+        S.Candidate("#LOW", "Low", 15, 200, **signed),
+        S.Candidate("#LOCK", "Locked", 14, 100, signed_up=True, locked=True, group="Confirmed", group_id=1),
+    ])  # fmt: skip
+    (e,) = suggested(ranked, S.pick(ranked, 2, 1, confirmed_gid=1, substitute_gid=2), size=3)
+
+    def row(place):
+        c, strength = ranked[place - 1].candidate, round(100 * ranked[place - 1].parts["strength"])
+        name = {"Locked": f"Locked {ICONS['lock']}", "*Mid*": r"\*Mid\*"}.get(c.name, c.name)
+        points = f"{ranked[place - 1].score:.0f}"
+        return f"{GAME_ICONS[f'th{c.town_hall}']} ` {place}   —   — {strength:>3} {points:>3}` {name}"
+
+    assert e.description.split("\n")[:2] == [
+        "**4** players to choose from",
+        "11 CWL rounds and 6 wars on record",
     ]
-    ranked = _scored(cands)
-    lines = views.suggestion_table_lines(ranked, ranked[:1], ranked[1:], PRESETS["cwl_first"][1])
-    assert lines[0].split()[-1] == "Player"
-    rows = [x for x in lines if x.split()[0].isdigit()]
-    assert any(r.endswith(" H I M A W A R…") for r in rows)  # fullwidth folded, clipped to 14 columns
-    assert any(r.endswith("厶" * 6 + "…") for r in rows)  # clipped by width
-    assert "?" not in "\n".join(lines) and " - " not in "\n".join(lines)
-    excluded = [(S.Candidate("#LOW", "*Low*_1", 12), "needs TH14+ (is TH12)")]
-    e = views.render_suggestion_embeds(
-        {"name": "CWL", "clan_tag": "#C"}, ranked, excluded, size=1, substitutes=1,
-        setting=preset_setting("cwl_first"), counts=(0, 0), seasons=[], locked_confirmed=0, color=None,
-    )  # fmt: skip
-    assert e[0].fields[-1].value == r"\*Low\*\_1 `#LOW`: needs TH14+ (is TH12)"
+    assert table([e]) == [
+        f"{ICONS['clan']} ` # CWL WAR STR PTS` NAME",
+        "**Confirmed** · 2 of 3 · 1 locked",
+        row(4),  # its place by points, though a lock put it first
+        row(1),
+        "",
+        "**Substitutes** · 1",
+        row(2),
+        "",
+        "**Not picked** · 1",
+        row(3),
+    ]
 
 
-def test_suggestion_table_columns_follow_the_weights():
+def test_suggestion_columns_follow_the_weights():
     from clashhero.repos import roster_scoring as S
-    from clashhero.repos.roster_weights import FACTORS, PRESETS
+    from clashhero.repos.roster_weights import FACTORS, PRESETS, ScoringSetting
 
     hist = {"#A": S.History(cwl_attacks=4, cwl_value=3.0, war_attacks=2, war_value=1.0)}
     ranked = _scored([S.Candidate("#A", "Ace", 16, 300), S.Candidate("#B", "Bo", 15, 300)], hist)
-    lines = views.suggestion_table_lines(ranked, ranked[:1], ranked[1:], PRESETS["cwl_first"][1])
-    assert lines[0].split() == ["#", "TH", "CWL", "War", "Str", "Score", "Player"]
-    row_a = next(x for x in lines if x.endswith(" Ace"))
-    assert row_a.split()[2] == str(round(100 * ranked[0].parts["cwl"]))
-    row_b = next(x for x in lines if x.endswith(" Bo"))
-    assert row_b.split()[2] == "—"  # no CWL history: no number that looks measured
-    only = {f: (100 if f == "strength" else 0) for f in FACTORS}
-    assert views.suggestion_table_lines(ranked, ranked, [], only)[0].split() == [
-        "#",
-        "TH",
-        "Str",
-        "Score",
-        "Player",
+    lines = table(suggested(ranked, (ranked[:1], ranked[1:])))
+    assert boxes(lines)[0].split() == ["TH", "#", "CWL", "WAR", "STR", "PTS"]
+    ace, bo = boxes(lines)[1:]
+    assert ace.split()[2] == str(round(100 * ranked[0].parts["cwl"]))
+    assert bo.split()[2] == "—"  # nothing recorded: no number that looks measured
+    only = ScoringSetting("cwl_first", {f: (100 if f == "strength" else 0) for f in FACTORS})
+    strength_only = table(suggested(ranked, (ranked, []), setting=only))
+    assert boxes(strength_only)[0].split() == ["TH", "#", "STR", "PTS"]
+    # highest weight first, ties in factor order
+    assert boxes(table(suggested(ranked, (ranked, []), preset="legends")))[0].split()[2:5] == [
+        "LGD",
+        "CWL",
+        "STR",
     ]
-    legends = views.suggestion_table_lines(ranked, ranked, [], PRESETS["legends"][1])[0].split()
-    assert legends[2:5] == ["Lgd", "CWL", "Str"]  # highest weight first, ties in factor order
+    # each head ends where its numbers end, whatever the columns
+    many = _scored([S.Candidate(f"#P{i}", f"P{i}", 16, 300 - i) for i in range(12)], hist)
+    for preset in PRESETS:
+        found = boxes(table(suggested(many, (many[:5], []), preset=preset)))
+        ends = [[m.end() for m in re.finditer(r"\S+", box)] for box in found]
+        assert len(found) == 13 and all(x == ends[0] for x in ends), preset
 
 
-def test_suggestion_table_marks_locked_players_and_lists_picks_first():
+def test_a_suggestion_leaves_a_name_room_on_a_phone(monkeypatch):
     from clashhero.repos import roster_scoring as S
-    from clashhero.repos.roster_weights import PRESETS
 
-    ranked = _scored([
-        S.Candidate("#TOP", "Top", 17, 400),
-        S.Candidate("#MID", "Mid", 16, 300),
-        S.Candidate("#LOCK", "Locked", 14, 100, signed_up=True, locked=True, group_id=1),
-    ])  # fmt: skip
-    conf, subs = S.pick(ranked, 2, 1, confirmed_gid=1, substitute_gid=2)
-    lines = views.suggestion_table_lines(ranked, conf, subs, PRESETS["cwl_first"][1])
-    assert lines[1] == "-- Confirmed (2, 1 locked)"
-    assert lines[2].endswith(" 🔒 Locked*") and lines[2].split()[0] == "3"  # score rank stays
-    assert lines[3].endswith(" Top") and lines[4] == "-- Substitutes" and lines[5].endswith(" Mid")
-    assert "-- Not picked" not in lines
+    monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
+    ranked = _scored([S.Candidate(f"#P{i}", "Alpha", 16, 300) for i in range(12)])
+    found = boxes(table(suggested(ranked, (ranked[:5], ranked[5:7]))))
+    widest = max(LETTER_POINTS * len(box) for box in found)
+    assert ICON_POINTS + SPACE_POINTS + BOX_POINTS + widest + SPACE_POINTS <= 165
+
+
+def test_a_suggestion_marks_only_what_a_leader_has_to_weigh(monkeypatch):
+    from clashhero.repos import roster_scoring as S
+
+    monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
+    clock = GAME_ICONS["ui_stopwatch"]
+
+    def shown(*cands):
+        ranked = _scored(cands)
+        (e,) = suggested(ranked, (ranked, []))
+        notes = [x for x in e.description.split("\n") if x.startswith("-# ")]
+        return [x.rsplit("` ", 1)[1] for x in table([e]) if x.startswith("<:th")], notes
+
+    all_days = S.Candidate("#A", "Ace", 17, 400, signed_up=True, group="Available all 7 days")
+    sub = S.Candidate("#B", "Bo", 16, 300, signed_up=True, group="available to sub ")  # as managers type it
+    unsigned = S.Candidate("#C", "Cy", 15, 200)
+    locked = S.Candidate("#D", "Dee", 14, 100, signed_up=True, locked=True, group="Confirmed")
+    # a line for each mark, always in this order: on a phone one long line would tear a mark from its text
+    explained = [
+        '-# 🔁 said "Available to sub"',
+        f"-# {clock} hasn't signed up",
+        "-# 🔒 locked by a roster manager",
+    ]
+    assert shown(all_days, sub, unsigned, locked) == (["Ace", "Bo 🔁", f"Cy {clock}", "Dee 🔒"], explained)
+    locked.heroes_total, unsigned.heroes_total, sub.heroes_total = 400, 390, 380
+    locked.town_hall = unsigned.town_hall = sub.town_hall = 17
+    assert shown(locked, unsigned, sub)[1] == explained
+    # only the marks that occur are explained
+    assert shown(all_days, sub) == (["Ace", "Bo 🔁"], ['-# 🔁 said "Available to sub"'])
+    assert shown(all_days) == (["Ace"], [])
+    # before the first signup a mark behind every name would say nothing
+    assert shown(unsigned) == (["Cy"], ["-# Nobody has signed up yet."])
+
+
+@pytest.mark.parametrize("answers", ["Available all 7 days", "every mark", None])
+@pytest.mark.parametrize("name", ["Valkyrie {:02}", "_*_*_*_*_*_*_{:02}"], ids=["plain", "worst"])
+def test_a_suggestion_lists_all_65_players(name, answers, icons):
+    from clashhero.repos import roster_scoring as S
+
+    cands = []
+    for i in range(65):
+        group = ["Available to sub", None, "Confirmed"][i % 3] if answers == "every mark" else answers
+        c = S.Candidate(
+            f"#P{i:02}", name.format(i), 19 - i % 4, 400, signed_up=group is not None, group=group
+        )
+        c.locked = group == "Confirmed"
+        cands.append(c)
+    ranked = _scored(cands)
+    excluded = [(S.Candidate(f"#X{i}", f"Low {i}", 12), "needs TH14+ (is TH12)") for i in range(30)]
+    embeds = suggested(ranked, (ranked[:30], ranked[30:40]), excluded=excluded)
+    assert sum(len(e) for e in embeds) <= 6000 and len(embeds) <= 10
+    assert all(len(e.description) <= 4096 for e in embeds)
+    text = "\n".join(e.description for e in embeds)
+    assert all(discord.utils.escape_markdown(c.name) in text for c in cands)
+    view = views.SuggestView(_suggestion(ranked, 30, 10), color=None)
+    menus = [c for c in view.children if isinstance(c, discord.ui.Select)]
+    assert len({c.row for c in menus}) <= 3 and sum(len(m.options) for m in menus) == 65
+
+
+def _suggestion(ranked, size, substitutes):
     from clashhero.repos.roster_weights import preset_setting
 
-    e = views.render_suggestion_embeds(
-        {"name": "CWL", "clan_tag": "#C"}, ranked, [], size=2, substitutes=1,
-        setting=preset_setting("cwl_first"), counts=(0, 0), seasons=[], locked_confirmed=1, color=None,
-        picked=(conf, subs),
-    )  # fmt: skip
-    assert "**2** → Confirmed (1 locked) · **1** → Substitute" in e[0].description
-    assert "Top **" not in e[0].description  # the picks aren't simply the top scores
+    picked = (ranked[:size], ranked[size : size + substitutes])
+    return views.Suggestion(ranked, [], *picked, preset_setting("cwl_first"), ["2026-12"], (11, 6))
+
+
+def test_the_numbers_of_a_suggestion_are_those_of_the_why_menus():
+    from clashhero.repos import roster_scoring as S
+
+    ranked = _scored([S.Candidate(f"#P{i:02}", f"Player {i}", 17, 400 - 9 * i) for i in range(30)])
+    ranked[20].candidate.locked = True  # picked first, though 20 others have more points
+    suggestion = _suggestion(ranked, 5, 2)
+    suggestion.confirmed = [ranked[20], *ranked[:4]]
+    suggestion.substitutes = ranked[4:6]
+    lines = table(suggested(ranked, (suggestion.confirmed, suggestion.substitutes)))
+    in_table = [
+        (f"{box.split()[1]}. {name}", box.split()[-1])
+        for box, name in re.findall(r"`([^`]+)` (Player \d+)", "\n".join(lines))
+    ]
+    in_menus = [
+        (o.label, o.description.rsplit(" ", 1)[1])
+        for menu in views.SuggestView(suggestion, color=None).children
+        if isinstance(menu, discord.ui.Select)
+        for o in menu.options
+    ]
+    assert in_table == in_menus and len(in_menus) == 30 and in_menus[0][0].startswith("21. ")
+
+
+def test_a_suggestion_explains_its_points():
+    from clashhero.repos import roster_scoring as S
+
+    ranked = _scored([S.Candidate("#A", "Ace", 16, 300)])
+
+    def how(**kw):
+        return suggested(ranked, (ranked, []), **kw)[-1].fields[0].value
+
+    assert "in CWL Nov and Dec 2026 and in wars of the last 180 days" in how()
+    assert "CWL (none recorded yet)" in how(seasons=[])
+    assert "`/roster scoring`" in how()
+    assert "/roster scoring" not in how(manager=False)  # the command refuses them
 
 
 def _breakdown_subject(**cand):
@@ -608,6 +735,21 @@ def test_breakdown_embed_unread_strength():
     )
     assert "TH16 · heroes not read yet · rushed not read yet" in e.description
     assert "CWL stars, any clan" not in e.description
+
+
+def test_why_says_what_the_player_answered():
+    from clashhero.repos.roster_weights import preset_setting
+
+    def second_line(**cand):
+        e = views.breakdown_embed(_breakdown_subject(**cand), rank=1, setting=preset_setting("cwl_first"),
+                                  elsewhere=[], seasons=[], color=None)  # fmt: skip
+        return e.description.split("\n")[1]
+
+    assert second_line(signed_up=True, group="Available to sub") == "🔁 Answered: **Available to sub**"
+    assert second_line(signed_up=True, group="Available *all*") == r"Answered: **Available \*all\***"
+    placed = {"signed_up": True, "group": "Confirmed", "placed_by_manager": True}
+    assert second_line(**placed) == "Put in **Confirmed** by a roster manager"
+    assert second_line() == f"{ICONS['time']} Hasn't signed up"
 
 
 @pytest.mark.parametrize(

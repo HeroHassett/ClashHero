@@ -42,10 +42,8 @@ from clashhero.utils.checks import has_permission, require
 from clashhero.utils.fmt import (
     MISSING,
     cell_text,
-    chunk_lines,
     clan_link,
     clip,
-    display_width,
     guild_color,
     pad,
     ts,
@@ -1185,10 +1183,12 @@ def _size(lines: Sequence[str]) -> int:
     return sum(len(x) for x in lines) + max(len(lines) - 1, 0)
 
 
-def pack_sections(first_limit: int, sections: Sequence[Sequence[str]]) -> list[list[str]] | None:
+def pack_sections(
+    first_limit: int, sections: Sequence[Sequence[str]], limit: int = FIELD_LIMIT
+) -> list[list[str]] | None:
     """Lay sections (a header line, then rows) out into the embed description (``first_limit``
-    characters) and then fields of 1024: whole sections where they fit, else split by lines,
-    never leaving a header alone at the end of a block. None if a line can't fit anywhere."""
+    characters) and then blocks of ``limit`` (fields): whole sections where they fit, else split by
+    lines, never leaving a header alone at the end of a block. None if a line can't fit anywhere."""
     chunks: list[list[str]] = [[]]
     limits = [first_limit]
     for sec in sections:
@@ -1197,9 +1197,9 @@ def pack_sections(first_limit: int, sections: Sequence[Sequence[str]]) -> list[l
         if _size(cur + sep + list(sec)) <= limits[-1]:
             cur.extend(sep + list(sec))
             continue
-        if cur and _size(sec) <= FIELD_LIMIT:
+        if cur and _size(sec) <= limit:
             chunks.append(list(sec))
-            limits.append(FIELD_LIMIT)
+            limits.append(limit)
             continue
         pending = sep + list(sec)
         header_at = len(sep)
@@ -1211,7 +1211,7 @@ def pack_sections(first_limit: int, sections: Sequence[Sequence[str]]) -> list[l
                 if j == header_at:
                     header_chunk = len(chunks) - 1
                 continue
-            if len(line) > FIELD_LIMIT:
+            if len(line) > limit:
                 return None
             carry = []
             if j == header_at + 1 and header_chunk == len(chunks) - 1 and cur:
@@ -1219,7 +1219,7 @@ def pack_sections(first_limit: int, sections: Sequence[Sequence[str]]) -> list[l
                 while cur and cur[-1] == "":
                     cur.pop()
             chunks.append(carry)
-            limits.append(FIELD_LIMIT)
+            limits.append(limit)
             if line:
                 chunks[-1].append(line)
             if j == header_at:
@@ -1453,19 +1453,18 @@ async def close_past_deadlines(bot, now: datetime) -> list[int]:
 
 # ------------------------------------------------------------------ suggestions
 
-SUGGEST_MAX_ROWS = 50
-SUGGEST_CHUNK = 3500
-SUGGEST_NAME_WIDTH = 14
+SUGGEST_MAX_ROWS = 75  # three "Why?" menus, which leaves room for buttons below them
 SUGGEST_FACTOR_COLUMNS = 3
-LOCK = "🔒"  # in monospace tables (an app emoji can't show inside a code block)
-FACTOR_SHORT = {
+SCORE_WIDTH = 3  # columns of a factor or the points: 0 to 100
+SUB_ONLY = "🔁"  # behind the name of who signed up as "Available to sub"
+FACTOR_HEADS = {
     "cwl": "CWL",
-    "war": "War",
-    "strength": "Str",
-    "reliability": "Rel",
-    "legend": "Lgd",
-    "home": "Home",
-    "activity": "Act",
+    "war": "WAR",
+    "strength": "STR",
+    "reliability": "REL",
+    "legend": "LGD",
+    "home": "HOME",
+    "activity": "ACT",
 }
 FACTOR_ICONS = {  # utils.style.ICONS keys
     "cwl": "cwl",
@@ -1491,17 +1490,21 @@ def factor_cell(s: scoring.Scored, factor: str) -> str:
     return MISSING if factor in s.no_data else str(round(100 * s.parts[factor]))
 
 
-def suggestion_row(rank: int, s: scoring.Scored, factors: Sequence[str]) -> list[str]:
-    c = s.candidate
-    lock = f"{LOCK} " if c.locked else ""
-    name = cell_text(c.name, SUGGEST_NAME_WIDTH - display_width(lock))
-    return [
-        str(rank),
-        _num(c.town_hall),
-        *(factor_cell(s, f) for f in factors),
-        f"{s.score:.0f}",
-        lock + name + ("*" if c.signed_up else ""),
-    ]
+def mark_meanings() -> dict[str, str]:
+    """The marks behind a name in a suggestion: only for what a leader has to weigh before
+    confirming somebody."""
+    return {
+        SUB_ONLY: 'said "Available to sub"',
+        ICONS["time"]: "hasn't signed up",
+        ICONS["lock"]: "locked by a roster manager",
+    }
+
+
+def candidate_marks(c: scoring.Candidate, *, signups: bool) -> list[str]:
+    """A player's marks (see ``mark_meanings``). ``signups``: anyone has signed up at all; before
+    that, a mark behind every name would say nothing."""
+    applies = (repo.is_available_to_sub(c.group), signups and not c.signed_up, c.locked)
+    return [mark for mark, applied in zip(mark_meanings(), applies, strict=True) if applied]
 
 
 def suggestion_order(
@@ -1512,41 +1515,53 @@ def suggestion_order(
     return [*confirmed, *subs, *(s for s in scored if id(s) not in picked)]
 
 
-def suggestion_table_lines(
+def suggestion_sections(
     scored: Sequence[scoring.Scored],
     confirmed: Sequence[scoring.Scored],
     subs: Sequence[scoring.Scored],
     weights: Mapping[str, int],
-) -> list[str]:
-    """Monospace table lines (no code fences): the picks under section markers, then the rest.
-    ``#`` is the score rank; the factor columns are the three highest-weighted factors (0-100,
-    ``—`` = no data); the name is the last column so wide names can't shift the numbers."""
+    *,
+    size: int,
+    icons: bool,
+    limit: int = SUGGEST_MAX_ROWS,
+) -> list[list[str]]:
+    """The table: a row of column heads, then who's picked for Confirmed and Substitutes and who
+    isn't, each group under its heading and in rows like the roster post's. ``#`` is the place by
+    points, the number the "Why?" menus have too; between it and the points are the three factors with
+    the highest weights (0-100, ``—`` = nothing recorded). Only the first ``limit`` rows."""
     factors = table_factors(weights)
-    headers = ["#", "TH", *(FACTOR_SHORT[f] for f in factors), "Score", "Player"]
-    rank = {id(s): i for i, s in enumerate(scored, 1)}
-    order = suggestion_order(scored, confirmed, subs)
-    shown = order[:SUGGEST_MAX_ROWS]
-    rows = [suggestion_row(rank[id(s)], s, factors) for s in shown]
-    widths = [max(display_width(r[i]) for r in [headers, *rows]) for i in range(len(headers))]
-    last = len(headers) - 1
+    heads = ["#", *(FACTOR_HEADS[f] for f in factors), "PTS"]
+    widths = [PLACE_WIDTH, *(max(SCORE_WIDTH, len(h)) for h in heads[1:])]
 
-    def fmt(cells: Sequence[str]) -> str:
-        return " ".join(c if i == last else pad(c, widths[i], right=True) for i, c in enumerate(cells))
+    def cells(values: Iterable[str]) -> list[str]:
+        return [pad(value, width, right=True) for value, width in zip(values, widths, strict=True)]
 
-    locked = sum(s.candidate.locked for s in confirmed)
-    marks = {0: f"-- Confirmed ({len(confirmed)}" + (f", {locked} locked)" if locked else ")")}
-    if subs:
-        marks[len(confirmed)] = "-- Substitutes"
-    if len(order) > len(confirmed) + len(subs):
-        marks[len(confirmed) + len(subs)] = "-- Not picked"
-    lines = [fmt(headers)]
-    for i, row in enumerate(rows):
-        if i in marks:
-            lines.append(marks[i])
-        lines.append(fmt(row))
-    if len(order) > len(shown):
-        lines.append(f"... {len(order) - len(shown)} more not shown")
-    return lines
+    place = {id(s): i for i, s in enumerate(scored, 1)}
+    signups = any(s.candidate.signed_up for s in scored)
+
+    def row(s: scoring.Scored) -> str:
+        c = s.candidate
+        numbers = cells([str(place[id(s)]), *(factor_cell(s, f) for f in factors), f"{s.score:.0f}"])
+        name = " ".join(
+            [escape_markdown(cell_text(c.name, NAME_WIDTH)), *candidate_marks(c, signups=signups)]
+        )
+        return box_row(c.town_hall, numbers, name, icons=icons)
+
+    rest = suggestion_order(scored, confirmed, subs)[len(confirmed) + len(subs) :]
+    out = [[box_title(cells(heads), icons=icons)]]
+    left = limit
+    for title, group in (("Confirmed", confirmed), ("Substitutes", subs), ("Not picked", rest)):
+        if not group or not left:
+            continue
+        locked = sum(s.candidate.locked for s in group)
+        count = f"{len(group)} of {size}" if group is confirmed and len(group) < size else str(len(group))
+        heading = SEP.join([f"**{title}**", count, *([f"{locked} locked"] if locked else [])])
+        out.append([heading, *(row(s) for s in group[:left])])
+        left -= min(left, len(group))
+    out[:2] = [[line for section in out[:2] for line in section]]  # no gap below the column heads
+    if len(scored) > limit:
+        out[-1].append(f"-# … {len(scored) - limit} more")
+    return out
 
 
 def _count(n: int, word: str) -> str:
@@ -1555,8 +1570,9 @@ def _count(n: int, word: str) -> str:
 
 def history_line(counts: tuple[int, int]) -> str:
     cwl, wars = counts
-    on_record = f"{_count(cwl, 'CWL round')}{SEP}{_count(wars, 'war')}" if cwl or wars else "none yet"
-    return f"History on record: {on_record}"
+    if not cwl and not wars:
+        return "No CWL round or war on record yet"
+    return f"{_count(cwl, 'CWL round')} and {_count(wars, 'war')} on record"
 
 
 @dataclass
@@ -1645,18 +1661,22 @@ def season_names(seasons: Iterable[str]) -> str:
     return " and ".join(filter(None, [", ".join(names[:-1]), *names[-1:]])) or "none recorded"
 
 
-def picks_line(
-    confirmed: Sequence[scoring.Scored], subs: Sequence[scoring.Scored], *, size: int, substitutes: int
-) -> str:
-    """ "**15** → Confirmed (2 locked) · **5** → Substitute": the picks as made, which locks can
-    move away from the top scores. "of N" when fewer than the lineup size were picked."""
-    locked = sum(1 for s in confirmed if s.candidate.locked)
-    line = f"**{len(confirmed)}**{f' of {size}' if len(confirmed) < size else ''} → Confirmed"
-    if locked:
-        line += f" ({locked} locked)"
-    if substitutes or subs:
-        line += f"{SEP}**{len(subs)}** → Substitute"
-    return line
+def suggestion_head(
+    scored: Sequence[scoring.Scored], counts: tuple[int, int], size: int, locked_confirmed: int
+) -> list[str]:
+    """The lines above the table: who there is to choose from, and what the marks in it mean."""
+    lines = [
+        f"**{len(scored)}** player{'' if len(scored) == 1 else 's'} to choose from",
+        history_line(counts),
+    ]
+    if locked_confirmed > size:
+        lines.append(f"-# {locked_confirmed} locked players are already in Confirmed (size {size})")
+    signups = any(s.candidate.signed_up for s in scored)
+    used = {mark for s in scored for mark in candidate_marks(s.candidate, signups=signups)}
+    lines += [f"-# {mark} {meaning}" for mark, meaning in mark_meanings().items() if mark in used]
+    if not signups:
+        lines.append("-# Nobody has signed up yet.")
+    return lines
 
 
 def render_suggestion_embeds(
@@ -1680,47 +1700,53 @@ def render_suggestion_embeds(
     ``show_scoring``: name the preset and weights (roster managers only, so a clan's priorities
     aren't shown to members)."""
     confirmed, subs = picked or (scored[:size], scored[size : size + substitutes])
-    lines = suggestion_table_lines(scored, confirmed, subs, setting.weights)
-    blocks = chunk_lines(lines, SUGGEST_CHUNK) if scored else []
-    head = [
-        f"**{len(scored)}** eligible from `{roster['clan_tag']}` and current signups",
-        picks_line(confirmed, subs, size=size, substitutes=substitutes),
-        history_line(counts),
-        f"-# `*` after a name: already signed up{SEP}{LOCK} locked by a roster manager",
-    ]
-    if locked_confirmed > size:
-        head.append(f"-# {locked_confirmed} locked players are already in Confirmed (size {size})")
-    embeds = [
-        discord.Embed(
-            title=f"Suggested lineup · {safe_name(roster['name'])}",
-            description="\n".join(head)
-            + ("\n```\n" + blocks[0] + "```" if blocks else "\n\nNobody eligible."),
-            color=color,
-        )
-    ]
-    for block in blocks[1:]:
-        embeds.append(discord.Embed(description="```\n" + block + "```", color=color))
-    last = embeds[-1]
-    last.add_field(
-        name="How the score works",
-        value=(
-            (
-                f"**{setting.label}**: {weights_mod.describe(setting.weights)}\n"
-                if show_scoring
-                else "The weights and each player's breakdown are shown to roster managers.\n"
-            )
-            + "Score = each factor's 0-100 times its weight. CWL and War = attack quality (stars, "
-            f"destruction, hitting up) in CWL ({season_names(seasons)}) and regular wars of the last "
-            f"{scoring.WAR_LOOKBACK_DAYS} days, no friendlies; few attacks lean toward the pool's "
-            f"typical value. `{MISSING}` = no data yet (the pool's typical value is used). "
-            "Change the weights with `/roster scoring`."
-        )[:1024],
-        inline=False,
-    )
+    fields = [("How the score works", scoring_text(setting, seasons, show_scoring=show_scoring))]
     if excluded:
         lines = [f"{md_name(c.name, c.tag)} `{c.tag}`: {reason}" for c, reason in excluded]
-        last.add_field(name=f"Not eligible ({len(excluded)})", value=clip_lines(lines, 1000), inline=False)
+        fields.append((f"Not eligible ({len(excluded)})", clip_lines(lines, 1000)))
+
+    title = f"Suggested lineup · {safe_name(roster['name'])}"
+    room = EMBED_LIMIT - len(title) - sum(len(name) + len(value) for name, value in fields)
+    top = "\n".join(suggestion_head(scored, counts, size, locked_confirmed)) + "\n\n"
+    texts = ["Nobody eligible."]
+    rows = min(len(scored), SUGGEST_MAX_ROWS)
+    icons = [(True, rows)] if rows and th_icons(s.candidate.town_hall for s in scored) else []
+    for with_icons, limit in [*icons, *((False, n) for n in range(rows, 0, -1))]:
+        table = suggestion_sections(
+            scored, confirmed, subs, setting.weights, size=size, icons=with_icons, limit=limit
+        )
+        first = min(room, DESCRIPTION_LIMIT) - len(top)
+        blocks = pack_sections(first, shorten_icons(table, first), DESCRIPTION_LIMIT)
+        if not blocks:
+            continue
+        texts = ["\n".join(block) for block in blocks]
+        texts[0] = top + texts[0]
+        if sum(map(len, texts)) <= room:
+            break
+    embeds = [discord.Embed(description=text, color=color) for text in texts]
+    embeds[0].title = title
+    for name, value in fields:
+        embeds[-1].add_field(name=name, value=value, inline=False)
     return embeds
+
+
+def scoring_text(
+    setting: weights_mod.ScoringSetting, seasons: Sequence[str], *, show_scoring: bool = True
+) -> str:
+    """What the points in a suggestion are made of (``show_scoring`` as in the function above)."""
+    cwl = f"CWL {season_names(seasons)}" if seasons else "CWL (none recorded yet)"
+    lines = [
+        f"**{setting.label}**: {weights_mod.describe(setting.weights)}"
+        if show_scoring
+        else "The weights and each player's breakdown are shown to roster managers.",
+        "PTS = each factor (0-100) times its weight. The table shows the three that count most.",
+        f"CWL and WAR = how good the attacks were, in {cwl} and in wars of the last "
+        f"{scoring.WAR_LOOKBACK_DAYS} days.",
+        f"`{MISSING}` = nothing recorded, counts as average.",
+    ]
+    if show_scoring:
+        lines.append("Change the weights: `/roster scoring`.")
+    return "\n".join(lines)[:FIELD_LIMIT]
 
 
 # ------------------------------------------------------------------ ephemeral pickers
@@ -1816,6 +1842,18 @@ def breakdown_lines(s: scoring.Scored) -> list[str]:
     return lines
 
 
+def answer_line(c: scoring.Candidate) -> str:
+    """What a player answered on the roster, or where a manager put them since."""
+    if not c.signed_up:
+        return f"{ICONS['time']} Hasn't signed up"
+    if not c.group:
+        return "Signed up, in no group"
+    if c.placed_by_manager:
+        return f"Put in **{md_name(c.group)}** by a roster manager"
+    mark = f"{SUB_ONLY} " if repo.is_available_to_sub(c.group) else ""
+    return f"{mark}Answered: **{md_name(c.group)}**"
+
+
 def breakdown_embed(
     s: scoring.Scored,
     *,
@@ -1825,13 +1863,14 @@ def breakdown_embed(
     seasons: Sequence[str],
     color: discord.Color | None,
 ) -> discord.Embed:
-    """Why a player ranked where they did: each factor's weight, its 0-100 part and the numbers
-    behind it ("no data" where the pool's typical value stood in), plus CWL stars from the in-game
-    achievement, which are shown but not scored."""
+    """Why a player ranked where they did: what they answered, each factor's weight, its 0-100 part
+    and the numbers behind it ("no data" where the pool's typical value stood in), plus CWL stars from
+    the in-game achievement. The answer and those stars are shown but not scored."""
     c = s.candidate
     lock = f" {ICONS['lock']}" if c.locked else ""
     lines = [
         f"`{c.tag}`{SEP}score **{s.score:.0f}**/100{SEP}{setting.label}",
+        answer_line(c),
         "",
         *breakdown_lines(s),
     ]
