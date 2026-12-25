@@ -49,6 +49,9 @@ GOLD = discord.Color.gold()
 GREEN = discord.Color.green()
 RED = discord.Color.red()
 GREY = discord.Color.light_grey()
+# How often the live messages are refreshed that have no news of their own to wait for, in minutes.
+GAMES_MINUTES = 10
+SLOW_MINUTES = 30  # last seen and the clan
 RECENT_ATTACKS = 6  # as many as always fit into one field
 SIDES = ("clan", "opponent")  # what the names of a war's columns begin with
 
@@ -138,6 +141,13 @@ def th_breakdown(members: Sequence[Mapping[str, Any]], opponent: bool | None = N
     return " ".join(f"{th_icon(th)}×{n}" for th, n in sorted(counts.items(), reverse=True)) or "—"
 
 
+def live_footer(e: discord.Embed, text: str = "Live") -> discord.Embed:
+    """How a live message goes on by itself, and when it was last brought up to date."""
+    e.set_footer(text=text)
+    e.timestamp = datetime.now(UTC)
+    return e
+
+
 # ------------------------------------------------------------------ war / CWL
 
 
@@ -196,6 +206,12 @@ def _fit_recent(lines: Sequence[str], limit: int = 1024) -> str:
     return "\n".join(out)
 
 
+def _no_war_embed(upcoming: str) -> discord.Embed:
+    """What stands there instead of a war. ``upcoming`` is "war", or "CWL" in the CWL message."""
+    text = f"The next {upcoming} shows up here by itself, from preparation day on."
+    return discord.Embed(title=f"Not in {upcoming}", description=text, color=GREY)
+
+
 def war_embed(
     war: Mapping[str, Any] | None,
     clan_name: str,
@@ -205,17 +221,14 @@ def war_embed(
     *,
     clan_tag: str | None = None,
     badge_url: str | None = None,
+    upcoming: str = "war",
 ) -> discord.Embed:
     """The live war board: our clan (badge) as the author, the opponent (linked, its badge as
     the thumbnail) in the title, the day and its time, both clans' stars, destruction and attacks
-    side by side, each lineup's Town Halls and the latest attacks."""
+    side by side, each lineup's Town Halls and the latest attacks. ``upcoming``: what the message shows
+    after this war ("war", "round" or "CWL")."""
     if war is None:
-        e = discord.Embed(
-            title="Not in war", description="This updates when the next war starts.", color=GREY
-        )
-        clan_author(e, clan_name, clan_tag, badge_url)
-        e.timestamp = datetime.now(UTC)
-        return e
+        return live_footer(clan_author(_no_war_embed(upcoming), clan_name, clan_tag, badge_url))
     war = dict(war)
     size = war.get("team_size") or 0
     per = attacks_per(war)
@@ -248,9 +261,9 @@ def war_embed(
         e.add_field(
             name="Recent attacks", value=_fit_recent([_attack_line(a, names) for a in recent]), inline=False
         )
-    e.set_footer(text="Updated")
-    e.timestamp = datetime.now(UTC)
-    return e
+    if war.get("state") not in ("preparation", "inWar"):
+        return live_footer(e, f"Shows the next {upcoming} by itself")
+    return live_footer(e, "Live, with every new attack" if war.get("state") == "inWar" else "Live")
 
 
 # ------------------------------------------------------------------ Clan Games
@@ -297,10 +310,10 @@ def games_clan_rows(
 
 def games_summary_lines(total: int) -> list[str]:
     """The clan's points and reward tier, then a bar towards the next tier (full only once the tier
-    is reached)."""
+    is reached). The title above them has the Clan Games medal."""
     reached = sum(1 for t in CLAN_GAMES_TIERS if total >= t)
     tiers = len(CLAN_GAMES_TIERS)
-    head = icon_text(EMOJIS.get("ui_clan_games"), f"**{total:,}** clan points · tier **{reached}**/{tiers}")
+    head = f"**{total:,}** clan points · tier **{reached}**/{tiers}"
     if reached >= tiers:
         return [head, f"{arrow('up')} All {tiers} reward tiers unlocked"]
     floor = CLAN_GAMES_TIERS[reached - 1] if reached else 0
@@ -446,11 +459,14 @@ def clan_games_embed(
         color=color,
     )
     clan_author(e, clan_name, clan_tag, badge_url)
-    e.timestamp = datetime.now(UTC)
-    return e
+    if utcnow() < games.end:
+        return live_footer(e, f"Live, every {GAMES_MINUTES} min")
+    return live_footer(e, "Shows the next Clan Games by itself")
 
 
 # ------------------------------------------------------------------ last seen
+
+ACTIVITY = "how often ClashHero saw a member donate, attack or upgrade"  # what the counts are
 
 
 def last_seen_embed(
@@ -472,12 +488,8 @@ def last_seen_embed(
     body = fit_table(lines, ["SEEN", "24H", "7D", "NAME"], 4000) if lines else "No members tracked yet."
     e = discord.Embed(title=icon_text(EMOJIS.get("ui_stopwatch"), "Last seen"), description=body, color=color)
     clan_author(e, clan_name, clan_tag, badge_url)
-    e.set_footer(
-        text="Estimated from observed activity. 24H, 7D: times seen active in the last day and week. "
-        "— means not seen since tracking began."
-    )
-    e.timestamp = datetime.now(UTC)
-    return e
+    never = [] if all(r["last_seen"] for r in rows) else [f"{MISSING} not seen since tracking began"]
+    return live_footer(e, SEP.join([f"24H, 7D: {ACTIVITY}", *never, f"Live, every {SLOW_MINUTES} min"]))
 
 
 def _ago(iso: str | None, now: datetime | None = None) -> str:
@@ -519,5 +531,4 @@ def clan_showcase_embed(
     e.add_field(name="War League", value=icon_text(EMOJIS.war_league(league), league or "—"))
     e.add_field(name="Capital League", value=icon_text(EMOJIS.capital_league(capital), capital or "—"))
     e.add_field(name="Town Halls", value=th_breakdown(members)[:1024], inline=False)
-    e.timestamp = datetime.now(UTC)
-    return e
+    return live_footer(e, f"Live, every {SLOW_MINUTES} min")

@@ -141,6 +141,36 @@ def test_the_six_latest_attacks_are_shown():
     assert [line.split("#")[1] for line in recent(attacks)] == ["8**", "7**", "6**", "5**", "4**", "3**"]
 
 
+def test_a_message_without_a_war_says_what_comes_next():
+    war = L.war_embed(None, "Clan", [], [], {})
+    assert (war.title, war.description) == (
+        "Not in war",
+        "The next war shows up here by itself, from preparation day on.",
+    )
+    cwl = L.war_embed(None, "Clan", [], [], {}, upcoming="CWL")
+    assert (cwl.title, cwl.description) == (
+        "Not in CWL",
+        "The next CWL shows up here by itself, from preparation day on.",
+    )
+
+
+@pytest.mark.parametrize(
+    ("war", "upcoming", "footer"),
+    [
+        (None, "war", "Live"),
+        ({"state": "preparation"}, "war", "Live"),  # nobody can attack yet
+        ({"state": "inWar"}, "war", "Live, with every new attack"),
+        ({"state": "inWar"}, "round", "Live, with every new attack"),
+        ({"state": "warEnded", "result": "win"}, "war", "Shows the next war by itself"),
+        ({"state": "warEnded", "result": "win"}, "round", "Shows the next round by itself"),
+        ({"state": "warEnded", "result": "win"}, "CWL", "Shows the next CWL by itself"),
+    ],
+)
+def test_the_war_message_says_how_it_goes_on(war, upcoming, footer):
+    e = L.war_embed(war and {**WAR, **war}, "Clan", MEMBERS, [], {}, upcoming=upcoming)
+    assert e.footer.text == footer and e.timestamp is not None
+
+
 def test_war_embed_leaves_out_an_attack_count_nobody_knows():
     ended = {**WAR, "state": "warEnded", "result": "win", "opponent_attacks": None}
     ours, theirs = L.war_embed(ended, "Clan", MEMBERS, [], {}).fields[:2]
@@ -209,6 +239,18 @@ def test_clan_games_embed():
     assert code_lines(board) == ["#  POINTS  PLAYER", "1   4,000  A ✅", "2   3,600  #B"]  # name last
     soon = L.clan_games_embed("Clan", [], Window("2027-01", now + timedelta(days=1), now + timedelta(days=7)))
     assert "Starts <t:" in soon.description and "No points recorded yet." in soon.description
+    over = Window("2026-11", now - timedelta(days=9), now - timedelta(days=3))
+    over = L.clan_games_embed("Clan", rows, over)
+    assert e.footer.text == "Live, every 10 min" and e.timestamp is not None
+    assert over.footer.text == "Shows the next Clan Games by itself" and over.timestamp is not None
+
+
+def test_the_clan_games_medal_is_shown_once(monkeypatch):
+    """The title has it."""
+    monkeypatch.setattr(EMOJIS, "_by_name", {"ui_clan_games": "<:ui_clan_games:1>"})
+    e = L.clan_games_embed("Clan", [], Window("2026-12", *([datetime.now(UTC) + timedelta(days=1)] * 2)))
+    assert e.title == "<:ui_clan_games:1> Clan Games December 2026"
+    assert e.description.startswith("**0** clan points · tier **0**/6\n")
 
 
 def test_games_summary_lines():
@@ -250,6 +292,15 @@ def test_last_seen_and_ago():
     assert "NAME" in e.description and "A" in e.description
 
 
+def test_the_last_seen_message_explains_what_it_shows():
+    alice = {"name": "Alice", "last_seen": datetime.now(UTC).isoformat(), "day": 3, "week": 9}
+    counts = "24H, 7D: how often ClashHero saw a member donate, attack or upgrade"
+    e = L.last_seen_embed("Clan", [alice])
+    assert e.footer.text == f"{counts} · Live, every 30 min" and e.timestamp is not None
+    e = L.last_seen_embed("Clan", [alice, {"name": "Bob", "last_seen": None, "day": None, "week": None}])
+    assert e.footer.text == f"{counts} · — not seen since tracking began · Live, every 30 min"
+
+
 def test_clan_showcase(monkeypatch):
     clan = {
         "clan_tag": "#C",
@@ -263,6 +314,7 @@ def test_clan_showcase(monkeypatch):
     e = L.clan_showcase_embed(clan, [{"town_hall": 16}, {"town_hall": 16}], "desc")
     assert e.fields[-1].value == "TH16×2"
     assert e.fields[2].value == "Gold League I"
+    assert e.footer.text == "Live, every 30 min" and e.timestamp is not None
     assert L.clan_showcase_embed(None, [], None).title
     assert e.fields[3].value == "—"  # no capital league yet
     icons = {
@@ -351,7 +403,7 @@ async def test_render_reads_database_rows(db):
     assert e.fields[0].value == "★ **3** · 0.00%\n⚔️ **1**/2 attacks"
     assert e.fields[-1].value.replace(JOINED, " ") == "⚔️ ★★★ **100%** Alice → **#1**"
     cwl = await live.render("cwl_embed", "#C")
-    assert cwl.title == "Not in war" and cwl.author.icon_url == "https://badge/c.png"
+    assert cwl.title == "Not in CWL" and cwl.author.icon_url == "https://badge/c.png"
     games = await live.render("clan_games", "#C")
     assert games.author.name == "Main" and "**1,200** clan points" in games.description
     assert "1,200  Alice" in games.description

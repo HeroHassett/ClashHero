@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from typing import Any
 
 import discord
 from discord import app_commands
@@ -24,11 +25,12 @@ from clashhero.cogs._options import CHANNEL_OPTION, CLAN_OPTION, games_cap_optio
 from clashhero.cogs._war_embeds import with_notice
 from clashhero.constants import LIVE_KINDS
 from clashhero.repos.capital import games_counted_since
+from clashhero.repos.war import cwl_is_over, stored_cwl_rounds
 from clashhero.services.outbox import update_live_message
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import guild_color, maintenance_notice, shown_name, ts
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
-from clashhero.utils.seasons import clan_games, latest_clan_games
+from clashhero.utils.seasons import clan_games, latest_clan_games, utcnow
 from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
@@ -114,16 +116,13 @@ class Live(BaseCog):
         name = clan["name"] if clan else clan_tag
         badge = {"clan_tag": clan_tag, "badge_url": clan["badge_url"] if clan else None}
         if kind in ("war_embed", "cwl_embed"):
-            sql = "SELECT * FROM wars WHERE clan_tag = ?"
-            if kind == "cwl_embed":
-                sql += " AND war_type = 'cwl'"
-            war = await self.db.fetchone(sql + " ORDER BY preparation_start DESC LIMIT 1", (clan_tag,))
+            war, upcoming = await self._war(kind, clan_tag)
             members, attacks = [], []
             if war:
                 members = await self.db.fetchall("SELECT * FROM war_members WHERE war_id = ?", (war["id"],))
                 attacks = await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war["id"],))
             names = {m["player_tag"]: m["name"] for m in members}
-            return L.war_embed(war, name, members, attacks, names, **badge)
+            return L.war_embed(war, name, members, attacks, names, upcoming=upcoming, **badge)
         color = await guild_color(self.bot, guild_id)
         if kind == "clan_games":
             games = latest_clan_games()
@@ -151,6 +150,19 @@ class Live(BaseCog):
             members = await self.db.clan_member_rows(clan_tag)
             return L.clan_showcase_embed(clan, members, (options or {}).get("description"), color)
         raise ValueError(kind)
+
+    async def _war(self, kind: str, clan_tag: str) -> tuple[Any, str]:
+        """The war that a clan's war or CWL message shows (None before its first), and what it shows after
+        that one."""
+        sql = "SELECT * FROM wars WHERE clan_tag = ?"
+        if kind == "cwl_embed":
+            sql += " AND war_type = 'cwl'"
+        war = await self.db.fetchone(sql + " ORDER BY preparation_start DESC LIMIT 1", (clan_tag,))
+        if war and war["war_type"] == "cwl":
+            rounds = await stored_cwl_rounds(self.db, clan_tag, war["cwl_season"])
+            if not cwl_is_over(rounds or [war], utcnow()):
+                return war, "round"
+        return war, "CWL" if kind == "cwl_embed" else "war"
 
     async def refresh_row(self, row) -> None:
         try:
@@ -180,18 +192,18 @@ class Live(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_maintenance(self, e: ev.MaintenanceChanged) -> None:
-        """The API went down or came back: every live embed shows (or drops) the notice now,
-        not at its next refresh (a war update, or up to 30 minutes)."""
-        for kind in ("war_embed", "cwl_embed", "clan_games", "last_seen", "clan_embed"):
+        """The API went down or came back: every live message shows (or drops) the notice now, not at its next
+        refresh (a war update, or up to 30 minutes)."""
+        for kind in OUR_KINDS:
             await self.refresh_kind(kind)
 
     @keep_running
-    @tasks.loop(minutes=10)
+    @tasks.loop(minutes=L.GAMES_MINUTES)
     async def games_loop(self) -> None:
         await self.refresh_kind("clan_games")
 
     @keep_running
-    @tasks.loop(minutes=30)
+    @tasks.loop(minutes=L.SLOW_MINUTES)
     async def slow_loop(self) -> None:
         await self.refresh_kind("last_seen")
         await self.refresh_kind("clan_embed")
