@@ -1,14 +1,27 @@
 """The live leaderboard of a server: who gets on it with /legendboard, and what it says without players."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import pytest
 from test_help import bot  # noqa: F401
-from test_which_clan import ALPHA, OTHER_CHANNEL, SERVER, server, text  # noqa: F401
+from test_which_clan import (  # noqa: F401
+    ALPHA,
+    CLICK,
+    MEMBER,
+    OTHER_CHANNEL,
+    SERVER,
+    menu_of,
+    server,
+    text,
+)
 
 from clashhero.cogs.legends import board_option
 from clashhero.repos import legends as repo
+from clashhero.services import cards
+from clashhero.services import icons as unit_icons
 from clashhero.utils.fmt import clan_link, player_link
+from clashhero.utils.seasons import legend_day_id
 
 ALICE, BOB, CAROL, DAVE, EVE = "#PYL", "#PQG", "#PRJ", "#PCU", "#PV0"
 NAMES = {ALICE: "Alice", BOB: "Bob", CAROL: "Carol", DAVE: "Dave", EVE: "Eve"}
@@ -169,16 +182,47 @@ def test_the_menu_leaves_out_a_today_that_isnt_known(league, attacks, facts):
     assert board_option(1, alice).description == f"#1 · TH17 · {facts}"
 
 
+async def posted(server):  # noqa: F811
+    """The leaderboard's message in the channel it's for."""
+    before = set(server.messages)
+    await server.use("legendboard setchannel", {"name": "channel", "type": 7, "value": str(OTHER_CHANNEL)})
+    [board] = [m for i, m in server.messages.items() if i not in before and not m.answer]
+    return board
+
+
+async def test_a_player_picked_in_the_menu_comes_as_the_picture_of_their_day(server, monkeypatch):  # noqa: F811
+    """As /legends day answers, but only to who picked. This was the last page of a day made of text."""
+    drawn, db, today = [], server.bot.db, legend_day_id()
+
+    async def no_icon():
+        return None
+
+    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
+    monkeypatch.setattr(cards, "render_legend_day", lambda **kw: drawn.append(kw) or b"png")
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, updated_at) "
+        "VALUES (?, 'Alice', 17, 5040, ?, ?)",
+        (ALICE, TOP, datetime.now(UTC).isoformat()),
+    )
+    await db.execute("INSERT INTO legend_days VALUES (?, ?, 'x', 5000, 5040)", (ALICE, today))
+    await repo.board_add(db, SERVER, [ALICE])
+    board = await posted(server)
+    pick = {"component_type": 3, "custom_id": menu_of(board)["custom_id"], "values": [ALICE]}
+    [answer] = await server.event(CLICK, pick, MEMBER, board)
+    assert [(kw["player_name"], kw["day"]) for kw in drawn] == [("Alice", today)]
+    assert answer.private and text(answer) == "" and len(answer.data["attachments"]) == 1
+    [buttons] = answer.data["components"]
+    assert [b["label"] for b in buttons["components"]] == ["Yesterday", "Legend Logs"]
+
+
 # ------------------------------------------------------------------ without players
 
 
 async def shown(server):  # noqa: F811
     """The table of the leaderboard as it's posted, and as /legendboard list has it."""
-    before = set(server.messages)
-    await server.use("legendboard setchannel", {"name": "channel", "type": 7, "value": str(OTHER_CHANNEL)})
-    [posted] = [m for i, m in server.messages.items() if i not in before and not m.answer]
+    board = await posted(server)
     [listed] = await server.use("legendboard list")
-    return [m.data["embeds"][0]["description"] for m in (posted, listed)]
+    return [m.data["embeds"][0]["description"] for m in (board, listed)]
 
 
 async def test_an_empty_leaderboard_says_how_players_get_on_it(server):  # noqa: F811

@@ -348,20 +348,6 @@ async def _can_manage_sub(interaction: discord.Interaction, sub) -> bool:
     return False
 
 
-async def _day_card(bot, tag: str, day: str, guild_id: int | None) -> discord.Embed:
-    stats = await repo.day_stats(bot.db, tag, day)
-    start, end = await _day_trophies(bot, tag, day, stats.weekly)
-    return E.day_embed(
-        name=await _player_name(bot, tag),
-        tag=tag,
-        day=day,
-        stats=stats,
-        start=start,
-        end=end,
-        color=await guild_color(bot, guild_id),
-    )
-
-
 # ------------------------------------------------------------------ players ClashHero doesn't follow
 
 # Whoever ClashHero follows is read every minute to every 10 minutes. An older profile belongs to somebody
@@ -2386,9 +2372,8 @@ class BoardSelect(
         if not values or values[0] == "none":
             await interaction.response.defer()
             return
-        embed = await _day_card(interaction.client, values[0], legend_day_id(), interaction.guild_id)
-        add_maintenance_notice(interaction.client, embed)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        bot, gid, tag, day = interaction.client, interaction.guild_id, values[0], legend_day_id()
+        await _card_click(interaction, tag, day, lambda: player_day_card(bot, tag, day, gid), in_place=False)
 
 
 BOARD_MENU_SIZE = 25  # options in a select menu
