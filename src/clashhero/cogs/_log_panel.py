@@ -19,7 +19,7 @@ from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.logs import log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
-from clashhero.repos.reminders import list_reminders
+from clashhero.repos import overview
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import MISSING, clip, guild_color
@@ -471,7 +471,7 @@ class LogPanel(EphemeralView):
         if channel is None:
             return f"{what} {'is' if len(kinds) == 1 else 'are'} now off{who}."
         text = f"{what} now {'posts' if len(kinds) == 1 else 'post'} in {channel.mention}{who}."
-        if self.clans and not await list_reminders(db, self.guild_id):
+        if self.clans and not (await overview.set_up(db, self.guild_id)).reminders:
             text += "\nNext: `/reminders create` pings members who still have attacks left."
         return text
 

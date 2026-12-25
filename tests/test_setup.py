@@ -164,6 +164,26 @@ async def test_setup_list_with_a_board_for_some_and_for_all_clans(db):
     assert lines["Whole server"] == ["📅 **1** scheduled board for all clans"]
 
 
+async def test_setup_list_leaves_out_what_rests(db):
+    """What was only for a clan that was taken off the server does nothing until that one is added again."""
+    await add_reminder(db, "#E")
+    await add_board(db, "#E")
+    await autoroles.set_mapping(db, 1, "war", "#E", "war", ELDER)
+    nothing_on = ["📜 No logs yet: `/logs panel`", "🔔 No reminders yet: `/reminders create`"]
+    assert await setup_list(db, "#C", "#D") == {"#C": [], "#D": [], "Whole server": nothing_on}
+    assert await setup_list(db, "#E") == {
+        "#C": ["🔔 No reminders yet: `/reminders create`"],
+        "#D": ["🔔 No reminders yet: `/reminders create`"],
+        "#E": ["🔔 **1** reminder", "📅 **1** scheduled board"],
+        "Whole server": ["📜 No logs yet: `/logs panel`", "🏷️ **1** autorole"],
+    }
+
+
+async def test_setup_list_without_a_clan_shows_no_board_for_all_clans(db):
+    await add_board(db)
+    assert list(await setup_list(db)) == ["Server setup"]
+
+
 @pytest.mark.parametrize("what", ["reminder", "board", "board for all", "roster", "roster ping", "CWL bases"])
 async def test_setup_list_says_where_nothing_arrives(db, what):
     if what == "reminder":

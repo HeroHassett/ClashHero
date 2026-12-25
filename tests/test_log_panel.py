@@ -417,6 +417,15 @@ async def test_after_the_logs_come_the_reminders(db):
     assert (await answer("Switch on")).endswith("for **Alpha**.")
 
 
+async def test_a_reminder_whose_clan_was_taken_off_the_server_is_none(db):
+    await reminders.create_reminder(db, 1, "clan_war", [BRAVO], 3600, "Attack!", HERE, False, MANAGER)
+    await link(db, ALPHA)
+    panel, _ = await open_panel(server_bot(db))
+    await tick(panel, "war_state")
+    it = await press(panel, "Switch on")
+    assert it.response.last("edit")["embeds"][1].description.endswith(NEXT)
+
+
 async def test_without_a_clan_nothing_leads_to_reminders(db):
     panel, _ = await open_panel(server_bot(db))
     await tick(panel, *SERVER_LOGS)

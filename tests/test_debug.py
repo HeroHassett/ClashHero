@@ -43,13 +43,14 @@ AGAIN = (
 
 
 @pytest.fixture
-def bot(db, monkeypatch):
+async def bot(db, monkeypatch):
     """Run by a manager, in #bots."""
 
     async def is_manager(interaction, *capabilities):
         return True
 
     monkeypatch.setattr(setup_cog, "has_permission", is_manager)
+    await db.add_guild_clan(1, CLAN)
     return Bot(db, [Channel(FINE), Channel(CLOSED, without("send_messages")), Channel(HERE)])
 
 
@@ -82,7 +83,6 @@ async def roster(db, channel):
 
 
 async def roster_ping(db, channel):
-    await db.add_guild_clan(1, CLAN)
     rid = await rosters.create_roster(db, 1, CLAN, f"CWL {channel}", start_time=FUTURE)
     await rosters.set_autoping(db, rid, start_hours=2, channel_id=channel)
 
@@ -226,6 +226,14 @@ async def test_a_push_event_that_is_over_posts_nothing_more(db, bot):
     assert await posts(bot) == []
 
 
+async def test_what_rests_since_its_clan_was_taken_off_the_server_posts_nothing(db, bot):
+    await reminder(db, CLOSED)
+    await board(db, CLOSED)  # for all clans, and that is the only one
+    assert "1 reminder, 1 scheduled board" in (await posts(bot))[0]
+    await db.remove_guild_clan(1, CLAN)
+    assert await posts(bot) == []
+
+
 async def test_other_servers_arent_named(db, bot):
     await db.set_clan_log(2, CLAN, "donations", CLOSED)
     await legends.add_subscription(
@@ -275,6 +283,13 @@ async def test_a_role_above_the_bots_own_is_named(db, bot):
         f"❌ I can't give <@&{LEADER}>: it's above my own role <@&{OWN}>. Move my role above it in Server "
         "Settings, Roles, then try again."
     ]
+
+
+async def test_the_roles_of_a_clan_that_was_taken_off_the_server_arent_given(db, bot):
+    await autoroles.set_mapping(db, 1, "clan_role", CLAN, "leader", LEADER)
+    assert "above my own role" in (await debug(bot))["Roles it gives"][0]
+    await db.remove_guild_clan(1, CLAN)
+    assert "Roles it gives" not in await debug(bot)
 
 
 async def test_the_permission_to_give_roles_is_missed_once(db, bot):
