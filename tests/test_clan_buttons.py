@@ -2,6 +2,7 @@
 discord.py the events Discord sends, as test_which_clan.py does."""
 
 import re
+import sys
 from datetime import UTC, datetime
 
 import pytest
@@ -344,6 +345,29 @@ async def test_a_past_season_stays_one(server):  # noqa: F811
         await press(server, message, REFRESH)
         assert title(message) == f"Season standings · {season_label(last)}"
     assert "2QQ" in str(page.data["embeds"])
+
+
+@pytest.mark.parametrize("command", ["legends clan", "legends leaderboard"])
+async def test_how_the_last_season_ended_and_back(server, command):  # noqa: F811
+    [page] = await server.use(command, *([] if command == "legends leaderboard" else [clan(ALPHA)]))
+    today = title(page)
+    assert names(page)[:2] == [REFRESH, "Last season"]
+    await press(server, page, "Last season")
+    for _ in range(2):
+        assert title(page) == f"Season standings · {season_label(previous_game_season())}"
+        assert names(page)[:2] == [REFRESH, "This season"]
+        await press(server, page, REFRESH)
+    await press(server, page, "This season")
+    assert title(page) == today and names(page)[:2] == [REFRESH, "Last season"]
+
+
+async def test_last_season_is_the_one_that_is_over_at_the_click(server, monkeypatch):  # noqa: F811
+    """The page is from the season's last evening, and pressed on the morning after."""
+    [page] = await server.use("legends clan", clan(ALPHA))
+    season = game_season()
+    monkeypatch.setattr(sys.modules["clashhero.cogs.legends"], "_now", lambda: season.end)
+    await press(server, page, "Last season")
+    assert title(page) == f"Season standings · {season_label(season)}"
 
 
 async def test_a_leaderboard_of_too_many_typed_clans_has_no_button(server):  # noqa: F811

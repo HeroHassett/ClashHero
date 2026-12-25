@@ -47,7 +47,7 @@ from clashhero.cogs._base import (
     send_error,
     set_up_live,
 )
-from clashhero.cogs._clan_views import ALL, NOW, clan_page_view, clans_of
+from clashhero.cogs._clan_views import ALL, LAST, NOW, clan_page_view, clans_of
 from clashhero.cogs._info_embeds import summarize_army
 from clashhero.cogs._options import (
     CLAN_OPTION,
@@ -130,6 +130,7 @@ from clashhero.utils.seasons import (
     game_season,
     legend_day_bounds,
     legend_day_id,
+    previous_game_season,
     ranked_week,
     season_by_id,
     season_for_date,
@@ -3181,8 +3182,10 @@ class Legends(BaseCog):
 
     async def clan_page(self, guild_id: int | None, page: str, clan: str, arg: str) -> Page:
         """/legends clan ("legends") or /legends leaderboard, for the command and for each click under it
-        (see ``_clan_views``): today's, or the season's with the id ``arg``."""
+        (see ``_clan_views``): today's, the last season's, or the season's with the id ``arg``."""
         draw = self._clan_board if page == "legends" else self._family_board
+        if arg == LAST:
+            arg = previous_game_season(_now()).id  # 🔄 stays with this season when the next one ends
         tags = await clans_of(self.db, guild_id, clan)
         embed = await draw(guild_id, tags, None if arg == NOW else season_by_id(arg))
         embed.timestamp = discord.utils.utcnow()
