@@ -356,6 +356,19 @@ async def test_a_channel_with_both_logs_reads_once_that_nobody_missed(world, cwl
     assert "Everyone used all their attacks" in missed.text
 
 
+async def test_that_nobody_missed_is_still_posted_when_the_result_doesnt_say_it(world, monkeypatch):
+    def broken(*args):
+        raise ValueError("odd data")
+
+    monkeypatch.setattr(logs_mod, "summarize_war", broken)
+    world.api.rounds = [war := everyone_attacks(War(PREP, war_tag="#W1"))]
+    await world.look(war.end - LOOK)
+    world.channel.messages.clear()
+    await world.look(war.end + MINUTE)
+    [result, missed] = world.channel.messages
+    assert "missed" not in result.text and "Everyone used all their attacks" in missed.text
+
+
 async def test_who_missed_attacks_still_gets_a_post_below_the_result(world):
     world.api.rounds, world.api.others = january()
     end = world.api.rounds[0].end
