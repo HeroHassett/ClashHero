@@ -30,10 +30,12 @@ from clashhero.cogs._base import (
     BaseCog,
     ExpiringView,
     add_maintenance_notice,
+    answered_not_followed,
     check_can_post,
     closed_channels,
     closed_lines,
     keep_running,
+    send_answer,
     send_embeds,
     send_error,
 )
@@ -2332,6 +2334,9 @@ class Legends(BaseCog):
             if not window.contains(_now()):  # another season: up to its last day
                 day = legend_day_id(min(window.end, _now()) - timedelta(seconds=1))
         await interaction.response.defer()
+        if player and not await repo.seasons_for_player(self.db, tag):
+            if await answered_not_followed(interaction, tag):
+                return
         await _send_view(interaction, "season", tag, day, details=details or levels, levels=levels)
 
     @legends.command(name="history", description="A player's legend results across seasons")
@@ -2343,17 +2348,20 @@ class Legends(BaseCog):
         user: discord.User | None = None,
     ) -> None:
         tag = await self._resolve_player(interaction, player, user)
+        seasons = await repo.player_seasons(self.db, tag)
+        if player and not seasons and await answered_not_followed(interaction, tag):
+            return
         row = await self.db.get_player_row(tag)
         names = [r["name"] for r in await self.db.name_history(tag)]
         embed = E.history_embed(
             name=row["name"] if row else tag,
             tag=tag,
-            seasons=await repo.player_seasons(self.db, tag),
+            seasons=seasons,
             best_trophies=row["best_trophies"] if row else None,
             names=names,
             color=await guild_color(self.bot, interaction.guild_id),
         )
-        await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
+        await send_answer(interaction, embed=add_maintenance_notice(self.bot, embed))
 
     @legends.command(
         name="clan", description="A clan's legend leaderboard: today's, or a past season's final standings"

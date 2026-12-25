@@ -20,7 +20,7 @@ import discord
 from discord import app_commands
 
 from clashhero.cogs import _war_views as war_views
-from clashhero.cogs._base import NOT_RESPONDING, BaseCog
+from clashhero.cogs._base import NOT_RESPONDING, BaseCog, answered_not_followed, send_answer
 from clashhero.cogs._war_embeds import (
     CWL_STAT_TITLES,
     attacks_embed,
@@ -1010,6 +1010,8 @@ class CWL(BaseCog):
         tags = await resolve_player_tags(interaction, player, user)
         season = _season(season)
         rows = await war_repo.player_cwl_history(self.db, tags, season)
+        if player and not rows and await answered_not_followed(interaction, tags[0]):
+            return
         if len(tags) == 1:
             latest = {r["player_tag"]: r["name"] for r in reversed(rows)}  # rows are newest first
             names = latest or await war_repo.player_names(self.db, tags)
@@ -1029,7 +1031,7 @@ class CWL(BaseCog):
             clans = sorted({r["clan_tag"] for r in rows if r["cwl_season"] == month})
             for clan_tag, line in (await self._recorded_rounds(clans, month)).items():
                 notes[month, clan_tag] = line
-        await interaction.response.send_message(embed=fill_cwl_history(e, rows, notes))
+        await send_answer(interaction, embed=fill_cwl_history(e, rows, notes))
 
 
 async def setup(bot) -> None:

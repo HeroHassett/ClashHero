@@ -15,7 +15,14 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import account_options
-from clashhero.cogs._base import BaseCog, owns_message, refresh_button, send_error
+from clashhero.cogs._base import (
+    BaseCog,
+    answered_not_followed,
+    owns_message,
+    refresh_button,
+    send_answer,
+    send_error,
+)
 from clashhero.cogs._info_embeds import (
     PAGE_LABELS,
     PLAYER_ACCOUNT_TEMPLATE,
@@ -483,6 +490,8 @@ class Info(BaseCog):
     ) -> None:
         tag = await resolve_player(interaction, player, user)
         rows = await stats.membership_history(self.db, tag)
+        if player and not rows and await answered_not_followed(interaction, tag):
+            return
         known = await self.db.get_player_row(tag)
         lines = membership_lines(rows) or ["No join/leave events recorded for this player."]
         e = await make_embed(
@@ -493,7 +502,7 @@ class Info(BaseCog):
             description="\n".join(lines),
         )
         e.set_footer(text="Clan history · joins and leaves seen in tracked clans")
-        await interaction.response.send_message(embed=e)
+        await send_answer(interaction, embed=e)
 
     # ------------------------------------------------------------------ /player
 

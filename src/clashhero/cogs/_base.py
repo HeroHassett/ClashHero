@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 
 from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
 from clashhero.services.outbox import FAILURES
-from clashhero.utils.fmt import MISSING, and_list, chunk_lines, maintenance_notice
+from clashhero.utils.fmt import MISSING, and_list, chunk_lines, maintenance_notice, make_embed, player_link
 from clashhero.utils.resolve import ResolveError, WrongKind, give_tag, parse_tag, tag_or_none
 from clashhero.utils.style import ICONS, SEP, embed_pages, fail_embed
 
@@ -193,6 +193,12 @@ async def send_error(interaction: discord.Interaction, error: BaseException) -> 
         )
 
 
+async def send_answer(interaction: discord.Interaction, **message: Any) -> None:
+    """Send a command's answer: as the reply, or as a follow-up when the command already deferred."""
+    response = interaction.response
+    await (interaction.followup.send if response.is_done() else response.send_message)(**message)
+
+
 async def send_embeds(
     interaction: discord.Interaction,
     embeds: list[discord.Embed],
@@ -205,11 +211,41 @@ async def send_embeds(
     follow-ups. ``notice``: show the API maintenance notice on them, as ``make_embed`` does."""
     if notice:
         embeds = [add_maintenance_notice(getattr(interaction, "client", None), e) for e in embeds]
-    for i, page in enumerate(embed_pages(embeds)):
-        if i == 0 and not interaction.response.is_done():
-            await interaction.response.send_message(embeds=page, ephemeral=ephemeral)
-        else:
-            await interaction.followup.send(embeds=page, ephemeral=ephemeral)
+    for page in embed_pages(embeds):
+        await send_answer(interaction, embeds=page, ephemeral=ephemeral)
+
+
+# ------------------------------------------------------------------ players ClashHero doesn't follow
+
+
+def no_record(name: str, when: str = "yet") -> str:
+    """What a page says of a player when ClashHero has nothing about the time it's for."""
+    name = discord.utils.escape_markdown(name)
+    who = "It follows members of linked clans and linked accounts."
+    return f"ClashHero has no record of **{name}** {when}. {who}"
+
+
+async def answered_not_followed(interaction: discord.Interaction, tag: str) -> bool:
+    """Instead of an empty page about a player ClashHero doesn't follow: say so, with their name from the
+    game. False for one it does follow, and while the game can't be asked. A tag nobody has raises
+    coc.NotFound, as in /player info. This may defer the command: send the page with ``send_answer``."""
+    client = interaction.client
+    if await client.db.knows_player(tag):
+        return False
+    if not interaction.response.is_done():  # the question may take longer than Discord waits
+        await interaction.response.defer()
+    try:
+        name = (await client.coc.get_player(tag)).name
+    except coc.NotFound:
+        raise
+    except API_ERRORS:
+        return False
+    title = f"{discord.utils.escape_markdown(name)} ({tag})"
+    page = await make_embed(
+        client, interaction.guild_id, title=title, url=player_link(tag), description=no_record(name)
+    )
+    await interaction.followup.send(embed=page)
+    return True
 
 
 # ------------------------------------------------------------------ shared reply helpers

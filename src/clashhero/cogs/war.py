@@ -14,7 +14,7 @@ import discord
 from discord import app_commands
 
 from clashhero.cogs import _war_views as war_views
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
 from clashhero.cogs._war_embeds import (
     DEFAULT_TYPE_HELP,
     PERIOD_CHOICES,
@@ -496,6 +496,8 @@ class War(BaseCog):
             until=until,
             war_type=war_type.value if war_type else war_repo.COMPETITIVE,
         )
+        if player and not h.wars and await answered_not_followed(interaction, tags[0]):
+            return
         names = await war_repo.player_names(self.db, tags)
         name = (
             names.get(tags[0], tags[0])
@@ -505,7 +507,7 @@ class War(BaseCog):
         color = await guild_color(self.bot, interaction.guild_id)
         tag = tags[0] if len(tags) == 1 else None
         e = history_embed(name, label, h, color, tag=tag, kind_label=war_type_label(war_type))
-        await interaction.response.send_message(embed=with_notice(e, maintenance_notice(self.bot)))
+        await send_answer(interaction, embed=with_notice(e, maintenance_notice(self.bot)))
 
     # ------------------------------------------------------------------ /caller
 

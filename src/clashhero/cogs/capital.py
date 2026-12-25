@@ -9,7 +9,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
 from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text, since_lines
 from clashhero.cogs._log_embeds import arrow, raid_medal_lines
 from clashhero.cogs._war_embeds import bold_count, resolve_player_tags
@@ -232,6 +232,8 @@ class Capital(BaseCog):
     ) -> None:
         tags = await resolve_player_tags(interaction, player, user)
         rows = await cap_repo.player_raid_history(self.db, tags)
+        if player and not rows and await answered_not_followed(interaction, tags[0]):
+            return
         one = len({r["player_tag"] for r in rows}) == 1
         if one:  # one player: "Name (#TAG)" linked to their profile
             name, tag = rows[0]["name"], rows[0]["player_tag"]
@@ -243,7 +245,7 @@ class Capital(BaseCog):
         )
         if one:
             e.set_footer(text="Raid history")
-        await interaction.response.send_message(embed=e)
+        await send_answer(interaction, embed=e)
 
 
 async def setup(bot) -> None:

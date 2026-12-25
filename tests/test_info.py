@@ -489,6 +489,7 @@ async def test_clan_history_lists_the_newest_and_counts_the_rest(db):
 
     cog = info_cog(db)
     interaction, sent = command_interaction(db)
+    await db.store_player_row("#2PP", {"name": "Ann"}, "x")
     await cog.clan_history.callback(cog, interaction, "#2PP")
     assert sent[0]["embed"].description == "No join/leave events recorded for this player."
     await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2J8', 'Best Clan', 'x')")

@@ -653,6 +653,14 @@ class Database:
     async def get_player_row(self, player_tag: str) -> Row | None:
         return await self.fetchone("SELECT * FROM players WHERE player_tag = ?", (player_tag,))
 
+    async def knows_player(self, player_tag: str) -> bool:
+        """Whether ClashHero follows a player, or did: it keeps their wars longer than their profile."""
+        return await self.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM players WHERE player_tag = ?) "
+            "OR EXISTS (SELECT 1 FROM war_members WHERE player_tag = ? AND is_opponent = 0)",
+            (player_tag, player_tag),
+        )
+
     _PLAYER_COLUMNS = frozenset(
         {
             "name",
