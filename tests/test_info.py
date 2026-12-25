@@ -1,5 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from clashhero.cogs._info_embeds import (
     UnitLevel,
     activity_histogram,
@@ -13,6 +15,10 @@ from clashhero.cogs.summary import missed_by_clan, missed_by_player, win_rate
 from clashhero.repos import stats
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
+
+
+def iso(at):
+    return at.isoformat()
 
 
 def test_ago():
@@ -195,6 +201,49 @@ async def test_membership_history(db):
     rows = await stats.membership_history(db, "#A")
     assert [r["kind"] for r in rows] == ["leave", "join"]
     assert await stats.join_dates(db, "#C") == {"#A": "2026-11-01"}
+
+
+async def moves(db, *events):
+    """Stores (clan, "join" or "leave", time) of the player #A, in this order."""
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES (?, '#A', ?, ?)",
+        events,
+    )
+
+
+async def history(db):
+    return [(r["clan_tag"], r["kind"]) for r in await stats.membership_history(db, "#A")]
+
+
+@pytest.mark.parametrize("stored", [("leave", "join"), ("join", "leave")])
+async def test_a_move_seen_in_one_moment_ends_with_the_join(db, stored):
+    halves = {"leave": ("#OLD", "leave", iso(NOW)), "join": ("#NEW", "join", iso(NOW))}
+    await moves(db, *(halves[half] for half in stored))
+    assert await history(db) == [("#NEW", "join"), ("#OLD", "leave")]
+
+
+async def test_a_move_whose_join_was_seen_first_ends_with_the_join(db):
+    """The clans are read one after the other. Nobody is in two of them."""
+    await moves(
+        db,
+        ("#A1", "join", iso(NOW - timedelta(days=3))),
+        ("#B1", "join", iso(NOW - timedelta(minutes=2))),  # over to B ...
+        ("#C1", "join", iso(NOW - timedelta(minutes=1))),  # ... and at once to C
+        ("#A1", "leave", iso(NOW)),
+        ("#B1", "leave", iso(NOW + timedelta(minutes=1))),
+    )
+    assert await history(db) == [
+        ("#C1", "join"),
+        ("#B1", "leave"),
+        ("#B1", "join"),
+        ("#A1", "leave"),
+        ("#A1", "join"),
+    ]
+
+
+async def test_a_quick_visit_ends_with_the_leave(db):
+    await moves(db, ("#C", "join", iso(NOW)), ("#C", "leave", iso(NOW + timedelta(minutes=1))))
+    assert await history(db) == [("#C", "leave"), ("#C", "join")]
 
 
 # ------------------------------------------------------------------ displays
