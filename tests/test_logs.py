@@ -1617,6 +1617,7 @@ async def test_lineup_changes_compare_with_the_round_before_in_the_same_cwl(cog,
     event = replace(event, war_tag="#N2", locks_at=datetime(2026, 12, 19, 8, tzinfo=UTC))
     await cog.on_clash_cwl_round_prepared(event)  # the second CWL's round 1 was never stored
     assert set(by_type(sent)) == {"war_state"}
+    await db.execute("DELETE FROM cwl_round_posts")  # as if it was the first look
     await store_cwl_round(db, 1, [A, B, D], day=17)
     await cog.on_clash_cwl_round_prepared(event)
     added, removed = by_type(sent)["cwl_lineup_change"].description.split("\n\n")
