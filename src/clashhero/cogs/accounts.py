@@ -7,7 +7,7 @@ autoroles/nicknames update immediately, and posts the "welcome" server log.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +19,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._info_embeds import fit, previous_names
+from clashhero.cogs._link_account import Asked, player_list
 from clashhero.cogs._log_embeds import _profile_line, player_ref, th_icon
 from clashhero.cogs.info import badge_of, clan_heading
 from clashhero.services.emojis import EMOJIS
@@ -350,6 +351,37 @@ class Accounts(BaseCog):
     ) -> None:
         target = user or interaction.user
         tag = await resolve_typed_player(interaction, player_tag)
+
+        async def answer(player: Any, existing: Any) -> None:
+            # An only account is the default anyway: nothing to say about it.
+            say_default = is_default and len(await self.db.get_linked_tags(target.id)) > 1
+            whose = "your" if target.id == interaction.user.id else "their"
+            label = account_label(player.name, player.tag, player.town_hall)
+            if existing and existing["discord_user_id"] == target.id:
+                text = f"{label} is already linked to {target.mention}"
+                if say_default:
+                    since = "already" if existing["is_default"] else "is now"
+                    text += f" and {since} {whose} default account"
+                text += "."
+            else:
+                moved = f" (moved from <@{existing['discord_user_id']}>)" if existing else ""
+                text = f"Linked {label} to {target.mention}{moved}."
+                text += f" It's now {whose} default account." if say_default else ""
+            await interaction.followup.send(embed=ok_embed(text))
+
+        await self.link_account(interaction, tag, target, answer, is_default=is_default)
+
+    async def link_account(
+        self,
+        interaction: discord.Interaction,
+        tag: str,
+        target: discord.abc.User,
+        answer: Callable[[Any, Any], Awaitable[None]],
+        *,
+        is_default: bool = False,
+    ) -> None:
+        """Link ``tag`` to ``target`` for whoever asks, or raise why that isn't allowed. ``answer`` gets
+        the player and the link there was before; the roles and the log come after it."""
         is_manager = await has_permission(interaction, "links")
         if target.id != interaction.user.id and not is_manager:
             raise app_commands.CheckFailure(
@@ -371,21 +403,25 @@ class Accounts(BaseCog):
         await self._store(player)
         if is_default:
             await self.db.set_default_account(target.id, player.tag)
-        # An only account is the default anyway: nothing to say about it.
-        say_default = is_default and len(await self.db.get_linked_tags(target.id)) > 1
-        whose = "your" if target.id == interaction.user.id else "their"
-        label = account_label(player.name, player.tag, player.town_hall)
-        if existing and not moving:
-            text = f"{label} is already linked to {target.mention}"
-            if say_default:
-                text += f" and {'already' if existing['is_default'] else 'is now'} {whose} default account"
-            text += "."
-        else:
-            moved = f" (moved from <@{existing['discord_user_id']}>)" if moving else ""
-            text = f"Linked {label} to {target.mention}{moved}."
-            text += f" It's now {whose} default account." if say_default else ""
-        await interaction.followup.send(embed=ok_embed(text))
+        await answer(player, existing)
         await self._after_link(interaction, target, player, existing)
+
+    async def which_player(
+        self,
+        interaction: discord.Interaction,
+        clan_tag: str,
+        after: str,
+        then: Callable[[discord.Interaction], Awaitable[None]],
+    ) -> None:
+        """Ask somebody without a linked account, in a private message, which player of the clan they
+        are, and link that. ``after``: a sentence on what they can do then; ``then`` does it."""
+        clan = await self.db.get_clan_row(clan_tag)
+        color = await guild_color(self.bot, interaction.guild_id)
+        page = await player_list(
+            Asked(self, clan_tag, clan["name"] if clan else clan_tag, color, after, then)
+        )
+        await interaction.response.send_message(embed=page.embed(), view=page, ephemeral=True)
+        page.origin = interaction
 
     async def _delete_autocomplete(
         self, interaction: discord.Interaction, current: str

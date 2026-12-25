@@ -125,6 +125,14 @@ class FakeBot:
         self.channels = {c.id: c for c in channels}
         self.outsiders = set()  # who isn't in its servers
         self.coc = NS(get_player=self._get_player)
+        self.cogs = {}
+        self.dispatched = []
+
+    def get_cog(self, name):
+        return self.cogs.get(name)
+
+    def dispatch(self, *event):
+        self.dispatched.append(event)
 
     def get_guild(self, gid):
         return FakeGuild(gid, without=self.outsiders)
@@ -154,6 +162,9 @@ class FakeResponse:
 
     async def edit_message(self, **kw):
         self.calls.append(("edit", kw.get("content"), kw))
+
+    async def send_modal(self, modal):
+        self.calls.append(("modal", None, {"modal": modal}))
 
     def last(self, kind=None):
         calls = [c for c in self.calls if kind is None or c[0] == kind]
