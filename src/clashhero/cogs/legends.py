@@ -3206,6 +3206,15 @@ class Legends(BaseCog):
         embed, view = await self.clan_page(interaction.guild_id, "legends", tag, past.id if past else NOW)
         await interaction.response.send_message(embed=embed, view=view)
 
+    async def _season_standings(self, tags: list[str], season: Window, **look: Any) -> discord.Embed:
+        """How the clans finished a season that's over."""
+        # Asked first: if the ranking comes in between, the page isn't called final with other numbers.
+        official = await ranks.final_ranking_id(self.db, season) is not None
+        standings = await repo.final_standings(self.db, tags, season)
+        return E.standings_embed(
+            season=season, standings=standings, official=official, clans=len(tags), **look
+        )
+
     async def _clan_board(self, guild_id: int | None, tags: list[str], past: Window | None) -> discord.Embed:
         [tag] = tags
         row = await self.db.get_clan_row(tag)
@@ -3216,8 +3225,7 @@ class Legends(BaseCog):
             badge_url=row["badge_url"] if row else None,
         )
         if past:
-            standings = await repo.final_standings(self.db, tags, past)
-            return E.standings_embed(season=past, standings=standings, **look)
+            return await self._season_standings(tags, past, **look)
         members = await repo.legend_members(self.db, tags)
         entries = await repo.board_entries(self.db, members, legend_day_id())
         return E.board_embed(title="Legends today", entries=entries, latest=E.LATEST_BATTLES, **look)
@@ -3247,8 +3255,7 @@ class Legends(BaseCog):
     ) -> discord.Embed:
         color = await guild_color(self.bot, guild_id)
         if past:
-            standings = await repo.final_standings(self.db, tags, past)
-            return E.standings_embed(season=past, standings=standings, clans=len(tags), color=color)
+            return await self._season_standings(tags, past, color=color)
         members = await repo.legend_members(self.db, tags)
         entries = await repo.board_entries(self.db, members, legend_day_id())
         embed = E.board_embed(

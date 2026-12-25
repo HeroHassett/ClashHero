@@ -342,7 +342,7 @@ async def test_a_past_season_stays_one(server):  # noqa: F811
     await press(server, page, "Beta")
     for message in (page, family):
         await press(server, message, REFRESH)
-        assert title(message) == f"Final standings · {season_label(last)}"
+        assert title(message) == f"Season standings · {season_label(last)}"
     assert "2QQ" in str(page.data["embeds"])
 
 
