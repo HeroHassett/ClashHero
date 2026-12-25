@@ -15,8 +15,8 @@ from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import capital, reminders
 from clashhero.utils.checks import MissingManagerRole
 
-# The commands anyone may use; some of them ask inside for more. All others refuse people without a
-# manager role.
+# The commands anyone may use. All others refuse people without a manager role. Some of these keep a
+# part for managers, which needs a test of its own: see "who may do what" in test_event_to_post.py.
 FOR_EVERYONE = """
 about
 alias: list
@@ -118,7 +118,8 @@ async def test_a_manager_role_opens_its_own_commands_only(bot):
     everyone = await open_to(bot)
     more = [await open_to(bot, role=role) - everyone for role in range(1, len(columns) + 1)]
     assert more[0] == {c.qualified_name for c in commands(bot)} - everyone
-    assert [{name.split()[0] for name in names} for names in more[1:]] == [{"roster"}, set(), {"flag"}]
+    for names, group in zip(more[1:], ("roster", "", "flag"), strict=True):
+        assert names == {name for name in more[0] if name.split()[0] == group}
 
 
 async def test_every_town_hall_option_goes_up_to_the_newest_one(bot):

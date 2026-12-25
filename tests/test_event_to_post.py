@@ -13,10 +13,12 @@ from discord import app_commands
 from test_autoroles import MEMBER, clan_world, role_ids, store_player
 from test_logs import raid_events, raid_weekend
 from test_resilience import restore_tiers  # noqa: F401  (fixture)
+from test_war import add_war
 
 from clashhero import events as ev
 from clashhero.bot import ClashHeroBot
 from clashhero.cogs.accounts import Accounts
+from clashhero.cogs.autoroles import Autoroles
 from clashhero.cogs.legends import BOARD_KIND, Legends
 from clashhero.cogs.live import Live
 from clashhero.cogs.logs import Logs
@@ -24,17 +26,21 @@ from clashhero.cogs.privacy import ConfirmDelete, Privacy
 from clashhero.cogs.reminders import Reminders
 from clashhero.cogs.rosters import Rosters
 from clashhero.cogs.setup import Setup
+from clashhero.cogs.todo import Todo
+from clashhero.cogs.war import War
 from clashhero.config import Config
 from clashhero.repos import autoroles as autorole_repo
 from clashhero.repos import legends as legend_repo
 from clashhero.repos import reminders as reminder_repo
 from clashhero.repos import rosters as roster_repo
+from clashhero.repos import war as war_repo
 from clashhero.services.outbox import send_clan_log
 from clashhero.utils import ranked
 from clashhero.utils.checks import MissingManagerRole
 from clashhero.utils.resolve import ResolveError
 
 CLAN, ALICE, BOB = "#2PPPP", "#8QQQQ", "#9LLLL"
+SAM = NS(id=20, mention="<@20>")
 
 
 class Channel:
@@ -188,7 +194,7 @@ async def test_a_reminder_role_lets_people_in_or_keeps_them_out(db, mode, pinged
 
 @pytest.fixture
 async def track(db):
-    """``run`` /track add or remove for Alice's battles as somebody in the server."""
+    """``run`` /track add, edit or remove for Alice's battles as somebody in the server."""
     alice = NS(tag=ALICE, name="Alice", league=NS(name="Legend League I"))
     client = bot(db, coc=NS(get_player=AsyncMock(return_value=alice)))
     cog = Legends(client)
@@ -217,11 +223,31 @@ async def test_only_a_manager_makes_an_alert_ping_a_role(track):
     assert await track("add", manager=True, **pinging) == [(10, 100, 7)]
 
 
+async def test_only_a_manager_gives_an_alert_a_ping_role_later(track):
+    await track("add", channel=Channel(100))
+    with pytest.raises(ResolveError, match="Only managers can set a ping role"):
+        await track("edit", ping_role=NS(id=7))
+    assert await track("edit", manager=True, ping_role=NS(id=7)) == [(10, 100, 7)]
+
+
 async def test_only_a_manager_removes_someone_elses_alert(track):
     await track("add", channel=Channel(100))
     with pytest.raises(ResolveError, match="You have no alerts"):
         await track("remove", 20)
     assert await track("remove", 20, manager=True) == []
+
+
+@pytest.mark.parametrize("manager", [False, True])
+async def test_only_a_manager_sees_someone_elses_alerts(track, db, manager):
+    channel = Channel(100)
+    await track("add", channel=channel)
+    cog = Legends(bot(db, channel))
+    sam = used_by(cog.bot, 20, manager=manager)
+    await cog.track_list.callback(cog, sam)
+    [embed] = sam.response.send_message.call_args.kwargs["embeds"]
+    assert (ALICE in embed.description) == manager
+    offered = await cog._sub_autocomplete(sam, "")  # by /track edit and /track remove
+    assert [choice.value for choice in offered] == [ALICE] * manager
 
 
 # ------------------------------------------------------------------ privacy
@@ -278,6 +304,37 @@ async def test_nobody_unlinks_someone_elses_account(db):
     with pytest.raises(MissingManagerRole):
         await cog.link_delete.callback(cog, used_by(client, 20), ALICE)
     assert await db.get_linked_tags(10) == [ALICE]
+
+
+@pytest.mark.parametrize(
+    ("kind", "command", "options", "role"),
+    [
+        (Accounts, "link_create", {"player_tag": ALICE, "user": SAM}, "Links"),
+        (Autoroles, "refresh", {"user": SAM}, "Links"),
+        (Autoroles, "refresh", {"everyone": True}, "Bot"),
+        (Rosters, "suggest", {"roster": "CWL", "apply": True}, "Roster"),
+        (Todo, "inactive", {"clan": CLAN, "ping": True}, "Bot"),
+    ],
+)
+async def test_a_command_for_everyone_keeps_its_part_for_managers(db, kind, command, options, role):
+    await roster_repo.create_roster(db, 1, CLAN, "CWL")
+    cog = kind(bot(db))
+    with pytest.raises(app_commands.CheckFailure, match=f"need Manage Server or the {role} Manager role"):
+        await getattr(cog, command).callback(cog, used_by(cog.bot, 10), **options)
+
+
+async def test_only_a_manager_clears_someone_elses_claim(db):
+    await db.add_guild_clan(1, CLAN)
+    war = await add_war(db, CLAN, state="inWar")
+    await war_repo.set_caller(db, 1, war, 3, player_tag=None, user_id=SAM.id, note=None, assigned_by=SAM.id)
+    cog = War(bot(db))
+    with pytest.raises(ResolveError, match="Only the person who claimed that base"):
+        await cog.caller_clear.callback(cog, used_by(cog.bot, 10), 3, CLAN)
+    with pytest.raises(MissingManagerRole):  # all claims
+        await cog.caller_clear.callback(cog, used_by(cog.bot, 10), None, CLAN)
+    assert len(await war_repo.get_callers(db, 1, war)) == 1
+    await cog.caller_clear.callback(cog, used_by(cog.bot, 10, manager=True), 3, CLAN)
+    assert await war_repo.get_callers(db, 1, war) == []
 
 
 # ------------------------------------------------------------------ roles, live messages, rosters
