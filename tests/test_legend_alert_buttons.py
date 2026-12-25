@@ -656,9 +656,11 @@ def sent(monkeypatch, drawn):
 
 
 async def reminders(db, now=DUE, guild=None):
+    """The bot's round at that moment."""
     legends = cog.Legends(NS(db=db, get_guild=lambda gid: guild))
-    for sub in await repo.reminder_subscriptions(db):
-        await legends._remind(sub, now)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(cog, "_now", lambda: now)
+        await legends.reminder_loop.coro(legends)
 
 
 async def test_reminder_dm_when_attacks_are_left(db, sent):
@@ -769,7 +771,7 @@ async def test_a_reminder_says_what_ends_for_the_player(db, sent, league, ends, 
     assert dm.embed.description.split("\n")[1] == f"⏱️ {says}: <t:{int(ends.timestamp())}:R>"
 
 
-async def test_reminder_only_subscription_gets_no_battle_alerts(db, monkeypatch):
+async def test_reminder_only_subscription_gets_no_battle_alerts(db, sent):
     await repo.add_subscription(
         db,
         guild_id=None,
@@ -780,12 +782,6 @@ async def test_reminder_only_subscription_gets_no_battle_alerts(db, monkeypatch)
         reminder=True,
         created_by=1,
     )
-    delivered = []
-
-    async def deliver(self, sub, embed, event):
-        delivered.append(sub["id"])
-
-    monkeypatch.setattr(cog.Legends, "_deliver", deliver)
     event = NS(
         player_tag=TAG,
         name="Hero",
@@ -805,4 +801,4 @@ async def test_reminder_only_subscription_gets_no_battle_alerts(db, monkeypatch)
         army_share_code=None,
     )
     await cog.Legends(NS(db=db)).on_clash_legend_battle(event)
-    assert delivered == []
+    assert sent.dms == [] and sent.posts == []

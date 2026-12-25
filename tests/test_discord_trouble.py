@@ -884,7 +884,8 @@ async def follow_alice(db, *, user=1, channel=0):
 async def test_a_legend_reminder_discord_couldnt_take_arrives_while_theres_time(db, clock, legends):
     await alice(db)
     await follow_alice(db, user=1)
-    await follow_alice(db, user=2, channel=HERE)
+    for user in (2, 3):  # in a channel it's one reminder for both
+        await follow_alice(db, user=user, channel=HERE)
     clock.set(RESET - timedelta(hours=1, minutes=5))
     app = legends.bot
     app.away = app.clock() + 35 * 60  # until half an hour before the reset
