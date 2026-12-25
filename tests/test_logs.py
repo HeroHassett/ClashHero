@@ -133,10 +133,14 @@ def test_war_attack_post(monkeypatch):
         ("Meadow", "<:ui_war_star:1> **42** · 95.33%"),  # ours first, named
         ("Red\\_Rocks", "<:ui_war_star:1> **39** · 90.10%"),
     ]
-    assert e.footer.text == "vs Red_Rocks · CWL round 7 · 14/15 attacks"
+    assert e.footer.text == "vs Red_Rocks · CWL round 7 · our attack 14 of 15"
     assert (e.footer.icon_url, e.timestamp, e.color) == ("https://badge/theirs.png", at, E.GREEN)
-    fresh = E.war_attack_embed(CWL_WAR, {**attack, "is_fresh": 1, "is_opponent": 1}, "Carol", "Ann")
+    theirs = {**attack, "is_fresh": 1, "is_opponent": 1}
+    fresh = E.war_attack_embed({**CWL_WAR, "opponent_attacks": 13}, theirs, "Carol", "Ann")
     assert fresh.description.endswith("· first hit on this base") and fresh.color == E.RED
+    assert fresh.footer.text == "vs Red_Rocks · CWL round 7 · their attack 13 of 15"
+    uncounted = E.war_attack_embed({**CWL_WAR, "opponent_attacks": None}, theirs, "Carol", "Ann")
+    assert uncounted.footer.text == "vs Red_Rocks · CWL round 7"
 
 
 def test_war_state_posts():
@@ -1099,6 +1103,16 @@ def test_top_attackers_show_the_number_they_are_ranked_by():
     one = top_attacker("#C", "Cy", stars=3, new_stars=2, destruction=91.0, triples=0)
     cwl = E.war_state_embed(CWL_WAR, "warEnded", summary=war_summary(used=1, possible=1, top=(one,)))
     assert "**2** new (3 total)" in cwl.fields[-1].value and "**91%**" in cwl.fields[-1].value
+
+
+def test_top_attackers_say_how_many_more_did_the_same():
+    """They are named by their place on the map then."""
+    three = tuple(top_attacker(f"#{n}", n) for n in ("Ann", "Bob", "Cid"))
+    fields = {}
+    for level in (8, 0):
+        embed = E.war_state_embed(CWL_WAR, "warEnded", summary=war_summary(top=three, level=level))
+        fields[level] = {f.name: f.value for f in embed.fields}["Top attackers"].split("\n")
+    assert fields[8] == [*fields[0], "and **8** more did the same"] and len(fields[0]) == 3
 
 
 def test_the_place_comes_last_in_a_result_with_or_without_a_summary():

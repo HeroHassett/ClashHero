@@ -1,5 +1,7 @@
 """summarize_war: attacks used and missed, triples and the top attackers from stored rows."""
 
+import pytest
+
 from clashhero.repos.war import score_after, summarize_war
 
 
@@ -94,6 +96,29 @@ def test_only_the_top_three_attackers():
     attacks = [attack(1, "#D", 3, new=0), attack(2, "#A", 3), attack(3, "#B", 2), attack(4, "#C", 1)]
     s = summarize_war(war(team_size=4, clan_attacks=4), members, attacks)
     assert [t.name for t in s.top] == ["Alice", "Bob", "Cara"]
+
+
+@pytest.mark.parametrize(
+    ("stars", "level"),
+    [
+        ([3] * 11, 8),
+        ([3] * 3, 0),
+        ([3, 2, 2, 2, 2], 0),  # one was better than the others: "the same" as whom?
+        ([3, 3, 2, 2, 1], 0),
+        ([3, 3, 3, 3, 2], 1),
+    ],
+)
+def test_how_many_did_as_well_as_the_three_named(stars, level):
+    members = [member(f"#{i}", f"P{i}", i) for i in range(1, len(stars) + 1)]
+    attacks = [attack(i, f"#{i}", n, dest=100.0) for i, n in enumerate(stars, 1)]
+    s = summarize_war(war(team_size=15, clan_attacks=len(stars)), members, attacks)
+    assert (len(s.top), s.level) == (3, level)
+
+
+def test_the_same_stars_with_less_destruction_arent_the_same():
+    members = [member(f"#{i}", f"P{i}", i) for i in range(1, 6)]
+    attacks = [attack(i, f"#{i}", 2, dest=80.0 if i < 5 else 79.0) for i in range(1, 6)]
+    assert summarize_war(war(team_size=5, clan_attacks=5), members, attacks).level == 1
 
 
 def test_an_attacker_missing_from_the_members_shows_their_tag():

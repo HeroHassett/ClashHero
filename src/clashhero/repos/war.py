@@ -113,6 +113,7 @@ class WarSummary:
     triples: int | None  # None when our attack record is incomplete
     opp_triples: int | None  # None when theirs is incomplete
     top: tuple[TopAttacker, ...]  # up to 3; empty when ours is incomplete
+    level: int = 0  # how many others did exactly as well, when all three in top did
 
 
 def attacks_per(war: Mapping[str, Any]) -> int:
@@ -156,6 +157,7 @@ def summarize_war(
     used = len(mine) if complete else clan_attacks
 
     top: tuple[TopAttacker, ...] = ()
+    level = 0
     if complete:
         info = {m["player_tag"]: m for m in ours}
         by_tag: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
@@ -177,8 +179,14 @@ def summarize_war(
                     triples=_triples(hits),
                 )
             )
-        rows.sort(key=lambda t: (-t.new_stars, -t.stars, -t.destruction, t.map_position or 99, t.name))
+
+        def result(t: TopAttacker) -> tuple[float, ...]:
+            return -t.new_stars, -t.stars, -t.destruction
+
+        rows.sort(key=lambda t: (*result(t), t.map_position or 99, t.name))
         top = tuple(rows[:3])
+        if len(rows) > 3 and result(rows[0]) == result(rows[2]):
+            level = sum(result(t) == result(rows[0]) for t in rows[3:])
 
     return WarSummary(
         used=used,
@@ -189,6 +197,7 @@ def summarize_war(
         triples=_triples(mine) if complete else None,
         opp_triples=_triples(opp) if opp_used == len(opp) else None,
         top=top,
+        level=level,
     )
 
 
