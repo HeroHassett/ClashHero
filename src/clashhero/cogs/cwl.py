@@ -1130,11 +1130,11 @@ class CWL(BaseCog):
         return f"ClashHero started tracking this clan on {ts(since, 'D')}, after this CWL."
 
     async def _recorded_rounds(self, clan_tags: Sequence[str], season: str) -> dict[str, str]:
-        """The line over a CWL season's numbers of each clan with rounds fought without the bot: which
-        ones they come from."""
+        """The line over a CWL season's numbers of each clan with rounds fought without the bot, the one
+        that's on now included: which ones they come from."""
         stored = await war_repo.cwl_season_rounds(self.db, clan_tags, season)
         texts = {
-            tag: recorded_rounds_text(rounds, over=war_repo.cwl_is_over(rounds, utcnow()))
+            tag: recorded_rounds_text(rounds, over=True, total=war_repo.cwl_rounds_begun(rounds, utcnow()))
             for tag, rounds in stored.items()
         }
         return {tag: f"{ICONS['warning']} {text}" for tag, text in texts.items() if text}
