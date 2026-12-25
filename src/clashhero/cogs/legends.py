@@ -898,7 +898,7 @@ async def _season_image(
             day_ranks=day_ranks,
             day_ends=day_ends,
             rank_now=await ranks.current_rank(bot.db, tag, now) if window.contains(now) else None,
-            cut_short=await _cut_short(bot, tag, summary.days),
+            cut_short=await _season_cut_short(bot, tag, window, summary, day_ends),
         )
         if card.today is None:
             estimated = await _last_count(bot.db, tag, window, card.trophies)
@@ -1745,7 +1745,7 @@ async def _logs_season_view(
         ranks=day_ranks,
         ends=day_ends,
         rank_now=await ranks.current_rank(bot.db, tag, now) if today is not None else None,
-        cut_short=await _cut_short(bot, tag, summary.days),
+        cut_short=await _season_cut_short(bot, tag, window, summary, day_ends),
     )
 
 
@@ -1973,6 +1973,29 @@ async def _is_known(bot, player: PlayerNow) -> bool:
     season = game_season(now).start.date().isoformat()
     nights = await ranks.eod_trophies_by_day(bot.db, tag, season, legend_day_id(now))
     return bool(nights or player.recorded_at or await repo.seasons_for_player(bot.db, tag))
+
+
+async def _season_cut_short(
+    bot, tag: str, window: Window, summary: repo.SeasonSummary, nights: Mapping[str, int]
+) -> set[str]:
+    """``_cut_short`` for a season, where each day stands beside the one before: a finished day in Legend I
+    whose battles don't lead on from there was recorded only in part too, as when ClashHero began to follow
+    the player in the middle of it. Not one with 8 defenses, up to which the game fills every day somebody
+    plays: there the count is off. ``nights``: the trophies at the end of the days in the nightly rankings."""
+    cut, today = await _cut_short(bot, tag, summary.days), legend_day_id(_now())
+    eve = legend_day_id(window.start - timedelta(seconds=1))  # everyone starts a season at 5000
+    ends = {**nights, **{d.day: d.end for d in summary.days if d.end is not None}, eve: LEGEND_RESET_TROPHIES}
+    for d in summary.days:
+        if d.day >= today or not (d.stats.attacks or d.stats.defenses):
+            continue
+        day = date.fromisoformat(d.day)
+        start = _of_legend_one(ends.get((day - timedelta(days=1)).isoformat()))
+        if start is not None and day.weekday() == 0:  # Monday's reset lifts everyone to 5000
+            start = max(start, LEGEND_RESET_TROPHIES)
+        whole = len(d.stats.defenses) >= repo.BATTLES_PER_DAY
+        if not whole and not E.adds_up(start, _of_legend_one(d.end), d.stats.net):
+            cut.add(d.day)
+    return cut
 
 
 # The API's trophy count can stay behind the battle log, and behind the daily reset, this long.

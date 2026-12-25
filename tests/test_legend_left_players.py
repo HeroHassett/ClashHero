@@ -400,6 +400,58 @@ async def test_the_season_card_leaves_the_day_a_player_left_out_of_the_averages(
     assert [p.day.isoformat() for p in card.shown if p.partial] == ["2026-12-04"]
 
 
+async def fought(db, day: str, end: int, *battles: int) -> None:
+    """A day whose record begins with the first of these ``battles``: what each one won or lost."""
+    await recorded(db, day, end - sum(battles), end)
+    for i, n in enumerate(battles):
+        await db.execute(
+            "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+            "occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (TAG, day, SEASON, "attack" if n > 0 else "defense", n, 0, f"{day}T20:{i:02d}:00+00:00"),
+        )
+
+
+@pytest.mark.parametrize(
+    ("day", "before", "end", "battles", "in_part"),
+    [
+        pytest.param("2026-12-09", 5107, 5069, [-32] * 5, True, id="followed since the evening"),
+        pytest.param("2026-12-09", 5107, 5137, [30] * 8 + [-30] * 7, False, id="all of it, with 7 defenses"),
+        pytest.param("2026-12-09", 5107, 5104, [30] * 8 + [-30] * 8, False, id="every battle, but 3 off"),
+        pytest.param("2026-12-09", None, 5069, [-32] * 5, False, id="nobody knows where it began"),
+        pytest.param("2026-12-14", 4963, 5010, [40, -30], False, id="a Monday that began at 5000 again"),
+        pytest.param("2026-12-14", 5107, 5117, [40, -30], False, id="a Monday that went on"),
+        pytest.param("2026-12-14", 4963, 4973, [40, -30], True, id="a Monday with a battle too few"),
+        pytest.param(SEASON, 5300, 5010, [40, -30], False, id="the season's first day"),
+        pytest.param(SEASON, 5010, 5020, [40, -30], True, id="the season's first day, in part"),
+        pytest.param(TODAY, 5107, 5107, [40], False, id="today isn't over"),
+    ],
+)
+async def test_a_day_that_doesnt_go_on_from_the_one_before_is_marked(
+    left, drawn, day, before, end, battles, in_part
+):
+    """ClashHero began to follow Alice (again) in the middle of it: what it recorded adds up, but the
+    day has more. A complete one has 8 defenses, as the game fills them up, or leads to its end."""
+    if before is not None:
+        eve = (cog._noon(day) - timedelta(days=1)).date().isoformat()
+        await recorded(left, eve, before, before, season="2026-11-02" if day == SEASON else SEASON)
+    await fought(left, day, end, *battles)
+    embed = await page(left, "season")
+    [row] = [line for line in embed.description.splitlines() if f"{day[5:7]}/{day[8:]}" in line]
+    assert ("*" in row) is in_part
+    assert [p.partial for p in drawn["season"].days if p.day.isoformat() == day] == [in_part]
+
+
+async def test_a_day_recorded_from_the_middle_on_is_in_no_average(left, drawn):
+    """Where December 19 ended is known from the nightly ranking alone."""
+    await left.execute("DELETE FROM legend_days")
+    await fought(left, "2026-12-03", 5120, 40, -20)
+    await fought(left, "2026-12-20", 4910, -32)
+    await page(left, "season")
+    card = drawn["season"]
+    assert (card.defense_per_day, card.net_per_day, card.net_days) == (-20, 20, 1)
+    assert [p.day.isoformat() for p in card.shown if p.partial] == ["2026-12-20"]
+
+
 async def test_the_text_of_a_day_nobody_recorded(left, monkeypatch):
     """The reply when the image can't be drawn."""
 
