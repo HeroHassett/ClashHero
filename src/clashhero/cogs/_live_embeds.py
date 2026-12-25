@@ -229,7 +229,7 @@ def war_embed(
 def games_cap(cap: int | None = None) -> int:
     """How many points of one player count in this Clan Games, the one rule every Clan Games display
     uses: ``cap`` when someone gave one (the /clangames or /live option, for an event that raises
-    it), else the usual 10,000. The API doesn't say, and stored points can't tell: a single
+    it), else the usual one. The API doesn't say, and stored points can't tell: a single
     over-counted total would change it for every clan."""
     return cap or GAMES_PLAYER_CAP
 

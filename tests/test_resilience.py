@@ -1,7 +1,9 @@
 """Behaviour that keeps the bot working through Clash of Clans updates."""
 
 import logging
+import re
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -39,6 +41,9 @@ def test_unknown_battle_types_logged_once(caplog):
         assert battlelog.note_unknown_types(b) == set()
     assert sum("brandNewMode" in r.message for r in caplog.records) == 1
     assert not b[0].ranked
+    [section] = re.findall(r"See '(.+)' in docs/self-hosting\.md", caplog.text)
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "self-hosting.md").read_text("utf-8")
+    assert "RANKED_TYPES" in guide.split(f"\n## {section}\n")[1].split("\n## ")[0]  # where to add it
 
 
 async def test_one_bad_player_doesnt_stop_the_cycle(setup):  # noqa: F811

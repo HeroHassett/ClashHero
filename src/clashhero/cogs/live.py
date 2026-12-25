@@ -15,7 +15,7 @@ from clashhero.cogs import _live_embeds as L
 from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
 from clashhero.cogs._war_embeds import with_notice
 from clashhero.constants import LIVE_KINDS
-from clashhero.repos.capital import games_counted_since
+from clashhero.repos.capital import GAMES_PLAYER_CAP, games_counted_since
 from clashhero.services.outbox import update_live_message
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import guild_color, maintenance_notice, ts
@@ -258,7 +258,9 @@ class Live(BaseCog):
         await self._create(interaction, "cwl_embed", clan, channel)
 
     @live.command(name="clan-games", description="Live Clan Games leaderboard")
-    @app_commands.describe(cap="Per-player points cap when this Clan Games raises it (default 10000)")
+    @app_commands.describe(
+        cap=f"Per-player points cap when this Clan Games raises it (default {GAMES_PLAYER_CAP})"
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
     async def live_games(

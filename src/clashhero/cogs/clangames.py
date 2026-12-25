@@ -79,7 +79,7 @@ class ClanGames(BaseCog):
     @app_commands.command(name="clangames", description="Clan Games points leaderboard")
     @app_commands.describe(
         month="Month like December 2026 (default: the latest Clan Games)",
-        cap="Per-player points cap when an event raises it (default 10000)",
+        cap=f"Per-player points cap when an event raises it (default {cap_repo.GAMES_PLAYER_CAP})",
         show_missing="List members who haven't scored yet",
     )
     @app_commands.autocomplete(clan=clan_autocomplete, month=month_autocomplete)

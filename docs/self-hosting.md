@@ -261,14 +261,12 @@ battle types, units missing from coc.py's data, or a season schedule change. The
    a newer coc.py.
 2. Watch the logs for "Skipping ..." or "Unknown ..." warnings.
 3. If there's no newer ClashHero yet but a newer coc.py, update that yourself and rebuild:
-   `uv lock --upgrade-package coc.py && docker compose up -d --build`
-4. If ranked rules changed (battle caps, tracked tiers), edit `src/clashhero/utils/ranked.py`. If
-   the season schedule moved, set `SEASON_ANCHOR` in `.env`.
+   `uv lock --upgrade-package coc.py && docker compose up -d --build`. Undo it before you update
+   ClashHero: `git checkout uv.lock`
+4. If rules, lists or dates changed, see
+   [What to change after a game update](#what-to-change-after-a-game-update).
 
-Steps 3 and 4 change files that come with ClashHero. Undo that before your next update:
-`git checkout uv.lock src/clashhero/utils/ranked.py`
-
-Command options that take a Town Hall already accept up to Town Hall 20.
+Command options that take a Town Hall already accept the next one.
 
 ## What to change after a game update
 
@@ -283,11 +281,11 @@ without Docker. Undo the change before you update ClashHero, with `git checkout`
 | **Troop, squad, spell, hero, pet or equipment:** armies show a question mark; the log names the ID to add | `NEWER_IDS` in `services/army.py`, and its housing space in `NEWER_HOUSING`; a squad in `SQUADS` |
 | **Siege machine:** the same, and it's listed under Troops | As above, and `NEWER_SIEGES` in `services/units.py` |
 | **Higher levels:** `/player upgrades` calls a unit maxed too early | coc.py; until it has them, `NEWER_LEVELS` in `services/units.py` (`NEWER_UNITS` for units it doesn't have) |
-| **Battles per day or week, trophies at the season reset:** wrong numbers on legend pages, in to-do lists and in reminders | `utils/ranked.py`; the 8 battles a day of Legend League I also in `repos/legends.py`, `cogs/legends.py` and `services/snapshots.py` |
+| **Ranked leagues, their battles per day or week, trophies at the season reset:** wrong or missing numbers on legend pages, in to-do lists and in reminders | `utils/ranked.py`; the 8 battles a day of Legend League I also in `repos/legends.py`, `cogs/legends.py` and `services/snapshots.py` |
 | **Trophies per battle:** wrong trophies on legend pages | The rules in `services/battlelog.py`. Also empty `db/fixes.sql`, which gives stored battles the old trophies again at every start. The most a battle brings, 40, is also in `repos/legends.py`, `services/cards.py`, `services/snapshots.py` and `utils/ranked.py` |
 | **Kind of battle:** if it brings trophies, legend pages show it 30 minutes late, without stars or opponent | `RANKED_TYPES` in `services/battlelog.py`; if it brings none, `KNOWN_TYPES` |
-| **War league:** CWL pages show no medals and no promotion | `_ROWS` in `utils/cwl_leagues.py`, and `LEAGUE_TIERS` in `cogs/summary.py` |
-| **Dates of seasons and events:** they begin and end at the wrong time | `SEASON_ANCHOR` in `.env` for seasons, `utils/seasons.py` for the rest |
+| **War league:** CWL pages show no medals and no promotion, and the clan log no arrow | `_ROWS` in `utils/cwl_leagues.py`, `LEAGUE_TIERS` in `cogs/summary.py` and `CLAN_LEAGUES` in `cogs/_log_embeds.py`; for its badge, `CWL_LEAGUES` in `scripts/game_icons.py` |
+| **Dates of seasons and events:** they begin and end at the wrong time | `SEASON_ANCHOR` in `.env` for seasons, `utils/seasons.py` for the rest, and the days of CWL for push events in `repos/push_events.py` |
 | **Clan Games points:** wrong totals, rewards and check marks | `GAMES_PLAYER_CAP`, `GAMES_GOAL` and `GAMES_TIERS` in `repos/capital.py` |
 | **Raid attacks:** reminders and to-do lists give the old number | `RAID_BASE_ATTACKS` in `repos/reminders.py` and `repos/todo.py` |
 | **Pictures:** names or signs instead of game icons | Run `scripts/game_icons.py` again, see [Game icons](#game-icons) |
