@@ -444,9 +444,9 @@ def day_embed(
     end: int | None,
     color: discord.Color | None = None,
 ) -> discord.Embed:
-    """A player's legend day as text (the /legends day reply when its image can't be drawn, and
-    the live leaderboard's menu): the trophies over the day and the net, then each attack and
-    defense, the totals with green up / red down arrows. Of a day nobody recorded, the trophies."""
+    """A player's legend day as text (when its image can't be drawn): the trophies over the day and
+    the net, then each attack and defense, the totals with green up / red down arrows. Of a day
+    nobody recorded, the trophies."""
     e = _player_embed(name, tag, color)
     lines = [f"**Legend day · {_date(day)}**"]
     net = _trophies(stats.net) if stats.tracked else MISSING
