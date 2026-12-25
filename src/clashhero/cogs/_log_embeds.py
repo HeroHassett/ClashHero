@@ -1023,12 +1023,18 @@ def war_label(war: Mapping[str, Any]) -> str:
     return "Friendly war" if war.get("war_type") == "friendly" else "War"
 
 
+def _side_name(war: Mapping[str, Any], side: str) -> str:
+    """The name of a war's "clan" (ours) or "opponent" for a line that goes on after it, its tag when that
+    shows nothing; "" when neither is known."""
+    return shown_name(war.get(f"{side}_name"), war.get(f"{side}_tag") or "")
+
+
 def _war_scores(e: discord.Embed, war: Mapping[str, Any], *, bonus: int = 0) -> None:
     """Both clans' stars and destruction, side by side, ours first. ``bonus``: the CWL win bonus
     stars, shown beside our stars."""
     star = star_icon()
     for side, prefix in (("clan", "clan"), ("opponent", "opponent")):
-        name = war.get(f"{side}_name") or ("Us" if side == "clan" else "Opponent")
+        name = _side_name(war, side) or ("Us" if side == "clan" else "Opponent")
         stars = war.get(f"{prefix}_stars") or 0
         destruction = war.get(f"{prefix}_destruction") or 0
         extra = f" + {bonus} bonus" if bonus and side == "clan" else ""
@@ -1040,7 +1046,8 @@ def _war_scores(e: discord.Embed, war: Mapping[str, Any], *, bonus: int = 0) -> 
 
 def _war_footer(e: discord.Embed, war: Mapping[str, Any], text: str, at: datetime | None) -> discord.Embed:
     """The opponent's badge with "vs <opponent>" and ``text``, and the time."""
-    vs = f"vs {war['opponent_name']}" if war.get("opponent_name") else ""
+    opp = _side_name(war, "opponent")
+    vs = f"vs {opp}" if opp else ""
     e.set_footer(text=" · ".join(x for x in (vs, text) if x), icon_url=war.get("opponent_badge_url") or None)
     e.timestamp = at
     return e
@@ -1146,7 +1153,7 @@ def war_state_embed(
     A result with its ``summary`` also lists attacks, triples and top attackers, and a CWL round
     adds the win bonus (``with_place``: the clan's place too). ``changes``: in a CWL round's lineup since
     the round before, for its battle day."""
-    opp = war.get("opponent_name")
+    opp = _side_name(war, "opponent")
     size = war.get("team_size")
     label = war_label(war)
     title = f"{label} vs {escape_markdown(opp)}" if opp else label
@@ -1525,7 +1532,7 @@ def cwl_prep_embed(
     round on, who joined and who left the lineup since the round before."""
     from clashhero.cogs._war_embeds import th_spread_line  # _war_embeds imports this module
 
-    opp = event.opponent_name
+    opp = shown_name(event.opponent_name, event.opponent_tag or "")
     title = f"CWL round {event.round_no}" + (f" vs {escape_markdown(opp)}" if opp else "")
     size = event.team_size or len(event.lineup)
     sizes = f"{size} vs {size}" if size else ""

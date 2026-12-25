@@ -1,6 +1,7 @@
 """Names in other alphabets, with hidden direction signs or with nothing to see: what comes after a
 name in its line stays on its right, and a name that shows nothing is its tag."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import discord
@@ -12,6 +13,7 @@ from test_roster_post import roster
 from test_setup import NOTHING, remove_clan
 from test_war import interaction_for
 
+from clashhero import events as ev
 from clashhero.cogs import _legend_embeds, _live_embeds, _roster_views, live, setup, summary
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs._info_embeds import membership_lines
@@ -206,6 +208,29 @@ def test_an_attack_from_one_arabic_name_on_another():
     e = E.war_attack_embed({}, {**attack, "attacker_pos": 5, "defender_pos": 7}, "محمد", "علي")
     line = e.description.split("\n")[0]
     assert f"**5.** [محمد{MARK}](" in line and f"**7.** [علي{MARK}](" in line
+
+
+@odd_names
+def test_the_opponent_in_the_war_posts(name, shown):
+    war = {"clan_tag": "#C", "clan_name": "Alpha", "opponent_tag": TAG, "opponent_name": name}
+    attack = {"is_opponent": 1, "stars": 3, "destruction": 100}
+    for state in ("preparation", "inWar", "warEnded"):
+        assert E.war_state_embed({**war, "clan_attacks": 1}, state).title == f"War vs {md(shown)}"
+    result, hit = E.war_state_embed(war, "warEnded"), E.war_attack_embed(war, attack, "Ann", "Bob")
+    assert [f.name for f in result.fields] == [f.name for f in hit.fields] == ["Alpha", md(shown)]
+    for post in (hit, E.missed_attacks_embed(war, [], 2)):
+        assert post.footer.text == f"vs {shown} · War"
+    prepared = ev.CWLRoundPrepared(
+        "#C", "2027-01", 2, "#W", datetime(2027, 1, 2, tzinfo=UTC), (), opponent_tag=TAG, opponent_name=name
+    )
+    post = E.cwl_prep_embed(prepared, clan_name="Alpha", clan_badge_url=None, added=[], removed=[])
+    assert post.title == f"CWL round 2 vs {md(shown)}"
+
+
+@odd_names
+def test_our_clan_beside_its_stars(name, shown):
+    war = {"clan_tag": TAG, "clan_name": name, "opponent_tag": "#D", "opponent_name": "Beta"}
+    assert E.war_state_embed(war, "warEnded").fields[0].name == md(shown)
 
 
 @odd_names
