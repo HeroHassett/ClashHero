@@ -694,7 +694,7 @@ class CWL(BaseCog):
 
     # ------------------------------------------------------------------ live views
 
-    @cwl.command(name="round", description="Score and timers for a CWL round")
+    @cwl.command(name="round", description="One round's war: score, lineups, matchup and attacks")
     @app_commands.describe(
         clan=CLAN_OPTION,
         user=USER_OPTION,
@@ -713,7 +713,7 @@ class CWL(BaseCog):
         e, view = await self.render_page(interaction.guild_id, tag, "overview", round, finished=True)
         await interaction.followup.send(embed=e, view=view)
 
-    @cwl.command(name="lineup", description="Both lineups for a CWL round, with hero levels")
+    @cwl.command(name="lineup", description="Both lineups of a round, with Town Halls and hero levels")
     @app_commands.describe(
         clan=CLAN_OPTION,
         user=USER_OPTION,
@@ -733,7 +733,8 @@ class CWL(BaseCog):
         await interaction.followup.send(embed=e, view=view)
 
     @cwl.command(
-        name="stats", description="Group standings (stars incl. +10 per win, destruction) and our rounds"
+        name="stats",
+        description="How we're doing: the group's standings, medals and the result of each round",
     )
     @app_commands.describe(
         clan=CLAN_OPTION,
@@ -1090,7 +1091,7 @@ class CWL(BaseCog):
 
     @cwl.command(
         name="members",
-        description="Every clan's Town Halls in the CWL group, our place, the next round, rosters",
+        description="The clans in our group: Town Halls and every clan's roster",
     )
     @app_commands.describe(
         clan=CLAN_OPTION,
@@ -1164,7 +1165,7 @@ class CWL(BaseCog):
 
     @cwl.command(
         name="attacks",
-        description="Season participation: attacks used and missed, and who's still to attack this round",
+        description="Who has attacked, who missed and who still has to attack this round",
     )
     @app_commands.describe(
         clan=CLAN_OPTION,
@@ -1186,7 +1187,7 @@ class CWL(BaseCog):
         await interaction.response.send_message(embed=e, view=view)
 
     @cwl.command(
-        name="stars", description="The clan's CWL season ranked by stars, triples, destruction or defense"
+        name="stars", description="Each player's stars, triples, destruction and defense in a CWL season"
     )
     @app_commands.describe(
         clan=CLAN_OPTION,
@@ -1207,7 +1208,7 @@ class CWL(BaseCog):
         )
         await interaction.response.send_message(embed=e, view=view)
 
-    @cwl.command(name="history", description="A player's round-by-round CWL attacks and defenses")
+    @cwl.command(name="history", description="A player's CWL attacks and defenses, round by round")
     @app_commands.describe(
         player=PLAYERS_OPTION,
         user=USERS_OPTION,
