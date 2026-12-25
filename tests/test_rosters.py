@@ -212,7 +212,7 @@ async def test_signup_rules_end_to_end(db):
     roster = await repo.get_roster(db, rid)
 
     res = await views.signup(bot, guild, roster, ["#A", "#B", "#U"], actor=me)
-    assert res.added == ["A"]
+    assert res.added == [("A", "Available all 7 days")]
     assert any("roster is full" in e for e in res.errors)
 
     await repo.update_roster(db, rid, max_members=10)
@@ -641,17 +641,22 @@ def test_signup_result_embeds():
     from clashhero.cogs._roster_views import SignupResult
     from clashhero.utils.style import FAILURE, SUCCESS
 
-    ok = SignupResult(added=["A", "B_c"], moved=[("C", "Subs")], errors=["`#X`: player not found."])
-    e = ok.embed()
+    ok = SignupResult(
+        added=[("A", "Main"), ("B_c", "Main")],
+        moved=[("C", "Subs")],
+        errors=["`#X`: player not found."],
+    )
+    e = ok.embed("CWL")
     assert e.color == SUCCESS
     assert e.description == (
-        "✅ Signed up **A**, **B\\_c**.\nMoved **C** to **Subs**.\n\nNot added:\n`#X`: player not found."
+        "✅ Signed up **A**, **B\\_c** for **CWL** in **Main**.\nMoved **C** to **Subs**.\n\n"
+        "Not added:\n`#X`: player not found."
     )
-    one = SignupResult(errors=["This roster is closed."]).embed()
+    one = SignupResult(errors=["This roster is closed."]).embed("CWL")
     assert one.color == FAILURE and one.description == "❌ This roster is closed." and not one.fields
-    many = SignupResult(errors=["a", "b"]).embed()
+    many = SignupResult(errors=["a", "b"]).embed("CWL")
     assert many.color == FAILURE and many.description == "❌ Nobody was signed up.\n\na\nb"
-    assert SignupResult().embed().description == "❌ Nothing changed."
+    assert SignupResult().embed("CWL").description == "❌ Nothing changed."
 
 
 def test_roster_result_helpers():

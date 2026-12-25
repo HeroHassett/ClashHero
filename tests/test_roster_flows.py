@@ -309,7 +309,7 @@ async def test_signup_button_after_deadline(db):
     res = await views.signup(
         FakeBot(db), FakeGuild(), await repo.get_roster(db, rid), ["#A"], actor=actor(), as_manager=True
     )
-    assert res.added == ["A"]  # managers aren't held to the deadline
+    assert res.added == [("A", "Available all 7 days")]  # managers aren't held to the deadline
 
 
 async def test_signup_picker_cwl_groups_and_marks_signed_accounts(db):
@@ -350,7 +350,7 @@ async def test_signup_picker_cwl_groups_and_marks_signed_accounts(db):
     await account_select.callback(choose)
     result = choose.original_edits[-1]
     assert result["view"] is None
-    assert "Signed up **B**." in result["embed"].description
+    assert "Signed up **B** for **CWL** in **Available to sub**." in result["embed"].description
     assert "Moved **A** to **Available to sub**." in result["embed"].description
     groups = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
     assert groups == {"#A": "Available to sub", "#B": "Available to sub"}
@@ -398,7 +398,7 @@ async def test_ephemeral_views_answer_errors_and_grey_out_on_timeout(db):
 async def test_self_resignup_keeps_manager_placement(db, monkeypatch):
     logs = []
 
-    async def fake_log(bot, guild, roster, who, verb, names):
+    async def fake_log(bot, guild, roster, who, verb, names, **groups):
         logs.append((verb, list(names)))
 
     monkeypatch.setattr(views, "_log_change", fake_log)
@@ -415,7 +415,7 @@ async def test_self_resignup_keeps_manager_placement(db, monkeypatch):
     again = await views.signup(bot, guild, roster, ["#A"], actor=actor())
     assert again.unchanged == [("A", "Substitute")] and not again.changed  # R15: not "updated"
     assert (await repo.get_member(db, rid, "#A"))["group_id"] == g["Substitute"]  # R2
-    assert again.embed().description == "✅ Already signed up: **A** (Substitute)."
+    assert again.embed("CWL").description == "✅ Already signed up: **A** (Substitute)."
     assert logs == [("joined", ["A"]), ("moved to Substitute", ["A"])]  # nothing logged for a no-op
     # even with group picking on, a player can't move out of a manager's placement
     await repo.update_roster(db, rid, allow_group_selection=1)
@@ -444,7 +444,7 @@ async def test_players_cant_pick_manager_groups(db):
     for gid in g.values():
         await repo.set_group_managers_only(db, gid, True)
     res = await views.signup(FakeBot(db), FakeGuild(), roster, ["#A"], actor=actor())
-    assert res.added == ["A"] and (await repo.get_member(db, rid, "#A"))["group_id"] is None
+    assert res.added == [("A", None)] and (await repo.get_member(db, rid, "#A"))["group_id"] is None
 
 
 async def test_signup_command_group_rules(db):
@@ -1067,7 +1067,7 @@ async def add(db, rid, *tags) -> discord.Embed:
     """The answer when a roster manager adds these players."""
     roster = await repo.get_roster(db, rid)
     res = await views.signup(FakeBot(db), FakeGuild(), roster, tags, actor=actor(), as_manager=True)
-    return res.embed()
+    return res.embed((await repo.get_roster(db, rid))["name"])
 
 
 async def test_players_left_out_are_listed_once_per_reason(db):
@@ -1081,7 +1081,7 @@ async def test_players_left_out_are_listed_once_per_reason(db):
     answer = await add(db, rid, "#H0", *unlinked, "#H1", "#H2", "#OK")
     assert not answer.fields
     assert answer.description.split("\n") == [
-        "✅ Signed up **Alice**.",
+        "✅ Signed up **Alice** for **CWL** in **Available all 7 days**.",
         "",
         "Not added:",
         "**Not linked to a Discord user (45)**",
@@ -1099,7 +1099,7 @@ async def test_one_or_two_players_left_out_get_a_sentence_each(db):
     rid = await make(db, max_th=17)
     answer = await add(db, rid, "#2PP", "#8QU", "#9PQ")
     assert answer.description.split("\n") == [
-        "✅ Signed up **Alice**.",
+        "✅ Signed up **Alice** for **CWL** in **Available all 7 days**.",
         "",
         "Not added:",
         "**Bob** (`#2PP`): not linked to a Discord user.",
@@ -1823,20 +1823,20 @@ async def test_not_participating_takes_no_slot_and_no_role(db, monkeypatch):
     msg = await views.post_roster(bot, roster, channel)
     # A sits out: no role and no slot
     res = await views.signup(bot, guild, roster, ["#A"], actor=actor(7), group_id=out)
-    assert res.added == ["A"] and not guild.has_role(7, 500)
+    assert res.added == [("A", "Not participating")] and not guild.has_role(7, 500)
     assert (await repo.signed_up_count(db, rid), await repo.member_count(db, rid)) == (0, 1)
     assert logged[-1].footer.text.endswith("0/1 signed up")
     # so B can take the one slot, and C can still say they're out on a full roster
     res = await views.signup(bot, guild, roster, ["#B"], actor=actor(8))
-    assert res.added == ["B"] and guild.has_role(8, 500)
+    assert res.added == [("B", "Available all 7 days")] and guild.has_role(8, 500)
     res = await views.signup(bot, guild, roster, ["#C"], actor=actor(9), group_id=out)
-    assert res.added == ["C"] and not guild.has_role(9, 500)
+    assert res.added == [("C", "Not participating")] and not guild.has_role(9, 500)
     assert "`1/1` signed up" in msg.edits[-1]["embed"].description
     assert logged[-1].footer.text.endswith("1/1 signed up")
     assert (await repo.list_rosters(db, 1))[0]["member_count"] == 1  # /roster list
     # the per-player limit (1) counts A2 only once it takes part
     res = await views.signup(bot, guild, roster, ["#A2"], actor=actor(7), group_id=out)
-    assert res.added == ["A2"]
+    assert res.added == [("A2", "Not participating")]
     # coming back in needs a free slot
     res = await views.signup(bot, guild, roster, ["#A"], actor=actor(7), group_id=sub)
     assert "the roster is full (1)" in res.errors[0]
@@ -2670,7 +2670,7 @@ async def test_scoring_panel_saves_each_change_and_logs_it(db, monkeypatch):
 async def test_manage_lock_and_unlock(db, monkeypatch):
     logs, active = [], []
 
-    async def fake_log(bot, guild, roster, actor, verb, names):
+    async def fake_log(bot, guild, roster, actor, verb, names, **groups):
         assert active[-1].response.last("defer") is not None  # answered before the server log
         logs.append((verb, list(names)))
 

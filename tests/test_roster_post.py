@@ -854,9 +854,9 @@ def test_members_csv_is_safe_in_spreadsheets():
 def test_signup_result_fits_an_embed():
     names = [f"Player_{i:03}_" + "x" * 10 for i in range(200)]
     res = views.SignupResult(
-        added=names,
+        added=[(n, "G") for n in names],
         moved=[(n, f"G{i % 30}") for i, n in enumerate(names)],
         unchanged=[(n, "G") for n in names],
     )
-    e = res.embed()
+    e = res.embed("CWL")
     assert len(e.description) <= 4096 and len(e) <= 6000
