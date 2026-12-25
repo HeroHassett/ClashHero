@@ -260,6 +260,36 @@ async def test_pending_queries(db):
     assert [p.player_tag for p in await R.games_pending(db, "#C", "2026-11")] == ["#B"]
 
 
+@pytest.mark.parametrize(("town_hall", "asked"), [(5, []), (6, ["#A"]), (None, ["#A"])])
+async def test_whoever_is_too_low_for_raids_and_clan_games_isnt_asked(db, town_hall, asked):
+    """Both begin at Town Hall 6."""
+    await db.execute(
+        "INSERT INTO players (player_tag, name, clan_tag, town_hall, updated_at) "
+        "VALUES ('#A', 'Alice', '#C', ?, 'x')",
+        (town_hall,),
+    )
+    assert [p.player_tag for p in await R.raid_pending(db, "#C", "s")] == asked
+    assert [p.player_tag for p in await R.games_pending(db, "#C", "2026-11")] == asked
+
+
+async def test_whoever_takes_part_is_never_too_low(db):
+    """What the game says about them counts more than a rule that may have changed."""
+    await db.execute(
+        "INSERT INTO players (player_tag, name, clan_tag, town_hall, updated_at) "
+        "VALUES ('#A', 'Alice', '#C', 5, 'x')"
+    )
+    await db.execute(
+        "INSERT INTO raid_members (clan_tag, start_time, player_tag, name, attacks, attack_limit, loot) "
+        "VALUES ('#C', 's', '#A', 'Alice', 2, 5, 100)"
+    )
+    await db.execute(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES ('2026-11', '#A', '#C', 300, 'x')"
+    )
+    assert [p.left for p in await R.raid_pending(db, "#C", "s")] == [3]
+    assert [p.done for p in await R.games_pending(db, "#C", "2026-11")] == [300]
+
+
 def test_parse_roles():
     assert R.parse_roles("elder, co-leader") == ["admin", "coLeader"]
     assert R.parse_roles("Leader Co Leader member") == ["member", "coLeader", "leader"]

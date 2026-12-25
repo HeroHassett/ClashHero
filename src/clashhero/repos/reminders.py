@@ -11,7 +11,7 @@ from typing import Any
 from clashhero.constants import ROLE_NAMES, ROLE_RANK
 from clashhero.db import Database
 from clashhero.db.database import Row
-from clashhero.repos.capital import GAMES_GOAL
+from clashhero.repos.capital import GAMES_GOAL, can_take_part
 from clashhero.repos.war import attacks_per
 
 REMINDER_TYPES = ("war", "cwl", "raid", "games")
@@ -406,7 +406,7 @@ async def raid_pending(db: Database, clan_tag: str, start_time: str) -> list[Pen
     ]
     seen = {r["player_tag"] for r in raided}
     for p in await db.clan_member_rows(clan_tag):
-        if p["player_tag"] not in seen:
+        if p["player_tag"] not in seen and can_take_part(p["town_hall"]):
             out.append(
                 Pending(
                     p["player_tag"],
@@ -433,7 +433,7 @@ async def games_pending(db: Database, clan_tag: str, games_id: str, goal: int = 
     out = []
     for p in await db.clan_member_rows(clan_tag):
         pts = points.get(p["player_tag"], 0)
-        if pts < goal:
+        if pts < goal and (pts or can_take_part(p["town_hall"])):
             out.append(
                 Pending(
                     p["player_tag"],

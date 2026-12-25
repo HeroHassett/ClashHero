@@ -292,6 +292,7 @@ without Docker. Undo the change before you update ClashHero, with `git checkout`
 | **Dates of seasons and events:** they begin and end at the wrong time | `SEASON_ANCHOR` in `.env` for seasons, `utils/seasons.py` for the rest, and the days of CWL for push events in `repos/push_events.py` |
 | **Clan Games points:** wrong totals, rewards and check marks | `GAMES_PLAYER_CAP`, `GAMES_GOAL` and `GAMES_TIERS` in `repos/capital.py` |
 | **Raid attacks:** reminders and to-do lists give the old number | `RAID_BASE_ATTACKS` in `repos/reminders.py` and `repos/todo.py` |
+| **Town Hall needed for raids and Clan Games:** reminders and to-do lists name accounts that can't take part yet, or miss some that can | `RAIDS_AND_GAMES_MIN_TH` in `repos/capital.py` |
 | **Pictures:** names or signs instead of game icons | Run `scripts/game_icons.py` again, see [Game icons](#game-icons) |
 
 ## Privacy and policies

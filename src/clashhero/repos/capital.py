@@ -16,8 +16,15 @@ RAID_ATTACKS = 6  # a raid weekend's attacks: 5, and a bonus one for finishing o
 GAMES_PLAYER_CAP = 10_000
 # The personal goal: it unlocks the extra reward, and reminders and check marks go by it.
 GAMES_GOAL = 4_000
+# Raids and Clan Games begin at this Town Hall: whoever is lower has nothing to do in them.
+RAIDS_AND_GAMES_MIN_TH = 6
 # Cumulative clan points needed for each reward tier.
 GAMES_TIERS = (3000, 7500, 12000, 18000, 30000, 50000)
+
+
+def can_take_part(town_hall: int | None) -> bool:
+    """Whether the game lets this Town Hall raid and play Clan Games. An unknown one may."""
+    return town_hall is None or town_hall >= RAIDS_AND_GAMES_MIN_TH
 
 
 # ------------------------------------------------------------------ raids
@@ -54,7 +61,7 @@ async def raid_non_participants(db: Database, clan_tag: str, start_time: str) ->
         "AND attacks > 0) ORDER BY p.name",
         (clan_tag, start_time, start_time),
     )
-    return [dict(r) for r in rows]
+    return [dict(r) for r in rows if can_take_part(r["town_hall"])]
 
 
 async def player_raid_history(db: Database, player_tags: Sequence[str], limit: int = 12) -> list[dict]:
@@ -176,4 +183,4 @@ async def clan_games_missing(db: Database, clan_tag: str, games_id: str) -> list
         "(SELECT player_tag FROM clan_games_points WHERE games_id = ?) ORDER BY name",
         (clan_tag, games_id),
     )
-    return [dict(r) for r in rows]
+    return [dict(r) for r in rows if can_take_part(r["town_hall"])]

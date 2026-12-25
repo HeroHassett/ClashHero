@@ -78,6 +78,19 @@ async def test_clan_games_rows(db):
     assert [m["player_tag"] for m in missing] == ["#B", "#D"]
 
 
+async def test_whoever_is_too_low_to_take_part_isnt_missing(db):
+    """Raids and Clan Games begin at Town Hall 6. Somebody whose Town Hall isn't known may be higher."""
+    await seed_raid(db)
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, town_hall, clan_tag, updated_at) VALUES (?, ?, ?, '#C', 'x')",
+        [("#E", "Eve", 5), ("#F", "Finn", 6), ("#G", "Gus", None)],
+    )
+    raid = await cr.raid_non_participants(db, "#C", "2026-11-06T07:00:00+00:00")
+    games = await cr.clan_games_missing(db, "#C", "2026-11")
+    assert [m["name"] for m in raid] == ["Dan", "Finn", "Gus"]
+    assert [m["name"] for m in games] == ["Alice", "Bob", "Dan", "Finn", "Gus"]
+
+
 # ------------------------------------------------------------------ displays
 
 
