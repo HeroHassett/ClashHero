@@ -1,7 +1,8 @@
 """Buttons and menus under the pages about a clan: /clan info, members, compo, donations, lastseen and
 activity, /boosts, /legends clan and /legends leaderboard.
 
-- 🔄 under each of them; under /clan donations also a button to last season's (or back to this one's).
+- 🔄 under each of them; under /clan donations and the two legend pages also a button to last season's (or
+  back to this one's).
 - ``/clan members``: a menu of its views.
 - With another clan in the server, a menu of the server's clans: the same page for the one that's picked.
 
@@ -38,6 +39,7 @@ PAGES = {  # page -> the cog that draws it
 ANY_CLAN = {"info", "members", "compo", "boosts"}  # what the game tells about a clan, linked here or not
 ALL = "*"  # every clan of the server, as they are when the page is drawn
 NOW = "now"  # the season that's on when the page is drawn, or today
+LAST = "last"  # the season before that one
 NOTHING = "-"  # for a page that has only one way to look
 
 # What /clan members can list: each view's name, and its icon (``ICONS``) in the title and in the menu.
@@ -156,6 +158,9 @@ async def clan_page_view(
     view = discord.ui.View(timeout=None)
     if clan_page_id(page, clan, arg):
         view.add_item(ClanPageButton(page, clan, arg, row=0))
+        if page in ("legends", "leaderboard"):
+            season, label = (LAST, "Last season") if arg == NOW else (NOW, "This season")
+            view.add_item(ClanPageButton(page, clan, season, label=label, row=0))
     if page == "donations":
         season, label = (
             (previous_game_season().id, "Last season") if arg == game_season().id else (NOW, "This season")
