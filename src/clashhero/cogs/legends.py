@@ -2618,7 +2618,7 @@ DESTINATIONS = [
     app_commands.Choice(name="Direct message", value="dm"),
     app_commands.Choice(name="Channel", value="channel"),
 ]
-REMINDER_HELP = "Remind 1 hour before the legend day (or ranked week) ends, if attacks are left"
+REMINDER_HELP = "Remind 1 hour before the legend day (or week) ends if attacks are left"
 ALERT_OPTION = "The alert: pick it from the list, or give a player's tag to mean all of yours"
 ONE_ALERT, ALL_ALERTS = "alert:", "all:"  # what a suggestion stands for: an alert's id, or a player's tag
 SIDES = [
@@ -2956,6 +2956,18 @@ class Legends(BaseCog):
         embeds = list_embeds(f"✅ {what}", lines, color=SUCCESS, notes=notes)
         await send_embeds(interaction, embeds, ephemeral=True)
 
+    async def _next_reminder(self, subs: Sequence[Mapping[str, Any]], league: str | None) -> str | None:
+        """For an answer about alerts for a player of that league: when their next reminder comes."""
+        on, now = [s["id"] for s in subs if _reminder_on(s)], _now()
+        if not on:
+            return None
+        due = repo.reminder_window(now, league)
+        sent = due is not None and all([await repo.reminder_sent(self.db, s, due.period) for s in on])
+        at = repo.next_reminder(now, league, sent=sent)
+        if at is None:
+            return None
+        return f"{E.sym('ui_stopwatch', '⏱️')} Next reminder {ts(at, 'f')}, if attacks are left."
+
     async def _check_room(self, interaction: discord.Interaction, *, dms: bool = False) -> None:
         """Refuse one more alert when there are enough: each makes the bot read its player in every
         cycle. Those to people's DMs count for the person, not for the server, whose managers couldn't
@@ -2975,10 +2987,12 @@ class Legends(BaseCog):
         player=NEEDED_PLAYER_OPTION,
         destination="DM (default) or a channel",
         channel="Where to post channel alerts (default: this channel)",
-        attacks="Alerts for attacks (default: on)",
-        defenses="Alerts for defenses (default: on)",
-        ping_role="Role to ping on defenses, in a channel (Bot Managers only; default: nobody)",
-        reminder=f"{REMINDER_HELP} (default: no)",
+        attacks="Alerts for attacks (default: on for a new alert)",
+        defenses="Alerts for defenses (default: on for a new alert)",
+        ping_role=(
+            "Role to ping on defenses, in a channel (Bot Managers only; default: nobody for a new alert)"
+        ),
+        reminder=f"{REMINDER_HELP} (default: no for a new alert)",
     )
     @app_commands.choices(destination=DESTINATIONS)
     @app_commands.autocomplete(player=player_autocomplete)
@@ -2988,12 +3002,14 @@ class Legends(BaseCog):
         player: str,
         destination: app_commands.Choice[str] | None = None,
         channel: discord.TextChannel | None = None,
-        attacks: bool = True,
-        defenses: bool = True,
+        attacks: bool | None = None,
+        defenses: bool | None = None,
         ping_role: discord.Role | None = None,
-        reminder: bool = False,
+        reminder: bool | None = None,
     ) -> None:
         tag = parse_tag(player)
+        if channel is not None and destination and destination.value == "dm":
+            raise ResolveError("Pick your DMs or a channel, not both.")
         to_channel = (destination and destination.value == "channel") or channel is not None
         channel_id = 0
         if to_channel:
@@ -3007,14 +3023,20 @@ class Legends(BaseCog):
         if ping_role and not await has_permission(interaction):
             raise ResolveError("Only managers can set a ping role.")
         cant_ping = check_can_ping(interaction, ping_role, target) if ping_role else None
+        # The person's alert for the same player and place: what isn't given stays as it is there.
+        place, existing = (interaction.user.id, channel_id), await repo.subscriptions_for_player(self.db, tag)
+        before = next((s for s in existing if (s["user_id"], s["channel_id"]) == place), None)
+        was = before or {"attacks": True, "defenses": True, "day_end_reminder": False, "ping_role_id": None}
+        attacks = bool(was["attacks"]) if attacks is None else attacks
+        defenses = bool(was["defenses"]) if defenses is None else defenses
+        reminder = bool(was["day_end_reminder"]) if reminder is None else reminder
         if not (attacks or defenses or reminder):
             raise ResolveError("Turn on at least one of attacks, defenses or the reminder.")
-        existing = await repo.subscriptions_for_player(self.db, tag)
-        if (interaction.user.id, channel_id) not in [(s["user_id"], s["channel_id"]) for s in existing]:
-            await self._check_room(interaction, dms=not to_channel)  # else it only changes that one
+        if before is None:
+            await self._check_room(interaction, dms=not to_channel)
         await interaction.response.defer(ephemeral=True)
         p = await self.coc.get_player(tag)
-        await repo.add_subscription(
+        sub_id = await repo.add_subscription(
             self.db,
             guild_id=interaction.guild_id,
             user_id=interaction.user.id,
@@ -3022,24 +3044,19 @@ class Legends(BaseCog):
             channel_id=channel_id,
             attacks=attacks,
             defenses=defenses,
-            ping_role_id=ping_role.id if ping_role else None,
+            ping_role_id=ping_role.id if ping_role else was["ping_role_id"],
             reminder=reminder,
             created_by=interaction.user.id,
         )
-        where = f"<#{channel_id}>" if channel_id else "your DMs"
-        chosen = (
-            ("attacks", attacks),
-            ("defenses", defenses),
-            ("a reminder 1 hour before the reset", reminder),
-        )
-        what = ", ".join(x for x, on in chosen if on)
-        note = ""
-        if not is_tracked_ranked(league_name(p)):
-            note = "\nℹ️ Alerts start once the player reaches Dragon League 28 or higher."
-        if cant_ping:
-            note += f"\n{cant_ping}"
-        await interaction.followup.send(
-            embed=ok_embed(f"Tracking {_who(p.name, p.tag)}: {what} → {where}.{note}"), ephemeral=True
+        alert = {**await repo.get_subscription(self.db, sub_id), "name": p.name}
+        later = "ℹ️ Alerts start once the player reaches Dragon League 28 or higher."
+        await self._answer_alerts(
+            interaction,
+            "updated" if before else "created",
+            [alert],
+            await self._next_reminder([alert], league_name(p)),
+            None if is_tracked_ranked(league_name(p)) else later,
+            cant_ping,
         )
 
     @track.command(name="remove", description="Stop alerts for a player")
@@ -3136,7 +3153,9 @@ class Legends(BaseCog):
             raise ResolveError(
                 f"Two alerts for {who} would post in {channel.mention}, so nothing was changed."
             ) from e
-        await self._answer_alerts(interaction, "updated", [{**s, **edit} for s, edit in edits], cant_ping)
+        changed = [{**s, **edit} for s, edit in edits]
+        coming = await self._next_reminder(changed, changed[0]["league"])
+        await self._answer_alerts(interaction, "updated", changed, coming, cant_ping)
 
     # -------------------------------------------------------------- /legends
 

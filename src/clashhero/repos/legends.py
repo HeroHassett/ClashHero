@@ -266,22 +266,40 @@ class ReminderWindow:
     weekly: bool  # tiers below Legend I count attacks per weekly tournament
 
 
-def reminder_window(now: datetime, league: str | None) -> ReminderWindow | None:
-    """The period a one-hour reminder is due for at ``now``, or None. Legend I attacks reset
-    daily (05:00 UTC), the tracked tiers below it weekly (Monday 05:00 UTC); the reminder is due
-    from an hour before the reset until 5 minutes before it."""
+def _reminder_period(now: datetime, league: str | None) -> ReminderWindow | None:
+    """The period at ``now`` that a league's players are reminded of, or None. Legend I attacks reset
+    daily (05:00 UTC), the tracked tiers below it weekly (Monday 05:00 UTC)."""
     if not is_tracked_ranked(league):
         return None
     if is_legend_one(league):
         start, end = legend_day_bounds(now)
-        window = ReminderWindow(start.date().isoformat(), end, weekly=False)
-    elif weekly_attack_cap(league):
+        return ReminderWindow(start.date().isoformat(), end, weekly=False)
+    if weekly_attack_cap(league):
         week = ranked_week(now)
-        window = ReminderWindow(week.id, week.end, weekly=True)
-    else:
+        return ReminderWindow(week.id, week.end, weekly=True)
+    return None
+
+
+def reminder_window(now: datetime, league: str | None) -> ReminderWindow | None:
+    """The period a one-hour reminder is due for at ``now``, or None: from an hour before the reset until
+    5 minutes before it."""
+    window = _reminder_period(now, league)
+    if window is None:
         return None
     left = window.ends_at - now
     return window if REMINDER_LEAD - REMINDER_GRACE < left <= REMINDER_LEAD else None
+
+
+def next_reminder(now: datetime, league: str | None, *, sent: bool = False) -> datetime | None:
+    """When the one-hour reminder comes next (``now`` while one is due, unless it was ``sent`` already), or
+    None in a league without one."""
+    window = _reminder_period(now, league)
+    if window is None:
+        return None
+    if not sent and reminder_window(now, league):
+        return now
+    at = window.ends_at - REMINDER_LEAD
+    return at if now < at else at + timedelta(days=7 if window.weekly else 1)
 
 
 @dataclass
@@ -488,7 +506,7 @@ async def list_subscriptions(
         params.append(guild_id)
     where = " OR ".join(conds) or "1"
     return await db.fetchall(
-        "SELECT s.*, p.name FROM legend_subscriptions s "
+        "SELECT s.*, p.name, p.league FROM legend_subscriptions s "
         f"LEFT JOIN players p ON p.player_tag = s.player_tag WHERE {where} ORDER BY s.id",
         params,
     )
