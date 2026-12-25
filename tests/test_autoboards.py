@@ -898,6 +898,33 @@ async def test_war_stats_board_skips_friendly_wars_but_counts_cwl_and_regular(db
     assert "tripled (2/2)" in body  # the friendly war's third hit isn't counted
 
 
+@pytest.mark.parametrize(
+    ("clan", "left"), [("#C1", False), ("#C2", False), ("#ELSEWHERE", True), (None, True)]
+)
+async def test_the_hit_rate_board_marks_who_has_left_the_clans(db, clan, left):
+    """As /stats attacks does. Who is in another clan of the server hasn't left them, also on a board that
+    is only about the old one."""
+    await seed_three(db, datetime.now(UTC))
+    await db.execute("UPDATE players SET clan_tag = ? WHERE player_tag = '#P1'", (clan,))
+    text = (await _embed(db, "war_stats", ["#C1"])).description
+    [row] = [line for line in text.splitlines() if "Ann" in line]
+    assert row.split() == ["1", "100", "1/1", "1", "Ann*" if left else "Ann"]
+    assert text.endswith("```\n-# \\* = has left the clans since" if left else "```")
+
+
+async def test_the_hit_rate_board_has_the_tag_for_a_name_that_shows_nothing(db):
+    await seed_three(db, datetime.now(UTC))
+    await db.execute("UPDATE players SET name = '\u3164'")
+    assert (await _embed(db, "war_stats")).description.endswith(" 1 #P1\n```")
+
+
+async def test_a_board_of_the_only_clan_says_who_has_left_it(db):
+    await seed_three(db, datetime.now(UTC))
+    await db.execute("DELETE FROM guild_clans WHERE clan_tag != '#C1'")
+    await db.execute("UPDATE players SET clan_tag = NULL")
+    assert (await _embed(db, "war_stats")).description.endswith("\n-# \\* = has left the clan since")
+
+
 async def test_the_war_boards_say_which_wars_they_count(db):
     now = datetime.now(UTC)
     await _seed(db, game_season(now).id)
