@@ -5,6 +5,7 @@ the winners, and the CWL check."""
 import asyncio
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -235,8 +236,10 @@ def embeds(kw):
 
 
 def text(e):
+    """What an embed says, without the links to the players' profiles behind their names."""
     parts = (e.title, e.description, *(x for f in e.fields for x in (f.name, f.value)))
-    return "\n".join(x for x in parts if x)
+    profile = r"\[([^]]+)\]\(https://link\.clashofclans\.com/\?action=OpenPlayerProfile&tag=\w+\)"
+    return re.sub(profile, r"\1", "\n".join(x for x in parts if x))
 
 
 def last_view(it):
