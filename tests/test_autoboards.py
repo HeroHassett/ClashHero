@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -98,7 +99,7 @@ def test_season_end_waits_for_final_polls():
 
 
 def test_a_clan_games_board_ends_with_the_clan_games():
-    s = Schedule("season_end", clan_games=True)
+    s = Schedule("season_end", board="clan_games")
     december = at(28, 8, month=12)
     assert s.describe() == "When the Clan Games end"
     assert repo.previous_slot(s, at(24, month=12)) == at(28, 8)  # November's
@@ -143,19 +144,19 @@ def _play(s: Schedule, created: datetime, until: datetime, away=()) -> tuple[lis
     ],
 )
 def test_a_clan_games_board_rests_from_the_final_result_to_the_next_games(schedule, until, posts):
-    s = Schedule(*schedule, clan_games=True)
+    s = Schedule(*schedule, board="clan_games")
     until = datetime(2027, 1, until, tzinfo=UTC)
     assert _play(s, at(26, 12, month=12), until) == (posts, posts)
 
 
 def test_a_clan_games_board_created_between_two_games_starts_with_the_next():
-    s = Schedule("daily", 18, 0, clan_games=True)
+    s = Schedule("daily", 18, 0, board="clan_games")
     now, until = datetime(2027, 1, 5, 12, tzinfo=UTC), datetime(2027, 1, 23, tzinfo=UTC)
     assert _play(s, now, until) == (["Jan 22 18:00"], ["Jan 22 18:00"])
 
 
 def test_the_final_result_of_the_clan_games_comes_after_an_outage_too():
-    s = Schedule("daily", 18, 0, clan_games=True)
+    s = Schedule("daily", 18, 0, board="clan_games")
     away = ("2026-12-28", "2026-12-29")
     posts, _ = _play(s, at(27, 12, month=12), datetime(2027, 1, 22, tzinfo=UTC), away)
     assert posts == ["Dec 27 18:00", "Dec 30 18:00"]
@@ -164,7 +165,7 @@ def test_the_final_result_of_the_clan_games_comes_after_an_outage_too():
 def test_other_boards_and_live_ones_dont_rest_between_two_clan_games():
     now, last = at(30, 18, month=12), at(29, 18, month=12)
     assert repo.due_slot(Schedule("daily", 18, 0), now, last) == now
-    live = Schedule("live", interval_minutes=30, clan_games=True)
+    live = Schedule("live", interval_minutes=30, board="clan_games")
     assert repo.due_slot(live, now, last) == now
 
 
@@ -185,8 +186,8 @@ def test_a_weekly_board_on_the_first_day_of_a_season_is_about_the_one_before(slo
     assert game_season(repo.reference_time(weekly, slot, slot)).id == season
     daily = Schedule("daily", slot.hour, slot.minute)
     assert repo.reference_time(daily, slot, slot) == slot
-    games = Schedule("weekly", slot.hour, slot.minute, slot.weekday(), clan_games=True)
-    assert repo.reference_time(games, slot, slot) == slot
+    for board in ("clan_games", "trophies"):  # they're about no season
+        assert repo.reference_time(replace(weekly, board=board), slot, slot) == slot
 
 
 def test_a_weekly_board_thats_late_isnt_about_a_season_that_began_meanwhile():
@@ -237,7 +238,7 @@ async def test_board_crud_and_claim(db):
         await repo.create_board(db, 1, "nope", None, 100, s, 9, now)
     row = await repo.get_board(db, 1, b1)
     assert repo.board_clans(row) == ["#A", "#B"]
-    assert repo.Schedule.from_row(row) == s
+    assert repo.Schedule.from_row(row) == replace(s, board="donations")
     assert repo.from_iso(row["last_run"]) == at(6, 18)
     live = await repo.get_board(db, 1, b2)
     assert live["last_run"] is None and repo.board_clans(live) == []
@@ -884,10 +885,13 @@ def _rows(body: str) -> list[list[str]]:
     return [line.split() for line in body.splitlines() if line.strip()[:1].isdigit()]
 
 
-ON_THAT_MONDAY = pytest.mark.parametrize("schedule", ["season_end", "weekly"])
+@pytest.fixture
+def that_monday(monkeypatch):
+    """The time that ``_posted_after_the_season`` is about, for what's shown of now."""
+    monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: at(30, 5, 15))
 
 
-@ON_THAT_MONDAY
+@pytest.mark.parametrize("schedule", ["season_end", "weekly"])
 async def test_the_season_end_board_has_the_final_standings(db, schedule):
     body = await _posted_after_the_season(db, "legends", schedule)
     assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
@@ -895,14 +899,20 @@ async def test_the_season_end_board_has_the_final_standings(db, schedule):
     assert "ATK" not in body  # what was won and lost is the last day's only
 
 
-@ON_THAT_MONDAY
-async def test_the_season_end_trophies_board_has_the_final_trophies(db, schedule):
-    body = await _posted_after_the_season(db, "trophies", schedule)
-    assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
-    # Beta's total: Cid's final trophies and Bob's current ones
-    assert _rows(body)[:2] == [["2", "9,520", "4,760", "Beta"], ["1", "5,611", "5,611", "Alpha"]]
-    top = [["1", "5,611", "16", "Ann"], ["2", "5,420", "17", "Cid"], ["3", "4,100", "15", "Bob"]]
-    assert _rows(body)[2:] == top
+async def test_the_season_end_trophies_board_has_the_final_trophies(db):
+    """Bob isn't in it: the days of his league aren't stored, and the trophies he has now are of the new
+    season."""
+    body = await _posted_after_the_season(db, "trophies", "season_end")
+    assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\nDragon League 28 or higher only\n")
+    assert _rows(body)[:2] == [["1", "5,611", "5,611", "Alpha"], ["1", "5,420", "5,420", "Beta"]]
+    assert _rows(body)[2:] == [["1", "5,611", "16", "Ann"], ["2", "5,420", "17", "Cid"]]
+
+
+async def test_a_weekly_trophies_board_has_the_trophies_of_now_on_that_monday_too(db, that_monday):
+    body = await _posted_after_the_season(db, "trophies", "weekly", ["#C2"])
+    assert body.startswith("**Top players**\n")
+    assert _rows(body) == [["1", "5,000", "17", "Cid"], ["2", "4,100", "15", "Bob"]]
+    assert "\nLegend League I\n1" in body and "\nUnranked\n2" in body
 
 
 SEASONAL = ["donations", "war_stats", "war_results", "capital", "activity"]
@@ -1122,6 +1132,16 @@ async def test_the_daily_reset_trophies_board_says_which_day_it_is_about(db):
     assert "**Legend day Nov 29**" in body and _rows(body) == [["1", "5,611", "16", "Ann"]]
 
 
+async def test_on_mondays_that_board_leaves_out_who_has_no_trophies_of_sunday(db):
+    """Those they have now are of the new week."""
+    body = await _posted_after_the_season(db, "trophies", "legend_reset", ["#C2"])
+    assert body.startswith("**Legend day Nov 29**\nDragon League 28 or higher only\n")
+    assert _rows(body) == [["1", "5,420", "17", "Cid"]]
+    await db.execute("DELETE FROM legend_days")
+    body = await cog.render_body(db, "trophies", ["#C2"], ALPHA_BETA, at(29, 12))
+    assert body == "**Legend day Nov 29**\nNo trophies recorded for this day."
+
+
 async def test_final_standings_leave_out_who_wasnt_seen_on_the_last_day(db):
     """Their trophies now are of the new season."""
     await db.execute(
@@ -1196,6 +1216,16 @@ async def test_a_season_end_board_posted_by_hand_shows_the_last_season(db, monke
     boards = await _board(db, board, Schedule("season_end"), now)
     body = await _by_hand(boards, monkeypatch, now)
     assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
+
+
+async def test_final_trophies_posted_by_hand_are_never_todays(db, monkeypatch):
+    """ClashHero wasn't there when that season ended."""
+    await _seed(db, "2026-11-30")
+    now = at(10, 12, month=12)
+    boards = await _board(db, "trophies", Schedule("season_end"), now)
+    assert await _by_hand(boards, monkeypatch, now) == (
+        "**Final standings · Nov 2 – Nov 30, 2026**\nNo trophies recorded in the season Nov 2 – Nov 30, 2026."
+    )
 
 
 @pytest.mark.parametrize("schedule", [("daily", 18, 0), ("weekly", 18, 0, 0), ("legend_reset",)])

@@ -77,6 +77,7 @@ from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_cl
 from clashhero.utils.seasons import (
     Window,
     game_season,
+    in_ranked_week,
     latest_clan_games,
     legend_day_id,
     season_label,
@@ -194,20 +195,28 @@ async def _trophies(
     db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime, final: bool = False
 ) -> str:
     """The trophies now, or for a day that's over the ones it ended with."""
-    day = legend_day_id(ref)
+    day, w = legend_day_id(ref), game_season(ref)
     if day == legend_day_id():
         return await _trophy_tables(db, tags)
-    return await _trophy_tables(
-        db, tags, day, _final_heading(game_season(ref)) if final else _day_heading(day)
-    )
+    if final:
+        return await _trophy_tables(db, tags, day, _final_heading(w), _nothing("trophies", w, ref, final))
+    return await _trophy_tables(db, tags, day, _day_heading(day), "No trophies recorded for this day.")
 
 
-async def _trophy_tables(db: Database, tags: Sequence[str], day: str | None = None, heading: str = "") -> str:
+async def _trophy_tables(
+    db: Database,
+    tags: Sequence[str],
+    day: str | None = None,
+    heading: str = "",
+    nothing: str = "No members recorded yet.",
+) -> str:
     """The clans' totals (of more than one) and the top players: now, or at the end of ``day``."""
     body = heading
     top = await stats.top_trophy_players(db, tags, TOP, day)
     if not top:
-        return body + "No members recorded yet."
+        return body + nothing
+    if day and not in_ranked_week(day):  # the trophies of the others at its end aren't known
+        body += "Dragon League 28 or higher only\n"
     if len(tags) > 1:
         per_clan = await stats.clan_trophy_summary(db, tags, day)
         body += clan_table(
@@ -560,8 +569,7 @@ def _until(chosen, hour: int, minute: int, now: datetime) -> str:
     kind, weekday = getattr(chosen, "schedule", None), getattr(chosen, "weekday", None)
     if kind != "daily" and not (kind == "weekly" and weekday in range(7)):
         return ""
-    games = getattr(chosen, "board", None) == "clan_games"
-    schedule = repo.Schedule(kind, hour, minute, weekday, clan_games=games)
+    schedule = repo.Schedule(kind, hour, minute, weekday, board=getattr(chosen, "board", None))
     first = repo.next_post_time(schedule, now, repo.initial_last_run(schedule, now))
     return f"in {duration((first - now).total_seconds())}"
 
@@ -858,7 +866,7 @@ class Autoboards(BaseCog):
             minute,
             weekday.value if weekday is not None and kind == "weekly" else None,
             (interval or repo.DEFAULT_LIVE_MINUTES) if kind == "live" else None,
-            clan_games=board.value == "clan_games",
+            board.value,
         )
         linked, boards = await self.db.get_guild_clans(gid), await repo.guild_boards(self.db, gid)
         if sum(1 for r in boards if repo.shown_clans(r, linked)) >= repo.MAX_BOARDS_PER_GUILD:

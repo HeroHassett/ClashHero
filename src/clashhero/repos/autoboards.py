@@ -121,7 +121,7 @@ class Schedule:
     minute: int | None = None
     weekday: int | None = None
     interval_minutes: int | None = None
-    clan_games: bool = False  # the schedule of a Clan Games board
+    board: str | None = None  # the BOARD_TYPES one it's for: two of them aren't about a season
 
     def __post_init__(self) -> None:
         if self.kind not in SCHEDULES:
@@ -144,7 +144,7 @@ class Schedule:
             row["minute"],
             row["weekday"],
             row["interval_min"],
-            clan_games=row["board_type"] == "clan_games",
+            row["board_type"],
         )
 
     @property
@@ -154,6 +154,17 @@ class Schedule:
     @property
     def settle(self) -> timedelta:
         return SETTLE if self.kind in ("season_end", "legend_reset") else timedelta(0)
+
+    @property
+    def clan_games(self) -> bool:
+        return self.board == "clan_games"
+
+    @property
+    def looks_back(self) -> bool:
+        """Whether it's a weekly board that is about the season before on the first day of one. The new one
+        has nothing to show yet, and the end of the old one would be on no weekly board. A trophies board
+        isn't about a season: it has the trophies of now."""
+        return self.kind == "weekly" and self.board not in ("trophies", "clan_games")
 
     def describe(self) -> str:
         if self.kind == "daily":
@@ -267,10 +278,10 @@ def next_post_time(
 
 def reference_time(s: Schedule, slot: datetime | None, now: datetime) -> datetime:
     """The moment whose season/day a post describes. Season-end and reset posts describe the period that
-    just ended. So does a weekly one on the first day of a season: that has nothing to show yet, and the
-    end of the season before would be on no weekly board. Everything else describes the current one (the
-    latest Clan Games stay the ones that just ended until the next start). ``slot`` None: a board posted
-    by hand. A season-end one has the last season then too, a reset one today."""
+    just ended, and so do most weekly ones on the first day of a season (:attr:`Schedule.looks_back`).
+    Everything else describes the current one (the latest Clan Games stay the ones that just ended until
+    the next start). ``slot`` None: a board posted by hand. A season-end one has the last season then too,
+    a reset one today."""
     now, second = _utc(now), timedelta(seconds=1)
     if s.clan_games:
         return now
@@ -279,9 +290,7 @@ def reference_time(s: Schedule, slot: datetime | None, now: datetime) -> datetim
     if s.kind == "legend_reset" and slot is not None:
         return _utc(slot) - second
     season = game_season(now).start
-    if s.kind == "weekly" and _utc(slot or now) < season + timedelta(days=1):
-        return season - second
-    return now
+    return season - second if s.looks_back and _utc(slot or now) < season + timedelta(days=1) else now
 
 
 def board_clans(row: Any) -> list[str]:

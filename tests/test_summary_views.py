@@ -12,6 +12,7 @@ from test_autoboards import seed_three, since_lines, tracked_since
 from test_war_buttons import click
 
 from clashhero.cogs import summary as S
+from clashhero.repos import stats
 from clashhero.utils.fmt import ts
 from clashhero.utils.seasons import (
     cwl_season_id,
@@ -228,6 +229,18 @@ async def test_a_page_about_hundreds_of_clans(db, name):
     cog = await summary_cog(db, {})
     e, _ = await cog.render_page(guild_interaction(db, cog)[0], name, None, None)
     assert "Alpha" in e.description and len(table_rows(e, 0)) > 3
+
+
+@pytest.mark.parametrize("day", [None, "2026-11-29"])
+async def test_the_trophies_of_a_clan_dont_need_a_look_at_every_player(db, day):
+    """The table of players grows with every server."""
+    queries: list[str] = []
+    await db.conn.set_trace_callback(queries.append)
+    await stats.clan_trophy_summary(db, ["#C1"], day)
+    await db.conn.set_trace_callback(None)
+    [query] = queries
+    plan = [step["detail"] for step in await db.fetchall(f"EXPLAIN QUERY PLAN {query}")]
+    assert any(step.startswith("SEARCH p USING INDEX idx_players_clan") for step in plan), plan
 
 
 @pytest.mark.parametrize(
