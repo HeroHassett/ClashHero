@@ -518,6 +518,31 @@ def test_todays_battles_are_only_known_of_a_player_read_today(monkeypatch, read_
     assert ("8/8 attacks" in tile) == read_today and ("—" in tile) != read_today
 
 
+@pytest.mark.parametrize(
+    ("cap", "n", "said"),
+    [
+        (None, 0, ["0", "attacks", "0", "defenses"]),
+        (None, 1, ["1", "attack", "1", "defense"]),
+        (None, 2, ["2", "attacks", "2", "defenses"]),
+        (8, 1, ["1/8", "attacks", "1/8", "defenses"]),
+    ],
+)
+def test_one_attack_and_one_defense(monkeypatch, cap, n, said):
+    """Below Legend League I, where a day has no limit, it said "1 defenses"."""
+    today = cards.SeasonPoint(date(2026, 11, 2), 90, offense=30, attacks=n, defenses=n, weekly=cap is None)
+    card = replace(card_for(build(1)[0]), days=[today], today=0, cap=cap)
+    tile = _texts_in(monkeypatch, "_today_tile", card)
+    assert [t for t in tile if t in {*said, "attack", "attacks", "defense", "defenses"}] == said
+
+
+def test_a_day_of_a_thousand_trophies_has_a_comma(monkeypatch):
+    """Below Legend League I there is no limit to a day's attacks. Its trophies had one already."""
+    day = cards.SeasonPoint(date(2026, 11, 2), 1225, offense=1091, defense=1041, attacks=30, weekly=True)
+    card = replace(card_for(build(1)[0]), days=[day], today=0, cap=None)
+    grid = _texts_in(monkeypatch, "_day_strip", card)
+    assert "+2,132" in grid and "+1,091/+1,041" in grid
+
+
 def test_a_short_season_has_each_number_once(monkeypatch):
     """While the chart labels every day, the strip under it doesn't repeat them."""
     ranks = {i: 9000 - 37 * i for i in range(12)}
