@@ -670,7 +670,7 @@ async def test_reminder_dm_when_attacks_are_left(db, sent):
     reset = int(datetime(2026, 12, 1, 5, tzinfo=UTC).timestamp())
     assert dm.embed.description.split("\n") == [
         "⚔️ **3** of **8** attacks left",
-        f"⏱️ The legend day resets <t:{reset}:R>",
+        f"⏱️ Legend day reset: <t:{reset}:R>",
     ]
     assert dm.embed.title == f"Hero ({TAG})"
     assert dm.file.filename == "legend-day.png" and dm.embed.image.url == "attachment://legend-day.png"
@@ -729,9 +729,30 @@ async def test_weekly_tier_reminder(db, sent, monkeypatch):
     [dm] = sent.dms
     assert dm.embed.description.split("\n") == [
         "⚔️ **4** of **30** attacks left",
-        f"⏱️ The ranked week ends <t:{int(week_end.timestamp())}:R>",
+        f"⏱️ End of the ranked week: <t:{int(week_end.timestamp())}:R>",
     ]
     assert dm.file.filename == "ranked-week.png"
+
+
+SEASON_END = datetime(2026, 12, 28, 5, tzinfo=UTC)  # a Monday: the ranked week ends with it
+
+
+@pytest.mark.parametrize(
+    ("league", "ends", "says"),
+    [
+        ("Legend League I", SEASON_END - timedelta(days=1), "Legend day reset"),
+        ("Legend League I", SEASON_END, "End of the legend season"),
+        ("Legend League II", SEASON_END - timedelta(days=7), "End of the ranked week"),
+        ("Legend League II", SEASON_END, "End of the ranked week"),  # the season is Legend League I's
+    ],
+)
+async def test_a_reminder_says_what_ends_for_the_player(db, sent, league, ends, says):
+    """In words that are still right when somebody reads it the next morning."""
+    await add_player(db, league=league, day=(ends - timedelta(days=1)).date().isoformat())
+    await _sub(db, player=TAG)
+    await reminders(db, ends - timedelta(minutes=55))
+    [dm] = sent.dms
+    assert dm.embed.description.split("\n")[1] == f"⏱️ {says}: <t:{int(ends.timestamp())}:R>"
 
 
 async def test_reminder_only_subscription_gets_no_battle_alerts(db, monkeypatch):

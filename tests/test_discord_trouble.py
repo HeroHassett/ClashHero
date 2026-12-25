@@ -892,7 +892,7 @@ async def test_a_legend_reminder_discord_couldnt_take_arrives_while_theres_time(
     [by_dm], [in_channel] = app.place(1).posts, app.place(HERE).posts
     assert by_dm.at - app.away < 80 and in_channel.at - app.away < 80
     # Discord counts the time that's left, so it's right for a late one too.
-    assert by_dm.sent["embed"].description.endswith(f"resets <t:{int(RESET.timestamp())}:R>")
+    assert by_dm.sent["embed"].description.endswith(f"reset: <t:{int(RESET.timestamp())}:R>")
 
 
 async def test_the_daily_summary_goes_again_only_where_discord_couldnt_take_it(db, clock, legends):
