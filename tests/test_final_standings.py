@@ -255,6 +255,14 @@ async def test_the_running_season_is_todays_board(clan, season):
     assert e.title == "Family legend leaderboard" and [f.name for f in e.fields] == ["Season ends"]
 
 
+@pytest.mark.parametrize("page", [clan_page, family_page])
+async def test_todays_pages_say_at_what_hour_the_season_ends(clan, page):
+    """For America that's midnight or the evening before, so the date alone looked like a day too many."""
+    [end] = (await page(clan, None)).fields
+    at = int(datetime(2027, 1, 25, 5, tzinfo=UTC).timestamp())
+    assert (end.name, end.value) == ("Season ends", f"<t:{at}:F> (<t:{at}:R>)")
+
+
 async def test_the_final_standings_of_several_clans(clan):
     await member(clan, CAROL, "Carol", {LAST_DAY: 5570}, clan=OTHER)
     e = await family_page(clan)
