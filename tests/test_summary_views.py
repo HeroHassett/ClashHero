@@ -2,11 +2,13 @@
 grouped by war league, with each clan's live round."""
 
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import coc as coc_lib
 import discord
+import pytest
+from test_autoboards import seed_three
 from test_war_buttons import click
 
 from clashhero.cogs import summary as S
@@ -180,6 +182,24 @@ def test_cwl_status_without_a_group_on_a_battle_day():
     for none in (None, group("groupNotFound", 0)):
         assert S.cwl_status_text(none, stored) == (True, f"Round 2 battle day · ends {ts(END)} · 1 won")
         assert S.cwl_status_text(none, [rnd(1, "preparation", None)])[0] is False
+
+
+@pytest.mark.parametrize(
+    ("name", "row"),
+    [
+        ("donations", ["0", "0", "Gamma"]),
+        ("trophies", ["0", "0", "0", "Gamma"]),
+        ("war-results", ["0", "0", "0", "—", "Gamma"]),
+        ("clan-games", ["0", "0/6", "0", "Gamma"]),
+        ("activity", ["0", "Gamma"]),
+    ],
+)
+async def test_a_clan_without_numbers_has_a_row_too(db, name, row):
+    """At the end. It isn't named anywhere else."""
+    await seed_three(db, datetime.now(UTC))
+    cog = await summary_cog(db, {})
+    e, _ = await cog.render_page(guild_interaction(db, cog)[0], name, None, None)
+    assert len(table_rows(e, 0)) == 3 and table_rows(e, 0)[-1] == row
 
 
 async def raided(db, tag, start, end, loot):

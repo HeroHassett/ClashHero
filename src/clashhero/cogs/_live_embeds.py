@@ -22,7 +22,7 @@ from clashhero.cogs._log_embeds import (
     war_stars,
 )
 from clashhero.cogs._war_embeds import last_score_line, rank_table
-from clashhero.repos.capital import GAMES_GOAL, GAMES_PLAYER_CAP, GAMES_TIERS
+from clashhero.repos.capital import GAMES_GOAL, GAMES_PLAYER_CAP, GAMES_TIERS, games_tier
 from clashhero.repos.war import attacks_per, end_unseen
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, name_and_tag, plain_text, shown_name, ts
@@ -249,6 +249,27 @@ def games_cap(cap: int | None = None) -> int:
 def games_total(rows: Sequence[Mapping[str, Any]], cap: int) -> int:
     """The clan's points: each player counts up to the cap."""
     return sum(min(_val(r, "points", 0), cap) for r in rows)
+
+
+GAMES_CLAN_HEADERS = ("POINTS", "TIER", "4K+")
+
+
+def games_clan_rows(
+    players: Sequence[Mapping[str, Any]], tags: Sequence[str], names: Mapping[str, str]
+) -> list[tuple[str, str, int, str]]:
+    """The clans of a server compared: each one's points and reward tier, how many of its players reached
+    the personal goal, and its name. Most points first, a clan without any last."""
+    mine = {t: [r for r in players if r["clan_tag"] == t] for t in tags}
+    total = {t: games_total(rows, games_cap()) for t, rows in mine.items()}
+    return [
+        (
+            f"{total[t]:,}",
+            f"{games_tier(total[t])[0]}/{len(CLAN_GAMES_TIERS)}",
+            sum(r["points"] >= GAMES_GOAL for r in mine[t]),
+            names.get(t, t),
+        )
+        for t in sorted(mine, key=lambda t: -total[t])
+    ]
 
 
 def games_summary_lines(total: int) -> list[str]:

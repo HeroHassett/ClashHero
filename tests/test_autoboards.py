@@ -10,7 +10,7 @@ from clashhero.repos import autoboards as repo
 from clashhero.repos import ranks
 from clashhero.repos.autoboards import Schedule
 from clashhero.utils.fmt import ts
-from clashhero.utils.seasons import game_season, legend_day_bounds
+from clashhero.utils.seasons import game_season, latest_clan_games, legend_day_bounds
 
 ANCHOR = datetime(2026, 11, 2, 5, tzinfo=UTC)  # a Monday season start
 
@@ -233,10 +233,10 @@ async def test_render_war_boards(db):
     )
     names = {"#C1": "Alpha", "#C2": "Beta"}
     stats_body = await cog.render_body(db, "war_stats", ["#C1"], names, now)
-    assert "⚔️ Hit rate **67%** · **2/3** triples · ▼ **1** missed\n" in stats_body
+    assert "\n**67%** tripled (2/3) · ▼ **1** missed\n" in stats_body
     assert stats_body.index("Bob") < stats_body.index("Ann")  # 100% before 50%
     results = await cog.render_body(db, "war_results", ["#C1"], names, now)
-    assert "⚔️ **Recent wars**\n▲ **Alpha** vs Rivals · ★ **5**–3 · 90.0%–60.0%" in results
+    assert "**Recent wars**\n▲ **Alpha** vs Rivals · ★ **5**–3 · 90.0%–60.0%" in results
     assert "100%" in results
 
 
@@ -256,7 +256,7 @@ async def test_the_hit_rate_board_before_anybody_attacked(db):
         [(war_id, "#P1", "Ann", 1), (war_id, "#P2", "Bob", 2)],
     )
     body = await cog.render_body(db, "war_stats", ["#C1"], {"#C1": "Alpha"}, now)
-    assert body.splitlines()[2:] == ["⚔️ No attacks yet · ▼ **4** missed"]
+    assert body.splitlines()[2:] == ["No attacks yet · ▼ **4** missed"]
 
 
 async def test_boards_with_nothing_to_count_yet_say_what_and_since_when(db):
@@ -304,6 +304,125 @@ def test_recent_war_line_marks_result_and_kind(monkeypatch):
     assert cog.recent_war_line({**war, "result": None}, "A") == (
         "• **A** vs Rivals · final score not known · CWL"
     )
+
+
+# ------------------------------------------------------------------ titles, footers, a row for every clan
+
+THREE = {"#C1": "Alpha", "#C2": "Beta", "#C3": "Gamma"}
+
+
+async def seed_three(db, now: datetime) -> None:
+    """``_seed`` with a won war of Alpha, a lost one of Beta and Clan Games points of both, and a third
+    clan without any numbers."""
+    start = game_season(now).start.isoformat()
+    await _seed(db, game_season(now).id)
+    await db.add_guild_clan(1, "#C3")
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C3', 'Gamma', 'x')")
+    await db.executemany(
+        "INSERT INTO wars (id, clan_tag, opponent_name, war_type, state, team_size, attacks_per_member, "
+        "preparation_start, end_time, result) VALUES (?, ?, 'Rivals', 'random', 'warEnded', 1, 2, ?, ?, ?)",
+        [(1, "#C1", start, start, "win"), (2, "#C2", start, start, "lose")],
+    )
+    await db.execute(
+        "INSERT INTO war_members (war_id, player_tag, name, town_hall, map_position, is_opponent) "
+        "VALUES (1, '#P1', 'Ann', 16, 1, 0)"
+    )
+    await db.execute(
+        "INSERT INTO war_attacks (war_id, attack_order, attacker_tag, defender_tag, stars, destruction, "
+        "is_fresh, is_opponent, seen_at) VALUES (1, 1, '#P1', '#X1', 3, 100, 1, 0, 'x')"
+    )
+    await db.executemany(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES (?, ?, ?, ?, 'x')",
+        [(latest_clan_games(now).id, "#P1", "#C1", 4200), (latest_clan_games(now).id, "#P2", "#C2", 800)],
+    )
+
+
+async def _embed(db, board: str, clans=None, **bot) -> discord.Embed:
+    """What a board shows now."""
+    now = datetime.now(UTC)
+    bid = await repo.create_board(db, 1, board, clans, 100, Schedule("daily", 18, 0), 9, now)
+    boards = cog.Autoboards(NS(db=db, **bot))
+    return await boards.build_embed(await repo.get_board(db, 1, bid), now, now)
+
+
+@pytest.mark.parametrize(
+    ("board", "row"),
+    [
+        ("donations", ["0", "0", "Gamma"]),
+        ("trophies", ["0", "0", "0", "Gamma"]),
+        ("war_results", ["0", "0", "0", "—", "Gamma"]),
+        ("clan_games", ["0", "0/6", "0", "Gamma"]),
+        ("capital", ["0", "Gamma"]),
+        ("activity", ["0", "Gamma"]),
+    ],
+)
+async def test_a_clan_without_numbers_has_a_row_too(db, board, row):
+    """At the end. It isn't named anywhere else."""
+    now = datetime.now(UTC)
+    await seed_three(db, now)
+    body = await cog.render_body(db, board, ["#C3", "#C1", "#C2"], THREE, now)
+    clans = [line.split() for line in body.split("```")[1].strip().splitlines()]
+    assert len(clans) == 4 and clans[-1] == row
+
+
+@pytest.mark.parametrize(
+    ("board", "title"),
+    [
+        ("donations", "🟣 Donations"),
+        ("trophies", "🏆 Trophies"),
+        ("legends", "🏅 Ranked / legend leaderboard"),
+        ("war_stats", "⚔️ War attacks"),
+        ("war_results", "⚔️ War results"),
+        ("capital", "🏰 Capital Gold contributions"),
+        ("activity", "⏱️ Activity"),
+    ],
+)
+async def test_a_boards_title_has_its_icon_and_leaves_the_season_to_the_line_below(db, board, title):
+    await seed_three(db, datetime.now(UTC))
+    embed = await _embed(db, board)
+    assert embed.title == title
+    assert not any(line.startswith(title[0]) for line in embed.description.splitlines())  # nor inside again
+
+
+def test_the_choices_say_which_boards_are_about_the_season():
+    seasonal = [c.value for c in cog.BOARD_CHOICES if c.name.endswith(" (season)")]
+    assert seasonal == ["donations", "war_stats", "war_results", "capital", "activity"]
+
+
+@pytest.mark.parametrize(
+    "board", ["donations", "trophies", "war_results", "clan_games", "capital", "activity"]
+)
+async def test_the_footer_leaves_the_clans_to_the_table(db, board):
+    await seed_three(db, datetime.now(UTC))
+    embed = await _embed(db, board)
+    assert embed.footer.text == "Daily at 18:00 UTC"
+    assert all(name in embed.description for name in THREE.values())
+
+
+@pytest.mark.parametrize("board", ["legends", "war_stats"])
+async def test_the_footer_names_the_clans_of_a_board_that_lists_only_players(db, board):
+    await seed_three(db, datetime.now(UTC))
+    await db.execute("UPDATE players SET name = 'CLAN'")  # not the heading of a table of clans
+    assert (await _embed(db, board)).footer.text == "Alpha, Beta, Gamma · Daily at 18:00 UTC"
+
+
+async def test_the_footer_names_the_clans_while_there_is_nothing_to_list(db):
+    await seed_three(db, datetime.now(UTC))
+    await db.execute("DELETE FROM season_stats")
+    embed = await _embed(db, "donations")
+    assert "No donations recorded" in embed.description
+    assert embed.footer.text == "Alpha, Beta, Gamma · Daily at 18:00 UTC"
+
+
+async def test_a_single_clan_is_named_once(db):
+    await seed_three(db, datetime.now(UTC))
+    embed = await _embed(db, "legends", ["#C1"])
+    assert (embed.author.name, embed.footer.text) == ("Alpha", "Daily at 18:00 UTC")
+    # The notice that the game's data is paused takes the line at the top.
+    down = NS(in_maintenance=True, maintenance_since=None)
+    embed = await _embed(db, "legends", ["#C1"], collector=down)
+    assert "maintenance" in embed.author.name and embed.footer.text == "Alpha · Daily at 18:00 UTC"
 
 
 # ------------------------------------------------------------------ posting
@@ -360,7 +479,7 @@ async def test_run_fixed_board_posts_once(db):
     assert await boards.run_board(fresh, at(7, 18, 1)) is None
     assert len(ch.sent) == 1
     embed = ch.sent[0]["embed"]
-    assert embed.title == repo.BOARD_TYPES["donations"] and "Alpha, Beta" in embed.footer.text
+    assert embed.title == "🟣 Donations" and embed.footer.text == "Daily at 18:00 UTC"
     assert embed.author.name is None  # several clans: no single badge
     assert "**Top donors**" in embed.description
 
@@ -429,9 +548,9 @@ async def test_a_clan_games_board_posts_the_final_result(db):
     await db.execute("UPDATE clan_games_points SET points = 4200")
     assert await boards.run_board(row, at(28, 8, 15, month=12)) == "ok"
     [embed] = [sent["embed"] for sent in ch.sent]
-    assert embed.title == "Clan Games December 2026" and "4,200" in embed.description
+    assert embed.title == "🎯 Clan Games December 2026" and "4,200" in embed.description
     assert "Next Clan Games start" in embed.description
-    assert embed.footer.text.endswith(" · When the Clan Games end")
+    assert embed.footer.text == "When the Clan Games end"
     row = await repo.get_board(db, 1, bid)
     assert await boards.run_board(row, at(28, 8, 6, month=12)) is None
 
@@ -470,7 +589,7 @@ async def test_run_live_board_edits_and_reposts(db):
     assert await boards.run_board(await repo.get_board(db, 1, bid), at(7, 12)) == "ok"
     row = await repo.get_board(db, 1, bid)
     assert row["message_id"] == 1001 and len(ch.sent) == 1
-    assert "Beta" not in ch.sent[0]["embed"].footer.text
+    assert ch.sent[0]["embed"].footer.text == "Live, every 10 min"
     assert ch.sent[0]["embed"].author.name == "Alpha"  # one clan: shown with its badge
     assert await boards.run_board(row, at(7, 12, 5)) is None
     assert await boards.run_board(row, at(7, 12, 10)) == "ok"
@@ -527,7 +646,7 @@ async def test_war_stats_board_skips_friendly_wars_but_counts_cwl_and_regular(db
             (war_id,),
         )
     body = await cog.render_body(db, "war_stats", ["#C1"], {"#C1": "Alpha"}, now)
-    assert "**2/2** triples" in body  # the friendly war's third hit isn't counted
+    assert "tripled (2/2)" in body  # the friendly war's third hit isn't counted
 
 
 async def test_the_war_boards_say_which_wars_they_count(db):
@@ -577,14 +696,14 @@ def _rows(body: str) -> list[list[str]]:
 
 async def test_the_season_end_board_has_the_final_standings(db):
     body = await _posted_after_the_season(db, "legends", "season_end")
-    assert body.startswith("🏅 **Final standings · Nov 2 – Nov 30, 2026**\n")
+    assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
     assert _rows(body) == [["1", "5611", "Ann"], ["2", "5420", "Cid"]]
     assert "ATK" not in body  # what was won and lost is the last day's only
 
 
 async def test_the_season_end_trophies_board_has_the_final_trophies(db):
     body = await _posted_after_the_season(db, "trophies", "season_end")
-    assert body.startswith("🏆 **Final standings · Nov 2 – Nov 30, 2026**\n")
+    assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
     # Beta's total: Cid's final trophies and Bob's current ones
     assert _rows(body)[:2] == [["2", "9,520", "4,760", "Beta"], ["1", "5,611", "5,611", "Alpha"]]
     top = [["1", "5,611", "16", "Ann"], ["2", "5,420", "17", "Cid"], ["3", "4,100", "15", "Bob"]]
@@ -600,7 +719,7 @@ async def test_a_single_clans_final_trophies_need_one_heading(db):
 async def test_the_daily_reset_board_shows_the_day_that_ended(db):
     """It keeps its heading on the season's last day too."""
     body = await _posted_after_the_season(db, "legends", "legend_reset")
-    assert body.startswith("🏅 **Legend day Nov 29**\n")
+    assert body.startswith("**Legend day Nov 29**\n")
     assert _rows(body) == [["1", "5611", "+40", "0", "Ann"], ["2", "5420", "0", "0", "Cid"]]
 
 
@@ -646,7 +765,7 @@ async def test_final_standings_without_a_finish_in_legend_league_one(db):
     await db.add_guild_clan(1, "#C3")
     await _add_eve(db, "#C3")
     assert await _posted_after_the_season(db, "legends", "season_end", ["#C3"]) == (
-        "🏅 **Final standings · Nov 2 – Nov 30, 2026**\nNo finishes in Legend League I recorded."
+        "**Final standings · Nov 2 – Nov 30, 2026**\nNo finishes in Legend League I recorded."
     )
 
 
