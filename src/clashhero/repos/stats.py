@@ -43,14 +43,33 @@ def in_clan_at(clan: str, at: str) -> str:
     )
 
 
+SHORT_BREAK = timedelta(days=1)  # away for less, somebody hasn't left their clan and joined it anew
+
+
+def stay_since(moves: Sequence[Row]) -> str | None:
+    """Since when a player is in a clan, by their joins and leaves there in order: whoever was only gone
+    for a :data:`SHORT_BREAK` stayed. None: not known, they were there before the first of them."""
+    since = left = None
+    for i, m in enumerate(moves):
+        if m["kind"] == "leave":
+            left = m["occurred_at"]
+            continue
+        if i == 0 or (left and from_iso(m["occurred_at"]) - from_iso(left) >= SHORT_BREAK):
+            since = m["occurred_at"]
+        left = None
+    return None if left else since  # gone at last: the bot didn't see them come back
+
+
 async def join_dates(db: Database, clan_tag: str) -> dict[str, str]:
-    """Most recent observed join time per player for a clan."""
-    rows = await db.fetchall(
-        "SELECT player_tag, MAX(occurred_at) AS joined FROM clan_membership_events "
-        "WHERE clan_tag = ? AND kind = 'join' GROUP BY player_tag",
+    """Since when each player is in a clan (:func:`stay_since`), of those for whom it's known."""
+    moves = defaultdict(list)
+    for r in await db.fetchall(
+        "SELECT player_tag, kind, occurred_at FROM clan_membership_events WHERE clan_tag = ? "
+        "ORDER BY occurred_at, id",
         (clan_tag,),
-    )
-    return {r["player_tag"]: r["joined"] for r in rows}
+    ):
+        moves[r["player_tag"]].append(r)
+    return {tag: since for tag, theirs in moves.items() if (since := stay_since(theirs))}
 
 
 # How long after somebody joined their next clan the bot may see that they left the last one.

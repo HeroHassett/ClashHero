@@ -1,6 +1,7 @@
 """The lists of the clan pages: numbers lined up on the right with separators and the name last, lines that
 fit a phone, and a word about what is left out or what a dash means."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -16,7 +17,8 @@ from clashhero.cogs.capital import history_text, raid_weekend_lines
 from clashhero.cogs.summary import Summary
 from clashhero.cogs.todo import Todo
 from clashhero.repos.reminders import games_pending
-from clashhero.utils.fmt import display_width
+from clashhero.services.privacy import HISTORY_DAYS
+from clashhero.utils.fmt import display_width, ts
 from clashhero.utils.seasons import game_season
 
 CLAN = "#2CC"
@@ -108,15 +110,55 @@ async def test_the_donations_fit_a_phone(db, clan, donated, received, name):
     ],
 )
 async def test_every_view_of_the_members_is_the_same_kind_of_table(db, clan, view, lines):
-    joined = [("#2PP", NOW - timedelta(days=40)), ("#2QQ", NOW - timedelta(days=5))]
+    await moves(db, ("#2PP", "join", 40), ("#2QQ", "join", 5))
+    assert table_lines(await page(db, "members", NS(value=view))) == lines
+
+
+async def moves(db, *events) -> None:
+    """Stores (tag, "join" or "leave", days ago) in the clan."""
     await db.executemany(
         "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
-        f"VALUES ('{CLAN}', ?, 'join', ?)",
-        [(tag, at.isoformat()) for tag, at in joined],
+        f"VALUES ('{CLAN}', ?, ?, ?)",
+        [(tag, kind, (NOW - timedelta(days=days)).isoformat()) for tag, kind, days in events],
     )
-    embed = await page(db, "members", NS(value=view))
-    assert table_lines(embed) == lines
-    assert ("only known for joins observed by the bot" in embed.description) == (view == "join-date")
+
+
+async def added(db, days: int) -> datetime:
+    """The clan was added that many days ago, and by another server yesterday."""
+    at = NOW - timedelta(days=days)
+    await db.execute("UPDATE guild_clans SET added_at = ?", (at.isoformat(),))
+    await db.add_guild_clan(2, CLAN)
+    yesterday = (NOW - timedelta(days=1)).isoformat()
+    await db.execute("UPDATE guild_clans SET added_at = ? WHERE guild_id = 2", (yesterday,))
+    return at
+
+
+async def test_who_was_away_for_an_hour_keeps_the_day_they_joined(db, clan):
+    await moves(db, ("#2PP", "join", 40), ("#2PP", "leave", 2.5), ("#2PP", "join", 2.45), ("#2QQ", "join", 5))
+    lines = table_lines(await page(db, "members", NS(value="join-date")))
+    assert lines == ["JOINED  NAME", "    5d  Bob", "   40d  Alice", "     —  Carol"]
+
+
+async def test_a_dash_among_the_join_dates_says_since_when_they_are_known(db, clan):
+    since = await added(db, 60)
+    await moves(db, ("#2PP", "join", 40), ("#2QQ", "leave", 5), ("#2QQ", "join", 4.99))
+    note = (await page(db, "members", NS(value="join-date"))).description.split("```")[-1]
+    assert note == (
+        f"\n-# —: was already here when ClashHero started tracking this clan on {ts(since, 'D')}. "
+        "Breaks shorter than a day don't count."
+    )
+
+
+async def test_joins_are_forgotten_after_a_year_and_the_note_knows_it(db, clan):
+    await added(db, HISTORY_DAYS + 1)
+    note = (await page(db, "members", NS(value="join-date"))).description.split("```")[-1]
+    [day] = re.findall(r"\n-# —: joined before <t:(\d+):D>\. Breaks shorter than a day don't count\.$", note)
+    assert 0 <= int(day) - (NOW - timedelta(days=HISTORY_DAYS)).timestamp() < 600
+
+
+async def test_join_dates_without_a_dash_need_no_note(db, clan):
+    await moves(db, ("#2PP", "join", 40), ("#2QQ", "join", 5), ("#2LL", "join", 3))
+    assert (await page(db, "members", NS(value="join-date"))).description.endswith("```")
 
 
 async def test_last_seen_is_the_same_kind_of_table(db, clan):
@@ -130,10 +172,17 @@ async def test_last_seen_is_the_same_kind_of_table(db, clan):
     ]
 
 
-async def test_last_seen_explains_its_columns(db, clan):
-    assert (await page(db, "lastseen")).footer.text.endswith(
-        " 24H: times seen active in the last day. — means not seen since tracking began."
-    )
+async def test_last_seen_explains_its_column(db, clan):
+    footer = (await page(db, "lastseen")).footer.text
+    assert footer == "24H: how often ClashHero saw a member donate, attack or upgrade"
+
+
+async def test_a_dash_among_the_last_seen_says_since_when_the_bot_looks(db, clan):
+    since = await added(db, 60)
+    text = f"\n-# —: not seen active since ClashHero started tracking this clan on {ts(since, 'D')}."
+    assert (await page(db, "lastseen")).description.endswith("```" + text)
+    await db.execute("UPDATE players SET last_seen = ?", (NOW.isoformat(),))
+    assert (await page(db, "lastseen")).description.endswith("```")
 
 
 # ------------------------------------------------------------------ activity

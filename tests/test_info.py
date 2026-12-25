@@ -200,7 +200,6 @@ async def test_membership_history(db):
     )
     rows = await stats.membership_history(db, "#A")
     assert [r["kind"] for r in rows] == ["leave", "join"]
-    assert await stats.join_dates(db, "#C") == {"#A": "2026-11-01"}
 
 
 async def moves(db, *events):
@@ -244,6 +243,24 @@ async def test_a_move_whose_join_was_seen_first_ends_with_the_join(db):
 async def test_a_quick_visit_ends_with_the_leave(db):
     await moves(db, ("#C", "join", iso(NOW)), ("#C", "leave", iso(NOW + timedelta(minutes=1))))
     assert await history(db) == [("#C", "leave"), ("#C", "join")]
+
+
+@pytest.mark.parametrize(
+    ("moves", "since"),
+    [
+        ([("join", 0)], 0),
+        ([("join", 0), ("leave", 500), ("join", 501)], 0),  # an hour away
+        ([("join", 0), ("leave", 500), ("join", 548)], 548),  # two days away
+        ([("join", 0), ("leave", 500), ("join", 548), ("leave", 600), ("join", 623)], 548),
+        ([("leave", 0), ("join", 1)], None),  # was there before the bot, and only away for an hour
+        ([("leave", 0), ("join", 48)], 48),
+        ([("join", 0), ("join", 500)], 0),  # the bot missed the leave
+        ([("join", 0), ("leave", 500)], None),  # ... or when they came back
+    ],
+)
+def test_a_stay_begins_with_the_first_join_after_a_day_away(moves, since):
+    events = [{"kind": kind, "occurred_at": iso(NOW + timedelta(hours=hours))} for kind, hours in moves]
+    assert stats.stay_since(events) == (None if since is None else iso(NOW + timedelta(hours=since)))
 
 
 # ------------------------------------------------------------------ displays

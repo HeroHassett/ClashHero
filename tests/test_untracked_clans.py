@@ -141,6 +141,13 @@ async def test_saved_members_dont_wait_minutes_for_the_game(db, stored, monkeypa
         assert page.description.startswith(f"{saved_from(SAVED)}\n"), command
 
 
+async def test_a_dash_among_saved_join_dates_is_explained(db, stored):
+    """No server has the clan, so there's no day since when it was tracked."""
+    page = await run(db, Game(TimeoutError()), "clan_members", NS(value="join-date"))
+    note = "-# —: joins are only seen in clans ClashHero tracks. Breaks shorter than a day don't count."
+    assert page.description.endswith(f"     —  Carol\n```\n{note}")
+
+
 async def test_saved_members_are_as_old_as_the_oldest_of_them(db, stored):
     """Somebody with a linked account is still read every day; the others aren't."""
     await seen_there(db, "#P8", "Dan", "2026-12-24T09:00:00+00:00")

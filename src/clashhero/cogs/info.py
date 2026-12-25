@@ -49,16 +49,18 @@ from clashhero.cogs._info_embeds import (
     units_blocks,
     upgrades_blocks,
 )
-from clashhero.cogs._live_embeds import clan_header
+from clashhero.cogs._live_embeds import ACTIVITY, clan_header
 from clashhero.cogs._log_embeds import arrow, result_arrow
 from clashhero.cogs._options import CLAN_OPTION, PLAYER_OPTION, SEASON_OPTION, USER_OPTION
 from clashhero.cogs._war_embeds import phone_table, plural, rank_table
 from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
 from clashhero.repos import ranks, stats
+from clashhero.repos.capital import counted_since
 from clashhero.services import cards
 from clashhero.services.collector import ANSWER_SECONDS, api_down
 from clashhero.services.country_flags import flag_emoji
 from clashhero.services.emojis import EMOJIS
+from clashhero.services.privacy import HISTORY_DAYS
 from clashhero.services.units import locked_units
 from clashhero.utils.fmt import (
     MISSING,
@@ -70,6 +72,7 @@ from clashhero.utils.fmt import (
     player_link,
     role_name,
     saved_line,
+    ts,
 )
 from clashhero.utils.ranked import league_groups, league_name, short_league, trophy_order
 from clashhero.utils.resolve import (
@@ -176,6 +179,23 @@ def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
     dist = th_distribution(getattr(m, "town_hall", None) for m in c.members)
     fields.append(("Town Hall Spread", fit(render_th_distribution(dist), 1024, "\n"), False))
     return fields
+
+
+def tracking_began(since: datetime) -> str:
+    return f"ClashHero started tracking this clan on {ts(since, 'D')}"
+
+
+def unknown_joins(since: datetime | None, now: datetime) -> str:
+    """The small line under join dates with a dash among them: what it means. ``since``: when the clan was
+    added (None: no server has it now)."""
+    forgotten = now - timedelta(days=HISTORY_DAYS)  # joins and leaves before that are deleted
+    if since is None:
+        meaning = "joins are only seen in clans ClashHero tracks"
+    elif since < forgotten:
+        meaning = f"joined before {ts(forgotten, 'D')}"
+    else:
+        meaning = f"was already here when {tracking_began(since)}"
+    return f"-# {MISSING}: {meaning}. Breaks shorter than a day don't count."
 
 
 def donation_totals(donated: int, received: int) -> str:
@@ -293,8 +313,6 @@ class Info(BaseCog):
             parts = [f"{TRACKED_ONLY[mode]} are only known for clans ClashHero tracks."]
         else:
             parts = [members.saved, await self._members_table(tag, members.rows, mode)]
-            if mode == "join-date":
-                parts.append("-# Join dates are only known for joins observed by the bot.")
         label = next((c.name for c in MEMBER_VIEWS if c.value == mode), "Town Hall")
         e = await make_embed(
             self.bot,
@@ -337,9 +355,11 @@ class Info(BaseCog):
             now = datetime.now(UTC)
             joins = await stats.join_dates(self.db, tag)
             rows.sort(key=lambda r: joins.get(r["player_tag"]) or "", reverse=True)
-            return rank_table(
-                [(ago(joins.get(r["player_tag"]), now), r["name"]) for r in rows], ["JOINED", "NAME"]
-            )
+            lines = [(ago(joins.get(r["player_tag"]), now), r["name"]) for r in rows]
+            table = rank_table(lines, ["JOINED", "NAME"])
+            if all(r["player_tag"] in joins for r in rows):
+                return table
+            return f"{table}\n{unknown_joins(await counted_since(self.db, tag, now), now)}"
         rows.sort(key=lambda r: (-(r["town_hall"] or 0), *trophy_order(r["league"], r["trophies"])))
         lines = [(number(r["trophies"]), short_league(r["league"] or MISSING), r["name"]) for r in rows]
         groups = [f"Town Hall {th(r)}" for r in rows]
@@ -417,13 +437,12 @@ class Info(BaseCog):
         rows = await stats.lastseen_rows(self.db, tag, now)
         lines = [(ago(r["last_seen"], now), number(r["day_activity"]), r["name"]) for r in rows]
         body = rank_table(lines, ["SEEN", "24H", "NAME"])
+        if not all(r["last_seen"] for r in rows) and (since := await counted_since(self.db, tag, now)):
+            body += f"\n-# {MISSING}: not seen active since {tracking_began(since)}."
         e = await make_embed(self.bot, interaction.guild_id, title="Last seen", description=body)
         name, badge = await self._clan_name_badge(tag)
         clan_heading(e, name, tag, badge)
-        e.set_footer(
-            text="Estimated from observed activity (donations, attacks, upgrades, ...). "
-            "24H: times seen active in the last day. — means not seen since tracking began."
-        )
+        e.set_footer(text=f"24H: {ACTIVITY}")
         await interaction.response.send_message(embed=e)
 
     @clan.command(name="activity", description="Hourly activity graph over the last 7 days")
