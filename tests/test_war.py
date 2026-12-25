@@ -266,7 +266,7 @@ async def test_cwl_history_counts_every_attack_on_a_base_like_the_defense_page(d
     [row] = await wr.player_cwl_history(db, ["#A"])
     assert (page.defenses, page.stars_allowed) == (2, 5)
     assert (row["defenses"], row["stars_allowed"]) == (2, 5)
-    assert "**2** defenses" in cwl_season_block([row]) and "**5** stars allowed" in cwl_season_block([row])
+    assert "**2** defenses" in cwl_season_block([row]) and "**5** stars against" in cwl_season_block([row])
 
 
 async def test_cwl_history_clan_name_and_stored_position(db):
