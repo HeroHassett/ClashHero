@@ -718,6 +718,46 @@ def test_calls_embed():
     assert empty.title == "War calls vs Them" and empty.description.startswith("No bases claimed yet")
 
 
+def test_calls_put_the_bases_that_still_need_stars_first():
+    """Three empty stars after an attack without one, nothing before the first attack, and one line for
+    the bases nobody needs any more."""
+    bases = ("Xeno", "Yan", "Zed", "Wes", "Vic")
+    enemies = {i: {"name": name, "player_tag": f"#{i}"} for i, name in enumerate(bases, 1)}
+    callers = [{"position": i, "player_tag": None, "user_id": i, "note": None} for i in enemies]
+    war = {"clan_tag": "#C", "war_type": "random", "team_size": 5}
+    e = calls_embed(discord.Embed(), war, callers, enemies, {"#1": 3, "#2": 0, "#4": 2, "#5": 3}, {}, {4, 5})
+    assert e.description.split("\n") == [
+        "**2.** Yan ☆☆☆ → <@2>",
+        "**3.** Zed → <@3>",
+        "**4.** Wes ★★☆ → <@4> · free again",
+        "",
+        "★★★ already: 1, 5",
+    ]
+    assert e.footer.text == "4 of 5 bases claimed"  # base 5 isn't free: nobody has to attack it again
+    done = calls_embed(discord.Embed(), war, callers[:1], enemies, {"#1": 3}, {})
+    assert done.description == "★★★ already: 1"
+
+
+@pytest.mark.parametrize("note", [None, "from the left, with dragons", "x" * 200])
+@pytest.mark.parametrize("stars", [{}, {**dict.fromkeys(range(1, 11), 3), **dict.fromkeys(range(11, 31), 1)}])
+def test_every_claim_of_a_war_of_fifty_is_listed(monkeypatch, note, stars):
+    uploaded = ("th17", "ui_star_old", "ui_star_new", "ui_star_empty")
+    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1234567890123456789>" for n in uploaded})
+    every = range(1, 51)
+    enemies = {i: {"name": f"Their number {i}", "player_tag": f"#E{i}", "town_hall": 17} for i in every}
+    callers = [{"position": i, "player_tag": f"#A{i}", "user_id": 10**17 + i, "note": note} for i in every]
+    names = {f"#A{i}": f"Our number {i}" for i in every}
+    war = {"clan_tag": "#C", "opponent_name": "The other clan", "war_type": "random", "team_size": 50}
+    e = calls_embed(discord.Embed(), war, callers, enemies, {f"#E{i}": n for i, n in stars.items()}, names)
+    text = "\n".join([e.description, *(f.value for f in e.fields)])
+    finished = [i for i, n in stars.items() if n == 3]
+    listed = [int(n) for n in re.findall(r"^\*\*(\d+)\.\*\* .* → \*\*Our", text, re.M)]
+    assert listed == [i for i in every if i not in finished]
+    assert not finished or text.endswith(" already: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10")
+    assert text.count("· _") == (len(listed) if note else 0)  # long notes are cut, no claim is
+    assert len(e) < 6000 and len(e.description) <= 4096 and all(len(f.value) <= 1024 for f in e.fields)
+
+
 def test_a_note_cant_hide_a_link_in_the_calls():
     """Any member can write one, and everybody sees the list."""
     note = "[loot](https://a.example) [gems](https://evil.example)"

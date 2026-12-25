@@ -83,6 +83,12 @@ _MENTION = re.compile(r"<@!?(\d{1,21})>")
 MAX_NAME_MATCHES = 5  # players listed when a name matches several
 
 
+def mentioned_user(raw: str) -> int | None:
+    """The Discord user an @mention typed as a player is about, or None: it's something else."""
+    mention = _MENTION.fullmatch(raw.strip())
+    return int(mention[1]) if mention else None
+
+
 def like_pattern(text: str) -> str:
     """``%text%`` for ``LIKE ? ESCAPE '\\'``, with ``%`` and ``_`` in ``text`` matched literally."""
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"

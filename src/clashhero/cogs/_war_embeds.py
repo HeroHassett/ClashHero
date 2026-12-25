@@ -54,6 +54,7 @@ from clashhero.utils.fmt import (
     cell_text,
     chunk_lines,
     clan_link,
+    clip,
     display_width,
     name_and_tag,
     pad,
@@ -1112,6 +1113,26 @@ def war_log_embed(e: discord.Embed, entries: Sequence[Any]) -> discord.Embed:
     return e
 
 
+def _claim_line(
+    claim: Mapping[str, Any],
+    enemy: Mapping[str, Any] | None,
+    name: str | None,
+    stars: str,
+    note_width: int,
+    over: bool,
+) -> str:
+    """``**3.** <th17> Zed ★★☆ → **Bob** @bob · _their note_ · free again``: the base with the ``stars`` we
+    took (empty before its first attack), then who attacks it. ``over``: they won't any more."""
+    base = MISSING
+    if enemy:
+        base = _join(th_icon(enemy.get("town_hall")), escape(enemy["name"], enemy["player_tag"]))
+    who = f"**{escape(name, claim['player_tag'])}**" if claim["player_tag"] else ""
+    user = f"<@{claim['user_id']}>" if claim["user_id"] else ""
+    note = plain_text(clip(claim["note"] or "", note_width))
+    parts = [_join(f"**{claim['position']}.**", base, stars, "→", who, user), f"_{note}_" if note else ""]
+    return SEP.join(p for p in [*parts, "free again" if over else ""] if p)
+
+
 def calls_embed(
     e: discord.Embed,
     war: Mapping[str, Any],
@@ -1119,29 +1140,49 @@ def calls_embed(
     enemies: Mapping[int, Mapping[str, Any]],
     best: Mapping[str, int],
     names: Mapping[str, str],
+    over: Collection[int] = (),
 ) -> discord.Embed:
     """Fill ``e`` with the claimed enemy bases by map position: the base (Town Hall icon and
-    name) with the stars we already took on it, then who claimed it and their note. ``war`` is a
-    wars row; ``enemies`` their members by map position; ``best`` our best stars by defender tag."""
-    lines = []
-    for c in callers:
-        enemy = enemies.get(c["position"])
-        base = _join(th_icon(enemy.get("town_hall")), escape(enemy["name"])) if enemy else MISSING
-        got = best.get(enemy["player_tag"], 0) if enemy else 0
-        who = f"**{escape(names[c['player_tag']])}**" if names.get(c["player_tag"] or "") else ""
-        who = _join(who, f"<@{c['user_id']}>" if c["user_id"] else "")
-        note = f" · _{plain_text(c['note'])}_" if c["note"] else ""
-        lines.append(_join(f"**{c['position']}.**", base, war_stars(got) if got else "", "→", who) + note)
-    e.description = (
-        fit_more(lines, DESCRIPTION_LIMIT - 96) if lines else "No bases claimed yet. Use `/caller assign`."
-    )
+    name) with the best stars we took on it, then who claimed it and their note; below them, in one
+    line, those that have three stars. ``war`` is a wars row with our clan's name and badge; ``enemies``
+    their members by map position; ``best`` our best stars by defender tag, for the bases we attacked;
+    ``over`` the positions whose claim is over (``claim_over``)."""
     opp = war.get("opponent_name")
     e.title = _cut(f"{war_label(war)} calls" + (f" vs {escape(opp)}" if opp else ""), 256)
     e.url = clan_link(war["opponent_tag"]) if war.get("opponent_tag") else None
     if war.get("opponent_badge_url"):
         e.set_thumbnail(url=war["opponent_badge_url"])
+    stars = {n: best.get(m["player_tag"]) for n, m in enemies.items()}
+    done = [str(c["position"]) for c in callers if stars.get(c["position"]) == 3]
+    todo = [c for c in callers if stars.get(c["position"]) != 3]
     if war.get("team_size"):
-        e.set_footer(text=f"{len(callers)} of {war['team_size']} bases claimed")
+        claimed = len(callers) - sum(c["position"] in over for c in todo)
+        e.set_footer(text=f"{claimed} of {war['team_size']} bases claimed")
+    set_clan(e, war.get("clan_name"), war["clan_tag"], war.get("clan_badge_url"))
+    if not callers:
+        e.description = "No bases claimed yet. Use `/caller assign`."
+        return e
+
+    finished = [f"{war_stars(3)} already: {', '.join(done)}"] if done else []
+    room = EMBED_LIMIT - NOTICE_ROOM - len(e) - len("".join(finished)) - 10
+    lines: list[str] = []
+    # Everybody finds their claim, also in a war of 50: before one is left out, the stars are the small
+    # ones of the tables, and the notes are cut as far as it takes.
+    for icons, note_width in ((war_stars, 200), *((text_stars, width) for width in range(200, -1, -10))):
+        lines = [
+            _claim_line(
+                c,
+                enemies.get(n := c["position"]),
+                names.get(c["player_tag"]),
+                "" if stars.get(n) is None else icons(stars[n]),
+                note_width,
+                n in over,
+            )
+            for c in todo
+        ]
+        if len("\n".join(lines)) <= room:
+            break
+    fill_sections(e, [(rows[0], rows[1:]) for rows in (lines, finished) if rows])
     return e
 
 

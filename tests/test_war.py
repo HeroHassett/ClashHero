@@ -660,13 +660,13 @@ async def test_calls_show_the_clan_from_the_clan_row_for_old_wars(db, seeded):
         "VALUES ('#C', 'Heroes', 'https://b/h.png', 'x')"
     )
     await db.execute("UPDATE wars SET state = 'inWar' WHERE id = ?", (seeded,))
-    await wr.set_caller(db, 1, seeded, 2, player_tag="#A", user_id=5, note=None, assigned_by=5)
+    await wr.set_caller(db, 1, seeded, 2, player_tag="#B", user_id=6, note=None, assigned_by=6)
     cog, interaction, sent = interaction_for(db)
     await War.caller_list.callback(cog, interaction, None)
     e = sent[0]["embed"]
     assert (e.author.name, e.author.icon_url) == ("Heroes", "https://b/h.png")
     assert e.title == "War calls vs Opp"
-    assert e.description == "**2.** TH16 Yan ★★☆ → **Alice** <@5>"  # Alice took 2★ on Yan
+    assert e.description == "**2.** TH16 Yan ★★☆ → **Bob** <@6>"  # Alice took 2★ on Yan
     assert e.footer.text == "1 of 2 bases claimed"
 
 
