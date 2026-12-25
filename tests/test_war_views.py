@@ -227,38 +227,67 @@ def test_a_full_cwl_season_stands_in_one_piece(monkeypatch):
     rows = full_seasons(2)
     december, november = cwl_history_blocks(rows)
     assert min(len(december), len(november)) > FIELD_LIMIT
-    e = fill_cwl_history(discord.Embed(title="Alice (#A)", description=HISTORY), rows)
+    [e] = fill_cwl_history(discord.Embed(title="Alice (#A)", description=HISTORY), rows)
     assert e.description == f"{HISTORY}\n\n{december}\n\n{november}"
     assert not e.fields and e.footer.text is None
 
 
-@pytest.mark.parametrize(("icons_loaded", "fit"), [(False, 11), (True, 3)])
+def history_page(rows):
+    """What /cwl history sends for these rows: the embeds, and the blocks in them without the names of
+    their icons. Those are cut to make room: Discord finds an icon by its number."""
+    first = discord.Embed(title="Alice (#A)", description=HISTORY, color=0x112233)
+    embeds = fill_cwl_history(first.set_author(name=MAINTENANCE), rows)
+    assert sum(map(len, embeds)) <= EMBED_LIMIT and not any(e.fields for e in embeds)
+    assert all(len(e.description) <= DESCRIPTION_LIMIT for e in embeds)
+    assert not any(e.title or e.author for e in embeds[1:]) and not any(e.footer for e in embeds[:-1])
+    assert {e.color for e in embeds} == {first.color}
+    head, *blocks = "\n\n".join(nameless(e.description) for e in embeds).split("\n\n")
+    assert head == HISTORY
+    return embeds, blocks
+
+
+def nameless(text):
+    return re.sub(r"<:\w+:", "<:", text)
+
+
+@pytest.mark.parametrize(("icons_loaded", "fit"), [(False, 16), (True, 5)])
 def test_cwl_history_shows_the_newest_seasons_that_fit_whole(monkeypatch, icons_loaded, fit):
-    if icons_loaded:  # their names are cut to make room: Discord finds an icon by its number
+    if icons_loaded:
         real_icons(monkeypatch)
     rows = full_seasons(40, clan_name="C" * 15)
-    e = discord.Embed(title="Alice (#A)", description=HISTORY)
-    e.set_author(name=MAINTENANCE)
-    fill_cwl_history(e, rows)
-    assert len(e) <= EMBED_LIMIT and len(e.description) <= DESCRIPTION_LIMIT and not e.fields
-    expected = "\n\n".join([HISTORY, *cwl_history_blocks(rows)[:fit]])
-    assert re.sub(r"<:\w+:", "<:", e.description) == re.sub(r"<:\w+:", "<:", expected)
-    assert e.footer.text == f"Newest first · showing {fit} of 40; pick a season to see older ones"
+    embeds, blocks = history_page(rows)
+    assert blocks == [nameless(b) for b in cwl_history_blocks(rows)[:fit]]
+    assert embeds[-1].footer.text == f"Newest first · showing {fit} of 40; pick a season to see older ones"
+
+
+@pytest.mark.parametrize(("accounts", "boxes", "footer"), [
+    (3, 1, None),  # with shorter icon names
+    (4, 2, None),
+    (7, 2, "Showing 5 of 7; pick a player to see the others"),  # older seasons aren't what's missing
+])  # fmt: skip
+def test_cwl_history_shows_a_season_of_several_accounts(monkeypatch, accounts, boxes, footer):
+    real_icons(monkeypatch)
+    names = [f"Alice number {n}" for n in range(accounts)]
+    rows = [r for name in names for r in full_seasons(1, tag=name, name=name, clan_name="C" * 15)]
+    assert sum(map(len, cwl_history_blocks(rows))) > DESCRIPTION_LIMIT
+    embeds, blocks = history_page(rows)
+    assert [b.split("\n")[0].split(" · ")[1] for b in blocks] == names[:5]
+    assert (len(embeds), embeds[-1].footer.text) == (boxes, footer)
 
 
 def test_cwl_history_explains_a_silver_star_when_it_has_one(monkeypatch):
     icons(monkeypatch, "ui_star_new", "ui_star_old", "ui_star_empty")
     row = cwl_row(1, 3, 100.0, 1, 18)
     row["attack"]["new_stars"] = 3
-    assert fill_cwl_history(discord.Embed(), [row]).footer.text is None
+    [e] = fill_cwl_history(discord.Embed(), [row])
+    assert e.footer.text is None
     row["attack"]["new_stars"] = 1
-    assert fill_cwl_history(discord.Embed(), [row]).footer.text == (
-        "Silver star = already won by an earlier attack"
-    )
+    [e] = fill_cwl_history(discord.Embed(), [row])
+    assert e.footer.text == "Silver star = already won by an earlier attack"
 
 
 def test_cwl_history_embed_empty():
-    e = fill_cwl_history(discord.Embed(title="CWL history"), [])
+    [e] = fill_cwl_history(discord.Embed(title="CWL history"), [])
     assert e.description == "No CWL wars recorded for these accounts." and not e.fields
 
 

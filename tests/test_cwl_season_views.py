@@ -391,7 +391,7 @@ async def test_history_names_the_recorded_rounds_of_each_season_and_clan(db, mon
     interaction = fake_interaction(db)
     await CWL.history.callback(CWL(interaction.client), interaction, "#2PQ")
     [msg] = interaction.response.sent
-    december, november = msg["embed"].description.split("🏆 **Nov 2026**")
+    december, november = msg["embeds"][0].description.split("🏆 **Nov 2026**")
     assert "of 7 recorded" not in december
     assert november.split("\n")[-1] == "⚠️ Only rounds 4–7 of 7 recorded"
 

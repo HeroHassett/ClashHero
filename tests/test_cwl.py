@@ -336,7 +336,7 @@ async def test_history_titles_the_player(db):
     interaction = fake_interaction(db)
     await CWL.history.callback(CWL(interaction.client), interaction, "#2PQ", None, "2026-11")
     [msg] = interaction.response.sent
-    e = msg["embed"]
+    [e] = msg["embeds"]
     assert (e.title, e.url) == ("Pat (#2PQ)", player_link("#2PQ"))
     assert e.description.split("\n")[:4] == [
         "🏆 **CWL history** · November 2026",

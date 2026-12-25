@@ -2056,24 +2056,33 @@ def fill_cwl_history(
     e: discord.Embed,
     rows: Sequence[Mapping[str, Any]],
     notes: Mapping[tuple[str, str], str] | None = None,
-) -> discord.Embed:
-    """Add the season blocks (:func:`cwl_history_blocks`) to ``e``'s description: as many as fit, each
-    of them whole (a field has no room for seven rounds). The footer says how many were left off, and
-    what a silver star is when there's one."""
+) -> list[discord.Embed]:
+    """The embeds of /cwl history, for one message: ``e`` with the season blocks
+    (:func:`cwl_history_blocks`) under its description, and another one for those it has no room for.
+    Every block is whole (a field has no room for seven rounds). The footer says how many the message
+    has no room for, and what a silver star is when there's one."""
     blocks = cwl_history_blocks(rows, notes)
     if not blocks:
         e.description = "No CWL wars recorded for these accounts."
-        return e
+        return [e]
     head = [e.description] if e.description else []
-    texts = shorten_icons([block.split("\n") for block in (*head, *blocks)], DESCRIPTION_LIMIT)
-    page = chunk_blocks(["\n".join(lines) for lines in texts], DESCRIPTION_LIMIT)[0]
-    e.description = "\n\n".join(page)
-    shown, foot = len(page) - len(head), []
-    if shown < len(blocks):
+    e.description = None
+    texts = [block.split("\n") for block in (*head, *blocks)]
+    for room in (DESCRIPTION_LIMIT, EMBED_LIMIT - len(e) - 120):  # 120: the longest footer
+        fit = chunk_blocks(["\n".join(lines) for lines in shorten_icons(texts, room)], room)[0]
+        if len(fit) == len(texts):  # one embed will do
+            break
+    pages = ["\n\n".join(page) for page in chunk_blocks(fit, DESCRIPTION_LIMIT)]
+    e.description = pages[0]
+    embeds = [e, *(discord.Embed(description=page, color=e.color) for page in pages[1:])]
+    shown, foot = len(fit) - len(head), []
+    if shown < len(blocks) and len({r.get("cwl_season") for r in rows}) == 1:
+        foot.append(f"Showing {shown} of {len(blocks)}; pick a player to see the others")
+    elif shown < len(blocks):
         foot.append(f"Newest first · showing {shown} of {len(blocks)}; pick a season to see older ones")
     silver = EMOJIS.get("ui_star_old")
     if silver and any(silver in block for block in blocks[:shown]):
         foot.append("Silver star = already won by an earlier attack")
     if foot:
-        e.set_footer(text=SEP.join(foot))
-    return e
+        embeds[-1].set_footer(text=SEP.join(foot))
+    return embeds
