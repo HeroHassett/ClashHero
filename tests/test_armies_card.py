@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 import pytest
 from PIL import Image, ImageDraw
 from test_cards import LIME, PINK, hard_to_read, picture, spot
+from test_legend_not_followed import texts  # noqa: F401
 
 from clashhero.services import cards
 from clashhero.services.army import parse_army
@@ -48,7 +49,7 @@ def battle(code=DEFENSE, trophies=-32, **kw) -> cards.ArmyBattle:
     return cards.ArmyBattle(trophies=trophies, **{**base, **kw})
 
 
-def render(battles, *, kind="defense", icons=None, name="Sir Alex", trophies=5421):
+def render(battles, *, kind="defense", icons=None, name="Sir Alex", trophies=5421, **about):
     return cards.render_legend_armies(
         kind=kind,
         player_name=name,
@@ -60,6 +61,7 @@ def render(battles, *, kind="defense", icons=None, name="Sir Alex", trophies=542
         battles=battles,
         icons=icons,
         now=NOW,
+        **about,
     )
 
 
@@ -272,14 +274,29 @@ def test_only_the_latest_battles_are_drawn():
 
 def test_small_helpers():
     assert cards._signed(-32) == "−32" and cards._signed(12) == "+12" and cards._signed(0) == "0"
-    assert cards._day_label("2026-11-07") == "Sat 7 Nov 2026"
-    assert cards._day_label(date(2026, 1, 5)) == "Mon 5 Jan 2026"
+    assert cards._day_label("2026-11-07") == "Sat, Nov 7, 2026"
+    assert cards._day_label(date(2026, 1, 5)) == "Mon, Jan 5, 2026"
     assert cards._day_label("soon") == "soon"
     assert cards._ago("2026-11-07T11:52:00+00:00", NOW) == "16h 38m ago"
     assert cards._ago(datetime(2026, 11, 8, 4, 0), NOW) == "30m ago"  # naive means UTC
     assert cards._ago("2026-11-05T00:00:00+00:00", NOW) == "3d 4h ago"
     assert cards._ago("2026-11-08T04:30:30+00:00", NOW) == "just now"
     assert cards._ago(None, NOW) is None and cards._ago("bad", NOW) is None
+
+
+@pytest.mark.parametrize(
+    ("about", "head", "when"),
+    [
+        ({}, "LEGEND DAY · SAT, NOV 7, 2026", "18h 30m ago"),
+        ({"today": False}, "LEGEND DAY · SAT, NOV 7, 2026", "10:00 UTC"),
+        ({"period": "Week of Nov 2 – Nov 9"}, "WEEK OF NOV 2 – NOV 9", "Sat 10:00 UTC"),
+    ],
+)
+def test_when_the_battles_were(texts, about, head, when):  # noqa: F811
+    """One without a time, or with one nobody can read, doesn't cost the picture."""
+    render([battle(), battle(occurred_at=None), battle(occurred_at="soon")], **about)
+    assert "".join(texts).count(head) == 1
+    assert [t for t in texts if "ago" in t or "UTC" in t] == [when]
 
 
 def tall_avatar(size=(110, 160), clear_top=12) -> bytes:

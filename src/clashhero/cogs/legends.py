@@ -447,6 +447,12 @@ async def _player_now(bot, tag: str, day: str | None = None, *, week: bool = Fal
         return await _last_known(bot, row, answered=isinstance(e, coc.NotFound))
 
 
+async def _player_then(bot, tag: str, day: str) -> PlayerNow:
+    """The player for a page about ``day``: in a weekly league that's about the week with it."""
+    weekly, _ = await repo.day_kind(bot.db, tag, day)
+    return await _player_now(bot, tag, day, week=weekly)
+
+
 async def _in_records(db, row, day: str, week: bool = False) -> tuple[bool, bool]:
     """Whether ClashHero's records have anything of a player's legend day (or of the ranked ``week`` with
     it), and whether they have all there is to know: it follows them, or did when that was over."""
@@ -1142,15 +1148,11 @@ async def _with_today(bot, tag: str, summary: repo.SeasonSummary, player: Player
 
 
 async def _day_record(bot, tag: str, day: str, player: PlayerNow) -> repo.WeekDay | None:
-    """A legend day for a page about it, from ClashHero's records or the player's battle log (which may have
-    lost some of it, see ``stats.partial``); None when neither has it. In a weekly tournament it begins and
-    ends as in /legends week."""
-    if (await _kind(bot, tag, day, player))[0]:
-        record = next(d for d in (await _week_record(bot, tag, day, player)).days if d.day == day)
-    else:
-        start, end = await _legend_day_trophies(bot.db, tag, day)
-        recorded = repo.WeekDay(day, start, end, await repo.day_stats(bot.db, tag, day))
-        [record] = await _with_log(bot, [recorded], player, partial=True)
+    """A day in Legend League I for a page about it, from ClashHero's records or the player's battle log
+    (which may have lost some of it, see ``stats.partial``); None when neither has it."""
+    start, end = await _legend_day_trophies(bot.db, tag, day)
+    recorded = repo.WeekDay(day, start, end, await repo.day_stats(bot.db, tag, day))
+    [record] = await _with_log(bot, [recorded], player, partial=True)
     return record if _known(record) or (player.battles is not None and _in_log(player, day)) else None
 
 
@@ -1362,15 +1364,39 @@ async def _armies_card(
     bot, tag: str, day: str, kind: str, guild_id: int | None, player: PlayerNow | None = None
 ) -> tuple[discord.Embed, bytes | None]:
     """The /legends armies reply: an embed and the PNG card, or the embed alone (listing the
-    battles as text) if the card can't be drawn, or nobody knows the day."""
-    player = player or await _player_now(bot, tag, day)
-    record = await _day_record(bot, tag, day, player)
-    if record is None:
-        return await _no_record(bot, player, day, guild_id), None
-    name, stats = player.row["name"], record.stats
-    hits = stats.hits(kind)
-    trophies = record.end if record.end is not None else record.about
-    estimated = trophies != record.end
+    battles as text) if the card can't be drawn, or nobody knows the day. Below Legend I it's about the
+    ranked week with ``day``, and an earlier day of it ends the list there: the card only has room for the
+    latest battles, and so all of them can be reached."""
+    player = player or await _player_then(bot, tag, day)
+    weekly, league = await _kind(bot, tag, day, player)
+    name, today = player.row["name"], legend_day_id(_now())
+    period, through, estimated, note = None, False, False, None
+    if weekly:
+        week = await _week_record(bot, tag, day, player)
+        if not any(map(_known, week.days)):
+            return await _no_record(bot, player, day, guild_id, week=True), None
+        days = [d for d in week.days if d.day <= day]
+        through = day < min(today, _last_day(week.window))
+        period = E.week_period(week.window.id, day if through else None)
+        hits, tracked = [h for d in days for h in d.stats.hits(kind)], _tracked(days)
+        cap = _week_cap(league, week.days)
+        trophies, missing = week.trophies, week.missing
+        if through and (trophies := days[-1].end) is not None:
+            missing = trophies - sum(d.stats.net for d in days)
+        if missing:
+            note = E.BATTLES_MISSING
+        elif trophies is None and week.trophies is None:
+            note = _lost_note(week, player)
+    else:
+        record = await _day_record(bot, tag, day, player)
+        if record is None:
+            return await _no_record(bot, player, day, guild_id), None
+        stats = record.stats
+        hits, tracked, cap = stats.hits(kind), stats.tracked, stats.cap
+        trophies = record.end if record.end is not None else record.about
+        estimated = trophies != record.end
+        if stats.partial:
+            note = _partial_note(name, "this day")
     card = None
     try:
         battles = army_battles(hits)
@@ -1386,10 +1412,14 @@ async def _armies_card(
             day=day,
             trophies=trophies,
             trophies_estimated=estimated,
-            total=sum(values) if stats.tracked else None,
-            count=E.count(values, stats.cap) if stats.tracked else None,
+            total=sum(values) if tracked else None,
+            count=E.count(values, cap) if tracked else None,
             battles=battles,
             icons=icons,
+            now=_now(),
+            today=day == today,
+            period=period,
+            through=through,
         )
     except Exception:
         log.exception("Couldn't draw the legend armies card for %s on %s", tag, day)
@@ -1399,15 +1429,17 @@ async def _armies_card(
         day=day,
         kind=kind,
         hits=hits,
-        cap=stats.cap,
+        cap=cap,
         trophies=trophies,
         estimated=estimated,
         color=await guild_color(bot, guild_id),
         battles=card is None,
-        tracked=stats.tracked,
+        tracked=tracked,
+        period=period,
+        through=through,
     )
-    if stats.partial:
-        embed.description += f"\n{_partial_note(name, 'this day')}"
+    if note:
+        embed.description += f"\n{note}"
     return embed, card
 
 
@@ -1703,7 +1735,7 @@ async def render_legend_view(
     and pets' levels on it (details included)."""
     if view in ("def", "att"):
         kind = "defense" if view == "def" else "attack"
-        player = await _player_now(bot, tag, day)
+        player = await _player_then(bot, tag, day)
         embed, card = await _armies_card(bot, tag, day, kind, guild_id, player)
         _say_stored(bot, embed, player.stored)
         if card is None:
@@ -1719,8 +1751,7 @@ async def render_legend_view(
     if view == "day":
         of_day = player
         if player.battles is None and day != legend_day_id(_now()):  # their log may have more of it
-            weekly, _ = await repo.day_kind(bot.db, tag, day)
-            of_day = await _player_now(bot, tag, day, week=weekly)
+            of_day = await _player_then(bot, tag, day)
         embed, stored = await _logs_day_view(bot, tag, day, guild_id, of_day), stored or of_day.stored
     today = next((d for d in summary.days if d.day == legend_day_id(_now())), None)
     if today is not None and today.end is not None and (today.stats.weekly or _is_monday(today.day)):
@@ -3416,7 +3447,9 @@ class Legends(BaseCog):
             await switcher.remember(interaction, sent)
 
     @legends.command(
-        name="armies", description="The armies a player faced on defense (or used to attack) on a legend day"
+        name="armies",
+        description="Armies a player faced on defense (or used) on a legend day, or in the week below "
+        "Legend League I",
     )
     @app_commands.autocomplete(player=player_autocomplete)
     @app_commands.describe(

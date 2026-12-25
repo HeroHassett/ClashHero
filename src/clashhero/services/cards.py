@@ -1069,25 +1069,35 @@ def _signed(n: int) -> str:
 
 
 def _day_label(day: str | date) -> str:
-    """``2026-11-07`` -> ``Sat 7 Nov 2026``."""
+    """``2026-11-07`` -> ``Sat, Nov 7, 2026``."""
     try:
         d = day if isinstance(day, date) else date.fromisoformat(day)
     except ValueError:
         return str(day)
-    return f"{d:%a} {d.day} {d:%b %Y}"
+    return f"{d:%a}, {d:%b} {d.day}, {d.year}"
 
 
-def _ago(at: datetime | str | None, now: datetime) -> str | None:
-    """``16h 38m ago``, ``2d 4h ago``, ``5m ago`` or ``just now``; None when unknown."""
+def _moment(at: datetime | str | None) -> datetime | None:
+    """A battle's time, UTC when it doesn't say; None when unknown."""
     if isinstance(at, str):
         try:
             at = datetime.fromisoformat(at)
         except ValueError:
             return None
-    if at is None:
+    return at.replace(tzinfo=UTC) if at is not None and at.tzinfo is None else at
+
+
+def _clock(at: datetime | str | None, *, weekday: bool = False) -> str | None:
+    """``06:57 UTC``, or with the ``weekday`` ``Tue 06:57 UTC``; None when unknown."""
+    if (at := _moment(at)) is None:
         return None
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=UTC)
+    return f"{at.astimezone(UTC):{'%a %H:%M' if weekday else '%H:%M'}} UTC"
+
+
+def _ago(at: datetime | str | None, now: datetime) -> str | None:
+    """``16h 38m ago``, ``2d 4h ago``, ``5m ago`` or ``just now``; None when unknown."""
+    if (at := _moment(at)) is None:
+        return None
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
     minutes = int((now - at).total_seconds() // 60)
@@ -1251,6 +1261,9 @@ def render_legend_armies(
     icons: Mapping[str, bytes] | None = None,
     now: datetime | None = None,
     trophies_estimated: bool = False,
+    today: bool = True,
+    period: str | None = None,
+    through: bool = False,
 ) -> bytes:
     """PNG of one player's legend day, one panel per battle with the army drawn as icons.
 
@@ -1260,7 +1273,10 @@ def render_legend_armies(
     battle count for that side ("8/8"), None when nobody recorded the day; ``battles``: chronological,
     at most the last MAX_CARD_BATTLES are drawn; ``icons``: in-game unit name -> image bytes (units
     without one get a tile with their initials), and the game's trophy and star (drawn without them);
-    ``now``: for "16h 38m ago"."""
+    ``now``: for "16h 38m ago" beside the battles of ``today``. A past day's have the time of day.
+
+    Below Legend I the battles are a ranked week's: ``period`` is the heading then ("Week of Dec 21 –
+    Dec 28"), and they have the weekday too; ``through``: they are only those up to ``day``."""
     items = list(battles)
     with _RENDER_LOCK:
         image = _render_armies(
@@ -1275,6 +1291,9 @@ def render_legend_armies(
             icons or {},
             now or datetime.now(UTC),
             trophies_estimated,
+            today,
+            period,
+            through,
         )
     buf = io.BytesIO()
     image.save(buf, "PNG")
@@ -1315,7 +1334,10 @@ def _render_armies(
     battles: list[ArmyBattle],
     icons: Mapping[str, bytes],
     now: datetime,
-    trophies_estimated: bool = False,
+    trophies_estimated: bool,
+    today: bool,
+    period: str | None,
+    through: bool,
 ) -> Image.Image:
     height = armies_card_height(battles)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
@@ -1323,7 +1345,8 @@ def _render_armies(
     _backdrop(canvas)
     images = _IconImages(icons)
     ended = _approx(trophies, trophies_estimated, ",") if trophies is not None else "\u2014"
-    _armies_header(canvas, draw, images, kind, player_name, player_tag, day, ended, total, count)
+    heading = (period or f"Legend day · {_day_label(day)}").replace("\xa0", " ")
+    _armies_header(canvas, draw, images, kind, player_name, player_tag, heading, ended, total, count)
 
     noun = "defenses" if kind == "defense" else "attacks"
     shown = battles[-MAX_CARD_BATTLES:]
@@ -1332,7 +1355,8 @@ def _render_armies(
     if not shown:
         _card_panel(canvas, top, COMPACT_H)
         font = _inter(18, 500)
-        msg = f"No {noun} recorded for this legend day"
+        of = "up to this day" if through else "for this week" if period else "for this legend day"
+        msg = f"No {noun} recorded {of}"
         draw.text(
             (_px(WIDTH / 2), _baseline(font, _px(top + COMPACT_H / 2))),
             msg,
@@ -1342,7 +1366,11 @@ def _render_armies(
         )
     for i, battle in enumerate(shown):
         lines = _battle_lines(battle)
-        _battle_panel(canvas, draw, top, first + i + 1, battle, lines, images, now)
+        if today and not period:
+            when = _ago(battle.occurred_at, now)
+        else:  # "19d 3h ago" would tell nobody anything
+            when = _clock(battle.occurred_at, weekday=period is not None)
+        _battle_panel(canvas, draw, top, first + i + 1, battle, lines, images, when)
         top += _panel_height(lines) + PANEL_GAP
     if first:
         font = _inter(15, 500)
@@ -1370,7 +1398,7 @@ def _armies_header(
     kind: str,
     name: str,
     tag: str,
-    day: str | date,
+    heading: str,
     trophies: str,
     total: int | None,
     count: str | None,
@@ -1379,8 +1407,7 @@ def _armies_header(
     x = _px(PAD + LOGO_SIZE + 24)
     stats_left = WIDTH - PAD - 2 * STAT_W - STAT_GAP
     max_w = _px(stats_left - 20) - x
-    eyebrow = f"Legend day · {_day_label(day)}".upper()
-    _tracked(draw, x, _px(HEADER_TOP + 18), eyebrow, _inter(13, 600), GOLD, _px(1.9), "left")
+    _tracked(draw, x, _px(HEADER_TOP + 18), heading.upper(), _inter(13, 600), GOLD, _px(1.9), "left")
     _title(canvas, x, _px(HEADER_TOP + 58), "Defense Armies" if kind == "defense" else "Attack Armies", max_w)
 
     fonts = _text_fonts(18, 600)
@@ -1543,20 +1570,20 @@ def _battle_panel(
     battle: ArmyBattle,
     lines: list[Line],
     images: _IconImages,
-    now: datetime,
+    when: str | None,
 ) -> None:
     height = _panel_height(lines)
     _card_panel(canvas, top, height)
     cy = top + HEAD_CY
     _index_badge(draw, cy, index)
     _trophy_pill(canvas, draw, cy, images, battle.trophies, battle.autofill and battle.estimated)
-    ago, fonts = _ago(battle.occurred_at, now), _text_fonts(HEAD_NAME, 600)
+    fonts = _text_fonts(HEAD_NAME, 600)
     if battle.autofill:
         why = "filled in by the game, no battle was played"
         _head_text(draw, cy, COL_PILL - 20, "Auto Defense", None, why, MUTED)
         return
     if not battle.detailed:
-        note = " · ".join(x for x in ("inferred from trophy changes", ago) if x)
+        note = " · ".join(x for x in ("inferred from trophy changes", when) if x)
         _head_text(draw, cy, COL_PILL - 20, _opponent(battle, fonts), None, note, MUTED)
         return
     _stars_row(canvas, draw, cy, images, max(0, min(3, battle.stars or 0)))
@@ -1568,7 +1595,7 @@ def _battle_panel(
         fill=TEXT,
         anchor="rs",
     )
-    note = ago if lines else " · ".join(x for x in (ago, "army not recorded") if x)
+    note = when if lines else " · ".join(x for x in (when, "army not recorded") if x)
     right = COL_STARS - 2 * STAR_STEP - 2 * STAR_R - 18
     _head_text(draw, cy, right, _opponent(battle, fonts), battle.opponent_th, note)
     if not lines:

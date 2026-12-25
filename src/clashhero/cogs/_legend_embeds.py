@@ -103,15 +103,26 @@ def _date(day: str) -> str:
     return f"{d:%b} {d.day}"
 
 
+def _unbroken(text: str) -> str:
+    """A phone doesn't break the line in the middle of it."""
+    return text.replace(" ", NBSP)
+
+
 def _range(first: str, last: str) -> str:
     """Two dates with a dash between them: a phone breaks the line there, never inside a date."""
-    return " – ".join(d.replace(" ", NBSP) for d in (first, last))
+    return " – ".join(map(_unbroken, (first, last)))
 
 
 def week_span(week_id: str) -> str:
     """A ranked week's dates, ``Dec 28 – Jan 4`` (the last one is the day it ends, at 05:00 UTC)."""
     end = date.fromisoformat(week_id) + timedelta(days=7)
     return _range(_date(week_id), _date(end.isoformat()))
+
+
+def week_period(week_id: str, through: str | None = None) -> str:
+    """What the armies of a ranked week are headed with: ``Week of Dec 21 – Dec 28``, and ``· through
+    Dec 23`` when there are only those up to that day."""
+    return f"Week of {week_span(week_id)}" + (f" · through {_unbroken(_date(through))}" if through else "")
 
 
 def _season_name(season_id: str) -> tuple[str, str]:
@@ -510,17 +521,20 @@ def armies_embed(
     color: discord.Color | None = None,
     battles: bool = True,
     tracked: bool = True,
+    period: str | None = None,
+    through: bool = False,
 ) -> discord.Embed:
     """The /legends armies reply: the day's totals for one side (defenses or attacks). The
     armies themselves are on the image card; with ``battles`` (the text fallback when the card
     can't be drawn) each battle is listed as a line instead. The player is the title; under it
     which armies these are and the day, then the trophies (``~`` in front when ``estimated``) and the
-    side's total (green up / red down; a dash when nobody recorded the day: it isn't ``tracked``)."""
+    side's total (green up / red down; a dash when nobody recorded the day: it isn't ``tracked``).
+    ``period``: the ranked week they're of instead (see :func:`week_period`), ``through``: up to the day."""
     noun = "Defenses" if kind == "defense" else "Attacks"
     e = _player_embed(name, tag, color)
     values = [h.trophies for h in hits]
     side = "Defense" if kind == "defense" else "Attack"
-    head = f"{kind_icon(kind)} **{side} armies** · Legend day {_date(day)}"
+    head = f"{kind_icon(kind)} **{side} armies** · {period or f'Legend day {_unbroken(_date(day))}'}"
     totals = []
     if trophies is not None:
         totals.append(f"{EMOJIS.get('res_trophy', '🏆')} **{_about(trophies, estimated)}**")
@@ -530,7 +544,8 @@ def armies_embed(
         totals.append(f"{MISSING} {noun.lower()}")
     e.description = head + "\n" + SEP.join(totals)
     if battles:
-        chunks = hit_chunks(hits, max_chunks=4) if hits else ["None recorded for this day."]
+        when = "up to this day" if through else "for this week" if period else "for this day"
+        chunks = hit_chunks(hits, max_chunks=4) if hits else [f"None recorded {when}."]
         for i, value in enumerate(chunks):
             e.add_field(name=noun if i == 0 else f"{noun} (cont.)", value=value, inline=False)
     if hits:
