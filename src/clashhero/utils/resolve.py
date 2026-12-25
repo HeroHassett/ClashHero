@@ -174,14 +174,14 @@ async def _player_clan(client: Any, player_tag: str) -> str | None:
 
 
 async def resolve_clans(interaction: discord.Interaction, raw: str | None) -> list[str]:
-    """Space/comma separated tags or aliases; empty means every clan in the server."""
+    """Space/comma separated tags or aliases, each clan once; empty means every clan in the server."""
     if not raw:
         clans = await interaction.client.db.get_guild_clans(interaction.guild_id)
         if not clans:
             raise ResolveError("No clans are linked to this server yet. Use `/setup clan`.")
         return clans
     parts = [p for p in raw.replace(",", " ").split() if p]
-    return [await resolve_clan(interaction, p) for p in parts]
+    return list(dict.fromkeys([await resolve_clan(interaction, p) for p in parts]))
 
 
 def no_accounts(interaction: discord.Interaction, user_id: int, yours: str, theirs: str = "") -> str:

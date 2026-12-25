@@ -12,7 +12,7 @@ from clashhero.repos.push_text import read_players
 from clashhero.repos.rosters import parse_tags
 from clashhero.utils import resolve
 from clashhero.utils.fmt import clan_link, player_link
-from clashhero.utils.resolve import ResolveError, parse_tag, resolve_clan, resolve_player
+from clashhero.utils.resolve import ResolveError, parse_tag, resolve_clan, resolve_clans, resolve_player
 
 CLAN, PLAYER = "#2PP0JCCL", "#9LL8QQ2"  # Night Owls and Alice
 NOBODY = "#2PP0JCC8"
@@ -160,6 +160,16 @@ async def test_setup_clan_asks_for_a_clans_tag(db):
     for typed, said in (("Night Owls", "isn't a clan tag"), (player_link(PLAYER), "a player, not a clan")):
         with pytest.raises(ResolveError, match=said):
             await cog.setup_clan.callback(cog, Asked(), typed)
+
+
+async def test_a_clan_typed_twice_counts_once(db):
+    """By its tag, its alias and once more by its tag: the others keep the order they were typed in."""
+    asked = Asked()
+    asked.client.db = db
+    for tag, alias in ((CLAN, "owls"), (NOBODY, "foxes")):
+        await db.add_guild_clan(5, tag)
+        await db.set_clan_alias(5, tag, alias)
+    assert await resolve_clans(asked, f"foxes {CLAN}, owls {NOBODY} {CLAN}") == [NOBODY, CLAN]
 
 
 # ------------------------------------------------------------------ the game's own links
