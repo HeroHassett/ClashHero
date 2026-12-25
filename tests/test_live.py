@@ -39,6 +39,7 @@ ATTACKS = [
     {
         "attack_order": 1,
         "attacker_tag": "#A",
+        "attacker_pos": 2,
         "defender_tag": "#X",
         "defender_pos": 1,
         "stars": 3,
@@ -48,19 +49,20 @@ ATTACKS = [
     }
 ]
 NAMES = {"#A": "A", "#X": "X"}
+JOINED = "\u00a0"  # a space that no line breaks at
 
 
 def test_war_embed_states():
     e = L.war_embed(WAR, "Clan", MEMBERS, ATTACKS, NAMES, clan_tag="#C", badge_url="https://badge/c.png")
     assert e.title == "CWL round 2 vs Opp" and e.url.endswith("tag=OPP")
     assert e.author.name == "Clan" and e.author.icon_url == "https://badge/c.png"
-    assert e.description.startswith("**Battle day** · 2 vs 2\nEnds <t:")
+    assert e.description.startswith("**Battle day** · 2 vs 2\n▲ **Winning**\nEnds <t:")
     assert e.color == discord.Color.gold()
     assert [(f.name, f.inline) for f in e.fields[:2]] == [("Clan", True), ("Opp", True)]
     assert e.fields[0].value == "★ **3** · 50.00%\n⚔️ **1**/2 attacks"
     assert (e.fields[2].name, e.fields[2].value) == ("Our lineup", "TH16×1")
     assert (e.fields[3].name, e.fields[3].value) == ("Their lineup", "TH15×1")
-    assert e.fields[4].value == "⚔️ A → **1.** X ★★★ **100%**"
+    assert e.fields[4].value == f"⚔️ ★★★ **100%** A{JOINED}→{JOINED}**#1**"
     assert L.th_breakdown(MEMBERS, False) == "TH16×1"
 
     prep = L.war_embed({**WAR, "state": "preparation"}, "Clan", MEMBERS, [], NAMES)
@@ -74,6 +76,69 @@ def test_war_embed_states():
 
     idle = L.war_embed(None, "Clan", [], [], {}, clan_tag="#C", badge_url="https://badge/c.png")
     assert idle.title == "Not in war" and idle.author.name == "Clan" and idle.author.url.endswith("tag=C")
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "says"),
+    [
+        ((7, 60.0), (5, 80.0), "▲ **Winning**"),
+        ((5, 80.0), (7, 60.0), "▼ **Losing**"),
+        ((6, 70.5), (6, 70.4), "▲ **Winning**"),  # the destruction decides
+        ((6, 70.4), (6, 70.5), "▼ **Losing**"),
+        ((0, 0.0), (0, 0.0), "➖ **Tied**"),
+    ],
+)
+def test_a_war_that_is_on_says_who_leads(ours, theirs, says):
+    score = {"clan_stars": ours[0], "clan_destruction": ours[1]}
+    score |= {"opponent_stars": theirs[0], "opponent_destruction": theirs[1]}
+    war = {**WAR, **score}
+    assert L.war_embed(war, "Clan", MEMBERS, [], {}).description.split("\n")[1] == says
+    for state in ("preparation", "warEnded"):
+        told = L.war_embed({**war, "state": state, "result": "win"}, "Clan", MEMBERS, [], {})
+        assert says.strip("▲▼➖ ") not in told.description
+
+
+def test_every_time_in_the_war_message_has_its_clock(monkeypatch):
+    monkeypatch.setattr(EMOJIS, "_by_name", {"ui_stopwatch": "<:ui_stopwatch:1>"})
+    for state, text in (("preparation", "Battle day starts"), ("inWar", "Ends"), ("warEnded", "Ended")):
+        war = {**WAR, "state": state, "result": "win", "start_time": WAR["end_time"]}
+        status = L.war_embed(war, "Clan", MEMBERS, [], {}).description
+        assert f"\n<:ui_stopwatch:1> {text} <t:" in status
+
+
+def recent(attacks, names=NAMES):
+    [field] = [f for f in L.war_embed(WAR, "Clan", MEMBERS, attacks, names).fields if "attacks" in f.name]
+    return field.value.split("\n")
+
+
+def test_an_attack_line_names_our_player_and_numbers_the_enemy():
+    theirs = {**ATTACKS[0], "attacker_tag": "#X", "attacker_pos": 3, "defender_tag": "#A", "defender_pos": 2}
+    theirs |= {"is_opponent": 1, "attack_order": 2, "stars": 2, "new_stars": 2, "destruction": 87.4}
+    assert recent([*ATTACKS, theirs], {"#A": "Alice", "#X": "Xena"}) == [
+        f"🛡️ ★★☆ **87%** **#3**{JOINED}→{JOINED}Alice",
+        f"⚔️ ★★★ **100%** Alice{JOINED}→{JOINED}**#1**",
+    ]
+    nobody_knows = {**ATTACKS[0], "defender_pos": None}
+    assert recent([nobody_knows], {}) == [f"⚔️ ★★★ **100%** #A{JOINED}→{JOINED}—"]
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("Alice the Great", "Alice\u00a0the\u00a0Great"),  # moves to the next row as a whole
+        ("A name of 20 letters", "A\u00a0name\u00a0of\u00a020\u00a0le…"),
+        ("*Bob*", "\\*Bob\\*"),
+        ("אריה", "אריה\u200e"),  # the number stays on its right
+        ("\u3164", "#A"),  # shows nothing
+    ],
+)
+def test_no_name_tears_its_attack_line(name, shown):
+    assert recent(ATTACKS, {"#A": name}) == [f"⚔️ ★★★ **100%** {shown}{JOINED}→{JOINED}**#1**"]
+
+
+def test_the_six_latest_attacks_are_shown():
+    attacks = [{**ATTACKS[0], "attack_order": n, "defender_pos": n} for n in range(1, 9)]
+    assert [line.split("#")[1] for line in recent(attacks)] == ["8**", "7**", "6**", "5**", "4**", "3**"]
 
 
 def test_war_embed_leaves_out_an_attack_count_nobody_knows():
@@ -121,11 +186,11 @@ def test_war_embed_with_game_icons(monkeypatch):
     assert e.thumbnail.url == "https://badge/o.png" and e.author.icon_url == "https://badge/c.png"
     assert e.fields[0].value.startswith(icons["ui_war_star"])
     assert e.fields[2].value == f"{icons['th16']}×1"
-    recent = e.fields[4].value.split("\n")
-    assert len(e.fields[4].value) <= 1024 and 1 < len(recent) <= 8
+    ours, theirs, *more = e.fields[4].value.split("\n")
+    assert len(e.fields[4].value) <= 1024 and len(more) == 4
     stars = icons["ui_star_old"] + icons["ui_star_new"] + icons["ui_star_empty"]
-    assert recent[0] == f"{icons['ui_sword']} A → **1.** X {stars} **100%**"  # attack 20, ours
-    assert recent[1].startswith(icons["ui_shield"])  # attack 19, theirs
+    assert ours == f"{icons['ui_sword']} {stars} **100%** A{JOINED}→{JOINED}**#1**"  # attack 20
+    assert theirs.startswith(icons["ui_shield"])  # attack 19
     assert len(e) <= 6000
 
 
@@ -284,7 +349,7 @@ async def test_render_reads_database_rows(db):
     e = await live.render("war_embed", "#C")
     assert e.title == "War vs Opp" and e.author.name == "Main" and e.thumbnail.url == "https://badge/o.png"
     assert e.fields[0].value == "★ **3** · 0.00%\n⚔️ **1**/2 attacks"
-    assert e.fields[-1].value == "⚔️ Alice → **1.** Xena ★★★ **100%**"
+    assert e.fields[-1].value.replace(JOINED, " ") == "⚔️ ★★★ **100%** Alice → **#1**"
     cwl = await live.render("cwl_embed", "#C")
     assert cwl.title == "Not in war" and cwl.author.icon_url == "https://badge/c.png"
     games = await live.render("clan_games", "#C")
