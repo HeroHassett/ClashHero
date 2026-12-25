@@ -20,7 +20,6 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-import aiohttp
 import coc
 import discord
 from discord import app_commands
@@ -30,6 +29,8 @@ from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import _log_embeds as L
 from clashhero.cogs._accounts_ui import account_options, th_emoji
 from clashhero.cogs._base import (
+    API_ERRORS,
+    NOT_FOLLOWED,
     BaseCog,
     ExpiringView,
     add_maintenance_notice,
@@ -39,6 +40,7 @@ from clashhero.cogs._base import (
     closed_channels,
     closed_lines,
     keep_running,
+    no_record,
     send_answer,
     send_embeds,
     send_error,
@@ -303,7 +305,6 @@ async def _day_card(bot, tag: str, day: str, guild_id: int | None) -> discord.Em
 # Whoever ClashHero follows is read every minute to every 10 minutes. An older profile belongs to somebody
 # who left the linked clans, or the Clash API has been down since.
 READ_LATELY = timedelta(minutes=15)
-API_ERRORS = (coc.ClashOfClansException, aiohttp.ClientError, OSError)  # a timeout is an OSError
 
 
 @dataclasses.dataclass(frozen=True)
@@ -504,18 +505,17 @@ async def _no_record(
 ) -> discord.Embed:
     """What a page says about a day (or ranked ``week``) that neither ClashHero nor the battle log has,
     and why, when that's certain. Above it, whether the API couldn't be asked."""
-    name = discord.utils.escape_markdown(player.row["name"])
     when = f"in the week of {E._date(ranked_week(_noon(day)).id)}" if week else f"on {E._date(day)}"
     window = ranked_week(_noon(day)) if week else Window(day, *legend_day_bounds(_noon(day)))
     why = ""
     if not await _is_followed(bot.db, player.row):
-        why = " It follows members of linked clans and linked accounts."
+        why = NOT_FOLLOWED
     elif player.stored and window.contains(_now()):
         when += " yet"
     elif not is_tracked_ranked(player.row["league"]):
-        why = " It records ranked battles from Dragon League 28 up."
+        why = "It records ranked battles from Dragon League 28 up."
     embed = discord.Embed(
-        description=f"ClashHero has no record of **{name}** {when}.{why}",
+        description=no_record(player.row["name"], when, why),
         color=await guild_color(bot, guild_id),
     )
     return with_notice(embed, maintenance_notice(bot) or (NO_ANSWER if player.stored else None))

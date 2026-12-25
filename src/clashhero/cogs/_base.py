@@ -248,11 +248,12 @@ async def send_embeds(
 # ------------------------------------------------------------------ players ClashHero doesn't follow
 
 
-def no_record(name: str, when: str = "yet") -> str:
-    """What a page says of a player when ClashHero has nothing about the time it's for."""
-    name = discord.utils.escape_markdown(name)
-    who = "It follows members of linked clans and linked accounts."
-    return f"ClashHero has no record of **{name}** {when}. {who}"
+NOT_FOLLOWED = "It follows members of linked clans and linked accounts."
+
+
+def no_record(name: str, when: str = "yet", why: str = NOT_FOLLOWED) -> str:
+    """What a page says of a player when ClashHero has nothing about the time it's for, and ``why``."""
+    return f"ClashHero has no record of **{discord.utils.escape_markdown(name)}** {when}. {why}".rstrip()
 
 
 async def answered_not_followed(interaction: discord.Interaction, tag: str) -> bool:
