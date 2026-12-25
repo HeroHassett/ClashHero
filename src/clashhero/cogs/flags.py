@@ -11,13 +11,15 @@ from discord import app_commands
 from discord.ext import commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, send_embeds
+from clashhero.cogs._base import BaseCog, closed_channels, send_embeds
 from clashhero.cogs._log_embeds import clan_author, player_embed, player_ref
+from clashhero.cogs.logs import log_field_name
+from clashhero.constants import SERVER_LOG_TYPES
 from clashhero.events import MemberJoined
 from clashhero.repos import flags as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import SHORT_PATIENCE, is_member, send_all, send_dm, send_server_log
-from clashhero.utils.checks import manager
+from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import clip, guild_color, plain_text, player_link, ts
 from clashhero.utils.resolve import (
     ResolveError,
@@ -26,7 +28,7 @@ from clashhero.utils.resolve import (
     player_autocomplete,
     resolve_clans,
 )
-from clashhero.utils.style import SEP, chip, chip_width, list_embeds, ok_embed
+from clashhero.utils.style import ICONS, SEP, chip, chip_width, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +39,9 @@ TYPE_CHOICES = [
 
 
 FLAG_ICONS = {"ban": "⛔", "strike": "⚠️"}
+ALERT_LOG = "flag_alert"  # the server log that says when a flagged player joins
+REASON_MAX = 1000  # letters of a reason
+REASON_SHOWN = 300  # of them in lists and alerts
 # One message holds 6000 characters over all its embeds; lists stop a little short of that.
 MESSAGE_BUDGET = 5600
 
@@ -47,9 +52,10 @@ def player_label(name: str | None, tag: str) -> str:
     return f"{player_ref(name, tag)} `{tag}`" if name and name != tag else f"[{tag}]({player_link(tag)})"
 
 
-def flag_line(r, *, player: bool = True) -> str:
+def flag_line(r, *, player: bool = True, reason_chars: int = REASON_SHOWN) -> str:
     """One flag: its id, ban or strike (with the strike's weight) and, with ``player``, who it's
-    on; then the reason, and who added it, when, and when it expires."""
+    on; then the reason (at most ``reason_chars`` of it), and who added it, when, and when it
+    expires."""
     ban = r["flag_type"] == "ban"
     kind = "Ban" if ban else "Strike" + (f" ×{r['weight']}" if r["weight"] != 1 else "")
     head = f"`#{r['id']}` {FLAG_ICONS['ban' if ban else 'strike']} **{kind}**"
@@ -57,7 +63,7 @@ def flag_line(r, *, player: bool = True) -> str:
         head += f" · {player_label(r['name'], r['player_tag'])}"
     lines = [head]
     if r["reason"]:
-        reason = r["reason"] if len(r["reason"]) <= 300 else clip(r["reason"], 300)
+        reason = r["reason"] if len(r["reason"]) <= reason_chars else clip(r["reason"], reason_chars)
         lines.append(f"> {plain_text(reason)}")
     meta = ts(r["created_at"], "d")
     if r["created_by"]:  # 0 once they asked for their data to be deleted
@@ -211,16 +217,15 @@ class Flags(BaseCog):
         interaction: discord.Interaction,
         flag_type: app_commands.Choice[str],
         player: str,
-        reason: app_commands.Range[str, 1, 1000] | None = None,
+        reason: app_commands.Range[str, 1, REASON_MAX] | None = None,
         expiry_days: app_commands.Range[int, 1, 3650] | None = None,
-        weight: app_commands.Range[int, repo.MIN_WEIGHT, repo.MAX_WEIGHT] = 1,
+        weight: app_commands.Range[int, repo.MIN_WEIGHT, repo.MAX_WEIGHT] | None = None,
         dm: bool = False,
     ) -> None:
         tag = parse_tag(player)
         if dm:
             await interaction.response.defer(ephemeral=True)
         now = datetime.now(UTC)
-        weight = weight if flag_type.value == "strike" else 1
         flag_id = await repo.create_flag(
             self.db,
             interaction.guild_id,
@@ -230,40 +235,64 @@ class Flags(BaseCog):
             interaction.user.id,
             now,
             expiry_days,
-            weight,
+            weight or 1,
         )
-        player = await self.db.get_player_row(tag)
-        label = player_label(player["name"] if player else None, tag)
-        msg = f"Created {flag_type.name.lower()} flag `#{flag_id}` on {label}."
-        total = None
+        flag = await repo.get_flag(self.db, interaction.guild_id, flag_id)
+        total, notes = None, []
         if flag_type.value == "strike":
             total = await repo.strike_total(self.db, interaction.guild_id, tag, now)
-            msg += f"\nWeight **{weight}**{SEP}active strike total {FLAG_ICONS['strike']} **{total}**"
-        embed = ok_embed(msg)
+            notes.append(f"{FLAG_ICONS['strike']} Their active strikes add up to **{total}**.")
+        elif weight is not None:
+            notes.append(f"{ICONS['warning']} A weight only counts for strikes, so it was left out.")
+        notes += await self._who_is_warned(interaction, flag)
+        saved = flag_line(flag, reason_chars=REASON_MAX)
+        embed = ok_embed("\n".join([f"{flag_type.name} recorded.", "", saved, "", *notes]))
         if not dm:
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
         embed.add_field(
-            name="Direct message", value=await self._notify(interaction, tag, flag_id, total), inline=False
+            name="Direct message", value=await self._notify(interaction, flag, total), inline=False
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
 
-    async def _notify(
-        self, interaction: discord.Interaction, tag: str, flag_id: int, total: int | None
-    ) -> str:
-        """DM the users linked to ``tag`` about flag ``flag_id``; returns a status line. Only members
+    async def _who_is_warned(self, interaction: discord.Interaction, flag) -> list[str]:
+        """Whether anybody is warned when the player with this new flag joins one of the server's
+        clans, as things are now. Nothing about a strike for somebody who is in one."""
+        clans = await self.db.get_guild_clans(interaction.guild_id)
+        member = flag["clan_tag"] in clans
+        if member and flag["flag_type"] == "strike":
+            return []
+        if not clans:
+            return [
+                "🚩 Nobody is warned if they join: no clans are linked to this server yet. Use `/setup clan`."
+            ]
+        joins = f"if they join one of the clans{' again' if member else ''}"
+        channel_id = await self.db.server_log_channel(interaction.guild_id, ALERT_LOG)
+        if channel_id is None:
+            who = "" if await has_permission(interaction) else "a bot manager can "
+            name = log_field_name(ALERT_LOG, SERVER_LOG_TYPES)
+            return [
+                f"🚩 Nobody is warned {joins}: {who}switch on **{name}** in `/logs panel` under "
+                "**Server logs**."
+            ]
+        closed = await closed_channels(self.bot, [channel_id])
+        if closed:
+            return [f"🚩 Nobody is warned {joins}.", *closed.values()]
+        return [f"🚩 {joins.capitalize()}, it's posted in <#{channel_id}>."]
+
+    async def _notify(self, interaction: discord.Interaction, flag, total: int | None) -> str:
+        """DM the users linked to the flagged player about it; returns a status line. Only members
         of this server: anyone can make a server and flag players who have nothing to do with it."""
+        tag = flag["player_tag"]
         linked = sorted(set((await self.db.links_for_tags([tag])).values()))
         if not linked:
             return "No Discord account is linked to that player, so no DM was sent."
         user_ids = [u for u in linked if await is_member(interaction.guild, u)]
         if not user_ids:
             return "The linked Discord user isn't in this server, so no DM was sent."
-        flag = await self.db.fetchone("SELECT * FROM flags WHERE id = ?", (flag_id,))
-        player = await self.db.get_player_row(tag)
         embed = dm_embed(
             guild_name=interaction.guild.name if interaction.guild else "this server",
-            player_name=player["name"] if player else tag,
+            player_name=flag["name"] or tag,
             player_tag=tag,
             flag_type=flag["flag_type"],
             reason=flag["reason"],
@@ -375,7 +404,7 @@ class Flags(BaseCog):
             badge_url=clan["badge_url"] if clan else None,
             at=now,
         )
-        await send_server_log(self.bot, guild_id, "flag_alert", embed)
+        await send_server_log(self.bot, guild_id, ALERT_LOG, embed)
 
 
 async def setup(bot) -> None:
