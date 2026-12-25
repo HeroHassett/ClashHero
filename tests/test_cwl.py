@@ -392,7 +392,9 @@ async def test_the_place_after_the_groups_last_round_is_final(db, rounds, final)
     api.group.number_of_rounds = rounds
     cog = CWL(NS(db=db, coc=api))
     place = await cog.place_after_round(A, 3)
-    assert place.final is final and ("promoted" if final else "promotion spot") in place.line
+    assert place.final is final
+    # in lines of their own: beside the opponent's badge a phone has no room for both
+    assert place.line.split("\n")[1] == ("▲ promoted" if final else "▲ promotion spot")
     before = await cog.place_after_round(A, 2)
     assert before.final is False and "demotion spot" in before.line
 

@@ -790,7 +790,8 @@ class CWL(BaseCog):
                 league = None
             final = round_no == getattr(group, "number_of_rounds", None)
             standings, movement = war_repo.cwl_standings(wars), cwl_movement(by_round)
-            return RoundPlace(cwl_place_line(standings, clan_tag, movement, league, final=final), final=final)
+            line = cwl_place_line(standings, clan_tag, movement, league, final=final, narrow=True)
+            return RoundPlace(line, final=final)
         except Exception as e:
             log.debug("No CWL place for %s after round %s: %r", clan_tag, round_no, e)
             return RoundPlace()
