@@ -499,7 +499,7 @@ async def test_purge_user_anonymises_cwl_base_settings_updated_by(db):
 
 
 async def test_policy_says_how_long_cwl_base_settings_are_kept(db):
-    """Managers can only turn CWL base layouts off for a clan, which keeps its settings (removing
+    """Managers can only turn CWL bases off for a clan, which keeps its settings (removing
     the clan from the server keeps them too); they go when the bot leaves the server. The policy
     says that, and promises no way for managers to delete them."""
     on = cwl_bases.CwlBaseSettings(enabled=True, channel_id=5)
@@ -510,9 +510,7 @@ async def test_policy_says_how_long_cwl_base_settings_are_kept(db):
     assert await db.fetchval("SELECT COUNT(*) FROM cwl_base_settings") == 1
     await privacy.purge_guild(db, 1)
     assert await db.fetchval("SELECT COUNT(*) FROM cwl_base_settings") == 0
-    (row,) = [
-        line for line in POLICY.read_text().splitlines() if line.startswith("| CWL base layout settings")
-    ]
+    (row,) = [line for line in POLICY.read_text().splitlines() if line.startswith("| Settings of CWL bases")]
     kept = row.split("|")[2]
     assert "delete" not in kept and "Until the bot is removed from the server" in kept
     assert "turning the feature off keeps them" in kept
@@ -584,7 +582,7 @@ async def test_purge_user_anonymises_push_events(db):
 
 # What section 4 of the policy says about each table: its lines, and the tables each one covers.
 HISTORY = "War, raid, legend, Clan Games, season, CWL star and membership history"
-CWL_BASES = "CWL base layouts handed out each round, and base usage history"
+CWL_BASES = "Bases handed out in each CWL round, and base usage history"
 PUSH_EVENTS = "Push events, with their players, decisions and posted winners"
 ACTIVITY = "Hourly activity estimates"
 PLAYERS = 'Other saved data on players (name, earlier names, levels, "last seen" and similar)'
@@ -605,7 +603,7 @@ IN_THE_POLICY = {
     "guild_clans channel_clans clan_logs server_logs live_messages autoboards autoroles autorole_settings "
     "reminders reminder_sent reminder_config rosters roster_groups flags war_bases base_settings "
     "legend_board_players",
-    "CWL base layout settings for a clan": "cwl_base_settings",
+    "Settings of CWL bases for a clan": "cwl_base_settings",
     CWL_BASES: "cwl_base_rounds cwl_base_assignments base_usages",
     "Base images": "base_images",
     PUSH_EVENTS: "push_events push_event_players",

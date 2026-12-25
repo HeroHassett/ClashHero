@@ -67,13 +67,13 @@ From this public data the bot also **works out** some information, for example:
 
 These are estimates and may be inaccurate.
 
-### CWL base layouts
+### CWL bases
 
-For servers that turn on CWL base layouts for a clan, the bot stores:
+For servers that turn on CWL bases for a clan, the bot stores:
 
 | Data | Why |
 | --- | --- |
-| For each round, the lineup players' tags, names and Town Halls, the base each one was given and why, and its status (sent, set or kept) | To hand out each player a layout they have not used, and to swap it after a 3-star |
+| For each round, the lineup players' tags, names and Town Halls, the base each one was given and why, and its status (sent, set, kept or taken out of the lineup) | To hand out each player a layout they have not used, to swap it after a 3-star, and to follow changes to the lineup until the round starts |
 | When each base was sent, set and reminded about, and how it was delivered (DM or channel) | To send reminders once, show who has set their base, and fall back to the channel when a DM fails |
 | Each clan's settings (delivery, channel, swap and reminder options) and the Discord user ID of whoever last changed them, with the time | To run the feature the way the server's managers set it up, and to show who changed it last |
 | Usage history: which player used which base in which round, for which clan | To avoid repeating layouts within a CWL season. Marking a base as used with `/bases use` is stored in any server |
@@ -158,8 +158,8 @@ We never sell, rent or trade data.
 | Target calls (who claimed which base, and the note) | About 13 months, or until you or a manager clears them while the war is on, you delete your data, or the bot is removed from the server |
 | Roles waiting to be removed | Until the bot removes the role, at most 90 days after the planned date |
 | Server settings and server-created content (rosters, flags, reminders, bases) | Until the server's managers delete it or the bot is removed from the server. This includes expired flags |
-| CWL base layout settings for a clan | Until the bot is removed from the server (turning the feature off keeps them, so it can be turned back on as it was) |
-| CWL base layouts handed out each round, and base usage history | About 13 months, or until the bot is removed from the server |
+| Settings of CWL bases for a clan | Until the bot is removed from the server (turning the feature off keeps them, so it can be turned back on as it was) |
+| Bases handed out in each CWL round, and base usage history | About 13 months, or until the bot is removed from the server |
 | Base images | Until the base is deleted or the bot is removed from the server |
 | Push events, with their players, decisions and posted winners | About 13 months, or until the server's managers delete them or the bot is removed from the server |
 | Hourly activity estimates | 90 days |
