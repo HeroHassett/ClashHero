@@ -488,12 +488,14 @@ async def test_a_battle_that_reached_the_log_after_they_left(left_this_morning):
     assert shown["Dec 23"][4:] == ["8", "(-96)", "+224"]
 
 
-async def left_on_wednesday(db, *, league="Legend League II"):
-    """An idle Monday, 400 trophies on Tuesday, one more win on Wednesday morning before they left."""
-    await store_player(db, trophies=440, read="2026-12-23T10:00:00+00:00", league=league)
+async def left_on_wednesday(db, *, league="Legend League II", attacks=1):
+    """An idle Monday, 400 trophies on Tuesday, one more win (or more) on Wednesday morning before they
+    left."""
+    count = 400 + 40 * attacks
+    await store_player(db, trophies=count, read="2026-12-23T10:00:00+00:00", league=league)
     await store_day(db, "2026-12-21", 0, 0)
     await store_day(db, "2026-12-22", 0, 400, attacks=[40] * 10, battle_type="ranked")
-    await store_day(db, YESTERDAY, 400, 440, attacks=[40], battle_type="ranked")
+    await store_day(db, YESTERDAY, 400, count, attacks=[40] * attacks, battle_type="ranked")
 
 
 def wins(day, n, hour=12):
@@ -518,6 +520,22 @@ async def test_the_season_page_has_the_ends_from_before_they_left(db, season):
     await logs(db, api)
     ends = {p.day.isoformat()[5:]: p.end for p in season[0].days if p.end is not None}
     assert ends == {"12-21": 0, "12-22": 400, "12-23": 800, "12-24": 1200}
+
+
+async def test_the_season_page_has_as_much_of_the_day_they_left_as_the_week(db):
+    """ClashHero saw 1 of its attacks, the log still has 6. The row had the 1 beside the end after all 10."""
+    await left_on_wednesday(db)
+    api = Api(wins(YESTERDAY, 9)[-6:] + wins(TODAY, 10, hour=6), trophies=1200, league="Legend League II")
+    assert week_rows((await week(db, api))["embed"])["Dec 23"][2:4] == ["6", "(+240)"]
+    assert season_rows(await logs(db, api))["12/23"] == ["+240⁶", "+0⁰", "+240", "800", "—"]
+
+
+async def test_a_day_the_records_have_more_of_than_the_log(db):
+    """ClashHero saw 9 of its attacks. Of all 11 the log still has the last 6."""
+    await left_on_wednesday(db, attacks=9)
+    api = Api(wins(YESTERDAY, 11)[-6:] + wins(TODAY, 10, hour=6), trophies=1240, league="Legend League II")
+    assert week_rows((await week(db, api))["embed"])["Dec 23"][:4] == ["400", "840", "9", "(+360)"]
+    assert season_rows(await logs(db, api))["12/23"] == ["+360⁹", "+0⁰", "+360", "840", "—"]
 
 
 async def test_a_whole_day_missing_after_they_left(db):
@@ -546,13 +564,18 @@ async def test_somebody_who_was_only_followed_for_a_day(db):
     assert shown["Dec 21"][:2] == ["0", "560"]
 
 
-async def test_a_past_week_they_left_in(db, week_card):  # noqa: F811
-    """What it ended with, nobody knows; the days before they left are as they were."""
+async def left_last_week(db):
+    """On Thursday Dec 17, with 200 trophies at that moment."""
     await store_player(db, trophies=200, read="2026-12-17T10:00:00+00:00", league="Legend League II")
     await store_day(db, "2026-12-14", 0, 80, attacks=[40, 40], battle_type="ranked")
     await store_day(db, "2026-12-15", 80, 80)
     await store_day(db, "2026-12-16", 80, 160, attacks=[40, 40], battle_type="ranked")
     await store_day(db, "2026-12-17", 160, 200, attacks=[40], battle_type="ranked")
+
+
+async def test_a_past_week_they_left_in(db, week_card):  # noqa: F811
+    """What it ended with, nobody knows; the days before they left are as they were."""
+    await left_last_week(db)
     api = Api(wins("2026-12-20", 10) + wins(TODAY, 6, hour=6), trophies=240, league="Legend League II")
     embed = (await week(db, api, weeks_ago=1))["embed"]
     shown = week_rows(embed)
@@ -560,6 +583,93 @@ async def test_a_past_week_they_left_in(db, week_card):  # noqa: F811
     assert shown["Dec 17"][:2] == ["160", "—"] and shown["Dec 20"][:2] == ["—", "—"]
     assert week_card[-1]["trophies"] is None
     assert embed.description.endswith("ℹ️ Only part of this week is still in **Alice**'s battle log.")
+
+
+@pytest.fixture
+async def joined_and_left(db):
+    """The same week, but ClashHero only followed them from Tuesday on, and they came with 80 trophies:
+    of their Monday nothing is recorded."""
+    await left_last_week(db)
+    for table in ("legend_events", "legend_days"):
+        await db.execute(f"DELETE FROM {table} WHERE legend_day = '2026-12-14'")
+    await db.execute("UPDATE player_names SET first_seen = '2026-12-15T14:00:00+00:00'")
+    return db
+
+
+async def test_a_past_week_they_joined_and_left_in(joined_and_left):
+    """It was all dashes, as nobody knows how it began."""
+    db = joined_and_left
+    api = Api(wins("2026-12-20", 10) + wins(TODAY, 6, hour=6), trophies=240, league="Legend League II")
+    shown = week_rows((await week(db, api, weeks_ago=1))["embed"])
+    assert [shown[f"Dec {d}"][1] for d in (14, 15, 16, 17)] == ["—", "80", "160", "—"]
+    assert [shown[f"Dec {d}"][0] for d in (16, 17, 18)] == ["80", "160", "—"]
+    rows = season_rows(await logs(db, api))
+    assert [rows[f"12/{d}"][3] for d in (15, 16, 17)] == ["80", "160", "—"]
+
+
+async def test_a_past_week_nobody_knows_the_beginning_of(joined_and_left, week_card):  # noqa: F811
+    """The last read before they left had the trophies of a battle that wasn't in the log yet, so what they
+    came with can't be told. The log has all since, but its battles alone (240) aren't the week's total."""
+    db = joined_and_left
+    await db.execute("DELETE FROM legend_events WHERE legend_day = '2026-12-17'")
+    api = Api(wins("2026-12-17", 1) + wins("2026-12-20", 3), trophies=0, league="Legend League II")
+    shown = week_rows((await week(db, api, weeks_ago=1))["embed"])
+    assert shown["Dec 20"][:4] == ["—", "—", "3", "(+120)"]
+    assert week_card[-1]["trophies"] is None
+
+
+async def test_the_week_they_joined_and_left_in(joined_and_left, monkeypatch):
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 20, 20, tzinfo=UTC))
+    log = wins("2026-12-19", 6) + wins("2026-12-20", 10, hour=6)
+    api = Api(log, trophies=1000, league="Legend League II")
+    shown = week_rows((await week(joined_and_left, api))["embed"])
+    assert [shown[f"Dec {d}"][1] for d in range(15, 21)] == ["80", "160", "—", "—", "600", "1000"]
+
+
+async def test_the_card_of_a_week_whose_beginning_is_missing_says_so(joined_and_left, week_card, monkeypatch):  # noqa: F811
+    """The log has every battle since they left, but nobody has those of their Monday (80 of the 320)."""
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 20, 20, tzinfo=UTC))
+    api = Api(wins("2026-12-17", 1) + wins("2026-12-20", 3), trophies=320, league="Legend League II")
+    msg = await day_command(joined_and_left, api)
+    assert (week_card[-1]["trophies"], len(week_card[-1]["attacks"])) == (320, 6)
+    assert msg["content"] == "ℹ️ Only part of this week is still in **Alice**'s battle log."
+
+
+async def test_the_season_page_of_a_past_week_they_left_in(db, season):
+    """The day ClashHero last read them had the trophies of that moment as its end."""
+    await left_last_week(db)
+    api = Api(wins("2026-12-20", 10) + wins(TODAY, 6, hour=6), trophies=240, league="Legend League II")
+    rows = season_rows(await logs(db, api))
+    assert [rows[f"12/{d}"][3] for d in (14, 15, 16, 17)] == ["80", "80", "160", "—"]
+    assert rows["12/17"][0] == "+40¹" and "12/20" not in rows  # of the 20th the log has lost some
+    assert {p.day.day: p.end for p in season[0].days if p.end is not None and p.day.day > 15} == {
+        16: 160,
+        21: 0,
+        22: 0,
+        23: 0,
+        24: 240,
+    }
+
+
+async def test_the_season_page_has_the_last_days_of_a_past_week(db):
+    """The log has all of Dec 20, but what it ended with, nobody knows."""
+    await left_last_week(db)
+    api = Api(wins("2026-12-19", 6) + wins("2026-12-20", 10), trophies=0, league="Legend League II")
+    rows = season_rows(await logs(db, api))
+    assert rows["12/20"] == ["+400¹⁰", "+0⁰", "+400", "—", "—"] and "12/19" not in rows
+    assert rows["12/17"][3] == "—" and rows["12/21"][3] == rows["12/24"][3] == "0"
+
+
+async def test_the_season_page_of_a_player_never_followed_has_last_week_too(db):
+    api = Api(wins("2026-12-19", 6) + wins("2026-12-20", 10), trophies=0, league="Legend League II")
+    assert list(season_rows(await logs(db, api))) == ["12/20", "12/21", "12/22", "12/23", "12/24"]
+
+
+async def test_the_season_page_when_the_log_has_all_since_they_left(db):
+    await left_last_week(db)
+    api = Api(wins("2026-12-17", 1) + wins("2026-12-20", 3), trophies=0, league="Legend League II")
+    rows = season_rows(await logs(db, api))
+    assert [rows[f"12/{d}"][3] for d in range(16, 22)] == ["160", "200", "200", "200", "320", "0"]
 
 
 # ------------------------------------------------------------------ a day whose end isn't certain
