@@ -86,6 +86,8 @@ EMBED_CHARS = 5800  # an embed holds 6,000 characters in all; keep a margin
 EMBED_FIELDS = 25
 _MORE_ROOM = 24  # room kept for a "… and 123 more" line
 
+NOBODY: Mapping[str, datetime] = {}  # no player whose changes were found late
+
 Section = tuple[str, Sequence[str]]  # (field name, lines)
 CONTINUED = "\u200b"  # a blank field name: a list going on in the next field reads as one list
 
@@ -348,6 +350,35 @@ def _clan_footer(e: discord.Embed, text: str, badge_url: str | None, at: datetim
     return e
 
 
+def some_time(since: datetime, at: datetime) -> str:
+    """The small line about something found long after the read before (``since``): when it was."""
+    style = "t" if at - since < timedelta(hours=20) else "f"
+    return f"-# Some time between {ts(since, style)} and {ts(at, style)}"
+
+
+def found_late(
+    e: discord.Embed, since: datetime | None, at: datetime | None, *, top: bool = False
+) -> discord.Embed:
+    """Say in a post when it happened, if that may be long ago (None: it was minutes ago). The footer's time
+    goes then: it's when the bot found out."""
+    if since is not None and at is not None:
+        note = some_time(since, at)
+        parts = [note, e.description] if top else [e.description, note]
+        e.description = ("\n\n" if top else "\n").join(x for x in parts if x)
+        e.timestamp = None
+    return e
+
+
+def _late_ones(
+    late: Mapping[str, datetime], tags: Iterable[str]
+) -> tuple[datetime | None, Mapping[str, datetime]]:
+    """Where a post about many players says so (``late``: since when, by player): once at the top, if it goes
+    for all of them; else under each that it goes for, like a member who was away and is back."""
+    if late and all(tag in late for tag in tags):
+        return min(late.values()), {}
+    return None, late
+
+
 def member_join_embed(
     clan_name: str,
     member: Any,
@@ -470,6 +501,7 @@ class PlayerContext:
     clan_name: str | None = None
     badge_url: str | None = None
     at: datetime | None = None
+    since: datetime | None = None
 
 
 def _player_post(
@@ -480,7 +512,7 @@ def _player_post(
     if ctx.clan_name:
         e.set_footer(text=ctx.clan_name, icon_url=ctx.badge_url or None)
     e.timestamp = ctx.at
-    return e
+    return found_late(e, ctx.since, ctx.at)
 
 
 def name_change_embed(tag: str, old: str, new: str, ctx: PlayerContext | None = None) -> discord.Embed:
@@ -549,6 +581,7 @@ def donations_embed(
     badge_url: str | None = None,
     member_count: int | None = None,
     at: datetime | None = None,
+    since: datetime | None = None,
 ) -> discord.Embed:
     """The clan (linked, its badge as the thumbnail), then who donated and who received, most
     first: each line a Town Hall icon, the amount and the name. ``numbers``: coloured number
@@ -577,7 +610,8 @@ def donations_embed(
     )
     if badge_url:
         e.set_thumbnail(url=badge_url)
-    return _clan_footer(e, f"{member_count}/50" if member_count is not None else clan_name, badge_url, at)
+    _clan_footer(e, f"{member_count}/50" if member_count is not None else clan_name, badge_url, at)
+    return found_late(e, since, at, top=True)
 
 
 def _fit_sections(sections: Sequence[tuple[str, list[str]]], limit: int) -> str:
@@ -618,11 +652,13 @@ def clan_games_progress_embed(
     clan_tag: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
+    late: Mapping[str, datetime] = NOBODY,
 ) -> discord.Embed:
     """Who earned Clan Games points, most first: Town Hall icon, points gained, linked name and
     their total so far: ``3,900/4,000`` on the way to the personal goal, then ``10,450`` with an up
     arrow. Everyone is listed: names lose their links when that's what it takes to fit."""
     icon = EMOJIS.get("ui_clan_games")
+    since, each = _late_ones(late, [p.tag for p in entries])
 
     def lines(linked: bool) -> list[str]:
         out = []
@@ -632,6 +668,8 @@ def clan_games_progress_embed(
             out.append(
                 " ".join(x for x in (th_icon(p.town_hall), f"**+{p.points:,}**", name, f"· {total}") if x)
             )
+            if p.tag in each:
+                out.append(some_time(each[p.tag], at))
         return out
 
     def build() -> discord.Embed:
@@ -640,7 +678,7 @@ def clan_games_progress_embed(
         e.timestamp = at
         return e
 
-    return _described(build, [lines(True), lines(False)])
+    return found_late(_described(build, [lines(True), lines(False)]), since, at, top=True)
 
 
 # ------------------------------------------------------------------ upgrades / boosts / settings
@@ -686,9 +724,10 @@ def _titled(
     *,
     clan: tuple[str | None, str | None, str | None] | None = None,
     at: datetime | None = None,
+    since: datetime | None = None,
 ) -> list[discord.Embed]:
     """``pages`` as embeds titled ``title`` ("(2/3)" when split), the clan (name, tag, badge) as
-    the author and the time on each."""
+    the author and the time on each; found late (``since``), the first says so."""
     embeds = []
     for i, page in enumerate(pages, 1):
         suffix = f" ({i}/{len(pages)})" if len(pages) > 1 else ""
@@ -696,8 +735,8 @@ def _titled(
         if clan is not None:
             clan_author(e, *clan)
         e.set_footer(text=footer)
-        e.timestamp = at
-        embeds.append(e)
+        e.timestamp = at if since is None else None
+        embeds.append(found_late(e, since, at, top=True) if i == 1 else e)
     return embeds
 
 
@@ -709,23 +748,26 @@ def upgrades_embeds(
     clan_tag: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
+    late: Mapping[str, datetime] = NOBODY,
 ) -> list[discord.Embed]:
     """entries: (player name, tag, town hall, unit changes) aggregated over the batch window.
     One block per player (linked name and Town Hall icon, then each unit with its icon); split
-    across several embeds when long."""
+    across several embeds when long. ``late``: since when, for who was read long ago."""
     entries = [x for x in entries if x[3]]
     if not entries:
         return []
+    since, each = _late_ones(late, [x[1] for x in entries])
     blocks = []
     for name, tag, th, changes in sorted(entries, key=lambda x: (-len(x[3]), x[0].lower())):
         ordered = sorted(changes, key=lambda c: (UNIT_KIND_ORDER.get(c[0], 9), c[1]))
-        head = " ".join(x for x in (th_icon(th), f"**{player_ref(name, tag)}**") if x)
-        blocks.append([head, *(_unit_line(u, old, new) for _, u, old, new in ordered)])
+        head = [" ".join(x for x in (th_icon(th), f"**{player_ref(name, tag)}**") if x)]
+        if tag in each:
+            head.append(some_time(each[tag], at))
+        blocks.append([*head, *(_unit_line(u, old, new) for _, u, old, new in ordered)])
     total = sum(len(x[3]) for x in entries)
     footer = f"{total} upgrade{'s' * (total != 1)} by {len(entries)} player{'s' * (len(entries) != 1)}"
-    return _titled(
-        "Upgrades", _pack(blocks, limit), GOLD, footer, clan=(clan_name, clan_tag, badge_url), at=at
-    )
+    clan = (clan_name, clan_tag, badge_url)
+    return _titled("Upgrades", _pack(blocks, limit), GOLD, footer, clan=clan, at=at, since=since)
 
 
 def super_troops_embeds(
@@ -736,25 +778,28 @@ def super_troops_embeds(
     clan_tag: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
+    late: Mapping[str, datetime] = NOBODY,
 ) -> list[discord.Embed]:
     """entries: (player name, tag, super troops newly boosted in the batch window)."""
     entries = [x for x in entries if x[2]]
     if not entries:
         return []
-    lines = [
-        f"**{player_ref(name, tag)}** boosted "
-        + ", ".join(" ".join(x for x in (EMOJIS.unit(t), f"**{t}**") if x) for t in troops)
-        for name, tag, troops in sorted(entries, key=lambda x: x[0].lower())
-    ]
+    since, each = _late_ones(late, [x[1] for x in entries])
+    blocks = []
+    for name, tag, troops in sorted(entries, key=lambda x: x[0].lower()):
+        shown = ", ".join(" ".join(x for x in (EMOJIS.unit(t), f"**{t}**") if x) for t in troops)
+        note = [some_time(each[tag], at)] if tag in each else []
+        blocks.append([f"**{player_ref(name, tag)}** boosted {shown}", *note])
     total = sum(len(x[2]) for x in entries)
     footer = f"{total} boost{'s' * (total != 1)}"
     return _titled(
         "Super troop boosts",
-        _pack([[ln] for ln in lines], limit, "\n"),
+        _pack(blocks, limit, "\n"),
         BLUE,
         footer,
         clan=(clan_name, clan_tag, badge_url),
         at=at,
+        since=since,
     )
 
 

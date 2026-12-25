@@ -508,7 +508,7 @@ async def test_a_flagged_player_who_joins_is_posted_once(db):
     bot = NS(db=db, get_channel=lambda cid: channel if cid == 50 else None)
     flags = cog.Flags(bot)
     member = NS(tag="#P1", name="A", town_hall=16)
-    await flags.on_clash_member_join(NS(clan_tag="#C", clan_name="Clan", member=member, member_count=10))
+    await flags.on_clash_member_join(MemberJoined("#C", "Clan", member, 10))
     assert len(channel.sent) == 1
     embed = channel.sent[0]["embed"]
     assert embed.title == "A (#P1)" and embed.url == player_link("#P1")
@@ -525,9 +525,7 @@ async def test_a_flagged_player_who_joins_is_posted_once(db):
     [button] = channel.sent[0]["view"].children
     assert (button.label, button.url) == ("Profile", player_link("#P1"))
     # Not flagged: no alert.
-    await flags.on_clash_member_join(
-        NS(clan_tag="#C", clan_name="Clan", member=NS(tag="#P2", name="B", town_hall=15), member_count=11)
-    )
+    await flags.on_clash_member_join(MemberJoined("#C", "Clan", NS(tag="#P2", name="B", town_hall=15), 11))
     assert len(channel.sent) == 1
 
 

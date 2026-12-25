@@ -12,7 +12,7 @@ Events describe what changed; consumers decide which guilds/channels care
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import ClassVar
 
@@ -24,11 +24,20 @@ class ClashEvent:
     event_name: ClassVar[str] = "clash_event"
 
 
+@dataclass(frozen=True)
+class Change(ClashEvent):
+    """Something that differs between two reads of a clan or a player. ``since``: the earlier read, when
+    that was a while ago (the bot was off, the API down, the player not followed): it happened some time
+    after that. None: it was minutes ago, so this is news."""
+
+    since: datetime | None = field(default=None, kw_only=True)
+
+
 # ---------------------------------------------------------------- clan / membership
 
 
 @dataclass(frozen=True)
-class MemberJoined(ClashEvent):
+class MemberJoined(Change):
     event_name: ClassVar[str] = "clash_member_join"
     clan_tag: str
     clan_name: str
@@ -37,7 +46,7 @@ class MemberJoined(ClashEvent):
 
 
 @dataclass(frozen=True)
-class MemberLeft(ClashEvent):
+class MemberLeft(Change):
     event_name: ClassVar[str] = "clash_member_leave"
     clan_tag: str
     clan_name: str
@@ -46,7 +55,7 @@ class MemberLeft(ClashEvent):
 
 
 @dataclass(frozen=True)
-class RoleChanged(ClashEvent):
+class RoleChanged(Change):
     event_name: ClassVar[str] = "clash_role_change"
     clan_tag: str
     clan_name: str
@@ -57,7 +66,7 @@ class RoleChanged(ClashEvent):
 
 
 @dataclass(frozen=True)
-class NameChanged(ClashEvent):
+class NameChanged(Change):
     event_name: ClassVar[str] = "clash_name_change"
     clan_tag: str | None
     player_tag: str
@@ -66,7 +75,7 @@ class NameChanged(ClashEvent):
 
 
 @dataclass(frozen=True)
-class DonationsChanged(ClashEvent):
+class DonationsChanged(Change):
     """Positive deltas since the previous poll."""
 
     event_name: ClassVar[str] = "clash_donations"
@@ -79,7 +88,7 @@ class DonationsChanged(ClashEvent):
 
 
 @dataclass(frozen=True)
-class TownHallUpgraded(ClashEvent):
+class TownHallUpgraded(Change):
     event_name: ClassVar[str] = "clash_town_hall_upgrade"
     clan_tag: str | None
     player_tag: str
@@ -89,7 +98,7 @@ class TownHallUpgraded(ClashEvent):
 
 
 @dataclass(frozen=True)
-class LeagueChanged(ClashEvent):
+class LeagueChanged(Change):
     event_name: ClassVar[str] = "clash_league_change"
     clan_tag: str | None
     player_tag: str
@@ -100,7 +109,7 @@ class LeagueChanged(ClashEvent):
 
 
 @dataclass(frozen=True)
-class WarPreferenceChanged(ClashEvent):
+class WarPreferenceChanged(Change):
     event_name: ClassVar[str] = "clash_war_preference"
     clan_tag: str | None
     player_tag: str
@@ -109,7 +118,7 @@ class WarPreferenceChanged(ClashEvent):
 
 
 @dataclass(frozen=True)
-class ClanAttributeChanged(ClashEvent):
+class ClanAttributeChanged(Change):
     """attribute is one of: level, war_league, capital_league, capital_hall."""
 
     event_name: ClassVar[str] = "clash_clan_change"
@@ -121,7 +130,7 @@ class ClanAttributeChanged(ClashEvent):
 
 
 @dataclass(frozen=True)
-class ClanSettingsChanged(ClashEvent):
+class ClanSettingsChanged(Change):
     """Clan description, requirements, type, war frequency, location, labels, ... changed.
     ``changes`` items are (setting, old, new)."""
 
@@ -135,7 +144,7 @@ class ClanSettingsChanged(ClashEvent):
 
 
 @dataclass(frozen=True)
-class ClanGamesProgress(ClashEvent):
+class ClanGamesProgress(Change):
     event_name: ClassVar[str] = "clash_clan_games"
     clan_tag: str | None
     player_tag: str
@@ -145,7 +154,7 @@ class ClanGamesProgress(ClashEvent):
 
 
 @dataclass(frozen=True)
-class CapitalContribution(ClashEvent):
+class CapitalContribution(Change):
     event_name: ClassVar[str] = "clash_capital_contribution"
     clan_tag: str | None
     player_tag: str
@@ -186,7 +195,7 @@ class LegendBattle(ClashEvent):
 
 
 @dataclass(frozen=True)
-class UnitsUpgraded(ClashEvent):
+class UnitsUpgraded(Change):
     """Home-village troop/spell/hero/pet/equipment levels that went up since the last poll.
     ``changes`` items are (kind, unit name, old level or None if newly unlocked, new level)."""
 
@@ -199,7 +208,7 @@ class UnitsUpgraded(ClashEvent):
 
 
 @dataclass(frozen=True)
-class SuperTroopsBoosted(ClashEvent):
+class SuperTroopsBoosted(Change):
     event_name: ClassVar[str] = "clash_super_troops_boosted"
     clan_tag: str | None
     player_tag: str

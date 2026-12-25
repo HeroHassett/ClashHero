@@ -185,6 +185,8 @@ class Logs(BaseCog):
         self._upgrades: dict[str, dict[str, list]] = defaultdict(dict)
         # clan_tag -> player_tag -> [name, [super troops]]
         self._boosts: dict[str, dict[str, list]] = defaultdict(dict)
+        # (log type, clan_tag) -> player_tag -> since when, for what of these was found late
+        self._late: dict[tuple[str, str], dict[str, datetime]] = {}
         # player_tag -> their leave, for recent leavers of clans with a join/leave log
         self._left: dict[str, LeavePost] = {}
         # player_tag -> (move, seen_at): a move seen before the old clan's poll noticed the leave
@@ -350,19 +352,27 @@ class Logs(BaseCog):
         games, self._games = self._games, defaultdict(dict)
         upgrades, self._upgrades = self._upgrades, defaultdict(dict)
         boosts, self._boosts = self._boosts, defaultdict(dict)
+        late, self._late = self._late, {}
         await send_all(
-            post(clan_tag, by_player)
-            for post, collected in (
-                (self._post_donations, donations),
-                (self._post_clan_games, games),
-                (self._post_upgrades, upgrades),
-                (self._post_super_troops, boosts),
+            post(clan_tag, by_player, late.get((log_type, clan_tag), E.NOBODY))
+            for log_type, post, collected in (
+                ("donations", self._post_donations, donations),
+                ("clan_games", self._post_clan_games, games),
+                ("upgrades", self._post_upgrades, upgrades),
+                ("super_troops", self._post_super_troops, boosts),
             )
             for clan_tag, by_player in collected.items()
             if by_player
         )
 
-    async def _post_upgrades(self, clan_tag: str, by_player: dict[str, list]) -> None:
+    def _note_late(self, log_type: str, e: Any) -> None:
+        """Remember since when something collected may have happened, if that's not just now."""
+        if e.since is not None:
+            self._late.setdefault((log_type, e.clan_tag), {}).setdefault(e.player_tag, e.since)
+
+    async def _post_upgrades(
+        self, clan_tag: str, by_player: dict[str, list], late: Mapping[str, datetime] = E.NOBODY
+    ) -> None:
         entries = [
             (name, tag, th, [(kind, unit, old, new) for (kind, unit), (old, new) in changes.items()])
             for tag, (name, th, changes) in by_player.items()
@@ -373,11 +383,14 @@ class Logs(BaseCog):
             clan_tag=clan_tag,
             badge_url=await self._badge(clan_tag),
             at=datetime.now(UTC),
+            late=late,
         )
         for embed in embeds:
             await send_clan_log(self.bot, clan_tag, "upgrades", embed)
 
-    async def _post_super_troops(self, clan_tag: str, by_player: dict[str, list]) -> None:
+    async def _post_super_troops(
+        self, clan_tag: str, by_player: dict[str, list], late: Mapping[str, datetime] = E.NOBODY
+    ) -> None:
         entries = [(name, tag, troops) for tag, (name, troops) in by_player.items()]
         embeds = E.super_troops_embeds(
             self._clan_names.get(clan_tag, clan_tag),
@@ -385,6 +398,7 @@ class Logs(BaseCog):
             clan_tag=clan_tag,
             badge_url=await self._badge(clan_tag),
             at=datetime.now(UTC),
+            late=late,
         )
         for embed in embeds:
             await send_clan_log(self.bot, clan_tag, "super_troops", embed)
@@ -401,6 +415,7 @@ class Logs(BaseCog):
     async def on_clash_clan_change(self, e: ev.ClanAttributeChanged) -> None:
         if not await self.db.clan_log_targets(e.clan_tag, "clan_achievements"):
             return
+        at = datetime.now(UTC)
         embed = E.clan_attribute_embed(
             e.clan_name,
             e.clan_tag,
@@ -408,21 +423,20 @@ class Logs(BaseCog):
             e.old,
             e.new,
             badge_url=await self._badge(e.clan_tag),
-            at=datetime.now(UTC),
+            at=at,
         )
+        E.found_late(embed, e.since, at)
         await send_clan_log(self.bot, e.clan_tag, "clan_achievements", embed)
 
     @commands.Cog.listener()
     async def on_clash_clan_settings(self, e: ev.ClanSettingsChanged) -> None:
         self._clan_names[e.clan_tag] = e.clan_name
         if e.changes and await self.db.clan_log_targets(e.clan_tag, "clan_settings"):
+            at = datetime.now(UTC)
             embed = E.clan_settings_embed(
-                e.clan_name,
-                e.clan_tag,
-                e.changes,
-                badge_url=await self._badge(e.clan_tag),
-                at=datetime.now(UTC),
+                e.clan_name, e.clan_tag, e.changes, badge_url=await self._badge(e.clan_tag), at=at
             )
+            E.found_late(embed, e.since, at)
             await send_clan_log(self.bot, e.clan_tag, "clan_settings", embed)
 
     async def _town_hall(self, snap: Any, tag: str) -> int | None:
@@ -433,7 +447,9 @@ class Logs(BaseCog):
         row = await self.db.get_player_row(tag)
         return row["town_hall"] if row else None
 
-    async def _post_clan_games(self, clan_tag: str, by_player: dict[str, list]) -> None:
+    async def _post_clan_games(
+        self, clan_tag: str, by_player: dict[str, list], late: Mapping[str, datetime] = E.NOBODY
+    ) -> None:
         if not await self.db.clan_log_targets(clan_tag, "clan_games"):
             return
         collector = getattr(self.bot, "collector", None)
@@ -448,10 +464,13 @@ class Logs(BaseCog):
             clan_tag=clan_tag,
             badge_url=await self._badge(clan_tag),
             at=datetime.now(UTC),
+            late=late,
         )
         await send_clan_log(self.bot, clan_tag, "clan_games", embed)
 
-    async def _post_donations(self, clan_tag: str, by_player: dict[str, list]) -> None:
+    async def _post_donations(
+        self, clan_tag: str, by_player: dict[str, list], late: Mapping[str, datetime] = E.NOBODY
+    ) -> None:
         """One clan's donations over the batch: who gave and who got, with each player's Town
         Hall and, in colour, the amounts (number emojis, made the first time an amount comes up).
         Players gone from the clan's latest poll are struck through."""
@@ -488,6 +507,7 @@ class Logs(BaseCog):
             badge_url=await self._badge(clan_tag),
             member_count=len(snap.members) if snap is not None else None,
             at=datetime.now(UTC),
+            since=min(late.values(), default=None),  # they all come from the same reads of the clan
         )
         await send_clan_log(self.bot, clan_tag, "donations", embed)
 
@@ -498,6 +518,7 @@ class Logs(BaseCog):
         entry[0] = e.name
         entry[1] += e.donated
         entry[2] += e.received
+        self._note_late("donations", e)
 
     @commands.Cog.listener()
     async def on_clash_clan_games(self, e: ev.ClanGamesProgress) -> None:
@@ -509,20 +530,23 @@ class Logs(BaseCog):
         entry[0] = e.name
         entry[1] += e.points
         entry[2] = e.total
+        self._note_late("clan_games", e)
 
     @commands.Cog.listener()
     async def on_clash_member_join(self, e: ev.MemberJoined) -> None:
         if not await self.db.clan_log_targets(e.clan_tag, "join_leave"):
             return
         player = await self._fetch_player(e.member.tag)
+        at = datetime.now(UTC)
         embed = E.member_join_embed(
             e.clan_name,
             e.member,
             e.member_count,
             E.join_stats(player) if player is not None else None,
             badge_url=await self._badge(e.clan_tag),
-            at=datetime.now(UTC),
+            at=at,
         )
+        E.found_late(embed, e.since, at)
         await send_clan_log(self.bot, e.clan_tag, "join_leave", embed, view=E.profile_view(e.member.tag))
 
     async def _fetch_player(self, tag: str) -> Any:
@@ -550,6 +574,7 @@ class Logs(BaseCog):
             "AND clan_tag = ?",
             (game_season().id, tag, e.clan_tag),
         )
+        at = datetime.now(UTC)
         embed = E.member_leave_embed(
             e.clan_name,
             e.member,
@@ -557,8 +582,9 @@ class Logs(BaseCog):
             row["donations"] if row else 0,
             row["received"] if row else 0,
             badge_url=await self._badge(e.clan_tag),
-            at=datetime.now(UTC),
+            at=at,
         )
+        E.found_late(embed, e.since, at)
         leave = LeavePost(e.clan_tag, datetime.now(UTC))
         early = self._early_moves.pop(tag, None)
         if early and early[1] >= datetime.now(UTC) - MOVE_WINDOW and early[0].old_clan_tag == e.clan_tag:
@@ -652,6 +678,7 @@ class Logs(BaseCog):
         if not await self.db.clan_log_targets(e.clan_tag, "role_change"):
             return
         player = await self.db.get_player_row(e.player_tag)  # Town Hall and trophies, if polled
+        at = datetime.now(UTC)
         embed = E.role_change_embed(
             e.clan_name,
             e.name,
@@ -662,11 +689,14 @@ class Logs(BaseCog):
             trophies=player["trophies"] if player else None,
             league=player["league"] if player else None,
             badge_url=await self._badge(e.clan_tag),
-            at=datetime.now(UTC),
+            at=at,
         )
+        E.found_late(embed, e.since, at)
         await send_clan_log(self.bot, e.clan_tag, "role_change", embed, view=E.profile_view(e.player_tag))
 
-    async def _player_context(self, clan_tag: str, player_tag: str) -> E.PlayerContext:
+    async def _player_context(
+        self, clan_tag: str, player_tag: str, since: datetime | None = None
+    ) -> E.PlayerContext:
         """The player's stored profile and clan for a player post."""
         player = await self.db.get_player_row(player_tag)
         return E.PlayerContext(
@@ -676,31 +706,31 @@ class Logs(BaseCog):
             clan_name=await self._clan_name(clan_tag),
             badge_url=await self._badge(clan_tag),
             at=datetime.now(UTC),
+            since=since,
         )
 
-    async def _player_log(self, clan_tag: str | None, log_type: str, tag: str, build) -> None:
+    async def _player_log(self, e: Any, log_type: str, build) -> None:
         """Post ``build(context)`` to the clan's ``log_type`` log with a Profile button, if anyone
         follows it."""
-        if not clan_tag or not await self.db.clan_log_targets(clan_tag, log_type):
+        if not e.clan_tag or not await self.db.clan_log_targets(e.clan_tag, log_type):
             return
-        embed = build(await self._player_context(clan_tag, tag))
-        await send_clan_log(self.bot, clan_tag, log_type, embed, view=E.profile_view(tag))
+        since = e.since if isinstance(e, ev.Change) else None
+        embed = build(await self._player_context(e.clan_tag, e.player_tag, since))
+        await send_clan_log(self.bot, e.clan_tag, log_type, embed, view=E.profile_view(e.player_tag))
 
     @commands.Cog.listener()
     async def on_clash_name_change(self, e: ev.NameChanged) -> None:
         await self._player_log(
-            e.clan_tag,
+            e,
             "name_change",
-            e.player_tag,
             lambda ctx: E.name_change_embed(e.player_tag, e.old_name, e.new_name, ctx),
         )
 
     @commands.Cog.listener()
     async def on_clash_town_hall_upgrade(self, e: ev.TownHallUpgraded) -> None:
         await self._player_log(
-            e.clan_tag,
+            e,
             "town_hall",
-            e.player_tag,
             lambda ctx: E.town_hall_embed(e.name, e.player_tag, e.old_level, e.new_level, ctx),
         )
 
@@ -712,6 +742,7 @@ class Logs(BaseCog):
         entry = self._upgrades[e.clan_tag].setdefault(e.player_tag, [e.name, e.town_hall, {}])
         entry[0], entry[1] = e.name, e.town_hall
         merge_unit_changes(entry[2], e.changes)
+        self._note_late("upgrades", e)
 
     @commands.Cog.listener()
     async def on_clash_super_troops_boosted(self, e: ev.SuperTroopsBoosted) -> None:
@@ -721,22 +752,21 @@ class Logs(BaseCog):
         entry = self._boosts[e.clan_tag].setdefault(e.player_tag, [e.name, []])
         entry[0] = e.name
         entry[1].extend(t for t in e.troops if t not in entry[1])
+        self._note_late("super_troops", e)
 
     @commands.Cog.listener()
     async def on_clash_war_preference(self, e: ev.WarPreferenceChanged) -> None:
         await self._player_log(
-            e.clan_tag,
+            e,
             "war_preference",
-            e.player_tag,
             lambda ctx: E.war_preference_embed(e.name, e.player_tag, e.opted_in, ctx),
         )
 
     @commands.Cog.listener()
     async def on_clash_league_change(self, e: ev.LeagueChanged) -> None:
         await self._player_log(
-            e.clan_tag,
+            e,
             "league_change",
-            e.player_tag,
             lambda ctx: E.league_change_embed(e.name, e.player_tag, e.old_league, e.new_league, ctx),
         )
 
@@ -882,9 +912,8 @@ class Logs(BaseCog):
     @commands.Cog.listener()
     async def on_clash_capital_contribution(self, e: ev.CapitalContribution) -> None:
         await self._player_log(
-            e.clan_tag,
+            e,
             "capital_contributions",
-            e.player_tag,
             lambda ctx: E.capital_contribution_embed(e.name, e.player_tag, e.amount, ctx),
         )
 
@@ -895,9 +924,8 @@ class Logs(BaseCog):
         if not E.is_news(e.weekend_end, datetime.now(UTC)):
             return
         await self._player_log(
-            e.clan_tag,
+            e,
             "capital_raids",
-            e.player_tag,
             lambda ctx: E.raid_attack_embed(
                 e.name, e.attacks, e.loot, e.total_attacks, e.attack_limit, tag=e.player_tag, ctx=ctx
             ),
