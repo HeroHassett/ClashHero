@@ -33,10 +33,11 @@ from clashhero.cogs._live_embeds import (
     games_cap,
     games_cap_line,
     games_clan_rows,
+    games_counted,
     games_dates_lines,
     games_since,
     games_since_text,
-    no_games_points,
+    no_games_result,
     since_text,
     trophy_table,
 )
@@ -419,9 +420,10 @@ async def _clan_games(
     body = "".join([_final_heading(games) if over else dates, *following])
     since = await games_since(db, tags, games)
     body += games_since_text(since, names, games)
-    players = await stats.clan_games_players(db, tags, games.id)
+    known = await stats.clan_games_players(db, tags, games.id)
+    players = games_counted(known, games, since)
     if not players:
-        return body + (no_games_points(games) if over else "No Clan Games points yet.")
+        return body + no_games_result(games, len(known), over)
     top = [{**dict(r), "value": r["points"]} for r in players[:TOP]]
     return (
         body

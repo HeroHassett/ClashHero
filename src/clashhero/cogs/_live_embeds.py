@@ -342,22 +342,23 @@ def games_clan_rows(
     names: Mapping[str, str],
     games: Window,
     since: Mapping[str, datetime | None],
-) -> list[tuple[str, str, int, str]]:
+) -> list[tuple[object, ...]]:
     """The clans of a server compared (``since``, by tag: since when each one's points are counted): its
     points and reward tier, how many of its players reached the personal goal, and its name. Most points
-    first, a clan without any last."""
-    mine = {t: [r for r in players if r["clan_tag"] == t] for t in since}
+    first, a clan without any last, and below them with dashes those without a result."""
+    unseen = [t for t, at in since.items() if games_unseen(games, at)]
+    mine = {t: [r for r in players if r["clan_tag"] == t] for t in since if t not in unseen}
     total = {t: games_total(rows, games_cap()) for t, rows in mine.items()}
-    tier = {t: f"{games_tier(points)[0]}/{len(CLAN_GAMES_TIERS)}" for t, points in total.items()}
-    return [
+    rows = [
         (
             f"{total[t]:,}",
-            MISSING if games_unseen(games, since[t]) else tier[t],
+            f"{games_tier(total[t])[0]}/{len(CLAN_GAMES_TIERS)}",
             sum(r["points"] >= GAMES_GOAL for r in mine[t]),
             names.get(t, t),
         )
         for t in sorted(mine, key=lambda t: -total[t])
     ]
+    return [*rows, *((MISSING, MISSING, MISSING, names.get(t, t)) for t in unseen)]
 
 
 def games_summary_lines(total: int) -> list[str]:
@@ -420,6 +421,13 @@ def games_unseen(games: Window, since: datetime | None) -> bool:
     """Whether the clan was only added (``since``) after the Clan Games. The points of a few of its
     players may be known then, but they aren't its result: no page adds them up or names a reward tier."""
     return since is not None and since >= games.end
+
+
+def games_counted(
+    players: Sequence[Mapping[str, Any]], games: Window, since: Mapping[str, datetime | None]
+) -> list[Mapping[str, Any]]:
+    """The ``players`` whose clan has a result (``since`` as for :func:`games_clan_rows`)."""
+    return [r for r in players if not games_unseen(games, since[r["clan_tag"]])]
 
 
 def games_since_line(games: Window, since: datetime | None) -> str:
@@ -505,6 +513,14 @@ def no_games_points(games: Window) -> str:
     return f"ClashHero has no points recorded for {month_label(games.id)}."
 
 
+def no_games_result(games: Window, known: int, over: bool) -> str:
+    """What stands in place of the result when no clan has one. ``known``: how many players' points are
+    known all the same, of clans that were only added after the games."""
+    if known:
+        return f"Only the points of {bold_count(known, 'player')} are known."
+    return no_games_points(games) if over else "No Clan Games points yet."
+
+
 def games_table(rows: Sequence[Mapping[str, Any]], limit: int) -> str:
     """Leaderboard by points, the player's name last, with the marks for who has left the clan and for the
     personal goal behind it, cut to fit ``limit``."""
@@ -537,8 +553,7 @@ def games_text(
     if not rows and now >= games.end:
         return "\n".join(filter(None, [no_games_points(games), when, small]))
     if games_unseen(games, since):
-        known = f"Only the points of {bold_count(len(rows), 'player')} are known."
-        lines = [known, games_goal_text(rows, GOAL_MARK), when, small]
+        lines = [no_games_result(games, len(rows), True), games_goal_text(rows, GOAL_MARK), when, small]
     else:
         took_part = games_players_line(rows, GOAL_MARK) if rows else ""
         lines = [*games_summary_lines(summary.total), took_part, when, small, games_cap_line(summary.cap)]
