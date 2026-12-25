@@ -22,7 +22,7 @@ from clashhero.cogs.export import (
 )
 from clashhero.constants import DEFAULT_EMBED_COLOR
 from clashhero.utils import seasons
-from clashhero.utils.csv_file import to_csv
+from clashhero.utils.csv_file import csv_time, to_csv
 from clashhero.utils.fmt import ts
 from clashhero.utils.seasons import Window
 from clashhero.utils.style import SUCCESS
@@ -44,6 +44,11 @@ def test_a_long_number_keeps_its_last_digits_in_a_spreadsheet():
     ids = [710000000000007001, 10**15, 10**15 - 1, 5327, -5, 90.87]
     shown = ["'710000000000007001", "'1000000000000000", "999999999999999", "5327", "-5", "90.87"]
     assert parse(to_csv(list("abcdef"), [ids]))[1] == shown
+
+
+def test_one_time_that_cant_be_read_doesnt_cost_the_whole_file():
+    stored = ["2026-12-25T06:52:10+01:00", "2026-12-25 05:52:10", None, "", "soon"]
+    assert [csv_time(at) for at in stored] == ["2026-12-25 05:52", "2026-12-25 05:52", None, None, "soon"]
 
 
 async def test_export_season(db):
