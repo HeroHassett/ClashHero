@@ -306,3 +306,16 @@ async def test_the_seasons_offered_are_those_of_the_clans(clan):
     assert await offered(family, clan) == [running, last, first]
     assert await offered(family, clan, clans=OTHER) == [running, first]
     assert await offered(family, clan, "dec 28,") == [last]
+    assert await offered(family, clan, "December") == [running, last]
+
+
+async def test_seasons_of_which_only_the_games_final_ranking_is_stored_are_offered_too(clan):
+    """They're from before the bot followed the clan, and the page has their final standings."""
+    finish = {"tag": ALICE, "rank": 7001, "trophies": 5300}
+    await ranks.store_season_finishes(clan, "v2-2026-10-26T05:00:00Z", [finish])
+    await ranks.store_season_finishes(clan, "v2-2026-09-28T05:00:00Z", [{**finish, "tag": CAROL}])
+    running, last, older = "Dec 28 – Jan 25, 2027", "Nov 30 – Dec 28, 2026", "Oct 5 – Nov 2, 2026"
+    page = cog.Legends.legends_clan
+    assert await offered(page, clan, clan=CLAN) == [running, last, older]
+    assert await offered(page, clan, clan=OTHER) == [running]
+    assert rows(await clan_page(clan, "2026-10-05"), ["#", "CUPS", "NAME"]) == ["1 5300 Alice"]

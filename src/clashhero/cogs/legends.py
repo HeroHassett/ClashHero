@@ -174,12 +174,14 @@ def _with_season_end(board: discord.Embed) -> discord.Embed:
 
 
 def _season_choices(seasons: Sequence[str], current: str) -> list[app_commands.Choice[str]]:
-    """Seasons to pick from, the running one always among them, matching what's typed."""
+    """Seasons to pick from, the running one always among them, matching what's typed (a month may be
+    typed in full)."""
     running = game_season(_now()).id
+    typed = re.sub(r"[a-z]{4,}", lambda month: month[0][:3], current.lower())
     out = []
     for s in seasons if running in seasons else [running, *seasons]:
         label = season_label(season_by_id(s))
-        if current.lower() in f"{label} {s}".lower():
+        if typed in f"{label} {s}".lower():
             out.append(app_commands.Choice(name=label, value=s))
     return out[:25]
 
@@ -187,7 +189,7 @@ def _season_choices(seasons: Sequence[str], current: str) -> list[app_commands.C
 async def _clans_season_autocomplete(
     interaction: discord.Interaction, current: str
 ) -> list[app_commands.Choice[str]]:
-    """The seasons with days stored for the members of the clans picked, else of all the server's."""
+    """The seasons with something stored for the members of the clans picked, else of all the server's."""
     picked = getattr(interaction.namespace, "clan", None) or getattr(interaction.namespace, "clans", None)
     try:
         clans = await resolve_clans(interaction, picked)

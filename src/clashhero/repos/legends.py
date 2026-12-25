@@ -32,6 +32,7 @@ from clashhero.utils.seasons import (
     legend_day_id,
     ranked_week,
     season_by_id,
+    season_for_date,
 )
 
 BATTLES_PER_DAY = 8
@@ -956,13 +957,18 @@ async def legend_members(db: Database, clan_tags: Sequence[str]) -> list[str]:
 
 
 async def seasons_of_clans(db: Database, clan_tags: Sequence[str]) -> list[str]:
-    """The seasons with a stored day of anyone in the clans now, newest first."""
-    rows = await db.fetchall(
-        "SELECT DISTINCT d.season_id FROM players p JOIN legend_days d ON d.player_tag = p.player_tag "
-        f"WHERE p.clan_tag IN ({','.join('?' * len(clan_tags))}) ORDER BY d.season_id DESC",
-        tuple(clan_tags),
-    )
-    return [r["season_id"] for r in rows]
+    """The seasons with a stored day of anyone in the clans now, or with one of them in the game's final
+    ranking, newest first."""
+    members = f"(SELECT player_tag FROM players WHERE clan_tag IN ({','.join('?' * len(clan_tags))}))"
+    days, finals = [
+        await db.fetchall(
+            f"SELECT DISTINCT season_id FROM {table} WHERE player_tag IN {members}", tuple(clan_tags)
+        )
+        for table in ("legend_days", "season_finishes")
+    ]
+    # A ranking is named after the start of its season's last week (see ranks.final_ranking_id).
+    ranked = (season_for_date(r["season_id"].removeprefix("v2-")) for r in finals)
+    return sorted({r["season_id"] for r in days} | {s.id for s in ranked if s}, reverse=True)
 
 
 @dataclass(frozen=True)
