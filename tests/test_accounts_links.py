@@ -766,6 +766,12 @@ async def test_resolve_player_from_mentions_names_and_tags(db):
         await resolve_player(i, "<@123456789012345678>")
 
 
+async def test_on_a_page_a_name_you_share_with_a_clan_member_is_yours(db):
+    await seed(db)
+    await db.link_player("#GGR", 1)  # Twin; somebody else in the clan is called twin
+    assert await resolve_player(inter(db), "twin") == "#GGR"
+
+
 @pytest.mark.parametrize(
     ("asked_about", "answer"),
     [
@@ -922,6 +928,44 @@ async def test_link_delete_takes_an_accounts_name(db):
     cog, interaction, _ = make(db, 2)
     await cog.link_delete.callback(cog, interaction, "bob alt")
     assert await db.get_linked_tags(2) == ["#QQY"]
+
+
+async def type_name(db, command, name):
+    """User 1, whose accounts are Mine (#PPY) and Twin (#GGR), names an account in a command that changes
+    a link; somebody else in the clan is called twin (#UUV). The command's answer."""
+    await seed(db)
+    await db.link_player("#GGR", 1)
+    players = {tag: api_player(tag, name) for tag in ("#PPY", "#GGR", "#UUV")}
+    cog, interaction, sent = make(db, 1, players, guild=Guild(members=[1]))
+    token = ["token"] if command == "verify" else []
+    await getattr(cog, command).callback(cog, interaction, name, *token)
+    [answer] = interaction.response.sent + sent
+    return answer["embed"].description
+
+
+@pytest.mark.parametrize("command", ["link_create", "link_delete", "verify"])
+async def test_a_name_you_share_with_a_clan_member_changes_no_link(db, monkeypatch, command):
+    """Either account can be meant, and the list may offer only the member's."""
+    as_links_manager(monkeypatch)
+    with pytest.raises(ResolveError) as e:
+        await type_name(db, command, "twin")
+    assert str(e.value) == "Several players are called that (`#GGR`, `#UUV`). Give the tag instead."
+    links = await db.fetchall(
+        "SELECT player_tag, discord_user_id, verified FROM player_links ORDER BY player_tag"
+    )
+    assert [tuple(r) for r in links] == [("#CCL", 2, 0), ("#GGR", 1, 0), ("#PPY", 1, 0), ("#QQY", 2, 0)]
+
+
+@pytest.mark.parametrize("command", ["link_default", "link_delete"])
+async def test_a_name_you_share_with_a_clan_member_is_yours_where_only_yours_can_be_meant(db, command):
+    """/link default, and /link delete for everybody but Links Managers."""
+    assert "(#GGR)" in await type_name(db, command, "twin")
+
+
+@pytest.mark.parametrize("command", ["link_create", "link_default", "link_delete", "verify"])
+async def test_your_own_account_in_the_clan_counts_once(db, monkeypatch, command):
+    as_links_manager(monkeypatch)
+    assert "(#PPY)" in await type_name(db, command, "mine")
 
 
 @pytest.mark.parametrize("typed", ["<@2>", " "])
