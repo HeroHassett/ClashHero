@@ -9,7 +9,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import unquote
 
 from coc import (
     DARK_ELIXIR_TROOP_ORDER,
@@ -981,17 +981,19 @@ def history_blocks(
 # ------------------------------------------------------------------ armies
 
 
+_ARMY_CODE = re.compile(r"[a-z0-9_-]*\d")  # the last thing in a code is a unit's number
+
+
 def army_param(link: str) -> str:
-    """Extract the ``army`` value from a share link, or return the input if it's already raw."""
-    link = link.strip()
-    if "army=" not in link:
-        if link and link[0] in "hidus" and any(ch.isdigit() for ch in link):
-            return link
-        raise ValueError("That doesn't look like an army link.")
-    q = parse_qs(urlparse(link).query)
-    if "army" in q:
-        return q["army"][0]
-    return link.split("army=", 1)[1].split("&", 1)[0]
+    """The army code in a share link, or a code alone, without what was pasted along with it: a
+    bracket, a quote or a word more would go into the link that copies the army."""
+    text = unquote(link).strip()
+    _, in_link, code = text.partition("army=")
+    if not in_link and text[:1] in "hidus":
+        code = text
+    if found := _ARMY_CODE.match(code):
+        return found[0]
+    raise ValueError("That doesn't look like an army link.")
 
 
 def army_link(param: str) -> str:
