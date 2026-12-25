@@ -233,6 +233,8 @@ def test_clan_info_fields(monkeypatch):
             "th13",
             "ui_arrow_up",
             "ui_arrow_down",
+            "ui_draw",
+            "ui_sword",
             "lbl_clan_wars",
         ),
     )
@@ -244,11 +246,12 @@ def test_clan_info_fields(monkeypatch):
     assert fields["War Record"][0].splitlines() == [
         "<:ui_arrow_up:1> **120** won",  # green ▲ wins, red ▼ losses
         "<:ui_arrow_down:1> **30** lost",
-        "**5** tied",
-        "**3** win streak",
+        "<:ui_draw:1> **5** tied",  # every line begins with a sign
+        "<:ui_sword:1> **3** win streak",
     ]
     assert fields["Requirements"][0] == "<:th13:1> **TH13+**\n<:res_trophy:1> **2,000**"
     assert fields["Clan Points"][0] == "<:res_trophy:1> **45,000**"
+    assert fields["Capital Trophies"][0] == "<:res_trophy:1> **3,200**"  # as the game calls them
     assert fields["Labels"] == ("<:lbl_clan_wars:1> Clan Wars", False)
     assert fields["Town Hall Spread"][1] is False and "**2**" in fields["Town Hall Spread"][0]
     assert all(len(value) <= 1024 for value, _ in fields.values())
@@ -259,7 +262,7 @@ def test_clan_info_fields_private_log_and_no_icons():
 
     clan = sample_clan(public_war_log=False, required_townhall=None, location=None, war_league=None)
     fields = {name: value for name, value, _ in clan_info_fields(clan)}
-    assert fields["War Record"].splitlines() == ["▲ **120** won", "**3** win streak"]  # losses unknown
+    assert fields["War Record"].splitlines() == ["▲ **120** won", "⚔️ **3** win streak"]  # losses unknown
     assert fields["Requirements"] == "🏆 **2,000**"
     assert fields["War League"] == "—" and fields["Location"] == "—"
     assert fields["Capital League"] == "Gold League II"  # no badge uploaded: just the name
