@@ -98,6 +98,13 @@ def test_next_round_line_compares_the_two_lineups():
     )
 
 
+def test_the_two_lineups_stay_in_one_line():
+    """Unlike in the posts of a preparation day, where each has a heading and lines of its own."""
+    war = round_war("preparation")
+    war.clan = clan("#T", "Rivals", [19, 18, 17, 16, 15, 14])
+    assert "\n" not in cwl_next_round_line(4, war, "#C")
+
+
 def test_roster_text_ranks_by_town_hall_then_heroes():
     members = clan("#T", "Them", [16, 17, 17], names=["Bix", "Bo", "Bea"]).members
     heroes = {"#T1": 480, "#T2": 500}  # Bix's aren't known

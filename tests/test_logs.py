@@ -156,6 +156,47 @@ def test_war_state_posts():
     assert "**Round 7 lost**" in lost.description and lost.color == E.RED
 
 
+def test_the_posts_of_a_wars_start_say_when_it_goes_on():
+    """The time of day, for a phone: the footer has the date, and it's about a day until then."""
+
+    def clock(at: str) -> str:
+        n = int(datetime.fromisoformat(at).timestamp())
+        return f"<t:{n}:t> (<t:{n}:R>)"
+
+    prepared = prepared_event(2, [A, B, D])
+    posts = [E.cwl_prep_embed(prepared, clan_name="C", clan_badge_url=None, added=[], removed=[])]
+    posts += [E.war_state_embed(war, day) for war in (WAR, CWL_WAR) for day in ("preparation", "inWar")]
+    assert [post.description.split("\n")[1] for post in posts] == [
+        f"Battle day starts {clock(prepared.locks_at.isoformat())}",
+        *[f"Battle day starts {clock(WAR['start_time'])}", f"Ends {clock(WAR['end_time'])}"] * 2,
+    ]
+
+
+def test_a_battle_day_begins_without_scores():
+    """Two zeros say nothing. A battle day found late has the score by then, and a result always."""
+    quiet = {**WAR, "clan_stars": 0, "opponent_stars": 0, "clan_attacks": 0, "opponent_attacks": 0}
+    assert not E.war_state_embed(quiet, "inWar").fields
+    for side in ("clan", "opponent"):
+        assert len(E.war_state_embed({**quiet, f"{side}_attacks": 1}, "inWar").fields) == 2
+    assert len(E.war_state_embed(quiet, "warEnded").fields) == 2
+
+
+async def test_a_regular_wars_preparation_shows_both_lineups(cog, sent, db):
+    """As a CWL round's does. Nothing stands there while the members aren't stored."""
+    await db.set_clan_log(1, "#C", "war_state", 100)
+    war = await stored_war(db, ended_ago=timedelta(hours=-47))  # its preparation has just begun
+    began = ev.WarStateChanged("#C", {**war, "state": "preparation", "result": None}, None, "preparation")
+    await cog.on_clash_war_state(began)
+    await db.execute("DELETE FROM war_members")
+    await cog.on_clash_war_state(began)
+    with_members, without = [c[3] for c in sent]
+    assert [(f.name, f.value) for f in with_members.fields] == [
+        ("Our lineup", "TH16 **1**  TH15 **1**  TH14 **1**"),
+        ("Their lineup", "TH16 **1**"),
+    ]
+    assert not without.fields
+
+
 def test_only_fresh_war_days_are_announced():
     started = datetime(2026, 11, 10, 8, 0, tzinfo=UTC)
     war = {**CWL_WAR, "start_time": started.isoformat(), "preparation_start": started.isoformat()}
