@@ -784,6 +784,27 @@ async def test_a_clan_games_board_posts_the_final_result(db):
     assert await boards.run_board(row, at(28, 8, 6, month=12)) is None
 
 
+async def test_a_final_result_that_couldnt_be_posted_comes_at_the_next_time(leader, tick):
+    """The bot had no right to write in the channel. A month later the board would be about the next games."""
+    daily = Schedule("daily", 18, 0)
+    await repo.create_board(leader.db, 1, "clan_games", None, 100, daily, 9, at(27, 19, month=12))
+    bot = leader.boards.bot
+    room, bot.channels, bot.forbidden = bot.channels, {}, {100}
+    await tick(leader.boards, at(28, 18, month=12))
+    bot.channels, bot.forbidden = room, set()
+    now = at(28, 18, 30, month=12)
+    await tick(leader.boards, now)
+    assert room[100].sent == []  # not again and again
+    assert f" · next {ts(at(29, 18, month=12), 'f')}\n" in await leader("list_", now=now)
+    await tick(leader.boards, at(29, 18, month=12))
+    [post] = room[100].sent
+    assert post["embed"].description.startswith("**Final standings · Dec 22 – Dec 28, 2026**\n")
+    now = at(30, 18, month=12)
+    await tick(leader.boards, now)
+    assert len(room[100].sent) == 1  # now it rests
+    assert f" · next {ts(datetime(2027, 1, 22, 18, tzinfo=UTC), 'f')}\n" in await leader("list_", now=now)
+
+
 async def test_clan_games_that_are_over_have_no_points_yet_to_come(db):
     for now, text in (
         (at(27, month=12), "No Clan Games points yet."),

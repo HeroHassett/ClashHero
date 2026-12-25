@@ -1010,6 +1010,23 @@ async def test_a_board_cut_off_by_a_restart_is_due_again(db, clock, quick_clock)
     assert len(app.place(HERE).posts) == 1
 
 
+async def test_a_final_result_that_was_refused_isnt_forgotten_while_discord_is_away(db, clock, quick_clock):
+    """After the final result of the Clan Games a board has nothing to post for weeks."""
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    clock.set(datetime(2026, 12, 28, 11, tzinfo=UTC))
+    await db.add_guild_clan(1, "#C")
+    daily = autoboards_repo.Schedule("daily", 12, 0)
+    await autoboards_repo.create_board(db, 1, "clan_games", None, HERE, daily, 9, clock())
+    clock.set(datetime(2026, 12, 28, 12, tzinfo=UTC))
+    app.faults = [refused()]
+    await cog.board_loop.coro(cog)
+    clock.set(datetime(2026, 12, 29, 12, tzinfo=UTC))
+    app.away = quick_clock() + 1800
+    await every_minute(clock, 45, lambda: cog.board_loop.coro(cog))
+    assert len(app.place(HERE).posts) == 1
+
+
 async def test_a_board_that_cant_be_drawn_isnt_tried_every_minute(
     db, clock, quick_clock, monkeypatch, caplog
 ):

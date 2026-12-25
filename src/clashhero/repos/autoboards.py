@@ -9,7 +9,8 @@ post of a war board as long as wars of its season are still on.
 
 Clan Games go by calendar months, so a 28-day season ends in the middle of them or days before they
 start: for a Clan Games board "season end" is the end of the Clan Games. On the other fixed schedules
-it's posted while they run and once with the final result; then it rests until the next ones.
+it's posted while they run and once with the final result; then it rests until the next ones, unless
+that post couldn't be sent (``failed``).
 """
 
 from __future__ import annotations
@@ -232,16 +233,24 @@ def _games_before(slot: datetime) -> Window:
     return latest_clan_games(slot - timedelta(seconds=1))
 
 
-def _rests(s: Schedule, slot: datetime, last_run: datetime | None) -> bool:
+def _rests(s: Schedule, slot: datetime, last_run: datetime | None, failed: bool) -> bool:
     """Whether a Clan Games board would only repeat itself at ``slot``: its last post has the final result
     of the latest games already."""
-    return s.clan_games and last_run is not None and games_over(_games_before(slot), last_run)
+    if not s.clan_games or last_run is None or failed:
+        return False
+    return games_over(_games_before(slot), last_run)
 
 
 def due_slot(
-    s: Schedule, now: datetime, last_run: datetime | None, anchor: datetime | None = None
+    s: Schedule,
+    now: datetime,
+    last_run: datetime | None,
+    anchor: datetime | None = None,
+    *,
+    failed: bool = False,
 ) -> datetime | None:
-    """The slot to post right now, or None. Store the returned value as the new ``last_run``."""
+    """The slot to post right now, or None. Store the returned value as the new ``last_run``. ``failed``:
+    whether the last post couldn't be sent."""
     now = _utc(now)
     if s.is_live:
         interval = timedelta(minutes=s.interval_minutes or DEFAULT_LIVE_MINUTES)
@@ -249,7 +258,7 @@ def due_slot(
             return now
         return None
     slot = _passed_slot(s, now, anchor)
-    if (last_run is not None and slot <= _utc(last_run)) or _rests(s, slot, last_run):
+    if (last_run is not None and slot <= _utc(last_run)) or _rests(s, slot, last_run, failed):
         return None
     if now - post_time(s, slot) > GRACE[s.kind]:
         return None  # missed while offline; wait for the next slot
@@ -262,18 +271,23 @@ def can_wait(s: Schedule, slot: datetime, now: datetime) -> bool:
 
 
 def next_post_time(
-    s: Schedule, now: datetime, last_run: datetime | None, anchor: datetime | None = None
+    s: Schedule,
+    now: datetime,
+    last_run: datetime | None,
+    anchor: datetime | None = None,
+    *,
+    failed: bool = False,
 ) -> datetime:
-    """When the board will next be posted / edited (for display)."""
+    """When the board will next be posted / edited (for display). ``failed`` as for :func:`due_slot`."""
     now = _utc(now)
     if s.is_live:
         if last_run is None:
             return now
         return max(now, _utc(last_run) + timedelta(minutes=s.interval_minutes or DEFAULT_LIVE_MINUTES))
-    if due_slot(s, now, last_run, anchor) is not None:
+    if due_slot(s, now, last_run, anchor, failed=failed) is not None:
         return now
     slot = next_slot(s, _passed_slot(s, now, anchor), anchor)
-    if _rests(s, slot, last_run):
+    if _rests(s, slot, last_run, failed):
         slot = next_slot(s, next_clan_games(_games_before(slot)).start, anchor)
     return post_time(s, slot)
 
@@ -377,6 +391,11 @@ async def claim_run(db: Database, board_id: int, expected: str | None, new: date
         (to_iso(new), board_id, expected),
     )
     return n > 0
+
+
+async def set_failed(db: Database, board_id: int, failed: bool) -> None:
+    """Whether the last post couldn't be sent (it isn't tried again before the next slot)."""
+    await db.execute("UPDATE autoboards SET failed = ? WHERE id = ?", (int(failed), board_id))
 
 
 async def release_run(db: Database, board_id: int, claimed: datetime, last_run: str | None) -> None:
