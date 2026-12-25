@@ -2,6 +2,7 @@
 removed, or the few players who were seen moving there. Its pages ask the game. They show what's stored only
 when the game can't be asked, and say so."""
 
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
@@ -127,6 +128,17 @@ async def test_saved_members_are_shown_as_such_when_the_game_cant_be_asked(db, s
         assert "Carol" in page.description or "**1**" in page.description
     heroes = await run(db, Game(down), "clan_members", NS(value="heroes"))
     assert "300  Carol" in heroes.description  # the bot knew more of her than the game tells
+
+
+async def test_saved_members_dont_wait_minutes_for_the_game(db, stored, monkeypatch):
+    class Silent(Game):
+        async def get_clan(self, tag):
+            await asyncio.sleep(180)  # coc.py goes on trying for that long
+
+    monkeypatch.setattr("clashhero.cogs.info.ANSWER_SECONDS", 0.01)
+    for command in ("clan_members", "clan_compo"):
+        page = await asyncio.wait_for(run(db, Silent(), command), 2)
+        assert page.description.startswith(f"{saved_from(SAVED)}\n"), command
 
 
 async def test_saved_members_are_as_old_as_the_oldest_of_them(db, stored):

@@ -56,7 +56,7 @@ from clashhero.cogs._war_embeds import phone_table, plural, rank_table
 from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
 from clashhero.repos import ranks, stats
 from clashhero.services import cards
-from clashhero.services.collector import api_down
+from clashhero.services.collector import ANSWER_SECONDS, api_down
 from clashhero.services.country_flags import flag_emoji
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.units import locked_units
@@ -220,7 +220,7 @@ class Info(BaseCog):
         saved = None
         if not (tracked and rows):
             try:
-                c = await self.coc.get_clan(clan_tag)
+                c = await asyncio.wait_for(self.coc.get_clan(clan_tag), ANSWER_SECONDS if rows else None)
                 return Members(self._live_member_rows(c), c.name, badge_of(c), tracked)
             except Exception as e:
                 if not (rows and api_down(e)):
