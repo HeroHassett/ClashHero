@@ -1092,6 +1092,18 @@ async def test_a_battle_that_ended_after_mondays_reset(db, monkeypatch, drawn): 
     assert (drawn[-1]["day"], drawn[-1]["attacks"]) == ("2026-12-21", [])
 
 
+async def test_the_idle_week_they_left_in_before_a_promotion(db, week_card):  # noqa: F811
+    """ClashHero last read them in it, in Legend League II, and neither it nor the log has a battle of it.
+    It was called a week in Legend League I, where they are now."""
+    await store_player(db, trophies=0, read="2026-12-14T20:00:00+00:00", league="Legend League II")
+    await store_day(db, "2026-12-14", 0, 0)
+    embed = (await week(db, Api(cut_log(), trophies=5100), weeks_ago=1))["embed"]
+    assert embed.description.startswith("**Legend League II** · Week of Dec 14")
+    assert week_rows(embed)["Dec 14"][:2] == ["0", "—"] and week_card[-1]["trophies"] is None
+    now = (await week(db, Api(cut_log(), trophies=5100)))["embed"]
+    assert now.description.startswith("**Legend League I** · Week of Dec 21")
+
+
 async def test_the_first_day_after_a_promotion_has_7_battles(db, monkeypatch, drawn):  # noqa: F811
     monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 22, 18, tzinfo=UTC))
     log = [*log_of({"2026-12-21": 7}), api_battle("2026-12-20T06:00", kind="ranked")]
