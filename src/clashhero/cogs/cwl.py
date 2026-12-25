@@ -190,6 +190,18 @@ def current_round(rounds: Sequence[Sequence[dict]]) -> int | None:
     return len(rounds) - 1 if any(w.get("state") == "inWar" for w in before) else None
 
 
+def our_newest_round(by_round: Sequence[Sequence[dict]], clan_tag: str) -> int | None:
+    """The clan's newest round whose battle has started, else the one in preparation (as /cwl round shows
+    it), of the wars that loaded. None without any."""
+    ours = [
+        (w.get("state") not in NOT_STARTED, r)
+        for r, wars in enumerate(by_round, 1)
+        for w in wars
+        if _our_side(w, clan_tag) is not None
+    ]
+    return max(ours)[1] if ours else None
+
+
 def cwl_movement(rounds: Sequence[Sequence[dict]]) -> dict[str, str]:
     """'up' / 'down' / 'same' per clan tag (cwl_standings order): while a round is being fought, its
     rank now against its rank when the round before ended, so that it fits the live place it stands
@@ -731,18 +743,18 @@ class CWL(BaseCog):
         await interaction.followup.send(embed=e, view=view, **({"file": files[0]} if files else {}))
 
     async def render_standings(
-        self, guild_id: int | None, clan_tag: str, *, season: str | None = None
+        self, guild_id: int | None, clan_tag: str, *, season: str | None = None, refresh: bool = False
     ) -> tuple[discord.Embed, discord.ui.View, list[discord.File]]:
-        """The group's standings (with our rounds under them), 🔄 and the clan menu, and the
-        standings card when it can be drawn. A clan without a group gets only our rounds of its latest
-        CWL. ``season`` (from 🔄): the season the message was about; once it's over this says so, and the
-        full table stays."""
+        """The group's standings (with our rounds under them), the buttons and the clan menu, and the
+        standings card when it can be drawn. ``season`` (from a button): the season the message was about.
+        Once the game doesn't give its group, only our rounds of it (without a season: of the clan's
+        latest CWL). A ``refresh`` says that the season is over instead, so that the full table stays."""
         try:
             group, group_season = await self._current_group(
                 clan_tag, season, "Run `/cwl stats` for this season's standings."
             )
-        except NoGroup:
-            page = None if season else await self._recorded_results(guild_id, clan_tag)
+        except NoGroup as e:
+            page = None if refresh else await self._recorded_results(guild_id, clan_tag, season, e.newer)
             if page is None:
                 raise
             return page
@@ -794,9 +806,8 @@ class CWL(BaseCog):
         )
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         set_clan(e, name, clan_tag, badge)
-        view = war_views.cwl_standings_view(
-            clan_tag, group_season, await self._clan_options(guild_id, clan_tag)
-        )
+        clans = await self._clan_options(guild_id, clan_tag)
+        view = war_views.cwl_standings_view(clan_tag, group_season, clans, our_newest_round(ours, clan_tag))
         card = None
         if not wars.missing:
             card = await self._standings_card(
@@ -808,11 +819,13 @@ class CWL(BaseCog):
         return e, view, [discord.File(io.BytesIO(card), filename="cwl.png")]
 
     async def _recorded_results(
-        self, guild_id: int | None, clan_tag: str
+        self, guild_id: int | None, clan_tag: str, season: str | None, newer: bool
     ) -> tuple[discord.Embed, discord.ui.View, list[discord.File]] | None:
-        """/cwl stats once the game no longer gives the group: our rounds of the clan's latest CWL, as the
-        bot recorded them. None without any, or while that CWL is still on."""
-        season = await self._latest_season(clan_tag)
+        """/cwl stats once the game no longer gives the group: our rounds of ``season`` (None: of the clan's
+        latest CWL), as the bot recorded them. None without any, or while that CWL is still on. ``newer``:
+        the game already gives a newer group."""
+        latest = await self._latest_season(clan_tag)
+        season = season or latest
         rows = await war_repo.stored_cwl_rounds(self.db, clan_tag, season)
         if not rows or not war_repo.cwl_is_over(rows, utcnow()):
             return None
@@ -827,15 +840,15 @@ class CWL(BaseCog):
         row = await self.db.get_clan_row(clan_tag)
         name = row["name"] if row else wars[max(wars)].clan.name
         text = "\n".join([*(x for x in head if x), "", *cwl_round_results(rounds, clan_tag, name)])
-        e = await make_embed(
-            self.bot,
-            guild_id,
-            title=f"CWL standings · {season_title(season)}",
-            description=with_newer_line(text, season, no_group=True),
-        )
+        if season == latest and not newer:
+            text = with_newer_line(text, season, no_group=True)
+        title = f"CWL standings · {season_title(season)}"
+        e = await make_embed(self.bot, guild_id, title=title, description=text)
         e.timestamp = discord.utils.utcnow()
         clans = await self._clan_options(guild_id, clan_tag)
-        view = war_views.cwl_standings_view(clan_tag, season, clans, refresh=False)
+        view = war_views.cwl_standings_view(
+            clan_tag, season, clans, our_newest_round(rounds, clan_tag), recorded=True
+        )
         return await self._with_clan(e, clan_tag), view, []
 
     async def _group_wars(self, clan_tag: str, group: Any) -> GroupWars:
@@ -1121,8 +1134,11 @@ class CWL(BaseCog):
         return await self._with_clan(e, clan_tag), view
 
     async def _why_empty(self, clan_tag: str, season: str) -> str:
-        """What a CWL season without any numbers says: whether the clan was only added after it."""
+        """What a CWL season without any numbers says: whether it's still to come, and whether the clan
+        was only added after it."""
         over = cwl_over(season)
+        if utcnow() < over:
+            return f"No round of {season_title(season)} is recorded yet."
         since = await counted_since(self.db, clan_tag, over.replace(day=1, hour=0))
         if since is None or since < over:
             return "No CWL data recorded for this season."

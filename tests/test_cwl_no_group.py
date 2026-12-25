@@ -170,7 +170,7 @@ async def test_a_finished_cwl_opens_from_the_records(db, monkeypatch, answer, pa
     assert e.title == title
     assert e.author.name == A  # no notice: these numbers don't change any more
     assert "No round of" not in e.description
-    assert [o.value for o in view.children[5].item.options] == list("1234567")
+    assert [o.value for o in view.children[-1].item.options] == list("1234567")
 
 
 async def test_old_round_messages_keep_working_once_the_next_cwl_is_on(db, monkeypatch):
@@ -261,7 +261,49 @@ async def test_stats_without_the_groups_table_show_our_rounds(db, monkeypatch):
     ]
     assert "▲ **Round 3** · Victory vs **Opp**" in lines
     assert (e.author.name, files, e.image.url) == ("Heroes", [], None)
-    assert not any("cs:r:stats" in i for i in ids(view))  # 🔄 could only refuse
+    assert ids(view) == ["cv:overview:2PP:2612:3"]  # 🔄 could only refuse, and it has no Town Halls
+
+
+@pytest.mark.parametrize(
+    ("season", "answer", "first"),
+    [
+        ("2026-12", NO_GROUP["not found"], NO_ROUND_YET),
+        ("2026-12", JANUARY, "**Season over**"),
+        ("2026-11", JANUARY, "**Season over**"),
+        ("2026-11", NO_GROUP["not found"], "**Season over**"),  # not the latest
+    ],
+)
+async def test_the_way_to_old_standings_ends_at_our_rounds(db, monkeypatch, season, answer, first):
+    """The button under the players' stars of a CWL the game no longer gives. 🔄 under the table
+    itself says that it's over instead, so that the table stays."""
+    at(monkeypatch, 2027, 1, 5, 9)
+    errors = errors_to(monkeypatch)
+    interaction, edited, _ = clicker(await cwl_with(db, answer))
+    button = V.SeasonRefreshButton("stats", A, season, label="Standings")
+    await button.callback(interaction)
+    assert edited == [] and "which is over" in errors.pop()  # nothing recorded of it
+    await stored_december(db)
+    await add_round(db, "2026-11", "warEnded", 6)
+    await button.callback(interaction)
+    [msg] = edited
+    month = "December 2026" if season == "2026-12" else "November 2026"
+    assert msg["embed"].title == f"CWL standings · {month}" and errors == []
+    lines = msg["embed"].description.split("\n")
+    assert lines[0] == first
+    assert "The game no longer gives this group's standings, so here are our own rounds." in lines
+    last = 7 if season == "2026-12" else 6
+    assert ids(msg["view"])[0] == f"cv:overview:2PP:{V.season_id(season)}:{last}"
+
+
+async def test_stars_before_the_first_battle_arent_missing(db, monkeypatch):
+    """The page behind "Players' stars" while round 1 is in preparation."""
+    at(monkeypatch, 2027, 1, 2, 9)
+    cog = await cwl_with(db, JANUARY)
+    await add_round(db, "2027-01", "preparation")
+    e, _ = await cog.render_season_page(1, A, "stars", "2027-01")
+    assert e.description == "No round of January 2027 is recorded yet."
+    e, _ = await cog.render_season_page(1, A, "stars", "2026-10")
+    assert e.description == "No CWL data recorded for this season."
 
 
 def finished(coc):

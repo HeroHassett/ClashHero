@@ -16,7 +16,7 @@ from test_war_buttons import NOT_LOADED, LeagueCoc, click, code_blocks
 
 import clashhero.cogs.cwl as cwl_mod
 from clashhero.cogs import _war_views as V
-from clashhero.cogs._base import error_message
+from clashhero.cogs._base import error_message, refresh_button
 from clashhero.cogs._war_embeds import (
     SMALL_PHONE_WIDTH,
     cwl_round_results,
@@ -206,6 +206,7 @@ async def test_a_month_the_clan_skipped_isnt_called_yet_to_come(db, monkeypatch)
 
 
 NOTHING = "No CWL data recorded for this season."
+NOTHING_YET = "No round of December 2026 is recorded yet."  # while it can still be played
 
 
 async def added_on(db, day):
@@ -218,8 +219,8 @@ async def test_a_clan_without_any_cwl_still_gets_this_month(db, monkeypatch):
     await added_on(db, "2026-12-01")
     at(monkeypatch, 2026, 12, 2)
     assert await pages_without_a_season(db) == [
-        ("CWL stars · December 2026", NOTHING, "cs:r:stars:2PP:2612"),
-        ("CWL attacks · December 2026", NOTHING, "cs:r:attacks:2PP:2612"),
+        ("CWL stars · December 2026", NOTHING_YET, "cs:r:stars:2PP:2612"),
+        ("CWL attacks · December 2026", NOTHING_YET, "cs:r:attacks:2PP:2612"),
     ]
 
 
@@ -237,7 +238,8 @@ async def test_a_clan_added_after_cwl_says_so(db, monkeypatch):
     text = f"ClashHero started tracking this clan on <t:{noon}:D>, after this CWL."
     assert [line for _, line, _ in await pages_without_a_season(db)] == [text, text]
     at(monkeypatch, 2027, 1, 2)  # the page is about January now, which is only beginning
-    assert [line for _, line, _ in await pages_without_a_season(db)] == [NOTHING, NOTHING]
+    january = "No round of January 2027 is recorded yet."
+    assert [line for _, line, _ in await pages_without_a_season(db)] == [january, january]
 
 
 async def test_a_clan_added_again_after_cwl_was_known_during_it(db, monkeypatch):
@@ -262,7 +264,7 @@ async def test_a_picked_season_is_never_replaced(db, monkeypatch):
     await CWL.stars_.callback(cog, interaction, A, season="October 2026")
     empty, october = (m["embed"] for m in interaction.response.sent)
     assert empty.title == "CWL stars · December 2026"
-    assert empty.description == NOTHING
+    assert empty.description == NOTHING_YET
     assert october.title == "CWL stars · October 2026"
     assert "No round of" not in october.description
 
@@ -627,11 +629,22 @@ def ids(view):
 CLANS = [(A, "Heroes"), ("#2YY", "Other")]
 
 
-def test_stat_view_has_refresh_the_stat_menu_and_the_clan_menu():
+def labels(view):
+    """What the buttons say; 🔄 has only its emoji."""
+    items = [c.item for c in view.children]
+    return [i.label or str(i.emoji) for i in items if isinstance(i, discord.ui.Button)]
+
+
+def test_stat_view_has_refresh_the_standings_the_stat_menu_and_the_clan_menu():
     view = V.cwl_stat_view("triples", A, "2026-11", V.clan_options(CLANS, A))
-    assert ids(view) == ["cs:r:triples:2PP:2611", "cs:stat:2PP:2611", "cs:clan:triples:2611"]
-    refresh, stats, clans = (c.item for c in view.children)
-    assert (refresh.label, str(refresh.emoji)) == (None, "🔄")
+    assert ids(view) == [
+        "cs:r:triples:2PP:2611",
+        "cs:r:stats:2PP:2611",
+        "cs:stat:2PP:2611",
+        "cs:clan:triples:2611",
+    ]
+    assert labels(view) == ["🔄", "Standings"]
+    _, _, stats, clans = (c.item for c in view.children)
     assert [(o.label, o.value, o.default) for o in stats.options] == [
         ("Stars", "stars", False),
         ("Triples", "triples", True),
@@ -644,7 +657,24 @@ def test_stat_view_has_refresh_the_stat_menu_and_the_clan_menu():
 
 def test_the_stat_menu_picks_a_page():
     view = V.cwl_stat_view("attacks", A, "2026-11", [])
-    assert view.children[1].item.placeholder == "Pick a stat"  # the attacks page isn't a ranking
+    assert view.children[-1].item.placeholder == "Pick a stat"  # the attacks page isn't a ranking
+
+
+def test_the_standings_lead_to_our_round_the_players_and_the_town_halls():
+    view = V.cwl_standings_view(A, "2026-11", V.clan_options(CLANS, A), 4)
+    assert ids(view) == [
+        "cs:r:stats:2PP:2611",
+        "cv:overview:2PP:2611:4",
+        "cs:r:stars:2PP:2611",
+        "cm:group:2PP:2611",
+        "cs:clan:stats:2611",
+    ]
+    assert labels(view) == ["🔄", "Round 4", "Players' stars", "Town Halls"]
+    foreign = V.cwl_standings_view("#2CC", "2026-11", V.clan_options(CLANS, "#2CC"), 4)
+    assert labels(foreign) == ["🔄", "Round 4", "Town Halls"]  # the bot has no numbers of its players
+    recorded = V.cwl_standings_view(A, "2026-11", V.clan_options(CLANS, A), 7, recorded=True)
+    assert labels(recorded) == ["Round 7", "Players' stars"]
+    assert labels(V.cwl_standings_view(A, "2026-11", [], None)) == ["🔄", "Town Halls"]  # no war loaded
 
 
 def test_the_shown_clan_stays_in_a_full_clan_menu():
@@ -657,10 +687,10 @@ def test_the_shown_clan_stays_in_a_full_clan_menu():
 
 def test_one_clan_servers_get_no_clan_menu():
     only = V.clan_options(CLANS[:1], A)
-    assert ids(V.cwl_stat_view("stars", A, "2026-11", only)) == ["cs:r:stars:2PP:2611", "cs:stat:2PP:2611"]
-    assert ids(V.cwl_standings_view(A, "2026-11", only)) == ["cs:r:stats:2PP:2611"]
+    for view in (V.cwl_stat_view("stars", A, "2026-11", only), V.cwl_standings_view(A, "2026-11", only)):
+        assert not any(i.startswith("cs:clan") for i in ids(view))
     other = V.clan_options(CLANS[:1], "#2YY")  # looking at a clan this server doesn't have
-    assert ids(V.cwl_standings_view("#2YY", None, other)) == ["cs:r:stats:2YY:0000", "cs:clan:stats:0000"]
+    assert ids(V.cwl_standings_view("#2YY", None, other))[-1] == "cs:clan:stats:0000"
 
 
 def test_season_ids_round_trip():
@@ -687,9 +717,17 @@ class Pages:
         self.shown.append((tag, stat, season))
         return discord.Embed(title=stat), discord.ui.View()
 
-    async def render_standings(self, guild_id, tag, *, season=None):
-        self.shown.append((tag, "stats", season))
+    async def render_standings(self, guild_id, tag, *, season=None, refresh=False):
+        self.shown.append((tag, "stats again" if refresh else "stats", season))
         return discord.Embed(title="stats"), discord.ui.View(), [discord.File(io.BytesIO(b"png"), "cwl.png")]
+
+    async def render_page(self, guild_id, tag, page, round_no=None, *, season=None):
+        self.shown.append((tag, page, season))
+        return discord.Embed(title=page), discord.ui.View()
+
+    async def render_members(self, guild_id, tag, *, season=None):
+        self.shown.append((tag, "group", season))
+        return discord.Embed(title="group"), discord.ui.View()
 
 
 def errors_to(monkeypatch):
@@ -725,7 +763,7 @@ async def test_standings_refresh_replaces_the_card(db):
         interaction, None, re.fullmatch(V.SEASON_REFRESH_TEMPLATE, "cs:r:stats:2PP:2612")
     )
     await button.callback(interaction)
-    assert pages.shown == [(A, "stats", "2026-12")]
+    assert pages.shown == [(A, "stats again", "2026-12")]
     assert [f.filename for f in edited[0]["attachments"]] == ["cwl.png"]  # the old image goes
     other, _, sent = clicker(pages)
     other.user = NS(id=6)  # someone else: a private copy, with its own image
@@ -733,14 +771,58 @@ async def test_standings_refresh_replaces_the_card(db):
     assert sent[0]["ephemeral"] is True and [f.filename for f in sent[0]["files"]] == ["cwl.png"]
 
 
-async def test_a_refresh_without_a_card_removes_the_old_image():
+@pytest.mark.parametrize("files", [([],), ()], ids=["standings without a card", "another page"])
+async def test_a_page_without_a_picture_removes_the_old_one(files):
     interaction, edited, _, _ = click(5, runner=5)
 
     async def render():
-        return discord.Embed(title="stats"), discord.ui.View(), []
+        return discord.Embed(title="stars"), discord.ui.View(), *files
 
     await V.answer_click(interaction, render)
     assert edited[0]["attachments"] == []
+
+
+async def test_the_standings_button_isnt_a_refresh(db):
+    """After a restart too: it's known by its label, which Discord sends back with the click."""
+    pages = Pages(db)
+    interaction, edited, _ = clicker(pages)
+    match = re.fullmatch(V.SEASON_REFRESH_TEMPLATE, "cs:r:stats:2PP:2612")
+    for sent in (V.SeasonRefreshButton("stats", A, "2026-12", label="Standings").item, refresh_button("x")):
+        button = await V.SeasonRefreshButton.from_custom_id(interaction, sent, match)
+        assert button.item.label == sent.label
+        await button.callback(interaction)
+    assert pages.shown == [(A, "stats", "2026-12"), (A, "stats again", "2026-12")]
+
+
+@pytest.mark.parametrize("open_page", [
+    lambda season: V.CwlPageButton("overview", A, season, 7),
+    lambda season: V.SeasonRefreshButton("stars", A, season, label="Players' stars"),
+    lambda season: V.CwlGroupButton(A, season, label="Town Halls"),
+    lambda season: V.CwlClanSelect("stats", season, V.clan_options(CLANS, A)),
+])  # fmt: skip
+async def test_what_is_opened_from_last_months_standings_leaves_them_there(db, monkeypatch, open_page):
+    """The game may not give that table again: the page is a private copy then, for its owner too."""
+    await db.add_guild_clan(1, A)
+    at(monkeypatch, 2027, 1, 5, 9)
+    table = discord.Embed(title="CWL standings").set_image(url="https://cdn/cwl.png")
+    for season, embed, private, stays in (
+        ("2026-12", table, False, True),
+        ("2027-01", table, False, False),
+        ("2026-12", discord.Embed(title="CWL round 7"), False, False),
+        ("2026-12", table, True, False),  # a private copy is gone soon anyway
+    ):
+        interaction, edited, sent = clicker(Pages(db), ["#2YY"])
+        interaction.message.embeds, interaction.message.flags.ephemeral = [embed], private
+        await open_page(season).callback(interaction)
+        assert (len(edited), len(sent)) == ((0, 1) if stays else (1, 0))
+
+
+async def test_refresh_stays_on_last_months_standings(db, monkeypatch):
+    at(monkeypatch, 2027, 1, 1, 3)  # the game still gives December's group
+    interaction, edited, sent = clicker(Pages(db))
+    interaction.message.embeds = [discord.Embed().set_image(url="https://cdn/cwl.png")]
+    await V.SeasonRefreshButton("stats", A, "2026-12").callback(interaction)
+    assert (len(edited), sent) == (1, [])
 
 
 async def test_the_clan_menu_shows_the_same_page_for_another_clan(db):
@@ -806,8 +888,8 @@ async def test_stars_and_attacks_send_the_stat_view(db):
     await CWL.stars_.callback(cog, interaction, A, season="2026-11")
     await CWL.attacks.callback(cog, interaction, A, season="2026-11")
     stars, attacks = interaction.response.sent
-    assert ids(stars["view"]) == ["cs:r:stars:2PP:2611", "cs:stat:2PP:2611"]
-    assert ids(attacks["view"]) == ["cs:r:attacks:2PP:2611", "cs:stat:2PP:2611"]
+    assert ids(stars["view"]) == ["cs:r:stars:2PP:2611", "cs:r:stats:2PP:2611", "cs:stat:2PP:2611"]
+    assert ids(attacks["view"]) == ["cs:r:attacks:2PP:2611", "cs:r:stats:2PP:2611", "cs:stat:2PP:2611"]
     assert stars["embed"].timestamp is not None
     e, _ = await cog.render_season_page(1, A, "defense", "2026-11")
     assert e.title == "CWL defense · November 2026"
@@ -844,7 +926,7 @@ async def test_stats_lists_our_rounds_and_has_refresh(db, monkeypatch):
         f"▲ **Round 3** · Battle day · Winning vs **Clan {D}**",
         "★ **3**–0 · ⚔️ **5**–5 · **100.00%**–0.00%",
     ]
-    assert ids(msg["view"]) == ["cs:r:stats:2PP:2611"]
+    assert ids(msg["view"]) == ["cs:r:stats:2PP:2611", "cv:overview:2PP:2611:3", "cm:group:2PP:2611"]
     assert e.timestamp is not None
 
 

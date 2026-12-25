@@ -351,8 +351,11 @@ def test_cwl_view_has_the_pages_and_the_round_menu():
         "cv:matchup:2PP:2612:3",
         "cv:attacks:2PP:2612:3",
         "cv:matchup:2PP:2612:3:r",
+        "cs:r:stats:2PP:2612",
         "cv:round:matchup:2PP:2612",
     ]
+    rows = [[c.get("label") for c in row["components"]] for row in view.to_components()]
+    assert rows == [["Overview", "Lineup", "Matchup", "Attacks", None], ["Standings"], [None]]
     m = re.fullmatch(V.CWL_PAGE_TEMPLATE, "cv:lineup:2PP:2612:3:r")
     assert (m["page"], m["tag"], m["season"], m["round"], bool(m["refresh"])) == (
         "lineup",
@@ -366,7 +369,7 @@ def test_cwl_view_has_the_pages_and_the_round_menu():
     one_round = V.cwl_page_view(
         "overview", "#2PP", "2026-12", 1, V.round_options(season_wars()[:1], "#2QQ", shown=1)
     )
-    assert len(one_round.children) == 5  # no menu with a single round to pick
+    assert len(one_round.children) == 6  # no menu with a single round to pick
 
 
 # ------------------------------------------------------------------ the CWL cog
@@ -691,7 +694,7 @@ def click(user, runner):
     async def send(**kwargs):
         sent.append(kwargs)
 
-    message = NS(flags=NS(ephemeral=False), interaction_metadata=NS(user=NS(id=runner)))
+    message = NS(flags=NS(ephemeral=False), embeds=[], interaction_metadata=NS(user=NS(id=runner)))
     interaction = NS(
         user=NS(id=user),
         message=message,

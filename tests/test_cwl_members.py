@@ -133,18 +133,24 @@ def ids(view):
 def test_members_view_has_refresh_the_lineup_button_and_the_roster_menu():
     options = V.roster_options([clan(A, "Us", [17]), clan(B, "Them", [17, 16])])
     view = V.cwl_members_view(A, "2026-12", options, 4)
-    assert ids(view) == ["cm:group:2PP:2612", "cv:lineup:2PP:2612:4", "cm:roster:2PP:2612"]
-    refresh, lineup, menu = (c.item for c in view.children)
+    assert ids(view) == [
+        "cm:group:2PP:2612",
+        "cv:lineup:2PP:2612:4",
+        "cs:r:stats:2PP:2612",
+        "cm:roster:2PP:2612",
+    ]
+    refresh, lineup, standings, menu = (c.item for c in view.children)
     assert str(refresh.emoji) == "🔄" and lineup.label == "Round 4 lineup"
+    assert standings.label == "Standings"
     assert menu.placeholder == "Pick a clan's roster"
     assert [(o.label, o.value, o.description) for o in menu.options] == [
         ("Us", A, "1 player · 1 at TH17"),
         ("Them", B, "2 players · 1 at TH17"),
     ]
     assert re.fullmatch(V.MEMBERS_TEMPLATE, ids(view)[0])
-    assert re.fullmatch(V.ROSTER_TEMPLATE, ids(view)[2])
+    assert re.fullmatch(V.ROSTER_TEMPLATE, ids(view)[-1])
     without = V.cwl_members_view(A, "2026-12", options, None)  # the season is over
-    assert ids(without) == ["cm:group:2PP:2612", "cm:roster:2PP:2612"]
+    assert ids(without) == ["cm:group:2PP:2612", "cs:r:stats:2PP:2612", "cm:roster:2PP:2612"]
 
 
 def test_roster_view_goes_back_to_the_group():
@@ -224,7 +230,7 @@ async def test_members_shows_the_table_our_place_and_the_next_round(db):
         *(f"   ·  ·  ·  1 Clan {t}" for t in GROUP[4:]),
     ]
     assert e.footer.text == "Players at each Town Hall level · » this clan"
-    assert ids(view) == ["cm:group:2PP:2611", "cv:lineup:2PP:2611:4", "cm:roster:2PP:2611"]
+    assert ids(view)[:3] == ["cm:group:2PP:2611", "cv:lineup:2PP:2611:4", "cs:r:stats:2PP:2611"]
 
 
 async def test_a_finished_cwl_doesnt_say_who_moved_in_its_last_round(db):
@@ -251,7 +257,7 @@ async def test_members_still_shows_the_table_when_the_wars_wont_load(db):
     warning, table = msg["embed"].description.split("\n", 1)
     assert warning.startswith("⚠️ The game didn't answer for 7 of 7 wars")
     assert table.startswith("```\n")
-    assert ids(msg["view"]) == ["cm:group:2PP:2611", "cm:roster:2PP:2611"]
+    assert "cv:lineup" not in "".join(ids(msg["view"]))  # no round is known
 
 
 async def test_roster_page_lists_one_clan(db, monkeypatch):
