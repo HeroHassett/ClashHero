@@ -2254,7 +2254,7 @@ def test_a_list_has_room_for_the_whole_end_of_a_base_name():
     ]
 
 
-def top_of_panel(*players, sent_at=None, locked=False):
+def top_of_panel(*players, sent_at=None, locked=False, auto_send=False):
     """What a round panel says above its players: (status, reason, whether they have a base) each."""
     rnd = {
         "id": 1,
@@ -2277,7 +2277,7 @@ def top_of_panel(*players, sent_at=None, locked=False):
         }
         for i, (status, reason, has_base) in enumerate(players)
     ]
-    settings = cwl_bases.CwlBaseSettings(enabled=True, auto_send=False)
+    settings = cwl_bases.CwlBaseSettings(enabled=True, auto_send=auto_send)
     library = {10: {"id": 10, "name": "Ring", "town_hall": 16}}
     now = LOCKS + timedelta(minutes=1) if locked else NOW
     embed, _ = views.round_panel_message(rnd, rows, library, settings, now=now)
@@ -2311,6 +2311,16 @@ def test_the_panel_says_that_everyone_keeps_their_base():
 def test_the_panel_tells_a_swap_that_went_out_from_those_who_keep_their_base():
     """Round 2 has no swaps but for a player who was 3-starred: theirs went out at once."""
     assert top_of_panel(SENT, KEPT, KEPT)[1] == "✅ Nothing to send: everyone else keeps their base"
+
+
+@pytest.mark.parametrize("auto_send", [True, False])
+def test_the_panel_says_sent_only_when_somebody_got_their_base(auto_send):
+    """The round was sent, but its bases reached nobody: the auto-send is over, too."""
+    top = top_of_panel(DRAFT, DRAFT, sent_at=NOW.isoformat(), auto_send=auto_send)
+    assert top[1:] == [
+        "⚠️ Still to send: a leader can press **Send now** · Delivery: DM",
+        "2 players · 2 to send",
+    ]
 
 
 def test_the_locked_panel_says_that_the_bases_were_never_sent():

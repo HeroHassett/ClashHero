@@ -258,8 +258,10 @@ def _send_line(
         return f"{_icon('done')} Nothing to send: everyone {'else ' if given else ''}keeps their base"
     if locked and not went_out:
         return f"{_icon('warning')} Never sent: the round locked first"
-    if round_row["sent_at"]:
+    if went_out:
         text = f"📨 Sent {ts(round_row['sent_at'], 'R')}"
+    elif round_row["sent_at"]:  # it reached nobody, or the bases that did go out were deleted
+        text = f"{_icon('warning')} Still to send: a leader can press **Send now**"
     elif not settings.enabled:
         text = f"{_icon('warning')} CWL bases are off: no auto-send (a leader can still send it)"
     elif (due := _auto_send_due(round_row, settings)) is not None:
