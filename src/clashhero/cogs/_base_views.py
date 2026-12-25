@@ -1484,20 +1484,9 @@ class BaseCardView(PanelView):
 
     @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger)
     async def delete(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        base = await self._current(interaction)
-        text = (
-            f"{ICONS['warning']} Delete **{_md(base['name'])}**? Its usage history goes with it, and "
-            "this can't be undone."
-        )
-        if holders := await cwl_repo.open_round_holders(interaction.client.db, base["id"]):
-            names = ", ".join(
-                f"**{_md(h['player_name'] or h['player_tag'])}** (round {h['round_no']})" for h in holders
-            )
-            has = "has" if len(holders) == 1 else "have"
-            text += f"\n{names} {has} it in an open CWL round and will lose it."
-        warning = discord.Embed(description=clip(text, 4096), color=FAILURE)
+        question = await delete_question(interaction.client.db, await self._current(interaction))
         confirm = ConfirmDelete(self)
-        await interaction.response.edit_message(embeds=[warning, self.card], view=confirm)
+        await interaction.response.edit_message(embeds=[question, self.card], view=confirm)
         confirm.origin = interaction
 
     @discord.ui.button(label="Post", style=discord.ButtonStyle.secondary)
@@ -1508,8 +1497,23 @@ class BaseCardView(PanelView):
         picker.origin = interaction
 
 
+async def delete_question(db, base: Mapping[str, Any]) -> discord.Embed:
+    """What is asked before a base is deleted: what goes with it, and who would lose it."""
+    text = (
+        f"{ICONS['warning']} Delete **{_md(base['name'])}**? Its usage history goes with it, and "
+        "this can't be undone."
+    )
+    if holders := await cwl_repo.open_round_holders(db, base["id"]):
+        names = ", ".join(
+            f"**{_md(h['player_name'] or h['player_tag'])}** (round {h['round_no']})" for h in holders
+        )
+        has = "has" if len(holders) == 1 else "have"
+        text += f"\n{names} {has} it in an open CWL round and will lose it."
+    return discord.Embed(description=clip(text, 4096), color=FAILURE)
+
+
 class ConfirmDelete(PanelView):
-    """**Delete** again to delete the card's base, or **Cancel** to go back to the card."""
+    """Below ``delete_question``: **Delete** deletes the card's base, **Cancel** goes back to the card."""
 
     def __init__(self, card: BaseCardView) -> None:
         super().__init__(timeout=300)

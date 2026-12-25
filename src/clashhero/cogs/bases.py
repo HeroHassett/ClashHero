@@ -15,7 +15,16 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
-from clashhero.cogs._base_views import CC_TROOPS_MAX, LINK_MAX, LibraryPanel, PostNewBase, PostPicker
+from clashhero.cogs._base_views import (
+    CC_TROOPS_MAX,
+    LINK_MAX,
+    BaseCardView,
+    ConfirmDelete,
+    LibraryPanel,
+    PostNewBase,
+    PostPicker,
+    delete_question,
+)
 from clashhero.cogs._log_embeds import player_ref, star_icon
 from clashhero.cogs._war_embeds import cwl_season_label
 from clashhero.cogs.cwl import _season, cwl_season_autocomplete, season_title
@@ -392,10 +401,15 @@ class Bases(BaseCog):
     @app_commands.describe(name=BASE_OPTION)
     async def delete(self, interaction: discord.Interaction, name: str) -> None:
         base = await get_base_or_fail(interaction, name)
-        await repo.delete_base(self.db, base["id"])
+        card = await BaseCardView.open(self.bot, base["id"])
+        confirm = ConfirmDelete(card)
         await interaction.response.send_message(
-            embed=ok_embed(f"Deleted base **{_name(base['name'])}** and its usage history."), ephemeral=True
+            embeds=[await delete_question(self.db, base), card.card],
+            **card.message_files(),
+            view=confirm,
+            ephemeral=True,
         )
+        confirm.origin = interaction
 
     @bases.command(name="post", description="Post a base card with a copy-link button")
     @app_commands.autocomplete(name=base_autocomplete)
