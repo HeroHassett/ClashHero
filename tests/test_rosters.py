@@ -776,8 +776,9 @@ def test_roster_change_embed():
     left = change_embed(ROSTER, "left", ["A"], "<@7>")
     assert left.description.startswith("▼ **A** left") and left.color == discord.Color.red()
     assert left.author.name == "#C" and left.footer.text == "Roster #4"
-    moved = change_embed(ROSTER, "moved to Substitute", ["A"], "<@7>")
-    assert moved.description.startswith("**A** moved to Substitute") and moved.color == discord.Color.blue()
+    moved = change_embed(ROSTER, "moved", ["A"], "<@7>", groups=["Substitute"])
+    assert moved.description == "**A** moved to **Substitute**\nby <@7>"
+    assert moved.color == discord.Color.blue()
 
 
 # ------------------------------------------------------------------ roster scoring storage

@@ -828,7 +828,8 @@ def test_an_answer_names_the_roster_and_the_group():
     assert answer(moved=[("A", OUT), ("B", OUT), ("C", OUT)]) == (
         f"✅ **A**, **B** and **C** are down as **{OUT}** for {name}."
     )
-    assert answer(moved=[("A", SUB)]) == f"✅ Moved **A** to **{SUB}**."
+    assert answer(moved=[("A", SUB)], moved_from=[SEVEN]) == f"✅ Moved **A** to **{SUB}**."
+    assert answer(moved=[("A", SUB)], moved_from=[OUT]) == f"✅ Signed up **A** for {name} in **{SUB}**."
     assert answer(unchanged=[("A", OUT)]) == f"✅ **A** is already down as **{OUT}** for {name}."
     assert answer(unchanged=[("A", SUB), ("B", None)]) == f"✅ Already signed up: **A** ({SUB}), **B**."
 
@@ -844,7 +845,8 @@ async def command(db, rid, name, *options, user_id=ME):
 async def test_the_signup_command_says_what_was_chosen(db, january):
     for group, said in (
         (OUT, "**Alice** is down as **Not participating** for **January CWL**."),
-        (SUB, "Moved **Alice** to **Available to sub**."),
+        (SUB, "Signed up **Alice** for **January CWL** in **Available to sub**."),
+        (SEVEN, "Moved **Alice** to **Available all 7 days**."),
     ):
         assert (await command(db, january, "signup_cmd", "#PQL", group)).description == f"✅ {said}"
 
@@ -860,25 +862,28 @@ def logged(monkeypatch):
     return posts
 
 
+JOINS, LEAVES, STAYS = discord.Color.green(), discord.Color.red(), discord.Color.blue()  # the lineup
+
+
 async def test_the_log_says_what_a_member_chose(db, january, logged):
     for group, line, color in (
-        (SUB, "▲ **Alice** signed up: **Available to sub**", discord.Color.green()),
-        (SEVEN, "**Alice** moved to Available all 7 days", discord.Color.blue()),
-        (
-            OUT,
-            "**Alice** answered **Not participating**, was in **Available all 7 days**",
-            discord.Color.blue(),
-        ),
-        (SUB, "**Alice** moved to Available to sub", discord.Color.blue()),
+        (SUB, "▲ **Alice** signed up: **Available to sub**", JOINS),
+        (SEVEN, "**Alice** moved to **Available all 7 days**, was in **Available to sub**", STAYS),
+        (OUT, "▼ **Alice** answered **Not participating**, was in **Available all 7 days**", LEAVES),
+        (SUB, "▲ **Alice** signed up: **Available to sub**, was in **Not participating**", JOINS),
     ):
         await command(db, january, "signup_cmd", "#PQL", group)
         assert logged[-1].description == f"{line}\nby <@{ME}>" and logged[-1].color == color
     await command(db, january, "optout_cmd", "#PQL")
     assert logged[-1].description == f"▼ **Alice** left, was in **Available to sub**\nby <@{ME}>"
-    assert logged[-1].color == discord.Color.red()
+    assert logged[-1].color == LEAVES
     await command(db, january, "signup_cmd", "#PQL", OUT)
     assert logged[-1].description == f"**Alice** answered **Not participating**\nby <@{ME}>"
-    assert logged[-1].color == discord.Color.blue() and len(logged) == 6  # one post for each answer
+    assert logged[-1].color == STAYS and len(logged) == 6  # one post for each answer
+    # on the roster without a group, since a leader deleted it
+    await repo.set_member_group(db, january, "#PQL", None, by_manager=False)
+    await command(db, january, "signup_cmd", "#PQL", OUT)
+    assert logged[-1].description == f"▼ **Alice** answered **Not participating**\nby <@{ME}>"
 
 
 async def test_the_log_says_who_was_removed_and_from_where(db, two_accounts, logged):
@@ -896,21 +901,65 @@ async def test_the_log_says_who_was_removed_and_from_where(db, two_accounts, log
         "**Lu** was removed, was in **Not participating**",  # nobody is missing in the lineup
         f"by <@{LEADER}>",
     ]
-    assert post.color == discord.Color.red()
+    assert post.color == LEAVES
 
 
 async def test_the_log_after_a_leader_added_players(db, january, logged):
-    bot, roster = FakeBot(db), await repo.get_roster(db, january)
-    g = await group_ids(db, january)
-    for group, line in (
-        ("Confirmed", "▲ **Alice** signed up: **Confirmed**"),
-        (OUT, "**Alice** was put in **Not participating**"),  # it wasn't the player's answer
+    """Not participating isn't the player's answer then."""
+    for group, line, color in (
+        (OUT, "**Alice** was put in **Not participating**", STAYS),
+        (SUB, "▲ **Alice** moved to **Available to sub**, was in **Not participating**", JOINS),
+        ("Confirmed", "**Alice** moved to **Confirmed**, was in **Available to sub**", STAYS),
+        (OUT, "▼ **Alice** was put in **Not participating**, was in **Confirmed**", LEAVES),
     ):
-        await repo.remove_member(db, january, "#PQL")
-        await views.signup(
-            bot, FakeGuild(), roster, ["#PQL"], actor=FakeMember(LEADER), group_id=g[group], as_manager=True
-        )
-        assert logged[-1].description == f"{line}\nby <@{LEADER}>"
+        await manage_add(db, january, "#PQL", group)
+        assert logged[-1].description == f"{line}\nby <@{LEADER}>" and logged[-1].color == color
+    await repo.remove_member(db, january, "#PQL")
+    await manage_add(db, january, "#PQL", "Confirmed")
+    assert logged[-1].description == f"▲ **Alice** signed up: **Confirmed**\nby <@{LEADER}>"
+
+
+async def test_the_log_of_a_leaders_move(db, two_accounts, logged):
+    await add_player(db, "#2QQ", name="Zoe", link=OTHER)
+    await add_player(db, "#2YY", name="Lu", link=OTHER)
+    for tag, group in (("#PQL", SEVEN), ("#2PP", SEVEN), ("#2QQ", SUB), ("#2YY", OUT)):
+        await put(db, two_accounts, tag, group)
+
+    async def move(tags, to=None, group="Confirmed"):
+        await command(db, two_accounts, "manage_move", tags, to, group, user_id=LEADER)
+        assert logged[-1].description.endswith(f"\nby <@{LEADER}>")
+        return logged[-1].description.splitlines()[:-1]
+
+    assert await move("#PQL #2PP #2QQ #2YY") == [
+        "**Alice**, **Ber\\_ta** moved to **Confirmed**, were in **Available all 7 days**",
+        "**Zoe** moved to **Confirmed**, was in **Available to sub**",
+        "▲ **Lu** moved to **Confirmed**, was in **Not participating**",
+    ]
+    assert len(logged) == 1 and logged[0].color == JOINS  # one post for one action
+    assert await move("#PQL", group=OUT) == [
+        "▼ **Alice** was put in **Not participating**, was in **Confirmed**"
+    ]
+    assert logged[-1].color == LEAVES
+    # to another roster, whose log post this is: it gains somebody
+    second = str(await make(db, "Second *CWL*"))
+    await repo.update_roster(db, two_accounts, name="January *CWL*")
+    assert await move("#2PP", second) == ["▲ **Ber\\_ta** moved to **Confirmed** from **January \\*CWL\\***"]
+    assert logged[-1].color == JOINS and logged[-1].title == "Second *CWL*"
+    assert await move("#2QQ", second, OUT) == [
+        "**Zoe** moved to **Not participating** from **January \\*CWL\\***"
+    ]
+    assert logged[-1].color == STAYS
+
+
+async def test_the_log_of_a_lineup_that_was_applied(db, two_accounts, logged):
+    await put(db, two_accounts, "#PQL", "Confirmed")
+    await put(db, two_accounts, "#2PP", SEVEN)
+    roster = await repo.get_roster(db, two_accounts)
+    await views.apply_suggestion(FakeBot(db), FakeGuild(), roster, ["#2PP"], [], actor=FakeMember(LEADER))
+    assert [post.description for post in logged] == [
+        f"**Ber\\_ta** moved to **Confirmed**, was in **Available all 7 days**\nby <@{LEADER}>",
+        f"**Alice** moved to **Substitutes**, was in **Confirmed**\nby <@{LEADER}>",
+    ]
 
 
 def test_a_long_log_post_still_fits():
