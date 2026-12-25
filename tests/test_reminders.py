@@ -1,4 +1,5 @@
 import re
+import sys
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -952,7 +953,10 @@ def clan_games(monkeypatch):
     """They end within the hour."""
     end = datetime.now(UTC) + timedelta(minutes=59)
     window = NS(id="2026-11", start=end - timedelta(days=6), end=end, contains=lambda now: True)
-    monkeypatch.setattr(reminders_cog, "clan_games", lambda now: window)
+    # The bot that `server` starts runs a copy of its own: patching the imported one would leave the real
+    # dates in place, and the test would only pass while the game has Clan Games on.
+    in_use = sys.modules["clashhero.cogs.reminders"]
+    monkeypatch.setattr(in_use, "clan_games", lambda now: window)
 
 
 async def test_clan_games_have_a_message_of_their_own(server, caught_up, clan_games):  # noqa: F811
