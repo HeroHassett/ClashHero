@@ -345,7 +345,7 @@ Roles and nicknames that follow the game
 | `/nickname config [family_format] [non_family_format] [preference] [enabled]` | 🔒 Nickname formats. Variables: {NAME} {TH} {ROLE} {ALIAS} {CLAN} {DISCORD} |
 | `/autorole builder-hall <level> [role]` | 🔒 Role for a Builder Hall level |
 | `/autorole builder-leagues <league> [role]` | 🔒 Role for a Builder Base league |
-| `/autorole config [auto_update] [removal_delay_hours] [allow_not_linked] [allow_non_family]` | 🔒 Autorole behavior settings |
+| `/autorole config [auto_update] [removal_delay_hours] [allow_not_linked] [allow_non_family] [only_verified]` | 🔒 Autorole behavior settings |
 | `/autorole disable <kind> [clan]` | 🔒 Remove all autoroles of a type |
 | `/autorole family [family_role] [exclusive_family_role] [guest_role] [verified_role] [account_linked_role] [family_leaders_role]` | 🔒 Family / guest / verified / linked / leader roles |
 | `/autorole leagues [role] [league] [min_trophies] [max_trophies]` | 🔒 Role for a league, or a Legend trophy band |
