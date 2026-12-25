@@ -1,6 +1,7 @@
 """/summary: 🔄 under every page (the same clans and season, read again) and /summary cwl-status
 grouped by war league, with each clan's live round."""
 
+import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
@@ -16,6 +17,7 @@ from clashhero.cogs import summary as S
 from clashhero.cogs._war_views import SeasonMissedButton
 from clashhero.repos import stats
 from clashhero.repos import war as war_repo
+from clashhero.utils import seasons
 from clashhero.utils.fmt import ts
 from clashhero.utils.seasons import (
     cwl_season_id,
@@ -280,6 +282,27 @@ def guild_interaction(db, cog, user=5, runner=5):
     interaction, edited, sent, deferred = click(user, runner)
     interaction.client, interaction.guild_id = cog.bot, 1
     return interaction, edited, sent
+
+
+async def test_cwl_status_doesnt_wait_long_while_opponents_may_be_looked_for(db, monkeypatch):
+    """Such a request times out, and the library repeats it for half a minute."""
+    for module in (S, cwl, seasons):
+        monkeypatch.setattr(module, "utcnow", lambda: datetime(2027, 1, 1, 9, 30, tzinfo=UTC))
+    monkeypatch.setattr(cwl, "ANSWER_SECONDS", 0.01, raising=False)
+    answered = []
+
+    async def get_league_group(tag):
+        await asyncio.sleep(0.1)
+        answered.append(tag)
+        return group("inWar", 2)
+
+    monkeypatch.setattr(Groups, "get_league_group", lambda self, tag: get_league_group(tag))
+    assert await cwl_status(db, None, None) == [
+        "🏆 **0** of 2 clans in CWL this season",
+        "❌ **Pine** · No group yet",
+        "❌ **Quartz** · No group yet",
+    ]
+    assert not answered
 
 
 async def test_cwl_status_one_clan_failing_doesnt_sink_the_rest(db, mid_month):

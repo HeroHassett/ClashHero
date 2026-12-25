@@ -1,6 +1,7 @@
 """The CWL pages of a clan the game gives no league group for: it isn't in a CWL, or the game is still
 looking for its opponents."""
 
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
@@ -95,6 +96,40 @@ async def test_any_other_time_out_stays_an_error_of_the_api(db, monkeypatch, pag
     cog = await cwl_with(db, gateway_error(), down=down)
     with pytest.raises(coc.GatewayError):
         await getattr(CWL, page).callback(cog, fake_interaction(db), A)
+
+
+async def slow_cwl(db, monkeypatch):
+    """The CWL cog while the game needs longer for a group than a page waits when opponents may still be
+    looked for, and the clans it has answered for."""
+    monkeypatch.setattr("clashhero.cogs.cwl.ANSWER_SECONDS", 0.01, raising=False)
+    cog, answered = await cwl_with(db, None), []
+
+    async def get_league_group(tag):
+        await asyncio.sleep(0.1)
+        answered.append(tag)
+        return bare_group("notInWar")
+
+    cog.bot.coc.get_league_group = get_league_group
+    return cog, answered
+
+
+@pytest.mark.parametrize("page", PAGES)
+async def test_no_page_waits_long_while_opponents_may_be_looked_for(db, monkeypatch, page):
+    """The request times out then, and the library repeats it for half a minute."""
+    at(monkeypatch, *SIGNUP)
+    cog, answered = await slow_cwl(db, monkeypatch)
+    assert await answer_of(cog, page) == SEARCHING and not answered
+
+
+@pytest.mark.parametrize(("when", "round_on"), [((2026, 12, 24, 9), False), ((2027, 1, 2, 9), True)])
+async def test_any_other_time_a_page_waits_for_the_group(db, monkeypatch, when, round_on):
+    at(monkeypatch, *when)
+    cog, answered = await slow_cwl(db, monkeypatch)
+    if round_on:
+        await add_round(db, "2027-01", "inWar")
+    with pytest.raises(ResolveError):
+        await cog.render_standings(1, A)
+    assert answered == [A]
 
 
 async def test_a_clan_with_a_round_this_month_isnt_searching(db, monkeypatch):

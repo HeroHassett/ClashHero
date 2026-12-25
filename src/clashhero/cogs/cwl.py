@@ -54,7 +54,7 @@ from clashhero.repos import war as war_repo
 from clashhero.repos.capital import counted_since
 from clashhero.repos.push_events import cwl_over
 from clashhero.services import cards, icons
-from clashhero.services.collector import api_down, unreachable
+from clashhero.services.collector import ANSWER_SECONDS, api_down, unreachable
 from clashhero.services.emojis import war_league_key
 from clashhero.utils.cwl_leagues import group_rules, place_medals, zone
 from clashhero.utils.fmt import (
@@ -292,13 +292,28 @@ def season_over(group: Any, round_tags: Sequence[Sequence[str]], by_round: Seque
     return len(wars) == len(round_tags[last - 1]) and all(w["state"] == "warEnded" for w in wars)
 
 
-async def looking_for_opponents(bot: Any, clan_tag: str, error: Exception) -> bool:
-    """Whether the game gave this ``error`` instead of the clan's league group because it's still looking
-    for the clan's opponents: only this request times out then. Not on a day without a search, nor when
-    the clan has a round of this month's CWL already."""
+async def league_group(bot: Any, clan_tag: str) -> Any:
+    """The clan's league group, None when the game has none: the clan isn't in a CWL, or the game is still
+    looking for its opponents. Only this request times out then, and the library repeats it for half a
+    minute, so while that may be it a page doesn't wait for long."""
+    searching = await _may_be_searching(bot, clan_tag)
+    try:
+        return await asyncio.wait_for(
+            bot.coc.get_league_group(clan_tag), ANSWER_SECONDS if searching else None
+        )
+    except coc.NotFound:  # the API's answer outside CWL, not a bad tag
+        return None
+    except (coc.GatewayError, TimeoutError):
+        if not searching:
+            raise
+        return None
+
+
+async def _may_be_searching(bot: Any, clan_tag: str) -> bool:
+    """Whether the game may be looking for the clan's opponents: on the days on which CWL is started, until
+    the clan has a round of this month's. Not while the game answers nothing at all."""
     return (
-        isinstance(error, coc.GatewayError)
-        and cwl_search().contains(utcnow())
+        cwl_search().contains(utcnow())
         and not getattr(getattr(bot, "collector", None), "in_maintenance", False)
         and not await war_repo.stored_cwl_rounds(bot.db, clan_tag, cwl_season_id())
     )
@@ -405,14 +420,7 @@ class CWL(BaseCog):
 
     async def _group(self, clan_tag: str, season: str | None = None):
         """The clan's league group. ``season``: as for :meth:`_no_group`."""
-        try:
-            group = await self.coc.get_league_group(clan_tag)
-        except coc.NotFound:  # the API's answer outside CWL, not a bad tag
-            group = None
-        except coc.GatewayError as e:
-            if not await looking_for_opponents(self.bot, clan_tag, e):
-                raise
-            group = None
+        group = await league_group(self.bot, clan_tag)
         if group is None or state_value(group) in ("notInWar", "groupNotFound"):
             raise await self._no_group(clan_tag, season)
         return group
