@@ -1183,6 +1183,29 @@ async def test_final_standings_without_a_finish_in_legend_league_one(db):
     )
 
 
+async def test_a_weekly_legend_board_below_legend_league_one_is_the_usual_one_on_that_monday(db, that_monday):
+    """There are no final standings of those leagues."""
+    await db.add_guild_clan(1, "#C3")
+    await _add_eve(db, "#C3")
+    body = await _posted_after_the_season(db, "legends", "weekly", ["#C3"])
+    assert body.startswith("**Legend day Nov 30**\n") and "\nElectro League 33\n1" in body
+    assert _rows(body) == [["1", "0", "0", "0", "Eve"]]
+
+
+@pytest.mark.parametrize(("below", "final"), [(1, True), (2, False)])
+async def test_that_legend_board_is_the_usual_one_too_unless_most_were_in_legend_league_one(
+    db, that_monday, below, final
+):
+    """The final standings have Ann and Cid only."""
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, trophies, league, clan_tag, updated_at) "
+        "VALUES (?, 'Flo', 12, 'Electro League 31', '#C1', 'x')",
+        [(f"#F{n}",) for n in range(below)],
+    )
+    body = await _posted_after_the_season(db, "legends", "weekly")
+    assert ("Final standings" in body) == final and len(_rows(body)) == (2 if final else 4)
+
+
 async def test_a_season_end_board_posted_late_has_the_games_final_ranking(db):
     """As /legends clan has for the season, once the game's ranking is stored."""
     finishes = [{"tag": "#P3", "rank": 811, "trophies": 5630}, {"tag": "#P1", "rank": 902, "trophies": 5608}]
