@@ -346,10 +346,11 @@ def alert_embed(
             )
         )
     lines += L._ended(occurred_at, now)
+    won = stars != 0 if is_attack else trophies > 0 or stars == 0  # a held defense is a won one
     e = discord.Embed(
         title=name_and_tag(name, tag),
         url=player_link(tag),
-        color=GAIN_COLOR if is_attack or trophies > 0 else LOSS_COLOR,
+        color=GAIN_COLOR if won else LOSS_COLOR,
         description="\n".join(lines),
     )
     e.add_field(name="Attacks", value=f"**{count(stats.attacks, stats.cap)}** · {_trophies(stats.offense)}")

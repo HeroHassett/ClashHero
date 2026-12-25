@@ -113,6 +113,37 @@ def test_a_defense_without_any_trophies_is_no_gain(battle_type, change):
     assert f"**Defense** · **{change}** →" in e.description and e.color == E.LOSS_COLOR  # and no arrow
 
 
+@pytest.mark.parametrize(
+    ("kind", "battle_type", "stars", "trophies", "won"),
+    [
+        ("attack", "legend", 0, 0, False),  # it was green, and the held defense red
+        ("attack", "ranked", 0, 4, False),
+        ("attack", "legend", 1, 8, True),
+        ("defense", "legend", 0, 0, True),
+        ("defense", "ranked", 0, 40, True),
+        ("defense", "legend", 1, -8, False),
+        ("defense", "ranked", 2, 12, True),
+        ("defense", "ranked", 3, 0, False),
+    ],
+)
+def test_a_held_defense_is_green_and_an_attack_without_stars_red(kind, battle_type, stars, trophies, won):
+    """As people see a battle: a defense is won when the attacker gets no star."""
+    e = E.alert_embed(
+        name="Amy",
+        tag="#A",
+        kind=kind,
+        trophies=trophies,
+        trophies_after=5000,
+        stats=repo.DayStats("#A", weekly=battle_type == "ranked"),
+        battle_type=battle_type,
+        opponent_tag="#B",
+        opponent_name="Bob",
+        stars=stars,
+        destruction=40,
+    )
+    assert e.color == (E.GAIN_COLOR if won else E.LOSS_COLOR)
+
+
 def test_top_players_embed_highlight():
     players = [NS(tag="#A", rank=1, name="Amy", trophies=6000, clan=None)]
     e = E.top_players_embed(title="t", players=players, page=0, pages=1, highlight={"#A"})
