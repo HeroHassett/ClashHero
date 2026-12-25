@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 
 import discord
@@ -22,10 +22,12 @@ from clashhero.cogs._base import (
     closed_channels,
     closed_lines,
     keep_running,
+    send_answer,
     send_embeds,
 )
 from clashhero.cogs._live_embeds import (
     GAMES_CLAN_HEADERS,
+    fit_names,
     games_cap,
     games_cap_line,
     games_clan_rows,
@@ -44,7 +46,8 @@ from clashhero.cogs._war_embeds import (
     no_results_text,
     phone_table,
 )
-from clashhero.db.database import Database
+from clashhero.cogs.army import command_link
+from clashhero.db.database import Database, Row
 from clashhero.repos import autoboards as repo
 from clashhero.repos import legends, stats, war
 from clashhero.services.outbox import (
@@ -58,8 +61,10 @@ from clashhero.services.outbox import (
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import (
     MISSING,
+    and_list,
     clip,
     data_fresh,
+    duration,
     guild_color,
     make_embed,
     net_change,
@@ -77,7 +82,7 @@ from clashhero.utils.seasons import (
     season_label,
     season_reach,
 )
-from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
+from clashhero.utils.style import ICONS, SEP, chip, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -98,10 +103,11 @@ BOARD_ICONS = {
 }
 # The wars that a war board counts.
 BOARD_WARS = {"war_stats": war.COMPETITIVE, "war_results": "random"}
+# The schedules that an option of /autoboard create counts for.
+COUNTS_FOR = {"time": ("daily", "weekly"), "weekday": ("weekly",), "interval": ("live",)}
 BOARD_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.BOARD_TYPES.items()]
 SCHEDULE_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.SCHEDULES.items()]
 WEEKDAY_CHOICES = [app_commands.Choice(name=name, value=i) for i, name in enumerate(repo.WEEKDAYS)]
-BOARD_OPTION = "Board number from /autoboard list"
 
 
 # ------------------------------------------------------------------ board bodies (DB only)
@@ -457,11 +463,39 @@ def lists_clans(body: str) -> bool:
     return re.search(r"```\n[^\n]* CLAN\n", body) is not None
 
 
+def board_label(board_type: str) -> str:
+    """A board's name, without the "(season)" of the option that it's picked from (its post has the dates)."""
+    return repo.BOARD_TYPES.get(board_type, board_type).removesuffix(" (season)")
+
+
 def board_name(board_type: str) -> str:
-    """A board as its post is titled: with the game's icon, and without the "(season)" of the option that
-    it's picked from (the line below has the dates)."""
-    name = repo.BOARD_TYPES.get(board_type, board_type).removesuffix(" (season)")
-    return f"{ICONS[BOARD_ICONS[board_type]]} {name}"
+    """A board as its post is titled: with the game's icon."""
+    return f"{ICONS[BOARD_ICONS[board_type]]} {board_label(board_type)}"
+
+
+STOPPED = f"{ICONS['warning']} Stopped: no clan of this board is linked to the server any more"
+
+
+def _all_set(row, linked: Sequence[str]) -> tuple:
+    """What a board posts, when and where. Two boards with the same post everything twice."""
+    clans = frozenset(repo.shown_clans(row, linked))
+    return row["board_type"], clans, repo.Schedule.from_row(row), row["channel_id"]
+
+
+def board_block(row, names: Mapping[str, str], removed: Collection[str] = frozenset(), when: str = "") -> str:
+    """One board as the list and every answer show it: what it shows, its schedule and ``when`` it's posted
+    next, channel and clans (by name when ``names`` has them, marked when the server ``removed`` them)."""
+    clans = [
+        (f"**{escape_markdown(names[t])}**" if names.get(t) else chip(t))
+        + (" (removed)" if t in removed else "")
+        for t in repo.board_clans(row)
+    ]
+    lines = [
+        f"`#{row['id']}` {ICONS[BOARD_ICONS[row['board_type']]]} **{board_label(row['board_type'])}**",
+        SEP.join(x for x in (f"{ICONS['time']} {repo.Schedule.from_row(row).describe()}", when) if x),
+        f"<#{row['channel_id']}>{SEP}{fit_names(clans, 1000) if clans else 'all clans'}",
+    ]
+    return "\n".join(lines)
 
 
 def board_loops(board_type: str) -> tuple[str, ...]:
@@ -488,18 +522,85 @@ def _is_final(row, ref: datetime, now: datetime) -> bool:
 
 # ------------------------------------------------------------------ cog
 
+PICK_BOARD = "Type its name, channel or number and pick the board"
+
 
 async def board_autocomplete(
     interaction: discord.Interaction, current: str
-) -> list[app_commands.Choice[int]]:
-    cur = current.lower()
+) -> list[app_commands.Choice[str]]:
+    """The server's boards with every typed word in their line, first the one whose number it is."""
+    # Without the "…" of a long one: a picked board comes back as it was shown.
+    db, words = interaction.client.db, current.casefold().rstrip("…").split()
+    here = await db.get_guild_clan_rows(interaction.guild_id)
+    names = {r["clan_tag"]: shown_name(r["name"], r["clan_tag"]) for r in here}
+    linked, out = list(names), []
+    for r in await repo.guild_boards(db, interaction.guild_id):
+        for tag in repo.board_clans(r):
+            if tag not in names:
+                clan = await db.get_clan_row(tag)
+                names[tag] = shown_name(clan["name"] if clan else None, tag)
+        channel = interaction.client.get_channel(r["channel_id"])
+        parts = [
+            f"#{r['id']} {board_label(r['board_type'])}",
+            f"#{channel.name}" if channel is not None else "",
+            repo.Schedule.from_row(r).describe() if repo.shown_clans(r, linked) else "stopped",
+            ", ".join(names[t] for t in repo.board_clans(r)),
+        ]
+        line = SEP.join(x for x in parts if x)
+        if all(word in line.casefold() for word in words):
+            shown = line if len(line) <= 100 else line[:99] + "…"
+            out.append(app_commands.Choice(name=shown, value=str(r["id"])))
+    number = current.strip().lstrip("#")
+    return sorted(out, key=lambda choice: choice.value != number)[:25]
+
+
+def _until(chosen, hour: int, minute: int, now: datetime) -> str:
+    """How long until the first post of a board at that time ("in 7h 35m"), if the options ``chosen`` so
+    far tell its day."""
+    kind, weekday = getattr(chosen, "schedule", None), getattr(chosen, "weekday", None)
+    if kind != "daily" and not (kind == "weekly" and weekday in range(7)):
+        return ""
+    games = getattr(chosen, "board", None) == "clan_games"
+    schedule = repo.Schedule(kind, hour, minute, weekday, clan_games=games)
+    first = repo.next_post_time(schedule, now, repo.initial_last_run(schedule, now))
+    return f"in {duration((first - now).total_seconds())}"
+
+
+async def time_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    """Every full hour (UTC), the next one first, after the time that was typed."""
+    # Without how long it is until then: a picked time comes back as it was shown.
+    now, typed = _now(), current.split(SEP.strip())[0].strip()
+    hours = [(now.hour + i) % 24 for i in range(1, 25)]
+    times = [(hour, 0) for hour in hours if f"{hour:02d}:00".startswith(typed)]
+    try:
+        times.insert(0, repo.parse_hhmm(typed))
+    except ValueError:
+        pass
     out = []
-    for r in await repo.guild_boards(interaction.client.db, interaction.guild_id):
-        label = f"#{r['id']} {repo.BOARD_TYPES.get(r['board_type'], r['board_type'])} · "
-        label += repo.Schedule.from_row(r).describe()
-        if cur in label.lower():
-            out.append(app_commands.Choice(name=label[:100], value=r["id"]))
+    for hour, minute in dict.fromkeys(times):
+        time, until = f"{hour:02d}:{minute:02d}", _until(interaction.namespace, hour, minute, now)
+        name = SEP.join(x for x in (f"{time} UTC", until) if x)
+        out.append(app_commands.Choice(name=name, value=time))
     return out[:25]
+
+
+async def mark_stopped(bot, guild_id: int, tag: str) -> None:
+    """Say so below the live boards that showed no other clan than ``tag``, which was just taken off the
+    server. Their next edit, once one of their clans is added again, brings the usual footer back."""
+    linked = await bot.db.get_guild_clans(guild_id)
+    for row in await repo.guild_boards(bot.db, guild_id):
+        if row["schedule"] != "live" or not row["message_id"] or repo.shown_clans(row, linked):
+            continue
+        if tag not in (repo.board_clans(row) or [tag]):
+            continue  # it stopped before
+        try:
+            channel = bot.get_channel(row["channel_id"]) or await bot.fetch_channel(row["channel_id"])
+            message = await channel.fetch_message(row["message_id"])
+            if message.embeds:
+                embed = message.embeds[0].set_footer(text="Stopped")
+                await edit_post(row["channel_id"], message, embed)
+        except FAILURES as e:  # the list says it too
+            log.info("Autoboard %s: couldn't mark its message as stopped: %s", row["id"], e)
 
 
 class Autoboards(BaseCog):
@@ -517,9 +618,7 @@ class Autoboards(BaseCog):
 
     async def _clan_tags(self, row) -> list[str]:
         """Stored clans still linked to the server, or every server clan if none were given."""
-        linked = await self.db.get_guild_clans(row["guild_id"])
-        stored = repo.board_clans(row)
-        return [t for t in stored if t in linked] if stored else linked
+        return repo.shown_clans(row, await self.db.get_guild_clans(row["guild_id"]))
 
     async def build_embed(self, row, ref: datetime, now: datetime) -> discord.Embed | None:
         tags = await self._clan_tags(row)
@@ -664,6 +763,51 @@ class Autoboards(BaseCog):
 
     # ------------------------------------------------------------------ commands
 
+    async def _blocks(self, guild_id: int, rows: Sequence[Row], *, coming: bool = True) -> list[str]:
+        """Each board as the list and every answer show it. ``coming``: with the time of its next post, or
+        that there will be none."""
+        now, names = _now(), {}
+        for r in await self.db.get_guild_clan_rows(guild_id):
+            names[r["clan_tag"]] = shown_name(r["name"], r["alias"] or "")
+        linked = list(names)
+        removed = {t for r in rows for t in repo.board_clans(r)} - names.keys()
+        for tag in removed:
+            clan = await self.db.get_clan_row(tag)
+            names[tag] = shown_name(clan["name"] if clan else None, "")
+        blocks = []
+        for r in rows:
+            running, when = bool(repo.shown_clans(r, linked)), ""
+            if coming and running:
+                schedule = repo.Schedule.from_row(r)
+                at = repo.next_post_time(schedule, now, repo.from_iso(r["last_run"]))
+                when = f"next {ts(at, 'R' if schedule.is_live else 'f')}"
+            block = board_block(r, names, removed, when)
+            blocks.append(block if running or not coming else f"{block}\n{STOPPED}")
+        return blocks
+
+    async def _answer(
+        self, interaction: discord.Interaction, done: str, row: Row, *notes: str, coming: bool = True
+    ) -> None:
+        """Tell the leader what was done, with the board as the list shows it, and ``notes`` on it."""
+        [block] = await self._blocks(interaction.guild_id, [row], coming=coming)
+        text = "\n\n".join(x for x in (f"Board {done}:\n{block}", "\n".join(notes)) if x)
+        await send_answer(interaction, embed=ok_embed(text), ephemeral=True)
+
+    async def _board(self, interaction: discord.Interaction, board_id: str) -> Row:
+        """The board that was picked, or whose number was typed. A text option: Discord wouldn't let
+        anybody search by letters in one for numbers."""
+        number, row = board_id.strip().lstrip("#"), None
+        if not number.isdecimal():
+            raise ResolveError(
+                "Pick a board from the list in the `board_id` option, or give its number from "
+                "`/autoboard list`."
+            )
+        if len(number) < 19:  # as many digits as the database can look for
+            row = await repo.get_board(self.db, interaction.guild_id, int(number))
+        if row is None:
+            raise ResolveError(f"No board `#{typed_text(number)}` in this server. See `/autoboard list`.")
+        return row
+
     @autoboard.command(
         name="create", description="Post a board on a schedule, or one that keeps itself up to date"
     )
@@ -681,7 +825,7 @@ class Autoboards(BaseCog):
             f"(default: {repo.DEFAULT_LIVE_MINUTES})"
         ),
     )
-    @app_commands.autocomplete(clans=clans_autocomplete)
+    @app_commands.autocomplete(clans=clans_autocomplete, at=time_autocomplete)
     @manager("bot")
     async def create(
         self,
@@ -697,17 +841,17 @@ class Autoboards(BaseCog):
         gid = interaction.guild_id
         kind = schedule.value
         hour = minute = None
+        if kind == "weekly" and (not at or weekday is None):
+            raise ResolveError("Weekly boards need a `time` (HH:MM, UTC) and a `weekday`.")
+        if kind == "daily" and not at:
+            raise ResolveError("Daily boards need a `time` (HH:MM, UTC).")
         if kind in ("daily", "weekly"):
-            if not at:
-                raise ResolveError("Daily and weekly boards need a `time` (HH:MM, UTC).")
             try:
                 hour, minute = repo.parse_hhmm(at)
             except ValueError:
                 raise ResolveError(
                     f"`{typed_text(at)}` isn't a time. Use HH:MM in UTC, e.g. `18:00`."
                 ) from None
-        if kind == "weekly" and weekday is None:
-            raise ResolveError("Weekly boards need a `weekday`.")
         sched = repo.Schedule(
             kind,
             hour,
@@ -716,7 +860,8 @@ class Autoboards(BaseCog):
             (interval or repo.DEFAULT_LIVE_MINUTES) if kind == "live" else None,
             clan_games=board.value == "clan_games",
         )
-        if await repo.count_boards(self.db, gid) >= repo.MAX_BOARDS_PER_GUILD:
+        linked, boards = await self.db.get_guild_clans(gid), await repo.guild_boards(self.db, gid)
+        if sum(1 for r in boards if repo.shown_clans(r, linked)) >= repo.MAX_BOARDS_PER_GUILD:
             raise ResolveError(
                 f"This server already has {repo.MAX_BOARDS_PER_GUILD} boards. Delete one first."
             )
@@ -724,10 +869,9 @@ class Autoboards(BaseCog):
         target = channel or interaction.channel
         if target is None or not isinstance(target, discord.abc.Messageable):
             raise ResolveError("Pick a text channel for the board.")
-        mention = f"<#{target.id}>"  # type: ignore[attr-defined]
         check_can_post(interaction, channel)
         await interaction.response.defer(ephemeral=True)
-        now = datetime.now(UTC)
+        now = _now()
         board_id = await repo.create_board(
             self.db,
             gid,
@@ -739,41 +883,35 @@ class Autoboards(BaseCog):
             now,
         )
         row = await repo.get_board(self.db, gid, board_id)
-        note = ""
         if sched.is_live:
             status = await self.run_board(row, now)
-            note = "Posted now; " if status == "ok" else "Couldn't post it yet (I'll keep trying); "
-            row = await repo.get_board(self.db, gid, board_id)
-        nxt = repo.next_post_time(sched, now, repo.from_iso(row["last_run"]) if row else None)
-        await interaction.followup.send(
-            embed=ok_embed(
-                f"Board `#{board_id}` **{board.name}** · {sched.describe()} → {mention}.\n"
-                f"{note}{'next' if note else 'Next'} {'update' if sched.is_live else 'post'} {ts(nxt)}."
-            ),
-            ephemeral=True,
-        )
+            row = await repo.get_board(self.db, gid, board_id) or row
+        nxt, small = repo.next_post_time(sched, now, repo.from_iso(row["last_run"])), []
+        if sched.is_live:
+            posted = "Posted now" if status == "ok" else "Couldn't post it yet (I'll keep trying)"
+            notes = [f"{posted}; next update {ts(nxt)}."]
+        else:  # with the weekday, where that's part of the schedule: it may be another one than in UTC
+            notes = [f"Next post {ts(nxt, 'F' if kind == 'weekly' else 'f')} ({ts(nxt)})."]
+            small.append(f"See it now: {command_link(self.bot, 'autoboard post-now')}")
+
+        same = next((r["id"] for r in boards if _all_set(r, linked) == _all_set(row, linked)), None)
+        if same is not None:
+            delete = command_link(self.bot, "autoboard delete")
+            notes.append(f"{ICONS['warning']} Board `#{same}` is the same. {delete} removes one.")
+        given = {"time": at, "weekday": weekday, "interval": interval}
+        for option, kinds in COUNTS_FOR.items():
+            if given[option] is not None and kind not in kinds:
+                small.append(f"`{option}` only counts for {and_list(kinds)} boards, so it was left out.")
+        await self._answer(interaction, "created", row, *notes, *(f"-# {x}" for x in small), coming=False)
 
     @autoboard.command(name="list", description="Scheduled and live boards in this server")
     async def list_(self, interaction: discord.Interaction) -> None:
-        now = datetime.now(UTC)
         rows = await repo.guild_boards(self.db, interaction.guild_id)
-        names = {
-            r["clan_tag"]: r["alias"] or r["name"] or r["clan_tag"]
-            for r in await self.db.get_guild_clan_rows(interaction.guild_id)
-        }
-        lines = []
-        for r in rows:
-            s = repo.Schedule.from_row(r)
-            clans = ", ".join(escape_markdown(names.get(t, t)) for t in repo.board_clans(r)) or "all clans"
-            nxt = repo.next_post_time(s, now, repo.from_iso(r["last_run"]))
-            lines.append(
-                f"`#{r['id']}` **{repo.BOARD_TYPES.get(r['board_type'], r['board_type'])}** → "
-                f"<#{r['channel_id']}>\n{ICONS['time']} {SEP.join((s.describe(), clans, f'next {ts(nxt)}'))}"
-            )
+        blocks = await self._blocks(interaction.guild_id, rows)
         closed = await closed_channels(self.bot, [r["channel_id"] for r in rows])
         embeds = list_embeds(
-            "Boards",
-            lines,
+            f"Boards ({len(rows)})" if rows else "Boards",
+            [f"{block}\n" for block in blocks],  # whole boards, a blank line between
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No boards yet. Try `/autoboard create`.",
             notes=closed_lines(closed),
@@ -781,39 +919,45 @@ class Autoboards(BaseCog):
         await send_embeds(interaction, embeds, ephemeral=True)
 
     @autoboard.command(name="delete", description="Stop and remove a board")
+    @app_commands.describe(board_id=PICK_BOARD)
     @app_commands.autocomplete(board_id=board_autocomplete)
     @manager("bot")
-    @app_commands.describe(board_id=BOARD_OPTION)
-    async def delete(self, interaction: discord.Interaction, board_id: int) -> None:
-        row = await repo.get_board(self.db, interaction.guild_id, board_id)
-        if row is None or not await repo.delete_board(self.db, interaction.guild_id, board_id):
-            raise ResolveError(f"No board `#{board_id}` in this server.")
-        if row["schedule"] == "live" and row["message_id"]:
-            try:  # best effort: remove the live message too
-                ch = await self._channel(row["channel_id"])
-                if ch is not None:
-                    await ch.get_partial_message(row["message_id"]).delete()  # type: ignore[attr-defined]
-            except discord.HTTPException:
-                pass
-        await interaction.response.send_message(
-            embed=ok_embed(f"Deleted board `#{board_id}`."), ephemeral=True
-        )
+    async def delete(self, interaction: discord.Interaction, board_id: str) -> None:
+        row = await self._board(interaction, board_id)
+        await repo.delete_board(self.db, interaction.guild_id, row["id"])
+        done = "deleted, its posts stay"
+        if row["schedule"] == "live":
+            done = "deleted"
+            if row["message_id"]:
+                gone = await self._delete_message(row)
+                done += ", with its live message" if gone else ", but not its live message"
+        await self._answer(interaction, done, row, coming=False)
+
+    async def _delete_message(self, row) -> bool:
+        """Remove the message of a live board. Whether it's gone."""
+        try:
+            ch = await self._channel(row["channel_id"])
+            if ch is not None:
+                await ch.get_partial_message(row["message_id"]).delete()  # type: ignore[attr-defined]
+        except discord.NotFound:
+            return True
+        except FAILURES:
+            return False
+        return True
 
     @autoboard.command(name="post-now", description="Post a board right now (a live board: refresh it)")
+    @app_commands.describe(board_id=PICK_BOARD)
     @app_commands.autocomplete(board_id=board_autocomplete)
     @manager("bot")
-    @app_commands.describe(board_id=BOARD_OPTION)
-    async def post_now(self, interaction: discord.Interaction, board_id: int) -> None:
-        row = await repo.get_board(self.db, interaction.guild_id, board_id)
-        if row is None:
-            raise ResolveError(f"No board `#{board_id}` in this server.")
+    async def post_now(self, interaction: discord.Interaction, board_id: str) -> None:
+        row = await self._board(interaction, board_id)
         await interaction.response.defer(ephemeral=True)
         now = _now()
         if row["schedule"] == "live":
             # Refresh now and restart the interval from here (re-read: the loop may have just
             # posted it and stored a new message id).
             await repo.claim_run(self.db, row["id"], row["last_run"], now)
-            row = await repo.get_board(self.db, interaction.guild_id, board_id) or row
+            row = await repo.get_board(self.db, interaction.guild_id, row["id"]) or row
         schedule = repo.Schedule.from_row(row)
         ref = repo.reference_time(schedule, None, now)
         # A final war board is edited after the season's last war, unless the scheduled post, which will be
@@ -826,14 +970,14 @@ class Autoboards(BaseCog):
             raise ResolveError("None of this board's clans are linked to the server any more.")
         status = await self.deliver(row, embed, now, unfinished=unfinished)
         if status == "gone":
-            raise ResolveError(f"Board `#{board_id}`'s channel no longer exists, so the board was removed.")
+            raise ResolveError(f"Board `#{row['id']}`'s channel no longer exists, so the board was removed.")
         if status == "later":
             raise ResolveError("Discord couldn't take the post just now. Try again in a minute.")
         if status != "ok":
             raise ResolveError(f"Couldn't post in <#{row['channel_id']}>. Check my permissions there.")
-        await interaction.followup.send(
-            embed=ok_embed(f"Posted board `#{board_id}` in <#{row['channel_id']}>."), ephemeral=True
-        )
+        there = await repo.get_board(self.db, interaction.guild_id, row["id"]) or row
+        updated = schedule.is_live and there["message_id"] == row["message_id"]
+        await self._answer(interaction, "updated" if updated else "posted", there)
 
 
 async def setup(bot) -> None:

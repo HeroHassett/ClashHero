@@ -455,7 +455,8 @@ async def test_autoboard_list_pages(db):
     await Autoboards.list_.callback(Autoboards(bot), inter)
     embeds = [e for msg in reply.sent for e in msg["embeds"]]
     assert all(len(e.description) <= 4096 for e in embeds)
-    assert sum(e.description.count("`#") for e in embeds) == 25
+    assert sum(e.description.count(" **Donations**\n") for e in embeds) == 25
+    assert all(e.description.startswith("`#") for e in embeds)  # no board is cut in two
 
 
 def test_stats_footer_says_when_players_were_left_out():

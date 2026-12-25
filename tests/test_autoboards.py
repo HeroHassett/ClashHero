@@ -1,15 +1,18 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
 
 import discord
 import pytest
+from test_roster_flows import FakeInteraction
 
 from clashhero.cogs import autoboards as cog
+from clashhero.cogs.autoroles import Autoroles
+from clashhero.cogs.setup import Setup
 from clashhero.repos import autoboards as repo
 from clashhero.repos import ranks
 from clashhero.repos.autoboards import Schedule
 from clashhero.utils.fmt import ts
+from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import game_season, latest_clan_games, legend_day_bounds
 
 ANCHOR = datetime(2026, 11, 2, 5, tzinfo=UTC)  # a Monday season start
@@ -232,7 +235,6 @@ async def test_board_crud_and_claim(db):
     await repo.create_board(db, 2, "activity", None, 200, s, 9, now)
     with pytest.raises(ValueError):
         await repo.create_board(db, 1, "nope", None, 100, s, 9, now)
-    assert await repo.count_boards(db, 1) == 2
     row = await repo.get_board(db, 1, b1)
     assert repo.board_clans(row) == ["#A", "#B"]
     assert repo.Schedule.from_row(row) == s
@@ -640,6 +642,16 @@ class _Channel:
     def get_partial_message(self, mid):
         return _Message(self, mid)
 
+    async def fetch_message(self, mid):
+        if mid in self.deleted:
+            raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Message")
+        message = _Message(self, mid)
+        shown = [kw["embed"] for edited, kw in self.edits if edited == mid] or [
+            self.sent[mid - 1001]["embed"]
+        ]
+        message.embeds = [shown[-1].copy()]
+        return message
+
 
 class _Bot:
     def __init__(self, db, channels, forbidden=()):
@@ -755,31 +767,6 @@ async def test_clan_games_that_are_over_have_no_points_yet_to_come(db):
     ):
         body = await cog.render_body(db, "clan_games", ["#C1"], {"#C1": "Alpha"}, now)
         assert body.splitlines()[-1] == text
-
-
-async def test_creating_a_clan_games_board_says_when_it_posts(db, monkeypatch):
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return at(24, 12, month=12)
-
-    monkeypatch.setattr(cog, "datetime", Clock)
-    monkeypatch.setattr(cog, "check_can_post", lambda *a: None)
-    await _seed(db, game_season(at(24, month=12)).id)
-    channel = NS(id=100)
-    monkeypatch.setattr(cog.discord.abc, "Messageable", NS)
-    for board, when, nxt in (
-        ("clan_games", "When the Clan Games end", at(28, 8, 15, month=12)),
-        ("donations", "At season end", at(28, 5, 15, month=12)),
-    ):
-        inter = NS(client=NS(db=db), guild_id=1, user=NS(id=9), channel=channel, response=AsyncMock())
-        inter.followup = AsyncMock()
-        choice = NS(name=repo.BOARD_TYPES[board], value=board)
-        await cog.Autoboards.create.callback(
-            cog.Autoboards(inter.client), inter, choice, NS(name="At season end", value="season_end")
-        )
-        text = inter.followup.send.call_args.kwargs["embed"].description
-        assert f"**{choice.name}** · {when} → <#100>.\nNext post {ts(nxt)}." in text
 
 
 async def test_run_live_board_edits_and_reposts(db):
@@ -1191,8 +1178,7 @@ async def _by_hand(boards, monkeypatch, now: datetime) -> str:
     """What /autoboard post-now posts of the first board."""
     monkeypatch.setattr(cog, "_now", lambda: now)
     [board, *_] = await repo.all_boards(boards.db)
-    inter = NS(guild_id=1, client=boards.bot, response=AsyncMock(), followup=AsyncMock())
-    await cog.Autoboards.post_now.callback(boards, inter, board["id"])
+    await cog.Autoboards.post_now.callback(boards, FakeInteraction(boards.bot), str(board["id"]))
     return boards.bot.channels[100].sent[-1]["embed"].description
 
 
@@ -1260,3 +1246,386 @@ async def test_a_post_by_hand_leaves_the_scheduled_one_its_edit(db, tick, monkey
     await _war_ends(db)
     await tick(boards, at(1, 8, 5, month=12))
     assert len(ch.sent) == 3 and [message for message, _ in ch.edits] == [1002]
+
+
+# ------------------------------------------------------------------ the commands
+
+
+NOON = at(10, 12, month=12)
+
+
+class _Room(_Channel, discord.abc.Messageable):
+    """A channel that commands are run in."""
+
+    def __init__(self, cid: int, name: str) -> None:
+        super().__init__()
+        self.id, self.name, self.mention = cid, name, f"<#{cid}>"
+
+    def permissions_for(self, who):
+        return discord.Permissions.all()
+
+
+@pytest.fixture
+async def leader(db, monkeypatch):
+    """Runs a command of /autoboard in #leaderboards, at noon on Thursday, December 10, in a server with
+    the clans Alpha and Beta (``a`` and ``b`` for short). Gives the text of the answer."""
+    await _seed(db, "2026-11-30")
+    await db.execute("UPDATE guild_clans SET alias = CASE clan_tag WHEN '#C1' THEN 'a' ELSE 'b' END")
+    boards = cog.Autoboards(_Bot(db, {100: _Room(100, "leaderboards"), 200: _Room(200, "wars")}))
+    choices = {
+        "board": repo.BOARD_TYPES,
+        "schedule": repo.SCHEDULES,
+        "weekday": dict(enumerate(repo.WEEKDAYS)),
+    }
+
+    async def run(command: str, *, now: datetime = NOON, **options) -> str:
+        monkeypatch.setattr(cog, "_now", lambda: now)
+        for name in choices.keys() & options.keys():
+            value = options[name]
+            options[name] = discord.app_commands.Choice(name=choices[name][value], value=value)
+        it = FakeInteraction(boards.bot, channel=boards.bot.channels[100])
+        await getattr(cog.Autoboards, command).callback(boards, it, **options)
+        [message] = [kw for kind, _, kw in it.response.calls if kind == "send"] + [
+            kw for _, kw in it.followup.sent
+        ]
+        assert message["ephemeral"]
+        [embed] = message.get("embeds") or [message["embed"]]
+        return "\n".join(filter(None, (embed.title, embed.description))).rstrip()
+
+    run.boards, run.channel, run.db = boards, boards.bot.channels[100], db
+    return run
+
+
+async def test_a_new_board_is_shown_with_its_clans_and_its_next_post(leader):
+    soon = at(10, 18, month=12)
+    assert await leader("create", board="war_results", schedule="daily", at="18:00", clans="a") == (
+        "✅ Board created:\n"
+        "`#1` ⚔️ **War results**\n"
+        "⏱️ Daily at 18:00 UTC\n"
+        "<#100> · **Alpha**\n\n"
+        f"Next post {ts(soon, 'f')} ({ts(soon)}).\n"
+        "-# See it now: `/autoboard post-now`"
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "soon", "style"),
+    [
+        ({"schedule": "weekly", "weekday": 0, "at": "02:00"}, at(14, 2, month=12), "F"),  # with the weekday
+        ({"schedule": "season_end"}, at(28, 5, 15, month=12), "f"),
+        ({"schedule": "season_end", "board": "clan_games"}, at(28, 8, 15, month=12), "f"),
+    ],
+)
+async def test_a_new_board_says_when_its_first_post_comes(leader, options, soon, style):
+    """In the time zone of whoever reads it: the time is typed in UTC."""
+    answer = await leader("create", **{"board": "donations", **options})
+    assert f"\n\nNext post {ts(soon, style)} ({ts(soon)}).\n" in answer
+
+
+async def test_a_new_live_board_is_there_already(leader):
+    assert await leader("create", board="trophies", schedule="live") == (
+        "✅ Board created:\n"
+        "`#1` 🏆 **Trophies**\n"
+        "⏱️ Live, every 30 min\n"
+        "<#100> · all clans\n\n"
+        f"Posted now; next update {ts(at(10, 12, 30, month=12))}."
+    )
+    assert len(leader.channel.sent) == 1
+
+
+async def test_the_answers_commands_can_be_tapped(leader):
+    leader.boards.bot.command_ids = {"autoboard": 77}
+    for _ in range(2):
+        answer = await leader("create", board="donations", schedule="season_end")
+    assert "See it now: </autoboard post-now:77>" in answer and "</autoboard delete:77> removes one" in answer
+
+
+@pytest.mark.parametrize(
+    ("schedule", "left_out"),
+    [
+        ({"schedule": "daily", "at": "18:00", "weekday": 2, "interval": 10}, ["weekday", "interval"]),
+        ({"schedule": "weekly", "at": "18:00", "weekday": 2, "interval": 10}, ["interval"]),
+        ({"schedule": "live", "at": "18:00", "weekday": 2, "interval": 10}, ["time", "weekday"]),
+        ({"schedule": "season_end", "at": "18:00"}, ["time"]),
+        ({"schedule": "legend_reset"}, []),
+    ],
+)
+async def test_an_option_that_doesnt_count_is_left_out_with_a_word(leader, schedule, left_out):
+    counts = {"time": "daily and weekly", "weekday": "weekly", "interval": "live"}
+    answer = await leader("create", board="donations", **schedule)
+    lines = [line for line in answer.splitlines() if "left out" in line]
+    assert lines == [f"-# `{x}` only counts for {counts[x]} boards, so it was left out." for x in left_out]
+
+
+@pytest.mark.parametrize(
+    ("change", "same"),
+    [
+        ({}, True),
+        ({"clans": "b a"}, True),
+        ({"clans": "a"}, False),
+        ({"at": "19:00"}, False),
+        ({"schedule": "season_end", "at": None}, False),  # a sensible pair
+        ({"board": "capital"}, False),
+        ({"channel": 200}, False),
+    ],
+)
+async def test_the_same_board_a_second_time_is_mentioned(leader, change, same):
+    options = {"board": "donations", "schedule": "daily", "at": "18:00", "clans": None}
+    assert "is the same" not in await leader("create", **options)
+    if "channel" in change:
+        change = {"channel": leader.boards.bot.channels[change["channel"]]}
+    answer = await leader("create", **options | change)
+    line = "⚠️ Board `#1` is the same. `/autoboard delete` removes one."
+    assert (line in answer.splitlines()) == same and "`#2`" in answer
+
+
+@pytest.mark.parametrize("given", [{}, {"at": "18:00"}, {"weekday": 2}])
+async def test_a_weekly_board_asks_for_time_and_weekday_at_once(leader, given):
+    with pytest.raises(ResolveError) as e:
+        await leader("create", board="donations", schedule="weekly", **given)
+    assert str(e.value) == "Weekly boards need a `time` (HH:MM, UTC) and a `weekday`."
+
+
+async def _set_up(leader, *boards) -> None:
+    """Boards of the kinds, on schedules, for clans, made at noon on December 10."""
+    for kind, schedule, clans in boards:
+        await repo.create_board(leader.db, 1, kind, clans, 100, Schedule(*schedule), 7, at(10, 12, month=12))
+
+
+async def test_the_list_shows_each_board_as_the_answers_do(leader):
+    await _set_up(
+        leader, ("donations", ("daily", 18, 0), None), ("war_results", ("weekly", 2, 0, 0), ["#C1", "#C2"])
+    )
+    assert await leader("list_") == (
+        "Boards (2)\n"
+        "`#1` 🟣 **Donations**\n"
+        f"⏱️ Daily at 18:00 UTC · next {ts(at(10, 18, month=12), 'f')}\n"
+        "<#100> · all clans\n\n"
+        "`#2` ⚔️ **War results**\n"
+        f"⏱️ Mondays at 02:00 UTC · next {ts(at(14, 2, month=12), 'f')}\n"
+        "<#100> · **Alpha**, **Beta**"
+    )
+
+
+async def test_the_list_says_how_soon_a_live_board_changes(leader):
+    await leader("create", board="trophies", schedule="live")
+    now = at(10, 12, 10, month=12)
+    assert f"⏱️ Live, every 30 min · next {ts(at(10, 12, 30, month=12))}\n" in await leader("list_", now=now)
+
+
+async def test_a_list_without_boards_says_how_to_make_one(leader):
+    assert await leader("list_") == "Boards\nNo boards yet. Try `/autoboard create`."
+
+
+async def test_the_list_marks_clans_that_were_removed(leader):
+    await _set_up(leader, ("donations", ("daily", 18, 0), ["#C1", "#C2"]))
+    await leader.db.remove_guild_clan(1, "#C2")
+    assert await leader("list_") == (
+        "Boards (1)\n"
+        "`#1` 🟣 **Donations**\n"
+        f"⏱️ Daily at 18:00 UTC · next {ts(at(10, 18, month=12), 'f')}\n"
+        "<#100> · **Alpha**, **Beta** (removed)"
+    )
+
+
+async def test_a_board_whose_clans_were_all_removed_has_stopped(leader):
+    await _set_up(leader, ("donations", ("daily", 18, 0), ["#C2"]), ("trophies", ("daily", 18, 0), None))
+    await leader.db.remove_guild_clan(1, "#C2")
+    first, second = (await leader("list_")).removeprefix("Boards (2)\n").split("\n\n")
+    stopped = "\n⚠️ Stopped: no clan of this board is linked to the server any more"
+    assert first == f"`#1` 🟣 **Donations**\n⏱️ Daily at 18:00 UTC\n<#100> · **Beta** (removed){stopped}"
+    assert " · next " in second and "Stopped" not in second
+    await leader.db.remove_guild_clan(1, "#C1")  # the last one: a board for all clans stops too
+    assert (await leader("list_")).endswith(f"⏱️ Daily at 18:00 UTC\n<#100> · all clans{stopped}")
+
+
+async def test_only_boards_that_run_count_toward_the_limit(leader):
+    daily = ("daily", 18, 0)
+    await _set_up(leader, *[("donations", daily, ["#C2"])] * 25)
+    with pytest.raises(ResolveError, match="already has 25 boards"):
+        await leader("create", board="donations", schedule="season_end")
+    await leader.db.remove_guild_clan(1, "#C2")
+    assert "Board created" in await leader("create", board="donations", schedule="season_end")
+
+
+@pytest.mark.parametrize("typed", ["1", "#1", " 1 "])
+async def test_a_deleted_board_is_shown_once_more(leader, typed):
+    await _set_up(leader, ("donations", ("daily", 18, 0), ["#C1"]))
+    assert await leader("delete", board_id=typed) == (
+        "✅ Board deleted, its posts stay:\n`#1` 🟣 **Donations**\n⏱️ Daily at 18:00 UTC\n<#100> · **Alpha**"
+    )
+    assert await repo.guild_boards(leader.db, 1) == []
+
+
+async def test_a_live_board_is_deleted_with_its_message(leader, monkeypatch):
+    for _ in range(3):
+        await leader("create", board="trophies", schedule="live")
+    answer = await leader("delete", board_id="1")
+    assert answer.startswith("✅ Board deleted, with its live message:\n`#1` 🏆 **Trophies**\n")
+    assert leader.channel.deleted == {1001}
+    leader.channel.deleted.add(1002)  # somebody was faster
+    assert "with its live message" in await leader("delete", board_id="2")
+
+    async def refused(self):
+        raise discord.Forbidden(NS(status=403, reason="Forbidden"), "Missing Access")
+
+    monkeypatch.setattr(_Message, "delete", refused)
+    assert (await leader("delete", board_id="3")).startswith("✅ Board deleted, but not its live message:\n")
+
+
+async def test_a_board_posted_by_hand_is_shown_with_its_next_post(leader):
+    await _set_up(leader, ("donations", ("daily", 18, 0), None))
+    assert await leader("post_now", board_id="1") == (
+        "✅ Board posted:\n"
+        "`#1` 🟣 **Donations**\n"
+        f"⏱️ Daily at 18:00 UTC · next {ts(at(10, 18, month=12), 'f')}\n"
+        "<#100> · all clans"
+    )
+    await leader("create", board="trophies", schedule="live")
+    assert (await leader("post_now", board_id="2")).startswith("✅ Board updated:\n`#2` 🏆 **Trophies**\n")
+    assert len(leader.channel.sent) == 2 and len(leader.channel.edits) == 1
+    leader.channel.deleted.add(1002)  # by hand: it's sent anew
+    assert (await leader("post_now", board_id="2")).startswith("✅ Board posted:\n")
+    assert len(leader.channel.sent) == 3
+
+
+@pytest.mark.parametrize("command", ["delete", "post_now"])
+@pytest.mark.parametrize(
+    ("typed", "error"),
+    [
+        ("donations", "Pick a board from the list in the `board_id` option, or give its number from "),
+        ("9", "No board `#9` in this server. See `/autoboard list`."),
+        ("9" * 30, "No board `#999"),  # more than the database can look for
+    ],
+)
+async def test_a_board_that_isnt_there(leader, command, typed, error):
+    await _set_up(leader, ("donations", ("daily", 18, 0), None))
+    with pytest.raises(ResolveError) as e:
+        await leader(command, board_id=typed)
+    assert str(e.value).startswith(error)
+
+
+async def _suggested(leader, typed: str = "") -> dict[str, str]:
+    choices = await cog.board_autocomplete(FakeInteraction(leader.boards.bot), typed)
+    return {choice.value: choice.name for choice in choices}
+
+
+async def test_suggested_boards_say_where_and_when(leader):
+    await _set_up(
+        leader,
+        ("donations", ("daily", 18, 0), None),
+        ("war_results", ("weekly", 2, 0, 0), ["#C1"]),
+        ("war_results", ("weekly", 2, 0, 0), ["#C2"]),
+    )
+    assert await _suggested(leader) == {
+        "1": "#1 Donations · #leaderboards · Daily at 18:00 UTC",
+        "2": "#2 War results · #leaderboards · Mondays at 02:00 UTC · Alpha",
+        "3": "#3 War results · #leaderboards · Mondays at 02:00 UTC · Beta",
+    }
+    await leader.db.remove_guild_clan(1, "#C2")
+    assert (await _suggested(leader))["3"] == "#3 War results · #leaderboards · stopped · Beta"
+
+
+async def test_a_clans_odd_name_breaks_no_line_of_a_board(leader):
+    for tag, name in (("#C1", "\u3164"), ("#C2", "\u202e*Beta*")):  # shows nothing; turns the line around
+        await leader.db.execute("UPDATE clans SET name = ? WHERE clan_tag = ?", (name, tag))
+    await leader.db.execute("UPDATE guild_clans SET alias = NULL")
+    await _set_up(leader, ("donations", ("daily", 18, 0), ["#C1", "#C2"]))
+    assert "\n<#100> · `#C1`, **\\*Beta\\***" in await leader("list_")
+    assert await _suggested(leader) == {
+        "1": "#1 Donations · #leaderboards · Daily at 18:00 UTC · #C1, *Beta*"
+    }
+
+
+async def test_every_typed_word_finds_a_board_and_its_number_comes_first(leader):
+    daily = ("daily", 12, 0)
+    await _set_up(leader, ("donations", daily, None), ("war_results", daily, None), ("activity", daily, None))
+    assert list(await _suggested(leader, "war leaderboards")) == ["2"]
+    assert list(await _suggested(leader, "2")) == ["2", "1", "3"]  # 12:00 has one too
+    assert list(await _suggested(leader, "#3")) == ["3"]
+    assert await _suggested(leader, "capital") == {}
+
+
+async def _times(typed: str = "", **chosen) -> list[str]:
+    """What's suggested for the time of a new board, with the options picked so far."""
+    return [c.name for c in await cog.time_autocomplete(FakeInteraction(None, namespace=NS(**chosen)), typed)]
+
+
+async def test_suggested_times_say_how_long_it_is_until_then(monkeypatch):
+    monkeypatch.setattr(cog, "_now", lambda: at(10, 10, 25, month=12))
+    times = await _times(board="donations", schedule="daily")
+    assert len(times) == 24
+    assert (
+        times[:2] == ["11:00 UTC · in 35m", "12:00 UTC · in 1h 35m"] and times[-1] == "10:00 UTC · in 23h 35m"
+    )
+    assert (await _times("18", schedule="weekly", weekday=0)) == ["18:00 UTC · in 4d 7h"]
+    games = await _times("18", board="clan_games", schedule="daily")
+    assert games == ["18:00 UTC · in 12d 7h"]  # they start on December 22
+
+
+@pytest.mark.parametrize(
+    "chosen", [{}, {"schedule": "weekly"}, {"schedule": "live"}, {"schedule": "season_end"}]
+)
+async def test_a_time_that_may_be_on_any_day_is_suggested_alone(monkeypatch, chosen):
+    monkeypatch.setattr(cog, "_now", lambda: at(10, 10, 25, month=12))
+    assert (await _times(**chosen))[:2] == ["11:00 UTC", "12:00 UTC"]
+
+
+async def test_a_typed_time_is_suggested_too(monkeypatch):
+    monkeypatch.setattr(cog, "_now", lambda: at(10, 10, 25, month=12))
+    assert await _times("18:30") == await _times("1830 utc") == ["18:30 UTC"]
+    picked = "18:00 UTC · in 7h 35m"
+    assert await _times(picked, schedule="daily") == [picked]  # looked at again
+    assert await _times("2") == ["02:00 UTC", "20:00 UTC", "21:00 UTC", "22:00 UTC", "23:00 UTC"]
+    assert await _times("tea time") == []
+
+
+# ------------------------------------------------------------------ a clan is taken off the server
+
+
+async def _take_off(leader, clan: str) -> None:
+    """The leader runs /setup remove-clan."""
+    bot = leader.boards.bot
+    bot.get_cog = {"Autoroles": Autoroles(bot)}.get
+    await Setup.setup_remove.callback(Setup(bot), FakeInteraction(bot), clan)
+
+
+async def test_a_live_board_without_clans_says_that_it_has_stopped(leader):
+    for clans in ("a", "a b", None):
+        await leader("create", board="trophies", schedule="live", clans=clans)
+    shown = leader.channel.sent[0]["embed"]
+    await _take_off(leader, "a")
+    [(message, edit)] = leader.channel.edits  # the others still have Beta
+    assert message == 1001 and edit["embed"].footer.text == "Stopped"
+    assert (edit["embed"].description, edit["embed"].timestamp) == (shown.description, shown.timestamp)
+    await _take_off(leader, "b")
+    assert [message for message, _ in leader.channel.edits] == [1001, 1002, 1003]
+
+
+async def test_a_stopped_live_board_goes_on_when_its_clan_is_added_again(leader, tick):
+    await leader("create", board="trophies", schedule="live", clans="a")
+    await _take_off(leader, "a")
+    await tick(leader.boards, at(10, 12, 40, month=12))
+    assert len(leader.channel.edits) == 1
+    await leader.db.add_guild_clan(1, "#C1")
+    await tick(leader.boards, at(10, 13, 20, month=12))
+    message, edit = leader.channel.edits[-1]
+    assert (message, edit["embed"].footer.text) == (1001, "Live, every 30 min") and len(
+        leader.channel.sent
+    ) == 1
+
+
+@pytest.mark.parametrize("trouble", ["deleted", "hidden", "not a live board"])
+async def test_a_message_that_cant_be_marked_doesnt_stop_the_removal(leader, trouble):
+    if trouble == "not a live board":
+        await _set_up(leader, ("trophies", ("daily", 18, 0), ["#C1"]))
+        await leader("post_now", board_id="1")
+    else:
+        await leader("create", board="trophies", schedule="live", clans="a")
+        await leader("create", board="donations", schedule="live", clans="a")
+    leader.channel.deleted |= {1001} if trouble == "deleted" else set()
+    if trouble == "hidden":
+        leader.boards.bot.channels.clear()
+        leader.boards.bot.forbidden = {100}
+    await _take_off(leader, "a")
+    assert [message for message, _ in leader.channel.edits] == ([1002] if trouble == "deleted" else [])
