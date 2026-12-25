@@ -854,7 +854,7 @@ async def test_removed_clans_are_skipped(db):
     bid = await repo.create_board(db, 1, "trophies", ["#C2", "#GONE"], 100, live, 9, at(7))
     assert await boards._clan_tags(await repo.get_board(db, 1, bid)) == ["#C2"]
     await db.remove_guild_clan(1, "#C2")
-    assert await boards.run_board(await repo.get_board(db, 1, bid), at(7)) == "failed"
+    assert await boards.run_board(await repo.get_board(db, 1, bid), at(7)) is None
     assert ch.sent == []
 
 
@@ -1711,17 +1711,30 @@ async def test_a_live_board_without_clans_says_that_it_has_stopped(leader):
     assert [message for message, _ in leader.channel.edits] == [1001, 1002, 1003]
 
 
-async def test_a_stopped_live_board_goes_on_when_its_clan_is_added_again(leader, tick):
-    await leader("create", board="trophies", schedule="live", clans="a")
+async def test_a_stopped_live_board_goes_on_as_soon_as_its_clan_is_added_again(leader, tick):
+    """Its message says "Stopped" until the next edit, and that would come a day later."""
+    await leader("create", board="trophies", schedule="live", clans="a", interval=1440)
     await _take_off(leader, "a")
-    await tick(leader.boards, at(10, 12, 40, month=12))
+    await tick(leader.boards, at(10, 12, 1, month=12))
+    with pytest.raises(ResolveError, match="None of this board's clans are linked to the server any more"):
+        await leader("post_now", board_id="1", now=at(10, 12, 2, month=12))
     assert len(leader.channel.edits) == 1
     await leader.db.add_guild_clan(1, "#C1")
-    await tick(leader.boards, at(10, 13, 20, month=12))
+    await tick(leader.boards, at(10, 12, 3, month=12))
     message, edit = leader.channel.edits[-1]
-    assert (message, edit["embed"].footer.text) == (1001, "Live, every 30 min") and len(
-        leader.channel.sent
-    ) == 1
+    assert (message, edit["embed"].footer.text) == (1001, "Live, every 1440 min")
+    assert (len(leader.channel.edits), len(leader.channel.sent)) == (2, 1)
+
+
+async def test_a_stopped_board_is_still_due_when_its_clan_is_added_again(leader, tick):
+    """Two hours late at most, as after an outage."""
+    await _set_up(leader, ("donations", ("daily", 18, 0), ["#C1"]))
+    await _take_off(leader, "a")
+    await tick(leader.boards, at(10, 18, month=12))
+    assert leader.channel.sent == []
+    await leader.db.add_guild_clan(1, "#C1")
+    await tick(leader.boards, at(10, 18, 30, month=12))
+    assert len(leader.channel.sent) == 1
 
 
 @pytest.mark.parametrize("trouble", ["deleted", "hidden", "not a live board"])
