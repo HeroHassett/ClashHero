@@ -413,6 +413,20 @@ async def test_armies_are_read_live(left):
         assert count in embed.description
 
 
+async def test_the_armies_of_a_week_are_read_live(db):
+    """She has fought on since she left on Wednesday."""
+    await left_on_wednesday(db)
+    api = Api(wins(YESTERDAY, 4) + wins(TODAY, 2, hour=6), trophies=640, league="Legend League II")
+    assert "🏆 **640** · **16/30** attacks" in (await logs(db, api, "att")).description
+
+
+async def test_the_armies_of_a_week_nobody_recorded(db):
+    await store_player(db, trophies=80, league="Legend League II")
+    api = Api(wins(TODAY, 2, hour=6), trophies=80, league="Legend League II")
+    embed = await logs(db, api, "def", "2026-12-16")
+    assert embed.description == NO_RECORD.format("in the week of Dec 14")
+
+
 async def week(db, api, weeks_ago=0):
     inter = _interaction(db)
     await cog.Legends.legends_week.callback(cog.Legends(NS(db=db, coc=api)), inter, TAG, None, weeks_ago)
@@ -616,6 +630,15 @@ async def test_a_past_week_they_left_in(db, week_card):  # noqa: F811
     assert shown["Dec 17"][:2] == ["160", "—"] and shown["Dec 20"][:2] == ["—", "—"]
     assert week_card[-1]["trophies"] is None
     assert embed.description.endswith("ℹ️ Only part of this week is still in **Alice**'s battle log.")
+
+
+async def test_the_armies_of_a_past_week_they_left_in(db):
+    """Those until Wednesday are all there."""
+    await left_last_week(db)
+    api = Api(wins("2026-12-20", 10) + wins(TODAY, 6, hour=6), trophies=240, league="Legend League II")
+    week, until_wednesday = [(await logs(db, api, "att", f"2026-12-{d}")).description for d in (20, 16)]
+    assert week.endswith("ℹ️ Only part of this week is still in **Alice**'s battle log.")
+    assert until_wednesday.endswith("\n🏆 **160** · **4/30** attacks · ▲ **+160**")
 
 
 @pytest.fixture
