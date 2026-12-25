@@ -11,6 +11,7 @@ from typing import Any
 import discord
 from discord.utils import escape_markdown
 
+from clashhero.cogs._base import make_log_public
 from clashhero.cogs._info_embeds import number, progress_bar, requirements
 from clashhero.cogs._log_embeds import (
     arrow,
@@ -207,10 +208,16 @@ def _fit_recent(lines: Sequence[str], limit: int = 1024) -> str:
     return "\n".join(out)
 
 
-def _no_war_embed(upcoming: str) -> discord.Embed:
+PRIVATE_LOG = f"The clan's war log is private, so its wars can't be seen. {make_log_public(1)}"
+
+
+def _no_war_embed(upcoming: str, private: bool) -> discord.Embed:
     """What stands there instead of a war. ``upcoming`` is "war", or "CWL" in the CWL message."""
-    text = f"The next {upcoming} shows up here by itself, from preparation day on."
-    return discord.Embed(title=f"Not in {upcoming}", description=text, color=GREY)
+    title, text = "Can't see this clan's wars", PRIVATE_LOG
+    if not private:
+        title = f"Not in {upcoming}"
+        text = f"The next {upcoming} shows up here by itself, from preparation day on."
+    return discord.Embed(title=title, description=text, color=GREY)
 
 
 def war_embed(
@@ -223,19 +230,26 @@ def war_embed(
     clan_tag: str | None = None,
     badge_url: str | None = None,
     upcoming: str = "war",
+    private: bool = False,
 ) -> discord.Embed:
     """The live war board: our clan (badge) as the author, the opponent (linked, its badge as
     the thumbnail) in the title, the day and its time, both clans' stars, destruction and attacks
     side by side, each lineup's Town Halls and the latest attacks. ``upcoming``: what the message shows
-    after this war ("war", "round" or "CWL")."""
+    after this war ("war", "round" or "CWL"). ``private``: the clan's war log is, so what it shows gets
+    old."""
     if war is None:
-        return live_footer(clan_author(_no_war_embed(upcoming), clan_name, clan_tag, badge_url))
+        e = clan_author(_no_war_embed(upcoming, private), clan_name, clan_tag, badge_url)
+        return live_footer(e, "Updated" if private else "Live")
     war = dict(war)
     size = war.get("team_size") or 0
     per = attacks_per(war)
     opponent = war.get("opponent_name") or MISSING
     ours = war.get("clan_name") or clan_name
     status, color = _war_status(war, size)
+    over = war.get("state") not in ("preparation", "inWar")
+    if private:
+        what = "newer wars can't be seen" if over else "this may be out of date"
+        status.append(f"{ICONS['warning']} The clan's war log is private now, so {what}.")
     vs = f" vs {escape_markdown(war['opponent_name'])}" if war.get("opponent_name") else ""
     e = discord.Embed(
         title=_truncate(f"{war_label(war)}{vs}", 256),
@@ -262,7 +276,9 @@ def war_embed(
         e.add_field(
             name="Recent attacks", value=_fit_recent([_attack_line(a, names) for a in recent]), inline=False
         )
-    if war.get("state") not in ("preparation", "inWar"):
+    if private:
+        return live_footer(e, "Updated")
+    if over:
         return live_footer(e, f"Shows the next {upcoming} by itself")
     return live_footer(e, "Live, with every new attack" if war.get("state") == "inWar" else "Live")
 

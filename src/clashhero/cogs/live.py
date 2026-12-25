@@ -27,7 +27,7 @@ from clashhero.cogs._options import CHANNEL_OPTION, CLAN_OPTION, games_cap_optio
 from clashhero.cogs._war_embeds import with_notice
 from clashhero.constants import LIVE_KINDS
 from clashhero.repos.capital import games_counted_since
-from clashhero.repos.war import cwl_is_over, stored_cwl_rounds
+from clashhero.repos.war import cwl_is_over, private_war_logs, stored_cwl_rounds
 from clashhero.services.outbox import take_down, update_live_message
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import guild_color, maintenance_notice, shown_name, ts
@@ -113,13 +113,14 @@ class Live(BaseCog):
         name = clan["name"] if clan else clan_tag
         badge = {"clan_tag": clan_tag, "badge_url": clan["badge_url"] if clan else None}
         if kind in ("war_embed", "cwl_embed"):
-            war, upcoming = await self._war(kind, clan_tag)
+            war, upcoming, private = await self._war(kind, clan_tag)
             members, attacks = [], []
             if war:
                 members = await self.db.fetchall("SELECT * FROM war_members WHERE war_id = ?", (war["id"],))
                 attacks = await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war["id"],))
             names = {m["player_tag"]: m["name"] for m in members}
-            return L.war_embed(war, name, members, attacks, names, upcoming=upcoming, **badge)
+            after = {"upcoming": upcoming, "private": private}
+            return L.war_embed(war, name, members, attacks, names, **after, **badge)
         color = await guild_color(self.bot, guild_id)
         if kind == "clan_games":
             games = latest_clan_games()
@@ -149,9 +150,9 @@ class Live(BaseCog):
             return L.clan_showcase_embed(clan, members, seen.get("settings") or {}, color)
         raise ValueError(kind)
 
-    async def _war(self, kind: str, clan_tag: str) -> tuple[Any, str]:
-        """The war that a clan's war or CWL message shows (None before its first), and what it shows after
-        that one."""
+    async def _war(self, kind: str, clan_tag: str) -> tuple[Any, str, bool]:
+        """The war that a clan's war or CWL message shows (None before its first), what it shows after that
+        one, and whether the clan's private war log hides that. (CWL rounds are never hidden.)"""
         sql = "SELECT * FROM wars WHERE clan_tag = ?"
         if kind == "cwl_embed":
             sql += " AND war_type = 'cwl'"
@@ -159,8 +160,10 @@ class Live(BaseCog):
         if war and war["war_type"] == "cwl":
             rounds = await stored_cwl_rounds(self.db, clan_tag, war["cwl_season"])
             if not cwl_is_over(rounds or [war], utcnow()):
-                return war, "round"
-        return war, "CWL" if kind == "cwl_embed" else "war"
+                return war, "round", False
+        if kind == "cwl_embed":
+            return war, "CWL", False
+        return war, "war", clan_tag in await private_war_logs(self.db, [clan_tag])
 
     async def refresh_row(self, row, *, again: bool = False) -> int | None:
         """Draw a live message as it is now. ``again`` and what's returned: see ``update_live_message``."""
@@ -188,8 +191,10 @@ class Live(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_clan_settings(self, e: ev.ClanSettingsChanged) -> None:
-        """A new description or requirement."""
-        await self.refresh_kind("clan_embed", e.clan_tag)
+        """A new description or requirement; a war log that's private now, which no war update ever comes
+        from, or public again."""
+        for kind in ("clan_embed", "war_embed"):
+            await self.refresh_kind(kind, e.clan_tag)
 
     @commands.Cog.listener()
     async def on_clash_maintenance(self, e: ev.MaintenanceChanged) -> None:
@@ -245,7 +250,13 @@ class Live(BaseCog):
         stayed = await take_down(self.bot, [old]) if moved else []
         shown = await self.refresh_row(await self._row(interaction.guild_id, kind, tag), again=True)
         what = f"Live **{LIVE_KINDS[kind]}** for {clan_label(await self._clan_name(tag), tag)}"
-        lines = [live_posted(what, target, shown, keep), note, stayed_line(stayed)]
+        hidden = kind == "war_embed" and (await self._war(kind, tag))[2]
+        lines = [
+            live_posted(what, target, shown, keep),
+            note,
+            f"{ICONS['warning']} {L.PRIVATE_LOG}" if hidden else "",
+            stayed_line(stayed),
+        ]
         await interaction.followup.send(embed=ok_embed("\n".join(filter(None, lines))))
 
     @live.command(name="war", description="Post the clan's current war and keep it up to date")
