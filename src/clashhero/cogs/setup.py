@@ -21,6 +21,7 @@ from clashhero.cogs._base import (
     closed_channels,
     closed_lines,
     missing_to_post,
+    private_log_line,
     rights_in,
     role_problems,
     section_embeds,
@@ -33,6 +34,7 @@ from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.logs import log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
 from clashhero.repos import overview
+from clashhero.repos.war import private_war_logs
 from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import (
     and_list,
@@ -647,6 +649,11 @@ class Setup(BaseCog):
             if problems or roles:
                 lines = [f"{ICONS['not_done']} {line}" for line in problems]
                 out.append(("Roles it gives", lines or [all_good(len(roles), "role")]))
+        clans = await self.db.get_guild_clan_rows(guild.id)
+        private = await private_war_logs(self.db, [r["clan_tag"] for r in clans])
+        names = [shown_name(r["name"], r["clan_tag"]) for r in clans if r["clan_tag"] in private]
+        if names:
+            out.append(("Clan Wars", [private_log_line(escape_markdown(name)) for name in names]))
         return out
 
 

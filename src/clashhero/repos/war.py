@@ -369,6 +369,18 @@ def type_clause(war_type: str | None) -> tuple[str, list]:
     return " AND w.war_type = ?", [war_type]
 
 
+async def private_war_logs(db: Database, clan_tags: Iterable[str]) -> set[str]:
+    """Those of these clans whose war log is private: the game doesn't show their wars. A clan whose
+    settings weren't read yet isn't among them."""
+    keys = [f"clan:{tag}" for tag in clan_tags]
+    rows = await db.fetchall(
+        f"SELECT key FROM snapshot_cache WHERE key IN ({', '.join('?' * len(keys))}) "
+        "AND json_extract(data, '$.settings.public_war_log') = 0",
+        keys,
+    )
+    return {r["key"].removeprefix("clan:") for r in rows}
+
+
 async def current_war(db: Database, clan_tag: str) -> dict | None:
     """The clan's most recent war (in preparation, in war, or most recently ended)."""
     row = await db.fetchone(
