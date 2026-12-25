@@ -272,6 +272,17 @@ async def test_the_donations_of_last_season_and_back(server):  # noqa: F811
     assert names(page)[:2] == [REFRESH, "Last season"]
 
 
+async def test_last_seasons_donations_are_of_the_one_that_is_over_at_the_click(server, monkeypatch):  # noqa: F811
+    """The page is from the season's last evening. On the morning after it had the season before."""
+    season = game_season()
+    await donated(server, season, ("#2PP0", 777))
+    [page] = await server.use("clan donations", clan(ALPHA))
+    monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: season.end)
+    await press(server, page, "Last season")
+    assert footer(page) == f"Season · {season_label(season)}" and "777" in text(page)
+    assert names(page)[:2] == [REFRESH, "This season"]
+
+
 async def test_a_page_of_the_running_season_stays_with_it(server):  # noqa: F811
     """A refresh after its end has its final numbers. Those of the new season would take them away from a
     channel that kept the message."""

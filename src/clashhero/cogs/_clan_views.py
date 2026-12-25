@@ -22,7 +22,7 @@ from clashhero.cogs._base import refresh_button
 from clashhero.cogs._war_views import Page, _cog, _picked, _tag, answer_click, clan_options
 from clashhero.db import Database
 from clashhero.utils.resolve import NO_CLANS, ResolveError, resolve_clans
-from clashhero.utils.seasons import game_season, previous_game_season
+from clashhero.utils.seasons import game_season
 from clashhero.utils.style import ICONS
 
 PAGES = {  # page -> the cog that draws it
@@ -158,14 +158,9 @@ async def clan_page_view(
     view = discord.ui.View(timeout=None)
     if clan_page_id(page, clan, arg):
         view.add_item(ClanPageButton(page, clan, arg, row=0))
-        if page in ("legends", "leaderboard"):
-            season, label = (LAST, "Last season") if arg == NOW else (NOW, "This season")
+        if page in ("donations", "legends", "leaderboard"):
+            season, label = (LAST, "Last season") if arg in (NOW, game_season().id) else (NOW, "This season")
             view.add_item(ClanPageButton(page, clan, season, label=label, row=0))
-    if page == "donations":
-        season, label = (
-            (previous_game_season().id, "Last season") if arg == game_season().id else (NOW, "This season")
-        )
-        view.add_item(ClanPageButton(page, clan, season, label=label, row=0))
     if page == "members":
         view.add_item(MemberViewSelect(clan, arg, row=1))
     if page == "leaderboard":  # it has all of them

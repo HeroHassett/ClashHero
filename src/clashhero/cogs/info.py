@@ -26,6 +26,7 @@ from clashhero.cogs._base import (
 from clashhero.cogs._clan_views import (
     ALL,
     CLAN_ITEMS,
+    LAST,
     MEMBER_LISTS,
     NOTHING,
     NOW,
@@ -343,8 +344,9 @@ class Info(BaseCog):
         if page == "activity":
             shown, files = await self._page_activity(guild_id, clan)
             return shown, await clan_page_view(self.db, guild_id, page, clan, arg), files
-        if page == "donations" and arg == NOW:
-            arg = game_season().id  # 🔄 stays with this season when the next one begins
+        if page == "donations" and arg in (NOW, LAST):
+            season = game_season() if arg == NOW else previous_game_season()
+            arg = season.id  # 🔄 stays with this season when the next one begins
         e = await getattr(self, f"_page_{page}")(guild_id, clan, arg)
         e.timestamp = discord.utils.utcnow()
         return e, await clan_page_view(self.db, guild_id, page, clan, arg)
