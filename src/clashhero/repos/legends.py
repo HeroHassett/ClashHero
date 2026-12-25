@@ -968,7 +968,6 @@ class Standing:
     """How a player finished a season in Legend I."""
 
     name: str
-    town_hall: int | None
     final: int | None  # None: not recorded to the end
     peak: int | None  # the most at the end of a day; None without stored days
     days: int  # how many are stored
@@ -981,7 +980,7 @@ async def final_standings(db: Database, clan_tags: Sequence[str], season: Window
     official = await ranks.final_ranking_id(db, season)
     last_day = legend_day_id(season.end - timedelta(seconds=1))
     rows = await db.fetchall(
-        "SELECT p.name, p.town_hall, f.rank, f.trophies, COUNT(d.legend_day) AS days, "
+        "SELECT p.name, f.rank, f.trophies, COUNT(d.legend_day) AS days, "
         "MAX(d.end_trophies) AS peak, MAX(d.legend_day) AS last_day, "
         "(SELECT end_trophies FROM legend_days x WHERE x.player_tag = p.player_tag "
         " AND x.season_id = ?1 ORDER BY legend_day DESC LIMIT 1) AS last_end "
@@ -999,7 +998,7 @@ async def final_standings(db: Database, clan_tags: Sequence[str], season: Window
             final = r["last_end"] if r["last_day"] == last_day else None
         peak = max(r["peak"], final or 0) if r["peak"] else None
         place = (-(final or 0), r["rank"] or 0, r["name"].casefold())  # equal trophies: the game's order
-        finished.append((place, Standing(r["name"], r["town_hall"], final, peak, r["days"])))
+        finished.append((place, Standing(r["name"], final, peak, r["days"])))
     return [standing for _, standing in sorted(finished, key=lambda f: f[0])]
 
 
@@ -1085,7 +1084,6 @@ async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[di
                 attacks=len(s.attacks),
                 defenses=len(s.defenses),
                 weekly=(await day_kind(db, r["player_tag"], legend_day, r["league"]))[0],
-                triples=s.triples if has_details(s.hits("attack")) else None,
             )
         )
     out.sort(key=lambda x: trophy_order(x["league"], x["end"]))

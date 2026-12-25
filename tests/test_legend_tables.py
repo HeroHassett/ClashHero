@@ -80,20 +80,9 @@ def test_unknown_trophies_show_a_dash():
 
 def test_clan_day_summary_names_last_and_no_none():
     rows = [
-        dict(
-            player_tag="#A",
-            name=FULLWIDTH,
-            start=5400,
-            end=None,
-            offense=120,
-            defense=-40,
-            net=80,
-            triples=None,
-        ),
-        dict(player_tag="#B", name=POINTING, start=None, end=None, offense=0, defense=0, net=0, triples=None),
-        dict(
-            player_tag="#C", name=BACKTICKS, start=5300, end=5340, offense=80, defense=-40, net=40, triples=2
-        ),
+        dict(player_tag="#A", name=FULLWIDTH, start=5400, end=None, offense=120, defense=-40, net=80),
+        dict(player_tag="#B", name=POINTING, start=None, end=None, offense=0, defense=0, net=0),
+        dict(player_tag="#C", name=BACKTICKS, start=5300, end=5340, offense=80, defense=-40, net=40),
     ]
     e = E.clan_day_embed(clan_name="Clan", clan_tag="#C", day="2026-11-29", rows=rows)
     table = code_rows(e.description)

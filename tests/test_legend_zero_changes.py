@@ -55,7 +55,7 @@ def test_board_and_its_menu():
 
 
 def test_clan_day_summary():
-    row = dict(player_tag="#A", name="Amy", start=5000, end=5000, offense=0, defense=0, net=0, triples=None)
+    row = dict(player_tag="#A", name="Amy", start=5000, end=5000, offense=0, defense=0, net=0)
     e = E.clan_day_embed(clan_name="Clan", clan_tag="#C", day="2026-11-29", rows=[row])
     assert code_rows(e.description)[1].split() == ["5000", "0", "-0", "0", "Amy"]
 

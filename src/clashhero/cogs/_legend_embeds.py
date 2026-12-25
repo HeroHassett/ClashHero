@@ -586,16 +586,16 @@ def history_embed(
         guesses = [not s["official"] and s["final_trophies"] is not None for s in seasons]
         if any(guesses):
             e.set_footer(text=FINAL_KEY)
-        years, dates = zip(*(_season_name(s["season_id"]) for s in seasons), strict=True)
+        years, spans = zip(*(_season_name(s["season_id"]) for s in seasons), strict=True)
         rows = [
             [
-                name,
+                span,
                 "~" * guess + _cell(s["final_trophies"]),
                 _cell(s["peak_trophies"]),
                 s["days"],
                 s["attacks"],
             ]
-            for name, s, guess in zip(dates, seasons, guesses, strict=True)
+            for span, s, guess in zip(spans, seasons, guesses, strict=True)
         ]
         head = "**Legend history**\n"  # the oldest seasons are left off when they don't fit
         e.description = head + phone_table(
@@ -630,7 +630,8 @@ BOARD_HEADS = ("#", "CUPS", "TODAY", "A/D", "NAME")
 
 def board_lines(entries: Sequence[BoardEntry]) -> list[list[Any]]:
     """Table rows: the place, the trophies, what today brought, how many attacks and defenses it had
-    (``8/8``) and the name. The Town Hall, the stars and each battle are on the player's day."""
+    (``8/8``) and the name. The stars and each battle are on the player's day, their Town Hall is on
+    /legends logs."""
     return [
         [
             i,
