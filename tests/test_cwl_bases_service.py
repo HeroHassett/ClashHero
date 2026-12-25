@@ -560,6 +560,16 @@ async def test_summary_names_players_whose_channel_post_failed(db, monkeypatch):
     assert "Alpha" in still and "Bravo" in still
 
 
+@pytest.mark.parametrize(
+    ("undelivered", "held_up", "count"),
+    [(["Alpha"], [], "1 base"), (["Alpha", "Bravo"], [], "2 bases"), (["Alpha"], ["Bravo"], "2 bases")],
+)
+def test_the_summary_counts_the_bases_that_reached_nobody(undelivered, held_up, count):
+    report = rounds.SendReport(undelivered=undelivered, held_up=held_up)
+    head = rounds.send_summary({"round_no": 3}, report, by=7).split("\n")[0]
+    assert head == f"⚠️ Round **3**: {count} couldn't be sent · by <@7>"
+
+
 @pytest.mark.parametrize(("delivery", "dm_count", "via"), [("channel", 0, "channel"), ("both", 2, "both")])
 async def test_delivery_channel_and_both(db, monkeypatch, delivery, dm_count, via):
     w = await world(db, monkeypatch, delivery=delivery)
@@ -1001,7 +1011,7 @@ async def due_time(db, round_id, minutes=180):
 def summaries(channel):
     """The round summaries posted (sent, or couldn't be sent)."""
     texts = [e.description or "" for e in embeds_sent(channel)]
-    return [t for t in texts if " bases sent to " in t or " bases couldn't be sent" in t]
+    return [t for t in texts if " bases sent to " in t or " couldn't be sent" in t]
 
 
 async def test_auto_send_after_delay(db, monkeypatch):
