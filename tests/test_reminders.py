@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from test_help import bot  # noqa: F401
+from test_roster_flows import FakeGuild
 from test_which_clan import ALPHA, BETA, LEADERS, MEMBER, SERVER, server, text  # noqa: F401
 
 from clashhero.cogs import reminders as reminders_cog
@@ -53,8 +54,14 @@ class Interaction:
         self.user = member(PERSON)
         self.channel, self.channel_id = Channel(50), 50
         self.permissions = self.app_permissions = discord.Permissions.all()
-        self.answers = []
-        self.response = NS(send_message=self._answer, is_done=lambda: bool(self.answers))
+        self.answers, self.deferred = [], None
+        self.response = NS(
+            send_message=self._answer, defer=self._defer, is_done=lambda: bool(self.answers or self.deferred)
+        )
+        self.followup = NS(send=self._answer)
+
+    async def _defer(self, *, ephemeral=False):
+        self.deferred = "private" if ephemeral else "public"
 
     async def _answer(self, **kw):
         self.answers.append((kw.get("embed") or kw["embeds"][0]).description)
@@ -877,6 +884,24 @@ async def test_a_reminder_stays_quiet_when_its_role_leaves_nobody(db, role, post
     assert len(channel.posts) == posts
 
 
+# ------------------------------------------------------------------ people who aren't on the server
+
+
+async def test_a_reminder_pings_nobody_who_isnt_on_the_server(db, channel):
+    await one_left(db)
+    guild = FakeGuild(without=[PERSON])
+    cog = Reminders(NS(db=db, get_channel=lambda cid: channel, get_guild=lambda gid: guild))
+    await cog.reminder_loop()
+    [post] = channel.posts
+    assert "Not on this server: Alice" in post and "<@" not in post
+
+
+async def test_reminders_now_pings_nobody_who_isnt_on_the_server(server, caught_up):  # noqa: F811
+    await server.bot.db.link_player(ALPHA + "0", 4321)
+    [post] = await server.use("reminders now", option("type", "war"), option("clans", "a1"))
+    assert "Not on this server: x" in text(post) and "<@" not in text(post)
+
+
 # ------------------------------------------------------------------ /reminders now
 
 
@@ -1126,6 +1151,19 @@ async def test_the_list_shows_the_same_as_the_answers(db):
     assert created == (await ask(it, "edit", 1, "1d")).replace("updated", "created")
 
 
+async def test_the_list_may_take_longer_than_discord_waits(db, monkeypatch):
+    """Three seconds. When a reminder goes out next is worked out for each clan of each reminder."""
+    it, waits = Interaction(db), []
+
+    async def reading(*_):
+        waits.append(it.deferred)
+        return []
+
+    monkeypatch.setattr(R, "list_reminders", reading)
+    await ask(it, "list_")
+    assert waits == ["private"]
+
+
 async def test_the_list_goes_by_the_menu_and_then_by_time(db):
     for type_, hours in (("games", 48), ("raid", 24), ("cwl", 3), ("war", 2), ("war", 12)):
         await R.create_reminder(db, 1, type_, ["#C"], hours * 3600, "go", 50, False, 9)
@@ -1165,6 +1203,17 @@ async def test_a_reminder_whose_time_has_come_goes_out_now(db, names, options, s
     """Made nine hours before the end: its leader may not expect that. Alice is Town Hall 5."""
     await fight(db, "#One", within(hours=9), *names)
     assert next_time(await ask(Interaction(db), "create", WAR, "12h", **options)) == said
+
+
+async def test_a_reminder_that_is_due_waits_for_the_game(db):
+    """During maintenance, and after a restart until the wars were read: who has attacked isn't known."""
+    await fight(db, "#One", within(hours=9), "Alice")
+    it = Interaction(db)
+    it.client.collector = NS(fresh_for=lambda *loops: loops != ("wars",))
+    created = await ask(it, "create", WAR, "12h")
+    assert next_time(created) == " · goes out once the game can be read again"
+    it.client.collector = NS(fresh_for=lambda *loops: loops == ("wars",))
+    assert next_time("\n" + await ask(it, "list_")) == " · goes out now"
 
 
 async def test_a_reminder_that_went_out_doesnt_go_out_again(db, channel, minute):
@@ -1615,8 +1664,18 @@ async def test_the_answer_says_whom_the_text_doesnt_ping(db, message, said):
     created = await ask(it, "create", WAR, "2h", message)
     updated = await ask(it, "edit", 1, "3h", channel=Channel(60))
     for answer in (created, updated):
-        _, *notes = answer.split("\n\n")  # below what is set
-        assert notes == (["\n".join(said)] if said else [])
+        assert answer.split("\n\n")[1:] == said  # below what is set
+
+
+async def test_each_note_stands_on_its_own(db):
+    """Without a line between them, three notes are one block of ten lines on a phone."""
+    await named(db, C="Alpha")
+    await war_log(db, public=False)
+    await members(db, "#C", "Alice", "Bob")
+    answer = await ask(Interaction(db), "create", WAR, "2h", "@everyone attack!")
+    set_up, *notes = answer.split("\n\n")
+    assert len(notes) == 3 and not any("\n" in note for note in notes)
+    assert set_up.endswith("> @everyone attack!")
 
 
 # ------------------------------------------------------------------ where a reminder goes

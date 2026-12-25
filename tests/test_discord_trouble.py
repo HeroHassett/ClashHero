@@ -711,6 +711,23 @@ async def test_a_reminder_for_two_clans_stays_one_post_through_it_all(db, clock,
     assert await R.was_sent(db, rid, "war:1") and await R.was_sent(db, rid, "war:2")
 
 
+async def test_a_clan_that_joins_a_lost_post_is_reminded_too(db, clock, quick_clock):
+    """The first clan's post arrived, but not its answer. A minute later a second clan is due with it."""
+    app = App(db, quick_clock)
+    cog = reminders_cog.Reminders(app)
+    end = START + timedelta(minutes=50)
+    for clan in ("#C", "#D"):
+        await db.add_guild_clan(1, clan)
+    await R.create_reminder(db, 1, "war", ["#C", "#D"], 3600, "Attack!", HERE, False, 9)
+    await war(db, "#C", end)
+    app.faults = [("lost", trouble(504))] * 9
+    await every_minute(clock, 1, lambda: cog.reminder_loop.coro(cog))
+    app.faults = []
+    await war(db, "#D", end)
+    await every_minute(clock, 2, lambda: cog.reminder_loop.coro(cog))
+    assert [post.sent["content"].count("Alice") for post in app.place(HERE).posts] == [1, 2]
+
+
 async def test_no_reminder_arrives_after_what_it_reminds_of(db, clock, quick_clock):
     app = App(db, quick_clock)
     cog = reminders_cog.Reminders(app)
