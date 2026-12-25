@@ -104,7 +104,8 @@ def plan_player_reads(
     """Order this cycle's player reads. Each tag appears once, at its highest level; within a
     group, never-read players come first, then the oldest read.
 
-    - always: followed players, then Legend I players (their battles come from trophy changes);
+    - always: followed players, then Legend I players (when their trophies changed, their battle log is
+      read, so a battle shows within a minute);
     - due: battle-tracked players below Legend I due their battle-log refresh, then players the
       clan read flagged as active, then players never read;
     - quiet: everyone else (none when ``include_quiet`` is False).
