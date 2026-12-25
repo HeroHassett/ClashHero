@@ -11,6 +11,7 @@ from test_cwl_season_views import clicker
 
 from clashhero.cogs import _war_views as V
 from clashhero.cogs._war_embeds import (
+    SMALL_PHONE_WIDTH,
     cwl_next_round_line,
     cwl_place_line,
     cwl_roster_text,
@@ -18,7 +19,7 @@ from clashhero.cogs._war_embeds import (
 )
 from clashhero.cogs.cwl import CWL
 from clashhero.repos.war import Standing
-from clashhero.utils.fmt import clan_link
+from clashhero.utils.fmt import clan_link, display_width
 
 BATTLE_DAY = datetime(2026, 11, 8, 9, tzinfo=UTC)
 
@@ -51,13 +52,13 @@ def test_th_table_lines_the_clans_up_strongest_first():
         clan("#Y", "Low", [18, 13, 13]),
     ]
     assert code_lines(cwl_th_table(clans, "#C")) == [
-        "   18  17  16  15  ≤14  CLAN",
-        "»   2   1   1   ·    1  Us",  # ours, marked
-        "    1   ·   ·   ·    2  Low",
-        "    ·  15   ·   ·    ·  Top",
+        "  18 17 16 15 ≤14 CLAN",
+        "»  2  1  1  ·   1 Us",  # ours, marked
+        "   1  ·  ·  ·   2 Low",
+        "   · 15  ·  ·   · Top",
     ]
     five = [clan("#C", "Us", [18, 17, 16, 15, 14])]  # five levels in all: each has its column
-    assert code_lines(cwl_th_table(five, "#C"))[0] == "   18  17  16  15  14  CLAN"
+    assert code_lines(cwl_th_table(five, "#C"))[0] == "  18 17 16 15 14 CLAN"
 
 
 def test_th_table_stops_at_the_lowest_town_hall_in_the_group():
@@ -206,19 +207,19 @@ async def test_members_shows_the_table_our_place_and_the_next_round(db):
     e, view = msg["embed"], msg["view"]
     assert e.title == "CWL group · November 2026"
     assert (e.author.name, e.author.url) == (f"Clan {A}", clan_link(A))
-    place, stars, matchup, blank, *_ = e.description.split("\n")
+    place, stars, matchup, table, *_ = e.description.split("\n")
     assert place == "🏆 ▲ **2nd** of 8 · ▲ promotion spot"  # 3rd when round 2 ended
     assert stars == "★ **17** stars · **1,100%**"
     assert matchup.startswith(f"⚔️ **Round 4** vs Clan {B} · battle day <t:")
     assert matchup.endswith("TH17 **1**  TH16 **3**  TH15 **1** vs TH17 **2**  TH16 **3**")
-    assert blank == ""
+    assert table == "```"  # no hole above it
     assert code_lines(e.description) == [
-        "   17  16  15  14  CLAN",
-        f"    2   1   ·   ·  Clan {B}",
-        f"    1   2   ·   1  Clan {D}",
-        f"»   1   2   ·   ·  Clan {A}",
-        f"    ·   2   1   ·  Clan {C}",
-        *(f"    ·   ·   ·   1  Clan {t}" for t in GROUP[4:]),
+        "  17 16 15 14 CLAN",
+        f"   2  1  ·  · Clan {B}",
+        f"   1  2  ·  1 Clan {D}",
+        f"»  1  2  ·  · Clan {A}",
+        f"   ·  2  1  · Clan {C}",
+        *(f"   ·  ·  ·  1 Clan {t}" for t in GROUP[4:]),
     ]
     assert e.footer.text == "Players at each Town Hall level · » this clan"
     assert ids(view) == ["cm:group:2PP:2611", "cv:lineup:2PP:2611:4", "cm:roster:2PP:2611"]
@@ -235,8 +236,8 @@ async def test_members_still_shows_the_table_when_the_wars_wont_load(db):
     coc.get_league_wars = broken
     await CWL.members.callback(CWL(interaction.client), interaction, A)
     [msg] = interaction.followup.sent
-    warning, blank, table = msg["embed"].description.split("\n", 2)
-    assert warning.startswith("⚠️ The game didn't answer for 7 of 7 wars") and blank == ""
+    warning, table = msg["embed"].description.split("\n", 1)
+    assert warning.startswith("⚠️ The game didn't answer for 7 of 7 wars")
     assert table.startswith("```\n")
     assert ids(msg["view"]) == ["cm:group:2PP:2611", "cm:roster:2PP:2611"]
 
@@ -286,16 +287,14 @@ async def test_no_place_before_the_first_battle_day(db):
 
 
 def test_th_table_fits_a_phone_with_long_names():
-    from clashhero.utils.fmt import display_width
-
     clans = [
         clan("#C", "SunflowerFields", [19, 19, 18, 17, 16, 15, 14]),
         clan("#X", "Moonlit Valley!", [19, 13]),
     ]
     lines = code_lines(cwl_th_table(clans, "#C"))
-    assert lines[0] == "   19  18  17  16  ≤15  CLAN"
+    assert lines[0] == "  19 18 17 16 ≤15 CLAN"
     assert lines[1].endswith("SunflowerFields")  # the whole name
-    assert max(display_width(line) for line in lines) <= 40
+    assert max(display_width(line) for line in lines) <= SMALL_PHONE_WIDTH
     without_lump = code_lines(cwl_th_table([clan("#C", "SunflowerFields", [19, 18])], "#C"))
     assert without_lump[1].endswith("SunflowerFields")  # room for the whole name
 

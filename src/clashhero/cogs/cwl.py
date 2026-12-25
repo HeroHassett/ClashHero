@@ -1023,9 +1023,8 @@ class CWL(BaseCog):
         next_round = our_next_round(wars.wars, clan_tag)
         if next_round:
             lines.append(cwl_next_round_line(*next_round, clan_tag))
-        head = "\n".join(line for line in lines if line)
-        table = cwl_th_table(group.clans, clan_tag)
-        text = f"{head}\n\n{table}" if head else table
+        lines.append(cwl_th_table(group.clans, clan_tag))
+        text = "\n".join(line for line in lines if line)
         if group_ended(group):
             text = with_newer_line(text, group_season)
         e = await make_embed(

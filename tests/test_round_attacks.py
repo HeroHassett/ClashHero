@@ -298,7 +298,7 @@ def test_the_still_to_attack_line_leaves_the_table_room():
     from clashhero.repos.war import CWLMemberStats
 
     rows = [
-        CWLMemberStats(f"#P{i}", f"A very long member name {i}", 17, rounds=7, attacks=7) for i in range(90)
+        CWLMemberStats(f"#P{i}", f"A very long member name {i}", 17, rounds=7, attacks=7) for i in range(150)
     ]
     left = [
         ({"tag": f"#P{i}", "map_position": i, "name": "A *very* long_member_name__"}, 1) for i in range(1, 16)
