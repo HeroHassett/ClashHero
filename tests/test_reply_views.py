@@ -485,6 +485,10 @@ async def test_legend_view_buttons_answer_others_privately(db, monkeypatch):
         return discord.Embed(title="day"), None
 
     monkeypatch.setattr(cog, "render_legend_view", render)
+    await db.execute(
+        "INSERT INTO players (player_tag, name, league, updated_at) "
+        "VALUES ('#2PQ', 'Alice', 'Legend League I', 'x')"
+    )
     button = cog.LegendViewButton("season", "#2PQ", "2026-11-30")
     other = interaction(2, message=shared_message(1), client=NS(db=db))
     await button.callback(other)

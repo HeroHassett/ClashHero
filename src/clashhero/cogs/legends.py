@@ -10,6 +10,7 @@ the log doesn't explain it stores a battle of which only the trophies are known
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import io
 import itertools
@@ -1454,7 +1455,7 @@ async def _armies_card(
 # button refreshes it. custom_id: lg:v:<view>:<tag without #>:<YYYY-MM-DD>.
 LEGEND_VIEWS = ("day", "season", "def", "att")
 VIEW_LABELS = {
-    "day": "Today",  # a day before today is named by its date
+    "day": "Today",  # see _day_name
     "season": "Season history",
     "def": "Defense Armies",
     "att": "Attack Armies",
@@ -1508,12 +1509,21 @@ def _pressed_day(item: discord.ui.Button, day: str) -> str:
     return legend_day_id(_now()) if item.label in ("Today", "This Week", "This season") else day
 
 
+def _day_name(day: str, *, weekly: bool) -> str:
+    """What the button to a day's view is called: "Today" or the date. In a ``weekly`` league that view has
+    the whole week: "This Week" or "Week of Dec 14"."""
+    if weekly:
+        week = ranked_week(_noon(day))
+        return "This Week" if week.contains(_now()) else f"Week of {E._date(week.id)}"
+    return VIEW_LABELS["day"] if day == legend_day_id(_now()) else _day_label(day)
+
+
 class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEND_VIEW_TEMPLATE):
     """Switches a /legends logs or /legends armies message to another view of the player's day.
     Whoever ran the command (or anyone, on a private reply) switches the message in place;
     anyone else gets the view as a private reply, so a shared message never changes under other
-    people. Persistent: works on old messages after a restart. ``label``: on a button to another season,
-    without an icon as under /clan donations."""
+    people. Persistent: works on old messages after a restart. ``weekly``: of a day in a weekly league.
+    ``label``: on a button to another season, without an icon as under /clan donations."""
 
     def __init__(
         self,
@@ -1524,13 +1534,12 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
         current: bool = False,
         details: bool = False,
         levels: bool = False,
+        weekly: bool = False,
         label: str | None = None,
     ) -> None:
         icon = None if label else _view_emoji(view)
         if label is None:
-            label = VIEW_LABELS[view]
-            if view == "day" and day != legend_day_id(_now()):
-                label = _day_label(day)
+            label = _day_name(day, weekly=weekly) if view == "day" else VIEW_LABELS[view]
         super().__init__(
             discord.ui.Button(
                 label=label,
@@ -1588,14 +1597,14 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
 
 
 def legend_view_row(
-    current: str, tag: str, day: str, *, details: bool = False, levels: bool = False
+    current: str, tag: str, day: str, *, details: bool = False, levels: bool = False, weekly: bool = False
 ) -> discord.ui.View:
-    """Today · Season history · Defense Armies · Attack Armies; ``current`` highlighted.
-    ``details``/``levels``: the buttons keep the detailed season card, and its levels."""
+    """Today (This Week when ``weekly``) · Season history · Defense Armies · Attack Armies; ``current``
+    highlighted. ``details``/``levels``: the buttons keep the detailed season card, and its levels."""
     view = discord.ui.View(timeout=None)
+    keep = {"details": details, "levels": levels, "weekly": weekly}
     for name in LEGEND_VIEWS:
-        button = LegendViewButton(name, tag, day, current=name == current, details=details, levels=levels)
-        view.add_item(button)
+        view.add_item(LegendViewButton(name, tag, day, current=name == current, **keep))
     return view
 
 
@@ -1604,7 +1613,11 @@ async def _view_row(
 ) -> discord.ui.View:
     """The buttons of ``legend_view_row``. Under a season's history also one to the season before, when
     ClashHero knows anything of it, and under an older one the way back to this season."""
-    row = legend_view_row(current, tag, day, details=details, levels=levels)
+    weekly, league = await repo.day_kind(bot.db, tag, day)
+    if league is None and not weekly:  # not in the records: as the game just said for the page itself
+        with contextlib.suppress(*API_ERRORS):
+            weekly, _ = await _kind(bot, tag, day, await _read_player(bot, tag))
+    row = legend_view_row(current, tag, day, details=details, levels=levels, weekly=weekly)
     if current != "season":
         return row
     label, to = "This season", legend_day_id(_now())

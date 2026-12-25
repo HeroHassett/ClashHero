@@ -308,6 +308,14 @@ async def test_the_armies_of_a_week(week, spy, side, days_ago, head, totals):
     assert totals.startswith(on_card)
 
 
+@pytest.mark.parametrize(("days_ago", "label"), [(0, "This Week"), (3, "This Week"), (4, "Week of Dec 14")])
+async def test_the_button_to_the_whole_week_names_the_week(week, days_ago, label):
+    """It said "Today" or "Dec 18", and opened the week. Under a day card it's This Week too."""
+    first, *others = (await run(week, days_ago=days_ago))["view"].children
+    assert first.item.label == label
+    assert [b.item.label for b in others] == ["Season history", "Defense Armies", "Attack Armies"]
+
+
 async def test_the_picture_names_the_week_too(week, spy, texts):  # noqa: F811
     await run(week, days_ago=2)
     assert "WEEK OF DEC 21 – DEC 28 · THROUGH DEC 22" in "".join(texts)
