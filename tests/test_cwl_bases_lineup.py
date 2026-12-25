@@ -613,12 +613,12 @@ async def test_leaders_are_told_when_the_newcomers_base_reaches_nobody(db, monke
 # ------------------------------------------------------------------ battle day, and the old message
 
 
-async def battle_day(db, *lineup):
-    """Round 1 as it's stored when its battle day starts."""
+async def battle_day(db, *lineup, round_no=1):
+    """The round as it's stored when its battle day starts."""
     war_id = await db.execute(
         "INSERT INTO wars (clan_tag, preparation_start, war_type, cwl_season, cwl_round, war_tag, state) "
-        "VALUES ('#C', ?, 'cwl', ?, 1, '#W1', 'inWar')",
-        ((LOCKS - timedelta(days=1)).isoformat(), SEASON),
+        "VALUES ('#C', ?, 'cwl', ?, ?, ?, 'inWar')",
+        ((LOCKS - timedelta(days=1)).isoformat(), SEASON, round_no, f"#W{round_no}"),
     )
     for n, (tag, name, th) in enumerate((*lineup, ("#E1", "Enemy", 16)), 1):
         await db.execute(
@@ -639,6 +639,44 @@ async def test_only_who_plays_uses_up_their_base(db, monkeypatch):
     assert set(await held(w)) == {"Bravo"}
     await minute_check(w, LOCKS + HOUR)
     assert len(got(w, ALPHA)) == 1  # their base: nobody writes to them now
+
+
+@pytest.mark.parametrize("was_set", [False, True])
+async def test_whoever_was_put_back_too_late_to_notice_and_plays_uses_up_their_base(db, monkeypatch, was_set):
+    """They may have it set all the same: in round 2, a swap round, they'd get it again."""
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral", "Box")
+    first = await held(w)
+    if was_set:
+        await alpha_has_set_theirs(w)
+    playing(w, BRAVO, CHARLIE)
+    await minute_check(w)
+    await rounds.record_round_usage(w.bot, await battle_day(db, ALPHA, BRAVO))
+    assert await held(w) == first
+    assert (await rows_by_tag(db, w.rid))["#P1"]["status"] == ("set" if was_set else "sent")
+    used = {(u["player_tag"], u["base_name"]) for u in await bases.usage_report(db, 1, SEASON)}
+    assert used == {("#P1", first["Alpha"]), ("#P2", first["Bravo"])}
+
+
+async def test_whoever_kept_their_base_and_was_put_back_too_late_to_notice_still_has_it(db, monkeypatch):
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral", swap_every=2)
+    first = await held(w)
+    w.rid = await rounds.prepare_round(w.bot, event(2))
+    w.bot.lineups["#W2"] = (BRAVO, CHARLIE)
+    await minute_check(w)
+    await rounds.record_round_usage(w.bot, await battle_day(db, ALPHA, BRAVO, round_no=2))
+    assert await held(w) == first
+    assert (await rows_by_tag(db, w.rid))["#P1"]["status"] == "kept"
+
+
+async def test_whoever_was_put_back_too_late_to_get_a_base_uses_none_up(db, monkeypatch):
+    """Taken out before the bases went out."""
+    w = await drafted(db, monkeypatch, "Ring", "Moat", "Spiral")
+    first = await held(w)
+    playing(w, BRAVO)
+    await rounds.send_round(w.bot, w.rid, by=7)
+    await rounds.record_round_usage(w.bot, await battle_day(db, ALPHA, BRAVO))
+    assert await held(w) == {"Bravo": first["Bravo"]}
+    assert [u["player_tag"] for u in await bases.usage_report(db, 1, SEASON)] == ["#P2"]
 
 
 async def test_the_base_of_whoever_was_taken_out_is_fresh_again(db, monkeypatch):
