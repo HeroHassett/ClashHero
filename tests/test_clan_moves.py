@@ -217,6 +217,19 @@ async def test_a_move_to_a_clan_nobody_follows(world, order, edits):
     assert left.edits == edits
 
 
+async def test_a_clan_known_only_by_its_tag_waits_for_her_own_read(world, db):
+    """/link stores the tag of the clan a player is in, not its name. Her own read has it soon."""
+    moves_to(world, FAR, "Far Clan")
+    await db.store_player_row(LEFT, {"name": "Alice", "clan_tag": FAR}, "x")
+    await world.read(OLD)
+    [left] = posts(world)
+    assert left.footer == "Left Old Clan [1/50]"
+    assert LEFT in await world.collector.player_tags_to_poll()
+    await world.read(LEFT)
+    assert left.footer == "Left Old Clan [1/50]\nJoined Far Clan (#FAR)"
+    assert len(posts(world)) == 1
+
+
 # ------------------------------------------------------------------ the bot restarts in between
 
 

@@ -760,9 +760,12 @@ class Logs(BaseCog):
             return None
         profile = await self.db.load_snapshot(f"player:{tag}") or {}
         name = profile.get("clan_name") if profile.get("clan_tag") == clan_tag else None
-        return ev.PlayerClanChanged(
-            tag, e.member.name, e.clan_tag, clan_tag, name or await self._clan_name(clan_tag)
-        )
+        if not name:
+            clan = await self.db.get_clan_row(clan_tag)
+            if clan is None:  # only /link saw them there, and it keeps the tag alone: their own read tells
+                return None
+            name = clan["name"]
+        return ev.PlayerClanChanged(tag, e.member.name, e.clan_tag, clan_tag, name)
 
     async def _send_leave(self, leave: LeavePost, embed: discord.Embed, view: discord.ui.View) -> None:
         """Post a leave, with where they went if that's known. What's seen while it's on its way is added."""
