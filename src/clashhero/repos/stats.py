@@ -13,7 +13,7 @@ from clashhero.db.database import Database, Row
 from clashhero.repos.autoboards import from_iso
 from clashhero.repos.war import ALL_ATTACKS_SEEN, ATTACKS_PER_SQL, COMPETITIVE, type_clause
 from clashhero.utils.ranked import trophy_order
-from clashhero.utils.seasons import in_ranked_week, season_by_id
+from clashhero.utils.seasons import in_ranked_week, season_by_id, utcnow
 
 
 def _in(values: Collection[str]) -> str:
@@ -372,13 +372,15 @@ async def top_trophy_players(
 
 
 async def current_wars(db: Database, clan_tags: Sequence[str]) -> list[Row]:
-    """The latest war per clan that isn't over."""
+    """The war each clan is in: the one being fought, else the latest that isn't over. (The first CWL round
+    can be in preparation while a regular war is still fought.)"""
     return await db.fetchall(
         f"SELECT w.*, c.name AS clan_name FROM wars w LEFT JOIN clans c ON c.clan_tag = w.clan_tag "
         f"WHERE w.clan_tag IN ({_in(clan_tags)}) AND w.state != 'warEnded' AND w.id = "
         f"(SELECT id FROM wars w2 WHERE w2.clan_tag = w.clan_tag "
-        f"ORDER BY w2.preparation_start DESC LIMIT 1)",
-        tuple(clan_tags),
+        f"ORDER BY CASE WHEN w2.state = 'inWar' AND w2.end_time > ? THEN 0 ELSE 1 END, "
+        f"w2.preparation_start DESC LIMIT 1)",
+        (*clan_tags, _iso(utcnow())),
     )
 
 
