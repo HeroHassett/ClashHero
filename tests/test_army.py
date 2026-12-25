@@ -1,12 +1,15 @@
 from types import SimpleNamespace as NS
+from urllib.parse import quote
 
 import coc
 import pytest
+from discord import app_commands
 
 from clashhero.cogs._info_embeds import army_link, army_param, summarize_army
 from clashhero.cogs.army import Army, army_embed_fields
 
 LINK = "https://link.clashofclans.com/en?action=CopyArmy&army="
+CODE = "u4x58-6x7s2x5"
 
 
 async def shown(link, name=None):
@@ -32,6 +35,61 @@ def test_army_param():
     with pytest.raises(ValueError):
         army_param("hello world")
     assert army_link("u1x0").endswith("army=u1x0")
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        f"{LINK}{CODE} try this in the next war",
+        f"({LINK}{CODE})",
+        f"<{LINK}{CODE}>",
+        f"**{LINK}{CODE}**",
+        f"_{LINK}{CODE}_",
+        f'"{LINK}{CODE}"',
+        f"{LINK}{CODE}%20hello",
+        f"{LINK}{CODE}\ngood luck!",
+        f"Our army 2: {LINK}{CODE}&utm_source=x",
+        quote(LINK + CODE, safe=""),
+        f"{CODE} is my army",
+        f" {CODE}\n",
+    ],
+)
+def test_only_the_code_is_taken_from_what_was_pasted(typed):
+    """What stood behind it went into the button too, and "Copy army in game" led nowhere."""
+    assert army_param(typed) == CODE
+
+
+@pytest.mark.parametrize(
+    "typed", ["", "army", "hello world 5", "https://example.com/5", LINK, f"{LINK}(u1x0)"]
+)
+def test_without_a_code_it_doesnt_look_like_an_army_link(typed):
+    with pytest.raises(ValueError, match="doesn't look like an army link"):
+        army_param(typed)
+
+
+@pytest.mark.parametrize(
+    ("name", "title"),
+    [
+        (None, "Army"),
+        ("**Boom** _x_", r"\*\*Boom\*\* \_x\_"),
+        # Neither of the two becomes a link that hides where it leads.
+        ("[a](https://x.y) and [b](https://x.y)", r"[a]\(https://x.y) and [b]\(https://x.y)"),
+    ],
+)
+async def test_the_name_is_shown_as_it_was_typed(name, title):
+    embed, _ = await shown(LINK + CODE, name)
+    assert embed.title == title
+
+
+async def test_a_link_with_only_clan_castle_spells_opens():
+    embed, url = await shown(LINK + "d2x0")
+    assert [(f.name, f.value) for f in embed.fields] == [("Clan Castle", "`  2x` Lightning Spell")]
+    assert url == army_link("d2x0")
+
+
+async def test_a_link_without_any_unit_is_refused():
+    with pytest.raises(app_commands.AppCommandError, match="empty or unrecognized"):
+        await shown(LINK + "x5")
 
 
 async def test_heroes_have_the_whole_width_and_the_rest_stands_side_by_side():

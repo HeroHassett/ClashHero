@@ -22,7 +22,7 @@ from clashhero.commands_doc import (
 from clashhero.constants import COMMANDS_URL, SUPERCELL_DISCLAIMER
 from clashhero.repos import overview
 from clashhero.utils.checks import has_permission
-from clashhero.utils.fmt import chunk_lines, guild_color, make_embed
+from clashhero.utils.fmt import chunk_lines, guild_color, make_embed, plain_text
 from clashhero.utils.style import ICONS, SEP, embed_pages, list_embeds
 
 
@@ -96,11 +96,12 @@ class Army(BaseCog):
             recipe = self.coc.parse_army_link(param)
         except Exception as e:
             raise app_commands.AppCommandError("Couldn't parse that army link.") from e
-        summary = summarize_army(recipe)
-        if not (summary.troops or summary.spells or summary.heroes or summary.cc_troops):
+        fields = army_embed_fields(summarize_army(recipe))
+        if not fields:
             raise app_commands.AppCommandError("That army link is empty or unrecognized.")
-        e = await make_embed(self.bot, interaction.guild_id, title=name or "Army")
-        add_army_fields(e, army_embed_fields(summary))
+        title = plain_text(name)[:256] or "Army"
+        e = await make_embed(self.bot, interaction.guild_id, title=title)
+        add_army_fields(e, fields)
         view = discord.ui.View()
         view.add_item(
             discord.ui.Button(label="Copy army in game", style=discord.ButtonStyle.link, url=army_link(param))
