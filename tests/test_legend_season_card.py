@@ -296,6 +296,30 @@ def test_the_strip_lines_up_then_wraps():
     assert open_png(cards.render_legend_season(full)).size == (1000, cards.season_height(full))
 
 
+def _boxes(monkeypatch, card, wanted) -> list[tuple[float, ...]]:
+    """The boxes on the season card (left, top, right, bottom) whose drawing options are ``wanted``."""
+    boxes = []
+    draw_box = ImageDraw.ImageDraw.rounded_rectangle
+
+    def box(self, xy, *args, **kw):
+        if wanted(kw):
+            boxes.append(tuple(v / cards.SCALE for v in xy))
+        return draw_box(self, xy, *args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(ImageDraw.ImageDraw, "rounded_rectangle", box)
+        cards.render_legend_season(card)
+    return boxes
+
+
+@pytest.mark.parametrize("days", [1, 2, 3, 7])
+def test_todays_box_is_no_wider_than_in_a_full_week(monkeypatch, days):
+    """On the first day of a season it ran across the whole card."""
+    card = card_for(build(days)[0], now=datetime(2026, 11, 1 + days, 18, tzinfo=UTC))
+    [(left, _, right, _)] = _boxes(monkeypatch, card, lambda kw: kw.get("outline") == (*cards.GOLD, 120))
+    assert 100 < right - left <= 120
+
+
 def test_point_labels():
     def x_at(i, col=60.0):
         return cards.PLOT_L + (i + 0.5) * col

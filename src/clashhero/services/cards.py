@@ -2901,8 +2901,9 @@ def _day_strip(draw: ImageDraw.ImageDraw, card: SeasonCard, x_at, col: float) ->
     top = PLOT_TOP + PLOT_H + STRIP_GAP
     rows = strip_rows(len(shown))
     row_h = strip_row_height(len(shown))
-    if rows == 1:
-        cells = [(i, x_at(i), top, col) for i in range(len(shown))]
+    if rows == 1:  # in the first days of a season no wider than in a full week
+        w = min(col, (PLOT_R - PLOT_L) / 7)
+        cells = [(i, x_at(i), top, w) for i in range(len(shown))]
     else:
         per = math.ceil(len(shown) / rows)
         w = (PLOT_R - PLOT_L) / per
