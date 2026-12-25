@@ -54,7 +54,7 @@ SURFACE_2: RGB = (28, 28, 37)
 BORDER: RGB = (42, 42, 53)
 TEXT: RGB = (239, 233, 223)
 MUTED: RGB = (170, 162, 152)
-DIM: RGB = (118, 112, 104)
+DIM: RGB = (118, 112, 104)  # labels in a header, separators and dashes: too dark for other small text
 CRIMSON: RGB = (201, 38, 43)
 EMBER: RGB = (224, 83, 47)
 GOLD: RGB = (229, 172, 82)
@@ -757,10 +757,10 @@ def _render_standings(
     labels = _inter(18, 600)
     base = _px(LABELS_BASELINE)
     if any(r.rank is not None for r in rows):
-        _tracked(draw, _px(left + COL_POS), base, "POS", labels, DIM, _px(1.6), "center")
-    _tracked(draw, _px(left + COL_BADGE), base, "CLAN", labels, DIM, _px(1.6), "left")
-    _tracked(draw, _px(left + COL_STAR + STANDINGS_STAR_R), base, "STARS", labels, DIM, _px(1.6), "right")
-    _tracked(draw, _px(left + COL_DEST), base, "DESTRUCTION", labels, DIM, _px(1.6), "right")
+        _tracked(draw, _px(left + COL_POS), base, "POS", labels, MUTED, _px(1.6), "center")
+    _tracked(draw, _px(left + COL_BADGE), base, "CLAN", labels, MUTED, _px(1.6), "left")
+    _tracked(draw, _px(left + COL_STAR + STANDINGS_STAR_R), base, "STARS", labels, MUTED, _px(1.6), "right")
+    _tracked(draw, _px(left + COL_DEST), base, "DESTRUCTION", labels, MUTED, _px(1.6), "right")
 
     if not rows:
         box = (_px(left), _px(ROWS_TOP), _px(WIDTH - PAD), _px(ROWS_TOP + ROW_H))
@@ -1300,7 +1300,7 @@ def _render_armies(
             (_px(WIDTH / 2), _baseline(font, _px(top + NOTE_H / 2 - 8))),
             msg,
             font=font,
-            fill=DIM,
+            fill=MUTED,
             anchor="ms",
         )
     # Half as large as the other cards: with all its icons, a day of eight battles would weigh 5 MB.
@@ -1459,7 +1459,7 @@ def _head_text(
 ) -> None:
     """A panel's top line, left part: name (CJK-safe, cut with an ellipsis), a TH pill and a
     note such as the time, all fitted between NAME_X and ``right``. Compact panels pass a muted
-    ``primary_color``; their note is dimmer still."""
+    ``primary_color``."""
     name_fonts = _text_fonts(HEAD_NAME, 600)
     small = _inter(15, 500)
     th_font = _inter(12, 700)
@@ -1481,7 +1481,7 @@ def _head_text(
     if secondary and limit - x > _px(40):
         x += _px(14)
         sec = fit_runs(secondary, [small], limit - x)
-        _draw_runs(draw, x, _baseline(small, _px(cy)), sec, MUTED if primary_color == TEXT else DIM)
+        _draw_runs(draw, x, _baseline(small, _px(cy)), sec, MUTED)
 
 
 def _battle_panel(
@@ -2970,7 +2970,7 @@ def _season_stats(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCa
     big = _inter(32, 700)
     for i, (label, value, days) in enumerate(tiles):
         x = _px(PAD + i * (w + STAT_GAP) + 18)
-        _tracked(draw, x, _px(y0 + 30), label, _inter(11, 700), DIM, _px(1.3), "left")
+        _tracked(draw, x, _px(y0 + 30), label, _inter(11, 700), MUTED, _px(1.3), "left")
         text = _fmt_avg(value)
         fill = DIM if value is None else _sign_color(round(value))
         draw.text((x, _px(y0 + 74)), text, font=big, fill=fill, anchor="ls")
@@ -2979,7 +2979,7 @@ def _season_stats(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCa
             (x + big.getlength(text) + _px(9), _px(y0 + 74)),
             sub,
             font=_inter(12, 500),
-            fill=DIM,
+            fill=MUTED,
             anchor="ls",
         )
     if today_w:
@@ -2995,7 +2995,7 @@ def _today_tile(draw: ImageDraw.ImageDraw, card: SeasonCard, x0: float) -> None:
         label, lx = "TODAY SO FAR", x + 2 * r + _px(8)
     else:
         label, lx = "LAST DAY", x
-    _tracked(draw, lx, _px(STATS_Y + 30), label, _inter(11, 700), DIM, _px(1.3), "left")
+    _tracked(draw, lx, _px(STATS_Y + 30), label, _inter(11, 700), MUTED, _px(1.3), "left")
     offense, defense = (point.offense, point.defense) if point else (0, 0)
     big = _inter(34, 700)
     if point is not None and not point.tracked:
@@ -3092,7 +3092,7 @@ def _season_trajectory(
     sub = "Trophies at the end of each day · global rank"
     if any(p.partial for p in card.shown):
         sub += " · * only part of this day was recorded"
-    draw.text((_px(PAD + 22), _px(top + 54)), sub, font=_inter(13, 500), fill=DIM, anchor="ls")
+    draw.text((_px(PAD + 22), _px(top + 54)), sub, font=_inter(13, 500), fill=MUTED, anchor="ls")
     if (peak := card.peak) is not None:
         right = _px(WIDTH - PAD - 22)
         value = f"{peak:,}"
@@ -3119,7 +3119,7 @@ def _season_trajectory(
         y = _px(y_at(t))
         draw.line((_px(PLOT_L), y, _px(PLOT_R), y), fill=GRID, width=_px(1))
         draw.text(
-            (_px(PLOT_L - 12), _baseline(tick_font, y)), f"{t:,}", font=tick_font, fill=DIM, anchor="rs"
+            (_px(PLOT_L - 12), _baseline(tick_font, y)), f"{t:,}", font=tick_font, fill=MUTED, anchor="rs"
         )
     guide_end = bottom + (STRIP_GAP - 6 if strip_rows(len(shown)) == 1 else 0)
     for i in range(len(shown)):  # a faint dotted guide down each day (to its strip cell when aligned)
@@ -3422,7 +3422,7 @@ def _stars_panel(
         notes.append(_count(auto_defenses, "Auto Defense"))
     if notes:
         at = (_px(x0 + 22), _px(top + STARS_H - 16))
-        draw.text(at, " · ".join(notes), font=_inter(12, 500), fill=DIM, anchor="ls")
+        draw.text(at, " · ".join(notes), font=_inter(12, 500), fill=MUTED, anchor="ls")
 
 
 # ------------------------------------------------------------------ season details (/legends logs details)
@@ -3564,7 +3564,7 @@ def _season_details(
 
 
 def _panel_title(draw: ImageDraw.ImageDraw, top: float, title: str) -> None:
-    _tracked(draw, _px(PAD + 22), _px(top + 30), title, _inter(12, 700), DIM, _px(1.6), "left")
+    _tracked(draw, _px(PAD + 22), _px(top + 30), title, _inter(12, 700), MUTED, _px(1.6), "left")
 
 
 def _panel_rate(draw: ImageDraw.ImageDraw, top: float, value: str, label: str) -> None:
@@ -3635,13 +3635,15 @@ def _hero_cell(
     if usage.pet is not None:
         counts.append(f"Pet {usage.pet_uses}/{usage.uses}")
     for k, text in enumerate(counts):
-        _draw_runs(draw, _px(tx), _px(y + 72 + k * 16), _runs(text, _text_fonts(12, 500)), DIM)
+        _draw_runs(draw, _px(tx), _px(y + 72 + k * 16), _runs(text, _text_fonts(12, 500)), MUTED)
 
     if not counts:
         fonts = _text_fonts(12, 500)
         runs = _runs("No equipment recorded", fonts)
         cx = _px(slots_l + 1.5 * GEAR_SLOT)
-        _draw_runs(draw, cx - _runs_width(runs) / 2, _baseline(fonts[0], _px(y + HERO_CELL_H / 2)), runs, DIM)
+        _draw_runs(
+            draw, cx - _runs_width(runs) / 2, _baseline(fonts[0], _px(y + HERO_CELL_H / 2)), runs, MUTED
+        )
         return
     gear = [*usage.equipment[:2], None, None][:2]
     for k, unit in enumerate((*gear, usage.pet)):
@@ -3733,7 +3735,7 @@ def _details_army(
         if i:
             lx = _px(x - ARMY_DIVIDER / 2)
             draw.line(((lx, _px(top + 48)), (lx, _px(top + height - ARMY_FOOT))), fill=BORDER, width=_px(1))
-        color = GOLD if column.label == "CLAN CASTLE" else DIM
+        color = GOLD if column.label == "CLAN CASTLE" else MUTED
         _tracked(draw, _px(x + inset), _px(top + 60), column.label, label_font, color, _px(1.4), "left")
         for j, unit in enumerate(column.units):
             row, col = divmod(j, column.cols)
@@ -3989,7 +3991,7 @@ def _activity_tile(canvas, draw, left: float, width: float, label: str, value: s
     box = (_px(left), _px(ACT_TILES_TOP), _px(left + width), _px(ACT_TILES_TOP + ACT_TILE_H))
     _panel(canvas, box, _px(RADIUS), _row_fill(box[2] - box[0], box[3] - box[1]), BORDER, _px(1))
     lb, font, gap = _px(ACT_TILES_TOP + 28), _inter(12, 700), _px(1.6)
-    _tracked(draw, _px(left + 18), lb, label, font, DIM, gap, "left")
+    _tracked(draw, _px(left + 18), lb, label, font, MUTED, gap, "left")
     if aside:
         right = _px(left + width - 18)
         room = right - _px(left + 18 + 10) - sum(font.getlength(c) + gap for c in label)
@@ -4018,7 +4020,7 @@ def _activity_bars(draw: ImageDraw.ImageDraw, buckets: Sequence[int], peak: int)
         y = y_of(v)
         line = (*BORDER, 255) if v == 0 else (*BORDER, 150)
         draw.line((_px(ACT_PLOT_L), y, _px(ACT_PLOT_R), y), fill=line, width=_px(1))
-        draw.text((_px(ACT_PLOT_L - 12), _baseline(small, y)), f"{v:,}", font=small, fill=DIM, anchor="rs")
+        draw.text((_px(ACT_PLOT_L - 12), _baseline(small, y)), f"{v:,}", font=small, fill=MUTED, anchor="rs")
 
     slot = (ACT_PLOT_R - ACT_PLOT_L) / 24
     bar_w = slot * ACT_BAR_FILL

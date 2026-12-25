@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import coc
 import pytest
 from PIL import ImageDraw
-from test_cards import CYAN, LIME, PINK, open_png, picture, spot
+from test_cards import CYAN, LIME, PINK, contrast, open_png, picture, spot
 from test_legend_not_followed import Api
 
 from clashhero.cogs import _legend_embeds as E
@@ -621,23 +621,12 @@ def test_the_longest_numbers_fit_a_day_of_the_strip(monkeypatch, days):
     assert max(t.y for t in drawn) + 10 < cards.TRAJ_Y + cards.trajectory_height(card)
 
 
-def _contrast(a, b) -> float:
-    """How much two colours differ (WCAG): 4.5 is the least for small text."""
-
-    def luminance(color):
-        parts = [v / 255 / 12.92 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in color[:3]]
-        return sum(k * v for k, v in zip((0.2126, 0.7152, 0.0722), parts, strict=True)) + 0.05
-
-    low, high = sorted((luminance(a), luminance(b)))
-    return high / low
-
-
 @pytest.mark.parametrize("days", [3, 13, 28])
 def test_the_strip_can_be_read_on_a_phone(monkeypatch, days):
     """Its numbers were 10 and 11 pixels high, some of them dark grey on almost black."""
     drawn = [t for t in _drawn_in(monkeypatch, "_day_strip", _longest_days(days)) if t.text.strip() != "·"]
     assert min(t.size for t in drawn) >= 13
-    assert min(_contrast(t.fill, cards.PANEL_SURFACE) for t in drawn) >= 4.5
+    assert min(contrast(t.fill, cards.PANEL_SURFACE) for t in drawn) >= 4.5
 
 
 def test_the_strip_counts_attacks_and_defenses_with_the_games_pictures(monkeypatch):
@@ -653,7 +642,7 @@ def test_the_strip_counts_attacks_and_defenses_with_the_games_pictures(monkeypat
     im = open_png(cards.render_legend_season(card)).convert("RGB")
     for i, t in enumerate(drawn):  # each picture stands before its number
         color = im.getpixel((round(t.left) - 11, round(t.y) - 5))
-        assert _contrast(color, CYAN if i % 2 else PINK) < 1.1, (i, color)
+        assert contrast(color, CYAN if i % 2 else PINK) < 1.1, (i, color)
 
 
 @pytest.mark.parametrize(

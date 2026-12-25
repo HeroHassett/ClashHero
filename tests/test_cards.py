@@ -43,6 +43,34 @@ def spot(im: Image.Image, color, box=None) -> tuple[int, int, int, int] | None:
     return found and (found[0] + left, found[1] + top, found[2] + left, found[3] + top)
 
 
+def contrast(a, b) -> float:
+    """How much two colours differ (WCAG): 4.5 is the least for small text."""
+
+    def luminance(color):
+        parts = [v / 255 / 12.92 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in color[:3]]
+        return sum(k * v for k, v in zip((0.2126, 0.7152, 0.0722), parts, strict=True)) + 0.05
+
+    low, high = sorted((luminance(a), luminance(b)))
+    return high / low
+
+
+def hard_to_read(monkeypatch, draw_card) -> str:
+    """The small text under a card's header in a colour that is too dark there. It was dark grey on almost
+    black, with a contrast of 3.5."""
+    dark, draw_text = [], ImageDraw.ImageDraw.text
+
+    def text(self, xy, text, *args, **kw):
+        small = xy[1] > cards._px(140) and kw["font"].size <= cards._px(24)
+        if small and any(map(str.isalnum, text)) and contrast(kw["fill"], cards.PANEL_SURFACE) < 4.5:
+            dark.append(text)
+        return draw_text(self, xy, text, *args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(ImageDraw.ImageDraw, "text", text)
+        draw_card()
+    return "".join(dark)
+
+
 INK = (0, 0, 0)
 SHAPES = {
     "dot": lambda pen: pen.ellipse((10, 10, 50, 50), fill=INK),
@@ -188,7 +216,7 @@ def test_before_the_first_battle_a_row_has_no_place_and_no_mark():
         cards.PAD + cards.COL_BADGE - 8,
         cards.LABELS_BASELINE + 2,
     )
-    assert _near(_pixels(placed, label), cards.DIM, 25) and not _near(_pixels(im, label), cards.DIM, 25)
+    assert _near(_pixels(placed, label), cards.MUTED, 25) and not _near(_pixels(im, label), cards.MUTED, 25)
 
 
 def test_final_standings_and_medals_render_in_the_header():
@@ -222,10 +250,14 @@ def test_the_text_is_large_enough_for_a_phone():
     heights = [_letter_height(im, cards.TEXT, x, middle) for x in (place, name, stars, destruction)]
     assert all(h >= least for h, least in zip(heights, (24, 22, 24, 21), strict=True)), heights
     head = (left + cards.COL_BADGE, left + cards.COL_BADGE + 50)
-    assert _letter_height(im, cards.DIM, head, cards.LABELS_BASELINE - 6, 10) >= 12
+    assert _letter_height(im, cards.MUTED, head, cards.LABELS_BASELINE - 6, 10) >= 12
     zoned = open_png(cards.render_cwl_standings(**ZONE_BASE))
     arrow = (left + cards.COL_ARROW - 12, left + cards.COL_ARROW + 12)
     assert _letter_height(zoned, cards.UP, arrow, middle) >= 13
+
+
+def test_the_heads_of_the_columns_can_be_read(monkeypatch):
+    assert hard_to_read(monkeypatch, lambda: cards.render_cwl_standings(**ZONE_BASE)) == ""
 
 
 def test_the_longest_texts_leave_each_other_free():

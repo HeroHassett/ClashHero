@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 from PIL import Image, ImageDraw
-from test_cards import LIME, PINK, picture, spot
+from test_cards import LIME, PINK, hard_to_read, picture, spot
 
 from clashhero.services import cards
 from clashhero.services.army import parse_army
@@ -256,6 +256,12 @@ def count_sizes(monkeypatch, draw_card) -> set[float]:
 def test_the_counts_on_the_icons_are_large(monkeypatch):
     """They were 13 pixels high, 4 on a phone."""
     assert count_sizes(monkeypatch, lambda: render([battle()])) == {15}
+
+
+def test_the_small_text_can_be_read(monkeypatch):
+    kinds = [battle(), battle(army=None), battle(army=None, stars=None), battle(autofill=True)]
+    more = [battle(army=None)] * cards.MAX_CARD_BATTLES  # it says that they aren't all there
+    assert hard_to_read(monkeypatch, lambda: render(more + kinds)) == ""
 
 
 def test_only_the_latest_battles_are_drawn():
