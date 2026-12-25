@@ -23,7 +23,8 @@ async def test_create_list_expire_delete(db):
     assert len(await repo.list_flags(db, 1, later, include_expired=True)) == 2
     assert [r["flag_type"] for r in await repo.list_flags(db, 1, NOW, flag_type="strike")] == ["strike"]
     assert len(await repo.active_flags(db, 1, "#P1", NOW)) == 1
-    assert not await repo.delete_flag(db, 2, f1)  # other guild's id space
+    assert await repo.get_flag(db, 2, f1) is None  # other guild's id space
+    assert not await repo.delete_flag(db, 2, f1)
     assert await repo.delete_flag(db, 1, f1)
     assert await repo.active_flags(db, 1, "#P1", NOW) == []
 
@@ -309,10 +310,10 @@ class _Server:
         raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
 
 
-async def flag_with_dm(db, server, reason="late to war", **link):
+async def flag_with_dm(db, server, kind="ban", *, verified=False, **options):
     """/flag create with the direct message on, for an account linked to user 7. Gives user 7 and
     what the manager reads about the message."""
-    await db.link_player("#P2Y", 7, **link)
+    await db.link_player("#P2Y", 7, verified=verified)
     player, answers = _User(), []
 
     async def send(**kw):
@@ -329,8 +330,9 @@ async def flag_with_dm(db, server, reason="late to war", **link):
         response=NS(defer=defer),
         followup=NS(send=send),
     )
-    ban = cog.TYPE_CHOICES[0]
-    await cog.Flags.create.callback(flags, interaction, ban, "#P2Y", reason=reason, dm=True)
+    [flag_type] = [choice for choice in cog.TYPE_CHOICES if choice.value == kind]
+    options = {"reason": "late to war", **options}
+    await cog.Flags.create.callback(flags, interaction, flag_type, "#P2Y", dm=True, **options)
     return player, answers[-1].fields[-1].value
 
 
@@ -338,6 +340,31 @@ async def test_a_flag_is_sent_to_a_member_of_the_server(db):
     player, status = await flag_with_dm(db, _Server(7))
     assert [kw["embed"].title for kw in player.sent] == ["You were banned from Family's clans"]
     assert status == "📨 Sent to <@7>."
+
+
+async def test_a_strikes_message_says_what_it_counts_and_what_the_active_ones_add_up_to(db):
+    await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES ('#P2Y', 'Alice', 'x')")
+    now = datetime.now(UTC)
+    await repo.create_flag(db, 1, "#P2Y", "strike", None, 9, now)
+    await repo.create_flag(db, 1, "#P2Y", "strike", None, 9, now - timedelta(days=9), expiry_days=2, weight=5)
+    await repo.create_flag(db, 2, "#P2Y", "strike", None, 9, now, weight=5)
+    player, _ = await flag_with_dm(db, _Server(7), "strike", weight=2, expiry_days=30)
+    [message] = player.sent
+    embed = message["embed"]
+    assert embed.title == "You received a strike in Family"
+    assert embed.description.split("\n") == [
+        f"Account: [Alice]({player_link('#P2Y')}) `#P2Y`",
+        "This strike counts as **2**. Your active strikes on this account add up to **3**.",
+    ]
+    reason, expires = embed.fields
+    assert reason.value == "late to war" and expires.value.startswith("<t:")
+
+
+async def test_a_bans_message_says_nothing_about_strikes(db):
+    await repo.create_flag(db, 1, "#P2Y", "strike", None, 9, datetime.now(UTC), weight=4)
+    player, _ = await flag_with_dm(db, _Server(7), "ban")
+    [message] = player.sent
+    assert message["embed"].description == f"Account: [#P2Y]({player_link('#P2Y')})"
 
 
 @pytest.mark.parametrize("verified", [False, True])
@@ -501,3 +528,21 @@ async def test_a_flagged_player_who_joins_is_posted_once(db):
         NS(clan_tag="#C", clan_name="Clan", member=NS(tag="#P2", name="B", town_hall=15), member_count=11)
     )
     assert len(channel.sent) == 1
+
+
+async def test_an_expired_ban_warns_nobody(db):
+    await db.add_guild_clan(1, "#C")
+    await db.set_server_log(1, "flag_alert", 50)
+    now = datetime.now(UTC)
+    await repo.create_flag(db, 1, "#P1", "ban", None, 9, now - timedelta(days=9), expiry_days=2)
+    channel = _Channel()
+    flags = cog.Flags(NS(db=db, get_channel={50: channel}.get))
+    joined = NS(clan_tag="#C", clan_name="Clan", member=NS(tag="#P1", name="A", town_hall=16), member_count=9)
+    await flags.on_clash_member_join(joined)
+    assert channel.sent == []
+    # With a strike there is an alert, and the ban isn't in it.
+    await repo.create_flag(db, 1, "#P1", "strike", None, 9, now)
+    await flags.on_clash_member_join(joined)
+    [post] = channel.sent
+    assert post["embed"].description.startswith("⚠️ Joined with **1** active strike\n")
+    assert "Ban" not in post["embed"].fields[0].value

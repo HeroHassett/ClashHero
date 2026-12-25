@@ -1,6 +1,7 @@
 """What a leader reads after giving a player a ban or a strike (the flag as it was saved, and whether
 anybody is warned when that player joins), and how they find a flag again to delete it."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -279,3 +280,23 @@ async def test_a_name_typed_without_picking_a_flag_deletes_nothing(server, typed
     with pytest.raises(ResolveError, match="^Pick a flag from the list in the `flag_id` option"):
         await delete(server, typed)
     assert len(await offered(server)) == 1
+
+
+async def test_a_flag_that_two_people_delete_at_once_is_deleted_once(server):
+    await flag(server, "ban")
+    answers = await asyncio.gather(delete(server, "1"), delete(server, "1"), return_exceptions=True)
+    [refused] = [answer for answer in answers if isinstance(answer, ResolveError)]
+    [done] = [answer for answer in answers if answer is not refused]
+    assert str(refused).startswith("No flag `#1` in this server.") and done.startswith("✅ Ban deleted.")
+
+
+async def test_nobody_else_sees_the_answers(server):
+    """They show the reason."""
+    i = used_by(Bot(server), 9, manager=True)
+    flags = cog.Flags(i.client)
+    await flags.create.callback(flags, i, BAN, ALICE, reason="Took the war loot")
+    await flags.delete.callback(flags, i, "1")
+    await flags.create.callback(flags, i, STRIKE, ALICE, reason="Late", dm=True)
+    ways = (i.response.send_message, i.response.defer, i.followup.send)
+    private = [answer.kwargs["ephemeral"] for way in ways for answer in way.await_args_list]
+    assert private == [True] * 4
