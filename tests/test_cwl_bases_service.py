@@ -27,7 +27,8 @@ from clashhero.utils.resolve import ResolveError
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 LOCKS = NOW + timedelta(hours=20)
-SET_IT = f"🔒 Set it in the game before {ts(LOCKS, 'f')} ({ts(LOCKS, 'R')}), then press **Base set ✅**."
+SET_BY = f"🔒 Set it in the game before {ts(LOCKS, 'f')} ({ts(LOCKS, 'R')})."
+SET_IT = f"{SET_BY.removesuffix('.')}, then press **Base set ✅**."
 # Player names that would spoil a message, and how it shows them.
 ODD_NAMES = [("\u3164", "#P1"), ("\u202ecilA", "cilA"), ("*A* @here", "\\*A\\* @\u200bhere")]
 SEASON = "2026-12"
@@ -555,6 +556,7 @@ async def test_players_nobody_can_message_share_one_post_with_the_summary(db, mo
         "📨 Round **1** bases sent to 1 player · automatically",
         f"⚠️ **14 players aren't linked to Discord**, {NOT_LINKED}",
         *(row(f"Player {n:02}", f"Base {n:02}") for n in range(2, 16)),
+        SET_BY,
         LINK_HINT,
     ]
     stored = await rows_by_tag(db, rid)
@@ -601,6 +603,7 @@ async def test_a_list_says_what_goes_into_the_clan_castle(db, monkeypatch):
         row("Alpha", "Ring"),
         r"-# 🏰 2 Ice Golems, \*1\* witch",
         row("Bravo", "Moat"),
+        SET_BY,
         LINK_HINT,
     ]
 
@@ -610,10 +613,12 @@ async def test_one_player_nobody_can_message(db, monkeypatch):
     await db.link_player("#P1", 101)
     await add_bases(db, "Ring", "Moat")
     await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=None)
-    assert lines_of(w.channel.sent[-1])[1:3] == [
+    assert lines_of(w.channel.sent[-1])[1:] == [
         "⚠️ **1 player isn't linked to Discord**, so I can't message them. "
         "Their base (tap it to open it in the game):",
         row("Bravo", "Moat"),
+        SET_BY,
+        LINK_HINT,
     ]
 
 
@@ -627,12 +632,27 @@ async def test_a_long_list_takes_several_posts_and_keeps_each_player_together(db
     assert len(pages) > 1 and all(len("\n".join(page)) <= 4096 for page in pages)
     assert first[0].startswith("📨") and first[1].startswith("⚠️ **30 players")
     assert not any(line.startswith(("📨", "⚠️")) for page in more for line in page)
-    assert [page.count(LINK_HINT) for page in pages] == [0] * len(more) + [1]
-    listed = [line for page in pages for line in page if not line.startswith(("📨", "⚠️", "-# Once"))]
+    assert pages[-1][-2:] == [SET_BY, LINK_HINT] and sum(page.count(SET_BY) for page in pages) == 1
+    around = ("📨", "⚠️", SET_BY, LINK_HINT)
+    listed = [line for page in pages for line in page if not line.startswith(around)]
     assert listed[::2] == [row(f"Player {n:02}", f"Base {n:02}") for n in range(1, 31)]
     for page in pages:  # the troops are below their player, not on the next post
-        rows = [line for line in page if not line.startswith(("📨", "⚠️", "-# Once"))]
+        rows = [line for line in page if not line.startswith(around)]
         assert [line.startswith("-# 🏰") for line in rows] == [False, True] * (len(rows) // 2)
+
+
+async def test_a_full_list_leaves_room_for_the_lines_below_it(db, monkeypatch):
+    """Below it stand the lock time, that it's close, and what to do about a missing and a wrong link."""
+    w = await world(db, monkeypatch, outsiders={101})
+    await db.link_player("#P1", 101)
+    monkeypatch.setattr(rounds, "_now", lambda: LOCKS - timedelta(minutes=10))
+    lineup = [(f"#P{n}", f"Player {n:02}", 16) for n in range(1, 21)]
+    for base_id in await add_bases(db, *(f"Base {n:02}" for n in range(1, 21))):
+        await bases.update_base(db, base_id, cc_troops="x" * 74)  # they'd just fit without those lines
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1, lineup)), by=7)
+    first, last = (kw["embed"].description for _, kw in w.channel.sent[1:])
+    assert "Under 30 minutes left" in last and last.endswith("take it back with `/verify`.")
+    assert max(len(first), len(last)) <= 4096
 
 
 async def test_whoever_is_only_on_the_list_gets_no_reminder(db, monkeypatch):
@@ -663,6 +683,7 @@ async def test_a_base_without_a_copy_link_keeps_its_card(db, monkeypatch):
         "⚠️ **2 players aren't linked to Discord**, so I can't message them. Their bases (tap one to open it "
         "in the game; 1 more is above):",
         row("Bravo", "Moat"),
+        SET_BY,
         LINK_HINT,
     ]
     stored = await rows_by_tag(db, rid)
@@ -692,6 +713,7 @@ async def test_everybody_nobody_can_message_is_counted_once(db, monkeypatch):
         "one to open it in the game; 2 more are above):",
         row("Delta", "Base Delta"),
         row("Echo", "Base Echo"),
+        SET_BY,
         f"{LINK_HINT} If a link is wrong, they can take it back with `/verify`.",
     ]
 
@@ -730,7 +752,7 @@ async def test_a_card_the_channel_refuses_isnt_said_to_be_there(db, monkeypatch)
     await add_bases(db, "Moat")
     report = await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=7)
     assert (report.sent, report.unlinked, report.undelivered) == (1, [], ["Alpha"])
-    head, still, about, bravo, _ = lines_of(w.channel.sent[-1])
+    head, still, about, bravo, *_ = lines_of(w.channel.sent[-1])
     assert head == "📨 Round **1** bases are out · by <@7>"
     assert still.startswith("⚠️ Still to send (no DM and no post here): Alpha. ")
     assert about.startswith("⚠️ **1 player isn't linked to Discord**") and bravo == row("Bravo", "Moat")
@@ -806,6 +828,7 @@ async def test_the_summary_names_who_is_linked_to_an_outsider(db, monkeypatch):
         "⚠️ **1 player isn't linked to anybody in this server**, so I can't message them. "
         "Their base (tap it to open it in the game):",
         row("Bravo", "Moat") + " (linked to somebody who isn't in this server)",
+        SET_BY,
         "-# If the link is wrong, they can take it back with `/verify`.",
     ]
 
@@ -819,6 +842,7 @@ async def test_a_list_with_and_without_a_wrong_link(db, monkeypatch):
         f"⚠️ **2 players aren't linked to anybody in this server**, {NOT_LINKED}",
         row("Alpha", "Ring"),
         row("Bravo", "Moat") + " (linked to somebody who isn't in this server)",
+        SET_BY,
         f"{LINK_HINT} If a link is wrong, they can take it back with `/verify`.",
     ]
 
@@ -848,7 +872,8 @@ async def test_a_changed_base_isnt_sent_outside_the_server(db, monkeypatch):
     assert w.dms.calls == []
     (post,) = w.channel.sent[posts:]
     assert lines_of(post) == [
-        f"🔁 New base for round **1**: {row('Bravo', 'Newer')} (linked to somebody who isn't in this server)"
+        f"🔁 New base for round **1**: {row('Bravo', 'Newer')} (linked to somebody who isn't in this server)",
+        SET_BY,
     ]
 
 
@@ -863,7 +888,7 @@ async def test_a_changed_base_is_one_line_for_a_player_nobody_can_message(db, mo
     change = await rounds.change_base(w.bot, rid, alpha["id"], newer)
     assert (change.outcome, change.via) == ("sent", "list")
     (post,) = w.channel.sent[posts:]
-    assert lines_of(post) == [f"🔁 New base for round **1**: {row('Alpha', 'Newer')}"]
+    assert lines_of(post) == [f"🔁 New base for round **1**: {row('Alpha', 'Newer')}", SET_BY]
     alpha = (await rows_by_tag(db, rid))["#P1"]
     assert (alpha["base_id"], alpha["status"], alpha["delivered_via"]) == (newer, "sent", "list")
 
@@ -1026,11 +1051,19 @@ async def test_three_star_swap_isnt_sent_outside_the_server(db, monkeypatch):
     assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW) is True
     assert w.dms.calls == []
     (post,) = w.channel.sent[posts:]
-    assert lines_of(post) == [
-        f"🔁 New base for round **2**: {row('Alpha', 'Spiral')} (linked to somebody who isn't in this server)"
-    ]
+    outsider = "(linked to somebody who isn't in this server)"
+    assert lines_of(post) == [f"🔁 New base for round **2**: {row('Alpha', 'Spiral')} {outsider}", SET_BY]
     alpha = (await rows_by_tag(db, r2))["#P1"]
     assert (alpha["status"], alpha["delivered_via"]) == ("sent", "list")
+
+
+async def test_a_late_swap_for_a_player_nobody_can_message_says_to_hurry(db, monkeypatch):
+    w = await world(db, monkeypatch, only_three_starred=True)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    await next_round(w, 1)
+    await rounds.prepare_round(w.bot, event(2))
+    await rounds.on_three_star(w.bot, war(1), attack("#P1"), LOCKS - timedelta(minutes=10))
+    assert lines_of(w.channel.sent[-1])[1:] == [SET_BY, "⚠️ **Under 30 minutes left**: set it now."]
 
 
 async def test_three_star_only_marks_when_next_round_not_swap_round(db, monkeypatch):

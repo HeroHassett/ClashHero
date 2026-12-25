@@ -76,7 +76,7 @@ from clashhero.services.outbox import (
 from clashhero.utils.checks import has_permission
 from clashhero.utils.fmt import and_list, guild_color, plain_name, plain_text, shown_name, ts
 from clashhero.utils.resolve import ResolveError
-from clashhero.utils.style import ICONS, SEP, chip_width, fail_embed, ok_embed
+from clashhero.utils.style import ICONS, LIST_CHUNK, SEP, chip_width, fail_embed, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -104,7 +104,6 @@ LAST_LOOKS = timedelta(hours=1)  # from this long before the lock on, more often
 LAST_LOOKS_EVERY = timedelta(minutes=5)
 LOOK_AGAIN = timedelta(minutes=11)  # after a send: the lineup the game gave may have been ten minutes old
 LOOK_SECONDS = 20  # how long the game may take to answer: a round, or a leader, waits for it
-LIST_MAX = 3900  # characters of a post that lists bases, which leaves room for the lines below them
 NOT_RECORDED_YET = "9999"  # sorts after every recorded ``used_at`` time
 REASON_TEXTS = {  # a first base needs none: the message says whose it is and for which round
     "schedule": "Time to swap: here's a fresh base.",
@@ -828,7 +827,7 @@ def _list_posts(
     for player in players:
         text, listed = posts[-1]
         lines = _base_lines(player, names, width, troops=troops)
-        if listed and len("\n".join((*text, lines))) > LIST_MAX:
+        if listed and len("\n".join((*text, lines, end))) > LIST_CHUNK:  # this may be the last post
             text, listed = [], []
             posts.append((text, listed))
         text.append(lines)
@@ -912,14 +911,15 @@ async def _post_list(
     go, and mark them ``sent`` once they're out. The other arguments and the answer: ``_send_drafts``."""
     players, went = report.listed, {}
     names = await _names(bot.db, rnd["guild_id"], players)
+    until = _deadline(rnd["locks_at"], now or _now(), "") or ""
     if summary is not None:
         intro, hint = _not_messaged(report)
-        posts = _list_posts(players, names, f"{summary(report)}\n{intro}", hint)
+        posts = _list_posts(players, names, f"{summary(report)}\n{intro}", f"{until}\n{hint}")
     elif len(players) == 1:
         lines = _base_lines(players[0], names)
-        posts = [(f"🔁 New base for round **{rnd['round_no']}**: {lines}", players)]
+        posts = [(f"🔁 New base for round **{rnd['round_no']}**: {lines}\n{until}", players)]
     else:
-        posts = _list_posts(players, names, f"🔁 New bases for round **{rnd['round_no']}**:")
+        posts = _list_posts(players, names, f"🔁 New bases for round **{rnd['round_no']}**:", until)
     report.listed = []
     for n, (text, listed) in enumerate(posts):
         try:
