@@ -1,6 +1,7 @@
 """Layout of the war / CWL / stats views: block layout, icons, chip alignment and Discord size limits."""
 
 import re
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
@@ -13,6 +14,7 @@ from clashhero.cogs._war_embeds import (
     BLANK,
     EMBED_LIMIT,
     FIELD_LIMIT,
+    SMALL_PHONE_WIDTH,
     add_fields,
     attack_rank_table,
     attack_totals,
@@ -384,9 +386,81 @@ def test_cwl_summaries():
     assert cwl_stars_summary(rows) == "★ **31** stars · ★★★ **7** triples · **1,156%** destruction"
 
 
-def test_standings_table_groups_the_thousands():
-    rows = [Standing("#C", "Us", stars=212, destruction=8857.6, wins=7)]
-    assert code_lines(standings_table(rows))[1] == "1  282  8,858%  7-0-0  Us"
+LONG_NAMES = [
+    Standing("#C", "W" * 15, stars=315, destruction=10190.4, wins=7),
+    *(Standing(f"#{i}", f"{i}" + "W" * 14, stars=300 - i, destruction=9000.6, losses=7) for i in range(2, 9)),
+]
+ZONE_ICONS = ("ui_blank", "ui_arrow_up", "ui_arrow_down", "ui_draw")
+
+
+def test_standings_table_fits_a_phone():
+    lines = code_lines(standings_table(LONG_NAMES))
+    assert lines[:3] == [
+        "# ★   DEST% W-L CLAN",
+        "1 385 10190 7-0 WWWWWWWWWWWWWWW",
+        "2 298  9001 0-7 2WWWWWWWWWWWWWW",
+    ]
+    assert max(map(display_width, lines)) <= SMALL_PHONE_WIDTH
+
+
+def test_standings_table_has_the_draws_once_a_clan_has_one():
+    rows = [
+        Standing("#C", "Us", stars=9, wins=1, losses=1),
+        Standing("#X", "Them", stars=9, losses=1, ties=1),
+    ]
+    assert code_lines(standings_table(rows)) == [
+        "# ★  DEST% W-L-D CLAN",
+        "1 19     0 1-1-0 Us",
+        "2  9     0 0-1-1 Them",
+    ]
+
+
+def test_every_row_of_the_standings_has_its_zone_in_front(monkeypatch):
+    icons(monkeypatch, *ZONE_ICONS)
+    assert standings_table(eight_clans(), "Titan League I").split("\n") == [
+        "<:ui_blank:1> `# ★  DEST% W-L CLAN `",
+        "<:ui_arrow_up:1> `1 99     0 6-0 Clan1`",
+        "<:ui_draw:1> `2 88     0 5-0 Clan2`",
+        "<:ui_draw:1> `3 77     0 4-0 Clan3`",
+        "<:ui_draw:1> `4 66     0 3-0 Clan4`",
+        "<:ui_draw:1> `5 55     0 2-0 Clan5`",
+        "<:ui_draw:1> `6 44     0 1-0 Clan6`",
+        "<:ui_arrow_down:1> `7 33     0 0-0 Clan7`",
+        "<:ui_arrow_down:1> `8 32     0 0-0 Clan8`",
+    ]
+
+
+@pytest.mark.parametrize("draws", [0, 1])
+def test_a_row_with_its_zone_stays_on_one_line_of_a_phone(monkeypatch, draws):
+    icons(monkeypatch, *ZONE_ICONS)
+    rows = [replace(s, ties=draws) for s in LONG_NAMES]
+    rows[3].name = "`Clan` " + "W" * 8  # a ` would end the code
+    lines = [line.split(" ", 1)[1] for line in standings_table(rows, "Titan League I").split("\n")]
+    assert all(line.count("`") == 2 and line[0] == line[-1] == "`" for line in lines)
+    assert {display_width(line) - 2 for line in lines} == {31}
+
+
+@pytest.mark.parametrize(
+    ("clans", "league", "uploaded"),
+    [
+        (8, None, ZONE_ICONS),
+        (8, "Mystery League", ZONE_ICONS),
+        (6, "Titan League I", ZONE_ICONS),  # who moves up and down isn't known for a smaller group
+        (8, "Titan League I", ZONE_ICONS[1:]),  # one of the icons isn't there (yet)
+    ],
+)
+def test_standings_without_zones_are_one_block(monkeypatch, clans, league, uploaded):
+    icons(monkeypatch, *uploaded)
+    rows = eight_clans()[:clans]
+    assert standings_table(rows, league) == standings_table(rows)
+    assert len(code_lines(standings_table(rows))) == clans + 1
+
+
+def test_places_that_may_be_wrong_have_no_zones_in_front(monkeypatch):
+    icons(monkeypatch, *ZONE_ICONS)
+    league = "Titan League I"
+    text = standings_description(eight_clans(), "#1", round_no=3, rounds=7, league=league, no_place="why")
+    assert text.startswith(f"**{league}** · Round **3**/7\nwhy\n```\n")
 
 
 def test_standings_description_names_our_place(monkeypatch):
@@ -401,9 +475,9 @@ def test_standings_description_names_our_place(monkeypatch):
     assert head == "**Crystal League I** · Round **3**/7"
     assert ours == "▲ **Us\\_** · **2nd** of 2 · ★ **45** stars"
     assert code_lines(table_text) == [
-        "#  ★   DEST  W-L-T  CLAN",
-        "1  60    0%  3-0-0  Top",
-        "2  45    0%  2-1-0  Us_",
+        "# ★  DEST% W-L CLAN",
+        "1 60     0 3-0 Top",
+        "2 45     0 2-1 Us_",
     ]
     # No league known, our clan didn't move: no icon, no arrow.
     head, ours, _ = standings_description(rows, "#C", round_no=1, rounds=7).split("\n", 2)
@@ -417,7 +491,7 @@ def test_standings_description_names_our_place(monkeypatch):
 
 
 def eight_clans():
-    return [Standing(f"#{i}", f"Clan{i}", stars=40 - i, wins=7 - i) for i in range(1, 9)]
+    return [Standing(f"#{i}", f"Clan{i}", stars=40 - i, wins=max(7 - i, 0)) for i in range(1, 9)]
 
 
 def test_standings_description_final_with_zones_and_medals():

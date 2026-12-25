@@ -73,8 +73,8 @@ def test_cwl_standings_clan_last():
         for i, n in enumerate(FANCY)
     ]
     text = W.standings_table(rows)
-    assert assert_names_last(text, "CLAN") == len(FANCY)
-    assert code_blocks(text)[0][1] == "1  130  900%  3-1-0  Bo✨Butter"  # stars with the win bonus
+    assert assert_names_last(text, "CLAN", gap=1) == len(FANCY)
+    assert code_blocks(text)[0][1] == "1 130   900 3-1 Bo✨Butter"  # stars with the win bonus
 
 
 def _member(i: int, name: str, th: int) -> NS:
