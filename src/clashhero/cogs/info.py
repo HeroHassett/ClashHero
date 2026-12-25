@@ -62,7 +62,7 @@ from clashhero.cogs._info_embeds import (
     with_icon,
     zone_label,
 )
-from clashhero.cogs._live_embeds import ACTIVITY, clan_header, trophy_table
+from clashhero.cogs._live_embeds import ACTIVITY, clan_header, since_lines, trophy_table
 from clashhero.cogs._log_embeds import arrow, result_arrow
 from clashhero.cogs._options import CLAN_OPTION, PLAYER_OPTION, SEASON_OPTION, USER_OPTION
 from clashhero.cogs._war_embeds import grouped_table, phone_table, plural, rank_table
@@ -97,6 +97,7 @@ from clashhero.utils.resolve import (
     resolve_player,
 )
 from clashhero.utils.seasons import (
+    Window,
     game_season,
     previous_game_season,
     season_by_id,
@@ -542,21 +543,30 @@ class Info(BaseCog):
         buckets, tz = activity_histogram(rows, offset), zone_label(offset)
         days = activity_days(rows, now.replace(minute=0, second=0, microsecond=0))
         busiest, counted = busiest_hours(buckets, offset, now), f"Activity: {ACTIVITY}"
+        since = await self._linked_this_week(tags, now)
         image = await self._activity_image(tags, buckets, tz, days=days)
         if image is not None:
             notice = maintenance_notice(self.bot)
             small = SEP.join([counted, f"Updated {ts(now)}"])
-            above = [f"-# {notice}" if notice else None, busiest, f"-# {small}"]
+            above = [f"-# {notice}" if notice else None, busiest, *since, f"-# {small}"]
             return "\n".join(filter(None, above)), [image]
+        chart = render_histogram(buckets) if any(buckets) else cards.NO_ACTIVITY
         e = await make_embed(
             self.bot,
             guild_id,
             title=await self._activity_title(tags),
-            description="\n".join(filter(None, [busiest, render_histogram(buckets)])),
+            description="\n".join(filter(None, [busiest, chart, *since])),
             timestamp=now,
         )
         e.set_footer(text=f"Last {plural(days, 'day')}, hours in {tz} · {counted}")
         return e, []
+
+    async def _linked_this_week(self, tags: list[str], now: datetime) -> list[str]:
+        """Small print for the clans that were only added in the last seven days: since when they count."""
+        week = Window("", now - timedelta(days=7), now + timedelta(days=1))
+        since = {tag: await counted_since(self.db, tag, week.start) for tag in tags}
+        names = {tag: (await self._clan_name_badge(tag))[0] or tag for tag in tags}
+        return since_lines(week, since, names)
 
     async def _activity_title(self, tags: list[str]) -> str:
         """ "Activity · Clan name" for one clan, "Activity · 12 clans" for several (within the

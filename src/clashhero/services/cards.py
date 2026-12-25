@@ -3779,6 +3779,7 @@ ACT_PLOT_BOTTOM = ACT_CHART_TOP + ACT_CHART_H - 46  # room for the hour labels
 ACT_BAR_FILL = 0.68  # share of an hour's slot the bar takes
 ACT_BADGE = 84
 ACT_NAMED = 3  # clans whose names are under the title
+NO_ACTIVITY = "No activity recorded in the last 7 days."
 
 
 def nice_ticks(top: int, target: int = 4) -> list[int]:
@@ -3810,12 +3811,9 @@ def activity_tiles(card: ActivityCard) -> list[tuple[str, str, str | None]]:
     if not total:
         return [("ACTIVITY", "0", None), ("BUSIEST HOUR", "—", None), ("BUSIEST 3 HOURS", "—", None)]
     peak, start = _peak(buckets), busiest_window(buckets)
+    a_day = round(total / card.days)
     return [
-        (
-            "ACTIVITY",
-            f"{total:,}",
-            f"about {round(total / card.days):,} a day" if card.days > 1 else None,
-        ),
+        ("ACTIVITY", f"{total:,}", f"about {a_day:,} a day" if card.days > 1 and a_day else None),
         ("BUSIEST HOUR", f"{peak:02d}:00 {card.tz}", f"{buckets[peak]:,}"),
         (
             "BUSIEST 3 HOURS",
@@ -3830,7 +3828,8 @@ def _peak(buckets: Sequence[int]) -> int:
 
 
 def render_activity(card: ActivityCard) -> bytes:
-    """PNG: header (logo, clan, hours' time zone, badge), three stat tiles, then a bar per hour."""
+    """PNG: header (logo, clan, hours' time zone, badge), three stat tiles, then a bar per hour (or that
+    there was no activity)."""
     with _RENDER_LOCK:
         image = _render_activity(card)
     buf = io.BytesIO()
@@ -3860,7 +3859,12 @@ def _render_activity(card: ActivityCard) -> Image.Image:
         "left",
     )
     buckets = activity_buckets(card)
-    _activity_bars(draw, buckets, _peak(buckets) if any(buckets) else None)
+    if any(buckets):
+        _activity_bars(draw, buckets, _peak(buckets))
+    else:
+        font = _inter(26, 500)
+        base = _baseline(font, _px(ACT_CHART_TOP + ACT_CHART_H / 2))
+        draw.text((_px(WIDTH / 2), base), NO_ACTIVITY, font=font, fill=MUTED, anchor="ms")
     return canvas.resize((WIDTH, ACT_HEIGHT), Image.Resampling.LANCZOS)
 
 
@@ -3875,7 +3879,8 @@ def _activity_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Activ
         right = bx - _px(24)
     max_w = right - x
     _tracked(draw, x, _px(HEADER_TOP + 18), "CLAN ACTIVITY", _inter(13, 600), GOLD, _px(1.9), "left")
-    name = _name_or_tag(card.title, ", ".join(card.clans), (_cinzel(34), *_fallback_fonts(34)))
+    clans = ", ".join(card.clans)
+    name = _name_or_tag(card.title, clans, (_cinzel(34), *_fallback_fonts(34)))
     runs: list[Run] = []
     for size in range(34, 23, -1):
         runs = _runs(name, (_cinzel(size), *_fallback_fonts(size)))
@@ -3884,19 +3889,23 @@ def _activity_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Activ
     else:
         runs = fit_runs(name, (_cinzel(24), *_fallback_fonts(24)), max_w)
     _gradient_runs(canvas, x, _px(HEADER_TOP + 58), runs)
-    _draw_runs(draw, x, _px(HEADER_TOP + 88), _activity_clans(card, max_w), MUTED)
+    _draw_runs(draw, x, _px(HEADER_TOP + 88), _activity_clans(card, max_w, named=name != clans), MUTED)
 
 
-def _activity_clans(card: ActivityCard, max_w: float) -> list[Run]:
+def _activity_clans(card: ActivityCard, max_w: float, named: bool = True) -> list[Run]:
     """The line under the title: "#2PP · last 7 days", for several clans "Meadow, Harbor, Echo and 9 more
-    · last 7 days". When it's too long only the names are cut."""
+    · last 7 days", and "Last 7 days" where the title is the tag already (not ``named``). When it's too
+    long only the names are cut."""
     fonts = _text_fonts(17, 500)
+    span = "last 24 hours" if card.days == 1 else f"last {card.days} days"
+    if not named:
+        return _runs(span.capitalize(), fonts)
     more = len(card.clans) - ACT_NAMED
     end = [f"and {more} more"] if more > 0 else []
-    end += ["·", "last 24 hours" if card.days == 1 else f"last {card.days} days"]
+    end += ["·", span]
     tail = [(" ", fonts[0]), *_runs(" ".join(end), fonts)]
-    named = zip_longest(card.clans[:ACT_NAMED], card.tags[:ACT_NAMED], fillvalue="")
-    names = ", ".join(_name_or_tag(name, tag, fonts) for name, tag in named)
+    first = zip_longest(card.clans[:ACT_NAMED], card.tags[:ACT_NAMED], fillvalue="")
+    names = ", ".join(_name_or_tag(name, tag, fonts) for name, tag in first)
     return [*fit_runs(names, fonts, max_w - _runs_width(tail)), *tail]
 
 
@@ -3920,7 +3929,7 @@ def _activity_tile(canvas, draw, left: float, width: float, label: str, value: s
     draw.text((_px(left + 18), base), value, font=font, fill=TEXT, anchor="ls")
 
 
-def _activity_bars(draw: ImageDraw.ImageDraw, buckets: Sequence[int], peak: int | None) -> None:
+def _activity_bars(draw: ImageDraw.ImageDraw, buckets: Sequence[int], peak: int) -> None:
     """Recessive gridlines with their values, one bar per hour (rounded top, square base), the
     busiest hour brighter with its count above it, and every third hour labelled below."""
     ticks = nice_ticks(max(buckets))
@@ -3956,9 +3965,8 @@ def _activity_bars(draw: ImageDraw.ImageDraw, buckets: Sequence[int], peak: int 
             draw.text(
                 (_px(cx), _px(ACT_PLOT_BOTTOM + 28)), f"{h:02d}:00", font=label_font, fill=MUTED, anchor="ms"
             )
-    if peak is not None:
-        cx = ACT_PLOT_L + slot * (peak + 0.5)
-        font = _inter(15, 700)
-        draw.text(
-            (_px(cx), y_of(buckets[peak]) - _px(10)), f"{buckets[peak]:,}", font=font, fill=TEXT, anchor="ms"
-        )
+    cx = ACT_PLOT_L + slot * (peak + 0.5)
+    font = _inter(15, 700)
+    draw.text(
+        (_px(cx), y_of(buckets[peak]) - _px(10)), f"{buckets[peak]:,}", font=font, fill=TEXT, anchor="ms"
+    )

@@ -70,7 +70,7 @@ def test_a_name_that_shows_nothing_gives_way_to_the_tag(draw, name):
     assert draw(name, TAG) == draw(TAG, TAG)
 
 
-@pytest.mark.parametrize("card", ["armies", "season"])
+@pytest.mark.parametrize("card", ["armies", "season", "activity"])
 def test_a_tag_in_place_of_the_name_is_there_once(monkeypatch, card):
     """These cards have the tag beside or under the name."""
     texts = []
