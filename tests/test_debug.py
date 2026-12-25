@@ -305,6 +305,7 @@ async def test_autoroles_with_a_role_that_was_deleted_are_counted(db, bot):
 
 
 async def test_a_roster_whose_role_was_deleted_is_named_while_it_is_open(db, bot):
+    await rosters.create_roster(db, 1, CLAN, "War")  # gives none, so none is missing
     rid = await rosters.create_roster(db, 1, CLAN, "CWL *1*", role_id=90)
     assert (await debug(bot))["Roles it gives"] == [
         r"❌ The roster **CWL \*1\*** gives a role that was deleted in Discord. Pick another with "
