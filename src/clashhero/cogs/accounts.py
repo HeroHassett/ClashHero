@@ -372,16 +372,18 @@ class Accounts(BaseCog):
         if is_default:
             await self.db.set_default_account(target.id, player.tag)
         # An only account is the default anyway: nothing to say about it.
-        new_default = is_default and len(await self.db.get_linked_tags(target.id)) > 1
+        say_default = is_default and len(await self.db.get_linked_tags(target.id)) > 1
         whose = "your" if target.id == interaction.user.id else "their"
         label = account_label(player.name, player.tag, player.town_hall)
         if existing and not moving:
             text = f"{label} is already linked to {target.mention}"
-            text += f" and is now {whose} default account." if new_default else "."
+            if say_default:
+                text += f" and {'already' if existing['is_default'] else 'is now'} {whose} default account"
+            text += "."
         else:
             moved = f" (moved from <@{existing['discord_user_id']}>)" if moving else ""
             text = f"Linked {label} to {target.mention}{moved}."
-            text += f" It's now {whose} default account." if new_default else ""
+            text += f" It's now {whose} default account." if say_default else ""
         await interaction.followup.send(embed=ok_embed(text))
         await self._after_link(interaction, target, player, existing)
 
@@ -447,12 +449,13 @@ class Accounts(BaseCog):
     @app_commands.autocomplete(player_tag=linked_autocomplete)
     async def link_default(self, interaction: discord.Interaction, player_tag: str) -> None:
         tag = await resolve_typed_player(interaction, player_tag, own_first=True)
-        if tag not in await self.db.get_linked_tags(interaction.user.id):
+        account = {r["player_tag"]: r for r in await self.db.get_links(interaction.user.id)}.get(tag)
+        if account is None:
             raise ResolveError(f"`{tag}` isn't linked to you.")
         await self.db.set_default_account(interaction.user.id, tag)
-        label = saved_label(tag, await self.db.get_player_row(tag))
+        when = "already" if account["is_default"] else "now"
         await interaction.response.send_message(
-            embed=ok_embed(f"{label} is now your default account."), ephemeral=True
+            embed=ok_embed(f"{saved_label(tag, account)} is {when} your default account."), ephemeral=True
         )
 
     @link.command(name="list", description="Show which clan members are linked")
