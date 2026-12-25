@@ -1219,6 +1219,13 @@ async def _previous_end(db, tag: str, day: str, start: int | None) -> int | None
     return start if end is None or await repo.first_legend_days(db, day, [tag]) else end
 
 
+def _was_reset(day: str, began: int | None, before: int | None) -> bool:
+    """Whether a Monday began at 5000 again and not where the day ``before`` ended: everybody in a new
+    season, else whoever was below."""
+    monday = ranked_week(_noon(day)).id == day
+    return monday and began == LEGEND_RESET_TROPHIES and before not in (None, began)
+
+
 async def _legend_day_file(
     tag: str,
     *,
@@ -1236,6 +1243,7 @@ async def _legend_day_file(
     bod_rank: int | None = None,
     eod_estimated: bool = False,
     bod_estimated: bool = False,
+    reset: bool = False,
 ) -> discord.File | None:
     """The Legend I battle-log card as a file, or None (logged) if it can't be drawn."""
     try:
@@ -1259,6 +1267,7 @@ async def _legend_day_file(
             bod_rank=bod_rank,
             bod_estimated=bod_estimated,
             tracked=stats.tracked,
+            reset=reset,
         )
     except Exception:
         log.exception("Couldn't draw the legend day card for %s on %s", tag, day)
@@ -1319,6 +1328,7 @@ async def _day_reply(
             flag=flag,
             bod=bod,
             bod_rank=bod_rank,
+            reset=today and _was_reset(day, start, eod),
         )
     if file is not None:
         return None, file
@@ -1880,6 +1890,7 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
         bod=bod,
         bod_rank=bod_rank,
         bod_estimated=bod_estimated,
+        reset=day == today and _was_reset(day, shown.began, eod),
     )
     if card.file is None:
         color = await guild_color(bot, guild_id)

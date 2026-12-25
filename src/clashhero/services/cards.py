@@ -2248,6 +2248,7 @@ def render_legend_day(
     tracked: bool = True,
     eod_estimated: bool = False,
     bod_estimated: bool = False,
+    reset: bool = False,
 ) -> bytes:
     """PNG of a legend day as the game's Legend League battle log (list view).
 
@@ -2262,7 +2263,8 @@ def render_legend_day(
     ``bod``: a past day's trophies at the beginning of the day, shown as "BOD" on the right (today
     shows the "Total" there; the date is already in the band), with ``bod_rank``, the global rank
     at the end of the day before; ``bod_estimated`` as ``eod_estimated``; ``tracked``: False when
-    nobody recorded the day's battles."""
+    nobody recorded the day's battles; ``reset``: today began at 5000 again and not at the ``eod``, and
+    the band says so."""
     with _RENDER_LOCK:
         battles = list(attacks), list(defenses)
         image = _render_day(
@@ -2282,6 +2284,7 @@ def render_legend_day(
             tracked,
             eod_estimated,
             bod_estimated,
+            reset,
         )
     buf = io.BytesIO()
     image.save(buf, "PNG")
@@ -2310,6 +2313,7 @@ def _render_day(
     tracked: bool = True,
     eod_estimated: bool = False,
     bod_estimated: bool = False,
+    reset: bool = False,
 ) -> Image.Image:
     rows = legend_day_rows(len(attacks), len(defenses), cap)
     height = legend_day_height(rows)
@@ -2336,7 +2340,7 @@ def _render_day(
     offense = sum(b.trophies for b in attacks) if tracked else None
     defense = sum(b.trophies for b in defenses) if tracked else None
     title = "Current League Day" if today else f"League Day · {day_short}"
-    _day_band(canvas, draw, trophy, title, offense, defense)
+    _day_band(canvas, draw, trophy, title, offense, defense, reset)
 
     for side, (kind, battles) in enumerate((("attack", attacks), ("defense", defenses))):
         shown = battles[-rows:]
@@ -2398,8 +2402,11 @@ def _day_player_bar(
     _game_text(draw, x, cy, runs, size, PALE_YELLOW)
 
 
+RESET_NOTE = "\u21ba Beginning of day trophies reset to 5000"  # as under the table of /legends logs
+
+
 def _day_band(
-    canvas, draw, trophy: _TrophyIcon, title: str, offense: int | None, defense: int | None
+    canvas, draw, trophy: _TrophyIcon, title: str, offense: int | None, defense: int | None, reset: bool
 ) -> None:
     y0 = DAY_BAND[1]
     _band(canvas, draw, y0)
@@ -2411,6 +2418,8 @@ def _day_band(
     icon_cx = max(468.5, (title_end + _px(20) + net_w) / SCALE + 23)
     trophy.draw(canvas, draw, _px(icon_cx), cy + _px(1), 37)
     _game_text(draw, _px(icon_cx - 19), cy, net, 22, (251, 250, 206), anchor="r")
+    if reset:
+        _game_text(draw, _px(SUB_COLS[1][0] + 6), cy, RESET_NOTE, 17, PALE_YELLOW)
     _band_totals(canvas, draw, trophy, y0, offense, defense)
 
 
