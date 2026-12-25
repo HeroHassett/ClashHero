@@ -167,13 +167,14 @@ async def test_the_base_settings_say_it_until_another_channel_is_picked(db, bot,
     await base_views.SettingsView.show(it, bot, 1, CLAN)
     sent = it.response.last("send")
     lines = sent["embed"].description.splitlines()
-    assert lines[1].endswith(f"channel: <#{CLOSED}>")
-    assert lines[2] == f"⚠️ Nothing arrives in <#{CLOSED}>: I need Send Messages."
+    (channel,) = [i for i, line in enumerate(lines) if f"Channel: <#{CLOSED}>" in line]
+    assert lines[channel + 1] == f"⚠️ Nothing arrives in <#{CLOSED}>: I need Send Messages."
     # The other warning stays in its place, below its switch.
-    assert "Only if 3-starred: **on**" in lines[4] and "has no effect" in lines[5]
+    (switch,) = [i for i, line in enumerate(lines) if "Only if 3-starred: **on**" in line]
+    assert "has no effect" in lines[switch + 1]
     await sent["view"]._set(it, "channel_id", FINE)
     now = it.original_edits[-1]["embeds"][-1].description
-    assert f"channel: <#{FINE}>" in now and "Nothing arrives" not in now
+    assert f"Channel: <#{FINE}>" in now and "Nothing arrives" not in now
 
 
 async def test_reminders_and_roster_pings_need_no_embeds(db, bot):
