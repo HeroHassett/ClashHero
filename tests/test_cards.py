@@ -1,6 +1,7 @@
 import io
 
-from PIL import Image, ImageDraw
+import pytest
+from PIL import Image, ImageDraw, features
 
 from clashhero.services import cards
 
@@ -202,6 +203,56 @@ def test_short_names_are_kept_and_unknown_symbols_dropped():
     assert "".join(s for s, _ in cards.fit_runs("Night Owls", fonts, 10_000)) == "Night Owls"
     # Emoji have no glyph in the bundled fonts: left out, and the spaces around them collapse.
     assert "".join(s for s, _ in cards.fit_runs("⚔️  Night Owls ⚔️", [fonts[0]], 10_000)) == "Night Owls"
+
+
+# ------------------------------------------------------------------ names from right to left
+
+NAME_FONTS = cards._text_fonts(31, 600)
+joins_letters = pytest.mark.skipif(
+    not features.check("raqm") or not any(cards._has_glyph(font, "م") for font in NAME_FONTS),
+    reason="needs FriBiDi and a font with Arabic letters, like the Docker image",
+)
+
+
+@joins_letters
+@pytest.mark.parametrize(
+    ("name", "pieces"),
+    [
+        ("قمر", ["قمر"]),
+        ("قمر أزرق", ["قمر أزرق"]),  # in two pieces the second word would stand right of the first
+        ("قمر 24 أزرق", ["قمر 24 أزرق"]),
+        ("ירח כחול", ["ירח כחול"]),
+        ("قمر 24", ["قمر 24"]),  # a number stands left of the word before it too
+        ("قمر (2)", ["قمر (2)"]),
+        ("(قمر 2)", ["(", "قمر 2", ")"]),
+        ("قَمَرٌ", ["قَمَرٌ"]),
+        ("24 قمر", ["24 ", "قمر"]),
+        ("Blue قمر", ["Blue ", "قمر"]),
+        ("قمر Blue 24", ["قمر", " Blue 24"]),
+        ("Night Owls 24", ["Night Owls 24"]),
+    ],
+)
+def test_words_from_right_to_left_are_drawn_as_one_piece(name, pieces):
+    assert [s for s, _ in cards._runs(name, NAME_FONTS)] == pieces
+
+
+@joins_letters
+def test_an_arabic_name_has_joined_letters_and_starts_on_the_right():
+    name = "اببب"  # a tall stroke, then three low letters
+    runs = cards._runs(name, NAME_FONTS)
+    width = round(cards._runs_width(runs))
+    assert width < sum(cards._runs_width(cards._runs(ch, NAME_FONTS)) for ch in name)
+    im = Image.new("L", (width, 200))
+    cards._draw_runs(ImageDraw.Draw(im), 0, 140, runs, 255)
+    drawn = {x: box[1] for x in range(width) if (box := im.crop((x, 0, x + 1, 200)).getbbox())}
+    assert min(drawn, key=lambda x: drawn[x]) > width * 0.75
+
+
+@joins_letters
+def test_a_letter_their_font_lacks_divides_the_words(monkeypatch):
+    has = cards._has_glyph
+    monkeypatch.setattr(cards, "_has_glyph", lambda f, ch: has(f, ch) and (ch != "7" or f is NAME_FONTS[0]))
+    assert [s for s, _ in cards._runs("قمر 7 قمر", NAME_FONTS)] == ["قمر", " 7 ", "قمر"]
 
 
 # ------------------------------------------------------------------ badge downloads
