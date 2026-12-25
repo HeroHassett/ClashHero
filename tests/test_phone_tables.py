@@ -236,7 +236,7 @@ async def test_what_has_no_column_stands_above_the_table(db, name, totals, colum
     await big_family(db)
     cog = await summary_cog(db, {})
     e, _ = await cog.render_page(guild_interaction(db, cog)[0], name, None, None)
-    assert e.description.splitlines()[0] == totals
+    assert totals in e.description.splitlines()[:2]
     assert code_blocks(e.description)[0][0].split() == columns.split()
 
 

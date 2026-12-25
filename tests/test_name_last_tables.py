@@ -220,6 +220,7 @@ async def test_board_tables_put_the_name_last(db, board):
     for head, *_ in code_blocks(body):
         assert head.rstrip().endswith(("CLAN", "NAME")), (board, head)
     rows = body.replace("\nLegend League I\n", "\n")  # the line above the players of the league
+    rows = re.sub(r" #P\dX\d$", "", rows, flags=re.M)  # the tag behind a name that several players have
     assert_names_last(rows.replace("CLAN\n", "NAME\n"), "NAME", list(names.values()) + FANCY, gap=1)
     assert "Legend day 20" not in body  # a "Nov 30" label, not an ISO date
 

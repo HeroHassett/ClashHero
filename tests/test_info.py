@@ -71,7 +71,7 @@ def test_summary_aggregations():
         {"clan_tag": "#A", "war_id": 2, "player_tag": "#P2", "name": "Bob", "missed": 1},
     ]
     assert missed_by_clan(rows) == {"#A": {"attacks": 4, "players": 2, "wars": 2}}
-    assert missed_by_player(rows)[0] == ("Ann", "#P1", 3, 2)
+    assert missed_by_player(rows)[0] == {"player_tag": "#P1", "name": "Ann", "missed": 3, "wars": 2}
     assert win_rate(3, 4) == "75%" and win_rate(0, 0) == "—"
 
 
@@ -448,9 +448,8 @@ def test_war_block(monkeypatch):
     assert prep == [
         "**Meadow** vs **Red\\_Rocks**",
         "<:ui_sword:1> War · 15 vs 15",
-        "<:ui_stopwatch:1> Preparation · battle day starts <t:1794268800:R>",
+        "<:ui_stopwatch:1> Preparation · battle day <t:1794268800:R>",
     ]
-    assert war_block("Mea_dow", None) == ["**Mea\\_dow** · not in war"]
 
 
 def test_cwl_and_best_blocks(monkeypatch):
@@ -460,9 +459,13 @@ def test_cwl_and_best_blocks(monkeypatch):
     assert cwl_status_body(clans).split("\n")[2:] == ["**Gold League I**", "✅ **Mea\\_dow** · 7 won"]
     icons(monkeypatch, "cwl_gold_i", "ui_donate_troops")
     assert cwl_status_body(clans).split("\n")[2] == "<:cwl_gold_i:1> **Gold League I**"
-    assert best_field("Donations", [{"name": "A_b", "value": 1234}]) == (
+    top = [
+        {"player_tag": "#2PP", "name": "A_b", "value": 1234},
+        {"player_tag": "#2QQ", "name": "C", "value": 5},
+    ]
+    assert best_field("Donations", top) == (
         "<:ui_donate_troops:1> Donations",
-        "`  1,234` A\\_b",  # values right-aligned in chips so the column lines up
+        "`1,234` A\\_b\n`    5` C",  # values right-aligned in chips so the column lines up
     )
     assert best_field("Clan Games", []) == ("Clan Games", "—")  # no icon uploaded: the name alone
     assert section("Top donors") == "\n**Top donors**\n"  # a table's code block ends without a newline

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from functools import cache
+from typing import Any
 
 from clashhero.db.database import Database, Row
 from clashhero.repos.autoboards import from_iso
@@ -47,6 +48,14 @@ async def members_now(db: Database, clan_tags: Collection[str]) -> dict[str, str
         f"SELECT player_tag, clan_tag FROM players WHERE clan_tag IN ({_in(clan_tags)})", tuple(clan_tags)
     )
     return {r["player_tag"]: r["clan_tag"] for r in rows}
+
+
+async def with_gone(
+    db: Database, clan_tags: Collection[str], players: Iterable[Row | Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The players of a list, each also with ``gone``: whether they're in none of these clans any more."""
+    here = await members_now(db, clan_tags)
+    return [{**dict(p), "gone": p["player_tag"] not in here} for p in players]
 
 
 def in_clan_at(clan: str, at: str) -> str:
@@ -313,7 +322,8 @@ async def top_attackers(db: Database, clan_tags: Sequence[str], season_id: str, 
     won: Counter[tuple[str, str]] = Counter()
     for r in await season_stats_rows(db, clan_tags, season_id):
         won[r["player_tag"], r["name"]] += r["attack_wins"] or 0
-    return [{"name": name, "value": wins} for (_, name), wins in won.most_common(limit) if wins]
+    best = won.most_common(limit)
+    return [{"player_tag": tag, "name": name, "value": wins} for (tag, name), wins in best if wins]
 
 
 # One legend day (none: NULL) of the players ``p``.

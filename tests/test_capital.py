@@ -505,7 +505,11 @@ WHOLE = "-# Donations cover the whole season."  # the game counts them itself
 
 
 async def added_on(db, days):
-    """The server's clans, each added at its time."""
+    """The server's clans, each added at its time, with Alice in the first of them."""
+    await db.execute(
+        "INSERT OR IGNORE INTO players (player_tag, name, clan_tag, updated_at) "
+        "VALUES ('#A', 'Alice', '#C', 'x')"
+    )
     for tag, at in days.items():
         await db.add_guild_clan(1, tag)
         await db.execute("UPDATE guild_clans SET added_at = ? WHERE clan_tag = ?", (at.isoformat(), tag))
@@ -555,8 +559,9 @@ def best_lines(db, monkeypatch):
             "VALUES (?, '#A', '#C', 900)",
             (recorded,),
         )
-        cog = Summary(SimpleNamespace(db=db, coc=None))
-        return ((await cog._page_best(1, list(days), NAMES, season)).description or "").splitlines()
+        e = await Summary(SimpleNamespace(db=db, coc=None))._page_best(1, list(days), NAMES, season)
+        notes = [f.value for f in e.fields if f.name == "\u200b"]  # behind the lists, if there are any
+        return [line for text in (e.description or "", *notes) for line in text.splitlines()]
 
     return lines
 
