@@ -23,10 +23,14 @@ def csv_name(title: str, fallback: str) -> str:
 
 
 def csv_time(stored: str | None) -> str | None:
-    """A stored time as spreadsheets read one, in UTC: "2026-12-25 05:52"."""
+    """A stored time as spreadsheets read one, in UTC: "2026-12-25 05:52". Whatever isn't a time stays as
+    it is."""
     if not stored:
         return None
-    at = datetime.fromisoformat(stored)
+    try:
+        at = datetime.fromisoformat(stored)
+    except ValueError:
+        return stored
     return f"{at.astimezone(UTC) if at.tzinfo else at:%Y-%m-%d %H:%M}"
 
 
