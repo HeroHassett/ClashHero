@@ -16,6 +16,7 @@ from test_war_buttons import LeagueCoc
 from clashhero.cogs import _war_views as V
 from clashhero.cogs import summary
 from clashhero.cogs.cwl import CWL
+from clashhero.services import cards
 from clashhero.utils import seasons
 from clashhero.utils.fmt import ts
 from clashhero.utils.resolve import ResolveError
@@ -327,6 +328,32 @@ async def test_the_way_to_old_standings_ends_at_our_rounds(db, monkeypatch, seas
     assert "The game no longer gives this group's standings, so here are our own rounds." in lines
     last = 7 if season == "2026-12" else 6
     assert ids(msg["view"])[0] == f"cv:overview:2PP:{V.season_id(season)}:{last}"
+
+
+@pytest.mark.parametrize(
+    ("page", "opened"),
+    [
+        ("render_standings", ["CWL round 3 vs Opp · December 2026", "CWL stars · December 2026"]),
+        ("render_members", ["CWL standings · December 2026"]),
+    ],
+)
+async def test_a_finished_groups_page_outlives_the_group(db, monkeypatch, page, opened):
+    """December 24: the final standings, or the Town Halls, stand in the channel as the game stops giving
+    the group. Nothing could bring them back, so whatever their poster presses there, they stay."""
+    at(monkeypatch, 2026, 12, 24, 9)
+    errors = errors_to(monkeypatch)
+    monkeypatch.setattr(cards, "render_cwl_standings", lambda **kwargs: b"png")
+    for clan in (A, "#2YY"):
+        await db.add_guild_clan(1, clan)
+    e, view, *_ = await getattr(CWL(NS(db=db, coc=finished(FakeCoc()))), page)(1, A)
+    interaction, edited, sent = clicker(await cwl_with(db, NO_GROUP["not found"]), ["#2YY"])
+    await stored_december(db)
+    interaction.message.embeds = [e]
+    for item in view.children:
+        await item.callback(interaction)
+    assert edited == []
+    assert [m["embed"].title for m in sent] == opened and all(m["ephemeral"] for m in sent)
+    assert len(errors) == len(view.children) - len(opened)  # what needs the group says that it's gone
 
 
 async def test_the_standings_of_a_month_without_a_cwl_are_those_of_cwl_stats(db, monkeypatch):
