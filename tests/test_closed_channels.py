@@ -216,6 +216,25 @@ async def test_a_thread_has_its_own_permission_to_write(db, bot, perms, missing)
         _base.check_can_post(asked, thread)
 
 
+@pytest.mark.parametrize("name", ["/track list", "/setup list"])
+async def test_discord_is_asked_once_about_a_channel(db, bot, name):
+    """Not once for each kind of post there: battles and a reminder with a picture, or logs and reminders
+    in plain text. Discord takes 50 requests a second from a bot, and a list can name 100 channels."""
+    await db.add_guild_clan(1, CLAN)
+    await alert(db, DELETED, reminder=True)
+    await log(db, DELETED)
+    await reminder(db, DELETED)
+    asked, answer = [], bot.fetch_channel
+
+    async def fetch_channel(channel_id):
+        asked.append(channel_id)
+        return await answer(channel_id)
+
+    bot.fetch_channel = fetch_channel
+    assert await warnings(bot, name) == [f"⚠️ Nothing arrives in <#{DELETED}>: deleted, or hidden from me."]
+    assert asked == [DELETED]
+
+
 async def test_a_list_doesnt_wait_long_for_discord(bot, monkeypatch):
     monkeypatch.setattr(_base, "ASK_TIMEOUT", 0.01, raising=False)
     broken_off = []

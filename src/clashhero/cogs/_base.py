@@ -513,8 +513,16 @@ async def closed_channels(
 ) -> dict[int, str]:
     """The channels among these that take no posts, each with the reason (``closed_lines`` says it).
     ``embeds`` and ``files``: see ``missing_to_post``."""
+    return closed_among(await rights_in(bot, channel_ids), embeds=embeds, files=files)
+
+
+def closed_among(
+    rights: Mapping[int, tuple[Any, discord.Permissions] | None], *, embeds: bool = True, files: bool = False
+) -> dict[int, str]:
+    """``closed_channels`` for whoever has the ``rights_in`` them: with posts of two kinds, Discord needn't
+    be asked about a channel for each."""
     closed = {}
-    for channel_id, there in (await rights_in(bot, channel_ids)).items():
+    for channel_id, there in rights.items():
         why = "deleted, or hidden from me"
         if there is not None:
             channel, perms = there

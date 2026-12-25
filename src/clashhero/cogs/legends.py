@@ -38,11 +38,12 @@ from clashhero.cogs._base import (
     answered_not_followed,
     check_can_ping,
     check_can_post,
-    closed_channels,
+    closed_among,
     closed_lines,
     keep_running,
     live_stopped,
     no_record,
+    rights_in,
     send_answer,
     send_embeds,
     send_error,
@@ -3048,13 +3049,10 @@ class Legends(BaseCog):
 
     async def _closed_to(self, subs: Sequence[Mapping[str, Any]]) -> list[str]:
         """The warnings for alerts to channels: where nothing arrives, or no reminder (it has a picture)."""
-        posts = [s for s in subs if s["channel_id"]]
-        closed, to_pictures = await asyncio.gather(
-            closed_channels(self.bot, [s["channel_id"] for s in posts]),
-            closed_channels(self.bot, [s["channel_id"] for s in posts if _reminder_on(s)], files=True),
-        )
-        no_reminder = {channel: why for channel, why in to_pictures.items() if channel not in closed}
-        return [*closed_lines(closed), *closed_lines(no_reminder, what="No reminder")]
+        rights = await rights_in(self.bot, [s["channel_id"] for s in subs if s["channel_id"]])
+        closed, to_pictures = closed_among(rights), closed_among(rights, files=True)
+        reminded = [s["channel_id"] for s in subs if _reminder_on(s) and s["channel_id"] not in closed]
+        return [*closed_lines(closed), *closed_lines(to_pictures, reminded, what="No reminder")]
 
     async def _check_room(self, interaction: discord.Interaction, *, dms: bool = False) -> None:
         """Refuse one more alert when there are enough: each makes the bot read its player in every
