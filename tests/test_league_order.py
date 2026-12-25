@@ -5,6 +5,7 @@ League II, and each league is named above its players."""
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
+import discord
 import pytest
 from test_capital import interaction
 
@@ -16,7 +17,6 @@ from clashhero.cogs.info import Info
 from clashhero.cogs.summary import Summary
 from clashhero.repos import autoroles, legends, rosters
 from clashhero.repos.legends import BoardEntry, DayStats, Hit
-from clashhero.services.emojis import EMOJIS
 from clashhero.utils.ranked import trophy_order
 
 CLAN = "#2CC"
@@ -311,14 +311,14 @@ def test_a_roster_sorted_by_trophies_goes_by_league():
     assert [m["name"] for m in ranked] == ORDER
 
 
-async def test_a_roster_row_has_the_leagues_icon_beside_the_trophies(db, clan, monkeypatch):
-    monkeypatch.setitem(EMOJIS._by_name, "lt_electro_league_33", "<:lt_electro_league_33:1>")
+async def test_a_roster_sorted_by_trophies_names_the_league(db, clan):
     rid = await rosters.create_roster(db, 1, CLAN, "War", sort_by="trophies")
     signup = {"user_id": None, "group_id": None, "name": "Bob", "town_hall": 18, "heroes_total": 400}
     await rosters.add_member(db, rid, "#Bob", **signup)
-    [bob] = await rosters.list_members(db, rid)
-    widths = roster_views._widths([("Confirmed", [bob])])
-    assert "<:lt_electro_league_33:1>`847`" in roster_views.member_row(1, bob, widths)
+    roster, members = await rosters.get_roster(db, rid), await rosters.list_members(db, rid)
+    post = roster_views.render_roster_embed(roster, [], members, "Alpha", discord.Color.blue())
+    [above, row] = post.description.split("\n")[-2:]
+    assert above == "-# Electro League 33" and " 847 #Bob" in row
 
 
 async def test_the_member_list_of_a_clan_goes_by_league(db, clan):

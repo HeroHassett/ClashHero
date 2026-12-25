@@ -27,7 +27,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import account_options
 from clashhero.cogs._base import ExpiringView, UpdatedReply, send_error
-from clashhero.cogs._info_embeds import progress_bar
+from clashhero.cogs._info_embeds import PHONE_POINTS, progress_bar, row_width, shorten_icons
 from clashhero.cogs._log_embeds import arrow, clan_author
 from clashhero.cogs._war_embeds import cwl_season_label
 from clashhero.repos import cwl_stars
@@ -50,6 +50,7 @@ from clashhero.utils.fmt import (
     pad,
     ts,
 )
+from clashhero.utils.ranked import league_groups
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, ok_embed
@@ -988,43 +989,47 @@ async def send_autoping(bot, roster, kind: str, when: str) -> int:
 # ------------------------------------------------------------------ roster post
 
 
-@dataclass(frozen=True)
-class Detail:
-    """What each roster row shows. Big rosters step down one level at a time until the post fits:
-    no mentions, no hero levels, the Town Hall as a ``TH19`` chip, then the small standard
-    trophy instead of the game's (app emoji markup is ~30 characters a row)."""
-
-    mentions: bool = True
-    heroes: bool = True
-    th_icon: bool = True
-    game_trophy: bool = True
-
-
-DETAIL_LEVELS = (
-    Detail(),
-    Detail(mentions=False),
-    Detail(mentions=False, heroes=False),
-    Detail(mentions=False, heroes=False, th_icon=False),
-    Detail(mentions=False, heroes=False, th_icon=False, game_trophy=False),
-)
-PLAIN_TROPHY = "🏆"
+TH_WIDTH, PLACE_WIDTH, TAG_WIDTH = 2, 2, 10  # columns in a row's box, the same in every roster
 
 
 @dataclass(frozen=True)
-class _Widths:
-    num: int
-    th: int
-    trophies: int
-    heroes: int
-    tag: int
+class SortNumber:
+    """The number in every row of a roster: the one its list is sorted by."""
+
+    key: str
+    head: str
+    width: int
+    meaning: str
+
+
+HERO = SortNumber("heroes_total", "HERO", 3, "hero levels added up")
+CUPS = SortNumber("trophies", "CUPS", 4, "trophies")
 
 
 def _num(value: object) -> str:
     return MISSING if value is None else str(value)
 
 
-def _th_text(th: int | None) -> str:
-    return f"TH{th}" if th else MISSING
+def th_icons(town_halls: Iterable[int | None]) -> bool:
+    """Whether each of these Town Halls has its game icon (a new one doesn't until it's uploaded).
+    If one has none, all rows of a list show a number instead, so their columns stay in line."""
+    return all(EMOJIS.town_hall(th) for th in town_halls)
+
+
+def box_row(th: int | None, cells: Sequence[str], name: str, *, icons: bool) -> str:
+    """``<TH19> ` 1 510 #9PPLLRRQ8` NAME``: the Town Hall, one box with the padded ``cells``, and the
+    name last, so wide or emoji names can't push the columns out of line. One box, not one per
+    column: on a phone each box takes the width of a letter from the name."""
+    if icons:
+        return f"{EMOJIS.town_hall(th)} {chip(' '.join(cells))} {name}"
+    return f"{chip(' '.join([pad(_num(th or None), TH_WIDTH, right=True), *cells]))} {name}"
+
+
+def box_title(heads: Sequence[str], *, icons: bool) -> str:
+    """The row of column heads above ``box_row`` rows, in the same widths."""
+    if icons:
+        return f"{ICONS['clan']} {chip(' '.join(heads))} NAME"
+    return f"{chip(' '.join([pad('TH', TH_WIDTH), *heads]))} NAME"
 
 
 def clan_status(m: Mapping[str, Any]) -> str | None:
@@ -1034,51 +1039,31 @@ def clan_status(m: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _widths(sections: Sequence[tuple[str, Sequence[Mapping[str, Any]]]]) -> _Widths:
-    rows = [m for _, ms in sections for m in ms]
-    return _Widths(
-        num=max((len(str(len(ms))) for _, ms in sections), default=1),
-        th=max((display_width(_th_text(m["town_hall"])) for m in rows), default=1),
-        trophies=max((display_width(_num(_val(m, "trophies"))) for m in rows), default=1),
-        heroes=max((display_width(_num(m["heroes_total"])) for m in rows), default=1),
-        tag=max((len(m["player_tag"]) for m in rows), default=1),
-    )
+def clan_mark(status: str | None) -> str:
+    """The mark behind the name of who isn't in the clan. The group's heading says what it means:
+    words in the rows would push most of these onto a second line on a phone."""
+    return {"left": arrow("down"), "out": "○"}.get(status or "", "")
 
 
-def member_row(n: int, m: Mapping[str, Any], w: _Widths, detail: Detail = DETAIL_LEVELS[0]) -> str:
-    """`` ` 1` <TH> 🏆`5233` 👑` 480` `#9PPLLRRQ8` NAME <@user>``: numbers in fixed-width chips and
-    the name last, so wide or emoji names can't push the columns out of line. The trophies have the
-    icon of their league: they only compare within it."""
-    th = m["town_hall"]
-    th_txt = (EMOJIS.town_hall(th) if detail.th_icon and th else "") or chip(_th_text(th), w.th)
-    parts = [
-        chip(n, w.num),
-        th_txt,
-        (EMOJIS.league(_val(m, "league")) or ICONS["trophy"] if detail.game_trophy else PLAIN_TROPHY)
-        + chip(_num(_val(m, "trophies")), w.trophies),
+def member_row(n: int, m: Mapping[str, Any], number: SortNumber, tag_width: int, *, icons: bool) -> str:
+    """One player's row: place, the number the list is sorted by, tag, name and ``clan_mark``."""
+    cells = [
+        pad(str(n), PLACE_WIDTH, right=True),
+        pad(_num(_val(m, number.key)), number.width, right=True),
+        pad(m["player_tag"], tag_width),
     ]
-    if detail.heroes:
-        parts.append(ICONS["heroes"] + chip(_num(m["heroes_total"]), w.heroes))
-    parts.append(chip(m["player_tag"], w.tag, right=False))
-    parts.append(escape_markdown(cell_text(m["name"], NAME_WIDTH)))
-    status = clan_status(m)
-    if status == "left":
-        parts.append(f"{arrow('down')} left clan")
-    elif status == "out":
-        parts.append("*not in clan*")
-    if detail.mentions and m["user_id"]:
-        parts.append(f"<@{m['user_id']}>")
-    return " ".join(parts)
+    name = f"{escape_markdown(cell_text(m['name'], NAME_WIDTH))} {clan_mark(clan_status(m))}".rstrip()
+    return box_row(m["town_hall"], cells, name, icons=icons)
 
 
 def section_header(name: str, rows: Sequence[Mapping[str, Any]]) -> str:
-    """``**Confirmed** · 17 · ▼ 2 left clan``."""
+    """``**Confirmed** · 17 · ▼ 2 left clan · ○ 1 not in clan``, which also says what the marks
+    behind the names mean."""
     statuses = Counter(clan_status(m) for m in rows)
     parts = [f"**{md_name(name)}**", str(len(rows))]
-    if statuses["left"]:
-        parts.append(f"{arrow('down')} {statuses['left']} left clan")
-    if statuses["out"]:
-        parts.append(f"{statuses['out']} not in clan")
+    for status, words in (("left", "left clan"), ("out", "not in clan")):
+        if statuses[status]:  # goes onto the next line as a whole
+            parts.append(f"{clan_mark(status)} {statuses[status]} {words}".replace(" ", "\xa0"))
     return SEP.join(parts)
 
 
@@ -1091,8 +1076,9 @@ def roster_info(
     updated_at: datetime | None = None,
     deleted_at: datetime | None = None,
 ) -> list[str]:
-    """The lines at the top of a roster post: league (CWL) or category, signups and role;
-    requirements; times; closed / auto-ping; when it was last updated."""
+    """The lines at the top of a roster post: league (CWL) or category and signups; role;
+    requirements; times; closed / auto-ping; when it was last updated. Behind another fact the role
+    and the times would break in the middle on a phone, so each has a line of its own."""
     now = now or datetime.now(UTC)
     if roster["category"] == "cwl" and war_league:
         kind = " ".join(x for x in (EMOJIS.war_league(war_league), f"**{war_league}**") if x)
@@ -1100,9 +1086,10 @@ def roster_info(
         kind = category_label(roster["category"])
     count = f"{signed_up}/{roster['max_members']}"
     head = [kind, f"{chip(count)} signed up"]
+    one_line = SEP.join(head)
+    info = [one_line] if row_width(one_line) <= PHONE_POINTS else head
     if _val(roster, "role_id"):
-        head.append(f"Role <@&{roster['role_id']}>")
-    info = [SEP.join(head)]
+        info.append(f"Role <@&{roster['role_id']}>")
     reqs = [th_range(roster["min_th"], roster["max_th"])]
     if roster["min_heroes"]:
         reqs.append(f"{ICONS['heroes']} **{roster['min_heroes']}+** hero levels")
@@ -1115,9 +1102,8 @@ def roster_info(
         times.append(f"Starts {ts(roster['start_time'], 'f')}")
     if roster["end_time"]:
         verb = "closed" if repo.deadline_passed(roster, now) else "close"
-        times.append(f"{'signups' if times else 'Signups'} {verb} {ts(roster['end_time'], 'R')}")
-    if times:
-        info.append(f"{ICONS['time']} " + SEP.join(times))
+        times.append(f"Signups {verb} {ts(roster['end_time'], 'R')}")
+    info += [f"{ICONS['time']} {line}" for line in times]
     if deleted_at is not None:
         info.append(f"🗑️ **Deleted** {ts(deleted_at, 'R')}")
     elif roster["closed"]:
@@ -1165,14 +1151,33 @@ def empty_groups_line(names: Sequence[str], limit: int = 1000) -> str | None:
     return EMPTY_GROUPS_LABEL + SEP.join(out)
 
 
-def _body(sections, w: _Widths, detail: Detail, hidden: Sequence[int]) -> list[list[str]]:
+def _by_league(rows: Sequence[str], leagues: Sequence[str], *, icons: bool) -> list[str]:
+    """``rows`` sorted by trophies, with each league named above its first player: trophies only compare
+    within one. Name and row are one entry, so a block of the post can't end between them."""
+    out = list(rows)
+    for i, league in enumerate(leagues):
+        if i == 0 or league != leagues[i - 1]:
+            icon = EMOJIS.league(league) if icons else ""
+            out[i] = " ".join(x for x in ("-#", icon, league) if x) + f"\n{out[i]}"
+    return out
+
+
+def _body(sections, number: SortNumber, hidden: Sequence[int], *, icons: bool) -> list[list[str]]:
+    """Each group's lines (its heading, then its rows), without the last ``hidden`` rows of each."""
+    tag_width = max(TAG_WIDTH, *(len(m["player_tag"]) for _, rows in sections for m in rows))
     out = []
     for (name, rows), cut in zip(sections, hidden, strict=True):
-        shown = rows[: len(rows) - cut]
-        lines = [section_header(name, rows)] + [member_row(n, m, w, detail) for n, m in enumerate(shown, 1)]
+        shown = [member_row(n, m, number, tag_width, icons=icons) for n, m in enumerate(rows, 1)]
+        if number is CUPS:
+            shown = _by_league(shown, league_groups([_val(m, "league") for m in rows]), icons=icons)
+        lines = [section_header(name, rows), *shown[: len(rows) - cut]]
         if cut:
             lines.append(f"-# … {cut} more")
         out.append(lines)
+    title = box_title(
+        [pad(number.head, PLACE_WIDTH + 1 + number.width, right=True), pad("TAG", tag_width)], icons=icons
+    )
+    out[0].insert(0, title)
     return out
 
 
@@ -1229,10 +1234,16 @@ def pack_sections(first_limit: int, sections: Sequence[Sequence[str]]) -> list[l
     return [out[0]] + [c for c in out[1:] if c]
 
 
-def _assemble(base: discord.Embed, info: str, body: list[list[str]]) -> discord.Embed | None:
+def _assemble(
+    base: discord.Embed, info: str, body: list[list[str]], *, one_block: bool = False
+) -> discord.Embed | None:
+    """The post, or None when it's too long. ``one_block``: also when the groups don't fit into the
+    description alone, since Discord leaves a gap between it and a field."""
     room = DESCRIPTION_LIMIT - len(info) - 2
-    chunks = pack_sections(room, body) if room > 0 else None
-    if chunks is None or len(chunks) - 1 > MAX_FIELDS:
+    if room <= 0:
+        return None
+    chunks = pack_sections(room, shorten_icons(body, room))
+    if chunks is None or len(chunks) - 1 > (0 if one_block else MAX_FIELDS):
         return None
     e = base.copy()
     e.description = info + ("\n\n" + "\n".join(chunks[0]) if chunks[0] else "")
@@ -1255,21 +1266,21 @@ def render_roster_embed(
     deleted_at: datetime | None = None,
 ) -> discord.Embed:
     """Pure: build the roster post from rows. The clan (badge, name and tag) is the author, the
-    roster name the title; then the info lines and each group with someone in it as a bold
-    header with its count and numbered rows; the empty groups share one line at the end. Rows
-    lose detail step by step (mentions, hero levels, the trophy icon, the Town Hall icon) until
-    the post fits Discord's limits; only then are the last rows of the biggest groups cut, with
-    "… N more" so nobody disappears silently. "Not participating" signups are listed but not
-    counted as signed up."""
+    roster name the title; then the info lines, one row of column heads, and each group with
+    someone in it as a bold header with its count and numbered rows; the empty groups share one
+    line at the end. Everything is one block of text for as long as it fits: first with the Town
+    Halls as icons, then as numbers; only then does it go on in a second block, and only after
+    that are the last rows of the biggest groups cut, with "… N more" so nobody disappears
+    silently. "Not participating" signups are listed but not counted as signed up."""
     if roster["color"] is not None:
         color = discord.Color(roster["color"])
     tag = roster["clan_tag"]
     base = discord.Embed(title=clip(safe_name(roster["name"]), 256), url=clan_link(tag), color=color)
     clan_author(base, clip(f"{safe_name(clan_name)} ({tag})", 256) if clan_name else tag, tag, badge_url)
-    base.set_footer(
-        text=f"Roster #{roster['id']}{SEP}sorted by "
-        + repo.SORT_OPTIONS.get(roster["sort_by"], roster["sort_by"])
+    footer = (
+        f"Roster #{roster['id']}{SEP}sorted by {repo.SORT_OPTIONS.get(roster['sort_by'], roster['sort_by'])}"
     )
+    base.set_footer(text=footer)
     sitting_out = sitting_out_ids(groups)
     info = "\n".join(
         roster_info(
@@ -1289,22 +1300,24 @@ def render_roster_embed(
         return e
     empty = empty_groups_line([name for name, rows in every if not rows])
     tail = [[empty]] if empty else []
-    w = _widths(sections)
+    number = CUPS if roster["sort_by"] == "trophies" else HERO
+    base.set_footer(text=f"{footer}{SEP}{number.head} = {number.meaning}")
     hidden = [0] * len(sections)
-    for detail in DETAIL_LEVELS:
-        e = _assemble(base, info, _body(sections, w, detail, hidden) + tail)
+    for icons in (True, False):
+        if icons and not th_icons(m["town_hall"] for m in members):
+            continue
+        e = _assemble(base, info, _body(sections, number, hidden, icons=icons) + tail, one_block=True)
         if e is not None:
             return e
-    detail = DETAIL_LEVELS[-1]
     while True:
+        e = _assemble(base, info, _body(sections, number, hidden, icons=False) + tail)
+        if e is not None:
+            return e
         shown = [len(rows) - cut for (_, rows), cut in zip(sections, hidden, strict=True)]
         if not any(shown):
             break
         i = max(range(len(shown)), key=lambda k: (shown[k], k))
         hidden[i] += 1
-        e = _assemble(base, info, _body(sections, w, detail, hidden) + tail)
-        if e is not None:
-            return e
     e = base.copy()
     e.description = clip(info, DESCRIPTION_LIMIT - 60) + "\n\n-# Too many groups to show here."
     return e
