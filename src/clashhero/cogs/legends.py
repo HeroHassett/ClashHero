@@ -47,6 +47,7 @@ from clashhero.cogs._base import (
     send_error,
     set_up_live,
 )
+from clashhero.cogs._clan_views import ALL, NOW, clan_page_view, clans_of
 from clashhero.cogs._info_embeds import summarize_army
 from clashhero.cogs._options import (
     CLAN_OPTION,
@@ -57,6 +58,7 @@ from clashhero.cogs._options import (
     USER_OPTION,
 )
 from clashhero.cogs._war_embeds import with_notice
+from clashhero.cogs._war_views import Page
 from clashhero.cogs.army import army_embed_fields
 from clashhero.events import LegendBattle
 from clashhero.repos import legends as repo
@@ -3164,6 +3166,16 @@ class Legends(BaseCog):
         )
         await send_answer(interaction, embed=add_maintenance_notice(self.bot, embed))
 
+    async def clan_page(self, guild_id: int | None, page: str, clan: str, arg: str) -> Page:
+        """/legends clan ("legends") or /legends leaderboard, for the command and for each click under it
+        (see ``_clan_views``): today's, or the season's with the id ``arg``."""
+        draw = self._clan_board if page == "legends" else self._family_board
+        tags = await clans_of(self.db, guild_id, clan)
+        embed = await draw(guild_id, tags, None if arg == NOW else season_by_id(arg))
+        embed.timestamp = discord.utils.utcnow()
+        view = await clan_page_view(self.db, guild_id, page, clan, arg)
+        return add_maintenance_notice(self.bot, embed), view
+
     @legends.command(
         name="clan", description="A clan's legend leaderboard: today's, or a past season's final standings"
     )
@@ -3177,22 +3189,25 @@ class Legends(BaseCog):
     ) -> None:
         if interaction.guild_id is None:
             raise ResolveError("Use this inside a server.")
-        tag = await resolve_clan(interaction, clan)
+        tag, past = await resolve_clan(interaction, clan), _past_season(season)
+        embed, view = await self.clan_page(interaction.guild_id, "legends", tag, past.id if past else NOW)
+        await interaction.response.send_message(embed=embed, view=view)
+
+    async def _clan_board(self, guild_id: int | None, tags: list[str], past: Window | None) -> discord.Embed:
+        [tag] = tags
         row = await self.db.get_clan_row(tag)
         look = dict(
-            color=await guild_color(self.bot, interaction.guild_id),
+            color=await guild_color(self.bot, guild_id),
             clan_name=row["name"] if row else tag,
             clan_tag=tag,
             badge_url=row["badge_url"] if row else None,
         )
-        if past := _past_season(season):
-            standings = await repo.final_standings(self.db, [tag], past)
-            embed = E.standings_embed(season=past, standings=standings, **look)
-        else:
-            tags = await repo.legend_members(self.db, [tag])
-            entries = await repo.board_entries(self.db, tags, legend_day_id())
-            embed = E.board_embed(title="Legends today", entries=entries, latest=E.LATEST_BATTLES, **look)
-        await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
+        if past:
+            standings = await repo.final_standings(self.db, tags, past)
+            return E.standings_embed(season=past, standings=standings, **look)
+        members = await repo.legend_members(self.db, tags)
+        entries = await repo.board_entries(self.db, members, legend_day_id())
+        return E.board_embed(title="Legends today", entries=entries, latest=E.LATEST_BATTLES, **look)
 
     @legends.command(
         name="leaderboard",
@@ -3208,26 +3223,31 @@ class Legends(BaseCog):
     ) -> None:
         if interaction.guild_id is None:
             raise ResolveError("Use this inside a server.")
-        clan_tags = await resolve_clans(interaction, clans)
-        color = await guild_color(self.bot, interaction.guild_id)
-        if past := _past_season(season):
-            standings = await repo.final_standings(self.db, clan_tags, past)
-            embed = E.standings_embed(
-                season=past, standings=standings, clans=len(set(clan_tags)), color=color
-            )
-        else:
-            tags = await repo.legend_members(self.db, clan_tags)
-            entries = await repo.board_entries(self.db, tags, legend_day_id())
-            embed = E.board_embed(
-                title="Family legend leaderboard",
-                entries=entries[:50],
-                color=color,
-                latest=E.LATEST_BATTLES,
-                complete=len(entries) <= 50,
-            )
-            end = game_season().end
-            embed.add_field(name="Season ends", value=f"{ts(end, 'D')} · {ts(end, 'R')}")
-        await interaction.response.send_message(embed=add_maintenance_notice(self.bot, embed))
+        tags, past = await resolve_clans(interaction, clans), _past_season(season)
+        embed, view = await self.clan_page(
+            interaction.guild_id, "leaderboard", " ".join(tags) if clans else ALL, past.id if past else NOW
+        )
+        await interaction.response.send_message(embed=embed, view=view)
+
+    async def _family_board(
+        self, guild_id: int | None, tags: list[str], past: Window | None
+    ) -> discord.Embed:
+        color = await guild_color(self.bot, guild_id)
+        if past:
+            standings = await repo.final_standings(self.db, tags, past)
+            return E.standings_embed(season=past, standings=standings, clans=len(tags), color=color)
+        members = await repo.legend_members(self.db, tags)
+        entries = await repo.board_entries(self.db, members, legend_day_id())
+        embed = E.board_embed(
+            title="Family legend leaderboard",
+            entries=entries[:50],
+            color=color,
+            latest=E.LATEST_BATTLES,
+            complete=len(entries) <= 50,
+        )
+        end = game_season().end
+        embed.add_field(name="Season ends", value=f"{ts(end, 'D')} · {ts(end, 'R')}")
+        return embed
 
     # -------------------------------------------------------------- /legendboard
 

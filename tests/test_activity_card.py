@@ -181,7 +181,8 @@ async def test_the_busiest_hours_are_told_in_the_readers_own_time(db, drawings, 
     await late_evening(db)
     await db.set_guild_setting(1, "timezone_offset_min", offset)
     answer = await activity(db)
-    assert busiest(answer["content"]) == (23, 3) and answer["file"].filename == "clan-activity.png"
+    [picture] = answer["files"]
+    assert busiest(answer["content"]) == (23, 3) and picture.filename == "clan-activity.png"
     [card] = drawings
     assert cards.busiest_window(card.buckets) == (23 + offset // 60) % 24
 
@@ -193,9 +194,10 @@ async def test_the_picture_names_the_zone_of_its_hours(db, drawings, offset, zon
     assert drawings[0].tz == zone
 
 
-async def test_the_activity_answer_says_what_is_counted(db, drawings):
+async def test_the_activity_answer_says_what_is_counted_and_when(db, drawings):
     answer = await activity(db)
-    assert answer["content"] == "-# Activity: how often ClashHero saw a member donate, attack or upgrade"
+    counted = "-# Activity: how often ClashHero saw a member donate, attack or upgrade"
+    assert re.fullmatch(rf"{counted} · Updated <t:\d+:R>", answer["content"])
 
 
 async def test_the_activity_picture_comes_with_the_maintenance_notice(db, drawings):

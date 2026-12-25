@@ -105,7 +105,7 @@ async def run(db, game: Game, command: str, *options, collector=None):
 
 async def test_the_member_list_comes_from_the_game(db, stored):
     page = await run(db, Game(), "clan_members")
-    assert page.title == "Members (2) · Town Hall" and page.author.name == f"Far Away ({CLAN})"
+    assert page.title == "🏰 Members (2) · Town Hall" and page.author.name == f"Far Away ({CLAN})"
     assert "Alice" in page.description and "Carol" not in page.description
 
 
@@ -202,7 +202,7 @@ async def test_a_tracked_clans_pages_need_no_request(db, stored, command, monkey
 async def test_a_clan_that_was_just_linked_is_read_from_the_game(db):
     """Its members are stored a moment later."""
     await db.add_guild_clan(1, CLAN)
-    assert (await run(db, Game(), "clan_members")).title.startswith("Members (2)")
+    assert (await run(db, Game(), "clan_members")).title.startswith("🏰 Members (2)")
 
 
 VIEWS = {"heroes": "Hero levels", "war-pref": "War preferences", "join-date": "Join dates"}
