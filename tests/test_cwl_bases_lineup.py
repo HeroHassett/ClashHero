@@ -602,9 +602,9 @@ async def test_a_swap_while_the_bot_was_off_is_found_out_at_once(db, monkeypatch
     assert got(w, CHARLIE) == ["Spiral"] and len(got(w, ALPHA)) == 2
 
 
-async def test_what_discord_couldnt_take_is_tried_again_the_next_minute(db, monkeypatch):
+async def swapped_while_discord_was_down(db, monkeypatch):
+    """Charlie is in for Alpha, but no direct message got through. From now on they do."""
     w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral")
-    dms = w.dms
     playing(w, BRAVO, CHARLIE)
 
     async def down(bot, user_id, **kw):
@@ -612,10 +612,26 @@ async def test_what_discord_couldnt_take_is_tried_again_the_next_minute(db, monk
 
     monkeypatch.setattr(rounds, "send_dm", down)
     await minute_check(w)
-    monkeypatch.setattr(rounds, "send_dm", dms)
+    monkeypatch.setattr(rounds, "send_dm", w.dms)
+    return w
+
+
+async def test_what_discord_couldnt_take_is_tried_again_the_next_minute(db, monkeypatch):
+    w = await swapped_while_discord_was_down(db, monkeypatch)
     await minute_check(w, w.now + MINUTE)
     await minute_check(w, w.now + MINUTE)
     assert got(w, CHARLIE) == ["Spiral"] and len(got(w, ALPHA)) == 2
+
+
+async def test_a_base_deleted_before_discord_could_take_it_isnt_waited_for(db, monkeypatch):
+    """Else the panel would be redrawn every minute until the round locks."""
+    w = await swapped_while_discord_was_down(db, monkeypatch)
+    await bases.delete_base(db, (await rows_by_tag(db, w.rid))["#P3"]["base_id"])
+    panel = w.channel.messages[(await cwl_bases.get_round(db, w.rid))["panel_message_id"]]
+    redrawn = len(panel.edits)
+    for _ in range(3):
+        await minute_check(w, w.now + MINUTE)
+    assert len(panel.edits) == redrawn
 
 
 async def test_leaders_are_told_when_the_newcomers_base_reaches_nobody(db, monkeypatch):
