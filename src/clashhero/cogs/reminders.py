@@ -15,7 +15,6 @@ from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import (
-    MAKE_LOG_PUBLIC,
     BaseCog,
     answer_privately,
     check_can_ping,
@@ -207,6 +206,11 @@ def nobody_text(type_: str, accounts: int, role: str, optin: bool) -> str:
     else:
         owners = "its owner has" if one else "all their owners have"
     return f"Nobody to ping: {bold_count(accounts, 'account')} {left}, but {owners} {role}."
+
+
+def _unseen_lines(clans: list[str]) -> list[str]:
+    """What a leader has to know when these clans' wars can't be seen."""
+    return [f"{ICONS['warning']} {private_log_line(clans)}"] if clans else []
 
 
 def _heading(type_: str, section: Section) -> str:
@@ -541,8 +545,8 @@ class Reminders(BaseCog):
     async def _blocks(
         self, interaction: discord.Interaction, rows: list[Row], *, gone: bool = False
     ) -> tuple[list[str], list[str]]:
-        """Each reminder as the list and every answer show it, and a line for each clan whose wars it
-        waits for in vain. ``gone``: they don't go out any more."""
+        """Each reminder as the list and every answer show it, and a line on the clans whose wars they
+        wait for in vain. ``gone``: they don't go out any more."""
         guild_id = interaction.guild_id
         here = await self.db.get_guild_clan_rows(guild_id)
         names = {r["clan_tag"]: r["name"] or r["alias"] for r in here}
@@ -554,13 +558,13 @@ class Reminders(BaseCog):
         for r in rows:
             clan_tags = [t for t in r["clans"].split() if t not in removed]
             hidden = await self._hidden(r["type"], r["war_type"], clan_tags)
-            unseen |= {t: private_log_line(escape_markdown(shown_name(names[t], t))) for t in hidden}
+            unseen |= {t: escape_markdown(shown_name(names[t], t)) for t in hidden}
             clan_tags = [t for t in clan_tags if t not in hidden]
             when = await self._next(r, clan_tags) if clan_tags and not gone else ""
             role = pinged(interaction.guild, await R.get_config(self.db, guild_id, r["type"]))
             role = {"everyone": "", "nobody": ROLE_GONE}.get(role, role.capitalize())
             blocks.append(reminder_block(r, names, removed, when, role))
-        return blocks, list(unseen.values())
+        return blocks, _unseen_lines(list(unseen.values()))
 
     async def _answer(
         self, interaction: discord.Interaction, done: str, rem: Row, *notes: str, gone: bool = False
@@ -841,31 +845,39 @@ class Reminders(BaseCog):
         for tag in tags:
             if event := await self._active_event(type.value, tag, now):
                 sections.append(await self._section(type.value, tag, event))
+        # The leader hears of these whatever comes of the others: the post can't say that they're missing.
+        hidden = [
+            escape_markdown(await self._clan_name(t)) for t in await self._hidden(type.value, None, tags)
+        ]
+        unseen = _unseen_lines(hidden)
         if not sections:
-            hidden = await self._hidden(type.value, None, tags)
-            lines = [f"No active {type.name} for those clans."] if len(hidden) < len(tags) else []
-            for tag in hidden:
-                clan = escape_markdown(await self._clan_name(tag))
-                lines.append(f"**{clan}** has a private war log, so I can't see its war. {MAKE_LOG_PUBLIC}")
-            raise ResolveError("\n".join(lines))
+            if len(hidden) == len(tags):
+                raise ResolveError(private_log_line(hidden))
+            raise ResolveError("\n".join([f"No active {type.name} for those clans.", *unseen]))
         accounts = sum(len(s.pending) for s in sections)
         if not accounts:
-            await answer_privately(interaction, ok_embed("Everyone is done. 🎉"))
+            done = ["Everyone I can see is done.", *unseen] if unseen else ["Everyone is done. 🎉"]
+            await answer_privately(interaction, ok_embed("\n".join(done)))
             return
+        cfg = await R.get_config(self.db, interaction.guild_id, type.value)
+        if pinged(interaction.guild, cfg) == "nobody":  # a post would only name those who aren't linked
+            why = (
+                "Nobody to ping: the role these reminders were limited to is gone. Pick another with "
+                "`/reminders config`."
+            )
+            raise ResolveError("\n".join([why, *unseen]))
         asked = {"guild_id": interaction.guild_id, "type": type.value, "exclude_participant_list": False}
         asked["message"] = message or default_message(type.value)
         msgs = await self._posts(asked, sections)
         if not msgs:  # accounts are left, so it's the role that keeps all of them out
-            cfg = await R.get_config(self.db, interaction.guild_id, type.value)
-            if pinged(interaction.guild, cfg) == "nobody":
-                raise ResolveError(
-                    "Nobody to ping: the role these reminders were limited to is gone. Pick another with "
-                    "`/reminders config`."
-                )
-            role, optin = f"<@&{cfg['role_id']}>", cfg["mode"] == "optin"
-            raise ResolveError(nobody_text(type.value, accounts, role, optin))
+            why = nobody_text(type.value, accounts, f"<@&{cfg['role_id']}>", cfg["mode"] == "optin")
+            raise ResolveError("\n".join([why, *unseen]))
         for text in msgs:
             await interaction.followup.send(text, allowed_mentions=PING_MENTIONS)
+        if unseen:
+            color = await guild_color(self.bot, interaction.guild_id)
+            embed = discord.Embed(description="\n".join(unseen), color=color)
+            await interaction.followup.send(embed=embed, ephemeral=True)
 
     @reminders.command(name="config", description="Limit who gets pinged with a role")
     @app_commands.describe(

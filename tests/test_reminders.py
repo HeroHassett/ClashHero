@@ -898,40 +898,18 @@ async def test_only_the_leader_hears_that_a_role_leaves_nobody(server, caught_up
     assert answer.private and text(answer) == "❌ " + nobody_text("war", 2, f"<@&{LEADERS}>", True)
 
 
-async def test_only_the_leader_hears_that_the_role_is_gone(server, caught_up):  # noqa: F811
+@pytest.mark.parametrize("linked", [[ALPHA, BETA], [ALPHA]], ids=["all linked", "some linked"])
+async def test_only_the_leader_hears_that_the_role_is_gone(server, caught_up, linked):  # noqa: F811
+    """A post with only those who aren't linked would look as if all the others were done."""
     db = server.bot.db
     await R.set_config(db, SERVER, "war", 77, "optin")
-    for row in await db.fetchall("SELECT player_tag FROM war_members"):
-        await db.link_player(row["player_tag"], MEMBER)
+    for tag in linked:
+        await db.link_player(tag + "0", MEMBER)
     [answer] = await server.use("reminders now", option("type", "war"))
     assert answer.private and text(answer) == (
         "❌ Nobody to ping: the role these reminders were limited to is gone. Pick another with "
         "`/reminders config`."
     )
-
-
-@pytest.mark.parametrize(
-    ("private", "said"),
-    [
-        ([ALPHA], ["No active Clan War for those clans.", "Alpha"]),
-        ([ALPHA, BETA], ["Alpha", "Beta"]),
-    ],
-    ids=["one of them", "all of them"],
-)
-async def test_only_the_leader_hears_that_a_war_log_is_private(server, caught_up, private, said):  # noqa: F811
-    """What was stored of a war before says nothing about who still has attacks."""
-    if BETA not in private:
-        await server.bot.db.execute("DELETE FROM wars WHERE clan_tag = ?", (BETA,))
-    for tag in private:
-        await war_log(server.bot.db, public=False, tag=tag)
-    [answer] = await server.use("reminders now", option("type", "war"))
-    assert answer.private and text(answer).removeprefix("❌ ").splitlines() == [
-        line
-        if line.endswith(".")
-        else f"**{line}** has a private war log, so I can't see its war. "
-        "Its leader can make it public in the clan's settings in the game."
-        for line in said
-    ]
 
 
 @pytest.mark.parametrize(
@@ -1447,6 +1425,10 @@ PRIVATE = (
     "**Alpha** has a private war log, so I can't see its wars and nothing is posted for it. "
     "Its leader can make it public in the clan's settings in the game."
 )
+BOTH_PRIVATE = (
+    "**Alpha** and **Beta** have private war logs, so I can't see their wars and nothing is posted for them. "
+    "Their leaders can make them public in the clan settings in the game."
+)
 
 
 async def war_log(db, public, tag="#C"):
@@ -1465,6 +1447,67 @@ async def test_a_reminder_says_that_it_cant_see_the_wars(db, public, warned, com
     args = {"create": (WAR, "2h"), "edit": (1, "3h"), "list_": ()}[command]
     answer = await ask(Interaction(db), command, *args)
     assert answer.count("private war log") == answer.count(f"{ICONS['warning']} {PRIVATE}") == warned
+
+
+@pytest.mark.parametrize("command", ["create", "edit", "list_"])
+async def test_one_line_names_every_private_war_log(db, command):
+    """With a sentence for each of them, Discord wouldn't take the answer for a few dozen clans."""
+    clans = {f"C{n}": f"Clan {n}" for n in range(10, 50)}
+    await named(db, **clans)
+    for tag in clans:
+        await war_log(db, public=False, tag=f"#{tag}")
+    if command != "create":
+        await R.create_reminder(db, 1, "war", [f"#{tag}" for tag in clans], 7200, "go", 50, False, 9)
+    args = {"create": (WAR, "2h"), "edit": (1, "3h"), "list_": ()}[command]
+    answer = await ask(Interaction(db), command, *args)
+    [line] = [line for line in answer.splitlines() if "private" in line]
+    assert line.startswith(f"{ICONS['warning']} **Clan 10**, **Clan 11**, **Clan 12**, ")
+    assert "**Clan 21** and 28 more have private war logs, so I can't see their wars" in line
+    assert len(answer) < 4096
+
+
+@pytest.mark.parametrize(
+    ("private", "said"),
+    [
+        ([ALPHA], f"❌ No active Clan War for those clans.\n{ICONS['warning']} {PRIVATE}"),
+        ([ALPHA, BETA], f"❌ {BOTH_PRIVATE}"),
+    ],
+    ids=["one of them", "all of them"],
+)
+async def test_only_the_leader_hears_that_a_war_log_is_private(server, caught_up, private, said):  # noqa: F811
+    """What was stored of a war before says nothing about who still has attacks."""
+    if BETA not in private:
+        await server.bot.db.execute("DELETE FROM wars WHERE clan_tag = ?", (BETA,))
+    for tag in private:
+        await war_log(server.bot.db, public=False, tag=tag)
+    [answer] = await server.use("reminders now", option("type", "war"))
+    assert answer.private and text(answer) == said
+
+
+async def test_everyone_is_done_as_far_as_it_can_see(server, caught_up):  # noqa: F811
+    await war_log(server.bot.db, public=False, tag=ALPHA)
+    await server.bot.db.execute("DELETE FROM war_members")
+    [answer] = await server.use("reminders now", option("type", "war"))
+    assert answer.private
+    assert text(answer) == f"✅ Everyone I can see is done.\n{ICONS['warning']} {PRIVATE}"
+
+
+async def test_the_leader_hears_which_clan_the_post_leaves_out(server, caught_up):  # noqa: F811
+    await war_log(server.bot.db, public=False, tag=ALPHA)
+    post, note = await server.use("reminders now", option("type", "war"))
+    assert not post.private and "**Beta**" in text(post) and "Alpha" not in text(post)
+    assert note.private and text(note) == f"{ICONS['warning']} {PRIVATE}"
+
+
+@pytest.mark.parametrize("role", [LEADERS, 77], ids=["nobody has it", "gone"])
+async def test_a_role_that_leaves_nobody_doesnt_hide_a_private_war_log(server, caught_up, role):  # noqa: F811
+    db = server.bot.db
+    await war_log(db, public=False, tag=ALPHA)
+    await R.set_config(db, SERVER, "war", role, "optin")
+    await db.link_player(BETA + "0", MEMBER)
+    [answer] = await server.use("reminders now", option("type", "war"))
+    assert answer.private and text(answer).startswith("❌ Nobody to ping: ")
+    assert text(answer).splitlines()[1:] == [f"{ICONS['warning']} {PRIVATE}"]
 
 
 async def test_a_war_that_went_private_pings_nobody(db, channel, minute):

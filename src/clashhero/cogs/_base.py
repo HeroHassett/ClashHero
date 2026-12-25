@@ -82,16 +82,29 @@ NOT_RESPONDING = (
 )
 
 
-# What helps when a clan's war log is private, behind the sentence that says so.
-MAKE_LOG_PUBLIC = "Its leader can make it public in the clan's settings in the game."
+CLANS_NAMED = 12  # in one line about clans, at most
 
 
-def private_log_line(clan: str) -> str:
-    """What a private war log means for a clan (its name, ready to show), where its posts are set up."""
-    return (
-        f"{ICONS['warning']} **{clan}** has a private war log, so I can't see its wars and nothing is "
-        f"posted for it. {MAKE_LOG_PUBLIC}"
-    )
+def clans_text(clans: Sequence[str]) -> str:
+    """Clans (their names, ready to show) for one line, in which "and 28 more" stands for a long rest."""
+    shown, more = [f"**{clan}**" for clan in clans[:CLANS_NAMED]], len(clans) - CLANS_NAMED
+    return and_list([*shown, f"{more} more"] if more > 0 else shown)
+
+
+def make_log_public(clans: int) -> str:
+    """What helps when the war logs of this many clans are private, behind the sentence that says so."""
+    if clans == 1:
+        return "Its leader can make it public in the clan's settings in the game."
+    return "Their leaders can make them public in the clan settings in the game."
+
+
+def private_log_line(clans: Sequence[str]) -> str:
+    """What it means for these clans (their names, ready to show) that their war logs are private."""
+    if len(clans) == 1:
+        text = "has a private war log, so I can't see its wars and nothing is posted for it."
+    else:
+        text = "have private war logs, so I can't see their wars and nothing is posted for them."
+    return f"{clans_text(clans)} {text} {make_log_public(len(clans))}"
 
 
 def error_message(error: BaseException, client: Any = None) -> str | None:

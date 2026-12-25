@@ -340,6 +340,17 @@ async def test_a_private_war_log_is_named(db, bot, public):
     assert (await debug(bot)).get("Clan Wars") == (said if public is False else None)
 
 
+async def test_one_line_names_every_private_war_log(db, bot):
+    for n in range(10, 50):
+        await db.add_guild_clan(1, f"#C{n}")
+        await db.execute(
+            "INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (f"#C{n}", f"Clan {n}")
+        )
+        await db.save_snapshot(f"clan:#C{n}", {"settings": {"public_war_log": False}}, "x")
+    [line] = (await debug(bot))["Clan Wars"]
+    assert line.startswith("⚠️ **Clan 10**, ") and " and 28 more have private war logs, so " in line
+
+
 # ------------------------------------------------------------------ who sees it
 
 
