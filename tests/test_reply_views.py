@@ -761,6 +761,7 @@ def test_reminder_list_blocks_quote_one_clipped_line():
         "channel_id": 5,
         "clans": "",
         "message": "a\n" + "b" * 200,
+        "exclude_participant_list": 0,
     }
     quote = rem.reminder_block(row).split("\n")[-1]
     assert quote.startswith("> a b") and quote.endswith("…") and len(quote) <= 84

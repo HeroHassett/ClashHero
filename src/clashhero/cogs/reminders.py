@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 import coc
@@ -17,10 +18,12 @@ from clashhero.cogs._base import (
     MAKE_LOG_PUBLIC,
     BaseCog,
     answer_privately,
+    check_can_ping,
     check_can_post,
     closed_channels,
     closed_lines,
     keep_running,
+    private_log_line,
     send_embeds,
 )
 from clashhero.cogs._live_embeds import games_since_line
@@ -36,8 +39,8 @@ from clashhero.services.outbox import NOT_SENT, Undelivered, not_on_server, send
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clip, data_fresh, guild_color, plain_name, shown_name, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
-from clashhero.utils.seasons import Window, clan_games
-from clashhero.utils.style import ICONS, SEP, chip, fail_embed, list_embeds, ok_embed
+from clashhero.utils.seasons import Window, clan_games, next_clan_games, raid_weekend
+from clashhero.utils.style import ICONS, SEP, chip, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +64,7 @@ TYPE_ICON = {"war": "war", "cwl": "cwl", "raid": "capital", "games": "games"}  #
 MODE_CHOICES = [
     app_commands.Choice(name="Opt-in: only ping members with the role", value="optin"),
     app_commands.Choice(name="Opt-out: don't ping members with the role", value="optout"),
+    app_commands.Choice(name="Everyone: no role", value="everyone"),
 ]
 WAR_TYPE_CHOICES = [
     app_commands.Choice(name="Any regular war (random or friendly)", value="any"),
@@ -69,11 +73,19 @@ WAR_TYPE_CHOICES = [
     app_commands.Choice(name="CWL rounds", value="cwl"),
 ]
 ROLE_WORDS = ("member", "elder", "co-leader", "leader")
+USUAL_HOURS = {  # before the end: what the time of a reminder is usually
+    "war": (12, 6, 4, 2, 1, 0.5),
+    "cwl": (12, 6, 3, 2, 1, 0.5),
+    "raid": (48, 24, 12, 6, 3, 1),
+    "games": (72, 48, 24, 12, 6, 3),
+}
 MESSAGE_LIMIT = 1000  # characters of a reminder's own message: the pings fill the rest of 2,000
 DISCORD_LIMIT = 2000  # characters in a Discord message
 PING_MENTIONS = discord.AllowedMentions(everyone=False, roles=True, users=True)
 NOT_LINKED_YET = "-# Not linked yet? `/link create` gets you pinged."
 WARS = ("war", "cwl")
+NOT_EVERYONE = "-# I never ping @everyone. To reach members who aren't linked, put a role in the text."
+ROLE_GONE = "The role it was limited to is gone, so nobody is pinged. Pick another with `/reminders config`."
 FILTER_HELP = {
     "min_th": "Only ping members at this Town Hall or above",
     "max_th": "Only ping members at this Town Hall or below",
@@ -100,27 +112,47 @@ def type_icon(type_: str) -> str:
     return ICONS[TYPE_ICON[type_]] if type_ in TYPE_ICON else "⏰"
 
 
-def reminder_block(r, names: Mapping[str, str] | None = None, removed: Collection[str] = frozenset()) -> str:
-    """One reminder in /reminders list: header line, channel and clans (by name when ``names``
-    has them, marked when the server ``removed`` them), then the message and any ping filters
-    as quotes."""
-    type_ = r["type"]
-    head = (
-        f"`#{r['id']}` {type_icon(type_)} **{TYPE_LABEL.get(type_, type_)}**"
-        f"{SEP}{ICONS['time']} **{R.format_duration(r['duration_seconds'])}** before the end"
-    )
-    names = names or {}
+def reminder_block(
+    r,
+    names: Mapping[str, str] | None = None,
+    removed: Collection[str] = frozenset(),
+    when: str = "",
+    role: str = "",
+) -> str:
+    """One reminder as the list and every answer show it: what it's about, its time and ``when`` it
+    goes out next, channel and clans (by name when ``names`` has them, marked when the server
+    ``removed`` them), then the message and whom it's for as quotes, with the ``role`` that decides."""
+    type_, filters, names = r["type"], R.Filters.from_row(r), names or {}
+    time = f"{ICONS['time']} **{R.format_duration(r['duration_seconds'])}** before the end"
     clans = ", ".join(
         (f"**{escape_markdown(names[t])}**" if names.get(t) else chip(t))
         + (" (removed)" if t in removed else "")
         for t in (r["clans"] or "").split()
     )
-    message = clip(" ".join((r["message"] or "").split()), 80)  # one line, whole characters
-    lines = [head, SEP.join(x for x in (f"<#{r['channel_id']}>", clans) if x), f"> {message}"]
-    desc = R.Filters.from_row(r).describe()
-    if desc:
-        lines.append(f"> Only: {desc}")
+    quotes = [clip(" ".join((r["message"] or "").split()), 80)]  # one line, whole characters
+    if r["exclude_participant_list"]:
+        waits_for = filters.waits_for(type_)
+        quotes += ["Only this message, no names or pings", waits_for and f"Goes out while {waits_for}"]
+    else:
+        desc = filters.describe()
+        quotes += [desc and f"Only: {desc}", role]
+    lines = [
+        f"`#{r['id']}` {type_icon(type_)} **{TYPE_LABEL.get(type_, type_)}**",
+        SEP.join(x for x in (time, when) if x),
+        SEP.join(x for x in (f"<#{r['channel_id']}>", clans) if x),
+        *(f"> {x}" for x in quotes if x),
+    ]
     return "\n".join(lines)
+
+
+def pinged(guild: discord.Guild, cfg: Row | None) -> str:
+    """Whom the role of /reminders config leaves to ping: "only members with @Role"."""
+    if cfg is None:
+        return "everyone"
+    role, optin = guild.get_role(cfg["role_id"]), cfg["mode"] == "optin"
+    if role is None:  # deleted in Discord: nobody has it any more
+        return "nobody" if optin else "everyone"
+    return f"{'only' if optin else 'everyone except'} members with {role.mention}"
 
 
 def _split_list(line: str, limit: int) -> list[str]:
@@ -277,6 +309,60 @@ def build_messages(
     return [text.strip("\n") for text in out]
 
 
+# ------------------------------------------------------------------ what Discord suggests while typing
+
+
+def time_in_words(left: timedelta) -> str:
+    """ "1 day 12 hours before the end" """
+    hours, minutes = divmod(int(left.total_seconds()) // 60, 60)
+    parts = (hours // 24, "day"), (hours % 24, "hour"), (minutes, "minute")
+    return " ".join(plural(n, word) for n, word in parts if n) + " before the end"
+
+
+async def time_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    """The usual times for the reminder's type, after the one that was typed if it can have that."""
+    chosen, typed = interaction.namespace, " ".join(current.lower().split())
+    type_, number = getattr(chosen, "type", None), getattr(chosen, "id", None)
+    if isinstance(number, int):  # /reminders edit: the reminder has its type already
+        rem = await R.get_reminder(interaction.client.db, interaction.guild_id, number)
+        type_ = rem and rem["type"]
+    if type_ not in USUAL_HOURS:
+        type_ = "war"  # none chosen yet: its times fit into every event
+    times = [timedelta(hours=h) for h in USUAL_HOURS[type_]]
+    times = [t for t in times if typed in time_in_words(t)]
+    try:
+        times.insert(0, R.parse_duration(typed))
+    except ValueError:
+        pass
+    return [
+        app_commands.Choice(name=time_in_words(t), value=R.format_duration(int(t.total_seconds())))
+        for t in dict.fromkeys(times)
+        if R.MIN_DURATION <= t <= R.MAX_DURATION[type_]
+    ]
+
+
+async def reminder_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[int]]:
+    """The server's reminders with every typed word in their line, first the one whose number it is."""
+    db, words = interaction.client.db, current.casefold().split()
+    names = {r["clan_tag"]: r["name"] for r in await db.get_guild_clan_rows(interaction.guild_id)}
+    out = []
+    for r in await R.list_reminders(db, interaction.guild_id):
+        line = SEP.join(
+            (
+                f"#{r['id']} {TYPE_LABEL.get(r['type'], r['type'])}",
+                f"{R.format_duration(r['duration_seconds'])} before the end",
+                ", ".join(names.get(t) or t for t in r["clans"].split()),
+            )
+        )
+        if all(word in line.casefold() for word in words):
+            shown = line if len(line) <= 100 else line[:99] + "…"
+            out.append(app_commands.Choice(name=shown, value=r["id"]))
+    number = current.strip().lstrip("#")
+    return sorted(out, key=lambda choice: str(choice.value) != number)[:25]
+
+
 class Reminders(BaseCog):
     reminders = app_commands.Group(name="reminders", description="Attack reminders", guild_only=True)
 
@@ -428,7 +514,83 @@ class Reminders(BaseCog):
     async def _wait_ready(self) -> None:
         await self.bot.wait_until_ready()
 
+    # ------------------------------------------------------------------ what a leader sees of one
+
+    async def _next(self, rem: Row, clan_tags: list[str]) -> str:
+        """When a reminder goes out next, as far as that's known: for the event that's on it may be out
+        already, or have nobody left to remind."""
+        for sections in await self._due(rem, clan_tags):
+            if await self._posts(rem, sections):
+                return "goes out now"
+        type_, now, ahead = rem["type"], _now(), []
+        if type_ in WARS:
+            kind = "cwl" if type_ == "cwl" else rem["war_type"]
+            wars = await R.wars_ahead(self.db, clan_tags, now, kind)
+            if not wars:
+                return {None: "no war now", "cwl": "no CWL now"}.get(kind, f"no {kind} war now")
+            ahead = [Window(w["id"], _dt(w["start_time"]) or now, _dt(w["end_time"])) for w in wars]
+        elif type_ == "raid":
+            ahead = [raid_weekend(now), raid_weekend(now + timedelta(days=7))]
+        elif type_ == "games":
+            ahead = [clan_games(now), next_clan_games(clan_games(now))]
+        # Not before the event itself: a friendly war can be shorter than a reminder's time.
+        times = [max(e.start, e.end - timedelta(seconds=rem["duration_seconds"])) for e in ahead]
+        coming = [at for at in times if at > now]
+        return f"next {ts(min(coming))}" if coming else ""
+
+    async def _blocks(
+        self, interaction: discord.Interaction, rows: list[Row], *, gone: bool = False
+    ) -> tuple[list[str], list[str]]:
+        """Each reminder as the list and every answer show it, and a line for each clan whose wars it
+        waits for in vain. ``gone``: they don't go out any more."""
+        guild_id = interaction.guild_id
+        here = await self.db.get_guild_clan_rows(guild_id)
+        names = {r["clan_tag"]: r["name"] or r["alias"] for r in here}
+        removed = {t for r in rows for t in r["clans"].split()} - names.keys()
+        for tag in removed:
+            clan = await self.db.get_clan_row(tag)
+            names[tag] = clan["name"] if clan else None
+        blocks, unseen = [], {}
+        for r in rows:
+            clan_tags = [t for t in r["clans"].split() if t not in removed]
+            hidden = await self._hidden(r["type"], r["war_type"], clan_tags)
+            unseen |= {t: private_log_line(escape_markdown(shown_name(names[t], t))) for t in hidden}
+            clan_tags = [t for t in clan_tags if t not in hidden]
+            when = await self._next(r, clan_tags) if clan_tags and not gone else ""
+            role = pinged(interaction.guild, await R.get_config(self.db, guild_id, r["type"]))
+            role = {"everyone": "", "nobody": ROLE_GONE}.get(role, role.capitalize())
+            blocks.append(reminder_block(r, names, removed, when, role))
+        return blocks, list(unseen.values())
+
+    async def _answer(
+        self, interaction: discord.Interaction, done: str, rem: Row, *notes: str, gone: bool = False
+    ) -> None:
+        """Tell the leader what was done, with all that's set in the reminder, and ``notes`` on it."""
+        [block], unseen = await self._blocks(interaction, [rem], gone=gone)
+        below = "\n".join([*(() if gone else unseen), *notes])
+        text = f"Reminder {done}:\n{block}\n\n{below}".rstrip()
+        await interaction.response.send_message(embed=ok_embed(text), ephemeral=True)
+
+    def _not_pinged(self, interaction: discord.Interaction, rem: Row) -> list[str]:
+        """A line for whatever stands in a reminder's text like a ping and isn't one."""
+        text, lines = rem["message"], []
+        if any(x in text for x in ("@everyone", "@here", f"<@&{interaction.guild_id}>")):
+            lines.append(NOT_EVERYONE)
+        for role_id in dict.fromkeys(map(int, re.findall(r"<@&(\d+)>", text))):
+            role = interaction.guild.get_role(role_id)
+            if role is None or role_id == interaction.guild_id:
+                continue
+            if line := check_can_ping(interaction, role, self.bot.get_channel(rem["channel_id"])):
+                lines.append(line)
+        return lines
+
     # ------------------------------------------------------------------ commands
+
+    async def _reminder(self, interaction: discord.Interaction, id: int) -> Row:
+        rem = await R.get_reminder(self.db, interaction.guild_id, id)
+        if rem is None:
+            raise ResolveError(f"No reminder `#{id}`.")
+        return rem
 
     def _check_fresh(self, type_: str) -> None:
         """Nobody is pinged from old data, as in the loop: who has attacked since isn't known."""
@@ -504,7 +666,9 @@ class Reminders(BaseCog):
         **FILTER_HELP,
     )
     @app_commands.choices(type=TYPE_CHOICES, war_type=WAR_TYPE_CHOICES)
-    @app_commands.autocomplete(clan_roles=_roles_autocomplete, clans=clans_autocomplete)
+    @app_commands.autocomplete(
+        duration=time_autocomplete, clan_roles=_roles_autocomplete, clans=clans_autocomplete
+    )
     @manager("bot")
     async def create(
         self,
@@ -548,20 +712,15 @@ class Reminders(BaseCog):
             interaction.user.id,
             filters,
         )
-        lines = [
-            f"Reminder `#{rid}` created: {type_icon(type.value)} **{type.name}**, "
-            f"**{R.format_duration(seconds)}** before the end, in {target.mention} for "
-            f"**{len(tags)}** clan(s)."
-        ]
-        if desc := filters.describe():
-            lines.append(f"Only pinging: {desc}")
+        rem = await self._reminder(interaction, rid)
+        notes = self._not_pinged(interaction, rem)
         linked, members = await self.db.count_linked(tags)
         if linked < members and not exclude_participant_list:
-            lines.append(
+            notes.append(
                 f"Only linked accounts can be pinged: **{linked}** of {plural(members, 'member')} so far, "
                 "the others are listed by name. Members link themselves with `/link create`."
             )
-        await interaction.response.send_message(embed=ok_embed("\n".join(lines)), ephemeral=True)
+        await self._answer(interaction, "created", rem, *notes)
 
     @reminders.command(name="list", description="List reminders")
     @app_commands.choices(type=TYPE_CHOICES)
@@ -569,23 +728,14 @@ class Reminders(BaseCog):
         self, interaction: discord.Interaction, type: app_commands.Choice[str] | None = None
     ) -> None:
         rows = await R.list_reminders(self.db, interaction.guild_id, type.value if type else None)
-        names = {
-            r["clan_tag"]: r["name"] or r["alias"]
-            for r in await self.db.get_guild_clan_rows(interaction.guild_id)
-        }
-        removed = {t for r in rows for t in r["clans"].split()} - names.keys()
-        for tag in removed:
-            clan = await self.db.get_clan_row(tag)
-            names[tag] = clan["name"] if clan else None
-        # Whole reminders, a blank line between.
-        blocks = [reminder_block(r, names, removed) + "\n" for r in rows]
+        blocks, unseen = await self._blocks(interaction, rows)
         closed = await closed_channels(self.bot, [r["channel_id"] for r in rows], embeds=False)
         embeds = list_embeds(
             f"Reminders ({len(rows)})" if rows else "Reminders",
-            blocks,
+            [f"{block}\n" for block in blocks],  # whole reminders, a blank line between
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No reminders. Use `/reminders create`.",
-            notes=closed_lines(closed),
+            notes=[*closed_lines(closed), *unseen],
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
@@ -596,6 +746,7 @@ class Reminders(BaseCog):
         message="Message to send",
         channel="Channel to post in",
         clans="Clan tags/aliases (space separated)",
+        exclude_participant_list="Only send the message, without pinging members",
         min_th="Only ping members at this Town Hall or above (0 = no limit)",
         max_th="Only ping members at this Town Hall or below (0 = no limit)",
         clan_roles="Clan roles to ping, e.g. member, elder (any = all roles)",
@@ -604,7 +755,12 @@ class Reminders(BaseCog):
         raid_min_left="Raid reminders: only ping members with at least N attacks left (0 = off)",
     )
     @app_commands.choices(war_type=WAR_TYPE_CHOICES)
-    @app_commands.autocomplete(clan_roles=_roles_autocomplete, clans=clans_autocomplete)
+    @app_commands.autocomplete(
+        id=reminder_autocomplete,
+        duration=time_autocomplete,
+        clan_roles=_roles_autocomplete,
+        clans=clans_autocomplete,
+    )
     @manager("bot")
     async def edit(
         self,
@@ -614,6 +770,7 @@ class Reminders(BaseCog):
         message: app_commands.Range[str, 1, MESSAGE_LIMIT] | None = None,
         channel: discord.TextChannel | None = None,
         clans: str | None = None,
+        exclude_participant_list: bool | None = None,
         min_th: app_commands.Range[int, 0, MAX_TOWN_HALL] | None = None,
         max_th: app_commands.Range[int, 0, MAX_TOWN_HALL] | None = None,
         clan_roles: str | None = None,
@@ -621,9 +778,7 @@ class Reminders(BaseCog):
         games_below: app_commands.Range[int, 0, cap_repo.GAMES_PLAYER_CAP] | None = None,
         raid_min_left: app_commands.Range[int, 0, R.RAID_BASE_ATTACKS] | None = None,
     ) -> None:
-        rem = await R.get_reminder(self.db, interaction.guild_id, id)
-        if rem is None:
-            raise ResolveError(f"No reminder #{id}.")
+        rem = await self._reminder(interaction, id)
 
         def num(v: int | None):  # None: unchanged, 0: clear
             return None if v is None else (R.CLEAR if v == 0 else v)
@@ -651,21 +806,21 @@ class Reminders(BaseCog):
             message=message,
             channel_id=channel.id if channel else None,
             clans=" ".join(await resolve_clans(interaction, clans)) if clans else None,
+            exclude_participant_list=exclude_participant_list,
             **changes,
         )
-        await interaction.response.send_message(
-            embed=ok_embed(f"Reminder `#{id}` updated.") if ok else fail_embed("Nothing to change."),
-            ephemeral=True,
-        )
+        if not ok:
+            raise ResolveError("Nothing to change.")
+        rem = await self._reminder(interaction, id)
+        await self._answer(interaction, "updated", rem, *self._not_pinged(interaction, rem))
 
     @reminders.command(name="delete", description="Delete a reminder")
+    @app_commands.autocomplete(id=reminder_autocomplete)
     @manager("bot")
     async def delete(self, interaction: discord.Interaction, id: int) -> None:
-        ok = await R.delete_reminder(self.db, interaction.guild_id, id)
-        await interaction.response.send_message(
-            embed=ok_embed(f"Deleted reminder `#{id}`.") if ok else fail_embed(f"No reminder `#{id}`."),
-            ephemeral=True,
-        )
+        rem = await self._reminder(interaction, id)
+        await R.delete_reminder(self.db, interaction.guild_id, id)
+        await self._answer(interaction, "deleted", rem, gone=True)
 
     @reminders.command(name="now", description="Ping members with remaining attacks right now")
     @app_commands.choices(type=TYPE_CHOICES)
@@ -702,12 +857,21 @@ class Reminders(BaseCog):
         msgs = await self._posts(asked, sections)
         if not msgs:  # accounts are left, so it's the role that keeps all of them out
             cfg = await R.get_config(self.db, interaction.guild_id, type.value)
+            if pinged(interaction.guild, cfg) == "nobody":
+                raise ResolveError(
+                    "Nobody to ping: the role these reminders were limited to is gone. Pick another with "
+                    "`/reminders config`."
+                )
             role, optin = f"<@&{cfg['role_id']}>", cfg["mode"] == "optin"
             raise ResolveError(nobody_text(type.value, accounts, role, optin))
         for text in msgs:
             await interaction.followup.send(text, allowed_mentions=PING_MENTIONS)
 
     @reminders.command(name="config", description="Limit who gets pinged with a role")
+    @app_commands.describe(
+        role="Role that decides who is pinged (default: keep the current one)",
+        mode="Who is pinged (default: keep the current one, at first only members with the role)",
+    )
     @app_commands.choices(type=TYPE_CHOICES, mode=MODE_CHOICES)
     @manager("bot")
     async def config(
@@ -717,17 +881,28 @@ class Reminders(BaseCog):
         role: discord.Role | None = None,
         mode: app_commands.Choice[str] | None = None,
     ) -> None:
-        if role is None:
-            await R.set_config(self.db, interaction.guild_id, type.value, None, "optin")
-            await interaction.response.send_message(
-                embed=ok_embed(f"**{type.name}** reminders ping everyone."), ephemeral=True
-            )
+        guild_id, guild = interaction.guild_id, interaction.guild
+        cfg = await R.get_config(self.db, guild_id, type.value)
+        if role is None and mode is None:
+            who = pinged(guild, cfg)
+            text = f"{type_icon(type.value)} **{type.name}** reminders ping {who}"
+            text += ": the role they were limited to is gone." if who == "nobody" else "."
+            text += "\n-# Pick a role or a mode to change it."
+            embed = discord.Embed(description=text, color=await guild_color(self.bot, guild_id))
+            await interaction.response.send_message(embed=embed, ephemeral=True)
             return
-        m = mode.value if mode else "optin"
-        await R.set_config(self.db, interaction.guild_id, type.value, role.id, m)
-        verb = "only members with" if m == "optin" else "everyone except members with"
+        # What isn't picked stays as it is.
+        how = mode.value if mode else cfg["mode"] if cfg else "optin"
+        if how == "everyone":
+            role = None
+        elif role is None:
+            role = guild.get_role(cfg["role_id"]) if cfg else None
+            if role is None:
+                raise ResolveError("Pick a role too: the mode says what to do with its members.")
+        await R.set_config(self.db, guild_id, type.value, role and role.id, how)
+        who = pinged(guild, await R.get_config(self.db, guild_id, type.value))
         await interaction.response.send_message(
-            embed=ok_embed(f"**{type.name}** reminders will ping {verb} {role.mention}."), ephemeral=True
+            embed=ok_embed(f"**{type.name}** reminders ping {who}."), ephemeral=True
         )
 
 

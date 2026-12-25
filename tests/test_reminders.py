@@ -41,10 +41,15 @@ class Channel:
         return discord.Permissions(view_channel=True, send_messages=who.id not in self.closed_to)
 
 
+class Role:
+    def __init__(self, rid, mentionable=True):
+        self.id, self.mention, self.mentionable = rid, f"<@&{rid}>", mentionable
+
+
 class Interaction:
-    def __init__(self, db):
-        self.client = NS(db=db)
-        self.guild_id, self.guild = 1, NS(me=member(BOT))
+    def __init__(self, db, *roles):
+        self.client = NS(db=db, get_guild=lambda gid: None, get_channel=Channel)
+        self.guild_id, self.guild = 1, NS(me=member(BOT), get_role={r.id: r for r in roles}.get)
         self.user = member(PERSON)
         self.channel, self.channel_id = Channel(50), 50
         self.permissions = self.app_permissions = discord.Permissions.all()
@@ -83,7 +88,9 @@ def test_parse_duration():
     assert R.parse_duration("2h30m") == timedelta(hours=2, minutes=30)
     assert R.parse_duration("1d") == timedelta(days=1)
     assert R.parse_duration("1h 15m") == timedelta(hours=1, minutes=15)
-    for bad in ("", "abc", "2x", "h2", "2h junk"):
+    assert R.parse_duration("12") == R.parse_duration("12 hours") == R.parse_duration("12 Hrs")
+    assert R.parse_duration("1 day 30 min") == timedelta(days=1, minutes=30)
+    for bad in ("", "abc", "2x", "h2", "2h junk", "1 month", "9" * 30 + "h"):
         with pytest.raises(ValueError):
             R.parse_duration(bad)
     assert R.format_duration(9000) == "2h30m"
@@ -552,15 +559,19 @@ def test_reminder_block():
         "channel_id": 55,
         "clans": "#A #B",
         "message": "Attack!",
+        "exclude_participant_list": 0,
     }
-    assert (
-        reminder_block(row) == "`#3` ⚔️ **Clan War** · ⏱️ **2h** before the end\n<#55> · `#A`, `#B`\n> Attack!"
-    )
+    assert reminder_block(row).splitlines() == [
+        "`#3` ⚔️ **Clan War**",
+        "⏱️ **2h** before the end",
+        "<#55> · `#A`, `#B`",
+        "> Attack!",
+    ]
     named = reminder_block(row, {"#A": "Alpha_1"})
-    assert named.splitlines()[1] == "<#55> · **Alpha\\_1**, `#B`"
+    assert named.splitlines()[2] == "<#55> · **Alpha\\_1**, `#B`"
     filtered = reminder_block({**row, "type": "raid", "clans": "", "min_th": 14})
-    assert filtered.splitlines()[0].startswith("`#3` 🏰 **Capital Raid Weekend**")
-    assert filtered.splitlines()[1] == "<#55>"
+    assert filtered.splitlines()[0] == "`#3` 🏰 **Capital Raid Weekend**"
+    assert filtered.splitlines()[2] == "<#55>"
     assert filtered.splitlines()[-1] == "> Only: TH14+"
 
 
@@ -576,7 +587,7 @@ async def test_a_clan_taken_off_the_server_is_marked_in_the_list(db):
     it = Interaction(db)
     cog = Reminders(it.client)
     await cog.list_.callback(cog, it)
-    assert it.answers[0].splitlines()[1] == "<#50> · **Alpha** (removed), **Beta**"
+    assert it.answers[0].splitlines()[2] == "<#50> · **Alpha** (removed), **Beta**"
 
 
 async def test_war_pending_without_an_attack_count_uses_the_game_rule(db):
@@ -887,6 +898,18 @@ async def test_only_the_leader_hears_that_a_role_leaves_nobody(server, caught_up
     assert answer.private and text(answer) == "❌ " + nobody_text("war", 2, f"<@&{LEADERS}>", True)
 
 
+async def test_only_the_leader_hears_that_the_role_is_gone(server, caught_up):  # noqa: F811
+    db = server.bot.db
+    await R.set_config(db, SERVER, "war", 77, "optin")
+    for row in await db.fetchall("SELECT player_tag FROM war_members"):
+        await db.link_player(row["player_tag"], MEMBER)
+    [answer] = await server.use("reminders now", option("type", "war"))
+    assert answer.private and text(answer) == (
+        "❌ Nobody to ping: the role these reminders were limited to is gone. Pick another with "
+        "`/reminders config`."
+    )
+
+
 @pytest.mark.parametrize(
     ("private", "said"),
     [
@@ -970,10 +993,10 @@ async def test_a_new_reminder_says_how_many_it_can_ping(db):
     await members(db, "#D", "Cara")
     it = Interaction(db)
     await create(db, it)
-    assert it.answers[0].splitlines()[1:] == [
+    assert it.answers[0].splitlines()[-1] == (
         "Only linked accounts can be pinged: **1** of 3 members so far, the others are listed by name. "
         "Members link themselves with `/link create`."
-    ]
+    )
 
 
 @pytest.mark.parametrize(
@@ -985,13 +1008,13 @@ async def test_a_new_reminder_says_nothing_of_links_when_there_is_nothing_to_say
     await members(db, "#C", "Alice", "Bob", linked=linked)
     it = Interaction(db)
     await create(db, it, **options)
-    assert len(it.answers[0].splitlines()) == 1
+    assert "linked" not in it.answers[0]
 
 
 async def test_a_new_clan_without_known_members_isnt_counted(db):
     it = Interaction(db)
     await create(db, it)
-    assert len(it.answers[0].splitlines()) == 1
+    assert "linked" not in it.answers[0]
 
 
 @pytest.mark.parametrize(
@@ -1023,13 +1046,425 @@ async def test_a_clan_games_reminder_names_its_own_limit(db, clan_games):
     assert "**No points yet (1)**\nNot linked: Alice\n" in post and "Bob" not in post
 
 
+# ------------------------------------------------------------------ what a leader sees of a reminder
+
+CWL, RAID = NS(name="Clan War League", value="cwl"), NS(name="Capital Raid Weekend", value="raid")
+ALL = [WAR, CWL, RAID, GAMES]
+
+
+async def named(db, **clans):
+    """The server's clans, each with its name."""
+    for tag, name in clans.items():
+        await db.add_guild_clan(1, f"#{tag}")
+        await db.execute(
+            "INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (f"#{tag}", name)
+        )
+
+
+async def ask(it, command, *args, **options):
+    """What the leader reads after this command."""
+    it.answers, cog = [], Reminders(it.client)
+    await getattr(cog, command).callback(cog, it, *args, **options)
+    [answer] = it.answers
+    return answer
+
+
+def next_time(answer):
+    """What a reminder says behind its time."""
+    return answer.splitlines()[2].partition(" before the end")[2]
+
+
+async def test_the_answers_show_all_that_is_set(db):
+    """So nobody has to open the list to see whether a reminder is right."""
+    await named(db, **{"2PP": "Alpha", "2QQ": "Beta"})
+    it = Interaction(db)
+    created = await ask(it, "create", WAR, "12h", "Attack!", min_th=17, max_th=19)
+    assert created.splitlines() == [
+        "✅ Reminder created:",
+        f"`#1` {ICONS['war']} **Clan War**",
+        f"{ICONS['time']} **12h** before the end · no war now",
+        "<#50> · **Alpha**, **Beta**",
+        "> Attack!",
+        "> Only: TH17-19",
+    ]
+    updated = await ask(it, "edit", 1, "6h", "Last call!", clans="#2QQ", max_th=0)
+    assert updated.splitlines() == [
+        "✅ Reminder updated:",
+        f"`#1` {ICONS['war']} **Clan War**",
+        f"{ICONS['time']} **6h** before the end · no war now",
+        "<#50> · **Beta**",
+        "> Last call!",
+        "> Only: TH17+",
+    ]
+    deleted = await ask(it, "delete", 1)
+    assert deleted.splitlines() == [
+        "✅ Reminder deleted:",
+        *updated.replace(" · no war now", "").splitlines()[1:],
+    ]
+
+
+async def test_the_list_shows_the_same_as_the_answers(db):
+    await named(db, C="Alpha")
+    it = Interaction(db)
+    created = await ask(it, "create", RAID, "1d", "Raid!", raid_min_left=2)
+    assert created == "✅ Reminder created:\n" + (await ask(it, "list_")).strip()
+    assert created == (await ask(it, "edit", 1, "1d")).replace("updated", "created")
+
+
+async def test_the_list_goes_by_the_menu_and_then_by_time(db):
+    for type_, hours in (("games", 48), ("raid", 24), ("cwl", 3), ("war", 2), ("war", 12)):
+        await R.create_reminder(db, 1, type_, ["#C"], hours * 3600, "go", 50, False, 9)
+    order = [(r["type"], r["duration_seconds"] // 3600) for r in await R.list_reminders(db, 1)]
+    assert order == [("war", 12), ("war", 2), ("cwl", 3), ("raid", 24), ("games", 48)]
+
+
+async def test_a_reminder_says_when_it_goes_out_next(db):
+    """For the war that ends first."""
+    late, soon = within(hours=22), within(hours=20)
+    await fight(db, "#One", late)
+    await fight(db, "#Two", soon)
+    answer = await ask(Interaction(db), "create", WAR, "12h")
+    assert next_time(answer) == f" · next <t:{int((soon - timedelta(hours=12)).timestamp())}:R>"
+
+
+async def test_a_reminder_waits_for_the_battle_day(db):
+    """A friendly war can be shorter than the reminder's time."""
+    end = within(hours=30)
+    await fight(db, "#One", end, state="preparation")
+    await db.execute("UPDATE wars SET start_time = ?", ((begins := end - timedelta(hours=1)).isoformat(),))
+    answer = await ask(Interaction(db), "create", WAR, "12h")
+    assert next_time(answer) == f" · next <t:{int(begins.timestamp())}:R>"
+
+
+@pytest.mark.parametrize(
+    ("names", "options", "said"),
+    [
+        (["Alice"], {}, " · goes out now"),
+        ([], {}, ""),
+        (["Alice"], {"min_th": 6}, ""),
+        (["Alice"], {"exclude_participant_list": True}, " · goes out now"),
+    ],
+    ids=["somebody has attacks left", "nobody has", "nobody it's for has", "only the message"],
+)
+async def test_a_reminder_whose_time_has_come_goes_out_now(db, names, options, said):
+    """Made nine hours before the end: its leader may not expect that. Alice is Town Hall 5."""
+    await fight(db, "#One", within(hours=9), *names)
+    assert next_time(await ask(Interaction(db), "create", WAR, "12h", **options)) == said
+
+
+async def test_a_reminder_that_went_out_doesnt_go_out_again(db, channel, minute):
+    """There is a war, so it doesn't say that there's none."""
+    await fight(db, "#One", within(minutes=50), "Alice")
+    await remind(db, "war", "#One")
+    await minute()
+    assert len(channel.posts) == 1
+    assert next_time("\n" + await ask(Interaction(db), "list_")) == ""
+
+
+@pytest.mark.parametrize(
+    ("type_", "options", "said"),
+    [
+        (WAR, {}, "no war now"),
+        (CWL, {}, "no CWL now"),
+        (WAR, {"war_type": NS(value="friendly")}, "no friendly war now"),
+        (WAR, {"war_type": NS(value="cwl")}, "no CWL now"),
+    ],
+)
+async def test_a_reminder_says_that_there_is_no_war(db, type_, options, said):
+    await fight(db, "#One", within(hours=-1), "Alice")  # over, and its result not read yet
+    if options:
+        await fight(db, "#Two", within(hours=20), "Bob")  # a random war is none of its wars
+    assert next_time(await ask(Interaction(db), "create", type_, "12h", **options)) == f" · {said}"
+
+
+@pytest.mark.parametrize(
+    ("type_", "now", "time", "next_"),
+    [
+        (RAID, (11, 7, 12), "1d", (11, 8, 7)),
+        (RAID, (11, 8, 12), "1d", (11, 15, 7)),  # its time has passed for this weekend
+        (RAID, (11, 11, 12), "3d", (11, 13, 7)),
+        (GAMES, (11, 7, 12), "2d", (11, 26, 8)),
+        (GAMES, (11, 27, 12), "2d", (12, 26, 8)),
+        (GAMES, (11, 29, 12), "6d", (12, 22, 8)),
+    ],
+)
+async def test_raid_weekends_and_clan_games_go_by_the_calendar(db, monkeypatch, type_, now, time, next_):
+    monkeypatch.setattr(reminders_cog, "_now", lambda: datetime(2026, *now, tzinfo=UTC))
+    await named(db, C="Alpha")
+    answer = await ask(Interaction(db), "create", type_, time)
+    assert next_time(answer) == f" · next <t:{int(datetime(2026, *next_, tzinfo=UTC).timestamp())}:R>"
+
+
+async def test_a_reminder_without_a_clan_on_the_server_has_no_next_time(db):
+    await R.create_reminder(db, 1, "raid", ["#C"], 3600, "go", 50, False, 9)
+    assert next_time("\n" + await ask(Interaction(db), "list_")) == ""
+
+
+async def test_a_reminder_that_posts_only_its_message_says_so(db):
+    await named(db, C="Alpha")
+    it = Interaction(db)
+    answer = await ask(it, "create", WAR, "2h", "Attack!", exclude_participant_list=True, min_th=17)
+    assert answer.splitlines()[-2:] == [
+        "> Only this message, no names or pings",
+        "> Goes out while somebody at TH17+ has attacks left",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("type_", "filters", "said"),
+    [
+        ("war", {"min_th": 17, "max_th": 19}, "somebody at TH17-19 has attacks left"),
+        ("war", {"war_type": "friendly"}, "somebody has attacks left in a friendly war"),
+        ("war", {"war_type": "cwl", "max_th": 15}, "somebody at TH15 and below has attacks left in CWL"),
+        ("cwl", {"clan_roles": {"leader", "coLeader"}}, "somebody (Co-Leader, Leader) has attacks left"),
+        ("raid", {"raid_min_left": 2}, "somebody has 2+ attacks left"),
+        ("raid", {"min_th": 12, "clan_roles": {"member"}}, "somebody at TH12+ (Member) has attacks left"),
+        ("games", {"min_th": 12}, "somebody at TH12+ is under 4,000 points"),
+        ("games", {"games_below": 1000}, "somebody is under 1,000 points"),
+        ("games", {}, ""),
+        ("war", {}, ""),
+    ],
+)
+def test_a_message_says_what_it_waits_for(type_, filters, said):
+    assert R.Filters(**filters).waits_for(type_) == said
+
+
+async def test_a_reminder_can_begin_to_list_names_and_stop_again(db):
+    await named(db, C="Alpha")
+    it = Interaction(db)
+    await ask(it, "create", WAR, "2h", "Attack!")
+    only = "> Only this message, no names or pings"
+    assert only in await ask(it, "edit", 1, exclude_participant_list=True)
+    assert (await R.get_reminder(db, 1, 1))["exclude_participant_list"] == 1
+    assert only not in await ask(it, "edit", 1, exclude_participant_list=False)
+    assert (await R.get_reminder(db, 1, 1))["exclude_participant_list"] == 0
+
+
+async def test_an_edit_that_changes_nothing_says_so(db):
+    await R.create_reminder(db, 1, "war", ["#C"], 3600, "go", 50, False, 9)
+    with pytest.raises(ResolveError, match="Nothing to change"):
+        await ask(Interaction(db), "edit", 1)
+
+
+async def test_a_reminder_that_isnt_there_cant_be_deleted(db):
+    await R.create_reminder(db, 2, "war", ["#C"], 3600, "go", 50, False, 9)  # another server's
+    with pytest.raises(ResolveError, match="No reminder `#1`"):
+        await ask(Interaction(db), "delete", 1)
+    assert await R.get_reminder(db, 2, 1)
+
+
+# ------------------------------------------------------------------ what Discord suggests while typing
+
+
+async def offered(db, option, typed="", *, command="create", **filled_in):
+    """What somebody reads who types this, and what it stands for. ``filled_in``: the options before."""
+    it = Interaction(db)
+    it.namespace = NS(**filled_in)
+    choices = await getattr(Reminders, command)._params[option].autocomplete(it, typed)
+    return {choice.name: choice.value for choice in choices}
+
+
+@pytest.mark.parametrize(
+    ("type_", "times"),
+    [
+        ("war", ["12h", "6h", "4h", "2h", "1h", "30m"]),
+        ("cwl", ["12h", "6h", "3h", "2h", "1h", "30m"]),
+        ("raid", ["2d", "1d", "12h", "6h", "3h", "1h"]),
+        ("games", ["3d", "2d", "1d", "12h", "6h", "3h"]),
+    ],
+)
+async def test_the_usual_times_are_offered(db, type_, times):
+    offer = await offered(db, "duration", type=type_)
+    assert list(offer.values()) == times
+    assert [R.format_duration(Reminders._duration(type_, time)) for time in times] == times  # all accepted
+
+
+async def test_a_time_is_offered_in_words(db):
+    assert list(await offered(db, "duration", type="war"))[-2:] == [
+        "1 hour before the end",
+        "30 minutes before the end",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("type_", "typed", "offer"),
+    [
+        ("war", "12", {"12 hours before the end": "12h"}),
+        ("war", "12 hours", {"12 hours before the end": "12h"}),
+        ("war", "1h30m", {"1 hour 30 minutes before the end": "1h30m"}),
+        ("war", "2", {"2 hours before the end": "2h", "12 hours before the end": "12h"}),
+        ("raid", "2", {"2 hours before the end": "2h", "2 days before the end": "2d",
+                       "12 hours before the end": "12h"}),
+        ("war", "30", {"30 minutes before the end": "30m"}),  # 30 hours are longer than a war
+        ("war", "2d", {}),
+        ("games", "4 days", {"4 days before the end": "4d"}),
+        ("war", "5m", {}),
+        ("war", "soon", {}),
+    ],
+)  # fmt: skip
+async def test_a_typed_time_is_offered_first(db, type_, typed, offer):
+    """Unless it isn't one that a reminder can have."""
+    assert list((await offered(db, "duration", typed, type=type_)).items()) == list(offer.items())
+
+
+async def test_a_reminder_that_is_edited_has_the_times_of_its_type(db):
+    rid = await R.create_reminder(db, 1, "games", ["#C"], 3600, "go", 50, False, 9)
+    offer = await offered(db, "duration", command="edit", id=rid)
+    assert next(iter(offer)) == "3 days before the end"
+
+
+@pytest.mark.parametrize("filled_in", [{}, {"id": 5}], ids=["no type yet", "no such reminder"])
+async def test_times_are_offered_without_a_type_too(db, filled_in):
+    """Those every event is long enough for."""
+    command = "edit" if filled_in else "create"
+    assert "12h" in (await offered(db, "duration", command=command, **filled_in)).values()
+
+
+@pytest.mark.parametrize("command", ["edit", "delete"])
+async def test_the_servers_reminders_are_offered(db, command):
+    await named(db, C="Alpha", D="Beta")
+    await R.create_reminder(db, 1, "raid", ["#C"], 86400, "go", 50, False, 9)
+    await R.create_reminder(db, 2, "war", ["#C"], 3600, "go", 50, False, 9)  # another server's
+    await R.create_reminder(db, 1, "war", ["#C", "#D"], 43200, "go", 50, False, 9)
+    assert await offered(db, "id", command=command) == {
+        "#3 Clan War · 12h before the end · Alpha, Beta": 3,
+        "#1 Capital Raid Weekend · 1d before the end · Alpha": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    ("typed", "found"),
+    [("beta", [2]), ("war 12h", [1]), ("#2", [2]), ("1", [1, 2]), ("cwl", [])],
+)
+async def test_a_reminder_is_found_by_what_its_line_says(db, typed, found):
+    """The number that was typed comes first: 12 hours have a 1 in them too."""
+    await named(db, C="Alpha", D="Beta")
+    await R.create_reminder(db, 1, "war", ["#C"], 43200, "go", 50, False, 9)
+    await R.create_reminder(db, 1, "war", ["#D"], 86400, "go", 50, False, 9)
+    assert list((await offered(db, "id", typed, command="delete")).values()) == found
+
+
+async def test_a_long_line_still_fits_in_a_suggestion(db):
+    """Discord shows none of them when one has more than 100 letters."""
+    await named(db, **{f"C{n}": f"A clan with a long name {n}" for n in range(9)})
+    await R.create_reminder(db, 1, "war", [f"#C{n}" for n in range(9)], 3600, "go", 50, False, 9)
+    [line] = await offered(db, "id", command="delete")
+    assert len(line) == 100 and line.endswith("…")
+
+
+# ------------------------------------------------------------------ the role of /reminders config
+
+PING = Role(77)
+GONE = "The role it was limited to is gone, so nobody is pinged. Pick another with `/reminders config`."
+
+
+async def stored_role(db):
+    row = await R.get_config(db, 1, "war")
+    return row and (row["role_id"], row["mode"])
+
+
+@pytest.mark.parametrize(
+    ("mode", "roles", "said"),
+    [
+        ("optin", [PING], "> Only members with <@&77>"),
+        ("optout", [PING], "> Everyone except members with <@&77>"),
+        ("optin", [], f"> {GONE}"),
+        ("optout", [], "> Attack!"),  # nobody has a role that's gone: everybody is pinged
+    ],
+)
+async def test_a_reminder_names_the_role_that_decides(db, mode, roles, said):
+    await named(db, C="Alpha")
+    await R.set_config(db, 1, "war", 77, mode)
+    it = Interaction(db, *roles)
+    assert (await ask(it, "create", WAR, "2h", "Attack!")).splitlines()[-1] == said
+    assert (await ask(it, "list_")).strip().splitlines()[-1] == said
+    assert (await ask(it, "create", CWL, "2h", "Attack!")).splitlines()[-1] == "> Attack!"
+
+
+async def test_no_role_is_named_when_nobody_is_pinged_anyway(db):
+    await named(db, C="Alpha")
+    await R.set_config(db, 1, "war", 77, "optin")
+    answer = await ask(Interaction(db, PING), "create", WAR, "2h", "Go!", exclude_participant_list=True)
+    assert "<@&77>" not in answer
+
+
+@pytest.mark.parametrize(
+    ("stored", "roles", "said"),
+    [
+        (None, [], "ping everyone."),
+        ("optin", [PING], "ping only members with <@&77>."),
+        ("optout", [PING], "ping everyone except members with <@&77>."),
+        ("optin", [], "ping nobody: the role they were limited to is gone."),
+        ("optout", [], "ping everyone."),
+    ],
+)
+async def test_looking_at_the_role_changes_nothing(db, stored, roles, said):
+    if stored:
+        await R.set_config(db, 1, "war", 77, stored)
+    before = await stored_role(db)
+    assert (await ask(Interaction(db, *roles), "config", WAR)).splitlines() == [
+        f"{ICONS['war']} **Clan War** reminders {said}",
+        "-# Pick a role or a mode to change it.",
+    ]
+    assert await stored_role(db) == before
+
+
+@pytest.mark.parametrize(
+    ("before", "options", "after", "said"),
+    [
+        (None, {"role": PING}, (77, "optin"), "only members with <@&77>"),
+        (None, {"role": PING, "mode": "optout"}, (77, "optout"), "everyone except members with <@&77>"),
+        ("optin", {"mode": "optout"}, (77, "optout"), "everyone except members with <@&77>"),
+        ("optout", {"mode": "optin"}, (77, "optin"), "only members with <@&77>"),
+        ("optout", {"role": Role(78)}, (78, "optout"), "everyone except members with <@&78>"),
+        ("optin", {"mode": "everyone"}, None, "everyone"),
+        (None, {"mode": "everyone"}, None, "everyone"),
+    ],
+)
+async def test_what_isnt_picked_stays_as_it_is(db, before, options, after, said):
+    if before:
+        await R.set_config(db, 1, "war", 77, before)
+    if "mode" in options:
+        options = {**options, "mode": NS(value=options["mode"])}
+    answer = await ask(Interaction(db, PING, Role(78)), "config", WAR, **options)
+    assert answer == f"✅ **Clan War** reminders ping {said}."
+    assert await stored_role(db) == after
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["none yet", "gone"])
+async def test_a_mode_needs_a_role(db, stored):
+    if stored:
+        await R.set_config(db, 1, "war", 77, "optin")
+    before = await stored_role(db)
+    with pytest.raises(ResolveError, match="Pick a role too: the mode says what to do with its members."):
+        await ask(Interaction(db), "config", WAR, mode=NS(value="optout"))
+    assert await stored_role(db) == before
+
+
 # ------------------------------------------------------------------ a private war log
+
+PRIVATE = (
+    "**Alpha** has a private war log, so I can't see its wars and nothing is posted for it. "
+    "Its leader can make it public in the clan's settings in the game."
+)
 
 
 async def war_log(db, public, tag="#C"):
     """What the bot read of the clan's settings; ``None``: nothing yet."""
     if public is not None:
         await db.save_snapshot(f"clan:{tag}", {"settings": {"public_war_log": public}}, "x")
+
+
+@pytest.mark.parametrize(("public", "warned"), [(False, True), (True, False), (None, False)])
+@pytest.mark.parametrize("command", ["create", "edit", "list_"])
+async def test_a_reminder_says_that_it_cant_see_the_wars(db, public, warned, command):
+    await named(db, C="Alpha", D="Beta")
+    await war_log(db, public)
+    if command != "create":
+        await R.create_reminder(db, 1, "war", ["#C", "#D"], 7200, "go", 50, False, 9)
+    args = {"create": (WAR, "2h"), "edit": (1, "3h"), "list_": ()}[command]
+    answer = await ask(Interaction(db), command, *args)
+    assert answer.count("private war log") == answer.count(f"{ICONS['warning']} {PRIVATE}") == warned
 
 
 async def test_a_war_that_went_private_pings_nobody(db, channel, minute):
@@ -1041,6 +1476,69 @@ async def test_a_war_that_went_private_pings_nobody(db, channel, minute):
     assert channel.posts == []
 
 
+async def test_a_private_war_log_is_named_once_in_the_list(db):
+    await named(db, C="Alpha")
+    await war_log(db, public=False)
+    for hours in (1, 2):
+        await R.create_reminder(db, 1, "war", ["#C"], hours * 3600, "go", 50, False, 9)
+    assert (await ask(Interaction(db), "list_")).count(PRIVATE) == 1
+
+
+async def test_a_reminder_for_a_private_war_log_has_no_next_time(db):
+    """It isn't that there's no war: the bot can't see it."""
+    await named(db, C="Alpha")
+    await war_log(db, public=False)
+    assert next_time(await ask(Interaction(db), "create", WAR, "2h")) == ""
+
+
+@pytest.mark.parametrize(
+    ("type_", "options"),
+    [(CWL, {}), (RAID, {}), (GAMES, {}), (WAR, {"war_type": NS(value="cwl")})],
+    ids=["CWL", "raids", "Clan Games", "CWL rounds as wars"],
+)
+async def test_a_private_war_log_only_matters_for_clan_wars(db, type_, options):
+    """Whether it hides CWL rounds too isn't known."""
+    await named(db, C="Alpha")
+    await war_log(db, public=False)
+    answer = await ask(Interaction(db), "create", type_, "2h", **options)
+    assert "private" not in answer and next_time(answer)
+
+
+# ------------------------------------------------------------------ everybody in the text
+
+NOT_EVERYONE = "-# I never ping @everyone. To reach members who aren't linked, put a role in the text."
+MUTED = Role(78, mentionable=False)
+
+
+@pytest.mark.parametrize(
+    ("message", "said"),
+    [
+        ("@everyone attack!", [NOT_EVERYONE]),
+        ("Attack, @here", [NOT_EVERYONE]),
+        ("<@&1> attack!", [NOT_EVERYONE]),
+        ("<@&77> attack!", []),
+        (
+            "<@&78> <@&78> attack!",
+            [
+                f"{ICONS['warning']} I can't ping <@&78> yet: make the role mentionable, or give me "
+                "Mention Everyone."
+            ],
+        ),
+        ("<@&79> attack!", []),  # not a role of this server
+    ],
+    ids=["everyone", "here", "the role of everybody", "a role", "a role it can't ping", "no role here"],
+)
+async def test_the_answer_says_whom_the_text_doesnt_ping(db, message, said):
+    """Nothing is refused: the rest of the reminder works."""
+    await named(db, C="Alpha")
+    it = Interaction(db, PING, MUTED, Role(1))
+    created = await ask(it, "create", WAR, "2h", message)
+    updated = await ask(it, "edit", 1, "3h", channel=Channel(60))
+    for answer in (created, updated):
+        _, *notes = answer.split("\n\n")  # below what is set
+        assert notes == (["\n".join(said)] if said else [])
+
+
 # ------------------------------------------------------------------ where a reminder goes
 
 
@@ -1048,7 +1546,7 @@ async def test_a_reminder_needs_no_more_than_a_channel_to_write_in(db):
     it = Interaction(db)
     await create(db, it, channel=Channel(60))
     [reminder] = await R.list_reminders(db, 1)
-    assert reminder["channel_id"] == 60 and "in <#60>" in it.answers[0]
+    assert reminder["channel_id"] == 60 and "\n<#60> · " in it.answers[0]
 
 
 @pytest.mark.parametrize(("closed_to", "refusal"), CLOSED)
