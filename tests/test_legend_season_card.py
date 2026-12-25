@@ -4,6 +4,7 @@ import itertools
 import logging
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from math import hypot
 from types import SimpleNamespace as NS
 
 import coc
@@ -442,19 +443,90 @@ def test_todays_box_is_no_wider_than_in_a_full_week(monkeypatch, days):
     assert 100 < right - left <= 120
 
 
-@pytest.mark.parametrize("days", [13, 14, 20, 23, 25, 28])
-def test_no_label_on_the_chart_covers_another(monkeypatch, days):
-    """The ones moved away from the edge of the chart did: 5,194 lay on 5,197."""
+def _chart(monkeypatch, ends, rank: int | None = 88888) -> NS:
+    """The chart of a season with these trophies and this rank every day: the boxes of each labelled day's
+    trophies and rank, from left to right, the line as many points, and the dots."""
     first = date(2026, 11, 2)
-    points = [cards.SeasonPoint(first + timedelta(i), 5190 + i % 2 * 7, rank=88888) for i in range(days)]
-    card = replace(card_for(build(1)[0]), days=points, today=days - 1)
-    for alpha in (240, 235):  # the trophies' labels, then the ranks'
-        boxes = _boxes(monkeypatch, card, lambda kw, a=alpha: kw.get("fill") == (*cards.SURFACE, a))
-        assert len(boxes) >= 6
-        assert all(right <= cards.WIDTH - cards.PAD - 8 for _, _, right, _ in boxes)  # inside the panel
-        for (l1, t1, r1, b1), (l2, t2, r2, b2) in itertools.combinations(boxes, 2):
-            overlap = min(r1, r2) - max(l1, l2)
-            assert overlap <= 2.5 or min(b1, b2) <= max(t1, t2), overlap  # no more than their borders
+    points = [cards.SeasonPoint(first + timedelta(i), end, rank=rank) for i, end in enumerate(ends)]
+    card = replace(card_for(build(1)[0]), days=points, today=None)
+    line, dots, smooth = [], [], cards._smooth
+
+    def spy(points):
+        dots.extend((x / cards.SCALE, y / cards.SCALE) for x, y in points)
+        line.extend((x / cards.SCALE, y / cards.SCALE) for x, y in smooth(points, 200))
+        return smooth(points)
+
+    pills = sorted(_boxes(monkeypatch, card, lambda kw: kw.get("fill") == (*cards.SURFACE, 240)))
+    chips = sorted(_boxes(monkeypatch, card, lambda kw: kw.get("fill") == (*cards.SURFACE, 235)))
+    with monkeypatch.context() as m:
+        m.setattr(cards, "_smooth", spy)
+        cards.render_legend_season(card)
+    return NS(labels=list(zip(pills, chips, strict=True) if rank else zip(pills)), line=line, dots=dots)
+
+
+def _apart(labels) -> bool:
+    """Whether the labels of two days that stand at the same height have a gap that can be seen."""
+    return all(
+        max(l1, l2) - min(r1, r2) >= 3 or min(b1, b2) <= max(t1, t2)
+        for day, other in itertools.combinations(labels, 2)
+        for (l1, t1, r1, b1), (l2, t2, r2, b2) in itertools.product(day, other)
+    )
+
+
+@pytest.mark.parametrize("days", [13, 14, 20, 23, 25, 26, 28])
+@pytest.mark.parametrize("trophies", [(5190, 5197), (4444, 4444)])  # the second: the widest number there is
+def test_no_label_on_the_chart_covers_another(monkeypatch, trophies, days):
+    """The ones moved away from the edge of the chart did: 5,194 lay on 5,197. On day 13 most touched."""
+    chart = _chart(monkeypatch, [trophies[i % 2] for i in range(days)])
+    assert len(chart.labels) >= (6 if trophies == (5190, 5197) else 2)
+    assert all(
+        box[2] <= cards.WIDTH - cards.PAD - 8 for day in chart.labels for box in day
+    )  # inside the panel
+    assert _apart(chart.labels)
+
+
+# A made-up season with rises, drops, flat stretches and turns. After 17, 22, 26 and 28 days its peak was
+# yesterday.
+UPS_AND_DOWNS = [
+    *(5040, 5062, 5062, 4998, 5031, 5120, 5117, 5054, 5054, 5166, 5201, 5188, 5090, 5095),
+    *(5173, 5260, 5181, 5180, 5182, 5240, 5312, 5305, 5222, 5236, 5341, 5290, 5355, 5330),
+]
+
+
+@pytest.mark.parametrize("days", [14, 17, 20, 22, 24, 26, 28])
+def test_the_labels_of_a_long_season_leave_its_line_free(monkeypatch, days):
+    """The trophies stood over their day and the rank under it, also where the line or another day was."""
+    chart = _chart(monkeypatch, UPS_AND_DOWNS[:days])
+    for left, top, right, bottom in itertools.chain(*chart.labels):
+        assert not [1 for x, y in chart.line if left < x < right and top < y < bottom]
+        away = [hypot(max(left - x, 0, x - right), max(top - y, 0, y - bottom)) for x, y in chart.dots]
+        assert min(away) > 3  # a dot is 4 from its middle to its edge
+    assert _apart(chart.labels)
+
+
+def test_no_label_reaches_the_dates_under_the_chart(monkeypatch):
+    """In the weekly leagues a week starts at 0 on the chart's lowest line: there is no room under it."""
+    weeks = [[0, 40, 90, 700, 1300, 1900, 2500], [30, 60, 800, 1500, 1500, 2400, 2400]]
+    for ends in (weeks[0], weeks[0] * 2 + weeks[1] * 2):
+        labels = _chart(monkeypatch, ends, rank=None).labels
+        assert labels and all(
+            box[3] <= cards.PLOT_TOP + cards.PLOT_H + cards.STRIP_GAP - 10 for day in labels for box in day
+        )
+
+
+def test_labels_only_move_where_the_line_is_in_their_way(monkeypatch):
+    """A peak has both of them over it and a low both under it, the rest one over and one under."""
+
+    def places(ends, labelled) -> list[tuple[int, int]]:
+        chart = _chart(monkeypatch, ends)
+        return [
+            tuple(round((top + bottom) / 2 - chart.dots[day][1]) for _, top, _, bottom in labels)
+            for day, labels in zip(labelled, chart.labels, strict=True)
+        ]
+
+    ends = [*[5000] * 6, 5200, *[5000] * 6, 4800, *[5000] * 6]
+    assert places(ends, (0, 6, 13, 19)) == [(-21, 21), (-42, -21), (21, 42), (-21, 21)]
+    assert places([5044] * 13, range(13)) == [(-21, 21)] * 13  # as close as they get when all have one
 
 
 def test_the_chart_has_no_trophies_below_zero():
@@ -506,8 +578,20 @@ def test_a_long_season_labels_each_rise_and_drop():
     assert [i for i, _ in kept][:4] == [22, 20, 5, 0]  # the latest, peak, low and first come first
 
 
-def test_a_steady_climb_only_labels_its_ends():
-    points = [(i, cards.SeasonPoint(date(2026, 11, 2) + timedelta(i), 5000 + 10 * i)) for i in range(20)]
+@pytest.mark.parametrize("days", [17, 22, 26, 28])
+def test_the_peak_is_labelled_right_before_the_latest_day_too(days):
+    """It was too close to the latest day's label, and the chart didn't say how high the player had been."""
+    points = [
+        (i, cards.SeasonPoint(date(2026, 11, 2) + timedelta(i), end))
+        for i, end in enumerate(UPS_AND_DOWNS[:days])
+    ]
+    assert [i for i, _ in cards._labelled(points, cards._chart_x(days))][:2] == [days - 1, days - 2]
+
+
+@pytest.mark.parametrize("last", [5190, 5180])  # 5,180: the peak was reached the day before and held
+def test_a_steady_climb_only_labels_its_ends(last):
+    ends = [*(5000 + 10 * i for i in range(19)), last]
+    points = [(i, cards.SeasonPoint(date(2026, 11, 2) + timedelta(i), end)) for i, end in enumerate(ends)]
     assert [i for i, _ in cards._labelled(points, lambda i: 41.6 * i)] == [19, 0]
 
 
@@ -837,7 +921,7 @@ def test_the_card_has_the_games_trophy_and_the_leagues_badge(monkeypatch):
     for i, _ in cards._chart_points(card):  # and in the label of each point
         x = round(x_at(i))
         left, top, right, bottom = spot(im, PINK, (x, cards.PLOT_TOP, x + 40, cards.PLOT_TOP + cards.PLOT_H))
-        assert bottom - top == pytest.approx(13, abs=1)
+        assert bottom - top == pytest.approx(12, abs=1)
 
 
 def test_the_stars_on_the_season_card_are_the_games(monkeypatch):
