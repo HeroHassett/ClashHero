@@ -14,6 +14,7 @@ from test_cwl_bases_service import (
     LOCKS,
     NOW,
     SEASON,
+    SET_BY,
     Bot,
     add_bases,
     attack,
@@ -182,7 +183,7 @@ async def test_a_player_swapped_in_whom_nobody_can_message_is_one_line(db, monke
     for _ in range(2):
         await minute_check(w)
     (post,) = w.channel.sent[posts:]
-    assert lines_of(post) == [f"🔁 New base for round **1**: {row('Charlie', 'Spiral')}"]
+    assert lines_of(post) == [f"🔁 New base for round **1**: {row('Charlie', 'Spiral')}", SET_BY]
     charlie = (await rows_by_tag(db, w.rid))["#P3"]
     assert (charlie["status"], charlie["delivered_via"]) == ("sent", "list")
 
@@ -198,6 +199,7 @@ async def test_two_players_swapped_in_whom_nobody_can_message_share_a_post(db, m
         "🔁 New bases for round **1**:",
         row("Charlie", now["Charlie"]),
         row("Delta", now["Delta"]),
+        SET_BY,
     ]
 
 
