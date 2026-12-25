@@ -711,13 +711,14 @@ class War(BaseCog):
         war_type: app_commands.Choice[str] | None = None,
     ) -> None:
         tags = await resolve_player_tags(interaction, player, user)
-        since, until, label = period_bounds(period.value if period else "90d")
+        time = period_bounds(period.value if period else "90d")
+        kind = war_type.value if war_type else war_repo.COMPETITIVE
         h = await war_repo.player_war_history(
             self.db,
             tags,
-            since=since,
-            until=until,
-            war_type=war_type.value if war_type else war_repo.COMPETITIVE,
+            since=time.since,
+            until=time.until,
+            war_type=kind,
         )
         if player and not h.wars and await answered_not_followed(interaction, tags[0]):
             return
@@ -729,7 +730,8 @@ class War(BaseCog):
         )
         color = await guild_color(self.bot, interaction.guild_id)
         tag = tags[0] if len(tags) == 1 else None
-        e = history_embed(name, label, h, color, tag=tag, kind_label=war_type_label(war_type))
+        accounts = {t: names.get(t, t) for t in tags}
+        e = history_embed(name, time, h, color, accounts=accounts, tag=tag, kind_label=war_type_label(kind))
         await send_answer(interaction, embed=with_notice(e, maintenance_notice(self.bot)))
 
     # ------------------------------------------------------------------ /caller
@@ -955,7 +957,7 @@ class War(BaseCog):
         min_attacks: app_commands.Range[int, 1, 100] | None = None,
     ) -> None:
         tags = await resolve_clans(interaction, clans)
-        since, until, label = period_bounds(period.value if period else None)
+        _, since, until, label, _ = period_bounds(period.value if period else None)
         kind = war_type.value if war_type else war_repo.COMPETITIVE
         everyone = await war_repo.attack_leaderboard(
             self.db, tags, since=since, until=until, war_type=kind, town_hall=town_hall
@@ -981,7 +983,7 @@ class War(BaseCog):
             title="War hit rates (3★)",
             description="\n".join(lines) or "No war attacks recorded for these filters.",
         )
-        e.set_footer(text=stats_footer(war_type_label(war_type), label, wars, town_hall, len(rows)))
+        e.set_footer(text=stats_footer(war_type_label(kind), label, wars, town_hall, len(rows)))
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 
     @stats.command(name="defense", description="How often each player's base held in war (not tripled)")
@@ -1002,7 +1004,7 @@ class War(BaseCog):
         town_hall: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
     ) -> None:
         tags = await resolve_clans(interaction, clans)
-        since, until, label = period_bounds(period.value if period else None)
+        _, since, until, label, _ = period_bounds(period.value if period else None)
         kind = war_type.value if war_type else war_repo.COMPETITIVE
         rows = await war_repo.defense_leaderboard(
             self.db, tags, since=since, until=until, war_type=kind, town_hall=town_hall
@@ -1020,7 +1022,7 @@ class War(BaseCog):
                 else "No war defenses recorded for these filters."
             ),
         )
-        e.set_footer(text=stats_footer(war_type_label(war_type), label, wars, town_hall, len(rows)))
+        e.set_footer(text=stats_footer(war_type_label(kind), label, wars, town_hall, len(rows)))
         await interaction.response.send_message(embed=await self._one_clan(e, tags))
 
 
