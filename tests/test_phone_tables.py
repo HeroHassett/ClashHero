@@ -44,6 +44,19 @@ def test_longer_numbers_take_their_room_from_the_name():
     assert widest(text) == SMALL_PHONE_WIDTH
 
 
+def test_without_names_every_column_stands_in_line():
+    text = phone_table(
+        [("Dec 21", 5261, "+50"), ("Dec 22", 5249, "-112")], ["DAY", "END", "NET"], left=(0,), named=False
+    )
+    assert code_blocks(text) == [["DAY     END   NET", "Dec 21  5261   +50", "Dec 22  5249  -112"]]
+
+
+def test_without_names_one_space_where_two_are_too_wide():
+    row = ("Nov 30–Dec 28", "~5110", 5210, 28, 224)
+    text = phone_table([row], ["SEASON", "FINAL", "PEAK", "DAYS", "ATK"], left=(0,), named=False)
+    assert code_blocks(text)[0][1] == "Nov 30–Dec 28 ~5110 5210   28 224"
+
+
 # ------------------------------------------------------------------ what stands behind a name
 
 RAID = ["#", "ATK", "LOOT", "NAME"]

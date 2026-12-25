@@ -5,7 +5,8 @@ Conventions:
   fixed width within a block so columns line up (``chip(value, width)``).
 - **Blocks** are a bold header line (with an icon), compact rows underneath, and an optional
   summary line starting with an icon: ``⚔️ 7/7 wars · 21★ · 700%``.
-- **Tables** (rankings) use ``utils.fmt.table`` in a code block with a short uppercase header.
+- **Tables** use ``_war_embeds.phone_table``: a code block with a short uppercase header, whose lines
+  fit a phone.
 - **Results**: ``ok_embed`` (green, ✅) and ``fail_embed`` (red, ❌) for one-line confirmations
   and errors. Keep the text short; put details in fields.
 - Separate facts with `` · ``. Use star icons (``_log_embeds.war_stars``) outside code blocks.

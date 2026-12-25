@@ -1,5 +1,4 @@
-"""/top today: Legend League I and the weekly leagues, each in a table of its own. Below Legend League I
-only players of the same league are ranked together."""
+"""/top today: only players of the same league are ranked together, each league in a box of its own."""
 
 from types import SimpleNamespace as NS
 
@@ -34,7 +33,7 @@ async def battles(db, name, kind, battle_type, *trophies, start, league="Electro
 
 
 async def top_today(db, mode="offense", min_battles=0) -> list[tuple[str, list]]:
-    """Each table shown: its heading, and the total and name of its rows, below their league's name."""
+    """Each league's box: its heading, and the total and name of its rows."""
     sent = []
 
     async def send_message(**kw):
@@ -46,20 +45,14 @@ async def top_today(db, mode="offense", min_battles=0) -> list[tuple[str, list]]
     parts = sent[0].description.split("```")
     if len(parts) == 1:
         return [(parts[0], [])]
-    tables = []
-    for part in parts[1::2]:
-        head, *lines = part.strip("\n").split("\n")
-        assert head.split() == ["#", "CUPS", "TOTAL", {"offense": "ATK", "defense": "DEF"}[mode], "NAME"]
-        rows, place = [], 0
-        for line in lines:
-            if "League" in line:
-                rows, place = [*rows, line], 0
-                continue
-            place, cells = place + 1, line.split()
-            assert cells[0] == str(place)  # each league from 1
-            rows.append((cells[2], cells[-1]))
-        tables.append(rows)
-    return [(heading.strip(), rows) for heading, rows in zip(parts[::2], tables, strict=False)]
+    heads = ["#", "CUPS", "TOTAL", {"offense": "ATK", "defense": "DEF"}[mode], "NAME"]
+    assert parts[1].strip().split("\n")[0].split() == heads
+    boxes = []
+    for heading, box in zip(parts[::2], parts[1::2], strict=False):
+        rows = [line.split() for line in box.strip("\n").split("\n") if line.split() != heads]
+        assert [cells[0] for cells in rows] == [str(place) for place in range(1, len(rows) + 1)]
+        boxes.append((heading.strip(), [(cells[2], cells[-1]) for cells in rows]))
+    return boxes
 
 
 async def test_each_kind_of_league_has_its_table(db):
@@ -71,18 +64,18 @@ async def test_each_kind_of_league_has_its_table(db):
     await battles(db, "Alice", "defense", "legend", -40, -16, start=5100)
     await battles(db, "Bob", "defense", "legend", -5, start=5300)
     await battles(db, "Carol", "defense", "ranked", 12, 20, start=0)
-    legend_one, weekly, league = "**Legend League I**", "**Weekly leagues**", "Electro League 33"
+    legend_one, electro = "**Legend League I**", "**Electro League 33**"
     assert await top_today(db) == [
         (legend_one, [("+320", "Alice"), ("+72", "Bob")]),
-        (weekly, [league, ("+1140", "Carol")]),
+        (electro, [("+1140", "Carol")]),
     ]
     assert await top_today(db, "defense") == [
         (legend_one, [("-5", "Bob"), ("-56", "Alice")]),
-        (weekly, [league, ("+32", "Carol")]),
+        (electro, [("+32", "Carol")]),
     ]
     assert await top_today(db, min_battles=8) == [
         (legend_one, [("+320", "Alice")]),
-        (weekly, [league, ("+1140", "Carol")]),
+        (electro, [("+1140", "Carol")]),
     ]
 
 
@@ -91,8 +84,9 @@ async def test_only_players_of_the_same_league_are_ranked_together(db):
     await battles(db, "Alice", "attack", "ranked", *[40] * 3, start=0, league="Legend League II")
     await battles(db, "Bob", "attack", "ranked", *[40] * 5, start=0, league="Legend League II")
     await battles(db, "Carol", "attack", "ranked", *[40] * 10, start=0, league="Dragon League 28")
-    assert [rows for _, rows in await top_today(db)] == [
-        ["Legend League II", ("+200", "Bob"), ("+120", "Alice"), "Dragon League 28", ("+400", "Carol")]
+    assert await top_today(db) == [
+        ("**Legend League II**", [("+200", "Bob"), ("+120", "Alice")]),
+        ("**Dragon League 28**", [("+400", "Carol")]),
     ]
 
 
@@ -100,9 +94,9 @@ async def test_a_league_with_many_players_leaves_room_for_the_others(db):
     for i in range(30):
         await battles(db, f"P{i}", "attack", "ranked", 40, i, start=0, league="Dragon League 28")
     await battles(db, "Alice", "attack", "ranked", 12, start=0, league="Legend League II")
-    [(_, rows)] = await top_today(db)
-    assert rows[:4] == ["Legend League II", ("+12", "Alice"), "Dragon League 28", ("+69", "P29")]
-    assert len(rows) == 2 + 25
+    first, (second, rows) = await top_today(db)
+    assert first == ("**Legend League II**", [("+12", "Alice")])
+    assert second == "**Dragon League 28**" and rows[0] == ("+69", "P29") and len(rows) == 24
 
 
 async def test_a_battle_nobody_read_counts_in_its_players_league(db):
@@ -112,7 +106,7 @@ async def test_a_battle_nobody_read_counts_in_its_players_league(db):
     await battles(db, "Carol", "defense", None, 0, start=600)
     assert [rows for _, rows in await top_today(db, "defense")] == [
         [("-8", "Alice")],
-        ["Electro League 33", ("0", "Carol")],
+        [("0", "Carol")],
     ]
 
 
@@ -122,8 +116,8 @@ async def test_the_only_table_has_all_the_rows(db, battle_type, start):
         await battles(db, f"P{i}", "attack", battle_type, 10 + i, start=start)
 
     async def places():
-        """The players of each table, without the names of leagues."""
-        return [[row for row in rows if isinstance(row, tuple)] for _, rows in await top_today(db)]
+        """The players of each league."""
+        return [rows for _, rows in await top_today(db)]
 
     [rows] = await places()
     assert len(rows) == 25 and rows[0] == ("+39", "P29")
@@ -158,5 +152,14 @@ async def test_top_today_shows_the_leagues_icons(db, monkeypatch):
     await battles(db, "Carol", "attack", "ranked", 40, start=0)
     assert [heading for heading, _ in await top_today(db)] == [
         "<:lt_legend_league_i:1> **Legend League I**",
-        "<:lt_electro_league_33:1> **Weekly leagues**",
+        "<:lt_electro_league_33:1> **Electro League 33**",
+    ]
+
+
+async def test_players_whose_league_isnt_known_stand_below_the_weekly_leagues(db):
+    await battles(db, "Alice", "attack", "legend", 40, start=5100)
+    await battles(db, "Carol", "attack", "ranked", 32, start=0, league=None)
+    assert await top_today(db) == [
+        ("**Legend League I**", [("+40", "Alice")]),
+        ("**Weekly leagues**", [("+32", "Carol")]),
     ]

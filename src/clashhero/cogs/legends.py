@@ -57,7 +57,7 @@ from clashhero.cogs._options import (
     PLAYER_OPTION,
     USER_OPTION,
 )
-from clashhero.cogs._war_embeds import phone_table, with_notice
+from clashhero.cogs._war_embeds import grouped_table, league_headings, with_notice
 from clashhero.cogs._war_views import Page
 from clashhero.cogs.army import army_embed_fields
 from clashhero.events import LegendBattle
@@ -109,7 +109,6 @@ from clashhero.utils.ranked import (
     daily_attack_cap,
     is_legend_one,
     is_tracked_ranked,
-    league_groups,
     league_name,
     short_league,
     trophy_order,
@@ -225,27 +224,21 @@ TOP_TABLE_LIMIT = 1900  # characters per table: two of them share a description
 def top_today_tables(legend_one: Sequence[Any], weekly: Sequence[Any], mode: str) -> str:
     """/top today: Legend League I, then the weekly leagues, whose days can't be compared with it. A
     table nobody is in is left out, and the other has all the rows."""
-    icon = EMOJIS.league("Electro League 33")  # Legend League II looks like Legend League I
-    leagues = [
-        (header(LEGEND_ONE, EMOJIS.league(LEGEND_ONE)), legend_one, False),
-        (header("Weekly leagues", icon), weekly, True),
-    ]
-    shown = [table for table in leagues if table[1]]
+    shown = [(rows, by_week) for rows, by_week in ((legend_one, False), (weekly, True)) if rows]
     return "\n".join(
-        f"{heading}\n{top_today_table(rows[: TOP_ROWS // len(shown)], mode, by_league=by_league)}"
-        for heading, rows, by_league in shown
+        top_today_table(rows[: TOP_ROWS // len(shown)], mode, by_week=by_week) for rows, by_week in shown
     )
 
 
-def top_today_table(rows: Sequence[Any], mode: str, *, by_league: bool = False) -> str:
+def top_today_table(rows: Sequence[Any], mode: str, *, by_week: bool = False) -> str:
     """One table of /top today: place, trophies, the day's total, its attacks or defenses and the name.
-    ``by_league``: only players of the same league are ranked together, below its name."""
-    leagues: list[str] = []
-    if by_league:
+    Only players of the same league are ranked together, in a box below its name (``by_week``: these are
+    the leagues below Legend League I)."""
+    if by_week:
         rows = sorted(rows, key=lambda r: (trophy_order(r["league"], None), -r["total"], -r["battles"]))
-        leagues = league_groups([r["league"] for r in rows])
-    same = itertools.groupby(leagues or [""] * len(rows))
-    places = [place for _, group in same for place, _ in enumerate(group, 1)]
+    leagues = league_headings([r["league"] if by_week else LEGEND_ONE for r in rows])
+    leagues = leagues or [header("Weekly leagues", EMOJIS.league("Electro League 33"))] * len(rows)
+    places = [place for _, group in itertools.groupby(leagues) for place, _ in enumerate(group, 1)]
     lines = [
         [
             place,
@@ -257,7 +250,7 @@ def top_today_table(rows: Sequence[Any], mode: str, *, by_league: bool = False) 
         for place, r in zip(places, rows, strict=True)
     ]
     heads = ["#", "CUPS", "TOTAL", "ATK" if mode == "offense" else "DEF", "NAME"]
-    return phone_table(lines, heads, limit=TOP_TABLE_LIMIT, groups=leagues)
+    return grouped_table(lines, heads, leagues, limit=TOP_TABLE_LIMIT, sizes=False)
 
 
 def _reminder_on(sub) -> bool:
@@ -3245,11 +3238,7 @@ class Legends(BaseCog):
         members = await repo.legend_members(self.db, tags)
         entries = await repo.board_entries(self.db, members, legend_day_id())
         embed = E.board_embed(
-            title="Family legend leaderboard",
-            entries=entries[:50],
-            color=color,
-            latest=E.LATEST_BATTLES,
-            complete=len(entries) <= 50,
+            title="Family legend leaderboard", entries=entries, color=color, latest=E.LATEST_BATTLES
         )
         end = game_season().end
         embed.add_field(name="Season ends", value=f"{ts(end, 'D')} · {ts(end, 'R')}")
@@ -3430,8 +3419,13 @@ class Legends(BaseCog):
 
     @top.command(name="players", description="Top players globally or in a country")
     @app_commands.autocomplete(location=_location_autocomplete)
-    @app_commands.describe(location=COUNTRY_OPTION)
-    async def top_players(self, interaction: discord.Interaction, location: str | None = None) -> None:
+    @app_commands.describe(
+        location=COUNTRY_OPTION,
+        show_clans="Show each player's clan instead of the trophies (default: no)",
+    )
+    async def top_players(
+        self, interaction: discord.Interaction, location: str | None = None, show_clans: bool = False
+    ) -> None:
         await interaction.response.defer()
         loc_id, loc_name = await self._location(location)
         players = await self.coc.get_location_players(loc_id, limit=200)
@@ -3447,6 +3441,7 @@ class Legends(BaseCog):
                 page=page,
                 pages=pages,
                 highlight=highlight,
+                show_clans=show_clans,
                 color=color,
             )
 

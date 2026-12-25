@@ -9,6 +9,7 @@ import pytest
 from PIL import ImageDraw
 from test_legend_alert_buttons import api_battle, click, drawn, ids, log_of, week_card  # noqa: F401
 from test_legend_day_card import _interaction
+from test_legend_phone_tables import week_rows
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import ranks
@@ -407,15 +408,19 @@ async def test_the_week_below_legend_one_is_read_live(db, week_card):  # noqa: F
     log = [api_battle(f"{day}T06:00", kind="ranked") for day in ("2026-12-21", "2026-12-22", TODAY)]
     embed = (await week(db, Api(log, trophies=120, league="Legend League II", name="Zoe")))["embed"]
     assert embed.title == f"Zoe ({TAG})" and embed.fields[0].value.startswith("**3/30**")
-    rows = [line.split() for line in embed.description.splitlines() if line.startswith("Dec")]
-    assert [row[2:4] for row in rows[:4]] == [["0", "40"], ["40", "80"], ["80", "80"], ["80", "120"]]
+    shown = week_rows(embed)
+    assert [shown[f"Dec {d}"][:2] for d in (21, 22, 23, 24)] == [
+        ["0", "40"],
+        ["40", "80"],
+        ["80", "80"],
+        ["80", "120"],
+    ]
     assert week_card[-1]["trophies"] == 120
 
 
 async def test_the_week_in_legend_one_has_the_battles_of_today(left):
     embed = (await week(left, Api(today_log(), trophies=5380)))["embed"]
-    row = next(line for line in embed.description.splitlines() if line.startswith("Dec 24"))
-    assert row.split()[2:] == ["5324", "5380", "2", "(+80)", "2", "(-24)", "+56"]
+    assert week_rows(embed)["Dec 24"] == ["5324", "5380", "+80²", "-24²", "+56"]
 
 
 async def test_the_week_in_a_league_without_records(db, week_card):  # noqa: F811
@@ -458,11 +463,6 @@ async def test_known_maintenance_above_a_day_nobody_recorded(left, view):
 # ------------------------------------------------------------------ what ClashHero recorded before they left
 
 
-def week_rows(embed):
-    """The table of /legends week by day: start, end and what follows them."""
-    return {line[:6]: line.split()[2:] for line in embed.description.splitlines() if line.startswith("Dec")}
-
-
 @pytest.fixture
 async def left_this_morning(db):
     """Followed until 05:10, so Dec 23 has its Auto Defense, and the night's ranking has it too by then."""
@@ -494,7 +494,7 @@ async def test_a_day_followed_to_its_end_stays_as_recorded(left_this_morning):
     that Dec 22 ended at 5088."""
     api = Api(yesterday_log(defenses=7), trophies=5324)
     shown = week_rows((await week(left_this_morning, api))["embed"])
-    assert shown["Dec 23"] == ["5100", "5324", "8", "(+320)", "8", "(-96)", "+224"]
+    assert shown["Dec 23"] == ["5100", "5324", "+320⁸", "-96⁸", "+224"]
     assert shown["Dec 22"][:2] == ["5076", "5100"]
 
 
@@ -502,7 +502,7 @@ async def test_a_battle_that_reached_the_log_after_they_left(left_this_morning):
     await left_this_morning.execute("DELETE FROM legend_events WHERE battle_type = 'autofill'")
     api = Api(yesterday_log(defenses=8), trophies=5324)
     shown = week_rows((await week(left_this_morning, api))["embed"])
-    assert shown["Dec 23"][4:] == ["8", "(-96)", "+224"]
+    assert shown["Dec 23"][3:] == ["-96⁸", "+224"]
 
 
 async def left_on_wednesday(db, *, league="Legend League II", attacks=1):
@@ -543,7 +543,7 @@ async def test_the_season_page_has_as_much_of_the_day_they_left_as_the_week(db):
     """ClashHero saw 1 of its attacks, the log still has 6. The row had the 1 beside the end after all 10."""
     await left_on_wednesday(db)
     api = Api(wins(YESTERDAY, 9)[-6:] + wins(TODAY, 10, hour=6), trophies=1200, league="Legend League II")
-    assert week_rows((await week(db, api))["embed"])["Dec 23"][2:4] == ["6", "(+240)"]
+    assert week_rows((await week(db, api))["embed"])["Dec 23"][2] == "+240⁶"
     assert season_rows(await logs(db, api))["12/23"] == ["+240⁶", "+0⁰", "+240", "*800", "—"]
 
 
@@ -551,7 +551,7 @@ async def test_a_day_the_records_have_more_of_than_the_log(db):
     """ClashHero saw 9 of its attacks. Of all 11 the log still has the last 6."""
     await left_on_wednesday(db, attacks=9)
     api = Api(wins(YESTERDAY, 11)[-6:] + wins(TODAY, 10, hour=6), trophies=1240, league="Legend League II")
-    assert week_rows((await week(db, api))["embed"])["Dec 23"][:4] == ["400", "840*", "9", "(+360)"]
+    assert week_rows((await week(db, api))["embed"])["Dec 23"][:3] == ["400", "840*", "+360⁹"]
     assert season_rows(await logs(db, api))["12/23"] == ["+360⁹", "+0⁰", "+360", "*840", "—"]
 
 
@@ -631,7 +631,7 @@ async def test_a_past_week_nobody_knows_the_beginning_of(joined_and_left, week_c
     await db.execute("DELETE FROM legend_events WHERE legend_day = '2026-12-17'")
     api = Api(wins("2026-12-17", 1) + wins("2026-12-20", 3), trophies=0, league="Legend League II")
     shown = week_rows((await week(db, api, weeks_ago=1))["embed"])
-    assert shown["Dec 20"][:4] == ["—", "—", "3", "(+120)"]
+    assert shown["Dec 20"][:3] == ["—", "—", "+120³"]
     assert week_card[-1]["trophies"] is None
 
 
@@ -732,7 +732,7 @@ async def test_the_week_leaves_out_a_day_the_log_only_has_part_of(left):
     """It ended with what Dec 23 began with. The nightly ranking, read before its last battles, has 5,300."""
     shown = week_rows((await week(left, Api(cut_log(), trophies=5324)))["embed"])
     assert shown["Dec 22"] == ["—", "5324", "—", "—", "—"]
-    assert shown["Dec 23"][:3] == ["5324", "5324", "8"]
+    assert shown["Dec 23"][:3] == ["5324", "5324", "+320⁸"]
 
 
 async def test_the_day_before_the_ones_in_the_log(left):
@@ -757,12 +757,12 @@ async def test_today_when_the_log_has_lost_some_of_it(db):
     stay, and the day stands at the trophies of now."""
     log = log_of({TODAY: 1}) + [api_battle(f"{TODAY}T09:{i:02d}", kind="homeVillage") for i in range(48)]
     shown = week_rows((await week(db, Api(log, trophies=5380)))["embed"])
-    assert shown["Dec 24"][:3] == ["—", "5380", "1"]
+    assert shown["Dec 24"][:3] == ["—", "5380", "+40¹"]
 
     await store_player(db, read="2026-12-24T09:00:00+00:00")
     await store_day(db, TODAY, 5300, 5420, attacks=[40] * 3)
     shown = week_rows((await week(db, Api(log, trophies=5380)))["embed"])
-    assert shown["Dec 24"][:3] == ["5300", "5380", "3"]
+    assert shown["Dec 24"][:3] == ["5300", "5380", "+120³"]
 
 
 async def test_the_day_they_left_ended_where_the_next_one_began(db):
@@ -770,7 +770,7 @@ async def test_the_day_they_left_ended_where_the_next_one_began(db):
     await store_player(db, trophies=5340, read="2026-12-22T12:00:00+00:00")
     await store_day(db, "2026-12-22", 5300, 5310, attacks=[40])
     shown = week_rows((await week(db, Api(cut_log(), trophies=5324)))["embed"])
-    assert shown["Dec 22"] == ["5300", "5324*", "1", "(+40)", "0", "(-0)", "+40"]
+    assert shown["Dec 22"] == ["5300", "5324*", "+40¹", "-0⁰", "+40"]
 
 
 async def test_the_armies_of_a_day_the_log_only_has_part_of(left):

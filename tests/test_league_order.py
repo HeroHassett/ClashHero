@@ -271,14 +271,14 @@ def test_the_legend_board_says_when_a_league_isnt_known():
 
 
 def test_a_full_legend_board_counts_the_leagues_lines_too():
-    """With the longest names the last player doesn't fit any more."""
+    """With the longest names not everybody fits."""
     leagues = ["Legend League I", "Legend League II", "Legend League III", "Electro League 33", "Unranked"]
     hits = [Hit("attack", 40, stars=3)] * 8
     stats = DayStats("#P", [40] * 8, [-16] * 8, attack_hits=hits)
-    entries = [BoardEntry("#P", "👨‍👩‍👧‍👦" * 7, 17, 5000 - i, stats, leagues[i // 10]) for i in range(50)]
+    entries = [BoardEntry("#P", "👨‍👩‍👧‍👦" * 7, 17, 5000 - i, stats, leagues[i // 20]) for i in range(99)]
     text = E.board_embed(title="t", entries=entries).description
-    shown = sum(line[0].isdigit() for line in lines(text))
-    assert shown < 50 and text.endswith(f"\n```\n… and {50 - shown} more")
+    shown = sum(line.split()[0].isdigit() for line in lines(text))
+    assert shown < 99 and text.endswith(f"\n```\n… and {99 - shown} more")
     assert 3900 < len(text) <= E.TABLE_LIMIT
 
 
@@ -305,16 +305,15 @@ async def leaderboard(db) -> str:
     return inter.response.sent[0]["embed"].description
 
 
-async def test_the_leaderboard_says_how_many_are_in_a_league_when_it_lists_them_all(db, clan):
+async def test_the_leaderboard_says_how_many_are_in_each_league(db, clan):
+    """It lists everybody, also past the fifty where it used to stop."""
     assert leagues_and_names(await leaderboard(db)) == BY_TIER[:-2]
     await db.executemany(
         "INSERT INTO players (player_tag, name, league, trophies, clan_tag, updated_at) "
         "VALUES (?, 'Extra', 'Electro League 33', 900, ?, 'x')",
         [(f"#E{i}", CLAN) for i in range(50)],
     )
-    assert leagues_and_names(await leaderboard(db)) == [
-        re.sub(r" \(\d+\)$", "", line) for line in BY_TIER[:-3]
-    ]
+    assert leagues_and_names(await leaderboard(db)) == [*BY_TIER[:-4], "Electro League 33 (51)", "Bob"]
 
 
 async def test_the_boards_entries_of_an_earlier_week_have_no_league(db, clan):
@@ -340,7 +339,7 @@ async def test_the_daily_legend_summary_goes_by_league(db, clan):
     rows = await legends.clan_day_rows(db, CLAN, "2026-12-23")
     text = E.clan_day_embed(clan_name="Main", clan_tag=CLAN, day="2026-12-23", rows=rows).description
     assert names(text) == ["Alice", "Carol", "Bob"]
-    assert "\n**Electro League 33** (1)\n```\n3" in text
+    assert "\n**Electro League 33** (1)\n```\n 800" in text
 
 
 async def test_an_import_fills_the_legend_board_with_the_best_first(db, monkeypatch):

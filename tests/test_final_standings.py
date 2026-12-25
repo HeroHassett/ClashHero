@@ -14,7 +14,7 @@ LAST_DAY = "2026-12-27"
 OFFICIAL = "v2-2026-12-21T05:00:00Z"  # the game names a season's final ranking after its last week
 CLAN, OTHER = "#2PP", "#8QQ"
 ALICE, BOB, CAROL, DAVE = "#2P", "#8P", "#9P", "#UP"
-HEADERS = ["#", "TH", "Cups", "Peak", "Days", "Name"]
+HEADERS = ["#", "CUPS", "PEAK", "DAYS", "NAME"]
 
 
 async def member(db, tag, name, days, clan=CLAN, season=SEASON):
@@ -78,7 +78,7 @@ async def family_page(db, season=SEASON, clans=None):
 
 
 def rows(embed):
-    header, _, *lines = embed.description.strip("`\n").split("\n")
+    header, *lines = embed.description.strip("`\n").split("\n")
     assert header.split() == HEADERS
     return [" ".join(line.split()) for line in lines]
 
@@ -86,13 +86,13 @@ def rows(embed):
 async def test_a_finished_season_shows_how_it_ended(clan):
     e = await clan_page(clan)
     assert e.title == "Final standings · Nov 30 – Dec 28, 2026" and e.author.name == "Home"
-    assert rows(e) == ["1 18 5611 5640 2 Alice", "2 18 5524 5524 1 Bob"]
+    assert rows(e) == ["1 5611 5640 2 Alice", "2 5524 5524 1 Bob"]
     assert e.footer.text == "Today's members · Legend League I only"
 
 
 async def test_who_wasnt_recorded_to_the_end_has_no_place(clan):
     await member(clan, CAROL, "Carol", {"2026-12-19": 5700, "2026-12-20": 5650})
-    assert rows(await clan_page(clan))[2:] == ["— 18 — 5700 2 Carol"]
+    assert rows(await clan_page(clan))[2:] == ["— — 5700 2 Carol"]
 
 
 async def test_who_finished_in_another_league_isnt_listed(clan):
@@ -109,7 +109,7 @@ async def test_the_games_final_ranking_decides_once_its_stored(clan):
     await ranks.store_season_finishes(clan, OFFICIAL, items)
     e = await clan_page(clan)
     # Bob isn't in it: he finished in another league. Equal trophies are in the game's order.
-    assert rows(e) == ["1 18 5703 5703 1 Carol", "2 18 5608 — — Dave", "3 18 5608 5640 2 Alice"]
+    assert rows(e) == ["1 5703 5703 1 Carol", "2 5608 — — Dave", "3 5608 5640 2 Alice"]
     assert "700" not in str(e.to_dict())  # no global ranks on this page
 
 

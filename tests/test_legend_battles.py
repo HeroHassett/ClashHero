@@ -419,11 +419,9 @@ async def test_board_and_clan_views_with_battles(db):
             (tag, DAY, SEASON, start, end),
         )
     entries = await repo.board_entries(db, ["#A", "#B"], DAY)
-    lines = E.board_lines(entries)
-    assert [r[-2:] for r in lines] == [["—", "Bob"], [1, "Amy"]]  # Bob: no battle-log data; Amy tripled once
+    assert [r[-2:] for r in E.board_lines(entries)] == [["1/0", "Bob"], ["1/1", "Amy"]]
 
     e = E.board_embed(title="t", entries=entries, latest=8)
-    assert "3★" in e.description.split("\n")[1]
     latest = next(f.value for f in e.fields if f.name == "Latest battles").split("\n")
     assert len(latest) == 3
     assert "⚔️ **Bob**" in latest[0] and latest[0].endswith("` +25`")  # newest first, trophies only
@@ -433,14 +431,3 @@ async def test_board_and_clan_views_with_battles(db):
 
     rows = await repo.clan_day_rows(db, "#C", DAY)
     assert {r["player_tag"]: r["triples"] for r in rows} == {"#A": 1, "#B": None}
-    clan = E.clan_day_embed(clan_name="Clan", clan_tag="#C", day=DAY, rows=rows)
-    assert "3★" in clan.description
-
-
-async def test_board_without_battle_log_keeps_columns(db):
-    await insert_player(db, "#A", "Amy", 5040)
-    await insert(db, row("attack", 40))
-    entries = await repo.board_entries(db, ["#A"], DAY)
-    assert len(E.board_lines(entries)[0]) == 7
-    e = E.board_embed(title="t", entries=entries)
-    assert "3★" not in e.description

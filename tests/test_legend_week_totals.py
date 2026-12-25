@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
+from test_legend_phone_tables import week_rows
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
@@ -89,9 +90,7 @@ def show(db, monkeypatch):
 
 def rows(embed) -> dict[str, list[str]]:
     """The table of /legends week: start, end and net by day."""
-    table = embed.description.split("```")[1].strip().split("\n")[2:]
-    split = {" ".join(line.split()[:2]): line.split()[2:] for line in table}
-    return {day: [cells[0], cells[1], cells[-1]] for day, cells in split.items()}
+    return {day: [start, end, net] for day, (start, end, *_, net) in week_rows(embed).items()}
 
 
 def finals(embed) -> dict[str, str]:
@@ -631,7 +630,7 @@ async def test_the_season_page_of_somebody_who_was_away_for_days(db, monkeypatch
 @pytest.fixture
 def daily_post(db, monkeypatch):
     """Sends the clan's summary of a day, 15 minutes after the reset that ended it: its rows, as name,
-    start, end, defense and net, and its ``footer``."""
+    end, defense and net, and its ``footer``."""
 
     async def run(day):
         posts = []
@@ -650,8 +649,8 @@ def daily_post(db, monkeypatch):
         [embed] = posts
         run.footer = embed.footer.text
         tables = "".join(embed.description.split("```")[1::2])  # a box for each league
-        rows = [row for line in tables.split("\n") if (row := line.split()) and row[0].isdigit()]
-        return [[row[-1], row[1], row[2], row[4], row[5]] for row in rows]
+        rows = [line.split() for line in tables.split("\n") if line.strip()][1:]  # without the heads
+        return [[row[-1], row[0], row[2], row[3]] for row in rows]
 
     return run
 
@@ -659,31 +658,32 @@ def daily_post(db, monkeypatch):
 async def test_the_daily_post_names_the_same_trophies_as_the_week(db, daily_post):
     """It said 377 → 588 (+358), as stored."""
     await late_counts(db)
-    assert await daily_post(WED) == [["Alice", "230", "588", "+38", "+358"]]
+    assert await daily_post(WED) == [["Alice", "588", "+38", "+358"]]
 
 
 async def test_a_monday_in_the_daily_post_begins_at_0(db, daily_post):
     """It said -25 → 745."""
     await add_day(db, MON, -25, 745, attacks=[40] * 18, defenses=[25])
     await add_player(db, 745)
-    assert await daily_post(MON) == [["Alice", "0", "745", "+25", "+745"]]
+    assert await daily_post(MON) == [["Alice", "745", "+25", "+745"]]
+    assert daily_post.footer is None  # with -25 the battles wouldn't lead to its end
 
 
 async def test_the_daily_post_has_no_guess_where_battles_are_missing(db, daily_post):
     await joined_midweek(db)
-    assert await daily_post(MON) == [["Alice", "0", "—", "+57", "+57"]]
+    assert await daily_post(MON) == [["Alice", "—", "+57", "+57"]]
 
 
 async def test_the_daily_post_marks_a_day_that_misses_battles(db, daily_post):
     """It said 80 → 760 (+560)."""
     await missed_on_tuesday(db)
-    assert await daily_post(TUE) == [["Alice", "80", "760*", "+0", "+560"]]
+    assert await daily_post(TUE) == [["Alice", "760*", "+0", "+560"]]
     assert daily_post.footer == PART_KEY
 
 
 async def test_the_daily_post_has_no_mark_when_the_battles_lead_to_the_end(db, daily_post):
     await missed_on_tuesday(db)
-    assert await daily_post(WED) == [["Alice", "760", "960", "+0", "+200"]]
+    assert await daily_post(WED) == [["Alice", "960", "+0", "+200"]]
     assert daily_post.footer is None
 
 
@@ -692,7 +692,7 @@ async def test_the_daily_post_is_in_the_order_of_the_trophies_it_names(db, daily
     await late_counts(db)
     await add_day(db, TUE, 0, 300, attacks=[40] * 7, defenses=[20], tag=OTHER)
     await add_player(db, 300, tag=OTHER, name="Bob")
-    assert [row[:3] for row in await daily_post(TUE)] == [["Bob", "0", "300"], ["Alice", "0", "230"]]
+    assert [row[:2] for row in await daily_post(TUE)] == [["Bob", "300"], ["Alice", "230"]]
 
 
 async def test_the_daily_post_goes_by_league_first(db, daily_post):
@@ -701,13 +701,13 @@ async def test_the_daily_post_goes_by_league_first(db, daily_post):
     await late_counts(db)
     await add_day(db, TUE, 0, 300, attacks=[40] * 7, defenses=[20], tag=OTHER)
     await add_player(db, 300, league="Electro League 33", tag=OTHER, name="Bob")
-    assert [row[:3] for row in await daily_post(TUE)] == [["Alice", "0", "230"], ["Bob", "0", "300"]]
+    assert [row[:2] for row in await daily_post(TUE)] == [["Alice", "230"], ["Bob", "300"]]
 
 
 async def test_no_weekly_count_in_the_daily_post_of_a_legend_league_one_day(db, daily_post):
     """It said 90 → 129."""
     await first_read_after_a_demotion(db)
-    assert await daily_post("2026-12-20") == [["Alice", "—", "—", "-0", "+39"]]
+    assert await daily_post("2026-12-20") == [["Alice", "—", "-0", "+39"]]
 
 
 async def test_a_day_off_right_before_a_demotion_in_the_daily_post(db, daily_post):
@@ -716,4 +716,4 @@ async def test_a_day_off_right_before_a_demotion_in_the_daily_post(db, daily_pos
     await add_day(db, "2026-12-19", 5000, 5012, attacks=[40], defenses=[-28], battle_type="legend")
     await add_day(db, "2026-12-20", 5012, 5012)
     await add_player(db, 0)
-    assert await daily_post("2026-12-20") == [["Alice", "5012", "5012", "-0", "0"]]
+    assert await daily_post("2026-12-20") == [["Alice", "5012", "-0", "0"]]

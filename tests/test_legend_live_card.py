@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 from test_legend_alert_buttons import OPP, api_battle, drawn, fake_coc  # noqa: F401
+from test_legend_phone_tables import week_rows
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -325,6 +326,6 @@ def test_an_estimate_in_the_table_of_the_week(estimated):
     e = E.week_embed(
         name="Alice", tag="#A", league="Legend League I", week_id=MON, days=days, weekly_cap=None
     )
-    rows = [line.split() for line in e.description.split("```")[1].split("\n") if line[:3] in ("Nov", "Dec")]
-    assert rows[0][6:] == ["2", "(-40)", "-40"]
-    assert rows[1][6:] == (["2", "(~-68)", "~-68"] if estimated else ["2", "(-68)", "-68"])
+    monday, tuesday = week_rows(e).values()
+    assert monday[3:] == ["-40²", "-40"]
+    assert tuesday[3:] == (["~-68²", "~-68"] if estimated else ["-68²", "-68"])
