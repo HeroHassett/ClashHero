@@ -1190,12 +1190,13 @@ def season_logs_embed(
     cut_short: Collection[str] = (),
 ) -> discord.Embed:
     """The /legends logs history view: the player's line, the attacks and defenses won, and a
-    day-by-day table (the newest days kept when it's too long), with the keys to the marks shown in
-    the footer. ``today``: the day's index in the season while it runs, None once it's over;
-    ``ranks``: end-of-day global ranks by legend day; ``ends``: the trophies in the same rankings, for the
-    days that aren't recorded; ``rank_now``: today's live rank; ``trophies_day``: the day ``trophies`` are
-    from, when they couldn't be read today; ``trophies_estimated``: they aren't the game's official final,
-    and get the mark of :func:`history_embed`; ``cut_short``: days recorded only in part."""
+    day-by-day table (the newest days kept when it's too long). The footer has the day of a running
+    season and the keys to the marks shown. ``today``: the day's index in the season while it runs, None
+    once it's over; ``ranks``: end-of-day global ranks by legend day; ``ends``: the trophies in the same
+    rankings, for the days that aren't recorded; ``rank_now``: today's live rank; ``trophies_day``: the
+    day ``trophies`` are from, when they couldn't be read today; ``trophies_estimated``: they aren't the
+    game's official final, and get the mark of :func:`history_embed`; ``cut_short``: days recorded only
+    in part."""
     e = _player_embed(name, tag, color)
     line = _profile_line(town_hall, league, trophies, trophies_day, trophies_estimated)
     span = season_span(window)
@@ -1223,13 +1224,15 @@ def season_logs_embed(
             dropped += 1
         e.description = text
         shown = body[dropped:]
-    days = (window.end.date() - window.start.date()).days
-    footer = [f"Day {today + 1 if today is not None else days}/{days} ({span})"]
+    footer = []
+    if today is not None:
+        footer.append(f"Day {today + 1}/{(window.end.date() - window.start.date()).days}")
     if trophies_estimated:
         footer.append(FINAL_KEY)
     for mark, key in ((RESET_MARK, RESET_KEY), (PART_MARK, PART_KEY)):
         if any(mark in row for row in shown):
             footer.append(key)
-    e.set_footer(text=SEP.join(footer))
+    if footer:
+        e.set_footer(text=SEP.join(footer))
     e.timestamp = now or datetime.now().astimezone()
     return e

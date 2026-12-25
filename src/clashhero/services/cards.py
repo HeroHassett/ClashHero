@@ -2882,7 +2882,7 @@ def _render_season(card: SeasonCard) -> Image.Image:
         card.auto_defenses,
     )
     if card.details is not None:
-        _season_details(canvas, draw, card.details, top + STARS_H + DETAILS_GAP)
+        _season_details(canvas, draw, card.details, top + STARS_H + DETAILS_GAP, over=card.today is None)
     return canvas
 
 
@@ -3184,7 +3184,9 @@ def _season_trajectory(
     top = TRAJ_Y
     _card_panel(canvas, top, trajectory_height(card))
     _panel_title(draw, top, "SEASON TRAJECTORY")
-    sub = "Trophies at the end of each day · global rank"
+    sub = "Trophies at the end of each day"
+    if any(p.rank is not None for _, p in _chart_points(card)):
+        sub += " · global rank"
     if any(p.partial for p in card.shown):
         sub += " · * only part of this day was recorded"
     draw.text((_px(PAD + 22), _px(top + 54)), sub, font=_inter(13, 500), fill=MUTED, anchor="ls")
@@ -3254,9 +3256,8 @@ def _season_trajectory(
     if not tracked:
         f = _inter(16, 500)
         mid = _baseline(f, _px(PLOT_TOP + PLOT_H / 2))
-        draw.text(
-            (_px((PLOT_L + PLOT_R) / 2), mid), "No legend days recorded yet", font=f, fill=MUTED, anchor="ms"
-        )
+        text = "No legend days recorded" + " yet" * (card.today is not None)
+        draw.text((_px((PLOT_L + PLOT_R) / 2), mid), text, font=f, fill=MUTED, anchor="ms")
     _day_strip(canvas, draw, card, x_at, images)
 
 
@@ -3647,12 +3648,12 @@ def season_height(card: SeasonCard) -> int:
 
 
 def _season_details(
-    canvas: Image.Image, draw: ImageDraw.ImageDraw, details: SeasonDetails, top: float
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, details: SeasonDetails, top: float, *, over: bool
 ) -> None:
     """Under the star breakdowns: each hero's share of attacks with its most-used equipment and
-    pet, and the most-used army."""
+    pet, and the most-used army. ``over``: whether the season is."""
     images = _IconImages(details.icons)
-    _details_heroes(canvas, draw, details, top, images)
+    _details_heroes(canvas, draw, details, top, images, over)
     top += _heroes_height(details) + DETAILS_GAP
     if _army_height(details):
         _details_army(canvas, draw, details, top, images)
@@ -3679,16 +3680,22 @@ def _centered_message(draw: ImageDraw.ImageDraw, top: float, height: float, text
 
 
 def _details_heroes(
-    canvas: Image.Image, draw: ImageDraw.ImageDraw, details: SeasonDetails, top: float, images: _IconImages
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    details: SeasonDetails,
+    top: float,
+    images: _IconImages,
+    over: bool,
 ) -> None:
-    """Up to four heroes, most used first, two a row."""
+    """Up to four heroes, most used first, two a row. The levels are today's, which a season that's
+    ``over`` has to say."""
     height = _heroes_height(details)
     _card_panel(canvas, top, height)
     _panel_title(draw, top, "HEROES, PETS & EQUIPMENT")
     if not details.heroes:
-        _centered_message(draw, top, height, "No attack armies recorded this season yet")
+        _centered_message(draw, top, height, "No attack armies recorded this season" + " yet" * (not over))
         return
-    _panel_rate(draw, top, "", "most-used gear")
+    _panel_rate(draw, top, "", "most-used gear" + " · current levels" * (over and bool(details.levels)))
     cell_w = (DETAILS_W - (HERO_COLS - 1) * HERO_GAP) / HERO_COLS
     for i, usage in enumerate(details.heroes[:MAX_DETAIL_HEROES]):
         row, col = divmod(i, HERO_COLS)

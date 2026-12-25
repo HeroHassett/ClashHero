@@ -562,6 +562,22 @@ def test_the_defenses_without_stars_are_explained(monkeypatch, missing, auto, no
     assert all(font.getlength(t) <= room for t, font in notes)
 
 
+@pytest.mark.parametrize(("days", "ranks"), [(6, {}), (6, {3: 900}), (20, {}), (20, {3: 900})])
+def test_the_chart_promises_global_ranks_only_when_it_has_one(monkeypatch, days, ranks):
+    """There are none in the leagues below Legend I, and on a season's first day."""
+    texts, _ = _season_texts(monkeypatch, days, ranks)
+    [said] = [t for t in texts if t.startswith("Trophies at the end of each day")]
+    assert said == "Trophies at the end of each day" + " · global rank" * bool(ranks)
+
+
+@pytest.mark.parametrize(("today", "yet"), [(5, " yet"), (None, "")])
+def test_nothing_more_comes_in_a_season_that_is_over(monkeypatch, today, yet):
+    empty = replace(card_for(repo.SeasonSummary([])), today=today, details=cards.SeasonDetails())
+    texts = _drawn(monkeypatch, empty)
+    assert f"No legend days recorded{yet}" in texts
+    assert f"No attack armies recorded this season{yet}" in texts
+
+
 def test_every_day_of_a_long_season_shows_its_trophies_and_rank(monkeypatch):
     ranks = {i: 9000 - 37 * i for i in range(1, 19)}  # none for the first day, or today's
     texts, card = _season_texts(monkeypatch, 20, ranks)
@@ -1012,9 +1028,7 @@ async def test_logs_for_a_past_season_by_date(season_db):
     msg = await run_logs(season_db, season="2026-10-20")
     e = msg["embed"]  # the history view
     assert e.description.endswith("No legend days recorded for this season.")
-    assert "Legend Season Logs (5\xa0Oct – 2\xa0Nov\xa02026)" in e.description and e.footer.text.startswith(
-        "Day 28/28"
-    )
+    assert "Legend Season Logs (5\xa0Oct – 2\xa0Nov\xa02026)" in e.description and e.footer.text is None
     assert msg["file"].filename == "legend-season.png"  # an empty season still gets its card
     current = [b.item for b in msg["view"].children if b.item.style.name == "primary"]
     assert [b.label for b in current] == ["Season history"]

@@ -473,7 +473,7 @@ def test_history_view_layout():
     assert cells[2][1] == f"{NBSP * 2}+31¹{NBSP}"  # numbers right-aligned
     width = max(sum(display_width(c) for c in row) + len(row) - 1 for row in cells)
     assert width <= 46  # fits a phone without wrapping
-    assert e.footer.text == "Day 6/28 (2\xa0Nov – 30\xa0Nov\xa02026)" and e.timestamp == NOW
+    assert e.footer.text == "Day 6/28" and e.timestamp == NOW  # the dates are in the heading
 
 
 def test_history_view_days_without_battles():
@@ -527,7 +527,7 @@ def test_history_view_marks_the_weekly_reset():
     assert [row[4] for row in cells[1:]] == padded
     assert len({display_width(row[4]) for row in cells}) == 1
     assert e.description.split("\n")[-1].startswith("`")  # the table is the last thing
-    assert e.footer.text == f"Day 9/28 (2\xa0Nov – 30\xa0Nov\xa02026) · {RESET_KEY}"
+    assert e.footer.text == f"Day 9/28 · {RESET_KEY}"
 
 
 def test_history_view_weekly_reset_after_a_day_only_the_ranking_knows():
@@ -542,7 +542,7 @@ def test_history_view_marks_a_day_recorded_only_in_part():
     days = _days(("2026-11-06", 4980, 4985), ("2026-11-07", 4985, 4969))
     e = history(summary=repo.build_season(days, []), cut_short={"2026-11-07"})
     assert [row[4] for row in table_cells(e)[1:]] == [f"{NBSP * 2}4985{NBSP}", f"{NBSP}*4969{NBSP}"]
-    assert e.footer.text == f"Day 6/28 (2\xa0Nov – 30\xa0Nov\xa02026) · {PART_KEY}"
+    assert e.footer.text == f"Day 6/28 · {PART_KEY}"
 
 
 def test_history_view_both_marks_on_one_day():
@@ -579,7 +579,7 @@ def test_history_view_no_mark_on_the_season_start():
     days = _days(("2026-11-02", 5000, 5040), ("2026-11-03", 5040, 5012))
     e = history(summary=repo.build_season(days, []))
     assert finals(e) == ["5040", "5012"]
-    assert e.footer.text == "Day 6/28 (2\xa0Nov – 30\xa0Nov\xa02026)"
+    assert e.footer.text == "Day 6/28"
 
 
 def test_history_view_keys_only_for_shown_marks():
@@ -605,7 +605,16 @@ def test_history_view_symbols_and_a_finished_season(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"th18": "<:th18:1>", "lt_legend_i": "<:lt_legend_i:2>"})
     e = history(today=None)
     assert e.description.split("\n")[0] == "<:th18:1> Town Hall 18 · <:lt_legend_i:2> **4,949** trophies"
-    assert e.footer.text == "Day 28/28 (2\xa0Nov – 30\xa0Nov\xa02026)"
+    assert e.footer.text is None and e.timestamp == NOW
+
+
+def test_history_view_of_a_finished_season_has_only_the_keys_in_its_footer():
+    """It said "Day 28/28": every season has 28 days, and this one is over."""
+    days = _days(("2026-11-08", 4980, 4969), ("2026-11-09", 5000, 5070))
+    over = dict(summary=repo.build_season(days, []), today=None)
+    assert history(**over).footer.text == RESET_KEY
+    e = history(**over, trophies_estimated=True, cut_short={"2026-11-09"})
+    assert e.footer.text == f"{E.FINAL_KEY} · {RESET_KEY} · {PART_KEY}"
 
 
 def test_history_view_keeps_the_newest_days():

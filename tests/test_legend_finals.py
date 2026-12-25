@@ -148,6 +148,10 @@ async def test_last_seasons_page_ends_with_the_official_final(db, pages, followe
     assert lines[-1].endswith("`5025` `#7199`")
 
 
+def says_not_official(embed) -> bool:
+    return E.FINAL_KEY in (embed.footer.text or "")
+
+
 @pytest.mark.parametrize("followed", [True, False])
 async def test_a_final_is_marked_until_the_games_own_is_stored(db, pages, followed):
     """The game's final ranking comes later than the reset and can say something else: the page called 5,031
@@ -158,7 +162,7 @@ async def test_a_final_is_marked_until_the_games_own_is_stored(db, pages, follow
     await ranks.store_full_ranking(db, LAST_DAY, [(TAG, 7010, 5031)])
     embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
     assert "**~5,031** trophies" in embed.description.split("\n")[0]
-    assert E.FINAL_KEY in embed.footer.text
+    assert says_not_official(embed)
     assert (pages[-1].trophies, pages[-1].trophies_estimated) == (5031, True)
     await finish(db, 1, 6000, tag="#2YYLQ")  # it's stored, but they aren't in it: as in the history
     embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
@@ -166,7 +170,7 @@ async def test_a_final_is_marked_until_the_games_own_is_stored(db, pages, follow
     await finish(db, 7199, 5025)
     embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
     assert "**5,025** trophies" in embed.description.split("\n")[0]
-    assert E.FINAL_KEY not in embed.footer.text
+    assert not says_not_official(embed)
     assert (pages[-1].trophies, pages[-1].trophies_estimated) == (5025, False)
 
 
@@ -175,7 +179,7 @@ async def test_the_running_seasons_trophies_are_not_marked(db, pages):
     await days(db, SEASON, d1212=5110)
     embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, "2026-12-12")
     assert "**5,110** trophies" in embed.description.split("\n")[0]
-    assert E.FINAL_KEY not in embed.footer.text and not pages[-1].trophies_estimated
+    assert not says_not_official(embed) and not pages[-1].trophies_estimated
 
 
 @pytest.mark.parametrize(
@@ -210,7 +214,7 @@ async def test_last_seasons_trophies_stand_beside_their_league(
     embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
     assert embed.description.split("\n")[0].endswith(head)
     assert (pages[-1].league, pages[-1].trophies_estimated) == (on_card, "~" in head)
-    assert (E.FINAL_KEY in embed.footer.text) == ("~" in head)
+    assert says_not_official(embed) == ("~" in head)
 
 
 async def test_the_running_seasons_trophies_stand_beside_the_league_now(db, pages, monkeypatch):
