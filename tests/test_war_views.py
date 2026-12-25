@@ -36,10 +36,10 @@ from clashhero.cogs._war_embeds import (
     fit_lines,
     fit_more,
     ordinal,
+    pct,
     rank_table,
     remaining_embed,
     set_clan,
-    split_block,
     standings_description,
     standings_table,
     stats_footer,
@@ -294,14 +294,6 @@ def test_cwl_history_embed_empty():
 # ------------------------------------------------------------------ splitting
 
 
-def test_split_block():
-    block = "\n".join(f"line {i:03d} " + "x" * 90 for i in range(25))  # ~2500 chars
-    parts = split_block(block)
-    assert len(parts) == 3 and all(len(p) <= FIELD_LIMIT for p in parts)
-    assert "\n".join(parts) == block  # split only between lines
-    assert split_block("y" * 2000) == ["y" * FIELD_LIMIT]
-
-
 def test_chunk_blocks_divides_a_list_only_between_two_blocks():
     a, b, c = "a\na", "b\nb", "c\nc"
     assert chunk_blocks([a, b, c], 8) == [[a, b], [c]]  # 3 letters, an empty line, 3 letters
@@ -391,6 +383,10 @@ def test_defense_rank_table():
         "**80.0%** held, not tripled · ★ **1.85** avg stars allowed",
     ]
     assert defense_totals([]) == "🛡️ **0** defenses"
+
+
+def test_a_rate_is_only_100_percent_when_it_is_all_of_them():
+    assert pct(299 / 300) == "99%" and pct(1) == "100%" and pct(0) == "0%"
 
 
 def test_totals_icons(monkeypatch):

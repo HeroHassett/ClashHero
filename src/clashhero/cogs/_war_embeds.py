@@ -16,7 +16,7 @@ from collections.abc import Collection, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import zip_longest
-from typing import Any
+from typing import Any, NamedTuple
 
 import discord
 from discord import app_commands
@@ -67,7 +67,15 @@ from clashhero.utils.fmt import (
 )
 from clashhero.utils.ranked import league_groups
 from clashhero.utils.resolve import resolve_player
-from clashhero.utils.seasons import Window, game_season, previous_game_season, season_reach, utcnow
+from clashhero.utils.seasons import (
+    Window,
+    game_season,
+    previous_game_season,
+    season_by_id,
+    season_label,
+    season_reach,
+    utcnow,
+)
 from clashhero.utils.style import ICONS, SEP, chip, chip_width, header
 from clashhero.utils.style import stars as text_stars
 
@@ -95,9 +103,9 @@ DEFAULT_TYPE_LABEL = "Regular wars and CWL"
 DEFAULT_TYPE_HELP = "Which wars to count (default: regular wars and CWL)"
 
 
-def war_type_label(choice: app_commands.Choice[str] | None) -> str:
-    """What a stats command counts: the picked war type's name, else its default."""
-    return choice.name if choice else DEFAULT_TYPE_LABEL
+def war_type_label(war_type: str) -> str:
+    """What a page of war stats counts: the picked war type's name, else the default."""
+    return TYPE_NAMES.get(war_type, DEFAULT_TYPE_LABEL)
 
 
 WAR_KINDS = {"all": "war", "random": "regular war", "cwl": "CWL war", "friendly": "friendly war"}
@@ -148,26 +156,41 @@ NOTICE_ROOM = 200  # of them for a notice about the API, which moves the clan's 
 BLANK = "\u200b"  # an empty field name
 
 
-def period_bounds(
-    period: str | None, now: datetime | None = None
-) -> tuple[datetime | None, datetime | None, str]:
-    """(since, until, label) for a PERIOD_CHOICES value. Defaults to 30 days."""
-    now = now or datetime.now(UTC)
-    period = period or "30d"
-    if period.endswith("d") and period[:-1].isdigit():
-        days = int(period[:-1])
-        return now - timedelta(days=days), None, f"last {days} days"
-    if period == "season":
-        s = game_season(now)
-        return s.start, None, "this season"
-    if period == "last_season":
-        s = previous_game_season(now)
-        return s.start, s.end, "last season"
-    return None, None, "all time"
+class Period(NamedTuple):
+    """The time a page of war stats is for: the wars whose preparation began in it."""
+
+    id: str  # a PERIOD_CHOICES value, or a season's first day: a button keeps it once the next has begun
+    since: datetime | None
+    until: datetime | None
+    label: str  # "last 30 days", "season Nov 30 – Dec 28, 2026", "all time"
+    reach: str  # after "No wars recorded": "in the last 30 days", "since the season started on Nov 30", "yet"
+
+    @property
+    def window(self) -> Window:
+        """The same as a window, as long as time goes where it has no start or end."""
+        since = self.since or datetime.min.replace(tzinfo=UTC)
+        return Window(self.id, since, self.until or datetime.max.replace(tzinfo=UTC))
+
+
+def period_bounds(period: str | None, now: datetime | None = None) -> Period:
+    """The time for a PERIOD_CHOICES value (default: 30 days) or for a season's id."""
+    now, period = now or utcnow(), period or "30d"
+    if period == "all":
+        return Period(period, None, None, "all time", "yet")
+    if period.endswith("d"):
+        label = f"last {period[:-1]} days"
+        return Period(period, now - timedelta(days=int(period[:-1])), None, label, f"in the {label}")
+    if period in ("season", "last_season"):
+        season = game_season(now) if period == "season" else previous_game_season(now)
+    else:
+        season = season_by_id(period)
+    label, reach = f"season {season_label(season)}", season_reach(season, now)
+    return Period(season.id, season.start, season.end, label, reach)
 
 
 def pct(x: float) -> str:
-    return f"{x * 100:.0f}%"
+    """``67%``, and ``100%`` only when it's all of them (299 of 300 aren't)."""
+    return "100%" if x >= 1 else f"{min(x, 0.99):.0%}"
 
 
 def plural(n: int, word: str) -> str:
@@ -330,23 +353,6 @@ def fill_sections(e: discord.Embed, sections: Sequence[tuple[str, Sequence[str]]
     if fits < len(rows):
         rest = _first_lines(rows[fits:], EMBED_LIMIT - NOTICE_ROOM - len(e))
         add_fields(e, [(BLANK, part.strip("\n")) for part in chunk_lines(rest, FIELD_LIMIT)])
-
-
-def split_block(block: str, limit: int = FIELD_LIMIT) -> list[str]:
-    """``block`` in pieces of at most ``limit`` characters, split between lines."""
-    pieces: list[str] = []
-    cur: list[str] = []
-    size = 0
-    for line in block.split("\n"):
-        line = line[:limit]
-        if cur and size + 1 + len(line) > limit:
-            pieces.append("\n".join(cur))
-            cur, size = [], 0
-        size += len(line) + (1 if cur else 0)
-        cur.append(line)
-    if cur:
-        pieces.append("\n".join(cur))
-    return pieces
 
 
 def add_fields(
@@ -1291,31 +1297,39 @@ def calls_embed(
 
 def history_embed(
     name: str,
-    label: str,
+    period: Period,
     h: PlayerWarHistory,
     color: discord.Color,
     *,
+    accounts: Mapping[str, str],
     tag: str | None = None,
     kind_label: str = DEFAULT_TYPE_LABEL,
 ) -> discord.Embed:
     """A player's (or a user's accounts') war record: "Name (#TAG)" linked to the profile as the
     title (without a ``tag``: ``name``, as it's given), offense and defense side by side, the
-    three-star rate overall, on first hits and by Town Hall difference, then the latest attacks. One
-    sentence without a war."""
+    three-star rate, then the latest attacks (:func:`recent_fields`) of the ``accounts`` (their names by
+    tag). One sentence without a war. A period that began before the first war on record says so."""
 
     def average(text: str, n: int) -> str:
         """``text`` in bold, a dash for the average of nothing: a zero would read as a bad result."""
         return f"**{text if n else '–'}**"
 
     o, d = h.offense, h.defense
+    text = f"{ICONS['war']} **War history**"
+    if h.wars:
+        text = SEP.join((text, kind_label, period.label, bold_count(h.wars, "war")))
+    else:
+        text += f"\n{no_history_text(kind_label, period.reach)}"
+    if h.first and h.first > period.window.start:
+        text += f"\n-# First war on record: {ts(h.first, 'D')}"
     e = discord.Embed(
         title=_cut(name_and_tag(name, tag) if tag else name, 256),
         url=player_link(tag) if tag else None,
-        description=f"{ICONS['war']} **War history** · {kind_label} · {label} · {bold_count(h.wars, 'war')}",
+        description=text,
         color=color,
+        timestamp=discord.utils.utcnow(),
     )
     if not h.wars:
-        e.description = f"{ICONS['war']} **War history**\n{no_history_text(kind_label, label)}"
         return e
     offense = [f"{ICONS['war']} {bold_count(o.attacks, 'attack')}"]
     if o.missed:
@@ -1331,54 +1345,96 @@ def history_embed(
         f"{star_icon()} {average(f'{d.avg_stars:.2f}', d.defenses)} avg stars allowed",
     ]
     e.add_field(name="Defense", value="\n".join(defense))
-    e.add_field(name="Three-star rate", value=triple_rate_lines(o), inline=False)
-    if h.recent:
-        recent = split_block(fit_lines(recent_attack_lines(h.recent), 2 * FIELD_LIMIT))
-        for i, part in enumerate(recent):
-            e.add_field(name="Recent attacks" if i == 0 else BLANK, value=part, inline=False)
+    if o.attacks:
+        e.add_field(name="Three-star rate", value=triple_rate_lines(o), inline=False)
+    add_fields(e, recent_fields(h.recent, accounts))
+    silver = EMOJIS.get("ui_star_old")
+    if silver and any(war_stars(a["stars"], a["new_stars"]).startswith(silver) for a in h.recent):
+        e.set_footer(text=SILVER_STAR)
     return e
 
 
-def no_history_text(kind_label: str, period: str) -> str:
-    """``No regular wars or CWL recorded in the last 90 days.``, for the war type and period picked."""
+def no_history_text(kind_label: str, reach: str) -> str:
+    """``No regular wars or CWL recorded in the last 90 days.``, for the war type and the time picked
+    (a :class:`Period`'s ``reach``)."""
     wars = {DEFAULT_TYPE_LABEL: "regular wars or CWL", "All wars": "wars", "CWL": "CWL wars"}.get(
         kind_label, kind_label.lower()
     )
-    when = "yet" if period == "all time" else f"in the {period}" if period.endswith("days") else period
-    return f"No {wars} recorded {when}."
+    return f"No {wars} recorded {reach}."
 
 
 def triple_rate_lines(o: AttackSummary) -> str:
-    """The share of attacks that took three stars: overall, as the first hit on a base, and
-    against a higher, the same and a lower Town Hall."""
-
-    def line(text: str, triples: int, n: int) -> str:
-        rate = f"**{triples / n * 100:.0f}%**" if n else "**–**"
-        return f"{rate} {text} ({triples}/{n})"
-
-    lines = [
-        f"{war_stars(3)} {line('of all attacks', o.triples, o.attacks)}",
-        line("as the first hit on a base", o.fresh_triples, o.fresh),
-    ]
-    for key, text in (("up", "a higher"), ("even", "the same"), ("down", "a lower")):
-        n, triples = o.buckets[key]
-        lines.append(line(f"against {text} Town Hall", triples, n))
+    """The share of attacks that took three stars: overall, as the first attack on a base, and against a
+    higher, the same and a lower Town Hall. What all of the attacks were, or none, has no line."""
+    lines = [f"{war_stars(3)} **{pct(o.triple_rate)}** of all attacks ({o.triples}/{o.attacks})"]
+    for text, (n, triples) in (
+        ("as the first attack on a base", (o.fresh, o.fresh_triples)),
+        ("against a higher Town Hall", o.buckets["up"]),
+        ("against the same Town Hall", o.buckets["even"]),
+        ("against a lower Town Hall", o.buckets["down"]),
+    ):
+        if 0 < n < o.attacks:
+            lines.append(f"**{pct(triples / n)}** {text} ({triples}/{n})")
     return "\n".join(lines)
 
 
-def recent_attack_lines(recent: Sequence[Mapping[str, Any]]) -> list[str]:
-    """A line per attack, newest first: the stars (silver = already taken, gold = new),
-    destruction, attacker's and defender's Town Halls, and the opponent (and CWL)."""
-    return [
-        _join(
-            war_stars(a["stars"], a.get("new_stars")),
-            f"**{a['destruction']:.0f}%**",
-            f"{th_text(a['attacker_th'])} → {th_text(a['defender_th'])}",
-            f"vs {escape(a['opponent_name'])}",
-            "· CWL" if a["war_type"] == "cwl" else "",
-        )
-        for a in recent
-    ]
+SILVER_STAR = "Silver star = already won by an earlier attack"
+
+
+def recent_fields(recent: Sequence[Mapping[str, Any]], accounts: Mapping[str, str]) -> list[tuple[str, str]]:
+    """The latest attacks, newest first, as fields (name, text) by war. The list is only divided between
+    two wars; one that's too long for a field by itself between two accounts, its heading on top again."""
+    blocks: list[str] = []
+    for heading, *made in shorten_icons(_recent_wars(recent, accounts), FIELD_LIMIT):
+        parts = chunk_blocks(made, FIELD_LIMIT - len(heading) - 1, "\n")
+        blocks += ["\n".join([heading, *part]) for part in parts]
+    fields: list[tuple[str, str]] = []
+    name = war_above = ""
+    for part in chunk_blocks(blocks, FIELD_LIMIT, "\n"):
+        first, last = (block.partition("\n")[0] for block in (part[0], part[-1]))
+        if first != war_above:
+            name = "Earlier attacks" if fields else "Recent attacks"
+        again = any(name == used for used, _ in fields)
+        fields.append((f"{name} (cont.)" if again else name, "\n".join(part)))
+        war_above = last
+    return fields
+
+
+def _recent_wars(recent: Sequence[Mapping[str, Any]], accounts: Mapping[str, str]) -> list[list[str]]:
+    """The wars of these attacks: each one's heading, ``vs Rivals · 4 days ago`` (and CWL), then a text
+    for each account that attacked there. With several accounts the name stands in front of a single
+    attack, or above them when they don't fit a phone side by side."""
+    players = [{"player_tag": tag, "name": name} for tag, name in accounts.items()]
+    same = same_names(players)
+    by_war: dict[int, list[Mapping[str, Any]]] = {}
+    for a in recent:
+        by_war.setdefault(a["war_id"], []).append(a)
+    wars = []
+    for attacks in by_war.values():
+        war = attacks[0]
+        kind = ["CWL"] if war["war_type"] == "cwl" else []
+        began = ts(war["start_time"] or war["preparation_start"])
+        texts = [SEP.join([f"vs {escape(war['opponent_name'])}", began, *kind])]
+        in_order = sorted(attacks, key=lambda a: a["attack_order"])
+        for player in players:
+            made = [_attack_text(a) for a in in_order if a["attacker_tag"] == player["player_tag"]]
+            if not made:
+                continue
+            text = " ".join(made)
+            if len(players) > 1:
+                who = f"**{listed(player, same)}**"
+                beside = len(made) == 1 and row_width(f"{who} {text}") <= PHONE_POINTS
+                text = f"{who} {text}" if beside else f"{who}\n{text}"
+            texts.append(text)
+        wars.append(texts)
+    return wars
+
+
+def _attack_text(a: Mapping[str, Any]) -> str:
+    """The stars (silver = already taken, gold = new), the destruction and the attacked Town Hall, with
+    no-break spaces: a line that's too long breaks between two attacks."""
+    stars = war_stars(a["stars"], a["new_stars"])
+    return "\u00a0".join((stars, f"**{a['destruction']:.0f}%**", th_text(a["defender_th"])))
 
 
 # ------------------------------------------------------------------ /stats rankings
@@ -2087,7 +2143,7 @@ def fill_cwl_history(
         foot.append(f"Newest first · showing {shown} of {len(blocks)}; pick a season to see older ones")
     silver = EMOJIS.get("ui_star_old")
     if silver and any(silver in block for block in blocks[:shown]):
-        foot.append("Silver star = already won by an earlier attack")
+        foot.append(SILVER_STAR)
     if foot:
         embeds[-1].set_footer(text=SEP.join(foot))
     return embeds

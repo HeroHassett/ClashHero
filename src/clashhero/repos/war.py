@@ -794,7 +794,7 @@ async def _attack_rows(
 ) -> list[dict]:
     sql = (
         "SELECT a.*, w.clan_tag, w.war_type, w.cwl_season, w.cwl_round, w.preparation_start, "
-        "w.opponent_name FROM war_attacks a JOIN wars w ON w.id = a.war_id "
+        "w.start_time, w.opponent_name FROM war_attacks a JOIN wars w ON w.id = a.war_id "
         "WHERE a.is_opponent = ?"
     )
     params: list[Any] = [int(opponent)]
@@ -993,7 +993,9 @@ class PlayerWarHistory:
     wars: int
     offense: AttackSummary
     defense: DefenseSummary
-    recent: list[dict]
+    recent: list[dict]  # the attacks of the latest wars, newest first
+    # When the first war on record began (its preparation): one of the kind that's counted, else any.
+    first: datetime | None = None
 
 
 async def player_war_history(
@@ -1025,11 +1027,21 @@ async def player_war_history(
         params.append(until.isoformat())
     clause, extra = type_clause(war_type)
     wars = await db.fetchval(sql + clause, params + extra, 0) if player_tags else 0
+    earliest = (
+        "SELECT MIN(w.preparation_start) FROM war_members m JOIN wars w ON w.id = m.war_id "
+        f"WHERE {WAR_FOUGHT} AND m.is_opponent = 0 AND m.player_tag IN ({','.join('?' * len(player_tags))})"
+    )
+    first = await db.fetchval(earliest + clause, [*player_tags, *extra])
+    if not first:
+        first = await db.fetchval(earliest, list(player_tags))
+    # Whole wars: with only one of its two attacks, the other would look like a missed one.
+    latest = {a["war_id"] for a in attacks[-recent_limit:]}
     return PlayerWarHistory(
         wars=wars,
         offense=summarize_attacks(attacks, sum(missed.values())),
         defense=summarize_defenses(defenses),
-        recent=list(reversed(attacks))[:recent_limit],
+        recent=[a for a in reversed(attacks) if a["war_id"] in latest],
+        first=_stored_time(first),
     )
 
 
