@@ -73,7 +73,7 @@ from clashhero.services.outbox import (
     send_to_channel,
 )
 from clashhero.utils.checks import has_permission
-from clashhero.utils.fmt import and_list, guild_color, plain_name, plain_text, ts
+from clashhero.utils.fmt import and_list, guild_color, plain_name, plain_text, shown_name, ts
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.style import ICONS, SEP, chip_width, fail_embed, ok_embed
 
@@ -105,8 +105,7 @@ LOOK_AGAIN = timedelta(minutes=11)  # after a send: the lineup the game gave may
 LOOK_SECONDS = 20  # how long the game may take to answer: a round, or a leader, waits for it
 LIST_MAX = 3900  # characters of a post that lists bases, which leaves room for the lines below them
 NOT_RECORDED_YET = "9999"  # sorts after every recorded ``used_at`` time
-REASON_TEXTS = {
-    "initial": "Your base for this CWL.",
+REASON_TEXTS = {  # a first base needs none: the message says whose it is and for which round
     "schedule": "Time to swap: here's a fresh base.",
     "three_star": "Your base was 3-starred, so here's a fresh one.",
     "leader": "Your leader picked this base for you.",
@@ -116,6 +115,8 @@ REUSED_TEXTS = {  # no fresh base was left for the swap
     "schedule": "Time to swap. No fresh base was left, so this one was used earlier this season.",
     "three_star": "Your base was 3-starred. No fresh base was left, so here's one used earlier this season.",
 }
+FOR_GOOD = "You keep this base for the whole CWL."
+THEN_PRESS = ", then press **Base set ✅**"  # as the button is called
 
 # One lock per clan (drafting) or round (sending), per event loop (tests run several loops), so
 # the same round announced twice at once, or sent twice at once, is handled once.
@@ -446,22 +447,32 @@ async def refresh_panel(bot, round_id: int) -> None:
 # ------------------------------------------------------------------ sending
 
 
-def reason_text(assignment: Mapping[str, Any]) -> str:
-    """Why the player gets this base, for their message."""
+def reason_text(assignment: Mapping[str, Any], settings: repo.CwlBaseSettings) -> str:
+    """Why the player gets this base, for their message, and whether it's the only one they get."""
     reason = assignment["reason"]
-    text = REASON_TEXTS.get(reason, "Your base for this round.")
-    if not assignment["reused"]:
-        return text
-    used = f"{text} No fresh base was left, so this one was used earlier this season."
-    return REUSED_TEXTS.get(reason, used)
+    text = REASON_TEXTS.get(reason, "")
+    if assignment["reused"]:
+        used = f"{text} No fresh base was left, so this one was used earlier this season."
+        text = REUSED_TEXTS.get(reason, used)
+    if reason == "initial" and not settings.swap_every:
+        text += f" {FOR_GOOD}"
+    return text.strip()
+
+
+def _changed_text(a: Mapping[str, Any], old: Mapping[str, Any] | None) -> str | None:
+    """Why a player gets the base that a leader picked in place of the one they have (``old``). None
+    when they had none, or it isn't known."""
+    if a["status"] not in HELD:
+        return None
+    if old is not None:
+        name = escape_markdown(old["name"])
+        return f"Your leader changed your base: set this one instead of **{name}**."
+    return REASON_TEXTS["deleted"] if row_state(a) == "none" else None
 
 
 def reminder_text() -> str:
     """The line on a player's reminder, in place of why they got the base."""
-    return (
-        f"{ICONS['time']} **Reminder**: set this base in the game before the round locks, "
-        "then press **Base set ✅**."
-    )
+    return f"{ICONS['time']} **Reminder**: this base isn't marked as set yet."
 
 
 def _before_lock(locks_at: str | None, now: datetime) -> bool:
@@ -485,14 +496,14 @@ def locked_text(rnd: Mapping[str, Any]) -> str:
     )
 
 
-def _deadline(locks_at: str | None, now: datetime, then: str = "") -> str | None:
+def _deadline(locks_at: str | None, now: datetime, then: str) -> str | None:
     """Until when a base has to be set. ``then``: how the sentence goes on."""
     locks = parse_time(locks_at)
     if locks is None:
         return None
     if now >= locks:
         return f"{ICONS['warning']} **Too late**: this round's bases locked {ts(locks, 'R')}."
-    text = f"{ICONS['lock']} Set it before {ts(locks, 'f')} ({ts(locks, 'R')}){then}"
+    text = f"{ICONS['lock']} Set it in the game before {ts(locks, 'f')} ({ts(locks, 'R')}){then}."
     if locks - now < WARN_BEFORE_LOCK:
         text += f"\n{ICONS['warning']} **Under 30 minutes left**: set it now."
     return text
@@ -508,20 +519,22 @@ def assignment_message(
     color: discord.Color | None = None,
     image: tuple[str, bytes] | None = None,
     set_at: datetime | None = None,
+    linked: bool = True,
 ) -> tuple[discord.Embed, discord.ui.View, discord.File | None]:
     """A player's base for a round: the base card with whose it is, why, and the deadline (a
     warning under 30 minutes, "too late" after it), a **Copy base** button and **Base set ✅**.
     ``image``: the stored screenshot, attached as a new file each time. ``set_at``: when the player
-    marked it set, shown in place of the deadline (and the button is done with)."""
+    marked it set, shown in place of the deadline (and the button is done with). ``linked``: whether the
+    player can press it."""
     card = render_base_card(
         base, color or discord.Color(DEFAULT_EMBED_COLOR), image_name=image[0] if image else None
     )
-    who = escape_markdown(assignment["player_name"] or assignment["player_tag"])
+    who = plain_name(assignment["player_name"], assignment["player_tag"])
     head = f"{ICONS['cwl']} **CWL round {round_row['round_no']}**{SEP}base for **{who}**"
     if set_at is not None:
         status = f"**Set {ICONS['done']}** {ts(set_at, 'f')}"
     else:
-        status = _deadline(round_row["locks_at"], now)
+        status = _deadline(round_row["locks_at"], now, THEN_PRESS if linked else "")
     card.description = "\n".join(x for x in (head, card.description, reason_text, status) if x)
     view = discord.ui.View(timeout=None)
     if (copy := copy_button(base)) is not None:  # as on base cards and posts
@@ -610,13 +623,14 @@ async def _deliver(
     *,
     now: datetime | None = None,
     reminder: bool = False,
+    why: str | None = None,
 ) -> str:
     """Send one player their base per the delivery setting; returns how it went out (dm,
     channel, both, none, LATER or LISTED). A failed DM goes to the channel; "none" means it reached
     nobody, LATER that Discord couldn't take it now. A player nobody can message is only noted in the
     report (LISTED: ``_send_drafts`` lists their bases, which a copy link opens), unless each player
     gets a post anyway. ``now`` (default: the clock) sets the deadline line. ``reminder``: the base
-    again, as their reminder to set it."""
+    again, as their reminder to set it. ``why``: why they get it (default: the row's reason)."""
     name = plain_name(a["player_name"], a["player_tag"])
     user_id, outsider = await _recipient(bot, rnd, a["player_tag"])
     list_it = settings.delivery == "dm" and settings.channel_id and not reminder
@@ -624,11 +638,14 @@ async def _deliver(
         report.listed.append(Listed(a, base, outsider))
         return LISTED
     image = await load_image(bot.db, base["id"])
-    text = reminder_text() if reminder else reason_text(a)
+    text = reminder_text() if reminder else why or reason_text(a, settings)
     now = now or _now()
 
     def message() -> tuple[discord.Embed, discord.ui.View, discord.File | None]:
-        return assignment_message(base, a, rnd, reason_text=text, now=now, color=color, image=image)
+        linked = user_id is not None
+        return assignment_message(
+            base, a, rnd, reason_text=text, now=now, color=color, image=image, linked=linked
+        )
 
     what = "CWL base reminder" if reminder else "CWL base"
     post = {
@@ -812,16 +829,18 @@ async def _send_drafts(
     *,
     now: datetime | None = None,
     summary: Callable[[SendReport], str] | None = None,
+    why: str | None = None,
 ) -> dict[int, str]:
     """Send these drafts, those that have a base, and mark each ``sent`` as it goes out; last, in one
     list, the bases of the players nobody can message. ``summary`` writes what stands above that list
-    (without one it's what's new since the round went out). Returns how each went out, by assignment."""
+    (without one it's what's new since the round went out). ``why``: as ``_deliver``. Returns how each
+    went out, by assignment."""
     went: dict[int, str] = {}
     for a in drafts:
         base = await base_repo.get_base(bot.db, a["base_id"]) if a["base_id"] is not None else None
         if base is None:
             continue
-        via = went[a["id"]] = await _deliver(bot, rnd, a, base, settings, color, report, now=now)
+        via = went[a["id"]] = await _deliver(bot, rnd, a, base, settings, color, report, now=now, why=why)
         if via != LISTED:
             report.messaged += await _save_delivery(bot.db, a, via, now or _now())
     if report.listed:
@@ -1189,7 +1208,7 @@ async def change_choices(db, rnd: Mapping[str, Any], row: Mapping[str, Any]) -> 
     pool = [b for b in _library(await base_repo.all_bases(db, guild_id)) if b.town_hall == row["town_hall"]]
     used, _, _ = await _freshness(db, guild_id, rnd["clan_tag"], rnd["season_id"], rnd["round_no"])
     holders = {
-        a["base_id"]: a["player_name"] or a["player_tag"]
+        a["base_id"]: shown_name(a["player_name"], a["player_tag"])
         for a in await repo.assignments(db, rnd["id"])
         if a["status"] != "withdrawn" and a["base_id"] is not None and a["id"] != row["id"]
     }
@@ -1207,7 +1226,7 @@ class BaseChange:
     or LISTED), ``undelivered`` (sent at once but it reached nobody: kept as a draft to send again) or
     LATER (Discord couldn't take it: ``tick`` sends it again)."""
 
-    player: str
+    player: str  # as a message shows it
     base: str
     outcome: str
     via: str | None = None
@@ -1232,7 +1251,7 @@ async def change_base(bot, round_id: int, assignment_id: int, base_id: int) -> B
         base = await base_repo.get_base(db, base_id)
         if base is None or base["guild_id"] != rnd["guild_id"]:
             raise ResolveError(BASE_GONE)
-        player = a["player_name"] or a["player_tag"]
+        player = plain_name(a["player_name"], a["player_tag"])
         if base["town_hall"] != a["town_hall"] or base["type"] not in base_repo.CWL_BASE_TYPES:
             raise ResolveError(
                 f"**{escape_markdown(base['name'])}** isn't a TH{a['town_hall']} war or CWL base."
@@ -1251,7 +1270,9 @@ async def change_base(bot, round_id: int, assignment_id: int, base_id: int) -> B
             # The time tells this post from an earlier one: changed back, a base goes out a second time.
             row = {**a, **pick, **UNSENT, "sent_at": _now().isoformat()}
             report = SendReport()
-            went = await _send_drafts(bot, rnd, [row], settings, color, report)
+            old = await base_repo.get_base(db, a["base_id"]) if a["base_id"] is not None else None
+            why = _changed_text(a, old)
+            went = await _send_drafts(bot, rnd, [row], settings, color, report, why=why)
             if report.sent:
                 change = BaseChange(player, base["name"], "sent", went[a["id"]])
             else:
@@ -1266,7 +1287,7 @@ class Repicked:
     fresh was left, so their swap is paused and they keep the base they had before this round, as
     drafting does."""
 
-    player: str
+    player: str  # as a message shows it
     old: str | None
     new: str | None
     kept: bool = False
@@ -1390,7 +1411,9 @@ async def repick_round(bot, round_id: int) -> RepickReport:
         shown = {b for a, new, _ in changed for b in (a["base_id"], new)}
         names = short_names(library, shown, LIST_NAME_WIDTH)
         report.changes = [
-            Repicked(a["player_name"] or a["player_tag"], names.get(a["base_id"]), names.get(new), kept)
+            Repicked(
+                plain_name(a["player_name"], a["player_tag"]), names.get(a["base_id"]), names.get(new), kept
+            )
             for a, new, kept in changed
         ]
         report.without = count_without_base(await repo.assignments(db, round_id))
@@ -1453,7 +1476,7 @@ async def press_base_set(interaction: discord.Interaction, assignment_id: int, b
         base,
         a,
         rnd,
-        reason_text=reason_text(a),
+        reason_text=reason_text(a, await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])),
         now=_now(),
         color=await guild_color(bot, rnd["guild_id"]),
         image=await load_image(db, base_id),
@@ -1645,12 +1668,11 @@ async def _remind_in_channel(bot, round_id: int, due: Collection[int], now: date
             return
         settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
         color = await guild_color(bot, rnd["guild_id"])
-        then = ", then press **Base set ✅** on the post with your base."
         posts = _list_posts(
             players,
             await _names(db, rnd["guild_id"], players),
             f"{ICONS['time']} **Reminder**: these bases aren't marked as set yet.",
-            _deadline(rnd["locks_at"], now, then) or "",
+            _deadline(rnd["locks_at"], now, f"{THEN_PRESS} on the post with your base") or "",
             troops=False,
         )
         left = {p.a["id"] for p in players}

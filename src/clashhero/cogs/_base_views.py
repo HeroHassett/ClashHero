@@ -34,7 +34,17 @@ from clashhero.repos.cwl_bases import CwlBaseSettings
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.units import static_top_town_hall
 from clashhero.utils.checks import require
-from clashhero.utils.fmt import MISSING, and_list, cell_text, clip, display_width, guild_color, plain_name, ts
+from clashhero.utils.fmt import (
+    MISSING,
+    and_list,
+    cell_text,
+    clip,
+    display_width,
+    guild_color,
+    plain_name,
+    shown_name,
+    ts,
+)
 from clashhero.utils.resolve import NO_CLANS, ResolveError
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import FAILURE, ICONS, SEP, chip, chip_width, fail_embed, ok_embed
@@ -191,7 +201,7 @@ def panel_row(a: Mapping[str, Any], names: Mapping[int, str], *, th_width: int, 
     th_txt = EMOJIS.town_hall(th) or chip(_th_text(th), th_width, right=False)
     icon = _icon(ROW_STATES[row_state(a)][0])
     base = chip(names.get(a["base_id"], MISSING), base_width, right=False)
-    name = escape_markdown(cell_text(a["player_name"] or a["player_tag"], NAME_WIDTH))
+    name = escape_markdown(cell_text(shown_name(a["player_name"], a["player_tag"]), NAME_WIDTH))
     return " ".join((th_txt, icon, base, name, *([REUSED] if a["reused"] else [])))
 
 
@@ -457,7 +467,7 @@ def repick_embed(report: Any, round_row: Mapping[str, Any], settings: CwlBaseSet
     lines = [f"Re-picked {plural(len(report.changes), 'base')}:"]
     for c in report.changes:
         new = f"keeps {_md(c.new)} (no fresh base left)" if c.kept else _md(c.new)
-        lines.append(f"**{_md(c.player)}**: {_md(c.old)} → {new}")
+        lines.append(f"**{c.player}**: {_md(c.old)} → {new}")
     if any(c.new and not c.kept for c in report.changes):
         lines.append(_going_out(round_row, settings))
     if report.without:
@@ -661,7 +671,7 @@ class ChangeBaseFlow(PanelView):
         state = ROW_STATES[row_state(a)][1]
         text = SEP.join((_th_text(a["town_hall"]), base["name"] if base else MISSING, state))
         return discord.SelectOption(
-            label=clip(a["player_name"] or a["player_tag"], 100),
+            label=clip(shown_name(a["player_name"], a["player_tag"]), 100),
             value=str(a["id"]),
             description=clip(text, 100),
             emoji=th_emoji(a["town_hall"]),
@@ -673,7 +683,7 @@ class ChangeBaseFlow(PanelView):
         else:
             base = self.bases.get(self.row["base_id"])
             text = (
-                f"**{_md(self.row['player_name'] or self.row['player_tag'])}** "
+                f"**{plain_name(self.row['player_name'], self.row['player_tag'])}** "
                 f"({_th_text(self.row['town_hall'])}) has **{_md(base['name'] if base else None)}**. "
                 "Pick their new base: fresh ones come first."
             )
@@ -736,7 +746,7 @@ VIA_TEXTS = {"dm": "by DM", "channel": "in the clan's channel", "both": "by DM a
 
 def change_embed(change: Any) -> discord.Embed:
     """What a leader's base change did (``change``: a ``BaseChange``)."""
-    who, base = _md(change.player), _md(change.base)
+    who, base = change.player, _md(change.base)
     if change.outcome == "same":
         return ok_embed(f"**{who}** already has **{base}**: nothing changed.")
     if change.outcome == "draft":

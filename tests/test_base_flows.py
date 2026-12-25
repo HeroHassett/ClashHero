@@ -15,7 +15,9 @@ from test_cwl_bases_service import (
     LINEUP,
     LINK,
     NOW,
+    ODD_NAMES,
     SEASON,
+    SET_IT,
     NoFilesChannel,
     add_bases,
     add_image,
@@ -122,7 +124,7 @@ async def test_base_set_by_owner_manager_and_refused_for_others(db, monkeypatch)
     assert alpha["status"] == "set" and alpha["set_at"] is not None
     edit = it.response.last("edit")
     text = edit["embed"].description
-    assert f"**Set ✅** {ts(alpha['set_at'], 'f')}" in text and "Set it before" not in text
+    assert f"**Set ✅** {ts(alpha['set_at'], 'f')}" in text and "🔒" not in text
     assert edit["embed"].title == alpha_dm.embed.title
     assert labels(edit["view"]) == ["Copy base", "Base set ✅"] and set_button(edit["view"]).disabled
     assert edit["attachments"] == []  # the base has no screenshot
@@ -852,10 +854,7 @@ async def test_the_question_before_deleting_says_that_the_post_stays(db, monkeyp
     assert "post" not in (await slash_delete(bot, "Moat"))["embeds"][0].description
 
 
-@pytest.mark.parametrize(
-    ("name", "shown"),
-    [("\u3164", "#P1"), ("\u202ecilA", "cilA"), ("*A* @here", "\\*A\\* @\u200bhere")],
-)
+@pytest.mark.parametrize(("name", "shown"), ODD_NAMES)
 async def test_the_question_before_deleting_shows_odd_names_plainly(db, monkeypatch, name, shown):
     w = await world(db, monkeypatch)
     await add_bases(db, "Ring")
@@ -1116,7 +1115,8 @@ async def test_change_base_after_send_resends_and_withdraws(db, monkeypatch):
     assert alpha["set_at"] is None and alpha["reminded_at"] is None and alpha["sent_at"] is not None
     assert len(w.dms.to(101)) == 2
     new = w.dms.to(101)[-1]
-    assert new.embed.title == "Spiral" and "Your leader picked this base for you." in new.embed.description
+    assert new.embed.title == "Spiral"
+    assert new.embed.description.split("\n")[2:] == [instead_of("Ring"), SET_IT]
     assert "Sent **Spiral** to **Alpha** by DM" in reply(done)
     assert done.response.last("defer") == {}  # the flow's message is updated with the result
     # The old base is withdrawn: its message's button refuses; the new one works.
@@ -1131,6 +1131,86 @@ async def test_change_base_after_send_resends_and_withdraws(db, monkeypatch):
     bravo = (await rows_by_tag(db, w.rid))["#P2"]
     assert (bravo["base_id"], bravo["status"], bravo["reason"]) == (tower, "draft", "leader")
     assert "reached nobody" in reply(done) and "Send now" in reply(done)
+
+
+def instead_of(base):
+    return f"Your leader changed your base: set this one instead of **{base}**."
+
+
+def last_why(w, user_id=101):
+    """Why the player's newest message says that they get the base."""
+    return w.dms.to(user_id)[-1].embed.description.split("\n")[2]
+
+
+@pytest.mark.parametrize(("swap_every", "reason"), [(2, "kept"), (1, "paused")])
+async def test_a_changed_base_replaces_the_one_from_an_earlier_round(db, monkeypatch, swap_every, reason):
+    """They still have it in the game: no new one was due, or there was none (Charlie got the last)."""
+    w = await sent_round(db, monkeypatch, swap_every=swap_every)
+    leaders(monkeypatch)
+    await add_bases(db, "Spiral")
+    rid = await rounds.prepare_round(w.bot, event(2, (*LINEUP, ("#P3", "Charlie", 16))))
+    await rounds.send_round(w.bot, rid, by=7)
+    assert (await rows_by_tag(db, rid))["#P1"]["reason"] == reason
+    tower, box = await add_bases(db, "*Tower*", "Box")
+    await change_to(w, rid, "#P1", tower)
+    assert last_why(w) == instead_of("Ring")
+    await change_to(w, rid, "#P1", box)
+    assert last_why(w) == instead_of("\\*Tower\\*")
+
+
+async def test_a_change_after_a_deleted_base_says_so(db, monkeypatch):
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    await base_repo.delete_base(db, (await rows_by_tag(db, w.rid))["#P1"]["base_id"])
+    (spiral,) = await add_bases(db, "Spiral")
+    await change_to(w, w.rid, "#P1", spiral)
+    assert last_why(w) == "Your earlier base was deleted: set this one instead."
+
+
+async def test_a_first_base_picked_after_the_round_went_out_replaces_nothing(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring")
+    rid = await rounds.prepare_round(w.bot, event(1, [("#P2", "Bravo", 16), ("#P1", "Alpha", 16)]))
+    await rounds.send_round(w.bot, rid, by=7)
+    assert w.dms.to(101) == []
+    (moat,) = await add_bases(db, "Moat")
+    await change_to(w, rid, "#P1", moat)
+    assert last_why(w) == "Your leader picked this base for you."
+
+
+async def test_a_message_marked_as_set_still_says_how_long_the_base_is_for(db, monkeypatch):
+    w = await sent_round(db, monkeypatch, swap_every=0)
+    assert last_why(w) == "You keep this base for the whole CWL."
+    it = await press(w.dms.to(101)[0].view, in_dm(w.bot, 101))
+    *_, why, when = it.response.last("edit")["embed"].description.split("\n")
+    assert why == "You keep this base for the whole CWL." and when.startswith("**Set ✅**")
+
+
+@pytest.mark.parametrize(("name", "shown"), ODD_NAMES)
+async def test_leaders_see_odd_names_plainly(db, monkeypatch, name, shown):
+    """Formatting shows in a menu as it is; a name that shows nothing gives way to the tag."""
+    typed = shown.replace("\\", "").replace("\u200b", "")
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    ring, moat = await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1, [("#P1", name, 16), ("#P2", "Bravo", 16)]))
+    lines = w.channel.sent[0][1]["embed"].description.split("\n")
+    in_panel = next(x for x in lines if "Ring" in x).replace("\\#", "#")
+    assert in_panel.endswith(f" {shown}".replace("\u200b", ""))
+    flow = await open_change(w, rid)
+    bravo, alpha = sorted(flow.player_selects[0].options, key=lambda o: o.label != "Bravo")
+    assert alpha.label == typed
+    it = await pick_player(flow, int(alpha.value), w.bot)
+    assert it.response.last("edit")["embed"].description.startswith(f"**{shown}** (TH16) has **Ring**.")
+    await pick_player(flow, int(bravo.value), w.bot)
+    assert flow.base_select.options[-1].description == f"Fresh · {typed} has it this round"
+    await base_repo.delete_base(db, ring)
+    it = await press_round(await panel_view(w, rid), "repick", act(w.bot))
+    assert f"**{shown}**: — → Moat" in reply(it)
+    it = await change_to(w, rid, "#P1", moat)
+    assert reply(it) == f"✅ **{shown}** already has **Moat**: nothing changed."
 
 
 async def test_repick_touches_only_drafts(db, monkeypatch):
