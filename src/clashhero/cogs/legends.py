@@ -1977,7 +1977,6 @@ class Legends(BaseCog):
             left=left,
             cap=cap,
             ends_at=window.ends_at,
-            now=now,
             weekly=window.weekly,
             color=await guild_color(self.bot, sub["guild_id"]),
         )

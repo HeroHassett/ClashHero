@@ -570,10 +570,11 @@ async def test_reminder_dm_when_attacks_are_left(db, sent):
     await reminders(db)
     [dm] = sent.dms
     assert dm.user_id == 10 and dm.what == "legend reminder"
-    lines = dm.embed.description.split("\n")
     reset = int(datetime(2026, 12, 1, 5, tzinfo=UTC).timestamp())
-    assert lines[0] == f"⏱️ **1 hour left** in the legend day · resets <t:{reset}:R>"
-    assert lines[1] == "⚔️ **3** of **8** attacks left"
+    assert dm.embed.description.split("\n") == [
+        "⚔️ **3** of **8** attacks left",
+        f"⏱️ The legend day resets <t:{reset}:R>",
+    ]
     assert dm.embed.title == f"Hero ({TAG})"
     assert dm.file.filename == "legend-day.png" and dm.embed.image.url == "attachment://legend-day.png"
     assert ids(dm.view) == [f"lg:dc:80PPLLQQ2:{YESTERDAY}", "lg:logs:80PPLLQQ2"]
@@ -629,8 +630,10 @@ async def test_weekly_tier_reminder(db, sent, monkeypatch):
     week_end = datetime(2026, 11, 30, 5, tzinfo=UTC)
     await reminders(db, week_end - timedelta(minutes=50))
     [dm] = sent.dms
-    assert "in the ranked week" in dm.embed.description
-    assert "**4** of **30** attacks left" in dm.embed.description
+    assert dm.embed.description.split("\n") == [
+        "⚔️ **4** of **30** attacks left",
+        f"⏱️ The ranked week ends <t:{int(week_end.timestamp())}:R>",
+    ]
     assert dm.file.filename == "ranked-week.png"
 
 
