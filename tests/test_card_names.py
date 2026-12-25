@@ -236,13 +236,18 @@ def test_a_sign_no_other_font_has_is_in_colour_anyway(emoji_font, name):
     assert in_colour(cards._runs(name, [cards._cinzel(20)])) == name[0]
 
 
+def from_the_right(words: str) -> str:
+    """As a font gets them that is to draw them from right to left."""
+    return f"\u200f{words}"
+
+
 @joins_letters
 @pytest.mark.parametrize(
     ("name", "pieces"),
     [
-        ("قمر⭐أزرق", ["أزرق", "⭐", "قمر"]),  # the first word on the right
-        ("قمر ⭐ أزرق", ["أزرق", " ", "⭐", " ", "قمر"]),
-        ("قمر ⭐ 24", ["24", " ", "⭐", " ", "قمر"]),
+        ("قمر⭐أزرق", [from_the_right("أزرق"), "⭐", from_the_right("قمر")]),  # the first word on the right
+        ("قمر ⭐ أزرق", [from_the_right(" أزرق"), "⭐", from_the_right("قمر ")]),
+        ("قمر ⭐ 24", [from_the_right(" 24"), "⭐", from_the_right("قمر ")]),
         ("⭐قمر أزرق⭐", ["⭐", "قمر أزرق", "⭐"]),
         ("Blue⭐قمر", ["Blue", "⭐", "قمر"]),
     ],
@@ -251,11 +256,55 @@ def test_an_emoji_between_words_from_right_to_left(emoji_font, name, pieces):
     assert [s for s, _ in cards._runs(name, NAME_FONTS)] == pieces
 
 
+@joins_letters
+@pytest.mark.parametrize(
+    ("words", "pieces"),
+    [
+        (" Red Moon ", [from_the_right(" "), "Red Moon", from_the_right(" ")]),
+        (" Red Moon, ", [from_the_right(", "), "Red Moon", from_the_right(" ")]),  # one of several clans
+        (" Red, 24⭐Moon 7 ", [from_the_right(" "), "Red, 24", "⭐", "Moon 7", from_the_right(" ")]),
+        ("24Red", ["24Red"]),
+        ("Rose\u0301", ["Rose\u0301"]),  # an accent of its own
+        (" 24 Red", ["Red", from_the_right(" 24 ")]),  # a number before the words isn't one of them
+        ("ⓂRed", ["Ⓜ", "Red"]),  # a sign that is a letter
+    ],
+)
+def test_words_from_left_to_right_keep_their_order_among_the_others(emoji_font, words, pieces):
+    """With an emoji in the name each word was turned around: "Red Moon" was "Moon Red"."""
+    drawn = [s for s, _ in cards._runs(f"قمر⭐{words}⭐أزرق", NAME_FONTS)]
+    assert drawn == [from_the_right("أزرق"), "⭐", *pieces, "⭐", from_the_right("قمر")]
+
+
+@joins_letters
+def test_words_from_left_to_right_that_touch_the_others(emoji_font):
+    drawn = [s for s, _ in cards._runs("قمرRed⭐Moonأزرق", NAME_FONTS)]
+    assert drawn == [from_the_right("أزرق"), "Red", "⭐", "Moon", from_the_right("قمر")]
+
+
+@joins_letters
+def test_a_space_is_between_an_emoji_and_the_number_after_it(emoji_font):
+    """The number stands on the left, and the space before it is on its right."""
+    canvas = Image.new("RGB", (cards._px(200), cards._px(60)))
+    cards._draw_runs(cards._Pen(canvas), 0, cards._px(40), cards._runs("قمر ⭐ 24", NAME_FONTS), cards.TEXT)
+    left, _, right, _ = pink(canvas)
+    space = 0.9 * NAME_FONTS[0].getlength(" ")
+    assert canvas.crop((0, 0, left, canvas.height)).getbbox()[2] < left - space
+    assert canvas.crop((right, 0, *canvas.size)).getbbox()[0] > space
+
+
 def test_a_long_name_is_cut_before_an_emoji_that_does_not_fit(emoji_font):
     fonts = NAME_FONTS[:1]
     room = fonts[0].getlength("Alice…")
     runs = cards.fit_runs("Alice⭐", fonts, room + 1)
     assert text(runs) == "Alice…"
+
+
+@joins_letters
+def test_a_long_name_from_right_to_left_loses_its_end(emoji_font):
+    """Its first word is the last piece, and that was cut."""
+    start = cards._runs("قمر ⭐ أزرق", NAME_FONTS)
+    room = cards._runs_width([*start, ("…", NAME_FONTS[0])])
+    assert cards.fit_runs("قمر ⭐ أزرق جميل", NAME_FONTS, room) == [*start, ("…", NAME_FONTS[0])]
 
 
 # ------------------------------------------------------------------ scripts
