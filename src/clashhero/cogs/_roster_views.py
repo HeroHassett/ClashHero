@@ -603,6 +603,9 @@ async def _signup_locked(
                 if await over_limit(owner):
                     res.errors.append(f"{md_name(name)}: you can sign up at most {limit} account(s).")
                     continue
+                if other := await _plays_on(db, roster, tag):
+                    res.errors.append(Skipped(name, tag, _already_on(other)))
+                    continue
             await repo.set_member_group(db, roster["id"], tag, target, by_manager=placed_by_manager)
             if target in groups:
                 res.moved.append((name, groups[target]["name"]))
@@ -626,13 +629,9 @@ async def _signup_locked(
         if reason:
             res.errors.append(Skipped(name, tag, reason))
             continue
-        if not roster["allow_multi_signup"]:
-            other = await repo.other_roster_in_category(
-                db, roster["guild_id"], roster["category"], tag, roster["id"]
-            )
-            if other is not None:
-                res.errors.append(Skipped(name, tag, repo.Reason(f"already on {other['name']}")))
-                continue
+        if other := await _plays_on(db, roster, tag):
+            res.errors.append(Skipped(name, tag, _already_on(other)))
+            continue
         if not target_out and await over_limit(owner):
             res.errors.append(f"{md_name(name)}: you can sign up at most {limit} account(s).")
             continue
@@ -653,6 +652,21 @@ async def _signup_locked(
         if owner is not None and not target_out:
             roles.give.add(owner)
     return res, roles
+
+
+async def _plays_on(db, roster, tag: str, leaving: int | None = None) -> str | None:
+    """The other roster of the category an account plays on, where that rules this one out.
+    ``leaving``: the roster it's being moved from."""
+    if roster["allow_multi_signup"]:
+        return None
+    other = await repo.other_roster_in_category(
+        db, roster["guild_id"], roster["category"], tag, roster["id"], leaving
+    )
+    return other["name"] if other is not None else None
+
+
+def _already_on(other: str) -> repo.Reason:
+    return repo.Reason(f"already on {other}")
 
 
 async def _after_signup(
@@ -762,6 +776,9 @@ async def move_members(
                 if was_out and not target_out and count >= dst_now["max_members"]:
                     res.errors.append(Skipped(name, tag, _full(dst_now)))
                     continue
+                if was_out and not target_out and (other := await _plays_on(db, dst_now, tag)):
+                    res.errors.append(Skipped(name, tag, _already_on(other)))
+                    continue
                 await repo.set_member_group(db, src_now["id"], tag, target, by_manager=True)
                 count += int(was_out and not target_out) - int(target_out and not was_out)
             else:
@@ -803,7 +820,7 @@ async def _move_blocker(db, src, dst, member, count: int, *, takes_slot: bool = 
     ``count``: the destination's signups taking a slot; ``takes_slot``: the move needs one (not
     into "Not participating")."""
     if await repo.get_member(db, dst["id"], member["player_tag"]) is not None:
-        return repo.Reason(f"already on {dst['name']}")
+        return _already_on(dst["name"])
     if takes_slot and count >= dst["max_members"]:
         return _full(dst)
     if not member["user_id"] and not dst["allow_unlinked"]:
@@ -811,12 +828,8 @@ async def _move_blocker(db, src, dst, member, count: int, *, takes_slot: bool = 
     reason = repo.check_eligibility(dst, member["town_hall"], member["heroes_total"])
     if reason:
         return reason
-    if not dst["allow_multi_signup"]:
-        other = await repo.other_roster_in_category(
-            db, dst["guild_id"], dst["category"], member["player_tag"], dst["id"], src["id"]
-        )
-        if other is not None:
-            return repo.Reason(f"already on {other['name']}")
+    if other := await _plays_on(db, dst, member["player_tag"], src["id"]):
+        return _already_on(other)
     return None
 
 
@@ -1175,7 +1188,9 @@ async def who_hasnt_answered(db, roster) -> Unanswered:
     others = (
         {}
         if roster["allow_multi_signup"]
-        else await repo.tags_on_other_rosters(db, roster["guild_id"], roster["category"], roster["id"])
+        else await repo.tags_on_other_rosters(
+            db, roster["guild_id"], roster["category"], roster["id"], said_no=True
+        )
     )
     clan_tags = [
         r["player_tag"]
@@ -2631,7 +2646,7 @@ def signup_choices(
             if reason:
                 notes.append(f"**{name}**: {reason}.")
                 continue
-        if not m and tag in others:
+        if tag in others:
             notes.append(f"**{name}** is already on **{md_name(others[tag])}**.")
             continue
         if slots is not None and slots <= 0:
@@ -2755,7 +2770,8 @@ class Person:
         return m is not None and repo.participates(m)
 
     def unanswered(self) -> list[Mapping[str, Any]]:
-        """Their accounts the leaders still wait for, as ``unregistered_targets`` counts them."""
+        """Their accounts the leaders still wait for, as ``unregistered_targets`` counts them, and those
+        that said no on another roster of the category, which aren't asked again."""
         offer, _ = signup_choices(self.roster, self.accounts, self.members, self.others, can_pick_group=False)
         clan = self.roster["clan_tag"]
         return [a for a in offer if a["clan_tag"] == clan and a["player_tag"] not in self.members]

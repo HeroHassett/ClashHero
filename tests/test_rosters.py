@@ -301,6 +301,12 @@ async def test_suggestion_candidates_and_other_rosters(db):
     )
     assert await repo.tags_on_other_rosters(db, 1, "cwl", rid) == {"#IN": "Other"}
     assert await repo.tags_on_other_rosters(db, 1, "trophy", rid) == {}
+    # who said no there may still play here, but has answered
+    no = await repo.get_group_by_name(db, other, "Not participating")
+    await repo.set_member_group(db, other, "#IN", no["id"], by_manager=False)
+    assert await repo.tags_on_other_rosters(db, 1, "cwl", rid) == {}
+    assert await repo.tags_on_other_rosters(db, 1, "cwl", rid, said_no=True) == {"#IN": "Other"}
+    assert await repo.other_roster_in_category(db, 1, "cwl", "#IN", rid) is None
 
 
 async def test_suggestion_groups_fall_back_and_create(db):
