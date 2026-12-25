@@ -181,9 +181,20 @@ def weekend_options(
     return options
 
 
+def history_table(rows: Sequence[Mapping[str, Any]], one_player: bool, room: int) -> str:
+    """A row for each weekend, or with several accounts a row for each account under the weekend's dates."""
+    now = utcnow()
+    dates = [weekend_dates(r["start_time"], now) for r in rows]
+    done = [(f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}") for r in rows]
+    if one_player:
+        data = [(when, *numbers) for when, numbers in zip(dates, done, strict=True)]
+        return fit_table(data, ["WEEKEND", "ATK", "LOOT"], room, left=(0,), named=False)
+    data = [(*numbers, r["name"]) for numbers, r in zip(done, rows, strict=True)]
+    return phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, tails=name_marks(rows))
+
+
 def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
-    """What was done in all of the weekends (``rows``, newest first), then a table of the latest ones: a
-    row for each, or with several accounts a row for each account under the weekend's dates."""
+    """What was done in all of the weekends (``rows``, newest first), then a table of the latest ones."""
     head = [icon_text(EMOJIS.get("res_capital_gold"), "Raid history")]
     if not rows:
         return f"{head[0]}\nNo raids recorded yet."
@@ -198,20 +209,14 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
     if latest.contains(now):
         on = f"{weekend_dates(weekends[0], now)} is still on, ends {ts(latest.end)}"
         head.append(icon_text(EMOJIS.get("ui_stopwatch"), on))
-    if len(weekends) > LISTED_WEEKENDS:
-        head.append(f"-# The latest **{LISTED_WEEKENDS}** are listed.")
     text = "\n".join(head)
-    recent = [r for r in rows if r["start_time"] in weekends[:LISTED_WEEKENDS]]
-    dates = [weekend_dates(r["start_time"], now) for r in recent]
-    done = [(f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}") for r in recent]
-    room = 4090 - len(text)
-    if one_player:
-        data = [(when, *numbers) for when, numbers in zip(dates, done, strict=True)]
-        table = fit_table(data, ["WEEKEND", "ATK", "LOOT"], room, left=(0,), named=False)
-    else:
-        data = [(*numbers, r["name"]) for numbers, r in zip(done, recent, strict=True)]
-        table = phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, tails=name_marks(recent))
-    return f"{text}\n{table}"
+    if len(weekends) > LISTED_WEEKENDS:
+        note = f"-# The latest **{LISTED_WEEKENDS}** are listed."
+        recent = [r for r in rows if r["start_time"] in weekends[:LISTED_WEEKENDS]]
+        table = history_table(recent, one_player, 4090 - len(text) - len(note))
+        if table.endswith("```"):  # else fewer of them fit, and the table says how much is missing
+            return f"{text}\n{note}\n{table}"
+    return f"{text}\n{history_table(rows, one_player, 4090 - len(text))}"
 
 
 class FoundWeekend(NamedTuple):

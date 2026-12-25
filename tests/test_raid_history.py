@@ -81,14 +81,17 @@ async def test_a_long_history_lists_the_latest_weekends_and_counts_them_all(db, 
     assert table.count("20,000") == 12
 
 
-async def test_a_table_too_long_for_a_message_still_counts_everything(db, clock):
+@pytest.mark.parametrize("weeks", [12, 16])
+async def test_a_table_too_long_for_a_message_still_counts_everything(db, clock, weeks):
+    """It says at its end how much is missing, also of the weekends that wouldn't be listed anyway."""
     many = {f"#2P{a}{b}": f"Alice {a}{b}" for a in "PYLQG" for b in "PYLQG"}
     await links(db, many)
-    await raided(db, many, weeks=12)
+    await raided(db, many, weeks=weeks)
     text = (await history(db)).description
-    assert "**12** Raid Weekends\n**1,800** attacks · **6,000,000** Capital Gold\n" in text
+    assert f"**{weeks}** Raid Weekends\n**{150 * weeks:,}** attacks · **{weeks * 500_000:,}** Cap" in text
     shown = text.count("20,000")
-    assert len(text) <= 4096 and text.endswith(f"… and {300 - shown} more")
+    assert len(text) <= 4096 and text.endswith(f"… and {25 * weeks - shown} more")
+    assert "are listed" not in text
 
 
 async def test_the_weekend_stands_once_above_its_accounts(db, clock):
