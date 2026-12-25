@@ -170,10 +170,11 @@ async def test_live_clan_games_cap_clears_when_run_again_without_one(db, monkeyp
     inter, bot, _ = interaction(db, [here], channel=here)
     live = Live(bot)
     await Live.live_games.callback(live, inter, None, None, 12000)
-    assert "cap **12,000** per player" in here.sent[-1]["embeds"][0].description
+    assert "Up to **12,000** points" in here.sent[-1]["embeds"][0].description
     await Live.live_games.callback(live, inter, None, None, None)  # again, without a cap
     options = json.loads((await live._row(1, "clan_games", "#C"))["options"])
-    assert options["cap"] is None and "cap" not in here.edits[-1][1]["embeds"][0].description
+    assert options["cap"] is None
+    assert "Up to **10,000** points" in here.edits[-1][1]["embeds"][0].description
     # A cap holds for the Clan Games it was given for only; a board stored without one keeps it.
     now = seasons.clan_games().id
     assert board_cap({"cap": 12000, "games_id": now}, now) == 12000
@@ -212,10 +213,10 @@ async def test_live_clan_games_uses_the_raised_cap():
         {"player_tag": "#B", "name": "B", "points": 4500},
     ]
     e = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"), cap=12000)
-    assert "**16,500** clan points" in e.description and "cap **12,000** per player" in e.description
+    assert "**16,500** clan points" in e.description and "Up to **12,000** points" in e.description
     # Without a cap given it's the usual 10,000, whatever someone's stored total says.
     usual = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"))
-    assert "cap" not in usual.description and "**14,500** clan points" in usual.description
+    assert "**14,500** clan points" in usual.description and "Up to **10,000** points" in usual.description
     assert L.games_cap(12000) == 12000 and L.games_cap() == 10000 and L.games_total(rows, 4000) == 8000
 
 

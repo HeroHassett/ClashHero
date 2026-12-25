@@ -483,7 +483,10 @@ def test_games_embed_text():
     )
     text = games_embed_text(s, "Ends soon")
     head, board = text.split("\n\n")
-    assert head == "**5,000** clan points · tier **1**/6\n▰▰▰▰▰▱▱▱▱▱▱▱ **2,500** to tier 2\nEnds soon"
+    assert head == (
+        "**5,000** clan points · tier **1**/6\n▰▰▰▰▰▱▱▱▱▱▱▱ **2,500** to tier 2\nEnds soon\n"
+        "-# Up to **10,000** points count per player"
+    )
     assert "  4,000  A ✅" in board and "B ✅" not in board  # the mark goes after the name, last
     assert month_label("2026-11") == "November 2026" and month_label("soon") == "soon"
 
@@ -520,10 +523,12 @@ async def test_clangames_counts_each_player_up_to_10000_unless_a_cap_is_given(db
     inter, bot = interaction(db, guild_id=1)
     await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", None, False)
     usual = inter.response.sent[0]["embed"].description
-    assert usual.startswith("**11,000** clan points") and "cap **" not in usual  # 10,450 counts as 10,000
+    assert usual.startswith("**11,000** clan points")  # 10,450 counts as 10,000
+    assert "Up to **10,000** points count per player" in usual
     await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", 12000, False)
     raised = inter.response.sent[1]["embed"].description
-    assert raised.startswith("**11,450** clan points") and "cap **12,000** per player" in raised
+    assert raised.startswith("**11,450** clan points")
+    assert "Up to **12,000** points count per player" in raised
 
 
 def test_a_raised_cap_can_be_given():

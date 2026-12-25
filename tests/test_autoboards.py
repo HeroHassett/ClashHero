@@ -438,9 +438,12 @@ async def test_a_single_clan_is_named_once(db):
 # ------------------------------------------------------------------ since when it's counted
 
 
+def since_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.startswith("-#") and "points count" not in line]
+
+
 async def _small_print(db, board: str, clans, now: datetime) -> list[str]:
-    body = await cog.render_body(db, board, clans, THREE, now)
-    return [line for line in body.splitlines() if line.startswith("-#")]
+    return since_lines(await cog.render_body(db, board, clans, THREE, now))
 
 
 @pytest.mark.parametrize(

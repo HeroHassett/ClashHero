@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 import coc as coc_lib
 import discord
 import pytest
-from test_autoboards import seed_three, tracked_since
+from test_autoboards import seed_three, since_lines, tracked_since
 from test_war_buttons import click
 
 from clashhero.cogs import summary as S
@@ -229,7 +229,7 @@ async def test_a_page_says_since_when_a_new_clan_is_counted(db, page, kind, coun
 
     async def small_print():
         e, _ = await cog.render_page(guild_interaction(db, cog)[0], page, None, ["#C1"], kind)
-        return [line for line in e.description.splitlines() if line.startswith("-#")]
+        return since_lines(e.description)
 
     assert await small_print() == []
     added = (latest_clan_games() if page == "clan-games" else game_season()).start + timedelta(hours=9)

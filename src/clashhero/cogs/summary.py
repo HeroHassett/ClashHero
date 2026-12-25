@@ -20,6 +20,7 @@ from clashhero.cogs._info_embeds import fit, sym, with_icon
 from clashhero.cogs._live_embeds import (
     GAMES_CLAN_HEADERS,
     games_cap,
+    games_cap_line,
     games_clan_rows,
     games_dates_lines,
     games_since_text,
@@ -678,7 +679,6 @@ class Summary(BaseCog):
     ) -> discord.Embed:
         games = latest_clan_games()
         players = await stats.clan_games_players(self.db, tags, games.id)
-        cap = games_cap()
         body = "No Clan Games points yet."
         if players:
             reached = sum(r["points"] >= GAMES_GOAL for r in players)
@@ -688,9 +688,8 @@ class Summary(BaseCog):
             body += section("Top scorers") + player_table(
                 [(i + 1, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:15])], ["#", "PTS"]
             )
-        dates = games_dates_lines(games)
-        dates[0] += f"{SEP}up to **{cap:,}** count per player"
-        body += "\n" + "\n".join(dates) + "\n" + await games_since_text(self.db, tags, names, games)
+        body += "\n" + "\n".join(games_dates_lines(games)) + "\n"
+        body += await games_since_text(self.db, tags, names, games) + games_cap_line(games_cap())
         title = with_icon(sym("ui_clan_games"), f"Clan Games · {cwl_season_label(games.id)}")
         return await self._embed(guild_id, title, body)
 
