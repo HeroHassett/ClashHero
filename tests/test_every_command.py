@@ -145,6 +145,7 @@ async def test_options_follow_the_numbers_of_clan_games_and_raids(bot, monkeypat
     options = {(command.qualified_name, o.name): o for command in commands(bot) for o in command.parameters}
     for command in ("reminders create", "reminders edit"):
         assert options[command, "games_below"].max_value == 12_500
-        assert options[command, "raid_min_left"].max_value == 8  # one more: the bonus attack
+        # Nobody ever has more left: the bonus attack is earned with one of them.
+        assert options[command, "raid_min_left"].max_value == 7
     for command in ("clangames", "live clan-games"):
         assert "(default 12500)" in options[command, "cap"].description

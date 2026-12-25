@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import UTC, datetime
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
+import coc
 import discord
 from discord import app_commands
 from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import (
+    MAKE_LOG_PUBLIC,
     BaseCog,
     answer_privately,
     check_can_post,
@@ -21,17 +23,20 @@ from clashhero.cogs._base import (
     keep_running,
     send_embeds,
 )
+from clashhero.cogs._live_embeds import games_since_line
 from clashhero.cogs._log_embeds import outside_note
 from clashhero.cogs._war_embeds import bold_count, plural
 from clashhero.constants import MAX_TOWN_HALL
+from clashhero.db.database import Row
 from clashhero.repos import capital as cap_repo
 from clashhero.repos import reminders as R
 from clashhero.repos.capital import GAMES_GOAL
-from clashhero.services.outbox import NOT_SENT, Undelivered, send_to_channel
+from clashhero.repos.war import private_war_logs
+from clashhero.services.outbox import NOT_SENT, Undelivered, not_on_server, send_to_channel
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import clip, data_fresh, guild_color, shown_name, ts, typed_text
+from clashhero.utils.fmt import clip, data_fresh, guild_color, plain_name, shown_name, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
-from clashhero.utils.seasons import clan_games
+from clashhero.utils.seasons import Window, clan_games
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
@@ -66,7 +71,6 @@ WAR_TYPE_CHOICES = [
 ROLE_WORDS = ("member", "elder", "co-leader", "leader")
 MESSAGE_LIMIT = 1000  # characters of a reminder's own message: the pings fill the rest of 2,000
 DISCORD_LIMIT = 2000  # characters in a Discord message
-MAX_RAID_ATTACKS = R.RAID_BASE_ATTACKS + 1  # with the bonus attack
 PING_MENTIONS = discord.AllowedMentions(everyone=False, roles=True, users=True)
 NOT_LINKED_YET = "-# Not linked yet? `/link create` gets you pinged."
 WARS = ("war", "cwl")
@@ -119,11 +123,6 @@ def reminder_block(r, names: Mapping[str, str] | None = None, removed: Collectio
     return "\n".join(lines)
 
 
-def _plain(text: str) -> str:
-    """A name as plain text in a message: no markdown, no mentions."""
-    return discord.utils.escape_mentions(escape_markdown(shown_name(text)))
-
-
 def _split_list(line: str, limit: int) -> list[str]:
     """A line longer than ``limit`` split between its comma-separated entries."""
     if len(line) <= limit:
@@ -140,13 +139,23 @@ def _split_list(line: str, limit: int) -> list[str]:
 
 
 class Event(NamedTuple):
-    """A clan's running war, raid weekend or Clan Games, and who still has something to do in it."""
+    """A clan's running war, raid weekend or Clan Games."""
 
     key: str
-    end: datetime | None
-    pending: list[R.Pending]
+    end: datetime
+    pending: Callable[[], Awaitable[list[R.Pending]]]  # reads who still has something to do in it
     opponent: str | None = None  # the other clan in a war, once its name is known
-    below: int = GAMES_GOAL  # Clan Games: the points nobody listed has reached
+    goal: int = GAMES_GOAL  # Clan Games: the points nobody listed has reached
+    games: Window | None = None
+
+
+class Section(NamedTuple):
+    """A clan's part of a reminder."""
+
+    clan: str
+    event: Event
+    pending: list[R.Pending]  # who it's for: they still have something to do
+    note: str = ""  # small print below their names
 
 
 def default_message(type_: str) -> str:
@@ -168,79 +177,104 @@ def nobody_text(type_: str, accounts: int, role: str, optin: bool) -> str:
     return f"Nobody to ping: {bold_count(accounts, 'account')} {left}, but {owners} {role}."
 
 
-def _left(type_: str, p: R.Pending) -> str:
-    """What someone still has to do, as it stands behind their name."""
-    if type_ == "games":
-        return f"{p.done:,} points" if p.done else "no points yet"
-    return f"{plural(p.left, 'attack')} left"
-
-
-def _heading(type_: str, clan_name: str, event: Event, listed: int) -> str:
-    """The clan, and how many of its accounts are listed below it."""
-    clan, accounts = f"{type_icon(type_)} **{_plain(clan_name)}**", bold_count(listed, "account")
-    one = listed == 1
-    if type_ == "games":
-        return f"{clan}\n{accounts} {'is' if one else 'are'} under {event.below:,} points"
+def _heading(type_: str, section: Section) -> str:
+    clan, event = f"{type_icon(type_)} **{plain_name(section.clan)}**", section.event
     if type_ in WARS:  # each has its own end; a raid weekend and Clan Games end for every clan at once
-        clan += f" vs **{_plain(event.opponent)}**" if event.opponent else ""
+        clan += f" vs **{plain_name(event.opponent)}**" if event.opponent else ""
         clan += f"{SEP}ends {ts(event.end)}"
-    return f"{clan}\n{accounts} {'has' if one else 'have'} attacks left"
+    return clan
+
+
+def _groups(type_: str, section: Section) -> list[tuple[str, list[R.Pending]]]:
+    """Whoever has the same left stands under one heading, so that it isn't said behind every name."""
+    if type_ == "games":
+        some = sorted((p for p in section.pending if p.done), key=lambda p: -p.done)
+        none = [p for p in section.pending if not p.done]
+        return [(f"Under {section.event.goal:,} points", some), ("No points yet", none)]
+    left = sorted({p.left for p in section.pending}, reverse=True)
+    return [(f"{plural(n, 'attack')} left", [p for p in section.pending if p.left == n]) for n in left]
+
+
+def _name_lines(
+    type_: str,
+    pending: list[R.Pending],
+    links: Mapping[str, int],
+    allowed_user: Callable[[int], bool],
+    absent: Collection[int],
+) -> tuple[list[str], int]:
+    """A line for each person to ping, with their accounts, then who can't be pinged; and how many
+    accounts that names."""
+    by_user: dict[int, list[str]] = {}
+    unlinked, away = [], []
+    for p in pending:
+        uid, name = links.get(p.player_tag), plain_name(p.name, p.player_tag)
+        if type_ == "games" and p.done:
+            name += f" {p.done:,}"
+        if p.outside:
+            name += outside_note(ended=False, brackets=True)
+        if uid is None:
+            unlinked.append(name)
+        elif allowed_user(uid):
+            (away if uid in absent else by_user.setdefault(uid, [])).append(name)
+    lines = [f"<@{uid}> " + ", ".join(names) for uid, names in by_user.items()]
+    if unlinked:
+        lines.append("Not linked: " + ", ".join(unlinked))
+    if away:
+        lines.append("Not on this server: " + ", ".join(away))
+    return lines, len(unlinked) + len(away) + sum(map(len, by_user.values()))
 
 
 def build_messages(
     type_: str,
     message: str,
-    sections: list[tuple[str, Event]],
+    sections: list[Section],
     links: Mapping[str, int],
     include_list: bool = True,
     allowed_user: Callable[[int], bool] = lambda uid: True,
+    absent: Collection[int] = frozenset(),
     limit: int = 1900,
 ) -> list[str]:
     """Render reminder text, each piece within Discord's 2,000 characters; nothing when nobody is left
-    to list. ``sections``: each clan by name with its event. Linked players are mentioned (grouped per
-    Discord user) if ``allowed_user`` lets them; unlinked ones are listed by name. Names are plain text
-    (no markdown or mentions)."""
+    to remind. Linked players are mentioned (grouped per Discord user) if ``allowed_user`` lets them and
+    they aren't ``absent`` from the server; the others are listed by name. Names are plain text (no
+    markdown or mentions)."""
+    sections = [s for s in sections if s.pending]
+    if not sections:
+        return []
     head = message if len(message) <= DISCORD_LIMIT else clip(message, DISCORD_LIMIT)
     if not include_list:
         return [head]
-    body: list[str] = []
-    all_linked = True
-    for clan_name, event in sections:
-        by_user: dict[int, list[str]] = {}
-        unlinked: list[str] = []
-        for p in event.pending:
-            uid = links.get(p.player_tag)
-            note = outside_note(ended=False) if p.outside else ""
-            entry = f"{_plain(p.name)} ({_left(type_, p)}{note})"
-            if uid is None:
-                unlinked.append(entry)
-            elif allowed_user(uid):
-                by_user.setdefault(uid, []).append(entry)
-        listed = len(unlinked) + sum(map(len, by_user.values()))
-        if not listed:
-            continue
-        if not body and type_ not in WARS:
-            body.append(f"{ICONS['time']} Ends {ts(event.end)}")
-        body.append("\n" + _heading(type_, clan_name, event, listed))
-        body += [f"<@{uid}> " + ", ".join(accounts) for uid, accounts in by_user.items()]
-        if unlinked:
-            all_linked = False
-            body.append("Not linked: " + ", ".join(unlinked))
-    if not body:
+    rows: list[tuple[str, str, str]] = []  # names, with what has to stand right above and below them
+    for section in sections:
+        above = f"\n{_heading(type_, section)}\n"
+        for title, pending in _groups(type_, section):
+            lines, accounts = _name_lines(type_, pending, links, allowed_user, absent)
+            for n, line in enumerate(lines):
+                rows.append((f"{above}**{title} ({accounts})**\n" if n == 0 else "", line, ""))
+                above = ""
+        if section.note and not above:
+            rows[-1] = (*rows[-1][:2], f"\n{section.note}")
+    if not rows:
         return []
     out: list[str] = []
     cur = head + "\n"
     if len(cur) > limit:  # a long message goes alone, the list after it
         out.append(head)
         cur = ""
-    for raw in body:
-        for line in _split_list(raw, limit):
-            if cur and len(cur) + len(line) + 1 > limit:
+    if type_ not in WARS:
+        cur += f"{ICONS['time']} Ends {ts(sections[0].event.end)}\n"
+    for above, line, below in rows:
+        parts = _split_list(line, limit - len(above) - len(below))
+        parts[0] = above + parts[0]
+        parts[-1] += below
+        for part in parts:
+            if cur and len(cur) + len(part) + 1 > limit:
                 out.append(cur)
                 cur = ""
-            cur += line + "\n"
+            cur += part + "\n"
+    all_linked = all(p.player_tag in links for s in sections for p in s.pending)
     out.append(cur if all_linked else f"{cur}\n{NOT_LINKED_YET}")
-    return out
+    return [text.strip("\n") for text in out]
 
 
 class Reminders(BaseCog):
@@ -256,36 +290,58 @@ class Reminders(BaseCog):
 
     async def _clan_name(self, clan_tag: str) -> str:
         row = await self.db.get_clan_row(clan_tag)
-        return row["name"] if row else clan_tag
+        return shown_name(row["name"] if row else None, clan_tag)
 
     async def _active_event(
         self, type_: str, clan_tag: str, now: datetime, filters: R.Filters | None = None
     ) -> Event | None:
-        """The clan's active event, with the pending people that ``filters`` let through. Their war type
-        narrows Clan War reminders to random, friendly or CWL wars."""
-        filters = filters or R.Filters()
+        """The clan's running event. The war type in ``filters`` narrows Clan War reminders to random,
+        friendly or CWL wars, and their points are the goal of Clan Games."""
+        filters, event = filters or R.Filters(), None
         if type_ in WARS:
             war = await R.active_war(
                 self.db, clan_tag, cwl=type_ == "cwl", war_type=filters.war_type if type_ == "war" else None
             )
-            if war is None or not war["end_time"]:
-                return None
-            pending = filters.apply(await R.war_pending(self.db, war), type_)
-            return Event(f"war:{war['id']}", _dt(war["end_time"]), pending, war["opponent_name"])
-        if type_ == "raid":
+            hidden = war is not None and await self._hidden(type_, filters.war_type, [clan_tag])
+            if war is not None and war["end_time"] and not hidden:
+                opponent = war["opponent_name"] and shown_name(war["opponent_name"], war["opponent_tag"])
+                key, end = f"war:{war['id']}", _dt(war["end_time"])
+                event = Event(key, end, lambda: R.war_pending(self.db, war), opponent)
+        elif type_ == "raid":
             raid = await R.active_raid(self.db, clan_tag)
-            if raid is None:
-                return None
-            pending = filters.apply(await R.raid_pending(self.db, clan_tag, raid["start_time"]), type_)
-            return Event(f"raid:{clan_tag}:{raid['start_time']}", _dt(raid["end_time"]), pending)
-        if type_ == "games":
-            window = clan_games(now)
-            if not window.contains(now):
-                return None
-            pending = filters.apply(await R.games_pending(self.db, clan_tag, window.id), type_)
-            below = min(GAMES_GOAL, filters.games_below or GAMES_GOAL)
-            return Event(f"games:{window.id}:{clan_tag}", window.end, pending, below=below)
-        return None
+            if raid is not None:
+                start, end = raid["start_time"], _dt(raid["end_time"])
+                event = Event(
+                    f"raid:{clan_tag}:{start}", end, lambda: R.raid_pending(self.db, clan_tag, start)
+                )
+        elif type_ == "games" and (games := clan_games(now)).contains(now):
+            goal = filters.games_below or GAMES_GOAL
+            event = Event(
+                f"games:{games.id}:{clan_tag}",
+                games.end,
+                lambda: R.games_pending(self.db, clan_tag, games.id, goal),
+                goal=goal,
+                games=games,
+            )
+        return event if event is not None and now < event.end else None
+
+    async def _hidden(self, type_: str, war_type: str | None, clan_tags: list[str]) -> list[str]:
+        """Those clans whose wars this reminder can't see, because their war log is private: attacks from
+        before that say nothing about who's left. Whether it hides CWL rounds too isn't known."""
+        if type_ != "war" or war_type == "cwl":
+            return []
+        private = await private_war_logs(self.db, clan_tags)
+        return [t for t in clan_tags if t in private]
+
+    async def _section(
+        self, type_: str, clan_tag: str, event: Event, filters: R.Filters | None = None
+    ) -> Section:
+        """What a reminder says about the clan: who ``filters`` let through of those with something left."""
+        pending, note = (filters or R.Filters()).apply(await event.pending(), type_), ""
+        if event.games is not None and pending:
+            since = await cap_repo.games_counted_since(self.db, clan_tag, event.games.id)
+            note = games_since_line(event.games, since)
+        return Section(await self._clan_name(clan_tag), event, pending, note)
 
     async def _role_filter(self, guild_id: int, type_: str):
         cfg = await R.get_config(self.db, guild_id, type_)
@@ -303,45 +359,51 @@ class Reminders(BaseCog):
 
         return allowed
 
-    async def _posts(
-        self,
-        guild_id: int,
-        type_: str,
-        message: str,
-        sections: list[tuple[str, Event]],
-        include_list: bool = True,
-    ) -> list[str]:
-        """The messages it takes to remind these clans; none when nobody is left to list."""
-        tags = [p.player_tag for _, event in sections for p in event.pending]
-        links, allowed = await self.db.links_for_tags(tags), await self._role_filter(guild_id, type_)
-        return build_messages(type_, message, sections, links, include_list, allowed)
+    async def _posts(self, rem: Mapping[str, Any], sections: list[Section]) -> list[str]:
+        """The messages it takes to remind these clans; none when nobody is left to remind."""
+        guild_id, include_list = rem["guild_id"], not rem["exclude_participant_list"]
+        tags = [p.player_tag for s in sections for p in s.pending] if include_list else []
+        links, allowed = await self.db.links_for_tags(tags), await self._role_filter(guild_id, rem["type"])
+        absent = await not_on_server(self.bot.get_guild(guild_id), links.values())
+        return build_messages(rem["type"], rem["message"], sections, links, include_list, allowed, absent)
 
-    async def _send(
-        self,
-        guild_id: int,
-        type_: str,
-        channel_id: int,
-        message: str,
-        sections: list[tuple[str, Event]],
-        include_list: bool,
-        *,
-        once: str,
-        until: datetime,
-    ) -> bool:
-        """``once`` names the reminder, ``until`` is when it's over (see ``send_to_channel``). When it
-        takes several messages the first decides whether it went out: trouble with a later one doesn't
-        start it over."""
-        msgs = await self._posts(guild_id, type_, message, sections, include_list)
-        for n, text in enumerate(msgs):
-            await send_to_channel(
-                self.bot,
-                channel_id,
-                content=text,
-                what=f"{type_} reminder (server {guild_id})",
-                once=None if n else once,
-                until=until,
-            )
-        return bool(msgs)
+    async def _due(self, rem: Row, clan_tags: list[str]) -> list[list[Section]]:
+        """The clans it's time to remind. Those whose events end together share a post."""
+        type_, filters, together = rem["type"], R.Filters.from_row(rem), {}
+        for clan_tag in dict.fromkeys(clan_tags):
+            try:
+                now = _now()
+                event = await self._active_event(type_, clan_tag, now, filters)
+                if event is None:
+                    continue
+                sent = await R.was_sent(self.db, rem["id"], event.key)
+                if R.is_due(now, event.end, rem["duration_seconds"], sent):
+                    section = await self._section(type_, clan_tag, event, filters)
+                    together.setdefault(event.end, []).append(section)
+            except Exception:
+                log.exception("Reminder %s failed for %s", rem["id"], clan_tag)
+        return list(together.values())
+
+    async def _remind(self, rem: Row, sections: list[Section]) -> None:
+        """Post a reminder once for these clans. ``send_to_channel`` knows it by all of their events, and
+        stops when they're over. When it takes several messages the first decides whether it went out:
+        trouble with a later one doesn't start it over."""
+        keys, end = [s.event.key for s in sections], sections[0].event.end
+        msgs = await self._posts(rem, sections)
+        await R.mark_sent(self.db, rem["id"], *keys)
+        try:
+            for n, text in enumerate(msgs):
+                await send_to_channel(
+                    self.bot,
+                    rem["channel_id"],
+                    content=text,
+                    what=f"{rem['type']} reminder (server {rem['guild_id']})",
+                    once=None if n else f"reminder {rem['id']} {' '.join(keys)}",
+                    until=end,
+                )
+        except NOT_SENT:  # due again next minute, or once the bot is back
+            await R.unmark_sent(self.db, rem["id"], *keys)
+            raise
 
     @keep_running
     @tasks.loop(minutes=1)
@@ -352,46 +414,31 @@ class Reminders(BaseCog):
         for rem in await R.all_reminders(self.db):
             if not data_fresh(self.bot, *REMINDER_LOOPS.get(rem["type"], ())):
                 continue  # this reminder's data isn't caught up yet: next minute
-            filters = R.Filters.from_row(rem)
-            for clan_tag in rem["clans"].split():
-                if (rem["guild_id"], clan_tag) not in linked:
-                    continue  # taken off the server: goes on if it's added again
-                now = _now()  # for each: one that Discord can't take holds up those after it
+            # A clan that was taken off the server: goes on if it's added again.
+            clan_tags = [t for t in rem["clans"].split() if (rem["guild_id"], t) in linked]
+            for sections in await self._due(rem, clan_tags):
                 try:
-                    event = await self._active_event(rem["type"], clan_tag, now, filters)
-                    if event is None or event.end is None:
-                        continue
-                    key, end = event.key, event.end
-                    sent = await R.was_sent(self.db, rem["id"], key)
-                    if not R.is_due(now, end, rem["duration_seconds"], sent):
-                        continue
-                    await R.mark_sent(self.db, rem["id"], key)
-                    if not event.pending and not rem["exclude_participant_list"]:
-                        continue
-                    try:
-                        await self._send(
-                            rem["guild_id"],
-                            rem["type"],
-                            rem["channel_id"],
-                            rem["message"],
-                            [(await self._clan_name(clan_tag), event)],
-                            include_list=not rem["exclude_participant_list"],
-                            once=f"reminder {rem['id']} {key}",
-                            until=end,
-                        )
-                    except NOT_SENT:  # due again next minute, or once the bot is back
-                        await R.unmark_sent(self.db, rem["id"], key)
-                        raise
+                    await self._remind(rem, sections)
                 except Undelivered:
                     pass
                 except Exception:
-                    log.exception("Reminder %s failed for %s", rem["id"], clan_tag)
+                    log.exception("Reminder %s failed for %s", rem["id"], [s.clan for s in sections])
 
     @reminder_loop.before_loop
     async def _wait_ready(self) -> None:
         await self.bot.wait_until_ready()
 
     # ------------------------------------------------------------------ commands
+
+    def _check_fresh(self, type_: str) -> None:
+        """Nobody is pinged from old data, as in the loop: who has attacked since isn't known."""
+        if data_fresh(self.bot, *REMINDER_LOOPS[type_]):
+            return
+        col = self.collector
+        if not col.in_maintenance:
+            raise ResolveError("I'm still catching up. Try again in a few minutes.")
+        # The game's own answer: every command has the same words for it.
+        raise (coc.Forbidden if col.refused else coc.GatewayError if col.outage else coc.Maintenance)()
 
     @staticmethod
     def _duration(type_: str, raw: str) -> int:
@@ -473,7 +520,7 @@ class Reminders(BaseCog):
         clan_roles: str | None = None,
         war_type: app_commands.Choice[str] | None = None,
         games_below: app_commands.Range[int, 1, cap_repo.GAMES_PLAYER_CAP] | None = None,
-        raid_min_left: app_commands.Range[int, 1, MAX_RAID_ATTACKS] | None = None,
+        raid_min_left: app_commands.Range[int, 1, R.RAID_BASE_ATTACKS] | None = None,
     ) -> None:
         seconds = self._duration(type.value, duration)
         roles = self._roles(clan_roles) if clan_roles else None
@@ -572,7 +619,7 @@ class Reminders(BaseCog):
         clan_roles: str | None = None,
         war_type: app_commands.Choice[str] | None = None,
         games_below: app_commands.Range[int, 0, cap_repo.GAMES_PLAYER_CAP] | None = None,
-        raid_min_left: app_commands.Range[int, 0, MAX_RAID_ATTACKS] | None = None,
+        raid_min_left: app_commands.Range[int, 0, R.RAID_BASE_ATTACKS] | None = None,
     ) -> None:
         rem = await R.get_reminder(self.db, interaction.guild_id, id)
         if rem is None:
@@ -632,20 +679,27 @@ class Reminders(BaseCog):
         clans: str | None = None,
     ) -> None:
         tags = await resolve_clans(interaction, clans)
+        self._check_fresh(type.value)
         await interaction.response.defer()
-        now = datetime.now(UTC)
+        now = _now()
         sections = []
         for tag in tags:
             if event := await self._active_event(type.value, tag, now):
-                sections.append((await self._clan_name(tag), event))
+                sections.append(await self._section(type.value, tag, event))
         if not sections:
-            raise ResolveError(f"No active {type.name} for those clans.")
-        accounts = sum(len(event.pending) for _, event in sections)
+            hidden = await self._hidden(type.value, None, tags)
+            lines = [f"No active {type.name} for those clans."] if len(hidden) < len(tags) else []
+            for tag in hidden:
+                clan = escape_markdown(await self._clan_name(tag))
+                lines.append(f"**{clan}** has a private war log, so I can't see its war. {MAKE_LOG_PUBLIC}")
+            raise ResolveError("\n".join(lines))
+        accounts = sum(len(s.pending) for s in sections)
         if not accounts:
             await answer_privately(interaction, ok_embed("Everyone is done. 🎉"))
             return
-        message = message or default_message(type.value)
-        msgs = await self._posts(interaction.guild_id, type.value, message, sections)
+        asked = {"guild_id": interaction.guild_id, "type": type.value, "exclude_participant_list": False}
+        asked["message"] = message or default_message(type.value)
+        msgs = await self._posts(asked, sections)
         if not msgs:  # accounts are left, so it's the role that keeps all of them out
             cfg = await R.get_config(self.db, interaction.guild_id, type.value)
             role, optin = f"<@&{cfg['role_id']}>", cfg["mode"] == "optin"
