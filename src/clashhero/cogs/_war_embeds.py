@@ -499,10 +499,11 @@ LEFT_MARK = "*"  # behind the name of somebody who isn't in the clan any more
 
 
 def same_names(players: Iterable[Mapping[str, Any]]) -> set[str]:
-    """The tags of those players who share their name with another one of them."""
+    """The tags of those players whose name looks the same as another one's in a table, where decorated
+    letters are plain ones."""
     tags: dict[str, set[str]] = {}
     for p in players:
-        tags.setdefault(shown_name(p["name"], p["player_tag"]), set()).add(p["player_tag"])
+        tags.setdefault(cell_text(p["name"]), set()).add(p["player_tag"])
     return {tag for group in tags.values() if len(group) > 1 for tag in group}
 
 
