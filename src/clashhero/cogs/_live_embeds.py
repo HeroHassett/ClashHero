@@ -22,8 +22,16 @@ from clashhero.cogs._log_embeds import (
     war_stars,
 )
 from clashhero.cogs._war_embeds import last_score_line, rank_table
-from clashhero.repos.capital import GAMES_GOAL, GAMES_PLAYER_CAP, GAMES_TIERS, games_tier
-from clashhero.repos.war import attacks_per, end_unseen
+from clashhero.db.database import Database
+from clashhero.repos.capital import (
+    GAMES_GOAL,
+    GAMES_PLAYER_CAP,
+    GAMES_TIERS,
+    counted_since,
+    games_counted_since,
+    games_tier,
+)
+from clashhero.repos.war import COMPETITIVE, attacks_per, end_unseen
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, name_and_tag, plain_text, shown_name, ts
 from clashhero.utils.ranked import league_groups
@@ -318,9 +326,18 @@ def games_since_line(games: Window, since: datetime | None) -> str:
     return f"-# ClashHero started tracking this clan on {ts(since, 'D')}, after these games."
 
 
-def since_lines(season: Window, since: Mapping[str, datetime | None], names: Mapping[str, str]) -> list[str]:
+def since_lines(
+    season: Window,
+    since: Mapping[str, datetime | None],
+    names: Mapping[str, str],
+    *,
+    what: str = "",
+    span: str = "that season",
+) -> list[str]:
     """Small print for the clans (``since`` by tag) that were only added after the season began, so what
-    came before isn't counted: a line for each day, which names the clans unless it's all of them."""
+    came before isn't counted: a line for each day, which names the clans unless it's all of them.
+    ``what`` isn't counted, when that's only a part of the numbers; ``span`` is what to call the season."""
+    counted = f"{what} counted".lstrip()
     days: dict[date | None, list[str]] = {}  # None: after the season
     for at, tag in sorted((at, tag) for tag, at in since.items() if at is not None and at > season.start):
         days.setdefault(at.date() if at < season.end else None, []).append(tag)
@@ -332,12 +349,35 @@ def since_lines(season: Window, since: Mapping[str, datetime | None], names: Map
             who = "this clan" if len(tags) == 1 else "these clans"
         if day is None:
             on = f" on {when}," if len(tags) == 1 else ""
-            lines.append(f"-# ClashHero started tracking {who}{on} after that season.")
+            lines.append(f"-# ClashHero started tracking {who}{on} after {span}.")
         elif every:
-            lines.append(f"-# Counted since {when}, when ClashHero started tracking {who}.")
+            lines.append(f"-# {counted.capitalize()} since {when}, when ClashHero started tracking {who}.")
         else:
-            lines.append(f"-# {who}: counted since {when}")
+            lines.append(f"-# {who}: {counted} since {when}")
     return lines
+
+
+# What is only counted since a clan was added, by the war type picked (not CWL: the bot also loads the
+# rounds that were fought before).
+COUNTED_WARS = {"random": "", "friendly": "", COMPETITIVE: "regular wars", "all": "regular and friendly wars"}
+
+
+async def since_text(
+    db: Database, tags: Sequence[str], names: Mapping[str, str], season: Window, war_type: str = "random"
+) -> str:
+    """:func:`since_lines` for the clans ``tags``, each with its line break. ``war_type``: the wars that
+    the numbers are about."""
+    if war_type not in COUNTED_WARS:
+        return ""
+    since = {t: await counted_since(db, t, season.start) for t in tags}
+    lines = since_lines(season, since, names, what=COUNTED_WARS[war_type])
+    return "".join(f"{line}\n" for line in lines)
+
+
+async def games_since_text(db: Database, tags: Sequence[str], names: Mapping[str, str], games: Window) -> str:
+    """As :func:`since_text`, for Clan Games."""
+    since = {t: await games_counted_since(db, t, games.id) for t in tags}
+    return "".join(f"{line}\n" for line in since_lines(games, since, names, span="these games"))
 
 
 def no_games_points(games: Window) -> str:
