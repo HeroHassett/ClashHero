@@ -12,6 +12,7 @@ from test_roster_flows import FakeBot
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
+from clashhero.services import outbox
 from clashhero.utils.fmt import player_link, ts
 from clashhero.utils.resolve import ResolveError
 
@@ -549,3 +550,59 @@ async def test_the_list_says_where_no_reminder_arrives(track):
     track.to(LEGENDS).perms = without("embed_links", "attach_files")  # nor anything else
     nothing = "⚠️ Nothing arrives in <#101>: I need Embed Links."
     assert (await track.run("list", ANN))[0].split("\n\n")[0] == nothing
+
+
+NO_DMS = (
+    "⚠️ Nothing arrives in your DMs: Discord refused my last message. "
+    "Allow direct messages in the server's privacy settings, or pick a channel."
+)
+CLOSED = {"code": 50007, "message": "Cannot send messages to this user"}
+
+
+async def message(track, who, answer=None):
+    """The bot writes to somebody; ``answer``: the error that Discord answers with."""
+
+    async def send(**kw):
+        if answer:
+            raise answer
+
+    track.bot.get_user = lambda uid: NS(send=send)
+    assert await outbox.send_dm(track.bot, who, embed=discord.Embed()) is (answer is None)
+
+
+def refused(why):
+    return discord.Forbidden(NS(status=403, reason="Forbidden"), why)
+
+
+async def test_somebody_who_takes_no_dms_is_told(track):
+    """Every alert was refused, and only the bot's own log said so."""
+    await track.alert(ANN, reminder=True)
+    await message(track, ANN, refused(CLOSED))
+    assert (await track.run("list", ANN))[0].split("\n\n")[0] == NO_DMS
+    for command, options in (("add", {}), ("edit", {"reminder": True})):  # neither is refused for that
+        [answer] = await track.run(command, ANN, EVE, **options)
+        assert answer == f"✅ Alert updated:\n{block('DM', f'{ON} · ⏱️ 1h reminder')}\n\n{NO_DMS}"
+    await message(track, ANN)  # one gets through again
+    for command, *player in (("list",), ("add", EVE)):
+        assert "DMs" not in (await track.run(command, ANN, *player))[0]
+
+
+async def test_only_alerts_to_the_dms_that_are_closed_are_warned_of(track):
+    await track.alert(ANN, LEGENDS)
+    await track.alert(SAM)
+    await message(track, ANN, refused(CLOSED))
+    assert "DMs" not in (await track.run("list", ANN))[0]  # hers go to a channel
+    assert "DMs" not in (await track.run("list", SAM))[0]  # his arrive
+
+
+@pytest.mark.parametrize(
+    "trouble",
+    [
+        discord.NotFound(NS(status=404, reason="Not Found"), {"code": 10013, "message": "Unknown User"}),
+        refused({"code": 20009, "message": "Explicit content cannot be sent to the desired recipient(s)"}),
+    ],
+)
+async def test_other_trouble_with_a_message_doesnt_mean_closed_dms(track, trouble):
+    await track.alert(ANN)
+    await message(track, ANN, trouble)
+    assert "DMs" not in (await track.run("list", ANN))[0]

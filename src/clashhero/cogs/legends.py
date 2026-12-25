@@ -82,6 +82,7 @@ from clashhero.services.outbox import (
     NOT_SENT,
     Undelivered,
     not_on_server,
+    refuses_dms,
     send_all,
     send_clan_log,
     send_dm,
@@ -337,6 +338,16 @@ def fit_lines(lines: Sequence[str], limit: int) -> str:
         if len(text) <= limit:
             return text
     return f"{len(lines)} alerts"
+
+
+def no_dms(interaction: discord.Interaction, subs: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The warning for a person's alerts when those to their DMs don't arrive."""
+    if all(s["channel_id"] for s in subs) or not refuses_dms(interaction.user.id):
+        return []
+    return [
+        "⚠️ Nothing arrives in your DMs: Discord refused my last message. "
+        "Allow direct messages in the server's privacy settings, or pick a channel."
+    ]
 
 
 def alert_edits(
@@ -3059,7 +3070,7 @@ class Legends(BaseCog):
             created_by=interaction.user.id,
         )
         alert = {**await repo.get_subscription(self.db, sub_id), "name": p.name}
-        closed = await self._closed_to([alert])
+        closed = [*await self._closed_to([alert]), *no_dms(interaction, [alert])]
         coming = None if closed else await self._next_reminder([alert], league_name(p))
         later = "ℹ️ Alerts start once the player reaches Dragon League 28 or higher."
         await self._answer_alerts(
@@ -3097,7 +3108,7 @@ class Legends(BaseCog):
             [f"{alert_block(interaction, s)}\n" for s in subs],
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No alerts set up. Use `/track add`.",
-            notes=await self._closed_to(subs),
+            notes=[*await self._closed_to(subs), *no_dms(interaction, subs)],
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
@@ -3170,6 +3181,7 @@ class Legends(BaseCog):
             raise ResolveError(
                 f"Two alerts for {who} would post in {channel.mention}, so nothing was changed."
             ) from e
+        closed += no_dms(interaction, changed)
         coming = None if closed else await self._next_reminder(changed, changed[0]["league"])
         await self._answer_alerts(interaction, "updated", changed, coming, *closed, cant_ping)
 
