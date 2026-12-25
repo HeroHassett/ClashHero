@@ -421,6 +421,20 @@ class Reminders(BaseCog):
             )
         return event if event is not None and now < event.end else None
 
+    async def _running_events(self, type_: str, clan_tags: list[str], now: datetime) -> dict[str, Event]:
+        """The running events of these clans, for a reminder that goes out now. The bot reads raids every
+        ten minutes and a leader may just have started one, so the game is asked about the clans that
+        aren't in the Raid Weekend yet."""
+        events = {tag: await self._active_event(type_, tag, now) for tag in clan_tags}
+        others = [tag for tag, event in events.items() if event is None]
+        if type_ == "raid" and others and raid_weekend(now).contains(now):
+            answered = await self.collector.refresh_raids_now(others)
+            events |= {tag: await self._active_event(type_, tag, now) for tag in others}
+            if not answered and not any(events.values()):  # one of them may be on, then
+                self._check_fresh(type_)  # maintenance that has just begun has words of its own
+                raise coc.GatewayError()
+        return {tag: event for tag, event in events.items() if event is not None}
+
     async def _hidden(self, type_: str, war_type: str | None, clan_tags: list[str]) -> list[str]:
         """Those clans whose wars this reminder can't see, because their war log is private: attacks from
         before that say nothing about who's left. Whether it hides CWL rounds too isn't known."""
@@ -868,10 +882,8 @@ class Reminders(BaseCog):
         self._check_fresh(type.value)
         await interaction.response.defer()
         now = _now()
-        sections = []
-        for tag in tags:
-            if event := await self._active_event(type.value, tag, now):
-                sections.append(await self._section(type.value, tag, event))
+        events = await self._running_events(type.value, tags, now)
+        sections = [await self._section(type.value, tag, event) for tag, event in events.items()]
         # The leader hears of these whatever comes of the others: the post can't say that they're missing.
         hidden = [
             escape_markdown(await self._clan_name(t)) for t in await self._hidden(type.value, None, tags)
@@ -884,6 +896,7 @@ class Reminders(BaseCog):
             if type.value == "raid" and (weekend := raid_weekend(now)).contains(now):
                 whose = "that clan isn't" if len(tags) == 1 else "those clans aren't"
                 why = f"{raid_not_started(weekend, whose)} {RAID_STARTER}"
+                why += " If somebody just did, try again in a few minutes."
             raise ResolveError("\n".join([why, *unseen]))
         accounts = sum(len(s.pending) for s in sections)
         if not accounts:

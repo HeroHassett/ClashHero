@@ -1,3 +1,4 @@
+import asyncio
 import re
 import sys
 from datetime import UTC, datetime, timedelta
@@ -5,6 +6,7 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
+from test_api_outage import gateway_error, maintenance
 from test_help import bot  # noqa: F401
 from test_odd_names import TAG, odd_names
 from test_roster_flows import FakeGuild
@@ -933,7 +935,8 @@ def option(name, value):
 @pytest.fixture
 def caught_up(server, monkeypatch):  # noqa: F811
     """The bot has read everything since it was started."""
-    monkeypatch.setattr(server.bot.collector, "fresh_for", lambda *loops: True)
+    collector = server.bot.collector
+    monkeypatch.setattr(collector, "fresh_for", lambda *loops: not collector.in_maintenance)
 
 
 async def test_reminders_now_is_for_everybody(server, caught_up):  # noqa: F811
@@ -969,25 +972,109 @@ async def test_only_the_leader_hears_that_nothing_is_on(server, caught_up):  # n
     assert answer.private and text(answer) == "❌ No active Clan War League for those clans."
 
 
+class RaidLog:
+    """The game's word on the Raid Weekend that has just begun: ``started`` holds the clans whose leaders
+    have started it, ``down`` what it answers with instead."""
+
+    def __init__(self, window):
+        self.window, self.started, self.down, self.asked = window, set(), None, []
+
+    async def get_raid_log(self, tag, **_):
+        self.asked.append(tag)
+        if self.down:
+            raise self.down
+        if tag not in self.started:
+            return []
+        zoe = NS(tag=tag + "0", name="Zoe", attack_count=1, attack_limit=5, capital_resources_looted=900)
+        times = {"start_time": NS(time=self.window.start), "end_time": NS(time=self.window.end)}
+        return [NS(**times, state="ongoing", total_loot=900, attack_count=1, destroyed_district_count=0,
+                   members=[zoe])]  # fmt: skip
+
+
+@pytest.fixture
+def raids(server, caught_up, monkeypatch):  # noqa: F811
+    """A Raid Weekend that began a moment ago, which none of the clans was in when the bot last looked."""
+    start = datetime.now(UTC) - timedelta(minutes=5)
+    window = NS(start=start, end=start + timedelta(days=3), contains=lambda now: True)
+    monkeypatch.setattr(sys.modules["clashhero.cogs.reminders"], "raid_weekend", lambda now: window)
+    server.bot.collector.coc = RaidLog(window)
+    return server.bot.collector.coc
+
+
+FOR_RAIDS = option("type", "raid")
+NOT_RESPONDING = "❌ The Clash of Clans API isn't responding right now."
+
+
+async def test_who_has_just_started_the_raid_weekend_can_call_everybody(server, raids):  # noqa: F811
+    """The bot looks every ten minutes, so it asks the game once."""
+    raids.started = {ALPHA}
+    [post] = await server.use("reminders now", FOR_RAIDS, option("clans", "a1"))
+    assert not post.private and raids.asked == [ALPHA]
+    assert text(post).splitlines()[3:] == [
+        f"{ICONS['capital']} **Alpha**",
+        "**5 attacks left (1)**",
+        "Not linked: Ann",
+        "**4 attacks left (1)**",
+        "Not linked: Zoe",
+        "",
+        "-# Not linked yet? `/link create` gets you pinged.",
+    ]
+
+
+async def test_a_clan_that_was_just_started_is_called_with_the_others(server, raids):  # noqa: F811
+    raids.started = {ALPHA}
+    await server.use("reminders now", FOR_RAIDS)
+    raids.started, raids.asked = {ALPHA, BETA}, []
+    [post] = await server.use("reminders now", FOR_RAIDS)
+    assert "**Alpha**" in text(post) and "**Beta**" in text(post)
+    assert raids.asked == [BETA]  # the bot knows of the other one
+
+
+@pytest.mark.parametrize(("clans", "whose"), [((), "those clans aren't"), (("a1",), "that clan isn't")])
+async def test_a_raid_weekend_nobody_has_started_says_who_can(server, raids, monkeypatch, clans, whose):  # noqa: F811
+    start = datetime(2026, 12, 25, 7, tzinfo=UTC)
+    raids.window.start, raids.window.end = start, start + timedelta(days=3)
+    asked = [FOR_RAIDS, *(option("clans", c) for c in clans)]
+    [answer] = await server.use("reminders now", *asked)
+    assert answer.private and len(raids.asked) == (1 if clans else 2)
+    assert text(answer) == (
+        f"❌ The Raid Weekend **Dec 25 – 28** is on, but {whose} in it yet. A leader or co-leader starts it "
+        "in the game. If somebody just did, try again in a few minutes."
+    )
+    raids.window.contains, raids.asked = lambda now: False, []
+    [answer] = await server.use("reminders now", *asked)
+    assert text(answer) == "❌ No active Capital Raid Weekend for those clans." and not raids.asked
+
+
 @pytest.mark.parametrize(
-    ("clans", "said"),
+    ("down", "said"),
     [
-        ((), "The Raid Weekend **Dec 25 – 28** is on, but those clans aren't in it yet."),
-        (("a1",), "The Raid Weekend **Dec 25 – 28** is on, but that clan isn't in it yet."),
+        (gateway_error(), NOT_RESPONDING),
+        (maintenance(), "❌ 🛠️ The Clash of Clans API is down for maintenance"),
     ],
 )
-async def test_a_raid_weekend_nobody_has_started_says_who_can(server, caught_up, monkeypatch, clans, said):  # noqa: F811
-    start = datetime(2026, 12, 25, 7, tzinfo=UTC)
-    window = NS(start=start, end=start + timedelta(days=3), contains=lambda now: True)
-    in_use = sys.modules["clashhero.cogs.reminders"]
-    monkeypatch.setattr(in_use, "raid_weekend", lambda now: window)
-    asked = [option("type", "raid"), *(option("clans", c) for c in clans)]
-    [answer] = await server.use("reminders now", *asked)
-    assert answer.private
-    assert text(answer) == f"❌ {said} A leader or co-leader starts it in the game."
-    window.contains = lambda now: False
-    [answer] = await server.use("reminders now", *asked)
-    assert text(answer) == "❌ No active Capital Raid Weekend for those clans."
+async def test_nobody_reads_that_a_clan_isnt_in_it_while_the_game_cant_be_asked(server, raids, down, said):  # noqa: F811
+    raids.down = down
+    [answer] = await server.use("reminders now", FOR_RAIDS, option("clans", "a1"))
+    assert answer.private and text(answer).startswith(said)
+
+
+async def test_a_game_that_cant_be_asked_about_one_clan_holds_up_no_other(server, raids):  # noqa: F811
+    raids.started = {ALPHA}
+    await server.use("reminders now", FOR_RAIDS)
+    raids.down = gateway_error()
+    [post] = await server.use("reminders now", FOR_RAIDS)
+    assert not post.private and "**Alpha**" in text(post) and "Beta" not in text(post)
+
+
+async def test_a_leader_doesnt_wait_minutes_for_the_game(server, raids, monkeypatch):  # noqa: F811
+    async def silent(tag, **_):
+        await asyncio.sleep(180)
+
+    monkeypatch.setattr(raids, "get_raid_log", silent)
+    monkeypatch.setattr("clashhero.services.collector.ANSWER_SECONDS", 0.01)
+    [answer] = await asyncio.wait_for(server.use("reminders now", FOR_RAIDS, option("clans", "a1")), 5)
+    assert answer.private and text(answer).startswith(NOT_RESPONDING)
 
 
 async def test_only_the_leader_hears_that_everybody_is_done(server, caught_up):  # noqa: F811
@@ -1041,7 +1128,7 @@ async def test_reminders_now_waits_only_for_what_it_reads(server, monkeypatch): 
     asked = []
     monkeypatch.setattr(server.bot.collector, "fresh_for", lambda *loops: asked.append(loops) or True)
     await server.use("reminders now", option("type", "raid"))
-    assert asked == [("raids",)]
+    assert set(asked) == {("raids",)}
 
 
 @pytest.mark.parametrize(

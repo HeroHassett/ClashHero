@@ -1352,6 +1352,90 @@ async def test_a_trophy_rise_counts_after_a_restart_unless_the_reset_came_betwee
     assert col._active == set()
 
 
+# ------------------------------------------------------------------ raids read on demand
+
+
+class RaidLogs:
+    """The game's raid logs, newest weekend first, as coc.py gives them out: it repeats an answer for as
+    long as the game said that it stays good, unless it's told not to."""
+
+    def __init__(self, coc, **logs):
+        self.logs = {f"#{tag}": log for tag, log in logs.items()}
+        self.memory, coc.get_raid_log = {}, self.answer
+
+    async def answer(self, tag, *, limit, lookup_cache=True, update_cache=True):
+        if lookup_cache and tag in self.memory:
+            return self.memory[tag]
+        if isinstance(self.logs[tag], Exception):
+            raise self.logs[tag]
+        found = self.logs[tag][:limit]
+        if update_cache:
+            self.memory[tag] = found
+        return found
+
+
+def raid_obj(attacks, start=NOW, state="ongoing"):
+    alice = NS(
+        tag="#A", name="Alice", attack_count=attacks, attack_limit=5, capital_resources_looted=900 * attacks
+    )
+    return NS(
+        start_time=NS(time=start),
+        end_time=NS(time=start + timedelta(days=3)),
+        state=state,
+        total_loot=900 * attacks,
+        attack_count=attacks,
+        destroyed_district_count=0,
+        members=[alice],
+    )
+
+
+async def raids_of(db):
+    return [tuple(r) for r in await db.fetchall("SELECT clan_tag, state, attack_count FROM raid_seasons")]
+
+
+async def test_a_raid_weekend_read_on_demand_is_as_the_game_has_it_now(setup):
+    """The bot's own read was a moment before the leader started it."""
+    bot, coc, col = setup
+    game = RaidLogs(coc, C=[])
+    await col._poll_raid("#C")
+    game.logs["#C"] = [raid_obj(1)]
+    assert await col.refresh_raids_now(["#C"]) and await raids_of(bot.db) == [("#C", "ongoing", 1)]
+
+
+async def test_a_raid_weekend_read_on_demand_isnt_repeated_to_the_next_cycle(setup):
+    bot, coc, col = setup
+    game = RaidLogs(coc, C=[raid_obj(1)])
+    await col.refresh_raids_now(["#C"])
+    game.logs["#C"] = [raid_obj(2)]
+    await col._poll_raid("#C")
+    assert await raids_of(bot.db) == [("#C", "ongoing", 2)]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [coc_lib.GatewayError(NS(status=504, reason="Gateway Timeout"), {}), KeyError("startTime")],
+    ids=["down", "unreadable"],
+)
+async def test_raids_read_on_demand_say_whether_the_game_answered_for_all_of_them(setup, failure):
+    bot, coc, col = setup
+    game = RaidLogs(coc, C=[raid_obj(1)], D=failure, E=[])
+    assert not await col.refresh_raids_now(["#C", "#D", "#E"])
+    assert await raids_of(bot.db) == [("#C", "ongoing", 1)]
+    game.logs["#D"] = []  # it was in none so far
+    assert await col.refresh_raids_now(["#C", "#D", "#E"])
+
+
+async def test_raids_read_on_demand_dont_wait_minutes_for_the_game(setup, monkeypatch):
+    bot, coc, col = setup
+
+    async def silent(tag, **_):
+        await asyncio.sleep(180)  # coc.py goes on trying for that long
+
+    coc.get_raid_log = silent
+    monkeypatch.setattr("clashhero.services.collector.ANSWER_SECONDS", 0.01)
+    assert not await asyncio.wait_for(col.refresh_raids_now(["#C"]), 2)
+
+
 # ------------------------------------------------------------------ last seen
 
 SEASON_START = datetime(2026, 11, 30, 5, tzinfo=UTC)
