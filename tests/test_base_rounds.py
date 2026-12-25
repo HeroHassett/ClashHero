@@ -266,6 +266,18 @@ def test_a_later_draft_leaves_the_bases_of_the_others_in_the_round_alone():
     assert [p.base_id for p in draft.picks] == [None] and draft.out_of_fresh == {16}
 
 
+def test_a_base_a_clanmate_was_given_in_this_round_is_swapped():
+    """#P1 kept base 1 until they were taken out; a clanmate got it, and #P1 is back."""
+    library = _lib((1, 16, "a"), (2, 16, "b"))
+    kw = dict(round_no=2, swap_every=2, previous={"#P1": 1}, previous_th={1: 16}, others={1})
+    draft = _draft(_players("#P1"), library, given={1}, **kw)
+    assert [(p.base_id, p.reason) for p in draft.picks] == [(2, "schedule")]
+    draft = _draft(_players("#P1"), library[:1], given={1}, **kw)  # no other one is left
+    assert [(p.base_id, p.reason) for p in draft.picks] == [(1, "paused")]
+    draft = _draft(_players("#P1"), library, **kw)  # the clanmate has had it since an earlier round
+    assert [(p.base_id, p.reason) for p in draft.picks] == [(1, "kept")]
+
+
 def test_a_base_to_avoid_is_picked_only_when_there_is_no_other():
     library = _lib((1, 16, "a"), (2, 16, "b"))
     draft = _draft(_players("#P3", "#P4"), library, avoid={1})

@@ -219,6 +219,7 @@ async def _draft(
         reuse_when_out=settings.reuse_when_out,
         mid_season_start=mid_season,
         others={b for a in staying for b in (a["base_id"], previous.get(a["player_tag"])) if b is not None},
+        given={a["base_id"] for a in staying if a["reason"] not in KEPT_REASONS},
         avoid=avoid,
     )
 

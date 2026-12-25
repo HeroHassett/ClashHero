@@ -93,10 +93,11 @@ def draft_round(
     reuse_when_out: bool,
     mid_season_start: bool = False,
     others: Collection[int] = (),
+    given: Collection[int] = (),
     avoid: Collection[int] = (),
 ) -> Draft:
     """``others``: the bases of clanmates who are in the round already, when ``lineup`` is only who
-    came in later. ``avoid``: as ``pick_fresh``."""
+    came in later. ``given``: those they got in this round. ``avoid``: as ``pick_fresh``."""
     # Every base a lineup player holds now is off limits: their own (no no-op swaps) and clanmates'.
     taken: set[int] = {previous[p.tag] for p in lineup if previous.get(p.tag) is not None} | set(others)
     picks: list[Pick] = []
@@ -116,6 +117,8 @@ def draft_round(
             reason = "schedule"
         elif swap_due and (not only_three_starred or player.tag in three_starred):
             reason = "three_star" if only_three_starred else "schedule"
+        elif prev_id is not None and prev_id in given:
+            reason = "schedule"  # it was free while they were out: now a clanmate has it
         else:
             reason = None
 
