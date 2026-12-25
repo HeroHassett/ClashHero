@@ -13,6 +13,7 @@ from test_war_buttons import click
 
 from clashhero.cogs import cwl
 from clashhero.cogs import summary as S
+from clashhero.cogs._war_views import SeasonMissedButton
 from clashhero.repos import stats
 from clashhero.repos import war as war_repo
 from clashhero.utils.fmt import ts
@@ -238,6 +239,10 @@ async def summary_cog(db, groups):
     return cog
 
 
+def ids(view):
+    return [c.custom_id for c in view.children]
+
+
 def guild_interaction(db, cog, user=5, runner=5):
     interaction, edited, sent, deferred = click(user, runner)
     interaction.client, interaction.guild_id = cog.bot, 1
@@ -263,7 +268,7 @@ async def test_cwl_status_one_clan_failing_doesnt_sink_the_rest(db, mid_month):
     e, view = await cog.render_page(interaction, "cwl-status", None, None)
     assert f"Round 4 ends {ts(END)} · {nb('round 5 in prep')}\n" in e.description
     assert "Couldn't be read right now" in e.description and "Not in CWL" in e.description
-    assert [c.custom_id for c in view.children] == ["sm:cwl:-:*"]
+    assert ids(view) == ["sm:cwl:-:*", "sp:cwl:-:*"]
 
 
 async def stored_round(db, tag, season, n, state="warEnded", result=None):
@@ -557,10 +562,10 @@ async def test_an_old_war_results_button_shows_regular_wars(db):
         assert button.war_type == war_type
     e, view = await cog.render_page(interaction, "war-results", "current", None)
     assert e.footer.text.startswith("Regular wars · Season ")
-    assert [c.custom_id for c in view.children] == ["sm:res:c:*"]
+    assert ids(view) == ["sm:res:c:*", "sp:res:c:*"]
     e, view = await cog.render_page(interaction, "war-results", "current", None, "cwl")
     assert e.footer.text.startswith("CWL · ")
-    assert [c.custom_id for c in view.children] == ["sm:res:c:*:c"]
+    assert ids(view) == ["sm:res:c:*:c", "sp:res:c:*:c"]
     e, _ = await cog.render_page(interaction, "missed-wars", "current", None)
     assert e.footer.text.startswith("Regular wars · Season")
     e, _ = await cog.render_page(interaction, "donations", "current", None)
@@ -714,7 +719,7 @@ async def test_summary_refresh_reads_the_page_again(db):
     await button.callback(interaction)
     [edit] = edited
     assert isinstance(edit["embed"], discord.Embed) and "Not in war" in edit["embed"].description
-    assert [c.custom_id for c in edit["view"].children] == ["sm:war:-:*"]
+    assert ids(edit["view"]) == ["sm:war:-:*", "sp:war:-:*"]
 
 
 def test_last_seasons_group_isnt_this_seasons_cwl():
@@ -771,3 +776,94 @@ def test_a_refresh_id_must_match_its_template():
             assert re.fullmatch(S.SUMMARY_TEMPLATE, custom_id), custom_id
     nine = ["#" + "2" * 9] * 9  # "sm:cg:-:" + 9*9 + 8 dots = 97 characters
     assert S.summary_id("clan-games", None, nine) is not None
+
+
+# ------------------------------------------------------------------ the menu under every page
+
+
+async def two_clans(db):
+    for tag, name in (("#2PP", "Pine"), ("#2QQ", "Quartz")):
+        await db.add_guild_clan(1, tag)
+        await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
+    return await summary_cog(db, {"#2PP": group(), "#2QQ": group()})
+
+
+@pytest.mark.parametrize("page", S.PAGES)
+async def test_every_page_has_a_menu_of_all_pages(db, page):
+    cog = await two_clans(db)
+    e, view = await cog.render_page(guild_interaction(db, cog)[0], page, None, ["#2PP"])
+    _, menu = view.children
+    code = S.PAGE_CODES[page]
+    assert ids(view) == [f"sm:{code}:-:2PP", f"sp:{code}:-:2PP"]
+    options = menu.item.options
+    assert [o.value for o in options] == list(S.PAGES) and all(o.emoji for o in options)
+    [shown] = [o for o in options if o.default]
+    assert shown.value == page and shown.label in e.title
+
+
+async def pick(db, cog, custom_id, page, user=5):
+    """Pick ``page`` in the menu with this id, as after a restart: only the id is left of it. Gives what the
+    message is changed to and what is sent."""
+    interaction, edited, sent = guild_interaction(db, cog, user)
+    match = re.fullmatch(S.MENU_TEMPLATE, custom_id)
+    menu = await S.SummaryPageMenu.from_custom_id(interaction, discord.ui.Select(custom_id=custom_id), match)
+    interaction.data = {"values": [page]}
+    await menu.callback(interaction)
+    return edited, sent
+
+
+@pytest.mark.parametrize(
+    ("menu", "page", "opened"),
+    [
+        ("sp:best:p:2PP", "donations", "sm:don:p:2PP"),  # the clans and the season go along
+        ("sp:don:-:2PP.2QQ", "wars", "sm:war:-:2PP.2QQ"),
+        ("sp:best:p:*", "trophies", "sm:tro:-:*"),  # it has no season
+        ("sp:tro:-:*", "best", "sm:best:-:*"),
+        ("sp:res:p:*:c", "missed-wars", "sm:mis:p:*:c"),  # and the war type between the two war pages
+        ("sp:mis:c:2PP:a", "war-results", "sm:res:c:2PP:a"),
+        ("sp:res:p:*:c", "activity", "sm:act:p:*"),
+        ("sp:don:p:*", "war-results", "sm:res:p:*"),
+        ("sp:mis:p:2PP:f", "missed-wars", "sm:mis:p:2PP:f"),  # the same page again
+    ],
+)
+async def test_the_menu_opens_another_page_about_the_same(db, menu, page, opened):
+    cog = await two_clans(db)
+    [edit], sent = await pick(db, cog, menu, page)
+    assert not sent and S.PAGE_TITLES[page][0] in edit["embed"].title
+    assert ids(edit["view"]) == [opened, opened.replace("sm:", "sp:")]
+    if ":p:" in opened:
+        assert edit["embed"].footer.text.endswith(season_label(previous_game_season()))
+
+
+async def test_somebody_else_gets_the_page_for_themselves(db):
+    cog = await two_clans(db)
+    edited, [answer] = await pick(db, cog, "sp:don:c:*", "trophies", user=6)
+    assert not edited and answer["ephemeral"] is True and answer["embed"].title.endswith("Trophies")
+
+
+async def test_the_missed_attacks_opened_with_a_button_have_the_menu_too(db):
+    """ "Missed this season" under /war remaining, a private copy."""
+    cog = await two_clans(db)
+    interaction, _, sent = guild_interaction(db, cog)
+    await SeasonMissedButton("#2PP").callback(interaction)
+    assert ids(sent[0]["view"]) == ["sm:mis:c:2PP", "sp:mis:c:2PP"]
+
+
+async def test_the_menu_works_after_a_restart():
+    known = set()
+    bot = NS(
+        add_dynamic_items=lambda *items: known.update(items),
+        remove_dynamic_items=lambda *items: known.difference_update(items),
+    )
+    cog = S.Summary(bot)
+    await cog.cog_load()
+    assert known == {S.SummaryRefreshButton, S.SummaryPageMenu}
+    await cog.cog_unload()
+    assert not known
+
+
+async def test_too_many_clans_for_the_ids_have_neither_button_nor_menu(db):
+    cog = await two_clans(db)
+    clans = [f"#2PPPPPP{a}{b}" for a in "0289" for b in "0289"][:12]
+    _, view = await cog.render_page(guild_interaction(db, cog)[0], "wars", None, clans)
+    assert ids(view) == []

@@ -60,7 +60,7 @@ from clashhero.cogs._war_embeds import (
     set_clan,
     wars_left_out_line,
 )
-from clashhero.cogs._war_views import answer_click
+from clashhero.cogs._war_views import _picked, _stat_emoji, answer_click
 from clashhero.cogs.cwl import looking_for_opponents
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals
 from clashhero.db.database import Database
@@ -417,7 +417,7 @@ PAGE_CODES = {
         PAGES, ("don", "tro", "war", "res", "mis", "cwl", "cg", "cap", "act", "best"), strict=True
     )
 }
-PAGE_TITLES = {  # with the game's icon, and what stands in until it's uploaded
+PAGE_TITLES = {  # of a page and its option in the menu; the game's icon, and one until it's uploaded
     "donations": ("Donations", "ui_donate_troops", "🎁"),
     "trophies": ("Trophies", "res_trophy", "🏆"),
     "wars": ("Current wars", "ui_sword", "⚔️"),
@@ -431,6 +431,7 @@ PAGE_TITLES = {  # with the game's icon, and what stands in until it's uploaded
 }
 SEASON_CODES = {"current": "c", "previous": "p"}
 TYPE_CODES = {"random": "r", "cwl": "c", "friendly": "f", "all": "a"}
+SEASON_PAGES = ("donations", "war-results", "missed-wars", "activity", "best")  # the pages that take a season
 WAR_PAGES = ("war-results", "missed-wars")  # the pages that take a war type (regular wars by default)
 TYPE_HELP = "Which wars to count (default: regular wars)"
 _TAG_CHARS = "0289PYLQGRJCUV"
@@ -439,6 +440,7 @@ SUMMARY_TEMPLATE = (
     rf"sm:(?P<page>{'|'.join(PAGE_CODES.values())}):(?P<season>[cp-]):(?P<clans>\*|[{_TAG_CHARS}.]{{1,92}})"
     rf"(?::(?P<kind>[{''.join(TYPE_CODES.values())}]))?"
 )
+MENU_TEMPLATE = SUMMARY_TEMPLATE.replace("sm:", "sp:", 1)  # the same for the menu under the page
 
 
 def page_title(page: str, when: str = "") -> str:
@@ -469,6 +471,14 @@ def summary_id(
     return custom_id if fits else None
 
 
+def _from_id(match: re.Match[str]) -> tuple[str, str | None, list[str] | None, str | None]:
+    """What the id of a button or menu tells of its page: which one, its season, clans and war type."""
+    page = next(p for p, code in PAGE_CODES.items() if code == match["page"])
+    season = next((s for s, code in SEASON_CODES.items() if code == match["season"]), None)
+    clans = None if match["clans"] == "*" else [f"#{t}" for t in match["clans"].split(".") if t]
+    return page, season, clans, next((t for t, code in TYPE_CODES.items() if code == match["kind"]), None)
+
+
 class SummaryRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=SUMMARY_TEMPLATE):
     """🔄 under a /summary page: the same page, clans and season, read again."""
 
@@ -484,11 +494,7 @@ class SummaryRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=S
 
     @classmethod
     async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
-        page = next(p for p, code in PAGE_CODES.items() if code == match["page"])
-        season = next((s for s, code in SEASON_CODES.items() if code == match["season"]), None)
-        clans = None if match["clans"] == "*" else [f"#{t}" for t in match["clans"].split(".") if t]
-        war_type = next((t for t, code in TYPE_CODES.items() if code == match["kind"]), None)
-        return cls(page, season, clans, war_type)
+        return cls(*_from_id(match))
 
     async def callback(self, interaction: discord.Interaction) -> None:
         cog = interaction.client.get_cog("Summary")
@@ -498,18 +504,55 @@ class SummaryRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=S
         )
 
 
+class SummaryPageMenu(discord.ui.DynamicItem[discord.ui.Select], template=MENU_TEMPLATE):
+    """The menu under a /summary page: another page for the same clans, and for the same season and war
+    type where both pages have them."""
+
+    def __init__(
+        self, page: str, season: str | None, clans: Sequence[str] | None, war_type: str | None = None
+    ) -> None:
+        custom_id = summary_id(page, season, clans, war_type)
+        if custom_id is None:
+            raise ValueError("too many clans for a menu")
+        options = [
+            discord.SelectOption(
+                label=title, value=name, emoji=_stat_emoji(icon, fallback), default=name == page
+            )
+            for name, (title, icon, fallback) in PAGE_TITLES.items()
+        ]
+        super().__init__(discord.ui.Select(custom_id=custom_id.replace("sm:", "sp:", 1), options=options))
+        self.page, self.season, self.clans, self.war_type = page, season, clans, war_type
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Select, match):
+        return cls(*_from_id(match))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        page = _picked(self.item, interaction)
+        if page not in PAGES:
+            await interaction.response.defer()
+            return
+        seasons = page in SEASON_PAGES and self.page in SEASON_PAGES
+        season = self.season if seasons or page == self.page else None
+        cog = interaction.client.get_cog("Summary")
+        await answer_click(
+            interaction, lambda: cog.render_page(interaction, page, season, self.clans, self.war_type)
+        )
+
+
 class Summary(BaseCog):
-    """Family-wide summaries, each with 🔄 (the same clans and season, read again)."""
+    """Family-wide summaries, each with 🔄 (the same clans and season, read again) and a menu that leads to
+    the others."""
 
     summary = app_commands.Group(
         name="summary", description="Summaries across all of this server's clans", guild_only=True
     )
 
     async def cog_load(self) -> None:
-        self.bot.add_dynamic_items(SummaryRefreshButton)
+        self.bot.add_dynamic_items(SummaryRefreshButton, SummaryPageMenu)
 
     async def cog_unload(self) -> None:
-        self.bot.remove_dynamic_items(SummaryRefreshButton)
+        self.bot.remove_dynamic_items(SummaryRefreshButton, SummaryPageMenu)
 
     async def _embed(
         self, guild_id: int | None, title: str, body: str, footer: str | None = None, small: str = ""
@@ -530,9 +573,9 @@ class Summary(BaseCog):
         clans: Sequence[str] | None = None,
         war_type: str | None = None,
     ) -> tuple[discord.Embed, discord.ui.View]:
-        """One /summary page for ``clans`` (None: every clan in the server, as it is when read),
-        ``season`` "current"/"previous" where the page has one, ``war_type`` for the two war pages
-        (None: regular wars), with 🔄 when its id fits."""
+        """One /summary page for ``clans`` (None: every clan in the server, as it is when read), with 🔄
+        and the menu when their ids fit. ``season`` "current"/"previous" where the page has one;
+        ``war_type`` is for the two war pages (None: regular wars)."""
         tags = list(clans) if clans else await resolve_clans(interaction, None)
         # A clan may have been taken off the server since the message was posted.
         stored = {t: shown_name(name, t) for t, name in (await stats.clan_names(self.db, tags)).items()}
@@ -546,6 +589,7 @@ class Summary(BaseCog):
         view = discord.ui.View(timeout=None)
         if summary_id(page, season, clans, war_type) is not None:
             view.add_item(SummaryRefreshButton(page, season, clans, war_type))
+            view.add_item(SummaryPageMenu(page, season, clans, war_type))
         return e, view
 
     async def _show(
