@@ -293,8 +293,8 @@ def test_summary_pages(name, shown):
     war = {"opponent_name": name, "opponent_tag": TAG, "team_size": 15, "state": "preparation"}
     assert summary.war_block(name, war)[0] == f"**{clan}** vs **[{md(shown)}]({fmt.clan_link(TAG)})**"
     assert summary.war_block(name, None) == [f"**{clan}** · not in war"]
-    body = summary.cwl_status_body([(name, "Unranked", True, "Round 2 battle day")])
-    assert body.endswith(f"**{clan}** · Round 2 battle day")
+    body = summary.cwl_status_body([(name, "Unranked", summary.CwlStatus(True, "3 won"))])
+    assert body.endswith(f"**{clan}** · 3 won")
     assert summary.best_field("Donations", [{"name": name, "value": 30}])[1].endswith(f"` {clan}")
 
 

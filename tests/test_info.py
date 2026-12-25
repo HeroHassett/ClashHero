@@ -454,10 +454,10 @@ def test_war_block(monkeypatch):
 
 
 def test_cwl_and_best_blocks(monkeypatch):
-    from clashhero.cogs.summary import best_field, cwl_status_body, section
+    from clashhero.cogs.summary import CwlStatus, best_field, cwl_status_body, section
 
-    clans = [("Mea_dow", "Gold League I", True, "Season over")]
-    assert cwl_status_body(clans).split("\n")[2:] == ["**Gold League I**", "✅ **Mea\\_dow** · Season over"]
+    clans = [("Mea_dow", "Gold League I", CwlStatus(True, "7 won", "Season over"))]
+    assert cwl_status_body(clans).split("\n")[2:] == ["**Gold League I**", "✅ **Mea\\_dow** · 7 won"]
     icons(monkeypatch, "cwl_gold_i", "ui_donate_troops")
     assert cwl_status_body(clans).split("\n")[2] == "<:cwl_gold_i:1> **Gold League I**"
     assert best_field("Donations", [{"name": "A_b", "value": 1234}]) == (
