@@ -82,10 +82,10 @@ async def family_page(db, season=SEASON, clans=None):
     return await run(cog.Legends.legends_leaderboard, db, clans, season)
 
 
-def rows(embed):
+def rows(embed, heads=HEADERS):
     _, table, _ = embed.description.split("```")
     header, *lines = table.strip("\n").split("\n")
-    assert header.split() == HEADERS
+    assert header.split() == heads
     return [" ".join(line.split()) for line in lines]
 
 
@@ -99,7 +99,7 @@ async def test_a_finished_season_shows_how_it_ended(clan):
     e = await clan_page(clan)
     assert e.title == "Season standings · Nov 30 – Dec 28, 2026" and e.author.name == "Home"
     assert rows(e) == ["1 5611 5640 2 Alice", "2 5524 5524 1 Bob"]
-    assert e.footer.text == "Legend League I only"
+    assert e.footer.text == "Legend League I only · DAYS = days on record"
 
 
 @pytest.mark.parametrize("page", [clan_page, family_page])
@@ -203,8 +203,9 @@ async def test_a_season_from_before_the_clan_was_followed_has_the_members_of_now
     await publish(clan, (ALICE, 5611), (BOB, 5524))
     e = await clan_page(clan)
     assert rows(e) == ["1 5524 5524 1 Bob"]
-    assert e.footer.text == "Today's members · Legend League I only"
-    assert (await family_page(clan)).footer.text == "Today's members of 2 clans · Legend League I only"
+    assert e.footer.text.startswith("Today's members · Legend League I only")
+    e = await family_page(clan)
+    assert e.footer.text.startswith("Today's members of 2 clans · Legend League I only")
 
 
 async def test_a_season_whose_days_are_deleted_has_the_members_of_now(clan):
@@ -212,7 +213,28 @@ async def test_a_season_whose_days_are_deleted_has_the_members_of_now(clan):
     await publish(clan, (ALICE, 5611), (BOB, 5524))
     await moved(clan, ALICE, ("leave", "2028-03-01T12:00:00"))
     await clan.execute("DELETE FROM legend_days")
-    assert [r.split()[-1] for r in rows(await clan_page(clan))] == ["Bob"]
+    assert rows(await clan_page(clan), ["#", "CUPS", "NAME"]) == ["1 5524 Bob"]
+
+
+async def test_peak_and_days_are_left_out_when_most_players_have_none(clan):
+    """In a season from before the bot followed them there's hardly anything but dashes."""
+    await member(clan, CAROL, "Carol", {})
+    await member(clan, DAVE, "Dave", {})
+    await publish(clan, (CAROL, 5703), (ALICE, 5611), (DAVE, 5600), (BOB, 5524))
+    e = await clan_page(clan)  # half of them have some
+    assert rows(e) == ["1 5703 — — Carol", "2 5611 5640 2 Alice", "3 5600 — — Dave", "4 5524 5524 1 Bob"]
+    assert e.footer.text == "Legend League I only · DAYS = days on record"
+    await member(clan, EVE, "Eve", {})
+    await publish(clan, (CAROL, 5703), (ALICE, 5611), (DAVE, 5600), (BOB, 5524), (EVE, 5390))
+    e = await clan_page(clan)
+    assert rows(e, ["#", "CUPS", "NAME"]) == [
+        "1 5703 Carol",
+        "2 5611 Alice",
+        "3 5600 Dave",
+        "4 5524 Bob",
+        "5 5390 Eve",
+    ]
+    assert e.footer.text == "Legend League I only"
 
 
 async def test_the_games_final_ranking_decides_once_its_stored(clan):
@@ -238,10 +260,10 @@ async def test_the_final_standings_of_several_clans(clan):
     e = await family_page(clan)
     assert e.title == "Season standings · Nov 30 – Dec 28, 2026" and not e.fields
     assert [r.split()[-1] for r in rows(e)] == ["Alice", "Carol", "Bob"]
-    assert e.footer.text == "2 clans · Legend League I only"
+    assert e.footer.text.startswith("2 clans · Legend League I only")
     e = await family_page(clan, clans=OTHER)
     assert [r.split()[-1] for r in rows(e)] == ["Carol"]
-    assert e.footer.text == "Legend League I only"
+    assert e.footer.text.startswith("Legend League I only")
 
 
 async def test_a_season_without_a_recorded_finish(clan):

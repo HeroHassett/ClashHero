@@ -730,14 +730,21 @@ def standings_embed(
         whose = "this clan" if clans == 1 else "these clans"
         e.description = f"No finishes in Legend League I recorded for {whose}."
         return e
+    # Of a season from before the bot followed most of them, only how they finished is known.
+    days = 2 * sum(bool(s.days) for s in standings) >= len(standings)
     rows = [
-        [i if s.final else MISSING, _cell(s.final), _cell(s.peak), _cell(s.days or None), s.name]
+        [
+            i if s.final else MISSING,
+            _cell(s.final),
+            *([_cell(s.peak), _cell(s.days or None)] if days else []),
+            s.name,
+        ]
         for i, s in enumerate(standings, 1)
     ]
     head, note = "" if official else not_final(), not_here(standings, clans)
     table = phone_table(
         rows,
-        ["#", "CUPS", "PEAK", "DAYS", "NAME"],
+        ["#", "CUPS", *(["PEAK", "DAYS"] if days else []), "NAME"],
         limit=TABLE_LIMIT - len(head) - len(note),
         tails=[LEFT_MARK * s.gone for s in standings],
     )
@@ -745,7 +752,8 @@ def standings_embed(
     whose = f"{clans} clans" if clans > 1 else ""
     if not then:
         whose = "Today's members" + (f" of {whose}" if whose else "")
-    e.set_footer(text=SEP.join(x for x in (whose, "Legend League I only") if x))
+    facts = (whose, "Legend League I only", "DAYS = days on record" if days else "")
+    e.set_footer(text=SEP.join(x for x in facts if x))
     return e
 
 
