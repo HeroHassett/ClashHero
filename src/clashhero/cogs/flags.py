@@ -20,7 +20,7 @@ from clashhero.repos import flags as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import SHORT_PATIENCE, is_member, send_all, send_dm, send_server_log
 from clashhero.utils.checks import has_permission, manager
-from clashhero.utils.fmt import clip, guild_color, plain_text, player_link, ts
+from clashhero.utils.fmt import clip, guild_color, plain_text, player_link, ts, typed_text
 from clashhero.utils.resolve import (
     ResolveError,
     clans_autocomplete,
@@ -52,13 +52,18 @@ def player_label(name: str | None, tag: str) -> str:
     return f"{player_ref(name, tag)} `{tag}`" if name and name != tag else f"[{tag}]({player_link(tag)})"
 
 
+def flag_kind(r) -> str:
+    """``Ban``, ``Strike`` or ``Strike ×2``."""
+    if r["flag_type"] == "ban":
+        return "Ban"
+    return "Strike" + (f" ×{r['weight']}" if r["weight"] != 1 else "")
+
+
 def flag_line(r, *, player: bool = True, reason_chars: int = REASON_SHOWN) -> str:
     """One flag: its id, ban or strike (with the strike's weight) and, with ``player``, who it's
     on; then the reason (at most ``reason_chars`` of it), and who added it, when, and when it
     expires."""
-    ban = r["flag_type"] == "ban"
-    kind = "Ban" if ban else "Strike" + (f" ×{r['weight']}" if r["weight"] != 1 else "")
-    head = f"`#{r['id']}` {FLAG_ICONS['ban' if ban else 'strike']} **{kind}**"
+    head = f"`#{r['id']}` {FLAG_ICONS[r['flag_type']]} **{flag_kind(r)}**"
     if player:
         head += f" · {player_label(r['name'], r['player_tag'])}"
     lines = [head]
@@ -193,6 +198,27 @@ def dm_embed(
     return e
 
 
+async def flag_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    """For /flag delete: the server's flags with every typed word in their kind, player, tag or reason,
+    newest first. One whose number was typed comes before them, expired ones after them. Only for
+    people who may delete flags, as this shows the reasons."""
+    if not await has_permission(interaction, "flags"):
+        return []
+    now = datetime.now(UTC)
+    # Without the "…" of a long one: a picked flag comes back as it was shown.
+    words, number = current.casefold().rstrip("…").split(), current.strip().lstrip("#")
+    first, active, expired = [], [], []
+    for r in await repo.list_flags(interaction.client.db, interaction.guild_id, now, include_expired=True):
+        over = bool(r["expires_at"]) and r["expires_at"] <= now.isoformat()
+        kind = flag_kind(r) + (" (expired)" if over else "")
+        name = SEP.join(x for x in (f"#{r['id']}", kind, r["name"] or r["player_tag"], r["reason"]) if x)
+        if all(word in f"{name} {r['player_tag']}".casefold() for word in words):
+            shown = name if len(name) <= 100 else name[:99] + "…"
+            group = first if str(r["id"]) == number else expired if over else active
+            group.append(app_commands.Choice(name=shown, value=str(r["id"])))
+    return [*first, *active, *expired][:25]
+
+
 async def dm_users(bot, user_ids: Iterable[int], embed: discord.Embed) -> tuple[list[int], list[int]]:
     """DM each user. Returns (delivered, failed) user ids; failures are logged, never raised."""
     sent, failed = [], []
@@ -312,12 +338,24 @@ class Flags(BaseCog):
             )
         return "\n".join(parts)
 
-    @flag.command(name="delete", description="Delete a flag by id (Flags Manager)")
+    @flag.command(name="delete", description="Delete a flag (Flags Manager)")
+    @app_commands.describe(flag_id="Type a name, tag, reason or number and pick the flag")
+    @app_commands.autocomplete(flag_id=flag_autocomplete)
     @manager("flags")
-    async def delete(self, interaction: discord.Interaction, flag_id: int) -> None:
-        if not await repo.delete_flag(self.db, interaction.guild_id, flag_id):
-            raise ResolveError(f"No flag `#{flag_id}` in this server.")
-        await interaction.response.send_message(embed=ok_embed(f"Deleted flag `#{flag_id}`."), ephemeral=True)
+    async def delete(self, interaction: discord.Interaction, flag_id: str) -> None:
+        number = flag_id.strip().lstrip("#")
+        if not number.isdecimal():
+            raise ResolveError(
+                "Pick a flag from the list in the `flag_id` option, or give its number from `/flag list`."
+            )
+        flag = None
+        if len(number) < 19:  # as many digits as the database can look for
+            flag = await repo.get_flag(self.db, interaction.guild_id, int(number))
+        if flag is None or not await repo.delete_flag(self.db, interaction.guild_id, flag["id"]):
+            raise ResolveError(f"No flag `#{typed_text(number)}` in this server. See `/flag list`.")
+        kind = "Ban" if flag["flag_type"] == "ban" else "Strike"
+        deleted = f"{kind} deleted.\n\n{flag_line(flag, reason_chars=REASON_MAX)}"
+        await interaction.response.send_message(embed=ok_embed(deleted), ephemeral=True)
 
     @flag.command(name="list", description="List active flags")
     @app_commands.choices(flag_type=TYPE_CHOICES)

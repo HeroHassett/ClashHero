@@ -1,6 +1,7 @@
-"""What a leader reads after giving a player a ban or a strike: the flag as it was saved, and whether
-anybody is warned when that player joins."""
+"""What a leader reads after giving a player a ban or a strike (the flag as it was saved, and whether
+anybody is warned when that player joins), and how they find a flag again to delete it."""
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
@@ -8,10 +9,12 @@ from test_closed_channels import SILENT, Bot, Channel
 from test_event_to_post import used_by
 
 from clashhero.cogs import flags as cog
+from clashhero.repos import flags as repo
 from clashhero.utils.fmt import player_link
+from clashhero.utils.resolve import ResolveError
 
 BAN, STRIKE = cog.TYPE_CHOICES
-CLAN, OTHER_CLAN, ALICE = "#2PP", "#8QQ", "#2PY"
+CLAN, OTHER_CLAN, ALICE, NOBODY = "#2PP", "#8QQ", "#2PY", "#9LL"
 LOG = 50  # the channel of the "Flagged player joined" log
 FLAGS_MANAGER = 70
 SWITCH_ON = "switch on **Flagged player joined** in `/logs panel` under **Server logs**."
@@ -130,3 +133,142 @@ async def test_a_strike_says_who_is_warned_only_if_the_player_isnt_a_member(serv
         await joined(server, clan)
         text = await give(server, STRIKE)
         assert text.endswith("**.\n🚩 If they join one of the clans, it's posted in <#50>.")
+
+
+# ------------------------------------------------------------------ /flag delete
+
+
+async def flag(db, kind, reason=None, *, player=ALICE, server=1, days_ago=0, **options):
+    """A flag that Alice got before."""
+    then = datetime.now(UTC) - timedelta(days=days_ago)
+    return await repo.create_flag(db, server, player, kind, reason, 9, then, **options)
+
+
+async def offered(db, typed="", *, manager=True, roles=()):
+    """The flags Discord lists while somebody types in /flag delete: what they read, what it stands for."""
+    i = used_by(Bot(db), 9, manager=manager)
+    i.user.roles = [NS(id=role) for role in roles]
+    choices = await cog.Flags.delete._params["flag_id"].autocomplete(i, typed)
+    return {choice.name: choice.value for choice in choices}
+
+
+async def test_flags_are_offered_newest_first(server):
+    await flag(server, "ban", "Took the war loot")
+    await flag(server, "strike", "Missed both war attacks", weight=2)
+    await flag(server, "strike", player=NOBODY)
+    assert list((await offered(server)).items()) == [
+        (f"#3 · Strike · {NOBODY}", "3"),
+        ("#2 · Strike ×2 · Alice · Missed both war attacks", "2"),
+        ("#1 · Ban · Alice · Took the war loot", "1"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("typed", "found"),
+    [
+        ("ali", ["3", "1"]),
+        ("#2py", ["3", "1"]),
+        ("WAR", ["2", "1"]),
+        ("strike alice", ["3"]),
+        ("ban", ["1"]),
+        (" #2 ", ["2", "3", "1"]),  # the number first, then the tags with it in
+        ("bob", []),
+    ],
+)
+async def test_a_flag_is_found_by_player_tag_reason_or_number(server, typed, found):
+    await flag(server, "ban", "Took the war loot")
+    await flag(server, "strike", "Late to the war", player=NOBODY)
+    await flag(server, "strike", "Insults")
+    assert list((await offered(server, typed)).values()) == found
+
+
+async def test_of_many_flags_the_newest_25_are_offered_and_the_rest_found(server):
+    for n in range(1, 31):
+        await flag(server, "strike", player=NOBODY if n <= 5 else ALICE, days_ago=30 - n)
+    assert list((await offered(server)).values()) == [str(n) for n in range(30, 5, -1)]
+    assert list((await offered(server, NOBODY)).values()) == ["5", "4", "3", "2", "1"]
+
+
+async def test_expired_flags_are_offered_last(server):
+    await flag(server, "ban", "Took the war loot", days_ago=9)
+    await flag(server, "ban", "Insults", days_ago=5, expiry_days=2)
+    assert list(await offered(server)) == [
+        "#1 · Ban · Alice · Took the war loot",
+        "#2 · Ban (expired) · Alice · Insults",
+    ]
+
+
+async def test_a_long_reason_is_cut_to_what_discord_takes_and_still_found_by_its_end(server):
+    await flag(server, "strike", "Late to the war " * 9 + "again")
+    [name] = await offered(server, "again")
+    assert len(name) == 100 and name.startswith("#1 · Strike · Alice · Late") and name.endswith("…")
+
+
+async def test_a_picked_flag_is_still_offered_when_its_text_is_opened_again(server):
+    await flag(server, "ban", "Insults", days_ago=2, expiry_days=1)
+    await flag(server, "strike", "Late to the war " * 9)
+    for name, number in (await offered(server)).items():
+        assert await offered(server, name) == {name: number}
+
+
+async def test_another_servers_flags_are_never_offered(server):
+    await flag(server, "ban", "Took the war loot", server=2)
+    for typed in ("", "alice", "1", "loot"):
+        assert await offered(server, typed) == {}
+
+
+async def test_only_people_who_may_delete_flags_are_offered_any(server):
+    """They show the reasons."""
+    await server.set_guild_setting(1, "flags_manager_role", FLAGS_MANAGER)
+    await flag(server, "ban", "Took the war loot")
+    assert await offered(server, manager=False) == {}
+    assert await offered(server, "alice", manager=False, roles=[71]) == {}
+    assert len(await offered(server, manager=False, roles=[FLAGS_MANAGER])) == 1
+
+
+async def delete(db, flag_id):
+    """What a manager reads who deletes this flag."""
+    i = used_by(Bot(db), 9, manager=True)
+    flags = cog.Flags(i.client)
+    await flags.delete.callback(flags, i, flag_id)
+    return i.response.send_message.await_args.kwargs["embed"].description
+
+
+@pytest.mark.parametrize("typed", ["1", "#1", " 1 "])
+async def test_the_answer_shows_the_flag_that_was_deleted(server, typed):
+    reason = "Missed both war attacks " * 40
+    await flag(server, "strike", reason, weight=2, expiry_days=30)
+    await flag(server, "ban")
+    lines = (await delete(server, typed)).split("\n")
+    assert lines[:4] == [
+        "✅ Strike deleted.",
+        "",
+        f"`#1` ⚠️ **Strike ×2** · [Alice]({player_link(ALICE)}) `{ALICE}`",
+        f"> {reason}",
+    ]
+    assert lines[4].startswith("-# by <@9> <t:") and " · expires <t:" in lines[4]
+    assert list((await offered(server)).values()) == ["2"]
+
+
+@pytest.mark.parametrize("typed", ["99", "#99", "0", "9" * 30])
+async def test_an_unknown_number_deletes_nothing(server, typed):
+    await flag(server, "ban")
+    number = typed.lstrip("#")
+    with pytest.raises(ResolveError, match=f"^No flag `#{number}` in this server. See `/flag list`.$"):
+        await delete(server, typed)
+    assert len(await offered(server)) == 1
+
+
+async def test_another_servers_flag_cant_be_deleted(server):
+    there = await flag(server, "ban", server=2)
+    with pytest.raises(ResolveError, match="No flag `#1` in this server"):
+        await delete(server, str(there))
+    assert await repo.get_flag(server, 2, there)
+
+
+@pytest.mark.parametrize("typed", ["Alice", "#", "-1", "1.0", "²"])
+async def test_a_name_typed_without_picking_a_flag_deletes_nothing(server, typed):
+    await flag(server, "ban")
+    with pytest.raises(ResolveError, match="^Pick a flag from the list in the `flag_id` option"):
+        await delete(server, typed)
+    assert len(await offered(server)) == 1
