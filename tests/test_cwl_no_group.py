@@ -8,9 +8,10 @@ import coc
 import pytest
 from coc.wars import ClanWarLeagueGroup
 from test_api_outage import gateway_error
-from test_cwl import A, fake_interaction
-from test_cwl_season_views import add_round, at, clicker, errors_to
+from test_cwl import A, FakeCoc, fake_interaction
+from test_cwl_season_views import add_round, at, clicker, errors_to, ids
 from test_summary_views import cwl_status, stored_round
+from test_war_buttons import LeagueCoc
 
 from clashhero.cogs import _war_views as V
 from clashhero.cogs import summary
@@ -110,6 +111,7 @@ async def test_refresh_leaves_last_months_standings_as_they_are(db, monkeypatch,
     errors = errors_to(monkeypatch)
     at(monkeypatch, *SIGNUP)
     interaction, edited, sent = clicker(await cwl_with(db, answer))
+    await stored_december(db)
     await V.SeasonRefreshButton("stats", A, "2026-12").callback(interaction)
     assert (edited, sent) == ([], [])
     assert errors == [
@@ -135,6 +137,180 @@ async def test_a_running_cwl_is_never_called_over(db, monkeypatch, day):
         with pytest.raises(ResolveError) as raised:
             await cog.render_standings(1, A, season="2027-01")
         assert str(raised.value) == SEARCHING
+
+
+# ------------------------------------------------------------------ the bot's own records
+
+JANUARY = NS(state="inWar", season="2027-01", rounds=[], clans=[], number_of_rounds=7)
+NO_ROUND_YET = "⏱️ No round of January 2027 has been played yet."
+
+
+async def stored_december(db, rounds=range(1, 8)):
+    for n in rounds:
+        await add_round(db, "2026-12", "warEnded", n)
+
+
+@pytest.mark.parametrize("answer", NO_GROUP.values(), ids=NO_GROUP)
+@pytest.mark.parametrize(
+    ("page", "round_no", "title"),
+    [
+        ("round_", None, "CWL round 7 vs Opp · December 2026"),
+        ("round_", 5, "CWL round 5 vs Opp · December 2026"),
+        ("lineup", None, "CWL round 7 lineup vs Opp · December 2026"),
+    ],
+)
+async def test_a_finished_cwl_opens_from_the_records(db, monkeypatch, answer, page, round_no, title):
+    at(monkeypatch, 2026, 12, 24, 9)
+    cog = await cwl_with(db, answer)
+    await stored_december(db)
+    interaction = fake_interaction(db)
+    await getattr(CWL, page).callback(cog, interaction, A, None, round_no)
+    [msg] = interaction.followup.sent
+    e, view = msg["embed"], msg["view"]
+    assert e.title == title
+    assert e.author.name == A  # no notice: these numbers don't change any more
+    assert "No round of" not in e.description
+    assert [o.value for o in view.children[5].item.options] == list("1234567")
+
+
+async def test_old_round_messages_keep_working_once_the_next_cwl_is_on(db, monkeypatch):
+    at(monkeypatch, 2027, 1, 3, 9)
+    cog = await cwl_with(db, JANUARY)
+    await stored_december(db)
+    await add_round(db, "2027-01", "inWar")
+    interaction, edited, sent = clicker(cog, ["4"])
+    await V.CwlPageButton("lineup", A, "2026-12", 5).callback(interaction)
+    await V.CwlPageButton("overview", A, "2026-12", 5, refresh=True).callback(interaction)
+    await V.CwlRoundSelect("overview", A, "2026-12").callback(interaction)
+    assert [m["embed"].title for m in edited] == [
+        "CWL round 5 lineup vs Opp · December 2026",
+        "CWL round 5 vs Opp · December 2026",
+        "CWL round 4 vs Opp · December 2026",
+    ]
+    assert not any("No round of" in m["embed"].description for m in edited)  # January's is on
+
+
+async def test_january_first_shows_decembers_rounds_and_says_so(db, monkeypatch):
+    """Whether the game no longer gives December's group, or still does."""
+    await stored_december(db)
+    at(monkeypatch, 2027, 1, 1, 3)
+    cog = await cwl_with(db, NO_GROUP["not found"])
+    e, _ = await cog.render_page(1, A, "overview", finished=True)
+    assert e.title == "CWL round 7 vs Opp · December 2026"
+    assert e.description.split("\n")[0] == NO_ROUND_YET
+    at(monkeypatch, *SIGNUP)
+    e, _ = await cog.render_page(1, A, "overview", finished=True)
+    assert e.description.split("\n")[0] == (
+        f"{NO_ROUND_YET} If CWL was just started, opponents are still being looked for."
+    )
+
+
+async def test_the_records_of_a_running_cwl_arent_an_old_ones(db, monkeypatch):
+    """The game gives no group for a moment, in the middle of January's CWL."""
+    at(monkeypatch, 2027, 1, 5, 9)
+    cog = await cwl_with(db, NO_GROUP["not found"])
+    for n, state in ((1, "warEnded"), (2, "warEnded"), (3, "warEnded"), (4, "inWar")):
+        await add_round(db, "2027-01", state, n)
+    e, _ = await cog.render_page(1, A, "overview", finished=True)
+    assert e.title == "CWL round 4 vs Opp"
+    assert e.author.name == "⚠️ The Clash of Clans API didn't answer: shown from the bot's records"
+
+
+async def test_a_round_without_a_record_isnt_one_to_try_again(db, monkeypatch):
+    at(monkeypatch, 2026, 12, 24, 9)
+    cog = await cwl_with(db, NO_GROUP["not found"])
+    await stored_december(db, (4, 5, 6))
+    for round_no in (2, 7):
+        with pytest.raises(ResolveError) as raised:
+            await cog.render_page(1, A, "overview", round_no, finished=True)
+        assert str(raised.value) == (
+            f"Round {round_no} of December 2026 isn't recorded, and the game no longer gives it."
+        )
+
+
+async def test_stats_without_the_groups_table_show_our_rounds(db, monkeypatch):
+    at(monkeypatch, 2026, 12, 24, 9)
+    cog = await cwl_with(db, NO_GROUP["not found"])
+    await stored_december(db, (1, 3))
+    await db.execute("UPDATE wars SET result = 'win', clan_stars = 3, clan_destruction = 100")
+    await db.execute(
+        "INSERT INTO cwl_season_leagues (clan_tag, season, league, recorded_at) "
+        "VALUES (?, '2026-12', 'Master League I', 'x')",
+        (A,),
+    )
+    e, view, files = await cog.render_standings(1, A)
+    assert e.title == "CWL standings · December 2026"
+    lines = e.description.split("\n")
+    assert lines[:6] == [
+        "**Master League I** · **Season over**",
+        "The game no longer gives this group's standings, so here are our own rounds.",
+        "⚠️ Only rounds 1 and 3 of 7 recorded",
+        "",
+        "⚔️ **Heroes by round**",
+        "▲ **Round 1** · Victory vs **Opp**",
+    ]
+    assert "▲ **Round 3** · Victory vs **Opp**" in lines
+    assert (e.author.name, files, e.image.url) == ("Heroes", [], None)
+    assert not any("cs:r:stats" in i for i in ids(view))  # 🔄 could only refuse
+
+
+def finished(coc):
+    """The group after its last round, for as long as the game still gives it."""
+    coc.group.season, coc.group.state = "2026-12", "ended"
+    for w in coc.wars.values():
+        w.state = "warEnded"
+    return coc
+
+
+async def every_page(db, monkeypatch, round_coc, group_coc):
+    """{page: (title, first line)} of the four round pages, the standings and the group."""
+    monkeypatch.setattr(V, "HEROES", V.HeroTotals())
+    rounds, group = (CWL(NS(db=db, coc=coc)) for coc in (round_coc, group_coc))
+    pages = {page: await rounds.render_page(1, "#2QQ", page) for page in V.PAGES}
+    pages |= {"stats": await group.render_standings(1, A), "members": await group.render_members(1, A)}
+    return {page: (p[0].title, p[0].description.split("\n")[0]) for page, p in pages.items()}
+
+
+@pytest.mark.parametrize(("when", "new_month"), [((2026, 12, 24, 9), False), ((2027, 1, 1, 9), True)])
+async def test_a_finished_cwl_names_its_month_on_every_page(db, monkeypatch, when, new_month):
+    at(monkeypatch, *when)
+    pages = await every_page(db, monkeypatch, finished(LeagueCoc()), finished(FakeCoc()))
+    assert [title for title, _ in pages.values()] == [
+        "CWL round 3 vs Them#W5 · December 2026",
+        "CWL round 3 lineup vs Them#W5 · December 2026",
+        "CWL round 3 matchup vs Them#W5 · December 2026",
+        "CWL round 3 attacks vs Them#W5 · December 2026",
+        "CWL standings · December 2026",
+        "CWL group · December 2026",
+    ]
+    assert {line == NO_ROUND_YET for _, line in pages.values()} == {new_month}
+
+
+async def test_a_running_cwl_needs_neither_the_month_nor_the_line(db, monkeypatch):
+    at(monkeypatch, 2026, 12, 5, 9)
+    pages = await every_page(db, monkeypatch, LeagueCoc(), FakeCoc())
+    assert pages["overview"][0] == "CWL round 2 vs Them#W3"
+    assert not any("No round of" in line for _, line in pages.values())
+
+
+async def test_the_war_pages_dont_take_an_old_cwl_for_a_war(db, monkeypatch):
+    from clashhero.cogs.war import War
+
+    at(monkeypatch, 2026, 12, 24, 9)
+    cog = await cwl_with(db, NO_GROUP["not found"])
+    await stored_december(db)
+
+    async def get_current_war(tag):
+        return None
+
+    cog.bot.coc.get_current_war = get_current_war
+    cog.bot.get_cog = {"CWL": cog}.get
+    war = War(cog.bot)
+    for page in (war.render_page(1, A, "overview"), war.render_page(1, A, "lineup")):
+        with pytest.raises(ResolveError, match="isn't in a war right now"):
+            await page
+    with pytest.raises(ResolveError, match="isn't in a war right now"):
+        await war.render_remaining(1, A, False)
 
 
 # ------------------------------------------------------------------ /summary cwl-status
