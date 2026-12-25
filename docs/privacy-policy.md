@@ -131,7 +131,7 @@ bot secure and working. We may look at totals, such as the number of servers.
 
 - **Members of the servers you use the bot in** can see what the bot posts there, e.g. stats, logs,
   rosters and push event standings. They can also read the server's flags and download its rosters, with
-  Discord IDs.
+  Discord IDs and names.
 - **Server managers** can also see and manage server data such as flags, rosters, reminders and push
   event results. They can download a list of the Discord users linked to their clans' players, with
   their IDs, names and all their linked accounts.
