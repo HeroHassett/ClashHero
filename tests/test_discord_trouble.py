@@ -662,6 +662,14 @@ async def test_the_daily_summary_goes_again_only_where_discord_couldnt_take_it(d
     assert app.place(HERE).posts[0].sent["embed"].color.value == 0x123456
 
 
+async def test_every_clan_gets_its_daily_summary_in_a_channel_they_share(db, clock, legends):
+    for clan in ("#C", "#D", "#E"):
+        await db.set_clan_log(1, clan, "legend_daily", HERE)
+    clock.set(RESET + timedelta(minutes=5))
+    await every_minute(clock, 3, lambda: legends.daily_loop.coro(legends))
+    assert len(legends.bot.place(HERE).posts) == 3
+
+
 async def test_a_daily_summary_nobody_got_is_still_due_after_a_restart(db, clock, legends):
     await follow(db, HERE, THERE, log_type="legend_daily")
     clock.set(RESET + timedelta(minutes=5))
