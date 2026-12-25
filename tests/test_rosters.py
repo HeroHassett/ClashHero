@@ -1,11 +1,11 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import discord
 import pytest
 
 from clashhero.cogs._roster_views import render_roster_embed
 from clashhero.repos import rosters as repo
-from clashhero.utils.fmt import clan_link
+from clashhero.utils.fmt import clan_link, ts
 
 NOW_SUGGEST = datetime(2026, 11, 7, tzinfo=UTC)
 
@@ -618,11 +618,22 @@ def test_roster_list_line():
         "member_count": 3,
         "max_members": 15,
         "closed": 1,
+        "end_time": None,
         "autoping_end_hours": 6,
+        "guild_id": 1,
+        "channel_id": None,
+        "message_id": None,
     }
-    assert roster_list_line(r, 5) == "` 3/15` **CWL main** · 🏆 CWL · #C · 🔔 · 🔒"
-    plain = {**r, "clan_name": "Clan", "closed": 0, "autoping_end_hours": None, "category": "esports"}
-    assert roster_list_line(plain) == "`3/15` **CWL main** · 🎮 E-Sports · Clan"
+    assert roster_list_line(r, 5) == "` 3/15` **CWL main** 🔔\n-# #C · 🏆 CWL · 🔒 closed"
+    plain = {**r, "clan_name": "Clan_1", "closed": 0, "autoping_end_hours": None, "category": "esports"}
+    assert roster_list_line(plain) == "`3/15` **CWL main**\n-# Clan\\_1 · 🎮 E-Sports"
+    # posted, with a deadline: the name is the way to the post
+    end = datetime(2026, 12, 31, 20, tzinfo=UTC)
+    posted = {**plain, "name": "CWL_1", "end_time": end.isoformat(), "channel_id": 5, "message_id": 6}
+    name, about = roster_list_line(posted, now=end - timedelta(days=7)).split("\n")
+    assert name == "`3/15` **[CWL\\_1](https://discord.com/channels/1/5/6)**"
+    assert about == f"-# Clan\\_1 · 🎮 E-Sports · closes {ts(end, 'R')}"
+    assert roster_list_line(posted, now=end).endswith(" · 🔒 closed")
 
 
 def test_signup_result_embeds():

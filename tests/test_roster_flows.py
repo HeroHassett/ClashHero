@@ -1238,6 +1238,34 @@ async def test_roster_list_pages_instead_of_cutting(db):
     assert all(len(e.description) <= 4096 for e in embeds)
 
 
+async def listed(cog, **filters) -> discord.Embed:
+    it = FakeInteraction(cog.bot)
+    await cog.list_.callback(cog, it, **filters)
+    (embed,) = it.response.last("send")["embeds"]
+    return embed
+
+
+async def test_a_filtered_list_without_a_hit_says_what_else_there_is(db, settings):
+    war = NS(value="war", name="War")
+    assert (await listed(settings, category=war)).description == "No rosters yet. Use `/roster create`."
+    await repo.create_roster(db, 1, "#OLD", "One")
+    only = (await listed(settings, category=war)).description
+    assert only == "No War rosters. This server has 1 other: `/roster list`."
+    await repo.create_roster(db, 1, "#OLD", "Two")
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'New_Clan', 'x')")
+    clan = (await listed(settings, clan="#C")).description
+    assert clan == "No rosters for **New\\_Clan**. This server has 2 others: `/roster list`."
+    both = (await listed(settings, clan="#C", category=war)).description
+    assert both.startswith("No War rosters for **New\\_Clan**.")
+
+
+async def test_the_list_only_explains_a_mark_it_has(db, settings):
+    await make(db, "Quiet", closed=1)
+    assert (await listed(settings)).footer.text is None  # "closed" stands beside its lock
+    await make(db, "Loud", autoping_end_hours=6)
+    assert (await listed(settings)).footer.text == "🔔 auto-ping on"
+
+
 async def test_the_roster_file_shows_names_in_any_script(db):
     """Excel takes a file for Western text unless it starts with this mark, as the /export files do."""
     rid = await make(db)
