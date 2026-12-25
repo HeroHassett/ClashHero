@@ -26,6 +26,7 @@ from clashhero.cogs._base import check_can_post, closed_channels, closed_lines, 
 from clashhero.cogs._log_embeds import star_icon
 from clashhero.cogs._roster_views import ChannelPicker, EphemeralView, PostButton
 from clashhero.cogs._war_embeds import bold_count, cwl_season_label, plural
+from clashhero.cogs._war_views import answer_click, season_from_id, season_id
 from clashhero.constants import NEWEST_TOWN_HALL
 from clashhero.repos import bases as base_repo
 from clashhero.repos import cwl_bases as cwl_repo
@@ -514,7 +515,47 @@ class OldControl(
         await interaction.response.edit_message(embed=fail_embed(text), view=None, attachments=[])
 
 
-DYNAMIC_ITEMS = (BaseSetButton, RoundButton, OldControl)
+class UsageRoundSelect(
+    discord.ui.DynamicItem[discord.ui.Select],
+    template=r"cwlbase:usage:(?P<tag>[0289PYLQGRJCUV]*):(?P<season>\d{4})",
+):
+    """The rounds in which a clan used bases (no tag: uses recorded without a clan), below its list in
+    ``/bases usage``. Picking one shows it there, or in private to anybody who didn't ask for the list."""
+
+    def __init__(
+        self, clan_tag: str | None, season: str, options: Sequence[discord.SelectOption] = ()
+    ) -> None:
+        super().__init__(
+            discord.ui.Select(
+                custom_id=f"cwlbase:usage:{(clan_tag or '').lstrip('#')}:{season_id(season)}",
+                placeholder="Pick a round",
+                options=list(options) or [discord.SelectOption(label=MISSING, value="0")],
+            )
+        )
+        self.clan_tag, self.season = clan_tag, season
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: discord.ui.Select, match: Any
+    ) -> UsageRoundSelect:
+        return cls(
+            f"#{match['tag']}" if match["tag"] else None, season_from_id(match["season"]), item.options
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from clashhero.cogs.bases import usage_page
+
+        async def render() -> tuple[list[discord.Embed], discord.ui.View]:
+            bot, guild_id = interaction.client, interaction.guild_id
+            rows = await base_repo.usage_report(bot.db, guild_id, self.season)
+            theirs = [r for r in rows if r["clan_tag"] == self.clan_tag]
+            picked = int(self.item.values[0])
+            return await usage_page(bot, guild_id, self.clan_tag, self.season, theirs, picked)
+
+        await answer_click(interaction, render)
+
+
+DYNAMIC_ITEMS = (BaseSetButton, RoundButton, UsageRoundSelect, OldControl)
 
 
 # ------------------------------------------------------------------ changing a base
