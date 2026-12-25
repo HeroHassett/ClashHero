@@ -402,20 +402,20 @@ def test_render_suggestion_embeds():
     assert len(embeds) == 1
     e = embeds[0]
     assert e.title == "Suggested lineup · CWL"
-    assert "History on record: 4 CWL rounds · 1 war" in e.description
-    assert "**5** → Confirmed · **2** → Substitute" in e.description  # the picks, counted
+    assert "**8** players to choose from\n4 CWL rounds and 1 war on record" in e.description
+    headings = [x for x in e.description.split("\n") if x.startswith("**") and " · " in x]
+    assert headings == ["**Confirmed** · 5", "**Substitutes** · 2", "**Not picked** · 1"]
     short = render(size=10, substitutes=0)[0].description  # 8 eligible for 10 places
-    assert "**8** of 10 → Confirmed" in short and "→ Substitute" not in short
-    assert "-- Confirmed (5)" in e.description and "-- Substitutes" in e.description
-    assert "-- Not picked" in e.description and "Player'0*" in e.description
-    assert "`" not in e.description.split("```")[1]  # names can't break the code block
+    assert "**Confirmed** · 8 of 10" in short and "Substitutes" not in short
+    rows = [x for x in e.description.split("\n") if "Player" in x]
+    assert len(rows) == 8 and all(x.count("`") == 2 for x in rows)  # names can't break the boxes
     assert "locked players are already" not in e.description
     assert [f.name for f in e.fields] == ["How the score works", "Not eligible (1)"]
     how = e.fields[0].value
-    assert setting.label in how and describe(setting.weights) in how and "in CWL (Oct 2026) and" in how
+    assert setting.label in how and describe(setting.weights) in how and "in CWL Oct 2026 and in wars" in how
     assert "Low `#LOW`: needs TH14+" in e.fields[1].value
-    assert "History on record: none yet" in render(counts=(0, 0))[0].description
-    assert "History on record: 1 CWL round · 2 wars" in render(counts=(1, 2))[0].description
+    assert "No CWL round or war on record yet" in render(counts=(0, 0))[0].description
+    assert "1 CWL round and 2 wars on record" in render(counts=(1, 2))[0].description
     over = render(size=3, locked_confirmed=4)[0].description
     assert "-# 4 locked players are already in Confirmed (size 3)" in over
     assert "locked players are already" not in render(size=3, locked_confirmed=3)[0].description
@@ -423,7 +423,7 @@ def test_render_suggestion_embeds():
         roster, [], [], size=5, substitutes=0, setting=setting, counts=(0, 0), seasons=[],
         locked_confirmed=0, color=discord.Color.blue(),
     )  # fmt: skip
-    assert "Nobody eligible" in empty[0].description
+    assert empty[0].description == "Nobody eligible."
 
 
 def test_suggestion_footer_keeps_the_weights_for_managers():

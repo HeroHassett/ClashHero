@@ -111,6 +111,7 @@ class Candidate:
     user_id: int | None = None
     group: str | None = None  # current roster group when already signed up
     signed_up: bool = False
+    placed_by_manager: bool = False  # a roster manager chose that group, not the player
     group_id: int | None = None
     locked: bool = False  # a roster manager locked this signup in its group
     clan_tag: str | None = None
@@ -140,6 +141,7 @@ class Candidate:
             user_id=row["user_id"],
             group=row["group_name"],
             signed_up=bool(row["signed_up"]),
+            placed_by_manager=bool(get("placed_by_manager")),
             group_id=get("group_id"),
             locked=bool(get("locked")),
             clan_tag=get("clan_tag"),

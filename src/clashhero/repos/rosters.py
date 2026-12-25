@@ -32,6 +32,9 @@ SUBSTITUTE_NAMES = ("substitute", "substitutes", "subs", "sub")
 # don't get the roster role, don't take a slot (max_members, the per-player limit, "N signed
 # up"), and aren't pinged as "everyone" or "missing"; an explicit ping of the group reaches them.
 NOT_PARTICIPATING = "not participating"
+# A group by this name (any case) holds players who only offered to step in. They are signed up like
+# everybody else; /roster suggest marks them, so that a leader sees it before confirming one.
+AVAILABLE_TO_SUB = "available to sub"
 # SQL: the signup ``m`` (a roster_members row) isn't in a "Not participating" group.
 PARTICIPATING_SQL = (
     "NOT EXISTS (SELECT 1 FROM roster_groups np WHERE np.id = m.group_id "
@@ -92,6 +95,11 @@ def default_groups(category: str) -> tuple[tuple[str, bool], ...]:
 def is_not_participating(group_name: str | None) -> bool:
     """The group is the "Not participating" one (see ``NOT_PARTICIPATING``)."""
     return (group_name or "").strip().lower() == NOT_PARTICIPATING
+
+
+def is_available_to_sub(group_name: str | None) -> bool:
+    """The group is the "Available to sub" one (see ``AVAILABLE_TO_SUB``)."""
+    return (group_name or "").strip().lower() == AVAILABLE_TO_SUB
 
 
 def participates(member: Mapping[str, Any]) -> bool:
@@ -638,12 +646,13 @@ async def suggestion_candidate_rows(db: Database, roster: Mapping[str, Any]) -> 
     """Everyone a roster suggestion considers: the roster clan's current members plus anyone
     already signed up, with live player data (falling back to the signup snapshot), last_seen,
     the scoring inputs (trophies, league, hero and rushed shares), the Discord link, the current
-    group and its lock."""
+    group, whether a manager put them there, and its lock."""
     return await db.fetchall(
         "SELECT t.player_tag, COALESCE(p.name, m.name, t.player_tag) AS name, "
         "COALESCE(p.town_hall, m.town_hall) AS town_hall, "
         "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.last_seen, p.clan_tag, "
         "p.trophies, p.league, p.hero_pct, p.rushed_pct, COALESCE(m.locked, 0) AS locked, "
+        "COALESCE(m.placed_by_manager, 0) AS placed_by_manager, "
         "m.group_id, g.name AS group_name, m.player_tag IS NOT NULL AS signed_up, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id "
         "FROM (SELECT player_tag FROM players WHERE clan_tag = ? "
