@@ -72,6 +72,7 @@ def test_only_home_village_units_that_stay_in_the_game(client):
         "Santa's Surprise",
         "Raged Barbarian",
         "Barbarian Puppet",
+        "Blizzard Axe",
     }
 
 

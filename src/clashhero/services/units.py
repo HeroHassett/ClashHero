@@ -194,7 +194,19 @@ NEWER_UNITS: dict[str, dict[int, int]] = {
     # A squad comes with each Town Hall from 8 on, and only Town Hall 19 can upgrade them.
     **{squad: {8 + i: 1, 19: 3} for i, (squad, _) in enumerate(SQUADS)},
 }
-_NEWER = NEWER_LEVELS | NEWER_UNITS
+# Equipment that data doesn't have, by the overall max the API gives it: the piece whose limits and
+# ore costs count for it, as they are the same for every Common piece there (18) and for every Epic
+# one (27). Epic pieces announced after November 17, 2026 cost less (Supercell: 3,550 Glowy and 430
+# Starry Ore up to level 27, not 3,720 and 480), so until coc.py has one, its Glowy Ore shows about
+# 5 % and its Starry Ore about 12 % too high.
+_LIKE_EQUIPMENT = {18: "Barbarian Puppet", 27: "Giant Gauntlet"}
+# The limits of the first Legendary piece, as in NEWER_UNITS. Below Town Hall 16 they are the levels
+# players have reached: three more than an Epic piece. Supercell gave only the sum of all its costs,
+# not each level's, so its levels count as newer ones without a cost.
+NEWER_EQUIPMENT: dict[str, dict[int, int]] = {
+    "Blizzard Axe": {8: 15, 10: 18, 12: 21, 14: 24, 15: 27, 16: 30, 18: 33},
+}
+_NEWER = NEWER_LEVELS | NEWER_UNITS | NEWER_EQUIPMENT
 # What players show about the limits above, until the bot restarts (see _learn_limit).
 _learned: dict[str, dict[int, int]] = {}  # {unit: {Town Hall: max level from there on}}
 _above: dict[str, dict[int, dict[str, int]]] = {}  # {unit: {Town Hall: {player tag: level}}}
@@ -382,7 +394,7 @@ def unit_level(
     the data. When the data is behind for a Town Hall it does list, the API's maxLevel is shown as
     an approximate ``~`` max. A unit coc.py's data has but locks at this Town Hall (TH1-2, before
     the Laboratory) is at its max."""
-    known = static is not None or name in NEWER_UNITS
+    known = static is not None or name in NEWER_UNITS or name in NEWER_EQUIPMENT
     max_th, max_prev = _limit(name, static, town_hall), _limit(name, static, town_hall - 1)
     approximate = False
     if top_th is not None and town_hall > top_th:
@@ -430,6 +442,8 @@ def unit_levels(player: Any) -> list[UnitLevel]:
                 continue
             cat = troop_kind(name) if key == "troops" else default_cat
             static = _static_unit(client, cat, name)
+            if static is None and cat == "equipment" and (like := _LIKE_EQUIPMENT.get(u.get("maxLevel"))):
+                static = _static_unit(client, cat, like)
             if _is_seasonal(static, name):
                 continue
             unit = unit_level(name, cat, level, u.get("maxLevel"), static, th, top_th)
