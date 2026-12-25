@@ -329,7 +329,7 @@ Notes on players, and a warning when one joins
 | Command | What it does |
 | --- | --- |
 | `/flag create <flag_type> <player> [reason] [expiry_days] [weight] [dm]` | 🔒 Flag a player (Flags Manager) |
-| `/flag delete <flag_id>` | 🔒 Delete a flag by id (Flags Manager) |
+| `/flag delete <flag_id>` | 🔒 Delete a flag (Flags Manager) |
 | `/flag list [flag_type] [player] [clans] [include_expired] [min_strike_weight]` | List active flags |
 | `/flag summary [clans] [min_strike_weight]` | Players' active strike totals, highest first |
 
