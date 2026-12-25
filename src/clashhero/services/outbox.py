@@ -242,9 +242,9 @@ async def send_to_channel(
 ) -> discord.Message | None:
     """Post to a channel. None (and logged as ``what``) when it can't be delivered. ``content`` may
     ping people and roles (never @everyone), unless ``allowed_mentions`` says otherwise. ``once``:
-    names a post that goes out once; ``Undelivered`` is raised while Discord can't take it.
-    ``until``: when it's of no use any more. ``patience``: SHORT_PATIENCE when somebody waits for
-    the answer."""
+    names a post that goes out once, unlike any other in that channel; ``Undelivered`` is raised while
+    Discord can't take it. ``until``: when it's of no use any more. ``patience``: SHORT_PATIENCE when
+    somebody waits for the answer."""
     kwargs = {
         "content": content,
         "allowed_mentions": allowed_mentions
@@ -337,7 +337,14 @@ async def send_clan_log(
         what = f"{log_type} log of {clan_tag} (server {target['guild_id']})"
         try:
             msg = await send_to_channel(
-                bot, target["channel_id"], content=text, embed=e, view=view, what=what, once=once, until=until
+                bot,
+                target["channel_id"],
+                content=text,
+                embed=e,
+                view=view,
+                what=what,
+                once=once and f"{what} {once}",  # several clans may post to one channel
+                until=until,
             )
         except Undelivered as missed:
             missing.extend(missed.channels)
