@@ -138,6 +138,15 @@ def test_raid_summary_lists_all_raiders_in_one_piece(icons, players, links):
     assert e.description.count("](https://link.clashofclans.com") == links
 
 
+@pytest.mark.parametrize(("used", "links"), [([6, 5, 6, 0], ["5/6", "0/6"]), ([5] * 8, [])])
+def test_in_a_long_raid_list_those_with_unused_attacks_stay_links(icons, used, links):
+    """Leaders want to look at them. If even those don't fit, no name is a link."""
+    e = raided_by([(name(i), tag(i)) for i in range(50)], used)
+    assert within_limits(e) and not e.fields and e.description.count(f"<:th17:{ID}>") == 50
+    linked = [line for line in e.description.split("\n") if "](https://link.clashofclans.com" in line]
+    assert [line.split(" ")[-1] for line in linked] == links
+
+
 @pytest.mark.parametrize("post", [missed_by, raided_by, lambda who: lineup_posts([], players_of(who))[0]])
 def test_a_tag_tells_two_of_the_same_name_apart(icons, post):
     """Also when the list is so long that names are no links."""
