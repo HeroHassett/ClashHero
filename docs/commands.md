@@ -34,7 +34,7 @@ matching role set with `/config roles`.
 <li><a href="#clan-games">Clan Games</a></li>
 <li><a href="#clan-and-player-info">Clan and player info</a></li>
 <li><a href="#family-summaries">Family summaries</a></li>
-<li><a href="#armies-and-super-troops">Armies and super troops</a></li>
+<li><a href="#armies-and-super-troops">Armies and Super Troops</a></li>
 <li><a href="#rosters">Rosters</a></li>
 <li><a href="#bases">Bases</a></li>
 <li><a href="#bans-and-strikes">Bans and strikes</a></li>
@@ -180,7 +180,7 @@ Prizes for the clan's best finishes of a legend season
 
 ## War
 
-The current war, target calls, hit rates, past wars
+The current war, target calls, three-star rates, past wars
 
 | Command | What it does |
 | --- | --- |
@@ -211,7 +211,7 @@ Standings, rounds, stars and missed attacks
 
 ## Clan Capital
 
-Raid weekends and capital gold
+Raid Weekends and Capital Gold
 
 | Command | What it does |
 | --- | --- |
@@ -262,9 +262,9 @@ All your clans side by side
 | `/summary war-results [season] [clans] [war_type]` | Season war wins/losses per clan |
 | `/summary wars [clans]` | Current war status for every clan |
 
-## Armies and super troops
+## Armies and Super Troops
 
-What's in an army link, and who has a super troop active
+What's in an army link, and who has a Super Troop active
 
 | Command | What it does |
 | --- | --- |
