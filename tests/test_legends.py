@@ -84,13 +84,27 @@ def test_alert_embed():
         occurred_at=datetime(2026, 11, 7, tzinfo=UTC),
     )
     assert e.title == "Amy (#A)" and "**Attack**" in e.description
-    assert "+25" in e.description and "5,055" in e.description
+    assert "+25" in e.description and "5,055" in e.description and e.color == E.GAIN_COLOR
     fields = {f.name: f.value for f in e.fields}
     assert fields["Attacks"] == "**2/8** · ▲ **+65**"
     assert fields["Defenses"] == "**1/8** · ▼ **-10**"
     assert fields["Net today"] == "▲ **+55**"
     d = E.alert_embed(name="Amy", tag="#A", kind="defense", trophies=-10, trophies_after=5045, stats=stats)
-    assert "**Defense**" in d.description and d.color == E.DEFENSE_COLOR
+    assert "**Defense**" in d.description and d.color == E.LOSS_COLOR
+
+
+def test_a_defense_that_gains_trophies_has_the_color_of_its_arrow():
+    """Below Legend League I: a red stripe stood beside a green arrow."""
+    e = E.alert_embed(
+        name="Amy",
+        tag="#A",
+        kind="defense",
+        trophies=40,
+        trophies_after=640,
+        stats=repo.DayStats("#A", defenses=[40], weekly=True),
+        battle_type="ranked",
+    )
+    assert "▲ **+40**" in e.description and e.color == E.GAIN_COLOR
 
 
 def test_top_players_embed_highlight():

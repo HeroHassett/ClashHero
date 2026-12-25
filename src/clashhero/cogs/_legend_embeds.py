@@ -34,8 +34,8 @@ from clashhero.utils.ranked import LEGEND_ONE, LEGEND_RESET_TROPHIES
 from clashhero.utils.seasons import Window, season_by_id, season_for_date, season_label
 from clashhero.utils.style import SEP
 
-ATTACK_COLOR = discord.Color.green()
-DEFENSE_COLOR = discord.Color.red()
+GAIN_COLOR = discord.Color.green()
+LOSS_COLOR = discord.Color.red()
 LATEST_BATTLES = 8
 NAME_WIDTH = 15  # display columns for a player's name in a table (names go last, so they never misalign)
 TABLE_LIMIT = 4000  # characters of table in an embed description (Discord allows 4,096)
@@ -340,7 +340,7 @@ def alert_embed(
     e = discord.Embed(
         title=name_and_tag(name, tag),
         url=player_link(tag),
-        color=ATTACK_COLOR if is_attack else DEFENSE_COLOR,
+        color=GAIN_COLOR if is_attack or trophies > 0 else LOSS_COLOR,
         description="\n".join(lines),
     )
     e.add_field(name="Attacks", value=f"**{count(stats.attacks, stats.cap)}** · {_trophies(stats.offense)}")
