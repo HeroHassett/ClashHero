@@ -41,7 +41,7 @@ from clashhero.utils.fmt import (
     ts,
 )
 from clashhero.utils.fmt import stars as text_stars
-from clashhero.utils.ranked import LEGEND_ONE, LEGEND_RESET_TROPHIES
+from clashhero.utils.ranked import LEGEND_ONE, LEGEND_RESET_TROPHIES, is_tracked_ranked
 from clashhero.utils.seasons import Window, season_by_id, season_for_date, season_label
 from clashhero.utils.style import ICONS, SEP
 
@@ -629,20 +629,22 @@ def _name_history(names: Sequence[str], limit: int = 1024) -> str:
 BOARD_HEADS = ("#", "CUPS", "TODAY", "A/D", "NAME")
 
 
+def battles_known(entry: BoardEntry) -> bool:
+    """Whether a player without battles on a board had none. Below Dragon League 28 they aren't recorded.
+    Of an earlier week no league is known."""
+    fought = entry.stats.attacks or entry.stats.defenses
+    return bool(fought) or entry.league is None or is_tracked_ranked(entry.league)
+
+
 def board_lines(entries: Sequence[BoardEntry]) -> list[list[Any]]:
     """Table rows: the place, the trophies, what today brought, how many attacks and defenses it had
     (``8/8``) and the name. The stars and each battle are on the player's day, their Town Hall is on
     /legends logs."""
-    return [
-        [
-            i,
-            _cell(e.trophies),
-            net_change(e.stats.net),
-            f"{len(e.stats.attacks)}/{len(e.stats.defenses)}",
-            e.name,
-        ]
-        for i, e in enumerate(entries, 1)
-    ]
+    rows = []
+    for i, e in enumerate(entries, 1):
+        today = [net_change(e.stats.net), f"{len(e.stats.attacks)}/{len(e.stats.defenses)}"]
+        rows.append([i, _cell(e.trophies), *(today if battles_known(e) else [MISSING, MISSING]), e.name])
+    return rows
 
 
 def latest_battles(entries: Sequence[BoardEntry], limit: int = LATEST_BATTLES) -> list[tuple[str, Hit]]:
