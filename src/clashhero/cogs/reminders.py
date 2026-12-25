@@ -252,7 +252,8 @@ class Reminders(BaseCog):
         until: datetime,
     ) -> bool:
         """``once`` names the reminder, ``until`` is when it's over (see ``send_to_channel``). When it
-        takes several messages the first decides whether it went out: nobody is pinged twice."""
+        takes several messages the first decides whether it went out: trouble with a later one doesn't
+        start it over."""
         tags = [p.player_tag for _, pending in sections for p in pending]
         links = await self.db.links_for_tags(tags)
         msgs = build_messages(

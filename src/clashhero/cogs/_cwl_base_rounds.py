@@ -977,8 +977,8 @@ async def _rows_to_remind(db, now: datetime) -> list[Mapping[str, Any]]:
 
 async def _remind(bot, assignment_id: int, now: datetime) -> bool:
     """Send the player their base again as their one reminder to set it, by the same delivery,
-    if it's still due once it's this round's turn to send. It's marked reminded first, so it's
-    never sent twice; one that Discord couldn't take is due again. Returns True when a reminder went
+    if it's still due once it's this round's turn to send. It's marked reminded first, so a crash
+    doesn't repeat it; one that Discord couldn't take is due again. Returns True when a reminder went
     out."""
     db = bot.db
     a = await repo.get_assignment(db, assignment_id)

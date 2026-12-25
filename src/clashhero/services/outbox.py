@@ -7,6 +7,7 @@ holds a post up for about two minutes at most, so a long outage doesn't end in a
 
 A post that goes out once (``once``: a reminder, a summary) must not get lost that way: it's given up
 within seconds with ``Undelivered``, and whoever sends it tries again later, while it's still of use.
+Within a few minutes Discord recognises it and doesn't post it twice; after that it may (see ``_once``).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import math
 import secrets
 import weakref
 from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -44,7 +46,7 @@ RETRY_DELAYS = (2, 5, 15, 30, 60)
 PATIENCE = 120  # seconds Discord's own trouble may hold up a post
 SHORT_PATIENCE = 10  # the same when its sender comes back with it, or somebody waits for the answer
 TRY_SECONDS = 60  # a try without an answer by then has failed
-OWN_TRIES = 25  # seconds discord.py goes on by itself with a try that Discord answers with an error
+OWN_TRIES = 50  # seconds discord.py goes on by itself with a try's two requests while Discord has trouble
 AT_ONCE = 25  # tries at the same time: Discord takes 50 requests a second, and shuts out who keeps on
 # Rate limits Discord reports with an error code rather than (or as well as) a 429: slowmode, the
 # channel write limit, opening direct messages too fast.
@@ -182,6 +184,22 @@ def _nonce(key: tuple[str, int], once: str | None) -> str:
     return secrets.token_hex(8) if once is None else hashlib.sha256(f"{key} {once}".encode()).hexdigest()[:16]
 
 
+async def _once(
+    bot: ClashHeroBot, key: tuple[str, int], nonce: str, send: Callable[[str], Awaitable[T]]
+) -> T:
+    """``send(nonce)`` for a post that goes out once. What Discord answers with an error may arrive all
+    the same, and after a few minutes it has forgotten the nonce: the next try posts it a second time.
+    So after trouble none is made until Discord answers another request. (While it fails at nothing but
+    posting, that doesn't help.)"""
+    if _lanes()[key].failing:
+        with suppress(discord.NotFound, discord.Forbidden):  # an answer too
+            await (bot.fetch_channel if key[0] == "channel" else bot.fetch_user)(key[1])
+    try:
+        return await send(nonce)
+    except discord.NotFound:  # the nonce of a message that was deleted a moment ago
+        return await send(_nonce(key, None))
+
+
 def _log_failure(key: tuple[str, int], what: str, e: Exception) -> None:
     """Log a post that's lost. A channel that refuses posts does so for a while: once a day is enough."""
     level = logging.WARNING
@@ -203,6 +221,7 @@ def not_updated(channel_id: int, what: str, e: Exception) -> None:
 
 
 async def _post(
+    bot: ClashHeroBot,
     key: tuple[str, int],
     what: str,
     send: Callable[[str], Awaitable[T]],
@@ -214,8 +233,12 @@ async def _post(
     nonce, known = _nonce(key, once), _lanes()[key].failing
     if once is not None:
         patience = SHORT_PATIENCE
+
+    def attempt() -> Awaitable[T]:
+        return send(nonce) if once is None else _once(bot, key, nonce, send)
+
     try:
-        return await _one_at_a_time(key, lambda: send(nonce), patience=patience, until=until)
+        return await _one_at_a_time(key, attempt, patience=patience, until=until)
     except FAILURES as e:
         if once is not None and (_retry_after(e) is not None or discord_down(e)):
             level = logging.DEBUG if known else logging.INFO
@@ -265,7 +288,7 @@ async def send_to_channel(
             file.reset()  # a failed attempt may have read it already
         return await ch.send(nonce=nonce, **kwargs)  # type: ignore[union-attr]
 
-    return await _post(("channel", channel_id), what, post, once, until, patience)
+    return await _post(bot, ("channel", channel_id), what, post, once, until, patience)
 
 
 async def is_member(guild: discord.Guild | None, user_id: int) -> bool:
@@ -307,7 +330,7 @@ async def send_dm(
         await user.send(nonce=nonce, **kwargs)
         return True
 
-    return bool(await _post(("user", user_id), what, post, once, until, patience))
+    return bool(await _post(bot, ("user", user_id), what, post, once, until, patience))
 
 
 async def send_clan_log(
@@ -409,7 +432,11 @@ async def update_live_message(
                 return message_id
             except discord.NotFound:
                 pass
-        return (await ch.send(embeds=embeds, view=view, nonce=nonce)).id  # type: ignore[union-attr]
+
+        async def post(nonce: str) -> discord.Message:
+            return await ch.send(embeds=embeds, view=view, nonce=nonce)  # type: ignore[union-attr]
+
+        return (await _once(bot, key, nonce, post)).id
 
     try:
         shown = await _one_at_a_time(key, show, patience=SHORT_PATIENCE)
