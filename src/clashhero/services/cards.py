@@ -328,15 +328,13 @@ def _star(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float, fill: RGB) 
 
 
 def _zone_mark(draw: ImageDraw.ImageDraw, cx: float, cy: float, zone: str | None) -> None:
-    w, h = _px(14), _px(10)
+    w, h = _px(20), _px(14)
     if zone == "up":
         draw.polygon([(cx, cy - h / 2), (cx + w / 2, cy + h / 2), (cx - w / 2, cy + h / 2)], fill=UP)
     elif zone == "down":
         draw.polygon([(cx - w / 2, cy - h / 2), (cx + w / 2, cy - h / 2), (cx, cy + h / 2)], fill=DOWN)
     else:
-        draw.rounded_rectangle(
-            (cx - _px(6), cy - _px(1.5), cx + _px(6), cy + _px(1.5)), radius=_px(1.5), fill=SAME
-        )
+        draw.rounded_rectangle((cx - _px(8), cy - _px(2), cx + _px(8), cy + _px(2)), radius=_px(2), fill=SAME)
 
 
 def _contained_image(data: bytes | None, size: int, fill: bool = False) -> Image.Image | None:
@@ -373,7 +371,7 @@ def _placeholder_badge(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int]
         (x0 + inset, y0 + inset, x1 - inset, y1 - inset), fill=(32, 32, 42), outline=BORDER, width=_px(2)
     )
     initial = next((c for c in name if c.isalnum()), "")
-    runs = _runs(initial.upper(), _text_fonts(20, 600)) if initial else []
+    runs = _runs(initial.upper(), _text_fonts(24, 600)) if initial else []
     if runs:
         width = _runs_width(runs)
         _draw_runs(draw, (x0 + x1) / 2 - width / 2, _baseline(runs[0][1], (y0 + y1) / 2), runs, MUTED)
@@ -401,28 +399,32 @@ WIDTH = 1000
 PAD = 36
 LOGO_SIZE = 88
 HEADER_TOP = 38
-LABELS_BASELINE = 172
-ROWS_TOP = 186
-ROW_H = 64
-ROW_GAP = 8
 BOTTOM_PAD = 32
 RADIUS = 14
 
+# The standings card. Its text fills the rows: on a phone the card is only about 259 points wide.
+LABELS_BASELINE = 178
+ROWS_TOP = 192
+ROW_H = 64
+ROW_GAP = 8
+ROWS_PAD = 26  # below the last row
+
 # Column positions, relative to the row's left edge (row width = WIDTH - 2 * PAD = 928).
-COL_ARROW = 30
-COL_RANK = 66
-COL_BADGE = 96
-BADGE = 48
-COL_NAME = 160
+COL_ARROW = 28
+COL_RANK = 70
+COL_BADGE = 104
+BADGE = 56
+COL_NAME = 182
 COL_STAR = 722  # star icon centre; the number sits right-aligned just before it
-COL_DEST = 900  # right edge
-NAME_MAX_RIGHT = 630
+STANDINGS_STAR_R = 14
+COL_DEST = 904  # right edge
+NAME_MAX_RIGHT = 620
 
 
 def card_height(rows: int) -> int:
     if rows == 0:
-        return ROWS_TOP + ROW_H + BOTTOM_PAD
-    return ROWS_TOP + rows * (ROW_H + ROW_GAP) - ROW_GAP + BOTTOM_PAD
+        return ROWS_TOP + ROW_H + ROWS_PAD
+    return ROWS_TOP + rows * (ROW_H + ROW_GAP) - ROW_GAP + ROWS_PAD
 
 
 def render_cwl_standings(
@@ -469,12 +471,12 @@ def _render_standings(
     _header(canvas, draw, season, round_label, league, league_icon, final, medals)
 
     left = PAD
-    labels = _inter(12, 600)
+    labels = _inter(18, 600)
     base = _px(LABELS_BASELINE)
     if any(r.rank is not None for r in rows):
         _tracked(draw, _px(left + (COL_ARROW + COL_RANK) / 2), base, "POS", labels, DIM, _px(1.6), "center")
     _tracked(draw, _px(left + COL_BADGE), base, "CLAN", labels, DIM, _px(1.6), "left")
-    _tracked(draw, _px(left + COL_STAR + 10), base, "STARS", labels, DIM, _px(1.6), "right")
+    _tracked(draw, _px(left + COL_STAR + STANDINGS_STAR_R), base, "STARS", labels, DIM, _px(1.6), "right")
     _tracked(draw, _px(left + COL_DEST), base, "DESTRUCTION", labels, DIM, _px(1.6), "right")
 
     if not rows:
@@ -542,20 +544,20 @@ def _header(
     _draw_logo(canvas, draw)
     x = _px(PAD + LOGO_SIZE + 24)
     max_w = _px(WIDTH - PAD) - x
-    _tracked(draw, x, _px(HEADER_TOP + 18), "GROUP STANDINGS", _inter(13, 600), GOLD, _px(1.9), "left")
-    _title(canvas, x, _px(HEADER_TOP + 58), f"Clan War League · {season}", max_w)
+    _tracked(draw, x, _px(HEADER_TOP + 8), "GROUP STANDINGS", _inter(18, 600), GOLD, _px(1.9), "left")
+    _title(canvas, x, _px(HEADER_TOP + 52), f"Clan War League · {season}", max_w, 42)
 
-    fonts = _text_fonts(18, 500)
-    sx, sb = x, _px(HEADER_TOP + 88)
+    fonts = _text_fonts(26, 500)
+    sx, sb = x, _px(HEADER_TOP + 91)
     if medals:  # right-aligned on the league line; the league and round text yield to it
         medal_runs = fit_runs(medals, fonts, max_w // 3)
         mw = _runs_width(medal_runs)
         _draw_runs(draw, x + max_w - mw, sb, medal_runs, GOLD_LIGHT)
         max_w -= mw + _px(16)
     if league:
-        icon = _contained_image(league_icon, _px(26))
+        icon = _contained_image(league_icon, _px(36))
         if icon is not None:  # the league's badge before its name, centred on the text
-            canvas.paste(icon, (sx, sb - _px(6) - icon.height // 2), icon)
+            canvas.paste(icon, (sx, sb - _px(9) - icon.height // 2), icon)
             sx += icon.width + _px(8)
         runs = fit_runs(league, fonts, max_w // 2)
         _draw_runs(draw, sx, sb, runs, TEXT)
@@ -601,7 +603,7 @@ def _row(canvas: Image.Image, draw: ImageDraw.ImageDraw, top: int, row: CardRow,
 
     if row.rank is not None:
         _zone_mark(draw, _px(left + COL_ARROW), cy, row.zone)
-        rank_font = _inter(24, 700)
+        rank_font = _inter(34, 700)
         draw.text(
             (_px(left + COL_RANK), _baseline(rank_font, cy)),
             str(row.rank),
@@ -620,19 +622,19 @@ def _row(canvas: Image.Image, draw: ImageDraw.ImageDraw, top: int, row: CardRow,
             badge, (bx + (_px(BADGE) - badge.width) // 2, by + (_px(BADGE) - badge.height) // 2), badge
         )
 
-    name_fonts = _text_fonts(22, 600)
+    name_fonts = _text_fonts(31, 600)
     runs = fit_runs(row.name, name_fonts, _px(NAME_MAX_RIGHT - COL_NAME))
     if not runs:
         runs = fit_runs(row.tag or "?", name_fonts, _px(NAME_MAX_RIGHT - COL_NAME))
     _draw_runs(draw, _px(left + COL_NAME), _baseline(name_fonts[0], cy), runs, TEXT)
 
-    num = _inter(24, 700)
+    num = _inter(34, 700)
     draw.text(
-        (_px(left + COL_STAR - 16), _baseline(num, cy)), str(row.stars), font=num, fill=TEXT, anchor="rs"
+        (_px(left + COL_STAR - 20), _baseline(num, cy)), str(row.stars), font=num, fill=TEXT, anchor="rs"
     )
-    _star(draw, _px(left + COL_STAR), cy, _px(10.5), GOLD)
+    _star(draw, _px(left + COL_STAR), cy, _px(STANDINGS_STAR_R), GOLD)
 
-    dest = _inter(20, 500)
+    dest = _inter(30, 500)
     draw.text(
         (_px(left + COL_DEST), _baseline(dest, cy)),
         f"{row.destruction:,.0f}%",
