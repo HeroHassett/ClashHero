@@ -789,15 +789,19 @@ class Database:
         """Somebody deleted the message: its row has none until another one is posted."""
         await self.execute("UPDATE live_messages SET message_id = NULL WHERE message_id = ?", (message_id,))
 
-    async def delete_live_message(self, guild_id: int, kind: str, scope: str) -> Row | None:
+    async def delete_live_message(
+        self, guild_id: int, kind: str, scope: str, channel_id: int | None = None
+    ) -> Row | None:
         """Returns the row as it was (None: there's none), to delete its message by. All in one step: a
-        message that's posted at this moment is either in that row, or finds none and goes again."""
+        message that's posted at this moment is either in that row, or finds none and goes again.
+        ``channel_id``: see ``live_message``."""
         async with self.batch():
-            row = await self.live_message(guild_id, kind, scope)
-            await self.execute(
-                "DELETE FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ?",
-                (guild_id, kind, scope),
-            )
+            row = await self.live_message(guild_id, kind, scope, channel_id)
+            if row is not None:
+                await self.execute(
+                    "DELETE FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ?",
+                    (guild_id, kind, scope),
+                )
         return row
 
     async def live_message(

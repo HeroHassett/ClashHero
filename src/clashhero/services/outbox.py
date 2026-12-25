@@ -500,7 +500,7 @@ async def update_live_message(
                 ch = await bot.fetch_channel(channel_id)
             except (discord.NotFound, discord.Forbidden) as e:
                 log.warning("Live message channel %s can't be reached: %s", channel_id, e)
-                await bot.db.delete_live_message(*which)
+                await bot.db.delete_live_message(*which, channel_id)
                 return None
         if message_id := stored["message_id"]:
             try:
