@@ -364,7 +364,7 @@ def _zone_mark(draw: ImageDraw.ImageDraw, cx: float, cy: float, zone: str | None
         draw.polygon([(cx, cy - h / 2), (cx + w / 2, cy + h / 2), (cx - w / 2, cy + h / 2)], fill=UP)
     elif zone == "down":
         draw.polygon([(cx - w / 2, cy - h / 2), (cx + w / 2, cy - h / 2), (cx, cy + h / 2)], fill=DOWN)
-    else:
+    elif zone == "same":
         draw.rounded_rectangle((cx - _px(8), cy - _px(2), cx + _px(8), cy + _px(2)), radius=_px(2), fill=SAME)
 
 
@@ -414,8 +414,9 @@ def _placeholder_badge(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int]
 @dataclass(frozen=True)
 class CardRow:
     """One clan in the standings. ``rank``: its place, None while there are none (nobody has fought);
-    ``zone``: 'up' (promotion place), 'down' (demotion place) or None; ``destruction``: the group's
-    tiebreak total (sum of destruction % over every base attacked)."""
+    ``zone``: 'up' (promotion place), 'down' (demotion place), 'same' (stays in its league) or None
+    (not known, so nothing is drawn); ``destruction``: the group's tiebreak total (sum of destruction %
+    over every base attacked)."""
 
     rank: int | None
     zone: str | None
@@ -443,6 +444,7 @@ ROWS_PAD = 26  # below the last row
 # Column positions, relative to the row's left edge (row width = WIDTH - 2 * PAD = 928).
 COL_ARROW = 28
 COL_RANK = 70
+COL_POS = 49  # the middle of both: their heading, and the place when there are no arrows
 COL_BADGE = 104
 BADGE = 56
 COL_NAME = 182
@@ -505,7 +507,7 @@ def _render_standings(
     labels = _inter(18, 600)
     base = _px(LABELS_BASELINE)
     if any(r.rank is not None for r in rows):
-        _tracked(draw, _px(left + (COL_ARROW + COL_RANK) / 2), base, "POS", labels, DIM, _px(1.6), "center")
+        _tracked(draw, _px(left + COL_POS), base, "POS", labels, DIM, _px(1.6), "center")
     _tracked(draw, _px(left + COL_BADGE), base, "CLAN", labels, DIM, _px(1.6), "left")
     _tracked(draw, _px(left + COL_STAR + STANDINGS_STAR_R), base, "STARS", labels, DIM, _px(1.6), "right")
     _tracked(draw, _px(left + COL_DEST), base, "DESTRUCTION", labels, DIM, _px(1.6), "right")
@@ -524,10 +526,11 @@ def _render_standings(
         )
 
     hl = (highlight or "").strip()
+    col_rank = COL_RANK if any(r.zone for r in rows) else COL_POS
     for i, row in enumerate(rows):
         top = ROWS_TOP + i * (ROW_H + ROW_GAP)
         is_hl = bool(hl) and (row.tag == hl if row.tag else row.name == hl)
-        _row(canvas, draw, top, row, is_hl)
+        _row(canvas, draw, top, row, is_hl, col_rank)
 
     return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
 
@@ -622,7 +625,14 @@ def _highlight_border(w: int, h: int) -> Image.Image:
     return _gradient((w, h), BRAND_GRADIENT)
 
 
-def _row(canvas: Image.Image, draw: ImageDraw.ImageDraw, top: int, row: CardRow, highlighted: bool) -> None:
+def _row(
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    top: int,
+    row: CardRow,
+    highlighted: bool,
+    col_rank: int,
+) -> None:
     left = PAD
     box = (_px(left), _px(top), _px(WIDTH - PAD), _px(top + ROW_H))
     w, h = box[2] - box[0], box[3] - box[1]
@@ -636,7 +646,7 @@ def _row(canvas: Image.Image, draw: ImageDraw.ImageDraw, top: int, row: CardRow,
         _zone_mark(draw, _px(left + COL_ARROW), cy, row.zone)
         rank_font = _inter(34, 700)
         draw.text(
-            (_px(left + COL_RANK), _baseline(rank_font, cy)),
+            (_px(left + col_rank), _baseline(rank_font, cy)),
             str(row.rank),
             font=rank_font,
             fill={"up": UP, "down": DOWN}.get(row.zone or "", GOLD_LIGHT if highlighted else TEXT),

@@ -70,7 +70,7 @@ def test_league_badge_goes_before_the_league_name():
 
 ZONED = [
     cards.CardRow(i + 1, z, f"Clan {i}", None, 80 - i, 900.0 - i, f"#C{i}")
-    for i, z in enumerate(["up", None, None, None, None, None, "down", "down"])
+    for i, z in enumerate(["up", *["same"] * 5, "down", "down"])
 ]
 ZONE_BASE = {"season": "November 2026", "round_label": "4/7", "league": "Master League II", "rows": ZONED}
 
@@ -96,6 +96,12 @@ def _near(pixels, color, tol=40):
     return any(all(abs(a - b) <= tol for a, b in zip(p, color, strict=True)) for p in pixels)
 
 
+def _middle(im: Image.Image, color, x: tuple[int, int], y: int) -> float:
+    """Where the text in ``color`` around the line ``y`` has its middle, between two columns."""
+    drawn = [c for c in range(*x) if _near(_pixels(im, (c, y - 8, c + 1, y + 8)), color, 25)]
+    return (drawn[0] + drawn[-1]) / 2
+
+
 def test_zone_arrows_and_place_numbers_follow_the_zone():
     im = open_png(cards.render_cwl_standings(**ZONE_BASE))
     assert _near(_arrow_cell(im, 0), cards.UP) and _near(_place_cell(im, 0), cards.UP)
@@ -104,6 +110,17 @@ def test_zone_arrows_and_place_numbers_follow_the_zone():
     mid = _arrow_cell(im, 3)
     assert _near(mid, cards.SAME) and not _near(mid, cards.UP) and not _near(mid, cards.DOWN)
     assert not _near(_place_cell(im, 3), cards.UP) and not _near(_place_cell(im, 3), cards.DOWN)
+
+
+def test_places_without_known_zones_have_no_marks_and_stand_under_their_heading():
+    """A dash would say that the clan stays in its league."""
+    rows = [cards.CardRow(8, None, f"Clan {i}", None, 80 - i, 900.0, f"#C{i}") for i in range(6)]
+    im = open_png(cards.render_cwl_standings(**{**ZONE_BASE, "rows": rows}))
+    for row in range(6):
+        assert not any(_near(_arrow_cell(im, row), c) for c in (cards.UP, cards.DOWN, cards.SAME))
+    before_badge = (cards.PAD + 4, cards.PAD + cards.COL_BADGE - 4)
+    heading = _middle(im, cards.DIM, before_badge, cards.LABELS_BASELINE - 6)
+    assert abs(_middle(im, cards.TEXT, before_badge, cards.ROWS_TOP + cards.ROW_H // 2) - heading) <= 1.5
 
 
 def test_before_the_first_battle_a_row_has_no_place_and_no_mark():
@@ -142,7 +159,7 @@ def _letter_height(im: Image.Image, color, x: tuple[int, int], middle: int, reac
 
 def test_the_text_is_large_enough_for_a_phone():
     """There the card's 1000 px are 259 points wide, and nobody should have to zoom in."""
-    row = cards.CardRow(8, None, "HHH", badge_png(), 888, 8888.0, "#C")
+    row = cards.CardRow(8, "same", "HHH", badge_png(), 888, 8888.0, "#C")
     im = open_png(cards.render_cwl_standings(**{**ZONE_BASE, "rows": [row] * 8}))
     assert im.size == (1000, 786)
     middle, left = cards.ROWS_TOP + cards.ROW_H // 2, cards.PAD
