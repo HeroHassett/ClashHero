@@ -27,6 +27,13 @@ async def seed_raid(db):
     )
 
 
+@pytest.fixture
+def raid_saturday(monkeypatch):
+    """The capital pages read a time during the weekend of November 6."""
+    for module in ("utils.seasons", "cogs.capital"):
+        monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: datetime(2026, 11, 7, 12, tzinfo=UTC))
+
+
 async def test_raid_weekends(db):
     await seed_raid(db)
     latest = await cr.raid_weekend(db, "#C")
@@ -167,7 +174,7 @@ def interaction(db, guild_id=None):
     ), bot
 
 
-def test_raid_weekend_text():
+def test_raid_weekend_text(raid_saturday):
     from clashhero.cogs.capital import raid_weekend_text
     from clashhero.utils.fmt import ts
 
@@ -184,15 +191,16 @@ def test_raid_weekend_text():
     members = [{"name": "Alice", "attacks": 6, "attack_limit": 6, "loot": 30000}]
     head, board = raid_weekend_text(summary, members).split("```", 1)
     assert head.splitlines() == [
-        f"**Ended** · {ts(summary['start_time'], 'd')} – {ts(summary['end_time'], 'd')}",
+        f"Ended {ts(summary['end_time'])}",
         "**50,000** Capital Gold looted",
         "**30** attacks · **12** districts destroyed",
         "**216** medals per attack · **350** for defense",
         "**1,646** with all 6 attacks",
     ]
     assert board.split("\n")[1:3] == ["#  ATK  LOOT    NAME", "1  6/6  30,000  Alice"]
+    on = {"start_time": "2026-11-06T07:00:00+00:00", "end_time": "2026-11-09T07:00:00+00:00"}
     ongoing = raid_weekend_text(
-        {**summary, "state": "ongoing", "offensive_reward": 0, "defensive_reward": 0}, []
+        {**summary, **on, "state": "ongoing", "offensive_reward": 0, "defensive_reward": 0}, []
     )
     assert ongoing.startswith("**Ongoing** · ends <t:") and "medals" not in ongoing
     assert ongoing.endswith("Nobody has raided yet.")
@@ -210,7 +218,7 @@ def test_raid_weekend_text_icons(monkeypatch):
     assert lines[2].startswith("<:ui_sword:2> **0** attacks")
 
 
-async def test_raids_and_history_commands(db):
+async def test_raids_and_history_commands(db, raid_saturday):
     from clashhero.cogs.capital import Capital
 
     await seed_raid(db)
@@ -219,9 +227,8 @@ async def test_raids_and_history_commands(db):
     await Capital.raids.callback(Capital(bot), inter, None, 0)
     [msg] = inter.followup.sent
     e = msg["embed"]
-    assert (
-        e.title == "Raid weekend" and e.author.name == "Main" and e.author.icon_url == "https://badge/c.png"
-    )
+    assert e.title == "Raid Weekend · Nov 6 – 9"
+    assert e.author.name == "Main" and e.author.icon_url == "https://badge/c.png"
     assert "**50,000** Capital Gold looted" in e.description and "Alice" in e.description
     assert e.fields[0].name == "▼ Not raided yet (1)" and e.fields[0].value == "Dan"  # still on
     await Capital.raids.callback(Capital(bot), inter, None, 1)
@@ -262,7 +269,7 @@ async def raids_page(db, weeks_back=0):
 
 
 @pytest.fixture
-async def clan(db):
+async def clan(db, raid_saturday):
     """The clan with a weekend that ended on November 2 at 07:00 without anybody's attack, and one that
     is on."""
     await seed_raid(db)

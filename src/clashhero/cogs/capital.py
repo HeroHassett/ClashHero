@@ -1,4 +1,4 @@
-"""Clan Capital: raid weekend summaries, capital gold contributions and player raid history."""
+"""Clan Capital: Raid Weekends, Capital Gold contributions and a player's raid history."""
 
 from __future__ import annotations
 
@@ -46,14 +46,12 @@ def _stat(icon: str, value: Any, label: str) -> str:
 
 
 def raid_weekend_lines(summary: Mapping[str, Any]) -> list[str]:
-    """When the raid weekend ran, then its loot, attacks, districts and (once paid) medals."""
+    """When the Raid Weekend ends or ended, then its loot, attacks, districts and (once paid) medals."""
     gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
-    if summary.get("state") == "ongoing":
-        when = icon_text(EMOJIS.get("ui_stopwatch"), f"**Ongoing** · ends {ts(summary['end_time'])}")
-    else:
-        when = f"**Ended** · {ts(summary['start_time'], 'd')} – {ts(summary['end_time'], 'd')}"
+    end = ts(summary["end_time"])
+    when = f"**Ongoing**{SEP}ends {end}" if summary.get("state") == "ongoing" else f"Ended {end}"
     return [
-        when,
+        icon_text(EMOJIS.get("ui_stopwatch"), when),
         _stat(gold, summary.get("total_loot") or 0, "Capital Gold looted"),
         icon_text(sword, bold_count(summary.get("attack_count") or 0, "attack"))
         + f" · {bold_count(summary.get('districts_destroyed') or 0, 'district')} destroyed",
@@ -196,10 +194,11 @@ class Capital(BaseCog):
                 missing = await cap_repo.raid_non_participants(self.db, tag, weekend["start_time"])
         text = raid_weekend_text(summary, members)
         clan_row = await self.db.get_clan_row(tag)
+        title = f"Raid Weekend{SEP}{weekend_dates(summary['start_time'])}"
         e = await make_embed(
             self.bot,
             interaction.guild_id,
-            title=icon_text(EMOJIS.get("res_capital_gold"), "Raid weekend"),
+            title=icon_text(EMOJIS.get("res_capital_gold"), title),
             description=f"{saved}\n{text}" if saved else text,
         )
         clan_row_header(e, clan_row, tag)
