@@ -173,7 +173,7 @@ async def test_a_reminder_goes_out_once(db):
     for _ in range(2):  # two minutes
         await cog.reminder_loop()
     [post] = channel.posts
-    assert post["content"].startswith("Raid now!") and "<@10> Alice 2/6" in post["content"]
+    assert post["content"].startswith("Raid now!") and "<@10> Alice (4 attacks left)" in post["content"]
 
 
 @pytest.mark.parametrize(("mode", "pinged"), [("optin", "<@10>"), ("optout", "<@20>")])

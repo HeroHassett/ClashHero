@@ -178,11 +178,7 @@ async def send_error(interaction: discord.Interaction, error: BaseException) -> 
         msg = "Something went wrong running that command. It's been logged; try again in a moment."
     try:
         embed = fail_embed(await _about_typed_tag(interaction, error) or msg)
-        if interaction.response.is_done():
-            await _drop_public_placeholder(interaction)
-            await interaction.followup.send(embed=embed, ephemeral=True)
-        else:
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+        await answer_privately(interaction, embed)
     except discord.HTTPException as e:
         # The user then sees "The application did not respond" (Discord waits 3 seconds for the
         # first reply), so say what they should have seen and how long after it was used.
@@ -191,6 +187,15 @@ async def send_error(interaction: discord.Interaction, error: BaseException) -> 
         log.warning(
             "Couldn't send the error reply for /%s (%s after it was used): %s. It said: %s", name, age, e, msg
         )
+
+
+async def answer_privately(interaction: discord.Interaction, embed: discord.Embed) -> None:
+    """Answer only the person who used the command, also when it deferred for everybody."""
+    if interaction.response.is_done():
+        await _drop_public_placeholder(interaction)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+    else:
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 async def send_answer(interaction: discord.Interaction, **message: Any) -> None:
