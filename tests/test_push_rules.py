@@ -569,16 +569,27 @@ def test_a_forgotten_player_who_doesnt_qualify_has_no_place():
 
 
 def test_several_forgotten_players_get_the_places_they_would_have_together():
-    forgotten = [player("Bob", 219), player("Dave", 300)]
-    season = facts(player("Alice", 90), player("Carol", 551), others=forgotten)
-    assert would_be(EVENT, season) == [(2, "Bob", "$40", "$20"), (3, "Dave", "$30", "–")]
+    """What they're promised is what adding all of them gives: nobody wins the prize of someone ahead."""
+    event_players = player("Alice", 90), player("Carol", 551)
+    forgotten = player("Bob", 219), player("Dave", 300), player("Erin", 400)
+    promised = would_be(EVENT, facts(*event_players, others=forgotten))
+    assert promised == [(2, "Bob", "$40", "$20"), (3, "Dave", "$30", "–"), (4, "Erin", "–", "–")]
+    added = table(rules.evaluate(EVENT, facts(*event_players, *forgotten)))
+    assert promised == [x for x in added if x[1] in ("Bob", "Dave", "Erin")]
+
+
+def next_in_line(event, season):
+    return [e.name for e in rules.next_in_line(event, rules.outside(event, season))]
 
 
 def test_a_forgotten_player_isnt_hidden_by_the_others_ahead():
     """Leaders may have left those out on purpose: added alone, Erin would be 2nd."""
-    forgotten = [player("Bob", 219), player("Dave", 300), player("Erin", 400)]
+    late = player("Late", 95, joined(dec(20, 12)))  # doesn't qualify, so she takes nobody's place
+    forgotten = [late, player("Bob", 219), player("Dave", 300), player("Erin", 400)]
     season = facts(player("Alice", 90), player("Carol", 551), others=forgotten)
-    assert would_be(EVENT, season)[2] == (2, "Erin", "$40", "–")
+    assert next_in_line(EVENT, season) == ["Erin"]  # Bob and Dave win a prize either way
+    one = push(clan=[(1, 1, 50)])
+    assert next_in_line(one, season) == []  # 2nd at best, and there's no prize for that
 
 
 def test_after_the_season_only_who_was_there_at_its_last_reset_can_be_forgotten():

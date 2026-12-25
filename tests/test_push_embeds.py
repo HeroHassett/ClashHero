@@ -894,6 +894,44 @@ def test_the_warning_names_three_and_counts_the_others():
     assert head.endswith("add them with `/pushevent add`: #F0, #F1, #F2")
 
 
+def not_in_the_event(ev, fx, done):
+    """The lines about the clan's other players in ``/pushevent results``, without their numbers."""
+    value = next(f.value for e in results(ev, fx, done) for f in e.fields if "not in the event" in f.name)
+    return [x for x in value.split("\n") if not x.startswith("-# ")]
+
+
+def test_nobody_is_promised_the_prize_of_someone_ahead():
+    """Three prizes and one place taken: with everyone added, the last two win nothing."""
+    forgotten = [player(f"#F{i}", f"Forgotten {i}", 2000 + i, 5300 - i) for i in range(4)]
+    ev, fx, done = final(ALICE, others=forgotten, ev=event(clan_prizes=PLACES[:3]))
+    for head in (leaders(ev, fx, done).description, results(ev, fx, done)[0].description):
+        who = f"{linked('Forgotten 0', '#F0')} (would be 2nd, **$40**) and "
+        assert f"prize place: {who}{linked('Forgotten 1', '#F1')} (would be 3rd, **$30**).\n" in head
+        assert "/pushevent add`: #F0, #F1" in head and "#F2" not in head
+    assert not_in_the_event(ev, fx, done)[:4] == [
+        "**Forgotten 0** · would be 2nd, **$40**",
+        "**Forgotten 1** · would be 3rd, **$30**",
+        "**Forgotten 2** · would be 4th, no prize",
+        "**Forgotten 3** · would be 5th, no prize",
+    ]
+
+
+def test_the_results_say_who_would_win_if_those_ahead_of_them_stay_out():
+    """Leaders may have left those out on purpose, and forgotten somebody below them."""
+    forgotten = [player(f"#F{i}", f"Forgotten {i}", 2000 + i, 5300 - i) for i in range(7)]
+    prizes = event(clan_prizes=PLACES[:2])
+
+    def told(n):
+        *_, line, last = not_in_the_event(*final(ALICE, others=forgotten[:n], ev=prizes))
+        assert last == "Add them with `/pushevent add`."
+        return line
+
+    assert told(1) == "**Forgotten 0** · would be 2nd, **$40**"
+    could = "Could win a prize if those ahead of them aren't added: "
+    assert told(2) == f"{could}**Forgotten 1**"
+    assert told(7) == f"{could}**Forgotten 1**, **Forgotten 2**, **Forgotten 3** and 3 more"
+
+
 def test_a_forgotten_player_whose_days_arent_certain_only_may_win():
     ev, fx, done = final(ALICE, others=(UNSURE,), known_from=LATE_START)
     may = f"{linked('Unsure', '#U')} (may be 2nd, **$50**)"
@@ -923,7 +961,7 @@ def test_the_results_list_the_clans_other_legend_one_players_with_what_would_com
         "-# 5,400 · global #300 · #L",
         "**Bob** · would be 2nd, **$50**",
         "-# 5,333 · global #551 · #B",
-        "**Dan** · would be 3rd, no prize",
+        "**Dan** · would be 4th, no prize",
         "-# 5,010 · global #7,000 · #D",
         "Add them with `/pushevent add`.",
     ]

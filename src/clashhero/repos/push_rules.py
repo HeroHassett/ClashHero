@@ -281,23 +281,30 @@ def evaluate(event: PushEvent, facts: Facts, undecided: Literal["keep", "skip"] 
 
 
 def outside(event: PushEvent, facts: Facts) -> Standings:
-    """The clan's players who aren't in the event, judged as if they were: leaders may have forgotten
-    them. While the season runs that's everyone in the clan (without a rank: in Legend I), after it
-    everyone who was, or may have been, there at its last reset."""
+    """The clan's players who aren't in the event, judged as if all of them were: leaders may have
+    forgotten them. While the season runs that's everyone in the clan (without a rank: in Legend I),
+    after it everyone who was, or may have been, there at its last reset."""
     everyone = evaluate(event, replace(facts, entrants=(*facts.entrants, *facts.others)))
     tags = {e.tag for e in facts.others}
     running = facts.known_until < event.season.end  # the member list is from before the season's end
-    lines, ahead = [], 0
-    for x in everyone.lines:
-        if x.entrant.tag not in tags:
-            ahead += x.place is not None
-        elif running or attendance(event, facts, x.entrant)[facts.as_of] is not False:
-            if x.place is not None and not x.wins:
-                # Leaders may have left out those ahead on purpose, so what counts is the place without them.
-                x = replace(x, place=ahead + 1, place_prize=prize_for(event.clan_prizes, ahead + 1))
-            lines.append(x)
+    lines = tuple(
+        x
+        for x in everyone.lines
+        if x.entrant.tag in tags
+        and (running or attendance(event, facts, x.entrant)[facts.as_of] is not False)
+    )
     unranked = (e for e in everyone.unranked if e.tag in tags and e.legend_one and running)
-    return Standings(tuple(lines), tuple(unranked))
+    return Standings(lines, tuple(unranked))
+
+
+def next_in_line(event: PushEvent, others: Standings) -> list[Entrant]:
+    """Who of the ``outside`` players would win a prize only without those ahead of them there: leaders
+    may have left those out on purpose."""
+    return [
+        x.entrant
+        for ahead, x in enumerate(others.running)
+        if not x.wins and prize_for(event.clan_prizes, x.place - ahead)
+    ]
 
 
 def undecided_matter(event: PushEvent, facts: Facts) -> bool:
