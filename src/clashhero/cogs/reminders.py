@@ -523,7 +523,8 @@ class Reminders(BaseCog):
         already, or have nobody left to remind."""
         for sections in await self._due(rem, clan_tags):
             if await self._posts(rem, sections):
-                return "goes out now"
+                fresh = data_fresh(self.bot, *REMINDER_LOOPS[rem["type"]])
+                return "goes out now" if fresh else "goes out once the game can be read again"
         type_, now, ahead = rem["type"], _now(), []
         if type_ in WARS:
             kind = "cwl" if type_ == "cwl" else rem["war_type"]
@@ -569,8 +570,7 @@ class Reminders(BaseCog):
     ) -> None:
         """Tell the leader what was done, with all that's set in the reminder, and ``notes`` on it."""
         [block], unseen = await self._blocks(interaction, [rem], gone=gone)
-        below = "\n".join([*(() if gone else unseen), *notes])
-        text = f"Reminder {done}:\n{block}\n\n{below}".rstrip()
+        text = "\n\n".join([f"Reminder {done}:\n{block}", *(() if gone else unseen), *notes])
         await interaction.response.send_message(embed=ok_embed(text), ephemeral=True)
 
     def _not_pinged(self, interaction: discord.Interaction, rem: Row) -> list[str]:
@@ -729,6 +729,7 @@ class Reminders(BaseCog):
     async def list_(
         self, interaction: discord.Interaction, type: app_commands.Choice[str] | None = None
     ) -> None:
+        await interaction.response.defer(ephemeral=True)  # many reminders for many clans take a while
         rows = await R.list_reminders(self.db, interaction.guild_id, type.value if type else None)
         blocks, unseen = await self._blocks(interaction, rows)
         closed = await closed_channels(self.bot, [r["channel_id"] for r in rows], embeds=False)
