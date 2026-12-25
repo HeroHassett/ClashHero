@@ -28,7 +28,7 @@ from clashhero.cogs._base import (
 from clashhero.cogs._options import CHANNEL_OPTION, CLAN_OPTION, games_cap_option
 from clashhero.cogs._war_embeds import with_notice
 from clashhero.constants import LIVE_KINDS
-from clashhero.repos.capital import games_counted_since
+from clashhero.repos.capital import clan_games_rows, games_counted_since
 from clashhero.repos.war import cwl_is_over, private_war_logs, stored_cwl_rounds
 from clashhero.services.outbox import take_down, update_live_message
 from clashhero.utils.checks import manager
@@ -179,12 +179,7 @@ class Live(BaseCog):
         color = await guild_color(self.bot, guild_id)
         if kind == "clan_games":
             games = latest_clan_games()
-            rows = await self.db.fetchall(
-                "SELECT g.player_tag, g.points, p.name FROM clan_games_points g "
-                "LEFT JOIN players p ON p.player_tag = g.player_tag "
-                "WHERE g.games_id = ? AND g.clan_tag = ?",
-                (games.id, clan_tag),
-            )
+            rows = await clan_games_rows(self.db, clan_tag, games.id)
             since = await games_counted_since(self.db, clan_tag, games.id)
             cap = board_cap(options, games.id)
             return L.clan_games_embed(name, rows, games, cap=cap, since=since, color=color, **badge)

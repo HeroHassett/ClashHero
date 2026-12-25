@@ -23,17 +23,25 @@ from clashhero.cogs._log_embeds import (
     war_label,
     war_stars,
 )
-from clashhero.cogs._war_embeds import LIVE_WORDS, last_score_line, phone_table, rank_table
+from clashhero.cogs._war_embeds import (
+    LIVE_WORDS,
+    bold_count,
+    last_score_line,
+    left_note,
+    name_tails,
+    phone_table,
+    rank_table,
+)
 from clashhero.constants import CLAN_TYPE_LABELS
 from clashhero.db.database import Database
 from clashhero.repos.capital import (
     GAMES_GOAL,
     GAMES_PLAYER_CAP,
     GAMES_TIERS,
-    by_name,
     counted_since,
     games_counted_since,
     games_tier,
+    summarize_games,
 )
 from clashhero.repos.war import COMPETITIVE, attacks_per, end_unseen, war_result
 from clashhero.services.emojis import EMOJIS
@@ -313,16 +321,21 @@ GAMES_CLAN_HEADERS = ("POINTS", "TIER", "4K+")
 
 
 def games_clan_rows(
-    players: Sequence[Mapping[str, Any]], tags: Sequence[str], names: Mapping[str, str]
+    players: Sequence[Mapping[str, Any]],
+    names: Mapping[str, str],
+    games: Window,
+    since: Mapping[str, datetime | None],
 ) -> list[tuple[str, str, int, str]]:
-    """The clans of a server compared: each one's points and reward tier, how many of its players reached
-    the personal goal, and its name. Most points first, a clan without any last."""
-    mine = {t: [r for r in players if r["clan_tag"] == t] for t in tags}
+    """The clans of a server compared (``since``, by tag: since when each one's points are counted): its
+    points and reward tier, how many of its players reached the personal goal, and its name. Most points
+    first, a clan without any last."""
+    mine = {t: [r for r in players if r["clan_tag"] == t] for t in since}
     total = {t: games_total(rows, games_cap()) for t, rows in mine.items()}
+    tier = {t: f"{games_tier(points)[0]}/{len(CLAN_GAMES_TIERS)}" for t, points in total.items()}
     return [
         (
             f"{total[t]:,}",
-            f"{games_tier(total[t])[0]}/{len(CLAN_GAMES_TIERS)}",
+            MISSING if games_unseen(games, since[t]) else tier[t],
             sum(r["points"] >= GAMES_GOAL for r in mine[t]),
             names.get(t, t),
         )
@@ -331,28 +344,49 @@ def games_clan_rows(
 
 
 def games_summary_lines(total: int) -> list[str]:
-    """The clan's points and reward tier, then a bar towards the next tier (full only once the tier
-    is reached). The title above them has the Clan Games medal."""
+    """The clan's points, and either its reward tier and a bar towards the next one, or that it has them
+    all. The title above them has the Clan Games medal."""
     reached = sum(1 for t in CLAN_GAMES_TIERS if total >= t)
-    tiers = len(CLAN_GAMES_TIERS)
-    head = f"**{total:,}** clan points · tier **{reached}**/{tiers}"
+    points, tiers = f"**{total:,}** clan points", len(CLAN_GAMES_TIERS)
     if reached >= tiers:
-        return [head, f"{arrow('up')} All {tiers} reward tiers unlocked"]
+        return [points, f"{arrow('up')} All {tiers} reward tiers unlocked"]
     floor = CLAN_GAMES_TIERS[reached - 1] if reached else 0
     nxt = CLAN_GAMES_TIERS[reached]
-    return [head, f"{progress_bar(total - floor, nxt - floor)} **{nxt - total:,}** to tier {reached + 1}"]
+    return [
+        f"{points}{SEP}tier **{reached}**/{tiers}",
+        f"{progress_bar(total - floor, nxt - floor)} **{nxt - total:,}** to tier {reached + 1}",
+    ]
+
+
+GOAL_MARK = "✅"  # behind the name of whoever has reached the personal goal
+
+
+def games_goal_text(rows: Sequence[Mapping[str, Any]], mark: str = "") -> str:
+    """How many players reached the personal goal, "" when nobody has. ``mark``: what stands behind their
+    names in the table below."""
+    reached = sum(r["points"] >= GAMES_GOAL for r in rows)
+    return icon_text(mark, f"**{reached}** reached **{GAMES_GOAL:,}**") if reached else ""
+
+
+def games_players_line(rows: Sequence[Mapping[str, Any]], mark: str = "") -> str:
+    """How many players took part, and how many of them reached the personal goal."""
+    return SEP.join(
+        filter(None, [f"{bold_count(len(rows), 'player')} took part", games_goal_text(rows, mark)])
+    )
 
 
 def games_window_line(games: Window, now: datetime | None = None) -> str:
     """When the Clan Games start or end, with the stopwatch icon; once they're over, also when the
-    next ones start."""
-    now = now or utcnow()
+    next ones start. "" for older ones than the latest."""
+    now, following = now or utcnow(), next_clan_games(games).start
     if now < games.start:
         text = f"Starts {ts(games.start)}"
     elif now < games.end:
         text = f"Ends {ts(games.end)}"
+    elif now < following:
+        text = f"Ended {ts(games.end)}{SEP}next Clan Games start {ts(following)}"
     else:
-        text = f"Ended {ts(games.end)}{SEP}next Clan Games start {ts(next_clan_games(games).start)}"
+        return ""
     return icon_text(EMOJIS.get("ui_stopwatch"), text)
 
 
@@ -366,14 +400,20 @@ def games_dates_lines(games: Window, now: datetime | None = None) -> list[str]:
     return lines
 
 
+def games_unseen(games: Window, since: datetime | None) -> bool:
+    """Whether the clan was only added (``since``) after the Clan Games. The points of a few of its
+    players may be known then, but they aren't its result: no page adds them up or names a reward tier."""
+    return since is not None and since >= games.end
+
+
 def games_since_line(games: Window, since: datetime | None) -> str:
     """Small print for a clan that was only added (``since``) after the Clan Games began: what was
     scored before isn't in its total. "" for every other clan."""
     if since is None or since <= games.start:
         return ""
-    if since < games.end:
-        return f"-# Counted since {ts(since, 'f')}, when ClashHero started tracking this clan."
-    return f"-# ClashHero started tracking this clan on {ts(since, 'D')}, after these games."
+    if games_unseen(games, since):
+        return f"-# ClashHero started tracking this clan on {ts(since, 'D')}, after these games."
+    return f"-# Counted since {ts(since, 'f')}, when ClashHero started tracking this clan."
 
 
 def since_lines(
@@ -424,9 +464,13 @@ async def since_text(
     return "".join(f"{line}\n" for line in lines)
 
 
-async def games_since_text(db: Database, tags: Sequence[str], names: Mapping[str, str], games: Window) -> str:
-    """As :func:`since_text`, for Clan Games."""
-    since = {t: await games_counted_since(db, t, games.id) for t in tags}
+async def games_since(db: Database, tags: Sequence[str], games: Window) -> dict[str, datetime | None]:
+    """Since when the points of each clan are counted."""
+    return {t: await games_counted_since(db, t, games.id) for t in tags}
+
+
+def games_since_text(since: Mapping[str, datetime | None], names: Mapping[str, str], games: Window) -> str:
+    """As :func:`since_text`, for Clan Games (``since`` from :func:`games_since`)."""
     return "".join(f"{line}\n" for line in since_lines(games, since, names, span="these games"))
 
 
@@ -446,15 +490,44 @@ def no_games_points(games: Window) -> str:
 
 
 def games_table(rows: Sequence[Mapping[str, Any]], limit: int) -> str:
-    """Leaderboard by points, the player's name last (✅ after it once they've reached the personal
-    goal), cut to fit ``limit``."""
-    return phone_table(
+    """Leaderboard by points, the player's name last, with the marks for who has left the clan and for the
+    personal goal behind it, cut to fit ``limit``."""
+    note = left_note(rows)
+    goal = [f" {GOAL_MARK}" * (r["points"] >= GAMES_GOAL) for r in rows]
+    table = phone_table(
         [(i, f"{r['points']:,}", r["name"] or r["player_tag"]) for i, r in enumerate(rows, 1)],
         ["#", "POINTS", "NAME"],
-        limit=limit,
+        limit=limit - len(note),
         empty="No points recorded yet.",
-        tails=[" ✅" if r["points"] >= GAMES_GOAL else "" for r in rows],
+        tails=[tail + mark for tail, mark in zip(name_tails(rows), goal, strict=True)],
     )
+    return table + note
+
+
+def games_text(
+    rows: Sequence[Mapping[str, Any]],
+    games: Window,
+    *,
+    cap: int | None = None,
+    since: datetime | None = None,
+) -> str:
+    """One clan's Clan Games, for /clangames and the live message: its points and reward tier, who took
+    part, when they end and since when it's counted, then everybody's points. Before they start there's
+    only to say when that is."""
+    now, when = utcnow(), games_window_line(games)
+    if now < games.start:
+        return when
+    small, summary = games_since_line(games, since), summarize_games(rows, games_cap(cap))
+    if not rows and now >= games.end:
+        return "\n".join(filter(None, [no_games_points(games), when, small]))
+    if games_unseen(games, since):
+        known = f"Only the points of {bold_count(len(rows), 'player')} are known."
+        lines = [known, games_goal_text(rows, GOAL_MARK), when, small]
+    else:
+        took_part = games_players_line(rows, GOAL_MARK) if rows else ""
+        lines = [*games_summary_lines(summary.total), took_part, when, small, games_cap_line(summary.cap)]
+    head = "\n".join(filter(None, lines))
+    return f"{head}\n{games_table(summary.rows, 4000 - len(head))}"
 
 
 def clan_games_embed(
@@ -469,18 +542,9 @@ def clan_games_embed(
     color: discord.Color = STYLE_GOLD,
 ) -> discord.Embed:
     """The live Clan Games board; ``since``: since when the clan's points are counted."""
-    when = [games_window_line(games), games_since_line(games, since)]
-    if rows or utcnow() < games.end:
-        cap = games_cap(cap)
-        head = games_summary_lines(games_total(rows, cap))
-        text = "\n".join(filter(None, [*head, *when, games_cap_line(cap)]))
-        top = sorted(rows, key=lambda r: (-r["points"], *by_name(r)))
-        text += f"\n{games_table(top, 4000 - len(text))}"
-    else:
-        text = "\n".join(filter(None, [no_games_points(games), *when]))
     e = discord.Embed(
         title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games{SEP}{month_label(games.id)}"),
-        description=text,
+        description=games_text(rows, games, cap=cap, since=since),
         color=color,
     )
     clan_author(e, clan_name, clan_tag, badge_url)

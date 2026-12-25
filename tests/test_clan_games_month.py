@@ -8,7 +8,7 @@ from test_capital import interaction
 
 from clashhero.cogs import _live_embeds as L
 from clashhero.cogs import clangames
-from clashhero.cogs.autoboards import Autoboards
+from clashhero.cogs.autoboards import Autoboards, render_body
 from clashhero.cogs.clangames import ClanGames
 from clashhero.cogs.live import Live, board_options
 from clashhero.cogs.summary import Summary
@@ -225,9 +225,10 @@ async def test_months_further_ahead_than_the_next_clan_games_are_refused(db, cla
 @pytest.mark.parametrize("now", [at(12, 24), at(1, 2, year=2027), at(1, 22, 7, year=2027)])
 async def test_the_next_clan_games_can_be_opened(db, clan, clock, now):
     clock.now = now
-    e = await run_clangames(db, "January 2027")
-    assert e.title.endswith("Clan Games · January 2027") and "Starts <t:" in e.description
-    assert e.footer.text == "Clan Games haven't started yet."
+    e = await run_clangames(db, "January 2027", show_missing=True)
+    assert e.title.endswith("Clan Games · January 2027")
+    assert e.description == f"Starts {ts(at(1, 22, 8, year=2027))}"  # no points, no tier, nobody missing
+    assert not e.fields and not e.footer.text
 
 
 async def test_the_months_with_points_are_suggested_by_name(db, clan, clock):
@@ -261,9 +262,32 @@ async def test_the_command_offers_the_months():
     assert month.autocomplete
 
 
-async def test_missing_members_of_finished_games_are_todays_members(db, clan, clock):
+async def moved(db, player: str, kind: str, when: datetime) -> None:
+    """The bot saw the player join or leave the clan at ``when``."""
+    await db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        "VALUES ('#2CC', ?, ?, ?)",
+        (player, kind, when.isoformat()),
+    )
+    now_in = "#2CC" if kind == "join" else None
+    await db.execute("UPDATE players SET clan_tag = ? WHERE player_tag = ?", (now_in, player))
+
+
+async def test_missing_from_finished_games_is_who_was_in_the_clan_at_their_end(db, clan, clock):
+    """Bob only joined after the games of November, and Dan has left since."""
+    await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES ('#2GG', 'Dan', 'x')")
+    await moved(db, BOB, "join", at(12, 2))
+    await moved(db, "#2GG", "leave", at(12, 3))
     [field] = (await run_clangames(db, "2026-11", show_missing=True)).fields
-    assert field.name == "▼ No points recorded (2 of today's members)" and field.value == "Bob, Carol"
+    assert field.name == "▼ No points recorded (2)" and field.value == "Carol, Dan"
+
+
+async def test_points_for_another_clan_go_by_who_was_in_the_clan_at_the_end_too(db, clan, clock):
+    """Bob played for the clan he was in before."""
+    await add_points(db, "2026-11", {BOB: 700, CAROL: 900}, clan="#2VV")
+    await moved(db, BOB, "join", at(12, 2))
+    [field] = (await run_clangames(db, "2026-11", show_missing=True)).fields[1:]
+    assert field.name == "Points for another clan (1)" and field.value == "Carol (900)"
 
 
 async def test_missing_members_while_the_games_run_can_still_score(db, clan, clock):
@@ -314,12 +338,60 @@ async def test_the_latest_games_say_when_nobodys_points_were_recorded(db, clan, 
 
 
 async def test_games_that_can_still_bring_points_say_yet(db, clan, clock):
-    clock.now = at(1, 22, 7, year=2027)
-    coming = await run_clangames(db, "January 2027")
     clock.now = at(1, 22, 8, 10, year=2027)
-    for e in (coming, await run_clangames(db), await live_message(db)):
-        assert "**0** clan points" in e.description
+    for e in (await run_clangames(db), await live_message(db)):
+        assert "**0** clan points" in e.description and "took part" not in e.description
         assert e.description.endswith("No points recorded yet.")
+
+
+async def test_the_live_message_of_games_to_come_only_says_when_they_start(clock):
+    games = clan_games_by_id("2027-01")
+    assert L.clan_games_embed("Main", [], games).description == f"Starts {ts(games.start)}"
+
+
+# ------------------------------------------------------------------ who took part
+
+
+def scores(*points: int) -> list[dict]:
+    return [{"player_tag": f"#P{n}", "name": f"Player {n}", "points": p} for n, p in enumerate(points)]
+
+
+@pytest.mark.parametrize(
+    ("points", "line"),
+    [
+        ((3999,), "**1** player took part"),
+        ((4000,), "**1** player took part · ✅ **1** reached **4,000**"),
+        ((9000, 4000, 150), "**3** players took part · ✅ **2** reached **4,000**"),
+    ],
+)
+def test_the_check_mark_is_explained_once_somebody_has_it(clock, points, line):
+    e = L.clan_games_embed("Main", scores(*points), clan_games_by_id("2026-12"))
+    assert e.description.split("\n")[2] == line
+
+
+def test_the_tier_and_the_bar_go_once_every_tier_is_unlocked(clock):
+    games = clan_games_by_id("2026-12")
+    almost = L.clan_games_embed("Main", scores(*[10_000] * 4, 9_850), games).description.split("\n")
+    assert almost[:2] == ["**49,850** clan points · tier **5**/6", "▰▰▰▰▰▰▰▰▰▰▰▱ **150** to tier 6"]
+    done = L.clan_games_embed("Main", scores(*[10_000] * 5), games).description.split("\n")
+    assert done[:2] == ["**50,000** clan points", "▲ All 6 reward tiers unlocked"]
+
+
+async def test_a_player_who_has_left_since_is_marked(db, clan, clock):
+    await moved(db, ALICE, "leave", at(12, 23))
+    for e in (await run_clangames(db), await live_message(db)):
+        assert "1   4,000  Alice * ✅\n2   1,200  Bob\n```\n-# \\* = has left the clan since" in e.description
+        assert "**5,200** clan points" in e.description  # the points still count
+    await moved(db, ALICE, "join", at(12, 24))
+    for e in (await run_clangames(db), await live_message(db)):
+        assert "*" not in e.description.split("```")[1] and "has left" not in e.description
+
+
+async def test_players_who_share_a_name_show_their_tags(db, clan, clock):
+    await db.execute("UPDATE players SET name = 'Alice'")
+    e = await run_clangames(db, show_missing=True)
+    assert "Alice #2PP ✅\n" in e.description and "Alice #2QQ\n" in e.description
+    assert e.fields[0].value == "Alice (#2LL)"
 
 
 # ------------------------------------------------------------------ a clan added after the games began
@@ -348,6 +420,45 @@ async def test_games_from_before_a_clan_was_added_say_so(db, clan, clock):
     for e in (await run_clangames(db), await live_message(db), await run_clangames(db, "November 2026")):
         assert line in e.description.split("\n")
     assert "tracking" not in (await run_clangames(db, "January 2027")).description
+
+
+async def test_a_few_known_points_are_no_result(db, clan, clock):
+    """The clan was added after the games: what its players of today had scored says nothing about it."""
+    late = at(1, 5, year=2027)
+    await added(db, late)
+    clock.now = at(1, 6, year=2027)
+    december = L.games_window_line(clan_games_by_id("2026-12"), clock.now)
+    small = f"-# ClashHero started tracking this clan on {ts(late, 'D')}, after these games."
+    known = "Only the points of **2** players are known.\n✅ **1** reached **4,000**"
+    table = "```\n#  POINTS  NAME\n1   4,000  Alice ✅\n2   1,200  Bob\n```"
+    for e in (await run_clangames(db, show_missing=True), await live_message(db)):
+        assert e.description == f"{known}\n{december}\n{small}\n{table}" and not e.fields
+    november = (await run_clangames(db, "November 2026")).description
+    assert november.startswith(f"Only the points of **1** player are known.\n{small}\n```")
+
+
+@pytest.mark.parametrize("display", ["board", "summary"])
+async def test_a_clan_compared_has_no_tier_for_games_from_before_it_was_added(db, clan, clock, display):
+    await db.add_guild_clan(1, "#2VV")
+    await add_points(db, "2026-12", {"#2UU": 9000}, clan="#2VV")
+    clock.now = at(1, 6, year=2027)
+    await db.execute("UPDATE guild_clans SET added_at = '2027-01-05 12:00:00' WHERE clan_tag = '#2VV'")
+    tags, names = ["#2CC", "#2VV"], {"#2CC": "Main", "#2VV": "Other"}
+    if display == "board":
+        text = await render_body(db, "clan_games", tags, names, clock.now)
+    else:
+        text = (await Summary(NS(db=db, coc=None))._page_clan_games(1, tags, names, None)).description
+    assert " 9,000    —   1 Other\n 5,200  1/6   1 Main\n" in text
+
+
+async def test_the_best_of_a_season_leave_out_clans_added_after_its_games(db, clan, clock):
+    """The same players' points aren't on /clangames either."""
+    clock.now = at(1, 6, year=2027)
+    assert (await summary_page(db, "best", "previous")).fields[-1].name.endswith("Clan Games (Dec)")
+    await added(db, at(1, 5, year=2027))
+    e = await summary_page(db, "best", "previous")
+    assert not any("Clan Games" in f.name for f in e.fields)
+    assert "started tracking" in e.description
 
 
 async def test_a_clan_that_was_removed_and_added_again_was_counted_before(db, clan, clock):

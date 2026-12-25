@@ -169,6 +169,7 @@ async def test_live_clan_games_cap_clears_when_run_again_without_one(db, monkeyp
     for module in (seasons, L):
         monkeypatch.setattr(module, "utcnow", lambda: datetime(2026, 12, 24, tzinfo=UTC))
     await _live_setup(db)
+    await db.execute("UPDATE guild_clans SET added_at = '2026-12-01 12:00:00'")  # before they began
     here = Channel(10)
     inter, bot, _ = interaction(db, [here], channel=here)
     live = Live(bot)

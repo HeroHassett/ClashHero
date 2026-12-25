@@ -26,6 +26,7 @@ from clashhero.cogs._war_embeds import (
     bold_count,
     escape,
     left_note,
+    listed,
     name_tails,
     phone_table,
     resolve_player_tags,
@@ -109,12 +110,6 @@ def attacks_left(members: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]
     Who hasn't made any isn't a raider yet."""
     left = [m for m in members if 0 < m["attacks"] < m["attack_limit"]]
     return sorted(left, key=lambda m: (m["attacks"] - m["attack_limit"], *cap_repo.by_name(m)))
-
-
-def listed(player: Mapping[str, Any], same: Collection[str]) -> str:
-    """A player's name in a list, with the tag if they're in ``same``."""
-    name, tag = player["name"], player["player_tag"]
-    return name_and_tag(name, tag) if tag in same else escape(name, tag)
 
 
 def read_weekend(entry: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:

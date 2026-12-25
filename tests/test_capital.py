@@ -6,6 +6,7 @@ from test_name_last_tables import code_blocks
 from test_phone_tables import widest
 
 from clashhero.repos import capital as cr
+from clashhero.utils.seasons import clan_games_by_id
 
 
 async def seed_raid(db):
@@ -82,7 +83,7 @@ async def test_clan_games_rows(db):
         [("2026-11", "#A", 1200), ("2026-10", "#B", 4000)],
     )
     rows = await cr.clan_games_rows(db, "#C", "2026-11")
-    assert rows == [{"player_tag": "#A", "points": 1200, "name": "Alice"}]
+    assert rows == [{"player_tag": "#A", "points": 1200, "name": "Alice", "gone": 0}]
     missing = await cr.clan_games_missing(db, "#C", "2026-11")
     assert [m["player_tag"] for m in missing] == ["#B", "#D"]
 
@@ -568,20 +569,19 @@ async def test_the_best_of_last_season_say_which_numbers_cover_it_all(best_lines
     assert await best_lines({"#C": dec(10)}, "previous", "2026-11-02") == [after_line(dec(10))]
 
 
-def test_games_embed_text():
-    from clashhero.cogs.clangames import games_embed_text, month_label
+def test_games_text():
+    from clashhero.cogs._live_embeds import games_text
+    from clashhero.cogs.clangames import month_label
 
-    s = cr.summarize_games(
-        [
-            {"player_tag": "#A", "name": "A", "points": 4000},
-            {"player_tag": "#B", "name": "B", "points": 1000},
-        ]
-    )
-    text = games_embed_text(s, "Ends soon")
+    rows = [
+        {"player_tag": "#B", "name": "B", "points": 1000},
+        {"player_tag": "#A", "name": "A", "points": 4000},
+    ]
+    text = games_text(rows, clan_games_by_id("2026-10"))
     head, board = text.split("\n```\n", 1)
     assert head == (
-        "**5,000** clan points · tier **1**/6\n▰▰▰▰▰▱▱▱▱▱▱▱ **2,500** to tier 2\nEnds soon\n"
-        "-# Up to **10,000** points count per player"
+        "**5,000** clan points · tier **1**/6\n▰▰▰▰▰▱▱▱▱▱▱▱ **2,500** to tier 2\n"
+        "**2** players took part · ✅ **1** reached **4,000**\n-# Up to **10,000** points count per player"
     )
     assert "  4,000  A ✅" in board and "B ✅" not in board  # the mark goes after the name, last
     assert month_label("2026-11") == "November 2026" and month_label("soon") == "soon"
@@ -592,6 +592,7 @@ async def test_clangames_command(db):
 
     await seed_raid(db)
     await add_clan(db)
+    await db.execute("UPDATE guild_clans SET added_at = '2026-10-01 12:00:00'")
     await db.execute(
         "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
         "VALUES ('2026-10', '#A', '#C', 4000, 'x')"
@@ -601,10 +602,7 @@ async def test_clangames_command(db):
     e = inter.response.sent[0]["embed"]
     assert e.title == "Clan Games · October 2026" and e.author.name == "Main"
     assert e.description.startswith("**4,000** clan points · tier **1**/6\n")
-    assert (e.fields[0].name, e.fields[0].value) == (
-        "▼ No points recorded (2 of today's members)",
-        "Bob, Dan",
-    )
+    assert (e.fields[0].name, e.fields[0].value) == ("▼ No points recorded (2)", "Bob, Dan")
 
 
 async def test_clangames_counts_each_player_up_to_10000_unless_a_cap_is_given(db):
@@ -612,6 +610,7 @@ async def test_clangames_counts_each_player_up_to_10000_unless_a_cap_is_given(db
 
     await seed_raid(db)
     await add_clan(db)
+    await db.execute("UPDATE guild_clans SET added_at = '2026-10-01 12:00:00'")
     await db.execute(
         "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
         "VALUES ('2026-10', '#A', '#C', 10450, 'x'), ('2026-10', '#B', '#C', 1000, 'x')"

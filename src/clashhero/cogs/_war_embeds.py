@@ -497,6 +497,12 @@ def same_names(players: Iterable[Mapping[str, Any]]) -> set[str]:
     return {tag for group in tags.values() if len(group) > 1 for tag in group}
 
 
+def listed(player: Mapping[str, Any], same: Collection[str]) -> str:
+    """A player's name in a line of names, with the tag if they're in ``same`` (:func:`same_names`)."""
+    name, tag = player["name"], player["player_tag"]
+    return name_and_tag(name, tag) if tag in same else escape(name, tag)
+
+
 def name_tails(rows: Sequence[Mapping[str, Any]], same: Collection[str] | None = None) -> list[str]:
     """What stands behind the names of a table's players (``tails``): the tag of whoever shares their name
     (is in ``same``), and :data:`LEFT_MARK` for whoever is ``gone``."""

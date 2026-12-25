@@ -23,7 +23,10 @@ from clashhero.cogs._live_embeds import (
     games_cap_line,
     games_clan_rows,
     games_dates_lines,
+    games_players_line,
+    games_since,
     games_since_text,
+    games_unseen,
     since_lines,
     since_text,
     trophy_table,
@@ -47,7 +50,7 @@ from clashhero.cogs._war_views import answer_click
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals
 from clashhero.repos import stats
 from clashhero.repos import war as war_repo
-from clashhero.repos.capital import GAMES_GOAL, counted_since
+from clashhero.repos.capital import counted_since
 from clashhero.services.collector import key_refused
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, NO_ROWS, clan_link, clip, make_embed, ts
@@ -679,19 +682,17 @@ class Summary(BaseCog):
     ) -> discord.Embed:
         games = latest_clan_games()
         players = await stats.clan_games_players(self.db, tags, games.id)
+        since = await games_since(self.db, tags, games)
         body = "No Clan Games points yet."
         if players:
-            totals = [f"{bold_count(len(players), 'player')} took part"]
-            if len(set(tags)) > 1:  # of one clan the table says it
-                reached = sum(r["points"] >= GAMES_GOAL for r in players)
-                totals.append(f"**{reached}** reached **{GAMES_GOAL:,}**")
-            body = f"{SEP.join(totals)}\n"
-            body += clan_table(games_clan_rows(players, tags, names), GAMES_CLAN_HEADERS)
+            played = f"{bold_count(len(players), 'player')} took part"  # of one clan the table says the rest
+            body = f"{games_players_line(players) if len(set(tags)) > 1 else played}\n"
+            body += clan_table(games_clan_rows(players, names, games, since), GAMES_CLAN_HEADERS)
             body += section("Top scorers") + player_table(
                 [(i + 1, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:15])], ["#", "PTS"]
             )
         body += "\n" + "\n".join(games_dates_lines(games)) + "\n"
-        body += await games_since_text(self.db, tags, names, games) + games_cap_line(games_cap())
+        body += games_since_text(since, names, games) + games_cap_line(games_cap())
         title = with_icon(sym("ui_clan_games"), f"Clan Games · {cwl_season_label(games.id)}")
         return await self._embed(guild_id, title, body)
 
@@ -768,7 +769,10 @@ class Summary(BaseCog):
                 e.add_field(name=name, value=value)
         # Clan Games go by calendar months, so a season can end between two: name the month.
         games = latest_clan_games(w.end if season == "previous" else None)
-        if cg := await stats.clan_games_players(self.db, tags, games.id, 5):
+        tracked = [
+            t for t, at in (await games_since(self.db, tags, games)).items() if not games_unseen(games, at)
+        ]
+        if cg := await stats.clan_games_players(self.db, tracked, games.id, 5):
             scores = [{"name": r["name"], "value": r["points"]} for r in cg]
             name, value = best_field("Clan Games", scores, f"{games.start:%b}")
             e.add_field(name=name, value=value)
