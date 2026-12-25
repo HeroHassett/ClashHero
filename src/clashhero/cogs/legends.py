@@ -32,6 +32,7 @@ from clashhero.cogs._base import (
     add_maintenance_notice,
     check_user_can_post,
     closed_channels,
+    closed_lines,
     keep_running,
     send_embeds,
     send_error,
@@ -2138,7 +2139,7 @@ class Legends(BaseCog):
             lines,
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No alerts set up. Use `/track add`.",
-            notes=closed.values(),
+            notes=closed_lines(closed),
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 

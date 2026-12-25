@@ -136,6 +136,28 @@ async def test_a_list_says_where_nothing_arrives_and_why(db, bot, name):
     ]
 
 
+@pytest.mark.parametrize("name", LISTS)
+async def test_channels_closed_for_the_same_reason_share_a_line(db, bot, name):
+    await db.add_guild_clan(1, CLAN)
+    bot.channels[FINE].perms = SILENT  # the whole category was closed
+    for channel in (FINE, CLOSED, DELETED):
+        await LISTS[name][2](db, channel)
+    shared, alone = sorted(await warnings(bot, name), key=len, reverse=True)
+    what = "No auto-ping" if name == "/roster list" else "Nothing"
+    both = f"<#{FINE}>, <#{CLOSED}>", f"<#{CLOSED}>, <#{FINE}>"
+    assert shared in [f"⚠️ {what} arrives in {channels}: I need Send Messages." for channels in both]
+    assert alone == f"⚠️ {what} arrives in <#{DELETED}>: deleted, or hidden from me."
+
+
+async def test_a_line_names_only_so_many_channels():
+    closed = dict.fromkeys(range(100, 125), "deleted, or hidden from me")
+    [line] = _base.closed_lines(closed)
+    assert line.startswith("⚠️ Nothing arrives in <#100>, <#101>, ")
+    assert line.endswith(", <#111> and 13 more: deleted, or hidden from me.")
+    [line] = _base.closed_lines(closed, range(112))
+    assert line.endswith(", <#111>: deleted, or hidden from me.")
+
+
 async def test_the_base_settings_say_it_until_another_channel_is_picked(db, bot, monkeypatch):
     await db.add_guild_clan(1, CLAN)
     settings = replace(cwl_bases.CwlBaseSettings(), channel_id=CLOSED, only_three_starred=True, swap_every=0)
@@ -166,8 +188,8 @@ async def test_only_the_permission_that_was_taken_away_is_named(bot):
     bot.channels[CLOSED].perms = discord.Permissions(view_channel=True)
     bot.channels[FINE].perms = discord.Permissions.none()
     assert await _base.closed_channels(bot, [CLOSED, FINE]) == {
-        CLOSED: f"⚠️ Nothing arrives in <#{CLOSED}>: I need Send Messages.",
-        FINE: f"⚠️ Nothing arrives in <#{FINE}>: I need View Channel.",
+        CLOSED: "I need Send Messages",
+        FINE: "I need View Channel",
     }
 
 
@@ -182,7 +204,7 @@ async def test_a_thread_has_its_own_permission_to_write(db, bot, perms, missing)
     thread = bot.channels[ARCHIVED] = Thread(ARCHIVED, perms)
     closed = await _base.closed_channels(bot, [ARCHIVED])
     if missing:
-        assert closed == {ARCHIVED: "⚠️ Nothing arrives in <#13>: I need Send Messages in Threads."}
+        assert closed == {ARCHIVED: "I need Send Messages in Threads"}
         with pytest.raises(ResolveError, match="Send Messages in Threads"):
             check_can_post(thread, thread.guild.me)
     else:

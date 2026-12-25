@@ -15,7 +15,14 @@ from discord import app_commands
 from discord.ext import tasks
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, check_can_post, closed_channels, keep_running, send_embeds
+from clashhero.cogs._base import (
+    BaseCog,
+    check_can_post,
+    closed_channels,
+    closed_lines,
+    keep_running,
+    send_embeds,
+)
 from clashhero.cogs._live_embeds import games_cap, games_dates_lines, since_lines, trophy_table
 from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
 from clashhero.cogs._war_embeds import (
@@ -667,7 +674,7 @@ class Autoboards(BaseCog):
             lines,
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No boards yet. Try `/autoboard create`.",
-            notes=closed.values(),
+            notes=closed_lines(closed),
         )
         await send_embeds(interaction, embeds, ephemeral=True)
 

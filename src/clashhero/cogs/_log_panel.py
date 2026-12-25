@@ -13,7 +13,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS
-from clashhero.cogs._base import closed_channels
+from clashhero.cogs._base import closed_channels, closed_lines
 from clashhero.cogs._log_embeds import clan_author
 from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs._war_embeds import bold_count
@@ -93,7 +93,6 @@ BUTTON_ICONS = {
 ALL_CLANS, MORE_CLANS = "all", "more"  # the clan menu's options that aren't a clan's tag
 CLANS_PER_PAGE = MAX_OPTIONS - 2  # of the clan menu, when they don't all fit beside "All clans"
 LOG_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
-CLOSED_SHOWN = 5  # channels that take no posts, said one by one
 NO_CLANS = "No clans are linked to this server yet. Use `/setup clan` first, then pick their logs here."
 
 
@@ -325,12 +324,9 @@ class LogPanel(EphemeralView):
                 where = posts_where(self.channels(kind), clans, self.closed)
                 lines.append(f"{log_icon(kind)} {log_name(kind)}: {where}")
             lines.append("")
-        used = dict.fromkeys(c for kind in self.kinds for c in self.channels(kind))
-        if wrong := [self.closed[c] for c in used if c in self.closed]:
-            lines += wrong[:CLOSED_SHOWN]
-            if more := wrong[CLOSED_SHOWN:]:
-                lines.append(f"{ICONS['warning']} The same goes for {bold_count(len(more), 'more channel')}.")
+        if wrong := closed_lines(self.closed, (c for kind in self.kinds for c in self.channels(kind))):
             lines += [
+                *wrong,
                 "Let me post there, or tick the marked logs, pick another channel and press **Switch on**.",
                 "",
             ]

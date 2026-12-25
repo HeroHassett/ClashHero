@@ -9,7 +9,7 @@ import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, closed_channels, send_embeds
+from clashhero.cogs._base import BaseCog, closed_channels, closed_lines, send_embeds
 from clashhero.cogs._log_panel import SetUpLogs
 from clashhero.cogs.logs import embed_pages, log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
@@ -123,9 +123,9 @@ def setup_list_embeds(
         clan_live = _ordered({lv["kind"] for lv in live if lv["scope"] == tag}, LIVE_KINDS)
         if clan_live:
             lines.append("📡 Live: " + ", ".join(LIVE_KINDS.get(k, k) for k in clan_live))
-        used = {lg["channel_id"] for lg in logs if lg["clan_tag"] == tag}
-        used |= {lv["channel_id"] for lv in live if lv["scope"] == tag}
-        lines += [line for c, line in closed.items() if c in used]
+        used = [lg["channel_id"] for lg in logs if lg["clan_tag"] == tag]
+        used += [lv["channel_id"] for lv in live if lv["scope"] == tag]
+        lines += closed_lines(closed, used)
         e.description = "\n".join(lines)[:4000]
         embeds.append(e)
     if not rows:
@@ -140,8 +140,7 @@ def setup_list_embeds(
             f"{log_field_name(k, SERVER_LOG_TYPES)} → <#{kinds[k]['channel_id']}>"
             for k in _ordered(set(kinds), SERVER_LOG_TYPES)
         ]
-        used = {s["channel_id"] for s in server_logs}
-        lines += [line for c, line in closed.items() if c in used]
+        lines += closed_lines(closed, (s["channel_id"] for s in server_logs))
         embeds.append(discord.Embed(title="Server logs", description="\n".join(lines)[:4000], color=color))
     return embeds
 
