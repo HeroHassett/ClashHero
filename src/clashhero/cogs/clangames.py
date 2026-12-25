@@ -20,7 +20,7 @@ from clashhero.cogs._live_embeds import (
 )
 from clashhero.cogs._log_embeds import arrow, month_label
 from clashhero.cogs._options import CLAN_OPTION, games_cap_option
-from clashhero.cogs._war_embeds import cwl_season_label, listed, same_names
+from clashhero.cogs._war_embeds import listed, same_names
 from clashhero.cogs._war_views import Page
 from clashhero.repos import capital as cap_repo
 from clashhero.services.emojis import EMOJIS
@@ -125,7 +125,7 @@ class ClanGames(BaseCog):
         other = (label, shown._replace(missing=not shown.missing)) if listable else None
         months = {*await cap_repo.clan_games_months(self.db, [tag]), latest.id, games.id}
         options = [
-            discord.SelectOption(label=cwl_season_label(month), value=month, default=month == games.id)
+            discord.SelectOption(label=month_label(month), value=month, default=month == games.id)
             for month in menu_ids(months, games.id)
         ]
         return e, await page_view(self.db, guild_id, shown, other=other, menu="month", options=options)

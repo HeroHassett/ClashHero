@@ -477,7 +477,7 @@ async def test_givers_with_one_name_show_their_tags(contributions):
 async def test_a_new_season_starts_without_a_total_of_zero(contributions):
     text = await contributions()
     assert text.startswith("Season ends <t:") and "0" not in text.split("\n")[-1]
-    assert text.endswith("\nNo contributions recorded yet.") and "**0**" not in text
+    assert text.endswith("\n\nNo contributions recorded yet.") and "**0**" not in text
 
 
 @pytest.mark.parametrize(
