@@ -16,6 +16,7 @@ import itertools
 import logging
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -261,6 +262,49 @@ def top_today_table(rows: Sequence[Any], mode: str, *, by_week: bool = False) ->
     ]
     heads = ["#", "CUPS", "TOTAL", "ATK" if mode == "offense" else "DEF", "NAME"]
     return grouped_table(lines, heads, leagues, limit=TOP_TABLE_LIMIT, sizes=False)
+
+
+# What people call a country that has another name in the game's list, by its code there.
+USUAL_NAMES = {
+    "US": ("usa", "america"),
+    "GB": ("uk", "england", "great britain"),
+    "TR": ("turkey",),
+    "CI": ("ivory coast",),
+    "NL": ("holland",),
+    "AE": ("uae", "emirates"),
+    "CZ": ("czechia",),
+    "KR": ("korea",),
+}
+
+
+def _plain(name: str) -> str:
+    """A country's name as people type it: small letters without accents or signs."""
+    letters = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+    return " ".join(re.sub(r"[^\w\s]", " ", letters.casefold().replace(".", "")).split())
+
+
+def _country_fit(country: coc.Location, typed: str) -> int | None:
+    """How well a country fits a :func:`_plain` text, the smallest number best: 0 if that's its name, its
+    code or a usual name, None if it doesn't fit."""
+    name, code = _plain(country.name), country.country_code or ""
+    usual = USUAL_NAMES.get(code, ())
+    if typed and typed in (name, code.lower(), *usual):
+        return 0
+    if len(typed) > 2 and any(n.startswith(typed) for n in usual):
+        return 1
+    if name.startswith(typed):
+        return 2
+    if any(word.startswith(typed) for word in name.split()):
+        return 3
+    return 4 if typed in name else None
+
+
+def matching_countries(countries: Sequence[coc.Location], text: str) -> list[tuple[int, coc.Location]]:
+    """The countries that fit what somebody has typed, the likeliest first, each with how well it does (see
+    :func:`_country_fit`)."""
+    typed = _plain(text)
+    fits = [(_country_fit(c, typed), _plain(c.name), c) for c in countries]
+    return [(fit, c) for fit, _, c in sorted((f for f in fits if f[0] is not None), key=lambda f: f[:2])]
 
 
 def _reminder_on(sub) -> bool:
@@ -3416,30 +3460,45 @@ class Legends(BaseCog):
 
     # -------------------------------------------------------------- /top
 
+    async def _countries(self) -> list[coc.Location]:
+        """The game's countries. When they couldn't be read, whoever needs them next asks again."""
+        if not self._locations:
+            self._locations = await self.coc.search_locations(limit=None)
+        return [x for x in self._locations if x.is_country]
+
     async def _location_autocomplete(self, interaction: discord.Interaction, current: str):
-        if self._locations is None:
-            try:
-                self._locations = await self.coc.search_locations(limit=None)
-            except Exception:
-                self._locations = []
-        out = [app_commands.Choice(name="Global", value="global")]
-        cur = current.lower()
-        for loc in self._locations:
-            if loc.is_country and cur in loc.name.lower():
-                out.append(app_commands.Choice(name=loc.name[:100], value=str(loc.id)))
+        try:
+            countries = await self._countries()
+        except Exception:
+            countries = []
+        out = [
+            app_commands.Choice(name=c.name[:100], value=str(c.id))
+            for _, c in matching_countries(countries, current)
+        ]
+        if "global".startswith(_plain(current)):  # also as long as nothing is typed
+            out.insert(0, app_commands.Choice(name="Global", value="global"))
         return out[:25]
 
     async def _location(self, raw: str | None) -> tuple[Any, str]:
-        """(location id for the API, display name)."""
-        if not raw or raw.lower() == "global":
+        """(location id for the API, display name). A picked country comes as its id; a typed one is good
+        too when it's clear which is meant."""
+        if not raw or _plain(raw) == "global":
             return "global", "Global"
-        if raw.isdigit():
-            loc = next((x for x in (self._locations or []) if str(x.id) == raw), None)
-            return int(raw), loc.name if loc else raw
-        loc = await self.coc.get_location_named(raw)
-        if loc is None:
-            raise ResolveError(f"Unknown location `{typed_text(raw)}`.")
-        return loc.id, loc.name
+        countries = await self._countries()
+        fits = matching_countries(countries, raw)
+        found = (
+            [c for c in countries if str(c.id) == raw]
+            or [c for fit, c in fits if fit == 0]
+            or [c for _, c in fits]
+        )
+        if not found:
+            raise ResolveError(
+                f"There's no country `{typed_text(raw)}` in the game's list. Type its first letters and "
+                "pick it."
+            )
+        if len(found) > 1:
+            raise ResolveError(f"Several countries fit `{typed_text(raw)}`: pick one from the list.")
+        return found[0].id, found[0].name
 
     async def _family_tags(self, guild_id: int | None) -> tuple[set[str], set[str]]:
         """(player tags, clan tags) tracked by this server, for highlighting."""

@@ -650,10 +650,10 @@ def test_an_error_repeats_only_the_start_of_a_long_text(read):
     ],
 )
 async def test_not_found_repeats_only_the_start_of_a_long_text(db, find):
-    async def nothing(name):
-        return None
+    async def no_countries(limit=None):
+        return []
 
-    i = interaction(client=NS(db=db, coc=NS(get_location_named=nothing)))
+    i = interaction(client=NS(db=db, coc=NS(search_locations=no_countries)))
     with pytest.raises(ResolveError) as e:
         await find(i)
     assert "xxx…" in str(e.value) and len(str(e.value)) < 200
