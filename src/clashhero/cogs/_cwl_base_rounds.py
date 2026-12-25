@@ -1270,7 +1270,7 @@ async def _rounds_held_up(db, now: datetime) -> list[Mapping[str, Any]]:
         "SELECT r.* FROM cwl_base_rounds r "
         "JOIN cwl_base_settings s ON s.guild_id = r.guild_id AND s.clan_tag = r.clan_tag "
         "WHERE s.enabled = 1 AND r.recorded_at IS NULL AND EXISTS (SELECT 1 FROM cwl_base_assignments a "
-        "WHERE a.round_id = r.id AND a.status = 'draft' AND a.delivered_via = ?)",
+        "WHERE a.round_id = r.id AND a.status = 'draft' AND a.delivered_via = ? AND a.base_id IS NOT NULL)",
         (LATER,),
     )
     return [r for r in rows if _before_lock(r["locks_at"], now)]
