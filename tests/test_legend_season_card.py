@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw
 from test_cards import CYAN, LIME, PINK, picture, spot
 from test_legend_not_followed import Api
 
+from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
 from clashhero.services import cards
@@ -173,6 +174,53 @@ def test_the_first_day_of_a_season_shows_its_running_numbers():
     assert (card.attack_days, card.defense_days, card.net_days) == (1, 1, 1)
 
 
+def recorded_in_part(days: int, *hits, lower: bool = False) -> tuple[repo.SeasonSummary, str]:
+    """A season with ``days`` full days, then one with only these ``hits``: (summary, that day)."""
+    summary, _ = build(days, lower=lower)
+    day = (date.fromisoformat(SEASON) + timedelta(days=days)).isoformat()
+    [cut] = repo.build_season([], [ev(day, *hit) for hit in hits]).days
+    cut.stats.weekly = lower
+    return repo.SeasonSummary([*summary.days, cut]), day
+
+
+def test_a_day_recorded_only_in_part_changes_no_average():
+    """Alice left the clan after her attacks: +120 without the defenses that followed."""
+    summary, day = recorded_in_part(4, *[("attack", 40, 3)] * 3)
+    card = card_for(summary, cut_short={day})
+    assert averages(card) == (272, -220, 52)
+    assert (card.attack_days, card.defense_days, card.net_days) == (4, 4, 4)
+    assert (card.attacks, card.attack_stars.counts[3]) == (35, 23)  # its battles stay
+    assert [p.partial for p in card.shown] == [False] * 4 + [True, False]
+
+
+def test_without_a_full_day_the_others_are_all_there_is():
+    summary, day = recorded_in_part(0, ("attack", 40, 3), ("defense", -10, 1))
+    card = card_for(summary, cut_short={day})
+    assert averages(card) == (40, -10, 30) and card.net_days == 1
+
+
+def test_a_weekly_leagues_day_recorded_in_part_counts():
+    """The week's attacks are all on it: without it the net would be the defenses alone."""
+    summary, day = recorded_in_part(4, *[("attack", 40, 3)] * 6, lower=True)
+    for d in summary.days[:-1]:
+        d.stats.attacks, d.stats.attack_hits = [], []
+    card = card_for(summary, cut_short={day}, league="Legend League II")
+    assert averages(card) == (240, 12, 57.6)
+    assert (card.attack_days, card.defense_days, card.net_days) == (1, 4, 5)
+
+
+def test_a_day_recorded_only_in_part_has_the_mark_of_the_text_page(monkeypatch):
+    summary, day = recorded_in_part(4, *[("attack", 40, 3)] * 3)
+    whole, cut = card_for(summary), card_for(summary, cut_short={day})
+    assert _texts_in(monkeypatch, "_day_strip", whole).count("+120") == 1
+    strip = _texts_in(monkeypatch, "_day_strip", cut)
+    assert strip.count(f"+120{E.PART_MARK}") == 1 and "+120" not in strip
+    heads = [" ".join(_texts_in(monkeypatch, "_season_trajectory", card)) for card in (whole, cut)]
+    assert [E.PART_KEY in head for head in heads] == [False, True]
+    last_day = replace(cut, days=cut.days[:5], today=None)
+    assert f"+120{E.PART_MARK}" in _texts_in(monkeypatch, "_today_tile", last_day)
+
+
 def test_untracked_days_are_gaps():
     summary, _ = build(22, skip=(4, 5, 6, 15), inferred=(9,))
     card = card_for(summary, now=datetime(2026, 11, 23, 18, tzinfo=UTC), trophies_now=9999)
@@ -227,6 +275,30 @@ def test_ranks_live_or_the_latest_end_of_day():
     )
     assert (past.rank, past.rank_day) == (77, date(2026, 11, 1))  # a past season ignores the live rank
     assert (card_for(summary).rank, card_for(summary).rank_day) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("now", "league", "trophies_now", "ends", "ranked"),
+    [
+        ("2026-11-09", "Legend League II", 231, {}, False),  # demoted this Monday, and a battle since
+        ("2026-11-09", "Legend League II", 4870, {}, True),  # the game still has the count of before
+        ("2026-12-01", "Legend League II", None, {"2026-11-29": 900}, False),  # the season ended there
+        ("2026-11-16", "Legend League I", 5000, {"2026-11-15": 900}, False),  # promoted again
+    ],
+)
+def test_a_rank_stands_beside_the_trophies_it_is_from(now, league, trophies_now, ends, ranked):
+    """Those of a weekly league begin at 0, and had the global rank of the week before beside them."""
+    card = card_for(
+        repo.SeasonSummary([]),
+        now=datetime.fromisoformat(f"{now}T18:00:00+00:00"),
+        trophies_now=trophies_now,
+        league=league,
+        day_ends={"2026-11-08": 4870, **ends},
+        day_ranks={"2026-11-08": 9000},
+    )
+    assert card.trophies == (trophies_now if trophies_now is not None else 900)
+    assert (card.rank, card.rank_day) == ((9000, date(2026, 11, 8)) if ranked else (None, None))
+    assert card.days[6].rank == 9000  # the day keeps its own
 
 
 def test_battle_caps_follow_the_league():

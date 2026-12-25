@@ -578,15 +578,16 @@ def season_card(
     day_ranks: Mapping[str, int] | None = None,
     day_ends: Mapping[str, int] | None = None,
     rank_now: int | None = None,
+    cut_short: Collection[str] = (),
 ) -> cards.SeasonCard:
     """What the season card shows, from the season's recorded days. Every legend day of the
     season window gets a point (today's is the trophies now); per-day averages are over the days
-    with battles of that kind, without today until it's over; stars count only battles read from
-    the battle log. ``day_ranks``: end-of-day global ranks by legend day; ``day_ends``: the trophies in
-    the same rankings, for the days that aren't recorded; ``rank_now``: the live global rank (top 200
-    only), else the card shows the latest end-of-day one. ``trophies_day``: the legend day
-    ``trophies_now`` are from when they couldn't be read today; the rank is that day's too, and nothing
-    is shown of today."""
+    with battles of that kind, without today until it's over and, in Legend I, those recorded only
+    in part (``cut_short``); stars count only battles read from the battle log. ``day_ranks``:
+    end-of-day global ranks by legend day; ``day_ends``: the trophies in the same rankings, for the
+    days that aren't recorded; ``rank_now``: the live global rank (top 200 only), else the card shows
+    the latest end-of-day one. ``trophies_day``: the legend day ``trophies_now`` are from when they
+    couldn't be read today; the rank is that day's too, and nothing is shown of today."""
     first = window.start.date()
     count = (window.end.date() - first).days
     by_day = {d.day: d for d in summary.days}
@@ -620,6 +621,7 @@ def season_card(
                 rank=ranks_by_day.get(day.isoformat()),
                 weekly=weekly,
                 tracked=stats is not None,
+                partial=day.isoformat() in cut_short,
             )
         )
     ends = [p.end for p in points if p.end is not None]
@@ -634,7 +636,9 @@ def season_card(
         rank_day = known if rank is not None else None
     elif rank is None:
         shown = points if today is None else points[: today + 1]
-        latest = next((p for p in reversed(shown) if p.rank is not None), None)
+        # A global rank belongs to trophies in Legend I: not to a weekly league's, nor to those after them.
+        same = itertools.takewhile(lambda p: p.end is None or _of_legend_one(p.end), reversed(shown))
+        latest = next((p for p in same if p.rank is not None), None)
         if latest is not None:
             rank, rank_day = latest.rank, latest.day
     cap = None
@@ -647,8 +651,11 @@ def season_card(
 
     active = [d for d in summary.days if d.stats.attacks or d.stats.defenses]
     running = legend_day_id(now) if today is not None else None
-    # Today counts once it's over; before the first day is, its numbers so far are all there is.
-    days = [d for d in active if d.day != running] or active
+    # Today counts once it's over; before the first day is, its numbers so far are all there is. A day
+    # recorded only in part counts when there's no other, and in a weekly league, where all of a week's
+    # attacks can be on it.
+    over = [d for d in active if d.day != running]
+    days = [d for d in over if d.stats.weekly or d.day not in cut_short] or over or active
     return cards.SeasonCard(
         player_name=name,
         player_tag=tag,
@@ -783,6 +790,7 @@ async def _season_image(
             day_ranks=day_ranks,
             day_ends=day_ends,
             rank_now=await ranks.current_rank(bot.db, tag, now) if window.contains(now) else None,
+            cut_short=await _cut_short(bot, tag, summary.days),
         )
         clan_name, clan_badge = await _player_clan(bot, player.row)
         if clan_name:

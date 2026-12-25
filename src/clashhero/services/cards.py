@@ -2512,8 +2512,8 @@ class SeasonPoint:
     """One legend day of the season: end-of-day trophies (today: trophies now; None when nobody
     knows them), the day's net (None without battles), trophies won and lost (``defense`` is
     signed), battles fought, the global rank at the end of the day (None when unknown), whether the
-    day was a weekly tournament's (below Legend League I), where defenses earn trophies, and whether
-    it was ``tracked``: if not, nobody knows its battles."""
+    day was a weekly tournament's (below Legend League I), where defenses earn trophies, whether
+    it was ``tracked``: if not, nobody knows its battles, and whether only ``partial``: it had more."""
 
     day: date
     end: int | None = None
@@ -2525,6 +2525,7 @@ class SeasonPoint:
     rank: int | None = None
     weekly: bool = False
     tracked: bool = True
+    partial: bool = False
 
     @property
     def defense_text(self) -> str:
@@ -2931,7 +2932,7 @@ def _today_tile(draw: ImageDraw.ImageDraw, card: SeasonCard, x0: float) -> None:
     if point is not None and not point.tracked:
         draw.text((x, _px(STATS_Y + 74)), "—", font=big, fill=DIM, anchor="ls")
         return
-    net = _signed(offense + defense)
+    net = _signed(offense + defense) + "*" * (point is not None and point.partial)
     draw.text((x, _px(STATS_Y + 74)), net, font=big, fill=_sign_color(offense + defense), anchor="ls")
 
     right = _px(x0 + TODAY_TILE_W - 18)
@@ -3020,6 +3021,8 @@ def _season_trajectory(
     _card_panel(canvas, top, trajectory_height(card))
     _panel_title(draw, top, "SEASON TRAJECTORY")
     sub = "Trophies at the end of each day · global rank"
+    if any(p.partial for p in card.shown):
+        sub += " · * only part of this day was recorded"
     draw.text((_px(PAD + 22), _px(top + 54)), sub, font=_inter(13, 500), fill=DIM, anchor="ls")
     if (peak := card.peak) is not None:
         right = _px(WIDTH - PAD - 22)
@@ -3209,7 +3212,8 @@ def _day_strip(
 ) -> None:
     """Each day of the season so far, a week a row: its date, net, trophies won / lost, how many attacks
     and defenses, and its final trophies and global rank unless the chart has them all. The days of the
-    first week sit under their points. A day nobody tracked has a dash for its battles."""
+    first week sit under their points. A day nobody tracked has a dash for its battles, one recorded only
+    in part a * after its net."""
     shown = card.shown
     top = PLOT_TOP + PLOT_H + STRIP_GAP
     row_h, ends = strip_row_height(card), _ends_in_strip(card)
@@ -3234,7 +3238,8 @@ def _day_strip(
         )
         if p.tracked and (p.end is not None or p.attacks or p.defenses):
             net, y = p.offense + p.defense, _px(ry + 51)
-            draw.text((_px(cx), y), _signed(net), font=net_font, fill=_sign_color(net), anchor="ms")
+            text = _signed(net) + "*" * p.partial
+            draw.text((_px(cx), y), text, font=net_font, fill=_sign_color(net), anchor="ms")
             both = f"+{p.offense:,}/{p.defense_text}"
             draw.text((_px(cx), _px(ry + 72)), both, font=small, fill=TEXT, anchor="ms")
             _day_counts(canvas, draw, _px(cx), _px(ry + 92), p, icons, tiny)
