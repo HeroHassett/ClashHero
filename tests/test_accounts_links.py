@@ -376,6 +376,41 @@ async def test_linking_again_to_make_it_the_default(db):
     assert answer == f"✅ {al()} is already linked to <@1> and is now your default account."
 
 
+async def test_linking_the_default_again_to_make_it_the_default(db):
+    await link(db)
+    await link_accounts(db, 1)
+    answer = await link(db, is_default=True)
+    assert answer == f"✅ {al()} is already linked to <@1> and already your default account."
+
+
+async def test_a_manager_reads_that_it_was_a_members_default_already(db, monkeypatch):
+    as_links_manager(monkeypatch)
+    await link(db, target=person(20))
+    await link_accounts(db, 1, user_id=20)
+    answer = await link(db, target=person(20), is_default=True)
+    assert answer == f"✅ {al()} is already linked to <@20> and already their default account."
+
+
+async def test_choosing_the_default_account(db):
+    _, second = await link_accounts(db, 2)
+    chosen = account_label("雪熊_1👑", second, 2)
+    for answer in (
+        f"✅ {chosen} is now your default account.",
+        f"✅ {chosen} is already your default account.",
+    ):
+        cog, interaction, _ = make(db, 1)
+        await cog.link_default.callback(cog, interaction, second)
+        assert interaction.response.sent[0]["embed"].description == answer
+
+
+async def test_somebody_elses_account_cant_be_your_default(db):
+    await link_accounts(db, 1)
+    await db.link_player("#2PP", 99)
+    cog, interaction, _ = make(db, 1)
+    with pytest.raises(ResolveError, match="`#2PP` isn't linked to you"):
+        await cog.link_default.callback(cog, interaction, "#2PP")
+
+
 async def verify(db, user_id=1):
     """The answer of the user's /verify for Al (#2PP)."""
     cog, interaction, sent = make(db, user_id, {"#2PP": api_player()}, guild=Guild(members=[1, 20, 99]))
