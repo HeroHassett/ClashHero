@@ -10,7 +10,7 @@ war state events instead of the loop.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
@@ -33,35 +33,36 @@ from clashhero.events import MemberJoined, MemberLeft, RoleChanged, WarStateChan
 from clashhero.repos import autoroles as repo
 from clashhero.repos.autoroles import Account, Mapping
 from clashhero.services.emojis import EMOJIS
+from clashhero.utils import ranked
 from clashhero.utils.checks import manager, require
-from clashhero.utils.fmt import and_list, bold_name_and_tag, guild_color, make_embed, role_name
-from clashhero.utils.ranked import LEAGUE_TIERS
+from clashhero.utils.fmt import bold_name_and_tag, guild_color, make_embed, role_name
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
 from clashhero.utils.style import ICONS, SEP, fail_embed, ok_embed
 
 log = logging.getLogger(__name__)
 
-KIND_CHOICES = [
+KIND_CHOICES = [  # in the order of /autorole list: what most servers set up first
     app_commands.Choice(name=n, value=v)
     for n, v in [
         ("Clan roles", "clan_role"),
-        ("Town Hall", "town_hall"),
-        ("Builder Hall", "builder_hall"),
-        ("Leagues", "league"),
-        ("Legend trophy bands", "trophy_band"),
-        ("Builder leagues", "builder_league"),
         ("Family", "family"),
         ("War lineup", "war"),
+        ("Town Hall", "town_hall"),
+        ("Leagues", "league"),
+        ("Legend trophy bands", "trophy_band"),
+        ("Builder Hall", "builder_hall"),
+        ("Builder leagues", "builder_league"),
     ]
 ]
 KIND_LABEL = {c.value: c.name for c in KIND_CHOICES}
-DEFAULT_LEAGUES = list(LEAGUE_TIERS)  # ranked tiers, from utils/ranked.py
+DEFAULT_LEAGUES = list(ranked.LEAGUE_TIERS)
 
 NO_AUTOROLES = "No autoroles yet. Start with `/autorole clan-roles` or `/autorole town-hall`."
 NO_NICKNAMES = "I need the Manage Nicknames permission to set nicknames."
 NOTHING_GIVEN = "Nothing changed. Fill in at least one option."
 REFRESH = "`/autorole refresh everyone:True`"  # without the option it updates only who runs it
 ROLE_LINES = 20  # roles named below each other in one answer
+ROW_CHARS = 900  # of the list, before the role; a field holds 1,024
 
 FAMILY_LABELS = {
     "family": "Family",
@@ -73,7 +74,7 @@ FAMILY_LABELS = {
 }
 
 
-def _people(n: int, one: str, many: str) -> str:
+def _counted(n: int, one: str, many: str) -> str:
     """``**1** person keeps`` or ``**12** people keep``."""
     return f"**{n:,}** {one if n == 1 else many}"
 
@@ -128,7 +129,11 @@ def sync_text(added: int, removed: int, who: str | None = None, nick_changed: bo
 
 
 def _league_title(key: str) -> str:
-    """A stored (lowercased) league name as shown in game: ``crystal league ii`` -> ``Crystal League II``."""
+    """A stored (lowercased) league name as the game writes it: ``p.e.k.k.a league 24`` ->
+    ``P.E.K.K.A League 24``, and a name it doesn't use now ``crystal league ii`` -> ``Crystal League II``."""
+    names = {ranked.tier_key(name): name for name in ranked.LEAGUE_TIERS}
+    if name := names.get(ranked.tier_key(key)):
+        return name
     return " ".join(w.upper() if set(w) <= set("ivx") else w.capitalize() for w in key.split())
 
 
@@ -138,63 +143,92 @@ def th_label(level: int, prefix: str = "TH") -> str:
     return f"{icon}**{level}**" if icon else f"{prefix} **{level}**"
 
 
-def mapping_line(m: Mapping, clan_names: dict[str, str], removed: Collection[str] = frozenset()) -> str:
-    """One /autorole list row: what gives the role (with its game icon) → the role. A clan the
-    server ``removed`` is marked: its roles aren't given any more."""
-    name = clan_names.get(m.scope)
-    clan = f"**{escape_markdown(name) if name and name != m.scope else m.scope}**" if m.scope else ""
-    if m.scope in removed:
-        clan += " (removed)"
-    if m.kind in ("town_hall", "builder_hall") and m.key.isdigit():
-        label = th_label(int(m.key), "TH" if m.kind == "town_hall" else "BH")
-    elif m.kind == "league":
-        label = " ".join(x for x in (EMOJIS.league(_league_title(m.key)), f"**{_league_title(m.key)}**") if x)
-    elif m.kind == "builder_league":
-        label = f"**{_league_title(m.key)}**"
-    elif m.kind == "trophy_band" and (band := repo.parse_band(m.key)):
-        label = f"{ICONS['trophy']} **{band[0]:,}–{band[1]:,}**"
-    elif m.kind == "family":
-        label = f"**{FAMILY_LABELS.get(m.key, m.key)}**"
-    elif m.kind == "clan_role":
-        label = f"{clan}{SEP}{'Everyone' if m.key == 'everyone' else role_name(m.key)}"
-    elif m.kind == "war":
-        label = f"{ICONS['war']} {clan}"
-    else:
-        label = " ".join(x for x in (clan, m.key) if x)
-    return f"{label} → <@&{m.role_id}>"
+def _label(m: Mapping) -> str:
+    """What gives the role, with its game icon (for a war lineup it's the clan, see ``kind_lines``)."""
+    if m.kind in ("town_hall", "builder_hall"):
+        return th_label(int(m.key), "TH" if m.kind == "town_hall" else "BH")
+    if m.kind == "league":
+        name = _league_title(m.key)
+        return " ".join(x for x in (EMOJIS.league(name), f"**{name}**") if x)
+    if m.kind == "trophy_band" and (band := repo.parse_band(m.key)):
+        return f"{ICONS['trophy']} **{band[0]:,}–{band[1]:,}**"
+    if m.kind == "family":
+        return f"**{FAMILY_LABELS.get(m.key, m.key)}**"
+    if m.kind == "clan_role":
+        return "Every rank" if m.key == "everyone" else role_name(m.key)
+    return f"**{_league_title(m.key)}**"
 
 
-def _mapping_order(m: Mapping) -> tuple[str, int, str]:
-    """Highest first for levels and trophy bands; clan roles by clan, then rank."""
+def _mapping_order(m: Mapping) -> tuple[int, str]:
+    """Highest first for levels, leagues, trophy bands and ranks."""
     if m.key.isdigit():
         rank = -int(m.key)
     elif band := repo.parse_band(m.key):
         rank = -band[0]
+    elif m.kind == "league":
+        rank = -(ranked.tier_number(m.key) or 0)
     elif m.kind == "clan_role":
         rank = -ROLE_RANK.get(m.key, 0)
     elif m.kind == "family" and m.key in FAMILY_LABELS:
         rank = list(FAMILY_LABELS).index(m.key)
     else:
         rank = 0
-    return (m.scope, rank, m.key)
+    return (rank, m.key)
+
+
+def _joined(names: Iterable[str]) -> list[str]:
+    """``**A**, **B**``, in more than one line when they don't fit in one."""
+    lines: list[str] = []
+    for name in names:
+        if lines and len(lines[-1]) + len(name) <= ROW_CHARS:
+            lines[-1] += f", {name}"
+        else:
+            lines = [*(f"{line}," if line is lines[-1] else line for line in lines), name]
+    return lines
+
+
+def _rows(labels: Iterable[tuple[str, int]], deleted: Collection[int]) -> list[str]:
+    """``Leader, Co-Leader → @X``: everything that gives the same role together."""
+    by_role: dict[int, list[str]] = {}
+    for label, role_id in labels:
+        by_role.setdefault(role_id, []).append(label)
+    rows = []
+    for role_id, names in by_role.items():
+        *more, last = _joined(names)
+        role = f"{ICONS['warning']} **a deleted role**" if role_id in deleted else f"<@&{role_id}>"
+        rows += [*more, f"{last} → {role}"]
+    return rows
+
+
+def kind_lines(
+    kind: str, mappings: Iterable[Mapping], clans: dict[str, str], deleted: Collection[int] = ()
+) -> list[str]:
+    """One kind's autoroles, as in /autorole list. ``clans``: how to name each clan, in the order to
+    show them; ``deleted``: the roles that aren't in Discord any more."""
+    maps = sorted((m for m in mappings if m.kind == kind), key=_mapping_order)
+    if kind not in ("clan_role", "war"):
+        return _rows(((_label(m), m.role_id) for m in maps), deleted)
+    theirs = {tag: [m for m in maps if m.scope == tag] for tag in clans}
+    if kind == "war":
+        return _rows(((name, m.role_id) for tag, name in clans.items() for m in theirs[tag]), deleted)
+    same: dict[tuple[str, ...], list[str]] = {}  # clans with the same roles share one block
+    for tag, name in clans.items():
+        if rows := _rows(((_label(m), m.role_id) for m in theirs[tag]), deleted):
+            same.setdefault(tuple(rows), []).append(name)
+    lines: list[str] = []
+    for rows, names in same.items():
+        first, *rest = _joined(names)
+        lines += [f"\n{first}" if lines else first, *rest, *rows]
+    return lines
 
 
 def list_sections(
-    mappings: list[Mapping], clan_names: dict[str, str], settings, removed: Collection[str] = frozenset()
+    mappings: list[Mapping], clans: dict[str, str], settings, deleted: Collection[int] = ()
 ) -> list[tuple[str, list[str]]]:
-    """/autorole list: each kind's mappings (every one of them; a long kind goes on in more
-    fields and embeds), then the settings."""
-    groups: dict[str, list[Mapping]] = {}
-    for m in mappings:
-        groups.setdefault(m.kind, []).append(m)
-    sections = [
-        (
-            f"{KIND_LABEL.get(kind, kind)} ({len(maps)})",
-            [mapping_line(m, clan_names, removed) for m in sorted(maps, key=_mapping_order)],
-        )
-        for kind, maps in groups.items()
-    ]
-    return [*sections, ("Settings", [update_line(settings), *settings_lines(settings)])]
+    """/autorole list: each kind's autoroles (every one of them; a long kind goes on in more fields
+    and embeds), then the settings."""
+    kinds = [(name, kind_lines(kind, mappings, clans, deleted)) for kind, name in KIND_LABEL.items()]
+    return [*((name, lines) for name, lines in kinds if lines), ("Settings", settings_lines(settings))]
 
 
 @dataclass
@@ -227,7 +261,7 @@ class Losses:
 def shortened(roles: list[str]) -> list[str]:
     """Lines about one role each, no more than an answer has room for."""
     more = len(roles) - ROLE_LINES
-    return [*roles[:ROLE_LINES], f"and {_people(more, 'more role', 'more roles')}"] if more > 0 else roles
+    return [*roles[:ROLE_LINES], f"and {_counted(more, 'more role', 'more roles')}"] if more > 0 else roles
 
 
 def losing_lines(losses: Losses) -> list[str]:
@@ -248,7 +282,7 @@ def keeping_text(guild: discord.Guild, role_ids: Collection[int]) -> str:
         return ""
     if len(kept) == 1:
         role, n = kept[0]
-        return f"{_people(n, 'person keeps', 'people keep')} {role.mention} until you take it from them."
+        return f"{_counted(n, 'person keeps', 'people keep')} {role.mention} until you take it from them."
     kept.sort(key=lambda k: (-k[1], k[0].id))
     lines = shortened([f"{role.mention} **{n:,}**" for role, n in kept])
     return "\n".join(["People who keep a role until you take it from them:", *lines])
@@ -310,9 +344,14 @@ class Autoroles(BaseCog):
 
     def _blocked(self, guild: discord.Guild, ctx: GuildContext) -> list[str]:
         """What keeps the bot from giving roles that are set up, for the answers of /autorole
-        list and refresh: a role may have been moved above the bot's own since."""
-        roles = [role for m in ctx.mappings if (role := guild.get_role(m.role_id)) is not None]
-        return [f"{ICONS['warning']} {line}" for line in role_problems(guild, roles)]
+        list and refresh: a role may have been deleted or moved above the bot's own since."""
+        roles = [guild.get_role(m.role_id) for m in ctx.mappings]
+        lines = role_problems(guild, [role for role in roles if role is not None])
+        if n := roles.count(None):
+            gives = _counted(n, "autorole gives a role that was", "autoroles give roles that were")
+            again = "Set it up again with another role" if n == 1 else "Set them up again with other roles"
+            lines.append(f"{gives} deleted in Discord. {again}.")
+        return [f"{ICONS['warning']} {line}" for line in lines]
 
     def _refresh_notes(self, guild: discord.Guild, ctx: GuildContext) -> list[str]:
         """What the bot can't do at all, below the result of /autorole refresh."""
@@ -451,7 +490,7 @@ class Autoroles(BaseCog):
 
         lines = []
         if n := sum(loses(m) for m in guild.members if not m.bot):
-            who = _people(n, "person loses", "people lose")
+            who = _counted(n, "person loses", "people lose")
             lines.append(f"{who} the roles they have through it {when_lost(ctx.settings)}.")
         # The next update, or the next war of another clan, looks after a role that they use too.
         if kept := keeping_text(guild, ctx.looked_after - rest.looked_after):
@@ -535,7 +574,7 @@ class Autoroles(BaseCog):
         loses = ""
         if war is None and people:  # nobody knows its lineup yet
             loses = (
-                f"{_people(len(people), 'person has', 'people have')} {role.mention} now. They lose it when "
+                f"{_counted(len(people), 'person has', 'people have')} {role.mention} now. They lose it when "
                 "the next war starts, unless they're in a war lineup."
             )
         elif war is not None:
@@ -605,7 +644,7 @@ class Autoroles(BaseCog):
                 lines += self._clan_hints(losses, ctx, clan)
             if (n := losses.unlinked) and not before.settings["allow_not_linked"]:
                 lines.append(
-                    f"{_people(n, 'has', 'have')} no linked account. To let them keep theirs: "
+                    f"{_counted(n, 'has', 'have')} no linked account. To let them keep theirs: "
                     "`/autorole config allow_not_linked:True`"
                 )
             out += f"\n\n{ICONS['warning']} " + "\n".join(lines)
@@ -629,13 +668,13 @@ class Autoroles(BaseCog):
         if "member" in here and "everyone" not in here:
             if n := helped(replace(here["member"], key="everyone")):
                 lines.append(
-                    f"{_people(n, 'of them is an Elder', 'of them are Elders')} or higher in the clan. For a "
-                    "role that every rank gets, use the option `everyone`."
+                    f"{_counted(n, 'of them is an Elder', 'of them are Elders')} or higher in the clan. "
+                    "For a role that every rank gets, use the option `everyone`."
                 )
         bare = ctx.family.keys() - {m.scope for m in ranks}
         if n := helped(*(replace(m, scope=other) for other in bare for m in here.values())):
             lines.append(
-                f"{_people(n, 'of them plays', 'of them play')} in another of your clans: set the roles up "
+                f"{_counted(n, 'of them plays', 'of them play')} in another of your clans: set the roles up "
                 "there too."
             )
         return lines
@@ -838,20 +877,37 @@ class Autoroles(BaseCog):
             text += await self._war_role_effects(interaction.guild, tag, role)
         await self._answer(interaction, text + await self._effects(interaction.guild, before))
 
+    async def _removed_clans(self, ctx: GuildContext) -> dict[str, str]:
+        """{tag: name} of the clans that were taken off the server and still have autoroles."""
+        tags = {m.scope for m in ctx.mappings if m.scope} - ctx.family.keys()
+        rows = {tag: await self.db.get_clan_row(tag) for tag in tags}
+        names = {tag: row["name"] if row and row["name"] else tag for tag, row in rows.items()}
+        return dict(sorted(names.items(), key=lambda clan: clan[1]))
+
+    async def _clan_names(self, ctx: GuildContext) -> dict[str, str]:
+        """How the list names each clan: the server's in its own order, then the removed ones, whose
+        roles aren't given any more."""
+        here = {tag: row["name"] or row["alias"] or tag for tag, row in ctx.family.items()}
+        gone = await self._removed_clans(ctx)
+        return {
+            tag: f"**{name if name == tag else escape_markdown(name)}**{' (removed)' if tag in gone else ''}"
+            for tag, name in (here | gone).items()
+        }
+
     @autorole.command(name="list", description="Show autorole configuration")
     async def list_(self, interaction: discord.Interaction) -> None:
         ctx = await self.context(interaction.guild_id)
-        clan_names = {t: r["name"] or r["alias"] or t for t, r in ctx.family.items()}
-        removed = {m.scope for m in ctx.mappings if m.scope} - clan_names.keys()
-        for tag in removed:
-            clan = await self.db.get_clan_row(tag)
-            clan_names[tag] = clan["name"] if clan else tag
-        blocked = "\n".join(self._blocked(interaction.guild, ctx)) or None
+        top = [update_line(ctx.settings), *self._blocked(interaction.guild, ctx)]
         embeds = section_embeds(
             "Autoroles",
-            list_sections(ctx.mappings, clan_names, ctx.settings, removed),
+            list_sections(
+                ctx.mappings,
+                await self._clan_names(ctx),
+                ctx.settings,
+                {m.role_id for m in ctx.mappings if interaction.guild.get_role(m.role_id) is None},
+            ),
             color=await guild_color(self.bot, interaction.guild_id),
-            description=blocked if ctx.mappings else NO_AUTOROLES,
+            description="\n".join(top) if ctx.mappings else NO_AUTOROLES,
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
@@ -870,7 +926,7 @@ class Autoroles(BaseCog):
         n = await repo.delete_kind(self.db, interaction.guild_id, kind.value, scope)
         if not n:
             raise ResolveError("There was nothing to remove.")
-        text = f"Removed {_people(n, 'autorole', 'autoroles')}: {kind.name}."
+        text = f"Removed {_counted(n, 'autorole', 'autoroles')}: {kind.name}."
         await self._answer(interaction, text + await self._effects(interaction.guild, before))
 
     @autorole.command(name="refresh", description="Re-apply roles and nicknames now")

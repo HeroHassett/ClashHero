@@ -706,12 +706,16 @@ def test_autorole_list_shows_every_mapping_within_limits(monkeypatch):
         "allow_non_family": 0,
         "only_verified_clan_roles": 0,
     }
-    names = {c: f"*Clan* {i}" for i, c in enumerate(clans)}
+    names = {c: f"**Clan {i}**" for i, c in enumerate(clans)}
     embeds = _base.section_embeds("Autoroles", list_sections(maps, names, settings))
     assert all(len(e) <= 6000 and len(e.fields) <= 25 for e in embeds)
     values = "\n".join(f.value for e in embeds for f in e.fields)
-    assert values.count("→ <@&") == len(maps) and "more" not in values
-    assert "**\\*Clan\\* 0**" in values  # clan names escaped
+    assert all(name in values for name in names.values())
+    assert all(
+        f"<:th{t}:1234567890123456789>**{t}** → <@&{900000000000000000 + t}>" in values for t in range(3, 20)
+    )
+    assert all(f"**{league}**" in values for league in LEAGUE_TIERS)
+    assert all(f"**{b:,}–{b + 99:,}**" in values for b in range(5000, 6000, 100))
 
 
 def test_alias_and_category_lists():
