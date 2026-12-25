@@ -266,13 +266,14 @@ async def _final_trophies(db: Database, tags: Sequence[str], names: Mapping[str,
     counts too: the best ones visit other clans right after the reset."""
     # Asked first: if the ranking comes in between, the board isn't called final with other numbers.
     official = await ranks.final_ranking_id(db, season) is not None
-    players = await legends.final_trophies(db, tags, season)
+    followed = await legends.clans_followed_then(db, tags, season)  # who was in the others isn't known
+    players = await legends.final_trophies(db, followed, season)
     body = _final_heading(season, official)
     if not players:
         return body + "No trophies recorded in that season."
     body += ("" if official else not_final()) + "Dragon League 28 or higher only\n"
     if len(tags) > 1:
-        by_clan = {tag: [p["trophies"] for p in players if p["clan_tag"] == tag] for tag in tags}
+        by_clan = {tag: [p["trophies"] for p in players if p["clan_tag"] == tag] for tag in followed}
         clans = [(len(each), sum(each), names.get(tag, tag)) for tag, each in by_clan.items()]
         rows = [
             (members, f"{total:,}", f"{total / (members or 1):,.0f}", name)

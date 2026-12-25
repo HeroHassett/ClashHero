@@ -1044,20 +1044,26 @@ async def final_standings(db: Database, clan_tags: Sequence[str], season: Window
 
 
 async def final_trophies(db: Database, clan_tags: Sequence[str], season: Window) -> list[Row]:
-    """The trophies of everybody who was in one of the clans when ``season`` ended (``clan_tag``), best first,
-    in every league whose days are stored: those in the game's final ranking, for who isn't in it and until
-    it's stored those at the end of the last day."""
+    """The trophies of everybody who was in one of the clans (of :func:`clans_followed_then`) when ``season``
+    ended (``clan_tag``), best first, in every league whose days are stored: those in the game's final
+    ranking, for who isn't in it and until it's stored those at the end of the last day. Nobody without that
+    day: the ranking has only the players in Legend League I, and with it alone a clan would seem to have no
+    others."""
     trophies = "COALESCE(f.trophies, d.end_trophies)"
     last_day = legend_day_id(season.end - timedelta(seconds=1))
-    return await db.fetchall(
-        f"SELECT c.clan_tag, p.name, p.town_hall, NULL AS league, {trophies} AS trophies "
+    rows = await db.fetchall(
+        f"SELECT c.clan_tag, p.player_tag, p.name, p.town_hall, NULL AS league, {trophies} AS trophies "
         f"FROM clans c JOIN players p ON p.player_tag IN ({seen_in_clan('c.clan_tag', '?3')}) "
-        "LEFT JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ?1 "
+        # CROSS keeps SQLite from starting with everybody who has that day.
+        "CROSS JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ?1 "
         "LEFT JOIN season_finishes f ON f.player_tag = p.player_tag AND f.season_id = ?2 "
         f"WHERE c.clan_tag IN ({','.join('?' * len(clan_tags))}) AND {in_clan_at('c.clan_tag', '?3')} "
         f"AND {trophies} IS NOT NULL ORDER BY {trophies} DESC, f.rank, p.name COLLATE NOCASE",
         (last_day, await ranks.final_ranking_id(db, season), season.end.isoformat(), *clan_tags),
     )
+    # Clans are read one after the other: who moves at the reset can be seen in the new one before the bot
+    # sees them leave the old one.
+    return list({r["player_tag"]: r for r in rows}.values())
 
 
 async def top_today(
