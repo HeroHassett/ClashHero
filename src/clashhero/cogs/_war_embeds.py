@@ -443,19 +443,23 @@ def phone_table(
     *,
     limit: int = DESCRIPTION_LIMIT - 200,
     left: Iterable[int] = (),
+    named: bool = True,
     empty: str = NO_ROWS,
     groups: Sequence[str] = (),
     tails: Sequence[str] = (),
 ) -> str:
     """A ``rank_table`` that fits a small phone (``SMALL_PHONE_WIDTH``): a longer line would tear the name
-    off its numbers. Two spaces between the columns where the longest name still fits beside them, else
-    one; numbers that are too long even for that take their room from the name."""
-    need = LONGEST_NAME
+    off its numbers. Two spaces between the columns where the longest name (``named=False``: the last
+    column) still fits beside them, else one; numbers that are too long even for that take their room from
+    the name."""
+    need = LONGEST_NAME if named else max(display_width(str(r[-1])) for r in (headers, *rows))
     for r, tail in zip(rows, tails, strict=False):
         name = min(LONGEST_NAME, display_width(cell_text(_text(r[-1]))))
         need = max(need, name + display_width(tail))
+    least = 8 if named else 0
     for gap in (2, 1):
-        room = name_room(rows, headers, most=max(NAME_WIDTH, need), least=8, gap=gap, width=SMALL_PHONE_WIDTH)
+        most = max(NAME_WIDTH, need)
+        room = name_room(rows, headers, most=most, least=least, gap=gap, width=SMALL_PHONE_WIDTH)
         if room >= need:
             break
     return rank_table(
@@ -464,6 +468,7 @@ def phone_table(
         limit=limit,
         name_width=room,
         left=left,
+        named=named,
         empty=empty,
         gap=gap,
         groups=groups,

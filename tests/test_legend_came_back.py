@@ -19,9 +19,9 @@ from test_legend_not_followed import (  # noqa: F401
     store_day,
     store_player,
     week,
-    week_rows,
     wins,
 )
+from test_legend_phone_tables import week_rows
 
 LAST_WEEK = "2026-12-14"
 SOME_IN_LOG = "ℹ️ Only part of this week is still in **Alice**'s battle log."
@@ -61,7 +61,7 @@ async def test_the_week_they_left_in_is_read_live(back, week_card):  # noqa: F81
     embed = (await week(back, her_log(*wins("2026-12-20", 10)), weeks_ago=1))["embed"]
     shown = week_rows(embed)
     assert shown["Dec 16"][:2] == ["80", "160"] and shown["Dec 17"][:2] == ["160", "—"]
-    assert shown["Dec 20"][:4] == ["—", "—", "10", "(+400)"]
+    assert shown["Dec 20"][:3] == ["—", "—", "+400¹⁰"]
     assert week_card[-1]["trophies"] is None and embed.description.endswith(SOME_IN_LOG)
 
 

@@ -95,12 +95,12 @@ def test_history_marks_what_isnt_official():
         ),
     ]
     e = E.history_embed(name="Amy", tag=TAG, seasons=seasons, best_trophies=None, names=[])
-    lines = e.description.split("\n")
-    assert lines[2].split()[:3] == ["Season", "Final", "Peak"]
-    assert lines[4:7] == [
-        "Nov 30 – Dec 28, 2026 ~5110 5210 12   90",
-        "Nov 2 – Nov 30, 2026   5025 5025 8    60",
-        "Oct 5 – Nov 2, 2026    —    —    1    0",
+    assert e.description.split("\n")[2:-1] == [
+        "SEASON        FINAL PEAK DAYS ATK",
+        "2026",
+        "Nov 30–Dec 28 ~5110 5210   12  90",
+        "Nov 2–Nov 30   5025 5025    8  60",
+        "Oct 5–Nov 2       —    —    1   0",
     ]
     assert e.footer.text == "~ last count recorded, not the game's official final"
 

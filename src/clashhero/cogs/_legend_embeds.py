@@ -9,7 +9,14 @@ from typing import Any
 import discord
 
 from clashhero.cogs import _log_embeds as L
-from clashhero.cogs._war_embeds import in_boxes, league_headings
+from clashhero.cogs._war_embeds import (
+    SMALL_PHONE_WIDTH,
+    grouped_table,
+    league_headings,
+    name_room,
+    phone_table,
+    rank_table,
+)
 from clashhero.repos.legends import BoardEntry, DayStats, Hit, SeasonSummary, Standing, WeekDay, has_details
 from clashhero.services.battlelog import estimate_legend_result
 from clashhero.services.emojis import EMOJIS
@@ -26,7 +33,6 @@ from clashhero.utils.fmt import (
     player_link,
     shown_name,
     signed,
-    table,
     ts,
 )
 from clashhero.utils.fmt import stars as text_stars
@@ -68,30 +74,6 @@ def _cell(value: object) -> str:
     return MISSING if value is None else str(value)
 
 
-def fit_table(
-    rows: Sequence[Sequence[Any]],
-    headers: Sequence[str],
-    limit: int = TABLE_LIMIT,
-    leagues: Sequence[str | None] = (),
-    *,
-    sizes: bool = True,
-) -> str:
-    """``table()`` in at most ``limit`` characters: rows that don't fit are left off the end, the
-    code block still closed, and counted under it ("… 12 more"). ``leagues``: each row's, with a box for
-    its players (a column would make lines that are as wide as a phone much wider) and their number
-    (``sizes``: see ``in_boxes``)."""
-    if rows and (groups := league_headings(leagues)):
-        return in_boxes(table(rows, headers), groups, limit, heads=2, sizes=sizes)
-    keep = len(rows)
-    while True:
-        text = table(rows[:keep], headers)
-        if keep < len(rows):
-            text += f"\n… {len(rows) - keep} more"
-        if len(text) <= limit or keep == 0:
-            return text
-        keep -= 1
-
-
 def adds_up(start: int | None, end: int | None, net: int) -> bool:
     """Whether a day's battles lead from its start to its end, as far as those are known. Else some of them
     weren't recorded."""
@@ -116,11 +98,14 @@ def _date(day: str) -> str:
     return f"{d:%b} {d.day}"
 
 
-def _season_name(season_id: str) -> str:
-    """A legend season by its dates, ``Oct 5 – Nov 2, 2026`` (28-day seasons don't line up with
-    months: two can end in the same one). The id itself when it isn't a date."""
+def _season_name(season_id: str) -> tuple[str, str]:
+    """A legend season for a table: the year it ended in and its dates, ``Oct 5–Nov 2`` (28-day seasons
+    don't line up with months: two can end in the same one). The id itself when it isn't a date."""
     window = season_for_date(season_id)
-    return season_label(window) if window else season_id
+    if window is None:
+        return "", season_id
+    s, e = window.start, window.end
+    return str(e.year), f"{s:%b} {s.day}–{e:%b} {e.day}"
 
 
 def _about(trophies: int, estimated: bool) -> str:
@@ -213,6 +198,15 @@ def count(hits: Sequence[int], cap: int | None) -> str:
     return f"{len(hits)}/{cap}" if cap else str(len(hits))
 
 
+def _counted(change: str, battles: int, digits: int) -> str:
+    """A day's trophies and its number of battles, ``+272⁸``, as in :func:`season_table`. ``digits``: the
+    most in the column, so that the trophies stay in line."""
+    return change + str(battles).translate(SUPERSCRIPT).ljust(digits)
+
+
+WEEK_HEADS = ("DAY", "END", "ATK", "DEF", "NET")
+
+
 def week_embed(
     *,
     name: str,
@@ -228,28 +222,35 @@ def week_embed(
     """A ranked week (Monday 05:00 UTC to Monday): the player as the title, the league (its icon)
     and the week's dates, one table row per legend day (dashes for battles nobody recorded, and
     for a day still to come; ``~-175`` when it's not certain what its auto defenses cost), then the
-    attacks, defenses and net with green up / red down arrows.
+    attacks, defenses and net with green up / red down arrows. A day starts where the row above ends;
+    where it doesn't, a row says what it starts with.
     ``missing``: the trophies of battles that aren't in ``days``; the net counts them, and a line
     says so. ``cut_short``: days recorded only in part, their end marked * and explained in the
     footer."""
     rows, att, dfn, offense, defense = [], 0, 0, 0, 0
-    for d in days:
+    att_digits = max(len(str(len(d.stats.attacks))) for d in days)
+    dfn_digits = max(len(str(len(d.stats.defenses))) for d in days)
+    unmarked = " " * any(d.day in cut_short for d in days)  # keeps the numbers in line with a marked one
+    for before, d in zip((None, *days), days, strict=False):
         s = d.stats
         att += len(s.attacks)
         dfn += len(s.defenses)
         offense += s.offense
         defense += s.defense
+        known = s.tracked or d.start is not None or d.end is not None
+        if known and (before is None or d.start != before.end):
+            rows.append(["Start", _cell(d.start) + unmarked, "", "", ""])
         if not s.tracked:
-            rows.append([_date(d.day), _cell(d.start), _cell(d.end), *[MISSING] * 3])
+            rows.append([_date(d.day), _cell(d.end) + unmarked, *[MISSING] * 3])
             continue
         about = "~" if any(h.estimated for h in s.defense_hits) else ""
+        lost = about + defense_change(s.defense, gains=s.weekly)
         rows.append(
             [
                 _date(d.day),
-                _cell(d.start),
-                _cell(d.end) + (PART_MARK if d.day in cut_short else ""),
-                f"{len(s.attacks)} ({signed(s.offense)})",
-                f"{len(s.defenses)} ({about}{defense_change(s.defense, gains=s.weekly)})",
+                _cell(d.end) + (PART_MARK if d.day in cut_short else unmarked),
+                _counted(signed(s.offense), len(s.attacks), att_digits),
+                _counted(lost, len(s.defenses), dfn_digits),
                 about + net_change(s.net),
             ]
         )
@@ -260,7 +261,7 @@ def week_embed(
         head = " ".join(x for x in (EMOJIS.league(league), f"**{league}**", f"· Week of {span}") if x)
     else:
         head = f"**Ranked week of {span}**"
-    e.description = head + "\n" + table(rows, ["Day", "Start", "End", "Att", "Def", "Net"])
+    e.description = f"{head}\n{phone_table(rows, WEEK_HEADS, left=(0,), named=False)}"
     if missing:
         e.description += f"\n{BATTLES_MISSING}"
     if not any(d.stats.tracked for d in days):  # nothing to add up
@@ -540,7 +541,8 @@ def season_embed(
     if not summary.days:
         e.description = "No legend data recorded for this season."
         return e
-    e.description = fit_table(season_rows(summary), ["Day", "Start", "End", "Off", "Def", "A/D"])
+    heads = ["DAY", "FROM", "TO", "OFF", "DEF", "A/D"]
+    e.description = phone_table(season_rows(summary), heads, left=(0,), named=False)
     a, d = summary.all_attacks, summary.all_defenses
     e.add_field(name="Attacks", value=f"{len(a)} · avg {summary.avg_offense:+.1f}")
     e.add_field(name="Defenses", value=f"{len(d)} · avg {summary.avg_defense:+.1f}")
@@ -575,25 +577,34 @@ def history_embed(
     names: Sequence[str],
     color: discord.Color | None = None,
 ) -> discord.Embed:
-    """/legends history: the player as the title, a table of their seasons, their all-time best
-    trophies and their earlier names. A final that isn't the game's own has ~ in front."""
+    """/legends history: the player as the title, a table of their seasons (each year above those that
+    ended in it), their all-time best trophies and their earlier names. A final that isn't the game's
+    own has ~ in front."""
     e = _player_embed(name, tag, color)
     if seasons:
         guesses = [not s["official"] and s["final_trophies"] is not None for s in seasons]
         if any(guesses):
             e.set_footer(text=FINAL_KEY)
+        years, dates = zip(*(_season_name(s["season_id"]) for s in seasons), strict=True)
         rows = [
             [
-                _season_name(s["season_id"]),
-                ("~" if guess else " " * any(guesses)) + _cell(s["final_trophies"]),
+                name,
+                "~" * guess + _cell(s["final_trophies"]),
                 _cell(s["peak_trophies"]),
                 s["days"],
                 s["attacks"],
             ]
-            for s, guess in zip(seasons, guesses, strict=True)
+            for name, s, guess in zip(dates, seasons, guesses, strict=True)
         ]
         head = "**Legend history**\n"  # the oldest seasons are left off when they don't fit
-        e.description = head + fit_table(rows, ["Season", "Final", "Peak", "Days", "Hits"], 4000 - len(head))
+        e.description = head + phone_table(
+            rows,
+            ["SEASON", "FINAL", "PEAK", "DAYS", "ATK"],
+            limit=TABLE_LIMIT - len(head),
+            left=(0,),
+            named=False,
+            groups=years,
+        )
     else:
         e.description = "**Legend history**\nNo seasons recorded yet."
     if best_trophies:
@@ -613,33 +624,22 @@ def _name_history(names: Sequence[str], limit: int = 1024) -> str:
     return clip(escaped[-1], limit)
 
 
-def _board_has_stars(entries: Sequence[BoardEntry]) -> bool:
-    return any(has_details(e.stats.hits("attack")) for e in entries)
+BOARD_HEADS = ("#", "CUPS", "TODAY", "A/D", "NAME")
 
 
 def board_lines(entries: Sequence[BoardEntry]) -> list[list[Any]]:
-    """Table rows, the name last (a name drawn wider than its width can't push the other columns
-    out of line); a 3★ column (today's triples) before it when any player has battle-log data."""
-    with_stars = _board_has_stars(entries)
-    rows = []
-    for i, e in enumerate(entries, 1):
-        row: list[Any] = [
+    """Table rows: the place, the trophies, what today brought, how many attacks and defenses it had
+    (``8/8``) and the name. The Town Hall, the stars and each battle are on the player's day."""
+    return [
+        [
             i,
-            _cell(e.town_hall or None),
             _cell(e.trophies),
             net_change(e.stats.net),
-            count(e.stats.attacks, e.stats.cap),
-            count(e.stats.defenses, e.stats.cap),
+            f"{len(e.stats.attacks)}/{len(e.stats.defenses)}",
+            e.name,
         ]
-        if with_stars:
-            row.append(e.stats.triples if has_details(e.stats.hits("attack")) else MISSING)
-        row.append(cell_text(e.name, NAME_WIDTH))
-        rows.append(row)
-    return rows
-
-
-def board_headers(entries: Sequence[BoardEntry]) -> list[str]:
-    return ["#", "TH", "Cups", "Today", "Atk", "Def", *(["3★"] if _board_has_stars(entries) else []), "Name"]
+        for i, e in enumerate(entries, 1)
+    ]
 
 
 def latest_battles(entries: Sequence[BoardEntry], limit: int = LATEST_BATTLES) -> list[tuple[str, Hit]]:
@@ -668,20 +668,20 @@ def board_embed(
     clan_name: str | None = None,
     clan_tag: str | None = None,
     badge_url: str | None = None,
-    complete: bool = True,
 ) -> discord.Embed:
-    """Leaderboard table; with ``latest`` > 0 also a "Latest battles" field listing that many of
-    today's most recent battles (opponent, stars and % when known). A board of one clan has the
-    clan (badge and name, linked) as its author. ``complete``: False when ``entries`` are only the first
-    of more, so nothing says how many are in a league."""
+    """Leaderboard table, a box for each league (a column would take the room of their names); with
+    ``latest`` > 0 also a "Latest battles" field listing that many of today's most recent battles
+    (opponent, stars and % when known). A board of one clan has the clan (badge and name, linked) as its
+    author."""
     e = discord.Embed(title=title, color=color)
     L.clan_author(e, clan_name, clan_tag, badge_url)
-    if entries:
-        leagues = [entry.league for entry in entries]
-        lines, headers = board_lines(entries), board_headers(entries)
-        e.description = fit_table(lines, headers, leagues=leagues, sizes=complete)
-    else:
-        e.description = "No players yet."
+    e.description = grouped_table(
+        board_lines(entries),
+        BOARD_HEADS,
+        league_headings([entry.league for entry in entries]),
+        limit=TABLE_LIMIT,
+        empty="No players yet.",
+    )
     battles = latest_battles(entries, latest) if latest > 0 else []
     if battles:
         e.add_field(name="Latest battles", value=latest_battles_value(battles), inline=False)
@@ -708,17 +708,10 @@ def standings_embed(
         e.description = "No finishes in Legend League I recorded for today's members."
         return e
     rows = [
-        [
-            i if s.final else MISSING,
-            _cell(s.town_hall or None),
-            _cell(s.final),
-            _cell(s.peak),
-            _cell(s.days or None),
-            cell_text(s.name, NAME_WIDTH),
-        ]
+        [i if s.final else MISSING, _cell(s.final), _cell(s.peak), _cell(s.days or None), s.name]
         for i, s in enumerate(standings, 1)
     ]
-    e.description = fit_table(rows, ["#", "TH", "Cups", "Peak", "Days", "Name"])
+    e.description = phone_table(rows, ["#", "CUPS", "PEAK", "DAYS", "NAME"], limit=TABLE_LIMIT)
     e.set_footer(text=f"Today's members{f' of {clans} clans' if clans > 1 else ''} · Legend League I only")
     return e
 
@@ -733,31 +726,30 @@ def clan_day_embed(
     badge_url: str | None = None,
 ) -> discord.Embed:
     """A clan's legend day, posted after the reset: the clan (badge and name) as the author, a
-    table of its members' day, then the clan's offense, defense and net (green up / red down). A day
-    whose battles don't lead to its end has that marked *, explained in the footer."""
+    table of its members' day (what it ended with and what it brought), then the clan's offense, defense
+    and net (green up / red down). A day whose battles don't lead to its end has that marked *,
+    explained in the footer."""
     e = discord.Embed(title=f"Legend day summary · {_date(day)}", color=color)
     L.clan_author(e, clan_name, clan_tag, badge_url)
     if not rows:
         e.description = "No legend activity recorded."
         return e
-    with_stars = any(r.get("triples") is not None for r in rows)
     marks = ["" if adds_up(r["start"], r["end"], r["net"]) else PART_MARK for r in rows]
-    lines = []
-    for i, (r, mark) in enumerate(zip(rows, marks, strict=True), 1):
-        line = [
-            i,
-            _cell(r["start"]),
-            _cell(r["end"]) + mark,
-            signed(r["offense"]),
+    unmarked = " " * any(marks)  # keeps the numbers in line with a marked one
+    lines = [
+        [
+            _cell(r["end"]) + (mark or unmarked),
+            r["offense"],  # attacks never cost trophies: a plus sign would only take a letter off the names
             defense_change(r["defense"], gains=bool(r.get("weekly"))),
             net_change(r["net"]),
+            r["name"] or r.get("player_tag"),
         ]
-        if with_stars:
-            line.append(_cell(r.get("triples")))
-        line.append(cell_text(r["name"] or r.get("player_tag"), NAME_WIDTH))
-        lines.append(line)
-    headers = ["#", "Start", "End", "Off", "Def", "Net"] + (["3★"] if with_stars else []) + ["Name"]
-    e.description = fit_table(lines, headers, leagues=[r.get("league") for r in rows])
+        for r, mark in zip(rows, marks, strict=True)
+    ]
+    heads = ["END", "OFF", "DEF", "NET", "NAME"]
+    e.description = grouped_table(
+        lines, heads, league_headings([r.get("league") for r in rows]), limit=TABLE_LIMIT
+    )
     tot_off = sum(r["offense"] for r in rows)
     tot_def = sum(r["defense"] for r in rows)
     e.add_field(name="Clan offense", value=_trophies(tot_off))
@@ -769,10 +761,10 @@ def clan_day_embed(
 
 
 def _player_and_clan(p: Any) -> str:
-    """The last cell of a top-players row: the name, then the clan when they have one."""
+    """The name, then the clan when they have one."""
     clan = getattr(p.clan, "name", None) if getattr(p, "clan", None) else None
     name = cell_text(p.name, NAME_WIDTH)
-    return f"{name} · {cell_text(clan, 14)}" if clan else name
+    return f"{name} · {cell_text(clan)}" if clan else name
 
 
 def top_players_embed(
@@ -782,13 +774,20 @@ def top_players_embed(
     page: int,
     pages: int,
     highlight: set[str],
+    show_clans: bool = False,
     color: discord.Color | None = None,
 ) -> discord.Embed:
-    rows = [
-        [("★" if p.tag in highlight else "") + str(p.rank), _cell(p.trophies), _player_and_clan(p)]
-        for p in players
-    ]
-    body = fit_table(rows, ["#", "Cups", "Player · Clan"]) if rows else NO_RANKING
+    """A page of /top players: place, trophies and name, or with ``show_clans`` the clan behind the
+    name, in the room of the trophies."""
+    places = [("★" if p.tag in highlight else "") + str(p.rank) for p in players]
+    if show_clans:
+        heads = ["#", "NAME · CLAN"]
+        rows = [[place, _player_and_clan(p)] for place, p in zip(places, players, strict=True)]
+        room = name_room(rows, heads, most=SMALL_PHONE_WIDTH, gap=1, width=SMALL_PHONE_WIDTH)
+        body = rank_table(rows, heads, name_width=room, gap=1, empty=NO_RANKING)
+    else:
+        rows = [[place, _cell(p.trophies), p.name] for place, p in zip(places, players, strict=True)]
+        body = phone_table(rows, ["#", "CUPS", "NAME"], empty=NO_RANKING)
     e = discord.Embed(title=title, color=color, description=body)
     e.set_footer(text=f"Page {page + 1}/{max(pages, 1)} · ★ = tracked here")
     return e
@@ -804,15 +803,10 @@ def top_clans_embed(
     color: discord.Color | None = None,
 ) -> discord.Embed:
     rows = [
-        [
-            ("★" if c.tag in highlight else "") + str(c.rank),
-            _cell(c.points),
-            _cell(c.member_count),
-            cell_text(c.name, 20),
-        ]
+        [("★" if c.tag in highlight else "") + str(c.rank), _cell(c.points), _cell(c.member_count), c.name]
         for c in clans
     ]
-    body = fit_table(rows, ["#", "Points", "Mem", "Clan"]) if rows else NO_RANKING
+    body = phone_table(rows, ["#", "POINTS", "MEM", "CLAN"], empty=NO_RANKING)
     e = discord.Embed(title=title, color=color, description=body)
     e.set_footer(text=f"Page {page + 1}/{max(pages, 1)} · ★ = linked to this server")
     return e

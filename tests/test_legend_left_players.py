@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import coc
 import pytest
 from test_legend_not_followed import Api
+from test_legend_phone_tables import week_rows
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -336,13 +337,14 @@ async def test_the_week_table_of_a_player_who_left(left):
         embed = E.week_embed(
             name="Alice", tag=TAG, league="Legend League I", week_id=monday, days=days, weekly_cap=None
         )
-        return embed, [line.split()[1:] for line in embed.description.splitlines() if line.startswith("Dec")]
+        return embed, week_rows(embed)
 
     _, rows = await table_of("2026-11-30")
-    assert rows[2] == ["3", "5100", "5120", "0", "(+0)", "0", "(-0)", "0"]  # followed, without a battle
+    assert rows["Dec 3"] == ["5100", "5120", "+0⁰", "-0⁰", "0"]  # followed, without a battle
     embed, rows = await table_of("2026-12-14")
-    assert rows[-2:] == [["19", "—", "5032", "—", "—", "—"], ["20", "5032", "4910", "—", "—", "—"]]
-    assert rows[0] == ["14", "—", "—", "—", "—", "—"]
+    assert rows["Dec 19"] == ["—", "5032", "—", "—", "—"]
+    assert rows["Dec 20"] == ["5032", "4910", "—", "—", "—"]
+    assert rows["Dec 14"] == ["—"] * 5
     assert not embed.fields and not made_up(embed)
 
 
@@ -379,8 +381,9 @@ async def test_the_tables_mark_the_day_a_player_left(left):
         return sent[0]
 
     embed = await week(3)
-    assert "Dec 4  5120  4963*" in embed.description and embed.footer.text.endswith("recorded")
-    assert "Dec 24 5000  5040 " in (embed := await week(0)).description and "*" not in embed.footer.text
+    assert week_rows(embed)["Dec 4"][:2] == ["5120", "4963*"] and embed.footer.text.endswith("recorded")
+    embed = await week(0)
+    assert week_rows(embed)["Dec 24"][:2] == ["5000", "5040"] and "*" not in embed.footer.text
 
 
 async def test_the_text_of_a_day_nobody_recorded(left, monkeypatch):

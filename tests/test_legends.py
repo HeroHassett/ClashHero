@@ -1,8 +1,9 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import discord
 import pytest
+from test_legend_phone_tables import week_rows
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -429,10 +430,7 @@ def test_week_embed_layout():
 def test_week_embed_marks_a_day_recorded_only_in_part():
     """Its battles don't lead from its start to its end."""
     e = _week(cut_short={"2026-11-03"})
-    marked = [
-        line.split()[:4] for line in e.description.splitlines() if line.startswith("Nov") and "*" in line
-    ]
-    assert marked == [["Nov", "3", "3000", "3040*"]]
+    assert {day: end for day, (_, end, *_) in week_rows(e).items() if "*" in end} == {"Nov 3": "3040*"}
     assert e.footer.text.endswith(" · days reset 05:00 UTC · * only part of this day was recorded")
     assert _week(cut_short={"2026-11-10"}).footer.text == _week().footer.text  # not in this week
 
@@ -456,16 +454,17 @@ def test_history_embed():
     e = E.history_embed(name="Amy", tag="#A", seasons=seasons, best_trophies=6123, names=["Old_1", "Amy"])
     assert e.title == "Amy (#A)" and e.url == player_link("#A")
     assert e.description.startswith("**Legend history**\n```") and "5300" in e.description
-    assert "Nov 2 – Nov 30, 2026" in e.description and "2026-11-02" not in e.description  # by its dates
+    assert "\n2026\nNov 2–Nov 30 " in e.description and "2026-11-02" not in e.description  # by its dates
     fields = {f.name: f.value for f in e.fields}
     assert fields == {"All-time best": "🏆 **6,123**", "Name history": "Old\\_1 → Amy"}
     assert e.footer.text is None
     empty = E.history_embed(name="Amy", tag="#A", seasons=[], best_trophies=None, names=["Amy"])
     assert empty.description == "**Legend history**\nNo seasons recorded yet." and not empty.fields
-    many = [{**seasons[0], "season_id": f"S{i:04d}"} for i in range(300)]
+    first = date(2026, 11, 2)
+    many = [{**seasons[0], "season_id": str(first + timedelta(days=28 * i))} for i in range(200, 0, -1)]
     long = E.history_embed(name="Amy", tag="#A", seasons=many, best_trophies=None, names=[])
     assert len(long.description) <= 4000 and long.description.endswith(" more")
-    assert "\n```\n… " in long.description  # the code block closes, the seasons left off are counted
+    assert "\n```\n… and " in long.description  # the code block closes, the seasons left off are counted
 
 
 def test_history_seasons_ending_in_the_same_month_read_apart():
@@ -477,7 +476,7 @@ def test_history_seasons_ending_in_the_same_month_read_apart():
         for sid in ("2027-11-01", "2027-10-04")  # both end in November 2027
     ]
     e = E.history_embed(name="Amy", tag="#A", seasons=seasons, best_trophies=None, names=[])
-    assert "Nov 1 – Nov 29, 2027" in e.description and "Oct 4 – Nov 1, 2027" in e.description
+    assert "\n2027\nNov 1–Nov 29 " in e.description and "\nOct 4–Nov 1 " in e.description
     assert "Nov 2027" not in e.description
 
 

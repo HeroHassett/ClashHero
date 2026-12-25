@@ -158,7 +158,7 @@ Legend days and seasons, armies, alerts, leaderboards
 | `/legends history [player] [user]` | A player's legend results across seasons |
 | `/legends week [player] [user] [weeks_ago]` | A player's ranked week (weekly tournaments) |
 | `/top clans [location]` | Top clans globally or in a country |
-| `/top players [location]` | Top players globally or in a country |
+| `/top players [location] [show_clans]` | Top players globally or in a country |
 | `/top today <mode> [min_battles]` | Best offense or defense today among tracked players |
 | `/track edit <player> [attacks] [defenses] [channel] [ping_role] [clear_ping] [reminder]` | Change alerts for a player (what you leave empty stays as it is) |
 | `/track list` | List your alerts (managers also see those in this server's channels) |

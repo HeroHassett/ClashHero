@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 from PIL import ImageDraw
+from test_legend_phone_tables import week_rows
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -44,20 +45,19 @@ def test_week_table():
         days=[WeekDay("2026-11-23", 5000, 5000, DayStats("#A"))],
         weekly_cap=None,
     )
-    row = next(r for r in code_rows(week.description) if r.startswith("Nov 23"))
-    assert row.split()[4:] == ["0", "(+0)", "0", "(-0)", "0"]
+    assert week_rows(week)["Nov 23"][2:] == ["+0⁰", "-0⁰", "0"]
 
 
 def test_board_and_its_menu():
     entry = BoardEntry("#A", "Amy", 17, 5000, DayStats("#A"))
-    assert E.board_lines([entry])[0][3] == "0"
+    assert E.board_lines([entry])[0][2:4] == ["0", "0/0"]
     assert "today 0" in cog.board_option(1, entry).description
 
 
 def test_clan_day_summary():
     row = dict(player_tag="#A", name="Amy", start=5000, end=5000, offense=0, defense=0, net=0, triples=None)
     e = E.clan_day_embed(clan_name="Clan", clan_tag="#C", day="2026-11-29", rows=[row])
-    assert code_rows(e.description)[2].split()[3:6] == ["+0", "-0", "0"]
+    assert code_rows(e.description)[1].split() == ["5000", "0", "-0", "0", "Amy"]
 
 
 def test_top_today():
@@ -120,14 +120,13 @@ def test_week_table_below_legend_one():
         days=[WeekDay("2026-11-23", 0, 0, weekly_day())],
         weekly_cap=30,
     )
-    row = next(r for r in code_rows(week.description) if r.startswith("Nov 23"))
-    assert row.split()[4:] == ["0", "(+0)", "0", "(+0)", "0"]
+    assert week_rows(week)["Nov 23"][2:] == ["+0⁰", "+0⁰", "0"]
 
 
 def test_clan_day_summary_below_legend_one():
     row = dict(player_tag="#A", name="Amy", start=0, end=0, offense=0, defense=0, net=0, weekly=True)
     e = E.clan_day_embed(clan_name="Clan", clan_tag="#C", day="2026-11-29", rows=[row])
-    assert code_rows(e.description)[2].split()[3:6] == ["+0", "+0", "0"]
+    assert code_rows(e.description)[1].split() == ["0", "0", "+0", "0", "Amy"]
 
 
 @pytest.mark.parametrize("defenses", [[], [lost_defense()]])
