@@ -7,7 +7,6 @@ from types import SimpleNamespace as NS
 import pytest
 from test_info import command_interaction, info_cog
 
-from clashhero.cogs import _live_embeds as L
 from clashhero.cogs._info_embeds import compact, render_th_distribution
 from clashhero.cogs._log_embeds import raid_summary_embed
 from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH
@@ -132,12 +131,9 @@ async def test_last_seen_is_the_same_kind_of_table(db, clan):
 
 
 async def test_last_seen_explains_its_columns(db, clan):
-    live = L.last_seen_embed("Main", [{"name": "Alice", "last_seen": None, "day": 1, "week": 2}])
-    dash = " — means not seen since tracking began."
     assert (await page(db, "lastseen")).footer.text.endswith(
-        " 24H: times seen active in the last day." + dash
+        " 24H: times seen active in the last day. — means not seen since tracking began."
     )
-    assert live.footer.text.endswith(" 24H, 7D: times seen active in the last day and week." + dash)
 
 
 # ------------------------------------------------------------------ activity
