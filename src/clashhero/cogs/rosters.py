@@ -156,7 +156,7 @@ SETTING_LABELS = {
     "role_id": "Role",
     "sort_by": "Sorted by",
     "start_time": "Starts",
-    "end_time": "Signups close",
+    "end_time": "Closes",
     "color": "Color",
     "scoring_preset": "Scoring",
 }
@@ -199,7 +199,9 @@ async def settings_lines(db: Database, old, new, typed: Container[str]) -> tuple
         was, now = setting_text(old, key, clans), setting_text(new, key, clans)
         if was != now:
             changed = True
-            lines.append(f"{label}: **{was}** → **{now}**")
+            # Two dates side by side would break in the middle on a phone.
+            gap = "\n" if key in ("start_time", "end_time") else " "
+            lines.append(f"{label}: **{was}**{gap}→ **{now}**")
         elif key in typed:
             lines.append(f"{label}: **{now}** (unchanged)")
     return lines, changed

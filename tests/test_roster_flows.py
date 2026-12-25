@@ -878,7 +878,7 @@ async def test_create_and_edit_read_the_times_back(db, settings):
     ]
     # also when it's the time the roster had
     same = await edited(settings, "X", start_time=FUTURE, end_time=FUTURE)
-    assert same[1:] == [f"Starts: **{at}** (unchanged)", f"Signups close: **{at}** (unchanged)"]
+    assert same[1:] == [f"Starts: **{at}** (unchanged)", f"Closes: **{at}** (unchanged)"]
 
 
 async def test_edit_lists_what_changed_old_and_new(db, settings):
@@ -898,7 +898,8 @@ async def test_edit_lists_what_changed_old_and_new(db, settings):
         "Minimum Town Hall: **none** → **17**",
         "Players without a link: **not allowed** → **allowed**",
         "Sorted by: **Town Hall + heroes** → **Trophies**",
-        f"Signups close: **none** → **{ts(FUTURE, 'f')}**",
+        "Closes: **none**",
+        f"→ **{ts(FUTURE, 'f')}**",  # below, as two dates in a line would be torn on a phone
     ]
     assert (await edited(settings, rid, max_members=30))[0] == "✅ Nothing changed on **Jan CWL**."
 
@@ -914,13 +915,13 @@ async def test_edit_lists_what_changed_old_and_new(db, settings):
         ({}, {"roster_role": NS(id=500)}, "Role: **none** → **<@&500>**"),
         ({"role_id": 500}, {"remove_role": True}, "Role: **<@&500>** → **none**"),
         ({}, {"color": "#0f8800"}, "Color: **the server's** → **#0f8800**"),
-        ({"start_time": FUTURE}, {"start_time": "none"}, f"Starts: **{ts(FUTURE, 'f')}** → **none**"),
+        ({"start_time": FUTURE}, {"start_time": "none"}, f"Starts: **{ts(FUTURE, 'f')}**\n→ **none**"),
         ({}, {"preset": NS(value="legends")}, "Scoring: **CWL first** → **Legends**"),
     ],
 )
 async def test_edit_reads_back_every_setting(db, settings, monkeypatch, before, typed, line):
     monkeypatch.setattr(cog_mod, "check_can_give", lambda interaction, role: None)
-    assert (await edited(settings, await make(db, **before), **typed))[1:] == [line]
+    assert "\n".join((await edited(settings, await make(db, **before), **typed))[1:]) == line
 
 
 async def test_edit_names_the_old_and_the_new_clan(db, settings):
