@@ -7,6 +7,7 @@ due. See repos/autoboards.py for the schedule maths and storage.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 
@@ -23,7 +24,13 @@ from clashhero.cogs._base import (
     keep_running,
     send_embeds,
 )
-from clashhero.cogs._live_embeds import games_cap, games_dates_lines, since_lines, trophy_table
+from clashhero.cogs._live_embeds import (
+    GAMES_CLAN_HEADERS,
+    games_clan_rows,
+    games_dates_lines,
+    since_lines,
+    trophy_table,
+)
 from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
 from clashhero.cogs._options import CHANNEL_OPTION, CLANS_OPTION
 from clashhero.cogs._war_embeds import (
@@ -40,7 +47,6 @@ from clashhero.services.outbox import FAILURES, Undelivered, discord_down, not_u
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import (
     MISSING,
-    NO_ROWS,
     clip,
     data_fresh,
     guild_color,
@@ -68,6 +74,16 @@ TOP = 20
 CLAN_TABLE_LIMIT = 1500  # characters for the per-clan table, the rest is for the top players
 FOOTER_CLANS = 600  # characters of clan names in a board's footer
 
+BOARD_ICONS = {
+    "donations": "troops",
+    "trophies": "trophy",
+    "legends": "legend",
+    "war_stats": "war",
+    "war_results": "war",
+    "clan_games": "games",
+    "capital": "capital",
+    "activity": "time",
+}
 BOARD_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.BOARD_TYPES.items()]
 SCHEDULE_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.SCHEDULES.items()]
 WEEKDAY_CHOICES = [app_commands.Choice(name=name, value=i) for i, name in enumerate(repo.WEEKDAYS)]
@@ -83,18 +99,14 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _pct(x: float) -> str:
-    return f"{x * 100:.0f}%"
-
-
 def _season_line(w: Window, wars: str | None = None) -> str:
     """The season dates, then (war boards) which wars the numbers count."""
     return f"Season {ts(w.start, 'D')} → {ts(w.end, 'D')}\n" + (f"{wars}\n" if wars else "")
 
 
-def _heading(icon: str, text: str) -> str:
-    """A section heading above a table, with its game icon (``ICONS`` key or an emoji)."""
-    return f"{ICONS.get(icon, icon)} **{text}**\n"
+def _heading(text: str) -> str:
+    """A section heading above a table (the board's icon is in its title)."""
+    return f"**{text}**\n"
 
 
 def _day_label(day: str) -> str:
@@ -107,16 +119,16 @@ def _day_label(day: str) -> str:
 
 
 def _day_heading(day: str) -> str:
-    return _heading("legend", f"Legend day {_day_label(day)}")
+    return _heading(f"Legend day {_day_label(day)}")
 
 
-def _final_heading(icon: str, ref: datetime) -> str:
-    return _heading(icon, f"Final standings{SEP}{season_label(game_season(ref))}")
+def _final_heading(ref: datetime) -> str:
+    return _heading(f"Final standings{SEP}{season_label(game_season(ref))}")
 
 
-def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str], empty: str = NO_ROWS) -> str:
-    """A per-clan table, the clan's name last (``empty`` without rows)."""
-    return phone_table(rows, [*headers, "CLAN"], limit=CLAN_TABLE_LIMIT, empty=empty)
+def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
+    """A per-clan table, the clan's name last."""
+    return phone_table(rows, [*headers, "CLAN"], limit=CLAN_TABLE_LIMIT)
 
 
 def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str], groups: Sequence[str] = ()) -> str:
@@ -146,7 +158,7 @@ async def _donations(db: Database, tags: Sequence[str], names: dict[str, str], r
         body += "\n"
     return (
         body
-        + _heading("troops", "Top donors")
+        + _heading("Top donors")
         + player_table([(i, f"{r['value']:,}", r["name"]) for i, r in enumerate(top, 1)], ["#", "DON"])
     )
 
@@ -160,7 +172,7 @@ async def _trophies(db: Database, tags: Sequence[str], names: dict[str, str], re
 
 
 async def _final_trophies(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
-    return await _trophy_tables(db, tags, legend_day_id(ref), _final_heading("trophy", ref))
+    return await _trophy_tables(db, tags, legend_day_id(ref), _final_heading(ref))
 
 
 async def _trophy_tables(db: Database, tags: Sequence[str], day: str | None = None, heading: str = "") -> str:
@@ -185,7 +197,7 @@ async def _trophy_tables(db: Database, tags: Sequence[str], day: str | None = No
         )
         body += "\n"
     if len(tags) > 1 or not heading:
-        body += _heading("trophy", "Top players")
+        body += _heading("Top players")
     return body + trophy_table(top, CLAN_TABLE_LIMIT)
 
 
@@ -207,7 +219,7 @@ async def _final_legends(db: Database, tags: Sequence[str], names: dict[str, str
     """How the season ended, as /legends clan lists it, without those not recorded to the end. Offense,
     defense and net would only be its last day's."""
     standings = [s for s in await legends.final_standings(db, tags, game_season(ref)) if s.final]
-    head = _final_heading("legend", ref)
+    head = _final_heading(ref)
     if not standings:
         return head + "No finishes in Legend League I recorded."
     rows = [(i, s.final, s.name) for i, s in enumerate(standings[:TOP], 1)]
@@ -224,11 +236,10 @@ async def _war_stats(db: Database, tags: Sequence[str], names: dict[str, str], r
     body = _season_line(w, DEFAULT_TYPE_LABEL)
     if not attacks and not missed:
         return body + "No war attacks recorded this season."
-    unused = f"{arrow('down')} **{missed}** missed" if missed else "none missed"
+    unused = f"{arrow('down')} **{missed:,}** missed" if missed else "none missed"
     if not attacks:
-        return body + f"{ICONS['war']} No attacks yet{SEP}{unused}"
-    parts = [f"Hit rate **{_pct(triples / attacks)}**", f"**{triples}/{attacks}** triples", unused]
-    body += f"{ICONS['war']} {SEP.join(parts)}\n"
+        return body + f"No attacks yet{SEP}{unused}"
+    body += f"**{triples / attacks:.0%}** tripled ({triples:,}/{attacks:,}){SEP}{unused}\n"
     player_names = await war.player_names(db, [t for t, _ in attackers[:TOP]])
     rows = [
         (
@@ -268,54 +279,43 @@ def recent_war_line(r, clan: str) -> str:
 async def _war_results(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     w = game_season(ref)
     rows = await stats.war_results(db, tags, w.start, w.end, war_type="random")
-    body = _season_line(w, TYPE_NAMES["random"]) + clan_table(
-        [
-            (
-                r["wins"],
-                r["losses"],
-                r["ties"],
-                f"{r['wins'] * 100 / r['total']:.0f}%" if r["total"] else MISSING,
-                r["clan_name"] or r["clan_tag"],
-            )
-            for r in rows
-        ],
-        ["W", "L", "T", "WIN%"],
-        empty=no_results_text(w, "random", ref),
-    )
+    counts = [
+        (
+            r["wins"],
+            r["losses"],
+            r["ties"],
+            f"{r['wins'] / r['total']:.0%}" if r["total"] else MISSING,
+            r["clan_name"] or r["clan_tag"],
+        )
+        for r in rows
+    ]
+    body = _season_line(w, TYPE_NAMES["random"])
+    if any(r["total"] for r in rows):
+        body += clan_table(counts, ["W", "L", "T", "WIN%"])
+    else:
+        body += no_results_text(w, "random", ref)
     ended = [r for r in await stats.wars_rows(db, tags, w.start, w.end) if r["state"] == "warEnded"]
     recent = [
         recent_war_line(r, clip(names.get(r["clan_tag"], r["clan_tag"]), 20)) for r in reversed(ended[-10:])
     ]
     if recent:
-        body += "\n" + _heading("war", "Recent wars") + "\n".join(recent)
+        body += "\n" + _heading("Recent wars") + "\n".join(recent)
     return body
 
 
 async def _clan_games(db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime) -> str:
     games = latest_clan_games(ref)
     body = "\n".join(games_dates_lines(games, ref)) + "\n"
-    top = await stats.clan_games_players(db, tags, games.id, TOP)
-    if not top:
+    players = await stats.clan_games_players(db, tags, games.id)
+    if not players:
         return body + "No Clan Games points yet."
-    by_clan = {t: await capital.clan_games_rows(db, t, games.id) for t in tags}
-    cap = games_cap()
-    per_clan = []
-    for t, rows in by_clan.items():
-        if rows:
-            s = capital.summarize_games(rows, cap)
-            goal = sum(1 for r in s.rows if r["goal"])
-            per_clan.append((s.total, s.tier, goal, names.get(t, t)))
-    per_clan.sort(key=lambda x: -x[0])
-    tiers = len(capital.GAMES_TIERS)
-    body += clan_table(
-        [(f"{total:,}", f"{tier}/{tiers}", goal, n) for total, tier, goal, n in per_clan],
-        ["POINTS", "TIER", "4K+"],
-    )
+    top = [(i, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:TOP], 1)]
     return (
         body
+        + clan_table(games_clan_rows(players, tags, names), GAMES_CLAN_HEADERS)
         + "\n"
-        + _heading("games", "Top scorers")
-        + player_table([(i, f"{r['points']:,}", r["name"]) for i, r in enumerate(top, 1)], ["#", "PTS"])
+        + _heading("Top scorers")
+        + player_table(top, ["#", "PTS"])
     )
 
 
@@ -338,7 +338,7 @@ async def _capital(db: Database, tags: Sequence[str], names: dict[str, str], ref
         body += "\n"
     return (
         body
-        + _heading("capital", "Top contributors")
+        + _heading("Top contributors")
         + player_table([(i, f"{r['value']:,}", r["name"]) for i, r in enumerate(top, 1)], ["#", "GOLD"])
     )
 
@@ -361,8 +361,8 @@ async def _activity(db: Database, tags: Sequence[str], names: dict[str, str], re
         body += "\n"
     return (
         body
-        + _heading("time", "Most active")
-        + player_table([(i, f"{r['value']:,}", r["name"]) for i, r in enumerate(top, 1)], ["#", "SCORE"])
+        + _heading("Most active")
+        + player_table([(i, f"{r['value']:,}", r["name"]) for i, r in enumerate(top, 1)], ["#", "ACTIVITY"])
     )
 
 
@@ -395,6 +395,18 @@ async def render_body(
     about the season that ended with ``ref``, not just that day."""
     render = (FINAL_RENDERERS if final else {}).get(board_type) or RENDERERS[board_type]
     return fit_body(await render(db, tags, names, ref))
+
+
+def lists_clans(body: str) -> bool:
+    """Whether a board has a table of its clans. Every one of them has a row there."""
+    return re.search(r"```\n[^\n]* CLAN\n", body) is not None
+
+
+def board_name(board_type: str) -> str:
+    """A board as its post is titled: with the game's icon, and without the "(season)" of the option that
+    it's picked from (the line below has the dates)."""
+    name = repo.BOARD_TYPES.get(board_type, board_type).removesuffix(" (season)")
+    return f"{ICONS[BOARD_ICONS[board_type]]} {name}"
 
 
 def board_loops(board_type: str) -> tuple[str, ...]:
@@ -457,7 +469,7 @@ class Autoboards(BaseCog):
         # Posted by hand, a season-end board is about today: the season isn't over.
         final = row["schedule"] == "season_end" and game_season(ref).end <= now
         body = await render_body(self.db, row["board_type"], tags, names, ref, final=final)
-        title = repo.BOARD_TYPES.get(row["board_type"], row["board_type"])
+        title = board_name(row["board_type"])
         if row["board_type"] == "clan_games":
             title += f" {month_label(latest_clan_games(ref).id)}"
         e = await make_embed(
@@ -467,12 +479,13 @@ class Autoboards(BaseCog):
             description=body,
             timestamp=now,
         )
+        footer = [repo.Schedule.from_row(row).describe()]
         if len(tags) == 1 and e.author.name is None:  # one clan: its badge beside its name
             badge = clan_rows[tags[0]]["badge_url"] if tags[0] in clan_rows else None
             clan_author(e, names.get(tags[0]), tags[0], badge)
-        e.set_footer(
-            text=f"{clans_label([names.get(t, t) for t in tags])} · {repo.Schedule.from_row(row).describe()}"
-        )
+        elif not lists_clans(body):
+            footer.insert(0, clans_label([names.get(t, t) for t in tags]))
+        e.set_footer(text=SEP.join(footer))
         return e
 
     async def _channel(self, channel_id: int) -> discord.abc.Messageable | None:

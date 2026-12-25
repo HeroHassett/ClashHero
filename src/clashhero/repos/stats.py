@@ -18,6 +18,13 @@ def _in(values: Sequence[str]) -> str:
     return ",".join("?" * len(values)) or "NULL"
 
 
+def _asked(clan_tags: Sequence[str]) -> str:
+    """SQL: the clans as a table ``asked``. A query that starts from it has a row for each of them, also
+    for one without any numbers."""
+    each = " UNION ".join(["SELECT ?"] * len(clan_tags)) or "SELECT NULL WHERE 0"
+    return f"WITH asked(clan_tag) AS ({each}) "
+
+
 def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
@@ -181,12 +188,13 @@ async def player_season_wins(db: Database, player_tag: str, season_id: str) -> t
 
 
 async def season_totals_by_clan(db: Database, clan_tags: Sequence[str], season_id: str) -> list[Row]:
+    """Each clan's totals of a season (None where nothing is recorded)."""
     return await db.fetchall(
-        f"SELECT clan_tag, SUM(donations) AS donations, SUM(received) AS received, "
-        f"SUM(capital_gold) AS capital_gold, SUM(activity) AS activity "
-        f"FROM season_stats WHERE season_id = ? AND clan_tag IN ({_in(clan_tags)}) "
-        f"GROUP BY clan_tag ORDER BY donations DESC",
-        (season_id, *clan_tags),
+        f"{_asked(clan_tags)}SELECT a.clan_tag, SUM(s.donations) AS donations, SUM(s.received) AS received, "
+        "SUM(s.capital_gold) AS capital_gold, SUM(s.activity) AS activity "
+        "FROM asked a LEFT JOIN season_stats s ON s.clan_tag = a.clan_tag AND s.season_id = ? "
+        "GROUP BY a.clan_tag ORDER BY donations DESC",
+        (*clan_tags, season_id),
     )
 
 
@@ -242,11 +250,11 @@ async def clan_trophy_summary(
 ) -> list[Row]:
     """Each clan's trophies, now or at the end of ``legend_day``."""
     return await db.fetchall(
-        f"SELECT p.clan_tag, c.name, COUNT(*) AS members, SUM({_TROPHIES}) AS total, "
-        f"AVG({_TROPHIES}) AS average, MAX({_TROPHIES}) AS best "
-        f"FROM {_ON_DAY} LEFT JOIN clans c ON c.clan_tag = p.clan_tag "
-        f"WHERE p.clan_tag IN ({_in(clan_tags)}) GROUP BY p.clan_tag ORDER BY total DESC",
-        (legend_day, *clan_tags),
+        f"{_asked(clan_tags)}SELECT a.clan_tag, c.name, COUNT(p.player_tag) AS members, "
+        f"SUM({_TROPHIES}) AS total, AVG({_TROPHIES}) AS average, MAX({_TROPHIES}) AS best "
+        f"FROM asked a LEFT JOIN ({_ON_DAY}) ON p.clan_tag = a.clan_tag "
+        "LEFT JOIN clans c ON c.clan_tag = a.clan_tag GROUP BY a.clan_tag ORDER BY total DESC",
+        (*clan_tags, legend_day),
     )
 
 
@@ -283,16 +291,17 @@ async def war_results(
 ) -> list[Row]:
     """Win/lose/tie counts per clan for wars that started in the window (``war_type`` None: every
     type). Wars with no known result (the bot missed the end and the war log didn't have it) aren't
-    counted."""
+    counted. A clan without a war has a row of zeros, after the others."""
     kind, kind_args = type_clause(war_type)
     return await db.fetchall(
-        f"SELECT w.clan_tag, c.name AS clan_name, "
-        f"SUM(w.result = 'win') AS wins, SUM(w.result = 'lose') AS losses, "
-        f"SUM(w.result = 'tie') AS ties, COUNT(*) AS total "
-        f"FROM wars w LEFT JOIN clans c ON c.clan_tag = w.clan_tag "
-        f"WHERE w.state = 'warEnded' AND w.result IS NOT NULL AND w.clan_tag IN ({_in(clan_tags)}) "
+        f"{_asked(clan_tags)}SELECT a.clan_tag, c.name AS clan_name, "
+        "COUNT(CASE w.result WHEN 'win' THEN 1 END) AS wins, "
+        "COUNT(CASE w.result WHEN 'lose' THEN 1 END) AS losses, "
+        "COUNT(CASE w.result WHEN 'tie' THEN 1 END) AS ties, COUNT(w.result) AS total "
+        "FROM asked a LEFT JOIN clans c ON c.clan_tag = a.clan_tag "
+        "LEFT JOIN wars w ON w.clan_tag = a.clan_tag AND w.state = 'warEnded' "
         f"AND w.preparation_start >= ? AND w.preparation_start < ?{kind} "
-        f"GROUP BY w.clan_tag ORDER BY wins DESC",
+        "GROUP BY a.clan_tag ORDER BY wins DESC, total DESC",
         (*clan_tags, _iso(start), _iso(end), *kind_args),
     )
 

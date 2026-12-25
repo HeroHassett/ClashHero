@@ -17,7 +17,14 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, refresh_button
 from clashhero.cogs._info_embeds import fit, sym, with_icon
-from clashhero.cogs._live_embeds import games_cap, games_dates_lines, since_lines, trophy_table
+from clashhero.cogs._live_embeds import (
+    GAMES_CLAN_HEADERS,
+    games_cap,
+    games_clan_rows,
+    games_dates_lines,
+    since_lines,
+    trophy_table,
+)
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
 from clashhero.cogs._options import CLANS_OPTION, SEASON_OPTION
 from clashhero.cogs._war_embeds import (
@@ -37,7 +44,7 @@ from clashhero.cogs._war_views import answer_click
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals
 from clashhero.repos import stats
 from clashhero.repos import war as war_repo
-from clashhero.repos.capital import GAMES_GOAL, GAMES_TIERS, counted_since
+from clashhero.repos.capital import GAMES_GOAL, counted_since
 from clashhero.services.collector import key_refused
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, NO_ROWS, clan_link, clip, make_embed, ts
@@ -578,20 +585,19 @@ class Summary(BaseCog):
     ) -> discord.Embed:
         w = _window(season)
         rows = await stats.war_results(self.db, tags, w.start, w.end, war_type=war_type)
-        body = clan_table(
-            [
-                (
-                    r["wins"],
-                    r["losses"],
-                    r["ties"],
-                    win_rate(r["wins"], r["total"]),
-                    r["clan_name"] or r["clan_tag"],
-                )
-                for r in rows
-            ],
-            ["W", "L", "T", "WIN%"],
-            empty=no_results_text(w, war_type),
-        )
+        counts = [
+            (
+                r["wins"],
+                r["losses"],
+                r["ties"],
+                win_rate(r["wins"], r["total"]),
+                r["clan_name"] or r["clan_tag"],
+            )
+            for r in rows
+        ]
+        body = no_results_text(w, war_type)
+        if any(r["total"] for r in rows):
+            body = clan_table(counts, ["W", "L", "T", "WIN%"])
         title = with_icon(sym("ui_sword"), "War results")
         return await self._embed(
             guild_id, title, body, type_footer(war_type, season_footer(w, "Wars started in the season"))
@@ -667,19 +673,12 @@ class Summary(BaseCog):
         games = latest_clan_games()
         players = await stats.clan_games_players(self.db, tags, games.id)
         cap = games_cap()
-        per_clan = games_by_clan(players, cap)
-        body = clan_table(
-            [
-                (f"{d['points']:,}", f"{d['tier']}/{len(GAMES_TIERS)}", d["goal"], names.get(t, t))
-                for t, d in per_clan
-            ],
-            ["POINTS", "TIER", "4K+"],
-            empty="No Clan Games points yet.",
-        )
+        body = "No Clan Games points yet."
         if players:
-            took_part = f"{bold_count(len(players), 'player')} took part"
-            reached = f"**{sum(d['goal'] for _, d in per_clan)}** reached **{GAMES_GOAL:,}**"
-            body = f"{took_part}{SEP}{reached}\n{body}"
+            reached = sum(r["points"] >= GAMES_GOAL for r in players)
+            body = f"{bold_count(len(players), 'player')} took part{SEP}"
+            body += f"**{reached}** reached **{GAMES_GOAL:,}**\n"
+            body += clan_table(games_clan_rows(players, tags, names), GAMES_CLAN_HEADERS)
             body += section("Top scorers") + player_table(
                 [(i + 1, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:15])], ["#", "PTS"]
             )
@@ -735,7 +734,7 @@ class Summary(BaseCog):
             ["ACTIVITY"],
         )
         body += section("Most active") + player_table(
-            [(i + 1, f"{r['value']:,}", r["name"]) for i, r in enumerate(top)], ["#", "SCORE"]
+            [(i + 1, f"{r['value']:,}", r["name"]) for i, r in enumerate(top)], ["#", "ACTIVITY"]
         )
         return await self._embed(guild_id, title, body, season_footer(w))
 
@@ -771,19 +770,6 @@ class Summary(BaseCog):
         e.description = "\n".join(lines) or None
         e.set_footer(text=season_footer(w))
         return e
-
-
-def games_by_clan(rows: Sequence[Mapping[str, Any]], cap: int) -> list[tuple[str, dict[str, int]]]:
-    """[(clan tag, {points, tier, goal})] from Clan Games player rows, most points first: each player
-    counts up to ``cap``; ``goal`` is how many reached the personal goal."""
-    out: dict[str, dict[str, int]] = {}
-    for r in rows:
-        d = out.setdefault(r["clan_tag"], {"points": 0, "goal": 0})
-        d["points"] += min(r["points"], cap)
-        d["goal"] += r["points"] >= GAMES_GOAL
-    for d in out.values():
-        d["tier"] = sum(1 for t in GAMES_TIERS if d["points"] >= t)
-    return sorted(out.items(), key=lambda kv: -kv[1]["points"])
 
 
 async def setup(bot) -> None:

@@ -29,14 +29,14 @@ from clashhero.utils.seasons import (
 )
 
 BOARD_TYPES: dict[str, str] = {
-    "donations": "Season donations",
+    "donations": "Donations (season)",
     "trophies": "Trophies",
     "legends": "Ranked / legend leaderboard",
-    "war_stats": "War hit rates (season)",
+    "war_stats": "War attacks (season)",
     "war_results": "War results (season)",
     "clan_games": "Clan Games",
-    "capital": "Capital contributions (season)",
-    "activity": "Most active (season)",
+    "capital": "Capital Gold contributions (season)",
+    "activity": "Activity (season)",
 }
 
 SCHEDULES: dict[str, str] = {
