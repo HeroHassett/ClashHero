@@ -257,6 +257,24 @@ async def test_view_army_button(db):
     assert link.url == army_link(ARMY) and link.style is discord.ButtonStyle.link
 
 
+async def test_view_army_shows_the_heroes_over_the_whole_width(db):
+    """As /army link does: beside other fields a hero's equipment went to the next line."""
+    battle = logged("attack", 40, 3, 100)
+    battle["army_share_code"] = "h0p8e14_8i1x188-2x26u1x75-1x58s5x98"
+    eid = await insert(db, battle)
+    inter = _interaction(db)
+    await cog.ViewArmyButton(eid).callback(inter)
+    fields = inter.response.sent[0].embed.fields
+    assert [(f.name.split(" (")[0], f.inline) for f in fields] == [
+        ("Heroes", False),
+        ("Troops", True),
+        ("Spells", True),
+        ("Clan Castle", True),
+    ]
+    assert fields[1].value.endswith("Siege Barracks") and fields[2].value == "`  5x` Revive"
+    assert fields[3].value.endswith("Sky Wagon")
+
+
 async def test_view_army_button_without_army(db):
     plain = await insert(db, row("attack", 40))
     for event_id in (plain, 999):

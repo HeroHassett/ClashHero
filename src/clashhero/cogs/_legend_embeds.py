@@ -19,6 +19,7 @@ from clashhero.cogs._war_embeds import (
     phone_table,
     rank_table,
 )
+from clashhero.cogs.army import add_army_fields
 from clashhero.repos.legends import BoardEntry, DayStats, Hit, SeasonSummary, Standing, WeekDay, has_details
 from clashhero.services.battlelog import estimate_legend_result
 from clashhero.services.emojis import EMOJIS
@@ -424,9 +425,7 @@ def army_embed(
         )
         lines.append(" ".join(x for x in result if x))
     e.description = "\n".join(lines)
-    for title, value in fields:
-        for i, chunk in enumerate(chunk_lines(value.split("\n"), 1000)):
-            e.add_field(name=title if i == 0 else f"{title} (cont.)", value=chunk.rstrip(), inline=True)
+    add_army_fields(e, fields)
     e.set_footer(text=tag if player == tag else f"{player} ({tag})")
     if battle["occurred_at"]:
         e.timestamp = datetime.fromisoformat(battle["occurred_at"])

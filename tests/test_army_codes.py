@@ -35,7 +35,11 @@ def test_troops_spells_and_clan_castle():
         ("Minion", 2),
     ]
     assert [(u.name, u.count) for u in a.spells][:2] == [("Ice Block Spell", 3), ("Revive Spell", 2)]
-    assert [u.name for u in a.cc_troops] == ["Sky Wagon", "Inferno Dragon", "Ice Hound"]
+    assert [u.name for u in a.cc_troops] == [
+        "Inferno Dragon",
+        "Ice Hound",
+        "Sky Wagon",
+    ]  # the siege machine last
     assert [u.name for u in a.cc_spells] == ["Rage Spell", "Overgrowth Spell"]
 
 
@@ -122,6 +126,13 @@ def test_siege_machines_take_no_army_space():
     s = summarize_army(SimpleNamespace(link=code))
     assert (s.troop_space, s.spell_space) == (352, 11)
     assert housing_space("troop", 75) == housing_space("troop", 51) == 0
+
+
+def test_siege_machines_come_after_the_other_troops():
+    """The game's codes have them anywhere; everybody writes down the troops first."""
+    a = parse_army("u1x75-7x147-1x999-1x188-3x123i1x62-2x26-1x208")
+    assert [u.name for u in a.troops] == ["Super Yeti", None, "Druid", "Siege Barracks", "Sky Wagon"]
+    assert [u.name for u in a.cc_troops] == ["Super Barbarian", "Frost Yeti", "Stone Slammer"]
 
 
 def test_full_link_and_bad_input():

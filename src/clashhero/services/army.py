@@ -226,7 +226,10 @@ def _items(text: str, kind: str) -> list[Unit]:
 
 
 def parse_army(code: str | None) -> Army:
-    """Decode an army share code (or a full "copy army" link). Bad input gives an empty Army."""
+    """Decode an army share code (or a full "copy army" link), with siege machines after the other
+    troops: codes have them anywhere. Bad input gives an empty Army."""
+    from clashhero.services.units import troop_kind  # imports this module
+
     army = Army()
     if not code:
         return army
@@ -248,6 +251,8 @@ def parse_army(code: str | None) -> Army:
             army.cc_troops += _items(m["cc_troops"], "troop")
         elif m["cc_spells"]:
             army.cc_spells += _items(m["cc_spells"], "spell")
+    for troops in (army.troops, army.cc_troops):
+        troops.sort(key=lambda u: u.name is not None and troop_kind(u.name) == "sieges")
     return army
 
 
