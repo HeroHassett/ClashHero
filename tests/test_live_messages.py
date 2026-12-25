@@ -345,7 +345,7 @@ async def clan(db, tag, name, **settings):
 
 
 async def set_in_game(db, tag, **settings):
-    await db.save_snapshot(f"clan:{tag}", {"settings": settings}, "x")
+    await db.save_snapshot(f"clan:{tag}", {"settings": {"public_war_log": True, **settings}}, "x")
 
 
 @pytest.fixture
@@ -461,8 +461,8 @@ async def test_the_live_legend_leaderboard_can_be_stopped_with_the_others(cog, w
 # ------------------------------------------------------------------ what a clan's leader changes in the game
 
 
-def change(tag):
-    return ev.ClanSettingsChanged(tag, "Alpha", [("description", None, None)])
+def change(tag, name="description"):
+    return ev.ClanSettingsChanged(tag, "Alpha", [(name, None, None)])
 
 
 async def test_the_clan_message_follows_the_clans_description(cog, war_log, db):
@@ -556,6 +556,55 @@ async def test_the_end_of_a_cwl_isnt_missed_when_a_war_starts_at_the_same_moment
     await cog.on_clash_war_update(ev.WarUpdated(ALPHA, {**last, "state": "warEnded"}))
     [message] = war_log.messages.values()
     assert "**Victory**" in message.description
+
+
+# ------------------------------------------------------------------ a private war log
+
+HIDDEN = (
+    "The clan's war log is private, so its wars can't be seen. Its leader can make it public in the clan's "
+    "settings in the game."
+)
+
+
+async def test_a_war_message_for_a_private_war_log_says_so_at_once(cog, war_log, db):
+    await set_in_game(db, ALPHA, public_war_log=False)
+    text = await answer_to(cog, Live.live_war, war_log, ALPHA)
+    [message] = war_log.messages.values()
+    assert text.split("\n")[1:] == [f"⚠️ {HIDDEN}"]
+    assert message.title == "Can't see this clan's wars" and message.description == HIDDEN
+
+
+@pytest.mark.parametrize(
+    ("state", "warning"),
+    [("inWar", "so this may be out of date."), ("warEnded", "so newer wars can't be seen.")],
+)
+async def test_a_war_log_made_private_later_is_named_until_its_public_again(cog, war_log, db, state, warning):
+    """No war update ever comes for a private war log."""
+    await war(db, state)
+    await use(cog, Live.live_war, war_log, ALPHA)
+    [message] = war_log.messages
+    for public in (False, True):
+        await set_in_game(db, ALPHA, public_war_log=public)
+        await cog.on_clash_clan_settings(change(ALPHA, "public_war_log"))
+        last_line = war_log.messages[message].description.split("\n")[-1]
+        assert (last_line == f"⚠️ The clan's war log is private now, {warning}") is not public
+
+
+async def test_a_cwl_that_goes_on_isnt_called_hidden(cog, war_log, db, monkeypatch):
+    """The game shows CWL rounds of a clan with a private war log too, but none of its other wars."""
+    await set_in_game(db, ALPHA, public_war_log=False)
+    began = datetime(2026, 12, 9, 20, tzinfo=UTC)
+    await war(db, "warEnded", round_=6, began=began - timedelta(hours=24))
+    await war(db, round_=7, began=began)
+    monkeypatch.setattr(live_cog, "utcnow", lambda: began + timedelta(hours=30))
+    text = await answer_to(cog, Live.live_war, war_log, ALPHA)
+    assert "\n" not in text
+    for kind in ("war_embed", "cwl_embed"):
+        assert "private" not in (await shown(cog, war_log, kind)).description
+    await db.execute("UPDATE wars SET state = 'warEnded'")
+    monkeypatch.setattr(live_cog, "utcnow", lambda: began + timedelta(hours=50))
+    assert "newer wars can't be seen" in (await shown(cog, war_log, "war_embed")).description
+    assert "private" not in (await shown(cog, war_log, "cwl_embed")).description
 
 
 # ------------------------------------------------------------------ a clan leaves the server

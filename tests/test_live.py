@@ -154,6 +154,22 @@ def test_a_message_without_a_war_says_what_comes_next():
     )
 
 
+PRIVATE = "The clan's war log is private"
+OPEN_IT = "Its leader can make it public in the clan's settings in the game."
+
+
+def test_the_war_message_says_that_the_war_log_is_private():
+    unseen = L.war_embed(None, "Clan", [], [], {}, private=True)
+    assert unseen.title == "Can't see this clan's wars"
+    assert unseen.description == f"{PRIVATE}, so its wars can't be seen. {OPEN_IT}"
+    for state in ("preparation", "inWar"):
+        running = L.war_embed({**WAR, "state": state}, "Clan", MEMBERS, [], {}, private=True)
+        assert running.description.endswith(f"\n⚠️ {PRIVATE} now, so this may be out of date.")
+    over = L.war_embed({**WAR, "state": "warEnded", "result": "win"}, "Clan", MEMBERS, [], {}, private=True)
+    assert over.description.endswith(f"\n⚠️ {PRIVATE} now, so newer wars can't be seen.")
+    assert {e.footer.text for e in (unseen, running, over)} == {"Updated"}  # nothing is promised
+
+
 @pytest.mark.parametrize(
     ("war", "upcoming", "footer"),
     [
