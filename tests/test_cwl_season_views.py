@@ -140,8 +140,8 @@ async def test_season_typed_as_a_month_name_works_in_the_command(db):
 def at(monkeypatch, *when):
     """Move the clock the CWL pages read."""
     now = datetime(*when, tzinfo=UTC)
-    monkeypatch.setattr(seasons, "utcnow", lambda: now)
-    monkeypatch.setattr(cwl_mod, "utcnow", lambda: now)
+    for module in (seasons, cwl_mod, V):
+        monkeypatch.setattr(module, "utcnow", lambda: now)
 
 
 async def add_round(db, season, state, round_no=1, *, of=7):
@@ -729,6 +729,10 @@ class Pages:
         self.shown.append((tag, "group", season))
         return discord.Embed(title="group"), discord.ui.View()
 
+    async def render_roster(self, guild_id, tag, roster_of, *, season=None):
+        self.shown.append((roster_of, "roster", season))
+        return discord.Embed(title="roster"), discord.ui.View()
+
 
 def errors_to(monkeypatch):
     errors = []
@@ -794,34 +798,74 @@ async def test_the_standings_button_isnt_a_refresh(db):
     assert pages.shown == [(A, "stats", "2026-12"), (A, "stats again", "2026-12")]
 
 
+def december_standings(now):
+    """A page of /cwl stats: ``now`` is what it says of how far the CWL is."""
+    description = f"**Crystal League I** · {now}\n🏆 **1st** of 8"
+    return discord.Embed(title="CWL standings · December 2026", description=description)
+
+
+IN_ROUND_6 = december_standings("Round **6**/7").set_image(url="https://cdn/cwl.png")
+FINAL = december_standings("**Final standings**").set_image(url="https://cdn/cwl.png")
+FINAL_TEXT = december_standings("**Final standings**")  # the picture couldn't be drawn
+TOWN_HALLS = discord.Embed(title="CWL group · December 2026")
+ROUND_7 = discord.Embed(title="CWL round 7 vs Opp · December 2026")
+OUR_ROUNDS = discord.Embed(title="CWL standings · December 2026", description="**Season over**")
+
+
 @pytest.mark.parametrize("open_page", [
-    lambda season: V.CwlPageButton("overview", A, season, 7),
-    lambda season: V.SeasonRefreshButton("stars", A, season, label="Players' stars"),
-    lambda season: V.CwlGroupButton(A, season, label="Town Halls"),
-    lambda season: V.CwlClanSelect("stats", season, V.clan_options(CLANS, A)),
+    V.CwlPageButton("overview", A, "2026-12", 7),
+    V.SeasonRefreshButton("stars", A, "2026-12", label="Players' stars"),
+    V.SeasonRefreshButton("stats", A, "2026-12", label="Standings"),
+    V.CwlGroupButton(A, "2026-12", label="Town Halls"),
+    V.CwlClanSelect("stats", "2026-12", V.clan_options(CLANS, A)),
+    V.CwlRosterSelect(A, "2026-12", V.clan_options(CLANS, A)),
 ])  # fmt: skip
-async def test_what_is_opened_from_last_months_standings_leaves_them_there(db, monkeypatch, open_page):
-    """The game may not give that table again: the page is a private copy then, for its owner too."""
+@pytest.mark.parametrize(
+    ("when", "page", "stays"),
+    [
+        ((2026, 12, 8, 9), IN_ROUND_6, False),
+        ((2026, 12, 8, 9), TOWN_HALLS, False),
+        ((2026, 12, 10, 9), FINAL, True),  # soon after the last war
+        ((2026, 12, 10, 9), FINAL_TEXT, True),
+        ((2026, 12, 24, 9), IN_ROUND_6, True),  # nobody refreshed it since
+        ((2026, 12, 24, 9), TOWN_HALLS, True),
+        ((2027, 1, 5, 9), FINAL, True),
+        ((2027, 1, 5, 9), TOWN_HALLS, True),
+        ((2027, 1, 5, 9), ROUND_7, False),  # the bot has these recorded
+        ((2027, 1, 5, 9), OUR_ROUNDS, False),
+    ],
+)
+async def test_what_is_opened_from_a_finished_group_leaves_it_there(
+    db, monkeypatch, open_page, when, page, stays
+):
+    """The game may not give that group again: the page is a private copy then, for its owner too."""
     await db.add_guild_clan(1, A)
-    at(monkeypatch, 2027, 1, 5, 9)
-    table = discord.Embed(title="CWL standings").set_image(url="https://cdn/cwl.png")
-    for season, embed, private, stays in (
-        ("2026-12", table, False, True),
-        ("2027-01", table, False, False),
-        ("2026-12", discord.Embed(title="CWL round 7"), False, False),
-        ("2026-12", table, True, False),  # a private copy is gone soon anyway
-    ):
-        interaction, edited, sent = clicker(Pages(db), ["#2YY"])
-        interaction.message.embeds, interaction.message.flags.ephemeral = [embed], private
-        await open_page(season).callback(interaction)
-        assert (len(edited), len(sent)) == ((0, 1) if stays else (1, 0))
+    await db.add_guild_clan(1, "#2YY")
+    at(monkeypatch, *when)
+    interaction, edited, sent = clicker(Pages(db), ["#2YY"])
+    interaction.message.embeds = [page]
+    await open_page.callback(interaction)
+    assert (len(edited), len(sent)) == ((0, 1) if stays else (1, 0))
+    interaction.message.flags.ephemeral = True  # a private copy is gone soon anyway
+    await open_page.callback(interaction)
+    assert len(edited) == (1 if stays else 2)
 
 
-async def test_refresh_stays_on_last_months_standings(db, monkeypatch):
-    at(monkeypatch, 2027, 1, 1, 3)  # the game still gives December's group
+@pytest.mark.parametrize(
+    ("page", "template", "custom_id", "refresh"),
+    [
+        (FINAL, V.SEASON_REFRESH_TEMPLATE, "cs:r:stats:2PP:2612", V.SeasonRefreshButton),
+        (TOWN_HALLS, V.MEMBERS_TEMPLATE, "cm:group:2PP:2612", V.CwlGroupButton),
+    ],
+)
+async def test_refresh_stays_on_a_finished_groups_page(db, monkeypatch, page, template, custom_id, refresh):
+    """As long as the game still gives the group. After a restart of the bot too."""
+    at(monkeypatch, 2027, 1, 1, 3)
     interaction, edited, sent = clicker(Pages(db))
-    interaction.message.embeds = [discord.Embed().set_image(url="https://cdn/cwl.png")]
-    await V.SeasonRefreshButton("stats", A, "2026-12").callback(interaction)
+    interaction.message.embeds = [page]
+    match = re.fullmatch(template, custom_id)
+    button = await refresh.from_custom_id(interaction, refresh_button(custom_id), match)
+    await button.callback(interaction)
     assert (len(edited), sent) == (1, [])
 
 

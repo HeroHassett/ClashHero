@@ -1737,6 +1737,9 @@ def league_line(league: str | None, now: str = "") -> str:
     )
 
 
+FINAL_STANDINGS = "**Final standings**"  # the buttons under the page know by it that the season is over
+
+
 def standings_description(
     rows: Sequence[Standing],
     clan_tag: str,
@@ -1760,7 +1763,7 @@ def standings_description(
     the bonuses. ``ranked``: False while nobody has fought (see :func:`standings_table`)."""
     now = f"Round **{round_no or 1}**/{rounds}{'' if round_no else ' in preparation'}"
     if final or round_no is None:
-        now = "**Final standings**" if final else ""
+        now = FINAL_STANDINGS if final else ""
     lines = [x for x in (league_line(league, now), no_place) if x]
     place = None if no_place else next((i for i, s in enumerate(rows) if s.tag == clan_tag), None)
     if place is not None:

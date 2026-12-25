@@ -1046,9 +1046,8 @@ class CWL(BaseCog):
         text = "\n".join(line for line in lines if line)
         if group_ended(group):
             text = with_newer_line(text, group_season)
-        e = await make_embed(
-            self.bot, guild_id, title=f"CWL group · {season_title(group.season)}", description=text
-        )
+        title = f"{war_views.GROUP_TITLE} · {season_title(group.season)}"
+        e = await make_embed(self.bot, guild_id, title=title, description=text)
         e.set_footer(text="Players at each Town Hall level · » this clan")
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         name, badge = self._group_badge(group, clan_tag)

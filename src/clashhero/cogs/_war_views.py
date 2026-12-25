@@ -15,7 +15,8 @@
 - During CWL, ``/war current`` and ``/war lineup`` show the round's own pages (the CWL cog's).
 
 All persistent (``DynamicItem``), so they keep working on old messages after a restart. Whoever
-ran the command changes the message itself; anyone else gets a private copy (``owns_message``).
+ran the command changes the message itself; anyone else gets a private copy (``owns_message``), and so
+does everybody under a finished CWL's standings and Town Halls (``_on_finished_group``).
 A refreshed message never pings anyone again.
 
 Hero levels for the lineup and matchup pages come from each player's profile, one API call per
@@ -34,15 +35,23 @@ import coc
 import discord
 
 from clashhero.cogs._base import owns_message, refresh_button, send_error
-from clashhero.cogs._war_embeds import LIVE_WORDS, RESULT_WORDS, _when, state_value, war_sides
+from clashhero.cogs._war_embeds import (
+    FINAL_STANDINGS,
+    LIVE_WORDS,
+    RESULT_WORDS,
+    _when,
+    state_value,
+    war_sides,
+)
 from clashhero.db import Database
 from clashhero.repos import war as war_repo
+from clashhero.repos.push_events import cwl_over
 from clashhero.repos.war import war_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_hero_total
 from clashhero.utils.fmt import shown_name
 from clashhero.utils.resolve import ResolveError, resolve_clan, tag_or_none
-from clashhero.utils.seasons import cwl_season_id, cwl_season_key
+from clashhero.utils.seasons import cwl_season_key, utcnow
 from clashhero.utils.style import SEP
 
 log = logging.getLogger(__name__)
@@ -257,14 +266,23 @@ async def answer_click(interaction: discord.Interaction, render: Render, *, priv
         await send_error(interaction, e)
 
 
-def _on_old_standings(interaction: discord.Interaction, season: str | None) -> bool:
-    """Whether the click was in the channel, under the standings (the only page with a picture) of an
-    earlier month's CWL. The game may not give that table again, so what's opened from it is a private
-    copy."""
+GROUP_TITLE = "CWL group"  # of /cwl members
+
+
+def _on_finished_group(interaction: discord.Interaction, season: str | None) -> bool:
+    """Whether the click was in the channel, under a finished CWL group's standings or Town Halls. The
+    game may not give that group again, so the page stays there and what's opened from it is a private
+    copy. The final standings say themselves that they are; other standings (the only page with a
+    picture) and the Town Halls are finished once ``season`` is over."""
     message = interaction.message
-    if season is None or season >= cwl_season_id() or message is None or message.flags.ephemeral:
+    if message is None or message.flags.ephemeral:
         return False
-    return any(e.image for e in message.embeds)
+    over = season is not None and utcnow() >= cwl_over(season)
+    return any(
+        FINAL_STANDINGS in (e.description or "")
+        or (over and bool(e.image or (e.title or "").startswith(GROUP_TITLE)))
+        for e in message.embeds
+    )
 
 
 def _cog(interaction: discord.Interaction, name: str) -> Any:
@@ -364,7 +382,7 @@ class CwlPageButton(discord.ui.DynamicItem[discord.ui.Button], template=CWL_PAGE
             lambda: _cog(interaction, "CWL").render_page(
                 interaction.guild_id, self.tag, self.page, self.round_no, season=self.season
             ),
-            private=_on_old_standings(interaction, self.season),
+            private=_on_finished_group(interaction, self.season),
         )
 
 
@@ -627,7 +645,7 @@ class SeasonRefreshButton(discord.ui.DynamicItem[discord.ui.Button], template=SE
         await answer_click(
             interaction,
             lambda: _season_page(interaction, self.page, self.tag, self.season, refresh=refresh),
-            private=not refresh and _on_old_standings(interaction, self.season),
+            private=not refresh and _on_finished_group(interaction, self.season),
         )
 
 
@@ -751,7 +769,7 @@ class CwlClanSelect(discord.ui.DynamicItem[discord.ui.Select], template=CLAN_TEM
         await answer_click(
             interaction,
             lambda: _season_page(interaction, self.page, tag, season),
-            private=_on_old_standings(interaction, self.season),
+            private=_on_finished_group(interaction, self.season),
         )
 
 
@@ -767,15 +785,17 @@ class CwlGroupButton(discord.ui.DynamicItem[discord.ui.Button], template=MEMBERS
 
     @classmethod
     async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
-        return cls(match["tag"], season_from_id(match["season"]))
+        label = getattr(item, "label", None)
+        return cls(match["tag"], season_from_id(match["season"]), label=label)
 
     async def callback(self, interaction: discord.Interaction) -> None:
+        refresh = self.item.label is None
         await answer_click(
             interaction,
             lambda: _cog(interaction, "CWL").render_members(
                 interaction.guild_id, self.tag, season=self.season
             ),
-            private=_on_old_standings(interaction, self.season),
+            private=not refresh and _on_finished_group(interaction, self.season),
         )
 
 
@@ -816,6 +836,7 @@ class CwlRosterSelect(discord.ui.DynamicItem[discord.ui.Select], template=ROSTER
             lambda: _cog(interaction, "CWL").render_roster(
                 interaction.guild_id, self.tag, clan, season=self.season
             ),
+            private=_on_finished_group(interaction, self.season),
         )
 
 
