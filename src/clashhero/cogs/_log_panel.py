@@ -22,7 +22,7 @@ from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
 from clashhero.repos import overview
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import require
-from clashhero.utils.fmt import MISSING, clip, guild_color
+from clashhero.utils.fmt import MISSING, clip, guild_color, name_and_tag
 from clashhero.utils.resolve import ResolveError, resolve_clan
 from clashhero.utils.style import ICONS, chip, fail_embed, ok_embed
 
@@ -382,7 +382,8 @@ class LogPanel(EphemeralView):
         if self.clan_tag is None:
             return e.set_author(name=f"All {clans} clans")
         clan = self.clans_shown[0]
-        return clan_author(e, f"{_clan_name(clan)} ({self.clan_tag})", self.clan_tag, clan["badge_url"])
+        name = name_and_tag(clan["name"], self.clan_tag, escape=False)
+        return clan_author(e, name, self.clan_tag, clan["badge_url"])
 
     def _draw(self) -> None:
         """Put the controls of the page shown on the view: menus showing what's picked, then buttons."""

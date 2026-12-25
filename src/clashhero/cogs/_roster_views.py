@@ -50,6 +50,7 @@ from clashhero.utils.fmt import (
     clan_link,
     clip,
     guild_color,
+    name_and_tag,
     pad,
     shown_name,
     ts,
@@ -1659,7 +1660,7 @@ def render_roster_embed(
         color = discord.Color(roster["color"])
     tag = roster["clan_tag"]
     base = discord.Embed(title=clip(safe_name(roster["name"]), 256), url=clan_link(tag), color=color)
-    clan_author(base, clip(f"{safe_name(clan_name)} ({tag})", 256) if clan_name else tag, tag, badge_url)
+    clan_author(base, clip(name_and_tag(clan_name, tag, escape=False), 256), tag, badge_url)
     footer = (
         f"Roster #{roster['id']}{SEP}sorted by {repo.SORT_OPTIONS.get(roster['sort_by'], roster['sort_by'])}"
     )

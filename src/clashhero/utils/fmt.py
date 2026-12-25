@@ -167,10 +167,17 @@ def shown_name(name: str | None, fallback: str = MISSING) -> str:
     return name + _LEFT_TO_RIGHT if right_to_left else name
 
 
-def name_and_tag(name: str | None, tag: str) -> str:
-    """``Alice (#2PP0)``, markdown escaped; the tag alone without a name to show."""
+def name_and_tag(name: str | None, tag: str, *, escape: bool = True) -> str:
+    """``Alice (#2PP0)``, markdown escaped; the tag alone without a name to show. ``escape`` is False
+    for an author line or a footer: they show the signs of markdown as they are."""
     shown = shown_name(name, tag)
-    return tag if shown == tag else f"{escape_markdown(shown)} ({tag})"
+    return tag if shown == tag else f"{escape_markdown(shown) if escape else shown} ({tag})"
+
+
+def bold_name_and_tag(name: str | None, tag: str) -> str:
+    """``**Alpha** `#2PP0```: a clan in a sentence or a list; the tag alone without a name to show."""
+    shown = shown_name(name, tag)
+    return f"`{tag}`" if shown == tag else f"**{escape_markdown(shown)}** `{tag}`"
 
 
 def and_list(parts: Sequence[str]) -> str:

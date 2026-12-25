@@ -20,7 +20,6 @@ from typing import Any
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
-from discord.utils import escape_markdown
 
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
@@ -51,7 +50,12 @@ from clashhero.services.outbox import (
     send_to_channel,
 )
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import clan_link, guild_color, shown_name
+from clashhero.utils.fmt import (
+    bold_name_and_tag,
+    clan_link,
+    guild_color,
+    name_and_tag,
+)
 from clashhero.utils.ranked import tier_number
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, resolve_clan
 from clashhero.utils.seasons import clan_games, game_season
@@ -156,7 +160,8 @@ def log_list_embeds(
     for tag in order:
         clan = info.get(tag, LogClan(tag))
         e = discord.Embed(color=color)
-        e.set_author(name=f"{clan.name or tag} ({tag})", url=clan_link(tag), icon_url=clan.badge_url or None)
+        name = name_and_tag(clan.name, tag, escape=False)
+        e.set_author(name=name, url=clan_link(tag), icon_url=clan.badge_url or None)
         logs = by_clan.get(tag, {})
         if not logs:
             e.description = "No logs set up for this clan yet. Use `/logs panel`."
@@ -282,9 +287,7 @@ class Logs(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan)
         row = await self.db.get_clan_row(tag)
-        label = (
-            f"**{escape_markdown(shown_name(row['name']))}** `{tag}`" if row and row["name"] else f"`{tag}`"
-        )
+        label = bold_name_and_tag(row["name"] if row else None, tag)
         if disable:
             await self.db.set_clan_log(interaction.guild_id, tag, log_type.value, None)
             await interaction.response.send_message(

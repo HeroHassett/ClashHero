@@ -6,12 +6,19 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from discord.utils import escape_markdown as md
+from test_autoroles import RoleCommands, Server
+from test_log_panel import open_panel, server_bot
+from test_roster_post import roster
+from test_setup import NOTHING, remove_clan
 
-from clashhero.cogs import _legend_embeds, _live_embeds, _roster_views, reminders, summary
+from clashhero.cogs import _legend_embeds, _live_embeds, _roster_views, live, reminders, setup, summary
 from clashhero.cogs import _log_embeds as E
-from clashhero.cogs._war_embeds import remaining_embed
+from clashhero.cogs._info_embeds import membership_lines
+from clashhero.cogs._war_embeds import remaining_embed, set_clan, with_notice
 from clashhero.cogs.accounts import link_list_lines
 from clashhero.cogs.autoboards import recent_war_line
+from clashhero.cogs.info import clan_heading
+from clashhero.cogs.logs import LogClan, log_list_embeds
 from clashhero.utils import fmt
 
 TAG = "#2PP0"
@@ -47,6 +54,20 @@ def test_a_name_that_would_break_its_line(name, shown):
     assert fmt.shown_name(name, TAG) == shown
 
 
+@odd_names
+def test_a_name_with_its_tag(name, shown):
+    who = TAG if shown == TAG else f"{shown} ({TAG})"
+    assert fmt.name_and_tag(name, TAG) == fmt.name_and_tag(name, TAG, escape=False) == who
+    assert fmt.bold_name_and_tag(name, TAG) == (f"`{TAG}`" if shown == TAG else f"**{shown}** `{TAG}`")
+
+
+def test_a_name_with_signs_of_markdown():
+    """An author line and a footer show them as they are."""
+    assert fmt.name_and_tag("*Bob*", TAG) == f"\\*Bob\\* ({TAG})"
+    assert fmt.name_and_tag("*Bob*", TAG, escape=False) == f"*Bob* ({TAG})"
+    assert fmt.bold_name_and_tag("*Bob*", TAG) == f"**\\*Bob\\*** `{TAG}`"
+
+
 def test_a_name_that_shows_nothing_in_a_table():
     assert fmt.shown_name("\u3164") == fmt.cell_text("\u3164") == fmt.cell_text("\u2800 ", 5) == fmt.MISSING
 
@@ -67,7 +88,77 @@ def test_a_post_about_many_members(name, shown):
     who, was, went = page.description.split("\n")
     assert who == f"**[{TAG if shown == TAG else f'{shown} ({TAG})'}]({fmt.player_link(TAG)})**"
     assert was.startswith(f"was **{fmt.MISSING if shown == TAG else shown}** · ")
-    assert went == f"-# Joined {shown} ({TAG}) · one of this server's clans"
+    clan = TAG if shown == TAG else f"{shown} ({TAG})"
+    assert went == f"-# Joined {clan} · one of this server's clans"
+
+
+@odd_names
+def test_the_clan_a_member_joined_or_left(name, shown):
+    clan, member = fmt.MISSING if shown == TAG else shown, NS(town_hall=16, trophies=5000, league=None)
+    member.name, member.tag = "Alice", TAG
+    assert E.member_join_embed(name, member, 48).footer.text == f"Joined {clan} [48/50]"
+    assert E.member_leave_embed(name, member, 47).footer.text == f"Left {clan} [47/50]"
+
+
+@odd_names
+def test_the_clan_a_leaver_went_to(name, shown):
+    """Without a name to show it's the tag, once."""
+    left = E.with_new_clan(discord.Embed(), name, TAG)
+    assert left.footer.text == "Joined " + (TAG if shown == TAG else f"{shown} ({TAG})")
+    moved = E.clan_move_embed("Alice", "#A", "Alpha", name, TAG).description
+    link = f"**[{md(shown)}]({fmt.clan_link(TAG)})**"
+    assert moved == f"Left **Alpha** · now in {link}" + ("" if shown == TAG else f" `{TAG}`")
+
+
+@odd_names
+async def test_the_clan_over_its_pages(db, name, shown):
+    row = {"clan_tag": TAG, "name": name, "badge_url": None, "alias": None, "category": None}
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (TAG, name))
+    await db.add_guild_clan(1, TAG)
+    _, panel = await open_panel(server_bot(db))
+    for page in (
+        panel.response.last("send")["embed"],
+        log_list_embeds([LogClan(TAG, name)], [], [])[0],
+        setup.setup_list_embeds([row], NOTHING, [], None)[0],
+        clan_heading(discord.Embed(), name, TAG, None),
+        _roster_views.render_roster_embed(roster(clan_tag=TAG), [], [], name, discord.Color.blue()),
+    ):
+        assert page.author.name == (TAG if shown == TAG else f"{shown} ({TAG})")
+
+
+@odd_names
+async def test_the_clan_in_answers_and_lists(db, name, shown):
+    clan = f"`{TAG}`" if shown == TAG else f"**{shown}** `{TAG}`"
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (TAG, name))
+    await db.add_guild_clan(1, TAG)
+    assert await RoleCommands(db, Server())("wars", clan=TAG) == f"✅ War role for {clan} → removed."
+    row = {"clan_tag": TAG, "name": name, "alias": "main", "category": None}
+    assert setup.alias_lines([row]) == [f"`main` → {clan}"]
+    assert setup.category_lines([row])[-1] == f"• {clan}"
+    assert await remove_clan(db, TAG) == f"✅ Unlinked {clan}."
+    assert setup.clan_linked_text(name, TAG, has_logs=True) == f"Linked {clan} to this server."
+    again = setup.clan_linked_text(name, TAG, before=True, has_logs=True)
+    assert again == f"**{md(shown)}** is already linked to this server."
+    line = live.live_line({"kind": "war_embed", "scope": TAG, "channel_id": 5}, name)
+    assert line.endswith(f" · {TAG} → <#5>" if shown == TAG else f" · **{shown}** ({TAG}) → <#5>")
+
+
+@odd_names
+def test_the_clan_in_the_footer_during_a_maintenance_break(name, shown):
+    """Its line at the top has the notice then."""
+    rest = "3 of 25 bases claimed"
+    e = discord.Embed().set_author(name="Maintenance").set_footer(text=rest)
+    assert set_clan(e, name, TAG, None).footer.text == f"{shown} · {rest}"
+    e = with_notice(E.clan_author(discord.Embed().set_footer(text=rest), name, TAG, None), "Maintenance")
+    assert e.footer.text == f"{fmt.MISSING if shown == TAG else shown} · {rest}"
+
+
+@odd_names
+def test_a_clan_somebody_was_in(name, shown):
+    [line] = membership_lines(
+        [{"kind": "join", "clan_name": name, "clan_tag": TAG, "occurred_at": "2026-12-25T10:00:00+00:00"}]
+    )
+    assert f" Joined **[{shown}]({fmt.clan_link(TAG)})** <t:" in line
 
 
 @odd_names

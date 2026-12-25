@@ -1283,7 +1283,7 @@ def test_log_list_shows_each_clan_with_its_badge_and_every_log_type():
     assert "Clan achievements" in fields and "Unit upgrades" in fields  # short names in the grid
     assert c.author.name == "Quiet (#C)" and not c.fields
     assert c.description == "No logs set up for this clan yet. Use `/logs panel`."
-    assert b.author.name == "#B (#B)" and b.fields[-1].name == "unknown_kind"  # not a linked clan
+    assert b.author.name == "#B" and b.fields[-1].name == "unknown_kind"  # not a linked clan
     assert server.title == "Server logs" and len(server.fields) == len(SERVER_LOG_TYPES)
     assert {f.name: f.value for f in server.fields}["Account linked"] == "<#4>"
     [empty] = log_list_embeds([], [], [])

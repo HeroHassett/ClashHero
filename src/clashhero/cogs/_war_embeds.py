@@ -243,7 +243,8 @@ def set_clan(e: discord.Embed, name: str | None, tag: str | None, badge_url: str
     if not e.author.name:
         return clan_author(e, name, tag, badge_url)
     if name or tag:
-        e.set_footer(text=SEP.join(x for x in (name or tag, e.footer.text) if x), icon_url=badge_url or None)
+        clan = shown_name(name, tag or MISSING)
+        e.set_footer(text=SEP.join(x for x in (clan, e.footer.text) if x), icon_url=badge_url or None)
     return e
 
 
@@ -255,7 +256,8 @@ def with_notice(e: discord.Embed, notice: str | None) -> discord.Embed:
     name, icon = e.author.name, e.author.icon_url
     e.set_author(name=notice)
     if name:
-        e.set_footer(text=SEP.join(x for x in (name, e.footer.text) if x), icon_url=icon or e.footer.icon_url)
+        clan = shown_name(name)
+        e.set_footer(text=SEP.join(x for x in (clan, e.footer.text) if x), icon_url=icon or e.footer.icon_url)
     return e
 
 

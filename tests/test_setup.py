@@ -49,7 +49,7 @@ def test_setup_list_embeds_one_per_clan_with_badge():
         "📜 **2** logs: Donation log, War attack feed",
         "📡 Live: Current war",
     ]
-    assert b.author.name == "#B (#B)" and b.author.icon_url is None
+    assert b.author.name == "#B" and b.author.icon_url is None
     assert b.description == "📜 No logs yet: `/logs panel`"
     assert whole.title == "Whole server"
     assert whole.description == "🔔 No reminders yet: `/reminders create`"

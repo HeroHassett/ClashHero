@@ -34,7 +34,15 @@ from clashhero.cogs.logs import log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
 from clashhero.repos import overview
 from clashhero.utils.checks import has_permission, manager
-from clashhero.utils.fmt import and_list, clan_link, guild_color, make_embed
+from clashhero.utils.fmt import (
+    and_list,
+    bold_name_and_tag,
+    clan_link,
+    guild_color,
+    make_embed,
+    name_and_tag,
+    shown_name,
+)
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, parse_tag, resolve_clan
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, list_embeds, ok_embed
 
@@ -196,9 +204,9 @@ def clan_linked_text(
     has no logs, the next step. A clan leader who isn't a ``bot_manager`` can't set logs, so they're
     told who can."""
     default = f" Default clan for {channel_mention}." if channel_mention else ""
-    linked = f"Linked **{escape_markdown(name)}** `{tag}` to this server."
+    linked = f"Linked {bold_name_and_tag(name, tag)} to this server."
     if before:
-        linked = f"**{escape_markdown(name)}** is already linked to this server."
+        linked = f"**{escape_markdown(shown_name(name, tag))}** is already linked to this server."
     if has_logs:
         return linked + default
     then = (
@@ -263,7 +271,8 @@ def setup_list_embeds(
         tag = r["clan_tag"]
         its = there.of(tag)
         e = discord.Embed(color=color)
-        e.set_author(name=f"{r['name'] or tag} ({tag})", url=clan_link(tag), icon_url=r["badge_url"] or None)
+        name = name_and_tag(r["name"], tag, escape=False)
+        e.set_author(name=name, url=clan_link(tag), icon_url=r["badge_url"] or None)
         meta = [
             f"Alias {chip(r['alias'])}" if r["alias"] else "",
             f"Category **{escape_markdown(r['category'])}**" if r["category"] else "",
@@ -308,10 +317,8 @@ def setup_list_embeds(
 
 
 def clan_label(row) -> str:
-    """A linked clan in a list: its name in bold (markdown escaped) and tag; the tag alone when
-    its name isn't stored yet."""
-    tag = row["clan_tag"]
-    return f"**{escape_markdown(row['name'])}** `{tag}`" if row["name"] else f"`{tag}`"
+    """A linked clan in a list."""
+    return bold_name_and_tag(row["name"], row["clan_tag"])
 
 
 def alias_lines(rows: Sequence) -> list[str]:
@@ -407,8 +414,7 @@ class Setup(BaseCog):
         stopped = (await overview.set_up(self.db, interaction.guild_id)).ends_with(tag)
         roles = await self.bot.get_cog("Autoroles").without_clan(interaction.guild, tag)
         await self.db.remove_guild_clan(interaction.guild_id, tag)
-        label = f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
-        text = f"Unlinked {label}."
+        text = f"Unlinked {bold_name_and_tag(row['name'] if row else None, tag)}."
         if stopped:
             text += f" Its {and_list(stopped)} {'has' if stopped == ['war role'] else 'have'} stopped."
         await interaction.response.send_message(embed=ok_embed("\n".join([text, *roles])), ephemeral=True)

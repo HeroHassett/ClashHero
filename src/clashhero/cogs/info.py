@@ -124,7 +124,7 @@ def clan_heading(e: discord.Embed, name: str | None, tag: str, badge_url: str | 
         if len(moved) > 4096:  # no room: the notice keeps the author line
             return e
         e.description = moved
-    return clan_author(e, f"{name} ({tag})" if name and name != tag else tag, tag, badge_url)
+    return clan_author(e, name_and_tag(name, tag, escape=False), tag, badge_url)
 
 
 def badge_of(clan: Any) -> str | None:
