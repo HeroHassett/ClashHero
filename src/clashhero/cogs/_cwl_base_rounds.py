@@ -79,7 +79,9 @@ KEPT_REASONS = ("kept", "unknown", "paused")  # drafted as ``kept``: paused is a
 WARN_BEFORE_LOCK = timedelta(minutes=30)
 REMIND_BEFORE_LOCK = timedelta(hours=4)
 LOOK_EVERY = timedelta(minutes=30)  # how often a round's lineup is looked at again until it locks
-LAST_LOOKS = timedelta(hours=1)  # this long before the lock, every minute
+LAST_LOOKS = timedelta(hours=1)  # from this long before the lock on, more often
+LAST_LOOKS_EVERY = timedelta(minutes=5)
+LOOK_AGAIN = timedelta(minutes=11)  # after a send: the lineup the game gave may have been ten minutes old
 LOOK_SECONDS = 20  # how long the game may take to answer: a round, or a leader, waits for it
 NOT_RECORDED_YET = "9999"  # sorts after every recorded ``used_at`` time
 REASON_TEXTS = {
@@ -691,7 +693,7 @@ async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = Fals
     db = bot.db
     report = SendReport()
     if not held_up:
-        await _look(bot, round_id, send=False)
+        await _look(bot, round_id, _now(), send=False)
     async with _lock(("send", round_id)):
         rnd = await repo.get_round(db, round_id)
         if rnd is None:
@@ -772,13 +774,16 @@ async def follow_lineup(bot, round_id: int, *, send: bool = True) -> bool:
     return True
 
 
-async def _look(bot, round_id: int, *, send: bool = True) -> bool:
-    """``follow_lineup``, whose failure stops nothing: the bases go out to the lineup that's known."""
+async def _look(bot, round_id: int, now: datetime, *, send: bool = True) -> None:
+    """``follow_lineup``, whose failure stops nothing: the bases go out to the lineup that's known. When
+    it was is kept for ``_rounds_to_look_at``; without an answer it's due again the next minute."""
+    looked = _looked.setdefault(asyncio.get_running_loop(), {})
+    looked.pop(round_id, None)
     try:
-        return await follow_lineup(bot, round_id, send=send)
+        if await follow_lineup(bot, round_id, send=send):
+            looked[round_id] = now if send else now - LOOK_EVERY + LOOK_AGAIN
     except Exception:
         log.exception("Following the lineup of CWL base round %s failed", round_id)
-        return False
 
 
 async def _change_lineup(
@@ -1217,8 +1222,8 @@ async def _rounds_to_send(db, now: datetime) -> list[Mapping[str, Any]]:
 
 async def _rounds_to_look_at(db, looked: Mapping[int, datetime], now: datetime) -> list[int]:
     """Rounds of clans that are on, drafted and not locked, whose lineup is to be looked at now: every
-    half hour, before a reminder goes out, and every minute in the last hour. (The game's answers stay
-    good for some minutes, so most looks of that hour cost no request.) ``looked``: when each was last."""
+    half hour, every five minutes in the last hour, and before a reminder goes out. ``looked``: when
+    each was last."""
     rows = await db.fetchall(
         "SELECT r.* FROM cwl_base_rounds r "
         "JOIN cwl_base_settings s ON s.guild_id = r.guild_id AND s.clan_tag = r.clan_tag "
@@ -1228,9 +1233,10 @@ async def _rounds_to_look_at(db, looked: Mapping[int, datetime], now: datetime) 
 
     def due(rnd: Mapping[str, Any]) -> bool:
         last = looked.get(rnd["id"])
-        if last is None or now - last >= LOOK_EVERY or rnd["id"] in reminded:
+        if last is None or rnd["id"] in reminded:
             return True
-        return not _before_lock(rnd["locks_at"], now + LAST_LOOKS)
+        late = not _before_lock(rnd["locks_at"], now + LAST_LOOKS)
+        return now - last >= (LAST_LOOKS_EVERY if late else LOOK_EVERY)
 
     return [r["id"] for r in rows if _before_lock(r["locks_at"], now) and due(r)]
 
@@ -1325,8 +1331,7 @@ async def tick(bot, now: datetime) -> None:
             log.exception("Posting the panel of CWL base round %s failed", round_id)
     looked = _looked.setdefault(asyncio.get_running_loop(), {})
     for round_id in await _rounds_to_look_at(db, looked, now):
-        if await _look(bot, round_id):  # else again next minute
-            looked[round_id] = now
+        await _look(bot, round_id, now)
     due = [(rnd["id"], True) for rnd in await _rounds_held_up(db, now)]
     due += [(rnd["id"], False) for rnd in await _rounds_to_send(db, now)]
     for round_id, held_up in due:

@@ -422,7 +422,7 @@ async def test_a_look_that_fails_doesnt_hold_the_bases_up(db, monkeypatch, caplo
     assert any("boom" in str(r.exc_info[1]) for r in caplog.records if r.exc_info)
 
 
-async def test_the_lineup_is_looked_at_every_half_hour_and_every_minute_at_the_end(db, monkeypatch):
+async def test_the_lineup_is_looked_at_every_half_hour_and_every_five_minutes_at_the_end(db, monkeypatch):
     w = await sent(db, monkeypatch, "Ring", "Moat")
 
     async def looks(start, minutes):
@@ -432,8 +432,18 @@ async def test_the_lineup_is_looked_at_every_half_hour_and_every_minute_at_the_e
         return len(w.bot.looked_up)
 
     assert await looks(NOW + HOUR, 60) == 2
-    assert await looks(LOCKS - timedelta(minutes=10), 10) == 10  # a swap ten minutes before the lock
+    assert await looks(LOCKS - HOUR, 60) == 12
     assert await looks(LOCKS, 60) == 0
+
+
+async def test_after_a_send_the_lineup_is_soon_looked_at_again(db, monkeypatch):
+    """The game's answers can be up to ten minutes old: Alpha was out already at the send."""
+    w = await drafted(db, monkeypatch, "Ring", "Moat", "Spiral", auto_send=False)
+    await minute_check(w)
+    await rounds.send_round(w.bot, w.rid, by=7)
+    playing(w, BRAVO, CHARLIE)
+    await minute_check(w, w.now + 11 * MINUTE)
+    assert got(w, CHARLIE) == ["Spiral"]
 
 
 async def test_without_an_answer_it_looks_again_the_next_minute(db, monkeypatch):
@@ -442,6 +452,16 @@ async def test_without_an_answer_it_looks_again_the_next_minute(db, monkeypatch)
     await minute_check(w, NOW + HOUR)
     playing(w, BRAVO, CHARLIE)
     await minute_check(w, NOW + HOUR + MINUTE)
+    assert got(w, CHARLIE) == ["Spiral"]
+
+
+async def test_without_an_answer_at_the_send_it_looks_again_the_next_minute(db, monkeypatch):
+    w = await drafted(db, monkeypatch, "Ring", "Moat", "Spiral", auto_send=False)
+    await minute_check(w)
+    w.bot.lineups.clear()  # the game is down
+    await rounds.send_round(w.bot, w.rid, by=7)
+    playing(w, BRAVO, CHARLIE)
+    await minute_check(w, w.now + MINUTE)
     assert got(w, CHARLIE) == ["Spiral"]
 
 
