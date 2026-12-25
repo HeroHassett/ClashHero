@@ -1,4 +1,5 @@
-"""The live messages in their channels. (How they look: test_live.py.)"""
+"""The live messages in their channels: posted, kept up to date and taken down again, and every answer says
+what really happened. (How they look: test_live.py.)"""
 
 import asyncio
 import itertools
@@ -12,12 +13,15 @@ import pytest
 from clashhero import events as ev
 from clashhero.cogs import legends as legends_cog
 from clashhero.cogs import live as live_cog
-from clashhero.cogs.legends import Legends
-from clashhero.cogs.live import Live
+from clashhero.cogs.autoroles import Autoroles
+from clashhero.cogs.legends import BOARD_KIND, Legends
+from clashhero.cogs.live import OUR_KINDS, Live
+from clashhero.cogs.setup import Setup
 from clashhero.services import outbox
+from clashhero.utils.resolve import ResolveError
 
 WAR_LOG, GENERAL = 100, 200  # channels
-ALPHA = "#2PP"  # a clan
+ALPHA, BRAVO = "#2PP", "#2QQ"  # clans
 
 
 def answer(status, code=0, **headers):
@@ -86,6 +90,7 @@ class Bot:
     def __init__(self, db, *rooms):
         self.db, self.coc, self.rooms = db, None, {room.id: room for room in rooms}
         self.user, self.collector = NS(id=99), Game()
+        self.get_cog = {"Autoroles": Autoroles(self)}.get
 
     async def wait_until_ready(self):
         pass
@@ -127,6 +132,11 @@ async def use(cog, command, room, *args, **options):
     await command.callback(cog, interaction, *args, **options)
     [answered] = answers
     return answered
+
+
+async def answer_to(*args, **options):
+    """The text of a one-line answer to a command (see ``use``)."""
+    return (await use(*args, **options))["embed"].description
 
 
 @pytest.fixture
@@ -356,6 +366,91 @@ COMMANDS = {
     "last_seen": Live.live_last_seen,
     "clan_embed": Live.live_clan,
 }
+each_kind = pytest.mark.parametrize("kind", OUR_KINDS)
+NOT_TAKEN = "⚠️ Discord didn't take the message just now. I keep trying, so it shows up there by itself."
+STAYED = (
+    f"⚠️ I couldn't delete the old message in <#{WAR_LOG}>. Please delete it yourself: it isn't updated any "
+    "more."
+)
+
+
+def picked(kind):
+    """What /live remove gets for a kind that somebody picks from its list."""
+    return next(c for c in live_cog.KIND_CHOICES if c.value == kind)
+
+
+async def test_the_answer_says_that_a_live_message_keeps_itself_up_to_date(cog, war_log):
+    text = "✅ Live **Current war** for **Alpha** (#2PP) is {} in <#100> and keeps itself up to date."
+    assert await answer_to(cog, Live.live_war, war_log, ALPHA) == text.format("posted")
+    [message] = war_log.messages
+    assert await answer_to(cog, Live.live_war, war_log, ALPHA) == text.format("updated")
+    assert war_log.edits == [message]
+    war_log.messages.clear()  # somebody deleted it
+    assert await answer_to(cog, Live.live_war, war_log, ALPHA) == text.format("posted")
+
+
+@each_kind
+async def test_a_live_message_discord_refuses_isnt_called_posted_and_comes_later(cog, war_log, kind):
+    war_log.answers = {"send": REFUSED}
+    set_up, warning = (await answer_to(cog, COMMANDS[kind], war_log, ALPHA)).split("\n")
+    assert set_up.endswith(f" for **Alpha** ({ALPHA}) is set up for <#{WAR_LOG}>.") and warning == NOT_TAKEN
+    war_log.answers = {}
+    await cog.games_loop.coro(cog)  # within ten minutes
+    assert len(war_log.messages) == 1
+
+
+async def test_a_live_message_that_moves_leaves_nothing_behind(cog, war_log, general):
+    await use(cog, Live.live_war, war_log, ALPHA)
+    text = await answer_to(cog, Live.live_war, war_log, ALPHA, general)
+    assert text.endswith(f" is posted in <#{GENERAL}> and keeps itself up to date.")
+    assert war_log.messages == {} and len(general.messages) == 1
+
+
+async def test_a_live_message_that_moves_says_that_the_old_one_stayed(cog, war_log, general):
+    await use(cog, Live.live_war, war_log, ALPHA)
+    war_log.answers = {"delete": REFUSED}
+    assert (await answer_to(cog, Live.live_war, war_log, ALPHA, general)).split("\n")[1:] == [STAYED]
+
+
+async def test_a_stopped_live_message_is_gone(cog, war_log, db):
+    await use(cog, Live.live_last_seen, war_log, ALPHA)
+    war_log.takes = 5  # seconds: Discord is slow today
+    assert await answer_to(cog, Live.live_remove, war_log, picked("last_seen"), ALPHA) == (
+        "✅ Stopped **Last seen / activity** for **Alpha** (#2PP) and removed its message in <#100>."
+    )
+    assert war_log.messages == {} and await db.live_messages("last_seen") == []
+
+
+async def test_a_stopped_live_message_that_stays_is_named(cog, war_log, db):
+    await use(cog, Live.live_last_seen, war_log, ALPHA)
+    war_log.answers = {"delete": REFUSED}
+    assert (await answer_to(cog, Live.live_remove, war_log, picked("last_seen"), ALPHA)).split("\n") == [
+        f"✅ Stopped **Last seen / activity** for **Alpha** ({ALPHA}).",
+        STAYED,
+    ]
+    assert await db.live_messages("last_seen") == []
+
+
+async def test_a_live_message_that_never_arrived_has_nothing_to_remove(cog, war_log):
+    war_log.answers = {"send": REFUSED}
+    await use(cog, Live.live_war, war_log, ALPHA)
+    text = await answer_to(cog, Live.live_remove, war_log, picked("war_embed"), ALPHA)
+    assert text == f"✅ Stopped **Current war** for **Alpha** ({ALPHA})."
+
+
+async def test_the_live_legend_leaderboard_can_be_stopped_with_the_others(cog, war_log, db):
+    """What stands in /live list can be stopped with /live remove. It isn't any clan's: none is asked for."""
+    await clan(db, BRAVO, "Bravo")
+    await db.upsert_live_message(1, BOARD_KIND, "", WAR_LOG)
+    await Legends(cog.bot).board_loop.coro(Legends(cog.bot))
+    assert len(war_log.messages) == 1
+    remove = partial(answer_to, cog, Live.live_remove, war_log, picked(BOARD_KIND))
+    assert await remove() == (
+        f"✅ Stopped **Legend leaderboard** for this server and removed its message in <#{WAR_LOG}>."
+    )
+    assert war_log.messages == {} and await db.live_messages(BOARD_KIND) == []
+    with pytest.raises(ResolveError, match=r"There's no live \*\*Legend leaderboard\*\* for this server\."):
+        await remove()
 
 
 # ------------------------------------------------------------------ wars and rounds
@@ -419,12 +514,96 @@ async def test_the_end_of_a_cwl_isnt_missed_when_a_war_starts_at_the_same_moment
     assert "**Victory**" in message.description
 
 
+# ------------------------------------------------------------------ a clan leaves the server
+
+
+async def unlink(cog, room, tag=ALPHA):
+    return await answer_to(Setup(cog.bot), Setup.setup_remove, room, tag)
+
+
+async def test_the_live_messages_of_an_unlinked_clan_are_deleted(cog, war_log, general, db):
+    await clan(db, BRAVO, "Bravo")
+    for command, room in ((Live.live_war, war_log), (Live.live_cwl, war_log), (Live.live_clan, general)):
+        await use(cog, command, room, ALPHA)
+    await use(cog, Live.live_war, general, BRAVO)
+    await db.set_clan_log(1, ALPHA, "donations", GENERAL)
+    general.takes = 5  # seconds: Discord is slow today
+    assert await unlink(cog, war_log) == (
+        f"✅ Unlinked **Alpha** `{ALPHA}`. Its logs have stopped. Its live messages are deleted."
+    )
+    assert war_log.messages == {} and len(general.messages) == 1  # Bravo's
+    assert [r["scope"] for r in await db.live_messages("war_embed")] == [BRAVO]
+
+
+async def test_an_unlinked_clans_live_message_that_stays_is_named(cog, war_log, general):
+    await use(cog, Live.live_war, war_log, ALPHA)
+    await use(cog, Live.live_clan, general, ALPHA)
+    war_log.answers = {"delete": REFUSED}
+    assert (await unlink(cog, war_log)).split("\n") == [
+        f"✅ Unlinked **Alpha** `{ALPHA}`. Its live messages have stopped.",
+        STAYED,
+    ]
+    assert general.messages == {}
+
+
+async def test_unlinking_a_clan_with_one_live_message(cog, war_log):
+    await use(cog, Live.live_war, war_log, ALPHA)
+    assert await unlink(cog, war_log) == f"✅ Unlinked **Alpha** `{ALPHA}`. Its live message is deleted."
+
+
 # ------------------------------------------------------------------ the live legend leaderboard
 
 
 @pytest.fixture
 def legends(cog):
     return Legends(cog.bot)
+
+
+async def test_the_legend_leaderboard_set_up_again_in_its_channel_stays_one_message(legends, war_log):
+    text = f"✅ The live legend leaderboard is {{}} in <#{WAR_LOG}> and keeps itself up to date."
+    set_up = partial(answer_to, legends, Legends.board_setchannel, war_log)
+    assert await set_up(war_log) == text.format("posted")
+    [message] = war_log.messages
+    assert await set_up(war_log) == text.format("updated")
+    assert list(war_log.messages) == [message]
+
+
+async def test_the_legend_leaderboard_says_so_when_discord_refuses_it(legends, war_log):
+    war_log.answers = {"send": REFUSED}
+    assert (await answer_to(legends, Legends.board_setchannel, war_log, war_log)).split("\n") == [
+        f"✅ The live legend leaderboard is set up for <#{WAR_LOG}>.",
+        NOT_TAKEN,
+    ]
+
+
+async def test_the_legend_leaderboard_that_moves_says_that_the_old_one_stayed(legends, war_log, general):
+    await use(legends, Legends.board_setchannel, war_log, war_log)
+    war_log.answers = {"delete": REFUSED}
+    answered = await answer_to(legends, Legends.board_setchannel, war_log, general)
+    assert answered.split("\n")[1:] == [STAYED]
+
+
+async def test_the_legend_leaderboard_is_gone_once_its_disabled(legends, war_log, db):
+    await use(legends, Legends.board_setchannel, war_log, war_log)
+    war_log.takes = 5  # seconds: Discord is slow today
+    assert await answer_to(legends, Legends.board_disable, war_log) == (
+        f"✅ Stopped the live legend leaderboard and removed its message in <#{WAR_LOG}>."
+    )
+    assert war_log.messages == {} and await db.live_messages(BOARD_KIND) == []
+
+
+async def test_the_disabled_legend_leaderboard_that_stays_is_named(legends, war_log):
+    await use(legends, Legends.board_setchannel, war_log, war_log)
+    war_log.answers = {"delete": REFUSED}
+    assert (await answer_to(legends, Legends.board_disable, war_log)).split("\n") == [
+        "✅ Stopped the live legend leaderboard.",
+        STAYED,
+    ]
+
+
+async def test_disabling_the_legend_leaderboard_where_none_is(legends, war_log):
+    with pytest.raises(ResolveError, match="There's no live legend leaderboard here"):
+        await use(legends, Legends.board_disable, war_log)
 
 
 async def test_the_legend_leaderboard_somebody_asks_for_is_drawn_again(legends, war_log):

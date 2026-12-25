@@ -230,24 +230,13 @@ async def test_setup_list_takes_a_text_channel_for_reminders(db):
 async def remove_clan(db, tag, server=None) -> str:
     """Runs /setup remove-clan on server 1 and returns the answer."""
     await db.add_guild_clan(1, tag)
-    sent = []
-
-    async def send_message(embed, **kw):
-        sent.append(embed.description)
-
-    bot = NS(db=db)
-    roles = Autoroles(bot)
-    bot.get_cog = {"Autoroles": roles}.get
-    cog = Setup(bot)
-    interaction = NS(
-        client=bot,
-        guild=server or Server(),
-        guild_id=1,
-        channel_id=None,
-        response=NS(send_message=send_message),
-    )
+    bot = Bot(db)
+    bot.get_cog = {"Autoroles": Autoroles(bot)}.get
+    cog, interaction = Setup(bot), FakeInteraction(bot)
+    interaction.guild = server or Server()
     await cog.setup_remove.callback(cog, interaction, tag)
-    return sent[0]
+    [(_, answer)] = interaction.followup.sent
+    return answer["embed"].description
 
 
 async def set_everything_up(db, guild_id, tag):

@@ -26,6 +26,7 @@ from clashhero.cogs._base import (
     role_problems,
     section_embeds,
     send_embeds,
+    stayed_line,
 )
 from clashhero.cogs._info_embeds import plural
 from clashhero.cogs._log_panel import SetUpLogs
@@ -37,6 +38,7 @@ from clashhero.cogs.logs import log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
 from clashhero.repos import overview
 from clashhero.repos.war import private_war_logs
+from clashhero.services.outbox import take_down
 from clashhero.utils.checks import has_permission, manager
 from clashhero.utils.fmt import (
     and_list,
@@ -417,15 +419,24 @@ class Setup(BaseCog):
     @app_commands.describe(clan=NEEDED_CLAN_OPTION)
     async def setup_remove(self, interaction: discord.Interaction, clan: str) -> None:
         tag = await resolve_clan(interaction, clan)
+        await interaction.response.defer(ephemeral=True)
         row = await self.db.get_clan_row(tag)
         # Looked up before the clan is gone: the answer says what its removal ends and changes.
-        stopped = (await overview.set_up(self.db, interaction.guild_id)).ends_with(tag)
+        there = await overview.set_up(self.db, interaction.guild_id)
+        stopped, live = there.ends_with(tag), there.of(tag).live
         roles = await self.bot.get_cog("Autoroles").without_clan(interaction.guild, tag)
         await self.db.remove_guild_clan(interaction.guild_id, tag)
+        stayed = await take_down(self.bot, live)
+        deleted = any(r["message_id"] for r in live) and not stayed
+        if deleted:
+            stopped.remove("live messages")
         text = f"Unlinked {bold_name_and_tag(row['name'] if row else None, tag)}."
         if stopped:
             text += f" Its {and_list(stopped)} {'has' if stopped == ['war role'] else 'have'} stopped."
-        await interaction.response.send_message(embed=ok_embed("\n".join([text, *roles])), ephemeral=True)
+        if deleted:
+            text += f" Its live {'message is' if len(live) == 1 else 'messages are'} deleted."
+        lines = filter(None, [text, stayed_line(stayed), *roles])
+        await interaction.followup.send(embed=ok_embed("\n".join(lines)))
         if "CWL bases" in stopped:
             # Imported here: that module pulls in the bases cog and its views.
             from clashhero.cogs._cwl_base_rounds import refresh_clan_panels
