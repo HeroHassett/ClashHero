@@ -17,12 +17,18 @@ from test_war_buttons import NOT_LOADED, LeagueCoc, click, code_blocks
 import clashhero.cogs.cwl as cwl_mod
 from clashhero.cogs import _war_views as V
 from clashhero.cogs._base import error_message
-from clashhero.cogs._war_embeds import cwl_round_results, cwl_stat_page, standings_description
+from clashhero.cogs._war_embeds import (
+    SMALL_PHONE_WIDTH,
+    cwl_round_results,
+    cwl_stat_page,
+    standings_description,
+)
 from clashhero.cogs.cwl import CWL, _season, season_title
 from clashhero.repos import war as war_repo
 from clashhero.repos.war import CWLMemberStats as M
 from clashhero.services import cards
 from clashhero.utils import seasons
+from clashhero.utils.fmt import display_width
 from clashhero.utils.resolve import ResolveError, resolve_clan_for
 from clashhero.utils.seasons import cwl_season_key
 
@@ -493,7 +499,7 @@ def names(description):
 def test_stars_page_keeps_the_season_table():
     description, footer = cwl_stat_page(ROWS, "stars")
     assert description.startswith("★ **15** stars · ★★★ **4** triples · **589%** destruction\n```")
-    assert table(description)[0] == "#  ★  DEST  HIT  TH  NAME"
+    assert table(description)[0] == "# ★ DEST HIT TH NAME"
     assert names(description) == ["Ann", "Bea", "Cy", "Di"]
     assert "HIT = attacks / rounds in the lineup" in footer
 
@@ -512,18 +518,21 @@ def test_triples_page_ranks_by_triples_then_rate():
 
 
 def test_destruction_page_ranks_by_average():
-    description, _ = cwl_stat_page(ROWS, "destruction")
+    description, footer = cwl_stat_page(ROWS, "destruction")
     assert description.startswith("⚔️ **6** attacks · **589%** destruction · **98.2%** on average\n")
-    assert table(description)[0].split() == ["#", "AVG", "DEST", "HIT", "TH", "NAME"]
-    assert [r.split()[1] for r in table(description)[1:]] == ["100.0%", "99.0%", "96.7%", "—"]
+    assert table(description)[0].split() == ["#", "AVG%", "DEST", "HIT", "TH", "NAME"]
+    assert [r.split()[1] for r in table(description)[1:]] == ["100", "99.0", "96.7", "—"]
     assert names(description) == ["Bea", "Cy", "Ann", "Di"]
+    assert footer.startswith("AVG% = average destruction per attack")
 
 
-def test_destruction_page_doesnt_round_an_average_up_to_100():
-    almost = M("#2A", "Ann", 17, rounds=7, attacks=7, stars=20, destruction=699.0, triples=6)
+@pytest.mark.parametrize(("attacks", "destruction"), [(7, 699.0), (25, 2499.0)])
+def test_destruction_page_doesnt_round_an_average_up_to_100(attacks, destruction):
+    """99.86 and 99.96."""
+    almost = M("#2A", "Ann", 17, rounds=25, attacks=attacks, stars=20, destruction=destruction, triples=6)
     description, _ = cwl_stat_page([almost], "destruction")
     assert "**99.9%** on average" in description
-    assert table(description)[1].split()[1] == "99.9%"
+    assert table(description)[1].split()[1] == "99.9"
 
 
 def test_defense_page_ranks_fewest_stars_against_first():
@@ -540,11 +549,47 @@ def test_defense_page_ranks_fewest_stars_against_first():
     assert footer == "DEF = times attacked · ★ = stars those attacks scored · AVG = stars per defense"
 
 
-def test_attacks_page_has_the_missed_column():
-    description, footer = cwl_stat_page(ROWS, "attacks")
-    assert description.startswith("⚔️ **6**/9 attacks used · ▼ **3** missed\n")
-    assert table(description)[0] == "#  ★  DEST  HIT  MISS  TH  NAME"
-    assert "MISS = rounds without an attack" in footer
+def test_attacks_page_has_who_missed_first():
+    """Most missed, then most stars. No numbers in front: 1 to 4 would read like the best four."""
+    rows = [*ROWS, M("#2E", "Eve", 15, rounds=3, attacks=1, stars=3, destruction=100.0, missed=2)]
+    description, footer = cwl_stat_page(rows, "attacks")
+    assert description.startswith("⚔️ **7**/12 attacks used · ▼ **5** missed\n```")
+    assert table(description) == [
+        "HIT  MISS  ★  TH  NAME",
+        "1/3     2  3  15  Eve",
+        "2/3     1  6  17  Bea",
+        "1/2     1  1  16  Cy",
+        "0/1     1  0  16  Di",
+        "3/3        8  17  Ann",
+    ]
+    assert footer == "HIT = attacks / rounds in the lineup · MISS = rounds without an attack"
+
+
+def test_attacks_page_without_a_missed_attack():
+    description, footer = cwl_stat_page(ROWS[:1], "attacks")
+    assert description.split("\n")[:3] == ["⚔️ **3**/3 attacks used", "▲ Nobody missed an attack.", "```"]
+    assert table(description) == ["HIT  ★  TH  NAME", "3/3  8  17  Ann"]
+    assert footer == "HIT = attacks / rounds in the lineup"
+    # A round whose attacks the bot didn't all see, and rounds it knows nothing about.
+    bo = M("#2F", "Bo", 17, rounds=3, attacks=2, stars=4, destruction=150.0)
+    assert "missed" not in cwl_stat_page([bo], "attacks")[0]
+    assert "missed" not in cwl_stat_page(ROWS[:1], "attacks", note="⚠️ Only rounds 1–3 of 7 recorded")[0]
+
+
+@pytest.mark.parametrize("missed", [0, 1])
+@pytest.mark.parametrize("stat", V.STAT_PAGES)
+def test_no_name_is_torn_off_its_numbers_on_a_phone(stat, missed):
+    """The longest names the game allows, thirty players, seven rounds."""
+    n = 7 - missed
+    rows = [
+        M(f"#{i}", f"{i:02}{'W' * 13}", 19, rounds=7, attacks=n, missed=missed, stars=n * 3,
+          destruction=n * 100 - 1, triples=n, defenses=12, stars_allowed=36)
+        for i in range(30)
+    ]  # fmt: skip
+    head, *lines = table(cwl_stat_page(rows, stat)[0])
+    assert max(map(display_width, [head, *lines])) <= SMALL_PHONE_WIDTH
+    shown = "WWWWWWWWWW…" if stat == "destruction" else "WWWWWWWWWWWWW"  # its numbers are the longest
+    assert [line.split()[-1] for line in lines] == [f"{i:02}{shown}" for i in range(30)]
 
 
 # ------------------------------------------------------------------ the menus and 🔄

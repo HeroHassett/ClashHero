@@ -131,9 +131,11 @@ def test_stats_and_cwl_tables_names_last():
     rows = [(f"#{i}", AttackSummary(attacks=4, triples=i % 4, town_hall=16)) for i in range(len(FANCY))]
     assert assert_names_last(W.attack_rank_table(rows, names), "NAME", gap=1) == len(FANCY)
     members = [
-        CWLMemberStats(f"#{i}", n, town_hall=17, rounds=7, attacks=7, stars=20) for i, n in enumerate(FANCY)
+        CWLMemberStats(f"#{i}", n, town_hall=17, rounds=7, attacks=6, missed=1, stars=20)
+        for i, n in enumerate(FANCY)
     ]
-    assert assert_names_last(W.cwl_member_table(members, missed=True), "NAME") == len(FANCY)
+    for stat in W.CWL_STAT_TITLES:
+        assert assert_names_last(W.cwl_stat_page(members, stat)[0], "NAME", gap=1) == len(FANCY)
 
 
 def test_capital_tables_names_last(monkeypatch):

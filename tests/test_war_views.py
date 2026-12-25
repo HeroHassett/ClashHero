@@ -365,14 +365,9 @@ def test_cwl_member_table():
         CWLMemberStats("#B", "Bob", town_hall=17, rounds=7, attacks=5, missed=2, stars=12, destruction=478.4),
     ]
     assert code_lines(cwl_member_table(rows)) == [
-        "#  ★   DEST  HIT  TH  NAME",
-        "1  19  678%  7/7  18  Alice",
-        "2  12  478%  5/7  17  Bob",
-    ]
-    assert code_lines(cwl_member_table(rows, missed=True)) == [
-        "#  ★   DEST  HIT  MISS  TH  NAME",
-        "1  19  678%  7/7        18  Alice",
-        "2  12  478%  5/7     2  17  Bob",
+        "# ★  DEST HIT TH NAME",
+        "1 19 678% 7/7 18 Alice",
+        "2 12 478% 5/7 17 Bob",
     ]
 
 

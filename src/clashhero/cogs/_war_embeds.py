@@ -1530,22 +1530,11 @@ def recorded_rounds_text(rounds: Sequence[Mapping[str, Any]], *, over: bool, tot
     return f"Only round{'s' if len(stored) > 1 else ''} {which} of {len(stored) + len(missing)} recorded"
 
 
-def cwl_member_table(
-    rows: Sequence[CWLMemberStats], *, missed: bool = False, limit: int = DESCRIPTION_LIMIT - 200
-) -> str:
+def cwl_member_table(rows: Sequence[CWLMemberStats]) -> str:
     """Season table in the order given (stars, then destruction): total stars, total destruction,
-    attacks / rounds in the lineup, Town Hall, name. ``missed`` adds a MISS column. Rows past
-    ``limit`` characters are counted under it instead."""
-    headers = ["#", "★", "DEST", "HIT", "TH", "NAME"]
-    if missed:
-        headers.insert(4, "MISS")
-    data = []
-    for i, m in enumerate(rows):
-        row: list[object] = [i + 1, m.stars, f"{m.destruction:.0f}%", f"{m.attacks}/{m.rounds}"]
-        if missed:
-            row.append(m.missed or "")
-        data.append([*row, _th(m.town_hall), m.name])
-    return rank_table(data, headers, limit=limit)
+    attacks / rounds in the lineup, Town Hall, name."""
+    data = _rows(rows, lambda m: m.stars, lambda m: f"{m.destruction:.0f}%", _hits)
+    return phone_table(data, ["#", "★", "DEST", "HIT", "TH", "NAME"])
 
 
 def cwl_attacks_summary(rows: Sequence[CWLMemberStats]) -> str:
@@ -1583,6 +1572,12 @@ def _hits(m: CWLMemberStats) -> str:
     return f"{m.attacks}/{m.rounds}"
 
 
+def _average(total: float, attacks: int) -> str:
+    """Average destruction, ``100`` only when every attack took everything (99.96 isn't)."""
+    share = total / attacks
+    return "100" if share >= 100 else f"{min(share, 99.9):.1f}"
+
+
 def _rows(ranked: Sequence[CWLMemberStats], *cells: Any) -> list[list[object]]:
     """Table rows: the rank, each of ``cells`` (a function of the member), Town Hall, name."""
     return [[i, *(c(m) for c in cells), _th(m.town_hall), m.name] for i, m in enumerate(ranked, 1)]
@@ -1593,9 +1588,9 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
     best first. ``stars``: stars, then destruction (``rows``' own order). ``triples``: triples,
     then triples per attack. ``destruction``: average per attack. ``defense``: fewest stars
     against per defense (every attack on a member counts, so a base hit for 2 and then 3 stars
-    has 5 against). ``attacks``: attacks used and missed. Members without an attack (or, on defense,
-    never attacked) go last. ``note`` (rounds the totals leave out, who's still to attack) goes under
-    the summary."""
+    has 5 against). Members without an attack (or, on defense, never attacked) go last there.
+    ``attacks`` isn't a ranking and has no places: who missed the most first, or that nobody did.
+    ``note`` (rounds the totals leave out, who's still to attack) goes under the summary."""
 
     def page(summary: str, table: str) -> str:
         return "\n".join(x for x in (summary, note, table) if x)
@@ -1611,7 +1606,7 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
             lambda m: f"{m.triples / m.attacks:.0%}" if m.attacks else MISSING,
             _hits,
         )
-        table = rank_table(data, ["#", "3★", "RATE", "HIT", "TH", "NAME"])
+        table = phone_table(data, ["#", "3★", "RATE", "HIT", "TH", "NAME"])
         return page(cwl_stars_summary(rows), table), SEP.join(
             ("3★ = triples", "RATE = triples per attack", HIT_KEY)
         )
@@ -1619,7 +1614,7 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
         ranked = sorted(rows, key=lambda m: (not m.attacks, -m.avg_destruction, -m.attacks))
         data = _rows(
             ranked,
-            lambda m: f"{m.avg_destruction:.1f}%" if m.attacks else MISSING,
+            lambda m: _average(m.destruction, m.attacks) if m.attacks else MISSING,
             lambda m: f"{m.destruction:.0f}%",
             _hits,
         )
@@ -1628,10 +1623,10 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
         summary = _join(
             ICONS["war"],
             f"{bold_count(attacks, 'attack')} · **{total:,.0f}%** destruction",
-            f"· **{total / attacks:.1f}%** on average" if attacks else "",
+            f"· **{_average(total, attacks)}%** on average" if attacks else "",
         )
-        table = rank_table(data, ["#", "AVG", "DEST", "HIT", "TH", "NAME"])
-        return page(summary, table), SEP.join(("AVG = average destruction per attack", HIT_KEY))
+        table = phone_table(data, ["#", "AVG%", "DEST", "HIT", "TH", "NAME"])
+        return page(summary, table), SEP.join(("AVG% = average destruction per attack", HIT_KEY))
     if stat == "defense":
         ranked = sorted(
             rows, key=lambda m: (not m.defenses, m.stars_allowed / max(m.defenses, 1), -m.defenses)
@@ -1651,15 +1646,25 @@ def cwl_stat_page(rows: Sequence[CWLMemberStats], stat: str, *, note: str = "") 
             f"**{allowed:,}** stars against",
             f"· **{allowed / defenses:.2f}** per defense" if defenses else "",
         )
-        table = rank_table(data, ["#", "DEF", "★", "AVG", "TH", "NAME"])
+        table = phone_table(data, ["#", "DEF", "★", "AVG", "TH", "NAME"])
         return page(summary, table), SEP.join(
             ("DEF = times attacked", "★ = stars those attacks scored", "AVG = stars per defense")
         )
     if stat == "attacks":
-        summary = cwl_attacks_summary(rows)
-        limit = DESCRIPTION_LIMIT - len(summary) - len(note) - 10
-        table = cwl_member_table(rows, missed=True, limit=limit)
-        return page(summary, table), SEP.join((HIT_KEY, "MISS = rounds without an attack"))
+        summary, missed = cwl_attacks_summary(rows), any(m.missed for m in rows)
+        if not missed and not note and all(m.attacks == m.rounds for m in rows):
+            summary += f"\n{arrow('up')} Nobody missed an attack."
+        data = [
+            [_hits(m), *([m.missed or ""] if missed else []), m.stars, _th(m.town_hall), m.name]
+            for m in sorted(rows, key=lambda m: -m.missed)
+        ]
+        table = phone_table(
+            data,
+            ["HIT", *(["MISS"] if missed else []), "★", "TH", "NAME"],
+            limit=DESCRIPTION_LIMIT - len(summary) - len(note) - 10,
+        )
+        keys = (HIT_KEY, "MISS = rounds without an attack") if missed else (HIT_KEY,)
+        return page(summary, table), SEP.join(keys)
     return page(cwl_stars_summary(rows), cwl_member_table(rows)), HIT_KEY
 
 
@@ -1880,7 +1885,7 @@ def cwl_th_table(clans: Sequence[Any], clan_tag: str) -> str:
             ]
         )
     headers = ["", *map(str, levels), *([f"≤{levels[-1] - 1}"] if lump else []), "CLAN"]
-    return rank_table(rows, headers, name_width=name_room(rows, headers))
+    return phone_table(rows, headers)
 
 
 def zone_spot(league: str | None, place: int, clans: int, *, final: bool = False) -> str:
