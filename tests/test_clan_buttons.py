@@ -268,6 +268,7 @@ async def test_the_donations_of_last_season_and_back(server):  # noqa: F811
     assert "777" in text(page)
     await press(server, page, "This season")
     assert "777" not in text(page) and footer(page) == f"Season · {season_label(this)}"
+    assert names(page)[:2] == [REFRESH, "Last season"]
 
 
 async def test_a_page_of_the_running_season_stays_with_it(server):  # noqa: F811
@@ -283,6 +284,7 @@ async def test_a_page_of_the_running_season_stays_with_it(server):  # noqa: F811
 async def test_the_activity_of_all_clans_and_of_one(server, drawn):  # noqa: F811
     [page] = await server.use("clan activity")
     assert names(page) == [REFRESH, ["All clans", "Alpha", "Beta"]] and ticked(page) == ["All clans"]
+    assert [option.get("description") for option in items(page)[1]["options"]] == [None, ALPHA, BETA]
     await press(server, page, "Beta")
     await press(server, page, REFRESH)
     assert ticked(page) == ["Beta"]

@@ -18,6 +18,7 @@ from clashhero.cogs.info import Info
 from clashhero.cogs.summary import Summary
 from clashhero.repos import autoroles, legends, rosters
 from clashhero.repos.legends import BoardEntry, DayStats, Hit
+from clashhero.services.emojis import EMOJIS
 from clashhero.utils.ranked import trophy_order
 
 CLAN = "#2CC"
@@ -154,6 +155,15 @@ async def test_the_tiers_of_a_league_share_a_box(db, clan):
         "**Unranked** (1)",
         "5      0        Dave",
     ]
+
+
+async def test_a_league_has_the_icon_of_the_highest_tier_somebody_is_in(db, clan, monkeypatch):
+    icons = {f"lt_electro_league_{tier}": f"<:tier{tier}:1>" for tier in (31, 32, 33)}
+    monkeypatch.setattr(EMOJIS, "_by_name", icons)
+    await db.execute("UPDATE players SET league = 'Electro League 31' WHERE name IN ('Carol', 'Eve')")
+    assert "<:tier33:1> **Electro League** (3)" in lines(await members_page(db, "trophies"))
+    await db.execute("UPDATE players SET league = 'Electro League 32' WHERE name = 'Bob'")
+    assert "<:tier32:1> **Electro League** (3)" in lines(await members_page(db, "trophies"))
 
 
 async def test_a_clan_without_numbered_tiers_has_no_column_for_them(db, clan):
