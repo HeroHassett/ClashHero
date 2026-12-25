@@ -286,7 +286,8 @@ def maintenance_notice(client) -> str | None:
     return f"🛠️ Clash of Clans API maintenance{when}: data is paused and may be out of date"
 
 
-STORED_NOTICE = "⚠️ The Clash of Clans API didn't answer: shown from the bot's records"
+NO_ANSWER = "⚠️ The Clash of Clans API didn't answer"
+STORED_NOTICE = f"{NO_ANSWER}: shown from the bot's records"
 
 
 def data_fresh(client, *loops: str) -> bool:
