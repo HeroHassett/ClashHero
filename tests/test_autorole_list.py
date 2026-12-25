@@ -69,6 +69,7 @@ async def test_what_most_servers_set_up_first_comes_first(db):
         "Legend trophy bands",
         "Builder Hall",
         "Builder leagues",
+        "Nicknames",
         "Settings",
     ]
 
@@ -146,7 +147,7 @@ async def test_with_nothing_set_up_the_list_says_how_to_start(db):
     assert await run("list") == (
         "No autoroles yet. Start with `/autorole clan-roles` or `/autorole town-hall`."
     )
-    assert list(await parts(run)) == ["Settings"]
+    assert list(await parts(run)) == ["Nicknames", "Settings"]
 
 
 def test_a_very_long_list_is_shown_whole():
