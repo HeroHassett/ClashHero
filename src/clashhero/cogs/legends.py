@@ -17,6 +17,7 @@ import logging
 import re
 import sqlite3
 import unicodedata
+from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -2978,7 +2979,8 @@ class Legends(BaseCog):
         offers = []
         for tag, subs in players.items():
             who = name_and_tag(subs[0]["name"], tag, escape=False)
-            offers += [(f"{who}: {self._place(interaction, s)}", f"{ONE_ALERT}{s['id']}") for s in subs]
+            places = self._places(interaction, subs, 100 - len(f"{who}: "))
+            offers += [(f"{who}: {p}", f"{ONE_ALERT}{s['id']}") for p, s in zip(places, subs, strict=True)]
             if len(subs) > 1:
                 offers.append((f"{who}: all {len(subs)} alerts", f"{ALL_ALERTS}{tag}"))
         return [
@@ -2987,19 +2989,39 @@ class Legends(BaseCog):
             if all(word in name.casefold() for word in words)
         ][:25]
 
-    def _place(self, interaction: discord.Interaction, sub) -> str:
-        """Where an alert goes, in a suggestion: with the server's name on another one, and with who set it
-        up if somebody else did."""
+    def _places(self, interaction: discord.Interaction, subs: Sequence, room: int) -> list[str]:
+        """Where each alert goes, in suggestions with ``room`` characters left for it. No two are the same,
+        or nobody could tell which alert they pick: channels of one name come with their category, and
+        what is still the same with a number."""
+        places, out, seen = [self._place(interaction, s, room) for s in subs], [], Counter()
+        often = Counter(places)
+        for s, place in zip(subs, places, strict=True):
+            if often[place] > 1:
+                place = self._place(interaction, s, room, within=True)
+                seen[place] += 1
+                if (n := seen[place]) > 1:
+                    place = f"{self._place(interaction, s, room - 6, within=True)} ({n})"
+            out.append(place)
+        return out
+
+    def _place(self, interaction: discord.Interaction, sub, room: int, *, within: bool = False) -> str:
+        """Where an alert goes, in a suggestion with ``room`` characters left for it: with the server's name
+        on another one, and with who set it up if somebody else did. ``within``: and what the channel is in,
+        its category or the channel of a thread."""
         if not sub["channel_id"]:
             return "your DMs"
         channel, guild = self.bot.get_channel(sub["channel_id"]), self.bot.get_guild(sub["guild_id"])
-        place = clip(f"#{channel.name}", 30) if channel else "an unknown channel"
+        more = ""
+        if within and isinstance(channel, discord.Thread):
+            more = f" in #{clip(channel.parent.name, 20)}" if channel.parent else ""
+        elif within and channel and channel.category:
+            more = f" in {clip(channel.category.name, 20)}"
         if sub["guild_id"] != interaction.guild_id:
-            return f"{place} on {clip(guild.name, 30) if guild else 'another server'}"
-        if sub["user_id"] != interaction.user.id:
+            more += f" on {clip(guild.name, 30) if guild else 'another server'}"
+        elif sub["user_id"] != interaction.user.id:
             member = guild and guild.get_member(sub["user_id"])
-            place += f", set up by {clip(member.display_name, 20) if member else 'somebody else'}"
-        return place
+            more += f", set up by {clip(member.display_name, 20) if member else 'somebody else'}"
+        return (clip(f"#{channel.name}", room - len(more)) if channel else "an unknown channel") + more
 
     async def _chosen_subs(self, interaction: discord.Interaction, picked: str, do: str) -> list:
         """The alerts that /track edit or remove is about: the one that was picked, all of a player's, or,
