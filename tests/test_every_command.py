@@ -237,6 +237,18 @@ async def test_no_command_is_longer_than_discord_takes(bot):
     assert {name: size for name, size in sizes.items() if size > 8000} == {}
 
 
+async def test_seasons_have_the_same_name_in_every_command(bot):
+    offered = {
+        choice.name
+        for command in commands(bot)
+        for option in command.parameters
+        if option.display_name in ("season", "period")
+        for choice in option.choices
+        if "season" in choice.name.lower()
+    }
+    assert offered == {"This season", "Last season"}
+
+
 async def test_every_town_hall_option_goes_up_to_the_newest_one(bot):
     about_town_halls = re.compile(r"town.?hall|(\b|_)th\b", re.IGNORECASE)
     highest = {

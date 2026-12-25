@@ -83,8 +83,8 @@ __all__ = ["membership_lines"]  # /clan history's list, shared with the player c
 log = logging.getLogger(__name__)
 
 SEASON_CHOICES = [
-    app_commands.Choice(name="Current season", value="current"),
-    app_commands.Choice(name="Previous season", value="previous"),
+    app_commands.Choice(name="This season", value="current"),
+    app_commands.Choice(name="Last season", value="previous"),
 ]
 
 MEMBER_VIEWS = [
