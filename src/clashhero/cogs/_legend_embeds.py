@@ -380,12 +380,13 @@ def reminder_embed(
     ends_at: datetime,
     weekly: bool,
     season_ends: bool = False,
+    note: str | None = None,
     color: discord.Color | None = None,
 ) -> discord.Embed:
     """The one-hour reminder: "Name (#TAG)" linked as the title, then how many attacks are still to do
     and until when, with game icons. Discord counts the time, so it's right when trouble held one up, and
     the words fit before and after that moment. ``season_ends``: these are the season's last attacks (only
-    Legend League I has seasons)."""
+    Legend League I has seasons). ``note``: that some battles are missing, so fewer can be left."""
     if weekly:
         what = "End of the ranked week"
     else:
@@ -393,8 +394,9 @@ def reminder_embed(
     e = _player_embed(name, tag, color)
     e.description = "\n".join(
         (
-            f"{kind_icon('attack')} **{left}** of **{cap}** attacks left",
+            f"{kind_icon('attack')} {'At most ' if note else ''}**{left}** of **{cap}** attacks left",
             f"{sym('ui_stopwatch', '⏱️')} {what}: {ts(ends_at, 'R')}",
+            *([f"-# {note}"] if note else []),
         )
     )
     return e
