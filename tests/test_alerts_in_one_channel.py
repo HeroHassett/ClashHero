@@ -112,6 +112,30 @@ async def test_an_alert_that_isnt_for_this_battle_pings_nobody(server):
     assert server.said() == [None]
 
 
+@pytest.mark.parametrize("league", ["Legend League I", "Legend League II"])
+async def test_a_battle_that_is_for_nobody_takes_two_questions(server, monkeypatch, league):
+    """Whose alerts it's for, and which logs. Most battles are for nobody, and each of them had the whole
+    week read and a post built."""
+    await server.db.execute("UPDATE players SET league = ?", (league,))
+    await server.follow(1, defenses=False)
+    await server.db.set_clan_log(1, "#C", "legend_daily", HERE)
+    asked = []
+
+    def counted(read):
+        async def ask(sql, *params):
+            asked.append(sql)
+            return await read(sql, *params)
+
+        return ask
+
+    for name in ("fetchone", "fetchall"):
+        monkeypatch.setattr(server.db, name, counted(getattr(server.db, name)))
+    await server.battle("defense")
+    assert (server.said(), len(asked)) == ([], 2)
+    await server.battle("attack")
+    assert len(server.said()) == 1
+
+
 async def test_everybody_gets_their_own_direct_message(server):
     for who, channel in ((1, 0), (2, 0), (1, HERE), (2, HERE)):
         await server.follow(who, channel)

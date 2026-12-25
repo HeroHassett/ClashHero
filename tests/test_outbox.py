@@ -225,5 +225,5 @@ async def test_legend_alert_dms_go_through_the_retrying_sender(db, monkeypatch):
         clan_tag=None,
         legend_day="2026-11-30",
     )
-    await cog._deliver(discord.Embed(), event, ping=True)
+    await cog._deliver(discord.Embed(), event, *await cog._wanted_by(event), ping=True)
     assert sent == [(10, "legend alert")]

@@ -2697,6 +2697,9 @@ class Legends(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_legend_battle(self, event: LegendBattle) -> None:
+        logs, alerts = await self._wanted_by(event)
+        if not logs and not alerts:  # most battles are for nobody, and what follows reads a whole week
+            return
         now = _now()
         up_to = (event.occurred_at, event.event_id) if event.event_id is not None else None
         stats = await repo.day_stats(self.db, event.player_tag, event.legend_day, up_to=up_to)
@@ -2724,7 +2727,14 @@ class Legends(BaseCog):
             **await self._clan_footer(event.clan_tag),
         )
         # Nobody can do anything about a battle of hours ago, and after an outage they come by the dozen.
-        await self._deliver(embed, event, ping=now - event.occurred_at <= L.LATE)
+        await self._deliver(embed, event, logs, alerts, ping=now - event.occurred_at <= L.LATE)
+
+    async def _wanted_by(self, event: LegendBattle) -> tuple[list, list]:
+        """The logs of the player's clan that a battle goes to, and the alerts that are for it."""
+        logs = await self.db.clan_log_targets(event.clan_tag, "legend_battles") if event.clan_tag else []
+        side = "attacks" if event.kind == "attack" else "defenses"
+        alerts = await repo.subscriptions_for_player(self.db, event.player_tag)
+        return logs, [sub for sub in alerts if sub[side]]
 
     async def _clan_footer(self, clan_tag: str | None) -> dict[str, Any]:
         """The clan's name and badge for an alert's footer (nothing without a clan)."""
@@ -2733,20 +2743,17 @@ class Legends(BaseCog):
             return {}
         return {"clan_name": row["name"], "badge_url": row["badge_url"]}
 
-    async def _deliver(self, embed: discord.Embed, event: LegendBattle, *, ping: bool) -> None:
+    async def _deliver(
+        self, embed: discord.Embed, event: LegendBattle, logs: Sequence, alerts: Sequence, *, ping: bool
+    ) -> None:
         """Send an alert to everybody who follows the player, and to the logs of their clan. A channel gets
         it once, however many of them it's for: as the log's post if one goes there, and with the roles of
         them all."""
-        logs = await self.db.clan_log_targets(event.clan_tag, "legend_battles") if event.clan_tag else []
-        attack, people = event.kind == "attack", []
+        people = [sub["user_id"] for sub in alerts if not sub["channel_id"]]
         channels: dict[int, list[int | None]] = {}  # with the role of each alert there
-        for sub in await repo.subscriptions_for_player(self.db, event.player_tag):
-            if not sub["attacks" if attack else "defenses"]:
-                continue
-            if sub["channel_id"] == 0:
-                people.append(sub["user_id"])
-            else:
-                role = sub["ping_role_id"] if ping and not attack else None
+        for sub in alerts:
+            if sub["channel_id"]:
+                role = sub["ping_role_id"] if ping and event.kind == "defense" else None
                 channels.setdefault(sub["channel_id"], []).append(role)
 
         def mentions(roles: Sequence[int | None], besides: int | None = None) -> str | None:
