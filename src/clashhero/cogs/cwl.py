@@ -74,7 +74,7 @@ from clashhero.utils.resolve import (
     resolve_clan_for,
     tag_or_none,
 )
-from clashhero.utils.seasons import cwl_season_id, cwl_season_key, utcnow
+from clashhero.utils.seasons import cwl_search, cwl_season_id, cwl_season_key, next_cwl, utcnow
 from clashhero.utils.style import ICONS, header
 
 log = logging.getLogger(__name__)
@@ -276,6 +276,18 @@ def season_over(group: Any, round_tags: Sequence[Sequence[str]], by_round: Seque
     return len(wars) == len(round_tags[last - 1]) and all(w["state"] == "warEnded" for w in wars)
 
 
+async def looking_for_opponents(bot: Any, clan_tag: str, error: Exception) -> bool:
+    """Whether the game gave this ``error`` instead of the clan's league group because it's still looking
+    for the clan's opponents: only this request times out then. Not on a day without a search, nor when
+    the clan has a round of this month's CWL already."""
+    return (
+        isinstance(error, coc.GatewayError)
+        and cwl_search().contains(utcnow())
+        and not getattr(getattr(bot, "collector", None), "in_maintenance", False)
+        and not await war_repo.stored_cwl_rounds(bot.db, clan_tag, cwl_season_id())
+    )
+
+
 def pick_round(
     rounds: Sequence[tuple[int, Any | None]], round_no: int | None, *, prefer_prep: bool
 ) -> tuple[int, Any]:
@@ -344,14 +356,30 @@ class CWL(BaseCog):
 
     # ------------------------------------------------------------------ API helpers
 
-    async def _group(self, clan_tag: str):
+    async def _group(self, clan_tag: str, season: str | None = None):
+        """The clan's league group. ``season``: as for :meth:`_no_group`."""
         try:
             group = await self.coc.get_league_group(clan_tag)
         except coc.NotFound:  # the API's answer outside CWL, not a bad tag
             group = None
-        if group is None:
-            raise ResolveError("That clan isn't in a CWL group right now.")
+        except coc.GatewayError as e:
+            if not await looking_for_opponents(self.bot, clan_tag, e):
+                raise
+            group = None
+        if group is None or state_value(group) in ("notInWar", "groupNotFound"):
+            raise await self._no_group(clan_tag, season)
         return group
+
+    async def _no_group(self, clan_tag: str, season: str | None) -> ResolveError:
+        """What to say when the game gives no league group for the clan. ``season``: of the message whose
+        button was pressed, so the clan had one then."""
+        clan, now = await self._clan(clan_tag), utcnow()
+        if cwl_search().contains(now) or (season and now < cwl_over(season)):
+            return ResolveError(
+                f"The game gives no CWL group for {clan} right now. If CWL was just started, opponents are "
+                "still being looked for; try again in a few minutes."
+            )
+        return ResolveError(f"{clan} isn't in a CWL group. The next CWL starts {ts(next_cwl())}.")
 
     @staticmethod
     def _round_tags(group: Any) -> list[list[str]]:
@@ -476,14 +504,14 @@ class CWL(BaseCog):
             f"That message is from the {season_title(season)} CWL season, which is over. {run}"
         )
         try:
-            group = await self._group(clan_tag)
+            group = await self._group(clan_tag, season)
         except ResolveError:
-            if season:
+            if season and season < cwl_season_id():
                 raise over from None
             raise
         group_season = cwl_season_key(getattr(group, "season", None))
-        if season and group_season and season != group_season:
-            raise over
+        if season and group_season and season != group_season:  # the older one can come from its memory
+            raise over if season < group_season else await self._no_group(clan_tag, season)
         return group, group_season
 
     async def _clan_options(self, guild_id: int | None, clan_tag: str) -> list[discord.SelectOption]:

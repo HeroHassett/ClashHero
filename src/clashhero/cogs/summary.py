@@ -48,6 +48,7 @@ from clashhero.cogs._war_embeds import (
     wars_left_out_line,
 )
 from clashhero.cogs._war_views import answer_click
+from clashhero.cogs.cwl import looking_for_opponents
 from clashhero.cogs.info import SEASON_CHOICES, donation_totals
 from clashhero.repos import stats
 from clashhero.repos import war as war_repo
@@ -58,6 +59,7 @@ from clashhero.utils.fmt import MISSING, NO_ROWS, clan_link, clip, make_embed, t
 from clashhero.utils.resolve import clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import (
     Window,
+    cwl_search,
     cwl_season_id,
     cwl_season_key,
     day_range,
@@ -66,6 +68,7 @@ from clashhero.utils.seasons import (
     previous_game_season,
     season_label,
     season_reach,
+    utcnow,
 )
 from clashhero.utils.style import ICONS, SEP
 
@@ -168,7 +171,7 @@ def cwl_status_text(
     ended = [r for r in rounds if r.get("state") == "warEnded"]
     if state not in ("preparation", "inWar", "ended"):  # no group, groupNotFound, notInWar
         if not ended:
-            return False, "Not in CWL this season"
+            return False, "No group yet" if utcnow() < cwl_search().end else "Not in CWL this season"
         state = "ended"  # it played this season: the game just doesn't give its group any more
     group_season = cwl_season_key(getattr(group, "season", None))
     if group_season and group_season < (season_now or cwl_season_id()):
@@ -655,6 +658,8 @@ class Summary(BaseCog):
                 except coc.NotFound:  # the API's answer outside CWL
                     return None
                 except coc.ClashOfClansException as e:  # one clan's error never hides the rest
+                    if await looking_for_opponents(self.bot, tag, e):
+                        return None
                     if isinstance(e, coc.PrivateWarLog) and not key_refused(e, self.bot):
                         return "private"
                     log.warning("CWL status: couldn't read %s's league group: %s", tag, e)

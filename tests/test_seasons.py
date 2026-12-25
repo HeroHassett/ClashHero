@@ -5,6 +5,7 @@ import pytest
 from clashhero.utils.seasons import (
     clan_games,
     clan_games_by_id,
+    cwl_search,
     cwl_season_id,
     day_range,
     game_season,
@@ -12,6 +13,7 @@ from clashhero.utils.seasons import (
     legend_day_bounds,
     legend_day_id,
     next_clan_games,
+    next_cwl,
     previous_game_season,
     raid_weekend,
     ranked_week,
@@ -55,6 +57,15 @@ def test_legend_day():
 
 def test_cwl_season_id():
     assert cwl_season_id(dt(2026, 1, 3)) == "2026-01"
+
+
+def test_cwl_is_started_in_the_first_days_of_a_month():
+    january = cwl_search(dt(2027, 1, 20))
+    assert (january.start, january.end) == (dt(2027, 1, 1, 8), dt(2027, 1, 4, 8))
+    assert next_cwl(dt(2027, 1, 1, 7, 59)) == dt(2027, 1, 1, 8)
+    assert next_cwl(dt(2027, 1, 1, 8)) == dt(2027, 2, 1, 8)
+    assert next_cwl(dt(2027, 2, 28)) == dt(2027, 3, 1, 8)
+    assert next_cwl(dt(2026, 12, 31, 23)) == dt(2027, 1, 1, 8)
 
 
 def test_raid_weekend():

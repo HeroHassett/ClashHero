@@ -164,6 +164,21 @@ def cwl_season_key(raw: object) -> str | None:
     return None
 
 
+def cwl_search(now: datetime | None = None) -> Window:
+    """When this month's CWL can have a clan whose opponents the game is still looking for: it can be
+    started from the 1st to the 3rd, 08:00 UTC, and the search takes a while."""
+    now = now or utcnow()
+    start = datetime(now.year, now.month, 1, 8, tzinfo=UTC)
+    return Window(id=cwl_season_id(now), start=start, end=start + timedelta(days=3))
+
+
+def next_cwl(now: datetime | None = None) -> datetime:
+    """From when on the next CWL can be started."""
+    now = now or utcnow()
+    start = cwl_search(now).start
+    return start if now < start else cwl_search(start + timedelta(days=31)).start
+
+
 def raid_weekend(now: datetime | None = None) -> Window:
     """The most recent raid weekend that started at or before ``now`` (may be over)."""
     now = now or utcnow()

@@ -578,8 +578,6 @@ async def test_an_old_season_message_says_the_season_is_over(cwl_cog):
     coc.group_error = coc_lib.NotFound(404, "notFound")  # the group is gone after the season
     with pytest.raises(ResolveError, match="from the November 2026 CWL season, which is over"):
         await cog.render_page(1, "#2QQ", "overview", 2, season="2026-11")
-    with pytest.raises(ResolveError, match="isn't in a CWL group right now"):
-        await cog.render_page(1, "#2QQ", "overview")
 
 
 async def test_without_hero_levels_the_lineup_drops_the_column(cwl_cog):
