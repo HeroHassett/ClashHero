@@ -787,6 +787,22 @@ async def test_defenses_an_older_version_made_up_for_a_season_change_go(game):
     assert await game.battles("12-28") == [] and await game.day("12-28") == (5000, 5000)
 
 
+async def test_an_update_hours_after_a_season_change(game):
+    """The made-up defenses stay until the day has its 8 real ones, and leave nothing behind. What the last
+    day's auto defense cost was read off the count: behind a reset nothing knows it better."""
+    await game.follow("12-27", attacks=attacks("12-27", 8), defenses=defenses("12-27", 7))
+    await game.read("12-28 05:32", 5000)
+    await game.read("12-28 07:55", 5000)
+    await game.bot.db.execute("UPDATE legend_events SET trophies = -40 WHERE battle_type = 'autofill'")
+    await older_version(game, "12-27", 5000, 5098)
+    await older_version(game, "12-28", 5098, 5000, *[("12-28 05:31", -40), ("12-28 05:31", -58)])
+    await game.read("12-28 08:05", 5000)
+    await game.read("12-28 20:00", 5000 + 80 - 208, *attacks("12-28", 2), *defenses("12-28", 8))
+    await game.keep_reading("12-28 20:05", "12-28 20:50")
+    assert await game.day("12-27") == (5000, 5098) and (await game.battles("12-27"))[-1] == ("auto", -40)
+    assert await game.day("12-28") == (5000, 4872) and await game.invented() == 0
+
+
 # ------------------------------------------------------------------ impossible numbers
 
 
