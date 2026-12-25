@@ -224,12 +224,12 @@ def roster_managers(monkeypatch):
 
 @pytest.fixture
 def moves(monkeypatch):
-    """The entries about moved players in the server's log: [(what happened, names)]."""
+    """The posts about moved players in the server's log: [[(name, old group, new group)]]."""
     entries = []
 
-    async def log_change(bot, guild, roster, actor, what, names, **kw):
-        if what.startswith("moved"):
-            entries.append((what, names))
+    async def log_change(bot, guild, roster, actor, what, names, *, groups=(), was_in=(), **kw):
+        if what == "moved":
+            entries.append(list(zip(names, was_in, groups, strict=True)))
 
     monkeypatch.setattr(views, "_log_change", log_change)
     return entries
@@ -408,7 +408,7 @@ async def test_self_resignup_keeps_manager_placement(db, monkeypatch):
     assert again.unchanged == [("A", "Substitute")] and not again.changed  # R15: not "updated"
     assert (await repo.get_member(db, rid, "#A"))["group_id"] == g["Substitute"]  # R2
     assert again.embed("CWL").description == "✅ Already signed up: **A** (Substitute)."
-    assert logs == [("joined", ["A"]), ("moved to Substitute", ["A"])]  # nothing logged for a no-op
+    assert logs == [("joined", ["A"]), ("moved", ["A"])]  # nothing logged for a no-op
     # even with group picking on, a player can't move out of a manager's placement
     await repo.update_roster(db, rid, allow_group_selection=1)
     roster = await repo.get_roster(db, rid)
@@ -2341,7 +2341,10 @@ async def test_everybody_who_leaves_confirmed_is_named(db, monkeypatch, still_ma
     down = arrow("down")
     assert f"{down} **2** move from Confirmed to Substitutes: **Cy**, **Dee**" in question
     assert f"{down} From Confirmed to Substitutes: **Cy**, **Dee**" in result
-    assert moves == [("moved to Substitutes", ["Cy"]), ("moved to Substitutes", ["Dee"])]  # nobody twice
+    assert moves == [  # nobody twice
+        [("Cy", "Confirmed", "Substitutes")],
+        [("Dee", "Confirmed", "Substitutes")],
+    ]
 
 
 async def test_a_changed_mind_is_respected_when_a_lineup_is_applied(db, monkeypatch, still_manager):
@@ -2423,7 +2426,7 @@ async def test_a_lineup_that_goes_to_one_group_has_one_number(db, monkeypatch, s
         "-# Nobody is removed, and locked players stay where they are.",
     ]
     assert result == ["✅ Applied to **CWL**: **3** Substitutes.", "New on the roster: **Bo**, **Cy**"]
-    assert moves == [("moved to Substitutes", ["Ace"])]  # Dee was there already
+    assert moves == [[("Ace", "Available to sub", "Substitutes")]]  # Dee was there already
     _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
     assert (await apply_lineup(first["view"], cog.bot))[1] == ["✅ **CWL** already has this lineup."]
 
