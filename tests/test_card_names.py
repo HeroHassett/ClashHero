@@ -353,6 +353,13 @@ def test_an_accent_without_its_letter_is_left_out(noto):
     assert cards._name_or_tag("\u0323", TAG, fonts) == TAG
 
 
+@joins_letters
+def test_an_accent_that_the_font_of_an_arabic_word_lacks_does_not_split_the_word():
+    """Inter has this one: the word came in two pieces, the first on the left."""
+    [(word, _)] = cards._runs("مح\u1dd3مد", NAME_FONTS)
+    assert word == "محمد"
+
+
 # ------------------------------------------------------------------ with the fonts of the Docker image
 
 has_emojis = pytest.mark.skipif(
@@ -402,6 +409,13 @@ def test_a_thai_vowel_stands_over_its_letter():
 def test_no_accent_stands_on_a_dotted_circle(mark):
     """They belong on or around a letter, and that one comes from another font."""
     assert text(cards._runs(f"Al{mark}ice", NAME_FONTS)) == "Alice"
+
+
+@has_scripts
+@joins_letters
+def test_an_arabic_word_has_no_box_for_an_accent_of_another_script():
+    [(word, _)] = cards._runs("مح\u0737مد", NAME_FONTS)
+    assert word == "محمد"
 
 
 @has_scripts
