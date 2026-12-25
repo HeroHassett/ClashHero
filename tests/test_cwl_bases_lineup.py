@@ -16,10 +16,12 @@ from test_cwl_bases_service import (
     SEASON,
     Bot,
     add_bases,
+    attack,
     event,
     notices,
     rows_by_tag,
     summaries,
+    war,
     world,
 )
 
@@ -271,6 +273,32 @@ async def test_back_in_the_lineup_before_they_were_told_nothing_has_changed(db, 
         assert after[column] == before[column], column
 
 
+async def test_back_in_the_lineup_while_the_bot_was_about_to_tell_them_they_hear_nothing(db, monkeypatch):
+    """A leader's Send now finds them back in, while the minute check is busy telling others."""
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral")
+    playing(w, BRAVO, CHARLIE)
+    await rounds.send_round(w.bot, w.rid, by=7)
+    (alpha,) = await rounds._rows_to_tell(db, NOW)
+    playing(w, ALPHA, BRAVO)
+    await rounds.send_round(w.bot, w.rid, by=7)
+    await rounds._tell_withdrawn(w.bot, alpha["id"])
+    assert len(got(w, ALPHA)) == 1  # their base
+
+
+async def test_back_in_the_lineup_after_closed_dms_kept_the_word_from_them_nothing_has_changed(
+    db, monkeypatch
+):
+    """The last they heard is their base, in the channel: it isn't posted a second time."""
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral", closed={101})
+    posts = len(w.channel.sent)
+    playing(w, BRAVO, CHARLIE)
+    await minute_check(w)
+    playing(w, ALPHA, BRAVO)
+    await minute_check(w)
+    assert len(w.channel.sent) == posts
+    assert (await rows_by_tag(db, w.rid))["#P1"]["status"] == "sent"
+
+
 async def test_back_in_the_lineup_after_the_others_got_theirs(db, monkeypatch):
     """Taken out while the round was waiting to be sent, put back once it had gone out."""
     w = await drafted(db, monkeypatch, "Ring", "Moat", "Spiral")
@@ -391,6 +419,16 @@ async def test_picking_again_leaves_the_base_of_whoever_went_out_alone(db, monke
     playing(w, ALPHA, BRAVO)
     await minute_check(w)
     assert (await held(w))["Alpha"] == first["Alpha"]
+
+
+async def test_a_three_star_swap_leaves_the_base_of_whoever_went_out_alone(db, monkeypatch):
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral", "Box", only_three_starred=True)
+    w.rid = await rounds.prepare_round(w.bot, event(2, (ALPHA, BRAVO, CHARLIE)))
+    assert (await held(w))["Charlie"] == "Spiral"
+    w.bot.lineups["#W2"] = (ALPHA, BRAVO)
+    await minute_check(w)
+    assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), w.now)
+    assert (await held(w))["Alpha"] == "Box"
 
 
 async def test_no_base_left_for_the_newcomer_is_said_once(db, monkeypatch):
