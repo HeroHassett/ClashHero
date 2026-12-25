@@ -152,10 +152,11 @@ async def test_two_managers_at_once_dont_undo_each_others_change(bot):
     assert await stored(bot) == [(CLAN_LOG, WAR_PING, RED)]
 
 
-async def test_a_log_that_was_off_posts_where_the_command_is_used(bot):
-    answer = await logs_clan(bot, color="#ff0000")
-    assert answer.endswith("`#2PP` will post in <#10>, in the color `#ff0000`." + NOTHING_YET)
-    assert await stored(bot) == [(HERE, None, RED)]
+@pytest.mark.parametrize("color", ["#ff0000", "#000000"])  # black is 0, which isn't "no color"
+async def test_a_log_that_was_off_posts_where_the_command_is_used(bot, color):
+    answer = await logs_clan(bot, color=color)
+    assert answer.endswith(f"`#2PP` will post in <#10>, in the color `{color}`." + NOTHING_YET)
+    assert await stored(bot) == [(HERE, None, int(color[1:], 16))]
 
 
 async def test_a_log_stays_in_its_archived_thread(bot):
