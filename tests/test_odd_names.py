@@ -142,6 +142,7 @@ async def test_the_clan_in_answers_and_lists(db, name, shown):
     with pytest.raises(ResolveError) as refused:
         await RoleCommands(db, Server())("wars", clan=TAG)
     assert str(refused.value) == f"There was no war role for {clan}."
+    assert await War(NS(db=db))._clan(TAG) == (f"`{TAG}`" if shown == TAG else f"**{md(shown)}**")
     row = {"clan_tag": TAG, "name": name, "alias": "main", "category": None}
     assert setup.alias_lines([row]) == [f"`main` → {clan}"]
     assert setup.category_lines([row])[-1] == f"• {clan}"

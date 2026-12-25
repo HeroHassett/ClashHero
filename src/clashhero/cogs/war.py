@@ -180,7 +180,8 @@ class War(BaseCog):
     async def _clan(self, clan_tag: str) -> str:
         """The clan's name for a sentence, or its tag when the bot has no name of it."""
         row = await self.db.get_clan_row(clan_tag)
-        return f"**{escape(row['name'], clan_tag)}**" if row and row["name"] else f"`{clan_tag}`"
+        name = escape(row["name"] if row else None, "")
+        return f"**{name}**" if name else f"`{clan_tag}`"
 
     async def _live_war(self, clan_tag: str):
         w = await self.coc.get_current_war(clan_tag)
