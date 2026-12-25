@@ -675,6 +675,34 @@ async def test_only_verified_alone_doesnt_claim_to_have_changed_the_clans_roles(
     )
 
 
+@pytest.mark.parametrize(
+    "numbers",
+    [{"min_trophies": 5000, "max_trophies": 5200}, {"min_trophies": 5000}, {"max_trophies": 0}],
+)
+async def test_a_league_or_a_trophy_band_but_never_half_of_what_was_given(db, numbers):
+    server = Server()
+    with pytest.raises(ResolveError) as e:
+        await RoleCommands(db, server)(
+            "leagues", league="Legend League I", role=server.roles[MEMBER], **numbers
+        )
+    assert str(e.value) == "Give either a league or both trophy numbers, not both."
+    assert await repo.get_mappings(db, 1) == []
+
+
+@pytest.mark.parametrize("option", ["min_trophies", "max_trophies"])
+def test_trophies_nobody_can_have_cant_be_typed(option):
+    option = cog_mod.Autoroles.leagues._params[option]
+    assert (option.min_value, option.max_value) == (0, 10_000)
+
+
+async def test_a_trophy_band_is_named_as_in_the_list(db):
+    server = Server()
+    answer = await RoleCommands(db, server)(
+        "leagues", min_trophies=5000, max_trophies=5500, role=server.roles[MEMBER]
+    )
+    assert answer == "✅ Legend 5,000–5,500 trophies → <@&50>."
+
+
 async def test_family_roles_are_named_as_in_the_list(db):
     server = Server()
     roles = {"family_role": server.roles[MEMBER], "family_leaders_role": server.roles[ELDER]}
