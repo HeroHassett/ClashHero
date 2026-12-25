@@ -738,7 +738,12 @@ class Autoroles(BaseCog):
             if preparing:
                 keep |= await repo.lineup_users(self.db, war["id"])
             if n := sum(uid not in keep for uid in people):
-                when = "when battle day starts" if preparing else "when this war ends"
+                if preparing:
+                    when = "when battle day starts"
+                elif war["war_type"] == "cwl":  # the next round's battle day starts at the same moment
+                    when = "when this round ends, unless they play the next one"
+                else:
+                    when = "when this war ends"
                 loses = f"People who lose a role {when}:\n{role.mention} **{n:,}** of {len(people):,}"
         return f" {gets}." + (f"\n\n{ICONS['warning']} {loses}" if loses else "")
 

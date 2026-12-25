@@ -25,13 +25,12 @@ async def run(db):
     return RoleCommands(db, server)
 
 
-async def war(db, clan, state, *lineup, ends_in=12):
+async def war(db, clan, state, *lineup, ends_in=12, war_type="random"):
     """A war of the clan with these players in the lineup, that ends in so many hours."""
     end = datetime.now(UTC) + timedelta(hours=ends_in)
     war_id = await db.execute(
-        "INSERT INTO wars (clan_tag, preparation_start, end_time, war_type, state) "
-        "VALUES (?, ?, ?, 'random', ?)",
-        (clan, (end - timedelta(hours=47)).isoformat(), end.isoformat(), state),
+        "INSERT INTO wars (clan_tag, preparation_start, end_time, war_type, state) VALUES (?, ?, ?, ?, ?)",
+        (clan, (end - timedelta(hours=47)).isoformat(), end.isoformat(), war_type, state),
     )
     for tag in lineup:
         await db.execute(
@@ -166,6 +165,20 @@ async def test_during_a_war_the_number_is_the_people_who_lose_it(
     )
     await turns(run, war_id, next_state)
     assert [m.id for m in run.server.members if not m.bot and not m.roles] == loses
+
+
+async def test_whoever_plays_the_next_cwl_round_too_keeps_the_role(run, db):
+    """The next round's battle day starts the moment this one ends, and the bot reads that one first."""
+    await everybody_has(run)
+    this_round = await war(db, CLAN, "inWar", "#A", war_type="cwl")
+    answer = await run("wars", clan=CLAN, role=run.server.roles[MEMBER])
+    assert answer == (
+        f"✅ War role for `{CLAN}` → <@&50>. The next war's lineup gets it.\n\n"
+        "⚠️ People who lose a role when this round ends, unless they play the next one:\n<@&50> **3** of 3"
+    )
+    await turns(run, await war(db, CLAN, "x", "#B", ends_in=36, war_type="cwl"), "inWar")
+    await turns(run, this_round, "warEnded")
+    assert [m.id for m in run.server.members if not m.bot and m.roles] == [BOB]
 
 
 async def test_people_in_another_clans_war_arent_counted(run, db):
