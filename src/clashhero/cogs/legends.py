@@ -2429,9 +2429,10 @@ def import_answer(clan: str, ranked: int, added: int, listed: int) -> discord.Em
         return ok_embed(f"Nothing to add: {players} {there} on the leaderboard already.")
     make_room = "Take some off with `/legendboard remove`. `mode: Replace` takes everybody off first."
     if not added:
-        return fail_embed(
-            f"The leaderboard is full ({repo.BOARD_LIMIT} players), so nobody was added. {make_room}"
-        )
+        full = f"The leaderboard is full ({repo.BOARD_LIMIT} players), so nobody was added."
+        if listed:
+            full += f" **{listed}** of {players} {'is' if listed == 1 else 'are'} on it already."
+        return fail_embed(f"{full} {make_room}")
     text = f"Added {players}." if added == ranked else f"Added **{added}** of {players}."
     if listed:
         text += f" {listed} {'was' if listed == 1 else 'were'} on the leaderboard already."

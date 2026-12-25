@@ -116,6 +116,18 @@ async def test_replace_puts_a_clans_players_in_the_place_of_the_others(server, m
             2,
             "❌ The leaderboard is full (2 players), so nobody was added. {make_room}",
         ),
+        (
+            [ALICE, DAVE],
+            2,
+            "❌ The leaderboard is full (2 players), so nobody was added. **1** of {all} is on it already. "
+            "{make_room}",
+        ),
+        (
+            [ALICE, BOB],
+            2,
+            "❌ The leaderboard is full (2 players), so nobody was added. **2** of {all} are on it already. "
+            "{make_room}",
+        ),
     ],
 )
 async def test_an_import_says_who_was_added_and_why_others_werent(
