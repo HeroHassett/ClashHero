@@ -341,7 +341,7 @@ async def test_games_that_can_still_bring_points_say_yet(db, clan, clock):
     clock.now = at(1, 22, 8, 10, year=2027)
     for e in (await run_clangames(db), await live_message(db)):
         assert "**0** clan points" in e.description and "took part" not in e.description
-        assert e.description.endswith("No points recorded yet.")
+        assert e.description.endswith("\n\nNo points recorded yet.")
 
 
 async def test_the_live_message_of_games_to_come_only_says_when_they_start(clock):

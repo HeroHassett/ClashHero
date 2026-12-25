@@ -334,10 +334,10 @@ async def test_after_the_games_the_button_doesnt_say_yet(db, played, clock):
 async def test_another_month_can_be_picked(db, played, clock):
     page = await Page(db).games()
     assert page.menus == {
-        "Pick a month": ["Dec 2026 (shown)", "Nov 2026"],
+        "Pick a month": ["December 2026 (shown)", "November 2026"],
         "Pick a clan": ["Main (shown)", "Second"],
     }
-    await page.pick("Pick a month", "Nov 2026")
+    await page.pick("Pick a month", "November 2026")
     assert page.embed.title == "Clan Games · November 2026" and "**2,500**" in page.embed.description
     await page.pick("Pick a clan", "Second")
     assert page.embed.title == "Clan Games · November 2026" and "**700**" in page.embed.description
@@ -347,9 +347,9 @@ async def test_another_month_can_be_picked(db, played, clock):
 
 async def test_the_latest_games_are_in_the_menu_without_any_points_yet(db, played, clock):
     page = await Page(db).games(clan=SECOND)
-    assert page.menus["Pick a month"] == ["Dec 2026 (shown)", "Nov 2026"]
-    await page.pick("Pick a month", "Nov 2026")
-    assert page.menus["Pick a month"] == ["Dec 2026", "Nov 2026 (shown)"]
+    assert page.menus["Pick a month"] == ["December 2026 (shown)", "November 2026"]
+    await page.pick("Pick a month", "November 2026")
+    assert page.menus["Pick a month"] == ["December 2026", "November 2026 (shown)"]
 
 
 async def test_the_latest_games_move_on_and_a_picked_month_stays(db, played, clock):
@@ -367,7 +367,7 @@ async def test_a_typed_cap_survives_every_press(db, played, clock):
     for go_on in (
         page.press("🔄"),
         page.press("No points yet"),
-        page.pick("Pick a month", "Nov 2026"),
+        page.pick("Pick a month", "November 2026"),
         page.pick("Pick a clan", "Second"),
     ):
         await go_on
@@ -382,9 +382,9 @@ async def test_the_button_is_only_there_when_the_list_says_something(db, played,
     await db.execute("UPDATE guild_clans SET added_at = '2026-12-01 12:00:00'")
     page = await Page(db).games(missing=True)
     assert listed(page) == ["▼ No points yet (1)"]
-    await page.pick("Pick a month", "Nov 2026")
+    await page.pick("Pick a month", "November 2026")
     assert page.buttons == ["🔄"] and listed(page) == []
-    await page.pick("Pick a month", "Dec 2026")
+    await page.pick("Pick a month", "December 2026")
     assert listed(page) == ["▼ No points yet (1)"]
     assert (await Page(db).games("January 2027")).buttons == ["🔄"]
 

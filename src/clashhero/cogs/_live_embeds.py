@@ -499,7 +499,7 @@ def games_table(rows: Sequence[Mapping[str, Any]], limit: int) -> str:
         [(i, f"{r['points']:,}", r["name"] or r["player_tag"]) for i, r in enumerate(rows, 1)],
         ["#", "POINTS", "NAME"],
         limit=limit - len(note),
-        empty="No points recorded yet.",
+        empty="\nNo points recorded yet.",
         tails=[a + b for a, b in zip(name_marks(rows), goal, strict=True)],
     )
     return table + note

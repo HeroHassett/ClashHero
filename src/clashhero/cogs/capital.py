@@ -423,7 +423,7 @@ class Capital(BaseCog):
         if ended and not rows:  # the bot may not have been there yet: no total of 0
             text = "\n".join([f"ClashHero has no contributions recorded {season_reach(s)}.", *when])
         elif not rows:
-            text = "\n".join([*when, "No contributions recorded yet."])
+            text = "\n".join([*when, "", "No contributions recorded yet."])
         else:
             total = f"**{sum(r['capital_gold'] for r in rows):,}** from {bold_count(len(rows), 'player')}"
             head, note = "\n".join([total, *when]), left_note(rows)
