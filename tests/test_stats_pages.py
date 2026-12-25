@@ -324,6 +324,43 @@ async def test_too_many_clans_by_hand_leave_the_menu(db, clock):
     assert everyone.menu[0] == "All clans (shown)" and everyone.buttons == ["(◀)", "▶", "🔄"]
 
 
+@pytest.fixture
+async def nine_clans(db, clock, monkeypatch):
+    """Nine of a server's ten clans, whose tags leave an id room for a page of one digit. A player is a
+    page here."""
+    monkeypatch.setattr("clashhero.cogs.war.PER_PAGE", 1)
+    tags = [tag_of(n) + "PYLQ" for n in range(1, 10)] + [tag_of(10) + "PYLQG"]
+    for n, tag in enumerate(tags):
+        await follow(db, tag, f"Clan {n}")
+    picked = tags[1:]
+    ninth, tenth = (V.Shown("attacks", tuple(picked), page=n).custom_id("next") for n in (9, 10))
+    assert len(ninth) == 100 and tenth is None
+    return picked
+
+
+async def test_every_page_of_a_list_has_the_buttons(db, nine_clans):
+    """Also the ninth, whose greyed-out ▶ leads nowhere."""
+    await fought(db, nine_clans[0], range(1, 10))
+    page = await Page(db).run(clans=" ".join(nine_clans))
+    for number in range(1, 9):
+        assert page.footer.endswith(f" · 9 players · Page {number}/9")
+        await page.press("▶")
+    assert page.footer.endswith(" · Page 9/9") and page.buttons == ["◀", "(▶)", "🔄"]
+
+
+async def test_no_page_has_the_buttons_when_the_last_ones_dont_fit(db, nine_clans):
+    """The tenth page has a digit more than the ninth."""
+    await fought(db, nine_clans[0], range(1, 10))
+    old = await Page(db).run(clans=" ".join(nine_clans))
+    await old.press("▶")
+    await fought(db, nine_clans[0], range(10, 11))
+    await old.press("🔄")  # on the second page of a list that has grown to ten
+    new = await Page(db).run(clans=" ".join(nine_clans))
+    for page in (old, new):
+        assert page.buttons == [] and len(page.menu) == 11
+        assert page.footer.endswith(" · top 1 of 10 players") and page.rows[0][0] == "1"
+
+
 def test_the_ids_fit():
     """Discord takes 100 characters. The clans are some that somebody picked by hand."""
     clans = ("#2PYLQGRJC", "#2QYLQGRJC", "#2RYLQGRJC", "#2GYLQGRJC", "#2JYLQGRJC", "#2CYLQGRJC")
