@@ -11,7 +11,7 @@ import pytest
 from clashhero.cogs._info_embeds import PHONE_POINTS, row_width
 from clashhero.cogs._log_embeds import war_stars
 from clashhero.cogs._war_embeds import (
-    BLANK,
+    DESCRIPTION_LIMIT,
     EMBED_LIMIT,
     FIELD_LIMIT,
     SMALL_PHONE_WIDTH,
@@ -36,7 +36,6 @@ from clashhero.cogs._war_embeds import (
     fit_lines,
     fit_more,
     ordinal,
-    pack_fields,
     rank_table,
     remaining_embed,
     set_clan,
@@ -49,7 +48,7 @@ from clashhero.cogs._war_embeds import (
 )
 from clashhero.repos.war import AttackSummary, CWLMemberStats, DefenseSummary, Standing
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import clan_link, display_width
+from clashhero.utils.fmt import chunk_blocks, clan_link, display_width
 
 MAINTENANCE = "🛠️ Clash of Clans API maintenance since 12:00 UTC: data is paused and may be out of date"
 
@@ -134,7 +133,7 @@ def test_cwl_season_block_leaves_unrecorded_rounds_out_of_the_totals():
         "`R4` ★★★ `100%` → #15 TH18",
         "`R5` ★★☆ ` 90%` → #13 TH18",
         "`R6` not fully recorded",
-        "⚔️ **2**/2 attacks · ★ **5** stars · **190%** destruction",
+        "⚔️ **2**/2 attacks · ★ **5** stars · **190%**",
     ]
 
 
@@ -155,8 +154,8 @@ def test_cwl_season_block_layout():
             "`R3` ★★★ `100%` → #12 TH17",
             "`R4` ▼ missed",
             "`R5` not attacked yet",
-            "⚔️ **3**/4 attacks · ★ **6** stars · **233%** destruction",
-            "🛡️ **3** defenses · ★ **5** stars allowed",
+            "⚔️ **3**/4 attacks · ★ **6** stars · **233%**",
+            "🛡️ **3** defenses · ★ **5** stars against",
         ]
     )
 
@@ -173,7 +172,7 @@ def test_cwl_season_block_header_details():
     odd = [cwl_row(1, clan_name="*Stars_*", map_position=None, town_hall=None, name="a_b")]
     head, clan = cwl_season_block(odd, with_name=True).split("\n")[:2]
     assert head == "🏆 **Nov 2026** · a\\_b" and clan == "\\*Stars\\_\\*"
-    assert "⚔️ **0**/1 attacks · ★ **0** stars · **0%** destruction" in cwl_season_block(odd)
+    assert "⚔️ **0**/1 attacks · ★ **0** stars · **0%**" in cwl_season_block(odd)
     # Nothing decided yet: no summary line.
     assert "⚔️" not in cwl_season_block([cwl_row(1, state="preparation")])
 
@@ -207,43 +206,55 @@ def test_cwl_history_blocks_name_each_account():
     ]
 
 
-def test_cwl_history_embed_stays_under_limits():
-    rows = [
-        cwl_row(r, 3, 100.0, 50, 18, season=f"{2020 + i // 12}-{i % 12 + 1:02d}", clan_name="C" * 15)
-        for i in range(40)
-        for r in range(1, 8)
-    ]
-    e = discord.Embed(title="Alice (#A)", description="🏆 **CWL history** · every recorded season")
+HISTORY = "🏆 **CWL history** · every recorded season"
+
+
+def full_seasons(n, **kw):
+    """Alice's rows of ``n`` CWLs with all seven rounds, newest first."""
+    months = [f"{2020 + i // 12}-{i % 12 + 1:02d}" for i in reversed(range(n))]
+    return [cwl_row(r, 3, 100.0, 50, 18, season=m, defenses=1, **kw) for m in months for r in range(7, 0, -1)]
+
+
+def real_icons(monkeypatch):
+    """The icons of a season's block as long as Discord's are."""
+    names = ("ui_cwl_star", "ui_sword", "ui_shield", "ui_war_star", "ui_star_new", "ui_star_old", "th18")
+    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1234567890123456789>" for n in names})
+
+
+def test_a_full_cwl_season_stands_in_one_piece(monkeypatch):
+    """Longer than a field can be: it broke before round 7, with a gap as if another season began."""
+    real_icons(monkeypatch)
+    rows = full_seasons(2)
+    december, november = cwl_history_blocks(rows)
+    assert min(len(december), len(november)) > FIELD_LIMIT
+    e = fill_cwl_history(discord.Embed(title="Alice (#A)", description=HISTORY), rows)
+    assert e.description == f"{HISTORY}\n\n{december}\n\n{november}"
+    assert not e.fields and e.footer.text is None
+
+
+@pytest.mark.parametrize(("icons_loaded", "fit"), [(False, 11), (True, 3)])
+def test_cwl_history_shows_the_newest_seasons_that_fit_whole(monkeypatch, icons_loaded, fit):
+    if icons_loaded:  # their names are cut to make room: Discord finds an icon by its number
+        real_icons(monkeypatch)
+    rows = full_seasons(40, clan_name="C" * 15)
+    e = discord.Embed(title="Alice (#A)", description=HISTORY)
     e.set_author(name=MAINTENANCE)
     fill_cwl_history(e, rows)
-    assert len(e) <= EMBED_LIMIT and len(e.fields) <= 25
-    assert all(len(f.value) <= FIELD_LIMIT and f.name == BLANK for f in e.fields)
-    assert e.fields[0].value.startswith("🏆 **Apr 2023**")  # the newest season
-    assert e.footer.text.startswith(f"Newest first · showing {len(e.fields)} of 40")
+    assert len(e) <= EMBED_LIMIT and len(e.description) <= DESCRIPTION_LIMIT and not e.fields
+    expected = "\n\n".join([HISTORY, *cwl_history_blocks(rows)[:fit]])
+    assert re.sub(r"<:\w+:", "<:", e.description) == re.sub(r"<:\w+:", "<:", expected)
+    assert e.footer.text == f"Newest first · showing {fit} of 40; pick a season to see older ones"
 
 
-def test_cwl_history_embed_with_icons_stays_under_limits(monkeypatch):
-    # Real emoji markup is long (``<:ui_star_new:1234567890123456789>``): a season splits over two
-    # fields rather than going past Discord's limits.
-    names = (
-        "ui_cwl_star",
-        "ui_sword",
-        "ui_shield",
-        "ui_war_star",
-        "ui_star_new",
-        "ui_star_old",
-        "ui_star_empty",
+def test_cwl_history_explains_a_silver_star_when_it_has_one(monkeypatch):
+    icons(monkeypatch, "ui_star_new", "ui_star_old", "ui_star_empty")
+    row = cwl_row(1, 3, 100.0, 1, 18)
+    row["attack"]["new_stars"] = 3
+    assert fill_cwl_history(discord.Embed(), [row]).footer.text is None
+    row["attack"]["new_stars"] = 1
+    assert fill_cwl_history(discord.Embed(), [row]).footer.text == (
+        "Silver star = already won by an earlier attack"
     )
-    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1234567890123456789>" for n in (*names, "th18")})
-    rows = [
-        cwl_row(r, 3, 100.0, 50, 18, season=f"{2020 + i // 12}-{i % 12 + 1:02d}", defenses=1)
-        for i in range(40)
-        for r in range(1, 8)
-    ]
-    e = fill_cwl_history(discord.Embed(title="Alice (#A)"), rows)
-    assert len(e) <= EMBED_LIMIT and len(e.fields) <= 25
-    assert all(len(f.value) <= FIELD_LIMIT for f in e.fields)
-    assert len(e.fields) >= 2 and "showing" in e.footer.text
 
 
 def test_cwl_history_embed_empty():
@@ -254,18 +265,27 @@ def test_cwl_history_embed_empty():
 # ------------------------------------------------------------------ splitting
 
 
-def test_split_block_and_pack_fields():
+def test_split_block():
     block = "\n".join(f"line {i:03d} " + "x" * 90 for i in range(25))  # ~2500 chars
     parts = split_block(block)
     assert len(parts) == 3 and all(len(p) <= FIELD_LIMIT for p in parts)
     assert "\n".join(parts) == block  # split only between lines
     assert split_block("y" * 2000) == ["y" * FIELD_LIMIT]
 
-    fields, shown = pack_fields(["a" * 900] * 10, budget=2000)
-    assert (len(fields), shown) == (2, 2)
-    fields, shown = pack_fields(["a"] * 30)
-    assert (len(fields), shown) == (25, 25)
-    assert pack_fields([block, "b"]) == ([*parts, "b"], 2)
+
+def test_chunk_blocks_divides_a_list_only_between_two_blocks():
+    a, b, c = "a\na", "b\nb", "c\nc"
+    assert chunk_blocks([a, b, c], 8) == [[a, b], [c]]  # 3 letters, an empty line, 3 letters
+    assert chunk_blocks([a, b, c], 7) == [[a], [b], [c]]
+    assert chunk_blocks([a, b, c], 7, sep="\n") == [[a, b], [c]]
+    assert chunk_blocks([a, b, c], 100) == [[a, b, c]]
+    assert chunk_blocks([], 100) == []
+
+
+def test_chunk_blocks_cuts_a_block_too_long_by_itself_after_a_whole_line():
+    assert chunk_blocks(["a", "one\ntwo\nthree", "b"], 7) == [["a"], ["one\ntwo"], ["b"]]
+    assert chunk_blocks(["one\ntwo\nthree"], 6) == [["one"]]
+    assert chunk_blocks(["x" * 9], 4) == [["xxxx"]]
 
 
 def test_fit_lines():

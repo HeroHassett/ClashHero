@@ -328,8 +328,12 @@ async def test_history_titles_the_player(db):
     [msg] = interaction.response.sent
     e = msg["embed"]
     assert (e.title, e.url) == ("Pat (#2PQ)", player_link("#2PQ"))
-    assert e.description == "🏆 **CWL history** · November 2026"
-    assert e.fields[0].value.split("\n")[:2] == ["🏆 **Nov 2026**", "Heroes · TH17 · map position **1**"]
+    assert e.description.split("\n")[:4] == [
+        "🏆 **CWL history** · November 2026",
+        "",
+        "🏆 **Nov 2026**",
+        "Heroes · TH17 · map position **1**",
+    ]
 
 
 # ------------------------------------------------------------------ place after a round

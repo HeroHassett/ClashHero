@@ -259,6 +259,24 @@ def chunk_lines(lines: Sequence[str], limit: int = 4000) -> list[str]:
     return out or [""]
 
 
+def chunk_blocks(blocks: Sequence[str], limit: int, sep: str = "\n\n") -> list[list[str]]:
+    """The blocks in groups of at most ``limit`` chars each, joined with ``sep``: a list that's too long
+    for one text is only divided between two blocks. A block that's too long by itself is cut after
+    the last of its lines that fits."""
+    out: list[list[str]] = []
+    size = 0
+    for block in blocks:
+        if len(block) > limit:
+            block = block[: limit + 1].rpartition("\n")[0] or block[:limit]
+        if out and size + len(sep) + len(block) <= limit:
+            out[-1].append(block)
+            size += len(sep) + len(block)
+        else:
+            out.append([block])
+            size = len(block)
+    return out
+
+
 async def guild_color(client, guild_id: int | None) -> discord.Color:
     if guild_id is None:
         return discord.Color(DEFAULT_EMBED_COLOR)

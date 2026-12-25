@@ -21,7 +21,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from clashhero.cogs._info_embeds import PHONE_POINTS, row_width
+from clashhero.cogs._info_embeds import PHONE_POINTS, row_width, shorten_icons
 from clashhero.cogs._log_embeds import (
     arrow,
     clan_author,
@@ -53,6 +53,7 @@ from clashhero.utils.fmt import (
     MISSING,
     NO_ROWS,
     cell_text,
+    chunk_blocks,
     chunk_lines,
     clan_link,
     clip,
@@ -346,24 +347,6 @@ def split_block(block: str, limit: int = FIELD_LIMIT) -> list[str]:
     if cur:
         pieces.append("\n".join(cur))
     return pieces
-
-
-def pack_fields(
-    blocks: Sequence[str], *, budget: int = EMBED_LIMIT - 500, max_fields: int = MAX_FIELDS
-) -> tuple[list[str], int]:
-    """Field values for ``blocks``, one block per field (a block too long for one field continues
-    in the next). Stops before passing ``max_fields`` or ``budget`` characters (field names
-    included); returns (field values, number of whole blocks that fit)."""
-    fields: list[str] = []
-    used = 0
-    for shown, block in enumerate(blocks):
-        parts = split_block(block)
-        cost = sum(len(p) + len(BLANK) for p in parts)
-        if len(fields) + len(parts) > max_fields or used + cost > budget:
-            return fields, shown
-        fields += parts
-        used += cost
-    return fields, len(blocks)
 
 
 def add_fields(
@@ -2038,13 +2021,13 @@ def cwl_season_block(rows: Sequence[Mapping[str, Any]], *, with_name: bool = Fal
         lines.append(
             f"{ICONS['war']} **{len(attacks)}**/{decided} attacks"
             f" · {star_icon()} {bold_count(sum(a['stars'] for a in attacks), 'star')}"
-            f" · **{sum(a['destruction'] for a in attacks):.0f}%** destruction"
+            f" · **{sum(a['destruction'] for a in attacks):.0f}%**"
         )
     defenses, given = (sum(r[k] for r in rows) for k in ("defenses", "stars_allowed"))
     if defenses:
         lines.append(
             f"{ICONS['defense']} {bold_count(defenses, 'defense')}"
-            f" · {star_icon()} {bold_count(given, 'star')} allowed"
+            f" · {star_icon()} {bold_count(given, 'star')} against"
         )
     if note:
         lines.append(note)
@@ -2071,15 +2054,23 @@ def fill_cwl_history(
     rows: Sequence[Mapping[str, Any]],
     notes: Mapping[tuple[str, str], str] | None = None,
 ) -> discord.Embed:
-    """Add the season blocks (:func:`cwl_history_blocks`) to ``e`` as fields, as many as fit in one
-    message, with a footer saying how many were left off."""
+    """Add the season blocks (:func:`cwl_history_blocks`) to ``e``'s description: as many as fit, each
+    of them whole (a field has no room for seven rounds). The footer says how many were left off, and
+    what a silver star is when there's one."""
     blocks = cwl_history_blocks(rows, notes)
     if not blocks:
         e.description = "No CWL wars recorded for these accounts."
         return e
-    fields, shown = pack_fields(blocks, budget=EMBED_LIMIT - len(e) - 150)
-    for value in fields:
-        e.add_field(name=BLANK, value=value, inline=False)
+    head = [e.description] if e.description else []
+    texts = shorten_icons([block.split("\n") for block in (*head, *blocks)], DESCRIPTION_LIMIT)
+    page = chunk_blocks(["\n".join(lines) for lines in texts], DESCRIPTION_LIMIT)[0]
+    e.description = "\n\n".join(page)
+    shown, foot = len(page) - len(head), []
     if shown < len(blocks):
-        e.set_footer(text=f"Newest first · showing {shown} of {len(blocks)}; pick a season to see older ones")
+        foot.append(f"Newest first · showing {shown} of {len(blocks)}; pick a season to see older ones")
+    silver = EMOJIS.get("ui_star_old")
+    if silver and any(silver in block for block in blocks[:shown]):
+        foot.append("Silver star = already won by an earlier attack")
+    if foot:
+        e.set_footer(text=SEP.join(foot))
     return e
