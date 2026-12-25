@@ -1,7 +1,9 @@
 """The /legends logs season card: builder, renderer and command."""
 
 import io
+import itertools
 import logging
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -318,6 +320,21 @@ def test_todays_box_is_no_wider_than_in_a_full_week(monkeypatch, days):
     card = card_for(build(days)[0], now=datetime(2026, 11, 1 + days, 18, tzinfo=UTC))
     [(left, _, right, _)] = _boxes(monkeypatch, card, lambda kw: kw.get("outline") == (*cards.GOLD, 120))
     assert 100 < right - left <= 120
+
+
+@pytest.mark.parametrize("days", [13, 14, 20, 23, 25, 28])
+def test_no_label_on_the_chart_covers_another(monkeypatch, days):
+    """The ones moved away from the edge of the chart did: 5,194 lay on 5,197."""
+    first = date(2026, 11, 2)
+    points = [cards.SeasonPoint(first + timedelta(i), 5190 + i % 2 * 7, rank=88888) for i in range(days)]
+    card = replace(card_for(build(1)[0]), days=points, today=days - 1)
+    for alpha in (240, 235):  # the trophies' labels, then the ranks'
+        boxes = _boxes(monkeypatch, card, lambda kw, a=alpha: kw.get("fill") == (*cards.SURFACE, a))
+        assert len(boxes) >= 6
+        assert all(right <= cards.WIDTH - cards.PAD - 8 for _, _, right, _ in boxes)  # inside the panel
+        for (l1, t1, r1, b1), (l2, t2, r2, b2) in itertools.combinations(boxes, 2):
+            overlap = min(r1, r2) - max(l1, l2)
+            assert overlap <= 2.5 or min(b1, b2) <= max(t1, t2), overlap  # no more than their borders
 
 
 def test_point_labels():
