@@ -5,7 +5,7 @@ Everything reads collected tables only (wars, raids, Clan Games points, legend e
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -13,8 +13,8 @@ from typing import Any
 from clashhero.db.database import Database, Row
 from clashhero.repos.capital import GAMES_GOAL, can_take_part
 from clashhero.repos.legends import short_days
-from clashhero.repos.war import attacks_per
-from clashhero.utils.ranked import daily_attack_cap, is_tracked_ranked, weekly_attack_cap
+from clashhero.repos.war import attacks_per, private_war_logs
+from clashhero.utils.ranked import daily_attack_cap, is_tracked_ranked, tier_number, weekly_attack_cap
 from clashhero.utils.seasons import clan_games, legend_day_bounds, legend_day_id, ranked_week
 
 RAID_BASE_ATTACKS = 5
@@ -42,6 +42,7 @@ class TodoItem:
     total: int | None
     ends_at: datetime | None = None
     period: str = ""  # ranked: "today" or "this week"
+    since: datetime | None = None  # games: the first reading of an account not known when they began
 
     @property
     def left(self) -> int | None:
@@ -58,10 +59,16 @@ class AccountTodo:
     name: str
     town_hall: int | None
     items: list[TodoItem] = field(default_factory=list)
+    unseen: tuple[str, ...] = ()  # what may be left besides: see unseen_parts
+    clan: str = ""  # its clan's name, if ClashHero follows it
+
+    @property
+    def pending(self) -> bool:
+        return any(i.pending for i in self.items)
 
     @property
     def all_done(self) -> bool:
-        return not any(i.pending for i in self.items)
+        return not self.pending and not self.unseen
 
 
 # ------------------------------------------------------------------ pure helpers
@@ -84,7 +91,12 @@ def ranked_item(
 
 
 def sort_items(items: Iterable[TodoItem]) -> list[TodoItem]:
-    return sorted(items, key=lambda i: KIND_ORDER.index(i.kind) if i.kind in KIND_ORDER else 99)
+    """What ends first comes first."""
+    never = datetime.max.replace(tzinfo=UTC)
+    return sorted(
+        items,
+        key=lambda i: (i.ends_at or never, KIND_ORDER.index(i.kind) if i.kind in KIND_ORDER else 99),
+    )
 
 
 def pick_inactive(
@@ -130,6 +142,7 @@ async def war_items(db: Database, tags: Sequence[str], now: datetime) -> dict[st
         "ORDER BY w.preparation_start DESC",
         list(tags),
     )
+    private = await private_war_logs(db, {r["clan_tag"] for r in rows})
     out: dict[str, list[TodoItem]] = {}
     seen: set[tuple[str, bool]] = set()
     for r in rows:
@@ -137,6 +150,8 @@ async def war_items(db: Database, tags: Sequence[str], now: datetime) -> dict[st
         if end is not None and end <= now:
             continue  # stale: the war is over even if we haven't seen it end
         cwl = r["war_type"] == "cwl"
+        if r["clan_tag"] in private and not cwl:
+            continue  # its attacks can't be seen any more
         if (r["player_tag"], cwl) in seen:
             continue  # keep the latest war of each kind
         seen.add((r["player_tag"], cwl))
@@ -234,18 +249,55 @@ async def games_items(
             (window.id, *tags),
         )
     }
+    late = {
+        r["player_tag"]: _dt(r["first"])
+        for r in await db.fetchall(
+            f"SELECT player_tag, MIN(first_seen) AS first FROM player_names "
+            f"WHERE player_tag IN ({_in(tags)}) GROUP BY player_tag HAVING first > ?",
+            (*tags, window.start.isoformat()),
+        )
+    }
     out: dict[str, list[TodoItem]] = {}
     for tag in tags:
-        item = TodoItem("games", "", points.get(tag, 0), GAMES_GOAL, window.end)
+        item = TodoItem("games", "", points.get(tag, 0), GAMES_GOAL, window.end, since=late.get(tag))
         if item.pending and (item.done or can_take_part(players[tag]["town_hall"])):
             out[tag] = [item]
     return out
+
+
+async def followed_clans(db: Database, clan_tags: Iterable[str]) -> dict[str, str]:
+    """Those of these clans that a server follows, with their names."""
+    tags = list(clan_tags)
+    rows = await db.fetchall(
+        "SELECT DISTINCT g.clan_tag, COALESCE(c.name, g.clan_tag) AS name FROM guild_clans g "
+        f"LEFT JOIN clans c ON c.clan_tag = g.clan_tag WHERE g.clan_tag IN ({_in(tags)})",
+        tags,
+    )
+    return {r["clan_tag"]: r["name"] for r in rows}
+
+
+def unseen_parts(
+    player: Mapping[str, Any] | None, followed: Collection[str], private: Collection[str]
+) -> tuple[str, ...]:
+    """What an account may have left where ClashHero can't see it: "account" (never read), "ranked" (its
+    league's battles aren't followed), "clan" (nor are its clan's wars and raids) or "wars" (private log)."""
+    if player is None:
+        return ("account",)
+    league, clan = player["league"], player["clan_tag"]
+    parts = ["ranked"] if tier_number(league) and not is_tracked_ranked(league) else []
+    if clan and clan not in followed:
+        parts.append("clan")
+    elif clan in private:
+        parts.append("wars")
+    return tuple(parts)
 
 
 async def account_todos(db: Database, tags: Sequence[str], now: datetime) -> list[AccountTodo]:
     """Everything left for each account, in ``tags`` order."""
     tags = list(dict.fromkeys(tags))
     players = await player_rows(db, tags)
+    followed = await followed_clans(db, {p["clan_tag"] for p in players.values() if p["clan_tag"]})
+    private = await private_war_logs(db, followed)
     found: dict[str, list[TodoItem]] = {t: [] for t in tags}
     for part in (
         await war_items(db, tags, now),
@@ -264,6 +316,8 @@ async def account_todos(db: Database, tags: Sequence[str], now: datetime) -> lis
                 p["name"] if p else tag,
                 p["town_hall"] if p else None,
                 sort_items(found[tag]),
+                unseen_parts(p, followed, private),
+                followed.get(p["clan_tag"], "") if p else "",
             )
         )
     return out
