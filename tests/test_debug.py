@@ -322,6 +322,24 @@ async def test_the_permission_to_give_roles_is_missed_once(db, bot):
     assert "Roles it gives" not in fields
 
 
+# ------------------------------------------------------------------ what it can't see in the game
+
+
+@pytest.mark.parametrize("public", [False, True, None], ids=["private", "public", "not read yet"])
+async def test_a_private_war_log_is_named(db, bot, public):
+    """War posts and Clan War reminders are set up, but nothing comes."""
+    for tag, name in ((CLAN, "Night *Owls*"), ("#2QQ", "Foxes")):
+        await db.add_guild_clan(1, tag)
+        await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
+    if public is not None:
+        await db.save_snapshot(f"clan:{CLAN}", {"settings": {"public_war_log": public}}, "x")
+    said = [
+        "⚠️ **Night \\*Owls\\*** has a private war log, so I can't see its wars and nothing is posted for it. "
+        "Its leader can make it public in the clan's settings in the game."
+    ]
+    assert (await debug(bot)).get("Clan Wars") == (said if public is False else None)
+
+
 # ------------------------------------------------------------------ who sees it
 
 

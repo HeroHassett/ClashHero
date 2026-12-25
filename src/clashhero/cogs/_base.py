@@ -82,6 +82,18 @@ NOT_RESPONDING = (
 )
 
 
+# What helps when a clan's war log is private, behind the sentence that says so.
+MAKE_LOG_PUBLIC = "Its leader can make it public in the clan's settings in the game."
+
+
+def private_log_line(clan: str) -> str:
+    """What a private war log means for a clan (its name, ready to show), where its posts are set up."""
+    return (
+        f"{ICONS['warning']} **{clan}** has a private war log, so I can't see its wars and nothing is "
+        f"posted for it. {MAKE_LOG_PUBLIC}"
+    )
+
+
 def error_message(error: BaseException, client: Any = None) -> str | None:
     """User-facing text for an error, or None if it's unexpected (a bug)."""
     original = getattr(error, "original", error)
