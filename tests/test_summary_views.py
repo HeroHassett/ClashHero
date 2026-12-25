@@ -426,7 +426,10 @@ async def test_cwl_status_a_finished_cwl_stands_under_the_league_it_was_played_i
 
 def test_cwl_status_below_a_notice_that_the_game_doesnt_answer():
     """The notice is why, for every clan that couldn't be read. What else isn't known still stands there."""
-    clans = {"Maple": LIVE._replace(note="Couldn't be read right now"), "Rust": UNREAD, "Zinnia": OVER}
+    stored = LIVE._replace(note="Couldn't be read right now")
+    body = S.cwl_status_body([("Maple", "Unranked", stored), ("Rust", "Unranked", stored)], told=True)
+    assert "read" not in body and body.count("Round 5 ends soon") == 2
+    clans = {"Maple": stored, "Rust": UNREAD, "Zinnia": OVER}
     body = S.cwl_status_body([(name, "Unranked", status) for name, status in clans.items()], told=True)
     assert [line for line in body.split("\n") if line][2:] == [
         "✅ **Maple** · 3 won, 1 lost",
@@ -674,11 +677,12 @@ async def test_the_weekend_before_is_that_of_the_picked_clans(db):
 
 async def test_a_clan_added_after_the_weekend_before_has_no_result_in_it(db):
     """Of a new clan the bot only reads the latest raids: it can't tell whether Rowan was in those before.
-    Quartz wasn't."""
+    Quartz, added on that weekend, wasn't."""
     cog = await two_clans(db)
     await db.add_guild_clan(1, "#2RR")
     await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2RR', 'Rowan', 'x')")
-    await tracked_since(db, datetime(2026, 1, 5, tzinfo=UTC), "#2PP", "#2QQ")
+    await tracked_since(db, datetime(2026, 1, 5, tzinfo=UTC), "#2PP")
+    await tracked_since(db, datetime(2026, 10, 25, tzinfo=UTC), "#2QQ")
     added = datetime(2026, 11, 4, tzinfo=UTC)
     await tracked_since(db, added, "#2RR")
     await raided(db, "#2PP", "2026-10-23", "2026-10-26", 100_000)
