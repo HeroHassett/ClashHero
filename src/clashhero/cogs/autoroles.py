@@ -62,6 +62,8 @@ DEFAULT_LEAGUES = list(ranked.LEAGUE_TIERS)
 
 NO_AUTOROLES = "No autoroles yet. Start with `/autorole clan-roles` or `/autorole town-hall`."
 NO_NICKNAMES = "I need the Manage Nicknames permission to set nicknames."
+NO_FORMAT_YET = "No format is set yet: `/nickname config`"
+NO_FORMAT = "Set a format first, for example `family_format:{NAME} | {ALIAS}`."
 NOTHING_GIVEN = "Nothing changed. Fill in at least one option."
 REFRESH = "`/autorole refresh everyone:True`"  # without the option it updates only who runs it
 ANSWER_WITHIN = 14 * 60  # seconds; Discord takes a command's answer for 15 minutes
@@ -97,11 +99,12 @@ def verified_line(s) -> str:
 
 
 def update_line(s) -> str:
-    """Whether the roles follow the game by themselves."""
+    """Whether the roles and nicknames follow the game by themselves."""
+    what = "roles and nicknames" if s["nick_enabled"] else "roles"
     if s["auto_update"]:
-        return f"{ICONS['done']} Roles update by themselves every 10 minutes."
+        return f"{ICONS['done']} {what.capitalize()} update by themselves every 10 minutes."
     return (
-        f"{ICONS['warning']} Updates are off: roles only change when somebody links an account or you run "
+        f"{ICONS['warning']} Updates are off: {what} only change when somebody links an account or you run "
         f"{REFRESH}. To switch them on: `/autorole config auto_update:True`"
     )
 
@@ -116,6 +119,37 @@ def settings_lines(s) -> list[str]:
         _setting("Town Hall and league roles also for accounts outside your clans", s["allow_non_family"]),
         verified_line(s),
     ]
+
+
+def nickname_lines(s) -> list[str]:
+    """Which nickname people get, one kind of people a line."""
+
+    def shown(fmt: str | None) -> str:
+        if not fmt:
+            return "no change"
+        return f"`` {fmt} ``" if "`" in fmt else f"`{fmt}`"
+
+    best = s["nick_preference"] == "best"
+    return [
+        f"In your clans: {shown(s['family_format'])}",
+        f"Everyone else with an account: {shown(s['non_family_format'])}",
+        f"With several accounts: the {'one with the highest Town Hall' if best else 'default one'} counts",
+    ]
+
+
+def has_format(s) -> bool:
+    return bool(s["family_format"] or s["non_family_format"])
+
+
+def nickname_state(s, was_on: bool = False) -> str:
+    """Whether nicknames are on, or what's missing; ``was_on``: until now."""
+    if s["nick_enabled"]:
+        return f"Nicknames are **on**{'' if has_format(s) else ', but nobody gets one: no format is set'}."
+    if was_on:
+        then = "The ones set so far stay until somebody changes them."
+    else:
+        then = "To switch them on: `/nickname config enabled:True`" if has_format(s) else NO_FORMAT
+    return f"Nicknames are **off**. {then}"
 
 
 def when_lost(s) -> str:
@@ -231,9 +265,17 @@ def list_sections(
     mappings: list[Mapping], clans: dict[str, str], settings, deleted: Collection[int] = ()
 ) -> list[tuple[str, list[str]]]:
     """/autorole list: each kind's autoroles (every one of them; a long kind goes on in more fields
-    and embeds), then the settings."""
+    and embeds), then the nicknames and the settings."""
     kinds = [(name, kind_lines(kind, mappings, clans, deleted)) for kind, name in KIND_LABEL.items()]
-    return [*((name, lines) for name, lines in kinds if lines), ("Settings", settings_lines(settings))]
+    if not settings["nick_enabled"]:
+        nicknames = ["Off"]
+    else:
+        nicknames = nickname_lines(settings) if has_format(settings) else [NO_FORMAT_YET]
+    return [
+        *((name, lines) for name, lines in kinds if lines),
+        ("Nicknames", nicknames),
+        ("Settings", settings_lines(settings)),
+    ]
 
 
 @dataclass
@@ -816,6 +858,7 @@ class Autoroles(BaseCog):
     @autorole.command(name="clan-roles", description="Roles by in-game clan role")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.describe(
+        member="Only for the rank Member (for every rank: everyone)",
         everyone="Given to every member of the clan",
         only_verified="Only give clan and family leader roles for verified accounts (server-wide setting)",
     )
@@ -900,7 +943,7 @@ class Autoroles(BaseCog):
 
     @autorole.command(name="leagues", description="Role for a league, or a Legend trophy band")
     @app_commands.describe(
-        league="League name (exact)",
+        league="League name (pick one from the list)",
         min_trophies="With max_trophies: a Legend trophy band instead of a league",
     )
     @app_commands.autocomplete(league=_league_autocomplete)
@@ -1011,7 +1054,9 @@ class Autoroles(BaseCog):
     @autorole.command(name="list", description="Show autorole configuration")
     async def list_(self, interaction: discord.Interaction) -> None:
         ctx = await self.context(interaction.guild_id)
-        top = [update_line(ctx.settings), *self._blocked(interaction.guild, ctx)]
+        top = [update_line(ctx.settings), *self._refresh_notes(interaction.guild, ctx)]
+        if not ctx.mappings:
+            top = [*(top if ctx.settings["nick_enabled"] else []), NO_AUTOROLES]
         embeds = section_embeds(
             "Autoroles",
             list_sections(
@@ -1021,7 +1066,7 @@ class Autoroles(BaseCog):
                 self._deleted(interaction.guild, ctx),
             ),
             color=await guild_color(self.bot, interaction.guild_id),
-            description="\n".join(top) if ctx.mappings else NO_AUTOROLES,
+            description="\n".join(top),
         )
         await send_embeds(interaction, embeds, ephemeral=True, notice=True)
 
@@ -1207,40 +1252,68 @@ class Autoroles(BaseCog):
     async def nickname_config(
         self,
         interaction: discord.Interaction,
-        family_format: str | None = None,
-        non_family_format: str | None = None,
+        family_format: app_commands.Range[str, 1, 100] | None = None,
+        non_family_format: app_commands.Range[str, 1, 100] | None = None,
         preference: app_commands.Choice[str] | None = None,
         enabled: bool | None = None,
     ) -> None:
-        settings = await repo.get_settings(self.db, interaction.guild_id)
-        on = settings["nick_enabled"] if enabled is None else enabled
+        before = await repo.get_settings(self.db, interaction.guild_id)
+        on = before["nick_enabled"] if enabled is None else enabled
         if on and not interaction.guild.me.guild_permissions.manage_nicknames:
             raise ResolveError(NO_NICKNAMES)
-        updates: dict = {}
-        for col, value, fam in (
+        given: dict[str, str | int] = {}
+        for column, value, family in (
             ("family_format", family_format, True),
             ("non_family_format", non_family_format, False),
         ):
             if value is None:
                 continue
-            if value.strip().lower() == "none":
-                await self.db.execute(
-                    f"UPDATE autorole_settings SET {col} = NULL WHERE guild_id = ?",
-                    (interaction.guild_id,),
-                )
-                continue
-            err = repo.validate_format(value, family=fam)
-            if err:
-                raise ResolveError(err)
-            updates[col] = value
+            value = value.strip()
+            clear = value.lower() == "none"
+            if not clear and (error := repo.validate_format(value, family=family)):
+                raise ResolveError(error)
+            given[column] = "" if clear else value
         if preference:
-            updates["nick_preference"] = preference.value
+            given["nick_preference"] = preference.value
         if enabled is not None:
-            updates["nick_enabled"] = int(enabled)
-        await repo.update_settings(self.db, interaction.guild_id, **updates)
-        await interaction.response.send_message(
-            embed=ok_embed("Nickname settings saved. Use `/nickname preview` to check."), ephemeral=True
-        )
+            given["nick_enabled"] = int(enabled)
+        if enabled and not has_format(dict(before) | given):
+            raise ResolveError(NO_FORMAT)
+        await repo.update_settings(self.db, interaction.guild_id, **given)
+        ctx = await self.context(interaction.guild_id)
+        text = nickname_state(ctx.settings, was_on=enabled is False and bool(before["nick_enabled"]))
+        if has_format(ctx.settings):
+            text += "\n\n" + "\n".join(nickname_lines(ctx.settings))
+        if not given:
+            raise ResolveError(f"{NOTHING_GIVEN}\n\n{text}")
+        await self._answer(interaction, text + await self._nickname_effects(interaction.guild, ctx))
+
+    async def _nickname_effects(self, guild: discord.Guild, ctx: GuildContext) -> str:
+        """Whom the next update gives another nickname, and what's in the way, to add to the answer."""
+        s = ctx.settings
+        if not s["nick_enabled"] or not has_format(s):
+            return ""
+        accounts = await repo.accounts_by_user(self.db)
+        new = [m for m in guild.members if not m.bot and self._new_nick(m, accounts.get(m.id, []), ctx)]
+        stays = {m: why for m in new if (why := self._cant_rename(m))}
+        paragraphs = ["Nobody gets a new nickname right now."]
+        if renamed := [m for m in new if m not in stays]:
+            people = _counted(len(renamed), "person gets", "people get")
+            when = "within 10 minutes" if s["auto_update"] else f"at the next {REFRESH}"
+            lost = " The one they have now isn't kept." if any(m.nick for m in renamed) else ""
+            paragraphs = [f"{ICONS['warning']} {people} a new nickname {when}.{lost}"]
+        if stays:
+            people = _counted(len(stays), "person", "people")
+            why = " ".join(sorted(set(stays.values())))
+            paragraphs.append(f"{ICONS['warning']} The nickname of {people} stays: {why}")
+        bare = [tag for tag, clan in ctx.family.items() if not clan["alias"]]
+        if bare and repo.uses_alias(s["family_format"]):
+            names = await self._clan_names(ctx)
+            paragraphs.append(
+                f"{ICONS['warning']} No alias yet, so `{{ALIAS}}` is left out: "
+                f"{', '.join(names[tag] for tag in bare)}. Set one with `/alias set`."
+            )
+        return "".join(f"\n\n{p}" for p in paragraphs)
 
     @nickname.command(name="preview", description="Preview the nickname a user would get")
     async def nickname_preview(
@@ -1270,8 +1343,8 @@ class Autoroles(BaseCog):
         s = ctx.settings
         if member.bot:
             return ["Bots don't get roles or nicknames from me."]
-        if not s["family_format"] and not s["non_family_format"]:
-            return ["No format is set yet: `/nickname config`"]
+        if not has_format(s):
+            return [NO_FORMAT_YET]
         if not accounts:
             return [f"{member.mention} has no linked account, so the nickname stays as it is."]
         nick = self.nickname_for(member, accounts, ctx)

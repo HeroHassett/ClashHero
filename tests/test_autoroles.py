@@ -290,6 +290,7 @@ def test_settings_read_like_sentences():
         "allow_not_linked": 0,
         "allow_non_family": 0,
         "only_verified_clan_roles": 1,
+        "nick_enabled": 0,
     }
     assert cog_mod.settings_lines(s) == [
         "Take away a role that no longer fits: **after 24 hours**",
@@ -880,7 +881,7 @@ async def test_nicknames_are_refused_without_the_permission_to_set_them(db, stor
 )
 async def test_nickname_settings_that_can_work_are_saved(db, permission, options, enabled):
     answer = await RoleCommands(db, Server(manage_nicknames=permission))("nickname config", **options)
-    assert answer == "✅ Nickname settings saved. Use `/nickname preview` to check."
+    assert answer.startswith(f"✅ Nicknames are **{'on' if enabled else 'off'}**.")
     s = await repo.get_settings(db, 1)
     assert (s["nick_enabled"], s["family_format"]) == (enabled, "{NAME}")
 

@@ -662,6 +662,8 @@ async def test_not_found_repeats_only_the_start_of_a_long_text(db, find):
         (setup_cog.Setup.category_set, "category"),
         (Autoroles.leagues, "league"),
         (Autoroles.builder_leagues, "league"),
+        (Autoroles.nickname_config, "family_format"),
+        (Autoroles.nickname_config, "non_family_format"),
     ],
 )
 def test_a_text_the_answer_shows_has_a_limit(command, option):
@@ -705,6 +707,7 @@ def test_autorole_list_shows_every_mapping_within_limits(monkeypatch):
         "allow_not_linked": 0,
         "allow_non_family": 0,
         "only_verified_clan_roles": 0,
+        "nick_enabled": 0,
     }
     names = {c: f"**Clan {i}**" for i, c in enumerate(clans)}
     embeds = _base.section_embeds("Autoroles", list_sections(maps, names, settings))
