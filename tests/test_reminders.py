@@ -137,7 +137,8 @@ def test_a_war_reminder_says_who_has_what_left_and_until_when():
     assert post.splitlines() == [
         "Attack!",
         "",
-        f"{ICONS['war']} **Clan** vs **Rivals** · ends {ENDS}",
+        f"{ICONS['war']} **Clan** vs **Rivals**",
+        f"{ICONS['time']} Ends {ENDS}",
         "**2 attacks left (3)**",
         "<@1> Alice, Ally",
         "<@2> Bob",
@@ -152,7 +153,8 @@ def test_a_war_reminder_says_who_has_what_left_and_until_when():
 def test_a_war_against_a_clan_without_a_name_yet():
     [post] = posts([clan("Clan", [left("#A", "Alice", 1)])], {"#A": 1}, "cwl")
     assert post.splitlines()[2:] == [
-        f"{ICONS['cwl']} **Clan** · ends {ENDS}",
+        f"{ICONS['cwl']} **Clan**",
+        f"{ICONS['time']} Ends {ENDS}",
         "**1 attack left (1)**",
         "<@1> Alice",
     ]
@@ -251,17 +253,41 @@ def test_a_long_list_hears_once_how_to_be_pinged():
     assert "".join(pieces).count(HINT) == 1 and pieces[-1].endswith(HINT)
 
 
-def test_a_heading_goes_with_the_names_below_it():
+def test_a_line_too_long_for_one_message_goes_on_in_the_next():
+    """Which says again whose names these are. The number was said above all of them."""
+    pending = [left(f"#P{n}", f"A player's name {n:02}", 2) for n in range(200)]
+    [first, *others] = posts([clan("Clan", pending, "Rivals")], {})
+    heading = f"{ICONS['war']} **Clan** vs **Rivals**\n{ICONS['time']} Ends {ENDS}\n**2 attacks left"
+    assert f"{heading} (200)**\nNot linked: A player's name 00, " in first
+    assert len(others) == 2 and all(p.startswith(f"{heading}**\nNot linked: A player's ") for p in others)
+
+
+def told(post):
+    """What a message says on its own: each name with the clan and the attacks left that stand above it."""
+    out, clan, attacks = [], None, None
+    for line in post.splitlines():
+        if heading := re.fullmatch(r"\S+ \*\*(\w+)\*\*", line):
+            clan, attacks = heading[1], None
+        elif heading := re.fullmatch(r"\*\*(\d) attacks left(?: \(\d+\))?\*\*", line):
+            attacks = int(heading[1])
+        out += [(clan, attacks, name) for name in re.findall(r"Player \d\d", line)]
+    return out
+
+
+def test_every_message_says_whose_names_these_are():
     """Wherever a post for several clans has to be split."""
     people = [left(f"#P{n}", f"Player {n:02}", 5 if n % 3 else 2) for n in range(40)]
-    clans, links = [clan(name, people) for name in ("One", "Two", "Six")], {"#P0": 1, "#P1": 2}
-    split = 0
+    clans, links = [clan(name, people) for name in ("One", "Two", "Six")], {f"#P{n}": n for n in range(20)}
+    everybody = {(c.clan, p.left, p.name) for c in clans for p in people}
+    ends = set()
     for longer in range(0, 700, 7):
         pieces = build_messages("raid", "x" * longer, clans, links)
-        split += len(pieces) > 1
-        assert max(map(len, pieces)) <= 2000 and "".join(pieces).count("Player ") == 3 * 40
-        assert not [p for p in pieces if p.endswith("**")]
-    assert split > 50
+        assert max(map(len, pieces)) <= 2000 and not [p for p in pieces if p.endswith("**")]
+        listed = [x for p in pieces for x in told(p)]
+        assert len(listed) == len(everybody) and set(listed) == everybody
+        assert "".join(pieces).count("attacks left (") == 3 * 2  # how many, once for each group
+        ends |= {told(p)[-1] for p in pieces[:-1]}
+    assert len(ends) > 20
 
 
 def test_an_invisible_name_shows_its_tag():
@@ -274,7 +300,7 @@ def test_whoever_isnt_on_the_server_is_named_and_not_pinged():
     """Their account is linked, but a mention would reach nobody."""
     pending = [left("#A", "Alice", 2), left("#B", "Bob", 2), left("#C", "Cara", 2)]
     [post] = posts([clan("Clan", pending)], {"#A": 1, "#B": 2}, absent={2})
-    assert post.splitlines()[3:-2] == [
+    assert post.splitlines()[4:-2] == [
         "**2 attacks left (3)**",
         "<@1> Alice",
         "Not linked: Cara",
@@ -287,6 +313,16 @@ def test_a_note_stands_below_the_names_of_its_clan():
     clans.append(clan("Six", [points("#B", "Bob", 0)]))
     [post] = posts(clans, {"#A": 1, "#B": 2}, "games")
     assert "<@1> Alice\n-# Counted since then.\n\n" in post and post.count("Counted") == 1
+
+
+def test_a_note_stays_with_the_names_of_its_clan():
+    """Also where the message ends."""
+    note = "-# Counted since then."
+    clans = [clan(name, [points(f"#{name}", f"Player {name}", 0)], note=note) for name in ("One", "Two")]
+    for longer in range(1600, 1900):
+        pieces = build_messages("games", "x" * longer, clans, {})
+        assert max(map(len, pieces)) <= 2000
+        assert sum(p.count(f"Player {name}\n{note}") for p in pieces for name in ("One", "Two")) == 2
 
 
 async def test_reminder_crud_and_sent(db):
@@ -857,10 +893,11 @@ def caught_up(server, monkeypatch):  # noqa: F811
 async def test_reminders_now_is_for_everybody(server, caught_up):  # noqa: F811
     [post] = await server.use("reminders now", option("type", "war"), option("clans", "a1"))
     assert not post.private
-    assert text(post).splitlines()[:4] == [
+    assert text(post).splitlines()[:5] == [
         "Reminder: please use your attacks!",
         "",
-        f"{ICONS['war']} **Alpha** vs **Them** · ends <t:4100284800:R>",
+        f"{ICONS['war']} **Alpha** vs **Them**",
+        f"{ICONS['time']} Ends <t:4100284800:R>",
         "**2 attacks left (1)**",
     ]
 
