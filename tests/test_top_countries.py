@@ -160,6 +160,12 @@ async def test_what_the_game_calls_asia_has_no_flag(top):
     assert await top._location("asia") == (IDS["Asia"], "Asia")
 
 
+@pytest.mark.parametrize("country", ["Congo (DRC)", "Congo (Republic)"])
+async def test_the_two_congos_have_no_flag(top, country):
+    """In the game's list each has the other's code, so it stood next to the other's flag."""
+    assert await top._location(country) == (IDS[country], country)
+
+
 @pytest.mark.parametrize("typed", [None, "global", "Global "])
 async def test_no_country_is_the_whole_world(top, typed):
     assert await top._location(typed) == ("global", "Global")
