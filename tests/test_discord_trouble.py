@@ -24,6 +24,7 @@ from clashhero.cogs import reminders as reminders_cog
 from clashhero.cogs import rosters as rosters_cog
 from clashhero.events import DonationsChanged, LegendBattle, MaintenanceChanged, PlayerClanChanged
 from clashhero.repos import autoboards as autoboards_repo
+from clashhero.repos import bases as bases_repo
 from clashhero.repos import cwl_bases
 from clashhero.repos import legends as legends_repo
 from clashhero.repos import reminders as R
@@ -1063,6 +1064,20 @@ async def test_a_cwl_base_reminder_discord_couldnt_take_arrives_once_it_can(db, 
     for user in (1, 2):
         _, reminder = cwl.place(user).posts
         assert "Reminder" in reminder.sent["embed"].description and reminder.at - cwl.away < 80
+
+
+async def test_a_changed_cwl_base_whose_answer_got_lost_isnt_sent_twice(db, clock, cwl):
+    round_id = await draft(cwl)
+    await rounds.send_round(cwl, round_id, by=7)
+    alpha = (await rows_by_tag(db, round_id))["#P1"]
+    others = [b["id"] for b in await bases_repo.all_bases(db, 1) if b["id"] != alpha["base_id"]]
+    for base_id in (others[-1], alpha["base_id"]):  # another one, and the first one again
+        cwl.away, cwl.only, cwl.loses = cwl.clock() + 20, {1}, True
+        change = await rounds.change_base(cwl, round_id, alpha["id"], base_id)
+        assert change.outcome == rounds.LATER
+        await tick_for(cwl, clock, 3)
+    assert len(cwl.place(1).posts) == 3
+    assert (await rows_by_tag(db, round_id))["#P1"]["status"] == "sent"
 
 
 async def test_no_cwl_base_arrives_after_the_lock(db, clock, cwl):
