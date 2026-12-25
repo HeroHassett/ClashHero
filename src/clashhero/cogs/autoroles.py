@@ -255,7 +255,8 @@ def kind_lines(
         return _rows(((_label(m), m.role_id) for m in maps), deleted)
     theirs = {tag: [m for m in maps if m.scope == tag] for tag in clans}
     if kind == "war":
-        return _rows(((name, m.role_id) for tag, name in clans.items() for m in theirs[tag]), deleted)
+        rows = _rows(((name, m.role_id) for tag, name in clans.items() for m in theirs[tag]), deleted)
+        return [f"{ICONS['war']} {row}" for row in rows]
     same: dict[tuple[str, ...], list[str]] = {}  # clans with the same roles share one block
     for tag, name in clans.items():
         if rows := _rows(((_label(m), m.role_id) for m in theirs[tag]), deleted):
