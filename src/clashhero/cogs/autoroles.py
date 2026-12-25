@@ -953,14 +953,17 @@ class Autoroles(BaseCog):
         interaction: discord.Interaction,
         role: discord.Role | None = None,
         league: app_commands.Range[str, 1, 100] | None = None,
-        min_trophies: int | None = None,
-        max_trophies: int | None = None,
+        min_trophies: app_commands.Range[int, 0, 10_000] | None = None,
+        max_trophies: app_commands.Range[int, 0, 10_000] | None = None,
     ) -> None:
+        if league and (min_trophies is not None or max_trophies is not None):
+            raise ResolveError("Give either a league or both trophy numbers, not both.")
         if min_trophies is not None and max_trophies is not None:
             if min_trophies > max_trophies:
                 raise ResolveError("min_trophies must be ≤ max_trophies.")
             key = f"{min_trophies}-{max_trophies}"
-            await self._save(interaction, "trophy_band", key, f"Legend {key} trophies", role)
+            label = f"Legend {min_trophies:,}–{max_trophies:,} trophies"
+            await self._save(interaction, "trophy_band", key, label, role)
         elif league:
             await self._save(interaction, "league", league.strip().lower(), league, role)
         else:
