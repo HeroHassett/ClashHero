@@ -220,6 +220,33 @@ async def test_the_count_is_explained_only_when_a_line_has_one(db):
     assert where(page(it))["Donation log"] == "—" and "clans." not in page(it).description
 
 
+CWL_TOO = "-# War start / end covers CWL rounds too: preparation, battle day and result."
+SAID_ONCE = (
+    "-# In a channel that also has War start / end, its post names the CWL lineup changes and says when "
+    "nobody missed."
+)
+
+
+async def test_the_page_of_clan_logs_says_where_the_cwl_results_are(db):
+    await link(db, ALPHA)
+    panel, it = await open_panel(server_bot(db))
+    assert CWL_TOO in it.response.last("send")["embed"].description.splitlines()
+    assert "CWL" not in page(await press(panel, "Server logs")).description
+
+
+@pytest.mark.parametrize("kind", ["cwl_lineup_change", "war_missed", "cwl_missed"])
+async def test_the_page_says_what_isnt_posted_twice_in_one_channel(db, kind):
+    await link(db, ALPHA, BRAVO)
+    await db.set_clan_log(1, ALPHA, "war_state", WAR_LOG)
+    await db.set_clan_log(1, ALPHA, kind, CLAN_LOG)
+    await db.set_clan_log(1, BRAVO, kind, WAR_LOG)  # there it's another clan's War start / end
+    panel, it = await open_panel(server_bot(db))
+    assert SAID_ONCE not in it.response.last("send")["embed"].description
+    await db.set_clan_log(1, ALPHA, kind, WAR_LOG)
+    assert SAID_ONCE in page(await tick(panel)).description.splitlines()
+    assert SAID_ONCE not in page(await pick_clan(panel, BRAVO)).description
+
+
 async def test_a_log_whose_channel_was_deleted_is_marked(db):
     await link(db, ALPHA)
     await db.set_clan_log(1, ALPHA, "war_state", GONE)
@@ -434,6 +461,34 @@ async def test_after_the_logs_come_the_reminders(db):
     await pick_channel(panel, WAR_LOG)
     await reminders.create_reminder(db, 1, "clan_war", [ALPHA], 3600, "Attack!", HERE, False, MANAGER)
     assert (await answer("Switch on")).endswith("for **Alpha**.")
+
+
+PRIVATE = (
+    "⚠️ **Alpha** has a private war log, so I can't see its wars and nothing is posted for it. "
+    "Its leader can make it public in the clan's settings in the game."
+)
+
+
+@pytest.mark.parametrize(
+    ("kind", "public", "warned"),
+    [
+        ("war_state", False, True),
+        ("war_attacks", False, True),
+        ("war_missed", False, True),
+        ("cwl_missed", False, False),  # whether it hides CWL rounds too isn't known
+        ("war_state", True, False),
+        ("war_state", None, False),  # not read yet
+    ],
+)
+async def test_switch_on_says_that_it_cant_see_the_wars(db, kind, public, warned):
+    await link(db, ALPHA, BRAVO)
+    if public is not None:
+        await db.save_snapshot(f"clan:{ALPHA}", {"settings": {"public_war_log": public}}, "x")
+    panel, _ = await open_panel(server_bot(db))
+    await tick(panel, kind, "join_leave")
+    lines = said(await press(panel, "Switch on")).splitlines()
+    assert lines == ["✅ **2** logs now post in <#10> for **2** clans.", *([PRIVATE] if warned else [])]
+    assert "private" not in said(await press(panel, "Switch off"))
 
 
 async def test_a_reminder_whose_clan_was_taken_off_the_server_is_none(db):

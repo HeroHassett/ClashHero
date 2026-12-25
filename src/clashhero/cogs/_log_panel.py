@@ -17,9 +17,10 @@ from clashhero.cogs._base import check_can_post, closed_channels, closed_lines
 from clashhero.cogs._log_embeds import clan_author
 from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs._war_embeds import bold_count
-from clashhero.cogs.logs import log_field_name
+from clashhero.cogs.logs import SAID_THERE, log_field_name, private_lines
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
 from clashhero.repos import overview
+from clashhero.repos.war import private_war_logs
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import MISSING, clip, guild_color, name_and_tag
@@ -371,6 +372,12 @@ class LogPanel(EphemeralView):
             lines.append(f"-# {_share(some, clans)}: on for {some} of {clans} clans.")
         lines.append("-# Posts start with the next matching event.")
         if not self.server:
+            lines.append("-# War start / end covers CWL rounds too: preparation, battle day and result.")
+            if any(self._beside_war_posts(c["clan_tag"]) for c in self.clans_shown):
+                lines.append(
+                    "-# In a channel that also has War start / end, its post names the CWL lineup changes "
+                    "and says when nobody missed."
+                )
             lines.append("-# For a ping role or another color, use `/logs clan`.")
         e = discord.Embed(
             title="Server logs" if self.server else "Clan logs",
@@ -384,6 +391,11 @@ class LogPanel(EphemeralView):
         clan = self.clans_shown[0]
         name = name_and_tag(clan["name"], self.clan_tag, escape=False)
         return clan_author(e, name, self.clan_tag, clan["badge_url"])
+
+    def _beside_war_posts(self, clan_tag: str) -> bool:
+        """Whether a log of the clan leaves something out, as its channel has War start / end too."""
+        there = self.clan_logs.get((clan_tag, "war_state"))
+        return there is not None and any(self.clan_logs.get((clan_tag, kind)) == there for kind in SAID_THERE)
 
     def _draw(self) -> None:
         """Put the controls of the page shown on the view: menus showing what's picked, then buttons."""
@@ -550,6 +562,10 @@ class LogPanel(EphemeralView):
         if channel is None:
             return f"{what} {'is' if len(kinds) == 1 else 'are'} now off{who}."
         text = f"{what} now {'posts' if len(kinds) == 1 else 'post'} in {channel.mention}{who}."
+        if not server:
+            private = await private_war_logs(db, [c["clan_tag"] for c in clans])
+            silent = private_lines(private, [(c["clan_tag"], c["name"]) for c in clans], kinds)
+            text = "\n".join([text, *silent])
         if self.clans and not (await overview.set_up(db, self.guild_id)).reminders:
             text += "\nNext: `/reminders create` pings members who still have attacks left."
         return text

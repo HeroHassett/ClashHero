@@ -25,6 +25,10 @@ NOTHING_YET = (
     "\nNothing is posted right away: posts start with the next matching event in the game (a join or "
     "leave shows up about a minute after it happens)."
 )
+PRIVATE = (
+    "⚠️ **Alpha** has a private war log, so I can't see its wars and nothing is posted for it. "
+    "Its leader can make it public in the clan's settings in the game."
+)
 CANT_PING = "\n⚠️ I can't ping <@&9> yet: make the role mentionable, or give me Mention Everyone."
 NO_PING_RIGHT = discord.Permissions(view_channel=True, send_messages=True, embed_links=True)
 
@@ -71,10 +75,10 @@ async def bot(db, monkeypatch):
     return Bot(db, discord.Permissions.all())
 
 
-async def logs_clan(bot, **options):
-    """``/logs clan`` for Alpha's war attack feed: the answer."""
+async def logs_clan(bot, log=WAR_FEED, **options):
+    """``/logs clan`` for one of Alpha's logs: the answer."""
     it = bot.asked()
-    await Logs.logs_clan.callback(Logs(bot), it, ALPHA, WAR_FEED, **options)
+    await Logs.logs_clan.callback(Logs(bot), it, ALPHA, log, **options)
     [(_, _, answer)] = it.response.calls
     assert answer["ephemeral"] is True
     return answer["embed"].description
@@ -191,6 +195,46 @@ async def test_a_server_log_says_the_same(bot):
     await Logs.logs_server.callback(Logs(bot), it, welcome, PostChannel(WAR_LOG))
     moved = it.response.last("send")["embed"].description.splitlines()[0]
     assert moved == "✅ **Account linked (welcome)** now posts in <#11> (before: <#10>)."
+
+
+@pytest.mark.parametrize(
+    ("kind", "twice"),
+    [
+        ("cwl_lineup_change", "the names stand in that post."),
+        ("war_missed", "that post says it when nobody missed."),
+        ("cwl_missed", "that post says it when nobody missed."),
+        ("war_state", None),
+    ],
+)
+async def test_a_log_says_what_isnt_posted_twice_in_one_channel(bot, kind, twice):
+    answer = await logs_clan(bot, NS(name="CWL", value=kind))
+    said = f"\nIn a channel that also has War start / end, {twice}" if twice else ""
+    assert answer.endswith(NOTHING_YET + said)
+
+
+@pytest.mark.parametrize(
+    ("kind", "public", "warned"),
+    [
+        ("war_state", False, True),
+        ("war_attacks", False, True),
+        ("war_missed", False, True),
+        ("cwl_attacks", False, False),  # whether it hides CWL rounds too isn't known
+        ("war_state", True, False),
+        ("war_state", None, False),  # not read yet
+    ],
+)
+async def test_a_log_says_that_it_cant_see_the_wars(bot, kind, public, warned):
+    if public is not None:
+        await bot.db.save_snapshot(f"clan:{ALPHA}", {"settings": {"public_war_log": public}}, "x")
+    log = NS(name="War", value=kind)
+    assert ((await logs_clan(bot, log)).count(PRIVATE) == 1) == warned
+    assert ((await logs_clan(bot, log, color="#ff0000")).count(PRIVATE) == 1) == warned
+
+    it = bot.asked()
+    await Logs.logs_list.callback(Logs(bot), it)
+    clan, server = it.response.last("send")["embeds"]
+    assert (PRIVATE in (clan.description or "").splitlines()) == warned
+    assert "private" not in (server.description or "")
 
 
 # ------------------------------------------------------------------ a role to ping
