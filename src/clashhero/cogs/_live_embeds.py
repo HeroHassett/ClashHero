@@ -28,7 +28,7 @@ from clashhero.cogs._war_embeds import (
     bold_count,
     last_score_line,
     left_note,
-    name_tails,
+    name_marks,
     phone_table,
     rank_table,
 )
@@ -65,6 +65,7 @@ GAMES_MINUTES = 10
 SLOW_MINUTES = 30  # all but the Clan Games
 RECENT_ATTACKS = 6  # as many as fit into one field, whatever the names (but for some made of signs only)
 SIDES = ("clan", "opponent")  # what the names of a war's columns begin with
+PAGE_LIMIT = 3980  # characters of a page's text: Discord takes 4,096, and ``clan_header`` may add a line
 
 
 def _val(row: Mapping[str, Any] | None, key: str, default: Any = None) -> Any:
@@ -88,16 +89,16 @@ def icon_text(*parts: str) -> str:
 
 
 def clan_header(e: discord.Embed, name: str | None, tag: str | None, badge_url: str | None) -> discord.Embed:
-    """Show the clan on a command's embed: its badge beside its linked name as the author. When
-    the author line already carries the API maintenance notice, the badge goes in the thumbnail
-    and the name in front of the title instead."""
-    if not e.author.name:
-        return clan_author(e, name, tag, badge_url)
-    if badge_url:
-        e.set_thumbnail(url=badge_url)
-    if name and e.title:
-        e.title = _truncate(f"{escape_markdown(name)}: {e.title}", 256)
-    return e
+    """Show the clan on a command's embed: its badge beside its linked name as the author.
+
+    While the Clash API is down, make_embed puts its notice in the author line. It then moves to the top of
+    the description as a small line, so call this once that is set."""
+    if notice := e.author.name:
+        moved = f"-# {notice}\n{e.description or ''}".rstrip()
+        if len(moved) > 4096:  # no room: the notice keeps the author line
+            return e
+        e.description = moved
+    return clan_author(e, name, tag, badge_url)
 
 
 def clan_row_header(e: discord.Embed, clan_row: Mapping[str, Any] | None, tag: str) -> discord.Embed:
@@ -499,7 +500,7 @@ def games_table(rows: Sequence[Mapping[str, Any]], limit: int) -> str:
         ["#", "POINTS", "NAME"],
         limit=limit - len(note),
         empty="No points recorded yet.",
-        tails=[tail + mark for tail, mark in zip(name_tails(rows), goal, strict=True)],
+        marks=[a + b for a, b in zip(name_marks(rows), goal, strict=True)],
     )
     return table + note
 
@@ -527,7 +528,7 @@ def games_text(
         took_part = games_players_line(rows, GOAL_MARK) if rows else ""
         lines = [*games_summary_lines(summary.total), took_part, when, small, games_cap_line(summary.cap)]
     head = "\n".join(filter(None, lines))
-    return f"{head}\n{games_table(summary.rows, 4000 - len(head))}"
+    return f"{head}\n{games_table(summary.rows, PAGE_LIMIT - len(head))}"
 
 
 def clan_games_embed(

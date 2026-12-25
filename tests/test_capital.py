@@ -283,6 +283,30 @@ async def clan(db, raid_saturday):
     await db.execute("UPDATE guild_clans SET added_at = '2026-10-01 12:00:00'")
 
 
+@pytest.mark.parametrize("page", ["raids", "contributions", "clangames", "inactive"])
+async def test_the_clan_stays_on_top_while_the_api_is_down(db, clan, page):
+    """The notice is a small line, as on /clan members. The badge at the side took the tables' room."""
+    from clashhero.cogs.capital import Capital
+    from clashhero.cogs.clangames import ClanGames
+    from clashhero.cogs.todo import Todo
+
+    inter, bot = interaction(db, guild_id=1)
+    bot.collector = SimpleNamespace(in_maintenance=True, maintenance_since=None)
+    if page == "raids":
+        await Capital.raids.callback(Capital(bot), inter, None, 0)
+    elif page == "contributions":
+        await Capital.contributions.callback(Capital(bot), inter, None, None)
+    elif page == "clangames":
+        await ClanGames.clangames.callback(ClanGames(bot), inter, None, None, None, False)
+    else:
+        await Todo.inactive.callback(Todo(bot), inter, None, 3, False)
+    [message] = inter.response.sent + inter.followup.sent
+    e = message["embed"]
+    assert (e.author.name, e.author.icon_url) == ("Main", "https://badge/c.png")
+    assert e.description.startswith("-# 🛠️ Clash of Clans API maintenance")
+    assert e.thumbnail.url is None and "Main" not in e.title
+
+
 @pytest.mark.parametrize(
     ("moves", "member_now", "listed"),
     [

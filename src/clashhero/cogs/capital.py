@@ -11,6 +11,7 @@ from discord import app_commands
 
 from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
 from clashhero.cogs._live_embeds import (
+    PAGE_LIMIT,
     RAID_STARTER,
     clan_header,
     clan_row_header,
@@ -27,7 +28,7 @@ from clashhero.cogs._war_embeds import (
     escape,
     left_note,
     listed,
-    name_tails,
+    name_marks,
     phone_table,
     resolve_player_tags,
     same_names,
@@ -89,11 +90,14 @@ def raid_weekend_lines(summary: Mapping[str, Any]) -> list[str]:
 
 
 def raid_weekend_text(
-    summary: Mapping[str, Any], members: Sequence[Mapping[str, Any]], same: Collection[str] = ()
+    summary: Mapping[str, Any],
+    members: Sequence[Mapping[str, Any]],
+    same: Collection[str] = (),
+    notes: Sequence[str] = (),
 ) -> str:
-    """The weekend's totals, then every raider by loot in a table (name last, with the tag behind the
-    names of those in ``same``)."""
-    head = "\n".join(raid_weekend_lines(summary))
+    """The weekend's totals (under the ``notes``), then every raider by loot in a table (name last, with
+    the tag behind the names of those in ``same``)."""
+    head = "\n".join([*notes, *raid_weekend_lines(summary)])
     if not members:
         nobody = "Nobody raided." if is_final(summary) else "Nobody has raided yet."
         return f"{head}\n\n{nobody}" if is_on(summary) or is_final(summary) else head
@@ -101,8 +105,8 @@ def raid_weekend_text(
         (i, f"{m['attacks']}/{m['attack_limit']}", f"{m['loot']:,}", m["name"])
         for i, m in enumerate(members, 1)
     ]
-    heads, tails = ["#", "ATK", "LOOT", "NAME"], name_tails(members, same)
-    return f"{head}\n{phone_table(data, heads, limit=4090 - len(head), tails=tails)}"
+    heads, marks = ["#", "ATK", "LOOT", "NAME"], name_marks(members, same)
+    return f"{head}\n{phone_table(data, heads, limit=PAGE_LIMIT - len(head), marks=marks)}"
 
 
 def attacks_left(members: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -176,7 +180,7 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
         table = fit_table(data, ["WEEKEND", "ATK", "LOOT"], room, left=(0,), named=False)
     else:
         data = [(*numbers, r["name"]) for numbers, r in zip(done, listed, strict=True)]
-        table = phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, tails=name_tails(listed))
+        table = phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, marks=name_marks(listed))
     return f"{text}\n{table}"
 
 
@@ -230,7 +234,7 @@ class Capital(BaseCog):
                 absent = await cap_repo.raid_non_participants(self.db, tag, summary["start_time"])
                 missing = [m for m in absent if m["player_tag"] not in raided]
             same = same_names([*members, *missing])
-            text = "\n".join([*found.notes, raid_weekend_text(summary, members, same)])
+            text = raid_weekend_text(summary, members, same, found.notes)
         e = await make_embed(
             self.bot, guild_id, title=icon_text(EMOJIS.get("res_capital_gold"), title), description=text
         )
@@ -350,8 +354,8 @@ class Capital(BaseCog):
         else:
             total = f"**{sum(r['capital_gold'] for r in rows):,}** from {bold_count(len(rows), 'player')}"
             head, note = "\n".join([total, *when]), left_note(rows)
-            room = 4090 - len(head) - len(note)
-            table = phone_table(data, ["#", "GOLD", "NAME"], limit=room, tails=name_tails(rows))
+            room = PAGE_LIMIT - len(head) - len(note)
+            table = phone_table(data, ["#", "GOLD", "NAME"], limit=room, marks=name_marks(rows))
             text = f"{head}\n{table}{note}"
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(
