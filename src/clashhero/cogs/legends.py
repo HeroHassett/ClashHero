@@ -2402,7 +2402,7 @@ def board_option(rank: int, e: repo.BoardEntry) -> discord.SelectOption:
         f"#{rank}",
         short_league(e.league) if e.league else "",
         f"{e.trophies:,} trophies" if e.trophies is not None else "",
-        f"today {net_change(e.stats.net)}",
+        f"today {net_change(e.stats.net)}" if E.battles_known(e) else "",
     ]
     if emoji is None and e.town_hall:
         facts.insert(1, f"TH{e.town_hall}")
@@ -3396,7 +3396,10 @@ class Legends(BaseCog):
         added = await repo.board_add(self.db, interaction.guild_id, [p.tag])
         who = _who(p.name, p.tag)
         if added:
-            embed = ok_embed(f"Added {who} to the leaderboard.")
+            text = f"Added {who} to the leaderboard."
+            if not is_tracked_ranked(league_name(p)):
+                text += "\nℹ️ Their attacks and defenses show once they reach Dragon League 28 or higher."
+            embed = ok_embed(text)
         elif p.tag in await repo.board_tags(self.db, interaction.guild_id):
             embed = fail_embed(f"{who} is on the leaderboard already.")
         else:

@@ -6,6 +6,7 @@ import pytest
 from test_help import bot  # noqa: F401
 from test_which_clan import ALPHA, OTHER_CHANNEL, SERVER, server, text  # noqa: F401
 
+from clashhero.cogs.legends import board_option
 from clashhero.repos import legends as repo
 from clashhero.utils.fmt import clan_link, player_link
 
@@ -45,6 +46,10 @@ async def do(server, command, *options):  # noqa: F811
     [answer] = await server.use(f"legendboard {command}", *options)
     assert answer.private
     return text(answer)
+
+
+def linked(tag):
+    return f"[{NAMES[tag]}]({player_link(tag)}) `{tag}`"
 
 
 async def on_it(server):  # noqa: F811
@@ -127,7 +132,7 @@ async def test_add_says_why_it_doesnt_add_a_player(server, monkeypatch):  # noqa
     monkeypatch.setattr(repo, "BOARD_LIMIT", 2)
     await repo.board_add(server.bot.db, SERVER, [CAROL])
     server.bot.coc = Game({ALICE: TOP, BOB: TOP})
-    alice, bob = (f"[{NAMES[tag]}]({player_link(tag)}) `{tag}`" for tag in (ALICE, BOB))
+    alice, bob = linked(ALICE), linked(BOB)
     answers = [await do(server, "add", typed("player", tag)) for tag in (ALICE, ALICE, BOB)]
     assert answers == [
         f"✅ Added {alice} to the leaderboard.",
@@ -135,6 +140,33 @@ async def test_add_says_why_it_doesnt_add_a_player(server, monkeypatch):  # noqa
         "❌ The leaderboard is full (2 players). Take someone off with `/legendboard remove` to make room "
         f"for {bob}.",
     ]
+
+
+async def test_add_says_when_a_players_battles_arent_recorded(server):  # noqa: F811
+    """They're from Dragon League 28 up. The leaderboard takes everybody, and has only trophies of others."""
+    server.bot.coc = Game({ALICE: "Dragon League 28", BOB: LOW})
+    answers = [await do(server, "add", typed("player", tag)) for tag in (ALICE, BOB)]
+    assert answers == [
+        f"✅ Added {linked(ALICE)} to the leaderboard.",
+        f"✅ Added {linked(BOB)} to the leaderboard.\n"
+        "ℹ️ Their attacks and defenses show once they reach Dragon League 28 or higher.",
+    ]
+
+
+# ------------------------------------------------------------------ the menu below it
+
+
+@pytest.mark.parametrize(
+    ("league", "attacks", "facts"),
+    [
+        ("Dragon League 28", [], "Dragon 28 · 713 trophies · today 0"),
+        (LOW, [], "Titan 27 · 713 trophies"),
+        (LOW, [40], "Titan 27 · 713 trophies · today +40"),
+    ],
+)
+def test_the_menu_leaves_out_a_today_that_isnt_known(league, attacks, facts):
+    alice = repo.BoardEntry(ALICE, "Alice", 17, 713, repo.DayStats(ALICE, attacks), league)
+    assert board_option(1, alice).description == f"#1 · TH17 · {facts}"
 
 
 # ------------------------------------------------------------------ without players

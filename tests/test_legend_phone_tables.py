@@ -154,6 +154,19 @@ def test_a_board_has_today_beside_the_trophies_and_the_battles_together():
     ]
 
 
+def test_a_board_has_dashes_where_battles_arent_recorded():
+    """Below Dragon League 28. It said "0" and "0/0" there, after a day full of attacks as well."""
+    text = board(
+        entry("Alice", 640, league="Dragon League 28"),
+        entry("Bob", 713, league="Titan League 27"),
+        entry("Carol", 553, [40], league="Titan League 27"),
+    )
+    assert code_blocks(text) == [
+        ["# CUPS TODAY A/D NAME", "1  640     0 0/0 Alice"],
+        ["2  713     —   — Bob", "3  553   +40 1/0 Carol"],
+    ]
+
+
 def test_a_board_that_is_too_long_counts_who_is_left_out():
     text = board(*[entry("Alice", 5500, [40] * 8, [-16] * 8)] * 300)
     shown = text.count("Alice")
