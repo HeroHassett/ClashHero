@@ -31,6 +31,7 @@ from clashhero.cogs._base import (
     send_embeds,
 )
 from clashhero.cogs._log_embeds import arrow
+from clashhero.cogs._options import NEEDED_CLAN_OPTION
 from clashhero.constants import MAX_TOWN_HALL, ROLE_RANK
 from clashhero.events import MemberJoined, MemberLeft, RoleChanged, WarStateChanged
 from clashhero.repos import autoroles as repo
@@ -71,6 +72,8 @@ DEFAULT_LEAGUES = list(ranked.LEAGUE_TIERS)
 
 NO_AUTOROLES = "No autoroles yet. Start with `/autorole clan-roles` or `/autorole town-hall`."
 NO_NICKNAMES = "I need the Manage Nicknames permission to set nicknames."
+ROLE_OPTION = "Role to give (leave empty to remove it)"
+VERIFIED_OPTION = "Clan and family leader roles only for verified accounts, server-wide (default: no change)"
 NO_FORMAT_YET = "No format is set yet: `/nickname config`"
 NO_FORMAT = "Set a format first, for example `family_format:{NAME} | {ALIAS}`."
 NOTHING_GIVEN = "Nothing changed. Fill in at least one option."
@@ -892,9 +895,13 @@ class Autoroles(BaseCog):
     @autorole.command(name="clan-roles", description="Roles by in-game clan role")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.describe(
-        member="Only for the rank Member (for every rank: everyone)",
-        everyone="Given to every member of the clan",
-        only_verified="Only give clan and family leader roles for verified accounts (server-wide setting)",
+        clan=NEEDED_CLAN_OPTION,
+        leader="Role for the Leader (default: no change)",
+        co_leader="Role for Co-Leaders (default: no change)",
+        elder="Role for Elders (default: no change)",
+        member="Role for the rank Member only; for every rank use 'everyone' (default: no change)",
+        everyone="Role for every member of the clan (default: no change)",
+        only_verified=VERIFIED_OPTION,
     )
     @manager()
     async def clan_roles(
@@ -945,6 +952,10 @@ class Autoroles(BaseCog):
 
     @autorole.command(name="town-hall", description="Role for a Town Hall level (omit role to remove)")
     @manager()
+    @app_commands.describe(
+        level="Town Hall level",
+        role=ROLE_OPTION,
+    )
     async def town_hall(
         self,
         interaction: discord.Interaction,
@@ -955,6 +966,10 @@ class Autoroles(BaseCog):
 
     @autorole.command(name="builder-hall", description="Role for a Builder Hall level")
     @manager()
+    @app_commands.describe(
+        level="Builder Hall level",
+        role=ROLE_OPTION,
+    )
     async def builder_hall(
         self,
         interaction: discord.Interaction,
@@ -977,8 +992,10 @@ class Autoroles(BaseCog):
 
     @autorole.command(name="leagues", description="Role for a league, or a Legend trophy band")
     @app_commands.describe(
-        league="League name (pick one from the list)",
-        min_trophies="With max_trophies: a Legend trophy band instead of a league",
+        role=ROLE_OPTION,
+        league="League name, pick one from the list (leave empty for a Legend trophy band)",
+        min_trophies="Lowest trophies of a Legend trophy band (leave empty with a league)",
+        max_trophies="Highest trophies of a Legend trophy band (leave empty with a league)",
     )
     @app_commands.autocomplete(league=_league_autocomplete)
     @manager()
@@ -1006,6 +1023,10 @@ class Autoroles(BaseCog):
     @autorole.command(name="builder-leagues", description="Role for a Builder Base league")
     @app_commands.autocomplete(league=_builder_league_autocomplete)
     @manager()
+    @app_commands.describe(
+        league="Builder Base league (pick one from the list)",
+        role=ROLE_OPTION,
+    )
     async def builder_leagues(
         self,
         interaction: discord.Interaction,
@@ -1016,12 +1037,12 @@ class Autoroles(BaseCog):
 
     @autorole.command(name="family", description="Family / guest / verified / linked / leader roles")
     @app_commands.describe(
-        family_role="Any linked account is in a family clan",
-        exclusive_family_role="All linked accounts are in family clans",
-        guest_role="Linked, but no account in a family clan",
-        verified_role="At least one verified account",
-        account_linked_role="At least one linked account",
-        family_leaders_role="Leader/Co-Leader of a family clan",
+        family_role="Any linked account is in a family clan (default: no change)",
+        exclusive_family_role="All linked accounts are in family clans (default: no change)",
+        guest_role="Linked, but no account in a family clan (default: no change)",
+        verified_role="At least one verified account (default: no change)",
+        account_linked_role="At least one linked account (default: no change)",
+        family_leaders_role="Leader or Co-Leader of a family clan (default: no change)",
     )
     @manager()
     async def family(
@@ -1056,6 +1077,10 @@ class Autoroles(BaseCog):
     @autorole.command(name="wars", description="Role for a clan's war lineup while the war runs")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
+    @app_commands.describe(
+        clan=NEEDED_CLAN_OPTION,
+        role="Role for members in the war lineup (leave empty to remove it)",
+    )
     async def wars(
         self, interaction: discord.Interaction, clan: str, role: discord.Role | None = None
     ) -> None:
@@ -1119,7 +1144,9 @@ class Autoroles(BaseCog):
 
     @autorole.command(name="disable", description="Remove autoroles of a type: all, one clan's or one role's")
     @app_commands.describe(
-        clan="Only this clan's (clan roles and war lineup)", role="Only autoroles that give this role"
+        kind="Which kind of autorole to remove",
+        clan="Only this clan's, for clan roles and war lineup (default: every clan's)",
+        role="Only autoroles that give this role (default: every role)",
     )
     @app_commands.choices(kind=KIND_CHOICES)
     @app_commands.autocomplete(clan=_disable_clan_autocomplete)
@@ -1165,7 +1192,8 @@ class Autoroles(BaseCog):
 
     @autorole.command(name="refresh", description="Re-apply roles and nicknames now")
     @app_commands.describe(
-        user="One user (default: you)", everyone="Everybody in the server instead (Bot Manager)"
+        user="One user (default: you)",
+        everyone="Everybody in the server instead (Bot Managers only; default: no)",
     )
     async def refresh(
         self, interaction: discord.Interaction, user: discord.Member | None = None, everyone: bool = False
@@ -1243,11 +1271,13 @@ class Autoroles(BaseCog):
 
     @autorole.command(name="config", description="Autorole behavior settings")
     @app_commands.describe(
-        auto_update="Re-sync every 10 minutes (off = only on refresh/link)",
-        removal_delay_hours="Keep roles this long after they stop applying",
-        allow_not_linked="Leave roles of users with no linked accounts untouched",
-        allow_non_family="TH/league roles also count accounts outside your clans",
-        only_verified="Only give clan and family leader roles for verified accounts",
+        auto_update="Update roles every 10 minutes; off: only on refresh and linking (default: no change)",
+        removal_delay_hours="Hours to keep a role that no longer fits (default: no change)",
+        allow_not_linked="People without a linked account keep their roles (default: no change)",
+        allow_non_family=(
+            "Town Hall and league roles also for accounts outside your clans (default: no change)"
+        ),
+        only_verified=VERIFIED_OPTION,
     )
     @manager()
     async def config(
@@ -1282,10 +1312,13 @@ class Autoroles(BaseCog):
         name="config", description="Nickname formats. Variables: {NAME} {TH} {ROLE} {ALIAS} {CLAN} {DISCORD}"
     )
     @app_commands.describe(
-        family_format="For members with a family account, e.g. '{NAME} | {ALIAS}' ('none' to clear)",
-        non_family_format="For others; no clan variables ('none' to clear)",
-        preference="Which account names the user",
-        enabled="Turn automatic nicknames on/off",
+        family_format=(
+            "For members with a family account, e.g. '{NAME} | {ALIAS}'; 'none' clears it "
+            "(default: no change)"
+        ),
+        non_family_format="For others, without clan variables; 'none' clears it (default: no change)",
+        preference="Which account names the user (default: no change)",
+        enabled="Turn automatic nicknames on or off (default: no change)",
     )
     @app_commands.choices(
         preference=[
@@ -1364,6 +1397,7 @@ class Autoroles(BaseCog):
         return "".join(f"\n\n{p}" for p in paragraphs)
 
     @nickname.command(name="preview", description="Preview the nickname a user would get")
+    @app_commands.describe(user="Whose nickname to show (default: yours)")
     async def nickname_preview(
         self, interaction: discord.Interaction, user: discord.Member | None = None
     ) -> None:

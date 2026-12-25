@@ -31,6 +31,7 @@ from clashhero.cogs._base import (
     closed_lines,
     keep_running,
 )
+from clashhero.cogs._options import CHANNEL_OPTION, NEEDED_CLAN_OPTION
 from clashhero.constants import CLAN_LOG_TYPES, ROLE_RANK, SERVER_LOG_TYPES
 from clashhero.repos.war import (
     CWL_LENGTH,
@@ -92,6 +93,7 @@ SERVER_LOG_CHOICES = [
 ]
 
 
+DISABLE_OPTION = "Turn this log off (default: no)"
 NOTHING_YET = "Nothing is posted right away: posts start with the next matching event"
 
 
@@ -265,13 +267,13 @@ class Logs(BaseCog):
 
     @logs.command(name="clan", description="Enable or disable a clan log in a channel")
     @app_commands.describe(
-        clan="Clan tag or alias",
+        clan=NEEDED_CLAN_OPTION,
         log_type="Which log",
         channel="Channel to post in (default: this one; a new ping role or color alone doesn't move the log)",
-        ping_role="Role to ping with each post",
-        clear_ping="Remove the ping role",
-        color="Hex color like #00ff88, or 'none' for the log's own colors",
-        disable="Turn this log off",
+        ping_role="Role to ping with each post (default: no change, at first nobody)",
+        clear_ping="Remove the ping role (default: no)",
+        color="Hex color like #00FF88, or 'none' for the log's own colors (default: no change)",
+        disable=DISABLE_OPTION,
     )
     @app_commands.choices(log_type=CLAN_LOG_CHOICES)
     @app_commands.autocomplete(clan=clan_autocomplete)
@@ -348,6 +350,11 @@ class Logs(BaseCog):
     @logs.command(name="server", description="Enable or disable a server-wide log")
     @app_commands.choices(log_type=SERVER_LOG_CHOICES)
     @manager("bot")
+    @app_commands.describe(
+        log_type="Which log",
+        channel=CHANNEL_OPTION,
+        disable=DISABLE_OPTION,
+    )
     async def logs_server(
         self,
         interaction: discord.Interaction,

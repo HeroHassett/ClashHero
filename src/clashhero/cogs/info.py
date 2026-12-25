@@ -49,6 +49,7 @@ from clashhero.cogs._info_embeds import (
     upgrades_blocks,
 )
 from clashhero.cogs._log_embeds import arrow, clan_author
+from clashhero.cogs._options import CLAN_OPTION, PLAYER_OPTION, SEASON_OPTION, USER_OPTION
 from clashhero.cogs._war_embeds import name_room, plural, rank_table
 from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
 from clashhero.repos import ranks, stats
@@ -106,8 +107,6 @@ def season_window(choice: app_commands.Choice[str] | None):
 
 
 DONORS = 50  # players in /clan donations: a season has more than a clan's members, with who left
-PLAYER_OPTION = "Player tag, name or @mention (default: your default account)"
-USER_OPTION = "Show this user's accounts (their default unless you also give a player)"
 
 
 # ------------------------------------------------------------------ display helpers
@@ -259,7 +258,7 @@ class Info(BaseCog):
     # ------------------------------------------------------------------ /clan
 
     @clan.command(name="info", description="Clan overview: leagues, war record, requirements, TH spread")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")
+    @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def clan_info(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
@@ -280,7 +279,10 @@ class Info(BaseCog):
         await interaction.followup.send(embed=e)
 
     @clan.command(name="members", description="Member list with a chosen view")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)", view="What to list")
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        view="What to list (default: Town Hall)",
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.choices(view=MEMBER_VIEWS)
     async def clan_members(
@@ -350,7 +352,7 @@ class Info(BaseCog):
         return rank_table(lines, ["CUPS", "LEAGUE", "NAME"], left=[1], groups=groups)
 
     @clan.command(name="compo", description="Town Hall composition of a clan")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")
+    @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def clan_compo(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
@@ -371,7 +373,10 @@ class Info(BaseCog):
         await interaction.followup.send(embed=e)
 
     @clan.command(name="donations", description="Season donation leaderboard for a clan")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)", season="Which season")
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        season=SEASON_OPTION,
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.choices(season=SEASON_CHOICES)
     async def clan_donations(
@@ -411,7 +416,7 @@ class Info(BaseCog):
         await interaction.response.send_message(embed=e)
 
     @clan.command(name="lastseen", description="When each member was last active (estimated)")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")
+    @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def clan_lastseen(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan)
@@ -430,7 +435,7 @@ class Info(BaseCog):
 
     @clan.command(name="activity", description="Hourly activity graph over the last 7 days")
     @app_commands.autocomplete(clan=clan_autocomplete)
-    @app_commands.describe(clan="Clan tag or alias; leave empty for all server clans")
+    @app_commands.describe(clan="Clan tag or alias (default: every clan of this server)")
     async def clan_activity(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         if clan:
             tags = [await resolve_clan(interaction, clan)]

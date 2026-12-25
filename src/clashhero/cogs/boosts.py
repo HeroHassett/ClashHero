@@ -9,6 +9,7 @@ from discord import app_commands
 
 from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._log_embeds import clan_author, th_icon
+from clashhero.cogs._options import CLAN_OPTION
 from clashhero.cogs._war_embeds import plural, with_notice
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import active_super_troops
@@ -91,7 +92,7 @@ class Boosts(BaseCog):
     """Super troop boosts."""
 
     @app_commands.command(name="boosts", description="Show which clan members have super troops boosted")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")
+    @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def boosts(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)

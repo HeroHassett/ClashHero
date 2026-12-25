@@ -19,6 +19,7 @@ from clashhero.cogs._live_embeds import (
     no_games_points,
 )
 from clashhero.cogs._log_embeds import arrow, month_label
+from clashhero.cogs._options import CLAN_OPTION, games_cap_option
 from clashhero.repos import capital as cap_repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import make_embed
@@ -78,9 +79,10 @@ async def month_autocomplete(
 class ClanGames(BaseCog):
     @app_commands.command(name="clangames", description="Clan Games points leaderboard")
     @app_commands.describe(
+        clan=CLAN_OPTION,
         month="Month like December 2026 (default: the latest Clan Games)",
-        cap=f"Per-player points cap when an event raises it (default {cap_repo.GAMES_PLAYER_CAP})",
-        show_missing="List members who haven't scored yet",
+        cap=games_cap_option(),
+        show_missing="List members who haven't scored yet (default: no)",
     )
     @app_commands.autocomplete(clan=clan_autocomplete, month=month_autocomplete)
     @app_commands.guild_only()

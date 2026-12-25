@@ -28,6 +28,7 @@ from clashhero.cogs._base import (
 )
 from clashhero.cogs._live_embeds import games_since_line
 from clashhero.cogs._log_embeds import outside_note
+from clashhero.cogs._options import CHANNEL_OPTION, CLANS_OPTION
 from clashhero.cogs._war_embeds import bold_count, plural
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.db.database import Row
@@ -72,6 +73,7 @@ WAR_TYPE_CHOICES = [
     app_commands.Choice(name="Friendly wars only", value="friendly"),
     app_commands.Choice(name="CWL rounds", value="cwl"),
 ]
+REMINDER_OPTION = "Reminder number from /reminders list"
 ROLE_WORDS = ("member", "elder", "co-leader", "leader")
 USUAL_HOURS = {  # before the end: what the time of a reminder is usually
     "war": (12, 6, 4, 2, 1, 0.5),
@@ -88,12 +90,14 @@ WARS = ("war", "cwl")
 NOT_EVERYONE = "-# I never ping @everyone. To reach members who aren't linked, put a role in the text."
 ROLE_GONE = "The role it was limited to is gone, so nobody is pinged. Pick another with `/reminders config`."
 FILTER_HELP = {
-    "min_th": "Only ping members at this Town Hall or above",
-    "max_th": "Only ping members at this Town Hall or below",
+    "min_th": "Only ping members at this Town Hall or above (default: any)",
+    "max_th": "Only ping members at this Town Hall or below (default: any)",
     "clan_roles": "Clan roles to ping, e.g. member, elder (default: all)",
-    "war_type": "Clan War reminders: which wars to remind about",
-    "games_below": "Clan Games reminders: only ping members below this many points",
-    "raid_min_left": "Raid reminders: only ping members with at least this many attacks left",
+    "war_type": "Clan War reminders: which wars (default: regular and friendly wars)",
+    "games_below": (
+        f"Clan Games reminders: only ping members below this many points (default: {GAMES_GOAL:,})"
+    ),
+    "raid_min_left": "Raid reminders: only ping members with at least this many attacks left (default: 1)",
 }
 
 
@@ -665,11 +669,11 @@ class Reminders(BaseCog):
     @reminders.command(name="create", description="Ping members who still have attacks before an event ends")
     @app_commands.describe(
         type="What to remind about",
-        duration="Time left when the reminder fires, e.g. 2h, 1h30m, 1d",
-        clans="Clan tags/aliases (space separated); empty = all clans the server has now",
+        duration="How long before the end to remind, e.g. 2h, 1h30m, 1d",
         message="Message to send (default: a short reminder)",
-        channel="Channel to post in (default: here)",
-        exclude_participant_list="Only send the message, without pinging members",
+        clans="Clan tags or aliases, separated by spaces (default: all clans the server has now)",
+        channel=CHANNEL_OPTION,
+        exclude_participant_list="Only send the message, without names and pings (default: no)",
         **FILTER_HELP,
     )
     @app_commands.choices(type=TYPE_CHOICES, war_type=WAR_TYPE_CHOICES)
@@ -731,6 +735,7 @@ class Reminders(BaseCog):
 
     @reminders.command(name="list", description="List reminders")
     @app_commands.choices(type=TYPE_CHOICES)
+    @app_commands.describe(type="Only this kind (default: all)")
     async def list_(
         self, interaction: discord.Interaction, type: app_commands.Choice[str] | None = None
     ) -> None:
@@ -749,18 +754,24 @@ class Reminders(BaseCog):
 
     @reminders.command(name="edit", description='Edit a reminder (0 or "any" clears a filter)')
     @app_commands.describe(
-        id="Reminder number from /reminders list",
-        duration="Time left when the reminder fires, e.g. 2h, 1h30m, 1d",
-        message="Message to send",
-        channel="Channel to post in",
-        clans="Clan tags/aliases (space separated)",
-        exclude_participant_list="Only send the message, without pinging members",
-        min_th="Only ping members at this Town Hall or above (0 = no limit)",
-        max_th="Only ping members at this Town Hall or below (0 = no limit)",
-        clan_roles="Clan roles to ping, e.g. member, elder (any = all roles)",
-        war_type=FILTER_HELP["war_type"],
-        games_below="Clan Games reminders: only ping members below this many points (0 = off)",
-        raid_min_left="Raid reminders: only ping members with at least N attacks left (0 = off)",
+        id=REMINDER_OPTION,
+        duration="How long before the end to remind, e.g. 2h, 1h30m, 1d (default: no change)",
+        message="Message to send (default: no change)",
+        channel="Where to post it (default: no change)",
+        clans="Clan tags or aliases, separated by spaces (default: no change)",
+        exclude_participant_list="Only send the message, without names and pings (default: no change)",
+        min_th="Only ping members at this Town Hall or above (0 = any; default: no change)",
+        max_th="Only ping members at this Town Hall or below (0 = any; default: no change)",
+        clan_roles="Clan roles to ping, e.g. member, elder ('any' = all roles; default: no change)",
+        war_type="Clan War reminders: which wars (default: no change)",
+        games_below=(
+            "Clan Games reminders: only ping members below this many points "
+            f"(0 = {GAMES_GOAL:,}; default: no change)"
+        ),
+        raid_min_left=(
+            "Raid reminders: only ping members with at least this many attacks left "
+            "(0 = any; default: no change)"
+        ),
     )
     @app_commands.choices(war_type=WAR_TYPE_CHOICES)
     @app_commands.autocomplete(
@@ -825,6 +836,7 @@ class Reminders(BaseCog):
     @reminders.command(name="delete", description="Delete a reminder")
     @app_commands.autocomplete(id=reminder_autocomplete)
     @manager("bot")
+    @app_commands.describe(id=REMINDER_OPTION)
     async def delete(self, interaction: discord.Interaction, id: int) -> None:
         rem = await self._reminder(interaction, id)
         await R.delete_reminder(self.db, interaction.guild_id, id)
@@ -834,6 +846,11 @@ class Reminders(BaseCog):
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.autocomplete(clans=clans_autocomplete)
     @manager("bot")
+    @app_commands.describe(
+        type="What to remind about",
+        message="Message to send (default: a short reminder)",
+        clans=CLANS_OPTION,
+    )
     async def now(
         self,
         interaction: discord.Interaction,
@@ -885,6 +902,7 @@ class Reminders(BaseCog):
 
     @reminders.command(name="config", description="Limit who gets pinged with a role")
     @app_commands.describe(
+        type="Which reminders",
         role="Role that decides who is pinged (default: keep the current one)",
         mode="Who is pinged (default: keep the current one, at first only members with the role)",
     )

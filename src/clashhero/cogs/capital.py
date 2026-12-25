@@ -12,6 +12,7 @@ from discord import app_commands
 from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
 from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text, since_lines
 from clashhero.cogs._log_embeds import arrow, raid_medal_lines
+from clashhero.cogs._options import CLAN_OPTION, PLAYERS_OPTION, SEASON_OPTION, USERS_OPTION
 from clashhero.cogs._war_embeds import bold_count, resolve_player_tags
 from clashhero.repos import capital as cap_repo
 from clashhero.repos.autoboards import from_iso
@@ -125,7 +126,10 @@ class Capital(BaseCog):
     capital = app_commands.Group(name="capital", description="Clan Capital raids and contributions")
 
     @capital.command(name="raids", description="Raid weekend summary with per-member attacks and loot")
-    @app_commands.describe(weeks_back="0 = latest raid weekend, 1 = the one before, ...")
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        weeks_back="0 = latest Raid Weekend (default), 1 = the one before, ...",
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def raids(
         self,
@@ -190,6 +194,10 @@ class Capital(BaseCog):
     @capital.command(name="contributions", description="Capital gold contributed per member this season")
     @app_commands.choices(season=SEASON_CHOICES)
     @app_commands.autocomplete(clan=clan_autocomplete)
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        season=SEASON_OPTION,
+    )
     async def contributions(
         self,
         interaction: discord.Interaction,
@@ -227,6 +235,10 @@ class Capital(BaseCog):
 
     @capital.command(name="history", description="A player's raid weekends (attacks and loot)")
     @app_commands.autocomplete(player=player_autocomplete)
+    @app_commands.describe(
+        player=PLAYERS_OPTION,
+        user=USERS_OPTION,
+    )
     async def history(
         self, interaction: discord.Interaction, player: str | None = None, user: discord.User | None = None
     ) -> None:

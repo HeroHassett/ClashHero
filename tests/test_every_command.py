@@ -10,6 +10,7 @@ import pytest
 from discord import app_commands
 
 from clashhero.bot import ClashHeroBot, discover_extensions
+from clashhero.cogs import _options
 from clashhero.config import Config
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import capital, reminders
@@ -122,6 +123,108 @@ async def test_a_manager_role_opens_its_own_commands_only(bot):
         assert names == {name for name in more[0] if name.split()[0] == group}
 
 
+# ------------------------------------------------------------------ what people read while they fill one in
+
+# How an option that may be left out says what happens then: "(default: this channel)", "0 = today
+# (default)", "(0 = any; default: no change)", "(leave empty to remove it)", "(optional)", "(needed for
+# weekly boards)".
+WITHOUT_IT = re.compile(r"\(default\)|[(; ]default: |\bleave empty\b|\(optional\b|\bneeded\b")
+
+
+def option_texts(bot):
+    """{(command, option): what Discord shows next to it}"""
+    return {
+        (c.qualified_name, o.display_name): str(o.description) for c in commands(bot) for o in c.parameters
+    }
+
+
+async def test_every_command_and_option_says_what_it_does(bot):
+    """An option without a text is sent as "…"."""
+    texts = {c.qualified_name: str(c.description) for c in bot.tree.walk_commands()} | option_texts(bot)
+    silent = [name for name, text in texts.items() if not text.strip("….- ")]
+    assert not silent, f"{silent}: give it a text with description= or @app_commands.describe"
+
+
+async def test_no_text_is_longer_than_discord_takes(bot):
+    texts = {c.qualified_name: str(c.description) for c in bot.tree.walk_commands()} | option_texts(bot)
+    long = {name: len(text) for name, text in texts.items() if len(text) > 100}
+    assert not long
+
+
+async def test_an_option_says_what_happens_without_it(bot):
+    optional = {
+        (c.qualified_name, o.display_name) for c in commands(bot) for o in c.parameters if not o.required
+    }
+    unsaid = {name: text for name, text in option_texts(bot).items() if name in optional}
+    unsaid = {name: text for name, text in unsaid.items() if not WITHOUT_IT.search(text)}
+    assert not unsaid, f"{unsaid}: say what happens when it's left out, like `(default: this channel)`"
+
+
+def named(default):
+    """How a text names what a bool or a number is without somebody's choice, as a pattern."""
+    if isinstance(default, bool):
+        return r"default: (yes|on)\b" if default else r"default: no\b(?! change)"
+    return rf"default: {default}\b|\b{default} = [^,]*\(default\)"
+
+
+async def test_the_default_that_a_text_names_is_the_real_one(bot):
+    defaults = {
+        (c.qualified_name, o.display_name): o.default
+        for c in commands(bot)
+        for o in c.parameters
+        if not o.required and o.default is not None
+    }
+    assert len(defaults) > 30  # it does find them
+    texts = option_texts(bot)
+    wrong = {
+        name: (default, texts[name])
+        for name, default in defaults.items()
+        if not re.search(named(default), texts[name])
+    }
+    assert not wrong
+
+
+# Options with these names have one text in all commands, from cogs/_options.py. In the commands listed here
+# they mean something else, so there the text is their own.
+OTHER_MEANING = {
+    "cap": "",
+    "channel": "bases post, legendboard setchannel, logs clan, pushevent create, pushevent edit, "
+    "reminders edit, roster autoping set, roster ping, setup channel, setup clan, track add, track edit",
+    "clan": "autorole disable, bases list, bases panel, bases unuse, bases usage, bases use, clan activity, "
+    "logs panel, roster edit, roster list, setup channel",
+    "clans": "flag list, flag summary, reminders create, reminders edit",
+    "player": "bases use, caller assign, flag list, pushevent decide, pushevent remove, roster manage lock, "
+    "roster manage unlock, war remaining",
+    "season": "bases usage, cwl attacks, cwl history, cwl stars, export cwl, legends clan, "
+    "legends leaderboard, legends logs",
+    "user": "autorole refresh, cwl attacks, cwl lineup, cwl members, cwl round, cwl stars, cwl stats, "
+    "link create, nickname preview, profile, roster manage add, roster manage remove, todo, war remaining",
+}
+
+
+async def test_the_same_option_has_the_same_text_in_every_command(bot):
+    shared = {text for name, text in vars(_options).items() if name.endswith("_OPTION")}
+    shared.add(_options.games_cap_option())
+    own = {name: set() for name in OTHER_MEANING}
+    for (command, option), text in option_texts(bot).items():
+        if option in own and text not in shared:
+            own[option].add(command)
+    listed = {option: set(filter(None, names.split(", "))) for option, names in OTHER_MEANING.items()}
+    assert own == listed, "use the text from cogs/_options.py, or list the command in OTHER_MEANING"
+
+
+def characters(sent):
+    """What counts towards Discord's limit for one command: all names, texts and values."""
+    own = sum(len(str(sent[key])) for key in ("name", "description", "value") if key in sent)
+    return own + sum(characters(part) for key in ("options", "choices") for part in sent.get(key, ()))
+
+
+async def test_no_command_is_longer_than_discord_takes(bot):
+    sizes = {command.name: characters(command.to_dict(bot.tree)) for command in bot.tree.get_commands()}
+    assert sizes["roster"] > 4000  # its groups, their commands, options and choices count too
+    assert {name: size for name, size in sizes.items() if size > 8000} == {}
+
+
 async def test_every_town_hall_option_goes_up_to_the_newest_one(bot):
     about_town_halls = re.compile(r"town.?hall|(\b|_)th\b", re.IGNORECASE)
     highest = {
@@ -148,4 +251,4 @@ async def test_options_follow_the_numbers_of_clan_games_and_raids(bot, monkeypat
         # Nobody ever has more left: the bonus attack is earned with one of them.
         assert options[command, "raid_min_left"].max_value == 7
     for command in ("clangames", "live clan-games"):
-        assert "(default 12500)" in options[command, "cap"].description
+        assert "(default: 12,500)" in options[command, "cap"].description

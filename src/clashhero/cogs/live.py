@@ -20,9 +20,10 @@ from clashhero.cogs._base import (
     keep_running,
     send_embeds,
 )
+from clashhero.cogs._options import CHANNEL_OPTION, CLAN_OPTION, games_cap_option
 from clashhero.cogs._war_embeds import with_notice
 from clashhero.constants import LIVE_KINDS
-from clashhero.repos.capital import GAMES_PLAYER_CAP, games_counted_since
+from clashhero.repos.capital import games_counted_since
 from clashhero.services.outbox import update_live_message
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import guild_color, maintenance_notice, shown_name, ts
@@ -248,6 +249,10 @@ class Live(BaseCog):
     @live.command(name="war", description="Live embed of the clan's current war")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        channel=CHANNEL_OPTION,
+    )
     async def live_war(
         self,
         interaction: discord.Interaction,
@@ -259,6 +264,10 @@ class Live(BaseCog):
     @live.command(name="cwl", description="Live embed of the clan's current CWL round")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        channel=CHANNEL_OPTION,
+    )
     async def live_cwl(
         self,
         interaction: discord.Interaction,
@@ -269,7 +278,9 @@ class Live(BaseCog):
 
     @live.command(name="clan-games", description="Live Clan Games leaderboard")
     @app_commands.describe(
-        cap=f"Per-player points cap when this Clan Games raises it (default {GAMES_PLAYER_CAP})"
+        clan=CLAN_OPTION,
+        channel=CHANNEL_OPTION,
+        cap=games_cap_option(),
     )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
@@ -289,6 +300,10 @@ class Live(BaseCog):
     @live.command(name="last-seen", description="Live last-seen / activity board")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        channel=CHANNEL_OPTION,
+    )
     async def live_last_seen(
         self,
         interaction: discord.Interaction,
@@ -300,6 +315,10 @@ class Live(BaseCog):
     @live.command(name="clan", description="Live clan showcase embed")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        channel=CHANNEL_OPTION,
+    )
     async def live_clan(
         self,
         interaction: discord.Interaction,
@@ -318,6 +337,10 @@ class Live(BaseCog):
     @app_commands.choices(kind=KIND_CHOICES)
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager("bot")
+    @app_commands.describe(
+        kind="Which live message to stop",
+        clan=CLAN_OPTION,
+    )
     async def live_remove(
         self, interaction: discord.Interaction, kind: app_commands.Choice[str], clan: str | None = None
     ) -> None:

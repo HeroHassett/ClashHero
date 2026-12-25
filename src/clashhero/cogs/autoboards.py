@@ -25,6 +25,7 @@ from clashhero.cogs._base import (
 )
 from clashhero.cogs._live_embeds import games_cap, games_dates_lines, since_lines, trophy_table
 from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
+from clashhero.cogs._options import CHANNEL_OPTION, CLANS_OPTION
 from clashhero.cogs._war_embeds import (
     CLAN_NAME_WIDTH,
     DEFAULT_TYPE_LABEL,
@@ -73,6 +74,7 @@ FOOTER_CLANS = 600  # characters of clan names in a board's footer
 BOARD_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.BOARD_TYPES.items()]
 SCHEDULE_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.SCHEDULES.items()]
 WEEKDAY_CHOICES = [app_commands.Choice(name=name, value=i) for i, name in enumerate(repo.WEEKDAYS)]
+BOARD_OPTION = "Board number from /autoboard list"
 
 
 # ------------------------------------------------------------------ board bodies (DB only)
@@ -574,11 +576,14 @@ class Autoboards(BaseCog):
     @app_commands.describe(
         board="What to show",
         schedule="When to post it",
-        channel="Where to post (default: this channel)",
-        clans="Tags/aliases separated by spaces (default: every server clan)",
-        at="HH:MM in UTC (daily and weekly boards)",
-        weekday="Day of the week (weekly boards)",
-        interval="Minutes between edits for live boards (10-1440, default 30)",
+        channel=CHANNEL_OPTION,
+        clans=CLANS_OPTION,
+        at="HH:MM in UTC, like 18:00 (needed for daily and weekly boards)",
+        weekday="Day of the week (needed for weekly boards)",
+        interval=(
+            f"Minutes between updates of a live board, {repo.MIN_LIVE_MINUTES}-{repo.MAX_LIVE_MINUTES} "
+            f"(default: {repo.DEFAULT_LIVE_MINUTES})"
+        ),
     )
     @app_commands.autocomplete(clans=clans_autocomplete)
     @manager("bot")
@@ -682,6 +687,7 @@ class Autoboards(BaseCog):
     @autoboard.command(name="delete", description="Stop and remove a board (Bot Manager)")
     @app_commands.autocomplete(board_id=board_autocomplete)
     @manager("bot")
+    @app_commands.describe(board_id=BOARD_OPTION)
     async def delete(self, interaction: discord.Interaction, board_id: int) -> None:
         row = await repo.get_board(self.db, interaction.guild_id, board_id)
         if row is None or not await repo.delete_board(self.db, interaction.guild_id, board_id):
@@ -702,6 +708,7 @@ class Autoboards(BaseCog):
     )
     @app_commands.autocomplete(board_id=board_autocomplete)
     @manager("bot")
+    @app_commands.describe(board_id=BOARD_OPTION)
     async def post_now(self, interaction: discord.Interaction, board_id: int) -> None:
         row = await repo.get_board(self.db, interaction.guild_id, board_id)
         if row is None:

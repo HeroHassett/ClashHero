@@ -12,6 +12,7 @@ from discord import app_commands
 from clashhero.cogs._base import BaseCog
 from clashhero.cogs._info_embeds import rows_from
 from clashhero.cogs._log_embeds import month_label
+from clashhero.cogs._options import CLANS_OPTION, SEASON_OPTION
 from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.cwl import season_title
 from clashhero.cogs.info import SEASON_CHOICES, season_window
@@ -259,9 +260,6 @@ DESCRIPTIONS = {
 }
 
 
-_CLANS_HELP = "Tags/aliases separated by spaces (default: all)"
-
-
 class Exports(BaseCog, name="Export"):
     """Spreadsheet (CSV) exports."""
 
@@ -299,7 +297,7 @@ class Exports(BaseCog, name="Export"):
 
     @export.command(name="members", description=DESCRIPTIONS["members"])
     @manager("bot")
-    @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.describe(clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_members(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         await self._run(interaction, "members", clans)
@@ -307,7 +305,10 @@ class Exports(BaseCog, name="Export"):
     @export.command(name="season", description=DESCRIPTIONS["season"])
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.describe(
+        clans=CLANS_OPTION,
+        season=SEASON_OPTION,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_season(
         self,
@@ -320,7 +321,10 @@ class Exports(BaseCog, name="Export"):
     @export.command(name="wars", description=DESCRIPTIONS["wars"])
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.describe(
+        clans=CLANS_OPTION,
+        season=SEASON_OPTION,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_wars(
         self,
@@ -333,7 +337,10 @@ class Exports(BaseCog, name="Export"):
     @export.command(name="attacks", description=DESCRIPTIONS["attacks"])
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.describe(
+        clans=CLANS_OPTION,
+        season=SEASON_OPTION,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_attacks(
         self,
@@ -346,7 +353,10 @@ class Exports(BaseCog, name="Export"):
     @export.command(name="cwl", description=DESCRIPTIONS["cwl"])
     @manager("bot")
     @app_commands.choices(season=CWL_CHOICES)
-    @app_commands.describe(clans=_CLANS_HELP, season="Which CWL (default: the latest)")
+    @app_commands.describe(
+        clans=CLANS_OPTION,
+        season="Which CWL (default: the latest)",
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_cwl(
         self,
@@ -359,7 +369,10 @@ class Exports(BaseCog, name="Export"):
     @export.command(name="missed", description=DESCRIPTIONS["missed"])
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.describe(
+        clans=CLANS_OPTION,
+        season=SEASON_OPTION,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_missed(
         self,
@@ -372,7 +385,10 @@ class Exports(BaseCog, name="Export"):
     @export.command(name="capital", description=DESCRIPTIONS["capital"])
     @manager("bot")
     @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.describe(
+        clans=CLANS_OPTION,
+        season=SEASON_OPTION,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_capital(
         self,
@@ -385,7 +401,10 @@ class Exports(BaseCog, name="Export"):
     @export.command(name="clangames", description=DESCRIPTIONS["clangames"])
     @manager("bot")
     @app_commands.choices(games=GAMES_CHOICES)
-    @app_commands.describe(clans=_CLANS_HELP, games="Which Clan Games (default: the latest)")
+    @app_commands.describe(
+        clans=CLANS_OPTION,
+        games="Which Clan Games (default: the latest)",
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_clangames(
         self,
@@ -397,7 +416,7 @@ class Exports(BaseCog, name="Export"):
 
     @export.command(name="users", description=DESCRIPTIONS["users"])
     @manager("bot")
-    @app_commands.describe(clans=_CLANS_HELP)
+    @app_commands.describe(clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_users(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         await self._run(interaction, "users", clans)
