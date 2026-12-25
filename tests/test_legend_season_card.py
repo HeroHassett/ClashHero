@@ -648,6 +648,18 @@ def test_a_final_that_isnt_the_games_own_is_marked(monkeypatch, trophies):
     assert f"~{trophies:,}" in head and "Nov 30 – Dec 28, 2026" in head
 
 
+@pytest.mark.parametrize(
+    ("estimated", "said"),
+    [(False, ["FINAL TROPHIES", "Final  ·  28 days"]), (True, ["LAST COUNT", "Season over  ·  28 days"])],
+)
+def test_a_marked_count_is_not_called_final(monkeypatch, estimated, said):
+    """It said FINAL TROPHIES ~5,303, also under the page of a day, which has no key to the mark."""
+    card = card_for(build(28, season="2026-10-05")[0], season="2026-10-05")
+    head = "".join(_texts_in(monkeypatch, "_season_header", replace(card, trophies_estimated=estimated)))
+    words = ("FINAL TROPHIES", "LAST COUNT", "Final  ·  28 days", "Season over  ·  28 days")
+    assert [w for w in words if w in head] == said
+
+
 def test_each_average_says_its_days(monkeypatch):
     texts, _ = _season_texts(monkeypatch, 6, {})
     assert texts.count("5 active days") == 3
