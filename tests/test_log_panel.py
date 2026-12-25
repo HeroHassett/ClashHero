@@ -464,7 +464,7 @@ async def test_after_the_logs_come_the_reminders(db):
 
 
 PRIVATE = (
-    "⚠️ **Alpha** has a private war log, so I can't see its wars and nothing is posted for it. "
+    "⚠️ **Alpha** has a private war log, so I can't see its regular wars and nothing is posted about them. "
     "Its leader can make it public in the clan's settings in the game."
 )
 
@@ -489,6 +489,18 @@ async def test_switch_on_says_that_it_cant_see_the_wars(db, kind, public, warned
     lines = said(await press(panel, "Switch on")).splitlines()
     assert lines == ["✅ **2** logs now post in <#10> for **2** clans.", *([PRIVATE] if warned else [])]
     assert "private" not in said(await press(panel, "Switch off"))
+
+
+async def test_switch_on_names_every_clan_whose_wars_it_cant_see(db):
+    await link(db, ALPHA, BRAVO)
+    for tag in (ALPHA, BRAVO):
+        await db.save_snapshot(f"clan:{tag}", {"settings": {"public_war_log": False}}, "x")
+    panel, _ = await open_panel(server_bot(db))
+    await tick(panel, "war_state")
+    assert said(await press(panel, "Switch on")).splitlines()[1:] == [
+        "⚠️ **Alpha** and **Bravo** have private war logs, so I can't see their regular wars and nothing is "
+        "posted about them. Their leaders can make them public in the clan settings in the game."
+    ]
 
 
 async def test_a_reminder_whose_clan_was_taken_off_the_server_is_none(db):
