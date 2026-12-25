@@ -686,12 +686,12 @@ async def _post_summary(
 async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = False) -> SendReport:
     """Send every drafted base (``kept`` ones never) to the lineup as it is now, and mark each ``sent``
     as it goes out; one that reached nobody stays a draft and is reported as undelivered. Then mark
-    the round sent, update its panel and post a summary in the clan's channel. Nothing is sent once
-    the round has locked, as it is when this send gets its turn (``report.locked``). ``by``: the
-    leader who sent it, which sends whatever drafts are left even after an earlier send, or None when
-    it goes by itself, which only sends a round not sent yet (a leader may have sent it meanwhile).
-    ``held_up``: send only what's left over (``LATER``), whether or not the rest of the round has gone
-    out."""
+    the round sent (if there was a base to send), update its panel and post a summary in the clan's
+    channel. Nothing is sent once the round has locked, as it is when this send gets its turn
+    (``report.locked``). ``by``: the leader who sent it, which sends whatever drafts are left even after
+    an earlier send, or None when it goes by itself, which only sends a round not sent yet (a leader may
+    have sent it meanwhile). ``held_up``: send only what's left over (``LATER``), whether or not the rest
+    of the round has gone out."""
     db = bot.db
     report = SendReport()
     if not held_up:
@@ -711,7 +711,8 @@ async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = Fals
         if held_up:
             drafts = [a for a in drafts if a["delivered_via"] == LATER]
         await _send_drafts(bot, rnd, drafts, settings, color, report)
-        if not held_up:
+        # With no base to send yet the round hasn't gone out: bases picked later still go by themselves.
+        if not held_up and any(a["base_id"] is not None for a in drafts):
             await db.execute(
                 "UPDATE cwl_base_rounds SET sent_at = COALESCE(sent_at, ?) WHERE id = ?",
                 (_now().isoformat(), round_id),
