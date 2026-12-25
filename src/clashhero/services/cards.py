@@ -28,14 +28,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import lru_cache
+from itertools import zip_longest
 from pathlib import Path
 from urllib.parse import urlparse
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps, features
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
 from clashhero.services.army import Army, ArmyUsage, HeroLoadout, HeroUsage, Unit
 from clashhero.services.icons import font_dir
-from clashhero.utils.fmt import defense_change, signed
+from clashhero.utils.fmt import defense_change, shown_name, signed
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +83,13 @@ FALLBACK_FONT_PATHS = (
     "C:/Windows/Fonts/malgun.ttf",
     "C:/Windows/Fonts/seguisym.ttf",
 )
+# Noto's fonts for the other scripts, each named after its own (NotoSansThai-Bold.ttf), and its colour
+# emojis. A host without them leaves out what no other font has, and draws the plain signs.
+NOTO_FONTS = "/usr/share/fonts/truetype/noto"  # Debian/Ubuntu: fonts-noto-core
+EMOJI_FONT = f"{NOTO_FONTS}/NotoColorEmoji.ttf"  # Debian/Ubuntu: fonts-noto-color-emoji
+EMOJI_SIZE = 109  # px: the only size it has
+# Black or dark grey there: on the dark cards the plain sign, drawn in the text's colour, is easier to see.
+DARK_EMOJIS = frozenset("♠♣♟✔✖➕➖➗➰➿⚫⬛▪")
 
 # One render at a time: FreeType faces are shared (cached) and aren't safe across threads.
 _RENDER_LOCK = threading.Lock()
@@ -167,7 +175,131 @@ def _visible(ch: str) -> bool:
     return unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn")
 
 
-Run = tuple[str, ImageFont.FreeTypeFont]
+class _EmojiFont:
+    """Colour emojis in a line of text of ``size`` px (drawing scale). Their font has only one size, so
+    each sign is drawn once and that picture is scaled."""
+
+    def __init__(self, size: float) -> None:
+        self.size = size
+        self.advance = 1.16 * size
+
+    def getlength(self, text: str) -> float:
+        return len(text) * self.advance
+
+    def draw(
+        self, canvas: Image.Image, x: float, baseline: float, text: str, outline: int = 0, color=None
+    ) -> None:
+        """Each sign level with the capitals beside it, in an ``outline`` (px) of ``color``."""
+        for ch in text:
+            sign = _emoji_at(ch, self.size)
+            left = round(x + (self.advance - sign.width) / 2)
+            top = round(baseline - 0.36 * self.size - sign.height / 2)
+            if outline:
+                edge = ImageOps.expand(sign.getchannel("A"), outline)
+                edge = edge.filter(ImageFilter.MaxFilter(2 * outline + 1))
+                canvas.paste(Image.new("RGB", edge.size, color), (left - outline, top - outline), edge)
+            canvas.paste(sign, (left, top), sign)
+            x += self.advance
+
+
+Font = ImageFont.FreeTypeFont | _EmojiFont
+Run = tuple[str, Font]
+
+
+@lru_cache(maxsize=32)
+def _emoji_font(size: float) -> _EmojiFont:
+    return _EmojiFont(size)
+
+
+@lru_cache(maxsize=1)
+def _colour_font() -> ImageFont.FreeTypeFont | None:
+    if not os.path.exists(EMOJI_FONT):
+        return None
+    try:
+        return ImageFont.truetype(EMOJI_FONT, EMOJI_SIZE, layout_engine=ImageFont.Layout.BASIC)
+    except OSError:
+        log.warning("Couldn't load the emoji font %s; the cards have plain signs", EMOJI_FONT, exc_info=True)
+        return None
+
+
+def _emoji_picture(ch: str) -> Image.Image | None:
+    """The colour font's picture of ``ch``; None when it has none, or the host hasn't got the font."""
+    font = _colour_font()
+    if font is None or not _has_glyph(font, ch):
+        return None
+    x0, y0, x1, y1 = font.getbbox(ch)
+    picture = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+    ImageDraw.Draw(picture).text((-x0, -y0), ch, font=font, embedded_color=True)
+    if picture.getbbox() is None:
+        return None
+    # Pillow blends the edges with the empty picture under them: take that back.
+    return Image.frombytes("RGBa", picture.size, picture.tobytes()).convert("RGBA")
+
+
+@lru_cache(maxsize=4096)
+def _has_emoji(ch: str) -> bool:
+    return _emoji_picture(ch) is not None
+
+
+@lru_cache(maxsize=256)
+def _emoji_at(ch: str, size: float) -> Image.Image:
+    picture = _emoji_picture(ch)
+    scale = size / EMOJI_SIZE
+    return picture.resize(
+        (round(picture.width * scale), round(picture.height * scale)), Image.Resampling.LANCZOS
+    )
+
+
+@lru_cache(maxsize=32)
+def _joining_font(path: str, size: float, index: int = 0) -> ImageFont.FreeTypeFont:
+    """The font with text shaping: letters are joined and read in their direction, and a vowel sign stands
+    over, under or before its letter. Pillow needs FriBiDi for that."""
+    layout = ImageFont.Layout.RAQM if features.check("raqm") else ImageFont.Layout.BASIC
+    return ImageFont.truetype(path, size, index=index, layout_engine=layout)
+
+
+@lru_cache(maxsize=256)
+def _noto_path(script: str) -> str | None:
+    """The file of Noto's font for a script ("Thai"; "" for Latin, Greek and Cyrillic), if it's here."""
+    for kind in ("Sans", "Serif"):
+        for weight in ("Bold", "Regular"):
+            path = f"{NOTO_FONTS}/Noto{kind}{script}-{weight}.ttf"
+            if os.path.exists(path):
+                return path
+    return None
+
+
+def _noto_scripts(ch: str) -> list[str]:
+    """What Noto's font with ``ch`` may be called: its script comes first in the character's name ("THAI
+    CHARACTER KO KAI", "TAI VIET LETTER LOW KO"). Rare Latin letters and signs are in the others."""
+    words = unicodedata.name(ch, "").title().split()
+    if words[:2] == ["Canadian", "Syllabics"]:
+        return ["CanadianAboriginal"]
+    return ["".join(words[:n]) for n in (1, 2, 3)] + ["", "Symbols", "Symbols2", "Math", "Arabic"]
+
+
+def _script_font(ch: str, size: float) -> ImageFont.FreeTypeFont | None:
+    """Noto's font that has ``ch``."""
+    for script in _noto_scripts(ch):
+        path = _noto_path(script)
+        if path is not None and _has_glyph(font := _joining_font(path, size), ch):
+            return font
+    return None
+
+
+def _font_for(ch: str, fonts: Sequence[ImageFont.FreeTypeFont], plain: bool = False) -> Font | None:
+    """What draws ``ch`` in a text in ``fonts``, None when nothing here can. A sign comes in colour, as in
+    the game, unless it's asked for as a ``plain`` one or would be too dark; else in the first font that
+    has it."""
+    if not _visible(ch):
+        return None
+    emoji = None
+    if unicodedata.category(ch) == "So" and ch not in "©®™" and _has_emoji(ch):
+        emoji = _emoji_font(fonts[0].size)
+        if not plain and ch not in DARK_EMOJIS:
+            return emoji
+    return next((f for f in fonts if _has_glyph(f, ch)), None) or _script_font(ch, fonts[0].size) or emoji
+
 
 # Which way a character is read: R from right to left, L from left to right, 0 a number, m a mark
 # on the letter before it.
@@ -177,40 +309,56 @@ _READING = {"R": "R", "AL": "R", "L": "L", "EN": "0", "AN": "0", "NSM": "m"}
 _RIGHT_TO_LEFT = re.compile(r"R([^x]*R)?m*([^Lx()]*(0|\(0+\)))?")
 
 
-@lru_cache(maxsize=32)
-def _joining_font(path: str, size: float, index: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(path, size, index=index, layout_engine=ImageFont.Layout.RAQM)
-
-
 def _join_right_to_left(chars: list[Run]) -> None:
     """Give Arabic and Hebrew words a font that joins their letters and draws them from right to
     left. Pillow needs FriBiDi for that; without it they stay as they are."""
-    font = next((f for ch, f in chars if unicodedata.bidirectional(ch) in ("R", "AL")), None)
-    if font is None or not features.check("raqm"):
+    first = next(((ch, f) for ch, f in chars if unicodedata.bidirectional(ch) in ("R", "AL")), None)
+    if first is None or not features.check("raqm"):
         return
+    font = first[1]
+    noto = _script_font(first[0], font.size)
+    if any(f is noto for _, f in chars):  # it has a letter that the first font lacks: it draws them all
+        font = noto
 
-    def reading(ch: str) -> str:
+    def reading(ch: str, drawn_by: Font) -> str:
+        if isinstance(drawn_by, _EmojiFont):
+            return " "
         if not _has_glyph(font, ch):
             return "x"
         return ch if ch in "()" else _READING.get(unicodedata.bidirectional(ch), " ")
 
     joining = _joining_font(font.path, font.size, font.index)
-    for words in _RIGHT_TO_LEFT.finditer("".join(reading(ch) for ch, _ in chars)):
-        for i in range(*words.span()):
-            chars[i] = (chars[i][0], joining)
+    for match in _RIGHT_TO_LEFT.finditer("".join(reading(ch, f) for ch, f in chars)):
+        words = slice(*match.span())
+        if any(isinstance(f, _EmojiFont) for _, f in chars[words]):
+            chars[words] = _from_the_right(chars[words], joining)
+        else:
+            chars[words] = [(ch, joining) for ch, _ in chars[words]]
+
+
+def _from_the_right(chars: Sequence[Run], joining: ImageFont.FreeTypeFont) -> list[Run]:
+    """Words with an emoji between them, the first one on the right. ``joining`` turns the letters of a
+    piece around, but it hasn't got the emoji, so the pieces are turned around here."""
+    pieces: list[list[Run]] = [[]]
+    for ch, font in chars:
+        if ch == " " or isinstance(font, _EmojiFont):
+            pieces += [[(ch, font)], []]
+        else:
+            pieces[-1].append((ch, joining))
+    return [char for piece in reversed(pieces) for char in piece]
 
 
 def _runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
-    """Split ``text`` into runs drawable with one font each, first font that has the glyph.
-    Characters no font has (emoji, mostly) are left out rather than drawn as boxes, and the
+    """Split ``text`` into runs drawable with one font each (:func:`_font_for`).
+    Characters no font has are left out rather than drawn as boxes, and the
     spaces around them collapse."""
-    chars: list[tuple[str, ImageFont.FreeTypeFont]] = []
-    for ch in text:
+    chars: list[Run] = []
+    for ch, after in zip(text, f"{text} "[1:], strict=True):
         if ch.isspace():
             if chars and chars[-1][0] != " ":
                 chars.append((" ", fonts[0]))
             continue
-        font = next((f for f in fonts if _has_glyph(f, ch)), None) if _visible(ch) else None
+        font = _font_for(ch, fonts, plain=after == "\ufe0e")  # this asks for the plain sign
         if font is not None:
             chars.append((ch, font))
     while chars and chars[-1][0] == " ":
@@ -223,6 +371,13 @@ def _runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
         else:
             runs.append((ch, font))
     return runs
+
+
+def _name_or_tag(name: str | None, tag: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> str:
+    """The name of a player or clan, or their tag when the name would show nothing: it has only blank
+    letters, or none that a font here has."""
+    drawn = "".join(s for s, _ in _runs(name or "", fonts))
+    return name if name and shown_name(drawn, "") else tag
 
 
 def _runs_width(runs: Sequence[Run]) -> float:
@@ -251,6 +406,14 @@ def fit_runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont], max_width: floa
     return [ellipsis]
 
 
+class _Pen(ImageDraw.ImageDraw):
+    """Draws on ``canvas`` and knows it: an emoji in a text is a picture to paste there."""
+
+    def __init__(self, canvas: Image.Image) -> None:
+        super().__init__(canvas, "RGBA")
+        self.canvas = canvas
+
+
 def _draw_runs(
     draw: ImageDraw.ImageDraw,
     x: float,
@@ -259,17 +422,23 @@ def _draw_runs(
     fill,
     stroke_width: int = 0,
     stroke_fill=None,
+    emojis: bool = True,
 ) -> None:
+    """``emojis``: False leaves their places empty, for the shadow or the mask of a text. Their outline is
+    half as wide as the letters'."""
     for s, font in runs:
-        draw.text(
-            (x, baseline),
-            s,
-            font=font,
-            fill=fill,
-            anchor="ls",
-            stroke_width=stroke_width,
-            stroke_fill=stroke_fill,
-        )
+        if not isinstance(font, _EmojiFont):
+            draw.text(
+                (x, baseline),
+                s,
+                font=font,
+                fill=fill,
+                anchor="ls",
+                stroke_width=stroke_width,
+                stroke_fill=stroke_fill,
+            )
+        elif emojis:
+            font.draw(draw.canvas, x, baseline, s, (stroke_width + 1) // 2, stroke_fill)
         x += font.getlength(s)
 
 
@@ -498,7 +667,7 @@ def _render_standings(
 ) -> Image.Image:
     height = card_height(len(rows))
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
 
     _backdrop(canvas)
     _header(canvas, draw, season, round_label, league, league_icon, final, medals)
@@ -653,20 +822,19 @@ def _row(
             anchor="ms",
         )
 
+    name_fonts = _text_fonts(31, 600)
+    name = _name_or_tag(row.name, row.tag or "?", name_fonts)
     bx, by = _px(left + COL_BADGE), cy - _px(BADGE) // 2
     badge_box = (bx, by, bx + _px(BADGE), by + _px(BADGE))
     badge = _contained_image(row.badge, _px(BADGE))
     if badge is None:
-        _placeholder_badge(draw, badge_box, row.name)
+        _placeholder_badge(draw, badge_box, name)
     else:
         canvas.paste(
             badge, (bx + (_px(BADGE) - badge.width) // 2, by + (_px(BADGE) - badge.height) // 2), badge
         )
 
-    name_fonts = _text_fonts(31, 600)
-    runs = fit_runs(row.name, name_fonts, _px(NAME_MAX_RIGHT - COL_NAME))
-    if not runs:
-        runs = fit_runs(row.tag or "?", name_fonts, _px(NAME_MAX_RIGHT - COL_NAME))
+    runs = fit_runs(name, name_fonts, _px(NAME_MAX_RIGHT - COL_NAME))
     _draw_runs(draw, _px(left + COL_NAME), _baseline(name_fonts[0], cy), runs, TEXT)
 
     num = _inter(34, 700)
@@ -695,10 +863,12 @@ class ArmyBattle:
     ``army``: the army used (the attacker's on a defense, the player's own on an attack), None
     when no army code was recorded. ``stars`` and ``destruction`` are None for battles inferred
     from trophy changes, or ``estimated`` from the trophies (Legend I). ``autofill``: a defense the
-    game filled in at the daily reset; when ``estimated``, what it cost isn't certain."""
+    game filled in at the daily reset; when ``estimated``, what it cost isn't certain.
+    ``opponent_tag`` stands in for a name that shows nothing."""
 
     trophies: int
     opponent: str | None = None
+    opponent_tag: str | None = None
     opponent_th: int | None = None
     occurred_at: datetime | str | None = None
     stars: int | None = None
@@ -716,6 +886,7 @@ ARMY_TOP = 158  # first battle panel
 PANEL_GAP = 12
 PANEL_PAD = 20  # a panel's inner margin, left and right
 HEAD_CY = 34  # centre of a panel's top line, from the panel's top
+HEAD_NAME = 21  # the opponent's name there
 BODY_TOP = 66  # first icon line, from the panel's top
 BODY_BOTTOM = 16
 COMPACT_H = 68  # a panel without icons
@@ -1003,7 +1174,7 @@ def _render_armies(
 ) -> Image.Image:
     height = armies_card_height(battles)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
     _backdrop(canvas)
     ended = _approx(trophies, trophies_estimated, ",") if trophies is not None else "\u2014"
     _armies_header(canvas, draw, kind, player_name, player_tag, day, ended, total, count)
@@ -1069,12 +1240,14 @@ def _armies_header(
     base = _px(HEADER_TOP + 88)
     tag_font = _inter(17, 500)
     tag_w = tag_font.getlength(tag) + _px(24)
-    runs = fit_runs(name, fonts, max_w - tag_w) or fit_runs(tag, fonts, max_w - tag_w)
+    name = _name_or_tag(name, tag, fonts)
+    runs = fit_runs(name, fonts, max_w - tag_w)
     _draw_runs(draw, x, base, runs, TEXT)
-    sx = x + _runs_width(runs) + _px(9)
-    draw.text((sx, base), "·", font=fonts[0], fill=DIM, anchor="ls")
-    sx += fonts[0].getlength("·") + _px(9)
-    draw.text((sx, base), tag, font=tag_font, fill=MUTED, anchor="ls")
+    if name != tag:
+        sx = x + _runs_width(runs) + _px(9)
+        draw.text((sx, base), "·", font=fonts[0], fill=DIM, anchor="ls")
+        sx += fonts[0].getlength("·") + _px(9)
+        draw.text((sx, base), tag, font=tag_font, fill=MUTED, anchor="ls")
 
     _stat_tile(canvas, draw, stats_left, "TROPHIES", None, trophies, TEXT, GOLD)
     color = MUTED if not total else LOSS_TEXT if total < 0 else GAIN_TEXT
@@ -1162,6 +1335,11 @@ def _index_badge(draw: ImageDraw.ImageDraw, cy: float, index: int) -> None:
     draw.text((_px(cx), _baseline(font, _px(cy))), str(index), font=font, fill=MUTED, anchor="ms")
 
 
+def _opponent(battle: ArmyBattle, unknown: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> str:
+    """Their name, else their tag, else ``unknown``."""
+    return _name_or_tag(battle.opponent, battle.opponent_tag or unknown, fonts)
+
+
 def _head_text(
     draw: ImageDraw.ImageDraw,
     cy: float,
@@ -1174,7 +1352,7 @@ def _head_text(
     """A panel's top line, left part: name (CJK-safe, cut with an ellipsis), a TH pill and a
     note such as the time, all fitted between NAME_X and ``right``. Compact panels pass a muted
     ``primary_color``; their note is dimmer still."""
-    name_fonts = _text_fonts(21, 600)
+    name_fonts = _text_fonts(HEAD_NAME, 600)
     small = _inter(15, 500)
     th_font = _inter(12, 700)
     x, limit = _px(NAME_X), _px(right)
@@ -1182,7 +1360,7 @@ def _head_text(
     th_w = th_font.getlength(th_text) + _px(16) if th_text else 0
     extras = (th_w + _px(10) if th_text else 0) + (small.getlength(secondary) + _px(14) if secondary else 0)
     room = max(_px(150), limit - x - extras)
-    runs = fit_runs(primary, name_fonts, room) or fit_runs("?", name_fonts, room)
+    runs = fit_runs(primary, name_fonts, room)
     _draw_runs(draw, x, _baseline(name_fonts[0], _px(cy)), runs, primary_color)
     x += _runs_width(runs)
     if th_text:
@@ -1213,13 +1391,14 @@ def _battle_panel(
     cy = top + HEAD_CY
     _index_badge(draw, cy, index)
     _trophy_pill(draw, cy, battle.trophies, battle.autofill and battle.estimated)
-    ago = _ago(battle.occurred_at, now)
+    ago, fonts = _ago(battle.occurred_at, now), _text_fonts(HEAD_NAME, 600)
     if battle.autofill:
         _head_text(draw, cy, COL_PILL - 20, "Auto-filled by the game", None, "no battle was played", MUTED)
         return
     if not battle.detailed:
         note = " · ".join(x for x in ("inferred from trophy changes", ago) if x)
-        _head_text(draw, cy, COL_PILL - 20, battle.opponent or "Unknown opponent", None, note, MUTED)
+        opponent = _opponent(battle, "Unknown opponent", fonts)
+        _head_text(draw, cy, COL_PILL - 20, opponent, None, note, MUTED)
         return
     _stars_row(draw, cy, max(0, min(3, battle.stars or 0)))
     pct = _inter(21, 600)
@@ -1232,7 +1411,7 @@ def _battle_panel(
     )
     note = ago if lines else " · ".join(x for x in (ago, "army not recorded") if x)
     right = COL_STARS - 2 * STAR_STEP - 2 * STAR_R - 18
-    _head_text(draw, cy, right, battle.opponent or "Unknown", battle.opponent_th, note)
+    _head_text(draw, cy, right, _opponent(battle, "Unknown", fonts), battle.opponent_th, note)
     if not lines:
         return
     y = top + BODY_TOP - 10
@@ -1582,18 +1761,18 @@ def _game_text(
     x -= width if anchor == "r" else width / 2 if anchor == "m" else 0
     base = _baseline(_game_fonts(size)[0], cy)
     stroke = _stroke(size)
-    _draw_runs(draw, x, base + max(2, round(_px(size) * 0.08)), runs, INK, stroke, INK)
+    _draw_runs(draw, x, base + max(2, round(_px(size) * 0.08)), runs, INK, stroke, INK, emojis=False)
     _draw_runs(draw, x, base, runs, fill, stroke, INK)
     return width
 
 
 def _spaced(text: str, size: float) -> str:
-    """``text`` with the symbols no font can draw (emoji, mostly) turned into spaces, so names
-    like ``Go⚡Banana`` keep their word break where the game shows an emoji."""
+    """``text`` with the symbols nothing here can draw (emojis on a host without their font, mostly)
+    turned into spaces, so names like ``Go🔥Banana`` keep their word break where the game shows one."""
     fonts = _game_fonts(size)
     out = []
     for ch in text:
-        drawable = ch.isspace() or not _visible(ch) or any(_has_glyph(f, ch) for f in fonts)
+        drawable = ch.isspace() or not _visible(ch) or _font_for(ch, fonts) is not None
         out.append(ch if drawable else " ")
     return " ".join("".join(out).split())
 
@@ -1899,6 +2078,7 @@ def _band_totals(
 def render_legend_day(
     *,
     player_name: str,
+    player_tag: str | None = None,
     day: str | date,
     today: bool,
     trophies: int | None,
@@ -1918,6 +2098,7 @@ def render_legend_day(
 ) -> bytes:
     """PNG of a legend day as the game's Legend League battle log (list view).
 
+    ``player_tag`` stands in for a name that shows nothing.
     ``trophies``: the player's trophies now (the "Total", shown for today); ``eod``: the trophies
     at the end of the previous day for today (the day's start), at the end of that day for a past
     day; ``eod_rank``: the global rank at that end of day; ``eod_estimated``: neither is certain
@@ -1932,7 +2113,7 @@ def render_legend_day(
     with _RENDER_LOCK:
         battles = list(attacks), list(defenses)
         image = _render_day(
-            player_name,
+            _name_or_tag(player_name, player_tag or "?", _game_fonts(20)),
             day,
             today,
             trophies,
@@ -1980,7 +2161,7 @@ def _render_day(
     rows = legend_day_rows(len(attacks), len(defenses), cap)
     height = legend_day_height(rows)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), GW_FRAME)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
     trophy = _TrophyIcon(trophy_icon)
     _window(canvas, draw, height)
     if flag:
@@ -2061,8 +2242,6 @@ def _day_player_bar(
         x += _game_text(draw, x, cy, f"#{rank}", 20) + _px(5)
     room = limit - _px(20) - x
     runs, size = _fit_game(name, 20, 12, room)
-    if not runs:
-        runs, size = _fit_game("?", 20, 20, room)
     _game_text(draw, x, cy, runs, size, PALE_YELLOW)
 
 
@@ -2113,9 +2292,7 @@ def _day_slot(canvas, draw, trophy: _TrophyIcon, box, kind: str, battle: ArmyBat
         _game_text(draw, name_x, cy, label, 14, ESTIMATE_TEXT)
         return
     room = pct_right - max(pct_w, _px(40)) - _px(10) - name_x
-    runs, size = _fit_game(battle.opponent or "?", 14.5, 11, room)
-    if not runs:
-        runs, size = _fit_game("?", 14.5, 14.5, room)
+    runs, size = _fit_game(_opponent(battle, "?", _game_fonts(14.5)), 14.5, 11, room)
     _game_text(draw, name_x, cy, runs, size)
 
 
@@ -2145,6 +2322,7 @@ def ranked_week_height(rows: int) -> int:
 def render_ranked_week(
     *,
     player_name: str,
+    player_tag: str | None = None,
     trophies: int | None,
     cap: int | None,
     attacks: Sequence[ArmyBattle],
@@ -2156,13 +2334,15 @@ def render_ranked_week(
 ) -> bytes:
     """PNG of a weekly ranked tournament as the game's battle log grid view.
 
+    ``player_tag`` stands in for a name that shows nothing.
     ``trophies``: the player's tournament trophies (the "Total"); ``cap``: the weekly attack cap
     (None when unknown); ``attacks``/``defenses``: the week's battles, chronological;
     ``trophy_icon``: image bytes for the trophy; ``rank``: when known; ``flag``: the player's
     country flag (image bytes), top left; ``tracked``: False when nobody recorded the week."""
     with _RENDER_LOCK:
         battles = list(attacks), list(defenses)
-        image = _render_week(player_name, trophies, cap, *battles, trophy_icon, rank, flag, tracked)
+        name = _name_or_tag(player_name, player_tag or "?", _game_fonts(18))
+        image = _render_week(name, trophies, cap, *battles, trophy_icon, rank, flag, tracked)
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return buf.getvalue()
@@ -2182,7 +2362,7 @@ def _render_week(
     rows = ranked_week_rows(len(attacks), len(defenses), cap)
     height = ranked_week_height(rows)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), GW_FRAME)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
     trophy = _TrophyIcon(trophy_icon)
     _window(canvas, draw, height)
     if flag:
@@ -2234,8 +2414,6 @@ def _week_band(
         lx += _game_text(draw, lx, cy, f"#{rank}", 22) + _px(7)
     room = x - _px(24) - lx
     runs, name_size = _fit_game(name, 18, 12, room)
-    if not runs:
-        runs, name_size = _fit_game("?", 18, 18, room)
     _game_text(draw, lx, cy, runs, name_size)
     _band_totals(canvas, draw, trophy, y0, offense, defense, gains=True)
 
@@ -2382,6 +2560,7 @@ class SeasonCard:
     defense_stars: StarCounts = StarCounts()
     auto_defenses: int = 0
     clan_name: str | None = None  # the player's clan, over their name with its badge
+    clan_tag: str | None = None  # for a name that shows nothing
     clan_badge: bytes | None = None
     details: SeasonDetails | None = None  # the extra panels under the star breakdowns
 
@@ -2470,7 +2649,7 @@ def render_legend_season(card: SeasonCard) -> bytes:
 def _render_season(card: SeasonCard) -> Image.Image:
     height = season_height(card)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
     _backdrop(canvas)
     _season_header(canvas, draw, card)
     _season_stats(canvas, draw, card)
@@ -2512,21 +2691,24 @@ def _sign_color(n: float) -> RGB:
 
 
 def _gradient_runs(canvas: Image.Image, x: int, baseline: int, runs: Sequence[Run]) -> None:
-    """Runs filled with the cream to gold title gradient."""
-    if not runs:
-        return
+    """Runs filled with the cream to gold title gradient; emojis keep their own colours."""
     boxes = []
     cx = 0.0
     for s, font in runs:
-        x0, y0, x1, y1 = font.getbbox(s, anchor="ls")
-        boxes.append((cx + x0, y0, cx + x1, y1))
+        if isinstance(font, _EmojiFont):
+            font.draw(canvas, x + cx, baseline, s)
+        else:
+            x0, y0, x1, y1 = font.getbbox(s, anchor="ls")
+            boxes.append((cx + x0, y0, cx + x1, y1))
         cx += font.getlength(s)
+    if not boxes:
+        return
     left = min(0, min(b[0] for b in boxes))
     top = min(b[1] for b in boxes)
     right = max(cx, max(b[2] for b in boxes))
     bottom = max(b[3] for b in boxes)
     mask = Image.new("L", (math.ceil(right - left) + 2, math.ceil(bottom - top) + 2), 0)
-    _draw_runs(ImageDraw.Draw(mask), -left, -top, runs, 255)
+    _draw_runs(ImageDraw.Draw(mask), -left, -top, runs, 255, emojis=False)
     gradient = _gradient(mask.size, TITLE_GRADIENT, vertical=True)
     canvas.paste(gradient, (round(x + left), round(baseline + top)), mask)
 
@@ -2535,8 +2717,8 @@ def _gradient_runs(canvas: Image.Image, x: int, baseline: int, runs: Sequence[Ru
 
 
 def _season_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> None:
-    """Left, the player: their clan over their name, then tag and league. Middle, the season.
-    Right, trophies (now, or final) and the global rank."""
+    """Left, the player: their clan over their name, then tag and league (the tag only once). Middle,
+    the season. Right, trophies (now, or final) and the global rank."""
     _draw_logo(canvas, draw)
     right = _season_trophies(canvas, draw, card)
     middle = _px(SEASON_CENTER_X)
@@ -2545,7 +2727,7 @@ def _season_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonC
     x = _px(PAD + LOGO_SIZE + 22)
     max_w = middle - _px(24) - x
     _season_clan(canvas, draw, card, x, max_w)
-    name = card.player_name.strip() or card.player_tag
+    name = _name_or_tag(card.player_name, card.player_tag, (_cinzel(34), *_fallback_fonts(34)))
     runs: list[Run] = []
     for size in range(34, 21, -1):
         runs = _runs(name, (_cinzel(size), *_fallback_fonts(size)))
@@ -2553,17 +2735,17 @@ def _season_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonC
             break
     else:
         runs = fit_runs(name, (_cinzel(22), *_fallback_fonts(22)), max_w)
-    if not runs:
-        runs = _runs(card.player_tag, (_cinzel(30),))
     _gradient_runs(canvas, x, _px(HEADER_TOP + 58), runs)
 
     font = _inter(16, 500)
-    base = _px(HEADER_TOP + 86)
-    draw.text((x, base), card.player_tag, font=font, fill=MUTED, anchor="ls")
-    if card.league:
-        sx = x + font.getlength(card.player_tag) + _px(10)
+    base, sx = _px(HEADER_TOP + 86), x
+    if name != card.player_tag:
+        draw.text((x, base), card.player_tag, font=font, fill=MUTED, anchor="ls")
+        sx += font.getlength(card.player_tag) + _px(10)
+    if card.league and sx > x:
         draw.text((sx, base), "|", font=font, fill=DIM, anchor="ls")
         sx += font.getlength("|") + _px(10)
+    if card.league:
         league = fit_runs(card.league, _text_fonts(16, 600), x + max_w - sx)
         _draw_runs(draw, sx, base, league, TEXT)
     rule = _px(HEAD_RULE_Y)
@@ -2575,8 +2757,8 @@ def _season_clan(
 ) -> None:
     """Over the player's name: their clan's badge and name in gold (just "LEGEND LOGS" without a
     clan)."""
-    base = _px(HEADER_TOP + 18)
-    name = (card.clan_name or "").strip()
+    base, fonts = _px(HEADER_TOP + 18), _text_fonts(15, 700)
+    name = _name_or_tag(card.clan_name, card.clan_tag or "", fonts)
     if not name:
         _tracked(draw, x, base, "LEGEND LOGS", _inter(13, 600), GOLD, _px(1.9), "left")
         return
@@ -2585,7 +2767,7 @@ def _season_clan(
         canvas.paste(badge, (x, base - _px(5) - badge.height // 2), badge)
         x += badge.width + _px(8)
         max_w -= badge.width + _px(8)
-    _draw_runs(draw, x, base, fit_runs(name, _text_fonts(15, 700), max_w), GOLD)
+    _draw_runs(draw, x, base, fit_runs(name, fonts, max_w), GOLD)
 
 
 def _season_block(draw: ImageDraw.ImageDraw, card: SeasonCard, x: int, right: int) -> None:
@@ -3508,7 +3690,7 @@ class ActivityCard:
 
     ``clans``: a single clan's tag, or the names of several; ``buckets``: 24 counts, hour 0 first;
     ``tz``: the label for those hours ("UTC", "UTC+02:00"); ``badge``: the clan badge (PNG/JPEG bytes)
-    when it's a single clan."""
+    when it's a single clan; ``tags``: those of several clans, for a name that shows nothing."""
 
     title: str
     clans: tuple[str, ...]
@@ -3516,6 +3698,7 @@ class ActivityCard:
     tz: str
     days: int = 7
     badge: bytes | None = None
+    tags: tuple[str, ...] = ()
 
 
 ACT_TILES_TOP = 150
@@ -3591,7 +3774,7 @@ def render_activity(card: ActivityCard) -> bytes:
 
 def _render_activity(card: ActivityCard) -> Image.Image:
     canvas = Image.new("RGB", (_px(WIDTH), _px(ACT_HEIGHT)), BG)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
     _backdrop(canvas)
     _activity_header(canvas, draw, card)
 
@@ -3626,7 +3809,7 @@ def _activity_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Activ
         right = bx - _px(24)
     max_w = right - x
     _tracked(draw, x, _px(HEADER_TOP + 18), "CLAN ACTIVITY", _inter(13, 600), GOLD, _px(1.9), "left")
-    name = card.title.strip() or ", ".join(card.clans)
+    name = _name_or_tag(card.title, ", ".join(card.clans), (_cinzel(34), *_fallback_fonts(34)))
     runs: list[Run] = []
     for size in range(34, 23, -1):
         runs = _runs(name, (_cinzel(size), *_fallback_fonts(size)))
@@ -3646,8 +3829,9 @@ def _activity_clans(card: ActivityCard, max_w: float) -> list[Run]:
     end = [f"and {more} more"] if more > 0 else []
     end += ["·", "last 24 hours" if card.days == 1 else f"last {card.days} days"]
     tail = [(" ", fonts[0]), *_runs(" ".join(end), fonts)]
-    names = fit_runs(", ".join(card.clans[:ACT_NAMED]), fonts, max_w - _runs_width(tail))
-    return [*names, *tail]
+    named = zip_longest(card.clans[:ACT_NAMED], card.tags[:ACT_NAMED], fillvalue="")
+    names = ", ".join(_name_or_tag(name, tag, fonts) for name, tag in named)
+    return [*fit_runs(names, fonts, max_w - _runs_width(tail)), *tail]
 
 
 def _activity_tile(canvas, draw, left: float, width: float, label: str, value: str, aside: str | None):

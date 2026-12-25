@@ -215,11 +215,9 @@ def test_long_names_are_cut_with_an_ellipsis():
     assert "".join(s for s, _ in runs).startswith("A very long")
 
 
-def test_short_names_are_kept_and_unknown_symbols_dropped():
+def test_short_names_are_kept():
     fonts = cards._text_fonts(22, 600)
     assert "".join(s for s, _ in cards.fit_runs("Night Owls", fonts, 10_000)) == "Night Owls"
-    # Emoji have no glyph in the bundled fonts: left out, and the spaces around them collapse.
-    assert "".join(s for s, _ in cards.fit_runs("⚔️  Night Owls ⚔️", [fonts[0]], 10_000)) == "Night Owls"
 
 
 # ------------------------------------------------------------------ names from right to left

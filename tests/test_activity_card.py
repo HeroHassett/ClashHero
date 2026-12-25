@@ -216,6 +216,7 @@ async def test_the_activity_of_several_clans_has_their_names(db, drawings):
     one, both = drawings
     assert (one.title, one.clans) == ("Meadow", (CLAN,))
     assert (both.title, both.clans) == ("2 clans", ("Meadow", "#2VV"))  # a name that shows nothing
+    assert both.tags == (CLAN, "#2VV")  # for a name that no font here can draw
 
 
 async def test_the_activity_without_a_picture_has_the_same_lines(db, monkeypatch):

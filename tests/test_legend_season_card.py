@@ -675,6 +675,16 @@ async def test_logs_of_a_season_that_cant_be_shown(season_db, season):
         await run_logs(season_db, season)
 
 
+async def test_the_season_card_has_the_tag_of_a_clan_whose_name_shows_nothing(season_db):
+    async def picture(clan):
+        await season_db.execute(
+            "INSERT OR REPLACE INTO clans (clan_tag, name, updated_at) VALUES ('#C', ?, 'x')", (clan,)
+        )
+        return (await run_logs(season_db))["file"].fp.read()
+
+    assert await picture("\u3164") == await picture("#C")
+
+
 async def test_logs_of_a_player_who_left_go_on_with_the_nightly_ranking(season_db, monkeypatch):
     """Nobody reads them any more, so the count stored with their profile is from the day they left. Trophies
     and rank come from the last ranking then, and the table has the days nobody followed too."""

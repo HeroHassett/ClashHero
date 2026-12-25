@@ -413,9 +413,9 @@ def _drawn_texts(monkeypatch, details) -> list[str]:
     texts = []
     real = cards._draw_runs
 
-    def spy(draw, x, y, runs, fill):
+    def spy(draw, x, y, runs, fill, **kw):
         texts.append("".join(text for text, _ in runs))
-        return real(draw, x, y, runs, fill)
+        return real(draw, x, y, runs, fill, **kw)
 
     monkeypatch.setattr(cards, "_draw_runs", spy)
     cards.render_legend_season(card(details))

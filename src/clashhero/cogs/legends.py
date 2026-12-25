@@ -551,7 +551,8 @@ def army_battles(
         out.append(
             cards.ArmyBattle(
                 trophies=h.trophies,
-                opponent=h.opponent_name or h.opponent_tag,
+                opponent=h.opponent_name,
+                opponent_tag=h.opponent_tag,
                 opponent_th=h.opponent_th,
                 occurred_at=h.occurred_at,
                 stars=stars,
@@ -785,7 +786,8 @@ async def _season_image(
         )
         clan_name, clan_badge = await _player_clan(bot, player.row)
         if clan_name:
-            card = dataclasses.replace(card, clan_name=clan_name, clan_badge=clan_badge)
+            clan_tag = player.row["clan_tag"]
+            card = dataclasses.replace(card, clan_name=clan_name, clan_tag=clan_tag, clan_badge=clan_badge)
         if details:
             extra = season_details(summary)
             extra = dataclasses.replace(
@@ -1088,6 +1090,7 @@ async def _week_image(
         png = await asyncio.to_thread(
             cards.render_ranked_week,
             player_name=name,
+            player_tag=tag,
             trophies=trophies,
             cap=_week_cap(league, days),
             attacks=army_battles([h for d in days for h in d.stats.hits("attack")], armies=False),
@@ -1146,6 +1149,7 @@ async def _legend_day_file(
         png = await asyncio.to_thread(
             cards.render_legend_day,
             player_name=name,
+            player_tag=tag,
             day=day,
             today=today,
             trophies=trophies,

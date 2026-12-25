@@ -578,7 +578,7 @@ class Info(BaseCog):
                 [title], clans = names, (tags[0],)
                 url = found[tags[0]]["badge_url"] if found[tags[0]] else None
                 badge = (await cards.fetch_badges([url])).get(url) if url else None
-            card = cards.ActivityCard(title, clans, tuple(buckets), tz, days=days, badge=badge)
+            card = cards.ActivityCard(title, clans, tuple(buckets), tz, days, badge, tags=tuple(found))
             png = await asyncio.to_thread(cards.render_activity, card)
         except Exception:
             log.exception("Couldn't draw the activity chart for %s", tags)
