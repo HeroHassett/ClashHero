@@ -1510,17 +1510,20 @@ def raid_summary_embed(
         e.timestamp = happened(end, at)
         return e
 
-    def raider(i: int, m: Mapping[str, Any], linked: bool, icons: bool) -> str:
+    def raider(i: int, m: Mapping[str, Any], linked: bool, icons: bool, unused_linked: bool = False) -> str:
+        unused = m["attacks"] < m["attack_limit"]
+        linked = linked or unused and unused_linked
         who = _list_line(m["name"], _get(m, "player_tag"), _get(m, "town_hall"), linked, icons, twice)
-        used = f"{m['attacks']}/{m['attack_limit']}"
-        left = f" · {_arrow('down')} {used}" if m["attacks"] < m["attack_limit"] else ""
+        left = f" · {_arrow('down')} {m['attacks']}/{m['attack_limit']}" if unused else ""
         return f"**{i}.** {who} · **{m['loot'] or 0:,}**{left}"
 
+    # Too long with every name as a link: those who left attacks unused stay links, for leaders to look at.
+    all_linked, *shorter = LIST_STYLES
     return _described(
         build,
         [
             _in_one_piece(head, [("**Raiders**", [raider(i, m, *style) for i, m in enumerate(ranked, 1)])])
-            for style in LIST_STYLES
+            for style in (all_linked, (False, True, True), *shorter)
         ],
     )
 
