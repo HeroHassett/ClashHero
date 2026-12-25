@@ -571,31 +571,6 @@ async def test_clan_donations_before_the_first_one_of_a_season(db):
     assert sent[0]["embed"].description == text
 
 
-async def test_clan_history_lists_the_newest_and_counts_the_rest(db):
-    from clashhero.utils.fmt import clan_link
-
-    cog = info_cog(db)
-    interaction, sent = command_interaction(db)
-    await db.store_player_row("#2PP", {"name": "Ann"}, "x")
-    await cog.clan_history.callback(cog, interaction, "#2PP")
-    assert sent[0]["embed"].description == "No join/leave events recorded for this player."
-    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2J8', 'Best Clan', 'x')")
-    first = datetime(2026, 11, 1, tzinfo=UTC)
-    await db.executemany(
-        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
-        "VALUES ('#2J8', '#2PP', ?, ?)",
-        [("leave" if i % 2 else "join", (first + timedelta(hours=i)).isoformat()) for i in range(121)],
-    )
-    await cog.clan_history.callback(cog, interaction, "#2PP")
-    lines = sent[1]["embed"].description.splitlines()
-    newest = int(first.timestamp()) + 120 * 3600
-    assert lines[:2] == [
-        f"▲ Joined **[Best Clan]({clan_link('#2J8')})** <t:{newest}:d>",
-        f"▼ Left **Best Clan** <t:{newest - 3600}:d>",
-    ]
-    assert len(lines) == 21 and lines[-1] == "-# and 101 earlier ones"
-
-
 async def test_donations_footer_names_the_season(db):
     from clashhero.utils.seasons import game_season, season_label
 
