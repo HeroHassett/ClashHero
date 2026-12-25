@@ -150,9 +150,15 @@ def test_flag_line_shows_weight():
     ban = cog.flag_line({**base, "flag_type": "ban", "weight": 1, "name": None})
     assert ban.startswith(f"`#3` ⛔ **Ban** · [#P1]({player_link('#P1')})\n")
     assert cog.flag_line(base, player=False).split("\n")[0] == "`#3` ⚠️ **Strike ×3**"
-    expiring = cog.flag_line({**base, "reason": None, "expires_at": NOW.isoformat()})
-    assert "missed war" not in expiring and expiring.endswith(":R>") and " · expires <t:" in expiring
-    assert len(expiring.split("\n")) == 2
+    no_reason = cog.flag_line({**base, "reason": None})
+    assert "missed war" not in no_reason and len(no_reason.split("\n")) == 2
+
+
+@pytest.mark.parametrize(("days", "says"), [(3, "expires"), (-3, "expired")])
+def test_a_flag_expires_or_has_expired(days, says):
+    until = (datetime.now(UTC) + timedelta(days=days)).isoformat()
+    line = cog.flag_line({**flagged(1, "ban"), "expires_at": until})
+    assert line.endswith(f" · {says} {ts(until, 'R')}")
 
 
 def test_a_flag_leaves_out_who_gave_it_once_they_deleted_their_data():
