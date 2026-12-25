@@ -14,8 +14,8 @@ from discord.utils import escape_markdown
 from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
 from clashhero.cogs._log_embeds import outside_note
 from clashhero.constants import MAX_TOWN_HALL
+from clashhero.repos import capital as cap_repo
 from clashhero.repos import reminders as R
-from clashhero.repos.capital import GAMES_PLAYER_CAP
 from clashhero.services.outbox import send_to_channel
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import clip, data_fresh, guild_color, typed_text
@@ -382,7 +382,7 @@ class Reminders(BaseCog):
         max_th: app_commands.Range[int, 1, MAX_TOWN_HALL] | None = None,
         clan_roles: str | None = None,
         war_type: app_commands.Choice[str] | None = None,
-        games_below: app_commands.Range[int, 1, GAMES_PLAYER_CAP] | None = None,
+        games_below: app_commands.Range[int, 1, cap_repo.GAMES_PLAYER_CAP] | None = None,
         raid_min_left: app_commands.Range[int, 1, MAX_RAID_ATTACKS] | None = None,
     ) -> None:
         seconds = self._duration(type.value, duration)
@@ -474,7 +474,7 @@ class Reminders(BaseCog):
         max_th: app_commands.Range[int, 0, MAX_TOWN_HALL] | None = None,
         clan_roles: str | None = None,
         war_type: app_commands.Choice[str] | None = None,
-        games_below: app_commands.Range[int, 0, GAMES_PLAYER_CAP] | None = None,
+        games_below: app_commands.Range[int, 0, cap_repo.GAMES_PLAYER_CAP] | None = None,
         raid_min_left: app_commands.Range[int, 0, MAX_RAID_ATTACKS] | None = None,
     ) -> None:
         rem = await R.get_reminder(self.db, interaction.guild_id, id)
