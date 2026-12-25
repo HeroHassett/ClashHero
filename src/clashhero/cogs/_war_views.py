@@ -317,7 +317,8 @@ class WarPageButton(discord.ui.DynamicItem[discord.ui.Button], template=WAR_PAGE
 
 class CwlPageButton(discord.ui.DynamicItem[discord.ui.Button], template=CWL_PAGE_TEMPLATE):
     """Shows one CWL round on another page (or refreshes the page). The season is in the id, so
-    a button from an earlier season says that season is over instead of showing another war."""
+    a button from an earlier season shows its round as the bot recorded it, or says that the season is
+    over, but never another war."""
 
     def __init__(
         self,
@@ -873,11 +874,13 @@ def cwl_stat_view(
 
 
 def cwl_standings_view(
-    tag: str, season: str | None, clans: Sequence[discord.SelectOption]
+    tag: str, season: str | None, clans: Sequence[discord.SelectOption], *, refresh: bool = True
 ) -> discord.ui.View:
-    """🔄 and the clan menu under /cwl stats."""
+    """🔄 and the clan menu under /cwl stats. ``refresh``: False once the game doesn't give the group any
+    more, when 🔄 could only say that the season is over."""
     view = discord.ui.View(timeout=None)
-    view.add_item(SeasonRefreshButton("stats", tag, season, row=0))
+    if refresh:
+        view.add_item(SeasonRefreshButton("stats", tag, season, row=0))
     _add_clan_menu(view, "stats", tag, season, clans, row=1)
     return view
 

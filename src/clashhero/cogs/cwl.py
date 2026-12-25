@@ -34,6 +34,7 @@ from clashhero.cogs._war_embeds import (
     cwl_th_table,
     escape,
     fill_cwl_history,
+    league_line,
     lineup_embed,
     matchup_embed,
     missing_wars_line,
@@ -138,11 +139,18 @@ def season_title(season: str | None) -> str:
     return datetime.strptime(key, "%Y-%m").strftime("%B %Y") if key else season or MISSING
 
 
-def nothing_newer_line(month: str) -> str:
-    """Over an older season's page: why it isn't ``month``'s ("yet" only while that CWL can still
-    be played)."""
-    rest = "has been played yet" if utcnow() < cwl_over(month) else "is recorded"
-    return f"{ICONS['time']} No round of {season_title(month)} {rest}."
+def with_newer_line(text: str, season: str | None, *, no_group: bool = False) -> str:
+    """``text`` about the clan's latest CWL, which is over. Once another month has begun, a line over it
+    says why it isn't that month's ("yet" only while that CWL can still be played). ``no_group``: the game
+    gives no group of it, as while it looks for opponents."""
+    month, now = cwl_season_id(), utcnow()
+    if not season or season >= month:
+        return text
+    line = f"{ICONS['time']} No round of {season_title(month)} "
+    line += "has been played yet." if now < cwl_over(month) else "is recorded."
+    if no_group and cwl_search().contains(now):
+        line += " If CWL was just started, opponents are still being looked for."
+    return f"{line}\n{text}"
 
 
 async def cwl_season_autocomplete(
@@ -288,14 +296,41 @@ async def looking_for_opponents(bot: Any, clan_tag: str, error: Exception) -> bo
     )
 
 
-def pick_round(
-    rounds: Sequence[tuple[int, Any | None]], round_no: int | None, *, prefer_prep: bool
-) -> tuple[int, Any]:
-    """(round, our war) to show. ``rounds``: (round number, our war, or None when it couldn't be
-    loaded) for every round of ours that has started, oldest first. ``round_no`` when given; else
-    the newest round when ``prefer_prep`` (the one in preparation while there is one: what a lineup
-    is for), else the newest round whose battle has started."""
+class NoGroup(ResolveError):
+    """The game doesn't give the CWL group asked for: the clan has none, or already a ``newer`` one."""
+
+    def __init__(self, text: str, *, newer: bool = False) -> None:
+        super().__init__(text)
+        self.newer = newer
+
+
+@dataclass(frozen=True)
+class SeasonRounds:
+    """Our rounds of one CWL that have started, oldest first."""
+
+    wars: list[tuple[int, Any | None]]  # (round number, our war, or None when it couldn't be loaded)
+    season: str | None
+    group: Any = None  # None: the wars are the bot's own copies
+    over: bool = False  # the CWL is, by the group; without one, by the copies once the game gives none
+    latest: bool = True  # the clan's latest CWL, as far as known
+
+    @property
+    def past(self) -> bool:
+        """Whether the game no longer gives this CWL: what isn't recorded of it is gone."""
+        return self.over and self.group is None
+
+
+def pick_round(found: SeasonRounds, round_no: int | None, *, prefer_prep: bool) -> tuple[int, Any]:
+    """(round, our war) to show: ``round_no`` when given; else the newest round when ``prefer_prep``
+    (the one in preparation while there is one: what a lineup is for), else the newest round whose
+    battle has started."""
+    rounds = found.wars
     if round_no:
+        if found.past and not dict(rounds).get(round_no):
+            raise ResolveError(
+                f"Round {round_no} of {season_title(found.season)} isn't recorded, and the game no longer "
+                "gives it."
+            )
         for r, w in rounds:
             if r == round_no:
                 if w is None:
@@ -370,16 +405,19 @@ class CWL(BaseCog):
             raise await self._no_group(clan_tag, season)
         return group
 
-    async def _no_group(self, clan_tag: str, season: str | None) -> ResolveError:
+    async def _no_group(self, clan_tag: str, season: str | None) -> NoGroup:
         """What to say when the game gives no league group for the clan. ``season``: of the message whose
         button was pressed, so the clan had one then."""
-        clan, now = await self._clan(clan_tag), utcnow()
-        if cwl_search().contains(now) or (season and now < cwl_over(season)):
-            return ResolveError(
+        clan, now, month = await self._clan(clan_tag), utcnow(), cwl_season_id()
+        playing = now < cwl_over(month) and (
+            season == month or await war_repo.stored_cwl_rounds(self.db, clan_tag, month)
+        )
+        if playing or cwl_search().contains(now):
+            return NoGroup(
                 f"The game gives no CWL group for {clan} right now. If CWL was just started, opponents are "
                 "still being looked for; try again in a few minutes."
             )
-        return ResolveError(f"{clan} isn't in a CWL group. The next CWL starts {ts(next_cwl())}.")
+        return NoGroup(f"{clan} isn't in a CWL group. The next CWL starts {ts(next_cwl())}.")
 
     @staticmethod
     def _round_tags(group: Any) -> list[list[str]]:
@@ -500,19 +538,23 @@ class CWL(BaseCog):
         """The clan's league group and its season ("YYYY-MM"). ``season`` (from a button): the
         season the message was about; once it's over, says so (``run``: how to see this
         season's) instead of showing another season."""
-        over = ResolveError(
-            f"That message is from the {season_title(season)} CWL season, which is over. {run}"
-        )
+        over = f"That message is from the {season_title(season)} CWL season, which is over. {run}"
         try:
             group = await self._group(clan_tag, season)
-        except ResolveError:
+        except NoGroup:
             if season and season < cwl_season_id():
-                raise over from None
+                raise NoGroup(over) from None
             raise
         group_season = cwl_season_key(getattr(group, "season", None))
-        if season and group_season and season != group_season:  # the older one can come from its memory
-            raise over if season < group_season else await self._no_group(clan_tag, season)
+        if season and group_season and season < group_season:
+            raise NoGroup(over, newer=True)
+        if season and group_season and season > group_season:  # the game still gives the one before
+            raise await self._no_group(clan_tag, season)
         return group, group_season
+
+    async def _latest_season(self, clan_tag: str) -> str:
+        """The clan's latest CWL with battles on record, this month's without any."""
+        return next(iter(await war_repo.cwl_seasons(self.db, [clan_tag])), cwl_season_id())
 
     async def _clan_options(self, guild_id: int | None, clan_tag: str) -> list[discord.SelectOption]:
         """The server's clans for the clan menu (the shown one ticked)."""
@@ -522,22 +564,31 @@ class CWL(BaseCog):
         return war_views.clan_options([(r["clan_tag"], r["name"]) for r in rows], clan_tag)
 
     async def _rounds(
-        self, clan_tag: str, season: str | None, run: str
-    ) -> tuple[list[tuple[int, Any | None]], str | None, Any]:
-        """(rounds as for :meth:`_season_wars`, the season, the league group). While the API is
-        down: the bot's own copies of this season's rounds, and no group (None)."""
+        self, clan_tag: str, season: str | None, run: str, *, records: bool = False
+    ) -> SeasonRounds:
+        """Our rounds of the clan's CWL. While the API is down: the bot's own copies of this season's.
+        ``records``: also when the game doesn't give the group (any more), those of ``season`` or else of
+        the clan's latest CWL, instead of saying so."""
         try:
             group, group_season = await self._current_group(clan_tag, season, run)
-            return await self._season_wars(clan_tag, group), group_season, group
+            wars = await self._season_wars(clan_tag, group)
+            return SeasonRounds(wars, group_season, group, over=group_ended(group))
         except Exception as e:
-            if isinstance(e, ResolveError) or not api_down(e, self.bot):
+            gone = records and isinstance(e, NoGroup)
+            if not gone and (isinstance(e, ResolveError) or not api_down(e, self.bot)):
                 raise
-            key = season or cwl_season_id()
+            latest = await self._latest_season(clan_tag)
+            key = season or (latest if gone else cwl_season_id())
             rows = await war_repo.stored_cwl_rounds(self.db, clan_tag, key)
             if not rows:
                 raise
-            wars = {r["cwl_round"]: await war_repo.stored_war_object(self.db, r) for r in rows}
-            return [(n, wars.get(n)) for n in range(1, max(wars) + 1)], key, None
+            copies = {r["cwl_round"]: await war_repo.stored_war_object(self.db, r) for r in rows}
+            return SeasonRounds(
+                [(n, copies.get(n)) for n in range(1, max(copies) + 1)],
+                key,
+                over=gone and war_repo.cwl_is_over(rows, utcnow()),
+                latest=key == latest and not (gone and e.newer),
+            )
 
     async def round_war(
         self,
@@ -551,12 +602,11 @@ class CWL(BaseCog):
         round didn't load) for /war remaining: ``round_no``, else ``live`` (the clan's current war:
         its round found by its war tag), else the newest round whose battle has started.
         ``season`` (from a button): the season the message was about."""
-        rounds, group_season, group = await self._rounds(
-            clan_tag, season, "Run `/war remaining` for this season's rounds."
-        )
+        found = await self._rounds(clan_tag, season, "Run `/war remaining` for this season's rounds.")
+        rounds = found.wars
         live_tag = getattr(live, "war_tag", None)
-        if group is not None:
-            tags_by_round = list(enumerate(self._round_tags(group), 1))
+        if found.group is not None:
+            tags_by_round = list(enumerate(self._round_tags(found.group), 1))
         else:  # stored rounds: their own war tags
             tags_by_round = [(n, [getattr(w, "war_tag", None)]) for n, w in rounds]
         live_round = next((i for i, tags in tags_by_round if live_tag and live_tag in tags), None)
@@ -565,10 +615,10 @@ class CWL(BaseCog):
             rounds = [(n, live if n == live_round else w) for n, w in rounds]
             r, war = live_round, live
         else:
-            r, war = pick_round(rounds, round_no, prefer_prep=False)
+            r, war = pick_round(found, round_no, prefer_prep=False)
         notice = None if round_no else not_loaded_notice(rounds, r, war, prefer_prep=False)
         wars = [(n, w) for n, w in rounds if w is not None]
-        return r, war, group_season, round_options(wars, clan_tag, r), notice
+        return r, war, found.season, round_options(wars, clan_tag, r), notice
 
     async def render_page(
         self,
@@ -578,17 +628,23 @@ class CWL(BaseCog):
         round_no: int | None = None,
         *,
         season: str | None = None,
+        finished: bool = False,
     ) -> tuple[discord.Embed, discord.ui.View]:
         """One CWL round as the Overview, Lineup, Matchup or Attacks page, with the page buttons
         and the round menu. Default round: the one in preparation for the lineup and matchup,
         else the newest round whose battle has started. ``season`` (from a button): the season the
-        message was about, so a click after it ended says so instead of showing another war."""
-        rounds, group_season, group = await self._rounds(
-            clan_tag, season, "Run `/cwl round` for this season's rounds."
+        message was about; once the game doesn't give it any more, its rounds as the bot recorded them,
+        or that it's over. ``finished``: a clan without a group gets its latest CWL in the same way (not
+        on /war current, where it just has no war)."""
+        found = await self._rounds(
+            clan_tag,
+            season,
+            "Run `/cwl round` for this season's rounds.",
+            records=finished or season is not None,
         )
         prefer_prep = page in ("lineup", "matchup")
-        r, war = pick_round(rounds, round_no, prefer_prep=prefer_prep)
-        wars = [(n, w) for n, w in rounds if w is not None]
+        r, war = pick_round(found, round_no, prefer_prep=prefer_prep)
+        wars = [(n, w) for n, w in found.wars if w is not None]
         color = await guild_color(self.bot, guild_id)
         label = f"CWL round {r}"
         if page == "overview":
@@ -598,18 +654,23 @@ class CWL(BaseCog):
             e = attacks_embed(war, clan_tag, color, label=label, outside=outside)
         else:
             tags = [m.tag for side in (war.clan, war.opponent) for m in side.members]
-            heroes = {} if group is None else await war_views.HEROES.get(self.coc, tags)  # no API to ask
+            down = found.group is None and not found.past  # no API to ask
+            heroes = {} if down else await war_views.HEROES.get(self.coc, tags)
             if page == "lineup":
                 e = lineup_embed(war, clan_tag, color, label=label, heroes=heroes or None)
             else:
                 e = matchup_embed(war, clan_tag, color, label=label, heroes=heroes)
+        if found.over:  # a running CWL needs no month
+            e.title = f"{e.title} · {season_title(found.season)}"
+            if found.latest:
+                e.description = with_newer_line(e.description, found.season, no_group=found.group is None)
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
         attacks_round = None
         if state_value(war) == "preparation":  # its attacks are the round on its battle day
-            attacks_round = pick_round(rounds, None, prefer_prep=False)[0]
-        view = cwl_page_view(page, clan_tag, group_season, r, round_options(wars, clan_tag, r), attacks_round)
-        notice = None if round_no else not_loaded_notice(rounds, r, war, prefer_prep=prefer_prep)
-        stored = STORED_NOTICE if getattr(war, "stored", False) else None
+            attacks_round = pick_round(found, None, prefer_prep=False)[0]
+        view = cwl_page_view(page, clan_tag, found.season, r, round_options(wars, clan_tag, r), attacks_round)
+        notice = None if round_no else not_loaded_notice(found.wars, r, war, prefer_prep=prefer_prep)
+        stored = STORED_NOTICE if getattr(war, "stored", False) and not found.past else None
         return with_notice(e, maintenance_notice(self.bot) or notice or stored), view
 
     # ------------------------------------------------------------------ live views
@@ -630,7 +691,7 @@ class CWL(BaseCog):
     ) -> None:
         tag = await resolve_clan_for(interaction, clan, user, must_be_tracked=False)
         await interaction.response.defer()
-        e, view = await self.render_page(interaction.guild_id, tag, "overview", round)
+        e, view = await self.render_page(interaction.guild_id, tag, "overview", round, finished=True)
         await interaction.followup.send(embed=e, view=view)
 
     @cwl.command(name="lineup", description="Both lineups for a CWL round, with hero levels")
@@ -649,7 +710,7 @@ class CWL(BaseCog):
     ) -> None:
         tag = await resolve_clan_for(interaction, clan, user, must_be_tracked=False)
         await interaction.response.defer()
-        e, view = await self.render_page(interaction.guild_id, tag, "lineup", round)
+        e, view = await self.render_page(interaction.guild_id, tag, "lineup", round, finished=True)
         await interaction.followup.send(embed=e, view=view)
 
     @cwl.command(
@@ -672,10 +733,18 @@ class CWL(BaseCog):
         self, guild_id: int | None, clan_tag: str, *, season: str | None = None
     ) -> tuple[discord.Embed, discord.ui.View, list[discord.File]]:
         """The group's standings (with our rounds under them), 🔄 and the clan menu, and the
-        standings card when it can be drawn. ``season``: as for :meth:`render_page`."""
-        group, group_season = await self._current_group(
-            clan_tag, season, "Run `/cwl stats` for this season's standings."
-        )
+        standings card when it can be drawn. A clan without a group gets only our rounds of its latest
+        CWL. ``season`` (from 🔄): the season the message was about; once it's over this says so, and the
+        full table stays."""
+        try:
+            group, group_season = await self._current_group(
+                clan_tag, season, "Run `/cwl stats` for this season's standings."
+            )
+        except NoGroup:
+            page = None if season else await self._recorded_results(guild_id, clan_tag)
+            if page is None:
+                raise
+            return page
         wars = await self._group_wars(clan_tag, group)
         if wars.asked and wars.missing == wars.asked:
             raise ResolveError(NOT_RESPONDING)
@@ -718,6 +787,8 @@ class CWL(BaseCog):
         if results:
             title = f"{escape(name or clan_tag)} by round"
             description += "\n\n" + "\n".join([header(title, "war"), *results])
+        if final:
+            description = with_newer_line(description, group_season)
         e = await make_embed(
             self.bot, guild_id, title=f"CWL standings · {season_title(group.season)}", description=description
         )
@@ -735,6 +806,37 @@ class CWL(BaseCog):
             return e, view, []
         e.set_image(url="attachment://cwl.png")
         return e, view, [discord.File(io.BytesIO(card), filename="cwl.png")]
+
+    async def _recorded_results(
+        self, guild_id: int | None, clan_tag: str
+    ) -> tuple[discord.Embed, discord.ui.View, list[discord.File]] | None:
+        """/cwl stats once the game no longer gives the group: our rounds of the clan's latest CWL, as the
+        bot recorded them. None without any, or while that CWL is still on."""
+        season = await self._latest_season(clan_tag)
+        rows = await war_repo.stored_cwl_rounds(self.db, clan_tag, season)
+        if not rows or not war_repo.cwl_is_over(rows, utcnow()):
+            return None
+        wars = {r["cwl_round"]: await war_repo.stored_war_object(self.db, r) for r in rows}
+        rounds = [[war_to_standing_row(wars[n])] if n in wars else [] for n in range(1, max(wars) + 1)]
+        league = await self._season_league(clan_tag, season, running=False)
+        head = [
+            league_line(league, "**Season over**"),
+            "The game no longer gives this group's standings, so here are our own rounds.",
+            (await self._recorded_rounds([clan_tag], season)).get(clan_tag, ""),
+        ]
+        row = await self.db.get_clan_row(clan_tag)
+        title = header(f"{escape(row['name'] if row else wars[max(wars)].clan.name)} by round", "war")
+        text = "\n".join([*(x for x in head if x), "", title, *cwl_round_results(rounds, clan_tag)])
+        e = await make_embed(
+            self.bot,
+            guild_id,
+            title=f"CWL standings · {season_title(season)}",
+            description=with_newer_line(text, season, no_group=True),
+        )
+        e.timestamp = discord.utils.utcnow()
+        clans = await self._clan_options(guild_id, clan_tag)
+        view = war_views.cwl_standings_view(clan_tag, season, clans, refresh=False)
+        return await self._with_clan(e, clan_tag), view, []
 
     async def _group_wars(self, clan_tag: str, group: Any) -> GroupWars:
         """Every war in the group so far."""
@@ -921,11 +1023,11 @@ class CWL(BaseCog):
             lines.append(cwl_next_round_line(*next_round, clan_tag))
         head = "\n".join(line for line in lines if line)
         table = cwl_th_table(group.clans, clan_tag)
+        text = f"{head}\n\n{table}" if head else table
+        if group_ended(group):
+            text = with_newer_line(text, group_season)
         e = await make_embed(
-            self.bot,
-            guild_id,
-            title=f"CWL group · {season_title(group.season)}",
-            description=f"{head}\n\n{table}" if head else table,
+            self.bot, guild_id, title=f"CWL group · {season_title(group.season)}", description=text
         )
         e.set_footer(text="Players at each Town Hall level · » this clan")
         e.timestamp = discord.utils.utcnow()  # when it was read: 🔄 visibly updates it
@@ -993,8 +1095,7 @@ class CWL(BaseCog):
         and the clan menu. ``season``: None for the clan's latest CWL with battles, which says why
         it isn't this month's unless somebody ``picked`` it. The attacks page also says who's still
         to attack in the round on its battle day, with a button to that round's Attacks page."""
-        month = cwl_season_id()
-        latest = next(iter(await war_repo.cwl_seasons(self.db, [clan_tag])), month)
+        latest = await self._latest_season(clan_tag)
         season = season or latest
         rows = await war_repo.cwl_member_stats(self.db, clan_tag, season)
         title = f"{CWL_STAT_TITLES.get(stat, CWL_STAT_TITLES['stars'])} · {season_title(season)}"
@@ -1007,8 +1108,8 @@ class CWL(BaseCog):
             recorded = (await self._recorded_rounds([clan_tag], season)).get(clan_tag, "")
             note = "\n".join(x for x in (recorded, left) if x)
             description, footer = cwl_stat_page(rows, stat, note=note)
-            if season == latest < month and not picked:
-                description = f"{nothing_newer_line(month)}\n{description}"
+            if season == latest and not picked:
+                description = with_newer_line(description, season)
         else:
             description, footer = await self._why_empty(clan_tag, season), None
         e = await make_embed(self.bot, guild_id, title=title, description=description)
