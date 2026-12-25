@@ -1,6 +1,7 @@
 """The members' side of a roster: signing up, saying no and taking an account off, each with one press on
 the private page behind a button of the post, and what the answer and the leaders' log say then."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import discord
@@ -24,6 +25,7 @@ from clashhero.cogs import _roster_views as views
 from clashhero.cogs import rosters as cog_mod
 from clashhero.cogs.accounts import Accounts
 from clashhero.repos import rosters as repo
+from clashhero.repos.roster_weights import preset_setting
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.style import FAILURE, SUCCESS
 
@@ -665,6 +667,53 @@ async def test_the_optout_command_for_somebody_elses_account(db, january):
     await add_player(db, "#2PP", name="Berta", link=OTHER)
     with pytest.raises(ResolveError, match=r"^\*\*Berta\*\* \(`#2PP`\) isn't on \*\*January CWL\*\*\.$"):
         await roster_optout(db, january, "#2PP")
+
+
+# ------------------------------------------------------------------ several rosters of a category
+
+
+async def test_a_no_on_one_roster_leaves_the_others_open(db, january):
+    """An account plays on one of them, and "not here, but there" is a common answer. Opt out keeps the
+    no, so that it can't be what bars the account elsewhere."""
+    await put(db, january, "#PQL", OUT)
+    second = await make(db, "Second CWL", end_time=FUTURE)
+    me = Member(db, second)
+    assert not await me.asked_again()  # who said no on one of them isn't pinged for the next
+    await me.opt_out()
+    assert me.buttons() == [OUT]  # but may say no there as well
+    await me.sign_up()
+    await me.press(SEVEN)
+    assert await me.where() == {"#PQL": SEVEN} and await where(db, january) == {"#PQL": OUT}
+    suggested = await views.build_suggestion(
+        me.bot,
+        await repo.get_roster(db, second),
+        size=5,
+        substitutes=0,
+        cwl_seasons=1,
+        setting=preset_setting("cwl_first"),
+        now=datetime.now(UTC),
+    )
+    assert [s.candidate.tag for s in suggested.confirmed] == ["#PQL"]
+
+
+async def test_an_account_still_plays_on_one_roster_of_a_category_only(db, january):
+    """Also when the no on the first one is taken back."""
+    await put(db, january, "#PQL", OUT)
+    second = await make(db, "Second CWL", end_time=FUTURE)
+    await put(db, second, "#PQL", SEVEN)
+    me = Member(db, january)
+    await me.sign_up()
+    assert me.buttons() == []
+    assert me.page["embed"].fields[0].value == "**Alice** is already on **Second CWL**."
+    refused = "**Alice** (`#PQL`): already on Second CWL."
+    assert (await command(db, january, "signup_cmd", "#PQL", SUB)).description == f"❌ {refused}"
+    assert (await manage_add(db, january, "#PQL", "Confirmed")).description == f"❌ {refused}"
+    moved = await command(db, january, "manage_move", "#PQL", None, "Confirmed", user_id=LEADER)
+    assert moved.description == f"❌ Nobody was moved to **January CWL** · **Confirmed**.\n\n{refused}"
+    assert await where(db, january) == {"#PQL": OUT}
+    await repo.update_roster(db, january, allow_multi_signup=1)
+    await command(db, january, "signup_cmd", "#PQL", SUB)
+    assert await where(db, january) == {"#PQL": SUB}
 
 
 # ------------------------------------------------------------------ without a linked account

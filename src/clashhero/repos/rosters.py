@@ -650,11 +650,13 @@ async def other_roster_in_category(
     exclude_roster_id: int,
     also_exclude: int | None = None,
 ) -> Row | None:
-    """Another roster of the same category this player is already on (for the multi-signup rule).
-    ``also_exclude``: a roster the player is leaving (a move)."""
+    """Another roster of the same category this player is already on (for the multi-signup rule): one
+    they said no on ("Not participating") doesn't count. ``also_exclude``: a roster the player is
+    leaving (a move)."""
     return await db.fetchone(
         "SELECT r.* FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
-        "WHERE r.guild_id = ? AND r.category = ? AND m.player_tag = ? AND r.id != ? AND r.id != ? LIMIT 1",
+        "WHERE r.guild_id = ? AND r.category = ? AND m.player_tag = ? AND r.id != ? AND r.id != ? "
+        f"AND {PARTICIPATING_SQL} LIMIT 1",
         (guild_id, category, player_tag, exclude_roster_id, also_exclude or exclude_roster_id),
     )
 
@@ -701,12 +703,14 @@ async def suggestion_candidate_rows(db: Database, roster: Mapping[str, Any]) -> 
 
 
 async def tags_on_other_rosters(
-    db: Database, guild_id: int, category: str, exclude_roster_id: int
+    db: Database, guild_id: int, category: str, exclude_roster_id: int, *, said_no: bool = False
 ) -> dict[str, str]:
-    """player_tag -> roster name for signups on other rosters of the same category."""
+    """player_tag -> roster name for signups on other rosters of the same category. ``said_no``: with
+    the "Not participating" ones, who have answered but may still play on this roster."""
+    playing = "" if said_no else f"AND {PARTICIPATING_SQL} "
     rows = await db.fetchall(
         "SELECT m.player_tag, r.name FROM roster_members m JOIN rosters r ON r.id = m.roster_id "
-        "WHERE r.guild_id = ? AND r.category = ? AND r.id != ? ORDER BY r.created_at, r.id",
+        f"WHERE r.guild_id = ? AND r.category = ? AND r.id != ? {playing}ORDER BY r.created_at, r.id",
         (guild_id, category, exclude_roster_id),
     )
     out: dict[str, str] = {}
