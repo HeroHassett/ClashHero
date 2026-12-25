@@ -42,6 +42,7 @@ from clashhero.cogs._info_embeds import (
     profile_text,
     render_histogram,
     render_th_distribution,
+    requirements,
     rushed_blocks,
     th_distribution,
     unit_levels,
@@ -153,10 +154,7 @@ def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
     if c.public_war_log:
         record += [f"{arrow('down')} **{c.war_losses or 0:,}** lost", f"**{c.war_ties or 0:,}** tied"]
     record.append(f"**{c.war_win_streak or 0}** win streak")
-    reqs = []
-    if getattr(c, "required_townhall", None):
-        reqs.append(_bold_icon(EMOJIS.town_hall(c.required_townhall), f"TH{c.required_townhall}+"))
-    reqs.append(_bold_icon(trophy, f"{c.required_trophies or 0:,}"))
+    asks = ("required_townhall", "required_trophies", "required_builder_base_trophies")
     fields = [
         ("Level", f"**{c.level}**", True),
         ("Members", f"**{c.member_count}**/50", True),
@@ -171,7 +169,7 @@ def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
             True,
         ),
         ("War Log", "Public" if c.public_war_log else "Private", True),
-        ("Requirements", "\n".join(reqs), True),
+        ("Requirements", requirements(*(getattr(c, need, None) for need in asks)), True),
         ("Clan Points", _bold_icon(trophy, f"{c.points or 0:,}"), True),
         ("Capital Points", f"**{getattr(c, 'capital_points', 0) or 0:,}**", True),
     ]

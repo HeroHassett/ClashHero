@@ -145,7 +145,8 @@ class Live(BaseCog):
             return L.last_seen_embed(name, rows, color=color, **badge)
         if kind == "clan_embed":
             members = await self.db.clan_member_rows(clan_tag)
-            return L.clan_showcase_embed(clan, members, (options or {}).get("description"), color)
+            seen = await self.db.load_snapshot(f"clan:{clan_tag}") or {}
+            return L.clan_showcase_embed(clan, members, seen.get("settings") or {}, color)
         raise ValueError(kind)
 
     async def _war(self, kind: str, clan_tag: str) -> tuple[Any, str]:
@@ -184,6 +185,11 @@ class Live(BaseCog):
         await self.refresh_kind("war_embed", e.clan_tag)
         if e.war.get("war_type") == "cwl":
             await self.refresh_kind("cwl_embed", e.clan_tag)
+
+    @commands.Cog.listener()
+    async def on_clash_clan_settings(self, e: ev.ClanSettingsChanged) -> None:
+        """A new description or requirement."""
+        await self.refresh_kind("clan_embed", e.clan_tag)
 
     @commands.Cog.listener()
     async def on_clash_maintenance(self, e: ev.MaintenanceChanged) -> None:
@@ -323,13 +329,7 @@ class Live(BaseCog):
         clan: str | None = None,
         channel: discord.TextChannel | None = None,
     ) -> None:
-        tag = await resolve_clan(interaction, clan)
-        description = None
-        try:
-            description = (await self.coc.get_clan(tag)).description
-        except Exception:
-            log.debug("Could not fetch clan description", exc_info=True)
-        await self._create(interaction, "clan_embed", tag, channel, {"description": description or ""})
+        await self._create(interaction, "clan_embed", clan, channel)
 
     @live.command(name="remove", description="Stop a live message and delete it")
     @app_commands.choices(kind=KIND_CHOICES)

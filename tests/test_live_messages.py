@@ -333,14 +333,19 @@ async def test_a_message_discord_cant_delete_now_is_tried_again_for_a_moment(db,
 # ------------------------------------------------------------------ the commands
 
 
-async def clan(db, tag, name):
-    """A clan of server 1."""
+async def clan(db, tag, name, **settings):
+    """A clan of server 1, with what its leader set in the game."""
     await db.execute(
         "INSERT INTO clans (clan_tag, name, badge_url, level, member_count, updated_at) "
         "VALUES (?, ?, 'https://badge/x.png', 10, 48, 'x')",
         (tag, name),
     )
     await db.add_guild_clan(1, tag)
+    await set_in_game(db, tag, **settings)
+
+
+async def set_in_game(db, tag, **settings):
+    await db.save_snapshot(f"clan:{tag}", {"settings": settings}, "x")
 
 
 @pytest.fixture
@@ -355,7 +360,7 @@ def general():
 
 @pytest.fixture
 async def cog(db, now, war_log, general):
-    await clan(db, ALPHA, "Alpha")
+    await clan(db, ALPHA, "Alpha", description="War every Tuesday")
     return Live(Bot(db, war_log, general))
 
 
@@ -451,6 +456,45 @@ async def test_the_live_legend_leaderboard_can_be_stopped_with_the_others(cog, w
     assert war_log.messages == {} and await db.live_messages(BOARD_KIND) == []
     with pytest.raises(ResolveError, match=r"There's no live \*\*Legend leaderboard\*\* for this server\."):
         await remove()
+
+
+# ------------------------------------------------------------------ what a clan's leader changes in the game
+
+
+def change(tag):
+    return ev.ClanSettingsChanged(tag, "Alpha", [("description", None, None)])
+
+
+async def test_the_clan_message_follows_the_clans_description(cog, war_log, db):
+    await use(cog, Live.live_clan, war_log, ALPHA)
+    [message] = war_log.messages
+    assert war_log.messages[message].description == "War every Tuesday"
+    await set_in_game(db, ALPHA, description="TH17+ only")
+    await cog.on_clash_clan_settings(change(ALPHA))
+    assert war_log.messages[message].description == "TH17+ only"
+
+
+async def test_a_change_redraws_no_other_clans_message(cog, war_log, db):
+    await clan(db, BRAVO, "Bravo", description="Everybody")
+    await use(cog, Live.live_clan, war_log, BRAVO)
+    await set_in_game(db, BRAVO, description="Nobody")
+    await cog.on_clash_clan_settings(change(ALPHA))
+    assert [e.description for e in war_log.messages.values()] == ["Everybody"]
+
+
+async def test_a_clan_message_made_during_maintenance_has_its_description(cog, war_log):
+    """It's what the bot read last: nobody has to ask the game for it."""
+    cog.bot.collector.in_maintenance = True
+    await use(cog, Live.live_clan, war_log, ALPHA)
+    [message] = war_log.messages.values()
+    assert message.description == "War every Tuesday" and "maintenance" in message.author.name
+
+
+async def test_a_clan_message_from_the_version_before_has_the_description_of_today(cog, war_log, db):
+    await db.upsert_live_message(1, "clan_embed", ALPHA, WAR_LOG, 5, {"description": "Of last year"})
+    war_log.messages[5] = board("Of last year")
+    await cog.slow_loop.coro(cog)
+    assert war_log.messages[5].description == "War every Tuesday"
 
 
 # ------------------------------------------------------------------ wars and rounds
