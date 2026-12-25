@@ -1629,7 +1629,7 @@ async def test_repick_fills_a_swap_paused_for_lack_of_fresh_bases(db, monkeypatc
         "#P2": ("kept", "paused", moat),
     }
     panel = (await cwl_bases.get_round(db, rid))["panel_message_id"]
-    assert notices(w.channel) == [out_of("**TH16**, so those players keep the base they have", 2, panel)]
+    assert notices(w.channel) == [out_of("**TH16**, so 2 players keep the base they have", 2, panel)]
     panel = w.channel.sent[(await cwl_bases.get_round(db, rid))["panel_message_id"] - 5000][1]["embed"]
     line = next(x for x in panel.description.splitlines() if x.endswith(" Alpha"))
     assert "⏸️" in line and "swap paused" in panel.description  # the panel shows the paused swap
