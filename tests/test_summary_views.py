@@ -819,7 +819,8 @@ async def test_pages_with_nothing_to_count_yet_say_what_and_since_when(db):
         e, _ = await cog.render_page(interaction, page, "current", None, kind)
         assert (e.description, e.fields) == (text, []), page
     e, _ = await cog.render_page(interaction, "clan-games", None, None)
-    assert e.description.startswith("No Clan Games points yet.\n") and "```" not in e.description
+    said = ("No Clan Games points yet.\n", "ClashHero has no points recorded for ")  # during them, after them
+    assert e.description.startswith(said) and "```" not in e.description
     last = season_label(previous_game_season())
     e, _ = await cog.render_page(interaction, "donations", "previous", None)
     assert e.description == f"No donations recorded in the season {last}."
