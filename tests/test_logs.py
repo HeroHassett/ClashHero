@@ -1048,6 +1048,12 @@ def test_cwl_war_without_a_round_reads_victory():
         assert f"**{word}**" in E.war_state_embed({**base, "result": result}, "warEnded").description
 
 
+def test_the_sign_of_a_result():
+    for result, start in (("win", "▲ **Victory**"), ("lose", "▼ **Defeat**"), ("tie", "➖ **Tie**")):
+        assert E.war_state_embed({**WAR, "result": result}, "warEnded").description.startswith(start)
+    assert E.war_state_embed({**WAR, "result": None}, "warEnded").description.startswith("**War ended**")
+
+
 def test_result_post_with_an_incomplete_record_shows_only_attacks():
     # The bot missed some of our attacks: summarize_war leaves triples and top attackers out.
     embed = E.war_state_embed(WAR, "warEnded", summary=war_summary(used=10, possible=10, triples=None))

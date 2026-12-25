@@ -35,7 +35,7 @@ from clashhero.cogs._live_embeds import (
     since_text,
     trophy_table,
 )
-from clashhero.cogs._log_embeds import arrow, clan_author, month_label, star_icon
+from clashhero.cogs._log_embeds import arrow, clan_author, month_label, result_arrow, star_icon
 from clashhero.cogs._options import CHANNEL_OPTION, CLANS_OPTION
 from clashhero.cogs._war_embeds import (
     DEFAULT_TYPE_LABEL,
@@ -272,26 +272,27 @@ async def _war_stats(
     return body + player_table(rows, ["#", "3★%", "3★", "MISS"])
 
 
-def result_icon(result: str | None) -> str:
-    """Green ▲ for a win, red ▼ for a loss, ➖ for a tie."""
-    return {"win": arrow("up"), "lose": arrow("down"), "tie": "➖"}.get(result or "", "•")
+def recent_war_line(r, clan: str | None) -> str:
+    """``▲ ★ **60**–36 · CWL · **Alpha** vs Rivals``: the result first. ``clan``: None on a board of one
+    clan. The percentages stand in a line only when they decided the war, and the score not at all when
+    the bot missed the war's end and no war log told how it went."""
 
+    def short(name: str) -> str:
+        return escape_markdown(shown_name(clip(name, 20)))
 
-def recent_war_line(r, clan: str) -> str:
-    """``▲ **Alpha** vs Rivals · ★ **5**–3 · 90.0%–60.0%`` (and CWL or Friendly when it was); without
-    a score when the bot missed the war's end and no war log told how it went."""
-    kind = {"cwl": "CWL", "friendly": "Friendly"}.get(r["war_type"])
-    opponent = r["opponent_name"]
-    vs = f" vs {escape_markdown(shown_name(clip(opponent, 20)))}" if opponent else ""
-    score = [
-        f"{star_icon()} **{r['clan_stars'] or 0}**–{r['opponent_stars'] or 0}",
-        f"{r['clan_destruction'] or 0:.1f}%–{r['opponent_destruction'] or 0:.1f}%",
-    ]
-    parts = [
-        f"{result_icon(r['result'])} **{escape_markdown(shown_name(clan))}**{vs}",
-        *(score if r["result"] else ["final score not known"]),
-    ]
-    return SEP.join([*parts, kind] if kind else parts)
+    result, ours, theirs = r["result"], r["clan_stars"] or 0, r["opponent_stars"] or 0
+    parts = ["• Final score not known"]
+    if result:
+        parts = [f"{result_arrow(result)} {star_icon()} **{ours}**–{theirs}"]
+        if ours == theirs and result != "tie":
+            a, b = r["clan_destruction"] or 0, r["opponent_destruction"] or 0
+            digits = 1 if f"{a:.1f}" != f"{b:.1f}" else 2
+            parts.append(f"{a:.{digits}f}%–{b:.{digits}f}%")
+    parts += {"cwl": ["CWL"], "friendly": ["Friendly"]}.get(r["war_type"], [])
+    sides = [f"**{short(clan)}**"] if clan else []
+    if r["opponent_name"]:
+        sides.append(f"vs {short(r['opponent_name'])}")
+    return SEP.join([*parts, " ".join(sides)] if sides else parts)
 
 
 async def _war_results(
@@ -315,8 +316,10 @@ async def _war_results(
     else:
         body += no_results_text(w, "random", w.end if final else ref)
     ended = [r for r in await stats.wars_rows(db, tags, w.start, w.end) if r["state"] == "warEnded"]
+    several = len(tags) > 1
     recent = [
-        recent_war_line(r, clip(names.get(r["clan_tag"], r["clan_tag"]), 20)) for r in reversed(ended[-10:])
+        recent_war_line(r, names.get(r["clan_tag"], r["clan_tag"]) if several else None)
+        for r in reversed(ended[-10:])
     ]
     if recent:
         body += "\n" + _heading("Recent wars") + "\n".join(recent)

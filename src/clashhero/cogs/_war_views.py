@@ -941,9 +941,12 @@ def _option_emoji(name: str) -> discord.PartialEmoji | None:
     return emoji if emoji is not None and emoji.id else None
 
 
+RESULT_EMOJIS = {"win": "ui_arrow_up", "lose": "ui_arrow_down", "tie": "ui_draw"}
+
+
 def round_options(wars: Sequence[tuple[int, Any]], clan_tag: str, shown: int) -> list[discord.SelectOption]:
-    """A menu option per round we have a war in: its state, the opponent and the score, with a
-    green or red arrow for a round won or lost (or being won or lost); ``shown`` ticked."""
+    """A menu option per round we have a war in: its state, the opponent and the score, with the
+    result's arrow (as it stands, on battle day); ``shown`` ticked."""
     options = []
     for round_no, war in wars:
         ours, theirs = war_sides(war, clan_tag)
@@ -966,8 +969,7 @@ def round_options(wars: Sequence[tuple[int, Any]], clan_tag: str, shown: int) ->
                     score,
                 ]
             )
-            if result in ("win", "lose"):
-                emoji = _option_emoji("ui_arrow_up" if result == "win" else "ui_arrow_down")
+            emoji = _option_emoji(RESULT_EMOJIS[result])
         description = SEP.join(parts)
         options.append(
             discord.SelectOption(

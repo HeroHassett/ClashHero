@@ -25,6 +25,7 @@ from clashhero.cogs._log_embeds import (
     clan_author,
     outside_count,
     outside_note,
+    result_arrow,
     star_icon,
     th_icon,
     war_label,
@@ -198,11 +199,6 @@ def _th(th: int | None) -> str:
 def th_text(level: int | None) -> str:
     """The Town Hall's icon (``TH17`` when it isn't uploaded), ``—`` when unknown."""
     return th_icon(level) or MISSING
-
-
-def result_arrow(result: str | None) -> str:
-    """Green up for a win, red down for a loss, nothing for a tie."""
-    return arrow("up") if result == "win" else arrow("down") if result == "lose" else ""
 
 
 def state_value(war: Any) -> str:

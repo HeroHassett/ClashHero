@@ -242,7 +242,7 @@ def test_other_lines_with_a_number_after_a_name(name, shown):
     assert fmt.plain_name(name) == shown
     war = {"result": "win", "war_type": "random", "opponent_name": name, "clan_stars": 5, "opponent_stars": 3}
     line = recent_war_line({**war, "clan_destruction": 90, "opponent_destruction": 60}, name)
-    assert f"**{shown}** vs {shown} · " in line
+    assert line.endswith(f" · **{shown}** vs {shown}")
 
 
 def test_a_long_arabic_name_that_is_cut_keeps_its_mark():
