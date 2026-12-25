@@ -61,6 +61,11 @@ class Shown(NamedTuple):
         custom_id = ":".join(map(str, ("st", *codes, self.town_hall, self.least, self.page, clans)))
         return custom_id if len(custom_id) <= 100 else None
 
+    def has_buttons(self, pages: int) -> bool:
+        """Whether the ids have room for the clans under a list of so many ``pages``. It's the same on each
+        of them: the last one's number is the longest."""
+        return self._replace(page=pages).custom_id("next") is not None
+
     @classmethod
     def from_match(cls, match) -> Shown:
         picked = match.groupdict().get("clans") or ALL
@@ -134,11 +139,11 @@ STATS_ITEMS = (StatsButton, StatsClanSelect)
 def stats_view(shown: Shown, pages: int, clans: Sequence[tuple[str, str | None]]) -> discord.ui.View:
     """What stands under the page ``shown`` of ``pages``. ``clans``: the server's (tag, name)."""
     view = discord.ui.View(timeout=None)
-    if shown.custom_id("refresh"):
+    if shown.has_buttons(pages):
         if pages > 1:
-            back, following = (shown._replace(page=shown.page + step) for step in (-1, 1))
-            view.add_item(StatsButton("back", back, disabled=back.page < 1))
-            view.add_item(StatsButton("next", following, disabled=following.page > pages))
+            back, following = max(shown.page - 1, 1), min(shown.page + 1, pages)
+            view.add_item(StatsButton("back", shown._replace(page=back), disabled=shown.page == 1))
+            view.add_item(StatsButton("next", shown._replace(page=following), disabled=shown.page == pages))
         view.add_item(StatsButton("refresh", shown))
     if len(clans) > 1:
         current = shown.clans[0] if len(shown.clans) == 1 else "" if shown.clans else ALL

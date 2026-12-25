@@ -1027,7 +1027,8 @@ class War(BaseCog):
 
         listed = [r for r in everyone if r[1].attacks >= shown.least] if shown.least else everyone
         pages = max(1, math.ceil(len(listed) / PER_PAGE))
-        shown = shown._replace(page=min(max(shown.page, 1), pages))
+        turns = shown.has_buttons(pages)  # else only the first page can be seen
+        shown = shown._replace(page=min(max(shown.page, 1), pages) if turns else 1)
         start = (shown.page - 1) * PER_PAGE
         rows = listed[start : start + PER_PAGE]
 
@@ -1071,7 +1072,7 @@ class War(BaseCog):
         count = ""
         if pages > 1:
             count = f"{len(listed)} players{SEP}Page {shown.page}/{pages}"
-            if not shown.custom_id("refresh"):  # too many clans for buttons that turn the page
+            if not turns:
                 count = f"top {PER_PAGE} of {len(listed)} players"
         if wars:  # else the page has only a sentence, which names the time and the kind of wars
             e.set_footer(
