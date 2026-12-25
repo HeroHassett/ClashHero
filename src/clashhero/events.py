@@ -281,6 +281,7 @@ class CWLRoundPrepared(ClashEvent):
     opponent_badge_url: str | None = None
     opponent_lineup: tuple[tuple[str, str, int], ...] = ()
     team_size: int | None = None
+    prepared_at: datetime | None = None  # when the preparation began
 
 
 @dataclass(frozen=True)

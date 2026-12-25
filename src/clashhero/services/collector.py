@@ -1858,6 +1858,7 @@ class Collector:
             opponent_badge_url=getattr(badge, "url", None) or getattr(badge, "medium", None),
             opponent_lineup=tuple((m.tag, m.name, m.town_hall) for m in opponents),
             team_size=getattr(war, "team_size", None),
+            prepared_at=prep,
         )
         return event, True
 

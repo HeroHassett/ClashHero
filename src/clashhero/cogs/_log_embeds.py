@@ -1194,7 +1194,8 @@ def war_state_embed(
                 word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
         else:
             word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
-        desc = " ".join(x for x in (result_arrow(result), f"**{word}**", f"· {sizes}" if sizes else "") if x)
+        said = " ".join(x for x in (result_arrow(result), f"**{word}**", f"· {sizes}" if sizes else "") if x)
+        desc = "\n".join([said, *_ended(war.get("end_time"), at)])
         color = {"win": GREEN, "lose": RED}.get(result, GREY)
 
     sides: tuple[list[Any], list[Any]] = ([], [])
@@ -1220,7 +1221,7 @@ def war_state_embed(
             if new_state == "warEnded" and summary is not None:
                 _war_summary_fields(e, war, summary)
         e.set_footer(text=label)
-        e.timestamp = at
+        e.timestamp = happened(war.get(WAR_TIMES.get(new_state, "end_time")), at)
         return e
 
     return _described(
@@ -1247,16 +1248,22 @@ STATE_NEWS_WINDOW = timedelta(minutes=30)
 # over. A war found ended long ago (the bot was down, or missed the end) is updated without posts.
 # The same goes for a raid weekend and for the Clan Games.
 RESULT_NEWS_WINDOW = timedelta(hours=6)
+# A post that comes this long after the end it's about (the bot was off) says how long ago that was.
+LATE = timedelta(minutes=10)
+# What a stored war's states began with.
+WAR_TIMES = {"preparation": "preparation_start", "inWar": "start_time", "warEnded": "end_time"}
+
+
+def _as_time(at: datetime | str) -> datetime:
+    if isinstance(at, str):
+        at = datetime.fromisoformat(at)
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def is_news(at: datetime | str, now: datetime, window: timedelta = RESULT_NEWS_WINDOW) -> bool:
     """Whether what happened at ``at`` (by default the end of something) is recent enough to post
     about, or still to come."""
-    if isinstance(at, str):
-        at = datetime.fromisoformat(at)
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=UTC)
-    return now - at <= window
+    return now - _as_time(at) <= window
 
 
 def state_is_news(war: Mapping[str, Any], new_state: str, now: datetime) -> bool:
@@ -1264,10 +1271,21 @@ def state_is_news(war: Mapping[str, Any], new_state: str, now: datetime) -> bool
     end whose result isn't known (the bot missed it and the war log doesn't have it) isn't."""
     if new_state == "warEnded" and not war.get("result"):
         return False
-    key = {"preparation": "preparation_start", "inWar": "start_time", "warEnded": "end_time"}.get(new_state)
+    key = WAR_TIMES.get(new_state)
     if key is None or not war.get(key):
         return True
     return is_news(war[key], now, RESULT_NEWS_WINDOW if new_state == "warEnded" else STATE_NEWS_WINDOW)
+
+
+def happened(at: datetime | str | None, now: datetime | None) -> datetime | None:
+    """The time for the footer of a post about what happened at ``at``: that one, or ``now`` if it isn't
+    known. When the post itself was sent, Discord shows beside the bot's name."""
+    return min(_as_time(at), now) if at and now else now
+
+
+def _ended(at: datetime | str | None, now: datetime | None) -> list[str]:
+    """``Ended 4 hours ago``, a line in a post that comes late; else nothing."""
+    return [f"Ended {ts(at)}"] if at and now and now - _as_time(at) > LATE else []
 
 
 def missed_attacks(
@@ -1322,11 +1340,12 @@ def missed_attacks_embed(
             f"{_arrow('down')} **{total}** attacks missed · **{len(missed)}** players"
             + outside_count(gone, ended=True)
         )
+    head += _ended(war.get("end_time"), at)
 
     def build() -> discord.Embed:
         e = discord.Embed(title="Missed attacks", color=RED if missed else GREEN)
         clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
-        return _war_footer(e, war, war_label(war), at)
+        return _war_footer(e, war, war_label(war), happened(war.get("end_time"), at))
 
     def lines(linked: bool, icons: bool) -> list[str]:
         by_missing: dict[int, list[str]] = {}
@@ -1460,13 +1479,17 @@ def raid_summary_embed(
     badge_url: str | None = None,
     at: datetime | None = None,
 ) -> discord.Embed:
-    """A raid weekend's totals with their icons, how many left attacks unused, then the raiders by loot."""
+    """Which raid weekend it was, its totals with their icons, how many left attacks unused, then the
+    raiders by loot."""
     from clashhero.cogs._war_embeds import bold_count  # _war_embeds imports this module
 
+    start, end = _get(season, "start_time"), _get(season, "end_time")
     gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
     attacks = bold_count(_get(season, "attack_count", 0), "attack")
     districts = bold_count(_get(season, "districts_destroyed", 0), "district")
     head = [
+        *([f"{ts(start, 'd')} – {ts(end, 'd')}"] if start and end else []),
+        *_ended(end, at),
         f"{gold} **{_get(season, 'total_loot', 0):,}** Capital Gold looted".strip(),
         f"{sword} {attacks} · {districts} destroyed".strip(),
         *raid_medal_lines(season),
@@ -1483,7 +1506,7 @@ def raid_summary_embed(
     def build() -> discord.Embed:
         e = discord.Embed(title="Raid weekend summary", color=GOLD)
         clan_author(e, clan_name, clan_tag, badge_url)
-        e.timestamp = at
+        e.timestamp = happened(end, at)
         return e
 
     def raider(i: int, m: Mapping[str, Any], linked: bool, icons: bool) -> str:

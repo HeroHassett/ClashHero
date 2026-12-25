@@ -447,3 +447,41 @@ async def test_a_deleted_result_needs_no_place(world, caplog):
     await world.watch(end + 9 * MINUTE, end + 20 * MINUTE)
     assert asked(world) == before
     assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+
+
+# ------------------------------------------------------------------ found late
+
+
+def stamp(at: datetime, style: str = "R") -> str:
+    return f"<t:{int(at.timestamp())}:{style}>"
+
+
+@pytest.mark.parametrize("cwl", [True, False])
+@pytest.mark.parametrize(("off", "late"), [(9 * MINUTE, False), (timedelta(hours=4), True)])
+async def test_posts_about_a_wars_end_say_when_that_was(world, cwl, off, late):
+    """The bot was off as it ended. The time in their footers is the end's, not the one they were found at."""
+    war = War(PREP, war_tag="#W1" if cwl else None)
+    world.api.rounds, world.api.war = ([war], None) if cwl else ([], war)
+    await world.look(war.end - LOOK)
+    world.channel.messages.clear()
+    await world.look(war.end + off)
+    result, missed = world.channel.messages
+    for message in (result, missed):
+        assert message.embed.timestamp == war.end
+        assert (f"Ended {stamp(war.end)}" in message.text.split("\n")) is late
+
+
+async def test_the_posts_of_a_wars_start_have_its_time(world):
+    war = world.api.war = War(PREP)
+    await world.look(war.prep + 20 * MINUTE)
+    await world.look(war.start + 20 * MINUTE)
+    assert [m.embed.timestamp for m in world.channel.messages] == [war.prep, war.start]
+    assert "Ended" not in "".join(m.text for m in world.channel.messages)
+
+
+async def test_the_posts_of_a_cwl_rounds_start_have_its_time(world, round_3):
+    await world.db.set_clan_log(1, CLAN, "cwl_lineup_change", 200)
+    await round_3.play({0: (round_3.ann, round_3.bob, DAN), 5: (round_3.ann, EVE, DAN)})
+    war = world.api.rounds[2]
+    for channel in (world.channel, world.other):
+        assert [m.embed.timestamp for m in channel.messages] == [war.prep, war.start]
