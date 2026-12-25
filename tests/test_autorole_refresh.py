@@ -423,7 +423,8 @@ async def settle():
 async def test_a_refresh_that_takes_too_long_for_an_answer_gets_one_all_the_same(run, monkeypatch):
     monkeypatch.setattr(cog_mod, "ANSWER_WITHIN", 0.05)
     discord = SlowDiscord(run.server)
-    assert await run("refresh", everyone=True) == (
+    answer = await asyncio.wait_for(run("refresh", everyone=True), 5)
+    assert answer == (
         "⏱️ Still working: this server needs many role changes, and Discord takes them one after another. "
         "The rest follows on its own."
     )
@@ -481,7 +482,7 @@ async def test_a_refresh_that_fails_after_the_answer_is_logged(run, monkeypatch,
         raise RuntimeError("database")
 
     monkeypatch.setattr(run.cog, "sync_guild", fails)
-    await run("refresh", everyone=True)
+    await asyncio.wait_for(run("refresh", everyone=True), 5)
     go.set()
     await settle()
     assert "Autorole refresh failed for guild 1" in caplog.text
