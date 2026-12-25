@@ -91,6 +91,35 @@ async def test_whoever_is_too_low_to_take_part_isnt_missing(db):
     assert [m["name"] for m in games] == ["Alice", "Bob", "Dan", "Finn", "Gus"]
 
 
+async def test_lists_and_equal_players_are_in_the_order_of_the_alphabet(db):
+    """Without regard to capital letters, or "alice" would come after "Zoe"."""
+    await seed_raid(db)
+    await db.execute("DELETE FROM players")
+    names = {"#G": "Zoe", "#J": "alice", "#L": "Émile", "#P": "BOB", "#Q": "élan", "#R": "carl"}
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, '#C', 'x')",
+        list(names.items()),
+    )
+    order = ["alice", "BOB", "carl", "Zoe", "élan", "Émile"]
+    raid = await cr.raid_non_participants(db, "#C", "2026-11-06T07:00:00+00:00")
+    assert [m["name"] for m in raid] == order
+    assert [m["name"] for m in await cr.clan_games_missing(db, "#C", "2026-11")] == order
+    await db.executemany(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES ('2026-11', ?, ?, 4000, 'x')",
+        [(tag, clan) for tag, clan in zip(names, ["#C", "#C", "#C", "#E", "#E", "#E"], strict=True)],
+    )
+    equal = cr.summarize_games(await cr.clan_games_rows(db, "#C", "2026-11")).rows
+    assert [m["name"] for m in equal] == ["alice", "Zoe", "Émile"]
+    elsewhere = await cr.clan_games_elsewhere(db, "#C", "2026-11")
+    assert [m["name"] for m in elsewhere] == ["BOB", "carl", "élan"]
+    await db.executemany(
+        "INSERT INTO season_stats (season_id, player_tag, clan_tag, capital_gold) VALUES (?, ?, '#C', 500)",
+        [("S1", tag) for tag in names],
+    )
+    assert [m["name"] for m in await cr.capital_contributions(db, "#C", "S1")] == order
+
+
 # ------------------------------------------------------------------ displays
 
 
@@ -153,15 +182,15 @@ def test_raid_weekend_text():
         "defensive_reward": 350,
     }
     members = [{"name": "Alice", "attacks": 6, "attack_limit": 6, "loot": 30000}]
-    head, board = raid_weekend_text(summary, members).split("\n\n")
-    assert head.split("\n") == [
+    head, board = raid_weekend_text(summary, members).split("```", 1)
+    assert head.splitlines() == [
         f"**Ended** · {ts(summary['start_time'], 'd')} – {ts(summary['end_time'], 'd')}",
         "**50,000** Capital Gold looted",
         "**30** attacks · **12** districts destroyed",
         "**216** medals per attack · **350** for defense",
         "**1,646** with all 6 attacks",
     ]
-    assert board.startswith("```") and "30,000" in board and "6/6" in board
+    assert board.split("\n")[1:3] == ["#  ATK  LOOT    NAME", "1  6/6  30,000  Alice"]
     ongoing = raid_weekend_text(
         {**summary, "state": "ongoing", "offensive_reward": 0, "defensive_reward": 0}, []
     )
@@ -190,8 +219,8 @@ def test_history_text():
     ]
     text = history_text(rows, one_player=True)
     assert text.startswith("**50,000** Capital Gold looted in **2** raid weekends\n**11** attacks")
-    assert "WEEKEND" in text and "PLAYER" not in text
-    assert "PLAYER" in history_text(rows, one_player=False)
+    assert "WEEKEND" in text and "NAME" not in text
+    assert "NAME" in history_text(rows, one_player=False)
     assert history_text([], one_player=False) == "No raids recorded yet."
 
 
@@ -482,7 +511,7 @@ def test_games_embed_text():
         ]
     )
     text = games_embed_text(s, "Ends soon")
-    head, board = text.split("\n\n")
+    head, board = text.split("\n```\n", 1)
     assert head == (
         "**5,000** clan points · tier **1**/6\n▰▰▰▰▰▱▱▱▱▱▱▱ **2,500** to tier 2\nEnds soon\n"
         "-# Up to **10,000** points count per player"
@@ -503,7 +532,7 @@ async def test_clangames_command(db):
     inter, bot = interaction(db, guild_id=1)
     await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", None, True)
     e = inter.response.sent[0]["embed"]
-    assert e.title == "Clan Games October 2026" and e.author.name == "Main"
+    assert e.title == "Clan Games · October 2026" and e.author.name == "Main"
     assert e.description.startswith("**4,000** clan points · tier **1**/6\n")
     assert (e.fields[0].name, e.fields[0].value) == (
         "▼ No points recorded (2 of today's members)",

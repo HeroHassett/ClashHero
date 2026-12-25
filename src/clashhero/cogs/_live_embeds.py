@@ -23,20 +23,21 @@ from clashhero.cogs._log_embeds import (
     war_label,
     war_stars,
 )
-from clashhero.cogs._war_embeds import LIVE_WORDS, last_score_line, rank_table
+from clashhero.cogs._war_embeds import LIVE_WORDS, last_score_line, phone_table, rank_table
 from clashhero.constants import CLAN_TYPE_LABELS
 from clashhero.db.database import Database
 from clashhero.repos.capital import (
     GAMES_GOAL,
     GAMES_PLAYER_CAP,
     GAMES_TIERS,
+    by_name,
     counted_since,
     games_counted_since,
     games_tier,
 )
 from clashhero.repos.war import COMPETITIVE, attacks_per, end_unseen, war_result
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, name_and_tag, plain_text, shown_name, ts
+from clashhero.utils.fmt import MISSING, clan_link, clip, name_and_tag, plain_text, shown_name, ts
 from clashhero.utils.ranked import league_groups
 from clashhero.utils.seasons import Window, next_clan_games, season_label, utcnow
 from clashhero.utils.style import GOLD as STYLE_GOLD
@@ -438,18 +439,12 @@ def no_games_points(games: Window) -> str:
 def games_table(rows: Sequence[Mapping[str, Any]], limit: int) -> str:
     """Leaderboard by points, the player's name last (✅ after it once they've reached the personal
     goal), cut to fit ``limit``."""
-    data = [
-        (
-            i,
-            f"{r['points']:,}",
-            cell_text(r["name"] or r["player_tag"], 16) + (" ✅" if r["points"] >= GAMES_GOAL else ""),
-        )
-        for i, r in enumerate(rows, 1)
-    ]
-    return (
-        fit_table(data, ["#", "POINTS", "PLAYER"], limit, name_width=None)
-        if data
-        else "No points recorded yet."
+    return phone_table(
+        [(i, f"{r['points']:,}", r["name"] or r["player_tag"]) for i, r in enumerate(rows, 1)],
+        ["#", "POINTS", "NAME"],
+        limit=limit,
+        empty="No points recorded yet.",
+        tails=[" ✅" if r["points"] >= GAMES_GOAL else "" for r in rows],
     )
 
 
@@ -470,12 +465,12 @@ def clan_games_embed(
         cap = games_cap(cap)
         head = games_summary_lines(games_total(rows, cap))
         text = "\n".join(filter(None, [*head, *when, games_cap_line(cap)]))
-        top = sorted(rows, key=lambda r: (-r["points"], r["name"] or r["player_tag"]))
-        text += f"\n\n{games_table(top, 4000 - len(text))}"
+        top = sorted(rows, key=lambda r: (-r["points"], *by_name(r)))
+        text += f"\n{games_table(top, 4000 - len(text))}"
     else:
         text = "\n".join(filter(None, [no_games_points(games), *when]))
     e = discord.Embed(
-        title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games {month_label(games.id)}"),
+        title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games{SEP}{month_label(games.id)}"),
         description=text,
         color=color,
     )
