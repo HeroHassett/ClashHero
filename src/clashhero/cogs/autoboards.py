@@ -135,8 +135,8 @@ def _season_line(w: Window, final: bool) -> str:
 
 
 def _nothing(what: str, w: Window, ref: datetime, final: bool) -> str:
-    """Instead of tables without rows."""
-    return f"No {what} recorded {season_reach(w, w.end if final else ref)}."
+    """Instead of tables without rows. A season that's over has its dates in the line above."""
+    return f"No {what} recorded {'in that season' if final else season_reach(w, ref)}."
 
 
 def _day_label(day: str) -> str:
@@ -376,8 +376,10 @@ async def _war_results(
     body += await since_text(db, tags, names, w)
     if any(r["total"] for r in rows):
         body += clan_table(counts, ["W", "L", "T", "WIN%"])
+    elif final:
+        body += _nothing("regular war results", w, ref, final)
     else:
-        body += no_results_text(w, "random", w.end if final else ref)
+        body += no_results_text(w, "random", ref)
     several = len(tags) > 1
     recent = [
         recent_war_line(r, names.get(r["clan_tag"], r["clan_tag"]) if several else None)
