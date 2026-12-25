@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
+import coc
 from coc import PETS_ORDER, SEASONAL_SPELL_ORDER, SEASONAL_TROOP_ORDER, SIEGE_MACHINE_ORDER, SUPER_TROOP_ORDER
 
 from clashhero.services.army import SQUADS, kind_names
@@ -40,10 +41,20 @@ def troop_kind(name: str) -> str:
     return "sieges" if name in _SIEGES else "troops"
 
 
+# The month the upgrade times and costs in coc.py's game data are from, by coc.py's version. The game
+# has lowered many since, so /player upgrades names it. With a new coc.py, add its version here.
+COSTS_FROM = {"4.0.0": "December 2025"}
+
+
+def costs_from() -> str | None:
+    """That month for the coc.py in use; None for a version nobody has looked at yet."""
+    return COSTS_FROM.get(coc.__version__)
+
+
 @dataclass(frozen=True)
 class UpgradeCost:
-    """Time and resources an upgrade takes, at the game's base values (before Gold Pass
-    discounts, boosts or assistants)."""
+    """Time and resources an upgrade takes, as coc.py's game data has them (see ``COSTS_FROM``):
+    before Gold Pass discounts, boosts or assistants."""
 
     seconds: int = 0
     resources: tuple[tuple[str, int], ...] = ()  # (resource, amount): "Elixir", "shiny_ore", ...

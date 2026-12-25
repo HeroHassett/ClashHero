@@ -1,6 +1,7 @@
 """Player pages (/player info, units, upgrades, rushed) and their page buttons."""
 
 import re
+from dataclasses import replace
 from types import SimpleNamespace as NS
 
 import discord
@@ -17,6 +18,7 @@ from coc import (
 from clashhero.cogs._info_embeds import (
     MORE_NOT_SHOWN,
     UnitLevel,
+    UpgradeCost,
     chip_grid,
     group_units,
     pack_blocks,
@@ -167,17 +169,31 @@ def test_units_page():
 
 
 def test_upgrades_page():
-    blocks = upgrades_blocks(sample(), 17)
-    text = "\n".join(line for block in blocks for line in block)
-    assert "Barbarian" not in text and "Rage" not in text  # maxed units are left out
-    assert "`Archer          10/13` `R`" in text
-    assert "`Minion 12/13`\n" in text  # not rushed: no R
-    assert "`Giant Gauntlet 5/27`\n" in text  # equipment: no R
-    assert "`Brand New Troop  2/~5`\n⏱️ 2 upgrades · 6 levels · 80% done" in text  # 25/31 levels
-    assert blocks[-2] == ["▰▰▰▰▰▰▰▰▱▱▱▱ **72.3%** of max levels"]  # overall % at the bottom
-    assert "`R` rushed: below the TH16 max" in blocks[-1][0]
+    top, *sections = upgrades_blocks(sample(), 17)
+    # The total first, as on the Units page.
+    assert top[:3] == [
+        "⬆️ **Upgrades left** at TH17",
+        "▰▰▰▰▰▰▰▰▱▱▱▱ **72.3%** of max levels",
+        "**5** upgrades · **49** levels",
+    ]
+    assert "-# `R` rushed: below the TH16 max" in top
+    assert sections == [  # maxed units are left out, and so are sections without an upgrade
+        ["🟣 **Troops** · 80% done", "`Archer 10/13 R` `Brand New Troop 2/~5`"],  # 25 of 31 levels
+        ["⚫ **Dark Troops** · 92% done", "`Minion 12/13`"],  # not rushed: no R
+        ["👑 **Heroes** · 80% done", "`Archer Queen 80/100 R`"],
+        ["🛡️ **Hero Equipment** · 18% done", "`Giant Gauntlet 5/27`"],  # never rushed
+    ]
     maxed = upgrades_blocks([UnitLevel("Barbarian", "troops", 13, 13, 12)], 17)
     assert "Everything is maxed for TH17" in maxed[0][1]
+
+
+def test_siege_machines_stand_with_the_army_and_equipment_comes_last():
+    """Equipment is the longest section, and its ores have nothing to do with the others."""
+    units = full_account()
+    for blocks in (units_blocks(units, 17), upgrades_blocks(units, 17)):
+        text = "\n".join(line for block in blocks for line in block)
+        titles = re.findall(r"^\S+ \*\*([\w ]+)\*\* · \d", text, re.M)
+        assert titles[-3:] == ["Pets", "Siege Machines", "Hero Equipment"]
 
 
 def test_rush_report_percentages():
@@ -202,8 +218,9 @@ def test_page_headers_use_town_hall_icon(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"th17": "<:th17:1>", "ui_heroes": "<:ui_heroes:2>"})
     assert units_blocks(sample(), 17)[0][0].startswith("<:th17:1> **Units** at TH17")
     upgrades = upgrades_blocks(sample(), 17)[0]
-    assert upgrades[:2] == ["<:th17:1> **Upgrades left** at TH17", "**5** upgrades · **49** levels"]
-    assert upgrades[3] == "<:ui_heroes:2> **Heroes** unknown"  # sample units carry no cost data
+    assert upgrades[0] == "<:th17:1> **Upgrades left** at TH17"
+    # The sample's units carry no cost data.
+    assert "<:ui_heroes:2> **Heroes** 20\xa0newer\xa0levels" in upgrades
     assert rushed_blocks(sample(), 17)[0][2:4] == [
         "<:ui_heroes:2> Heroes **15.8%**",
         "<:th17:1> Overall **12.5%**",
@@ -285,6 +302,31 @@ def test_units_page_shows_every_unit_once_all_icons_are_uploaded(monkeypatch):
     assert all(len(p) <= 4096 for p in pages) and sum(len(p) for p in pages) <= 5600
 
 
+def test_upgrades_page_shows_every_upgrade_once_with_its_icon(monkeypatch):
+    """Also for the account with the most to say: everything unlocked, rushed, and at a cost."""
+    cost = UpgradeCost(9 * 86400, (("Elixir", 1_500_000), ("Dark Elixir", 50_000)), unknown=2)
+    units = [replace(u, cost=cost) for u in newest_account(8, 115)]
+    maxed = UnitLevel("Super Unit", "troops", 9, 9, 9)
+    upload_icons(monkeypatch, [*units, maxed])
+    pages = pack_blocks(upgrades_blocks([*units, maxed], 19))
+    text = "\n".join(pages)
+    assert "not shown" not in text
+    numbers = [number for _, number in ICON.findall(text)]
+    assert sorted(numbers) == sorted(EMOJIS.unit(u.name)[-20:-1] for u in units)
+    for u in units:
+        assert f"{u.name} " not in text, u.name  # the icon stands in for the name
+    assert text.count("8/115 R`") == sum(u.category not in ("squads", "equipment") for u in units)
+    assert all(len(p) <= 4096 for p in pages) and sum(len(p) for p in pages) <= 5600
+
+
+def test_no_page_calls_anything_unknown():
+    """The word says nothing to a player. What isn't known is "newer" than the bot's game data."""
+    units = [*sample(), UnitLevel("Brand New Hero", "heroes", 1, 9, None, known=False)]
+    for builder in (units_blocks, upgrades_blocks, rushed_blocks):
+        text = "\n".join(line for block in builder(units, 17) for line in block)
+        assert "unknown" not in text.lower(), builder.__name__
+
+
 def test_icon_names_are_cut_only_as_far_as_the_page_needs(monkeypatch):
     units = newest_account()
     upload_icons(monkeypatch, units)
@@ -326,7 +368,9 @@ def test_no_row_of_icons_is_wider_than_a_phone(monkeypatch, level, max_level):
     units = newest_account(level, max_level)
     upload_icons(monkeypatch, units)
     rushed = [UnitLevel(u.name, u.category, level, max_level, max_level + 1) for u in units]
-    for blocks in (units_blocks(units, 19), rushed_blocks(rushed, 19)):
+    to_upgrade = [UnitLevel(u.name, u.category, level, max_level + 1, max_level + 1) for u in units]
+    pages = (units_blocks(units, 19), rushed_blocks(rushed, 19), upgrades_blocks(to_upgrade, 19))
+    for blocks in pages:
         rows = [line for block in blocks for line in block if line.startswith("<")]
         assert rows
         for row in rows:
