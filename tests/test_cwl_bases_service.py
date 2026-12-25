@@ -472,20 +472,146 @@ async def test_closed_dm_falls_back_to_channel(db, monkeypatch):
     assert "Alpha" in summary and "pinged here instead" in summary
 
 
-async def test_unlinked_player_listed_in_summary(db, monkeypatch):
+def lines_of(post):
+    """The lines of a channel post without a ping, a picture or a button."""
+    content, kw = post
+    assert content is None and kw.get("file") is None and kw.get("view") is None
+    return kw["embed"].description.split("\n")
+
+
+def row(player, base):
+    """A player in a list of bases: the base's name opens it in the game."""
+    return f"`TH16` **{player}** · [{base}]({LINK})"
+
+
+NOT_LINKED = "so I can't message them. Their bases (tap one to open it in the game):"
+LINK_HINT = "-# Once linked with `/link create`, a player gets their next base by DM."
+
+
+async def test_players_nobody_can_message_share_one_post_with_the_summary(db, monkeypatch):
     w = await world(db, monkeypatch)
-    await db.link_player("#P1", 101)  # #P2 (Bravo) isn't linked
+    await db.link_player("#P1", 101)  # the only one who is linked
+    names = [f"Base {n:02}" for n in range(1, 16)]
+    await add_bases(db, *names)
+    lineup = [(f"#P{n}", f"Player {n:02}", 16) for n in range(1, 16)]
+    rid = await rounds.prepare_round(w.bot, event(1, lineup))
+    report = await rounds.send_round(w.bot, rid, by=None)
+    assert report.sent == 15 and [c.user_id for c in w.dms.calls] == [101]
+    panel, post = w.channel.sent
+    assert lines_of(post) == [
+        "📨 Round **1** bases sent to 1 player · automatically",
+        f"⚠️ **14 players aren't linked to Discord**, {NOT_LINKED}",
+        *(row(f"Player {n:02}", f"Base {n:02}") for n in range(2, 16)),
+        LINK_HINT,
+    ]
+    stored = await rows_by_tag(db, rid)
+    assert {t: (r["status"], r["delivered_via"]) for t, r in stored.items()} == {
+        tag: ("sent", "dm" if tag == "#P1" else "list") for tag, *_ in lineup
+    }
+
+
+async def test_a_list_says_what_goes_into_the_clan_castle(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    ring, _ = await add_bases(db, "Ring", "Moat")
+    await bases.update_base(db, ring, cc_troops="2 Ice Golems,\n*1* witch")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=7)
+    assert lines_of(w.channel.sent[-1]) == [
+        "📨 Round **1** bases are out · by <@7>",
+        f"⚠️ **2 players aren't linked to Discord**, {NOT_LINKED}",
+        row("Alpha", "Ring"),
+        r"-# 🏰 2 Ice Golems, \*1\* witch",
+        row("Bravo", "Moat"),
+        LINK_HINT,
+    ]
+
+
+async def test_one_player_nobody_can_message(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
     await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=None)
+    assert lines_of(w.channel.sent[-1])[1:3] == [
+        "⚠️ **1 player isn't linked to Discord**, so I can't message them. "
+        "Their base (tap it to open it in the game):",
+        row("Bravo", "Moat"),
+    ]
+
+
+async def test_a_long_list_takes_several_posts_and_keeps_each_player_together(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    lineup = [(f"#P{n}", f"Player {n:02}", 16) for n in range(1, 31)]
+    for base_id in await add_bases(db, *(f"Base {n:02}" for n in range(1, 31))):
+        await bases.update_base(db, base_id, cc_troops=f"{base_id:03} " + "ice golem " * 19)
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1, lineup)), by=None)
+    first, *more = pages = [lines_of(post) for post in w.channel.sent[1:]]
+    assert len(pages) > 1 and all(len("\n".join(page)) <= 4096 for page in pages)
+    assert first[0].startswith("📨") and first[1].startswith("⚠️ **30 players")
+    assert not any(line.startswith(("📨", "⚠️")) for page in more for line in page)
+    assert [page.count(LINK_HINT) for page in pages] == [0] * len(more) + [1]
+    listed = [line for page in pages for line in page if not line.startswith(("📨", "⚠️", "-# Once"))]
+    assert listed[::2] == [row(f"Player {n:02}", f"Base {n:02}") for n in range(1, 31)]
+    for page in pages:  # the troops are below their player, not on the next post
+        rows = [line for line in page if not line.startswith(("📨", "⚠️", "-# Once"))]
+        assert [line.startswith("-# 🏰") for line in rows] == [False, True] * (len(rows) // 2)
+
+
+async def test_whoever_is_only_on_the_list_gets_no_reminder(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=None)
+    w.dms.calls.clear()
+    posts = len(w.channel.sent)
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=4))
+    assert [c.user_id for c in w.dms.calls] == [101] and len(w.channel.sent) == posts
+
+
+async def test_a_base_without_a_copy_link_keeps_its_card(db, monkeypatch):
+    """There'd be nothing to tap in the list: they need the picture."""
+    w = await world(db, monkeypatch)
+    ring = await bases.add_base(db, 1, "Ring", 16, added_by=7)
+    await add_image(db, ring)
+    await add_bases(db, "Moat")
     rid = await rounds.prepare_round(w.bot, event())
     report = await rounds.send_round(w.bot, rid, by=7)
-    assert (report.sent, report.dm_failed, report.unlinked) == (2, [], ["Bravo"])
-    assert [c.user_id for c in w.dms.calls] == [101]
-    # Bravo's base is posted in the channel by name, and the summary lists them.
-    assert any(content and "Bravo" in content for content, _ in w.channel.sent)
-    summary = embeds_sent(w.channel)[-1].description
-    assert "Not linked" in summary and "Bravo" in summary
-    rows = await rows_by_tag(db, rid)
-    assert (rows["#P2"]["status"], rows["#P2"]["delivered_via"]) == ("sent", "channel")
+    assert (report.sent, report.unlinked) == (2, ["Alpha"])
+    _, (content, card), (_, post) = w.channel.sent
+    assert content == "**Alpha**, here's your base for CWL round 1 (not linked to Discord)."
+    assert card["embed"].title == "Ring" and card["file"].filename == "base.png"
+    head, about_alpha, about_the_list, bravo, _ = post["embed"].description.split("\n")
+    assert head == "📨 Round **1** bases sent to 1 player · by <@7>"
+    assert "Not linked to Discord: Alpha." in about_alpha
+    assert "**1 player isn't linked to Discord**" in about_the_list and bravo == row("Bravo", "Moat")
+    stored = await rows_by_tag(db, rid)
+    assert (stored["#P1"]["delivered_via"], stored["#P2"]["delivered_via"]) == ("channel", "list")
+
+
+async def test_the_panel_shows_who_nobody_can_message(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=7)
+    lines = w.channel.messages[5000].edits[-1]["embed"].description.split("\n")
+    assert "2 players · 1 sent · 1 not linked to Discord" in lines
+    assert next(line for line in lines if line.endswith("Alpha")).split()[1] == "📨"
+    assert next(line for line in lines if line.endswith("Bravo")).split()[1] == "🔗"
+    assert lines[-1] == "-# 📨 sent · 🔗 not linked to Discord"
+
+
+async def test_a_list_the_channel_refuses_leaves_the_bases_to_send(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    w.bot.channels.clear()  # the channel can't be reached any more
+    report = await rounds.send_round(w.bot, rid, by=7)
+    assert (report.sent, report.undelivered) == (1, ["Bravo"])
+    bravo = (await rows_by_tag(db, rid))["#P2"]
+    assert (bravo["status"], bravo["sent_at"], bravo["delivered_via"]) == ("draft", None, None)
+    w.bot.channels[CHANNEL] = w.channel
+    report = await rounds.send_round(w.bot, rid, by=7)
+    assert (report.sent, report.undelivered) == (1, [])
+    assert row("Bravo", "Moat") in lines_of(w.channel.sent[-1])
 
 
 # Anyone can link an account nobody has linked yet, so a link says nothing about who gets to see
@@ -500,12 +626,9 @@ async def test_a_base_isnt_sent_to_someone_outside_the_server(db, monkeypatch):
     rid = await rounds.prepare_round(w.bot, event())
     report = await rounds.send_round(w.bot, rid, by=None)
     assert [c.user_id for c in w.dms.calls] == [101]
-    (post,) = [content for content, _ in w.channel.sent if content]
-    assert post == (
-        "**Bravo**, here's your base for CWL round 1 (the linked Discord user isn't in this server)."
-    )
-    assert (report.sent, report.outsiders, report.unlinked) == (2, ["Bravo"], [])
-    assert (await rows_by_tag(db, rid))["#P2"]["delivered_via"] == "channel"
+    assert not any("102" in f"{content} {kw['embed'].description}" for content, kw in w.channel.sent)
+    assert report.sent == 2
+    assert (await rows_by_tag(db, rid))["#P2"]["delivered_via"] == "list"
 
 
 async def test_the_summary_names_who_is_linked_to_an_outsider(db, monkeypatch):
@@ -514,10 +637,24 @@ async def test_the_summary_names_who_is_linked_to_an_outsider(db, monkeypatch):
     await db.link_player("#P2", 102)
     await add_bases(db, "Ring", "Moat")
     await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=None)
-    summary = embeds_sent(w.channel)[-1].description
-    assert summary.split("\n")[1:] == [
-        "⚠️ Linked to someone who isn't in this server, so not sent to them: Bravo. "
-        "Tell them their base; if the link is wrong, they can take it back with `/verify`."
+    assert lines_of(w.channel.sent[-1])[1:] == [
+        "⚠️ **1 player isn't linked to anybody in this server**, so I can't message them. "
+        "Their base (tap it to open it in the game):",
+        row("Bravo", "Moat") + " (linked to somebody who isn't in this server)",
+        "-# If the link is wrong, they can take it back with `/verify`.",
+    ]
+
+
+async def test_a_list_with_and_without_a_wrong_link(db, monkeypatch):
+    w = await world(db, monkeypatch, outsiders={102})
+    await db.link_player("#P2", 102)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=None)
+    assert lines_of(w.channel.sent[-1])[1:] == [
+        f"⚠️ **2 players aren't linked to anybody in this server**, {NOT_LINKED}",
+        row("Alpha", "Ring"),
+        row("Bravo", "Moat") + " (linked to somebody who isn't in this server)",
+        f"{LINK_HINT} If a link is wrong, they can take it back with `/verify`.",
     ]
 
 
@@ -540,9 +677,44 @@ async def test_a_changed_base_isnt_sent_outside_the_server(db, monkeypatch):
     await rounds.send_round(w.bot, rid, by=7)
     (newer,) = await add_bases(db, "Newer")
     bravo = (await rows_by_tag(db, rid))["#P2"]
+    posts = len(w.channel.sent)
     change = await rounds.change_base(w.bot, rid, bravo["id"], newer)
-    assert (change.outcome, change.via) == ("sent", "channel")
+    assert (change.outcome, change.via) == ("sent", "list")
     assert w.dms.calls == []
+    (post,) = w.channel.sent[posts:]
+    assert lines_of(post) == [
+        f"🔁 New base for round **1**: {row('Bravo', 'Newer')} (linked to somebody who isn't in this server)"
+    ]
+
+
+async def test_a_changed_base_is_one_line_for_a_player_nobody_can_message(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    await rounds.send_round(w.bot, rid, by=7)
+    (newer,) = await add_bases(db, "Newer")
+    posts = len(w.channel.sent)
+    alpha = (await rows_by_tag(db, rid))["#P1"]
+    change = await rounds.change_base(w.bot, rid, alpha["id"], newer)
+    assert (change.outcome, change.via) == ("sent", "list")
+    (post,) = w.channel.sent[posts:]
+    assert lines_of(post) == [f"🔁 New base for round **1**: {row('Alpha', 'Newer')}"]
+    alpha = (await rows_by_tag(db, rid))["#P1"]
+    assert (alpha["base_id"], alpha["status"], alpha["delivered_via"]) == (newer, "sent", "list")
+
+
+async def test_a_changed_base_the_channel_refuses_is_still_to_send(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    await rounds.send_round(w.bot, rid, by=7)
+    (newer,) = await add_bases(db, "Newer")
+    w.bot.channels.clear()
+    alpha = (await rows_by_tag(db, rid))["#P1"]
+    change = await rounds.change_base(w.bot, rid, alpha["id"], newer)
+    assert (change.outcome, change.via) == ("undelivered", None)
+    alpha = (await rows_by_tag(db, rid))["#P1"]
+    assert (alpha["base_id"], alpha["status"], alpha["delivered_via"]) == (newer, "draft", None)
 
 
 async def test_undelivered_base_stays_draft_when_nothing_reaches_the_player(db, monkeypatch):
@@ -567,16 +739,15 @@ async def test_undelivered_base_stays_draft_when_nothing_reaches_the_player(db, 
 async def test_summary_names_players_whose_channel_post_failed(db, monkeypatch):
     """The bot can post in the channel but not attach files: the fallback posts fail, so the
     summary says who is still to send instead of claiming they were pinged."""
-    w = await world(db, monkeypatch, closed={101}, channel=NoFilesChannel(CHANNEL))
-    await db.link_player("#P1", 101)  # DMs closed
-    await db.link_player("#P3", 103)  # Bravo (#P2) isn't linked
+    w = await world(db, monkeypatch, closed={101, 102}, channel=NoFilesChannel(CHANNEL))
+    for tag, user in (("#P1", 101), ("#P2", 102), ("#P3", 103)):
+        await db.link_player(tag, user)
     for base_id in await add_bases(db, "Ring", "Moat", "Spiral"):
         await add_image(db, base_id)
     lineup = (("#P1", "Alpha", 16), ("#P2", "Bravo", 16), ("#P3", "Charlie", 16))
     rid = await rounds.prepare_round(w.bot, event(1, lineup))
     report = await rounds.send_round(w.bot, rid, by=7)
-    assert (report.sent, report.dm_failed, report.unlinked) == (1, [], ["Bravo"])
-    assert report.undelivered == ["Alpha", "Bravo"]
+    assert (report.sent, report.dm_failed, report.undelivered) == (1, [], ["Alpha", "Bravo"])
     rows = await rows_by_tag(db, rid)
     assert [rows[t]["status"] for t in ("#P1", "#P2", "#P3")] == ["draft", "draft", "sent"]
     summary = embeds_sent(w.channel)[-1].description
@@ -686,9 +857,15 @@ async def test_three_star_swap_isnt_sent_outside_the_server(db, monkeypatch):
     await add_bases(db, "Ring", "Moat", "Spiral")
     await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1)), by=7)
     r2 = await rounds.prepare_round(w.bot, event(2))
+    posts = len(w.channel.sent)
     assert await rounds.on_three_star(w.bot, war(1), attack("#P1"), NOW) is True
     assert w.dms.calls == []
-    assert (await rows_by_tag(db, r2))["#P1"]["delivered_via"] == "channel"
+    (post,) = w.channel.sent[posts:]
+    assert lines_of(post) == [
+        f"🔁 New base for round **2**: {row('Alpha', 'Spiral')} (linked to somebody who isn't in this server)"
+    ]
+    alpha = (await rows_by_tag(db, r2))["#P1"]
+    assert (alpha["status"], alpha["delivered_via"]) == ("sent", "list")
 
 
 async def test_three_star_only_marks_when_next_round_not_swap_round(db, monkeypatch):
@@ -1036,7 +1213,8 @@ async def due_time(db, round_id, minutes=180):
 def summaries(channel):
     """The round summaries posted (sent, or couldn't be sent)."""
     texts = [e.description or "" for e in embeds_sent(channel)]
-    return [t for t in texts if " bases sent to " in t or " couldn't be sent" in t]
+    heads = (" bases sent to ", " bases are out", " couldn't be sent")
+    return [t for t in texts if any(head in t for head in heads)]
 
 
 async def test_auto_send_after_delay(db, monkeypatch):
@@ -1251,6 +1429,76 @@ async def test_a_reminder_isnt_sent_outside_the_server(db, monkeypatch):
         "**Alpha**, here's a reminder to set your base for CWL round 1 "
         "(the linked Discord user isn't in this server)."
     )
+
+
+async def in_the_channel(db, monkeypatch, delivery):
+    """A round sent with this delivery. Alpha and Bravo are linked, Charlie isn't, and Delta, who is
+    too, has set his base. Returns the round and how much was posted by then."""
+    w = await world(db, monkeypatch, delivery=delivery)
+    for tag, user in (("#P1", 101), ("#P2", 102), ("#P4", 104)):
+        await db.link_player(tag, user)
+    await add_bases(db, "Ring", "Moat", "Spiral", "Tower")
+    ring = await bases.get_base_by_name(db, 1, "Ring")
+    await bases.update_base(db, ring["id"], cc_troops="2 Ice Golems")
+    lineup = (*LINEUP, ("#P3", "Charlie", 16), ("#P4", "Delta", 16))
+    w.rid = await rounds.prepare_round(w.bot, event(1, lineup))
+    await rounds.send_round(w.bot, w.rid, by=7)
+    delta = (await rows_by_tag(db, w.rid))["#P4"]
+    await cwl_bases.update_assignment(db, delta["id"], status="set", set_at=NOW.isoformat())
+    w.dms.calls.clear()
+    return w, len(w.channel.sent)
+
+
+REMINDER = [
+    "⏱️ **Reminder**: these bases aren't marked as set yet.",
+    row("Alpha", "Ring"),
+    row("Bravo", "Moat"),
+    row("Charlie", "Spiral"),
+    f"🔒 Set it before {ts(LOCKS, 'f')} ({ts(LOCKS, 'R')}), then press **Base set ✅** on the post with "
+    "your base.",
+]
+
+
+@pytest.mark.parametrize(("delivery", "by_dm"), [("channel", []), ("both", [101, 102])])
+async def test_the_channel_gets_one_reminder_for_everybody(db, monkeypatch, delivery, by_dm):
+    w, posts = await in_the_channel(db, monkeypatch, delivery)
+    for now in (LOCKS - timedelta(hours=4), LOCKS - timedelta(hours=1)):
+        await rounds.tick(w.bot, now)
+    assert sorted(c.user_id for c in w.dms.calls) == by_dm
+    assert all("Reminder" in c.embed.description for c in w.dms.calls)
+    ((content, post),) = w.channel.sent[posts:]
+    assert content == "<@101> <@102> here's a reminder to set your base for CWL round 1."
+    assert post["embed"].description.split("\n") == REMINDER
+    assert post.get("file") is None and post.get("view") is None
+    reminded = {t for t, r in (await rows_by_tag(db, w.rid)).items() if r["reminded_at"]}
+    assert reminded == {"#P1", "#P2", "#P3"}
+
+
+async def test_a_reminder_that_pings_nobody(db, monkeypatch):
+    w = await world(db, monkeypatch, delivery="channel")
+    await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event()), by=7)
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=4))
+    assert lines_of(w.channel.sent[-1])[:3] == [REMINDER[0], row("Alpha", "Ring"), row("Bravo", "Moat")]
+
+
+async def test_a_reminder_for_a_big_lineup_takes_several_posts(db, monkeypatch):
+    """Everybody is pinged once, in the post with their name."""
+    w = await world(db, monkeypatch, delivery="channel")
+    lineup = [(f"#P{n}", f"Player {n:02}", 16) for n in range(1, 31)]
+    for n, (tag, *_) in enumerate(lineup, 101):
+        await db.link_player(tag, n)
+    for n in range(1, 31):
+        await bases.add_base(db, 1, f"Base {n:02}", 16, added_by=7, link=f"{LINK}{n:02}{'A' * 120}")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1, lineup)), by=7)
+    posts = len(w.channel.sent)
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=4))
+    pages = [(content, kw["embed"].description) for content, kw in w.channel.sent[posts:]]
+    assert len(pages) == 2 and all(len(text) <= 4096 for _, text in pages)
+    for content, text in pages:
+        named = [f"<@{100 + int(n)}>" for n in re.findall(r"Player (\d+)", text)]
+        assert named and re.findall(r"<@\d+>", content) == named
+    assert sum(content.count("<@") for content, _ in pages) == 30
 
 
 async def test_no_reminder_right_after_a_late_swap(db, monkeypatch):

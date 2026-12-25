@@ -1246,6 +1246,54 @@ async def test_a_cwl_base_held_up_for_one_player_doesnt_hold_up_the_others(db, c
     assert "sent to 1 player" in second and "Alpha" not in second
 
 
+@pytest.mark.parametrize("loses", [False, True])
+async def test_a_list_of_cwl_bases_discord_couldnt_take_is_posted_once(db, clock, cwl, loses):
+    """Nobody can message Bravo. ``loses``: the post is there, but its answer got lost."""
+    await db.unlink_player("#P2")
+    round_id = await draft(cwl)
+    clock.set(START + timedelta(minutes=61))
+    cwl.away, cwl.only, cwl.loses = cwl.clock() + 90, {HERE}, loses
+    await tick_for(cwl, clock, 1)
+    stored = await rows_by_tag(db, round_id)
+    assert {t: r["status"] for t, r in stored.items()} == {"#P1": "sent", "#P2": "draft"}
+    await tick_for(cwl, clock, 5)
+    lists = [m for m in cwl.place(HERE).posts if "**Bravo**" in (m.sent["embed"].description or "")]
+    assert len(lists) == 1 and len(cwl.place(1).posts) == 1
+    bravo = (await rows_by_tag(db, round_id))["#P2"]
+    assert (bravo["status"], bravo["delivered_via"]) == ("sent", "list")
+
+
+async def test_a_list_of_cwl_bases_cut_off_by_a_restart_goes_out_afterwards(db, clock, cwl):
+    for tag, *_ in LINEUP:
+        await db.unlink_player(tag)
+    round_id = await draft(cwl)
+    clock.set(START + timedelta(minutes=61))
+    cwl.faults = ["no answer"]
+    sending = asyncio.create_task(rounds.tick(cwl, clock()))
+    await asyncio.sleep(1)
+    sending.cancel()  # as when the bot stops
+    await asyncio.gather(sending, return_exceptions=True)
+    assert {r["status"] for r in (await rows_by_tag(db, round_id)).values()} == {"draft"}
+    await tick_for(cwl, clock, 3)
+    assert len(cwl.place(HERE).posts) == 2  # the panel and the list
+    assert {r["status"] for r in (await rows_by_tag(db, round_id)).values()} == {"sent"}
+
+
+async def test_one_reminder_for_everybody_isnt_repeated_to_whoever_got_a_message(db, clock, cwl):
+    """Direct messages arrive and the channel takes nothing: only Bravo, who can't be messaged, is
+    left to remind. The next minute the channel is back."""
+    settings = await cwl_bases.get_settings(db, 1, "#C")
+    await cwl_bases.save_settings(db, 1, "#C", replace(settings, delivery="both"), by=7)
+    await db.unlink_player("#P2")
+    await rounds.send_round(cwl, await draft(cwl), by=7)
+    clock.set(LOCKS - timedelta(hours=4))
+    posts, cwl.away, cwl.only = len(cwl.place(HERE).posts), cwl.clock() + 90, {HERE}
+    await tick_for(cwl, clock, 5)
+    assert len(cwl.place(1).posts) == 2  # the base, and one reminder
+    (reminder,) = cwl.place(HERE).posts[posts:]
+    assert "Bravo" in reminder.sent["embed"].description and "Alpha" not in reminder.sent["embed"].description
+
+
 async def test_a_3_star_swap_discord_couldnt_take_arrives_once_it_can(db, clock, cwl):
     await rounds.send_round(cwl, await draft(cwl), by=7)
     await draft(cwl, 2)
