@@ -435,7 +435,7 @@ class Info(BaseCog):
 
     @clan.command(name="activity", description="Hourly activity graph over the last 7 days")
     @app_commands.autocomplete(clan=clan_autocomplete)
-    @app_commands.describe(clan="Clan tag or alias (default: every clan of this server)")
+    @app_commands.describe(clan="Clan tag or alias (default: every clan)")
     async def clan_activity(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         if clan:
             tags = [await resolve_clan(interaction, clan)]

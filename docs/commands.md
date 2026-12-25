@@ -109,12 +109,12 @@ Ping members who still have attacks left
 
 | Command | What it does |
 | --- | --- |
-| `/reminders create <type> <duration> [message] [clans] [channel] [exclude_participant_list] [min_th] [max_th] [clan_roles] [war_type] [games_below] [raid_min_left]` | 🔒 Ping members with attacks (or Clan Games points) left before an event ends |
+| `/reminders create <type> <duration> [message] [clans] [channel] [exclude_participant_list] [min_th] [max_th] [clan_roles] [war_type] [games_below] [raid_min_left]` | 🔒 Ping members before an event ends, if they have attacks (or Clan Games points) left |
 | `/reminders config <type> [role] [mode]` | 🔒 Choose by role who gets pinged |
 | `/reminders delete <id>` | 🔒 Delete a reminder |
 | `/reminders edit <id> [duration] [message] [channel] [clans] [exclude_participant_list] [min_th] [max_th] [clan_roles] [war_type] [games_below] [raid_min_left]` | 🔒 Edit a reminder (0 or "any" clears a filter) |
 | `/reminders list [type]` | List this server's reminders |
-| `/reminders now <type> [message] [clans]` | 🔒 Ping members with attacks (or Clan Games points) left right now |
+| `/reminders now <type> [message] [clans]` | 🔒 Ping members right now, if they have attacks (or Clan Games points) left |
 
 ## To-do and activity
 

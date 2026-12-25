@@ -39,7 +39,7 @@ TYPE_CHOICES = [
 ]
 
 
-FLAG_CLANS_OPTION = "Only players who are in these clans now: tags or aliases (default: everyone)"
+FLAG_CLANS_OPTION = "Only players in these clans now (default: everyone): tags or aliases"
 FLAG_ICONS = {"ban": "⛔", "strike": "⚠️"}
 ALERT_LOG = "flag_alert"  # the server log that says when a flagged player joins
 REASON_MAX = 1000  # letters of a reason
