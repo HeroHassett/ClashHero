@@ -1681,14 +1681,29 @@ MUTED = Role(78, mentionable=False)
                 "Mention Everyone."
             ],
         ),
+        (
+            "<@&78> and <@&80> attack!",
+            [
+                f"{ICONS['warning']} I can't ping <@&78> and <@&80> yet: make the roles mentionable, or give "
+                "me Mention Everyone."
+            ],
+        ),
         ("<@&79> attack!", []),  # not a role of this server
     ],
-    ids=["everyone", "here", "the role of everybody", "a role", "a role it can't ping", "no role here"],
+    ids=[
+        "everyone",
+        "here",
+        "the role of everybody",
+        "a role",
+        "a role it can't ping",
+        "two",
+        "no role here",
+    ],
 )
 async def test_the_answer_says_whom_the_text_doesnt_ping(db, message, said):
     """Nothing is refused: the rest of the reminder works."""
     await named(db, C="Alpha")
-    it = Interaction(db, PING, MUTED, Role(1))
+    it = Interaction(db, PING, MUTED, Role(80, mentionable=False), Role(1))
     created = await ask(it, "create", WAR, "2h", message)
     updated = await ask(it, "edit", 1, "3h", channel=Channel(60))
     for answer in (created, updated):
