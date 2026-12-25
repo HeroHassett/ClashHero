@@ -140,10 +140,12 @@ def test_a_sign_that_no_font_has_is_left_out(noto):
     assert text(cards.fit_runs("⚔️  Night Owls ⚔️", NAME_FONTS[:1], 10_000)) == "Night Owls"
 
 
-def test_signs_are_plain_when_the_colour_font_cannot_be_opened(noto, caplog):
-    (noto / "NotoColorEmoji.ttf").write_bytes(b"not a font")
+def test_signs_are_plain_when_the_colour_font_cannot_be_opened(noto, caplog, monkeypatch):
+    broken = noto / "no-emojis-here.ttf"  # Pillow would take a font of the system with the same name
+    broken.write_bytes(b"not a font")
+    monkeypatch.setattr(cards, "EMOJI_FONT", str(broken))
     assert cards._runs("Alice ❤❤", NAME_FONTS[:1]) == [("Alice ❤❤", NAME_FONTS[0])]
-    assert caplog.text.count("NotoColorEmoji.ttf") == 1
+    assert caplog.text.count(broken.name) == 1
 
 
 def test_the_game_window_keeps_the_word_break_of_a_sign_that_no_font_has(noto):
