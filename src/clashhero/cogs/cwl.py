@@ -1136,7 +1136,9 @@ class CWL(BaseCog):
             e.set_footer(text=footer)
         e.timestamp = discord.utils.utcnow()
         clans = await self._clan_options(guild_id, clan_tag)
-        view = war_views.cwl_stat_view(stat, clan_tag, season, clans, battle.round_no if battle else None)
+        view = war_views.cwl_stat_view(
+            stat, clan_tag, season, clans, battle.round_no if battle else None, empty=not rows
+        )
         return await self._with_clan(e, clan_tag), view
 
     async def _why_empty(self, clan_tag: str, season: str) -> str:
