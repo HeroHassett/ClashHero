@@ -1159,7 +1159,8 @@ async def change_choices(db, rnd: Mapping[str, Any], row: Mapping[str, Any]) -> 
     choices = [
         BaseChoice(b.id, b.name, b.id not in used, b.id == row["base_id"], holders.get(b.id)) for b in pool
     ]
-    return sorted(choices, key=lambda c: (not c.fresh, c.holder is not None, c.name.lower(), c.id))
+    order = base_repo.name_order
+    return sorted(choices, key=lambda c: (not c.fresh, c.holder is not None, order(c.name)))
 
 
 @dataclass(frozen=True)
