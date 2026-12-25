@@ -45,6 +45,30 @@ def test_activity_card_renders():
     assert empty.size == plain.size
 
 
+NOTHING = "No activity recorded in the last 7 days."
+
+
+def test_without_activity_the_card_says_so_in_place_of_the_chart(monkeypatch):
+    """It was an empty chart from 0 to 1."""
+    texts, draw_text = [], ImageDraw.ImageDraw.text
+    monkeypatch.setattr(
+        ImageDraw.ImageDraw,
+        "text",
+        lambda self, xy, s, *a, **k: texts.append(s) or draw_text(self, xy, s, *a, **k),
+    )
+    cards.render_activity(cards.ActivityCard("Meadow", ("#2PP",), MEADOW, "UTC"))
+    assert NOTHING not in texts and {"00:00", "21:00", "30"} <= set(texts)
+    texts.clear()
+    cards.render_activity(cards.ActivityCard("Meadow", ("#2PP",), (0,) * 24, "UTC"))
+    assert NOTHING in texts and not {"00:00", "21:00", "1"} & set(texts)
+
+
+@pytest.mark.parametrize(("times", "says"), [(1, None), (3, None), (4, "about 1 a day")])
+def test_a_few_times_a_week_isnt_about_0_a_day(times, says):
+    card = cards.ActivityCard("Meadow", ("#2PP",), (times, *[0] * 23), "UTC")
+    assert cards.activity_tiles(card)[0] == ("ACTIVITY", str(times), says)
+
+
 def test_the_tiles_name_the_zone_of_their_hours():
     late = [0] * 24
     late[22], late[23], late[0] = 1200, 34, 1
@@ -151,9 +175,18 @@ def drawings(monkeypatch) -> list[cards.ActivityCard]:
     return drawn
 
 
+async def linked(db, tag: str, days: float) -> int:
+    """The clan was linked to the server so many days ago: when (Unix time)."""
+    at = datetime.now(UTC) - timedelta(days=days)
+    await db.add_guild_clan(1, tag)
+    await db.execute("UPDATE guild_clans SET added_at = ? WHERE clan_tag = ?", (at.isoformat(), tag))
+    return int(at.timestamp())
+
+
 async def activity(db, clan=None, collector=None) -> dict:
-    """What /clan activity answers with in a server with one clan."""
-    await db.add_guild_clan(1, CLAN)
+    """What /clan activity answers with in a server that has had a clan for a month."""
+    if not await db.get_guild_clans(1):
+        await linked(db, CLAN, 30)
     cog = info_cog(db)
     cog.bot.collector = collector
     interaction, sent = command_interaction(db)
@@ -200,6 +233,27 @@ async def test_the_activity_answer_says_what_is_counted_and_when(db, drawings):
     assert re.fullmatch(rf"{counted} · Updated <t:\d+:R>", answer["content"])
 
 
+@pytest.mark.parametrize("active", [True, False])
+async def test_a_clan_linked_this_week_says_since_when_it_is_counted(db, drawings, active):
+    """The picture of a new clan is empty, or has less than a week."""
+    if active:
+        await late_evening(db)
+    at = await linked(db, CLAN, 3)
+    line = f"-# Counted since <t:{at}:D>, when ClashHero started tracking this clan."
+    lines = (await activity(db))["content"].split("\n")
+    assert lines[-2] == line and lines[-1].startswith("-# Activity: ")
+    assert len(lines) == 2 + active
+    await linked(db, CLAN, 8)
+    assert "since" not in (await activity(db))["content"]
+
+
+async def test_of_several_clans_the_new_ones_are_named(db, drawings):
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2VV', 'Harbor', 'x')")
+    await linked(db, CLAN, 30)
+    at = await linked(db, "#2VV", 2)
+    assert f"-# Harbor: counted since <t:{at}:D>\n" in (await activity(db))["content"]
+
+
 async def test_the_activity_picture_comes_with_the_maintenance_notice(db, drawings):
     await late_evening(db)
     answer = await activity(db, collector=NS(in_maintenance=True, maintenance_since=None))
@@ -211,7 +265,7 @@ async def test_the_activity_of_several_clans_has_their_names(db, drawings):
     await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, 'Meadow', 'x')", (CLAN,))
     await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2VV', '\u200b', 'x')")
     await activity(db)
-    await db.add_guild_clan(1, "#2VV")
+    await linked(db, "#2VV", 30)
     await activity(db)
     one, both = drawings
     assert (one.title, one.clans) == ("Meadow", (CLAN,))
@@ -224,9 +278,14 @@ async def test_the_activity_without_a_picture_has_the_same_lines(db, monkeypatch
         raise OSError
 
     monkeypatch.setattr(cards, "render_activity", broken)
+    at = await linked(db, CLAN, 3)
+    since = f"-# Counted since <t:{at}:D>, when ClashHero started tracking this clan."
+    embed = (await activity(db))["embed"]
+    assert embed.description == f"{NOTHING}\n{since}"
     await late_evening(db)
     embed = (await activity(db))["embed"]
     assert busiest(embed.description) == (23, 3) and "\n23:00 ███" in embed.description
+    assert embed.description.endswith(f"```\n{since}")
     assert embed.footer.text == (
         "Last 2 days, hours in UTC · Activity: how often ClashHero saw a member donate, attack or upgrade"
     )
