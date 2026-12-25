@@ -285,7 +285,7 @@ def cwl_standings(wars: Iterable[dict]) -> list[Standing]:
     """Group standings from CWL wars. Each war dict: clan_tag, clan_name, clan_stars,
     clan_destruction, clan_attacks, opp_tag, opp_name, opp_stars, opp_destruction, opp_attacks,
     team_size, state. Winners of *ended* wars get +10 stars. Ordered by total stars then
-    destruction, as in game."""
+    destruction, as in game; level clans by name, whichever war comes first."""
     table: dict[str, Standing] = {}
 
     def get(tag: str, name: str) -> Standing:
@@ -317,7 +317,9 @@ def cwl_standings(wars: Iterable[dict]) -> list[Standing]:
             else:
                 a.ties += 1
                 b.ties += 1
-    return sorted(table.values(), key=lambda s: (-s.total_stars, -s.destruction))
+    return sorted(
+        table.values(), key=lambda s: (-s.total_stars, -s.destruction, (s.name or "").casefold(), s.tag)
+    )
 
 
 def th_spread(town_halls: Iterable[int]) -> dict[int, int]:

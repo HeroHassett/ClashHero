@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from itertools import permutations
 from types import SimpleNamespace as NS
 
 import discord
@@ -1027,6 +1028,22 @@ async def test_a_round_in_preparation_isnt_a_war_played(db):
     await db.execute("UPDATE wars SET state = 'inWar'")
     assert (await wr.player_war_history(db, ["#A"])).wars == 1
     assert [r["cwl_round"] for r in await wr.player_cwl_history(db, ["#A"])] == [1]
+
+
+def test_level_clans_stand_in_the_same_order_whichever_war_comes_first():
+    """On round 1's battle day everybody has 0 stars. By name, and two of the same name by tag."""
+    names = {"#C": "Bears", "#A": "apes", "#D": "Cats", "#B": "Cats", "#E": None, "#F": "Zebras"}
+    wars = [
+        {
+            **{f"{side}_{key}": 0 for side in ("clan", "opp") for key in ("stars", "destruction", "attacks")},
+            **{"clan_tag": a, "clan_name": names[a], "opp_tag": b, "opp_name": names[b]},
+            **{"team_size": 15, "state": "inWar"},
+        }
+        for a, b in (("#C", "#D"), ("#A", "#E"), ("#F", "#B"))
+    ]
+    wars[2]["clan_stars"] = 3
+    for order in permutations(wars):
+        assert [s.tag for s in wr.cwl_standings(order)] == ["#F", "#E", "#A", "#C", "#B", "#D"]
 
 
 @pytest.mark.parametrize(
