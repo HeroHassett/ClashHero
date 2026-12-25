@@ -1833,6 +1833,95 @@ def test_round_panel_table_names_last(monkeypatch):
     assert "Ring\\*" in embed.title
 
 
+def top_of_panel(*players, sent_at=None, locked=False):
+    """What a round panel says above its players: (status, reason, whether they have a base) each."""
+    rnd = {
+        "id": 1,
+        "season_id": SEASON,
+        "round_no": 2,
+        "locks_at": LOCKS.isoformat(),
+        "prepared_at": NOW.isoformat(),
+        "sent_at": sent_at,
+    }
+    rows = [
+        {
+            "id": i,
+            "player_tag": f"#P{i}",
+            "player_name": f"Player {i}",
+            "town_hall": 16,
+            "base_id": 10 if has_base else None,
+            "reason": reason,
+            "status": status,
+            "reused": 0,
+        }
+        for i, (status, reason, has_base) in enumerate(players)
+    ]
+    settings = cwl_bases.CwlBaseSettings(enabled=True, auto_send=False)
+    library = {10: {"id": 10, "name": "Ring", "town_hall": 16}}
+    now = LOCKS + timedelta(minutes=1) if locked else NOW
+    embed, _ = views.round_panel_message(rnd, rows, library, settings, now=now)
+    return embed.description.split("\n\n")[0].splitlines()[1:]
+
+
+NONE = ("draft", "initial", False)
+KEPT = ("kept", "kept", True)
+DRAFT = ("draft", "schedule", True)
+SENT = ("sent", "three_star", True)
+LOCK = f"{ts(LOCKS, 'f')} ({ts(LOCKS, 'R')})"
+
+
+@pytest.mark.parametrize("sent_at", [None, NOW.isoformat()])
+def test_the_panel_says_that_there_are_no_bases(sent_at):
+    """Also where nothing went out although a leader pressed Send now."""
+    assert top_of_panel(*[NONE] * 14, KEPT, sent_at=sent_at) == [
+        f"🔒 Bases lock {LOCK}",
+        "⚠️ Nothing to send: there are no bases for 14 players",
+        "15 players · 14 no base · 1 kept",
+    ]
+
+
+def test_the_panel_says_that_everyone_keeps_their_base():
+    paused, unknown = ("kept", "paused", True), ("kept", "unknown", False)
+    assert top_of_panel(KEPT, paused, unknown)[1] == "✅ Nothing to send: everyone keeps their base"
+
+
+def test_the_panel_tells_a_swap_that_went_out_from_those_who_keep_their_base():
+    """Round 2 has no swaps but for a player who was 3-starred: theirs went out at once."""
+    assert top_of_panel(SENT, KEPT, KEPT)[1] == "✅ Nothing to send: everyone else keeps their base"
+
+
+def test_the_locked_panel_says_that_the_bases_were_never_sent():
+    assert top_of_panel(DRAFT, DRAFT, locked=True) == [
+        f"🔒 Bases locked {LOCK}",
+        "⚠️ Never sent: the round locked first",
+        "2 players · 2 not sent",
+    ]
+
+
+def test_the_locked_panel_says_that_there_were_no_bases():
+    top = top_of_panel(NONE, NONE, locked=True)
+    assert top[1] == "⚠️ Nothing to send: there were no bases for 2 players"
+
+
+def test_the_locked_panel_says_when_the_bases_went_out():
+    lock, sent, players = top_of_panel(SENT, DRAFT, sent_at=NOW.isoformat(), locked=True)
+    assert lock == f"🔒 Bases locked {LOCK}"
+    assert sent == f"📨 Sent {ts(NOW, 'R')} · Delivery: DM"
+    assert players == "2 players · 1 not sent · 1 sent"
+
+
+async def test_the_summary_counts_the_players_without_a_base(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring")  # one base for three players
+    rid = await rounds.prepare_round(w.bot, event(1, (*LINEUP, ("#P3", "Charlie", 16))))
+    await rounds.send_round(w.bot, rid, by=None)
+    assert summaries(w.channel) == [
+        "📨 Round **1** bases sent to 1 player · automatically\n"
+        "⚠️ No base for 2 players: add some with `/bases panel`, then press **Re-pick**."
+    ]
+
+
 def test_assignment_message_deadline_reason_and_buttons(monkeypatch):
     base = {
         "id": 3,
