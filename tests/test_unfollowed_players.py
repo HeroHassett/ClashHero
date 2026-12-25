@@ -88,7 +88,8 @@ async def test_a_followed_player_without_data_keeps_the_page(server, command):  
     game = server.bot.coc = Game()
     page = await look_up(server, command, FOLLOWED)
     assert not page.private and "no record of" not in text(page)
-    assert not game.asked
+    # Only /clan history needs the profile: it's a page of the player's card.
+    assert game.asked == ([FOLLOWED] if command == "clan history" else [])
 
 
 @pytest.mark.parametrize("command", FROM_RECORDS)

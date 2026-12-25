@@ -16,11 +16,11 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import account_options
 from clashhero.cogs._base import (
+    API_ERRORS,
     BaseCog,
     answered_not_followed,
     owns_message,
     refresh_button,
-    send_answer,
     send_error,
 )
 from clashhero.cogs._info_embeds import (
@@ -553,17 +553,28 @@ class Info(BaseCog):
         rows = await stats.membership_history(self.db, tag)
         if player and not rows and await answered_not_followed(interaction, tag):
             return
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        try:
+            embeds, view = await render_player_page(self.bot, interaction.guild_id, tag, "history")
+        except API_ERRORS:  # also an account that was deleted or banned: what's stored of it stays
+            await interaction.followup.send(embed=await self._stored_history(interaction.guild_id, tag, rows))
+        else:
+            await interaction.followup.send(embeds=embeds, view=view)
+
+    async def _stored_history(self, guild_id: int | None, tag: str, rows: Sequence[Any]) -> discord.Embed:
+        """A player's joins and leaves, without what only their profile tells."""
         known = await self.db.get_player_row(tag)
         lines = membership_lines(rows) or ["No join/leave events recorded for this player."]
         e = await make_embed(
             self.bot,
-            interaction.guild_id,
+            guild_id,
             title=name_and_tag(known["name"] if known else None, tag),
             url=player_link(tag),
             description="\n".join(lines),
         )
         e.set_footer(text="Clan history · joins and leaves seen in tracked clans")
-        await send_answer(interaction, embed=e)
+        return e
 
     # ------------------------------------------------------------------ /player
 
