@@ -72,20 +72,20 @@ async def test_the_clan_games_board_counts_each_player_up_to_10000(db):
     await seed(db, "#C", {"#A": 10450, "#B": 4000, "#D": 1500})
     body = await autoboards._clan_games(db, ["#C"], {"#C": "Main"}, DURING)
     head, row = body.split("```")[1].strip().split("\n")[:2]
-    assert head.split() == ["POINTS", "TIER", "PLR", "4K+", "CLAN"]
-    assert row.split() == ["15,500", "3/6", "3", "2", "Main"]  # two reached the goal
+    assert head.split() == ["POINTS", "TIER", "4K+", "CLAN"]
+    assert row.split() == ["15,500", "3/6", "2", "Main"]  # two reached the goal
 
 
 async def test_the_clan_games_summary_counts_each_player_up_to_10000(db, monkeypatch):
     monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: DURING)
     await seed(db, "#C", {"#A": 10450, "#B": 4000, "#D": 1500})
-    await db.execute(  # a member who didn't play: PLR counts who took part
+    await db.execute(  # a member who didn't play
         "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES ('#E', 'Eve', '#C', 'x')"
     )
     e = await Summary(NS(db=db, coc=None))._page_clan_games(1, ["#C"], {"#C": "Main"}, None)
-    head, row = e.description.split("```")[1].strip().split("\n")[:2]
-    assert head.split() == ["POINTS", "TIER", "PLR", "4K+", "CLAN"]
-    assert row.split() == ["15,500", "3/6", "3", "2", "Main"]  # two reached the goal
+    totals, table = e.description.split("```")[:2]
+    assert totals == "**3** players took part · **2** reached **4,000**\n"
+    assert table.split() == ["POINTS", "TIER", "4K+", "CLAN", "15,500", "3/6", "2", "Main"]
 
 
 # ------------------------------------------------------------------ collector

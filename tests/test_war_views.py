@@ -315,10 +315,10 @@ def test_attack_rank_table():
     b = AttackSummary(attacks=12, triples=12, stars=36, town_hall=17)
     lines = code_lines(attack_rank_table([("#B", b), ("#A", a), ("#Z", AttackSummary())], {"#A": "Alice"}))
     assert lines == [
-        "#  TH  RATE   HITS   NAME",
-        "1  17  100.0  12/12  #B",
-        "2  18   93.9  31/33  Alice",
-        "3   —      —    0/0  #Z",  # never attacked: no rate
+        "# TH RATE  HITS  NAME",
+        "1 17 100.0 12/12 #B",
+        "2 18  93.9 31/33 Alice",
+        "3  —     —   0/0 #Z",  # never attacked: no rate
     ]
     assert attack_totals([("#A", a), ("#B", b)]).split("\n") == [
         "⚔️ **45** attacks · ▼ **2** missed",
@@ -330,7 +330,7 @@ def test_attack_rank_table():
 def test_defense_rank_table():
     d = DefenseSummary(defenses=20, triples_allowed=4, stars_allowed=37, town_hall=16)
     lines = code_lines(defense_rank_table([("#A", d)], {"#A": "Alice"}))
-    assert lines == ["#  TH  RATE  HITS   NAME", "1  16  80.0  16/20  Alice"]
+    assert lines == ["# TH RATE HITS  NAME", "1 16 80.0 16/20 Alice"]
     assert defense_totals([("#A", d)]).split("\n") == [
         "🛡️ **20** defenses",
         "**80.0%** held, not tripled · ★ **1.85** avg stars allowed",

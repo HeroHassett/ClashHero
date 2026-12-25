@@ -10,6 +10,7 @@ from test_info import command_interaction, info_cog
 from clashhero.cogs import _live_embeds as L
 from clashhero.cogs._info_embeds import compact, render_th_distribution
 from clashhero.cogs._log_embeds import raid_summary_embed
+from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH
 from clashhero.cogs.autoboards import RENDERERS
 from clashhero.cogs.boosts import boosts_embeds
 from clashhero.cogs.capital import history_text, raid_weekend_lines
@@ -84,11 +85,11 @@ async def test_the_donations_say_how_many_are_left_out(db, clan):
 
 
 async def test_the_donations_fit_a_phone(db, clan):
-    """One that's 393 points wide shows 36 letters of a table in a row."""
+    """With the ratio beside them, the longest names lose their last letters."""
     await db.execute("UPDATE players SET name = 'Sir Lancelot 15'")
     await season_numbers(db, [("#2PP", 114221, 109866, 0), ("#2QQ", 90, 81210, 0)])
     lines = table_lines(await page(db, "donations"))
-    assert max(map(display_width, lines)) == 36 and lines[1].endswith(" Sir Lancelo…")
+    assert max(map(display_width, lines)) == SMALL_PHONE_WIDTH and lines[1].endswith(" Sir Lanc…")
 
 
 # ------------------------------------------------------------------ /clan members and /clan lastseen
