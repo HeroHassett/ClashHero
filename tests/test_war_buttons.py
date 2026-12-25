@@ -299,6 +299,30 @@ def test_round_menu_describes_every_round():
     ]
 
 
+def test_the_round_menu_keeps_the_score_after_an_arabic_name():
+    """Without the invisible mark behind the name Discord turns the numbers around: 29–39, a defeat."""
+    war = make_war("warEnded", stars=(39, 29))
+    war.clan.name = "ملوك الحرب"  # the API may list either clan first
+    [option] = V.round_options([(1, war)], "#2QQ", shown=1)
+    assert option.description == "Victory · vs ملوك الحرب\u200e · 39–29"
+
+
+def test_the_round_menu_names_a_clan_whose_name_shows_nothing_by_its_tag():
+    war = make_war("warEnded", stars=(39, 29))
+    war.clan.name = "\u200b"
+    [option] = V.round_options([(1, war)], "#2QQ", shown=1)
+    assert option.description == "Victory · vs #THEM · 39–29"
+
+
+def test_clan_menus_name_a_clan_whose_name_shows_nothing_by_its_tag():
+    clans = [NS(tag="#2PP", name="\u200b\u2060", members=[])]
+    assert [o.label for o in V.roster_options(clans, None)] == ["#2PP"]
+    assert [o.label for o in V.clan_options([("#2PP", "\u200b\u2060"), ("#2QQ", "Us")], "#2QQ")] == [
+        "#2PP",
+        "Us",
+    ]
+
+
 def test_the_round_menu_has_a_sign_for_every_result(monkeypatch):
     names = ("ui_arrow_up", "ui_arrow_down", "ui_draw")
     monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:{10**18}>" for n in names})
