@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
+from itertools import batched
 
 from clashhero.db.database import Database, Row
 from clashhero.utils.ranked import is_legend_tier, tier_key, trophy_order
@@ -23,6 +24,7 @@ CLAN_ROLE_KEYS = ("leader", "coLeader", "admin", "member", "everyone")
 FAMILY_KEYS = ("family", "exclusive", "guest", "verified", "linked", "leaders")
 NICK_ROLE_LABELS = {"leader": "Lead", "coLeader": "Co-Lead", "admin": "Eld", "member": "Mem"}
 NICK_MAX = 32
+IDS_AT_ONCE = 10_000  # in one question to the database, which takes about 32,000
 
 _SETTING_COLUMNS = frozenset(
     {
@@ -174,27 +176,23 @@ async def linked_users(db: Database, player_tag: str) -> list[int]:
     return [r["discord_user_id"] for r in rows]
 
 
-async def users_with_links(db: Database) -> set[int]:
-    """Every Discord user with a linked account."""
-    rows = await db.fetchall("SELECT DISTINCT discord_user_id FROM player_links")
-    return {r["discord_user_id"] for r in rows}
-
-
 async def accounts_by_user(db: Database, user_ids: Iterable[int] | None = None) -> dict[int, list[Account]]:
+    """The linked accounts of these Discord users (default: of everybody), each one's default first."""
     sql = (
         "SELECT l.player_tag, l.discord_user_id, l.verified, l.is_default, p.name, p.clan_tag, "
         "p.clan_role, p.town_hall, p.builder_hall, p.trophies, p.league, p.builder_league "
-        "FROM player_links l LEFT JOIN players p ON p.player_tag = l.player_tag"
+        "FROM player_links l LEFT JOIN players p ON p.player_tag = l.player_tag{} "
+        "ORDER BY l.is_default DESC, l.linked_at"
     )
-    params: list = []
-    if user_ids is not None:
-        ids = list(user_ids)
-        if not ids:
-            return {}
-        sql += f" WHERE l.discord_user_id IN ({','.join('?' * len(ids))})"
-        params = ids
+    if user_ids is None:
+        rows = await db.fetchall(sql.format(""))
+    else:
+        rows = []
+        for ids in batched(user_ids, IDS_AT_ONCE):
+            where = f" WHERE l.discord_user_id IN ({','.join('?' * len(ids))})"
+            rows += await db.fetchall(sql.format(where), ids)
     out: dict[int, list[Account]] = {}
-    for r in await db.fetchall(sql + " ORDER BY l.is_default DESC, l.linked_at", params):
+    for r in rows:
         out.setdefault(r["discord_user_id"], []).append(Account.from_row(r))
     return out
 
@@ -223,7 +221,7 @@ def managed_roles(mappings: Sequence[Mapping]) -> set[int]:
 
 def desired_roles(
     accounts: Sequence[Account],
-    family_clans: set[str],
+    family_clans: Collection[str],
     mappings: Sequence[Mapping],
     *,
     only_verified_clan_roles: bool = False,
@@ -281,7 +279,7 @@ def role_diff(current: set[int], desired: set[int], managed: set[int]) -> tuple[
 
 
 def pick_account(
-    accounts: Sequence[Account], family_clans: set[str], preference: str = "default"
+    accounts: Sequence[Account], family_clans: Collection[str], preference: str = "default"
 ) -> tuple[Account | None, bool]:
     """Account used for the nickname, and whether it's a family account."""
     if not accounts:

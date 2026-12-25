@@ -276,9 +276,14 @@ async def test_accounts_by_user(db):
     assert await repo.accounts_by_user(db, []) == {}
 
 
-def test_autorole_result_text():
-    from clashhero.cogs.autoroles import settings_text, sync_text
+async def test_accounts_of_more_people_than_one_question_takes(db):
+    """A role that a very big server gives everybody has more holders than SQLite takes at once."""
+    for user_id in (0, 39_999):
+        await db.link_player(f"#A{user_id}", user_id)
+    assert sorted(await repo.accounts_by_user(db, range(40_000))) == [0, 39_999]
 
+
+def test_settings_read_like_sentences():
     s = {
         "auto_update": 1,
         "removal_delay_hours": 24,
@@ -286,13 +291,24 @@ def test_autorole_result_text():
         "allow_non_family": 0,
         "only_verified_clan_roles": 1,
     }
-    assert settings_text(s).split("\n") == [
-        "✅ Auto update",
-        "⏱️ Removal delay **24h**",
-        "❌ Allow not linked",
-        "❌ Non-family accounts count",
-        "✅ Verified-only clan and family leader roles",
+    assert cog_mod.settings_lines(s) == [
+        "Take away a role that no longer fits: **after 24 hours**",
+        "People without a linked account keep their roles: **off**",
+        "Town Hall and league roles also for accounts outside your clans: **off**",
+        "Clan and family leader roles only for verified accounts: **on**",
     ]
+    assert cog_mod.settings_lines(s | {"removal_delay_hours": 0})[0].endswith("**at once**")
+    assert cog_mod.settings_lines(s | {"removal_delay_hours": 1})[0].endswith("**after 1 hour**")
+    assert cog_mod.update_line(s) == "✅ Roles update by themselves every 10 minutes."
+    assert cog_mod.update_line(s | {"auto_update": 0}) == (
+        "⚠️ Updates are off: roles only change when somebody links an account or you run "
+        "`/autorole refresh everyone:True`. To switch them on: `/autorole config auto_update:True`"
+    )
+
+
+def test_autorole_result_text():
+    from clashhero.cogs.autoroles import sync_text
+
     assert sync_text(2, 1) == "Roles synced.\n▲ **2** added · ▼ **1** removed"
     assert (
         sync_text(0, 0, "<@1>", True)
@@ -551,8 +567,6 @@ async def test_everyone_saved_as_a_role_earlier_is_left_alone(db):
 
 # ------------------------------------------------------------------ who loses a role just set up
 
-# People who had the role before the bot looked after it and haven't linked an account.
-KEEP = "To let them keep it, run `/autorole config allow_not_linked:True`."
 REFRESH = "`/autorole refresh everyone:True`"
 
 
@@ -570,11 +584,14 @@ async def role_world(db, **settings):
 
 @pytest.mark.parametrize(("command", "option", "others"), ROLE_OPTIONS[:-1])
 async def test_setting_a_role_up_says_who_will_lose_it(db, command, option, others):
+    """How many exactly, for every kind and setting: tests/test_autorole_counts.py."""
     server, run = await role_world(db)
     answer = await run(command, **{option: server.roles[MEMBER]}, **others)
-    assert answer.split("\n")[-1] == (
-        f"⚠️ **2** people have <@&50> without a linked account. They lose it within 10 minutes. {KEEP}"
-    )
+    assert answer.split("\n\n")[1].split("\n") == [
+        "⚠️ People who lose a role within 10 minutes:",
+        "<@&50> **3** of 3",
+        "**2** have no linked account. To let them keep theirs: `/autorole config allow_not_linked:True`",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -590,7 +607,8 @@ async def test_setting_a_role_up_says_who_will_lose_it(db, command, option, othe
 )
 async def test_the_warning_says_when_they_lose_it(db, settings, when):
     server, run = await role_world(db, **settings)
-    assert f"They lose it {when}. {KEEP}" in await run("town-hall", level=18, role=server.roles[MEMBER])
+    answer = await run("town-hall", level=18, role=server.roles[MEMBER])
+    assert f"\n\n⚠️ People who lose a role {when}:\n" in answer
 
 
 class Tomorrow(datetime):
@@ -609,19 +627,71 @@ async def test_with_a_delay_and_no_auto_update_the_second_refresh_takes_the_role
     assert role_ids(server.get_member(10)) == []
 
 
-async def test_no_warning_when_people_without_a_link_keep_their_roles(db):
+async def test_people_who_keep_their_role_without_a_link_arent_counted(db):
     server, run = await role_world(db, allow_not_linked=1)
-    assert "⚠️" not in await run("town-hall", level=18, role=server.roles[MEMBER])
+    answer = await run("town-hall", level=18, role=server.roles[MEMBER])
+    # The one with a link has another Town Hall and loses it all the same.
+    assert answer.split("\n\n")[1:] == ["⚠️ People who lose a role within 10 minutes:\n<@&50> **1** of 3"]
 
 
-async def test_no_warning_when_everybody_with_the_role_is_linked(db):
+async def test_no_warning_when_nobody_has_the_role(db):
     server, run = await role_world(db)
     assert "⚠️" not in await run("town-hall", level=18, role=server.roles[ELDER])
 
 
-async def test_no_warning_when_a_role_is_taken_off_the_list(db):
-    _, run = await role_world(db)
-    assert "⚠️" not in await run("town-hall", level=18)
+@pytest.mark.parametrize(
+    ("command", "options", "label"),
+    [
+        ("town-hall", {"level": 18}, "TH **18**"),
+        ("builder-hall", {"level": 10}, "BH **10**"),
+        ("leagues", {"league": "Titan League 25"}, "Titan League 25"),
+        ("builder-leagues", {"league": "Emerald League I"}, "Emerald League I"),
+    ],
+)
+async def test_taking_off_a_role_that_isnt_set_up_says_so(db, command, options, label):
+    with pytest.raises(ResolveError) as e:
+        await RoleCommands(db, Server())(command, **options)
+    assert str(e.value) == f"There was no role for {label}."
+
+
+@pytest.mark.parametrize(
+    ("command", "options", "answer"),
+    [
+        ("clan-roles", {"clan": CLAN}, "Nothing changed. Pick at least one role."),
+        ("family", {}, "Nothing changed. Pick at least one role."),
+        ("config", {}, "Nothing changed. Fill in at least one option."),
+    ],
+)
+async def test_a_command_without_options_doesnt_claim_to_have_saved(db, command, options, answer):
+    with pytest.raises(ResolveError) as e:
+        await RoleCommands(db, Server())(command, **options)
+    assert str(e.value).split("\n\n")[0] == answer
+
+
+async def test_the_settings_are_shown_when_they_are_saved(db):
+    answer = await RoleCommands(db, Server())("config", removal_delay_hours=24, only_verified=True)
+    s = await repo.get_settings(db, 1)
+    assert (s["removal_delay_hours"], s["only_verified_clan_roles"]) == (24, 1)
+    assert answer.split("\n") == [
+        "✅ Autorole settings saved.",
+        "",
+        cog_mod.update_line(s),
+        *cog_mod.settings_lines(s),
+    ]
+
+
+async def test_only_verified_alone_doesnt_claim_to_have_changed_the_clans_roles(db):
+    answer = await RoleCommands(db, Server())("clan-roles", clan=CLAN, only_verified=True)
+    assert answer.split("\n\n")[0] == (
+        "✅ Clan and family leader roles only for verified accounts: **on**. This counts for every clan here."
+    )
+
+
+async def test_family_roles_are_named_as_in_the_list(db):
+    server = Server()
+    roles = {"family_role": server.roles[MEMBER], "family_leaders_role": server.roles[ELDER]}
+    answer = await RoleCommands(db, server)("family", **roles)
+    assert answer == "✅ Family roles updated: Family, Family leaders."
 
 
 async def test_the_warning_names_each_role_once(db):
@@ -631,10 +701,11 @@ async def test_the_warning_names_each_role_once(db):
     server.add(15, LEADER)
     roles = {"leader": LEADER, "elder": ELDER, "member": MEMBER, "everyone": MEMBER}
     answer = await run("clan-roles", clan=CLAN, **{k: server.roles[rid] for k, rid in roles.items()})
-    assert answer.split("\n")[-1] == (
-        "⚠️ **1** person has <@&70>, **1** person has <@&51> and **2** people have <@&50> without a linked "
-        f"account. They lose it within 10 minutes. {KEEP}"
-    )
+    assert answer.split("\n\n")[1].split("\n")[1:4] == [
+        "<@&50> **3** of 3",
+        "<@&51> **1** of 1",
+        "<@&70> **1** of 1",
+    ]
 
 
 async def test_the_people_warned_about_are_the_ones_who_lose_the_role(db):
@@ -655,7 +726,7 @@ async def test_clan_roles_says_when_they_are_given(db, auto_update, text):
     await repo.update_settings(db, 1, auto_update=auto_update)
     server = Server()
     answer = await RoleCommands(db, server)("clan-roles", clan=CLAN, member=server.roles[MEMBER])
-    assert answer == f"✅ Clan roles updated for `{CLAN}`. {text}"
+    assert answer == f"✅ Clan roles updated for `{CLAN}`.\n\n{text}"
 
 
 async def test_the_refresh_the_answer_names_gives_everybody_their_role(db, as_manager):

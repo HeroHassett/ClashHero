@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import discord
@@ -59,7 +59,9 @@ DEFAULT_LEAGUES = list(LEAGUE_TIERS)  # ranked tiers, from utils/ranked.py
 
 NO_AUTOROLES = "No autoroles yet. Start with `/autorole clan-roles` or `/autorole town-hall`."
 NO_NICKNAMES = "I need the Manage Nicknames permission to set nicknames."
+NOTHING_GIVEN = "Nothing changed. Fill in at least one option."
 REFRESH = "`/autorole refresh everyone:True`"  # without the option it updates only who runs it
+ROLE_LINES = 20  # roles named below each other in one answer
 
 FAMILY_LABELS = {
     "family": "Family",
@@ -71,21 +73,39 @@ FAMILY_LABELS = {
 }
 
 
-def _onoff(value) -> str:
-    return "✅" if value else "❌"
+def _people(n: int, one: str, many: str) -> str:
+    """``**1** person keeps`` or ``**12** people keep``."""
+    return f"**{n:,}** {one if n == 1 else many}"
 
 
-def settings_text(s) -> str:
-    """The Settings field of /autorole list: one setting a line."""
-    return "\n".join(
-        (
-            f"{_onoff(s['auto_update'])} Auto update",
-            f"{ICONS['time']} Removal delay **{s['removal_delay_hours']}h**",
-            f"{_onoff(s['allow_not_linked'])} Allow not linked",
-            f"{_onoff(s['allow_non_family'])} Non-family accounts count",
-            f"{_onoff(s['only_verified_clan_roles'])} Verified-only clan and family leader roles",
-        )
+def _setting(text: str, value) -> str:
+    return f"{text}: **{'on' if value else 'off'}**"
+
+
+def verified_line(s) -> str:
+    return _setting("Clan and family leader roles only for verified accounts", s["only_verified_clan_roles"])
+
+
+def update_line(s) -> str:
+    """Whether the roles follow the game by themselves."""
+    if s["auto_update"]:
+        return f"{ICONS['done']} Roles update by themselves every 10 minutes."
+    return (
+        f"{ICONS['warning']} Updates are off: roles only change when somebody links an account or you run "
+        f"{REFRESH}. To switch them on: `/autorole config auto_update:True`"
     )
+
+
+def settings_lines(s) -> list[str]:
+    """The other settings, one a line, as they work (see ``update_line`` for the first)."""
+    hours = s["removal_delay_hours"]
+    delay = f"after {hours} hour{'' if hours == 1 else 's'}" if hours else "at once"
+    return [
+        f"Take away a role that no longer fits: **{delay}**",
+        _setting("People without a linked account keep their roles", s["allow_not_linked"]),
+        _setting("Town Hall and league roles also for accounts outside your clans", s["allow_non_family"]),
+        verified_line(s),
+    ]
 
 
 def when_lost(s) -> str:
@@ -174,7 +194,7 @@ def list_sections(
         )
         for kind, maps in groups.items()
     ]
-    return [*sections, ("Settings", settings_text(settings).split("\n"))]
+    return [*sections, ("Settings", [update_line(settings), *settings_lines(settings)])]
 
 
 @dataclass
@@ -183,6 +203,55 @@ class GuildContext:
     managed: set[int]
     settings: object
     family: dict[str, object]  # clan_tag -> guild_clans row (name, alias)
+
+    @property
+    def looked_after(self) -> set[int]:
+        """The roles the bot takes from people they no longer fit: the update does it, and for a war
+        role the wars of a clan that is on the server."""
+        wars = {m.role_id for m in self.mappings if m.kind == "war" and m.scope in self.family}
+        return self.managed | wars
+
+
+@dataclass
+class Losses:
+    """Who the next update takes a role from."""
+
+    roles: dict[discord.Role, set[int]]  # role -> user ids, the most first
+    accounts: dict[int, list[Account]]  # user id -> theirs
+
+    @property
+    def unlinked(self) -> int:
+        return sum(uid not in self.accounts for uid in set().union(*self.roles.values()))
+
+
+def shortened(roles: list[str]) -> list[str]:
+    """Lines about one role each, no more than an answer has room for."""
+    more = len(roles) - ROLE_LINES
+    return [*roles[:ROLE_LINES], f"and {_people(more, 'more role', 'more roles')}"] if more > 0 else roles
+
+
+def losing_lines(losses: Losses) -> list[str]:
+    """``@Elder **10** of 11``: how many of the people with a role lose it."""
+    return shortened(
+        [
+            f"{role.mention} **{len(who):,}** of {sum(not m.bot for m in role.members):,}"
+            for role, who in losses.roles.items()
+        ]
+    )
+
+
+def keeping_text(guild: discord.Guild, role_ids: Collection[int]) -> str:
+    """The people who keep a role the bot no longer looks after, "" when nobody has one of them."""
+    roles = [r for rid in role_ids if (r := guild.get_role(rid)) and not r.is_default() and not r.managed]
+    kept = [(role, n) for role in roles if (n := sum(not m.bot for m in role.members))]
+    if not kept:
+        return ""
+    if len(kept) == 1:
+        role, n = kept[0]
+        return f"{_people(n, 'person keeps', 'people keep')} {role.mention} until you take it from them."
+    kept.sort(key=lambda k: (-k[1], k[0].id))
+    lines = shortened([f"{role.mention} **{n:,}**" for role, n in kept])
+    return "\n".join(["People who keep a role until you take it from them:", *lines])
 
 
 @dataclass
@@ -235,8 +304,9 @@ class Autoroles(BaseCog):
         )
 
     def _assignable(self, guild: discord.Guild, role_ids: set[int]) -> list[discord.Role]:
+        """The ones the bot can give and take, highest first."""
         roles = [role for rid in role_ids if (role := guild.get_role(rid)) is not None]
-        return [role for role in roles if not role_problems(guild, [role])]
+        return sorted((role for role in roles if not role_problems(guild, [role])), reverse=True)
 
     def _blocked(self, guild: discord.Guild, ctx: GuildContext) -> list[str]:
         """What keeps the bot from giving roles that are set up, for the answers of /autorole
@@ -255,7 +325,7 @@ class Autoroles(BaseCog):
         s = ctx.settings
         if not s["nick_enabled"]:
             return None
-        account, is_family = repo.pick_account(accounts, set(ctx.family), s["nick_preference"])
+        account, is_family = repo.pick_account(accounts, ctx.family, s["nick_preference"])
         if account is None:
             return None
         fmt = s["family_format"] if is_family else s["non_family_format"]
@@ -273,26 +343,45 @@ class Autoroles(BaseCog):
         )
 
     @staticmethod
-    def _desired(accounts: list[Account], clans: set[str], ctx: GuildContext) -> set[int]:
+    def _desired(accounts: list[Account], ctx: GuildContext) -> set[int]:
         return repo.desired_roles(
             accounts,
-            clans,
+            ctx.family,
             ctx.mappings,
             only_verified_clan_roles=bool(ctx.settings["only_verified_clan_roles"]),
             allow_non_family=bool(ctx.settings["allow_non_family"]),
         )
 
+    def _fitting(self, member: discord.Member, accounts: list[Account], ctx: GuildContext) -> set[int] | None:
+        """The roles that fit the member's accounts, None when the update leaves theirs alone."""
+        if member.bot or (not accounts and ctx.settings["allow_not_linked"]):
+            return None
+        return self._desired(accounts, ctx)
+
+    async def losses(self, guild: discord.Guild, ctx: GuildContext, role_ids: Collection[int]) -> Losses:
+        """Who the next update takes which of these roles from. It decides as ``sync_member`` does, so
+        that the numbers in the answers are the people who really lose a role."""
+        roles = self._assignable(guild, ctx.managed & set(role_ids))
+        holders = {role: role.members for role in roles}
+        people = {m.id: m for members in holders.values() for m in members}
+        accounts = await repo.accounts_by_user(self.db, people)
+        fitting = {uid: self._fitting(m, accounts.get(uid, []), ctx) for uid, m in people.items()}
+        lost = {
+            role: {m.id for m in members if (fits := fitting[m.id]) is not None and role.id not in fits}
+            for role, members in holders.items()
+        }
+        most_first = sorted((role for role in roles if lost[role]), key=lambda r: -len(lost[r]))
+        return Losses({role: lost[role] for role in most_first}, accounts)
+
     async def sync_member(
         self, member: discord.Member, ctx: GuildContext, accounts: list[Account]
     ) -> SyncResult:
         result = SyncResult()
-        if member.bot:
-            return result
         s = ctx.settings
         guild = member.guild
-        if not accounts and s["allow_not_linked"]:
+        desired = self._fitting(member, accounts, ctx)
+        if desired is None:
             return result
-        desired = self._desired(accounts, set(ctx.family), ctx)
         current = {r.id for r in member.roles}
         to_add, to_remove = repo.role_diff(current, desired, ctx.managed)
         await repo.cancel_removals(self.db, guild.id, member.id, desired)
@@ -351,27 +440,22 @@ class Autoroles(BaseCog):
         remove-clan: the next update takes the ones they have through it, but its war role stays
         with whoever has it, since only the clan's own wars take that one."""
         ctx = await self.context(guild.id)
+        rest = replace(ctx, family={tag: row for tag, row in ctx.family.items() if tag != clan_tag})
         accounts = await repo.accounts_by_user(self.db)
-        clans = set(ctx.family)
-        rest = clans - {clan_tag}
         managed = {r.id for r in self._assignable(guild, ctx.managed)}
 
         def loses(member: discord.Member) -> bool:
             theirs = accounts.get(member.id, [])
-            lost = self._desired(theirs, clans, ctx) - self._desired(theirs, rest, ctx)
+            lost = self._desired(theirs, ctx) - self._desired(theirs, rest)
             return any(r.id in lost and r.id in managed for r in member.roles)
 
         lines = []
         if n := sum(loses(m) for m in guild.members if not m.bot):
-            who = f"**{n}** {'person loses' if n == 1 else 'people lose'}"
+            who = _people(n, "person loses", "people lose")
             lines.append(f"{who} the roles they have through it {when_lost(ctx.settings)}.")
-        war_roles = {m.scope: m.role_id for m in ctx.mappings if m.kind == "war"}
-        role = guild.get_role(war_roles.get(clan_tag, 0))
         # The next update, or the next war of another clan, looks after a role that they use too.
-        if role and role.id not in ctx.managed | {war_roles[t] for t in rest if t in war_roles}:
-            if n := sum(not m.bot for m in role.members):
-                who = f"**{n}** {'person keeps' if n == 1 else 'people keep'}"
-                lines.append(f"{who} {role.mention} until you remove it.")
+        if kept := keeping_text(guild, ctx.looked_after - rest.looked_after):
+            lines.append(kept)
         return [f"{ICONS['warning']} {line}" for line in lines]
 
     @keep_running
@@ -474,25 +558,84 @@ class Autoroles(BaseCog):
     async def _set(self, interaction, kind, scope, key, role) -> None:
         await repo.set_mapping(self.db, interaction.guild_id, kind, scope, key, role.id if role else None)
 
-    async def _losing(self, interaction: discord.Interaction, *roles: discord.Role | None) -> str:
-        """A warning line when people without a linked account have one of the roles just set up:
-        the next update takes it from them, unless the server lets them keep theirs."""
-        settings = await repo.get_settings(self.db, interaction.guild_id)
-        if settings["allow_not_linked"]:
-            return ""
-        linked = await repo.users_with_links(self.db)
-        who = []
-        for role in dict.fromkeys(r for r in roles if r is not None):
-            n = sum(not m.bot and m.id not in linked for m in role.members)
-            if n:
-                who.append(f"**{n}** {'person has' if n == 1 else 'people have'} {role.mention}")
-        if not who:
-            return ""
-        return (
-            f"\n{ICONS['warning']} {and_list(who)} without a linked account. "
-            f"They lose it {when_lost(settings)}. "
-            "To let them keep it, run `/autorole config allow_not_linked:True`."
-        )
+    async def _effects(
+        self,
+        guild: discord.Guild,
+        before: GuildContext,
+        *given: discord.Role | None,
+        clan: str | None = None,
+    ) -> str:
+        """What a change does to people's roles, to add to the command's answer: who loses one at the
+        next update, and who keeps one that the bot no longer looks after. ``before``: how things were
+        set up; ``given``: the roles the command set up, ``clan``: for this clan's ranks."""
+        ctx = await self.context(guild.id)
+        if dict(ctx.settings) != dict(before.settings):  # a setting counts for every role
+            touched = ctx.managed
+        else:
+            touched = {m.role_id for m in set(before.mappings) ^ set(ctx.mappings)}
+            touched |= {role.id for role in given if role is not None}
+        out = ""
+        losses = await self.losses(guild, ctx, touched)
+        if losses.roles:
+            lines = [f"People who lose a role {when_lost(ctx.settings)}:", *losing_lines(losses)]
+            if clan:
+                lines += self._clan_hints(losses, ctx, clan)
+            if (n := losses.unlinked) and not before.settings["allow_not_linked"]:
+                lines.append(
+                    f"{_people(n, 'has', 'have')} no linked account. To let them keep theirs: "
+                    "`/autorole config allow_not_linked:True`"
+                )
+            out += f"\n\n{ICONS['warning']} " + "\n".join(lines)
+        if kept := keeping_text(guild, before.looked_after - ctx.looked_after):
+            out += f"\n\n{ICONS['warning']} {kept}"
+        return out
+
+    def _clan_hints(self, losses: Losses, ctx: GuildContext, clan: str) -> list[str]:
+        """What else to set up so that people keep the roles of a clan's ranks. Each hint counts the
+        ones it really helps, and stays away when it helps nobody."""
+
+        def helped(*more: Mapping) -> int:
+            then = replace(ctx, mappings=[*ctx.mappings, *more])
+            fits = {uid: self._desired(theirs, then) for uid, theirs in losses.accounts.items()}
+            keep = {uid for role, who in losses.roles.items() for uid in who if role.id in fits.get(uid, ())}
+            return len(keep)
+
+        ranks = [m for m in ctx.mappings if m.kind == "clan_role"]
+        here = {m.key: m for m in ranks if m.scope == clan}
+        lines = []
+        if "member" in here and "everyone" not in here:
+            if n := helped(replace(here["member"], key="everyone")):
+                lines.append(
+                    f"{_people(n, 'of them is an Elder', 'of them are Elders')} or higher in the clan. For a "
+                    "role that every rank gets, use the option `everyone`."
+                )
+        bare = ctx.family.keys() - {m.scope for m in ranks}
+        if n := helped(*(replace(m, scope=other) for other in bare for m in here.values())):
+            lines.append(
+                f"{_people(n, 'of them plays', 'of them play')} in another of your clans: set the roles up "
+                "there too."
+            )
+        return lines
+
+    async def _answer(self, interaction: discord.Interaction, text: str) -> None:
+        await interaction.response.send_message(embed=ok_embed(text), ephemeral=True)
+
+    async def _save(
+        self,
+        interaction: discord.Interaction,
+        kind: str,
+        key: str,
+        label: str,
+        role: discord.Role | None,
+    ) -> None:
+        """Set up one autorole that isn't a clan's, or take it off, and say what that does."""
+        check_can_give(interaction, role)
+        before = await self.context(interaction.guild_id)
+        if role is None and not any(m.kind == kind and m.key == key for m in before.mappings):
+            raise ResolveError(f"There was no role for {label}.")
+        await self._set(interaction, kind, "", key, role)
+        effects = await self._effects(interaction.guild, before, role)
+        await self._answer(interaction, f"{label} → {role.mention if role else 'removed'}.{effects}")
 
     @autorole.command(name="clan-roles", description="Roles by in-game clan role")
     @app_commands.autocomplete(clan=clan_autocomplete)
@@ -520,25 +663,27 @@ class Autoroles(BaseCog):
             "member": member,
             "everyone": everyone,
         }
+        given = {key: role for key, role in given.items() if role is not None}
+        if not given and only_verified is None:
+            raise ResolveError("Nothing changed. Pick at least one role.")
         check_can_give(interaction, *given.values())
+        before = await self.context(interaction.guild_id)
         for key, role in given.items():
-            if role is not None:
-                await self._set(interaction, "clan_role", tag, key, role)
+            await self._set(interaction, "clan_role", tag, key, role)
         if only_verified is not None:
             await repo.update_settings(
                 self.db, interaction.guild_id, only_verified_clan_roles=int(only_verified)
             )
-        if (await repo.get_settings(self.db, interaction.guild_id))["auto_update"]:
-            when = f"Roles update by themselves every 10 minutes; {REFRESH} does it now."
+        settings = await repo.get_settings(self.db, interaction.guild_id)
+        lines = [f"Clan roles updated for {await self._clan_label(tag)}."] if given else []
+        if only_verified is not None:
+            lines.append(f"{verified_line(settings)}. This counts for every clan here.")
+        text = "\n".join(lines) + await self._effects(interaction.guild, before, *given.values(), clan=tag)
+        if settings["auto_update"]:
+            text += f"\n\nRoles update by themselves every 10 minutes; {REFRESH} does it now."
         else:
-            when = f"Auto update is off: run {REFRESH} to apply them."
-        await interaction.response.send_message(
-            embed=ok_embed(
-                f"Clan roles updated for {await self._clan_label(tag)}. {when}"
-                + await self._losing(interaction, *given.values())
-            ),
-            ephemeral=True,
-        )
+            text += f"\n\nAuto update is off: run {REFRESH} to apply them."
+        await self._answer(interaction, text)
 
     async def _clan_label(self, tag: str) -> str:
         """``**Clan** `#TAG```, or just the tag when the clan isn't stored yet."""
@@ -553,15 +698,7 @@ class Autoroles(BaseCog):
         level: app_commands.Range[int, 1, MAX_TOWN_HALL],
         role: discord.Role | None = None,
     ) -> None:
-        check_can_give(interaction, role)
-        await self._set(interaction, "town_hall", "", str(level), role)
-        await interaction.response.send_message(
-            embed=ok_embed(
-                f"{th_label(level)} → {role.mention if role else 'removed'}."
-                + await self._losing(interaction, role)
-            ),
-            ephemeral=True,
-        )
+        await self._save(interaction, "town_hall", str(level), th_label(level), role)
 
     @autorole.command(name="builder-hall", description="Role for a Builder Hall level")
     @manager()
@@ -571,14 +708,7 @@ class Autoroles(BaseCog):
         level: app_commands.Range[int, 1, 15],
         role: discord.Role | None = None,
     ) -> None:
-        check_can_give(interaction, role)
-        await self._set(interaction, "builder_hall", "", str(level), role)
-        await interaction.response.send_message(
-            embed=ok_embed(
-                f"BH{level} → {role.mention if role else 'removed'}." + await self._losing(interaction, role)
-            ),
-            ephemeral=True,
-        )
+        await self._save(interaction, "builder_hall", str(level), th_label(level, "BH"), role)
 
     async def _league_autocomplete(self, interaction, current: str):
         rows = await self.db.fetchall("SELECT DISTINCT league FROM players WHERE league IS NOT NULL")
@@ -607,24 +737,15 @@ class Autoroles(BaseCog):
         min_trophies: int | None = None,
         max_trophies: int | None = None,
     ) -> None:
-        check_can_give(interaction, role)
         if min_trophies is not None and max_trophies is not None:
             if min_trophies > max_trophies:
                 raise ResolveError("min_trophies must be ≤ max_trophies.")
             key = f"{min_trophies}-{max_trophies}"
-            await self._set(interaction, "trophy_band", "", key, role)
-            label = f"Legend {key} trophies"
+            await self._save(interaction, "trophy_band", key, f"Legend {key} trophies", role)
         elif league:
-            await self._set(interaction, "league", "", league.strip().lower(), role)
-            label = league
+            await self._save(interaction, "league", league.strip().lower(), league, role)
         else:
             raise ResolveError("Give a league, or both min_trophies and max_trophies.")
-        await interaction.response.send_message(
-            embed=ok_embed(
-                f"{label} → {role.mention if role else 'removed'}." + await self._losing(interaction, role)
-            ),
-            ephemeral=True,
-        )
 
     @autorole.command(name="builder-leagues", description="Role for a Builder Base league")
     @app_commands.autocomplete(league=_builder_league_autocomplete)
@@ -635,14 +756,7 @@ class Autoroles(BaseCog):
         league: app_commands.Range[str, 1, 100],
         role: discord.Role | None = None,
     ) -> None:
-        check_can_give(interaction, role)
-        await self._set(interaction, "builder_league", "", league.strip().lower(), role)
-        await interaction.response.send_message(
-            embed=ok_embed(
-                f"{league} → {role.mention if role else 'removed'}." + await self._losing(interaction, role)
-            ),
-            ephemeral=True,
-        )
+        await self._save(interaction, "builder_league", league.strip().lower(), league, role)
 
     @autorole.command(name="family", description="Family / guest / verified / linked / leader roles")
     @app_commands.describe(
@@ -674,17 +788,14 @@ class Autoroles(BaseCog):
         }
         check_can_give(interaction, *given.values())
         changed = [k for k, r in given.items() if r is not None]
+        if not changed:
+            raise ResolveError("Nothing changed. Pick at least one role.")
+        before = await self.context(interaction.guild_id)
         for k in changed:
             await self._set(interaction, "family", "", k, given[k])
-        await interaction.response.send_message(
-            embed=ok_embed(
-                f"Family roles updated: {', '.join(changed)}."
-                + await self._losing(interaction, *given.values())
-            )
-            if changed
-            else fail_embed("Nothing changed. Pick at least one role."),
-            ephemeral=True,
-        )
+        names = ", ".join(FAMILY_LABELS[k] for k in changed)
+        effects = await self._effects(interaction.guild, before, *given.values())
+        await self._answer(interaction, f"Family roles updated: {names}.{effects}")
 
     @autorole.command(name="wars", description="Role for a clan's war lineup while the war runs")
     @app_commands.autocomplete(clan=clan_autocomplete)
@@ -728,13 +839,12 @@ class Autoroles(BaseCog):
         clan: str | None = None,
     ) -> None:
         scope = await resolve_clan(interaction, clan) if clan else None
+        before = await self.context(interaction.guild_id)
         n = await repo.delete_kind(self.db, interaction.guild_id, kind.value, scope)
-        await interaction.response.send_message(
-            embed=ok_embed(
-                f"Removed **{n}** {kind.name.lower()} mapping(s). Existing roles stay until you remove them."
-            ),
-            ephemeral=True,
-        )
+        if not n:
+            raise ResolveError("There was nothing to remove.")
+        text = f"Removed {_people(n, 'autorole', 'autoroles')}: {kind.name}."
+        await self._answer(interaction, text + await self._effects(interaction.guild, before))
 
     @autorole.command(name="refresh", description="Re-apply roles and nicknames now")
     @app_commands.describe(
@@ -767,6 +877,7 @@ class Autoroles(BaseCog):
         removal_delay_hours="Keep roles this long after they stop applying",
         allow_not_linked="Leave roles of users with no linked accounts untouched",
         allow_non_family="TH/league roles also count accounts outside your clans",
+        only_verified="Only give clan and family leader roles for verified accounts",
     )
     @manager()
     async def config(
@@ -776,16 +887,24 @@ class Autoroles(BaseCog):
         removal_delay_hours: app_commands.Range[int, 0, 720] | None = None,
         allow_not_linked: bool | None = None,
         allow_non_family: bool | None = None,
+        only_verified: bool | None = None,
     ) -> None:
-        await repo.update_settings(
-            self.db,
-            interaction.guild_id,
-            auto_update=None if auto_update is None else int(auto_update),
-            removal_delay_hours=removal_delay_hours,
-            allow_not_linked=None if allow_not_linked is None else int(allow_not_linked),
-            allow_non_family=None if allow_non_family is None else int(allow_non_family),
-        )
-        await interaction.response.send_message(embed=ok_embed("Autorole settings saved."), ephemeral=True)
+        given = {
+            "auto_update": auto_update,
+            "removal_delay_hours": removal_delay_hours,
+            "allow_not_linked": allow_not_linked,
+            "allow_non_family": allow_non_family,
+            "only_verified_clan_roles": only_verified,
+        }
+        given = {column: int(value) for column, value in given.items() if value is not None}
+        before = await self.context(interaction.guild_id)
+        await repo.update_settings(self.db, interaction.guild_id, **given)
+        s = await repo.get_settings(self.db, interaction.guild_id)
+        now = "\n\n" + "\n".join([update_line(s), *settings_lines(s)])
+        if not given:
+            raise ResolveError(NOTHING_GIVEN + now)
+        text = "Autorole settings saved." + now + await self._effects(interaction.guild, before)
+        await self._answer(interaction, text)
 
     # ------------------------------------------------------------------ /nickname
 

@@ -350,7 +350,7 @@ async def test_removing_a_clan_says_who_keeps_its_war_role(db):
     answer = await remove_clan(db, "#2PP", server)
     assert answer.split("\n") == [
         "✅ Unlinked `#2PP`. Its war role has stopped.",
-        "⚠️ **2** people keep <@&50> until you remove it.",
+        "⚠️ **2** people keep <@&50> until you take it from them.",
     ]
 
 
