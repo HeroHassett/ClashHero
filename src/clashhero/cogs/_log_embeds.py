@@ -1056,8 +1056,8 @@ def war_attack_embed(
 ) -> discord.Embed:
     """One war attack: our clan (badge) as the author; who attacked whom, each with their map
     position, linked name and Town Hall; the stars (silver = already taken, gold = new) and
-    destruction; then both clans' totals, and the opponent in the footer. Green for our attack,
-    red for theirs."""
+    destruction; then both clans' totals, and in the footer the opponent and whose attack of how many it
+    was. Green for our attack, red for theirs."""
     ours = not attack["is_opponent"]
     icon = EMOJIS.get("ui_sword", "⚔️") if ours else EMOJIS.get("ui_shield", "🛡️")
 
@@ -1075,9 +1075,9 @@ def war_attack_embed(
     clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
     _war_scores(e, war)
     total = (war.get("team_size") or 0) * (war.get("attacks_per_member") or 0)
-    used = war.get("clan_attacks" if ours else "opponent_attacks") or 0
-    attacks = f"{used}/{total} attacks" if total else ""
-    return _war_footer(e, war, " · ".join(x for x in (war_label(war), attacks) if x), at)
+    count = war.get("clan_attacks" if ours else "opponent_attacks")
+    which = f"{'our' if ours else 'their'} attack {count} of {total}" if count and total else ""
+    return _war_footer(e, war, " · ".join(x for x in (war_label(war), which) if x), at)
 
 
 @dataclass(frozen=True)
@@ -1128,6 +1128,8 @@ def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSu
             elif t.triples:
                 parts.append(f"{t.triples} {'triple' if t.triples == 1 else 'triples'}")
             lines.append(" · ".join(parts))
+        if summary.level:
+            lines.append(f"and **{summary.level}** more did the same")
         e.add_field(name="Top attackers", value=_truncate("\n".join(lines), FIELD_CHARS), inline=False)
 
 
