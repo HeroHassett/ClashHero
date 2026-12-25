@@ -99,6 +99,7 @@ from clashhero.utils.fmt import (
     guild_color,
     maintenance_notice,
     net_change,
+    shown_name,
     stored_notice,
     ts,
     typed_text,
@@ -205,27 +206,28 @@ async def _player_name(bot, tag: str) -> str:
 
 
 def _who(name: str | None, tag: str) -> str:
-    """A player in a reply: their name linked to their profile, and the tag."""
-    return f"{L.player_ref(name, tag)} `{tag}`" if name else f"`{tag}`"
+    """A player in a reply: their name linked to their profile, and the tag; the tag alone without a name to
+    show."""
+    return f"{L.player_ref(name, tag)} `{tag}`" if shown_name(name, "") else f"`{tag}`"
 
 
 def _alerts(n: int) -> str:
     return f"**{n}** alert{'s' if n != 1 else ''}"
 
 
-def alert_line(sub, where: str) -> str:
-    """One /track list row: the player (linked) and tag, where the alerts go, which battles alert
-    (``[Name](…) `#TAG` → DM · ⚔️ on · 🛡️ off``, game icons) and the role pinged on defenses."""
-    parts = [
-        f"{_who(sub['name'], sub['player_tag'])} → {where}",
+def alert_block(sub, where: str) -> str:
+    """One alert in /track list: the player (linked) with their tag and where it goes, below that which
+    battles it's for (``⚔️ on · 🛡️ off``, game icons), then the role pinged on defenses."""
+    switches = [
         f"{E.kind_icon('attack')} {'on' if sub['attacks'] else 'off'}",
         f"{E.kind_icon('defense')} {'on' if sub['defenses'] else 'off'}",
     ]
     if _reminder_on(sub):
-        parts.append(f"{E.sym('ui_stopwatch', '⏱️')} 1h reminder")
+        switches.append(f"{E.sym('ui_stopwatch', '⏱️')} 1h reminder")
+    lines = [f"{_who(sub['name'], sub['player_tag'])} → {where}", SEP.join(switches)]
     if sub["ping_role_id"]:
-        parts.append(f"pings <@&{sub['ping_role_id']}>")
-    return SEP.join(parts)
+        lines.append(f"Pings <@&{sub['ping_role_id']}>")
+    return "\n".join(lines)
 
 
 TOP_ROWS = 25  # players in /top today, over both of its tables
@@ -2981,11 +2983,11 @@ class Legends(BaseCog):
     async def track_list(self, interaction: discord.Interaction) -> None:
         gid = interaction.guild_id if await has_permission(interaction) else None
         subs = await repo.list_subscriptions(self.db, user_id=interaction.user.id, guild_id=gid)
-        lines = [alert_line(s, "DM" if s["channel_id"] == 0 else f"<#{s['channel_id']}>") for s in subs]
+        blocks = [alert_block(s, "DM" if s["channel_id"] == 0 else f"<#{s['channel_id']}>") for s in subs]
         closed = await closed_channels(self.bot, [s["channel_id"] for s in subs if s["channel_id"]])
         embeds = list_embeds(
             f"Legend alerts ({len(subs)})" if subs else "Legend alerts",
-            lines,
+            [f"{block}\n" for block in blocks],
             color=await guild_color(self.bot, interaction.guild_id),
             empty="No alerts set up. Use `/track add`.",
             notes=closed_lines(closed),
