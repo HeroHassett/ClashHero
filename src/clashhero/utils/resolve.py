@@ -158,29 +158,33 @@ async def _default_account(interaction: discord.Interaction, user_id: int) -> st
 
 
 async def _name_matches(
-    interaction: discord.Interaction, name: str, user_id: int | None
+    interaction: discord.Interaction, name: str, user_id: int | None, own_first: bool
 ) -> list[tuple[str, str]]:
-    """(tag, name) of the players called ``name`` (any case): among the user's (or the caller's)
-    linked accounts first, then (with no user given) the server's clan members."""
+    """(tag, name) of the players called ``name`` (any case): the user's (or the caller's) linked
+    accounts and, with no user given, the server's clan members (``own_first``: those only when none
+    of the accounts is called that)."""
     db = interaction.client.db
     wanted = name.casefold()
     links = await db.get_links(user_id or interaction.user.id)
     matches = [(r["player_tag"], r["name"]) for r in links if (r["name"] or "").casefold() == wanted]
-    if not matches and user_id is None and interaction.guild_id is not None:
+    if not (matches and own_first) and user_id is None and interaction.guild_id is not None:
         rows = await db.fetchall(
             "SELECT player_tag, name FROM players WHERE clan_tag IN "
             "(SELECT clan_tag FROM guild_clans WHERE guild_id = ?) AND name = ? COLLATE NOCASE "
             "ORDER BY trophies DESC LIMIT ?",
             (interaction.guild_id, name, MAX_NAME_MATCHES + 1),
         )
-        matches = [(r["player_tag"], r["name"]) for r in rows]
+        mine = {tag for tag, _ in matches}
+        matches += [(r["player_tag"], r["name"]) for r in rows if r["player_tag"] not in mine]
     return matches
 
 
-async def _tag_for_name(interaction: discord.Interaction, name: str, user_id: int | None) -> str:
+async def _tag_for_name(
+    interaction: discord.Interaction, name: str, user_id: int | None, own_first: bool
+) -> str:
     """The tag of the player called ``name`` (see ``_name_matches``). Text that could also be a
     tag ("Lucy") is read as one when no player has that name."""
-    matches = await _name_matches(interaction, name, user_id)
+    matches = await _name_matches(interaction, name, user_id, own_first)
     if len(matches) == 1:
         return matches[0][0]
     if matches:
@@ -200,10 +204,13 @@ async def resolve_player(
     interaction: discord.Interaction,
     raw: str | None,
     user: discord.abc.User | None = None,
+    *,
+    own_first: bool = True,
 ) -> str:
     """A player tag from a tag, a player's name or an @mention (that user's default account);
     with nothing given, ``user``'s (or the caller's) default account. Given both a player and a
-    user, the player must be one of that user's accounts."""
+    user, the player must be one of that user's accounts. ``own_first``: a name the caller shares
+    with a clan member means the caller's account; otherwise it's refused, as either can be meant."""
     raw = (raw or "").strip()
     if not raw:
         return await _default_account(interaction, (user or interaction.user).id)
@@ -218,7 +225,7 @@ async def resolve_player(
         if tag is None:
             raise ResolveError(f"`{typed_text(raw)}` doesn't look like a valid tag.")
     else:  # a name first: "Lucy" or "Guy" are also valid tags
-        tag = await _tag_for_name(interaction, raw, user.id if user else None)
+        tag = await _tag_for_name(interaction, raw, user.id if user else None, own_first)
     if user is not None and tag not in await interaction.client.db.get_linked_tags(user.id):
         raise ResolveError(
             f"`{tag}` isn't linked to {user.mention}. Give a player or a user, not both "
@@ -227,12 +234,14 @@ async def resolve_player(
     return tag
 
 
-async def resolve_typed_player(interaction: discord.Interaction, raw: str) -> str:
-    """A player's tag or name, for the commands that change a link: there an @mention or an empty
-    text can't stand for somebody's default account, as it does in :func:`resolve_player`."""
+async def resolve_typed_player(interaction: discord.Interaction, raw: str, *, own_first: bool = False) -> str:
+    """A player's tag or name, for the commands that change a link. There an @mention or an empty
+    text can't stand for somebody's default account, as it does in :func:`resolve_player`, and a
+    name the caller shares with a clan member is refused, unless only the caller's account can be
+    meant (``own_first``)."""
     if not raw.strip() or _MENTION.fullmatch(raw.strip()):
         return parse_tag(raw)  # refused as what it is: no tag
-    return await resolve_player(interaction, raw)
+    return await resolve_player(interaction, raw, own_first=own_first)
 
 
 async def resolve_user_tags(interaction: discord.Interaction, user: discord.abc.User) -> list[str]:

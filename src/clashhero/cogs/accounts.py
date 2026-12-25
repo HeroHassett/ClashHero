@@ -418,7 +418,9 @@ class Accounts(BaseCog):
     )
     @app_commands.autocomplete(player_tag=_delete_autocomplete)
     async def link_delete(self, interaction: discord.Interaction, player_tag: str) -> None:
-        tag = await resolve_typed_player(interaction, player_tag)
+        # Only a Links Manager can also mean a clan member's account of that name.
+        is_manager = await has_permission(interaction, "links")
+        tag = await resolve_typed_player(interaction, player_tag, own_first=not is_manager)
         link = await self.db.get_link(tag)
         if link is None:
             raise ResolveError(f"`{tag}` isn't linked.")
@@ -444,7 +446,7 @@ class Accounts(BaseCog):
     @app_commands.describe(player_tag="One of your linked accounts")
     @app_commands.autocomplete(player_tag=linked_autocomplete)
     async def link_default(self, interaction: discord.Interaction, player_tag: str) -> None:
-        tag = await resolve_typed_player(interaction, player_tag)
+        tag = await resolve_typed_player(interaction, player_tag, own_first=True)
         if tag not in await self.db.get_linked_tags(interaction.user.id):
             raise ResolveError(f"`{tag}` isn't linked to you.")
         await self.db.set_default_account(interaction.user.id, tag)
