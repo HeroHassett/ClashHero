@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 import discord
 
 from clashhero.cogs._base import section_embeds
-from clashhero.cogs._log_embeds import clan_author
+from clashhero.cogs._log_embeds import CONTINUED, clan_author
 from clashhero.cogs._roster_views import clip_items, clip_lines, md_name, names_text
 from clashhero.cogs._war_embeds import NAME_WIDTH, SMALL_PHONE_WIDTH, ordinal, plural, rank_table
 from clashhero.repos.push_events import SETTLE, CwlRecord, OtherAccount, cwl_check_at, cwl_months
@@ -748,7 +748,9 @@ def _one_embed(
         (_linked, MAX_MESSAGE_CHARS),
         *((_name, n) for n in range(MAX_MESSAGE_CHARS, 0, -100)),
     ]:
-        e, *more = section_embeds(title, sections(name, most), color=color, description=head)
+        e, *more = section_embeds(
+            title, sections(name, most), color=color, description=head, continued=CONTINUED
+        )
         if not more:
             break
     return e
@@ -887,6 +889,7 @@ def results_embeds(
             [(title, lines) for title, lines in sections if lines],
             color=color,
             description="\n".join(x for x in head if x),
+            continued=CONTINUED,
         )
         if len(embed_pages(embeds)) == 1:
             break

@@ -690,6 +690,14 @@ def test_section_embeds_split_by_fields_and_characters():
     assert all(f"line {i} " in values for i in range(200))
 
 
+def test_a_section_can_go_on_without_its_name_until_the_next_embed():
+    lines = [f"line {i} " + "x" * 90 for i in range(200)]
+    first, *more = _base.section_embeds("Roles", [("Town Hall", lines)], continued="\u200b")
+    assert more
+    for name, e in [("Town Hall", first), *(("Town Hall (cont.)", e) for e in more)]:
+        assert [f.name for f in e.fields] == [name, *["\u200b"] * (len(e.fields) - 1)]
+
+
 def test_autorole_list_shows_every_mapping_within_limits(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {f"th{t}": f"<:th{t}:1234567890123456789>" for t in range(1, 20)})
     maps = [Mapping("town_hall", "", str(t), 900000000000000000 + t) for t in range(3, 20)]

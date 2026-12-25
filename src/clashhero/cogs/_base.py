@@ -161,10 +161,12 @@ def section_embeds(
     color: discord.Color | int | None = None,
     description: str | None = None,
     empty: str = "Nothing here yet.",
+    continued: str | None = None,
 ) -> list[discord.Embed]:
     """Headed lists as embed fields, never cut: each (name, lines) section in fields of whole
     lines ("Name (cont.)" when one field isn't enough), as many embeds as the 25 fields and
-    6,000 characters an embed may hold need ("Title (2/3)"). Send them with ``send_embeds``."""
+    6,000 characters an embed may hold need ("Title (2/3)"). Send them with ``send_embeds``.
+    ``continued``: what to call a field in which a list only goes on from the one above it."""
     embeds = [discord.Embed(title=title, description=description, color=color)]
     if not any(lines for _, lines in sections):
         embeds[0].description = "\n\n".join(x for x in (description, empty) if x)
@@ -177,6 +179,8 @@ def section_embeds(
             if len(e.fields) >= EMBED_FIELDS or len(e) + len(field_name) + len(value) > EMBED_CHARS:
                 e = discord.Embed(title=title, color=color)
                 embeds.append(e)
+            elif i and continued:
+                field_name = continued
             e.add_field(name=field_name, value=value, inline=False)
     if len(embeds) > 1:
         for n, e in enumerate(embeds, 1):
