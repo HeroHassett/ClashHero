@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Collection, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from itertools import batched, zip_longest
+from itertools import zip_longest
 from typing import Any
 
 import discord
@@ -1711,7 +1711,8 @@ def th_spread_line(town_halls: Iterable[int], per_line: int | None = None) -> st
     """How many of each Town Hall, highest first: ``<th18> **5**  <th17> **3**``, all in one line or
     ``per_line`` of them in each."""
     counts = [f"{th_text(th)} **{n}**" for th, n in th_spread(town_halls).items()]
-    return "\n".join("  ".join(line) for line in batched(counts, per_line or len(counts) or 1)) or "—"
+    n = per_line or len(counts) or 1
+    return "\n".join("  ".join(counts[i : i + n]) for i in range(0, len(counts), n)) or "—"
 
 
 TH_COLUMNS = 5  # Town Hall levels with a column of their own in the /cwl members table
