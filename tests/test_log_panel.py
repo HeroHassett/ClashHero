@@ -132,10 +132,20 @@ def page(it):
 NEXT = "\nNext: `/reminders create` pings members who still have attacks left."
 
 
+def under_the_page(it):
+    return [e.description for e in it.response.last("edit")["embeds"][1:]]
+
+
 def said(it):
-    """The line a click put under the page, or None. Without what comes next (its own test is below)."""
-    embeds = it.response.last("edit")["embeds"]
-    return embeds[1].description.removesuffix(NEXT).rstrip("\n") if len(embeds) == 2 else None
+    """The answer a click put under the page, or None. Without what comes next (its own test is below)."""
+    text = next((text for text in under_the_page(it) if text[0] in "✅❌"), None)
+    return text and text.removesuffix(NEXT)
+
+
+def way_back(it):
+    """The lines over **Put those back**: what it puts back, and where. None when it isn't there."""
+    shown = under_the_page(it)
+    return shown[-1].splitlines() if shown and shown[-1][0] not in "✅❌" else None
 
 
 def where(embed):
@@ -479,17 +489,18 @@ async def test_switch_on_names_the_logs_it_moved_and_can_put_them_back(db):
     await db.set_clan_log(1, BRAVO, "war_state", CLAN_LOG)
     await db.set_clan_log(1, ALPHA, "join_leave", HERE)
     panel, _ = await open_panel(server_bot(db))
-    await tick(panel, "war_state", "join_leave", "donations")
-    assert PUT_BACK not in buttons(panel)
+    it = await tick(panel, "war_state", "join_leave", "donations")
+    assert PUT_BACK not in buttons(panel) and way_back(it) is None
     it = await press(panel, "Switch on")
-    assert said(it) == (
-        "✅ **3** logs now post in <#10> for **2** clans.\n\n"
-        "Some posted elsewhere until now:\n"
-        "⚔️ War start / end: <#11>, <#12>"
-    )
+    assert said(it) == "✅ **3** logs now post in <#10> for **2** clans."
+    assert way_back(it) == [
+        "Posted elsewhere before, for **2** clans:",
+        "⚔️ War start / end: <#11>, <#12>",
+    ]
     it = await press(panel, PUT_BACK)
-    assert said(it) == "✅ Put back: they post in the same channels as before."
-    assert where(page(it))["War start / end"] == "2 channels" and PUT_BACK not in buttons(panel)
+    assert said(it) == "✅ Put back for **2** clans:\n⚔️ War start / end: <#11>, <#12>"
+    assert where(page(it))["War start / end"] == "2 channels"
+    assert PUT_BACK not in buttons(panel) and way_back(it) is None
     assert await stored(db) == {
         (ALPHA, "war_state"): WAR_LOG,
         (BRAVO, "war_state"): CLAN_LOG,
@@ -499,41 +510,125 @@ async def test_switch_on_names_the_logs_it_moved_and_can_put_them_back(db):
     assert (moved["clan_tag"], moved["ping_role_id"], moved["color"]) == (ALPHA, 77, 0xFF0000)
 
 
-async def test_two_channels_set_up_one_after_the_other(db):
-    """What's ticked stays ticked, so the second press moves the logs of the first."""
+async def test_three_channels_set_up_one_after_the_other(db):
+    """What's ticked stays ticked, so each press moves the logs of those before it. The way back is to
+    the channel each of them had first."""
     await link(db, ALPHA)
     panel, _ = await open_panel(server_bot(db))
     await tick(panel, "war_state", "war_missed")
     await pick_channel(panel, WAR_LOG)
-    assert said(await press(panel, "Switch on")) == "✅ **2** logs now post in <#11> for **Alpha**."
-    await tick(panel, *ticked(panel), "join_leave", "role_change")
+    it = await press(panel, "Switch on")
+    assert said(it) == "✅ **2** logs now post in <#11> for **Alpha**." and way_back(it) is None
+    await tick(panel, *ticked(panel), "join_leave")
     await pick_channel(panel, CLAN_LOG)
-    assert said(await press(panel, "Switch on")).splitlines()[2:] == [
-        "Some posted elsewhere until now:",
-        "⚔️ War start / end: <#11>",
-        "⚔️ War missed attacks: <#11>",
-    ]
+    wars = ["⚔️ War start / end: <#11>", "⚔️ War missed attacks: <#11>"]
+    before = "Posted elsewhere before, for **Alpha**:"
+    assert way_back(await press(panel, "Switch on")) == [before, *wars]
+    await tick(panel, *ticked(panel), "donations")
+    await pick_channel(panel, HERE)
+    assert way_back(await press(panel, "Switch on")) == [before, "🚪 Member join / leave: <#12>", *wars]
+    it = await press(panel, PUT_BACK)
+    assert said(it).splitlines() == ["✅ Put back for **Alpha**:", "🚪 Member join / leave: <#12>", *wars]
+    assert await stored(db) == {
+        (ALPHA, "war_state"): WAR_LOG,
+        (ALPHA, "war_missed"): WAR_LOG,
+        (ALPHA, "join_leave"): CLAN_LOG,
+        (ALPHA, "donations"): HERE,
+    }
+
+
+async def test_moved_a_second_time_they_still_go_back_to_their_first_channel(db):
+    first = {(ALPHA, "war_state"): WAR_LOG, (ALPHA, "join_leave"): CLAN_LOG}
+    await link(db, ALPHA)
+    for (tag, kind), channel in first.items():
+        await db.set_clan_log(1, tag, kind, channel)
+    panel, _ = await open_panel(Bot(db, *(text_channel(c) for c in (HERE, WAR_LOG, CLAN_LOG, 14))))
+    await tick(panel, "war_state", "join_leave")
+    once = way_back(await press(panel, "Switch on"))
+    await pick_channel(panel, 14)
+    assert way_back(await press(panel, "Switch on")) == once
+    assert way_back(await press(panel, "Switch on")) == once  # a double click
     await press(panel, PUT_BACK)
-    members, wars = ("join_leave", "role_change"), ("war_state", "war_missed")
-    assert await stored(db) == {(ALPHA, k): CLAN_LOG for k in members} | {(ALPHA, k): WAR_LOG for k in wars}
+    assert await stored(db) == first
+
+
+async def test_what_another_press_moved_goes_back_too(db):
+    await link(db, ALPHA, BRAVO)
+    await db.set_clan_log(1, ALPHA, "war_state", WAR_LOG)
+    await db.set_clan_log(1, BRAVO, "join_leave", CLAN_LOG)
+    panel, _ = await open_panel(server_bot(db), "2PP")
+    await tick(panel, "war_state")
+    await press(panel, "Switch on")
+    await pick_clan(panel, BRAVO)
+    await tick(panel, "join_leave")
+    it = await press(panel, "Switch on")
+    assert said(it) == "✅ **1** log now posts in <#10> for **Bravo**."
+    both = ["🚪 Member join / leave: <#12>", "⚔️ War start / end: <#11>"]
+    assert way_back(it) == ["Posted elsewhere before, for **2** clans:", *both]
+    assert said(await press(panel, PUT_BACK)).splitlines() == ["✅ Put back for **2** clans:", *both]
+    assert await stored(db) == {(ALPHA, "war_state"): WAR_LOG, (BRAVO, "join_leave"): CLAN_LOG}
+
+
+@pytest.mark.parametrize("in_the_panel", [True, False], ids=["with the panel", "with /logs clan"])
+async def test_one_put_back_by_hand_stays_there(db, in_the_panel):
+    await link(db, ALPHA)
+    await db.set_clan_log(1, ALPHA, "war_state", WAR_LOG)
+    await db.set_clan_log(1, ALPHA, "join_leave", CLAN_LOG)
+    panel, _ = await open_panel(server_bot(db))
+    await tick(panel, "war_state", "join_leave")
+    await press(panel, "Switch on")
+    await tick(panel, "join_leave")
+    if in_the_panel:
+        await pick_channel(panel, CLAN_LOG)
+        it = await press(panel, "Switch on")
+    else:
+        await db.set_clan_log(1, ALPHA, "join_leave", CLAN_LOG)
+        it = await tick(panel)
+    war = "⚔️ War start / end: <#11>"
+    assert way_back(it) == ["Posted elsewhere before, for **Alpha**:", war]
+    assert said(await press(panel, PUT_BACK)) == f"✅ Put back for **Alpha**:\n{war}"
+    assert await stored(db) == {(ALPHA, "war_state"): WAR_LOG, (ALPHA, "join_leave"): CLAN_LOG}
+
+
+async def test_one_switched_off_since_stays_off(db):
+    await link(db, ALPHA)
+    await db.set_clan_logs(1, [ALPHA], ["war_state", "war_missed"], WAR_LOG)
+    panel, _ = await open_panel(server_bot(db))
+    await tick(panel, "war_state", "war_missed")
+    await press(panel, "Switch on")
+    await tick(panel, "war_state")
+    it = await press(panel, "Switch off")
+    missed = "⚔️ War missed attacks: <#11>"
+    assert way_back(it) == ["Posted elsewhere before, for **Alpha**:", missed]
+    # Switched on again it's a new log: it has no channel from before.
+    assert way_back(await press(panel, "Switch on"))[1:] == [missed]
+    await press(panel, "Switch off")
+    assert said(await press(panel, PUT_BACK)) == f"✅ Put back for **Alpha**:\n{missed}"
+    assert await stored(db) == {(ALPHA, "war_missed"): WAR_LOG}
+    await tick(panel, "war_missed")
+    await pick_channel(panel, HERE)
+    await press(panel, "Switch on")
+    assert PUT_BACK in buttons(panel)
+    it = await press(panel, "Switch off")
+    assert PUT_BACK not in buttons(panel) and way_back(it) is None
 
 
 async def test_the_way_back_is_there_as_long_as_the_page_is(db):
     await link(db, ALPHA, BRAVO)
-    await db.set_clan_logs(1, [ALPHA, BRAVO], ["war_state"], WAR_LOG)
+    await db.set_clan_logs(1, [ALPHA], ["war_state"], WAR_LOG)
     panel, _ = await open_panel(server_bot(db))
     await tick(panel, "war_state")
-    it = await press(panel, "Switch on")
-    assert said(it).splitlines()[2:] == ["Until now:", "⚔️ War start / end: <#11>"]  # all of them moved
-    await tick(panel, "donations")
-    assert "elsewhere" not in said(await press(panel, "Switch on"))  # that one was off
-    await press(panel, "Server logs")
-    assert PUT_BACK not in buttons(panel)  # "those" are clan logs
+    await press(panel, "Switch on")
+    those = ["Posted elsewhere before, for **Alpha**:", "⚔️ War start / end: <#11>"]
+    assert way_back(await tick(panel, "donations")) == those
+    assert way_back(await press(panel, "Switch on")) == those  # that one was off
+    it = await press(panel, "Server logs")
+    assert PUT_BACK not in buttons(panel) and way_back(it) is None  # those are clan logs
     await press(panel, "Clan logs")
-    await pick_clan(panel, BRAVO)
-    assert said(await press(panel, PUT_BACK)).startswith("✅ Put back")
+    assert way_back(await pick_clan(panel, BRAVO)) == those  # whichever clan the page is about
+    assert said(await press(panel, PUT_BACK)) == "✅ Put back for **Alpha**:\n⚔️ War start / end: <#11>"
     logs = await stored(db)
-    assert [logs[tag, "war_state"] for tag in (ALPHA, BRAVO)] == [WAR_LOG, WAR_LOG]
+    assert [logs[tag, "war_state"] for tag in (ALPHA, BRAVO)] == [WAR_LOG, HERE]
     assert [logs[tag, "donations"] for tag in (ALPHA, BRAVO)] == [HERE, HERE]
 
 
@@ -550,7 +645,10 @@ async def test_a_log_that_somebody_changed_since_isnt_put_back(db):
     panel = await moved()
     await db.set_clan_log(1, ALPHA, "war_state", CLAN_LOG)
     it = await press(panel, PUT_BACK)
-    assert said(it) == "✅ Put back, but for those that somebody changed since: they stay as they are."
+    assert said(it) == (
+        "✅ Put back for **Bravo**:\n⚔️ War start / end: <#11>\n\n"
+        "The rest stays as it is: somebody changed it since."
+    )
     assert await stored(db) == {(ALPHA, "war_state"): CLAN_LOG, (BRAVO, "war_state"): WAR_LOG}
 
     panel = await moved()
@@ -559,6 +657,11 @@ async def test_a_log_that_somebody_changed_since_isnt_put_back(db):
     it = await press(panel, PUT_BACK)
     assert said(it) == "❌ Somebody changed them since, so they stay as they are."
     assert await stored(db) == {(ALPHA, "war_state"): CLAN_LOG} and PUT_BACK not in buttons(panel)
+
+    panel = await moved()
+    await db.set_clan_log(1, ALPHA, "war_state", CLAN_LOG)
+    it = await tick(panel, "donations")  # the page is read again
+    assert way_back(it) == ["Posted elsewhere before, for **Bravo**:", "⚔️ War start / end: <#11>"]
 
 
 async def test_a_channel_where_nothing_arrived_is_no_way_back(db):
@@ -569,7 +672,8 @@ async def test_a_channel_where_nothing_arrived_is_no_way_back(db):
     await db.set_clan_log(1, ALPHA, "war_missed", CLAN_LOG)
     panel, _ = await open_panel(bot)
     await tick(panel, "war_state", "war_missed")
-    assert said(await press(panel, "Switch on")) == "✅ **2** logs now post in <#10> for **Alpha**."
+    it = await press(panel, "Switch on")
+    assert said(it) == "✅ **2** logs now post in <#10> for **Alpha**." and way_back(it) is None
     assert PUT_BACK not in buttons(panel)
 
 
@@ -581,9 +685,10 @@ async def test_only_the_first_eight_moved_logs_are_named(db):
     await db.set_clan_logs(1, tags, [k for k in CLAN_LOG_TYPES if k != "join_leave"], WAR_LOG)
     panel, _ = await open_panel(Bot(db, *(text_channel(c) for c in (HERE, WAR_LOG, 100, 101, 102, 103))))
     await tick(panel, *CLAN_LOG_TYPES)
-    lines = said(await press(panel, "Switch on")).splitlines()[2:]
-    assert lines[:3] == ["Until now:", "🚪 Member join / leave: 4 channels", "🔼 Role change: <#11>"]
-    assert len(lines) == 10 and lines[-1] == f"… and {len(CLAN_LOG_TYPES) - 8} more"
+    lines = way_back(await press(panel, "Switch on"))[1:]
+    assert lines[:2] == ["🚪 Member join / leave: 4 channels", "🔼 Role change: <#11>"]
+    assert len(lines) == 9 and lines[-1] == f"… and {len(CLAN_LOG_TYPES) - 8} more"
+    assert said(await press(panel, PUT_BACK)).splitlines()[1:] == lines
 
 
 async def test_the_servers_own_logs_can_be_put_back_too(db):
@@ -592,12 +697,21 @@ async def test_the_servers_own_logs_can_be_put_back_too(db):
     panel, _ = await open_panel(server_bot(db))
     await press(panel, "Server logs")
     await tick(panel, "maintenance", "welcome")
-    assert said(await press(panel, "Switch on")) == (
-        "✅ **2** server logs now post in <#10>.\n\n"
-        "Some posted elsewhere until now:\n"
-        "🛠️ API maintenance start / end: <#11>"
-    )
-    assert said(await press(panel, PUT_BACK)) == "✅ Put back: they post in the same channels as before."
+    it = await press(panel, "Switch on")
+    assert said(it) == "✅ **2** server logs now post in <#10>."
+    before = "🛠️ API maintenance start / end: <#11>"
+    assert way_back(it) == ["Posted elsewhere before:", before]
+    await pick_channel(panel, CLAN_LOG)
+    assert way_back(await press(panel, "Switch on")) == [
+        "Posted elsewhere before:",
+        before,
+        "🔗 Account linked: <#10>",
+    ]
+    assert said(await press(panel, PUT_BACK)).splitlines() == [
+        "✅ Put back:",
+        before,
+        "🔗 Account linked: <#10>",
+    ]
     assert await db.server_log_channel(1, "maintenance") == WAR_LOG
     assert await db.server_log_channel(1, "welcome") == HERE
 
@@ -613,7 +727,10 @@ async def test_putting_logs_back_takes_the_role_and_works_once(db):
     assert await stored(db) == {(ALPHA, "war_state"): HERE}
     put_back = button(panel, PUT_BACK)
     first, second = await asyncio.gather(click(panel, put_back), click(panel, put_back))  # a double click
-    assert said(first) == said(second) == "✅ Put back: they post in the same channels as before."
+    assert said(first) == said(second) == "✅ Put back for **Alpha**:\n⚔️ War start / end: <#11>"
+    assert await stored(db) == {(ALPHA, "war_state"): WAR_LOG}
+    late = await click(panel, put_back)  # so late that the first is done: its answer stays on the page
+    assert [kind for kind, *_ in late.response.calls] == ["defer"]
     assert await stored(db) == {(ALPHA, "war_state"): WAR_LOG}
 
 
