@@ -20,8 +20,8 @@ import hashlib
 import json
 import logging
 from collections import ChainMap, Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -119,9 +119,14 @@ LEGEND_RANK_STOP_BEFORE_RESET = timedelta(seconds=30)  # never read post-reset t
 # read in full first.
 QUIET_BUDGET_SHARE = 0.75
 # A war still stored as running this long after its end time had its end missed (the clan searched
-# again within a poll, or the bot was down): it's finished from the API on the next war poll. It isn't
-# waited for once the game shows the next war.
+# again within a poll, or the bot was down): it's finished from the API on the next war poll. Once the
+# game shows the next war, it's over without this minute.
 WAR_OVERDUE_AFTER = timedelta(minutes=1)
+# The game repeats an answer about a CWL war for up to ten minutes, so it can show a round's end, or the
+# next battle day, that late. What comes after waits this long and two looks more, to be told below it.
+CWL_ANSWER_REPEATS = timedelta(minutes=10)
+# How long a battle day's start is news (the logs say the same), and with it the attacks made since.
+BATTLE_DAY_NEWS = timedelta(minutes=30)
 # When a war was last read matters for the attacks found next, until nobody is told about them any more.
 WAR_SEEN_KEPT = timedelta(days=2)
 # The war log (cached by the API and by coc.py) can list a war a while after it ends: until then a
@@ -319,7 +324,7 @@ class _Update:
 
 
 _UPDATE: ContextVar[_Update | None] = ContextVar("current_update", default=None)
-# The events of the player being stored right now, held back until that's committed.
+# The events of the player or the wars being stored right now, held back until that's committed.
 _HELD: ContextVar[list[ev.ClashEvent] | None] = ContextVar("held_events", default=None)
 
 
@@ -1542,11 +1547,42 @@ class Collector:
         if war is None or getattr(war, "state", None) in (None, "notInWar"):
             await self._finish_overdue_wars(clan_tag, now)
             return
-        # The war before comes first, so that its result is told before this one begins. One that can't be
-        # processed doesn't hold this one up.
-        await self._isolated(self._finish_overdue_wars(clan_tag, now, war), "past war", clan_tag)
-        group = await self._cwl_group(clan_tag) if getattr(war, "is_cwl", False) else None
-        await self._store_war(clan_tag, war, now, group)
+        # The war before comes first: its result is told before this one begins. Both are stored by then, so
+        # that whoever plays in this one too keeps the war role. One that can't be processed doesn't hold
+        # this one up for long.
+        with self._telling_at_the_end():
+            await self._isolated(self._finish_overdue_wars(clan_tag, now, war), "past war", clan_tag)
+            if await self._change_to_come(clan_tag, now, war):
+                return
+            group = await self._cwl_group(clan_tag) if getattr(war, "is_cwl", False) else None
+            await self._store_war(clan_tag, war, now, group)
+
+    @contextmanager
+    def _telling_at_the_end(self) -> Iterator[None]:
+        """What is dispatched in here goes out at its end, also when it fails halfway."""
+        events: list[ev.ClashEvent] = []
+        token = _HELD.set(events)
+        try:
+            yield
+        finally:
+            _HELD.reset(token)
+            for event in events:
+                self.dispatch(event)
+
+    async def _change_to_come(self, clan_tag: str, now: datetime, current: Any = None) -> bool:
+        """Whether one of the clan's wars (other than ``current``, the one the game shows now) must be over
+        by now, or its battle day on, while the game's answers don't say so yet. Then what comes after it
+        waits for the next look, but not for ever: the game may never say it."""
+        prep = _iso(_ts(current.preparation_start_time)) if current is not None else None
+        patience = CWL_ANSWER_REPEATS + 2 * timedelta(seconds=self.bot.config.war_poll_seconds)
+        since, until = _iso(now - patience), _iso(now + WAR_OVERDUE_AFTER)
+        row = await self.db.fetchone(
+            "SELECT 1 FROM wars WHERE clan_tag = ? AND preparation_start IS NOT ? "
+            "AND (state != 'warEnded' AND end_time BETWEEN ? AND ? "
+            "OR state = 'preparation' AND start_time BETWEEN ? AND ?)",
+            (clan_tag, prep, since, until, since, until),
+        )
+        return row is not None
 
     async def _store_war(
         self, clan_tag: str, war: Any, now: datetime, group: Any = None, *, quiet: bool = False
@@ -1559,15 +1595,17 @@ class Collector:
         async with self.db.batch():
             war_row, old_state, is_new = await self._upsert_war(clan_tag, war, prep, group)
             await self._store_war_members(war_row["id"], war, clan_tag)
-            # What was attacked before the first look at a CWL round's battle day isn't news. Round 1
-            # is stored by then, in preparation; the others aren't.
+            # What was attacked before the first look at a CWL round's battle day isn't news, unless the day
+            # has just begun. Round 1 is stored by then, in preparation; the others aren't.
+            began = _ts(war.start_time)
             first_look = is_new or (war.is_cwl and old_state == "preparation")
-            new_attacks = await self._store_war_attacks(war_row, war, now, silent=first_look)
+            silent = first_look and (began is None or now - began > BATTLE_DAY_NEWS)
+            new_attacks = await self._store_war_attacks(war_row, war, now, silent=silent)
             war_row = dict(await self.db.fetchone("SELECT * FROM wars WHERE id = ?", (war_row["id"],)))
             seen = []
             if len(new_attacks) > 1 and not quiet:
                 seen = await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war_row["id"],))
-        last_seen = self._war_seen.get(war_row["id"])
+        last_seen = self._war_seen.get(war_row["id"], began if first_look else None)
         self._war_seen[war_row["id"]] = now
         if quiet:
             return war_row["id"]
@@ -1577,12 +1615,13 @@ class Collector:
             if i < len(new_attacks):
                 at_the_time = war_row | score_after(seen, attack["attack_order"], war_row["team_size"])
             attacks.append(ev.WarAttackMade(clan_tag, at_the_time, attack, att_name, def_name))
-        every, began = self.bot.config.war_poll_seconds, _ts(war.start_time)
-        for event in self._dated_attacks(attacks, clan_tag, last_seen, now, every=every, began=began):
+        every, state = self.bot.config.war_poll_seconds, war_row["state"]
+        news = self._dated_attacks(attacks, clan_tag, last_seen, now, every=every, began=began)
+        if old_state != state:  # a battle day is told before its attacks, a result after them
+            at = 0 if state == "inWar" else len(news)
+            news.insert(at, ev.WarStateChanged(clan_tag, war_row, old_state, state))
+        for event in [*news, ev.WarUpdated(clan_tag, war_row)]:
             self.dispatch(event)
-        if old_state != war_row["state"]:
-            self.dispatch(ev.WarStateChanged(clan_tag, war_row, old_state, war_row["state"]))
-        self.dispatch(ev.WarUpdated(clan_tag, war_row))
         return war_row["id"]
 
     def _dated_attacks(
@@ -1900,10 +1939,10 @@ class Collector:
         return event, True
 
     async def _poll_cwl_preparation(self, clan_tag: str) -> None:
-        """Dispatch each round's preparation once when it starts, and keep round 1 stored through its
-        preparation day. Looked up: clans with base layouts on, with a league recorded for this CWL
-        season, or not in a regular war (clans in CWL never are; round 1's preparation has no recorded
-        league yet). No league-group call for the rest."""
+        """Dispatch each round's preparation once when it starts, after the result and the battle day that
+        come at the same time, and keep round 1 stored through its preparation day. Looked up: clans with
+        base layouts on, with a league recorded for this CWL season, or not in a regular war (clans in CWL
+        never are; round 1's preparation has no recorded league yet). No league-group call for the rest."""
         regular_war = bool(
             await self.db.fetchone(
                 "SELECT 1 FROM wars WHERE clan_tag = ? AND war_type IN ('random', 'friendly') "
@@ -1916,6 +1955,8 @@ class Collector:
             and await season_league(self.db, clan_tag, cwl_season_id()) is None
             and clan_tag not in await cwl_bases.enabled_clan_tags(self.db)
         ):
+            return
+        if await self._change_to_come(clan_tag, _utcnow()):
             return
         group, round_no = await self._running_group(clan_tag)
         if not round_no:

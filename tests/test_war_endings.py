@@ -10,10 +10,12 @@ from types import SimpleNamespace as NS
 
 import coc
 import pytest
+from test_autoroles import MEMBER, Server
 
 from clashhero.cogs import logs as logs_mod
+from clashhero.cogs.autoroles import Autoroles
 from clashhero.cogs.logs import Logs
-from clashhero.repos import stats
+from clashhero.repos import autoroles, stats
 from clashhero.repos import war as war_repo
 from clashhero.services.collector import Collector
 
@@ -143,6 +145,8 @@ class FakeAPI:
         self.private_log = False
         self.log_limits: list[int | None] = []
         self.as_of: dict[str, datetime] = {}  # war tag -> a lagging API shows the war as at this time
+        self.repeats = timedelta(0)  # how long an answer about a CWL war or group stays the same
+        self.answered: dict[str, datetime] = {}  # the time that answer is from
         self.replaced: dict[str, War] = {}  # war tag -> another war served under it
         self.gone: set[str] = set()  # war tags it no longer serves
 
@@ -152,6 +156,15 @@ class FakeAPI:
             raise coc.GatewayError(504, {"reason": "gateway"})
         if name in self.maintenance:
             raise coc.Maintenance(503, {"reason": "inMaintenance"})
+
+    def _as_of(self, name: str) -> datetime:
+        """The time the answer is from: now, unless the API lags or repeats an earlier one."""
+        if name in self.as_of:
+            return self.as_of[name]
+        since = self.now - self.answered.get(name, self.now - self.repeats)
+        if not timedelta(0) <= since < self.repeats:
+            self.answered[name] = self.now
+        return self.answered[name]
 
     async def get_clan(self, tag, **kwargs):
         self._call("clan")
@@ -169,15 +182,14 @@ class FakeAPI:
             raise coc.NotFound(404, {"reason": "notFound"})
         # A round's war tags are listed once its preparation starts; later rounds show "#0". On round
         # 1's preparation day, and in the minutes between two battle days, the group is in preparation.
+        now = self._as_of("leaguegroup")
         tags = [
-            [*(o.war_tag for o in self.others if o.prep == w.prep), w.war_tag]
-            if self.now >= w.prep
-            else ["#0"]
+            [*(o.war_tag for o in self.others if o.prep == w.prep), w.war_tag] if now >= w.prep else ["#0"]
             for w in self.rounds
         ]
-        on = any(w.start <= self.now < w.end for w in self.rounds)
+        on = any(w.start <= now < w.end for w in self.rounds)
         return {
-            "state": "ended" if self.now >= self.rounds[-1].end else "inWar" if on else "preparation",
+            "state": "ended" if now >= self.rounds[-1].end else "inWar" if on else "preparation",
             "season": f"{self.rounds[0].prep:%Y-%m-%d}",
             "clans": [
                 {
@@ -199,7 +211,7 @@ class FakeAPI:
         war = self.replaced.get(war_tag) or next((w for w in wars if w.war_tag == war_tag), None)
         if war is None or war_tag in self.gone:
             raise coc.NotFound(404, {"reason": "notFound"})
-        return war.json(self.as_of.get(war_tag, self.now))
+        return war.json(self._as_of(war_tag))
 
     async def get_clan_war_log(self, tag, **kwargs):
         self._call("warlog")
@@ -216,7 +228,7 @@ class FakeAPI:
 
 
 class Bot:
-    """Sends the collector's events to the real Logs cog."""
+    """Sends the collector's events to the real Logs cog, and to other ``listeners``."""
 
     def __init__(self, db, api: FakeAPI):
         self.db = db
@@ -233,13 +245,14 @@ class Bot:
         )
         self.events: list[tuple[str, object]] = []
         self.logs = Logs(self)
+        self.listeners: list[object] = []  # other cogs
         self._handling: list[asyncio.Future] = []
 
     def dispatch(self, name: str, event) -> None:
         self.events.append((name, event))
-        handler = getattr(self.logs, f"on_{name}", None)
-        if handler is not None:
-            self._handling.append(asyncio.ensure_future(handler(event)))
+        for cog in (self.logs, *self.listeners):
+            if handler := getattr(cog, f"on_{name}", None):
+                self._handling.append(asyncio.ensure_future(handler(event)))
 
     async def settle(self) -> None:
         while self._handling:
@@ -348,7 +361,25 @@ async def test_a_war_is_over_as_soon_as_the_game_shows_the_next_one(world):
     ]
 
 
-async def test_an_old_war_that_cant_be_finished_doesnt_stop_the_next(world, monkeypatch, caplog):
+async def test_who_plays_the_next_round_too_keeps_the_war_role(world, db):
+    """The role goes by the clan's latest war: that's the next one by the time the result is told."""
+    await autoroles.set_mapping(db, 1, "war", CLAN, "war", MEMBER)
+    await db.link_player("#A1", 10)
+    server, lost = Server(), []
+    ann = server.add(10, MEMBER)
+
+    async def remove_roles(*roles, reason=None):
+        lost.extend(roles)
+
+    await cwl_round_two_ended(world)
+    ann.remove_roles, world.bot.get_guild = remove_roles, lambda guild_id: server
+    world.bot.listeners.append(Autoroles(world.bot))
+    await world.poll(world.now)
+    assert state_changes(world.bot) == [("inWar", "warEnded"), (None, "inWar")]
+    assert lost == []
+
+
+async def test_an_old_war_that_cant_be_finished_doesnt_stop_the_next_for_long(world, monkeypatch, caplog):
     now = world.now
     war = regular_war(now - timedelta(minutes=8))
     world.api.war = war
@@ -361,9 +392,29 @@ async def test_an_old_war_that_cant_be_finished_doesnt_stop_the_next(world, monk
 
     monkeypatch.setattr(world.col, "_close_war", broken)
     await world.poll(now)
+    await world.poll(now + timedelta(minutes=8))
     stored = await world.db.fetchall("SELECT opponent_tag, state FROM wars ORDER BY preparation_start")
     assert [tuple(r) for r in stored] == [("#O", "inWar"), ("#NEXT", "preparation")]
     assert "odd data after a game update" in caplog.text
+
+
+async def test_a_result_is_told_though_the_next_war_cant_be_stored(world, monkeypatch):
+    now = world.now
+    war = regular_war(now - timedelta(minutes=8))
+    world.api.war = war
+    await world.poll(war.end - timedelta(minutes=10))
+    world.api.war = War(now - timedelta(minutes=3), opponent="#NEXT")
+    world.api.log = [war]
+    world.posts.clear()
+
+    async def broken(*args):
+        raise ValueError("odd data after a game update")
+
+    monkeypatch.setattr(world.col, "_store_war_members", broken)
+    with pytest.raises(ValueError, match="odd data"):
+        await world.poll(now)
+    await world.bot.settle()
+    assert titles(world.posts) == [("war_state", "War vs Clan O")]
 
 
 async def test_a_missed_end_leaves_the_enemys_attack_count_unknown(world):
@@ -489,6 +540,20 @@ async def test_war_log_entry_listed_a_cycle_late_gives_the_result(world):
     row = await world.db.fetchone("SELECT * FROM wars")
     assert (row["state"], row["result"], row["clan_stars"]) == ("warEnded", "win", 7)
     assert state_changes(world.bot) == [("inWar", "warEnded")]
+
+
+async def test_the_next_war_waits_until_the_war_log_lists_the_one_before(world):
+    now = world.now
+    war = regular_war(now - timedelta(minutes=3))
+    world.api.war = war
+    await world.poll(war.end - timedelta(minutes=10))
+    world.api.war = War(now - timedelta(minutes=1), opponent="#NEXT")
+    world.posts.clear()
+    await world.poll(now)
+    assert world.posts == []
+    world.api.log = [war]
+    await world.poll(now + timedelta(minutes=2))
+    assert titles(world.posts) == [("war_state", "War vs Clan O"), ("war_state", "War vs Clan NEXT")]
 
 
 async def test_private_war_log_ends_the_war_with_no_result_after_an_hour(world):

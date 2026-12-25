@@ -177,6 +177,89 @@ async def test_a_round_is_told_to_its_end_before_the_next_battle_day(world, gap,
         assert world.channel.told == round_change(n)
 
 
+@pytest.fixture
+async def round_1_ends(world):
+    """Round 1 is over in five minutes; the posts about that are to come."""
+    world.api.rounds, world.api.others = january()
+    end = world.api.rounds[0].end
+    await world.look(end - 5 * MINUTE)
+    world.channel.messages.clear()
+    return end
+
+
+@pytest.mark.parametrize("old", ["#W1", "#W2", "leaguegroup"])
+async def test_the_order_is_right_though_the_game_repeats_an_old_answer(world, round_1_ends, old):
+    """It repeats each one about a CWL war or group for ten minutes: here the one from a minute before the
+    round's end."""
+    world.api.repeats, world.api.answered = 10 * MINUTE, {old: round_1_ends - MINUTE}
+    await world.watch(round_1_ends + LOOK, round_1_ends + 7 * LOOK)
+    assert world.channel.told == round_change(1)
+
+
+async def test_the_order_is_right_though_the_game_doesnt_answer_at_once(world, round_1_ends):
+    world.api.failing.add("#W1")
+    await world.look(round_1_ends + LOOK)
+    world.api.failing.clear()
+    await world.look(round_1_ends + 2 * LOOK)
+    assert world.channel.told == round_change(1)
+
+
+async def test_a_battle_day_that_began_before_the_round_was_over_is_told_after_it(world):
+    """Two of December's did, by up to 43 seconds."""
+    world.api.rounds, world.api.others = january(timedelta(seconds=-43))
+    end = world.api.rounds[0].end
+    await world.look(end - 5 * MINUTE)
+    world.channel.messages.clear()
+    await world.watch(end - timedelta(seconds=10), end + 2 * LOOK)
+    assert world.channel.told == round_change(1)
+
+
+async def test_the_next_battle_day_waits_a_quarter_of_an_hour_at_most(world, round_1_ends):
+    world.api.as_of["#W1"] = round_1_ends - MINUTE  # the game never shows the end
+    await world.watch(round_1_ends + LOOK, round_1_ends + 6 * LOOK)
+    assert world.channel.told == []
+    await world.watch(round_1_ends + 7 * LOOK, round_1_ends + 8 * LOOK)
+    assert world.channel.told == round_change(1)[2:]
+
+
+async def test_an_attack_made_while_the_battle_day_waited_is_told_below_it(world, round_1_ends):
+    await world.db.set_clan_log(1, CLAN, "cwl_attacks", 100)
+    war = world.api.rounds[1]
+    war.attack(war.start + 4 * MINUTE, "#A3", "#Z3", 3)
+    world.api.as_of["#W1"] = round_1_ends - MINUTE
+    await world.watch(round_1_ends + LOOK, round_1_ends + 5 * LOOK)
+    world.api.as_of.clear()
+    await world.look(round_1_ends + 6 * LOOK)
+    result, missed, battle_day, preparation = round_change(1)
+    assert world.channel.told == [result, missed, battle_day, "", preparation]
+    attack = world.channel.messages[3]
+    assert "[Cid]" in attack.text and between(attack) == [war.start, round_1_ends + 6 * LOOK]
+
+
+@pytest.mark.parametrize(("minutes", "news"), [(29, True), (31, False)])
+async def test_a_battle_days_first_attacks_are_news_as_long_as_its_start_is(
+    world, round_1_ends, minutes, news
+):
+    """The bot was off since shortly before."""
+    await world.db.set_clan_log(1, CLAN, "cwl_attacks", 100)
+    war = world.api.rounds[1]
+    war.attack(war.start + 4 * MINUTE, "#A3", "#Z3", 3)
+    await world.look(war.start + minutes * MINUTE)
+    result, missed, battle_day, preparation = round_change(1)
+    assert world.channel.told == [result, missed, *([battle_day, ""] if news else []), preparation]
+
+
+async def test_an_attack_is_told_after_the_battle_day_that_came_with_it(world):
+    await world.db.set_clan_log(1, CLAN, "war_attacks", 100)
+    war = world.api.war = War(PREP)
+    await world.look(war.start - MINUTE)
+    world.channel.messages.clear()
+    war.attack(war.start + timedelta(seconds=30), "#A1", "#Z1", 3)
+    await world.look(war.start + MINUTE)
+    battle_day, attack = world.channel.messages
+    assert "Battle day" in battle_day.text and "[Ann]" in attack.text
+
+
 async def test_an_attack_is_told_before_the_result_that_came_with_it(world):
     await world.db.set_clan_log(1, CLAN, "war_attacks", 100)
     war = world.api.war = War(PREP)
