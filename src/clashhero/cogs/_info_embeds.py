@@ -835,7 +835,7 @@ def profile_text(
     clan = getattr(p, "clan", None)
     if clan:
         role = _enum(getattr(p, "role", None))
-        clan_text = f"[{escape_markdown(clan.name or clan.tag)}]({clan_link(clan.tag)})"
+        clan_text = clan_once(clan.name, clan.tag, set())
         if role:
             clan_text += f" ({role_name(role)})"
     else:
