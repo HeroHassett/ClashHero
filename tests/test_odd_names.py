@@ -121,6 +121,7 @@ def test_the_clan_a_leaver_went_to(name, shown):
 @odd_names
 async def test_the_clan_over_its_pages(db, name, shown):
     row = {"clan_tag": TAG, "name": name, "badge_url": None, "alias": None, "category": None}
+    message = {"guild_id": 1, "kind": "war_embed", "scope": TAG, "channel_id": 5, "message_id": 6}
     await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (TAG, name))
     await db.add_guild_clan(1, TAG)
     _, panel = await open_panel(server_bot(db))
@@ -128,6 +129,7 @@ async def test_the_clan_over_its_pages(db, name, shown):
         panel.response.last("send")["embed"],
         log_list_embeds([LogClan(TAG, name)], [], [])[0],
         setup.setup_list_embeds([row], NOTHING, [], None)[0],
+        live.live_list_embeds([message], {TAG: row}, {}, None)[0],
         clan_heading(discord.Embed(), name, TAG, None),
         _roster_views.render_roster_embed(roster(clan_tag=TAG), [], [], name, discord.Color.blue()),
     ):
@@ -150,8 +152,6 @@ async def test_the_clan_in_answers_and_lists(db, name, shown):
     assert setup.clan_linked_text(name, TAG, has_logs=True) == f"Linked {clan} to this server."
     again = setup.clan_linked_text(name, TAG, before=True, has_logs=True)
     assert again == f"**{md(shown)}** is already linked to this server."
-    line = live.live_line({"kind": "war_embed", "scope": TAG, "channel_id": 5}, name)
-    assert line.endswith(f" · {TAG} → <#5>" if shown == TAG else f" · **{shown}** ({TAG}) → <#5>")
 
 
 @odd_names
