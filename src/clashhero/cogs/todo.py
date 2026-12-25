@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from datetime import timedelta
+from itertools import groupby
 from typing import Any
 
 import discord
 from discord import app_commands
 
-from clashhero.cogs._base import BaseCog
+from clashhero.cogs._base import MAKE_LOG_PUBLIC, BaseCog
 from clashhero.cogs._info_embeds import ago
 from clashhero.cogs._live_embeds import clan_row_header
 from clashhero.cogs._log_embeds import player_ref, th_icon
@@ -19,13 +20,22 @@ from clashhero.repos.capital import counted_since
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import not_on_server
 from clashhero.utils.checks import require
-from clashhero.utils.fmt import MISSING, chunk_lines, make_embed, plain_name, plain_text, role_name, ts
+from clashhero.utils.fmt import (
+    MISSING,
+    and_list,
+    chunk_lines,
+    make_embed,
+    plain_name,
+    plain_text,
+    role_name,
+    ts,
+)
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, no_accounts, resolve_clan
 from clashhero.utils.seasons import utcnow
 from clashhero.utils.style import ICONS, fail_embed, ok_embed
 
 MAX_PAGES = 5  # /todo messages at most (one embed each)
-PAGE_LIMIT = 4000  # characters of account blocks per embed description
+PAGE_LIMIT = 4000  # characters of an embed description
 MAX_ROWS = 60
 # What each kind of to-do counts, and its game icon (an ICONS key; ranked uses the league's icon).
 KIND_NOUN = {"war": "war attack", "cwl": "CWL attack", "ranked": "attack", "raid": "raid attack"}
@@ -66,7 +76,32 @@ def account_block(acc: T.AccountTodo) -> list[str]:
     head += f" ({acc.player_tag})"
     if acc.all_done:
         head += f" · {ICONS['done']} All done"
+    elif not acc.pending:
+        head += " · nothing left that I can see"
     return [head, *(item_line(i) for i in acc.items)]
+
+
+def small_lines(accounts: Sequence[T.AccountTodo]) -> list[str]:
+    """What the page can't count, or not from the start: each thing once."""
+
+    def names(part: str) -> str:
+        return ", ".join(plain_name(a.name, a.player_tag) for a in accounts if part in a.unseen)
+
+    lines = []
+    if ranked := names("ranked"):
+        lines.append(f"-# Not counted: ranked attacks below Dragon League 28 ({ranked}).")
+    if elsewhere := names("clan"):
+        lines.append(f"-# Not counted: wars and raids in clans ClashHero doesn't follow ({elsewhere}).")
+    for clan in dict.fromkeys(plain_name(a.clan) for a in accounts if "wars" in a.unseen):
+        lines.append(f"-# Not counted: wars of **{clan}**, its war log is private. {MAKE_LOG_PUBLIC}")
+    late = [(i.since, plain_name(a.name, a.player_tag)) for a in accounts for i in a.items if i.since]
+    for _, day in groupby(sorted(late, key=lambda x: x[0]), lambda x: x[0].date()):
+        since, who = zip(*day, strict=True)
+        lines.append(
+            f"-# Clan Games points count from {ts(since[0], 'D')}, when ClashHero began to follow "
+            f"{and_list([f'**{name}**' for name in who])}."
+        )
+    return lines
 
 
 def todo_pages(accounts: Sequence[T.AccountTodo], limit: int = PAGE_LIMIT) -> list[str]:
@@ -74,7 +109,7 @@ def todo_pages(accounts: Sequence[T.AccountTodo], limit: int = PAGE_LIMIT) -> li
     ``limit`` characters, a blank line between accounts."""
     pages: list[str] = []
     cur = ""
-    for acc in sorted(accounts, key=lambda a: a.all_done):
+    for acc in sorted(accounts, key=lambda a: not a.pending):
         block = "\n".join(account_block(acc))[:limit]
         if cur and len(cur) + 2 + len(block) > limit:
             pages.append(cur)
@@ -124,14 +159,17 @@ class Todo(BaseCog):
         if not tags:
             raise ResolveError(no_accounts(interaction, target.id, "Use `/link create` first."))
         accounts = await T.account_todos(self.db, tags, utcnow())
-        left = sum(1 for a in accounts if not a.all_done)
-        summary = (
-            f"{ICONS['done']} All done. Nothing left right now."
-            if not left
-            else f"**{left}** of {_plural(len(accounts), 'account')} with something left to do."
-        )
-        pages = todo_pages(accounts, PAGE_LIMIT - len(summary) - 2)
+        if left := sum(a.pending for a in accounts):
+            summary = f"**{left}** of {_plural(len(accounts), 'account')} with something left to do."
+        elif all(a.all_done for a in accounts):
+            summary = f"{ICONS['done']} All done. Nothing left right now."
+        else:
+            summary = "Nothing left that I can see."
+        small = "\n".join(small_lines(accounts))[: PAGE_LIMIT // 2]
+        pages = todo_pages(accounts, PAGE_LIMIT - len(summary) - len(small) - 4)
         shown = pages[:MAX_PAGES]
+        if small:
+            shown[-1] += f"\n\n{small}"
         embeds = []
         for i, page in enumerate(shown, 1):
             suffix = f" ({i}/{len(shown)})" if len(shown) > 1 else ""
