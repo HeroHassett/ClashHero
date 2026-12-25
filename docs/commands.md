@@ -291,7 +291,7 @@ Signups for CWL and wars, suggested lineups, pings
 | `/roster edit <roster> [name] [clan] [category] [max_members] [min_th] [max_th] [min_heroes] [max_accounts_per_user] [allow_unlinked] [allow_multi_signup] [allow_group_selection] [roster_role] [remove_role] [sort_by] [start_time] [end_time] [color] [scoring]` | 🔒 Change a roster's settings |
 | `/roster export <roster>` | Download a roster as CSV |
 | `/roster groups create <roster> <name> [managers_only]` | 🔒 Add a group to a roster |
-| `/roster groups delete <roster> <group>` | 🔒 Delete a roster group (its members become ungrouped) |
+| `/roster groups delete <roster> <group>` | 🔒 Delete a roster group (asks first; its players stay signed up) |
 | `/roster groups edit <roster> <group> [new_name] [managers_only]` | 🔒 Rename a roster group or change who can join it |
 | `/roster groups list <roster>` | List a roster's groups |
 | `/roster list [clan] [category]` | List rosters in this server |

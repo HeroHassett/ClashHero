@@ -1118,21 +1118,35 @@ class Rosters(BaseCog):
             embed=ok_embed(f"Group **{md_name(g['name'])}**: " + SEP.join(changes) + "."), ephemeral=True
         )
 
-    @groups.command(name="delete", description="Delete a roster group (its members become ungrouped)")
+    @groups.command(
+        name="delete", description="Delete a roster group (asks first; its players stay signed up)"
+    )
     @app_commands.autocomplete(roster=roster_autocomplete, group=group_autocomplete)
     @manager("roster")
     async def group_delete(self, interaction: discord.Interaction, roster: str, group: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         g = await group_or_fail(interaction, row, group)
-        await repo.delete_group(self.db, g["id"])
+        roster_id, gid, name = row["id"], g["id"], md_name(g["name"])
+
+        async def go(i: discord.Interaction) -> discord.Embed:
+            await require(i, "roster")
+            db = i.client.db
+            if all(x["id"] != gid for x in await repo.list_groups(db, roster_id)):
+                return fail_embed("That group no longer exists.")
+            players = (await repo.group_counts(db, roster_id)).get(gid, 0)
+            await repo.delete_group(db, gid)
+            await views.refresh_post(i.client, roster_id)
+            text = f"Deleted group **{name}**."
+            if players:
+                text += f" Its {_players(players)} {'is' if players == 1 else 'are'} now under **No group**."
+            return ok_embed(text)
+
+        players = (await repo.group_counts(self.db, roster_id)).get(gid, 0)
+        if players:
+            await _ask(interaction, _delete_group_question(g, players), "Delete group", go)
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await views.refresh_post(self.bot, row["id"])
-        await interaction.followup.send(
-            embed=ok_embed(
-                f"Deleted group **{md_name(g['name'])}**. Its members are now under **No group**."
-            ),
-            ephemeral=True,
-        )
+        await interaction.followup.send(embed=await go(interaction), ephemeral=True)
 
     @groups.command(name="list", description="List a roster's groups")
     @app_commands.autocomplete(roster=roster_autocomplete)
@@ -1205,6 +1219,20 @@ async def _existing(db: Database, roster_id: int) -> Any:
     if roster is None:
         raise ResolveError("That roster no longer exists.")
     return roster
+
+
+def _players(n: int) -> str:
+    return f"**{n}** player{'' if n == 1 else 's'}"
+
+
+def _delete_group_question(g, players: int) -> str:
+    """What deleting a group with players in it does to them."""
+    after = f"Its {_players(players)} {'stays' if players == 1 else 'stay'} on the roster under **No group**"
+    if repo.is_not_participating(g["name"]):
+        after += f" and count{'s' if players == 1 else ''} as signed up"
+    elif not g["managers_only"]:  # players picked it themselves
+        after += ", and their answer is lost"
+    return f"Delete the group **{md_name(g['name'])}**? {after}. This can't be undone."
 
 
 async def _ask(

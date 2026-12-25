@@ -1411,6 +1411,67 @@ async def test_clear_asks_first_then_clears(db, monkeypatch):
     assert "has no signups" in it.response.last("send")["embed"].description
 
 
+async def delete_group(cog, group: str, players: int) -> tuple[int, dict]:
+    """``/roster groups delete`` with this many players in the group: (roster id, the answer)."""
+    rid = await make(cog.db, category="cwl")
+    gid = (await group_ids(cog.db, rid))[group]
+    for i in range(players):
+        await repo.add_member(
+            cog.db, rid, f"#P{i}", user_id=7, group_id=gid, name=f"P{i}", town_hall=16, heroes_total=300
+        )
+    it = FakeInteraction(cog.bot)
+    await cog.group_delete.callback(cog, it, str(rid), group)
+    return rid, it.followup.sent[-1][1] if it.followup.sent else it.response.last("send")
+
+
+async def test_a_group_with_players_is_only_deleted_after_a_question(db, settings, roster_managers):
+    rid, asked = await delete_group(settings, "Available all 7 days", 3)
+    assert asked["ephemeral"] and asked["embed"].description == (
+        "Delete the group **Available all 7 days**? Its **3** players stay on the roster under **No group**, "
+        "and their answer is lost. This can't be undone."
+    )
+    assert buttons(asked["view"]) == ["Delete group", "Cancel"]
+    assert "Available all 7 days" in await group_ids(db, rid)  # nothing happens before the answer
+    done = await click(asked["view"], "Delete group", settings.bot)
+    assert "Available all 7 days" not in await group_ids(db, rid)
+    assert await lineup(db, rid) == {"#P0": None, "#P1": None, "#P2": None}
+    assert done.original_edits[-1]["embed"].description == (
+        "✅ Deleted group **Available all 7 days**. Its **3** players are now under **No group**."
+    )
+
+
+async def test_a_group_stays_when_the_question_isnt_confirmed(db, settings, roster_managers):
+    rid, asked = await delete_group(settings, "Available to sub", 1)
+    assert "Its **1** player stays on the roster" in asked["embed"].description
+    roster_managers.clear()  # the role went meanwhile
+    refused = await click(asked["view"], "Delete group", settings.bot)
+    assert "Manager role" in refused.original_edits[-1]["embed"].description
+    cancelled = await click(asked["view"], "Cancel", settings.bot)
+    assert cancelled.response.last("edit")["embed"].description == "❌ Cancelled."
+    assert await lineup(db, rid) == {"#P0": "Available to sub"}
+
+
+async def test_the_question_says_what_deleting_this_group_does(db, settings):
+    _, lineup_group = await delete_group(settings, "Confirmed", 2)  # filled by managers: nobody's answer
+    assert "stay on the roster under **No group**. This can't" in lineup_group["embed"].description
+    await repo.delete_roster(db, 1)
+    _, sitting_out = await delete_group(settings, "Not participating", 2)
+    assert "under **No group** and count as signed up. This can't" in sitting_out["embed"].description
+
+
+async def test_an_empty_group_is_deleted_at_once(db, settings, roster_managers):
+    rid, answer = await delete_group(settings, "Substitutes", 0)
+    assert answer["embed"].description == "✅ Deleted group **Substitutes**."
+    assert "Substitutes" not in await group_ids(db, rid)
+
+
+async def test_a_group_that_went_meanwhile_is_said_to_be_gone(db, settings, roster_managers):
+    rid, asked = await delete_group(settings, "Substitutes", 1)
+    await repo.delete_group(db, (await group_ids(db, rid))["Substitutes"])
+    gone = await click(asked["view"], "Delete group", settings.bot)
+    assert gone.original_edits[-1]["embed"].description == "❌ That group no longer exists."
+
+
 async def test_delete_asks_first_takes_roles_back_and_retires_the_post(db, monkeypatch):
     async def allowed(interaction, scope="bot"):
         return None
