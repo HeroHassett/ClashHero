@@ -312,6 +312,28 @@ async def is_member(guild: discord.Guild | None, user_id: int) -> bool:
     return True
 
 
+async def not_on_server(guild: discord.Guild | None, user_ids: Iterable[int]) -> set[int]:
+    """Who of these people isn't in the server. Links count in every server, and a mention of somebody
+    who isn't there reaches nobody, though it looks as if it had. Discord is asked only while the
+    server's member list isn't complete, and whoever it can't tell about counts as being there."""
+    if guild is None:
+        return set()
+    unknown, missing = {u for u in user_ids if guild.get_member(u) is None}, set()
+    if not unknown or guild.chunked:
+        return unknown
+
+    async def ask(user_id: int) -> None:
+        try:
+            await guild.fetch_member(user_id)
+        except discord.NotFound:
+            missing.add(user_id)
+        except discord.HTTPException:
+            pass
+
+    await asyncio.gather(*map(ask, unknown))
+    return missing
+
+
 async def send_dm(
     bot: ClashHeroBot,
     user_id: int,

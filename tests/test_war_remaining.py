@@ -17,7 +17,7 @@ from clashhero.utils.resolve import ResolveError
 
 
 def cog_for(db, war):
-    return War(NS(db=db, coc=WarCoc(war)))
+    return War(NS(db=db, coc=WarCoc(war), get_guild=lambda gid: None))
 
 
 async def store_war(

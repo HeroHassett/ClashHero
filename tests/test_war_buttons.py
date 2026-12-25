@@ -12,6 +12,7 @@ import aiohttp
 import coc as coc_lib
 import discord
 import pytest
+from test_roster_flows import FakeGuild
 
 from clashhero.cogs import _war_views as V
 from clashhero.cogs._war_embeds import lineup_embed, matchup_embed
@@ -744,11 +745,21 @@ async def test_war_lineup_on_round_one_preparation_day_shows_the_cwl_round(db, m
         await War(bot).render_page(1, "#2QQ", "lineup")
 
 
+async def test_remaining_mentions_nobody_who_isnt_on_the_server(db):
+    from clashhero.cogs.war import War
+
+    await db.link_player("#B", 77)
+    elsewhere = FakeGuild(without=[77])
+    cog = War(NS(db=db, coc=WarCoc(regular_war()), get_guild=lambda gid: elsewhere))
+    pings, e, _ = await cog.render_remaining(1, "#2QQ", mention=True)
+    assert pings == [] and "Bob" in e.description and "<@" not in e.description
+
+
 async def test_remaining_refresh_shows_who_is_left_without_pinging_again(db):
     from clashhero.cogs.war import War
 
     await db.link_player("#B", 77)
-    cog = War(NS(db=db, coc=WarCoc(regular_war())))
+    cog = War(NS(db=db, coc=WarCoc(regular_war()), get_guild=lambda gid: FakeGuild(gid)))
     pings, e, view = await cog.render_remaining(1, "#2QQ", mention=True)
     assert pings == ["<@77>"] and "Bob <@77>" in e.description
     assert ids(view) == ["wv:left:2QQ:m", "wv:atk:2QQ"]

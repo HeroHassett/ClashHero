@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from test_roster_flows import FakeBot, FakeInteraction
+from test_roster_flows import FakeBot, FakeGuild, FakeInteraction
 
 from clashhero.cogs import todo as todo_mod
 from clashhero.cogs.todo import account_block, item_line, ping_lines, todo_pages
@@ -276,9 +276,11 @@ def test_todo_pages_put_pending_accounts_first_and_split():
 
 
 def test_ping_lines():
-    rows = [{"player_tag": t, "name": n} for t, n in [("#A", "a_1"), ("#B", "b"), ("#C", "c")]]
-    lines, unlinked = ping_lines(rows, {"#A": 1, "#B": 1})
-    assert lines == ["<@1> a\\_1, b"] and unlinked == 1
+    """A name is only a name, and one that shows nothing gives way to the tag."""
+    names = {"#A": "a_1", "#B": "@everyone", "#C": "c", "#D": "\u3164", "#E": "e"}
+    rows = [{"player_tag": t, "name": n} for t, n in names.items()]
+    lines, away, unlinked = ping_lines(rows, {"#A": 1, "#B": 1, "#D": 1, "#E": 2}, absent={2})
+    assert lines == ["<@1> a\\_1, @\u200beveryone, #D"] and away == ["e"] and unlinked == 1
 
 
 class Sent:
@@ -382,9 +384,9 @@ async def move(db, player, kind, ago, clan="#C"):
     )
 
 
-async def inactive(db, days=3, ping=False):
-    """What /inactive answers: (the text with the pings, the embeds)."""
-    it = FakeInteraction(FakeBot(db))
+async def inactive(db, days=3, ping=False, without=()):
+    """What /inactive answers: (the text with the pings, the embeds). ``without``: who isn't on the server."""
+    it = FakeInteraction(FakeBot(db), guild=FakeGuild(without=without))
     await todo_mod.Todo.inactive.callback(todo_mod.Todo(it.client), it, None, days, ping)
     [(_, text, kw)] = it.response.calls
     return text, kw.get("embeds") or [kw["embed"]]
@@ -421,6 +423,20 @@ async def test_inactive_for_a_time_the_clan_was_followed(db, monkeypatch):
     assert names(embed) == (["Ann", "Dan"], "SEEN TH ROLE      NAME")
     assert "— means not seen since tracking began." in embed.footer.text
     assert text.splitlines() == ["Not seen in Main for 1+ days:", "<@70> Ann", "(1 more not linked)"]
+
+
+async def test_inactive_names_who_isnt_on_the_server(db, monkeypatch):
+    """A mention wouldn't reach them."""
+    await inactive_world(db, monkeypatch, 60, ("Ann", None, None), ("Ben", None, None))
+    for tag, user in (("#P0", 70), ("#P1", 71)):
+        await db.link_player(tag, user)
+    text, _ = await inactive(db, ping=True, without=[71])
+    assert text.splitlines() == ["Not seen in Main for 3+ days:", "<@70> Ann", "Not on this server: Ben"]
+    text, [_, why] = await inactive(db, ping=True, without=[70, 71])
+    assert text is None
+    assert why.description == (
+        "❌ None of them have a linked Discord account on this server, so nobody was pinged."
+    )
 
 
 async def test_inactive_leaves_out_an_empty_column(db, monkeypatch):

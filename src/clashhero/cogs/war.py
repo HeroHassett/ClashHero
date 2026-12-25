@@ -53,6 +53,7 @@ from clashhero.cogs._war_views import WAR_ITEMS, accounts_view, remaining_view, 
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import war as war_repo
 from clashhero.services.collector import api_down
+from clashhero.services.outbox import not_on_server
 from clashhero.utils.checks import has_permission, require
 from clashhero.utils.fmt import (
     STORED_NOTICE,
@@ -240,6 +241,9 @@ class War(BaseCog):
         stored = stored or bool(getattr(w, "stored", False))
         mention = mention and state == "inWar" and not stored
         links = await self.db.links_for_tags([m["tag"] for m, _ in left]) if mention else {}
+        if links:
+            absent = await not_on_server(self.bot.get_guild(guild_id), links.values())
+            links = {tag: user for tag, user in links.items() if user not in absent}
         title = "Missed attacks" if state == "warEnded" else "Remaining attacks"
         e = await make_embed(self.bot, guild_id, title=title)
         outside = await war_views.lineup_outside(self.db, w, clan_tag)

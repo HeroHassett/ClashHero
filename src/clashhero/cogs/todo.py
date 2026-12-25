@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import timedelta
 from typing import Any
 
@@ -17,8 +17,9 @@ from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH, name_room, rank_table
 from clashhero.repos import todo as T
 from clashhero.repos.capital import counted_since
 from clashhero.services.emojis import EMOJIS
+from clashhero.services.outbox import not_on_server
 from clashhero.utils.checks import require
-from clashhero.utils.fmt import MISSING, chunk_lines, make_embed, plain_text, role_name, ts
+from clashhero.utils.fmt import MISSING, chunk_lines, make_embed, plain_name, plain_text, role_name, ts
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, no_accounts, resolve_clan
 from clashhero.utils.seasons import utcnow
 from clashhero.utils.style import ICONS, fail_embed, ok_embed
@@ -98,17 +99,20 @@ def inactive_table(rows: Sequence[Mapping[str, Any]], now, limit: int = 3600) ->
     return rank_table(data, heads, limit=limit, name_width=room, left=left, gap=1)
 
 
-def ping_lines(rows: Sequence[Mapping[str, Any]], links: Mapping[str, int]) -> tuple[list[str], int]:
-    """Mentions grouped per Discord user (``<@id> Name, Name``) and how many rows aren't linked."""
+def ping_lines(
+    rows: Sequence[Mapping[str, Any]], links: Mapping[str, int], absent: Collection[int] = ()
+) -> tuple[list[str], list[str], int]:
+    """Mentions grouped per Discord user (``<@id> Name, Name``), the names whose user is ``absent`` from
+    the server, and how many rows aren't linked."""
     by_user: dict[int, list[str]] = {}
-    unlinked = 0
+    away, unlinked = [], 0
     for r in rows:
-        uid = links.get(r["player_tag"])
+        uid, name = links.get(r["player_tag"]), plain_name(r["name"], r["player_tag"])
         if uid is None:
             unlinked += 1
         else:
-            by_user.setdefault(uid, []).append(discord.utils.escape_markdown(r["name"] or r["player_tag"]))
-    return [f"<@{uid}> " + ", ".join(names) for uid, names in by_user.items()], unlinked
+            (away if uid in absent else by_user.setdefault(uid, [])).append(name)
+    return [f"<@{uid}> " + ", ".join(names) for uid, names in by_user.items()], away, unlinked
 
 
 class Todo(BaseCog):
@@ -205,16 +209,16 @@ class Todo(BaseCog):
         if not ping:
             await interaction.response.send_message(embed=embed)
             return
-        lines, unlinked = ping_lines(rows, await self.db.links_for_tags([r["player_tag"] for r in rows]))
+        links = await self.db.links_for_tags([r["player_tag"] for r in rows])
+        absent = await not_on_server(interaction.guild, links.values())
+        lines, away, unlinked = ping_lines(rows, links, absent)
         if not lines:
-            await interaction.response.send_message(
-                embeds=[
-                    embed,
-                    fail_embed("None of them have a linked Discord account, so nobody was pinged."),
-                ]
-            )
+            why = "None of them have a linked Discord account on this server, so nobody was pinged."
+            await interaction.response.send_message(embeds=[embed, fail_embed(why)])
             return
         head = f"Not seen in {clan_name} {f'since {began}' if began else f'for {days}+ days'}:"
+        if away:
+            lines.append("Not on this server: " + ", ".join(away))
         if unlinked:
             lines.append(f"({unlinked} more not linked)")
         chunks = chunk_lines([head, *lines], limit=1900)
