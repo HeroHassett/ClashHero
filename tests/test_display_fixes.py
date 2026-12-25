@@ -38,6 +38,9 @@ class Reply:
     async def send(self, *args, **kwargs):
         self.sent.append(kwargs)
 
+    async def edit_message(self, **kwargs):
+        self.sent.append(kwargs)
+
 
 class Message:
     def __init__(self, channel, mid):
@@ -256,6 +259,8 @@ async def test_base_screenshot_is_stored_and_attached_again(db, monkeypatch):
     assert post["embed"].image.url == "attachment://base.png"
     assert post["file"].filename == "base.png" and post["file"].fp.read() == b"\x89PNG fake"
     await Bases.delete.callback(cog, inter, "Ring")
+    [yes] = [b for b in reply.sent[-1]["view"].children if b.label == "Delete"]
+    await yes.callback(inter)
     assert await db.fetchone("SELECT * FROM base_images") is None
 
 

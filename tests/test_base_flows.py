@@ -694,6 +694,53 @@ async def test_delete_warns_who_holds_the_base_in_an_open_round(db, monkeypatch)
     assert "open CWL round" not in await warning(ring)
 
 
+async def slash_delete(bot, name):
+    """``/bases delete``: what it answers."""
+    it = act(bot)
+    await Bases.delete.callback(Bases(bot), it, name)
+    return it.response.last("send")
+
+
+async def test_slash_delete_asks_first_and_says_what_goes_with_the_base(db, monkeypatch):
+    monkeypatch.setattr(checks, "has_permission", managers)
+    (ring,) = await add_bases(db, "Ring")
+    await add_image(db, ring)
+    bot = FakeBot(db)
+    asked = await slash_delete(bot, "Ring")
+    question, card = asked["embeds"]
+    assert question.description == (
+        "⚠️ Delete **Ring**? Its usage history goes with it, and this can't be undone."
+    )
+    assert card.title == "Ring" and asked["file"].filename == "base.png" and asked["ephemeral"] is True
+    assert labels(asked["view"]) == ["Delete", "Cancel"]
+    assert await base_repo.get_base(db, ring) is not None
+    yes = act(bot)
+    await button(asked["view"], "Delete").callback(yes)
+    assert await base_repo.get_base(db, ring) is None
+    [done] = yes.response.last("edit")["embeds"]
+    assert done.description == "✅ Deleted base **Ring** and its usage history."
+
+
+async def test_slash_delete_can_be_cancelled(db, monkeypatch):
+    monkeypatch.setattr(checks, "has_permission", managers)
+    (ring,) = await add_bases(db, "Ring")
+    bot = FakeBot(db)
+    asked, no = await slash_delete(bot, "Ring"), act(bot)
+    await button(asked["view"], "Cancel").callback(no)
+    back = no.response.last("edit")
+    assert [e.title for e in back["embeds"]] == ["Ring"]
+    assert labels(back["view"]) == ["Copy base", "Edit", "Delete", "Post"]
+    assert await base_repo.get_base(db, ring) is not None
+
+
+async def test_slash_delete_names_who_would_lose_the_base(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.prepare_round(w.bot, event(1))
+    question = (await slash_delete(w.bot, "Ring"))["embeds"][0].description
+    assert "**Alpha** (round 1) has it in an open CWL round and will lose it." in question
+
+
 async def test_post_from_the_panel_checks_the_channel(db, monkeypatch):
     monkeypatch.setattr(checks, "has_permission", managers)
     await clans(db)
