@@ -579,7 +579,7 @@ class Sent:
 def interaction_for(db, coc=None):
     from clashhero.cogs.war import War
 
-    bot = NS(db=db, coc=coc)
+    bot = NS(db=db, coc=coc, get_guild=lambda gid: None)
     reply = Sent()
     interaction = NS(client=bot, guild_id=1, channel_id=10, user=NS(id=5), response=reply, followup=reply)
     return War(bot), interaction, reply.sent

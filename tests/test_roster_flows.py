@@ -53,6 +53,8 @@ BOT = 999
 class FakeGuild:
     """A server everyone is a member of, except ``without``."""
 
+    chunked = True  # and the bot knows them all
+
     def __init__(self, gid=1, roles=(), without=()):
         self.id = gid
         self.roles = {rid: NS(id=rid) for rid in roles}

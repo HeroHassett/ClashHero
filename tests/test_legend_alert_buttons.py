@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import coc
 import discord
 import pytest
+from test_roster_flows import FakeGuild
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import legends as repo
@@ -556,8 +557,8 @@ def sent(monkeypatch, drawn):
     return Sent(monkeypatch)
 
 
-async def reminders(db, now=DUE):
-    legends = cog.Legends(NS(db=db))
+async def reminders(db, now=DUE, guild=None):
+    legends = cog.Legends(NS(db=db, get_guild=lambda gid: guild))
     for sub in await repo.reminder_subscriptions(db):
         await legends._remind(sub, now)
 
@@ -605,6 +606,16 @@ async def test_reminder_in_a_channel_mentions_the_linked_account(db, sent):
     first, second = sent.posts
     assert (first.channel_id, first.content) == (55, None)  # nobody linked: no mention
     assert second.content == "<@77>"  # not the subscriber (10)
+
+
+async def test_reminder_in_a_channel_mentions_nobody_who_isnt_on_the_server(db, sent):
+    """The post names the player already."""
+    await add_player(db, day=DUE_DAY)
+    await _sub(db, player=TAG, user=10, channel=55)
+    await db.link_player(TAG, 77)
+    await reminders(db, guild=FakeGuild(without=[77]))
+    [post] = sent.posts
+    assert post.content is None and post.embed.title == f"Hero ({TAG})"
 
 
 async def test_weekly_tier_reminder(db, sent, monkeypatch):

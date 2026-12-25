@@ -54,6 +54,7 @@ from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import (
     NOT_SENT,
     Undelivered,
+    not_on_server,
     send_all,
     send_clan_log,
     send_dm,
@@ -1985,6 +1986,8 @@ class Legends(BaseCog):
         view = day_card_view(tag, day, card, today=day)  # the reminder's day, not the clock's
         # The player's linked Discord account, if any, is mentioned (not the subscriber or a ping role).
         linked = (await self.db.links_for_tags([tag])).get(tag)
+        if linked and await not_on_server(self.bot.get_guild(sub["guild_id"]), [linked]):
+            linked = None  # it wouldn't reach them
         post = {"embed": embed, "view": view, "file": card.file, "what": "legend reminder"}
         post |= {"once": f"legend reminder {sub['id']} {window.period}", "until": window.ends_at}
         if sub["channel_id"] == 0:

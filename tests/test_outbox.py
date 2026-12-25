@@ -143,17 +143,18 @@ async def test_dms_that_cannot_be_delivered_report_false():
 
 
 class Server:
-    """Knows the members in ``cached``; Discord also knows the ones in ``others``."""
+    """Knows the members in ``cached``, which is everybody when it's ``chunked``; Discord also knows the
+    ones in ``others``. ``error``: what it answers about the rest."""
 
-    def __init__(self, cached=(), others=()):
-        self.cached, self.others = set(cached), set(others)
+    def __init__(self, cached=(), others=(), chunked=False, error=discord.NotFound):
+        self.cached, self.others, self.chunked, self.error = set(cached), set(others), chunked, error
 
     def get_member(self, uid):
         return NS(id=uid) if uid in self.cached else None
 
     async def fetch_member(self, uid):
         if uid not in self.others:
-            raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
+            raise self.error(NS(status=0, reason="Not Found"), "Unknown Member")
         return NS(id=uid)
 
 
@@ -168,6 +169,19 @@ class Server:
 )
 async def test_is_member_asks_discord_when_its_own_list_does_not_know(server, member):
     assert await outbox.is_member(server, 1) is member
+
+
+@pytest.mark.parametrize(
+    ("server", "missing"),
+    [
+        (Server(cached=[1, 2], others=[3], chunked=True), {3}),  # its list is complete: nobody else is asked
+        (Server(cached=[1], others=[2]), {3}),
+        (Server(cached=[1], error=discord.DiscordServerError), set()),  # who can't be told keeps their ping
+        (None, set()),
+    ],
+)
+async def test_who_of_the_linked_people_isnt_on_the_server(server, missing):
+    assert await outbox.not_on_server(server, [1, 2, 3]) == missing
 
 
 async def test_a_burst_of_dms_to_one_user_all_arrive():

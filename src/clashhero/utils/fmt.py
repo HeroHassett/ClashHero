@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import discord
-from discord.utils import escape_markdown
+from discord.utils import escape_markdown, escape_mentions
 
 from clashhero.constants import DEFAULT_EMBED_COLOR, ROLE_NAMES
 
@@ -165,6 +165,13 @@ def shown_name(name: str | None, fallback: str = MISSING) -> str:
         return fallback
     right_to_left = any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in name)
     return name + _LEFT_TO_RIGHT if right_to_left else name
+
+
+def plain_name(name: str | None, fallback: str = MISSING) -> str:
+    """:func:`shown_name` for a message that pings people: no formatting, and a player who's called
+    "@everyone" is only named."""
+    shown = shown_name(name, "")
+    return escape_mentions(escape_markdown(shown)) if shown else fallback
 
 
 def name_and_tag(name: str | None, tag: str, *, escape: bool = True) -> str:
