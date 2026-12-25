@@ -102,6 +102,9 @@ FOR_ATTACKS_LEFT = "`mention` is for attacks that are left."
 NOT_ON_STORED = (
     "Nobody was pinged: these are the last attacks the bot saw, so somebody may have attacked since."
 )
+# About a war that's on while the game shows another one of the clan, or none: when a war log is private,
+# the library goes on to the clan's CWL and may come back with its last round.
+NOT_SHOWN = "I can't see that war right now. The clan's war log may be private."
 
 
 def refuse_once_over(state: str) -> None:
@@ -204,6 +207,15 @@ class War(BaseCog):
                 raise  # nothing current to show: a war that ended long ago isn't "the current war"
             return await war_repo.stored_war_object(self.db, row), True
 
+    def _from_records(self, war: Mapping[str, Any], failed: Exception | None) -> dict[str, Any]:
+        """A stored war the game doesn't show (``failed``: why it couldn't be asked), for a page from the
+        bot's records. While it's on, only under the notice that the API is down: a clan can make its war
+        log private during a war, and the attacks from before that would look like all there are."""
+        war = war_repo.by_the_clock(war)
+        if war["state"] != "warEnded" and maintenance_notice(self.bot) is None:
+            raise failed or ResolveError(NOT_SHOWN)
+        return war
+
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(*WAR_ITEMS)
 
@@ -254,7 +266,8 @@ class War(BaseCog):
     ) -> tuple[discord.Embed, discord.ui.View]:
         """The Attacks page of the war that began at ``start`` (``war_views.war_start``; None: the
         clan's current war), for the button under /war remaining. Once the game has another war for
-        the clan, or none, it's what the bot recorded, without the buttons to the current war's pages."""
+        the clan, or none, it's what the bot recorded (:meth:`_from_records`), without the buttons to the
+        current war's pages."""
         if start is None:
             return await self.render_page(guild_id, clan_tag, "attacks")
         failed: Exception | None = None
@@ -270,7 +283,7 @@ class War(BaseCog):
         row = await war_repo.war_begun_at(self.db, clan_tag, start) if ours else None
         if row is None:
             raise failed or ResolveError("That war is over, and I have no record of its attacks.")
-        w = await war_repo.stored_war_object(self.db, row)
+        w = await war_repo.stored_war_object(self.db, self._from_records(row, failed))
         outside = await war_views.lineup_outside(self.db, w, clan_tag)
         color = await guild_color(self.bot, guild_id)
         e = attacks_embed(w, clan_tag, color, label=war_label(row), outside=outside)
@@ -498,20 +511,23 @@ class War(BaseCog):
             raise ResolveError("That war isn't one of this server's clans'. Pick one from the list.")
         return w
 
-    async def _as_the_game_has_it(self, w: Mapping[str, Any]) -> ReadWar | None:
-        """A stored war as the game shows it: the clan's war that's on, or a round of its CWL season,
-        also one that's over. None when the game no longer has it, or can't be asked."""
+    async def _as_the_game_has_it(self, w: Mapping[str, Any]) -> tuple[ReadWar | None, Exception | None]:
+        """(a stored war as the game shows it, None): the clan's war that's on, or a round of its CWL
+        season, also one that's over. (None, None) when the game no longer has it, (None, the error) when
+        it can't be asked."""
         if w["war_type"] == "cwl":
             round_no, season = w["cwl_round"], w["cwl_season"]
         elif w["state"] == "warEnded":
-            return None
+            return None, None
         else:
             round_no = season = None
         try:
             read = await self._read_war(w["clan_tag"], round_no, season)
-        except (ResolveError, *API_ERRORS):
-            return None
-        return read if war_views.war_start(read.war) == war_repo.stored_war_start(w) else None
+        except ResolveError:  # in no war now
+            return None, None
+        except API_ERRORS as e:
+            return None, e
+        return (read if war_views.war_start(read.war) == war_repo.stored_war_start(w) else None), None
 
     async def render_picked(
         self, guild_id: int | None, war_id: int, mention: bool
@@ -519,8 +535,8 @@ class War(BaseCog):
         """(lines, embed, view) for a war picked from the list, as :meth:`render_remaining` gives them:
         the live page with its buttons while the game has the war, else what the bot recorded."""
         w = await self._picked_war(guild_id, war_id)
-        read = await self._as_the_game_has_it(w)
-        state = state_value(read.war) if read else w["state"]
+        read, failed = await self._as_the_game_has_it(w)
+        state = state_value(read.war) if read else self._from_records(w, failed)["state"]
         if mention:
             refuse_once_over(state)
         if read is None:
@@ -533,7 +549,7 @@ class War(BaseCog):
     async def render_stored(self, guild_id: int | None, war_id: int) -> tuple[discord.Embed, discord.ui.View]:
         """/war remaining for a stored war: who missed once it has ended (or who's left), from what
         the bot recorded."""
-        w = await self._picked_war(guild_id, war_id)
+        w = war_repo.by_the_clock(await self._picked_war(guild_id, war_id))
         lineup = await war_repo.war_members(self.db, war_id, opponent=False)
         members = [
             {"tag": m["player_tag"], "name": m["name"], "map_position": i, "town_hall": m["town_hall"]}

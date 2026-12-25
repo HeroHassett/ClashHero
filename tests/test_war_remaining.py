@@ -16,6 +16,7 @@ from test_war import interaction_for
 from test_war_buttons import WarCoc, click, ids, make_war, regular_war, store_round
 
 from clashhero.cogs import _war_views as V
+from clashhero.cogs._base import error_message
 from clashhero.cogs.war import War
 from clashhero.repos import war as war_repo
 from clashhero.utils.fmt import STORED_NOTICE
@@ -35,6 +36,7 @@ async def store_war(
     war_type="random",
     rnd=None,
     prep="2026-12-01T08:00:00+00:00",
+    end="2026-12-02T08:00:00+00:00",
     members=(),
     attacks=(),
     seen=True,
@@ -47,7 +49,7 @@ async def store_war(
         "INSERT INTO wars (clan_tag, opponent_tag, opponent_name, war_type, cwl_round, state, team_size, "
         "attacks_per_member, preparation_start, start_time, end_time, clan_attacks, result, clan_name) "
         "VALUES (?, '#OPP', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Us')",
-        (clan, opp, war_type, rnd, state, len(members), per, prep, prep, "2026-12-02T08:00:00+00:00",
+        (clan, opp, war_type, rnd, state, len(members), per, prep, prep, end,
          ours + (0 if seen else 1), "win" if state == "warEnded" else None),
     )  # fmt: skip
     war_id = (await db.fetchone("SELECT MAX(id) AS id FROM wars"))["id"]
@@ -67,6 +69,8 @@ async def store_war(
 
 
 LINEUP = (("#A", "Alice", 18), ("#B", "Bob", 17), ("#C", "Cy", 16))
+STILL_ON = "2099-01-01T08:00:00+00:00"  # the end of a war that isn't over
+PRIVATE = coc_lib.PrivateWarLog(403, "private")
 
 
 async def test_remaining_counts_the_attacks_used_and_their_stars(db):
@@ -158,14 +162,6 @@ async def test_mention_pings_for_a_picked_war_that_is_on(db, manager):
     assert message["allowed_mentions"].users is True
 
 
-async def test_mention_with_a_picked_war_the_game_no_longer_shows(db, manager):
-    """Its log went private on battle day: somebody may have attacked since the bot last saw it."""
-    await db.add_guild_clan(1, "#2QQ")
-    war_id = await store_war(db, state="inWar", members=LINEUP)
-    [message] = await remaining(cog_for(db, None), war_id=str(war_id), mention=True)
-    assert message["content"].startswith("Nobody was pinged: these are the last attacks the bot saw")
-
-
 ACCOUNTS = "`mention` pings a clan's players. Leave out `player` and `user` to use it."
 
 
@@ -188,10 +184,14 @@ async def test_mention_is_refused_where_there_is_nobody_to_ping(db, manager, opt
     assert str(refused.value) == why
 
 
-@pytest.mark.parametrize("picked", [False, True], ids=["the newest", "picked"])
-async def test_mention_is_refused_once_the_war_is_over(db, manager, picked):
+@pytest.mark.parametrize(
+    ("picked", "state"),
+    [(False, "warEnded"), (True, "warEnded"), (True, "inWar")],
+    ids=["the newest", "picked", "picked, its end not noted yet"],
+)
+async def test_mention_is_refused_once_the_war_is_over(db, manager, picked, state):
     await db.add_guild_clan(1, "#2QQ")
-    war_id = await store_war(db, members=LINEUP)
+    war_id = await store_war(db, state=state, members=LINEUP)
     w = regular_war()
     w.state = "warEnded"
     with pytest.raises(ResolveError) as refused:
@@ -437,6 +437,57 @@ async def test_the_attacks_button_after_the_next_war_was_found(db):
     assert ids(private["view"]) == []  # the page buttons are about the clan's current war
 
 
+async def test_the_attacks_button_before_the_bot_has_noted_the_end(db):
+    """The next war was found at once, and the war log doesn't list this one yet: it said "Battle day",
+    and who still had to attack."""
+    await db.add_guild_clan(1, "#2QQ")
+    await store_war(db, state="inWar", members=LINEUP, attacks=[("#A", 3)])
+    private = await press(cog_for(db, begun(regular_war(), NEXT_WAR)), f"wv:atk:2QQ:{START}")
+    text = private["embed"].description
+    assert text.startswith("**Ended** <t:") and "**1** attack seen" in text
+    assert "The bot didn't see the end of this war, so it can't tell who missed." in text
+    assert "Cy" not in text
+
+
+NOT_SHOWN = "I can't see that war right now. The clan's war log may be private."
+# What the game answers about a war that's still on while its clan's war log is private, and what the bot
+# says then. The library goes on to the clan's CWL, so it may also find an old round, or nothing.
+HIDDEN = pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        (PRIVATE, "That clan's war log is private."),
+        (begun(regular_war(), "2026-11-09T08:00:00+00:00"), NOT_SHOWN),
+        (None, NOT_SHOWN),
+    ],
+    ids=["private", "an old round", "nothing"],
+)
+
+
+@HIDDEN
+async def test_the_attacks_button_of_a_war_thats_hidden_now(db, answer, why):
+    """The clan made its war log private on battle day: the button showed the attacks from before that,
+    and who still had to attack, like a live page."""
+    await db.add_guild_clan(1, "#2QQ")
+    await store_war(db, state="inWar", end=STILL_ON, members=LINEUP, attacks=[("#A", 3)])
+    private = await press(accounts_cog(db, [], {"#2QQ": answer}), f"wv:atk:2QQ:{START}")
+    assert private["embed"].description.endswith(why)
+
+
+async def store_war_beside_cwl(db):
+    """A regular war on its battle day, while round 1 of the clan's CWL is in preparation."""
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, state="inWar", end=STILL_ON, members=LINEUP, attacks=[("#A", 3)])
+    await store_war(db, state="preparation", war_type="cwl", rnd=1, prep=NEXT_WAR, end=STILL_ON, per=1)
+    return war_id
+
+
+async def test_the_attacks_button_during_maintenance_while_two_wars_are_on(db):
+    await store_war_beside_cwl(db)
+    e = (await press(war_bot(db, maintenance()), f"wv:atk:2QQ:{START}"))["embed"]
+    assert e.title == "War attacks vs Rivals" and "maintenance" in e.author.name
+    assert e.description.startswith("**Battle day** · ends ")
+
+
 async def test_the_attacks_button_names_the_round_of_a_stored_cwl_war(db):
     await db.add_guild_clan(1, "#2QQ")
     await store_war(db, members=LINEUP, war_type="cwl", rnd=3, per=1)
@@ -499,22 +550,41 @@ async def test_a_picked_war_in_preparation_is_the_live_page(db):
 
 @pytest.mark.parametrize("state", ["warEnded", "inWar"])
 async def test_a_picked_war_the_game_no_longer_has_is_the_stored_page(db, state):
-    """Also in the minute before the bot has noted its end, when the next war is found already."""
+    """Also before the bot has noted its end, when the next war is found already: it can't tell then who
+    missed."""
     await db.add_guild_clan(1, "#2QQ")
     war_id = await store_war(db, state=state, members=LINEUP, attacks=[("#A", 3)])
     cog = cog_for(db, begun(regular_war(), NEXT_WAR))
     _, e, view = await cog.render_picked(1, war_id, mention=False)
-    assert e.description.startswith("War vs **Rivals** · ")
+    assert e.title == "Missed attacks" and e.description.startswith("War vs **Rivals** · ended <t:")
+    noted = state == "warEnded"
+    assert ("Cy" in e.description) is noted and ("didn't see the end" in e.description) is not noted
     assert ids(view) == [f"wv:atk:2QQ:{START}", "wv:miss:2QQ"]
+
+
+@HIDDEN
+@pytest.mark.parametrize("mention", [False, True], ids=["without mention", "with mention"])
+async def test_a_picked_war_thats_hidden_now(db, manager, answer, why, mention):
+    """Like the clan's own page, it doesn't list the attacks from before the war log was private."""
+    await db.add_guild_clan(1, "#2QQ")
+    war_id = await store_war(db, state="inWar", end=STILL_ON, members=LINEUP, attacks=[("#A", 3)])
+    with pytest.raises((ResolveError, coc_lib.PrivateWarLog)) as refused:
+        await remaining(accounts_cog(db, [], {"#2QQ": answer}), war_id=str(war_id), mention=mention)
+    assert error_message(refused.value) == why
 
 
 async def test_a_picked_war_during_maintenance(db):
     await db.add_guild_clan(1, "#2QQ")
-    war_id = await store_war(db, state="inWar", members=LINEUP, attacks=[("#A", 3)])
-    await db.execute("UPDATE wars SET end_time = '2099-01-01T08:00:00+00:00'")  # still on
+    war_id = await store_war(db, state="inWar", end=STILL_ON, members=LINEUP, attacks=[("#A", 3)])
     _, e, view = await war_bot(db, maintenance()).render_picked(1, war_id, mention=False)
     assert "maintenance" in e.author.name and "**1**/6 attacks used" in e.description
     assert ids(view) == ["wv:left:2QQ", f"wv:atk:2QQ:{START}", "wv:miss:2QQ"]
+
+
+async def test_a_picked_war_during_maintenance_while_two_wars_are_on(db):
+    war_id = await store_war_beside_cwl(db)
+    _, e, _ = await war_bot(db, maintenance()).render_picked(1, war_id, mention=False)
+    assert "maintenance" in e.author.name and e.description.startswith("War vs **Rivals** · ends ")
 
 
 async def picked_round(db, cog, round_no, war_tag, **stored):
@@ -739,7 +809,6 @@ async def test_an_accounts_missed_attacks_after_the_war(db):
 
 # What the bot can't see is not "no war".
 
-PRIVATE = coc_lib.PrivateWarLog(403, "private")
 NOT_SURE = "Nothing left that I can see."
 
 
