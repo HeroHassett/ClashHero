@@ -373,6 +373,31 @@ async def test_base_held_last_round_is_not_fresh_before_its_usage_is_recorded(db
     assert len(texts) == 1 and "No fresh TH16 bases left; TH16 swaps are paused." in texts[0]
 
 
+async def next_round(w, round_no, lineup=LINEUP):
+    """Draft the round, then send it: who has which base in it."""
+    rid = await rounds.prepare_round(w.bot, event(round_no, lineup))
+    await rounds.send_round(w.bot, rid, by=7)
+    return {tag: r["base_id"] for tag, r in (await rows_by_tag(w.bot.db, rid)).items()}
+
+
+async def test_a_newcomer_gets_the_last_fresh_base_before_anybody_is_swapped(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    ring, moat, spiral = await add_bases(db, "Ring", "Moat", "Spiral")
+    await next_round(w, 1)
+    held = await next_round(w, 2, (*LINEUP, ("#P3", "Charlie", 16)))
+    assert held == {"#P1": ring, "#P2": moat, "#P3": spiral}
+
+
+async def test_swaps_take_turns_while_fresh_bases_are_short(db, monkeypatch):
+    """Round 2 has one fresh base, for Alpha. Round 3 has one too: it's Bravo's turn."""
+    w = await world(db, monkeypatch)
+    ring, moat, spiral = await add_bases(db, "Ring", "Moat", "Spiral")
+    await next_round(w, 1)
+    assert await next_round(w, 2) == {"#P1": spiral, "#P2": moat}
+    (tower,) = await add_bases(db, "Tower")
+    assert await next_round(w, 3) == {"#P1": spiral, "#P2": tower}
+
+
 async def test_reuse_takes_recorded_bases_before_ones_not_recorded_yet(db, monkeypatch):
     """Out of fresh bases with reuse on: a base handed out last round whose usage isn't recorded
     yet is the most recently used, not the least."""
@@ -1526,3 +1551,21 @@ def test_reason_texts():
     assert "3-starred" in rounds.reason_text({"reason": "three_star", "reused": 0})
     assert "used earlier this season" in rounds.reason_text({"reason": "schedule", "reused": 1})
     assert rounds.reason_text({"reason": "initial", "reused": 0})
+
+
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [
+        ("schedule", "Time to swap. No fresh base was left, so this one was used earlier this season."),
+        (
+            "three_star",
+            "Your base was 3-starred. No fresh base was left, so here's one used earlier this season.",
+        ),
+        (
+            "initial",
+            "Your base for this CWL. No fresh base was left, so this one was used earlier this season.",
+        ),
+    ],
+)
+def test_a_reused_base_is_never_called_fresh(reason, text):
+    assert rounds.reason_text({"reason": reason, "reused": 1}) == text

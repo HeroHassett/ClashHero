@@ -45,6 +45,7 @@ from clashhero.repos.base_rounds import (
     draft_round,
     is_swap_round,
     pick_fresh,
+    turn,
 )
 from clashhero.services.outbox import (
     FAILURES,
@@ -89,6 +90,10 @@ REASON_TEXTS = {
     "schedule": "Time to swap: here's a fresh base.",
     "three_star": "Your base was 3-starred, so here's a fresh one.",
     "leader": "Your leader picked this base for you.",
+}
+REUSED_TEXTS = {  # no fresh base was left for the swap
+    "schedule": "Time to swap. No fresh base was left, so this one was used earlier this season.",
+    "three_star": "Your base was 3-starred. No fresh base was left, so here's one used earlier this season.",
 }
 
 # One lock per clan (drafting) or round (sending), per event loop (tests run several loops), so
@@ -144,17 +149,20 @@ def previous_bases(history: Sequence[Mapping[str, Any]]) -> dict[str, int | None
     return previous
 
 
+def held_since(history: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """The round in which each player was last given a new base."""
+    # In round order, so a later round wins.
+    return {r["player_tag"]: r["round_no"] for r in history if r["status"] in GIVEN or _set_all_the_same(r)}
+
+
 def three_starred_players(history: Sequence[Mapping[str, Any]]) -> set[str]:
     """Players whose current base conceded 3 stars: on any round since they were last given a
     new base (a 3-star on a base they've swapped away from doesn't count)."""
-    given: dict[str, int] = {}
-    for r in history:
-        if r["status"] in GIVEN or _set_all_the_same(r):
-            given[r["player_tag"]] = r["round_no"]
+    since = held_since(history)
     return {
         r["player_tag"]
         for r in history
-        if r["three_starred"] and r["round_no"] >= given.get(r["player_tag"], 0)
+        if r["three_starred"] and r["round_no"] >= since.get(r["player_tag"], 0)
     }
 
 
@@ -219,9 +227,15 @@ async def _draft(
         reuse_when_out=settings.reuse_when_out,
         mid_season_start=mid_season,
         others={b for a in staying for b in (a["base_id"], previous.get(a["player_tag"])) if b is not None},
-        given={a["base_id"] for a in staying if a["reason"] not in KEPT_REASONS},
+        given=_given(staying),
         avoid=avoid,
+        held_since=held_since(history),
     )
+
+
+def _given(rows: Iterable[Mapping[str, Any]]) -> set[int]:
+    """The bases that these players got in their round, rather than kept from an earlier one."""
+    return {a["base_id"] for a in rows if a["base_id"] is not None and a["reason"] not in KEPT_REASONS}
 
 
 def add_bases_text(town_hall: int) -> str:
@@ -409,10 +423,12 @@ async def refresh_panel(bot, round_id: int) -> None:
 
 def reason_text(assignment: Mapping[str, Any]) -> str:
     """Why the player gets this base, for their message."""
-    text = REASON_TEXTS.get(assignment["reason"], "Your base for this round.")
-    if assignment["reused"]:
-        text += " No fresh bases were left, so it was used earlier this season."
-    return text
+    reason = assignment["reason"]
+    text = REASON_TEXTS.get(reason, "Your base for this round.")
+    if not assignment["reused"]:
+        return text
+    used = f"{text} No fresh base was left, so this one was used earlier this season."
+    return REUSED_TEXTS.get(reason, used)
 
 
 def reminder_text() -> str:
@@ -1061,12 +1077,11 @@ def _swap_reason(
 async def repick_round(bot, round_id: int) -> RepickReport:
     """Draft again the bases the bot picked that haven't gone out (``draft`` rows other than a
     leader's picks) and the swaps paused for lack of fresh bases, by the drafting rules and with
-    the library and the season's use as they are now, in the order they were first drafted. A
-    paused swap that gets a base becomes a draft, to go out with the round (or with **Send now**
-    once the round went out). A leader's picks and the bases players were sent, set or keep stay as
-    they are, and nobody else can be given them; nor anyone's base from before this round. A swap
-    left with nothing fresh is paused: the player keeps their earlier base. Refused once the round
-    has locked."""
+    the library and the season's use as they are now. A paused swap that gets a base becomes a draft,
+    to go out with the round (or with **Send now** once the round went out). A leader's picks and the
+    bases players were sent, set or keep stay as they are, and nobody else can be given them; nor
+    anyone's base from before this round. A swap left with nothing fresh is paused: the player keeps
+    their earlier base. Refused once the round has locked."""
     db = bot.db
     report = RepickReport()
     async with _lock(("send", round_id)):
@@ -1099,8 +1114,15 @@ async def repick_round(bot, round_id: int) -> RepickReport:
             db, guild_id, clan_tag, rnd["season_id"], rnd["round_no"]
         )
         settings = await repo.get_settings(db, guild_id, clan_tag)
+        since, given = held_since(history), _given(rows)
+
+        def picks_at(a: Mapping[str, Any]) -> tuple[int, int]:
+            player = LineupPlayer(a["player_tag"], a["player_name"], a["town_hall"])
+            return turn(player, previous, town_halls, given, since)
+
+        changes: dict[int, Repicked] = {}
         async with db.batch():
-            for a in redo:
+            for a in sorted(redo, key=picks_at):
                 base_id, reused = pick_fresh(
                     a["town_hall"],
                     pool,
@@ -1126,11 +1148,10 @@ async def repick_round(bot, round_id: int) -> RepickReport:
                 if all(a[k] == v for k, v in fields.items()):
                     continue
                 await repo.update_assignment(db, a["id"], **fields)
-                report.changes.append(
-                    Repicked(
-                        a["player_name"] or a["player_tag"], names.get(a["base_id"]), names.get(base_id), kept
-                    )
+                changes[a["id"]] = Repicked(
+                    a["player_name"] or a["player_tag"], names.get(a["base_id"]), names.get(base_id), kept
                 )
+        report.changes = [changes[a["id"]] for a in redo if a["id"] in changes]
     if report.changes:
         await refresh_panel(bot, round_id)
     return report

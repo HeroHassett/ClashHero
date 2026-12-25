@@ -77,6 +77,23 @@ def pick_fresh(
     return None, False
 
 
+def turn(
+    player: LineupPlayer,
+    previous: Mapping[str, int | None],
+    previous_th: Mapping[int, int],
+    given: Collection[int],
+    held_since: Mapping[str, int],
+) -> tuple[int, int]:
+    """Who picks first, lowest number first, as there may not be a base for everybody: whoever has none,
+    then whoever can't keep theirs (it's for another Town Hall, or a clanmate was ``given`` it), then the
+    swaps, and among them whoever has had their base the longest (``held_since``: the round they got it)."""
+    if player.tag not in previous:
+        return 0, 0
+    base_id, th = previous[player.tag], player.town_hall
+    can_keep = base_id is None or (previous_th.get(base_id, th) == th and base_id not in given)
+    return (2 if can_keep else 1), held_since.get(player.tag, 0)
+
+
 def draft_round(
     lineup: Sequence[LineupPlayer],
     *,
@@ -95,16 +112,18 @@ def draft_round(
     others: Collection[int] = (),
     given: Collection[int] = (),
     avoid: Collection[int] = (),
+    held_since: Mapping[str, int] | None = None,
 ) -> Draft:
-    """``others``: the bases of clanmates who are in the round already, when ``lineup`` is only who
-    came in later. ``given``: those they got in this round. ``avoid``: as ``pick_fresh``."""
+    """The players pick in the order of ``turn``; the draft lists them as ``lineup`` does. ``others``: the
+    bases of clanmates who are in the round already, when ``lineup`` is only who came in later. ``given``:
+    those they got in this round. ``avoid``: as ``pick_fresh``. ``held_since``: as ``turn``."""
     # Every base a lineup player holds now is off limits: their own (no no-op swaps) and clanmates'.
     taken: set[int] = {previous[p.tag] for p in lineup if previous.get(p.tag) is not None} | set(others)
-    picks: list[Pick] = []
+    picks: dict[str, Pick] = {}
     out_of_fresh: set[int] = set()
     swap_due = is_swap_round(round_no, swap_every)
 
-    for player in lineup:
+    for player in sorted(lineup, key=lambda p: turn(p, previous, previous_th, given, held_since or {})):
         is_new = player.tag not in previous
         prev_id = None if is_new else previous[player.tag]
 
@@ -135,13 +154,13 @@ def draft_round(
             )
             if base_id is not None:
                 taken.add(base_id)
-                picks.append(Pick(player.tag, base_id, reason, reused))
+                picks[player.tag] = Pick(player.tag, base_id, reason, reused)
                 continue
             out_of_fresh.add(player.town_hall)
             # A new player gets no base; a swap is paused: they keep their base until one is fresh.
-            picks.append(Pick(player.tag, None, "initial") if is_new else Pick(player.tag, prev_id, "paused"))
+            picks[player.tag] = Pick(player.tag, prev_id, "initial" if is_new else "paused")
             continue
 
-        picks.append(Pick(player.tag, prev_id, "kept" if prev_id is not None else "unknown"))
+        picks[player.tag] = Pick(player.tag, prev_id, "kept" if prev_id is not None else "unknown")
 
-    return Draft(tuple(picks), frozenset(out_of_fresh))
+    return Draft(tuple(picks[p.tag] for p in lineup), frozenset(out_of_fresh))
