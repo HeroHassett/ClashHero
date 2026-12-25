@@ -2998,9 +2998,9 @@ class Legends(BaseCog):
         for s, place in zip(subs, places, strict=True):
             if often[place] > 1:
                 place = self._place(interaction, s, room, within=True)
-                seen[place] += 1
-                if (n := seen[place]) > 1:
-                    place = f"{self._place(interaction, s, room - 6, within=True)} ({n})"
+            seen[place] += 1
+            if (n := seen[place]) > 1:
+                place = f"{self._place(interaction, s, room - 6, within=True)} ({n})"
             out.append(place)
         return out
 
