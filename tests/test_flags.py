@@ -375,15 +375,75 @@ class _Channel:
         self.sent.append(kw)
 
 
-async def test_join_alert_still_fires_with_strike_total(db):
+def flagged(number, kind, *, weight=1, reason=None):
+    """A flag as the database gives it."""
+    return {
+        "id": number,
+        "flag_type": kind,
+        "weight": weight,
+        "reason": reason,
+        "player_tag": "#P1",
+        "name": "A",
+        "created_by": 9,
+        "created_at": NOW.isoformat(),
+        "expires_at": None,
+    }
+
+
+def alert(*flags):
+    """The post when a player with these flags joins: the lines at the top, and those of the flags."""
+    embed = cog.flag_alert_embed(NS(tag="#P1", name="A", town_hall=16), "Clan", "#C", flags)
+    [listed] = embed.fields
+    assert listed.name == "Flags" and len(listed.value) <= 1024
+    return embed.description.split("\n"), listed.value.split("\n")
+
+
+BAN, STRIKE, HEAVY = flagged(1, "ban"), flagged(2, "strike"), flagged(3, "strike", weight=4)
+
+
+@pytest.mark.parametrize(
+    ("flags", "first"),
+    [
+        ([BAN], ["⛔ **Banned player joined**"]),
+        ([HEAVY, STRIKE, BAN], ["⛔ **Banned player joined**", "⚠️ **2** active strikes (total **5**)"]),
+        ([STRIKE, BAN], ["⛔ **Banned player joined**", "⚠️ **1** active strike"]),
+        ([HEAVY, STRIKE], ["⚠️ Joined with **2** active strikes (total **5**)"]),
+        ([STRIKE, STRIKE], ["⚠️ Joined with **2** active strikes"]),
+        ([HEAVY], ["⚠️ Joined with **1** active strike (total **4**)"]),
+    ],
+)
+def test_the_alert_starts_with_what_matters(flags, first):
+    top, _ = alert(*flags)
+    assert top == [*first, "TH **16**"]
+
+
+def test_the_alert_lists_the_ban_before_newer_strikes():
+    _, listed = alert(HEAVY, STRIKE, BAN)
+    meta = f"-# by <@9> {ts(NOW.isoformat(), 'd')}"
+    assert listed == [
+        *("`#1` ⛔ **Ban**", meta, ""),
+        *("`#3` ⚠️ **Strike ×4**", meta, ""),
+        *("`#2` ⚠️ **Strike**", meta),
+    ]
+
+
+def test_many_strikes_never_push_the_ban_out_of_the_alert():
+    strikes = [flagged(n, "strike", reason="Missed both attacks in the war " * 9) for n in range(40, 1, -1)]
+    top, listed = alert(*strikes, flagged(1, "ban", reason="x" * 1000))
+    assert top[:2] == ["⛔ **Banned player joined**", "⚠️ **39** active strikes"]
+    assert listed[0] == "`#1` ⛔ **Ban**" and "`#40` ⚠️ **Strike**" in listed
+    assert listed[-1].startswith("-# … ") and listed[-1].endswith(" more not shown. See `/flag list`.")
+
+
+async def test_a_flagged_player_who_joins_is_posted_once(db):
     await db.add_guild_clan(1, "#C")
     await db.execute(
         "INSERT INTO clans (clan_tag, name, badge_url, updated_at) "
         "VALUES ('#C', 'Clan', 'https://b/c.png', 'x')"
     )
     await db.set_server_log(1, "flag_alert", 50)
-    await repo.create_flag(db, 1, "#P1", "strike", "late", 9, datetime.now(UTC), weight=4)
     await repo.create_flag(db, 1, "#P1", "ban", None, 9, datetime.now(UTC))
+    await repo.create_flag(db, 1, "#P1", "strike", "late", 9, datetime.now(UTC), weight=4)
     channel = _Channel()
     bot = NS(db=db, get_channel=lambda cid: channel if cid == 50 else None)
     flags = cog.Flags(bot)
@@ -393,11 +453,17 @@ async def test_join_alert_still_fires_with_strike_total(db):
     embed = channel.sent[0]["embed"]
     assert embed.title == "A (#P1)" and embed.url == player_link("#P1")
     assert embed.author.name == "Clan" and embed.author.icon_url == "https://b/c.png"
-    assert embed.description.split("\n") == ["🚩 Joined **Clan** with **2** active flags", "TH **16**"]
-    fields = {f.name: f.value for f in embed.fields}
-    assert "**Strike ×4**" in fields["Flags"] and "⛔ **Ban**" in fields["Flags"]
-    assert "#P1" not in fields["Flags"]  # the title already says who
-    assert fields["Active strike total"] == "⚠️ **4**"
+    assert embed.description.split("\n") == [
+        "⛔ **Banned player joined**",
+        "⚠️ **1** active strike (total **4**)",
+        "TH **16**",
+    ]
+    [listed] = embed.fields
+    assert listed.value.startswith("`#1` ⛔ **Ban**\n")
+    assert "\n\n`#2` ⚠️ **Strike ×4**\n> late\n" in listed.value
+    assert "#P1" not in listed.value  # the title already says who
+    [button] = channel.sent[0]["view"].children
+    assert (button.label, button.url) == ("Profile", player_link("#P1"))
     # Not flagged: no alert.
     await flags.on_clash_member_join(
         NS(clan_tag="#C", clan_name="Clan", member=NS(tag="#P2", name="B", town_hall=15), member_count=11)

@@ -400,13 +400,20 @@ async def send_all(posts: Iterable[Awaitable[Any]]) -> None:
             log.error("A post failed", exc_info=result)
 
 
-async def send_server_log(bot: ClashHeroBot, guild_id: int, log_type: str, embed: discord.Embed):
+async def send_server_log(
+    bot: ClashHeroBot,
+    guild_id: int,
+    log_type: str,
+    embed: discord.Embed,
+    *,
+    view: discord.ui.View | None = None,
+) -> None:
     channel_id = await bot.db.server_log_channel(guild_id, log_type)
     if channel_id:
         what = f"{log_type} log (server {guild_id})"
         # Whoever changed the roster gets their answer after this.
         patience = SHORT_PATIENCE if log_type == "roster_change" else PATIENCE
-        await send_to_channel(bot, channel_id, embed=embed, what=what, patience=patience)
+        await send_to_channel(bot, channel_id, embed=embed, view=view, what=what, patience=patience)
 
 
 async def update_live_message(
