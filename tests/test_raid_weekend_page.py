@@ -330,6 +330,17 @@ async def test_the_final_numbers_come_from_the_game_right_after_the_end(db, clan
     assert game.asked == 1
 
 
+async def test_the_final_numbers_are_those_of_the_same_weekend(db, clan, clock):
+    """Counted back among the stored ones it has another place in the game's log: the bot was off for a
+    whole weekend in between."""
+    clock.now, before = MONDAY, LAST - timedelta(weeks=1)
+    await weekend(db, LIVE, RAIDERS)
+    await weekend(db, before, [("#2PP", "Alice", 1, 5)], state="ongoing")
+    e = await raids(db, 1, game=Game(entry(LIVE), entry(LAST), entry(before, RAIDERS)))
+    assert e.title == "Raid Weekend · Dec 11 – 14"
+    assert "**77,777** Capital Gold looted" in e.description and "Bo_b" in e.description
+
+
 REFUSED = coc.PrivateWarLog(NS(status=403, reason="Forbidden"), "accessDenied")  # as coc.py calls it
 DOWN = [TimeoutError(), coc.Maintenance(NS(status=503, reason="down"), "maintenance"), REFUSED]
 
@@ -461,6 +472,7 @@ async def test_its_raiders_with_one_name_and_attacks_left_are_told_apart(db, cla
 @pytest.mark.parametrize("state", ["ended", "ongoing"])
 async def test_a_saved_page_doesnt_say_who_can_still_attack(db, clan, clock, state):
     """What's stored of such a clan is from when it was removed from its server."""
+    await members(db, EVERYBODY, FAR)
     await weekend(db, LIVE if state == "ongoing" else LAST, RAIDERS, state=state, clan=FAR)
     e = await raids(db, clan=FAR, game=Game(down=TimeoutError()))
     assert e.description.startswith("-# The Clash of Clans API couldn't be reached. Saved data from <t:")
