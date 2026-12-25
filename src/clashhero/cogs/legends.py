@@ -41,6 +41,14 @@ from clashhero.cogs._base import (
     send_error,
 )
 from clashhero.cogs._info_embeds import summarize_army
+from clashhero.cogs._options import (
+    CLAN_OPTION,
+    CLANS_OPTION,
+    NEEDED_CLAN_OPTION,
+    NEEDED_PLAYER_OPTION,
+    PLAYER_OPTION,
+    USER_OPTION,
+)
 from clashhero.cogs.army import army_embed_fields
 from clashhero.events import LegendBattle
 from clashhero.repos import legends as repo
@@ -114,7 +122,9 @@ BOARD_KIND = "legend_board"
 PAGE_SIZE = 25
 MAX_BUTTON_URL = 512  # Discord's limit for a link button URL
 PICK_SEASON = "Pick a season from the list, or type a date like 2026-11-02."
-PAST_SEASON = "A past season: pick one, or type any date in it (YYYY-MM-DD); default: today"
+PAST_SEASON = "A past season: pick one, or type a date in it like 2026-11-02 (default: today)"
+DAY_OPTION = "0 = today (default), 1 = yesterday, ..."
+COUNTRY_OPTION = "Country (default: Global)"
 
 
 def _now() -> datetime:
@@ -2039,13 +2049,13 @@ class Legends(BaseCog):
 
     @track.command(name="add", description="Get an alert after every ranked attack/defense of a player")
     @app_commands.describe(
-        player="Player tag",
+        player=NEEDED_PLAYER_OPTION,
         destination="DM (default) or a channel",
-        channel="Channel for alerts (defaults to this one)",
-        attacks="Alert on attacks",
-        defenses="Alert on defenses",
-        ping_role="Role pinged on defenses (channel alerts; managers)",
-        reminder=REMINDER_HELP,
+        channel="Where to post channel alerts (default: this channel)",
+        attacks="Alerts for attacks (default: on)",
+        defenses="Alerts for defenses (default: on)",
+        ping_role="Role to ping on defenses, in a channel (Bot Managers only; default: nobody)",
+        reminder=f"{REMINDER_HELP} (default: no)",
     )
     @app_commands.choices(destination=DESTINATIONS)
     @app_commands.autocomplete(player=player_autocomplete)
@@ -2111,6 +2121,7 @@ class Legends(BaseCog):
 
     @track.command(name="remove", description="Stop alerts for a player")
     @app_commands.autocomplete(player=_sub_autocomplete)
+    @app_commands.describe(player=NEEDED_PLAYER_OPTION)
     async def track_remove(self, interaction: discord.Interaction, player: str) -> None:
         tag = parse_tag(player)
         subs = await self._manageable_subs(interaction, tag)
@@ -2146,7 +2157,15 @@ class Legends(BaseCog):
 
     @track.command(name="edit", description="Change alerts for a player")
     @app_commands.autocomplete(player=_sub_autocomplete)
-    @app_commands.describe(clear_ping="Remove the ping role", reminder=REMINDER_HELP)
+    @app_commands.describe(
+        player=NEEDED_PLAYER_OPTION,
+        attacks="Alerts for attacks on or off (default: no change)",
+        defenses="Alerts for defenses on or off (default: no change)",
+        channel="Post the alerts in this channel instead (default: no change)",
+        ping_role="Role to ping on defenses, in a channel (Bot Managers only; default: no change)",
+        clear_ping="Remove the ping role (default: no)",
+        reminder=f"{REMINDER_HELP} (default: no change)",
+    )
     async def track_edit(
         self,
         interaction: discord.Interaction,
@@ -2211,7 +2230,11 @@ class Legends(BaseCog):
 
     @legends.command(name="day", description="A player's ranked attacks and defenses for a legend day")
     @app_commands.autocomplete(player=player_autocomplete)
-    @app_commands.describe(day_offset="0 = today, 1 = yesterday, ...")
+    @app_commands.describe(
+        player=PLAYER_OPTION,
+        user=USER_OPTION,
+        day_offset=DAY_OPTION,
+    )
     async def legends_day(
         self,
         interaction: discord.Interaction,
@@ -2256,7 +2279,9 @@ class Legends(BaseCog):
     )
     @app_commands.autocomplete(player=player_autocomplete)
     @app_commands.describe(
-        day_offset="0 = today, 1 = yesterday, ...",
+        player=PLAYER_OPTION,
+        user=USER_OPTION,
+        day_offset=DAY_OPTION,
         side="Defenses: the attackers' armies (default); Attacks: the player's own",
     )
     @app_commands.choices(side=SIDES)
@@ -2276,7 +2301,11 @@ class Legends(BaseCog):
 
     @legends.command(name="week", description="A player's ranked week (weekly tournaments)")
     @app_commands.autocomplete(player=player_autocomplete)
-    @app_commands.describe(weeks_ago="0 = this week, 1 = last week, ...")
+    @app_commands.describe(
+        player=PLAYER_OPTION,
+        user=USER_OPTION,
+        weeks_ago="0 = this week (default), 1 = last week, ...",
+    )
     async def legends_week(
         self,
         interaction: discord.Interaction,
@@ -2325,9 +2354,11 @@ class Legends(BaseCog):
     @legends.command(name="logs", description="Day-by-day legend stats for a season")
     @app_commands.autocomplete(player=player_autocomplete, season=_season_autocomplete)
     @app_commands.describe(
-        season="Pick a season, or type any date in it (YYYY-MM-DD); default: current",
-        details="Add heroes and equipment, and the most-used army, to the season card",
-        levels="Also show hero, equipment and pet levels on the season card (adds the details)",
+        player=PLAYER_OPTION,
+        user=USER_OPTION,
+        season="Pick a season, or type a date in it like 2026-11-02 (default: this season)",
+        details="Add heroes and equipment, and the most-used army, to the season card (default: no)",
+        levels="Also show hero, equipment and pet levels on the card, with the details (default: no)",
     )
     async def legends_logs(
         self,
@@ -2354,6 +2385,10 @@ class Legends(BaseCog):
 
     @legends.command(name="history", description="A player's legend results across seasons")
     @app_commands.autocomplete(player=player_autocomplete)
+    @app_commands.describe(
+        player=PLAYER_OPTION,
+        user=USER_OPTION,
+    )
     async def legends_history(
         self,
         interaction: discord.Interaction,
@@ -2380,7 +2415,10 @@ class Legends(BaseCog):
         name="clan", description="A clan's legend leaderboard: today's, or a past season's final standings"
     )
     @app_commands.autocomplete(clan=clan_autocomplete, season=_clans_season_autocomplete)
-    @app_commands.describe(season=PAST_SEASON)
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        season=PAST_SEASON,
+    )
     async def legends_clan(
         self, interaction: discord.Interaction, clan: str | None = None, season: str | None = None
     ) -> None:
@@ -2407,7 +2445,10 @@ class Legends(BaseCog):
         name="leaderboard",
         description="Legend ranking across this server's clans: today's, or a past season's final standings",
     )
-    @app_commands.describe(clans="Clan tags/aliases separated by spaces (default: all)", season=PAST_SEASON)
+    @app_commands.describe(
+        clans=CLANS_OPTION,
+        season=PAST_SEASON,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete, season=_clans_season_autocomplete)
     async def legends_leaderboard(
         self, interaction: discord.Interaction, clans: str | None = None, season: str | None = None
@@ -2447,6 +2488,7 @@ class Legends(BaseCog):
 
     @legendboard.command(name="setchannel", description="Post the live legend leaderboard in a channel")
     @manager()
+    @app_commands.describe(channel="Channel for the leaderboard")
     async def board_setchannel(self, interaction: discord.Interaction, channel: discord.TextChannel) -> None:
         check_can_post(interaction, channel)  # before the old board goes
         old = await self._board_row(interaction.guild_id)
@@ -2466,6 +2508,7 @@ class Legends(BaseCog):
     @legendboard.command(name="add", description="Add a player to the leaderboard")
     @app_commands.autocomplete(player=player_autocomplete)
     @manager()
+    @app_commands.describe(player=NEEDED_PLAYER_OPTION)
     async def board_add(self, interaction: discord.Interaction, player: str) -> None:
         tag = parse_tag(player)
         await interaction.response.defer(ephemeral=True)
@@ -2490,6 +2533,10 @@ class Legends(BaseCog):
     )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
+    @app_commands.describe(
+        clan=NEEDED_CLAN_OPTION,
+        mode="Add to the players already listed (default), or replace them",
+    )
     async def board_import(
         self, interaction: discord.Interaction, clan: str, mode: app_commands.Choice[str] | None = None
     ) -> None:
@@ -2513,6 +2560,7 @@ class Legends(BaseCog):
     @legendboard.command(name="remove", description="Remove a player from the leaderboard")
     @app_commands.autocomplete(player=_board_autocomplete)
     @manager()
+    @app_commands.describe(player=NEEDED_PLAYER_OPTION)
     async def board_remove(self, interaction: discord.Interaction, player: str) -> None:
         tag = parse_tag(player)
         ok = await repo.board_remove(self.db, interaction.guild_id, tag)
@@ -2597,6 +2645,7 @@ class Legends(BaseCog):
 
     @top.command(name="players", description="Top players globally or in a country")
     @app_commands.autocomplete(location=_location_autocomplete)
+    @app_commands.describe(location=COUNTRY_OPTION)
     async def top_players(self, interaction: discord.Interaction, location: str | None = None) -> None:
         await interaction.response.defer()
         loc_id, loc_name = await self._location(location)
@@ -2621,6 +2670,7 @@ class Legends(BaseCog):
 
     @top.command(name="clans", description="Top clans globally or in a country")
     @app_commands.autocomplete(location=_location_autocomplete)
+    @app_commands.describe(location=COUNTRY_OPTION)
     async def top_clans(self, interaction: discord.Interaction, location: str | None = None) -> None:
         await interaction.response.defer()
         loc_id, loc_name = await self._location(location)
@@ -2650,7 +2700,10 @@ class Legends(BaseCog):
             app_commands.Choice(name="Best defense", value="defense"),
         ]
     )
-    @app_commands.describe(min_battles="Only players with at least this many battles of that kind")
+    @app_commands.describe(
+        mode="Rank by attacks or by defenses",
+        min_battles="Only players with at least this many battles of that kind (default: 0)",
+    )
     async def top_today(
         self,
         interaction: discord.Interaction,

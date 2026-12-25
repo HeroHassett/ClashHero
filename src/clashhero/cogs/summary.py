@@ -19,6 +19,7 @@ from clashhero.cogs._base import BaseCog, refresh_button
 from clashhero.cogs._info_embeds import fit, sym, with_icon
 from clashhero.cogs._live_embeds import games_cap, games_dates_lines, since_lines, trophy_table
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
+from clashhero.cogs._options import CLANS_OPTION, SEASON_OPTION
 from clashhero.cogs._war_embeds import (
     CLAN_NAME_WIDTH,
     TYPE_NAMES,
@@ -58,7 +59,6 @@ from clashhero.utils.style import ICONS, SEP
 log = logging.getLogger(__name__)
 
 STATE_LABELS = {"preparation": "Preparation", "inWar": "Battle day", "warEnded": "Ended"}
-CLANS_HELP = "Tags/aliases separated by spaces (default: all)"
 TABLE_LIMIT = 1800  # characters per table: two tables and the totals share a description
 NAME_WIDTH = 16
 
@@ -402,7 +402,10 @@ class Summary(BaseCog):
 
     @summary.command(name="donations", description="Season donations per clan and top donors")
     @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.describe(
+        season=SEASON_OPTION,
+        clans=CLANS_OPTION,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def donations(
         self,
@@ -413,20 +416,24 @@ class Summary(BaseCog):
         await self._show(interaction, "donations", season, clans)
 
     @summary.command(name="trophies", description="Trophy totals per clan and top players")
-    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.describe(clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def trophies(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         await self._show(interaction, "trophies", None, clans)
 
     @summary.command(name="wars", description="Current war status for every clan")
-    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.describe(clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def wars(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         await self._show(interaction, "wars", None, clans)
 
     @summary.command(name="war-results", description="Season war wins/losses per clan")
     @app_commands.choices(season=SEASON_CHOICES, war_type=WAR_TYPE_CHOICES)
-    @app_commands.describe(clans=CLANS_HELP, war_type=TYPE_HELP)
+    @app_commands.describe(
+        season=SEASON_OPTION,
+        clans=CLANS_OPTION,
+        war_type=TYPE_HELP,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def war_results(
         self,
@@ -439,7 +446,11 @@ class Summary(BaseCog):
 
     @summary.command(name="missed-wars", description="Missed war attacks this season, per clan and player")
     @app_commands.choices(season=SEASON_CHOICES, war_type=WAR_TYPE_CHOICES)
-    @app_commands.describe(clans=CLANS_HELP, war_type=TYPE_HELP)
+    @app_commands.describe(
+        season=SEASON_OPTION,
+        clans=CLANS_OPTION,
+        war_type=TYPE_HELP,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def missed_wars(
         self,
@@ -451,26 +462,29 @@ class Summary(BaseCog):
         await self._show(interaction, "missed-wars", season, clans, war_type)
 
     @summary.command(name="cwl-status", description="CWL league and current status for every clan")
-    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.describe(clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cwl_status(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         await self._show(interaction, "cwl-status", None, clans)
 
     @summary.command(name="clan-games", description="Clan Games points per clan and top scorers")
-    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.describe(clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def clan_games_summary(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         await self._show(interaction, "clan-games", None, clans)
 
     @summary.command(name="capital", description="Last raid weekend results per clan")
-    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.describe(clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def capital(self, interaction: discord.Interaction, clans: str | None = None) -> None:
         await self._show(interaction, "capital", None, clans)
 
     @summary.command(name="activity", description="Most active players this season")
     @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.describe(
+        season=SEASON_OPTION,
+        clans=CLANS_OPTION,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def activity(
         self,
@@ -482,7 +496,10 @@ class Summary(BaseCog):
 
     @summary.command(name="best", description="Top performers this season across categories")
     @app_commands.choices(season=SEASON_CHOICES)
-    @app_commands.describe(clans=CLANS_HELP)
+    @app_commands.describe(
+        season=SEASON_OPTION,
+        clans=CLANS_OPTION,
+    )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def best(
         self,

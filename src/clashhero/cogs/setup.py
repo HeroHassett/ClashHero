@@ -29,6 +29,7 @@ from clashhero.cogs._base import (
 )
 from clashhero.cogs._info_embeds import plural
 from clashhero.cogs._log_panel import SetUpLogs
+from clashhero.cogs._options import NEEDED_CLAN_OPTION
 from clashhero.cogs._roster_views import md_name
 from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.logs import log_field_name
@@ -370,7 +371,10 @@ class Setup(BaseCog):
     # ------------------------------------------------------------------ /setup
 
     @setup_group.command(name="clan", description="Link a clan to this server")
-    @app_commands.describe(clan_tag="Clan tag", channel="Optionally make this the default clan for a channel")
+    @app_commands.describe(
+        clan_tag="Clan tag, e.g. #2PP0JCCL",
+        channel="Make it the default clan of a channel (optional)",
+    )
     async def setup_clan(
         self,
         interaction: discord.Interaction,
@@ -409,6 +413,7 @@ class Setup(BaseCog):
     @setup_group.command(name="remove-clan", description="Unlink a clan and all its features")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
+    @app_commands.describe(clan=NEEDED_CLAN_OPTION)
     async def setup_remove(self, interaction: discord.Interaction, clan: str) -> None:
         tag = await resolve_clan(interaction, clan)
         row = await self.db.get_clan_row(tag)
@@ -427,7 +432,10 @@ class Setup(BaseCog):
             await refresh_clan_panels(self.bot, interaction.guild_id, tag)  # "won't send by itself"
 
     @setup_group.command(name="channel", description="Set or clear a channel's default clan")
-    @app_commands.describe(clan="Leave empty to clear", channel="Defaults to this channel")
+    @app_commands.describe(
+        clan="The channel's default clan (leave empty to clear it)",
+        channel="Which channel (default: this one)",
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
     async def setup_channel(
@@ -469,6 +477,10 @@ class Setup(BaseCog):
     @alias.command(name="set", description="Give a clan a short alias (e.g. AH2)")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
+    @app_commands.describe(
+        clan=NEEDED_CLAN_OPTION,
+        alias="Short name, 1-15 characters without spaces, e.g. AH2",
+    )
     async def alias_set(self, interaction: discord.Interaction, clan: str, alias: str) -> None:
         tag = await resolve_clan(interaction, clan)
         alias = alias.strip()
@@ -485,6 +497,7 @@ class Setup(BaseCog):
     @alias.command(name="remove", description="Remove a clan's alias")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
+    @app_commands.describe(clan=NEEDED_CLAN_OPTION)
     async def alias_remove(self, interaction: discord.Interaction, clan: str) -> None:
         tag = await resolve_clan(interaction, clan)
         await self.db.set_clan_alias(interaction.guild_id, tag, None)
@@ -506,7 +519,11 @@ class Setup(BaseCog):
     # ------------------------------------------------------------------ /category
 
     @category.command(name="set", description="Put a clan in a category (leave empty to clear)")
-    @app_commands.describe(order="Sort order within the category (lower first)")
+    @app_commands.describe(
+        clan=NEEDED_CLAN_OPTION,
+        category="Name of the category (leave empty to take the clan out)",
+        order="Sort order within the category, lower first (default: 0)",
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
     async def category_set(
@@ -542,6 +559,13 @@ class Setup(BaseCog):
         clear=[app_commands.Choice(name=k.replace("_", " "), value=k) for k in ROLE_OPTIONS]
     )
     @manager()
+    @app_commands.describe(
+        bot_manager="Role that can change everything in the bot (default: no change)",
+        roster_manager="Role that can manage rosters (default: no change)",
+        links_manager="Role that can link and unlink accounts for others (default: no change)",
+        flags_manager="Role that can give and delete bans and strikes (default: no change)",
+        clear="Take this permission away from the role that has it now (optional)",
+    )
     async def config_roles(
         self,
         interaction: discord.Interaction,

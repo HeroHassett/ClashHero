@@ -78,6 +78,7 @@ def image_file(image: tuple[str, bytes] | None) -> discord.File | None:
 TYPE_CHOICES = [
     app_commands.Choice(name=t.upper() if t == "cwl" else t.title(), value=t) for t in repo.BASE_TYPES
 ]
+BASE_OPTION = "Which base"
 VOTE_EMOJIS = ("👍", "❤️", "🔥", "👎")
 
 
@@ -283,10 +284,13 @@ class Bases(BaseCog):
     @bases.command(name="add", description="Register a base layout")
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.describe(
-        link="In-game 'copy base' link",
-        image="Screenshot of the base",
+        name="Name of the base",
         town_hall="Town Hall level",
-        cc_troops="Clan Castle troops to defend with, e.g. 2 Ice Golems, 2 Witches",
+        type="What the base is for (default: War)",
+        link="In-game 'copy base' link (optional)",
+        image="Screenshot of the base (optional)",
+        notes="Notes shown on the base (optional)",
+        cc_troops="Clan Castle troops to defend with, e.g. 2 Ice Golems, 2 Witches (optional)",
     )
     @manager()
     async def add(
@@ -333,7 +337,16 @@ class Bases(BaseCog):
     @bases.command(name="edit", description="Edit a base layout")
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.autocomplete(name=base_autocomplete)
-    @app_commands.describe(cc_troops="Clan Castle troops to defend with, e.g. 2 Ice Golems, 2 Witches")
+    @app_commands.describe(
+        name=BASE_OPTION,
+        new_name="New name (default: no change)",
+        town_hall="New Town Hall level (default: no change)",
+        type="What the base is for (default: no change)",
+        link="New 'copy base' link from the game (default: no change)",
+        image="New screenshot of the base (default: no change)",
+        notes="New notes (default: no change)",
+        cc_troops="Clan Castle troops to defend with, e.g. 2 Ice Golems, 2 Witches (default: no change)",
+    )
     @manager()
     async def edit(
         self,
@@ -377,6 +390,7 @@ class Bases(BaseCog):
     @bases.command(name="delete", description="Delete a base layout and its usage history")
     @app_commands.autocomplete(name=base_autocomplete)
     @manager()
+    @app_commands.describe(name=BASE_OPTION)
     async def delete(self, interaction: discord.Interaction, name: str) -> None:
         base = await get_base_or_fail(interaction, name)
         await repo.delete_base(self.db, base["id"])
@@ -386,7 +400,10 @@ class Bases(BaseCog):
 
     @bases.command(name="post", description="Post a base card with a copy-link button")
     @app_commands.autocomplete(name=base_autocomplete)
-    @app_commands.describe(channel="Where to post it (default: here); you need to be able to post there")
+    @app_commands.describe(
+        name=BASE_OPTION,
+        channel="Where to post it (default: this channel); you need to be able to post there",
+    )
     async def post(
         self, interaction: discord.Interaction, name: str, channel: discord.TextChannel | None = None
     ) -> None:
@@ -402,6 +419,7 @@ class Bases(BaseCog):
 
     @bases.command(name="voting", description="Turn vote reactions on base posts on or off")
     @manager()
+    @app_commands.describe(enabled="Whether posted bases get vote reactions")
     async def voting(self, interaction: discord.Interaction, enabled: bool) -> None:
         await repo.set_voting(self.db, interaction.guild_id, enabled)
         await interaction.response.send_message(
@@ -414,8 +432,9 @@ class Bases(BaseCog):
     @bases.command(name="use", description="Mark a base as used in this month's CWL")
     @app_commands.autocomplete(name=base_autocomplete, player=player_autocomplete, clan=clan_autocomplete)
     @app_commands.describe(
-        war_round="CWL round 1-7",
-        player="Who used it",
+        name=BASE_OPTION,
+        war_round="CWL round 1-7 (optional)",
+        player="Who used it (optional)",
         clan="Whose use it is (default: the player's clan, if this server tracks it)",
     )
     @manager()
@@ -454,7 +473,11 @@ class Bases(BaseCog):
 
     @bases.command(name="unuse", description="Undo the latest usage of a base this CWL")
     @app_commands.autocomplete(name=base_autocomplete, clan=clan_autocomplete)
-    @app_commands.describe(clan="Only this clan's latest usage (default: the latest of any clan)")
+    @app_commands.describe(
+        name=BASE_OPTION,
+        war_round="Only its use in this CWL round (default: the latest use)",
+        clan="Only this clan's latest usage (default: the latest of any clan)",
+    )
     @manager()
     async def unuse(
         self,
@@ -480,7 +503,12 @@ class Bases(BaseCog):
     @bases.command(name="list", description="List bases and how often each was used this CWL")
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.autocomplete(clan=clan_autocomplete)
-    @app_commands.describe(clan="Count only this clan's uses (default: every use)")
+    @app_commands.describe(
+        town_hall="Only bases for this Town Hall (default: every Town Hall)",
+        type="Only this kind of base (default: every kind)",
+        unused_only="Only bases not used yet in this month's CWL (default: no)",
+        clan="Count only this clan's uses (default: every use)",
+    )
     async def list_(
         self,
         interaction: discord.Interaction,

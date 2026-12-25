@@ -532,4 +532,4 @@ def test_a_raised_cap_can_be_given():
 
     for command in (ClanGames.clangames, Live.live_games):
         cap = next(p for p in command.parameters if p.name == "cap")
-        assert "(default 10000)" in cap.description and cap.max_value > cr.GAMES_PLAYER_CAP
+        assert "(default: 10,000)" in cap.description and cap.max_value > cr.GAMES_PLAYER_CAP

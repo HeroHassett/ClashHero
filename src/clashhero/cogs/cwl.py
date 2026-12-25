@@ -21,6 +21,7 @@ from discord import app_commands
 
 from clashhero.cogs import _war_views as war_views
 from clashhero.cogs._base import NOT_RESPONDING, BaseCog, answered_not_followed, send_answer
+from clashhero.cogs._options import CLAN_OPTION, PLAYERS_OPTION, USERS_OPTION
 from clashhero.cogs._war_embeds import (
     CWL_STAT_TITLES,
     attacks_embed,
@@ -81,7 +82,7 @@ NOT_STARTED = ("preparation", "notInWar", "None")
 # In place of our war in a round: all of its wars loaded and none is ours, as in a group with an odd
 # number of clans.
 FREE_DAY = object()
-USER_OPTION = "Show the clan this user's linked accounts are in"
+USER_OPTION = "Show the clan this user's linked accounts are in, instead of picking one (optional)"
 SEASON_OPTION = "A CWL season, like November 2026 (default: the latest one with battles)"
 
 
@@ -564,8 +565,9 @@ class CWL(BaseCog):
 
     @cwl.command(name="round", description="Score and timers for a CWL round")
     @app_commands.describe(
-        round="Round 1-7 (default: the latest round whose battle has started)",
+        clan=CLAN_OPTION,
         user=USER_OPTION,
+        round="Round 1-7 (default: the latest round whose battle has started)",
     )
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def round_(
@@ -581,7 +583,11 @@ class CWL(BaseCog):
         await interaction.followup.send(embed=e, view=view)
 
     @cwl.command(name="lineup", description="Both lineups for a CWL round, with hero levels")
-    @app_commands.describe(round="Round 1-7 (default: the round in preparation)", user=USER_OPTION)
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        user=USER_OPTION,
+        round="Round 1-7 (default: the round in preparation)",
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def lineup(
         self,
@@ -598,7 +604,10 @@ class CWL(BaseCog):
     @cwl.command(
         name="stats", description="Group standings (stars incl. +10 per win, destruction) and our rounds"
     )
-    @app_commands.describe(user=USER_OPTION)
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        user=USER_OPTION,
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def stats(
         self, interaction: discord.Interaction, clan: str | None = None, user: discord.User | None = None
@@ -908,7 +917,10 @@ class CWL(BaseCog):
         name="members",
         description="Every clan's Town Halls in the CWL group, our place, the next round, rosters",
     )
-    @app_commands.describe(user=USER_OPTION)
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        user=USER_OPTION,
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def members(
         self, interaction: discord.Interaction, clan: str | None = None, user: discord.User | None = None
@@ -975,7 +987,11 @@ class CWL(BaseCog):
         name="attacks",
         description="Season participation: attacks used and missed, and who's still to attack this round",
     )
-    @app_commands.describe(season=SEASON_OPTION, user=USER_OPTION)
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        user=USER_OPTION,
+        season=SEASON_OPTION,
+    )
     @app_commands.autocomplete(clan=clan_autocomplete, season=cwl_season_autocomplete)
     async def attacks(
         self,
@@ -993,7 +1009,11 @@ class CWL(BaseCog):
     @cwl.command(
         name="stars", description="The clan's CWL season ranked by stars, triples, destruction or defense"
     )
-    @app_commands.describe(season=SEASON_OPTION, user=USER_OPTION)
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        user=USER_OPTION,
+        season=SEASON_OPTION,
+    )
     @app_commands.autocomplete(clan=clan_autocomplete, season=cwl_season_autocomplete)
     async def stars_(
         self,
@@ -1009,7 +1029,11 @@ class CWL(BaseCog):
         await interaction.response.send_message(embed=e, view=view)
 
     @cwl.command(name="history", description="A player's round-by-round CWL attacks and defenses")
-    @app_commands.describe(season="A CWL season, like November 2026 (default: every recorded season)")
+    @app_commands.describe(
+        player=PLAYERS_OPTION,
+        user=USERS_OPTION,
+        season="A CWL season, like November 2026 (default: every recorded season)",
+    )
     @app_commands.autocomplete(player=player_autocomplete, season=cwl_season_autocomplete)
     async def history(
         self,

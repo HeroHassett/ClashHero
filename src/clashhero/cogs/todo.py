@@ -14,6 +14,7 @@ from clashhero.cogs._base import BaseCog, clans_text, make_log_public
 from clashhero.cogs._info_embeds import ago
 from clashhero.cogs._live_embeds import clan_row_header
 from clashhero.cogs._log_embeds import player_ref, th_icon
+from clashhero.cogs._options import CLAN_OPTION
 from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH, name_room, rank_table
 from clashhero.repos import todo as T
 from clashhero.repos.capital import counted_since
@@ -189,9 +190,9 @@ class Todo(BaseCog):
 
     @app_commands.command(name="inactive", description="Clan members who haven't been seen for a while")
     @app_commands.describe(
-        clan="Clan tag or alias",
-        days="Not seen for at least this many days (default 3)",
-        ping="Mention their linked Discord users (managers only)",
+        clan=CLAN_OPTION,
+        days="Not seen for at least this many days (default: 3)",
+        ping="Ping their linked Discord users (Bot Managers only; default: no)",
     )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.guild_only()

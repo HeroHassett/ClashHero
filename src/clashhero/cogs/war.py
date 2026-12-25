@@ -15,6 +15,7 @@ from discord import app_commands
 
 from clashhero.cogs import _war_views as war_views
 from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
+from clashhero.cogs._options import CLAN_OPTION, CLANS_OPTION, PLAYERS_OPTION, USERS_OPTION
 from clashhero.cogs._war_embeds import (
     DEFAULT_TYPE_HELP,
     PERIOD_CHOICES,
@@ -75,6 +76,7 @@ from clashhero.utils.resolve import (
     tag_or_none,
 )
 
+PERIOD_OPTION = "Which time to count (default: the last 30 days)"
 REMAINING_TYPES = [
     app_commands.Choice(name="Still to attack", value="left"),
     app_commands.Choice(name="Missed in the last war", value="missed"),
@@ -382,6 +384,7 @@ class War(BaseCog):
 
     @war.command(name="current", description="Score, timers and TH matchup of the current war")
     @app_commands.autocomplete(clan=clan_autocomplete)
+    @app_commands.describe(clan=CLAN_OPTION)
     async def current(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
@@ -393,6 +396,7 @@ class War(BaseCog):
         description="Both lineups with hero levels and the best attack on each base (CWL: the next round)",
     )
     @app_commands.autocomplete(clan=clan_autocomplete)
+    @app_commands.describe(clan=CLAN_OPTION)
     async def lineup(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
@@ -401,11 +405,12 @@ class War(BaseCog):
 
     @war.command(name="remaining", description="Who still has war attacks left, or who missed them")
     @app_commands.describe(
-        kind="Still to attack (default), or who missed in the clan's last war",
-        war_id="A recent war of the clan: who missed (who's left while it's on)",
-        player="One account's attacks left, wherever it's at war",
-        user="A Discord user's linked accounts and their attacks left",
-        mention="Ping the linked Discord users on battle day (Bot Manager)",
+        clan=CLAN_OPTION,
+        kind="Who still has attacks (default), or who missed in the clan's last war",
+        war_id="One of the clan's recent wars: who missed, or still has attacks (default: the current war)",
+        player="One account's attacks left, wherever it's at war (default: the whole clan)",
+        user="This user's linked accounts and their attacks left (default: the whole clan)",
+        mention="Ping the linked Discord users on battle day (Bot Managers only; default: no)",
     )
     @app_commands.rename(kind="type", war_id="war")
     @app_commands.choices(kind=REMAINING_TYPES)
@@ -458,6 +463,10 @@ class War(BaseCog):
 
     @war.command(name="log", description="Recent war results from the in-game war log")
     @app_commands.autocomplete(clan=clan_autocomplete)
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        count="How many wars to show (default: 10)",
+    )
     async def log(
         self,
         interaction: discord.Interaction,
@@ -477,8 +486,9 @@ class War(BaseCog):
 
     @war.command(name="history", description="A player's war performance (hit rate, 3★%, defense)")
     @app_commands.describe(
-        player="Player tag (default: your linked accounts)",
-        user="A Discord user's accounts",
+        player=PLAYERS_OPTION,
+        user=USERS_OPTION,
+        period="Which time to count (default: the last 90 days)",
         war_type=DEFAULT_TYPE_HELP,
     )
     @app_commands.choices(period=PERIOD_CHOICES, war_type=WAR_TYPE_CHOICES)
@@ -548,7 +558,10 @@ class War(BaseCog):
 
     @caller.command(name="assign", description="Claim an enemy base in the current war")
     @app_commands.describe(
-        position="Enemy map position", player="Your attacking account (default: your main)"
+        position="Enemy map position",
+        player="Your attacking account (default: your default account)",
+        note="Short note for the others (optional)",
+        clan=CLAN_OPTION,
     )
     @app_commands.autocomplete(clan=clan_autocomplete, player=player_autocomplete)
     async def caller_assign(
@@ -585,7 +598,10 @@ class War(BaseCog):
         await interaction.response.send_message(embed=await self._callers_embed(interaction, w))
 
     @caller.command(name="clear", description="Remove a claim (or all claims) in the current war")
-    @app_commands.describe(position="Enemy map position; omit to clear every claim (managers only)")
+    @app_commands.describe(
+        position="Enemy map position (leave empty to clear every claim: Bot Managers only)",
+        clan=CLAN_OPTION,
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def caller_clear(
         self,
@@ -614,6 +630,7 @@ class War(BaseCog):
 
     @caller.command(name="list", description="Show claimed bases in the current war")
     @app_commands.autocomplete(clan=clan_autocomplete)
+    @app_commands.describe(clan=CLAN_OPTION)
     async def caller_list(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         w = await self._caller_war(interaction, clan)
         await interaction.response.send_message(embed=await self._callers_embed(interaction, w))
@@ -646,9 +663,11 @@ class War(BaseCog):
 
     @stats.command(name="attacks", description="War 3★ hit rates per player")
     @app_commands.describe(
-        clans="Clan tags/aliases separated by spaces (default: all)",
-        town_hall="Only attackers of this TH",
+        clans=CLANS_OPTION,
+        period=PERIOD_OPTION,
         war_type=DEFAULT_TYPE_HELP,
+        town_hall="Only attackers of this Town Hall (default: every Town Hall)",
+        min_attacks="Only players with at least this many attacks (default: everyone)",
     )
     @app_commands.choices(period=PERIOD_CHOICES, war_type=WAR_TYPE_CHOICES)
     @app_commands.autocomplete(clans=clans_autocomplete)
@@ -693,9 +712,10 @@ class War(BaseCog):
 
     @stats.command(name="defense", description="War defense hold rates per player")
     @app_commands.describe(
-        clans="Clan tags/aliases separated by spaces (default: all)",
-        town_hall="Only defenders of this TH",
+        clans=CLANS_OPTION,
+        period=PERIOD_OPTION,
         war_type=DEFAULT_TYPE_HELP,
+        town_hall="Only defenders of this Town Hall (default: every Town Hall)",
     )
     @app_commands.choices(period=PERIOD_CHOICES, war_type=WAR_TYPE_CHOICES)
     @app_commands.autocomplete(clans=clans_autocomplete)

@@ -13,6 +13,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, closed_channels, closed_lines, send_embeds
 from clashhero.cogs._log_embeds import clan_author, found_late, player_embed, player_ref, profile_view
+from clashhero.cogs._options import NEEDED_PLAYER_OPTION
 from clashhero.cogs.logs import log_field_name
 from clashhero.constants import SERVER_LOG_TYPES
 from clashhero.events import MemberJoined
@@ -38,6 +39,7 @@ TYPE_CHOICES = [
 ]
 
 
+FLAG_CLANS_OPTION = "Only players who are in these clans now: tags or aliases (default: everyone)"
 FLAG_ICONS = {"ban": "⛔", "strike": "⚠️"}
 ALERT_LOG = "flag_alert"  # the server log that says when a flagged player joins
 REASON_MAX = 1000  # letters of a reason
@@ -238,9 +240,12 @@ class Flags(BaseCog):
     @flag.command(name="create", description="Flag a player (Flags Manager)")
     @app_commands.choices(flag_type=TYPE_CHOICES)
     @app_commands.describe(
-        expiry_days="Leave empty for a permanent flag",
-        weight="Strike weight 1-10 (strikes only, default 1)",
-        dm="DM the Discord user linked to this player with the reason",
+        flag_type="Ban or strike",
+        player=NEEDED_PLAYER_OPTION,
+        reason="Why, shown in /flag list and when the player joins (optional)",
+        expiry_days="Days until it ends (default: never)",
+        weight="How much a strike counts, 1-10 (default: 1)",
+        dm="Send the player's linked Discord user a DM with the reason (default: no)",
     )
     @app_commands.autocomplete(player=player_autocomplete)
     @manager("flags")
@@ -365,9 +370,11 @@ class Flags(BaseCog):
     @flag.command(name="list", description="List active flags")
     @app_commands.choices(flag_type=TYPE_CHOICES)
     @app_commands.describe(
-        clans="Only players currently in these clans (tags/aliases)",
-        include_expired="Also show expired flags",
-        min_strike_weight="Only players whose strike weight total is at least this",
+        flag_type="Only bans or only strikes (default: both)",
+        player="Only this player's flags: tag, or pick one from the list (default: everyone's)",
+        clans=FLAG_CLANS_OPTION,
+        include_expired="Also show expired flags (default: no)",
+        min_strike_weight="Only players whose strikes add up to at least this (default: everyone)",
     )
     @app_commands.autocomplete(player=player_autocomplete, clans=clans_autocomplete)
     async def list_(
@@ -402,8 +409,8 @@ class Flags(BaseCog):
 
     @flag.command(name="summary", description="Players' active strike totals, highest first")
     @app_commands.describe(
-        clans="Only players currently in these clans (tags/aliases)",
-        min_strike_weight="Only players whose strike weight total is at least this",
+        clans=FLAG_CLANS_OPTION,
+        min_strike_weight="Only players whose strikes add up to at least this (default: 1)",
     )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def summary(

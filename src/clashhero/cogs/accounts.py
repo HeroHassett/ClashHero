@@ -21,6 +21,7 @@ from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._info_embeds import fit, previous_names
 from clashhero.cogs._link_account import Asked, player_list
 from clashhero.cogs._log_embeds import _profile_line, player_ref, th_icon
+from clashhero.cogs._options import ACCOUNT_OPTION, CLAN_OPTION
 from clashhero.cogs.info import badge_of, clan_heading
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import is_member, send_server_log
@@ -337,8 +338,8 @@ class Accounts(BaseCog):
     @link.command(name="create", description="Link a Clash account (to you or, for managers, a user)")
     @app_commands.describe(
         player_tag=TAG_OPTION,
-        user="Link it to someone else (Links Managers)",
-        is_default="Make it the default account",
+        user="Who to link it to (Links Managers only; default: you)",
+        is_default="Make it the default account (default: no, except for the first one)",
     )
     @app_commands.autocomplete(player_tag=to_link_autocomplete)
     async def link_create(
@@ -483,7 +484,7 @@ class Accounts(BaseCog):
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @link.command(name="default", description="Choose which account is shown when you don't name one")
-    @app_commands.describe(player_tag="One of your linked accounts")
+    @app_commands.describe(player_tag=ACCOUNT_OPTION)
     @app_commands.autocomplete(player_tag=linked_autocomplete)
     async def link_default(self, interaction: discord.Interaction, player_tag: str) -> None:
         tag = await resolve_typed_player(interaction, player_tag, own_first=True)
@@ -497,7 +498,7 @@ class Accounts(BaseCog):
         )
 
     @link.command(name="list", description="Show which clan members are linked")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")
+    @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def link_list(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan)

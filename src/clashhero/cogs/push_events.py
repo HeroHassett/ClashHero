@@ -18,6 +18,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs import _push_views as views
 from clashhero.cogs._base import BaseCog, check_can_post, keep_running
+from clashhero.cogs._options import CLAN_OPTION, SEASON_OPTION
 from clashhero.cogs._roster_views import clip_lines, md_name, names_text
 from clashhero.cogs.rosters import _ask
 from clashhero.repos import push_events as repo
@@ -41,6 +42,7 @@ log = logging.getLogger(__name__)
 
 LOOP_MINUTES = 5
 ACT_WITHIN = timedelta(days=7)  # how long the leaders have to act on the CWL check
+EVENT_OPTION = "Which push event (default: the one that's running)"
 RULES = "rules"
 DECISIONS = [
     app_commands.Choice(name="Count them", value=COUNT),
@@ -207,8 +209,8 @@ class PushEvents(BaseCog):
     @app_commands.describe(
         channel="Where the standings and the winners go",
         leaders_channel="Where the leaders' results go when the season ends",
-        clan="Clan tag or alias",
-        season="Which season (default: this one)",
+        clan=CLAN_OPTION,
+        season=SEASON_OPTION,
         cwl_check="Check the winners for missed CWL attacks before you pay (default: yes)",
     )
     @app_commands.autocomplete(clan=clan_autocomplete, season=season_autocomplete)
@@ -251,10 +253,10 @@ class PushEvents(BaseCog):
 
     @pushevent.command(name="edit", description="Change a push event's prizes, days, note or channels")
     @app_commands.describe(
-        channel="Move the standings to another channel",
-        leaders_channel="Send the leaders' results to another channel",
-        cwl_check="Check the winners for missed CWL attacks before you pay",
-        event="Which push event (default: the one that's running)",
+        channel="Move the standings to another channel (default: no change)",
+        leaders_channel="Send the leaders' results to another channel (default: no change)",
+        cwl_check="Check the winners for missed CWL attacks before you pay (default: no change)",
+        event=EVENT_OPTION,
     )
     @app_commands.autocomplete(event=event_autocomplete)
     @manager("bot")
@@ -279,7 +281,7 @@ class PushEvents(BaseCog):
         await interaction.response.send_modal(views.PushForm(new, views.FormText.of(old)))
 
     @pushevent.command(name="delete", description="Delete a push event and its standings post")
-    @app_commands.describe(event="Which push event (default: the one that's running)")
+    @app_commands.describe(event=EVENT_OPTION)
     @app_commands.autocomplete(event=event_autocomplete)
     @manager("bot")
     async def delete(self, interaction: discord.Interaction, event: str | None = None) -> None:
@@ -302,7 +304,7 @@ class PushEvents(BaseCog):
     @pushevent.command(name="add", description="Add players to a push event")
     @app_commands.describe(
         players="Tags, or names of clan members, separated by commas",
-        event="Which push event (default: the one that's running)",
+        event=EVENT_OPTION,
     )
     @app_commands.autocomplete(event=event_autocomplete)
     @manager("bot")
@@ -343,7 +345,8 @@ class PushEvents(BaseCog):
 
     @pushevent.command(name="remove", description="Take a player out of a push event")
     @app_commands.describe(
-        player="The player to take out", event="Which push event (default: the one that's running)"
+        player="The player to take out",
+        event=EVENT_OPTION,
     )
     @app_commands.autocomplete(player=entrant_autocomplete, event=event_autocomplete)
     @manager("bot")
@@ -366,7 +369,7 @@ class PushEvents(BaseCog):
     @pushevent.command(
         name="results", description="Who won what, who didn't qualify and why (only you see it)"
     )
-    @app_commands.describe(event="Which push event (default: the one that's running)")
+    @app_commands.describe(event=EVENT_OPTION)
     @app_commands.autocomplete(event=event_autocomplete)
     @manager("bot")
     async def results(self, interaction: discord.Interaction, event: str | None = None) -> None:
@@ -379,8 +382,8 @@ class PushEvents(BaseCog):
     @app_commands.describe(
         player="The player to decide on",
         decision="Count them, skip them, or go back to the rules",
-        reason="Why (only the leaders see it)",
-        event="Which push event (default: the one that's running)",
+        reason="Why (optional; only the leaders see it)",
+        event=EVENT_OPTION,
     )
     @app_commands.choices(decision=DECISIONS)
     @app_commands.autocomplete(player=entrant_autocomplete, event=event_autocomplete)
