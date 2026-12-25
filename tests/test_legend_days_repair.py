@@ -4,6 +4,8 @@ ones, missing auto defenses, and starts, ends, totals and ranks that don't follo
 import asyncio
 from datetime import date, timedelta
 
+import pytest
+
 from clashhero.db.database import ONE_TIME_FIXES, Database
 from clashhero.repos import ranks
 
@@ -74,11 +76,18 @@ async def test_an_attack_that_ran_over_the_reset_goes_back_a_day(db):
     assert await place(db, THU) == (3, 5110)
 
 
-async def test_two_bots_that_start_at_once_repair_only_once(tmp_path):
+@pytest.fixture
+async def two_bots(tmp_path):
     bots = [Database(tmp_path / "bot.db") for _ in range(2)]
     for bot in bots:
         await bot.connect()
-    db = bots[0]
+    yield bots
+    for bot in bots:
+        await bot.close()
+
+
+async def test_two_bots_that_start_at_once_repair_only_once(two_bots):
+    db = two_bots[0]
     await store(db, THU, 5000, 5030, attacks=[30])
     await store(db, FRI, 5030, 5095, (40, "legend", "05:00:40"), attacks=[25])
     await db.execute(f"PRAGMA user_version = {FIX_START}")
@@ -87,11 +96,9 @@ async def test_two_bots_that_start_at_once_repair_only_once(tmp_path):
         await bot._run_one_time_fixes()
         await bot.conn.commit()
 
-    await asyncio.gather(*map(start, bots))
+    await asyncio.gather(*map(start, two_bots))
     assert await day(db, THU) == (5000, 5070, [30, 40], [], [])
     assert await day(db, FRI) == (5070, 5095, [25], [], [])
-    for bot in bots:
-        await bot.close()
 
 
 async def test_an_attack_over_the_reset_goes_back_a_season_with_its_day(db):
