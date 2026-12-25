@@ -845,12 +845,20 @@ def _taken_out(a: Mapping[str, Any]) -> dict[str, Any]:
     return {"status": "withdrawn", "delivered_via": None, "sent_at": None}
 
 
+def _had(a: Mapping[str, Any]) -> str | None:
+    """What a withdrawn player's status was while they had their base; None when they never got it."""
+    if a["reason"] in KEPT_REASONS:
+        return "kept"
+    return ("set" if a["set_at"] else "sent") if a["sent_at"] else None
+
+
 def _put_back(a: Mapping[str, Any], now: str, *, went_out: bool) -> dict[str, Any]:
     """The row of a player who is back in the lineup with the base they had. Told that there's none to
     set (``dm``), they get it again; if they never heard of it, nothing has changed for them."""
-    if a["sent_at"] and a["delivered_via"] != "dm":
-        return {"status": "set" if a["set_at"] else "sent", "delivered_via": None}
-    if a["sent_at"] or went_out:
+    had = _had(a)
+    if had and a["delivered_via"] != "dm":
+        return {"status": had, "delivered_via": None}
+    if had or went_out:
         unset = {"set_at": None, "reminded_at": None}
         return {"status": "draft", "sent_at": now, "delivered_via": LATER, **unset}
     return {"status": "draft"}
@@ -1498,17 +1506,14 @@ async def _record_round(bot, rnd: Mapping[str, Any], playing: Collection[str]) -
         )
         if not claimed:
             return 0  # recorded already
-        rows = [a for a in await repo.assignments(db, rnd["id"]) if a["status"] != "withdrawn"]
-        for a in rows:  # swapped so late that ``follow_lineup`` never saw it
-            if playing and a["player_tag"] not in playing:
+        for a in await repo.assignments(db, rnd["id"]) if playing else ():
+            # Swapped so late that ``follow_lineup`` never saw it.
+            if a["player_tag"] not in playing:
                 await repo.update_assignment(db, a["id"], status="withdrawn")
-        held = [
-            a
-            for a in rows
-            if a["status"] in HELD
-            and a["base_id"] is not None
-            and (not playing or a["player_tag"] in playing)
-        ]
+            elif a["status"] == "withdrawn" and (had := _had(a)):
+                await repo.update_assignment(db, a["id"], status=had, delivered_via=None)
+        rows = await repo.assignments(db, rnd["id"])
+        held = [a for a in rows if a["status"] in HELD and a["base_id"] is not None]
         for a in held:
             await base_repo.record_usage(
                 db, a["base_id"], rnd["season_id"], rnd["round_no"], a["player_tag"], clan_tag=rnd["clan_tag"]
