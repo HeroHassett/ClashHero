@@ -5,6 +5,7 @@ are compared: the bot must never say 2 when 10 people lose their role."""
 
 import re
 from collections import Counter
+from datetime import datetime, timedelta
 
 import pytest
 from discord import app_commands
@@ -198,6 +199,82 @@ async def test_a_shorter_delay_says_who_loses_a_role_now(db, monkeypatch):
     await run.cog.sync_guild(run.server)  # the ones it doesn't fit have a day left
     lose, *_ = numbers(await as_announced(run, monkeypatch, "config", removal_delay_hours=0))
     assert lose == {TH18: 5}
+
+
+@pytest.fixture
+def later(monkeypatch):
+    """Moves the update's clock on by so many hours."""
+
+    class Clock(datetime):
+        ahead = timedelta()
+
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + cls.ahead
+
+    def move(hours):
+        Clock.ahead += timedelta(hours=hours)
+
+    monkeypatch.setattr(cog_mod, "datetime", Clock)
+    return move
+
+
+async def somebody_waits(db, later):
+    """@Member is for Town Hall 18 and goes a day after it stops fitting: five people have waited for 20
+    hours of it."""
+    server, run = await world(db, MEMBER)
+    await repo.update_settings(db, 1, removal_delay_hours=24)
+    await run("town-hall", level=18, role=server.roles[MEMBER])
+    await run.cog.sync_guild(server)
+    later(20)
+    await run.cog.sync_guild(server)
+    return run
+
+
+@pytest.mark.parametrize(
+    ("steps", "hours"),
+    [
+        ([("config", {"removal_delay_hours": 72})], 72),
+        ([("config", {"removal_delay_hours": 12})], 12),
+        ([("town-hall", {"level": 17, "role": MEMBER})], 24),
+        ([("town-hall", {"level": 18}), 72, ("town-hall", {"level": 18, "role": MEMBER})], 24),
+        ([("config", {"allow_not_linked": True}), 336, ("config", {"allow_not_linked": False})], 24),
+    ],
+    ids=["longer delay", "shorter delay", "another level", "off and on again", "left alone for two weeks"],
+)
+async def test_whoever_waits_already_loses_the_role_when_the_answer_says(db, later, steps, hours):
+    """``steps``: commands, and the hours that pass between them."""
+    run = await somebody_waits(db, later)
+    for step in steps:
+        if isinstance(step, int):
+            await run.cog.sync_guild(run.server)
+            later(step)
+            await run.cog.sync_guild(run.server)
+        else:
+            command, options = step
+            roles = {"role": run.server.roles[options["role"]]} if "role" in options else {}
+            answer = await run(command, **options | roles)
+    assert f"⚠️ People who lose a role after **{hours}h**:\n" in answer
+    lose, had, _ = numbers(answer)
+    await run.cog.sync_guild(run.server)
+    later(hours - 1)
+    await run.cog.sync_guild(run.server)
+    assert holders(run.server) == had
+    later(1)
+    await run.cog.sync_guild(run.server)
+    assert holders(run.server) == {MEMBER: had[MEMBER] - lose[MEMBER]}
+
+
+async def test_whoever_waits_already_keeps_the_role_at_the_first_refresh_by_hand(db, later):
+    run = await somebody_waits(db, later)
+    answer = await run("config", auto_update=False)
+    assert "⚠️ People who lose a role when you run `/autorole refresh everyone:True` twice, at least" in answer
+    later(48)
+    await run.cog.sync_guild(run.server)
+    assert holders(run.server) == {MEMBER: 9}
+    later(24)
+    await run.cog.sync_guild(run.server)
+    assert holders(run.server) == {MEMBER: 4}
 
 
 @pytest.mark.parametrize("role", [LEGENDS, None])

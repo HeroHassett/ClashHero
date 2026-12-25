@@ -6,11 +6,12 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
-from test_autoroles import ELDER, MEMBER, Server, role_ids
+from test_autoroles import ELDER, MEMBER, Server, Tomorrow, role_ids
 from test_channel_checks import without
 from test_closed_channels import CLOSED, Bot, Channel
 from test_roster_flows import FUTURE, FakeInteraction
 
+from clashhero.cogs import autoroles as autoroles_cog
 from clashhero.cogs.autoroles import Autoroles
 from clashhero.cogs.setup import CHANNEL_PERMS, GUILD_PERMS, Setup, setup_list_embeds
 from clashhero.constants import CLAN_LOG_TYPES
@@ -331,6 +332,19 @@ async def test_removing_a_clan_says_when_they_lose_them(db, settings, when):
     await autoroles.update_settings(db, 1, **settings)
     answer = await remove_clan(db, "#2PP", server)
     assert answer.split("\n")[1:] == [f"⚠️ **2** people lose the roles they have through it {when}."]
+
+
+async def test_removing_a_clan_once_more_starts_the_delay_anew(db, monkeypatch):
+    """It was removed yesterday and added again: the day the answer names is a day from now."""
+    server = await family_of_two_clans(db)
+    await autoroles.update_settings(db, 1, removal_delay_hours=24)
+    roles = Autoroles(NS(db=db))
+    await remove_clan(db, "#2PP", server)
+    await roles.sync_guild(server)
+    monkeypatch.setattr(autoroles_cog, "datetime", Tomorrow)
+    assert "after **24h**" in await remove_clan(db, "#2PP", server)
+    await roles.sync_guild(server)
+    assert [role_ids(m) for m in server.members[:3]] == [[MEMBER, ELDER], [ELDER], [MEMBER, ELDER]]
 
 
 async def test_removing_a_clan_doesnt_promise_to_take_a_role_the_bot_cant_take(db):

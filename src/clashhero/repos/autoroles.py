@@ -165,6 +165,14 @@ async def cancel_removals(db: Database, guild_id: int, user_id: int, role_ids: I
         )
 
 
+async def restart_removals(db: Database, guild_id: int, role_ids: Iterable[int]) -> None:
+    """Whoever waits to lose one of these roles waits the whole delay again, from the next update on."""
+    await db.executemany(
+        "DELETE FROM autorole_pending_removals WHERE guild_id = ? AND role_id = ?",
+        [(guild_id, rid) for rid in role_ids],
+    )
+
+
 async def pending_removals(db: Database, guild_id: int, user_id: int) -> dict[int, datetime]:
     """The roles that wait to be taken from somebody -> when their time is over."""
     rows = await db.fetchall(
