@@ -6,6 +6,8 @@ from types import SimpleNamespace as NS
 
 import discord
 
+from clashhero.cogs._info_embeds import PHONE_POINTS, row_width
+from clashhero.cogs._log_embeds import war_stars
 from clashhero.cogs._war_embeds import (
     BLANK,
     EMBED_LIMIT,
@@ -13,7 +15,8 @@ from clashhero.cogs._war_embeds import (
     add_fields,
     attack_rank_table,
     attack_totals,
-    attacks_used_line,
+    attacks_embed,
+    attacks_used_rows,
     calls_embed,
     cwl_attacks_summary,
     cwl_history_blocks,
@@ -28,7 +31,6 @@ from clashhero.cogs._war_embeds import (
     fill_cwl_history,
     fit_lines,
     fit_more,
-    fit_sections,
     ordinal,
     pack_fields,
     rank_table,
@@ -559,7 +561,7 @@ def test_remaining_embed_groups_by_attacks_left():
     assert (e.author.name, e.author.icon_url) == ("Us", "https://badge/us.png")
     assert e.description.split("\n") == [
         f"War vs **Them** · ends <t:{int(NOW.timestamp())}:R>",
-        attacks_used_line([3, 2], 8),  # the opponent's attack (#X) isn't ours
+        *attacks_used_rows([3, 2], 8),  # the opponent's attack (#X) isn't ours
         "⏱️ **5** attacks left · **3** players",
         "",
         "**2 attacks left**",
@@ -575,7 +577,7 @@ def test_remaining_embed_groups_by_attacks_left():
         "Nobody can attack until battle day starts.",
     ]
     over = remaining_embed(discord.Embed(), live_war("warEnded"), "#C", left[:1]).description.split("\n")
-    assert over[0].startswith("War vs **Them** · ended <t:") and over[2:] == [
+    assert over[0].startswith("War vs **Them** · ended <t:") and over[3:] == [
         "▼ **1** attack missed · **1** player",
         "",
         "**1 attack missed**",
@@ -583,13 +585,72 @@ def test_remaining_embed_groups_by_attacks_left():
     ]
 
 
-def test_remaining_embed_everyone_done_and_long_lists(monkeypatch):
+def test_the_star_counts_have_rows_that_fit_a_phone(monkeypatch):
+    """As one long line, a phone broke it inside three stars or before their number."""
+    icons(monkeypatch, "ui_star_new", "ui_star_empty")
+    three, two, one, none = (war_stars(n) for n in (3, 2, 1, 0))
+    assert attacks_used_rows([], 40) == ["⚔️ **0**/40 attacks used"]
+    assert attacks_used_rows([3] * 13 + [2], 40) == [
+        "⚔️ **14**/40 attacks used",
+        f"{three} **13** · {two} **1**",
+    ]
+    rows = attacks_used_rows([3] * 35 + [2] * 14 + [1] * 12 + [0] * 10, 100)
+    assert rows[1:] == [f"{three} **35** · {two} **14**", f"{one} **12** · {none} **10**"]
+    assert all(row_width(row) <= PHONE_POINTS for row in rows)
+
+
+def test_the_star_counts_beside_the_opponents_badge(monkeypatch):
+    """The badge leaves the text less room on a phone: two kinds of stars side by side, not three."""
+    icons(monkeypatch, "ui_star_new", "ui_star_empty")
+    war = live_war()
+    war.opponent, war.clan = war.clan, war.opponent
+    war.opponent.members, war.opponent.badge = [], NS(url="https://badge/them.png")
+    for i, m in enumerate(war.clan.members, 1):
+        m.name, m.town_hall, m.map_position = f"P{i}", 17, i
+    for a in war.attacks:
+        a.destruction, a.defender_tag = 50, "#X"
+    war.attacks.append(NS(attacker_tag="#B", stars=1, destruction=50, defender_tag="#X"))
+    three, two, one = (war_stars(n) for n in (3, 2, 1))
+    beside = attacks_embed(war, "#C", discord.Color.blue()).description
+    assert f"\n{three} **1** · {two} **1**\n{one} **1**\n" in beside
+    alone = remaining_embed(discord.Embed(), war, "#C", []).description
+    assert f"\n{three} **1** · {two} **1** · {one} **1**\n" in alone
+
+
+def test_remaining_embed_when_everyone_is_done():
     done = remaining_embed(discord.Embed(), live_war(), "#C", [])
-    assert done.description.split("\n")[2] == "▲ Everyone has used all their attacks."
-    many = [({"tag": f"#{i}", "name": "N" * 40, "map_position": i, "town_hall": 18}, 2) for i in range(1, 51)]
-    monkeypatch.setattr(EMOJIS, "_by_name", {"th18": "<:th18:1234567890123456789>"})
-    e = remaining_embed(discord.Embed(), live_war(), "#C", many, {f"#{i}": 10**18 + i for i in range(1, 51)})
-    assert len(e.description) <= 4096 and e.description.endswith("more")
+    assert done.description.split("\n")[3] == "▲ Everyone has used all their attacks."
+
+
+def many_left(name):
+    """Fifty players of that name, every second one with one attack left; linked, and outside the clan."""
+    left = [
+        ({"tag": f"#{i}", "name": name, "map_position": i, "town_hall": 18}, 1 + i % 2) for i in range(1, 51)
+    ]
+    return left, {f"#{i}": 10**18 + i for i in range(1, 51)}
+
+
+def test_remaining_names_everyone_in_a_war_of_fifty(monkeypatch):
+    monkeypatch.setattr(EMOJIS, "_by_name", {"th18": f"<:th18:{10**18}>"})
+    left, links = many_left("W" * 15)
+    e = remaining_embed(
+        discord.Embed(title="Remaining attacks"), live_war(), "#C", left, links, outside=links
+    )
+    text = "\n".join([e.description, *(f.value for f in e.fields)])
+    assert [i for i in range(1, 51) if f"**{i}.**" not in text] == []
+    assert len(e.description) <= 4096 and len(e) <= 5850  # room for a notice about the API
+
+
+def test_a_list_too_long_for_discord_says_how_many_are_missing(monkeypatch):
+    """Not in a real war: its names have 15 letters at most."""
+    monkeypatch.setattr(EMOJIS, "_by_name", {"th18": f"<:th18:{10**18}>"})
+    left, links = many_left("N" * 40)
+    e = remaining_embed(
+        discord.Embed(title="Remaining attacks"), live_war(), "#C", left, links, outside=links
+    )
+    text = "\n".join([e.description, *(f.value for f in e.fields)])
+    shown, missing = text.count("N" * 40), int(re.search(r"\n… and (\d+) more$", text)[1])
+    assert shown + missing == 50 and len(e) <= 5850
 
 
 def test_set_clan_keeps_the_maintenance_notice():
@@ -655,7 +716,5 @@ def test_fit_helpers():
     assert fit_more(lines, 30) == "a" * 10 + "\n… and 2 more"
     assert fit_more(lines, 12) == "… and 3 more"
     assert fit_more(["aaa"], 10) == "aaa"
-    text = fit_sections([("**A**", ["x" * 10] * 5), ("**B**", ["y"])], 40)
-    assert len(text) <= 40 and text.startswith("**A**\nxxxxxxxxxx") and text.endswith("**B**\ny")
     e = discord.Embed(description="x" * 5000)
     assert add_fields(e, [("a", "b" * 1000)] * 3) == 0  # no room left in the message

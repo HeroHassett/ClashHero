@@ -527,7 +527,7 @@ async def test_the_stored_copy_of_a_war_that_ended_unseen(db):
     _, remaining, _ = await cog.render_remaining(1, "#2QQ", mention=False)
     for e in (attacks, remaining):
         text = "\n".join([e.description, *(f.value for f in e.fields)])
-        assert "⚔️ **1** attack seen · ★★★ **1**\n" in text and "used" not in text
+        assert "⚔️ **1** attack seen\n★★★ **1**\n" in text and "used" not in text
         assert "didn't see the end of this war, so it can't tell who missed" in text and "Bob" not in text
 
 

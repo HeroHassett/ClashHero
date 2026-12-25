@@ -110,7 +110,7 @@ async def test_a_stored_war_whose_attacks_werent_all_seen_names_nobody(db):
     e, _ = await cog_for(db, None).render_stored(1, war_id)
     assert "didn't see every attack" in e.description and "Bob" not in e.description
     # The war log's count of our attacks, not only of those the bot saw.
-    assert "**2**/6 attacks used, the bot saw **1** of them · ★★★ **1**" in e.description
+    assert "**2**/6 attacks used, the bot saw **1** of them\n★★★ **1**\n" in e.description
 
 
 async def test_a_stored_war_that_ended_unseen(db):
@@ -118,7 +118,7 @@ async def test_a_stored_war_that_ended_unseen(db):
     war_id = await store_war(db, members=LINEUP, attacks=[("#A", 3), ("#B", 2)])
     await db.execute("UPDATE wars SET result = NULL")
     e, _ = await cog_for(db, None).render_stored(1, war_id)
-    assert "⚔️ **2** attacks seen · ★★★ **1** · ★★☆ **1**\n" in e.description
+    assert "⚔️ **2** attacks seen\n★★★ **1** · ★★☆ **1**\n" in e.description
     assert "didn't see the end of this war, so it can't tell who missed" in e.description
     assert "/6" not in e.description and "Bob" not in e.description
 
@@ -231,9 +231,8 @@ async def test_the_attacks_page_marks_who_is_outside_the_clan(db):
     w = regular_war()
     w.attacks[0].destruction = 100
     e, _ = await cog_for(db, w).render_page(1, "#2QQ", "attacks")
-    assert e.fields[0].name == "Still to attack (2)"
-    assert line_of(e, "Bob").endswith("Bob · 2 left · outside the clan")
-    assert line_of(e, "Alice · ").endswith("Alice · 1 left")
+    assert "**2 attacks left (1)**\n**2.** TH18 Bob · outside the clan\n" in e.description
+    assert e.description.endswith("**1 attack left (1)**\n**1.** TH19 Alice")
 
 
 async def test_the_attacks_page_of_a_cwl_round_marks_them_too(db):
