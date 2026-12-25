@@ -10,6 +10,7 @@ narrower than two columns), so nothing may follow it on its line."""
 
 from __future__ import annotations
 
+import sys
 from collections import Counter
 from collections.abc import Collection, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -63,9 +64,10 @@ from clashhero.utils.fmt import (
     shown_name,
     ts,
 )
+from clashhero.utils.ranked import league_groups
 from clashhero.utils.resolve import resolve_player
 from clashhero.utils.seasons import Window, game_season, previous_game_season, season_reach, utcnow
-from clashhero.utils.style import ICONS, SEP, chip, chip_width
+from clashhero.utils.style import ICONS, SEP, chip, chip_width, header
 from clashhero.utils.style import stars as text_stars
 
 PERIOD_CHOICES = [
@@ -530,6 +532,53 @@ def left_note(rows: Iterable[Mapping[str, Any]], what: str = "the clan") -> str:
 
 def _text(value: object) -> str | None:
     return None if value is None else str(value)
+
+
+def grouped_table(
+    rows: Sequence[Sequence[object]],
+    headers: Sequence[str],
+    groups: Sequence[str],
+    *,
+    limit: int = DESCRIPTION_LIMIT - 200,
+    left: Iterable[int] = (),
+    empty: str = NO_ROWS,
+    sizes: bool = True,
+) -> str:
+    """A ``phone_table`` with a box for each of the ``groups`` (see ``in_boxes``); without any it's a plain
+    one."""
+    if not rows or not groups:
+        return phone_table(rows, headers, limit=limit, left=left, empty=empty)
+    whole = phone_table(rows, headers, limit=sys.maxsize, left=left)
+    return in_boxes(whole, groups, limit, sizes=sizes)
+
+
+def in_boxes(table: str, groups: Sequence[str], limit: int, *, heads: int = 1, sizes: bool = True) -> str:
+    """A finished table taken apart into a box for each group of its rows, under the group's heading and
+    size: ``<icon> **Town Hall 19** (3)``. The columns stay in line over all boxes; their heads (the first
+    ``heads`` lines) stand in the first. ``groups``: each row's heading, equal ones next to each other.
+    ``sizes``: False where only the best are listed, and it would read as if the group had no more. Rows
+    that would take it past ``limit`` characters are left off, with "… and N more" under the last box."""
+    lines = table.removeprefix("```\n").removesuffix("\n```").split("\n")
+    top, rows = lines[:heads], lines[heads:]
+    starts = [i for i in range(len(rows)) if not i or groups[i] != groups[i - 1]]
+    spans = list(zip(starts, [*starts[1:], len(rows)], strict=True))
+
+    def first(n: int) -> str:
+        """The boxes of the first ``n`` rows."""
+        text = []
+        for start, end in spans:
+            if start < n:
+                box = [*(top if not start else []), *rows[start : min(end, n)]]
+                size = f" ({end - start})" if sizes else ""
+                text += [groups[start] + size, "```", *box, "```"]
+        return "\n".join(text + ([f"… and {len(rows) - n} more"] if n < len(rows) else []))
+
+    return next(text for n in range(len(rows), 0, -1) if len(text := first(n)) <= limit or n == 1)
+
+
+def league_headings(leagues: Sequence[str | None]) -> list[str]:
+    """Each player's league with its icon, as the ``groups`` of a table; none when no league is known."""
+    return [header(name, EMOJIS.league(name)) for name in league_groups(leagues)]
 
 
 def fit_body(text: str, limit: int = DESCRIPTION_LIMIT) -> str:

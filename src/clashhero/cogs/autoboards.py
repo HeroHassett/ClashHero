@@ -45,6 +45,8 @@ from clashhero.cogs._war_embeds import (
     DEFAULT_TYPE_LABEL,
     TYPE_NAMES,
     fit_body,
+    grouped_table,
+    league_headings,
     no_results_text,
     phone_table,
 )
@@ -74,7 +76,6 @@ from clashhero.utils.fmt import (
     ts,
     typed_text,
 )
-from clashhero.utils.ranked import league_groups
 from clashhero.utils.resolve import ResolveError, clans_autocomplete, resolve_clans
 from clashhero.utils.seasons import (
     Window,
@@ -92,6 +93,7 @@ log = logging.getLogger(__name__)
 TOP = 20
 RECENT_WARS = 10
 CLAN_TABLE_LIMIT = 1500  # characters for the per-clan table, the rest is for the top players
+PLAYER_TABLE_LIMIT = 2400  # they can stand in a box for each league
 FOOTER_CLANS = 600  # characters of clan names in a board's footer
 
 BOARD_ICONS = {
@@ -160,8 +162,8 @@ def clan_table(rows: Sequence[Sequence[object]], headers: Sequence[str]) -> str:
 
 
 def player_table(rows: Sequence[Sequence[object]], headers: Sequence[str], groups: Sequence[str] = ()) -> str:
-    """A top-players table, the player's name last (``groups`` as in ``rank_table``)."""
-    return phone_table(rows, [*headers, "NAME"], limit=CLAN_TABLE_LIMIT, groups=groups)
+    """A top-players table, the player's name last (``groups`` as in ``grouped_table``)."""
+    return grouped_table(rows, [*headers, "NAME"], groups, limit=PLAYER_TABLE_LIMIT, sizes=False)
 
 
 async def _donations(
@@ -236,7 +238,7 @@ async def _trophy_tables(
         body += "\n"
     if len(tags) > 1 or not heading:
         body += _heading("Top players")
-    return body + trophy_table(top, CLAN_TABLE_LIMIT)
+    return body + trophy_table(top, PLAYER_TABLE_LIMIT)
 
 
 async def _legends(
@@ -253,7 +255,8 @@ async def _legends(
         (i, e.trophies, net_change(e.stats.offense), net_change(e.stats.defense), e.name)
         for i, e in enumerate(entries[:TOP], 1)
     ]
-    leagues = league_groups([e.league for e in entries[:TOP]])
+    # The tiers have boxes of their own here: with a column for them the names would have no room.
+    leagues = league_headings([e.league for e in entries[:TOP]])
     return head + player_table(rows, ["#", "CUPS", "ATK", "DEF"], leagues)
 
 

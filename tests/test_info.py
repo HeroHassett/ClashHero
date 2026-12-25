@@ -534,11 +534,14 @@ async def test_member_tables_show_dashes_not_question_marks(db):
     for mode in ("th", "trophies", "role", "heroes", "war-pref", "join-date"):
         body = await cog._members_table("#C", [dict(r) for r in rows], mode)
         assert "?" not in body and "None" not in body, mode
-        assert body.count("```") == 2, mode  # the backtick in a name can't end the code block
-        lines = body.splitlines()
-        assert lines[1].split()[-1] == "NAME", mode  # names last
-    th = await cog._members_table("#C", [dict(r) for r in rows], "th")
-    assert th.splitlines()[2:6:2] == ["Town Hall 15", "Town Hall —"]
+        boxes = 1 if mode in ("heroes", "join-date") else 2
+        assert body.count("```") == 2 * boxes, mode  # the backtick in a name can't end the code block
+        assert body.split("```")[1].splitlines()[1].split()[-1] == "NAME", mode  # names last
+    known = {"th": "**Town Hall 15** (1)", "trophies": "**Legend League I** (1)", "role": "**Elders** (1)"}
+    unknown = {"th": "Town Hall not known", "trophies": "League not known", "role": "Role not known"}
+    for mode, heading in known.items():
+        lines = (await cog._members_table("#C", [dict(r) for r in rows], mode)).splitlines()
+        assert [line for line in lines if "**" in line] == [heading, f"**{unknown[mode]}** (1)"]
 
 
 async def test_activity_title_stays_under_the_title_limit(db):

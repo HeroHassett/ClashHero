@@ -24,8 +24,10 @@ from clashhero.cogs._log_embeds import (
     war_stars,
 )
 from clashhero.cogs._war_embeds import (
+    DESCRIPTION_LIMIT,
     LIVE_WORDS,
     bold_count,
+    grouped_table,
     last_score_line,
     left_note,
     name_marks,
@@ -46,10 +48,10 @@ from clashhero.repos.capital import (
 from clashhero.repos.war import COMPETITIVE, attacks_per, end_unseen, war_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, clan_link, clip, name_and_tag, plain_text, shown_name, ts
-from clashhero.utils.ranked import league_groups
+from clashhero.utils.ranked import league_groups, split_tier
 from clashhero.utils.seasons import Window, day_range, next_clan_games, season_label, utcnow
 from clashhero.utils.style import GOLD as STYLE_GOLD
-from clashhero.utils.style import ICONS, SEP
+from clashhero.utils.style import ICONS, SEP, header
 
 # Clan Games reward tiers (clan total points).
 CLAN_GAMES_TIERS = GAMES_TIERS
@@ -121,15 +123,29 @@ def fit_table(
     return rank_table(rows, headers, limit=limit, name_width=name_width, left=left, named=named)
 
 
-def trophy_table(players: Sequence[Mapping[str, Any]], limit: int) -> str:
-    """Players in the order of ``ranked.trophy_order``, each league named above its players: 173 in
-    Legend League III is more than 862 in Electro League 33. (As a column it would make the lines wider
-    than most phones.)"""
-    rows = [
-        (i, number(p["trophies"]), p["town_hall"] or MISSING, p["name"]) for i, p in enumerate(players, 1)
-    ]
-    groups = league_groups([p["league"] for p in players])
-    return rank_table(rows, ["#", "CUPS", "TH", "NAME"], limit=limit, groups=groups)
+def trophy_table(
+    players: Sequence[Mapping[str, Any]], limit: int = DESCRIPTION_LIMIT - 200, *, whole_clan: bool = False
+) -> str:
+    """Players in the order of ``ranked.trophy_order``, each league's in a box of their own: 173 in Legend
+    League III is more than 862 in Electro League 33. Its tiers share the box, with their number as a
+    column: a clan of beginners has players in twenty of them. ``whole_clan``: they're all of a clan's
+    members, with the size of each league (and a view of their own for the Town Halls), not the best of
+    many."""
+    names = league_groups([p["league"] for p in players])
+    split = [split_tier(name) for name in names]
+    # Each league with the icon of the highest tier that somebody is in.
+    icons = {league: EMOJIS.league(name) for (league, _), name in zip(split[::-1], names[::-1], strict=True)}
+    columns = {
+        "#": range(1, len(players) + 1),
+        "CUPS": [number(p["trophies"]) for p in players],
+        "TIER": [tier for _, tier in split] if any(tier for _, tier in split) else [],
+        "TH": [] if whole_clan else [p["town_hall"] or MISSING for p in players],
+        "NAME": [p["name"] for p in players],
+    }
+    shown = {head: cells for head, cells in columns.items() if cells}
+    groups = [header(league, icons[league]) for league, _ in split]
+    rows = list(zip(*shown.values(), strict=True))
+    return grouped_table(rows, list(shown), groups, limit=limit, sizes=whole_clan)
 
 
 def fit_names(names: Sequence[str], limit: int = 1024) -> str:

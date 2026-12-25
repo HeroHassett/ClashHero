@@ -1,5 +1,6 @@
 """Tables that are read on phones: ``phone_table`` keeps every line within the 33 letters that fit one
-that's 375 points wide, so that no name falls onto a line of its own below its numbers."""
+that's 375 points wide, so that no name falls onto a line of its own below its numbers. ``grouped_table`` is
+one of them in boxes, one for each group of rows."""
 
 from datetime import timedelta
 
@@ -9,7 +10,7 @@ from test_summary_views import guild_interaction, summary_cog
 from test_war import interaction_for
 
 from clashhero.cogs import autoboards as boards
-from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH, phone_table
+from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH, grouped_table, phone_table
 from clashhero.utils.fmt import display_width
 from clashhero.utils.seasons import game_season, latest_clan_games, legend_day_id, utcnow
 
@@ -66,6 +67,49 @@ def test_what_stands_behind_a_name_from_right_to_left_stays_on_its_right():
     """An invisible sign keeps it there."""
     text = phone_table([(1, "24,000", "\u0633\u0644\u0627\u0645")], ["#", "LOOT", "NAME"], tails=[" #2PP"])
     assert "\u0633\u0644\u0627\u0645\u200e #2PP" in text
+
+
+# ------------------------------------------------------------------ in groups
+
+PLAYERS_BY_LEAGUE = [(1, "5,120", "Alice"), (2, 173, "Eve"), (3, 0, "Carol"), (4, 847, "Bob")]
+THEIR_LEAGUES = ["**Legend League I**", *["**Legend League II**"] * 2, "**Electro League 33**"]
+
+
+def test_each_group_has_its_heading_its_size_and_its_box():
+    """The columns stay in line over all of them; their heads stand in the first."""
+    assert grouped_table(PLAYERS_BY_LEAGUE, ["#", "CUPS", "NAME"], THEIR_LEAGUES).splitlines() == [
+        "**Legend League I** (1)",
+        "```",
+        "#  CUPS   NAME",
+        "1  5,120  Alice",
+        "```",
+        "**Legend League II** (2)",
+        "```",
+        "2    173  Eve",
+        "3      0  Carol",
+        "```",
+        "**Electro League 33** (1)",
+        "```",
+        "4    847  Bob",
+        "```",
+    ]
+
+
+@pytest.mark.parametrize("cut", range(1, 4))
+def test_rows_past_the_limit_are_counted_and_the_groups_keep_their_sizes(cut):
+    whole = grouped_table(PLAYERS_BY_LEAGUE, ["#", "CUPS", "NAME"], THEIR_LEAGUES)
+    names = [name for *_, name in PLAYERS_BY_LEAGUE]
+    limit = len(whole) - 1 if cut == 1 else whole.index(names[-cut]) + 10  # without that player's name
+    text = grouped_table(PLAYERS_BY_LEAGUE, ["#", "CUPS", "NAME"], THEIR_LEAGUES, limit=limit)
+    assert len(text) <= limit and text.endswith(f"\n```\n… and {cut} more")
+    assert [name for name in names if name in text] == names[:-cut]
+    assert whole.startswith(text.removesuffix(f"\n```\n… and {cut} more"))
+
+
+def test_without_groups_it_is_one_table():
+    headers = ["#", "CUPS", "NAME"]
+    assert grouped_table(PLAYERS_BY_LEAGUE, headers, []) == phone_table(PLAYERS_BY_LEAGUE, headers)
+    assert grouped_table([], headers, [], empty="Nobody.") == "Nobody."
 
 
 # ------------------------------------------------------------------ every page that uses it
