@@ -1,5 +1,5 @@
-"""What a server has set up, for the pages that go through all of it: /setup list, /setup remove-clan
-and /debug."""
+"""What a server has set up, for the pages that go through all of it: /setup list, /setup remove-clan,
+/debug and the next steps in /help."""
 
 from __future__ import annotations
 
@@ -85,17 +85,27 @@ class SetUp:
 
 
 async def set_up(db: Database, guild_id: int) -> SetUp:
+    """Without what rests: a reminder, a board or an autorole that is only for clans that were taken off the
+    server does nothing until one of them is added again."""
+    clans = await db.get_guild_clans(guild_id)
+    here = set(clans)
     return SetUp(
-        clans=await db.get_guild_clans(guild_id),
+        clans=clans,
         logs=await db.get_clan_logs(guild_id),
         server_logs=await db.fetchall("SELECT * FROM server_logs WHERE guild_id = ?", (guild_id,)),
         live=await db.fetchall("SELECT * FROM live_messages WHERE guild_id = ?", (guild_id,)),
-        reminders=await reminders.list_reminders(db, guild_id),
-        boards=await autoboards.guild_boards(db, guild_id),
+        reminders=[
+            r for r in await reminders.list_reminders(db, guild_id) if here.intersection(r["clans"].split())
+        ],
+        boards=[
+            r
+            for r in await autoboards.guild_boards(db, guild_id)
+            if here.intersection(autoboards.board_clans(r) or clans)
+        ],
         rosters=await rosters.list_rosters(db, guild_id),
         pinging=[r for r in await rosters.autoping_rosters(db) if r["guild_id"] == guild_id],
         cwl_bases=await cwl_bases.enabled_settings(db, guild_id),
-        autoroles=await autoroles.get_mappings(db, guild_id),
+        autoroles=[r for r in await autoroles.get_mappings(db, guild_id) if r["scope"] in {"", *here}],
     )
 
 
@@ -105,7 +115,7 @@ async def other_posts(db: Database, guild_id: int, now: datetime) -> list[Post]:
     events = await push_events.list_events(db, guild_id, open_at=now)
     return [
         *(Post(r["channel_id"], "base layout", files=r["picture"]) for r in await bases.posted(db, guild_id)),
-        *(Post(r["channel_id"], "legend alert") for r in alerts if r["channel_id"]),  # else by message
+        *(Post(r["channel_id"], "legend alert") for r in alerts),
         # Once in each channel: the standings and the winners mostly share one.
         *(
             Post(c, "push event")

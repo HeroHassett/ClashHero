@@ -187,6 +187,19 @@ async def test_other_servers_logs_and_reminders_dont_count(bot):
     assert steps == ["logs panel", "reminders create", "link create"]
 
 
+async def test_a_reminder_whose_clan_was_taken_off_the_server_doesnt_count(bot):
+    """It reminds nobody until that clan is added again."""
+    for clan in ("#2PP", "#2QQ"):
+        await bot.db.add_guild_clan(1, clan)
+    await bot.db.link_player("#PYY", ME)
+    await add_server_log(bot)
+    await add_reminder(bot)
+    await bot.db.remove_guild_clan(1, "#2PP")
+    assert named((await first_page(bot, manager=True))[NEXT]) == ["reminders create", "link create"]
+    await bot.db.add_guild_clan(1, "#2PP")
+    assert list(await first_page(bot, manager=True)) == SET_UP
+
+
 async def test_a_member_who_hasnt_linked_an_account_starts_with_that(bot):
     """And sees nothing about what a manager still has to do."""
     await bot.db.add_guild_clan(1, "#2PP")
