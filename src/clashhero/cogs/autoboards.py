@@ -26,6 +26,7 @@ from clashhero.cogs._base import (
     send_embeds,
 )
 from clashhero.cogs._live_embeds import (
+    ACTIVITY,
     GAMES_CLAN_HEADERS,
     fit_names,
     games_cap,
@@ -686,6 +687,8 @@ class Autoboards(BaseCog):
             clan_author(e, names.get(tags[0]), tags[0], badge)
         elif not lists_clans(body):
             footer.insert(0, clans_label([names.get(t, t) for t in tags]))
+        if row["board_type"] == "activity":
+            footer.insert(0, f"Activity: {ACTIVITY}")
         e.set_footer(text=SEP.join(footer))
         return e
 
