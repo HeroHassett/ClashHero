@@ -724,7 +724,7 @@ def _reprice_fills(days: Days, read: Read, today: str, net: int, *, waited: bool
     if not booked and not waited and -sum(costs) <= RANKED_BATTLE_TROPHIES:
         return False
     start = begin(today, days.played_out(day) + sum(costs), True)
-    if start + net != read.count:
+    if start + net != read.count or hides(today, start):  # behind a reset the count can't tell their price
         return False
     days.book(day, costs)
     days.set_start(today, start)
