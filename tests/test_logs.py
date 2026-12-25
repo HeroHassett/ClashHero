@@ -761,10 +761,11 @@ async def cog(db):
 def sent(monkeypatch):
     calls = []
 
-    async def fake_send_clan_log(bot, clan_tag, log_type, embed, *, content=None, view=None):
+    async def fake_send_clan_log(bot, clan_tag, log_type, embed, *, content=None, view=None, only=None):
         calls.append(("clan_log", clan_tag, log_type, embed, view))
         targets = await bot.db.clan_log_targets(clan_tag, log_type)
-        return [(t, FakeMessage(calls, t["channel_id"]), embed.copy()) for t in targets]
+        reached = [t for t in targets if only is None or t["channel_id"] in only]
+        return [(t, FakeMessage(calls, t["channel_id"]), embed.copy()) for t in reached]
 
     async def fake_send_to_channel(bot, channel_id, *, content=None, embed=None, view=None, **kw):
         calls.append(("channel", channel_id, content, embed, view))
@@ -1237,8 +1238,8 @@ async def test_move_seen_before_the_leave_goes_into_the_leave_post(cog, sent, db
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", "#OLD", "#X", "X"))
     assert sent == []
     await cog.on_clash_member_leave(ev.MemberLeft("#OLD", "Old Clan", LEAVER, 39))
-    assert [c[0] for c in sent] == ["clan_log", "edit", "edit"]
-    assert sent[1][3].footer.text.endswith("Joined X (#X)")
+    assert [c[0] for c in sent] == ["clan_log", "clan_log"]  # one for each server, and no edit after it
+    assert all(c[3].footer.text.endswith("Joined X (#X)") for c in sent)
     assert await cog._recent_leavers() == set()
 
 

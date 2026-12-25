@@ -58,11 +58,13 @@ UNLOAD_SECONDS = 4  # for the collected posts when the bot stops
 
 @dataclass
 class LeavePost:
-    """A leave being posted (or posted): its messages get "Joined <clan>" once the move is seen."""
+    """A leave being posted, or posted within the last MOVE_WINDOW (``posts`` is None if that was before the
+    bot restarted: it doesn't know the messages any more). ``moved``: where they went, once the bot has seen
+    it. Known before the post goes out, it's in there from the start; else it's added."""
 
     clan_tag: str
     left_at: datetime
-    posts: list[tuple[Any, discord.Message, discord.Embed]] = field(default_factory=list)
+    posts: list[tuple[Any, discord.Message, discord.Embed]] | None = field(default_factory=list)
     sending: bool = True
     moved: ev.PlayerClanChanged | None = None
 
@@ -197,6 +199,7 @@ class Logs(BaseCog):
     async def cog_load(self) -> None:
         # Leavers drop out of the collector's player set; keep them polled for a while so a
         # PlayerClanChanged tells us where they went.
+        await self._remember_leavers()
         self.collector.register_player_source(self._recent_leavers)
         self.flush_batches.start()
 
@@ -567,7 +570,13 @@ class Logs(BaseCog):
     @commands.Cog.listener()
     async def on_clash_member_leave(self, e: ev.MemberLeft) -> None:
         tag = e.member.tag
+        # From the start: the read that finds them in another clan may be on its way already.
+        before, leave = self._left.get(tag), LeavePost(e.clan_tag, datetime.now(UTC))
+        self._left[tag] = leave
         if not await self.db.clan_log_targets(e.clan_tag, "join_leave"):
+            self._left.pop(tag, None)
+            if before is not None:  # from a clan with a log, minutes ago
+                self._left[tag] = before
             return
         row = await self.db.fetchone(
             "SELECT donations, received FROM season_stats WHERE season_id = ? AND player_tag = ? "
@@ -585,58 +594,114 @@ class Logs(BaseCog):
             at=at,
         )
         E.found_late(embed, e.since, at)
-        leave = LeavePost(e.clan_tag, datetime.now(UTC))
-        early = self._early_moves.pop(tag, None)
-        if early and early[1] >= datetime.now(UTC) - MOVE_WINDOW and early[0].old_clan_tag == e.clan_tag:
-            leave.moved = early[0]  # already know where they went
-        else:
-            # Watch where they go, unless a player poll already stored their new clan (then the
-            # move was reported on its own).
-            player = await self.db.get_player_row(tag)
-            if player is None or player["clan_tag"] in (None, e.clan_tag):
-                self._left[tag] = leave
-        leave.posts = await send_clan_log(self.bot, e.clan_tag, "join_leave", embed, view=E.profile_view(tag))
+        seen = await self._seen_elsewhere(e)
+        leave.moved = leave.moved or seen  # the other read may have been faster
+        await self._send_leave(leave, embed, E.profile_view(tag))
+
+    async def _seen_elsewhere(self, e: ev.MemberLeft) -> ev.PlayerClanChanged | None:
+        """Where somebody went whose new clan the bot saw before it saw them leave: in their own profile, or
+        in the read of another clan it follows."""
+        tag = e.member.tag
+        move, seen_at = self._early_moves.pop(tag, (None, None))
+        if move and seen_at >= datetime.now(UTC) - MOVE_WINDOW and move.old_clan_tag == e.clan_tag:
+            return move
+        # Each read of a clan stores it for its members: another one was read after it.
+        player = await self.db.get_player_row(tag)
+        clan_tag = player["clan_tag"] if player else None
+        if clan_tag in (None, e.clan_tag):
+            return None
+        profile = await self.db.load_snapshot(f"player:{tag}") or {}
+        name = profile.get("clan_name") if profile.get("clan_tag") == clan_tag else None
+        return ev.PlayerClanChanged(
+            tag, e.member.name, e.clan_tag, clan_tag, name or await self._clan_name(clan_tag)
+        )
+
+    async def _send_leave(self, leave: LeavePost, embed: discord.Embed, view: discord.ui.View) -> None:
+        """Post a leave, with where they went if that's known. What's seen while it's on its way is added."""
+        move = leave.moved
+        own_guilds = await self.db.guilds_for_clan(move.new_clan_tag) if move else []
+
+        async def send(target: Any) -> None:
+            own, shown = target["guild_id"] in own_guilds, embed
+            if move:
+                shown = E.with_new_clan(embed, move.new_clan_name, move.new_clan_tag, own)
+            only = [target["channel_id"]]
+            leave.posts.extend(
+                await send_clan_log(self.bot, leave.clan_tag, "join_leave", shown, view=view, only=only)
+            )
+
+        await send_all(send(t) for t in await self.db.clan_log_targets(leave.clan_tag, "join_leave"))
         leave.sending = False
-        if leave.moved is not None:
+        if leave.moved is not move:
             await self._add_new_clan(leave, leave.moved)
 
+    async def _remember_leavers(self) -> None:
+        """Who left shortly before the bot (re)started: where they went is told in a post of its own, unless
+        it was known by then."""
+        rows = await self.db.fetchall(
+            "SELECT l.*, p.name, p.clan_tag AS now_in FROM (SELECT clan_tag, player_tag, "
+            "MAX(occurred_at) AS left_at FROM clan_membership_events WHERE kind = 'leave' "
+            "AND occurred_at >= ? GROUP BY player_tag) l JOIN players p ON p.player_tag = l.player_tag "
+            "WHERE l.clan_tag IN (SELECT clan_tag FROM clan_logs WHERE log_type = 'join_leave')",
+            ((datetime.now(UTC) - MOVE_WINDOW).isoformat(),),
+        )
+        for r in rows:
+            tag, left, now_in = r["player_tag"], r["clan_tag"], r["now_in"]
+            if now_in != left:  # else they're back
+                told = ev.PlayerClanChanged(tag, r["name"], left, now_in, None) if now_in else None
+                left_at = datetime.fromisoformat(r["left_at"])
+                self._left[tag] = LeavePost(left, left_at, posts=None, sending=False, moved=told)
+
     async def _recent_leavers(self) -> set[str]:
-        """Player source for the collector: recent leavers of clans with a join/leave log."""
+        """Player source for the collector: recent leavers of clans with a join/leave log whose new clan
+        isn't known yet."""
         cutoff = datetime.now(UTC) - MOVE_WINDOW
         self._left = {tag: v for tag, v in self._left.items() if v.left_at >= cutoff}
         self._early_moves = {tag: v for tag, v in self._early_moves.items() if v[1] >= cutoff}
-        return set(self._left)
+        return {tag for tag, leave in self._left.items() if leave.moved is None}
 
     @commands.Cog.listener()
     async def on_clash_player_clan_changed(self, e: ev.PlayerClanChanged) -> None:
-        """Where a leaver went: added to the leave post ("Joined <clan>"). A move seen before the
-        leave is held for the leave post; one whose leave post isn't known (e.g. after a restart)
-        is posted on its own to the old clan's join/leave log."""
-        if not e.new_clan_tag:
+        """Somebody's own profile names another clan. Seen before their leave, that's held for the leave
+        post; without a leave post it knows of, the old clan's join/leave log gets a post of its own."""
+        if not e.new_clan_tag or e.new_clan_tag == e.old_clan_tag:
             return
-        now = datetime.now(UTC)
-        leave = self._left.get(e.player_tag)
-        if leave is not None and leave.left_at < now - MOVE_WINDOW:
-            leave = None
-        from_clan = e.old_clan_tag or (leave.clan_tag if leave else None)
-        if not from_clan or from_clan == e.new_clan_tag:
-            return
-        if leave is not None and leave.clan_tag == from_clan:
-            del self._left[e.player_tag]
-            leave.moved = e
-            if not leave.sending:  # otherwise the leave listener adds it once its posts are out
-                await self._add_new_clan(leave, e)
-            return
-        targets = await self.db.clan_log_targets(from_clan, "join_leave")
-        if not targets:
-            return
+        self._early_moves.pop(e.player_tag, None)
         collector = getattr(self.bot, "collector", None)
-        if collector is not None and collector.clan_lists_member(from_clan, e.player_tag):
-            self._early_moves[e.player_tag] = (e, now)  # the leave is posted on the next clan poll
-            return
-        await send_all(self._post_move(target, e, from_clan) for target in targets)
+        if e.old_clan_tag and collector and collector.clan_lists_member(e.old_clan_tag, e.player_tag):
+            self._early_moves[e.player_tag] = (e, datetime.now(UTC))  # the next clan poll finds the leave
+        elif not await self._tell_move(e) and e.old_clan_tag:
+            await self._post_moves(e, e.old_clan_tag)
+
+    @commands.Cog.listener("on_clash_member_join")
+    async def on_leaver_in_a_clan(self, e: ev.MemberJoined) -> None:
+        """A leaver joined another clan the bot follows (its read may come before their own), or came back:
+        then their next leave is another story."""
+        tag = e.member.tag
+        if tag in self._left and self._left[tag].clan_tag == e.clan_tag:
+            del self._left[tag]
+        await self._tell_move(
+            ev.PlayerClanChanged(tag, e.member.name, None, e.clan_tag, e.clan_name, since=e.since)
+        )
+
+    async def _tell_move(self, e: ev.PlayerClanChanged) -> bool:
+        """Say where somebody went who left minutes ago, once: in their leave post, or in one of its own if
+        the bot restarted since. False when it knows of no such leave."""
+        leave = self._left.get(e.player_tag)
+        if leave is None or leave.left_at < datetime.now(UTC) - MOVE_WINDOW:
+            return False
+        if leave.moved and leave.moved.new_clan_tag == e.old_clan_tag:
+            return False  # on from the clan they went to then
+        if leave.moved is None and leave.clan_tag != e.new_clan_tag:
+            leave.moved = e
+            if not leave.sending:  # else it's added once the posts are out
+                await self._add_new_clan(leave, e)
+        return True
 
     async def _add_new_clan(self, leave: LeavePost, e: ev.PlayerClanChanged) -> None:
+        if leave.posts is None:
+            await self._post_moves(e, leave.clan_tag)
+            return
         own_guilds = set(await self.db.guilds_for_clan(e.new_clan_tag))
 
         async def add(target: Any, message: discord.Message, embed: discord.Embed) -> None:
@@ -649,6 +714,10 @@ class Logs(BaseCog):
 
         await send_all(add(*post) for post in leave.posts)
 
+    async def _post_moves(self, e: ev.PlayerClanChanged, from_clan: str) -> None:
+        targets = await self.db.clan_log_targets(from_clan, "join_leave")
+        await send_all(self._post_move(target, e, from_clan) for target in targets)
+
     async def _post_move(self, target: Any, e: ev.PlayerClanChanged, from_clan: str) -> None:
         """The move as its own post (same color/ping handling as outbox.send_clan_log)."""
         own_guilds = set(await self.db.guilds_for_clan(e.new_clan_tag))
@@ -659,7 +728,9 @@ class Logs(BaseCog):
             e.new_clan_name,
             e.new_clan_tag,
             own_clan=target["guild_id"] in own_guilds,
+            badge_url=await self._badge(from_clan),
             at=datetime.now(UTC),
+            since=e.since,
         )
         if target["color"] is not None:
             embed.color = discord.Color(target["color"])

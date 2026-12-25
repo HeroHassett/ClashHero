@@ -217,7 +217,7 @@ class SuperTroopsBoosted(Change):
 
 
 @dataclass(frozen=True)
-class PlayerClanChanged(ClashEvent):
+class PlayerClanChanged(Change):
     """A player's clan changed between polls (left, joined, or moved). Either tag may be None."""
 
     event_name: ClassVar[str] = "clash_player_clan_changed"

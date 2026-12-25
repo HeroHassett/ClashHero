@@ -445,16 +445,18 @@ def clan_move_embed(
     new_clan_tag: str,
     own_clan: bool = False,
     *,
+    badge_url: str | None = None,
     at: datetime | None = None,
+    since: datetime | None = None,
 ) -> discord.Embed:
-    """Follow-up to a leave: where the player went. ``own_clan`` marks one of the server's clans."""
+    """Where a player went, when that can't go into their leave post any more. ``own_clan`` marks one of the
+    server's clans."""
     new = f"[{escape_markdown(shown_name(new_clan_name, new_clan_tag))}]({clan_link(new_clan_tag)})"
     lines = [f"Left **{escape_markdown(shown_name(old_clan_name))}** · now in **{new}** `{new_clan_tag}`"]
     if own_clan:
         lines.append(f"{_arrow('up')} That's one of this server's clans.")
     e = player_embed(name, tag, lines, GREEN if own_clan else GREY)
-    e.timestamp = at
-    return e
+    return found_late(_clan_footer(e, old_clan_name, badge_url, at), since, at)
 
 
 def role_change_embed(
