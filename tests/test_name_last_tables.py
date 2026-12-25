@@ -145,21 +145,11 @@ def test_capital_tables_names_last(monkeypatch):
     }
     members = [{"name": n, "attacks": 6, "attack_limit": 6, "loot": 30000 - i} for i, n in enumerate(FANCY)]
     assert assert_names_last(raid_weekend_text(summary, members), "NAME") == len(FANCY)
-    rows = [
-        {
-            "start_time": f"2026-11-{27 - i:02d}T07:00:00+00:00",
-            "name": n,
-            "attacks": 5,
-            "attack_limit": 6,
-            "loot": 1,
-        }
-        for i, n in enumerate(FANCY)
-    ]
+    raided = {"start_time": "2026-11-27T07:00:00+00:00", "attacks": 5, "attack_limit": 6, "loot": 1}
+    rows = [{**raided, "name": n, "player_tag": f"#P{i}"} for i, n in enumerate(FANCY)]
     several = history_text(rows, one_player=False)
-    assert assert_names_last(several, "NAME") == len(FANCY)
-    assert code_blocks(several)[0][1].startswith("Nov 27  ")  # a date label, not 2026-11-27
-    monkeypatch.setattr(capital, "utcnow", lambda: datetime(2027, 1, 1, tzinfo=UTC))
-    assert code_blocks(history_text(rows, one_player=False))[0][1].startswith("Nov 27 2026  ")
+    assert several.count("\nNov 27 – 30\n") == 1  # the weekend, on a line above its rows
+    assert assert_names_last(several.replace("\nNov 27 – 30\n", "\n"), "NAME") == len(FANCY)
 
 
 def test_capital_raid_fits_fifty_raiders():

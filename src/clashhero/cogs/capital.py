@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -13,15 +13,26 @@ from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
 from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text, since_lines
 from clashhero.cogs._log_embeds import arrow, raid_medal_lines
 from clashhero.cogs._options import CLAN_OPTION, PLAYERS_OPTION, SEASON_OPTION, USERS_OPTION
-from clashhero.cogs._war_embeds import bold_count, phone_table, resolve_player_tags
+from clashhero.cogs._war_embeds import bold_count, escape, phone_table, resolve_player_tags
 from clashhero.repos import capital as cap_repo
 from clashhero.repos.autoboards import from_iso
+from clashhero.repos.war import player_names
 from clashhero.services.collector import api_down
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import make_embed, name_and_tag, player_link, saved_line, ts
+from clashhero.utils.fmt import make_embed, name_and_tag, player_link, saved_line, shown_name, ts
 from clashhero.utils.resolve import clan_autocomplete, player_autocomplete, resolve_clan
-from clashhero.utils.seasons import game_season, previous_game_season, season_label, season_reach, utcnow
+from clashhero.utils.seasons import (
+    day_range,
+    game_season,
+    previous_game_season,
+    raid_weekend,
+    season_label,
+    season_reach,
+    utcnow,
+)
+from clashhero.utils.style import SEP
 
+LISTED_WEEKENDS = 12  # of a player's history; every one of them counts in the totals
 SEASON_CHOICES = [
     app_commands.Choice(name="This season", value="current"),
     app_commands.Choice(name="Last season", value="last"),
@@ -86,40 +97,61 @@ def read_weekend(entry: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     return summary, sorted(members, key=lambda m: -m["loot"])
 
 
-def weekend_label(start: str, now: datetime | None = None) -> str:
-    """A raid weekend's start as ``Nov 27`` (``Nov 28 2025`` when it isn't this year)."""
-    try:
-        d = datetime.fromisoformat(start)
-    except ValueError:
-        return start[:10]
-    year = "" if d.year == (now or utcnow()).year else f" {d.year}"
-    return f"{d:%b} {d.day}{year}"
+def weekend_dates(start: str, now: datetime | None = None) -> str:
+    """The days of the Raid Weekend that began at ``start``: ``Dec 18 – 21``, or ``Dec 18 – 21, 2026``
+    once that's another year. The same for every reader: a date that Discord converts would be a day
+    early in America."""
+    weekend = raid_weekend(from_iso(start))
+    dates = day_range(weekend.start, weekend.end)
+    this_year = (now or utcnow()).year
+    return dates if this_year in (weekend.start.year, weekend.end.year) else f"{dates}, {weekend.end.year}"
+
+
+def same_names(players: Iterable[tuple[str | None, str]]) -> set[str]:
+    """The tags of those players (name, tag) who share their name with another one of them."""
+    tags: dict[str, set[str]] = {}
+    for name, tag in players:
+        tags.setdefault(shown_name(name, tag), set()).add(tag)
+    return {tag for group in tags.values() if len(group) > 1 for tag in group}
+
+
+def tag_tails(rows: Iterable[Mapping[str, Any]], same: Collection[str]) -> list[str]:
+    """For a table: the tag behind the name of each player in ``same``."""
+    return [f" {r['player_tag']}" if r["player_tag"] in same else "" for r in rows]
 
 
 def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
-    """Totals over the weekends shown, then one row per weekend (the player's name last, only
-    when several accounts are listed)."""
+    """What was done in all of the weekends (``rows``, newest first), then a table of the latest ones: a
+    row for each, or with several accounts a row for each account under the weekend's dates."""
+    head = [icon_text(EMOJIS.get("res_capital_gold"), "Raid history")]
     if not rows:
-        return "No raids recorded yet."
-    gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
-    weekends = len({r["start_time"] for r in rows})
-    head = (
-        _stat(gold, sum(r["loot"] for r in rows), "Capital Gold looted")
-        + f" in **{weekends}** raid weekend{'s' * (weekends != 1)}\n"
-        + icon_text(sword, bold_count(sum(r["attacks"] for r in rows), "attack"))
+        return f"{head[0]}\nNo raids recorded yet."
+    now = utcnow()
+    weekends = list(dict.fromkeys(r["start_time"] for r in rows))
+    head[0] += f"{SEP}{bold_count(len(weekends), 'Raid Weekend')}"
+    attacks, loot = sum(r["attacks"] for r in rows), sum(r["loot"] for r in rows)
+    head.append(
+        icon_text(EMOJIS.get("ui_sword"), f"{bold_count(attacks, 'attack')}{SEP}**{loot:,}** Capital Gold")
     )
+    latest = raid_weekend(from_iso(weekends[0]))
+    if latest.contains(now):
+        on = f"{weekend_dates(weekends[0], now)} is still on, ends {ts(latest.end)}"
+        head.append(icon_text(EMOJIS.get("ui_stopwatch"), on))
+    if len(weekends) > LISTED_WEEKENDS:
+        head.append(f"-# The latest **{LISTED_WEEKENDS}** are listed.")
+    text = "\n".join(head)
+    listed = [r for r in rows if r["start_time"] in weekends[:LISTED_WEEKENDS]]
+    dates = [weekend_dates(r["start_time"], now) for r in listed]
+    done = [(f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}") for r in listed]
+    room = 4090 - len(text)
     if one_player:
-        data = [
-            (weekend_label(r["start_time"]), f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}")
-            for r in rows
-        ]
-        table = fit_table(data, ["WEEKEND", "ATK", "LOOT"], 4090 - len(head), left=(0,), named=False)
-        return f"{head}\n{table}"
-    data = [
-        (weekend_label(r["start_time"]), f"{r['attacks']}/{r['attack_limit']}", f"{r['loot']:,}", r["name"])
-        for r in rows
-    ]
-    return f"{head}\n{fit_table(data, ['WEEKEND', 'ATK', 'LOOT', 'NAME'], 4090 - len(head), left=(0,))}"
+        data = [(when, *numbers) for when, numbers in zip(dates, done, strict=True)]
+        table = fit_table(data, ["WEEKEND", "ATK", "LOOT"], room, left=(0,), named=False)
+    else:
+        data = [(*numbers, r["name"]) for numbers, r in zip(done, listed, strict=True)]
+        tails = tag_tails(listed, same_names((r["name"], r["player_tag"]) for r in listed))
+        table = phone_table(data, ["ATK", "LOOT", "NAME"], limit=room, groups=dates, tails=tails)
+    return f"{text}\n{table}"
 
 
 class Capital(BaseCog):
@@ -246,17 +278,20 @@ class Capital(BaseCog):
         rows = await cap_repo.player_raid_history(self.db, tags)
         if player and not rows and await answered_not_followed(interaction, tags[0]):
             return
-        one = len({r["player_tag"] for r in rows}) == 1
-        if one:  # one player: "Name (#TAG)" linked to their profile
-            name, tag = rows[0]["name"], rows[0]["player_tag"]
-            title, url = name_and_tag(name, tag), player_link(tag)
+        if len(tags) == 1:  # "Name (#TAG)" linked to their profile
+            names = {r["player_tag"]: r["name"] for r in reversed(rows)}  # the newest
+            names = names or await player_names(self.db, tags)
+            title, url = name_and_tag(names.get(tags[0]), tags[0]), player_link(tags[0])
         else:
-            title, url = "Raid history", None
+            title, url = f"{escape((user or interaction.user).display_name)} ({len(tags)} accounts)", None
         e = await make_embed(
-            self.bot, interaction.guild_id, title=title, url=url, description=history_text(rows, one)
+            self.bot,
+            interaction.guild_id,
+            title=title[:256],
+            url=url,
+            description=history_text(rows, len(tags) == 1),
+            timestamp=discord.utils.utcnow(),
         )
-        if one:
-            e.set_footer(text="Raid history")
         await send_answer(interaction, embed=e)
 
 
