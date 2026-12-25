@@ -17,7 +17,7 @@ import unicodedata
 import weakref
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from itertools import zip_longest
@@ -1122,23 +1122,50 @@ def not_participating_group(groups: Iterable[Mapping[str, Any]]) -> Mapping[str,
     return next((g for g in groups if repo.is_not_participating(g["name"])), None)
 
 
-def autoping_header(roster, kind: str, when: str) -> str:
-    name = md_name(roster["name"])
+def _time_left(roster, kind: str, when: str) -> str:
+    """``Signups for **CWL** close in 3 hours.`` or ``**CWL** starts in 3 hours.``"""
+    name = f"**{md_name(roster['name'])}**"
     if kind == "end":
-        text = f"{ICONS['time']} Signups for **{name}** close {ts(when, 'R')}."
-    else:
-        text = f"{ICONS['time']} **{name}** starts {ts(when, 'R')}."
-    text += " " + (roster["autoping_message"] or "You're in the clan but haven't signed up yet.")
+        return f"Signups for {name} close {ts(when, 'R')}."
+    return f"{name} starts {ts(when, 'R')}."
+
+
+async def _ask_for_answers(db, roster, opening: str) -> str:
+    """The ping for those who haven't answered. It's also true for somebody who signed another account
+    up already."""
+    text = f"{ICONS['time']} {opening} You have an account in the clan that hasn't answered yet."
     link = post_link(roster)
-    if link:
-        text += f"\nSign up here: {link}"
-    return text
+    if not link:
+        return f"{text} Sign up with `/roster signup`."
+    out = not_participating_group(await open_groups(db, roster))
+    choice = f" or choose **{md_name(out['name'])}**" if out else ""
+    return f"{text} Sign up{choice}: {link}"
+
+
+async def autoping_header(db, roster, kind: str, when: str) -> str:
+    opening = _time_left(roster, kind, when)
+    if typed := roster["autoping_message"]:
+        text, link = f"{ICONS['time']} {opening} {typed}", post_link(roster)
+        return f"{text}\nSign up here: {link}" if link else text
+    return await _ask_for_answers(db, roster, opening)
+
+
+@dataclass(frozen=True)
+class Unanswered:
+    """Who has an account in the roster's clan that could sign up but hasn't: it meets the Town Hall /
+    hero rules, isn't on another roster of the category (unless allowed), and its owner hasn't
+    reached the per-player limit."""
+
+    users: set[int]  # on Discord
+    unlinked: int  # more such accounts, which nobody has linked
 
 
 async def unregistered_targets(db, roster) -> set[int]:
-    """Discord users with an account in the roster's clan that could sign up but hasn't: it meets
-    the Town Hall / hero rules, isn't on another roster of the category (unless allowed), and
-    its owner hasn't reached the per-player limit. Used by /roster ping and the auto-ping."""
+    """The Discord users /roster ping and the auto-ping mean by "unregistered"."""
+    return (await who_hasnt_answered(db, roster)).users
+
+
+async def who_hasnt_answered(db, roster) -> Unanswered:
     members = await repo.list_members(db, roster["id"])
     signed = {m["player_tag"] for m in members}
     others = (
@@ -1159,7 +1186,106 @@ async def unregistered_targets(db, roster) -> set[int]:
     if limit:
         counts = Counter(m["user_id"] for m in members if m["user_id"] and repo.participates(m))
         users = {u for u in users if counts[u] < limit}
-    return users
+    return Unanswered(users, sum(t not in links for t in clan_tags))
+
+
+def unlinked_line(n: int, *, more: bool = False) -> str:
+    """Why a ping for those who haven't answered doesn't reach ``n`` (more) members."""
+    others = f"{n} more" if more else str(n)
+    if n == 1:
+        return f"-# {others} member hasn't signed up but isn't linked, so they can't be pinged."
+    return f"-# {others} members haven't signed up but aren't linked, so they can't be pinged."
+
+
+@dataclass(frozen=True)
+class PingPlan:
+    """What /roster ping is going to do."""
+
+    users: set[int] = field(default_factory=set)
+    who: str = ""  # which people, as in "2 people who are signed up for **CWL**"
+    text: str = ""  # posted above their names
+    nobody: str = ""  # why there's nobody to ping
+    unlinked: int = 0  # members it would also be for if they were linked
+
+
+async def plan_ping(
+    db, roster, option: str, group: Mapping[str, Any] | None, typed: str | None, now: datetime
+) -> PingPlan:
+    """``group``: whoever is in it, whatever the ``option``. ``typed``: a leader's own words; without them
+    the text says why somebody is pinged."""
+    name = f"**{md_name(roster['name'])}**"
+    link = post_link(roster)
+    by_clan = group is None and option in ("missing", "unregistered")
+    if by_clan and not await db.clan_member_rows(roster["clan_tag"]):
+        clan = await _clan_name(db, roster)
+        return PingPlan(nobody=f"I haven't read the members of {clan} yet. Try again in a few minutes.")
+    if group is None and option == "unregistered":
+        plan = await _plan_for_answers(db, roster, name, typed, now)
+    else:
+        plan = await _plan_for_signups(db, roster, name, option, group)
+        plan = replace(plan, text=f"{plan.text}: {link}" if link else f"{plan.text}.")
+    if typed:
+        with_link = link and link not in typed
+        plan = replace(plan, text=f"{name}: {typed}" + (f"\n{link}" if with_link else ""))
+    return plan
+
+
+async def _plan_for_answers(db, roster, name: str, typed: str | None, now: datetime) -> PingPlan:
+    count, most = await repo.signed_up_count(db, roster["id"]), roster["max_members"]
+    if not typed and not repo.signups_open(roster, now):
+        why = f"Signups for {name} are closed, so nobody can answer. Use `/roster open` first, or write a"
+        return PingPlan(nobody=f"{why} `message` to ping them anyway.")
+    if not typed and count >= most:
+        why = f"{name} is full ({count} of {most}), so nobody else can sign up."
+        return PingPlan(nobody=f"{why} Write a `message` to ping them anyway.")
+    them = await who_hasnt_answered(db, roster)
+    opening, start = f"Signups for {name} are open.", repo.as_dt(roster["start_time"])
+    if roster["end_time"]:
+        opening = _time_left(roster, "end", roster["end_time"])
+    elif start and start > now:
+        opening = _time_left(roster, "start", roster["start_time"])
+    nobody = "Everybody in the clan who can sign up and has a linked account has answered."
+    if them.unlinked:
+        nobody += f"\n{unlinked_line(them.unlinked, more=True)}"
+    return PingPlan(
+        users=them.users,
+        who=f"in the clan with an account that hasn't answered for {name}",
+        text=await _ask_for_answers(db, roster, opening),
+        nobody=nobody,
+        unlinked=them.unlinked,
+    )
+
+
+async def _plan_for_signups(db, roster, name: str, option: str, group) -> PingPlan:
+    members = await repo.list_members(db, roster["id"])
+    in_clan = {r["player_tag"] for r in await db.clan_member_rows(roster["clan_tag"])}
+    links = await db.links_for_tags(m["player_tag"] for m in members)
+    meant = signed = [m for m in members if repo.participates(m)]
+    who, text = f"signed up for {name}", f"You're on the roster {name}"
+    nobody = f"Nobody is signed up for {name} yet."
+    if group is not None:
+        where = f"**{md_name(group['name'])}**"
+        meant = [m for m in members if m["group_id"] == group["id"]]
+        who, text = f"in {where} on {name}", f"You're in {where} on the roster {name}"
+        nobody = f"Nobody is in {where} yet."
+    elif option == "missing":
+        clan = await _clan_name(db, roster)
+        meant = [m for m in signed if m["player_tag"] not in in_clan]
+        who, text = (
+            f"signed up for {name} but not in {clan}",
+            f"You're signed up for {name} but not in {clan} yet",
+        )
+        if signed:
+            nobody = "Everybody who signed up is in the clan."
+    if meant:
+        nobody = f"None of the players {who} are linked, so nobody can be pinged."
+    users = repo.compute_ping_targets(option, members, in_clan, links, group["id"] if group else None)
+    return PingPlan(users, who, text, nobody)
+
+
+async def _clan_name(db, roster) -> str:
+    clan = await db.get_clan_row(roster["clan_tag"])
+    return f"**{md_name(clan['name'])}**" if clan else f"`{roster['clan_tag']}`"
 
 
 async def send_autoping(bot, roster, kind: str, when: str) -> int:
@@ -1173,15 +1299,18 @@ async def send_autoping(bot, roster, kind: str, when: str) -> int:
     users = await unregistered_targets(bot.db, roster)
     if not users:
         return 0
-    for n, chunk in enumerate(ping_chunks(autoping_header(roster, kind, when), users)):
+    over = min(repo.as_dt(t) for t in (when, roster["end_time"]) if t)  # nobody can sign up after that
+    # With the hours, as a leader may order a second ping for the same time.
+    once = f"roster {roster['id']} {kind} {when} {roster[f'autoping_{kind}_hours']}"
+    for n, chunk in enumerate(ping_chunks(await autoping_header(bot.db, roster, kind, when), users)):
         await send_to_channel(
             bot,
             channel_id,
             content=chunk,
             allowed_mentions=ROSTER_PING_MENTIONS,
             what=f"auto-ping of roster {roster['id']} (server {roster['guild_id']})",
-            once=None if n else f"roster {roster['id']} {kind} {when}",
-            until=repo.as_dt(when),
+            once=None if n else once,
+            until=over,
         )
     return len(users)
 

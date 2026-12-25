@@ -133,6 +133,20 @@ def check_ping_time(roster, kind: str, now: datetime) -> None:
     )
 
 
+def late_ping_line(roster, now: datetime) -> str | None:
+    """A warning when the auto-ping before the start is due after signups close: it won't go out."""
+    due, end = repo.autoping_at(roster, "start"), repo.as_dt(roster["end_time"])
+    if due is None or end is None or not now < end <= due:
+        return None
+    line = (
+        f"⚠️ Signups close {ts(end, 'f')}, so the ping {repo.format_hours(roster['autoping_start_hours'])} "
+        "before start won't go out: a closed roster isn't pinged."
+    )
+    if not roster["autoping_end_hours"]:
+        line += " Use `/roster autoping set hours_before_end` instead."
+    return line
+
+
 def time_lines(start_time: str | None, end_time: str | None) -> list[str]:
     """The times just set, read back as dates (so a slip in one shows). A short line each, as a longer one
     would break in the middle of a date on a phone."""
@@ -217,17 +231,18 @@ def roster_count(r) -> str:
 def roster_list_line(r, width: int | None = None, now: datetime | None = None) -> str:
     """One /roster list row: ``` `12/15` **CWL main** 🔔```, linked to its post, and small below it
     ``Clan · 🏆 CWL · closes in 7 days`` (on a phone that line has no room for the bell)."""
+    now = now or datetime.now(UTC)
     name, link = md_name(r["name"]), views.post_link(r)
     about = [
         md_name(r["clan_name"]) if r["clan_name"] else r["clan_tag"],
         views.category_label(r["category"]),
     ]
-    if not repo.signups_open(r, now or datetime.now(UTC)):
+    if not repo.signups_open(r, now):
         about.append("🔒 closed")
     elif r["end_time"]:
         about.append(f"closes {ts(r['end_time'], 'R')}")
     shown = f"**[{name}]({link})**" if link else f"**{name}**"
-    if repo.describe_autoping(r):
+    if repo.describe_autoping(r, now):
         shown += f" {AUTOPING_MARK}"
     return f"{chip(roster_count(r), width)} {shown}\n-# {SEP.join(about)}"
 
@@ -599,6 +614,8 @@ class Rosters(BaseCog):
         settings, changed = await settings_lines(self.db, row, new, fields)
         head = "Updated roster" if changed else "Nothing changed on"
         lines = [f"{head} **{md_name(new['name'])}**.", *settings]
+        if fields.keys() & {"start_time", "end_time"} and (warning := late_ping_line(new, now)):
+            lines.append(warning)
         if row["category"] != new["category"]:
             lines.append("-# Its groups stay as they are: see `/roster groups list`.")
         if fields.get("end_time") and row["closed"]:
@@ -628,6 +645,11 @@ class Rosters(BaseCog):
         dropped = [k for k in ("start_time", "end_time") if row[k] and not new[k]]
         if dropped:
             lines.append("-# Times that had already passed weren't copied; set new ones with `/roster edit`.")
+        if repo.describe_autoping(row):
+            lines.append(
+                "🔔 Its auto-ping is off, so that nobody is pinged twice. Switch it on with "
+                "`/roster autoping set`."
+            )
         await _answer_new(interaction, rid, ok_embed("\n".join(lines)))
 
     @roster.command(name="delete", description="Delete a roster and its signups (asks first)")
@@ -693,12 +715,12 @@ class Rosters(BaseCog):
                 what += f" for **{md_name(c['name']) if c else tag}**"
             other = f"{others} other{'' if others == 1 else 's'}"
             empty = f"No {what}. This server has {other}: `/roster list`."
-        width = chip_width(roster_count(r) for r in rows)
-        pinged = [r["autoping_channel_id"] or r["channel_id"] for r in rows if repo.describe_autoping(r)]
+        width, now = chip_width(roster_count(r) for r in rows), datetime.now(UTC)
+        pinged = [r["autoping_channel_id"] or r["channel_id"] for r in rows if repo.describe_autoping(r, now)]
         closed = await closed_channels(self.bot, filter(None, pinged), embeds=False)
         embeds = list_embeds(
             "Rosters",
-            [roster_list_line(r, width) for r in rows],
+            [roster_list_line(r, width, now) for r in rows],
             color=await guild_color(self.bot, interaction.guild_id),
             empty=empty,
             notes=closed_lines(closed, what="No auto-ping"),
@@ -833,7 +855,11 @@ class Rosters(BaseCog):
     @roster.command(name="ping", description="Ping roster members (asks for confirmation)")
     @app_commands.choices(ping_option=PING_CHOICES)
     @app_commands.autocomplete(roster=roster_autocomplete, group=group_autocomplete)
-    @app_commands.describe(group="Ping everyone in this group (overrides ping_option)")
+    @app_commands.describe(
+        group="Ping everyone in this group (overrides ping_option)",
+        message="What to tell them (default: why they're pinged); the link to the roster is added",
+        channel="Where to ping (default: here)",
+    )
     @manager("roster")
     async def ping(
         self,
@@ -842,26 +868,23 @@ class Rosters(BaseCog):
         ping_option: app_commands.Choice[str] | None = None,
         group: str | None = None,
         message: app_commands.Range[str, 1, 1500] | None = None,
+        channel: discord.TextChannel | None = None,
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
-        gid = await group_id_or_fail(interaction, row, group)
+        g = await group_or_fail(interaction, row, group) if group else None
         option = ping_option.value if ping_option else "everyone"
-        if gid is None and option == "unregistered":
-            users = await views.unregistered_targets(self.db, row)
-        else:
-            members = await repo.list_members(self.db, row["id"])
-            clan_tags = [r["player_tag"] for r in await self.db.clan_member_rows(row["clan_tag"])]
-            links = await self.db.links_for_tags(set(clan_tags) | {m["player_tag"] for m in members})
-            users = repo.compute_ping_targets(option, members, clan_tags, links, gid)
-        if not users:
-            await interaction.response.send_message(embed=fail_embed("Nobody to ping."), ephemeral=True)
+        plan = await views.plan_ping(self.db, row, option, g, message, datetime.now(UTC))
+        if not plan.users:
+            await interaction.response.send_message(embed=fail_embed(plan.nobody), ephemeral=True)
             return
-        check_can_post(interaction, None, embeds=False, check_user=False)
-        label = f"group **{md_name(group)}**" if gid else f"**{option}**"
-        question = f"Ping **{len(users)}** user(s) ({label}) for **{md_name(row['name'])}**?"
-        if message:
-            question += f"\n\nYour message:\n{message}"
-        view = _ConfirmPing(row["name"], users, message)
+        check_can_post(interaction, channel, embeds=False, check_user=channel is not None)
+        view = _ConfirmPing(row["name"], plan, channel or interaction.channel)
+        here = "here " if view.channel.id == interaction.channel_id else ""
+        are = "is" if len(plan.users) == 1 else "are"
+        question = f"Ping {view.people} who {are} {plan.who} {here}in <#{view.channel.id}>?"
+        if plan.unlinked:
+            question += f"\n{views.unlinked_line(plan.unlinked, more=True)}"
+        question += f"\n\n>>> {plan.text}"
         await interaction.response.send_message(
             embed=discord.Embed(
                 description=question, color=await guild_color(self.bot, interaction.guild_id)
@@ -987,13 +1010,19 @@ class Rosters(BaseCog):
         check_can_post(interaction, target, embeds=False, check_user=picked)
         channel_id = target.id if target else interaction.channel_id
         fields: dict = {"channel_id": channel_id}
-        if hours_before_start is not None:
-            fields["start_hours"] = hours_before_start
-        if hours_before_end is not None:
-            fields["end_hours"] = hours_before_end
         if message is not None:
             fields["message"] = message
-        await repo.set_autoping(self.db, row["id"], **fields)
+        again, done = [], []
+        for kind, hours in (("end", hours_before_end), ("start", hours_before_start)):
+            if hours is None:
+                continue
+            fields[f"{kind}_hours"] = hours
+            if not row[f"{kind}_time"] or row[f"autoping_{kind}_sent"] != row[f"{kind}_time"]:
+                continue
+            # This start or deadline has been pinged for: only a ping that is due later is a new one.
+            due = repo.autoping_at({**dict(row), f"autoping_{kind}_hours": hours}, kind)
+            (again if due > now else done).append(kind)
+        await repo.set_autoping(self.db, row["id"], **fields, again=again)
         await interaction.response.defer(ephemeral=True, thinking=True)
         await views.refresh_post(self.bot, row["id"])
         updated = await repo.get_roster(self.db, row["id"])
@@ -1002,7 +1031,12 @@ class Rosters(BaseCog):
             lines.append("⚠️ This roster has no end time yet; set one with `/roster edit end_time`.")
         if hours_before_start and not row["start_time"]:
             lines.append("⚠️ This roster has no start time yet; set one with `/roster edit start_time`.")
-        if row["closed"]:
+        if warning := late_ping_line(updated, now):
+            lines.append(warning)
+        for kind in done:
+            what = "deadline" if kind == "end" else "start"
+            lines.append(f"The ping for this {what} is already done, there won't be a second one.")
+        if not repo.signups_open(row, now):
             lines.append("🔒 The roster is closed, so nothing is sent until it's opened again.")
         elif row["clan_tag"] not in await self.db.get_guild_clans(row["guild_id"]):
             lines.append("⚠️ The clan was taken off this server, so nothing is sent until it's added again.")
@@ -1010,6 +1044,8 @@ class Rosters(BaseCog):
             lines.append(
                 f"🔔 That window is already open: the first ping goes out within {LOOP_MINUTES} minutes."
             )
+        if unlinked := (await views.who_hasnt_answered(self.db, updated)).unlinked:
+            lines.append(views.unlinked_line(unlinked))
         await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
 
     @autoping.command(name="off", description="Stop automatic pings for a roster")
@@ -1033,11 +1069,13 @@ class Rosters(BaseCog):
             await repo.set_autoping(self.db, row["id"], **{f"{kind}_hours": None})
         await interaction.response.defer(ephemeral=True, thinking=True)
         await views.refresh_post(self.bot, row["id"])
-        left = repo.describe_autoping(await repo.get_roster(self.db, row["id"]))
-        text = f"Auto-ping is off for **{md_name(row['name'])}**."
-        if left:
-            text = f"Updated **{md_name(row['name'])}**: {left}."
-        await interaction.followup.send(embed=ok_embed(text), ephemeral=True)
+        updated = await repo.get_roster(self.db, row["id"])
+        lines = [f"Auto-ping is off for **{md_name(row['name'])}**."]
+        if left := repo.describe_autoping(updated):
+            lines = [f"Updated **{md_name(row['name'])}**: {left}."]
+        if warning := late_ping_line(updated, datetime.now(UTC)):
+            lines.append(warning)
+        await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
 
     @manage.command(
         name="add", description="Add players to a roster (tags in any format, or a user's accounts)"
@@ -1272,7 +1310,12 @@ async def _post(bot, roster, channel) -> str:
     """Post a roster in ``channel``; returns the answer."""
     await views.post_roster(bot, roster, channel)
     text = f"Posted **{md_name(roster['name'])}** in {channel.mention}."
-    return f"{text} The earlier post was removed." if roster["message_id"] else text
+    if roster["message_id"]:
+        text += " The earlier post was removed."
+    ping_channel = roster["autoping_channel_id"] or channel.id
+    if ping_channel != channel.id and repo.describe_autoping(roster, datetime.now(UTC)):
+        text += f"\n-# Its auto-ping goes to <#{ping_channel}>. Change it with `/roster autoping set`."
+    return text
 
 
 async def _answer_new(interaction: discord.Interaction, roster_id: int, embed: discord.Embed) -> None:
@@ -1381,26 +1424,23 @@ class _Confirm(views.EphemeralView):
 
 
 class _ConfirmPing(views.EphemeralView):
-    def __init__(self, roster_name: str, users: set[int], typed: str | None) -> None:
+    def __init__(self, roster_name: str, plan: views.PingPlan, channel: discord.abc.Messageable) -> None:
         super().__init__(timeout=120)
-        self.roster_name = roster_name
-        self.users = sorted(users)
-        self.typed = typed  # not "message": that's the Discord message the view is on
+        self.roster_name, self.channel = roster_name, channel
+        self.users, self.text = sorted(plan.users), plan.text
+
+    @property
+    def people(self) -> str:
+        return f"**{len(self.users)}** {'person' if len(self.users) == 1 else 'people'}"
 
     @discord.ui.button(label="Send ping", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await require(interaction, "roster")
         self.stop()
-        name = md_name(self.roster_name)
-        header = f"**{name}**" + (f": {self.typed}" if self.typed else "")
-        chunks = views.ping_chunks(header, self.users)
-        await interaction.response.edit_message(
-            content=None,
-            embed=ok_embed(f"Pinging **{len(self.users)}** user(s) for **{name}**."),
-            view=None,
-        )
-        for chunk in chunks:
-            await interaction.channel.send(chunk, allowed_mentions=views.ROSTER_PING_MENTIONS)
+        done = f"Pinging {self.people} in <#{self.channel.id}> for **{md_name(self.roster_name)}**."
+        await interaction.response.edit_message(content=None, embed=ok_embed(done), view=None)
+        for chunk in views.ping_chunks(self.text, self.users):
+            await self.channel.send(chunk, allowed_mentions=views.ROSTER_PING_MENTIONS)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

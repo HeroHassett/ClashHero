@@ -92,7 +92,8 @@ async def alert(db, channel):
 
 
 async def auto_ping(db, channel):
-    roster = await rosters.create_roster(db, 1, CLAN, f"CWL {channel}")
+    ahead = "2099-01-01T00:00:00+00:00"
+    roster = await rosters.create_roster(db, 1, CLAN, f"CWL {channel}", start_time=ahead)
     await rosters.set_autoping(db, roster, start_hours=2, channel_id=channel)
 
 
