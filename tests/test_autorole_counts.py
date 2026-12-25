@@ -7,6 +7,7 @@ import re
 from collections import Counter
 
 import pytest
+from discord import app_commands
 from test_autoroles import (
     CLAN,
     ELDER,
@@ -239,6 +240,29 @@ async def test_a_role_another_autorole_still_gives_is_taken(db, monkeypatch, rol
     answer = await as_announced(run, monkeypatch, "town-hall", level=18, role=server.roles.get(role))
     lose, had, keep = numbers(answer)
     assert (lose, had, keep) == ({MEMBER: 1}, {MEMBER: 5}, {})
+
+
+@pytest.mark.parametrize(("command", "option", "others"), KINDS)
+async def test_disabling_says_who_keeps_the_role(db, monkeypatch, command, option, others):
+    server, run = await world(db, MEMBER)
+    await run(command, **{option: server.roles[MEMBER]}, **others)
+    await run.cog.sync_guild(server)
+    had = holders(server)[MEMBER]
+    kind = (await repo.get_mappings(db, 1))[0]["kind"]
+    choice = app_commands.Choice(name=cog_mod.KIND_LABEL[kind], value=kind)
+    answer = await as_announced(run, monkeypatch, "disable", kind=choice)
+    assert numbers(answer) == ({}, {}, {MEMBER: had} if had else {})
+
+
+async def test_disabling_says_who_loses_a_role_that_comes_with_something_else_too(db, monkeypatch):
+    """Only the clan of two that keeps its roles still gives @Member."""
+    server, run = await world(db, MEMBER)
+    for clan in (CLAN, OTHER):
+        await run("clan-roles", clan=clan, everyone=server.roles[MEMBER])
+    await run.cog.sync_guild(server)
+    choice = app_commands.Choice(name="Clan roles", value="clan_role")
+    answer = await as_announced(run, monkeypatch, "disable", kind=choice, clan=OTHER)
+    assert numbers(answer) == ({MEMBER: 2}, {MEMBER: 6}, {})
 
 
 async def test_nobody_who_has_the_role_no_line(db):

@@ -1,6 +1,9 @@
 """/autorole list and /autorole disable: what is set up, short enough to read, and taking parts of it off."""
 
+from types import SimpleNamespace as NS
+
 import pytest
+from discord import app_commands
 from test_autorole_counts import OTHER, OUTSIDE, world
 from test_autoroles import CLAN, ELDER, MEMBER, RoleCommands, Server, ServerRole
 
@@ -9,6 +12,7 @@ from clashhero.cogs import autoroles as cog_mod
 from clashhero.repos import autoroles as repo
 from clashhero.repos.autoroles import Mapping
 from clashhero.utils import ranked
+from clashhero.utils.resolve import ResolveError
 
 LEADER = 90
 
@@ -187,3 +191,97 @@ async def test_a_clans_name_cant_change_the_look_of_the_list(db, name):
     await run("clan-roles", clan=CLAN, elder=server.roles[ELDER])
     first = (await parts(run))["Clan roles"][0]
     assert first == "**" + name.replace("*", "\\*").replace("_", "\\_").replace("~", "\\~") + "**"
+
+
+# ------------------------------------------------------------------ /autorole disable
+
+
+KIND = {value: app_commands.Choice(name=name, value=value) for value, name in cog_mod.KIND_LABEL.items()}
+
+
+async def left(db):
+    """What is still set up, as (kind, clan, key)."""
+    return [(m["kind"], m["scope"], m["key"]) for m in await repo.get_mappings(db, 1)]
+
+
+async def test_one_rank_of_one_clan_can_be_taken_off(db):
+    server, run = await world(db)
+    for clan in (CLAN, OTHER):
+        await run("clan-roles", clan=clan, elder=server.roles[ELDER], everyone=server.roles[MEMBER])
+    answer = await run("disable", kind=KIND["clan_role"], clan=CLAN, role=server.roles[ELDER])
+    assert answer == "✅ Removed: **Alpha** · Elder → <@&51>"
+    assert await left(db) == [
+        ("clan_role", CLAN, "everyone"),
+        ("clan_role", OTHER, "admin"),
+        ("clan_role", OTHER, "everyone"),
+    ]
+
+
+async def test_one_family_role_can_be_taken_off(db):
+    server, run = await world(db)
+    await run("family", guest_role=server.roles[ELDER], family_role=server.roles[MEMBER])
+    answer = await run("disable", kind=KIND["family"], role=server.roles[ELDER])
+    assert answer == "✅ Removed: **Guest** → <@&51>"
+    assert await left(db) == [("family", "", "family")]
+
+
+async def test_a_war_role_taken_off_is_called_one(db):
+    server, run = await world(db)
+    await run("wars", clan=CLAN, role=server.roles[ELDER])
+    answer = await run("disable", kind=KIND["war"])
+    assert answer == "✅ Removed: **Alpha** · War lineup → <@&51>"
+
+
+async def test_several_at_once_are_listed_like_in_the_list(db):
+    server, run = await world(db)
+    for clan in (CLAN, OTHER):
+        await run("clan-roles", clan=clan, elder=server.roles[ELDER], everyone=server.roles[MEMBER])
+    assert await run("disable", kind=KIND["clan_role"]) == (
+        "✅ Removed **4** autoroles (Clan roles):\n**Alpha**, **Bravo**\nElder → <@&51>\nEvery rank → <@&50>"
+    )
+    assert await left(db) == []
+
+
+async def test_a_great_many_at_once_are_only_counted(db):
+    server, run = await world(db)
+    for n, league in enumerate(ranked.LEAGUE_TIERS):
+        await run("leagues", league=league, role=role(server, 200 + n))
+    n = len(ranked.LEAGUE_TIERS)
+    assert await run("disable", kind=KIND["league"]) == f"✅ Removed **{n}** autoroles (Leagues)."
+
+
+async def test_the_autoroles_of_a_removed_clan_can_be_taken_off(db):
+    server, run = await world(db)
+    for clan in (CLAN, OTHER):
+        await run("clan-roles", clan=clan, elder=server.roles[ELDER])
+    await db.remove_guild_clan(1, OTHER)
+    asking = NS(client=NS(db=db), guild_id=1)
+    choices = await run.cog._disable_clan_autocomplete(asking, "")
+    assert [(c.name, c.value) for c in choices] == [
+        (f"Alpha ({CLAN})", CLAN),
+        (f"Bravo ({OTHER}) (removed)", OTHER),
+    ]
+    assert [c.value for c in await run.cog._disable_clan_autocomplete(asking, "brav")] == [OTHER]
+    answer = await run("disable", kind=KIND["clan_role"], clan=OTHER.lower())
+    assert answer == "✅ Removed: **Bravo** (removed) · Elder → <@&51>"
+    assert await left(db) == [("clan_role", CLAN, "admin")]
+
+
+async def test_a_clan_nobody_set_up_is_still_refused(db):
+    _, run = await world(db)
+    with pytest.raises(ResolveError, match="isn't linked to this server"):
+        await run("disable", kind=KIND["clan_role"], clan=OUTSIDE)
+
+
+async def test_nothing_to_take_off_is_no_success(db):
+    server, run = await world(db)
+    await run("clan-roles", clan=CLAN, elder=server.roles[ELDER])
+    for options in (
+        {"kind": KIND["town_hall"]},
+        {"kind": KIND["clan_role"], "clan": OTHER},
+        {"kind": KIND["clan_role"], "role": server.roles[MEMBER]},
+    ):
+        with pytest.raises(ResolveError) as e:
+            await run("disable", **options)
+        assert str(e.value) == "There was nothing to remove."
+    assert await left(db) == [("clan_role", CLAN, "admin")]
