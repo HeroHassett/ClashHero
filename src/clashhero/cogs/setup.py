@@ -32,6 +32,7 @@ from clashhero.cogs._log_panel import SetUpLogs
 from clashhero.cogs._options import NEEDED_CLAN_OPTION
 from clashhero.cogs._roster_views import md_name
 from clashhero.cogs._war_embeds import bold_count
+from clashhero.cogs.autoboards import mark_stopped
 from clashhero.cogs.logs import log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
 from clashhero.repos import overview
@@ -430,6 +431,8 @@ class Setup(BaseCog):
             from clashhero.cogs._cwl_base_rounds import refresh_clan_panels
 
             await refresh_clan_panels(self.bot, interaction.guild_id, tag)  # "won't send by itself"
+        if "scheduled boards" in stopped:
+            await mark_stopped(self.bot, interaction.guild_id, tag)
 
     @setup_group.command(name="channel", description="Set or clear a channel's default clan")
     @app_commands.describe(

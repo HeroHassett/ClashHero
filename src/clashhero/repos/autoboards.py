@@ -14,6 +14,7 @@ it's posted while they run and once with the final result; then it rests until t
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -288,6 +289,13 @@ def board_clans(row: Any) -> list[str]:
     return (row["clans"] or "").split()
 
 
+def shown_clans(row: Any, linked: Sequence[str]) -> list[str]:
+    """The clans a board shows, of those ``linked`` to its server now. Without any it has stopped, until
+    one is added again."""
+    stored = board_clans(row)
+    return [t for t in stored if t in linked] if stored else list(linked)
+
+
 # ------------------------------------------------------------------ storage
 
 
@@ -335,10 +343,6 @@ async def guild_boards(db: Database, guild_id: int) -> list[Row]:
 
 async def all_boards(db: Database) -> list[Row]:
     return await db.fetchall("SELECT * FROM autoboards ORDER BY id")
-
-
-async def count_boards(db: Database, guild_id: int) -> int:
-    return await db.fetchval("SELECT COUNT(*) FROM autoboards WHERE guild_id = ?", (guild_id,), 0)
 
 
 async def delete_board(db: Database, guild_id: int, board_id: int) -> bool:
