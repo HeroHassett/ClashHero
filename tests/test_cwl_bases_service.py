@@ -334,7 +334,7 @@ async def test_the_notice_says_that_swapped_players_keep_their_base(db, monkeypa
     assert notices(w.channel) == []
     r2 = await rounds.prepare_round(w.bot, event(2, lineup))
     panel = (await cwl_bases.get_round(db, r2))["panel_message_id"]
-    keep = "**TH16** and **TH15**, so those players keep the base they have"
+    keep = "**TH16** and **TH15**, so 2 players keep the base they have"
     assert notices(w.channel) == [out_of(keep, 2, panel)]
     r3 = await rounds.prepare_round(w.bot, event(3, lineup))
     panel = (await cwl_bases.get_round(db, r3))["panel_message_id"]
@@ -347,9 +347,26 @@ async def test_the_notice_tells_who_keeps_their_base_from_who_has_none(db, monke
     await next_round(w, 1)
     r2 = await rounds.prepare_round(w.bot, event(2, (*LINEUP, ("#P3", "Charlie", 16))))
     panel = (await cwl_bases.get_round(db, r2))["panel_message_id"]
-    keep = "**TH16**, so those players keep the base they have"
+    keep = "**TH16**, so 2 players keep the base they have"
     expected = out_of(f"{keep}. 1 TH16 player has no base for this round", 2, panel)
     assert notices(w.channel) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("spare", "keep"), [(1, "2 players keep the base they have"), (2, "1 player keeps the base they have")]
+)
+async def test_the_notice_counts_only_those_who_keep_their_base(db, monkeypatch, spare, keep):
+    """The last fresh bases go to some of the three."""
+    w = await world(db, monkeypatch)
+    lineup = (*LINEUP, ("#P3", "Charlie", 16))
+    await add_bases(db, "Ring", "Moat", "Island")
+    await next_round(w, 1, lineup)
+    await add_bases(db, *("Spiral", "Box")[:spare])
+    r2 = await rounds.prepare_round(w.bot, event(2, lineup))
+    got_one = [a for a in (await rows_by_tag(db, r2)).values() if a["status"] == "draft"]
+    assert len(got_one) == spare
+    panel = (await cwl_bases.get_round(db, r2))["panel_message_id"]
+    assert notices(w.channel) == [out_of(f"**TH16**, so {keep}", 2, panel)]
 
 
 async def test_a_notice_beside_a_panel_that_isnt_out_yet_has_no_link(db, monkeypatch):
@@ -423,7 +440,7 @@ async def test_base_held_last_round_is_not_fresh_before_its_usage_is_recorded(db
         "initial",
         None,
     )
-    keep = "**TH16**, so those players keep the base they have"
+    keep = "**TH16**, so 1 player keeps the base they have"
     assert notices(w.channel) == [out_of(f"{keep}. 1 TH16 player has no base for this round", 2)]
 
 
@@ -1234,7 +1251,7 @@ async def test_three_star_with_no_fresh_base_left_says_so_once(db, monkeypatch):
     assert (after["#P1"]["status"], after["#P1"]["base_id"]) == ("kept", ring)
     assert after["#P2"] == before["#P2"] and w.dms.calls == []
     panel = (await cwl_bases.get_round(db, r2))["panel_message_id"]
-    said = [out_of("**TH16**, so those players keep the base they have", 2, panel)]
+    said = [out_of("**TH16**, so 1 player keeps the base they have", 2, panel)]
     assert notices(w.channel) == said
     # Another 3-star on the same base: not said twice.
     assert await rounds.on_three_star(w.bot, war(1), attack("#P1", attacker="#E2"), NOW) is False
@@ -1281,7 +1298,7 @@ async def test_three_star_swap_never_hands_out_other_kinds_of_layout(db, monkeyp
     after = plain(await rows_by_tag(db, r2))
     assert after == before | {"#P1": {**before["#P1"], "reason": "paused"}} and w.dms.calls == []
     panel = (await cwl_bases.get_round(db, r2))["panel_message_id"]
-    assert notices(w.channel) == [out_of("**TH16**, so those players keep the base they have", 2, panel)]
+    assert notices(w.channel) == [out_of("**TH16**, so 1 player keeps the base they have", 2, panel)]
 
 
 async def test_each_town_hall_out_of_bases_after_a_three_star_is_said(db, monkeypatch):
@@ -1295,7 +1312,7 @@ async def test_each_town_hall_out_of_bases_after_a_three_star_is_said(db, monkey
         await rounds.on_three_star(w.bot, war(1), attack(tag), NOW)
     panel = (await cwl_bases.get_round(db, r2))["panel_message_id"]
     assert notices(w.channel) == [
-        out_of(f"**TH{th}**, so those players keep the base they have", 2, panel) for th in (16, 15)
+        out_of(f"**TH{th}**, so 1 player keeps the base they have", 2, panel) for th in (16, 15)
     ]
 
 
@@ -1310,7 +1327,7 @@ async def test_a_notice_after_a_three_star_that_couldnt_be_posted_is_posted_late
     w.bot.channels[CHANNEL] = w.channel
     await rounds.prepare_round(w.bot, event(2))  # announced again
     panel = (await cwl_bases.get_round(db, r2))["panel_message_id"]
-    assert notices(w.channel) == [out_of("**TH16**, so those players keep the base they have", 2, panel)]
+    assert notices(w.channel) == [out_of("**TH16**, so 2 players keep the base they have", 2, panel)]
 
 
 # ------------------------------------------------------------------ recording use

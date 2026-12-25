@@ -306,8 +306,9 @@ def out_of_fresh_text(
     their players (``rows``: the round's), and what to do about it."""
     theirs = [a for a in rows if a["status"] != "withdrawn" and a["town_hall"] in town_halls]
     text = f"No fresh bases left for {and_list([f'**TH{th}**' for th in town_halls])}"
-    if any(a["reason"] == "paused" for a in theirs):
-        text += ", so those players keep the base they have"
+    paused = sum(a["reason"] == "paused" for a in theirs)  # some of them may have got the last fresh ones
+    if paused:
+        text += f", so {plural(paused, 'player')} {'keeps' if paused == 1 else 'keep'} the base they have"
     without = Counter(a["town_hall"] for a in theirs if a["status"] == "draft" and a["base_id"] is None)
     if without:
         who = and_list([plural(without[th], f"TH{th} player") for th in town_halls if without[th]])
