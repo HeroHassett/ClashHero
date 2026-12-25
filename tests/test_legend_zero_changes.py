@@ -62,7 +62,7 @@ def test_clan_day_summary():
 
 def test_top_today():
     rows = [{"player_tag": "#A", "name": "Amy", "trophies": 5000, "total": 0, "battles": 0}]
-    assert code_rows(cog.top_today_table(rows))[2].split()[:4] == ["1", "5000", "0", "0"]
+    assert code_rows(cog.top_today_table(rows, "offense"))[1].split() == ["1", "5000", "0", "0", "Amy"]
 
 
 def test_day_view_summary_battles_and_footer():

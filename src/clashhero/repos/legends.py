@@ -1008,17 +1008,20 @@ async def top_today(
 ) -> list[Row]:
     """Best offense (most gained) or best defense (least lost) today among tracked players in Legend
     League I, or (``weekly``) in the leagues below: there all of a week's attacks can be played in one
-    day, and a defense earns trophies. The type of a battle worked out from the trophies isn't known,
-    so what the day started with says it."""
+    day, and a defense earns trophies. Those players only compare within their league, so the best of
+    every league come first, then the second of every league, and so on. The type of a battle worked out
+    from the trophies isn't known, so what the day started with says it."""
     kind = "attack" if mode == "offense" else "defense"
     # Offense: most gained. Defense totals are <= 0 in Legend League I, so "least lost" is also DESC.
+    best = "SUM(e.trophies) DESC, COUNT(*) DESC"
+    place = f"ROW_NUMBER() OVER (PARTITION BY p.league ORDER BY {best}), " if weekly else ""
     return await db.fetchall(
-        "SELECT e.player_tag, p.name, p.trophies, SUM(e.trophies) AS total, COUNT(*) AS battles "
+        "SELECT e.player_tag, p.name, p.league, p.trophies, SUM(e.trophies) AS total, COUNT(*) AS battles "
         "FROM legend_events e LEFT JOIN players p ON p.player_tag = e.player_tag "
         "LEFT JOIN legend_days d ON d.player_tag = e.player_tag AND d.legend_day = e.legend_day "
         "WHERE e.legend_day = ? AND e.kind = ? "
         "AND COALESCE(e.battle_type = 'ranked', d.start_trophies < ?, 0) = ? "
-        "GROUP BY e.player_tag HAVING COUNT(*) >= ? ORDER BY total DESC, battles DESC LIMIT ?",
+        f"GROUP BY e.player_tag HAVING COUNT(*) >= ? ORDER BY {place}{best} LIMIT ?",
         (legend_day, kind, LEGEND_ONE_LOWEST, weekly, min_battles, limit),
     )
 
