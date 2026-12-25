@@ -185,6 +185,17 @@ def test_a_past_days_button_names_the_day(monkeypatch):
     assert _buttons(cog.legend_view_row("season", TAG, DAY))[0].label == "Nov 07"
 
 
+async def test_only_the_season_history_leads_to_another_season(day):
+    await day.execute("INSERT INTO legend_days VALUES (?, '2026-10-20', '2026-10-05', 5200, 5200)", (TAG,))
+    interaction = FakeInteraction(day)
+    await cog.LegendViewButton("season", TAG, DAY, levels=True).callback(interaction)
+    last = _buttons(interaction.edits[0]["view"])[-1]
+    assert (last.label, last.emoji, last.disabled) == ("Last season", None, False)  # as under /clan donations
+    assert last.custom_id == f"lg:v:season:{TAG[1:]}:2026-11-01:dl"  # with the details and levels on
+    for view in ("day", "def", "att"):
+        assert len(_buttons((await press(day, view))["view"])) == 4
+
+
 def test_button_emojis(monkeypatch):
     plain = _buttons(cog.legend_view_row("day", TAG, DAY))
     assert [str(b.emoji) for b in plain] == ["⏱️", "📈", "🛡️", "⚔️"]
