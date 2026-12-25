@@ -156,8 +156,8 @@ def _now() -> datetime:
 
 
 def _past_season(raw: str | None) -> Window | None:
-    """The season option of a leaderboard: a season that's over, or None for today's board (nothing
-    given, or the running season)."""
+    """The season option: a season that's over, or None for the running one (also when nothing is
+    given)."""
     if not raw:
         return None
     window, now = season_for_date(raw), _now()
@@ -3129,12 +3129,8 @@ class Legends(BaseCog):
     ) -> None:
         tag = await self._resolve_player(interaction, player, user)
         day = legend_day_id(_now())  # opens on the season's day-by-day history; Today is a click away
-        if season:
-            window = season_for_date(season)
-            if window is None:
-                raise ResolveError(PICK_SEASON)
-            if not window.contains(_now()):  # another season: up to its last day
-                day = legend_day_id(min(window.end, _now()) - timedelta(seconds=1))
+        if past := _past_season(season):  # up to its last day
+            day = legend_day_id(past.end - timedelta(seconds=1))
         await interaction.response.defer()
         await _send_view(interaction, "season", tag, day, details=details or levels, levels=levels)
 
