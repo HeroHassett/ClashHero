@@ -18,6 +18,7 @@ from test_cwl_bases_service import (
     SEASON,
     add_bases,
     add_image,
+    due_time,
     event,
     labels,
     notices,
@@ -1127,6 +1128,89 @@ async def test_send_after_an_earlier_send_sends_the_remaining_draft(db, monkeypa
     assert (bravo["status"], bravo["delivered_via"]) == ("sent", "channel")
     assert "bases sent to 1 player" in reply(it)
     assert len(w.dms.to(101)) == 1  # Alpha isn't sent theirs again
+
+
+async def test_send_now_without_any_base_leaves_the_round_to_the_auto_send(db, monkeypatch):
+    """There was nothing to send, so the round hasn't gone out: bases added and picked afterwards go
+    out by themselves."""
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await press_round(await panel_view(w, rid), "send", act(w.bot))
+    assert (await cwl_bases.get_round(db, rid))["sent_at"] is None
+    await add_bases(db, "Ring", "Moat")
+    await press_round(await panel_view(w, rid), "repick", act(w.bot))
+    await rounds.tick(w.bot, await due_time(db, rid))
+    assert sorted(c.user_id for c in w.dms.calls) == [101, 102]
+    assert (await cwl_bases.get_round(db, rid))["sent_at"] is not None
+
+
+async def test_send_now_with_nothing_left_keeps_when_the_round_went_out(db, monkeypatch):
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    earlier = (NOW - timedelta(hours=1)).isoformat()
+    await db.execute("UPDATE cwl_base_rounds SET sent_at = ? WHERE id = ?", (earlier, w.rid))
+    await press_round(await panel_view(w, w.rid), "send", act(w.bot))
+    assert (await cwl_bases.get_round(db, w.rid))["sent_at"] == earlier
+
+
+async def repicked(w, rid):
+    """The answer to **Re-pick** after a base was added for a round that had none."""
+    await add_bases(w.bot.db, "Ring")
+    return reply(await press_round(await panel_view(w, rid), "repick", act(w.bot)))
+
+
+async def test_repick_says_when_the_new_picks_go_out(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    rid = await rounds.prepare_round(w.bot, event(1))
+    due = await due_time(db, rid)
+    assert f"They go out at {ts(due, 't')}, or now with **Send now**." in await repicked(w, rid)
+
+
+async def test_repick_after_the_auto_send_time_says_that_they_go_out_now(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    rid = await rounds.prepare_round(w.bot, event(1))
+    drafted = (NOW - timedelta(hours=4)).isoformat()
+    await db.execute("UPDATE cwl_base_rounds SET prepared_at = ? WHERE id = ?", (drafted, rid))
+    text = await repicked(w, rid)
+    assert "They go out within a minute." in text and "Send now" not in text
+
+
+@pytest.mark.parametrize("off", ["auto_send", "enabled"])
+async def test_repick_without_auto_send_leaves_the_sending_to_leaders(db, monkeypatch, off):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    rid = await rounds.prepare_round(w.bot, event(1))
+    settings = await cwl_bases.get_settings(db, 1, "#C")
+    await cwl_bases.save_settings(db, 1, "#C", replace(settings, **{off: False}), by=7)
+    assert "They go out when a leader presses **Send now**." in await repicked(w, rid)
+
+
+async def test_repick_after_the_round_went_out_says_to_send_them(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Moat")  # one base for two players
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await press_round(await panel_view(w, rid), "send", act(w.bot))
+    assert "Press **Send now** to send them." in await repicked(w, rid)
+
+
+async def test_repick_that_finds_no_new_base_promises_no_sending(db, monkeypatch):
+    """The only base left for Alpha's swap was deleted: they keep theirs, so nothing goes out."""
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    lineup = LINEUP[:1]
+    ring, moat = await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1, lineup)), by=MANAGER)
+    rid = await rounds.prepare_round(w.bot, event(2, lineup))
+    await base_repo.delete_base(db, moat)
+    text = reply(await press_round(await panel_view(w, rid), "repick", act(w.bot)))
+    assert "keeps Ring (no fresh base left)" in text and "go out" not in text
 
 
 async def test_change_refused_after_lock(db, monkeypatch):

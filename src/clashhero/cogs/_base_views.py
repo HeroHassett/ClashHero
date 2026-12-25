@@ -130,6 +130,13 @@ def auto_send_at(round_row: Mapping[str, Any], minutes: int) -> datetime | None:
     return due
 
 
+def _auto_send_due(round_row: Mapping[str, Any], settings: CwlBaseSettings) -> datetime | None:
+    """When the round's bases go out by themselves; None when they wait for a leader."""
+    if not (settings.enabled and settings.auto_send):
+        return None
+    return auto_send_at(round_row, settings.auto_send_after_minutes)
+
+
 def _send_line(round_row: Mapping[str, Any], settings: CwlBaseSettings, to_send: int) -> str:
     if round_row["sent_at"]:
         return f"📨 Sent {ts(round_row['sent_at'], 'R')}"
@@ -137,8 +144,7 @@ def _send_line(round_row: Mapping[str, Any], settings: CwlBaseSettings, to_send:
         return f"{_icon('done')} Nothing to send: everyone keeps their base."
     if not settings.enabled:
         return f"{_icon('warning')} CWL bases are off: no auto-send (a leader can still send it)"
-    due = auto_send_at(round_row, settings.auto_send_after_minutes) if settings.auto_send else None
-    if due is not None:
+    if (due := _auto_send_due(round_row, settings)) is not None:
         return f"{_icon('time')} Auto-send {ts(due, 'R')} unless a leader sends it sooner"
     return f"{_icon('time')} Waiting for a leader to send it"
 
@@ -297,8 +303,11 @@ class RoundButton(
         from clashhero.cogs._cwl_base_rounds import repick_round
 
         await interaction.response.defer(ephemeral=True, thinking=True)
-        report = await repick_round(interaction.client, rnd["id"])
-        await interaction.followup.send(embed=repick_embed(report), ephemeral=True)
+        bot = interaction.client
+        report = await repick_round(bot, rnd["id"])
+        rnd = await cwl_repo.get_round(bot.db, rnd["id"]) or rnd  # it may have gone out meanwhile
+        settings = await cwl_repo.get_settings(bot.db, rnd["guild_id"], rnd["clan_tag"])
+        await interaction.followup.send(embed=repick_embed(report, rnd, settings), ephemeral=True)
 
     async def _send(self, interaction: discord.Interaction, rnd: Mapping[str, Any]) -> None:
         from clashhero.cogs import _cwl_base_rounds as rounds
@@ -323,8 +332,20 @@ class RoundButton(
         await SettingsView.show(interaction, interaction.client, rnd["guild_id"], rnd["clan_tag"])
 
 
-def repick_embed(report: Any) -> discord.Embed:
-    """What a re-pick changed (``report``: a ``RepickReport``)."""
+def _going_out(round_row: Mapping[str, Any], settings: CwlBaseSettings) -> str:
+    """When the bases picked again for a round reach the players."""
+    if round_row["sent_at"]:
+        return "Press **Send now** to send them."
+    due = _auto_send_due(round_row, settings)
+    if due is None:
+        return "They go out when a leader presses **Send now**."
+    if due <= datetime.now(UTC):
+        return "They go out within a minute."
+    return f"They go out at {ts(due, 't')}, or now with **Send now**."
+
+
+def repick_embed(report: Any, round_row: Mapping[str, Any], settings: CwlBaseSettings) -> discord.Embed:
+    """What a re-pick changed (``report``: a ``RepickReport``), and when the new bases go out."""
     if not report.redrafted:
         return ok_embed(
             "Nothing to re-pick: no base the bot picked is waiting to be sent, and no swap is paused."
@@ -335,10 +356,9 @@ def repick_embed(report: Any) -> discord.Embed:
     for c in report.changes:
         new = f"keeps {_md(c.new)} (no fresh base left)" if c.kept else _md(c.new)
         lines.append(f"**{_md(c.player)}**: {_md(c.old)} → {new}")
-    lines.append(
-        "-# A leader's picks and bases sent, set or kept stay as they are. New picks go out with the "
-        "round, or with **Send now** once it went out."
-    )
+    if any(c.new and not c.kept for c in report.changes):
+        lines.append(_going_out(round_row, settings))
+    lines.append("-# A leader's picks and bases sent, set or kept stay as they are.")
     return ok_embed("\n".join(lines))
 
 
