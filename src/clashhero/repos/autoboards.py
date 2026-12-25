@@ -8,7 +8,8 @@ Discord couldn't take the board. ``message_id`` is the message to edit: a live b
 post of a war board as long as wars of its season are still on.
 
 Clan Games go by calendar months, so a 28-day season ends in the middle of them or days before they
-start: for a Clan Games board "season end" is the end of the Clan Games.
+start: for a Clan Games board "season end" is the end of the Clan Games. On the other fixed schedules
+it's posted while they run and once with the final result; then it rests until the next ones.
 """
 
 from __future__ import annotations
@@ -212,6 +213,17 @@ def initial_last_run(s: Schedule, now: datetime, anchor: datetime | None = None)
     return previous_slot(s, _utc(now) - s.settle, anchor)
 
 
+def _games_before(slot: datetime) -> Window:
+    """The latest Clan Games of which there's something to show at ``slot``."""
+    return latest_clan_games(slot - timedelta(seconds=1))
+
+
+def _rests(s: Schedule, slot: datetime, last_run: datetime | None) -> bool:
+    """Whether a Clan Games board would only repeat itself at ``slot``: its last post has the final result
+    of the latest games already."""
+    return s.clan_games and last_run is not None and games_over(_games_before(slot), last_run)
+
+
 def due_slot(
     s: Schedule, now: datetime, last_run: datetime | None, anchor: datetime | None = None
 ) -> datetime | None:
@@ -223,7 +235,7 @@ def due_slot(
             return now
         return None
     slot = previous_slot(s, now - s.settle, anchor)
-    if last_run is not None and slot <= _utc(last_run):
+    if (last_run is not None and slot <= _utc(last_run)) or _rests(s, slot, last_run):
         return None
     if now - post_time(s, slot) > GRACE[s.kind]:
         return None  # missed while offline; wait for the next slot
@@ -246,16 +258,29 @@ def next_post_time(
         return max(now, _utc(last_run) + timedelta(minutes=s.interval_minutes or DEFAULT_LIVE_MINUTES))
     if due_slot(s, now, last_run, anchor) is not None:
         return now
-    return post_time(s, next_slot(s, now - s.settle, anchor))
+    slot = next_slot(s, now - s.settle, anchor)
+    if _rests(s, slot, last_run):
+        slot = next_slot(s, next_clan_games(_games_before(slot)).start, anchor)
+    return post_time(s, slot)
 
 
 def reference_time(s: Schedule, slot: datetime | None, now: datetime) -> datetime:
-    """The moment whose season/day a post describes. Season-end and reset posts describe the
-    period that just ended; everything else the current one (the latest Clan Games stay the ones
-    that just ended until the next start)."""
-    if slot is not None and s.kind in ("season_end", "legend_reset") and not s.clan_games:
-        return _utc(slot) - timedelta(seconds=1)
-    return _utc(now)
+    """The moment whose season/day a post describes. Season-end and reset posts describe the period that
+    just ended. So does a weekly one on the first day of a season: that has nothing to show yet, and the
+    end of the season before would be on no weekly board. Everything else describes the current one (the
+    latest Clan Games stay the ones that just ended until the next start). ``slot`` None: a board posted
+    by hand. A season-end one has the last season then too, a reset one today."""
+    now, second = _utc(now), timedelta(seconds=1)
+    if s.clan_games:
+        return now
+    if s.kind == "season_end":
+        return _utc(slot or previous_slot(s, now)) - second
+    if s.kind == "legend_reset" and slot is not None:
+        return _utc(slot) - second
+    season = game_season(now).start
+    if s.kind == "weekly" and _utc(slot or now) < season + timedelta(days=1):
+        return season - second
+    return now
 
 
 def board_clans(row: Any) -> list[str]:
