@@ -70,26 +70,30 @@ def table_lines(embed) -> list[str]:
 async def test_the_donations_line_up_on_the_right(db, clan):
     await season_numbers(db, [("#2PP", 14221, 9866, 0), ("#2QQ", 950, 1210, 0), ("#2LL", 8, 0, 0)])
     assert table_lines(await page(db, "donations")) == [
-        "# DON    REC   RATIO NAME",
-        "1 14,221 9,866   1.4 Alice",
-        "2    950 1,210   0.8 Bob",
-        "3      8     0     ∞ Carol",
+        "DON    REC   RATIO NAME",
+        "14,221 9,866   1.4 Alice",
+        "   950 1,210   0.8 Bob",
+        "     8     0     ∞ Carol",
     ]
 
 
 async def test_the_donations_say_how_many_are_left_out(db, clan):
     await season_numbers(db, [(f"#{i}", 1000 - i, 5, 0) for i in range(88)])
     embed = await page(db, "donations")
-    assert table_lines(embed)[-1].split() == ["50", "951", "5", "190.2", "#49"]
+    _, *lines = table_lines(embed)
+    assert len(lines) == 50 and lines[-1].split() == ["951", "5", "190.2", "#49"]
     assert embed.description.endswith("```\n… and 38 more")
 
 
-async def test_the_donations_fit_a_phone(db, clan):
-    """With the ratio beside them, the longest names lose their last letters."""
+@pytest.mark.parametrize(
+    ("donated", "received", "name"), [(9866, 4752, "Sir Lancelot 15"), (114221, 109866, "Sir Lancel…")]
+)
+async def test_the_donations_fit_a_phone(db, clan, donated, received, name):
+    """The longest names are whole beside numbers of four figures; bigger ones take their last letters."""
     await db.execute("UPDATE players SET name = 'Sir Lancelot 15'")
-    await season_numbers(db, [("#2PP", 114221, 109866, 0), ("#2QQ", 90, 81210, 0)])
+    await season_numbers(db, [("#2PP", donated, received, 0), ("#2QQ", 90, 8121, 0)])
     lines = table_lines(await page(db, "donations"))
-    assert max(map(display_width, lines)) == SMALL_PHONE_WIDTH and lines[1].endswith(" Sir Lanc…")
+    assert max(map(display_width, lines)) == SMALL_PHONE_WIDTH and lines[1].endswith(f" {name}")
 
 
 # ------------------------------------------------------------------ /clan members and /clan lastseen
