@@ -309,7 +309,7 @@ async def round_3(world):
                 lineup(world, *changes[hour])
             await world.look(war.prep + hour * timedelta(hours=1) + MINUTE)
             if hour == restart_after:
-                world.bot.logs = logs_mod.Logs(world.bot)
+                await world.restart()
         for channel in (world.channel, world.other):
             channel.messages = [m for m in channel.messages if "round 3" in str(m)]
         await world.watch(war.start - LOOK, war.start + 3 * LOOK)
@@ -349,6 +349,16 @@ async def test_another_channel_gets_the_late_change_too(world, round_3):
     assert world.channel.told == [f"{PREP_3}: Preparation day", BATTLE_3]
     assert world.other.told == [LINEUP_3, LINEUP_3]
     assert [names_of(m) for m in world.other.messages] == [{"Cid", "Dan"}, {"Bob", "Cid", "Dan", "Eve"}]
+
+
+async def test_a_restart_doesnt_tell_a_late_change_before_the_battle_day(world, round_3):
+    """The bot finds the preparation again. Told then, only the lineup log's channel would hear of it."""
+    await world.db.set_clan_log(1, CLAN, "cwl_lineup_change", 200)
+    await round_3.play({5: (round_3.ann, round_3.bob, DAN)}, restart_after=10)
+    assert world.channel.told == [f"{PREP_3}: Preparation day", BATTLE_3]
+    [lineup_post] = world.other.messages
+    assert lineup_post.embed.timestamp == world.api.rounds[2].start
+    assert names_of(lineup_post) == names_of(world.channel.messages[1]) == {"Cid", "Dan"}
 
 
 @pytest.mark.parametrize("changed", [False, True])

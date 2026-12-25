@@ -1220,11 +1220,14 @@ class Logs(BaseCog):
                 yield WarPost("war_state", embed)
         except Exception:
             log.exception("Couldn't post the CWL preparation of %s round %s", e.clan_tag, e.round_no)
+        # Marked even when nobody changed: after a restart the preparation is found again, and who changed
+        # since is told as the battle day begins, in every channel (_late_changes).
+        first = await self.db.clan_log_targets(e.clan_tag, "cwl_lineup_change") and await mark_round_post(
+            self.db, e.clan_tag, e.season, e.round_no, "lineup", since=since
+        )
         if not (added or removed):
             return
-        if await self.db.clan_log_targets(e.clan_tag, "cwl_lineup_change") and await mark_round_post(
-            self.db, e.clan_tag, e.season, e.round_no, "lineup", since=since
-        ):
+        if first:
             embed = E.cwl_lineup_embed(
                 e.round_no, added, removed, clan_name=name, clan_tag=e.clan_tag, badge_url=badge, at=at
             )
