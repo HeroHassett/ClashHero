@@ -109,6 +109,89 @@ def test_a_clan_games_board_ends_with_the_clan_games():
     assert repo.due_slot(s, at(28, 8, 15, month=12), last) == december
 
 
+def _play(s: Schedule, created: datetime, until: datetime, away=()) -> tuple[list[str], list[str]]:
+    """When a board is posted if the bot looks every quarter of an hour, but on the days ``away``. And the
+    times it named beforehand as those of its next post."""
+    now, last = created, repo.initial_last_run(s, created)
+    posts, named = [], set()
+    while now < until:
+        if now.date().isoformat() not in away:
+            if (slot := repo.due_slot(s, now, last)) is not None:
+                posts.append(now)
+                last = slot
+            named.add(repo.next_post_time(s, now, last))
+        now += timedelta(minutes=15)
+    named = sorted(time for time in named if time < until)
+    return [f"{t:%b %d %H:%M}" for t in posts], [f"{t:%b %d %H:%M}" for t in named]
+
+
+@pytest.mark.parametrize(
+    ("schedule", "until", "posts"),
+    [
+        (
+            ("daily", 18, 0),
+            24,
+            ["Dec 26 18:00", "Dec 27 18:00", "Dec 28 18:00", "Jan 22 18:00", "Jan 23 18:00"],
+        ),
+        # They start and end at 08:00.
+        (("daily", 8, 0), 24, ["Dec 27 08:00", "Dec 28 08:00", "Dec 29 08:00", "Jan 23 08:00"]),
+        (("weekly", 18, 0, 1), 27, ["Dec 29 18:00", "Jan 26 18:00"]),  # Tuesdays
+        (("legend_reset",), 24, ["Dec 27 05:15", "Dec 28 05:15", "Dec 29 05:15", "Jan 23 05:15"]),
+    ],
+)
+def test_a_clan_games_board_rests_from_the_final_result_to_the_next_games(schedule, until, posts):
+    s = Schedule(*schedule, clan_games=True)
+    until = datetime(2027, 1, until, tzinfo=UTC)
+    assert _play(s, at(26, 12, month=12), until) == (posts, posts)
+
+
+def test_a_clan_games_board_created_between_two_games_starts_with_the_next():
+    s = Schedule("daily", 18, 0, clan_games=True)
+    now, until = datetime(2027, 1, 5, 12, tzinfo=UTC), datetime(2027, 1, 23, tzinfo=UTC)
+    assert _play(s, now, until) == (["Jan 22 18:00"], ["Jan 22 18:00"])
+
+
+def test_the_final_result_of_the_clan_games_comes_after_an_outage_too():
+    s = Schedule("daily", 18, 0, clan_games=True)
+    away = ("2026-12-28", "2026-12-29")
+    posts, _ = _play(s, at(27, 12, month=12), datetime(2027, 1, 22, tzinfo=UTC), away)
+    assert posts == ["Dec 27 18:00", "Dec 30 18:00"]
+
+
+def test_other_boards_and_live_ones_dont_rest_between_two_clan_games():
+    now, last = at(30, 18, month=12), at(29, 18, month=12)
+    assert repo.due_slot(Schedule("daily", 18, 0), now, last) == now
+    live = Schedule("live", interval_minutes=30, clan_games=True)
+    assert repo.due_slot(live, now, last) == now
+
+
+@pytest.mark.parametrize(
+    ("slot", "season"),
+    [
+        (at(28, 2, month=12), "2026-11-30"),  # three hours before it ends
+        (at(28, 5, month=12), "2026-11-30"),
+        (at(28, 18, month=12), "2026-11-30"),
+        (at(29, 4, 59, month=12), "2026-11-30"),
+        (at(31, 18, month=12), "2026-12-28"),
+        (datetime(2027, 1, 4, 18, tzinfo=UTC), "2026-12-28"),
+    ],
+)
+def test_a_weekly_board_on_the_first_day_of_a_season_is_about_the_one_before(slot, season):
+    """The new one has nothing to show yet, and the last week of the old one was on no weekly board."""
+    weekly = Schedule("weekly", slot.hour, slot.minute, slot.weekday())
+    assert game_season(repo.reference_time(weekly, slot, slot)).id == season
+    daily = Schedule("daily", slot.hour, slot.minute)
+    assert repo.reference_time(daily, slot, slot) == slot
+    games = Schedule("weekly", slot.hour, slot.minute, slot.weekday(), clan_games=True)
+    assert repo.reference_time(games, slot, slot) == slot
+
+
+def test_a_weekly_board_thats_late_isnt_about_a_season_that_began_meanwhile():
+    monday = Schedule("weekly", 4, 0, 0)
+    ref = repo.reference_time(monday, at(28, 4, month=12), at(28, 5, 30, month=12))
+    assert game_season(ref).id == "2026-11-30"
+
+
 def test_legend_reset_created_just_after_reset_still_posts():
     s = Schedule("legend_reset")
     last = repo.initial_last_run(s, at(7, 5, 2))  # within the settle window
@@ -803,7 +886,7 @@ async def _posted_after_the_season(db, board: str, schedule: str, clans=None) ->
     )
     ch = _Channel()
     boards = cog.Autoboards(_Bot(db, {100: ch}))
-    sched = Schedule(schedule, 5, 15) if schedule == "daily" else Schedule(schedule)
+    sched = Schedule(*{"daily": ("daily", 5, 15), "weekly": ("weekly", 5, 15, 0)}.get(schedule, (schedule,)))
     bid = await repo.create_board(db, 1, board, clans, 100, sched, 9, at(29, 12))
     assert await boards.run_board(await repo.get_board(db, 1, bid), at(30, 5, 15)) == "ok"
     return ch.sent[0]["embed"].description
@@ -814,15 +897,20 @@ def _rows(body: str) -> list[list[str]]:
     return [line.split() for line in body.splitlines() if line.strip()[:1].isdigit()]
 
 
-async def test_the_season_end_board_has_the_final_standings(db):
-    body = await _posted_after_the_season(db, "legends", "season_end")
+ON_THAT_MONDAY = pytest.mark.parametrize("schedule", ["season_end", "weekly"])
+
+
+@ON_THAT_MONDAY
+async def test_the_season_end_board_has_the_final_standings(db, schedule):
+    body = await _posted_after_the_season(db, "legends", schedule)
     assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
     assert _rows(body) == [["1", "5611", "Ann"], ["2", "5420", "Cid"]]
     assert "ATK" not in body  # what was won and lost is the last day's only
 
 
-async def test_the_season_end_trophies_board_has_the_final_trophies(db):
-    body = await _posted_after_the_season(db, "trophies", "season_end")
+@ON_THAT_MONDAY
+async def test_the_season_end_trophies_board_has_the_final_trophies(db, schedule):
+    body = await _posted_after_the_season(db, "trophies", schedule)
     assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
     # Beta's total: Cid's final trophies and Bob's current ones
     assert _rows(body)[:2] == [["2", "9,520", "4,760", "Beta"], ["1", "5,611", "5,611", "Alpha"]]
@@ -841,9 +929,10 @@ async def test_a_season_has_the_same_dates_for_every_reader(db, board):
     assert body.splitlines()[0] == "Season Nov 2 – Nov 30, 2026"
 
 
+@pytest.mark.parametrize("schedule", ["season_end", "weekly", "legend_reset"])
 @pytest.mark.parametrize("board", SEASONAL)
-async def test_every_season_end_board_says_that_its_standings_are_final(db, board):
-    body = await _posted_after_the_season(db, board, "season_end")
+async def test_every_board_about_a_season_thats_over_says_that_its_standings_are_final(db, board, schedule):
+    body = await _posted_after_the_season(db, board, schedule)
     assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n") and "Season" not in body
 
 
@@ -935,13 +1024,13 @@ def tick(monkeypatch):
     return tick
 
 
-async def _season_ends_during_a_war(db, tick, board="war_results"):
+async def _season_ends_during_a_war(db, tick, board="war_results", schedule=("season_end",)):
     """The board that is posted on November 30 while a war of Alpha is on, and its channel."""
     await _seed(db, "2026-11-02")
     await add_war(db, at(29, 9), None, state="inWar")
     ch = _Channel()
     boards = cog.Autoboards(_Bot(db, {100: ch}))
-    await repo.create_board(db, 1, board, ["#C1"], 100, Schedule("season_end"), 9, at(29, 12))
+    await repo.create_board(db, 1, board, ["#C1"], 100, Schedule(*schedule), 9, at(29, 12))
     await tick(boards, at(30, 5, 15))
     assert ["still on" in sent["embed"].description for sent in ch.sent] == [True]
     return boards, ch
@@ -967,6 +1056,14 @@ async def test_the_final_post_is_edited_once_when_the_last_war_is_over(db, tick,
     assert result in body and "still on" not in body
     await tick(boards, at(1, 8, 6, month=12))
     assert (len(ch.edits), len(ch.sent)) == (1, 1)
+
+
+async def test_the_final_post_of_a_weekly_board_is_edited_too(db, tick):
+    boards, ch = await _season_ends_during_a_war(db, tick, schedule=("weekly", 5, 15, 0))
+    await _war_ends(db)
+    await tick(boards, at(1, 8, 5, month=12))
+    [(_, edit)] = ch.edits
+    assert edit["embed"].description.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
 
 
 async def test_a_final_post_that_was_deleted_is_left_alone(db, tick):
@@ -1087,8 +1184,44 @@ async def test_a_season_end_board_posted_late_has_the_games_final_ranking(db):
     assert _rows(body) == [["1", "5630", "Cid"], ["2", "5608", "Ann"]]
 
 
+# ------------------------------------------------------------------ boards posted by hand
+
+
+async def _by_hand(boards, monkeypatch, now: datetime) -> str:
+    """What /autoboard post-now posts of the first board."""
+    monkeypatch.setattr(cog, "_now", lambda: now)
+    [board, *_] = await repo.all_boards(boards.db)
+    inter = NS(guild_id=1, client=boards.bot, response=AsyncMock(), followup=AsyncMock())
+    await cog.Autoboards.post_now.callback(boards, inter, board["id"])
+    return boards.bot.channels[100].sent[-1]["embed"].description
+
+
+async def _board(db, board: str, schedule: Schedule, created: datetime) -> cog.Autoboards:
+    """The boards of a server whose first one this is."""
+    await repo.create_board(db, 1, board, None, 100, schedule, 9, created)
+    return cog.Autoboards(_Bot(db, {100: _Channel()}))
+
+
+@pytest.mark.parametrize("board", [*SEASONAL, "legends", "trophies"])
+async def test_a_season_end_board_posted_by_hand_shows_the_last_season(db, monkeypatch, board):
+    """As its scheduled posts do: the running season has no final standings yet."""
+    await _seed(db, "2026-11-02")
+    now = at(10, 12, month=12)
+    boards = await _board(db, board, Schedule("season_end"), now)
+    body = await _by_hand(boards, monkeypatch, now)
+    assert body.startswith("**Final standings · Nov 2 – Nov 30, 2026**\n")
+
+
+@pytest.mark.parametrize("schedule", [("daily", 18, 0), ("weekly", 18, 0, 0), ("legend_reset",)])
+async def test_other_boards_posted_by_hand_show_the_running_season(db, monkeypatch, schedule):
+    await _seed(db, "2026-11-30")
+    now = at(10, 12, month=12)
+    boards = await _board(db, "donations", Schedule(*schedule), now)
+    assert (await _by_hand(boards, monkeypatch, now)).startswith("Season Nov 30 – Dec 28, 2026\n")
+
+
 @pytest.mark.parametrize("board", ["legends", "trophies"])
-async def test_a_season_end_board_posted_by_hand_shows_today(db, board):
+async def test_a_reset_board_posted_by_hand_shows_today(db, monkeypatch, board):
     now = datetime.now(UTC)
     await _seed(db, game_season(now).id)
     await db.execute(
@@ -1096,8 +1229,34 @@ async def test_a_season_end_board_posted_by_hand_shows_today(db, board):
         "VALUES ('#P1', ?, 'x', 5200, 5250)",
         (legend_day_bounds(now)[0].date().isoformat(),),
     )
-    boards = cog.Autoboards(_Bot(db, {}))
-    bid = await repo.create_board(db, 1, board, None, 100, Schedule("season_end"), 9, now)
-    body = (await boards.build_embed(await repo.get_board(db, 1, bid), now, now)).description
-    assert "Final standings" not in body
+    boards = await _board(db, board, Schedule("legend_reset"), now)
+    body = await _by_hand(boards, monkeypatch, now)
     assert "5300" in body.replace(",", "")  # as the player's other pages say
+
+
+async def test_a_final_board_posted_by_hand_is_completed_too(db, tick, monkeypatch):
+    """The board was only created when the season was over, so there is no scheduled post."""
+    await _seed(db, "2026-11-02")
+    await add_war(db, at(29, 9), None, state="inWar")
+    boards = await _board(db, "war_results", Schedule("season_end"), at(30, 12))
+    assert "still on" in await _by_hand(boards, monkeypatch, at(30, 12, 5))
+    await _war_ends(db)
+    await tick(boards, at(1, 8, 5, month=12))
+    [(message, edit)] = boards.bot.channels[100].edits
+    assert message == 1001 and "still on" not in edit["embed"].description
+
+
+async def test_a_post_by_hand_leaves_the_scheduled_one_its_edit(db, tick, monkeypatch):
+    """One comes before the scheduled post, one after it."""
+    await _seed(db, "2026-11-02")
+    await add_war(db, at(29, 9), None, state="inWar")
+    boards = await _board(db, "war_results", Schedule("season_end"), at(29, 12))
+    ch = boards.bot.channels[100]
+    assert "still on" in await _by_hand(boards, monkeypatch, at(30, 5, 5))
+    await tick(boards, at(30, 5, 6))
+    assert ch.edits == []  # not the season before, which has no war left
+    await tick(boards, at(30, 5, 15))
+    await _by_hand(boards, monkeypatch, at(30, 9))
+    await _war_ends(db)
+    await tick(boards, at(1, 8, 5, month=12))
+    assert len(ch.sent) == 3 and [message for message, _ in ch.edits] == [1002]

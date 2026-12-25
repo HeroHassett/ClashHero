@@ -481,9 +481,9 @@ def clans_label(names: Sequence[str], limit: int = FOOTER_CLANS) -> str:
 
 
 def _is_final(row, ref: datetime, now: datetime) -> bool:
-    """Whether a board shows how a season ended. Posted by hand, a season-end board is about today: the
-    season isn't over."""
-    return row["schedule"] == "season_end" and game_season(ref).end <= now
+    """Whether a board shows how a season ended. At the legend-day reset two of them are about the day."""
+    about_the_day = row["schedule"] == "legend_reset" and row["board_type"] in ("trophies", "legends")
+    return game_season(ref).end <= now and not about_the_day
 
 
 # ------------------------------------------------------------------ cog
@@ -808,16 +808,23 @@ class Autoboards(BaseCog):
         if row is None:
             raise ResolveError(f"No board `#{board_id}` in this server.")
         await interaction.response.defer(ephemeral=True)
-        now = datetime.now(UTC)
+        now = _now()
         if row["schedule"] == "live":
             # Refresh now and restart the interval from here (re-read: the loop may have just
             # posted it and stored a new message id).
             await repo.claim_run(self.db, row["id"], row["last_run"], now)
             row = await repo.get_board(self.db, interaction.guild_id, board_id) or row
-        embed = await self.build_embed(row, now, now)
+        schedule = repo.Schedule.from_row(row)
+        ref = repo.reference_time(schedule, None, now)
+        # A final war board is edited after the season's last war, unless the scheduled post, which will be
+        # edited too, waits already or is still to come.
+        scheduled = repo.reference_time(schedule, repo.from_iso(row["last_run"]), now)
+        alone = not row["message_id"] and scheduled == ref
+        unfinished = alone and await self._waits_for_wars(row, ref, now)
+        embed = await self.build_embed(row, ref, now)
         if embed is None:
             raise ResolveError("None of this board's clans are linked to the server any more.")
-        status = await self.deliver(row, embed, now)
+        status = await self.deliver(row, embed, now, unfinished=unfinished)
         if status == "gone":
             raise ResolveError(f"Board `#{board_id}`'s channel no longer exists, so the board was removed.")
         if status == "later":
