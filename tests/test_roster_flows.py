@@ -1175,6 +1175,30 @@ async def test_a_suggestion_names_who_said_no_once(db, monkeypatch):
     assert answer["embeds"][-1].fields[-1].value == "**Not participating (3)**\nYeti 0, Yeti 1, Yeti 2"
 
 
+@pytest.mark.parametrize("group, min_th", [("Not participating", None), ("Available all 7 days", 17)])
+async def test_a_suggestion_doesnt_deny_a_signup_that_cant_be_picked(db, monkeypatch, group, min_th):
+    """Bo has signed up, but only Alice can be picked."""
+    await add_player(db, "#A", link=7, name="Alice", th=17)
+    await add_player(db, "#B", link=8, name="Bo", th=16)
+    rid = await make(db, category="cwl", min_th=min_th)
+    gid = (await group_ids(db, rid))[group]
+    await repo.add_member(db, rid, "#B", user_id=8, group_id=gid, name="Bo", town_hall=16, heroes_total=1)
+    _, _, answer = await suggested(db, monkeypatch)
+    top = answer["embeds"][0].description.split("\n\n")[0].split("\n")
+    assert top[0] == "**1** player to choose from"
+    assert top[-1] == "-# Nobody in this list has signed up yet."  # true, and no mark on every name
+    assert "**Bo** (`#B`)" in answer["embeds"][-1].fields[-1].value
+
+
+async def test_why_doesnt_call_an_import_an_answer(db, settings, monkeypatch):
+    """Nothing that is stored tells an imported player from one who signed up."""
+    await add_player(db, "#A", link=7)
+    await settings.create.callback(settings, FakeInteraction(settings.bot), "#C", "New", import_members=True)
+    _, _, answer = await suggested(db, monkeypatch)
+    why = answer["view"].breakdown("#A").description.split("\n")
+    assert why[1] == "Signed up: **Available all 7 days**"
+
+
 def test_the_list_of_who_was_left_out_always_fits():
     def left_out(reasons: int, players: int) -> list[str]:
         return [
