@@ -28,7 +28,8 @@ TITLE_NAME = 40  # columns of each name in a menu's title
 @dataclass(frozen=True)
 class Asked:
     """What the pages ask and where they lead. ``after``: a sentence on what can be done then;
-    ``then``: does it, answering in the message of the interaction it gets."""
+    ``then``: does it, answering in the message of the interaction it gets; ``too_late``: what a page
+    says when nobody has answered in time."""
 
     cog: Accounts
     clan_tag: str
@@ -36,6 +37,7 @@ class Asked:
     color: discord.Color | None
     after: str
     then: Callable[[discord.Interaction], Awaitable[None]]
+    too_late: str
 
 
 class _Page(EphemeralView):
@@ -48,13 +50,16 @@ class _Page(EphemeralView):
     def embed(self) -> discord.Embed:
         raise NotImplementedError
 
+    def at_timeout(self) -> dict[str, Any]:
+        return {"embed": discord.Embed(description=self.asked.too_late, color=self.asked.color), "view": None}
+
     async def turn_to(self, interaction: discord.Interaction, page: _Page) -> None:
         if interaction.response.is_done():
             await interaction.edit_original_response(embed=page.embed(), view=page)
         else:
             await interaction.response.edit_message(embed=page.embed(), view=page)
         page.origin = interaction
-        self.stop()  # or its timeout would grey out the new page
+        self.stop()  # or its timeout would end the new page
 
 
 class PlayerList(_Page):

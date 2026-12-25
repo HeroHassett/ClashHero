@@ -412,13 +412,16 @@ class Accounts(BaseCog):
         clan_tag: str,
         after: str,
         then: Callable[[discord.Interaction], Awaitable[None]],
+        *,
+        too_late: str,
     ) -> None:
         """Ask somebody without a linked account, in a private message, which player of the clan they
-        are, and link that. ``after``: a sentence on what they can do then; ``then`` does it."""
+        are, and link that. ``after``: a sentence on what they can do then; ``then`` does it;
+        ``too_late``: what the message says when they don't answer in time."""
         clan = await self.db.get_clan_row(clan_tag)
         color = await guild_color(self.bot, interaction.guild_id)
         page = await player_list(
-            Asked(self, clan_tag, clan["name"] if clan else clan_tag, color, after, then)
+            Asked(self, clan_tag, clan["name"] if clan else clan_tag, color, after, then, too_late)
         )
         await interaction.response.send_message(embed=page.embed(), view=page, ephemeral=True)
         page.origin = interaction

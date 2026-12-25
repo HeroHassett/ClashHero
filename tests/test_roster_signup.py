@@ -299,7 +299,7 @@ async def test_a_form_that_ran_out_says_that_nothing_was_saved(db, two_accounts)
         await view.on_timeout()
         [after] = origin.original_edits
         assert after["embed"].description.endswith(
-            f"Nothing was saved. Press **{name}** on the roster again."
+            f" Nothing changed on the roster. Press **{name}** there again."
         )
         assert after["view"] is None and await me.where() == {"#PQL": SUB}
 
@@ -765,6 +765,26 @@ async def test_from_no_account_to_signed_up_in_one_message(db, newcomer):
     await newcomer.press(SEVEN)
     assert await newcomer.where() == {"#PQL": SEVEN}
     assert await db.get_linked_tags(ME) == ["#PQL"]
+
+
+@pytest.mark.parametrize("steps", [0, 1, 2])
+@pytest.mark.parametrize(("start", "name"), [("sign_up", "Sign up"), ("opt_out", "Opt out")])
+async def test_a_newcomer_who_stops_halfway_knows_how_to_go_on(db, newcomer, steps, start, name):
+    """On the list, at the question, and after the link: that one is saved, and the roster unchanged."""
+    await getattr(newcomer, start)()
+    if steps > 0:
+        await newcomer.choose("#PQL")
+    if steps > 1:
+        await newcomer.press("Yes, that's me")
+    view = newcomer.page["view"]
+    origin = view.origin
+    await view.on_timeout()
+    after = origin.original_edits[-1]
+    assert after["embed"].description.endswith(
+        f" Nothing changed on the roster. Press **{name}** there again."
+    )
+    assert after["view"] is None and await newcomer.where() == {}
+    assert await db.get_linked_tags(ME) == (["#PQL"] if steps > 1 else [])
 
 
 async def test_somebody_without_an_account_can_say_no(db, newcomer):

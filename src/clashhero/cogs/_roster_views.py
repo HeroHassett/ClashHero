@@ -2757,6 +2757,12 @@ AFTER_NO = "the leaders see it, and you won't be asked again."  # what "Not part
 Page = tuple[discord.Embed, discord.ui.View | None]
 
 
+def too_late(button: str) -> str:
+    """What a private page says that ran out: true also for somebody who has linked their account on it.
+    ``button``: the one on the roster's post that opens it."""
+    return f"{ICONS['time']} Nothing changed on the roster. Press **{button}** there again."
+
+
 @dataclass(frozen=True)
 class Person:
     """A roster as somebody who presses its buttons sees it."""
@@ -2925,8 +2931,7 @@ class _Form(EphemeralView):
         self.me, self.button = me, button
 
     def at_timeout(self) -> dict[str, Any]:
-        text = f"{ICONS['time']} Nothing was saved. Press **{self.button}** on the roster again."
-        return {"embed": discord.Embed(description=text, color=self.me.color), "view": None}
+        return {"embed": discord.Embed(description=too_late(self.button), color=self.me.color), "view": None}
 
     async def save(self, interaction: discord.Interaction, work: Callable[[Any], Awaitable[Page]]) -> None:
         """Show what ``work`` returns; it gets the roster as it is now."""
@@ -3202,11 +3207,12 @@ async def _open_page(
     roster,
     page: Callable[[discord.Interaction, int], Awaitable[Page]],
     *,
+    button: str,
     known: bool,
     after: str,
 ) -> None:
     """Show ``page``. Whoever isn't ``known`` (has no linked account) says first which player they are,
-    unless the roster is closed or there's nothing they can do ``after`` that."""
+    unless the roster is closed or there's nothing they can do ``after`` that. ``button``: the pressed one."""
     if known or not after or not repo.signups_open(roster, datetime.now(UTC)):
         await show_private(interaction, *await page(interaction, roster["id"]))
         return
@@ -3215,7 +3221,7 @@ async def _open_page(
         await show_private(linked, *await page(linked, roster["id"]))
 
     accounts = interaction.client.get_cog("Accounts")
-    await accounts.which_player(interaction, roster["clan_tag"], after, then)
+    await accounts.which_player(interaction, roster["clan_tag"], after, then, too_late=too_late(button))
 
 
 class SignupButton(
@@ -3237,7 +3243,7 @@ class SignupButton(
                 f"{full}, but then you can tell the leaders that you're not playing." if can_say_no else ""
             )
         known = bool(await repo.user_accounts(db, interaction.user.id))
-        await _open_page(interaction, roster, signup_page, known=known, after=after)
+        await _open_page(interaction, roster, signup_page, button="Sign up", known=known, after=after)
 
 
 class OptOutButton(
@@ -3255,7 +3261,7 @@ class OptOutButton(
         known = bool(await repo.user_accounts(db, me)) or any(  # a signup stays its owner's without the link
             m["user_id"] == me for m in await repo.list_members(db, roster["id"])
         )
-        await _open_page(interaction, roster, optout_page, known=known, after=after)
+        await _open_page(interaction, roster, optout_page, button="Opt out", known=known, after=after)
 
 
 class RefreshButton(
