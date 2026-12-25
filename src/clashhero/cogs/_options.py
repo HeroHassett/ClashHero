@@ -22,6 +22,7 @@ ACCOUNT_OPTION = "One of your linked accounts"
 
 CHANNEL_OPTION = "Where to post it (default: this channel)"
 SEASON_OPTION = "Which season (default: this season)"
+GAMES_OPTION = "Which Clan Games (default: the latest)"
 
 
 def games_cap_option() -> str:

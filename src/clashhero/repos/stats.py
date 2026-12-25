@@ -512,9 +512,9 @@ async def war_star_leaders(
 # ------------------------------------------------------------------ capital & clan games
 
 
-async def latest_raids(db: Database, clan_tags: Sequence[str]) -> list[Row]:
-    """The newest raid weekend any of these clans has, with member totals: a row for each clan that has
-    raided in it."""
+async def latest_raids(db: Database, clan_tags: Sequence[str], before: bool = False) -> list[Row]:
+    """The newest raid weekend any of these clans has (or the one ``before``), with member totals: a row for
+    each clan that has raided in it."""
     return await db.fetchall(
         f"SELECT r.*, c.name AS clan_name, "
         f"(SELECT COUNT(*) FROM raid_members m WHERE m.clan_tag = r.clan_tag "
@@ -523,9 +523,10 @@ async def latest_raids(db: Database, clan_tags: Sequence[str]) -> list[Row]:
         f"AND m.start_time = r.start_time) AS member_attacks "
         f"FROM raid_seasons r LEFT JOIN clans c ON c.clan_tag = r.clan_tag "
         f"WHERE r.clan_tag IN ({_in(clan_tags)}) AND r.start_time = "
-        f"(SELECT MAX(start_time) FROM raid_seasons WHERE clan_tag IN ({_in(clan_tags)})) "
+        f"(SELECT DISTINCT start_time FROM raid_seasons WHERE clan_tag IN ({_in(clan_tags)}) "
+        f"ORDER BY start_time DESC LIMIT 1 OFFSET ?) "
         f"ORDER BY r.total_loot DESC",
-        (*clan_tags, *clan_tags),
+        (*clan_tags, *clan_tags, int(before)),
     )
 
 

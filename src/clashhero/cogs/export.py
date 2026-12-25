@@ -14,7 +14,7 @@ from clashhero.cogs._base import BaseCog, picked_line
 from clashhero.cogs._info_embeds import fit
 from clashhero.cogs._live_embeds import games_since, games_since_text, since_text
 from clashhero.cogs._log_embeds import month_label
-from clashhero.cogs._options import CLANS_OPTION, SEASON_OPTION
+from clashhero.cogs._options import CLANS_OPTION, GAMES_OPTION, SEASON_OPTION
 from clashhero.cogs._roster_views import safe_name
 from clashhero.cogs._war_embeds import (
     DESCRIPTION_LIMIT,
@@ -28,7 +28,13 @@ from clashhero.cogs._war_embeds import (
     with_notice,
 )
 from clashhero.cogs.info import SEASON_CHOICES, season_window
-from clashhero.cogs.summary import STATE_LABELS, clan_names, season_since_lines
+from clashhero.cogs.summary import (
+    GAMES_CHOICES,
+    STATE_LABELS,
+    clan_names,
+    games_window,
+    season_since_lines,
+)
 from clashhero.constants import ROLE_NAMES
 from clashhero.db.database import Database
 from clashhero.repos import stats
@@ -41,7 +47,6 @@ from clashhero.utils.seasons import (
     Window,
     cwl_season_id,
     day_range,
-    latest_clan_games,
     previous_game_season,
     season_label,
     season_reach,
@@ -53,20 +58,10 @@ Export = tuple[str, bytes]
 RAID_WEEKEND = timedelta(days=3)
 SEASON_KINDS = ("season", "wars", "attacks", "missed", "capital")  # exports of a 28-day season
 
-GAMES_CHOICES = [
-    app_commands.Choice(name="Latest Clan Games", value="current"),
-    app_commands.Choice(name="The Clan Games before", value="previous"),
-]
 CWL_CHOICES = [
     app_commands.Choice(name="Latest CWL", value="current"),
     app_commands.Choice(name="The CWL before", value="previous"),
 ]
-
-
-def games_window(choice: str | None, now: datetime | None = None) -> Window:
-    """The latest Clan Games that have started (``current``), or the ones before (``previous``)."""
-    latest = latest_clan_games(now)
-    return latest_clan_games(latest.start - timedelta(seconds=1)) if choice == "previous" else latest
 
 
 async def cwl_month(db: Database, tags: Sequence[str], choice: str | None) -> str:
@@ -523,7 +518,7 @@ class Exports(BaseCog, name="Export"):
     @app_commands.choices(games=GAMES_CHOICES)
     @app_commands.describe(
         clans=CLANS_OPTION,
-        games="Which Clan Games (default: the latest)",
+        games=GAMES_OPTION,
     )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def cmd_clangames(

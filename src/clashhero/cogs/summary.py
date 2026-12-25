@@ -7,7 +7,7 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import groupby
 from typing import Any, NamedTuple
 
@@ -30,12 +30,13 @@ from clashhero.cogs._live_embeds import (
     games_since,
     games_since_text,
     games_unseen,
+    no_games_points,
     since_lines,
     since_text,
     trophy_table,
 )
 from clashhero.cogs._log_embeds import arrow, star_icon, war_label
-from clashhero.cogs._options import CLANS_OPTION, SEASON_OPTION
+from clashhero.cogs._options import CLANS_OPTION, GAMES_OPTION, SEASON_OPTION
 from clashhero.cogs._war_embeds import (
     BLANK,
     DESCRIPTION_LIMIT,
@@ -97,6 +98,14 @@ from clashhero.utils.style import ICONS, SEP, chip, chip_width
 
 log = logging.getLogger(__name__)
 
+WEEKEND_CHOICES = [
+    app_commands.Choice(name="Latest Raid Weekend", value="current"),
+    app_commands.Choice(name="The Raid Weekend before", value="previous"),
+]
+GAMES_CHOICES = [
+    app_commands.Choice(name="Latest Clan Games", value="current"),
+    app_commands.Choice(name="The Clan Games before", value="previous"),
+]
 STATE_LABELS = {"preparation": "Preparation", "inWar": "Battle day", "warEnded": "Ended"}
 TABLE_LIMIT = 1800  # characters per table: two tables and the totals share a description
 SMALL_PRINT_LIMIT = 1200  # the same for the small print at the end
@@ -458,6 +467,12 @@ def _window(season: str | None) -> Window:
     return previous_game_season() if season == "previous" else game_season()
 
 
+def games_window(choice: str | None, now: datetime | None = None) -> Window:
+    """The latest Clan Games that have started (``current``), or the ones before (``previous``)."""
+    latest = latest_clan_games(now)
+    return latest_clan_games(latest.start - timedelta(seconds=1)) if choice == "previous" else latest
+
+
 def summary_id(
     page: str, season: str | None, clans: Sequence[str] | None, war_type: str | None = None
 ) -> str | None:
@@ -532,6 +547,8 @@ class SummaryPageMenu(discord.ui.DynamicItem[discord.ui.Select], template=MENU_T
         if page not in PAGES:
             await interaction.response.defer()
             return
+        # "Previous" is last season only where both pages have one: elsewhere it's a Raid Weekend or
+        # Clan Games, or nothing at all.
         seasons = page in SEASON_PAGES and self.page in SEASON_PAGES
         season = self.season if seasons or page == self.page else None
         cog = interaction.client.get_cog("Summary")
@@ -574,8 +591,9 @@ class Summary(BaseCog):
         war_type: str | None = None,
     ) -> tuple[discord.Embed, discord.ui.View]:
         """One /summary page for ``clans`` (None: every clan in the server, as it is when read), with 🔄
-        and the menu when their ids fit. ``season`` "current"/"previous" where the page has one;
-        ``war_type`` is for the two war pages (None: regular wars)."""
+        and the menu when their ids fit. ``season`` "current"/"previous" is the season, on the raids page
+        the Raid Weekend and on the Clan Games page the games; ``war_type`` is for the two war pages (None:
+        regular wars)."""
         tags = list(clans) if clans else await resolve_clans(interaction, None)
         # A clan may have been taken off the server since the message was posted.
         stored = {t: shown_name(name, t) for t, name in (await stats.clan_names(self.db, tags)).items()}
@@ -679,16 +697,28 @@ class Summary(BaseCog):
         await self._show(interaction, "cwl-status", None, clans)
 
     @summary.command(name="clan-games", description="Clan Games points per clan and top scorers")
-    @app_commands.describe(clans=CLANS_OPTION)
+    @app_commands.choices(games=GAMES_CHOICES)
+    @app_commands.describe(games=GAMES_OPTION, clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
-    async def clan_games_summary(self, interaction: discord.Interaction, clans: str | None = None) -> None:
-        await self._show(interaction, "clan-games", None, clans)
+    async def clan_games_summary(
+        self,
+        interaction: discord.Interaction,
+        games: app_commands.Choice[str] | None = None,
+        clans: str | None = None,
+    ) -> None:
+        await self._show(interaction, "clan-games", games, clans)
 
-    @summary.command(name="capital", description="Last Raid Weekend results per clan")
-    @app_commands.describe(clans=CLANS_OPTION)
+    @summary.command(name="capital", description="Raid Weekend results per clan")
+    @app_commands.choices(weekend=WEEKEND_CHOICES)
+    @app_commands.describe(weekend="Which Raid Weekend (default: the latest)", clans=CLANS_OPTION)
     @app_commands.autocomplete(clans=clans_autocomplete)
-    async def capital(self, interaction: discord.Interaction, clans: str | None = None) -> None:
-        await self._show(interaction, "capital", None, clans)
+    async def capital(
+        self,
+        interaction: discord.Interaction,
+        weekend: app_commands.Choice[str] | None = None,
+        clans: str | None = None,
+    ) -> None:
+        await self._show(interaction, "capital", weekend, clans)
 
     @summary.command(name="activity", description="Most active players this season")
     @app_commands.choices(season=SEASON_CHOICES)
@@ -895,11 +925,11 @@ class Summary(BaseCog):
     async def _page_clan_games(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
     ) -> discord.Embed:
-        games = latest_clan_games()
+        games = games_window(season)
         players = await stats.clan_games_players(self.db, tags, games.id)
         top = await stats.with_gone(self.db, tags, players[:15])
         since = await games_since(self.db, tags, games)
-        body = "No Clan Games points yet."
+        body = no_games_points(games) if games.end <= utcnow() else "No Clan Games points yet."
         if players:
             played = f"{bold_count(len(players), 'player')} took part"  # of one clan the table says the rest
             body = f"{games_players_line(players) if len(set(tags)) > 1 else played}\n"
@@ -919,7 +949,8 @@ class Summary(BaseCog):
     async def _page_capital(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
     ) -> discord.Embed:
-        rows = await stats.latest_raids(self.db, tags)
+        before = season == "previous"
+        rows = await stats.latest_raids(self.db, tags, before)
         data = [
             (
                 f"{r['total_loot'] or 0:,}",
@@ -949,7 +980,8 @@ class Summary(BaseCog):
                 head += f"{ICONS['capital']} **{loot:,}** Capital Gold looted\n"
                 totals = [attacks, districts]
             head += f"{ICONS['war']} {SEP.join(totals)} destroyed\n"
-        body = head + clan_table(data, ["LOOT", "ATK", "PLR"], empty="No Raid Weekend recorded yet.")
+        none = "No earlier Raid Weekend recorded." if before else "No Raid Weekend recorded yet."
+        body = head + clan_table(data, ["LOOT", "ATK", "PLR"], empty=none)
         return await self._embed(guild_id, page_title("capital", when), body, small=small_print(small))
 
     async def _page_activity(
