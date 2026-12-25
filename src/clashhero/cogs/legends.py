@@ -1912,6 +1912,16 @@ async def _cut_short(bot, tag: str, days: Sequence[repo.WeekDay | repo.SeasonDay
     }
 
 
+async def _is_known(bot, player: PlayerNow) -> bool:
+    """Whether ClashHero reads a player or once did, or has them in its rankings of this season."""
+    if player.battles is None:  # they're from its records
+        return True
+    tag, now = player.row["player_tag"], _now()
+    season = game_season(now).start.date().isoformat()
+    nights = await ranks.eod_trophies_by_day(bot.db, tag, season, legend_day_id(now))
+    return bool(nights or player.recorded_at or await repo.seasons_for_player(bot.db, tag))
+
+
 # The API's trophy count can stay behind the battle log, and behind the daily reset, this long.
 COUNT_DELAY = timedelta(minutes=20)
 
@@ -1926,9 +1936,7 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
     now = _now()
     today = legend_day_id(now)
     weekly, league = await _kind(bot, tag, day, player)
-    card = DayCard(None, None, weekly=weekly, live=True)
-    nights = await ranks.eod_trophies_by_day(bot.db, tag, game_season(now).start.date().isoformat(), today)
-    card.known = bool(nights or player.recorded_at or await repo.seasons_for_player(bot.db, tag))
+    card = DayCard(None, None, weekly=weekly, live=True, known=await _is_known(bot, player))
     rank = await ranks.current_rank(bot.db, tag, now=now)
     flag = await _country_flag(bot, tag)
     if weekly:
@@ -2406,6 +2414,101 @@ class LegendLogsButton(
             await send_error(interaction, e)
 
 
+# ------------------------------------------------------------------ /legends week and its buttons
+
+
+async def week_page(bot, tag: str, week: Window, guild_id: int | None) -> dict[str, Any]:
+    """Keyword arguments sending the page of a ranked week, with its buttons."""
+    who = await _player_now(bot, tag, week.id, week=True)
+    weekly, league = await _kind(bot, tag, week.id, who)
+    name = who.row["name"]
+    out: dict[str, Any] = {}
+    if _routable(tag) and await _is_known(bot, who):  # as under a day card
+        out["view"] = week_page_view(tag, week)
+    if weekly:
+        played = await _week_record(bot, tag, week.id, who)
+        days = played.days
+    else:
+        days = _legend_days(await repo.week_days(bot.db, tag, week.start))
+        played, days = None, await _with_log(bot, days, who)
+    if not any(map(_known, days)):
+        out["embed"] = await _no_record(bot, who, week.id, guild_id, week=True)
+        return out
+    embed = out["embed"] = E.week_embed(
+        name=name,
+        tag=tag,
+        league=league,
+        week_id=week.id,
+        days=days,
+        weekly_cap=_week_cap(league, days),
+        color=await guild_color(bot, guild_id),
+        missing=played.missing if played else 0,
+        note=_lost_note(played, who) if played and played.trophies is None else None,
+        cut_short=await _cut_short(bot, tag, days),
+    )
+    with_notice(embed, stored_notice(bot, who.stored))
+    if played:  # Legend I is shown day by day (/legends day), as in the game
+        rank = await ranks.current_rank(bot.db, tag, now=_now())
+        flag = await _country_flag(bot, tag)
+        file = await _week_image(tag, name, league, days, played.trophies, rank, flag)
+        if file is not None:
+            embed.set_image(url="attachment://ranked-week.png")
+            out["file"] = file
+    return out
+
+
+def week_page_view(tag: str, week: Window) -> discord.ui.View:
+    """The buttons under the page of a ``week``: the one before it, or this one under an older, and the
+    logs of its season."""
+    day, label = toggle_target(week.id, legend_day_id(_now()), weekly=True)
+    view = discord.ui.View(timeout=None)
+    view.add_item(LegendWeekButton(tag, day, label=label))
+    view.add_item(LegendLogsButton(tag, _last_day(week)))
+    return view
+
+
+class LegendWeekButton(
+    discord.ui.DynamicItem[discord.ui.Button], template=rf"lg:wk:(?P<tag>{_TAG_CHARS}):(?P<day>{_DAY_ID})"
+):
+    """Last Week ⇄ This Week under /legends week; ``day`` is one of the week to show. For whoever ran the
+    command the message changes, anyone else gets the week as a private reply."""
+
+    def __init__(self, tag: str, day: str, *, label: str = "This Week") -> None:
+        self.tag, self.week = f"#{_bare(tag)}", ranked_week(_noon(day)).id
+        super().__init__(
+            discord.ui.Button(
+                label=label,
+                style=discord.ButtonStyle.secondary,
+                emoji=_game_emoji(*BUTTON_EMOJIS["toggle"]),
+                custom_id=f"lg:wk:{_bare(tag)}:{self.week}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match: re.Match[str]):
+        return cls(match["tag"], _pressed_day(item, match["day"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        in_place = _owns_message(interaction)
+        try:
+            if in_place:
+                await interaction.response.defer()
+            else:
+                await interaction.response.defer(ephemeral=True, thinking=True)
+            week = ranked_week(_noon(self.week))
+            page = await week_page(interaction.client, self.tag, week, interaction.guild_id)
+            if in_place:
+                await interaction.edit_original_response(
+                    embed=page["embed"],
+                    attachments=[page["file"]] if "file" in page else [],
+                    view=page.get("view"),
+                )
+            else:
+                await interaction.followup.send(**page, ephemeral=True)
+        except Exception as e:  # buttons have no command error handler
+            await send_error(interaction, e)
+
+
 # ------------------------------------------------------------------ persistent components
 
 
@@ -2809,6 +2912,7 @@ class Legends(BaseCog):
             OpponentDayButton,
             DayCardToggle,
             LegendLogsButton,
+            LegendWeekButton,
         )
         self.board_loop.start()
         self.daily_loop.start()
@@ -3495,42 +3599,7 @@ class Legends(BaseCog):
         tag = await self._resolve_player(interaction, player, user)
         week = ranked_week(_now() - timedelta(weeks=weeks_ago))
         await interaction.response.defer()
-        who = await _player_now(self.bot, tag, week.id, week=True)
-        weekly, league = await _kind(self.bot, tag, week.id, who)
-        name = who.row["name"]
-        if weekly:
-            played = await _week_record(self.bot, tag, week.id, who)
-            days = played.days
-        else:
-            days = _legend_days(await repo.week_days(self.db, tag, week.start))
-            played, days = None, await _with_log(self.bot, days, who)
-        if not any(map(_known, days)):
-            embed = await _no_record(self.bot, who, week.id, interaction.guild_id, week=True)
-            await interaction.followup.send(embed=embed)
-            return
-        embed = E.week_embed(
-            name=name,
-            tag=tag,
-            league=league,
-            week_id=week.id,
-            days=days,
-            weekly_cap=_week_cap(league, days),
-            color=await guild_color(self.bot, interaction.guild_id),
-            missing=played.missing if played else 0,
-            note=_lost_note(played, who) if played and played.trophies is None else None,
-            cut_short=await _cut_short(self.bot, tag, days),
-        )
-        with_notice(embed, stored_notice(self.bot, who.stored))
-        file = None
-        if played:  # Legend I is shown day by day (/legends day), as in the game
-            rank = await ranks.current_rank(self.db, tag, now=_now())
-            flag = await _country_flag(self.bot, tag)
-            file = await _week_image(tag, name, league, days, played.trophies, rank, flag)
-        if file is None:
-            await interaction.followup.send(embed=embed)
-            return
-        embed.set_image(url="attachment://ranked-week.png")
-        await interaction.followup.send(embed=embed, file=file)
+        await interaction.followup.send(**await week_page(self.bot, tag, week, interaction.guild_id))
 
     async def _season_autocomplete(self, interaction: discord.Interaction, current: str):
         raw = getattr(interaction.namespace, "player", None)

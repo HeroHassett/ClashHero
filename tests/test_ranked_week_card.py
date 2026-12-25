@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 import pytest
 from PIL import Image
 from test_cards import open_png
+from test_legend_alert_buttons import click, ids, rebuilt
 from test_legend_phone_tables import week_rows
 
 from clashhero.cogs import legends as cog
@@ -324,3 +325,62 @@ async def test_day_grid_on_switching_accounts(db, monkeypatch, spy):
     [edit] = switch.response.edits
     [file] = edit["attachments"]
     assert file.filename == "ranked-week.png"
+
+
+# ------------------------------------------------------------------ the buttons under /legends week
+
+
+@pytest.fixture
+async def amy(db, monkeypatch, spy):
+    """Amy on Tuesday, Nov 3, in Legend League II. Of last week only the Sunday is known."""
+    await _setup(db, monkeypatch, "Legend II")
+    await db.execute("INSERT INTO legend_days VALUES (?, '2026-11-01', '2026-10-05', 0, 0)", (TAG,))
+    return db
+
+
+def labels(view) -> list[str]:
+    return [button.item.label for button in view.children]
+
+
+@pytest.mark.parametrize(
+    ("weeks_ago", "label", "week", "last_day"),
+    [
+        (0, "Last Week", "2026-10-26", "2026-11-08"),
+        (1, "This Week", "2026-11-02", "2026-11-01"),
+    ],
+)
+async def test_the_other_week_and_the_logs_are_a_press_away(amy, weeks_ago, label, week, last_day):
+    """/legends week was the only Legends page without buttons."""
+    view = (await run(amy, cog.Legends.legends_week, weeks_ago))["view"]
+    assert labels(view) == [label, "Legend Logs"]
+    assert ids(view) == [f"lg:wk:{TAG[1:]}:{week}", f"lg:logs:{TAG[1:]}:{last_day}"]
+
+
+@pytest.mark.parametrize(("league", "pictures"), [("Legend II", ["ranked-week.png"]), ("Legend I", [])])
+async def test_the_other_week_replaces_the_page_for_whoever_ran_it(amy, league, pictures):
+    await amy.execute("UPDATE players SET league = ?", (league,))
+    inter = click(NS(db=amy))
+    inter.user = NS(id=1)
+    inter.message.interaction_metadata = NS(user=inter.user)
+    await cog.LegendWeekButton(TAG, "2026-11-02").callback(inter)
+    assert not inter.followup.sent
+    [edit] = inter.edits
+    assert "Week of Nov\xa02 – Nov\xa09" in edit["embed"].description
+    assert [file.filename for file in edit["attachments"]] == pictures  # none: last week's goes away
+    assert labels(edit["view"]) == ["Last Week", "Legend Logs"]
+
+
+async def test_the_other_week_is_a_private_answer_to_anybody_else(amy):
+    inter = click(NS(db=amy))
+    await cog.LegendWeekButton(TAG, "2026-10-26").callback(inter)
+    assert not inter.edits
+    [msg] = inter.followup.sent
+    assert msg["ephemeral"] and "Week of Oct\xa026 – Nov\xa02" in msg["embed"].description
+    assert labels(msg["view"]) == ["This Week", "Legend Logs"]
+
+
+async def test_this_week_under_an_older_page_is_this_week(monkeypatch):
+    last, this = (cog.LegendWeekButton(TAG, "2026-11-02", label=text) for text in ("Last Week", "This Week"))
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 11, 18, 18, tzinfo=UTC))
+    assert (await rebuilt(this)).week == "2026-11-16"
+    assert (await rebuilt(last)).week == "2026-11-02"

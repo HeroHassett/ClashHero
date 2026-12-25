@@ -398,5 +398,5 @@ async def test_the_buttons_are_registered():
     await legends.cog_load()
     assert cog.LegendViewButton in registered
     day_buttons = (cog.LegendDayButton, cog.OpponentDayButton, cog.DayCardToggle, cog.LegendLogsButton)
-    assert set(day_buttons) <= set(registered)
+    assert {*day_buttons, cog.LegendWeekButton} <= set(registered)
     assert cog.MuteAttacksButton in registered  # still on older alerts
