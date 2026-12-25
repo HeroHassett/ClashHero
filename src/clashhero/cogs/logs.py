@@ -1377,7 +1377,9 @@ class Logs(BaseCog):
         if not E.is_news(season["end_time"], now):
             return
         members = await self.db.fetchall(
-            "SELECT * FROM raid_members WHERE clan_tag = ? AND start_time = ?", (e.clan_tag, e.start_time)
+            "SELECT m.*, p.town_hall FROM raid_members m LEFT JOIN players p USING (player_tag) "
+            "WHERE m.clan_tag = ? AND m.start_time = ?",
+            (e.clan_tag, e.start_time),
         )
         embed = E.raid_summary_embed(
             await self._clan_name(e.clan_tag),

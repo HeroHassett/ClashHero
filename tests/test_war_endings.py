@@ -429,8 +429,7 @@ async def test_the_missed_attacks_post_marks_only_who_is_known_to_have_left(worl
         await world.poll_clan(world.now)
     await world.poll(world.now)
     [post] = [e for log_type, e in world.posts if log_type == "war_missed"]
-    [missed] = [f.value for f in post.fields]
-    assert "Cid" in missed and missed.endswith(" · left the clan") == marked
+    assert "Cid" in post.description and post.description.endswith(" · left the clan") == marked
 
 
 async def test_war_that_ended_days_ago_is_finished_quietly(world):
@@ -661,7 +660,7 @@ async def test_cwl_round_is_finished_after_current_moves_on(world, db):
     [result] = [e for e in by_type["war_state"] if e.title.startswith("CWL round 2")]
     assert "**Round 2 won**" in result.description
     [missed] = by_type["cwl_missed"]
-    assert "Cid" in missed.fields[0].value and "Bob" not in missed.fields[0].value
+    assert "Cid" in missed.description and "Bob" not in missed.description
 
     await world.poll(now + timedelta(minutes=2))
     assert world.api.calls["#W2"] == fetched + 1  # finished: not fetched again
