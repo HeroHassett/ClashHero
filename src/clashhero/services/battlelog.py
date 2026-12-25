@@ -15,13 +15,14 @@ import logging
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
 import coc
 
-from clashhero.utils.seasons import battle_day_id
+from clashhero.utils.ranked import LEGEND_ONE, daily_attack_cap
+from clashhero.utils.seasons import BATTLE_OVERRUN, battle_day_id, legend_day_bounds
 
 log = logging.getLogger(__name__)
 
@@ -146,15 +147,25 @@ def log_reaches(
 ) -> bool:
     """Whether a battle log read with ``items`` entries still has every ranked battle since ``start``:
     a full log, or a full side of it (attacks, defenses), only goes back to its oldest battle. With
-    ``end`` and ``cap``, whether it has those of a day: a side with ``cap`` battles that day has all."""
+    ``end`` and ``cap``, whether it has those of a day: a side with ``cap`` Legend League I battles
+    that day has all."""
     log_cut = items >= BATTLE_LOG_SIZE and not any(b.occurred_at < start for b in battles)
     for attack in (True, False):
-        side = [b.occurred_at for b in battles if b.ranked and b.attack == attack]
-        if end is not None and cap and sum(start <= at < end for at in side) >= cap:
-            continue
-        if log_cut or (len(side) >= LOG_BATTLES_PER_SIDE and min(side) >= start):
+        side = [b for b in battles if b.ranked and b.attack == attack]
+        if end is not None and cap:
+            if sum(b.battle_type == "legend" and start <= b.occurred_at < end for b in side) >= cap:
+                continue
+        if log_cut or (len(side) >= LOG_BATTLES_PER_SIDE and min(b.occurred_at for b in side) >= start):
             return False
     return True
+
+
+def shows_day(battles: Sequence[Battle], day: str, *, defenses: bool = False) -> bool:
+    """Whether the battle log shows every battle (or every defense) of a legend day."""
+    start, end = legend_day_bounds(datetime.fromisoformat(f"{day}T12:00:00+00:00"))
+    shown = [b for b in battles if not (defenses and b.ranked and b.attack)]
+    cap = daily_attack_cap(LEGEND_ONE)
+    return log_reaches(shown, start + BATTLE_OVERRUN, len(battles), end + BATTLE_OVERRUN, cap)
 
 
 @dataclass
@@ -226,13 +237,25 @@ def battles_since(battles: Iterable[Battle], read: datetime) -> list[Battle]:
 
 def starts_over(battles: Sequence[Battle], cursor: Cursor | None) -> bool:
     """Whether the log can't be read on from ``cursor``: nobody read it before, it was empty then although
-    there had been battles, or it was cut after the newest battle known, so the ones in between are lost."""
+    there had been battles, or it was cut after the newest battle known, so the ones in between are lost.
+    None are if it shows every day in full, from the last certain one or its first new battle on: in Legend
+    League I it always holds today and the day before."""
     if cursor is None or cursor.blank:
         return True
     if cursor.timestamp is None:
         looked = cursor.first_look
         return bool(looked) and any(b.occurred_at < datetime.fromisoformat(looked) for b in battles)
-    return not log_reaches(battles, parse_timestamp(cursor.timestamp) + timedelta(seconds=1), len(battles))
+    if log_reaches(battles, parse_timestamp(cursor.timestamp) + timedelta(seconds=1), len(battles)):
+        return False
+    if cursor.settled_day is None:
+        return True
+    new = {b.legend_day for b in battles if b.ranked and b.timestamp > cursor.timestamp}
+    day, newest = min(new | {cursor.settled_day}), max(b.legend_day for b in battles)
+    while day <= newest:
+        if not shows_day(battles, day):
+            return True
+        day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    return False
 
 
 def even_split(total: int, n: int) -> list[int]:

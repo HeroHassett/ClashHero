@@ -740,6 +740,18 @@ async def test_a_day_stored_by_an_older_version_goes_on(game):
     assert await game.day("12-08") == (5000, 5014) and await game.totals("12-08") == [5040, 5014]
 
 
+async def test_a_change_an_older_version_still_carried(game):
+    """It had stored the battle for it by then: the day adds up without that change."""
+    await game.read("12-08 10:00", 5000)
+    await game.read("12-08 10:06", 5040, hit("12-08 10:05", 40))
+    await older_version(game, "12-08", 5000, 5040)
+    game.col._battle_cursors["#A"].pending_delta = 40
+    await game.read("12-08 11:06", 5080, hit("12-08 11:05", 40))
+    await game.keep_reading("12-08 11:10", "12-08 11:50")
+    assert await game.day("12-08") == (5000, 5080) and await game.invented() == 0
+    assert game.alerts()[-1] == ("attack", 40, 5080)
+
+
 async def test_a_monday_stored_with_last_weeks_trophies_starts_at_0(game):
     await game.read("12-13 20:00", 640, league=TWO)
     await game.read("12-14 08:00", 0)
