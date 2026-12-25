@@ -607,9 +607,10 @@ async def test_the_raid_summary_shows_the_raiders_town_halls(cog, sent, db, monk
     assert post.description.endswith(f"\n**1.** <:th16:6> [Alice]({player_link('#A')}) · **9,000**")
 
 
-@pytest.mark.parametrize(("ago", "late"), [(timedelta(minutes=9), False), (timedelta(hours=5), True)])
+@pytest.mark.parametrize(("ago", "late"), [(timedelta(minutes=13), False), (timedelta(hours=5), True)])
 async def test_the_raid_summary_says_which_weekend_it_was(cog, sent, db, ago, late):
-    """The bot was off as it ended. The time in the footer is the end's, not the one it was found at."""
+    """The bot was off as it ended; the raid log is only read every ten minutes, so some minutes are as usual.
+    The time in the footer is the end's, not the one it was found at."""
     end = (datetime.now(UTC) - ago).replace(microsecond=0)
     *_, over = await raid_events(db, raid_weekend(end, 3), raid_weekend(end, 5))
     await cog.on_clash_raid_end(over)
