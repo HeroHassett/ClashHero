@@ -162,13 +162,21 @@ def _glyph_signature(font: ImageFont.FreeTypeFont, ch: str) -> tuple:
     return box, font.getlength(ch), im.tobytes()
 
 
+@lru_cache(maxsize=32)
+def _unshaped(font: ImageFont.FreeTypeFont) -> ImageFont.FreeTypeFont:
+    """The font without text shaping, which puts an accent that stands by itself on a dotted circle."""
+    if font.layout_engine == ImageFont.Layout.BASIC:
+        return font
+    return font.font_variant(layout_engine=ImageFont.Layout.BASIC)
+
+
 def _has_glyph(font: ImageFont.FreeTypeFont, ch: str) -> bool:
     face = (font.path, font.size, font.index)
     key = (*face, ch)
     if key not in _glyph_cache:
         if face not in _notdef_cache:
-            _notdef_cache[face] = _glyph_signature(font, _NOTDEF_PROBE)
-        _glyph_cache[key] = _glyph_signature(font, ch) != _notdef_cache[face]
+            _notdef_cache[face] = _glyph_signature(_unshaped(font), _NOTDEF_PROBE)
+        _glyph_cache[key] = _glyph_signature(_unshaped(font), ch) != _notdef_cache[face]
     return _glyph_cache[key]
 
 
@@ -329,9 +337,10 @@ def _pieces(chars: Sequence[Run]) -> list[Sequence[Run]]:
 
     def reading(ch: str, drawn_by: Font) -> str:
         emoji = isinstance(drawn_by, _EmojiFont)
-        if not emoji and not _has_glyph(font, ch):
+        way = _READING.get(unicodedata.bidirectional(ch), "e" if emoji else " ")
+        if not emoji and way != "m" and not _has_glyph(font, ch):
             return "x"
-        return ch if ch in "()" else _READING.get(unicodedata.bidirectional(ch), "e" if emoji else " ")
+        return ch if ch in "()" else way
 
     joining = _joining_font(font.path, font.size, font.index)
     pieces, done = [], 0
@@ -391,14 +400,15 @@ def _in_runs(chars: Sequence[Run]) -> list[Run]:
 
 
 def _without_loose_marks(text: str, font: Font) -> list[Run]:
-    """A run without the accents at its start: their letter comes from another font, and text shaping would
-    put them on a dotted circle. One that stands beside its letter (Mc) is drawn by itself."""
-    if isinstance(font, _EmojiFont) or font.layout_engine != ImageFont.Layout.RAQM:
+    """A run without the accents that text shaping would put on a dotted circle, as their letter comes from
+    another font, or draw as a box, as the font of their word hasn't got them. One that stands beside its
+    letter (Mc) is drawn by itself."""
+    if isinstance(font, _EmojiFont) or font.layout_engine == ImageFont.Layout.BASIC:
         return [(text, font)]
+    text = "".join(ch for ch in text if unicodedata.category(ch)[0] != "M" or _has_glyph(font, ch))
     marks = "".join(takewhile(lambda ch: unicodedata.category(ch)[0] == "M", text))
     beside = "".join(ch for ch in marks if unicodedata.category(ch) == "Mc")
-    unshaped = font.font_variant(layout_engine=ImageFont.Layout.BASIC) if beside else font
-    return [(s, f) for s, f in ((beside, unshaped), (text[len(marks) :], font)) if s]
+    return [(s, f) for s, f in ((beside, _unshaped(font)), (text[len(marks) :], font)) if s]
 
 
 def _name_or_tag(name: str | None, tag: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> str:
