@@ -47,7 +47,10 @@ PATIENCE = 120  # seconds Discord's own trouble may hold up a post
 SHORT_PATIENCE = 10  # the same when its sender comes back with it, or somebody waits for the answer
 TRY_SECONDS = 60  # a try without an answer by then has failed
 OWN_TRIES = 50  # seconds discord.py goes on by itself with a try's two requests while Discord has trouble
-AT_ONCE = 25  # tries at the same time: Discord takes 50 requests a second, and shuts out who keeps on
+# Tries at the same time: Discord takes 50 requests a second, and shuts out who keeps on. One that's held
+# up counts for ``SLOT_SECONDS`` only, or trouble in some places would hold up the posts for all others.
+AT_ONCE = 25
+SLOT_SECONDS = 1
 # Rate limits Discord reports with an error code rather than (or as well as) a 429: slowmode, the
 # channel write limit, opening direct messages too fast.
 RATE_LIMIT_CODES = frozenset({20016, 20028, 40003})
@@ -128,7 +131,9 @@ async def _one_at_a_time(
 ) -> T:
     """Run ``send()`` alone for ``key``. While Discord rate-limits it, every further attempt is made,
     as late as Discord asks for; while Discord itself has trouble, only those within ``patience``
-    seconds from now. None is made from ``until`` on. Any other error, and the last one, is raised."""
+    seconds from now; and none from ``until`` on. A rate limit that discord.py sits out by itself for
+    more than a minute counts as trouble too: from here it looks the same. Any other error, and the last
+    one, is raised."""
     clock = asyncio.get_running_loop().time
     give_up = clock() + patience
     over = clock() + (until - _now()).total_seconds() if until else math.inf
@@ -147,30 +152,31 @@ async def _one_at_a_time(
                 if too_late(clock()):
                     lane.failing = lane.failing or clock() >= give_up  # nobody gets an answer
                     raise TimeoutError("held up for too long by other posts")
-                try:
-                    async with asyncio.timeout(TRY_SECONDS):
-                        # Shielded: broken off while it waits for a global rate limit to pass, discord.py
-                        # would hold back every request from then on. If it arrives after all, the next
-                        # try has the same nonce.
-                        result = await asyncio.shield(send())
-                except FAILURES as e:
-                    asked = _retry_after(e)
-                    known, lane.failing = lane.failing, asked is None and discord_down(e)
-                    delay = next(delays, None)
-                    if delay is None or (asked is None and not lane.failing):
-                        raise
-                    wait = max(delay, asked or 0)
-                    if asked is not None:
-                        give_up += wait
-                    if too_late(clock() + wait):
-                        raise
-                    level = logging.DEBUG if known else logging.INFO  # once for each time it has trouble
-                    log.log(
-                        level, "Couldn't send to %s %s (%s); trying again in %.0fs", *key, _reason(e), wait
-                    )
-                else:
-                    lane.failing = False
-                    return result
+                trying = asyncio.ensure_future(send())
+                trying.add_done_callback(lambda t: t.cancelled() or t.exception())  # read, also if given up
+                await asyncio.wait({trying}, timeout=SLOT_SECONDS)
+            try:
+                async with asyncio.timeout(TRY_SECONDS):
+                    # Shielded: broken off while it waits for a global rate limit to pass, discord.py
+                    # would hold back every request from then on. If it arrives after all, the next
+                    # try has the same nonce.
+                    result = await asyncio.shield(trying)
+            except FAILURES as e:
+                asked = _retry_after(e)
+                known, lane.failing = lane.failing, asked is None and discord_down(e)
+                delay = next(delays, None)
+                if delay is None or (asked is None and not lane.failing):
+                    raise
+                wait = max(delay, asked or 0)
+                if asked is not None:
+                    give_up += wait
+                if too_late(clock() + wait):
+                    raise
+                level = logging.DEBUG if known else logging.INFO  # once for each time it has trouble
+                log.log(level, "Couldn't send to %s %s (%s); trying again in %.0fs", *key, _reason(e), wait)
+            else:
+                lane.failing = False
+                return result
             await asyncio.sleep(wait)
 
 
