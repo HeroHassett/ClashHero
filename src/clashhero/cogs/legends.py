@@ -1775,6 +1775,23 @@ NOT_RECORDED = "ℹ️ No battles recorded for this day."
 MAY_BE_MISSING = "ℹ️ Some battles of this week may be missing here."
 
 
+async def _week_so_far(
+    bot, tag: str, day: str, stats: repo.DayStats
+) -> tuple[RankedWeek, repo.DayStats, str | None]:
+    """The weekly tournament with ``day``, its battles up to one of that day (``stats``: that day's until
+    then), and the line about battles that are missing among them."""
+    week, (_, league) = await _stored_week(bot, tag, day), await repo.day_kind(bot.db, tag, day)
+    before = [d.stats for d in week.days if d.day < day]
+    so_far = repo.DayStats(tag, cap=_week_cap(league, week.days), weekly=True)
+    for s in (*before, stats):
+        so_far.attacks += s.attacks
+        so_far.defenses += s.defenses
+    # What only the day itself lacks can be a battle that the log lists some minutes later.
+    began = next(d.start for d in week.days if d.day == day)
+    note = await _day_note(bot, tag, day, week) if began != sum(s.net for s in before) else None
+    return week, so_far, note
+
+
 def _cut_short_note(name: str) -> str:
     return f"ℹ️ Only part of this day was recorded for **{discord.utils.escape_markdown(name)}**."
 
@@ -2683,6 +2700,10 @@ class Legends(BaseCog):
         now = _now()
         up_to = (event.occurred_at, event.event_id) if event.event_id is not None else None
         stats = await repo.day_stats(self.db, event.player_tag, event.legend_day, up_to=up_to)
+        over, note = event.legend_day != legend_day_id(now), None
+        if stats.weekly:
+            week, stats, note = await _week_so_far(self.bot, event.player_tag, event.legend_day, stats)
+            over = week.window.end <= now
         embed = E.alert_embed(
             name=event.name,
             tag=event.player_tag,
@@ -2698,7 +2719,8 @@ class Legends(BaseCog):
             destruction=event.destruction,
             battle_type=event.battle_type,
             now=now,
-            over=event.legend_day != legend_day_id(now),
+            over=over,
+            note=note,
             **await self._clan_footer(event.clan_tag),
         )
         # Nobody can do anything about a battle of hours ago, and after an outage they come by the dozen.
