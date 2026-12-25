@@ -39,10 +39,8 @@ def raid_saturday(monkeypatch):
 
 async def test_raid_weekends(db):
     await seed_raid(db)
-    latest = await cr.raid_weekend(db, "#C")
-    assert latest["total_loot"] == 50000
-    assert (await cr.raid_weekend(db, "#C", 1))["state"] == "ended"
-    assert await cr.raid_weekend(db, "#C", 5) is None
+    latest, before = await cr.raid_weekends(db, "#C")
+    assert latest["total_loot"] == 50000 and before["state"] == "ended"
     members = await cr.raid_members(db, "#C", latest["start_time"])
     assert [m["player_tag"] for m in members] == ["#A", "#B"]
     missing = await cr.raid_non_participants(db, "#C", latest["start_time"])

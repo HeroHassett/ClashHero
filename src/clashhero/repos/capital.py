@@ -38,17 +38,12 @@ def by_name(row: Mapping) -> tuple[str, str]:
 # ------------------------------------------------------------------ raids
 
 
-async def raid_weekends(db: Database, clan_tag: str, limit: int = 10) -> list[dict]:
+async def raid_weekends(db: Database, clan_tag: str) -> list[dict]:
+    """The clan's stored Raid Weekends, newest first."""
     rows = await db.fetchall(
-        "SELECT * FROM raid_seasons WHERE clan_tag = ? ORDER BY start_time DESC LIMIT ?",
-        (clan_tag, limit),
+        "SELECT * FROM raid_seasons WHERE clan_tag = ? ORDER BY start_time DESC", (clan_tag,)
     )
     return [dict(r) for r in rows]
-
-
-async def raid_weekend(db: Database, clan_tag: str, weeks_back: int = 0) -> dict | None:
-    rows = await raid_weekends(db, clan_tag, limit=weeks_back + 1)
-    return rows[weeks_back] if len(rows) > weeks_back else None
 
 
 async def raid_members(db: Database, clan_tag: str, start_time: str) -> list[dict]:

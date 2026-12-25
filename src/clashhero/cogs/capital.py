@@ -10,6 +10,7 @@ import discord
 from discord import app_commands
 
 from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
+from clashhero.cogs._capital_views import CAPITAL_ITEMS, LATEST, Shown, menu_ids, page_view
 from clashhero.cogs._live_embeds import (
     PAGE_LIMIT,
     RAID_STARTER,
@@ -30,9 +31,11 @@ from clashhero.cogs._war_embeds import (
     listed,
     name_marks,
     phone_table,
+    plural,
     resolve_player_tags,
     same_names,
 )
+from clashhero.cogs._war_views import Page
 from clashhero.repos import capital as cap_repo
 from clashhero.repos.autoboards import from_iso
 from clashhero.repos.war import player_names
@@ -53,6 +56,7 @@ from clashhero.utils.style import SEP
 
 WEEK = timedelta(days=7)
 LISTED_WEEKENDS = 12  # of a player's history; every one of them counts in the totals
+LAST_SEASON = "1"  # what the buttons under the contributions call it (see Shown.when)
 SEASON_CHOICES = [
     app_commands.Choice(name="This season", value="current"),
     app_commands.Choice(name="Last season", value="last"),
@@ -151,6 +155,31 @@ def weekend_dates(start: str, now: datetime | None = None) -> str:
     return dates if this_year in (weekend.start.year, weekend.end.year) else f"{dates}, {weekend.end.year}"
 
 
+def weekend_id(summary: Mapping[str, Any]) -> str:
+    """The day a Raid Weekend began (``2026-12-18``), which its buttons and menus know it by."""
+    return summary["start_time"][:10]
+
+
+def weekend_options(
+    weekends: Iterable[Mapping[str, Any]], shown: Mapping[str, Any] | None
+) -> list[discord.SelectOption]:
+    """The menu of a clan's stored Raid Weekends and the shown one, which may come from the game."""
+    rows = {weekend_id(w): w for w in [*weekends, *([shown] if shown else [])]}
+    current, options = weekend_id(shown) if shown else "", []
+    for day in menu_ids(rows, current):
+        w = rows[day]
+        done = f"{w['total_loot'] or 0:,} looted{SEP}{plural(w['attack_count'] or 0, 'attack')}"
+        options.append(
+            discord.SelectOption(
+                label=weekend_dates(w["start_time"]),
+                value=day,
+                description=f"Ongoing{SEP}{done}" if is_on(w) else done,
+                default=day == current,
+            )
+        )
+    return options
+
+
 def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
     """What was done in all of the weekends (``rows``, newest first), then a table of the latest ones: a
     row for each, or with several accounts a row for each account under the weekend's dates."""
@@ -202,6 +231,12 @@ class RaidingClan(NamedTuple):
 class Capital(BaseCog):
     capital = app_commands.Group(name="capital", description="Clan Capital raids and contributions")
 
+    async def cog_load(self) -> None:
+        self.bot.add_dynamic_items(*CAPITAL_ITEMS)
+
+    async def cog_unload(self) -> None:
+        self.bot.remove_dynamic_items(*CAPITAL_ITEMS)
+
     @capital.command(name="raids", description="Raid Weekend summary with each member's attacks and loot")
     @app_commands.describe(
         clan=CLAN_OPTION,
@@ -216,12 +251,15 @@ class Capital(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
-        await interaction.followup.send(embed=await self.render_raids(interaction.guild_id, tag, weeks_back))
+        embed, view = await self.render_raids(interaction.guild_id, Shown("raids", tag, str(weeks_back)))
+        await interaction.followup.send(embed=embed, view=view)
 
-    async def render_raids(self, guild_id: int | None, tag: str, weeks_back: int = 0) -> discord.Embed:
-        """A clan's latest Raid Weekend, or the one so many before it."""
+    async def render_raids(self, guild_id: int | None, shown: Shown) -> Page:
+        """One of a clan's Raid Weekends, with its buttons and menus."""
+        tag = shown.tag
         followed = tag in await self.db.all_clan_tags()
-        found = await self._find_weekend(tag, weeks_back, followed)
+        weekends = await cap_repo.raid_weekends(self.db, tag)
+        found = await self._find_weekend(shown, weekends, followed)
         clan = await self._raiding_clan(tag, followed, ask=not found.saved)
         summary, members, missing = found.summary, found.members, []
         if summary is None:
@@ -236,11 +274,19 @@ class Capital(BaseCog):
             same = same_names([*members, *missing])
             text = raid_weekend_text(summary, members, same, found.notes)
         e = await make_embed(
-            self.bot, guild_id, title=icon_text(EMOJIS.get("res_capital_gold"), title), description=text
+            self.bot,
+            guild_id,
+            title=icon_text(EMOJIS.get("res_capital_gold"), title),
+            description=text,
+            timestamp=discord.utils.utcnow(),
         )
         clan_header(e, clan.name, tag, clan.badge)
+        if summary is not None and shown.when != LATEST:  # one counted back is another one next week
+            shown = shown._replace(when=weekend_id(summary))
+        menu = weekend_options(weekends, summary)
+        view = await page_view(self.db, guild_id, shown, menu="weekend", options=menu)
         if summary is None or not (on or final):
-            return e
+            return e, view
         unused = attacks_left(members)
         if on:  # who has left the clan can't attack for it any more
             unused = [] if found.saved else [m for m in unused if m["player_tag"] in clan.members]
@@ -261,23 +307,30 @@ class Capital(BaseCog):
                 value=fit_names(names, 1024 - len(note)) + note,
                 inline=False,
             )
-        return e
+        return e, view
 
-    async def _find_weekend(self, tag: str, weeks_back: int, followed: bool) -> FoundWeekend:
-        """The weekend that's asked for. The clans the bot follows are read every ten minutes. When that can
-        be too old, it asks the game once: a leader may just have started the weekend that is on, or the
-        stored one has ended since. It also asks for what isn't stored, and about every other clan."""
+    async def _find_weekend(
+        self, shown: Shown, weekends: Sequence[Mapping[str, Any]], followed: bool
+    ) -> FoundWeekend:
+        """The weekend that's asked for, from the stored ones if it can be. The clans the bot follows are
+        read every ten minutes. When that can be too old, it asks the game once: a leader may just have
+        started the weekend that is on, or the stored one has ended since. It also asks for what isn't
+        stored, and about every other clan."""
         now = utcnow()
         live = raid_weekend(now)  # by the calendar: a clan is only in it once a leader has started it
-        stored = await cap_repo.raid_weekend(self.db, tag, weeks_back)
-        begun = from_iso(stored["start_time"]) if stored else None
-        waiting = live.contains(now) and not weeks_back and (begun is None or begun < live.start)
+        tag, when = shown.tag, shown.when
+        picked = when if len(when) > 1 else None  # by its day, else counted back from the latest
+        asked = [w for w in weekends if weekend_id(w) == picked] if picked else weekends[int(when) :]
+        stored = asked[0] if asked else None
+        begun = weekend_id(stored) if stored else None
+        waiting = live.contains(now) and when == LATEST and (begun is None or begun < live.id)
         closing = stored is not None and not is_on(stored) and not is_final(stored)
         members = await cap_repo.raid_members(self.db, tag, stored["start_time"]) if stored else []
         if followed and stored and not waiting and not closing:
             return FoundWeekend(stored, members)
-        known = begun if followed and weeks_back else None  # in the game's log it can have another place
-        back = (live.start - known) // WEEK if known else weeks_back
+        # Counted back, the stored one can have another place in the game's log.
+        day = picked or (begun if followed and when != LATEST else None)
+        back = (live.start - from_iso(day)) // WEEK if day else int(when)
         try:
             log = [read_weekend(w) for w in await self.coc.get_raid_log(tag, limit=back + 1)]
         except Exception as error:
@@ -287,13 +340,16 @@ class Capital(BaseCog):
                 return FoundWeekend(stored, members)
             at = stored["end_time" if is_final(stored) else "start_time"]
             return FoundWeekend(stored, members, [saved_line(self.bot, at)], saved=True)
-        found = [w for w in log if from_iso(w[0]["start_time"]) == known] if known else log[weeks_back:]
+        found = [w for w in log if weekend_id(w[0]) == day] if day else log[back:]
         if found:
             stored, members = found[0]
-        if waiting and (not stored or from_iso(stored["start_time"]) < live.start):
+        if waiting and (not stored or weekend_id(stored) < live.id):
             notes = [icon_text(EMOJIS.get("ui_stopwatch"), raid_not_started(live)), f"-# {RAID_STARTER}"]
             if stored:
                 notes = [notes[0], f"{notes[1]} Below is the last one.", ""]
+        elif not stored and picked:
+            dates = weekend_dates(f"{picked}T07:00:00+00:00")
+            notes = [f"The game has no Raid Weekend of this clan from **{dates}**."]
         elif not stored and log:
             notes = [f"The game only has {bold_count(len(log), 'Raid Weekend')} of this clan."]
         else:
@@ -338,8 +394,15 @@ class Capital(BaseCog):
         clan: str | None = None,
         season: app_commands.Choice[str] | None = None,
     ) -> None:
-        tag = await resolve_clan(interaction, clan)
-        s = previous_game_season() if season and season.value == "last" else game_season()
+        tag, last = await resolve_clan(interaction, clan), season is not None and season.value == "last"
+        shown = Shown("gold", tag, LAST_SEASON if last else LATEST)
+        embed, view = await self.render_contributions(interaction.guild_id, shown)
+        await interaction.response.send_message(embed=embed, view=view)
+
+    async def render_contributions(self, guild_id: int | None, shown: Shown) -> Page:
+        """The Capital Gold a clan was given in this season or the last one, with the buttons and the menu."""
+        tag, last = shown.tag, shown.when != LATEST
+        s = previous_game_season() if last else game_season()
         rows = await cap_repo.capital_contributions(self.db, tag, s.id)
         data = [(i, f"{r['capital_gold']:,}", r["name"]) for i, r in enumerate(rows, 1)]
         ended = s.end <= utcnow()
@@ -360,13 +423,15 @@ class Capital(BaseCog):
         clan_row = await self.db.get_clan_row(tag)
         e = await make_embed(
             self.bot,
-            interaction.guild_id,
+            guild_id,
             title=icon_text(EMOJIS.get("res_capital_gold"), "Capital Gold contributions"),
             description=text,
+            timestamp=discord.utils.utcnow(),
         )
         e.set_footer(text=f"Season {season_label(s)}")
         clan_row_header(e, clan_row, tag)
-        await interaction.response.send_message(embed=e)
+        label, when = ("This season", LATEST) if last else ("Last season", LAST_SEASON)
+        return e, await page_view(self.db, guild_id, shown, other=(label, shown._replace(when=when)))
 
     @capital.command(name="history", description="A player's Raid Weekends (attacks and loot)")
     @app_commands.autocomplete(player=player_autocomplete)
