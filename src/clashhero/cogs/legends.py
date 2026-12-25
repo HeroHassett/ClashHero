@@ -1676,14 +1676,16 @@ def _cut_short_note(name: str) -> str:
 
 
 async def _cut_short(bot, tag: str, days: Sequence[repo.WeekDay | repo.SeasonDay]) -> set[str]:
-    """The days shown that ClashHero recorded only in part, unless the battle log has the rest."""
+    """The days shown that ClashHero recorded only in part, unless the battle log has the rest: those until
+    a player left, and any finished day of a weekly tournament whose battles don't lead to its end."""
     if not days:
         return set()
-    cut = await repo.days_cut_short(bot.db, tag, days[0].day, legend_day_id(_now()))
+    today = legend_day_id(_now())
+    cut = await repo.days_cut_short(bot.db, tag, days[0].day, today)
     return {
         d.day
         for d in days
-        if d.day in cut and d.start is not None and d.end is not None and d.end != d.start + d.stats.net
+        if not E.adds_up(d.start, d.end, d.stats.net) and (d.day in cut or (d.stats.weekly and d.day < today))
     }
 
 

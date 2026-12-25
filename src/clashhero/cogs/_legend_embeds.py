@@ -86,6 +86,12 @@ def fit_table(
         keep -= 1
 
 
+def adds_up(start: int | None, end: int | None, net: int) -> bool:
+    """Whether a day's battles lead from its start to its end, as far as those are known. Else some of them
+    weren't recorded."""
+    return start is None or end is None or start + net == end
+
+
 def _stars(n: int) -> str:
     """Plain star characters, for monospace lines (icons don't line up there)."""
     return text_stars(max(0, min(3, n)))
@@ -718,19 +724,21 @@ def clan_day_embed(
     badge_url: str | None = None,
 ) -> discord.Embed:
     """A clan's legend day, posted after the reset: the clan (badge and name) as the author, a
-    table of its members' day, then the clan's offense, defense and net (green up / red down)."""
+    table of its members' day, then the clan's offense, defense and net (green up / red down). A day
+    whose battles don't lead to its end has that marked *, explained in the footer."""
     e = discord.Embed(title=f"Legend day summary · {_date(day)}", color=color)
     L.clan_author(e, clan_name, clan_tag, badge_url)
     if not rows:
         e.description = "No legend activity recorded."
         return e
     with_stars = any(r.get("triples") is not None for r in rows)
+    marks = ["" if adds_up(r["start"], r["end"], r["net"]) else PART_MARK for r in rows]
     lines = []
-    for i, r in enumerate(rows, 1):
+    for i, (r, mark) in enumerate(zip(rows, marks, strict=True), 1):
         line = [
             i,
             _cell(r["start"]),
-            _cell(r["end"]),
+            _cell(r["end"]) + mark,
             signed(r["offense"]),
             defense_change(r["defense"], gains=bool(r.get("weekly"))),
             net_change(r["net"]),
@@ -746,6 +754,8 @@ def clan_day_embed(
     e.add_field(name="Clan offense", value=_trophies(tot_off))
     e.add_field(name="Clan defense", value=_trophies(tot_def))
     e.add_field(name="Net", value=_trophies(tot_off + tot_def))
+    if any(marks):
+        e.set_footer(text=PART_KEY)
     return e
 
 
