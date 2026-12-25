@@ -5,6 +5,7 @@ one of them in boxes, one for each group of rows."""
 from datetime import timedelta
 
 import pytest
+from test_autoboards import tracked_since
 from test_name_last_tables import code_blocks
 from test_summary_views import guild_interaction, summary_cog
 from test_war import interaction_for
@@ -142,6 +143,7 @@ async def big_family(db) -> None:
     for tag, name in CLANS.items():
         await db.add_guild_clan(1, tag)
         await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
+    await tracked_since(db, season.start - timedelta(weeks=8), *CLANS)
     for tag, name in PLAYERS.items():
         clan = "#2QQ" if tag == "#P3" else "#2PP"
         await db.execute(

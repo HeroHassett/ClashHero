@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
+from test_autoboards import tracked_since
 
 from clashhero.cogs import _live_embeds as L
 from clashhero.cogs import _war_embeds as W
@@ -209,6 +210,7 @@ async def _seed_family(db, clans: int, players: int, season_id: str) -> tuple[li
                 "capital_gold, activity) VALUES (?, ?, ?, ?, 10, 5, 3)",
                 (season_id, ptag, tag, 100 + p),
             )
+    await tracked_since(db, datetime(2026, 1, 5, tzinfo=UTC), *tags)
     return tags, names
 
 
