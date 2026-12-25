@@ -1589,6 +1589,21 @@ async def test_final_trophies_need_the_seasons_last_day(db, monkeypatch, followe
     )
 
 
+@pytest.mark.parametrize(
+    ("followed", "whose"), [(at(1, month=9), ""), (at(3, month=12), "Today's members · ")]
+)
+async def test_final_standings_say_when_they_have_todays_members(db, monkeypatch, followed, whose):
+    """Who was in the clans at its end isn't known if they were added later. /legends clan says it too."""
+    await _seed(db, "2026-11-30")
+    await tracked_since(db, followed, "#C1", "#C2")
+    await _publish(db, P1=5608)
+    now = at(10, 12, month=12)
+    boards = await _board(db, "legends", Schedule("season_end"), now)
+    body = await _by_hand(boards, monkeypatch, now)
+    assert body.startswith(f"**Final standings · Nov 2 – Nov 30, 2026**\n{whose}Legend League I only\n")
+    assert _rows(body) == [["1", "5608", "Ann"]]
+
+
 @pytest.mark.parametrize("schedule", [("daily", 18, 0), ("weekly", 18, 0, 0), ("legend_reset",)])
 async def test_other_boards_posted_by_hand_show_the_running_season(db, monkeypatch, schedule):
     await _seed(db, "2026-11-30")

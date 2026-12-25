@@ -319,7 +319,8 @@ async def _final_legends(db: Database, tags: Sequence[str], season: Window) -> s
         tails=[LEFT_MARK * s.gone for s in shown],
     )
     note = "" if official else not_final()
-    return f"{head}{note}Legend League I only\n{table}{not_here(shown, len(tags))}"
+    whose = "" if await legends.clans_followed_then(db, tags, season) else f"Today's members{SEP}"
+    return f"{head}{note}{whose}Legend League I only\n{table}{not_here(shown, len(tags))}"
 
 
 async def _legend_one_clans(db: Database, tags: Sequence[str], season: Window) -> bool:
