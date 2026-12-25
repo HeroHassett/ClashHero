@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import batched
 
 from clashhero.db.database import Database, Row
@@ -84,6 +85,42 @@ async def guilds_with_war_role(db: Database, clan_tag: str) -> list[Row]:
         "WHERE a.kind = 'war' AND a.scope = ?",
         (clan_tag,),
     )
+
+
+async def war_role_clans(db: Database, guild_id: int, role_id: int) -> list[str]:
+    """The clans of the server whose war lineup gets this role."""
+    rows = await db.fetchall(
+        "SELECT a.scope FROM autoroles a JOIN guild_clans c ON c.guild_id = a.guild_id "
+        "AND c.clan_tag = a.scope WHERE a.kind = 'war' AND a.guild_id = ? AND a.role_id = ?",
+        (guild_id, role_id),
+    )
+    return [r["scope"] for r in rows]
+
+
+async def latest_war(db: Database, clan_tag: str) -> Row | None:
+    """The war that decides who has the clan's war role."""
+    return await db.fetchone(
+        "SELECT * FROM wars WHERE clan_tag = ? ORDER BY preparation_start DESC LIMIT 1", (clan_tag,)
+    )
+
+
+async def running_war(db: Database, clan_tag: str, now: datetime) -> Row | None:
+    """The clan's latest war while it's in preparation or battle. One whose end the bot missed is still
+    stored as running; its end time tells that it's over."""
+    war = await latest_war(db, clan_tag)
+    if war is None or war["state"] not in ("preparation", "inWar") or not war["end_time"]:
+        return None
+    return war if datetime.fromisoformat(war["end_time"]) > now else None
+
+
+async def lineup_users(db: Database, war_id: int) -> set[int]:
+    """The Discord users with an account in the clan's own lineup."""
+    rows = await db.fetchall(
+        "SELECT DISTINCT l.discord_user_id FROM war_members m JOIN player_links l "
+        "ON l.player_tag = m.player_tag WHERE m.war_id = ? AND m.is_opponent = 0",
+        (war_id,),
+    )
+    return {r["discord_user_id"] for r in rows}
 
 
 async def get_settings(db: Database, guild_id: int) -> Row:

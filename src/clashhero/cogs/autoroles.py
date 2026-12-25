@@ -516,6 +516,37 @@ class Autoroles(BaseCog):
     async def on_clash_role_change(self, event: RoleChanged) -> None:
         await self.sync_player(event.player_tag)
 
+    async def _in_other_wars(self, guild_id: int, role_id: int, clan_tag: str) -> set[int]:
+        """Who is in the running war of another clan whose lineup gets the same role: whatever happens
+        in this clan's war, they keep it."""
+        users: set[int] = set()
+        for clan in await repo.war_role_clans(self.db, guild_id, role_id):
+            if clan != clan_tag and (war := await repo.running_war(self.db, clan, datetime.now(UTC))):
+                users |= await repo.lineup_users(self.db, war["id"])
+        return users
+
+    async def _war_role_effects(self, guild: discord.Guild, clan_tag: str, role: discord.Role) -> str:
+        """When the lineup gets the war role just set up, and who loses it then: the clan's wars give
+        and take it, the update doesn't."""
+        war = await repo.running_war(self.db, clan_tag, datetime.now(UTC))
+        preparing = war is not None and war["state"] == "preparation"
+        gets = "The lineup gets it when battle day starts" if preparing else "The next war's lineup gets it"
+        people = [m.id for m in role.members if not m.bot]
+        loses = ""
+        if war is None and people:  # nobody knows its lineup yet
+            loses = (
+                f"{_people(len(people), 'person has', 'people have')} {role.mention} now. They lose it when "
+                "the next war starts, unless they're in a war lineup."
+            )
+        elif war is not None:
+            keep = await self._in_other_wars(guild.id, role.id, clan_tag)
+            if preparing:
+                keep |= await repo.lineup_users(self.db, war["id"])
+            if n := sum(uid not in keep for uid in people):
+                when = "when battle day starts" if preparing else "when this war ends"
+                loses = f"People who lose a role {when}:\n{role.mention} **{n:,}** of {len(people):,}"
+        return f" {gets}." + (f"\n\n{ICONS['warning']} {loses}" if loses else "")
+
     @commands.Cog.listener()
     async def on_clash_war_state(self, event: WarStateChanged) -> None:
         rows = await repo.guilds_with_war_role(self.db, event.clan_tag)
@@ -523,26 +554,18 @@ class Autoroles(BaseCog):
             return
         # Only the clan's latest war decides: an earlier war's end found late (the bot missed it) must
         # not take the role from the lineup of the war on now.
-        latest = await self.db.fetchval(
-            "SELECT id FROM wars WHERE clan_tag = ? ORDER BY preparation_start DESC LIMIT 1",
-            (event.clan_tag,),
-        )
-        if latest is not None and latest != event.war["id"]:
+        latest = await repo.latest_war(self.db, event.clan_tag)
+        if latest is not None and latest["id"] != event.war["id"]:
             return
         in_war = event.new_state in ("preparation", "inWar")
-        lineup_users: set[int] = set()
-        if in_war:
-            tags = await self.db.fetchall(
-                "SELECT player_tag FROM war_members WHERE war_id = ? AND is_opponent = 0",
-                (event.war["id"],),
-            )
-            lineup_users = set((await self.db.links_for_tags(r["player_tag"] for r in tags)).values())
+        lineup_users = await repo.lineup_users(self.db, event.war["id"]) if in_war else set()
         for row in rows:
             guild = self.bot.get_guild(row["guild_id"])
             role = guild.get_role(row["role_id"]) if guild else None
             if role is None or role_problems(guild, [role]):
                 continue
-            changes = [(m, m.remove_roles) for m in role.members if m.id not in lineup_users]
+            keep = lineup_users | await self._in_other_wars(guild.id, role.id, event.clan_tag)
+            changes = [(m, m.remove_roles) for m in role.members if m.id not in keep]
             lineup = [m for uid in lineup_users if (m := guild.get_member(uid)) is not None]
             changes += [(m, m.add_roles) for m in lineup if role not in m.roles]
             for member, change in changes:
@@ -805,11 +828,15 @@ class Autoroles(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan)
         check_can_give(interaction, role)
+        before = await self.context(interaction.guild_id)
+        label = await self._clan_label(tag)
+        if role is None and not any(m.kind == "war" and m.scope == tag for m in before.mappings):
+            raise ResolveError(f"There was no war role for {label}.")
         await self._set(interaction, "war", tag, "war", role)
-        text = f"War role for {await self._clan_label(tag)} → {role.mention if role else 'removed'}."
+        text = f"War role for {label} → {role.mention if role else 'removed'}."
         if role:
-            text += f" People with {role.mention} who aren't in the lineup lose it when the next war starts."
-        await interaction.response.send_message(embed=ok_embed(text), ephemeral=True)
+            text += await self._war_role_effects(interaction.guild, tag, role)
+        await self._answer(interaction, text + await self._effects(interaction.guild, before))
 
     @autorole.command(name="list", description="Show autorole configuration")
     async def list_(self, interaction: discord.Interaction) -> None:
