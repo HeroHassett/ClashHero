@@ -983,18 +983,18 @@ def history_blocks(
 # ------------------------------------------------------------------ armies
 
 
-_ARMY_CODE = re.compile(r"[a-z0-9_-]*\d")  # the last thing in a code is a unit's number
+_ARMY_CODE = r"([a-z]\d[a-z0-9_-]*(?<=\d))"  # the last thing in a code is a unit's number
+# A blank inside a code, as in a link that was broken into two lines: behind a letter or a sign, where
+# no code ends, or before what can only be more of it ("-6x7", "s2x5", "8-6x7").
+_BLANK_IN_CODE = re.compile(r"(?<=\d[a-z_-])[\s\u200b]+(?=\d)|(?<=\d)[\s\u200b]+(?=\d*[hidusp-]\d+[empx]\d)")
 
 
 def army_param(link: str) -> str:
     """The army code in a share link, or a code alone, without what was pasted along with it: a
     bracket, a quote or a word more would go into the link that copies the army."""
-    text = unquote(link).strip()
-    _, in_link, code = text.partition("army=")
-    if not in_link and text[:1] in "hidus":
-        code = text
-    if found := _ARMY_CODE.match(code):
-        return found[0]
+    text = _BLANK_IN_CODE.sub("", unquote(link).strip())
+    if found := re.search(rf"army=\s*{_ARMY_CODE}", text) or re.match(_ARMY_CODE, text):
+        return found[1]
     raise ValueError("That doesn't look like an army link.")
 
 
