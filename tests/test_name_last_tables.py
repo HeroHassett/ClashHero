@@ -143,7 +143,8 @@ def test_capital_tables_names_last(monkeypatch):
         "start_time": "2026-11-27T07:00:00+00:00",
         "end_time": "2026-11-30T07:00:00+00:00",
     }
-    members = [{"name": n, "attacks": 6, "attack_limit": 6, "loot": 30000 - i} for i, n in enumerate(FANCY)]
+    raided = {"attacks": 6, "attack_limit": 6}
+    members = [{**raided, "player_tag": f"#P{i}", "name": n, "loot": 30000 - i} for i, n in enumerate(FANCY)]
     assert assert_names_last(raid_weekend_text(summary, members), "NAME") == len(FANCY)
     raided = {"start_time": "2026-11-27T07:00:00+00:00", "attacks": 5, "attack_limit": 6, "loot": 1}
     rows = [{**raided, "name": n, "player_tag": f"#P{i}"} for i, n in enumerate(FANCY)]
@@ -154,8 +155,10 @@ def test_capital_tables_names_last(monkeypatch):
 
 def test_capital_raid_fits_fifty_raiders():
     summary = {"state": "ongoing", "end_time": "2026-11-30T07:00:00+00:00"}
-    members = [{"name": "江" * 30, "attacks": 6, "attack_limit": 6, "loot": 99999} for _ in range(50)]
-    assert len(raid_weekend_text(summary, members)) <= 4096
+    member = {"name": "江" * 30, "attacks": 6, "attack_limit": 6, "loot": 99999}
+    members = [{**member, "player_tag": f"#2PPLLQQ{n}"} for n in range(10, 60)]
+    everybody = {m["player_tag"] for m in members}  # they all have the same name
+    assert len(raid_weekend_text(summary, members, everybody)) <= 4096
 
 
 def test_clan_games_and_last_seen_names_last():
