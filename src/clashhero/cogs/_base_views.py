@@ -1448,12 +1448,23 @@ class AddBaseFlow(PanelView):
                 pass
 
 
+@dataclass(frozen=True)
+class FilledIn:
+    """What somebody filled in the base form with."""
+
+    name: str
+    link: str
+    cc_troops: str
+    notes: str
+    picture: tuple[str, bytes] | None  # the screenshot, as ``read_image`` gives it
+
+
 class AddBaseModal(discord.ui.Modal):
     """The base form: screenshot, name, copy link, CC troops and notes. Adding needs the
     screenshot, and the new base is a CWL layout. Editing (``base`` given) starts filled in, keeps
     the screenshot when no new one is uploaded, and updates the card it was opened from. Optional
     fields left empty store nothing. The screenshot is checked like ``/bases add``'s (type and
-    size)."""
+    size). What's refused can be filled in again: ``again``, the answer that this form was opened from."""
 
     def __init__(
         self,
@@ -1462,15 +1473,21 @@ class AddBaseModal(discord.ui.Modal):
         base: Mapping[str, Any] | None = None,
         panel: LibraryPanel | None = None,
         card: BaseCardView | None = None,
+        again: FillInAgain | None = None,
     ) -> None:
         title = f"Edit {base['name']}" if base else f"Add a TH{town_hall} base"
         super().__init__(title=clip(title, 45), timeout=1800)
         self.town_hall, self.base, self.panel, self.card = town_hall, base, panel, card
+        self.again = again
+        self.picture = again.filled.picture if again else None
 
-        def now(key: str) -> str | None:  # the base's value, filled in when editing
+        def now(key: str) -> str | None:  # what was typed before, else the base's value when editing
+            if again:
+                return getattr(again.filled, key)
             return base[key] if base else None
 
-        self.upload = discord.ui.FileUpload(min_values=0 if base else 1, max_values=1, required=base is None)
+        needed = base is None and self.picture is None
+        self.upload = discord.ui.FileUpload(min_values=int(needed), max_values=1, required=needed)
         self.base_name = discord.ui.TextInput(max_length=NAME_MAX, default=now("name"))
         self.link = discord.ui.TextInput(
             required=False,
@@ -1487,7 +1504,9 @@ class AddBaseModal(discord.ui.Modal):
         self.notes = discord.ui.TextInput(
             style=discord.TextStyle.paragraph, required=False, max_length=NOTES_MAX, default=now("notes")
         )
-        shot = "Leave empty to keep the current one" if base else "PNG, JPEG, WebP or GIF, at most 10 MB"
+        shot = "PNG, JPEG, WebP or GIF, at most 10 MB"
+        if not needed:
+            shot = f"Leave empty to keep the {'one you chose' if self.picture else 'current one'}"
         for text, description, item in (
             ("Screenshot", shot, self.upload),
             ("Name", None, self.base_name),
@@ -1498,34 +1517,37 @@ class AddBaseModal(discord.ui.Modal):
             self.add_item(discord.ui.Label(text=text, description=description, component=item))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        from clashhero.cogs.bases import checked_link  # that module imports this one
+        from clashhero.cogs.bases import checked_link, read_image  # that module imports this one
 
         await require(interaction)
+        if self.base is not None and await base_repo.get_base(interaction.client.db, self.base["id"]) is None:
+            raise ResolveError(GONE)
+        if self.base is None and self.again is None:
+            await interaction.response.defer(ephemeral=True, thinking=True)  # the download may be slow
+        else:
+            await interaction.response.defer()  # updates the card or the answer it was opened from
+        if self.upload.values:  # read before anything is refused, to have it for the next try
+            self.picture = None
+            self.picture = await read_image(self.upload.values[0])
         name = self.base_name.value.strip()
         if not name:
             raise ResolveError("Give the base a name.")
-        link = checked_link(self.link.value)
-        upload = self.upload.values[0] if self.upload.values else None
         fields = {
             "name": name,
-            "link": link,
+            "link": checked_link(self.link.value),
             "cc_troops": self.cc_troops.value.strip() or None,
             "notes": self.notes.value.strip() or None,
         }
-        if self.base is None:
-            if upload is None:
-                raise ResolveError("Upload a screenshot of the base.")
-            await interaction.response.defer(ephemeral=True, thinking=True)  # the download may be slow
-            await self._add(interaction, upload, fields)
-        else:
-            await interaction.response.defer()  # updates the card the form was opened from
-            await self._edit(interaction, upload, fields)
+        await (self._add if self.base is None else self._edit)(interaction, fields)
+        if self.again is not None:
+            self.again.stop()
 
-    async def _add(self, interaction: discord.Interaction, upload: Any, fields: dict[str, Any]) -> None:
-        from clashhero.cogs.bases import read_image, save_image
+    async def _add(self, interaction: discord.Interaction, fields: dict[str, Any]) -> None:
+        from clashhero.cogs.bases import save_image
 
         db = interaction.client.db
-        picture = await read_image(upload)
+        if self.picture is None:
+            raise ResolveError("Upload a screenshot of the base.")
         name = fields.pop("name")
         try:
             base_id = await base_repo.add_base(
@@ -1539,48 +1561,77 @@ class AddBaseModal(discord.ui.Modal):
             )
         except sqlite3.IntegrityError as e:
             raise ResolveError(f"A base named **{_md(name)}** already exists.") from e
-        await save_image(db, base_id, *picture)
+        await save_image(db, base_id, *self.picture)
         card = await BaseCardView.open(interaction.client, base_id, panel=self.panel)
         ok = ok_embed(
             f"Added base **{_md(name)}** (TH{self.town_hall}). Edit or post it here, "
             "or later from **Browse**."
         )
-        sent = await interaction.followup.send(
-            embeds=[ok, card.card], **card.message_files(), view=card, ephemeral=True
-        )
-        await card.remember(interaction, sent)
+        await card.show(interaction, above=ok)
         if self.panel is not None:
             await self.panel.refresh()
 
-    async def _edit(self, interaction: discord.Interaction, upload: Any, fields: dict[str, Any]) -> None:
-        from clashhero.cogs.bases import read_image, refresh_post, save_image
+    async def _edit(self, interaction: discord.Interaction, fields: dict[str, Any]) -> None:
+        from clashhero.cogs.bases import refresh_post, save_image
 
         db = interaction.client.db
         base_id = self.base["id"]
-        if await base_repo.get_base(db, base_id) is None:
-            raise ResolveError(GONE)
-        picture = await read_image(upload) if upload is not None else None
         try:
             await base_repo.update_base(db, base_id, **fields)
         except sqlite3.IntegrityError as e:
             raise ResolveError(f"A base named **{_md(fields['name'])}** already exists.") from e
-        if picture:
-            await save_image(db, base_id, *picture)
+        if self.picture:
+            await save_image(db, base_id, *self.picture)
         await refresh_post(interaction.client, base_id)  # its last post shows the change too
         card = self.card
-        if card is None:
+        if card is None or card.is_finished():
             card = await BaseCardView.open(interaction.client, base_id, panel=self.panel)
         else:
             await card.reload(interaction.client)
-        await interaction.edit_original_response(
-            embeds=[card.card], attachments=card.attachments(), view=card
-        )
-        card.origin = interaction
+        await card.show(interaction)
         if self.panel is not None:
             await self.panel.refresh()
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
-        await send_error(interaction, error)
+        if not (isinstance(error, ResolveError) and interaction.response.is_done()):
+            await send_error(interaction, error)  # nothing they filled in: they may not, or it's gone
+            return
+        typed = (i.value for i in (self.base_name, self.link, self.cc_troops, self.notes))
+        view = FillInAgain(self, FilledIn(*typed, picture=self.picture))
+        refusal = [fail_embed(str(error))]
+        if self.card is not None:
+            refusal.append(self.card.card)
+            self.card.stop()  # or its timeout would grey out the refusal's buttons
+        await interaction.edit_original_response(embeds=refusal, view=view)
+        view.origin = interaction
+        if self.again is not None:
+            self.again.stop()
+
+
+class FillInAgain(PanelView):
+    """Below an answer that refuses a base form: **Fill in again** opens it with everything that was
+    filled in. That includes the screenshot itself, as Discord may not have the file any more. **Cancel**
+    goes back to the card of the base that was to be edited."""
+
+    def __init__(self, form: AddBaseModal, filled: FilledIn) -> None:
+        super().__init__(timeout=900)
+        self.form, self.filled = form, filled
+        if form.base is None:
+            self.remove_item(self.cancel)
+
+    @discord.ui.button(label="Fill in again", style=discord.ButtonStyle.primary)
+    async def fill_in(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await require(interaction)
+        f = self.form
+        modal = AddBaseModal(f.town_hall, base=f.base, panel=f.panel, card=f.card, again=self)
+        await interaction.response.send_modal(modal)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        card = await BaseCardView.open(interaction.client, self.form.base["id"], panel=self.form.panel)
+        self.stop()
+        await interaction.response.defer()  # the card comes with its screenshot
+        await card.show(interaction)
 
 
 # ------------------------------------------------------------------ browsing and posting bases
@@ -1736,6 +1787,12 @@ class BaseCardView(PanelView):
 
         file = image_file(self.image)
         return [file] if file is not None else []
+
+    async def show(self, interaction: discord.Interaction, *, above: discord.Embed | None = None) -> None:
+        """Put the card (below ``above``) on the message that ``interaction`` deferred."""
+        embeds = [self.card] if above is None else [above, self.card]
+        await interaction.edit_original_response(embeds=embeds, attachments=self.attachments(), view=self)
+        self.origin = interaction
 
     def message_files(self) -> dict[str, Any]:
         """The screenshot for a new message (``file`` is left out when there's none)."""

@@ -9,7 +9,19 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
-from test_base_flows import act, browse_to, button, leaders, open_change, open_panel, pick_player
+from test_base_flows import (
+    WRONG_LINK,
+    act,
+    browse_to,
+    button,
+    edit_form,
+    fill_in,
+    leaders,
+    open_change,
+    open_panel,
+    pick_player,
+    submit,
+)
 from test_cwl_bases_service import add_bases, event, rows_by_tag, world
 from test_reply_views import press
 
@@ -98,6 +110,16 @@ async def test_so_does_everything_that_was_opened_from_it(db, monkeypatch, resta
     post, delete = await opened(card, "Post"), await opened(card, "Delete")
     assert await answers(restarted, post) == panel_again(["Channel"])
     assert await answers(restarted, delete) == panel_again(["Delete", "Cancel"])
+
+
+async def test_so_does_a_refused_form(db, monkeypatch, restarted):
+    leaders(monkeypatch)
+    w = await world(db, monkeypatch)
+    (ring,) = await add_bases(db, "Ring")
+    _, form = await edit_form(db, w.bot, ring)
+    fill_in(form, link=WRONG_LINK)
+    refusal = (await submit(form, act(w.bot))).original_edits[-1]["view"]
+    assert await answers(restarted, refusal) == panel_again(["Fill in again", "Cancel"])
 
 
 async def test_so_does_post_below_a_new_base(db, monkeypatch, restarted):
