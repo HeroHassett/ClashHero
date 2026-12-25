@@ -337,14 +337,14 @@ async def _war_stats(
     best = attackers[:TOP]
     player_names = await war.player_names(db, [t for t, _ in best])
     players = [{"player_tag": t, "name": shown_name(player_names.get(t), t)} for t, _ in best]
-    players = await stats.with_gone(db, [*tags, *names], players)
+    players = await stats.with_gone(db, tags, players)
     rows = [
         (i, f"{s.triple_rate * 100:.0f}", f"{s.triples}/{s.attacks}", s.missed, p["name"])
         for i, ((_, s), p) in enumerate(zip(best, players, strict=True), 1)
     ]
     heads = ["#", "3★%", "3★", "MISS", "NAME"]
     table = phone_table(rows, heads, limit=PLAYER_TABLE_LIMIT, tails=name_marks(players))
-    return body + table + left_note(players, "the clans" if len(names) > 1 else "the clan")
+    return body + table + left_note(players, "the clan" if len(tags) == 1 else "the clans")
 
 
 def recent_war_line(r, clan: str | None) -> str:
