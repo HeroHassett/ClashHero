@@ -15,7 +15,7 @@ import pytest
 from test_roster_flows import FakeGuild
 
 from clashhero.cogs import _war_views as V
-from clashhero.cogs._war_embeds import lineup_embed, matchup_embed
+from clashhero.cogs._war_embeds import lineup_embed, matchup_embed, with_notice
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_hero_total
 from clashhero.utils.resolve import ResolveError
@@ -198,6 +198,31 @@ def test_matchup_says_who_is_ahead_and_marks_unknowns():
     [table] = code_blocks(e.description)
     assert table[2] == "2  18     —  vs  19     —    —"
     assert "ahead" not in e.description and "Even" not in e.description
+
+
+def test_matchup_without_hero_levels_has_no_columns_of_dashes():
+    e = matchup_embed(make_war(), "#2QQ", COLOR, heroes={})
+    assert code_blocks(e.description) == [["#  TH      TH", "1  19  vs  19", "2  18  vs  19"]]
+    assert "\nHero levels couldn't be read right now. Try 🔄 in a moment.\n" in e.description
+    assert e.footer.text == "Us on the left"
+
+
+@pytest.mark.parametrize(
+    ("heroes", "footer"),
+    [({}, "Us on the left"), (HEROES, "Us on the left · GAP = our hero levels minus theirs")],
+)
+def test_matchup_names_our_clan_once_under_a_notice(heroes, footer):
+    """The notice takes the clan's line at the top, and this footer has its name already."""
+    war = make_war()
+    war.opponent.badge = NS(url="https://badge/us.png")
+    e = with_notice(matchup_embed(war, "#2QQ", COLOR, heroes=heroes), "⚠️ Round 3 couldn't be loaded")
+    assert (e.author.name, e.footer.text) == ("⚠️ Round 3 couldn't be loaded", footer)
+    assert e.footer.icon_url == "https://badge/us.png"
+
+
+def test_a_clan_called_like_a_word_of_the_footer_is_still_named():
+    e = discord.Embed().set_author(name="BASE").set_footer(text="BASE = the enemy base attacked")
+    assert with_notice(e, "Maintenance").footer.text == "BASE · BASE = the enemy base attacked"
 
 
 def test_matchup_fits_fifty_a_side():

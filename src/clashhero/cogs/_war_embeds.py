@@ -247,16 +247,20 @@ def set_clan(e: discord.Embed, name: str | None, tag: str | None, badge_url: str
     return e
 
 
+ON_THE_LEFT = " on the left"  # after our clan's name in the footer of the Matchup page
+
+
 def with_notice(e: discord.Embed, notice: str | None) -> discord.Embed:
     """Show ``notice`` (``fmt.maintenance_notice``) as the author line of an embed built without
-    ``make_embed``; the clan that was there moves to the start of the footer, as ``set_clan`` does."""
+    ``make_embed``; the clan that was there moves to the start of the footer, as ``set_clan`` does
+    (only its badge, when the footer names it already)."""
     if not notice:
         return e
-    name, icon = e.author.name, e.author.icon_url
+    name, icon, footer = e.author.name, e.author.icon_url, e.footer.text or ""
     e.set_author(name=notice)
     if name:
-        clan = shown_name(name)
-        e.set_footer(text=SEP.join(x for x in (clan, e.footer.text) if x), icon_url=icon or e.footer.icon_url)
+        clan = "" if ON_THE_LEFT in footer else shown_name(name)
+        e.set_footer(text=SEP.join(x for x in (clan, footer) if x), icon_url=icon or e.footer.icon_url)
     return e
 
 
@@ -640,8 +644,9 @@ def matchup_embed(
     war: Any, clan_tag: str, color: discord.Color, *, label: str | None = None, heroes: Mapping[str, int]
 ) -> discord.Embed:
     """Each map position, ours against theirs: Town Hall and hero levels added up on both sides
-    and the gap between them, so mismatches stand out. Above the table, each side's hero total
-    and how far ahead or behind we are (when every player's levels are known)."""
+    and the gap between them, so mismatches stand out (only the Town Halls when no hero level could
+    be read). Above the table, each side's hero total and how far ahead or behind we are (when every
+    player's levels are known)."""
     ours, theirs = war_sides(war, clan_tag)
     rows: list[tuple[object, ...]] = []
     for i, (a, b) in enumerate(zip_longest(_by_position(ours), _by_position(theirs)), 1):
@@ -672,9 +677,10 @@ def matchup_embed(
         else:
             way = "ahead" if ta > tb else "behind"
             lines.append(_join(arrow("up" if ta > tb else "down"), f"**{abs(ta - tb):,}** hero levels {way}"))
-    table = rank_table(
-        rows, ("#", "TH", "HERO", "", "TH", "HERO", "GAP"), named=False, limit=DESCRIPTION_LIMIT - 400
-    )
+    headers: tuple[str, ...] = ("#", "TH", "HERO", "", "TH", "HERO", "GAP")
+    if not heroes:  # three columns of dashes
+        rows, headers = [(i, a, vs, b) for i, a, _, vs, b, *_ in rows], ("#", "TH", "", "TH")
+    table = rank_table(rows, headers, named=False, limit=DESCRIPTION_LIMIT - 400)
     label = label or ("CWL" if getattr(war, "is_cwl", False) else "War")
     e = discord.Embed(
         title=_cut(f"{label} matchup vs {escape(theirs.name)}", 256),
@@ -685,7 +691,8 @@ def matchup_embed(
     clan_author(e, ours.name, ours.tag, side_badge(ours))
     if badge := side_badge(theirs):
         e.set_thumbnail(url=badge)
-    e.set_footer(text=_cut(f"{ours.name or MISSING} on the left · GAP = our hero levels minus theirs", 2048))
+    side = f"{shown_name(ours.name, ours.tag)}{ON_THE_LEFT}"
+    e.set_footer(text=f"{side} · GAP = our hero levels minus theirs" if heroes else side)
     return e
 
 
