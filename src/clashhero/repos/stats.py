@@ -21,8 +21,8 @@ def _in(values: Sequence[str]) -> str:
 def _asked(clan_tags: Sequence[str]) -> str:
     """SQL: the clans as a table ``asked``. A query that starts from it has a row for each of them, also
     for one without any numbers."""
-    each = " UNION ".join(["SELECT ?"] * len(clan_tags)) or "SELECT NULL WHERE 0"
-    return f"WITH asked(clan_tag) AS ({each}) "
+    each = "VALUES " + ", ".join(["(?)"] * len(clan_tags)) if clan_tags else "SELECT NULL WHERE 0"
+    return f"WITH asked(clan_tag) AS (SELECT DISTINCT * FROM ({each})) "
 
 
 def _iso(dt: datetime) -> str:

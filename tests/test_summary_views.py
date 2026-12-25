@@ -208,6 +208,28 @@ async def test_a_clan_without_numbers_has_a_row_too(db, name, row):
     assert len(table_rows(e, 0)) == 3 and table_rows(e, 0)[-1] == row
 
 
+@pytest.mark.parametrize("name", ["donations", "trophies", "war-results"])
+async def test_a_clan_typed_twice_is_counted_once(db, name):
+    await seed_three(db, datetime.now(UTC))
+    cog = await summary_cog(db, {})
+    once, twice = [
+        (await cog.render_page(guild_interaction(db, cog)[0], name, None, tags))[0].description
+        for tags in (["#C1"], ["#C1", "#C1"])
+    ]
+    assert twice == once
+
+
+@pytest.mark.parametrize("name", ["donations", "trophies", "war-results"])
+async def test_a_page_about_hundreds_of_clans(db, name):
+    """SQLite takes no more than 500 SELECTs in one query."""
+    await seed_three(db, datetime.now(UTC))
+    for n in range(500):
+        await db.add_guild_clan(1, f"#D{n}")
+    cog = await summary_cog(db, {})
+    e, _ = await cog.render_page(guild_interaction(db, cog)[0], name, None, None)
+    assert "Alpha" in e.description and len(table_rows(e, 0)) > 3
+
+
 @pytest.mark.parametrize(
     ("page", "kind", "counted"),
     [
