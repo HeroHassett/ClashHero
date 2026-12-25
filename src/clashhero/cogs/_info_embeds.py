@@ -316,13 +316,17 @@ def progress_bar(done: int, total: int, width: int = 12) -> str:
 def chip_grid(
     cells: Sequence[tuple[str, str, str]], *, columns: int = GRID_COLUMNS, max_per_row: int = 3
 ) -> list[str]:
-    """Rows of ``Name  10/14✓`` chips. Cells are (name, level text, mark). Takes as many chips
-    per row as fit in ``columns`` monospace columns, and pads each column's chips to one width so
-    the columns line up."""
+    """Rows of ``Name  10/14✓`` chips, with the unit's icon in place of its name once that is
+    uploaded. Cells are (name, level text, mark). Takes as many chips per row as fit in ``columns``
+    monospace columns, and pads each column's chips to one width so the columns line up."""
     if not cells:
         return []
     icons = [unit_icon(name) for name, _, _ in cells]
-    if all(icons):  # every unit has an uploaded icon: icon + level chip, more per row
+    if any(icons) and not all(icons):  # units too new for an icon: a line each below the others
+        named = [cell for cell, icon in zip(cells, icons, strict=True) if not icon]
+        others = [cell for cell, icon in zip(cells, icons, strict=True) if icon]
+        return chip_grid(others) + chip_grid(named, max_per_row=1)
+    if all(icons):  # icon + level chip, more per row
         # Levels right-aligned and marks in their own column, so every "/" lines up.
         lw, mw = chip_width(lv for _, lv, _ in cells), chip_width(mark for _, _, mark in cells)
         chips = [
@@ -346,15 +350,27 @@ def chip_grid(
 
 
 def locked_block(locked: Iterable[UnitLevel]) -> list[str]:
-    """The section for units the player hasn't unlocked: how many, and one line of their icons (as
-    many as fit on a phone, then the number of the rest). Their names until the icons are uploaded."""
-    units = [u for _, members in group_units(locked) for u in members]
-    icons = [unit_icon(u.name) for u in units]
-    cells, sep = (icons, " ") if all(icons) else ([escape_markdown(unit_label(u)) for u in units], SEP)
-    room = int((PHONE_POINTS + SPACE_POINTS) // (ICON_POINTS + SPACE_POINTS))
-    if len(cells) > room:  # the number takes the room of two icons
-        cells = [*cells[: room - 2], f"+{len(cells) - (room - 2)}"]
-    return [header("Not unlocked yet", "lock", f"· {plural(len(units), 'unit')}"), sep.join(cells)]
+    """The section for units the player hasn't unlocked: how many, and which. Up to three have their
+    name beside the icon. More are one line of icons (as many as fit on a phone, then the number of
+    the rest), and a line of names for the ones without an icon."""
+    units = [(unit_icon(u.name), escape_markdown(u.name)) for _, us in group_units(locked) for u in us]
+    rows: list[str] = []
+    if len(units) <= 3:
+        for cell in (with_icon(icon, name) for icon, name in units):
+            if rows and row_width(f"{rows[-1]}{SEP}{cell}") <= PHONE_POINTS:
+                rows[-1] += f"{SEP}{cell}"
+            else:
+                rows.append(cell)
+    else:
+        room = int((PHONE_POINTS + SPACE_POINTS) // (ICON_POINTS + SPACE_POINTS))
+        icons = [icon for icon, _ in units if icon]
+        names = [name for icon, name in units if not icon]
+        for cells, sep in ((icons, " "), (names, SEP)):
+            if len(cells) > room:  # the number takes the room of two icons
+                cells = [*cells[: room - 2], f"+{len(cells) - (room - 2)}"]
+            if cells:
+                rows.append(sep.join(cells))
+    return [header("Not unlocked yet", "lock", f"· {plural(len(units), 'unit')}"), *rows]
 
 
 def shorten_icons(blocks: Sequence[Sequence[str]], budget: int) -> Sequence[Sequence[str]]:

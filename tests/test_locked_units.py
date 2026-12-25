@@ -93,13 +93,13 @@ MISSING = [
 def test_rushed_page_ends_with_the_units_not_unlocked():
     page = rushed_blocks(UNITS, 17, MISSING)
     # In the pages' order: troops, Dark Elixir troops, spells, ...
-    assert page[-1] == ["🔒 **Not unlocked yet** · 3 units", "Wizard · Golem · Rage"]
+    assert page[-1] == ["🔒 **Not unlocked yet** · 3 units", "Wizard · Golem · Rage Spell"]
     assert page[:-1] == rushed_blocks(UNITS, 17)  # they change no percentage
 
 
 def test_upgrades_page_ends_with_the_same_line():
     page = upgrades_blocks(UNITS, 17, MISSING)
-    assert page[-1] == ["🔒 **Not unlocked yet** · 3 units", "Wizard · Golem · Rage"]
+    assert page[-1] == ["🔒 **Not unlocked yet** · 3 units", "Wizard · Golem · Rage Spell"]
     assert page[:-1] == upgrades_blocks(UNITS, 17)
 
 
@@ -109,7 +109,7 @@ def test_a_page_with_locked_units_doesnt_say_every_unit():
     assert "Every unit is at least TH16 max." in rushed_blocks(maxed, 17)[0]
     page = upgrades_blocks(maxed, 17, MISSING[:1])
     assert page[0][1] == "Every unlocked unit is maxed for TH17. 🎉"
-    assert page[1:] == [["🔒 **Not unlocked yet** · 1 unit", "Rage"]]
+    assert page[1:] == [["🔒 **Not unlocked yet** · 1 unit", "Rage Spell"]]
     assert upgrades_blocks(maxed, 17)[0][1] == "Everything is maxed for TH17. 🎉"
 
 
@@ -125,6 +125,46 @@ def test_the_icons_stay_on_one_line_of_a_phone(monkeypatch, count, shown, rest):
     assert 18 * shown + 3.6 * (shown - 1) + 9 * len(rest) <= 244
 
 
+def upload(monkeypatch, *names):
+    """{unit: its icon}, as Discord has them once they are uploaded."""
+    icons = {name: f"<:{slug(name)}:{i}>" for i, name in enumerate(names, start=1)}
+    monkeypatch.setattr(EMOJIS, "_by_name", {slug(name): icon for name, icon in icons.items()})
+    return icons
+
+
+def test_up_to_three_units_have_their_names_beside_the_icons(monkeypatch):
+    """A lone icon says little to somebody who has never had the unit, and there's room. No heading
+    says here which one is a spell, so its name does."""
+    icon = upload(monkeypatch, "Rage Spell", "Golem", "Wizard", "Giant")
+    row = f"{icon['Wizard']} Wizard · {icon['Golem']} Golem · {icon['Rage Spell']} Rage Spell"
+    for page in (rushed_blocks(UNITS, 17, MISSING), upgrades_blocks(UNITS, 17, MISSING)):
+        assert page[-1] == ["🔒 **Not unlocked yet** · 3 units", row]
+    four = [*MISSING, UnitLevel("Giant", "troops", 0, None, None)]
+    order = ("Giant", "Wizard", "Golem", "Rage Spell")
+    assert rushed_blocks(UNITS, 17, four)[-1][1:] == [" ".join(icon[name] for name in order)]
+
+
+def test_long_names_beside_their_icons_get_a_line_each_on_a_phone(monkeypatch):
+    names = ("Golem Witch Squad", "P.E.K.K.A Titan Squad", "Baby Dragon Squad")
+    icon = upload(monkeypatch, *names)
+    squads = [UnitLevel(name, "squads", 0, None, None) for name in names]
+    assert rushed_blocks(UNITS, 17, squads)[-1][1:] == [f"{icon[name]} {name}" for name in names]
+
+
+def test_a_unit_without_an_icon_is_named_and_the_others_keep_theirs(monkeypatch):
+    icon = upload(monkeypatch, "Wizard", "Golem", "Rage Spell", "Balloon")
+    new = UnitLevel("Brand_New Troop", "troops", 0, None, None)
+    assert rushed_blocks(UNITS, 17, [MISSING[2], new])[-1][1:] == [
+        f"{icon['Wizard']} Wizard · Brand\\_New Troop"
+    ]
+    many = [*MISSING, UnitLevel("Balloon", "troops", 0, None, None), new]
+    order = ("Balloon", "Wizard", "Golem", "Rage Spell")
+    assert rushed_blocks(UNITS, 17, many)[-1][1:] == [
+        " ".join(icon[name] for name in order),
+        "Brand\\_New Troop",
+    ]
+
+
 async def test_rushed_counts_what_the_town_hall_before_allowed(client, db):
     p = player(client, 5, "Barbarian", "Archer", "Goblin", "Giant", "Wall Breaker")
 
@@ -137,5 +177,5 @@ async def test_rushed_counts_what_the_town_hall_before_allowed(client, db):
         [e], _ = await render_player_page(bot, None, "#2PP", name)
         text[name] = e.description
     assert "· 1 unit\nBalloon" in text["rushed"]
-    assert "· 3 units\nBalloon · Wizard · Lightning" in text["upgrades"]
+    assert "· 3 units\nBalloon · Wizard · Lightning Spell" in text["upgrades"]
     assert "Not unlocked" not in text["units"]
