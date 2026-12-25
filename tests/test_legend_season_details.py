@@ -292,7 +292,9 @@ async def test_the_logs_option_turns_levels_on(db, monkeypatch):
             pass
 
     interaction = NS(response=Response())
-    await cog.Legends.legends_logs.callback(cog.Legends(NS(db=db)), interaction, TAG, None, None, False, True)
+    await cog.Legends.legends_logs.callback(
+        cog.Legends(NS(db=db)), interaction, None, None, None, False, True
+    )
     assert sent == {"details": True, "levels": True}
 
 
