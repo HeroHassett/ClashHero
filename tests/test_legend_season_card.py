@@ -1010,6 +1010,34 @@ async def test_logs_for_a_past_season_by_date(season_db):
     assert current[0].custom_id == f"lg:v:season:{TAG[1:]}:2026-11-01"  # the season's last day
 
 
+async def to_other_seasons(db, season=None):
+    """The buttons under a season's history that open another one: label and day."""
+    buttons = [b.item for b in (await run_logs(db, season))["view"].children]
+    seasons = [b for b in buttons if b.custom_id.startswith("lg:v:season:") and b.label != "Season history"]
+    return [(b.label, b.custom_id.rpartition(":")[2]) for b in seasons]
+
+
+@pytest.mark.parametrize(
+    ("table", "columns", "row"),
+    [
+        ("legend_days", "legend_day, season_id, start_trophies", ("2026-10-20", "2026-10-05", 5200)),
+        ("legend_day_full_ranks", "legend_day, rank, trophies", ("2026-10-30", 900, 5300)),
+        ("season_finishes", "season_id, rank, trophies", ("v2-2026-10-26T05:00:00Z", 900, 5300)),
+    ],
+)
+async def test_the_season_before_is_a_click_away(season_db, table, columns, row):
+    """On a season's first Monday its history is one empty row, and no button led back."""
+    assert await to_other_seasons(season_db) == []  # it would have nothing to show
+    marks = ", ".join("?" * len(row))
+    await season_db.execute(f"INSERT INTO {table} (player_tag, {columns}) VALUES (?, {marks})", (TAG, *row))
+    assert await to_other_seasons(season_db) == [("Last season", "2026-11-01")]
+
+
+async def test_a_past_season_leads_back_to_this_one(season_db):
+    assert await to_other_seasons(season_db, "2026-10-20") == [("This season", "2026-11-03")]
+    assert await to_other_seasons(season_db, "2026-05-20") == [("This season", "2026-11-03")]
+
+
 async def test_logs_for_the_current_season_open_on_its_history_with_today_a_click_away(season_db):
     msg = await run_logs(season_db, season="2026-11-05")
     assert "Legend Season Logs" in msg["embed"].description

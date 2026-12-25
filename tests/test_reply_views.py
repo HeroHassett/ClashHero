@@ -480,20 +480,20 @@ async def test_account_switcher_options_and_private_copies(monkeypatch):
     assert [o.value for o in view.select.options if o.default] == ["#P03"]  # ticked
 
 
-async def test_legend_view_buttons_answer_others_privately(monkeypatch):
+async def test_legend_view_buttons_answer_others_privately(db, monkeypatch):
     async def render(*args, **kwargs):
         return discord.Embed(title="day"), None
 
     monkeypatch.setattr(cog, "render_legend_view", render)
     button = cog.LegendViewButton("season", "#2PQ", "2026-11-30")
-    other = interaction(2, message=shared_message(1))
+    other = interaction(2, message=shared_message(1), client=NS(db=db))
     await button.callback(other)
     assert other.edits == [] and other.response.deferred[0] == {"ephemeral": True, "thinking": True}
     assert other.followup.sent[0]["ephemeral"] and other.followup.sent[0]["embed"].title == "day"
-    runner = interaction(1, message=shared_message(1))
+    runner = interaction(1, message=shared_message(1), client=NS(db=db))
     await button.callback(runner)
     assert runner.edits[0]["embed"].title == "day" and runner.followup.sent == []
-    private = interaction(2, message=NS(flags=NS(ephemeral=True)))
+    private = interaction(2, message=NS(flags=NS(ephemeral=True)), client=NS(db=db))
     await button.callback(private)
     assert private.edits  # a private reply: only the clicker sees it, so it switches in place
 

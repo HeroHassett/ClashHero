@@ -1460,14 +1460,15 @@ def _view_emoji(view: str) -> discord.PartialEmoji | str:
 def _pressed_day(item: discord.ui.Button, day: str) -> str:
     """The day a pressed button leads to: the one in its id, or today if that's what the button is called.
     Its message can be from yesterday or last week."""
-    return legend_day_id(_now()) if item.label in ("Today", "This Week") else day
+    return legend_day_id(_now()) if item.label in ("Today", "This Week", "This season") else day
 
 
 class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEND_VIEW_TEMPLATE):
     """Switches a /legends logs or /legends armies message to another view of the player's day.
     Whoever ran the command (or anyone, on a private reply) switches the message in place;
     anyone else gets the view as a private reply, so a shared message never changes under other
-    people. Persistent: works on old messages after a restart."""
+    people. Persistent: works on old messages after a restart. ``label``: on a button to another season,
+    without an icon as under /clan donations."""
 
     def __init__(
         self,
@@ -1478,16 +1479,19 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
         current: bool = False,
         details: bool = False,
         levels: bool = False,
+        label: str | None = None,
     ) -> None:
-        label = VIEW_LABELS[view]
-        if view == "day" and day != legend_day_id(_now()):
-            label = _day_label(day)
+        icon = None if label else _view_emoji(view)
+        if label is None:
+            label = VIEW_LABELS[view]
+            if view == "day" and day != legend_day_id(_now()):
+                label = _day_label(day)
         super().__init__(
             discord.ui.Button(
                 label=label,
                 style=discord.ButtonStyle.primary if current else discord.ButtonStyle.secondary,
                 disabled=current and view in ("def", "att"),  # the shown day or season refreshes
-                emoji=_view_emoji(view),
+                emoji=icon,
                 custom_id=legend_view_id(view, tag, day, details=details, levels=levels),
             )
         )
@@ -1517,7 +1521,14 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
                 levels=self.levels,
             )
             add_maintenance_notice(interaction.client, embed)
-            view = legend_view_row(self.target, self.tag, self.day, details=self.details, levels=self.levels)
+            view = await _view_row(
+                interaction.client,
+                self.target,
+                self.tag,
+                self.day,
+                details=self.details,
+                levels=self.levels,
+            )
             if in_place:
                 await interaction.edit_original_response(
                     embed=embed, attachments=[file] if file else [], view=view
@@ -1541,6 +1552,25 @@ def legend_view_row(
         button = LegendViewButton(name, tag, day, current=name == current, details=details, levels=levels)
         view.add_item(button)
     return view
+
+
+async def _view_row(
+    bot, current: str, tag: str, day: str, *, details: bool = False, levels: bool = False
+) -> discord.ui.View:
+    """The buttons of ``legend_view_row``. Under a season's history also one to the season before, when
+    ClashHero knows anything of it, and under an older one the way back to this season."""
+    row = legend_view_row(current, tag, day, details=details, levels=levels)
+    if current != "season":
+        return row
+    label, to = "This season", legend_day_id(_now())
+    if game_season(_noon(day)).contains(_now()):
+        before = previous_game_season(_now())
+        label, to = "Last season", _last_day(before)
+        if before.id not in await repo.seasons_for_player(bot.db, tag):
+            if not await ranks.eod_trophies_by_day(bot.db, tag, before.id, to):
+                return row
+    row.add_item(LegendViewButton("season", tag, to, details=details, levels=levels, label=label))
+    return row
 
 
 def _day_label(day: str) -> str:
@@ -1714,7 +1744,7 @@ async def _send_view(
         interaction.client, interaction.guild_id, view, tag, day, details=details, levels=levels
     )
     add_maintenance_notice(interaction.client, embed)
-    row = legend_view_row(view, tag, day, details=details, levels=levels)
+    row = await _view_row(interaction.client, view, tag, day, details=details, levels=levels)
     reply: dict[str, Any] = {"embed": embed, "view": row}
     if file is not None:
         reply["file"] = file
@@ -2309,7 +2339,8 @@ class LegendLogsButton(
             embed, file = await render_legend_view(
                 interaction.client, interaction.guild_id, "season", self.tag, day
             )
-            reply: dict[str, Any] = {"embed": embed, "view": legend_view_row("season", self.tag, day)}
+            row = await _view_row(interaction.client, "season", self.tag, day)
+            reply: dict[str, Any] = {"embed": embed, "view": row}
             if file is not None:
                 reply["file"] = file
             await interaction.followup.send(**reply, ephemeral=True)

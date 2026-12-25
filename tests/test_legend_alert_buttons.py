@@ -345,6 +345,8 @@ async def test_today_under_older_logs_is_today(clock, monkeypatch):
     monkeypatch.setattr(cog, "_now", lambda: NOW)
     assert (await rebuilt(today)).day == TODAY
     assert (await rebuilt(armies)).day == YESTERDAY  # they don't say which day they're of
+    this_season = cog.LegendViewButton("season", TAG, YESTERDAY, label="This season")
+    assert (await rebuilt(this_season)).day == TODAY
     named = cog.LegendViewButton("day", TAG, YESTERDAY)
     assert named.item.label == "Nov 29" and (await rebuilt(named)).day == YESTERDAY
 
@@ -423,14 +425,14 @@ async def test_a_week_has_no_note_about_one_of_its_days(db, clock):
 
 
 @pytest.fixture
-def logs_of(monkeypatch):
+def logs_of(db, monkeypatch):
     """Presses a Legend Logs button on a message of ``posted``: the answer."""
 
     async def fake_view(bot, guild_id, view, tag, day, *, details=False):
         return discord.Embed(title=f"{view} {tag} {day}"), None
 
     async def press(button, posted=NOW):
-        inter = click(NS(db=None), posted=posted)
+        inter = click(NS(db=db), posted=posted)
         await (await rebuilt(button)).callback(inter)
         [msg] = inter.followup.sent
         return msg
@@ -439,11 +441,14 @@ def logs_of(monkeypatch):
     return press
 
 
-async def test_legend_logs_button(clock, logs_of):
+async def test_legend_logs_button(db, clock, logs_of):
+    await add_player(db, day=YESTERDAY)
+    await db.execute("UPDATE legend_days SET season_id = '2026-11-02'")
     msg = await logs_of(cog.LegendLogsButton(TAG, TODAY))
     # Opens where /legends logs does: the season's history, with today a click away.
     assert msg["ephemeral"] and msg["embed"].title == f"season {TAG} {TODAY}"
     assert ids(msg["view"])[:2] == [f"lg:v:day:80PPLLQQ2:{TODAY}", f"lg:v:season:80PPLLQQ2:{TODAY}"]
+    assert ids(msg["view"])[4:] == [f"lg:v:season:80PPLLQQ2:{YESTERDAY}"]  # and the season before it
 
 
 @pytest.mark.parametrize(
