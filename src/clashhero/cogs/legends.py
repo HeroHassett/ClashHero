@@ -1226,6 +1226,12 @@ def _was_reset(day: str, began: int | None, before: int | None) -> bool:
     return monday and began == LEGEND_RESET_TROPHIES and before not in (None, began)
 
 
+def _season_begins(day: str) -> bool:
+    """Whether ``day`` is a season's first: the rank from the night before is last season's, and belongs to
+    other trophies than the 5000 everybody begins with."""
+    return game_season(_noon(day)).id == day
+
+
 async def _legend_day_file(
     tag: str,
     *,
@@ -1312,8 +1318,9 @@ async def _day_reply(
             eod = trophies
             eod_rank = await ranks.eod_rank(bot.db, tag, day)
             bod = await _day_start(bot.db, tag, day, start)
-            prev_day = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-            bod_rank = await ranks.eod_rank(bot.db, tag, prev_day) if bod is not None else None
+            if bod is not None and not _season_begins(day):
+                prev_day = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+                bod_rank = await ranks.eod_rank(bot.db, tag, prev_day)
         file = await _legend_day_file(
             tag,
             name=name,
@@ -1869,7 +1876,8 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
     bod, bod_rank, bod_estimated = None, None, False
     if day != today:
         eod, eod_rank, eod_estimated = shown.end, shown.rank, shown.estimated
-        (bod, bod_estimated), bod_rank = _beginning(day, shown, before), before_rank
+        bod, bod_estimated = _beginning(day, shown, before)
+        bod_rank = None if _season_begins(day) else before_rank
     elif before is None or before.end is None:
         eod, eod_rank, eod_estimated = shown.began, before_rank, shown.began_estimated
     else:  # EOD: the end of the previous day, with its rank
