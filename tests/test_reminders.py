@@ -969,6 +969,27 @@ async def test_only_the_leader_hears_that_nothing_is_on(server, caught_up):  # n
     assert answer.private and text(answer) == "❌ No active Clan War League for those clans."
 
 
+@pytest.mark.parametrize(
+    ("clans", "said"),
+    [
+        ((), "The Raid Weekend **Dec 25 – 28** is on, but those clans aren't in it yet."),
+        (("a1",), "The Raid Weekend **Dec 25 – 28** is on, but that clan isn't in it yet."),
+    ],
+)
+async def test_a_raid_weekend_nobody_has_started_says_who_can(server, caught_up, monkeypatch, clans, said):  # noqa: F811
+    start = datetime(2026, 12, 25, 7, tzinfo=UTC)
+    window = NS(start=start, end=start + timedelta(days=3), contains=lambda now: True)
+    in_use = sys.modules["clashhero.cogs.reminders"]
+    monkeypatch.setattr(in_use, "raid_weekend", lambda now: window)
+    asked = [option("type", "raid"), *(option("clans", c) for c in clans)]
+    [answer] = await server.use("reminders now", *asked)
+    assert answer.private
+    assert text(answer) == f"❌ {said} A leader or co-leader starts it in the game."
+    window.contains = lambda now: False
+    [answer] = await server.use("reminders now", *asked)
+    assert text(answer) == "❌ No active Capital Raid Weekend for those clans."
+
+
 async def test_only_the_leader_hears_that_everybody_is_done(server, caught_up):  # noqa: F811
     await server.bot.db.execute("DELETE FROM war_members")
     [answer] = await server.use("reminders now", option("type", "war"))

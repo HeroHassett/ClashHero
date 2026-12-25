@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, NamedTuple
 
 import discord
 from discord import app_commands
 
 from clashhero.cogs._base import BaseCog, answered_not_followed, send_answer
-from clashhero.cogs._live_embeds import clan_row_header, fit_names, fit_table, icon_text, since_lines
+from clashhero.cogs._live_embeds import (
+    RAID_STARTER,
+    clan_header,
+    clan_row_header,
+    fit_names,
+    fit_table,
+    icon_text,
+    raid_not_started,
+    since_lines,
+)
 from clashhero.cogs._log_embeds import arrow, raid_medal_lines
 from clashhero.cogs._options import CLAN_OPTION, PLAYERS_OPTION, SEASON_OPTION, USERS_OPTION
 from clashhero.cogs._war_embeds import bold_count, escape, phone_table, resolve_player_tags
@@ -32,6 +41,7 @@ from clashhero.utils.seasons import (
 )
 from clashhero.utils.style import SEP
 
+WEEK = timedelta(days=7)
 LISTED_WEEKENDS = 12  # of a player's history; every one of them counts in the totals
 SEASON_CHOICES = [
     app_commands.Choice(name="This season", value="current"),
@@ -45,13 +55,23 @@ def _stat(icon: str, value: Any, label: str) -> str:
     return icon_text(icon, f"**{shown}**", label)
 
 
+def is_on(summary: Mapping[str, Any]) -> bool:
+    return from_iso(summary["end_time"]) > utcnow()
+
+
+def is_final(summary: Mapping[str, Any]) -> bool:
+    """Whether a weekend's numbers are its last ones: the game closes it some minutes after its end, and
+    while the game can't be asked the stored ones are from before."""
+    return summary.get("state") != "ongoing"
+
+
 def raid_weekend_lines(summary: Mapping[str, Any]) -> list[str]:
     """When the Raid Weekend ends or ended, then its loot, attacks, districts and (once paid) medals."""
     gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
-    end = ts(summary["end_time"])
-    when = f"**Ongoing**{SEP}ends {end}" if summary.get("state") == "ongoing" else f"Ended {end}"
+    end, on = ts(summary["end_time"]), is_on(summary)
     return [
-        icon_text(EMOJIS.get("ui_stopwatch"), when),
+        icon_text(EMOJIS.get("ui_stopwatch"), f"**Ongoing**{SEP}ends {end}" if on else f"Ended {end}"),
+        *([] if on or is_final(summary) else ["-# The final numbers aren't in yet."]),
         _stat(gold, summary.get("total_loot") or 0, "Capital Gold looted"),
         icon_text(sword, bold_count(summary.get("attack_count") or 0, "attack"))
         + f" · {bold_count(summary.get('districts_destroyed') or 0, 'district')} destroyed",
@@ -66,7 +86,8 @@ def raid_weekend_text(
     names of those in ``same``)."""
     head = "\n".join(raid_weekend_lines(summary))
     if not members:
-        return f"{head}\n\nNobody has raided yet."
+        nobody = "Nobody raided." if is_final(summary) else "Nobody has raided yet."
+        return f"{head}\n\n{nobody}" if is_on(summary) or is_final(summary) else head
     data = [
         (i, f"{m['attacks']}/{m['attack_limit']}", f"{m['loot']:,}", m["name"])
         for i, m in enumerate(members, 1)
@@ -89,10 +110,10 @@ def listed(player: Mapping[str, Any], same: Collection[str]) -> str:
 
 
 def read_weekend(entry: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """A raid weekend from the game's log as it would be stored: its totals, and its raiders by loot."""
+    """A Raid Weekend from the game's log as it would be stored: its totals, and its raiders by loot."""
     summary = {
-        "start_time": entry.start_time.time.isoformat(),
-        "end_time": entry.end_time.time.isoformat(),
+        "start_time": entry.start_time.time.replace(tzinfo=UTC).isoformat(),
+        "end_time": entry.end_time.time.replace(tzinfo=UTC).isoformat(),
         "state": str(getattr(entry.state, "value", entry.state)),
         "total_loot": entry.total_loot,
         "attack_count": entry.attack_count,
@@ -170,6 +191,21 @@ def history_text(rows: Sequence[Mapping[str, Any]], one_player: bool) -> str:
     return f"{text}\n{table}"
 
 
+class FoundWeekend(NamedTuple):
+    """What /capital raids has to show."""
+
+    summary: Mapping[str, Any] | None  # None: there is no such weekend
+    members: Sequence[Mapping[str, Any]]
+    notes: Sequence[str] = ()  # the lines above it
+    saved: bool = False  # what's stored of a clan the bot doesn't follow: the game couldn't be asked
+
+
+class RaidingClan(NamedTuple):
+    name: str
+    badge: str | None
+    members: set[str]  # their tags
+
+
 class Capital(BaseCog):
     capital = app_commands.Group(name="capital", description="Clan Capital raids and contributions")
 
@@ -187,62 +223,106 @@ class Capital(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
-        weekend = await cap_repo.raid_weekend(self.db, tag, weeks_back)
-        tracked = tag in await self.db.all_clan_tags()
-        saved, entry = None, None
-        if weekend is None or not tracked:  # not collected yet, or not any more: ask the game
-            try:
-                log = list(await self.coc.get_raid_log(tag, limit=weeks_back + 1))
-            except Exception as e:
-                if weekend is None or not api_down(e):
-                    raise
-                at = weekend["end_time" if weekend["state"] == "ended" else "start_time"]
-                saved = saved_line(self.bot, at)
-            else:
-                if len(log) <= weeks_back:
-                    await interaction.followup.send("No raid weekend found.")
-                    return
-                entry = log[weeks_back]
-        missing = []
-        if entry is not None:
-            summary, members = read_weekend(entry)
+        await interaction.followup.send(embed=await self.render_raids(interaction.guild_id, tag, weeks_back))
+
+    async def render_raids(self, guild_id: int | None, tag: str, weeks_back: int = 0) -> discord.Embed:
+        """A clan's latest Raid Weekend, or the one so many before it."""
+        followed = tag in await self.db.all_clan_tags()
+        found = await self._find_weekend(tag, weeks_back, followed)
+        clan = await self._raiding_clan(tag, followed, ask=not found.saved)
+        summary, members, missing = found.summary, found.members, []
+        if summary is None:
+            title, text = "Raid Weekend", "\n".join(found.notes)
         else:
-            summary, members = weekend, await cap_repo.raid_members(self.db, tag, weekend["start_time"])
-            if tracked:  # else the stored members aren't the clan's
-                missing = await cap_repo.raid_non_participants(self.db, tag, weekend["start_time"])
-        same = same_names((p["name"], p["player_tag"]) for p in [*members, *missing])
-        text = raid_weekend_text(summary, members, same)
-        clan_row = await self.db.get_clan_row(tag)
-        title = f"Raid Weekend{SEP}{weekend_dates(summary['start_time'])}"
+            title = f"Raid Weekend{SEP}{weekend_dates(summary['start_time'])}"
+            on, final = is_on(summary), is_final(summary)
+            if followed and (on or final):  # else who was in the clan, or who raided, isn't known
+                raided = {m["player_tag"] for m in members if m["attacks"]}
+                absent = await cap_repo.raid_non_participants(self.db, tag, summary["start_time"])
+                missing = [m for m in absent if m["player_tag"] not in raided]
+            same = same_names((p["name"], p["player_tag"]) for p in [*members, *missing])
+            text = "\n".join([*found.notes, raid_weekend_text(summary, members, same)])
         e = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title=icon_text(EMOJIS.get("res_capital_gold"), title),
-            description=f"{saved}\n{text}" if saved else text,
+            self.bot, guild_id, title=icon_text(EMOJIS.get("res_capital_gold"), title), description=text
         )
-        clan_row_header(e, clan_row, tag)
-        ongoing, unused = summary["state"] == "ongoing", attacks_left(members)
-        if ongoing:  # who has left the clan can't attack for it any more
-            here = {r["player_tag"] for r in await self.db.clan_member_rows(tag)}
-            unused = [m for m in unused if m["player_tag"] in here]
+        clan_header(e, clan.name, tag, clan.badge)
+        if summary is None or not (on or final):
+            return e
+        unused = attacks_left(members)
+        if on:  # who has left the clan can't attack for it any more
+            unused = [] if found.saved else [m for m in unused if m["player_tag"] in clan.members]
         if unused:
             names = [f"{listed(m, same)} {m['attacks']}/{m['attack_limit']}" for m in unused]
             e.add_field(
-                name=f"{arrow('down')} Attacks {'left' if ongoing else 'missed'} ({len(unused)})",
+                name=f"{arrow('down')} Attacks {'left' if on else 'missed'} ({len(unused)})",
                 value=fit_names(names),
                 inline=False,
             )
         if missing:
             names = [listed(m, same) for m in missing]
             label, note = "Not raided yet", ""
-            if not ongoing:
+            if not on:
                 label, note = "Didn't raid", await self._members_note(tag, summary)
             e.add_field(
                 name=f"{arrow('down')} {label} ({len(missing)})",
                 value=fit_names(names, 1024 - len(note)) + note,
                 inline=False,
             )
-        await interaction.followup.send(embed=e)
+        return e
+
+    async def _find_weekend(self, tag: str, weeks_back: int, followed: bool) -> FoundWeekend:
+        """The weekend that's asked for. The clans the bot follows are read every ten minutes. When that can
+        be too old, it asks the game once: a leader may just have started the weekend that is on, or the
+        stored one has ended since. It also asks for what isn't stored, and about every other clan."""
+        now = utcnow()
+        live = raid_weekend(now)  # by the calendar: a clan is only in it once a leader has started it
+        stored = await cap_repo.raid_weekend(self.db, tag, weeks_back)
+        begun = from_iso(stored["start_time"]) if stored else None
+        waiting = live.contains(now) and not weeks_back and (begun is None or begun < live.start)
+        closing = stored is not None and not is_on(stored) and not is_final(stored)
+        members = await cap_repo.raid_members(self.db, tag, stored["start_time"]) if stored else []
+        if followed and stored and not waiting and not closing:
+            return FoundWeekend(stored, members)
+        known = begun if followed and weeks_back else None  # in the game's log it can have another place
+        back = (live.start - known) // WEEK if known else weeks_back
+        try:
+            log = [read_weekend(w) for w in await self.coc.get_raid_log(tag, limit=back + 1)]
+        except Exception as error:
+            if not stored or not api_down(error):
+                raise
+            if followed:
+                return FoundWeekend(stored, members)
+            at = stored["end_time" if is_final(stored) else "start_time"]
+            return FoundWeekend(stored, members, [saved_line(self.bot, at)], saved=True)
+        found = [w for w in log if from_iso(w[0]["start_time"]) == known] if known else log[weeks_back:]
+        if found:
+            stored, members = found[0]
+        if waiting and (not stored or from_iso(stored["start_time"]) < live.start):
+            notes = [icon_text(EMOJIS.get("ui_stopwatch"), raid_not_started(live)), f"-# {RAID_STARTER}"]
+            if stored:
+                notes = [notes[0], f"{notes[1]} Below is the last one.", ""]
+        elif not stored and log:
+            notes = [f"The game only has {bold_count(len(log), 'Raid Weekend')} of this clan."]
+        else:
+            notes = [] if stored else ["This clan hasn't been in a Raid Weekend yet."]
+        return FoundWeekend(stored, members, notes)
+
+    async def _raiding_clan(self, tag: str, followed: bool, *, ask: bool) -> RaidingClan:
+        """The clan's name, badge and members. For one that the bot doesn't follow they come from the
+        game, unless that just couldn't be asked."""
+        if ask and not followed:
+            try:
+                clan = await self.coc.get_clan(tag)
+            except Exception as error:
+                if not api_down(error):
+                    raise
+            else:
+                badge = getattr(getattr(clan, "badge", None), "url", None)
+                return RaidingClan(clan.name, badge, {m.tag for m in clan.members})
+        row = await self.db.get_clan_row(tag)
+        members = {r["player_tag"] for r in await self.db.clan_member_rows(tag)}
+        name, badge = (row["name"], row["badge_url"]) if row else (None, None)
+        return RaidingClan(name or tag, badge, members)
 
     async def _members_note(self, tag: str, weekend: Mapping[str, Any]) -> str:
         """The line under who didn't raid in a weekend that ended before the clan was added: who joined or

@@ -39,7 +39,7 @@ from clashhero.repos.war import COMPETITIVE, attacks_per, end_unseen, war_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, clan_link, clip, name_and_tag, plain_text, shown_name, ts
 from clashhero.utils.ranked import league_groups
-from clashhero.utils.seasons import Window, next_clan_games, season_label, utcnow
+from clashhero.utils.seasons import Window, day_range, next_clan_games, season_label, utcnow
 from clashhero.utils.style import GOLD as STYLE_GOLD
 from clashhero.utils.style import ICONS, SEP
 
@@ -428,6 +428,15 @@ async def games_since_text(db: Database, tags: Sequence[str], names: Mapping[str
     """As :func:`since_text`, for Clan Games."""
     since = {t: await games_counted_since(db, t, games.id) for t in tags}
     return "".join(f"{line}\n" for line in since_lines(games, since, names, span="these games"))
+
+
+RAID_STARTER = "A leader or co-leader starts it in the game."
+
+
+def raid_not_started(weekend: Window, whose: str = "this clan isn't") -> str:
+    """Why a clan has no raids in the ``weekend`` that is on: it only takes part once somebody started it."""
+    dates = day_range(weekend.start, weekend.end)
+    return f"The Raid Weekend **{dates}** is on, but {whose} in it yet."
 
 
 def no_games_points(games: Window) -> str:

@@ -9,6 +9,7 @@ from datetime import datetime
 from clashhero.db import Database
 from clashhero.repos.autoboards import from_iso
 from clashhero.repos.stats import in_clan_at
+from clashhero.utils.seasons import raid_weekend as raid_weekend_window
 
 RAID_ATTACKS = 6  # a raid weekend's attacks: 5, and a bonus one for finishing off a district
 # How many points of one player count for the clan (10,000 since December 2025). Pass ``cap`` for
@@ -59,13 +60,14 @@ async def raid_members(db: Database, clan_tag: str, start_time: str) -> list[dic
 
 async def raid_non_participants(db: Database, clan_tag: str, start_time: str) -> list[dict]:
     """Who was in the clan when a raid weekend ended (who is in it, while it's on) and has no attack in
-    it, neither for this clan nor for another one."""
+    it, neither for this clan nor for another one. The weekend itself doesn't have to be stored yet."""
+    end = raid_weekend_window(from_iso(start_time)).end.isoformat()
     rows = await db.fetchall(
-        "SELECT p.player_tag, p.name, p.town_hall FROM raid_seasons s, players p "
-        f"WHERE s.clan_tag = ? AND s.start_time = ? AND {in_clan_at('s.clan_tag', 's.end_time')} "
+        "WITH w(clan_tag, end_time) AS (SELECT ?, ?) SELECT p.player_tag, p.name, p.town_hall "
+        f"FROM w, players p WHERE {in_clan_at('w.clan_tag', 'w.end_time')} "
         "AND p.player_tag NOT IN (SELECT player_tag FROM raid_members WHERE start_time = ? "
         "AND attacks > 0)",
-        (clan_tag, start_time, start_time),
+        (clan_tag, end, start_time),
     )
     return sorted((dict(r) for r in rows if can_take_part(r["town_hall"])), key=by_name)
 
