@@ -660,7 +660,7 @@ async def lineup_now(setup, answer):
     """Round #W2's lineup when the game answers with this war, or fails with this error."""
     _, coc, col = setup
 
-    async def get_league_war(war_tag):
+    async def get_league_war(war_tag, **_):
         assert war_tag == "#W2"
         if isinstance(answer, Exception):
             raise answer
@@ -672,6 +672,41 @@ async def lineup_now(setup, answer):
 
 async def test_a_rounds_lineup_as_the_game_has_it_now(setup):
     assert await lineup_now(setup, prep_war_obj()) == (("#P1", "Alpha", 16), ("#P2", "Ring", 15))
+
+
+def remembering(coc):
+    """``get_league_war`` as coc.py's client has it: it repeats an answer for as long as the game said
+    that it stays good (ten minutes for a war), unless it's told not to."""
+    memory = {}
+
+    async def get_league_war(war_tag, *, lookup_cache=True, update_cache=True):
+        if lookup_cache and war_tag in memory:
+            return memory[war_tag]
+        if update_cache:
+            memory[war_tag] = coc.prep_war
+        return coc.prep_war
+
+    coc.get_league_war = get_league_war
+
+
+async def test_a_lineup_is_never_one_the_game_gave_earlier(setup):
+    _, coc, col = setup
+    remembering(coc)
+    coc.prep_war = prep_war_obj()
+    await coc.get_league_war("#W2")  # the war check, a moment ago
+    coc.prep_war = prep_war_obj()
+    coc.prep_war.clan.members = [war_member("#P3", "Charlie", 1, th=16)]
+    assert await col.cwl_lineup_in_preparation("#C", "#W2") == (("#P3", "Charlie", 16),)
+
+
+async def test_a_look_at_the_lineup_doesnt_hide_the_start_of_the_battle_day(setup):
+    """Remembered, its answer would tell the war check that the round is still in preparation."""
+    _, coc, col = setup
+    remembering(coc)
+    coc.prep_war = prep_war_obj()
+    await col.cwl_lineup_in_preparation("#C", "#W2")
+    coc.prep_war = prep_war_obj(state="inWar")
+    assert (await coc.get_league_war("#W2")).state == "inWar"
 
 
 async def test_no_lineup_once_the_battle_day_is_on(setup):

@@ -1790,10 +1790,12 @@ class Collector:
         self, clan_tag: str, war_tag: str
     ) -> tuple[tuple[str, str, int], ...] | None:
         """The clan's lineup in this CWL round as the game has it now, for one call: its leaders can
-        swap players until the battle day starts. None once it has, and without a good answer."""
+        swap players until the battle day starts. None once it has, and without a good answer. Never from
+        coc.py's cache, which repeats an answer for up to ten minutes, nor kept there: the war poll would
+        find the round still in preparation after its battle day has started."""
         if self.in_maintenance:
             return None
-        war = await self._guarded(self.coc.get_league_war(war_tag))
+        war = await self._guarded(self.coc.get_league_war(war_tag, lookup_cache=False, update_cache=False))
         if war is None or str(getattr(war.state, "value", war.state)) != "preparation":
             return None
         ours, _ = _sides(war, clan_tag)
