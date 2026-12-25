@@ -203,9 +203,9 @@ async def assigned_this_season(
 
 async def open_round_holders(db: Database, base_id: int) -> list[Row]:
     """Who has the base in a round whose use isn't recorded yet (its battle day hasn't started),
-    with the round number, by round then name."""
+    with the round's id and number, by round then name."""
     return await db.fetchall(
-        "SELECT a.player_tag, a.player_name, r.round_no FROM cwl_base_assignments a "
+        "SELECT a.player_tag, a.player_name, a.round_id, r.round_no FROM cwl_base_assignments a "
         "JOIN cwl_base_rounds r ON r.id = a.round_id "
         "WHERE a.base_id = ? AND r.recorded_at IS NULL AND a.status != 'withdrawn' "
         "ORDER BY r.round_no, a.player_name, a.id",

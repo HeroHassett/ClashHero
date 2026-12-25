@@ -162,6 +162,19 @@ async def test_a_player_swapped_in_after_the_bases_went_out_gets_theirs_at_once(
     assert len(w.channel.sent) == posts  # the panel is redrawn: no new post
 
 
+async def test_whoever_left_the_lineup_isnt_counted_once_their_base_is_deleted(db, monkeypatch):
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral")
+    ring = (await rows_by_tag(db, w.rid))["#P1"]["base_id"]
+    playing(w, BRAVO, CHARLIE)
+    await minute_check(w)
+    await bases.delete_base(db, ring)
+    await rounds.refresh_panel(w.bot, w.rid)
+    text = await panel_text(w)
+    assert "\n2 players · 2 sent\n" in text and "no base" not in text
+    report = await rounds.send_round(w.bot, w.rid, by=7)
+    assert (report.without, report.missing) == (0, [])
+
+
 async def test_a_player_swapped_in_whom_nobody_can_message_is_one_line(db, monkeypatch):
     w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral", linked={})
     posts = len(w.channel.sent)

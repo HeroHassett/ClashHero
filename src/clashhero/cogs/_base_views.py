@@ -34,7 +34,7 @@ from clashhero.repos.cwl_bases import CwlBaseSettings
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.units import static_top_town_hall
 from clashhero.utils.checks import require
-from clashhero.utils.fmt import MISSING, cell_text, clip, display_width, guild_color, ts
+from clashhero.utils.fmt import MISSING, and_list, cell_text, clip, display_width, guild_color, plain_name, ts
 from clashhero.utils.resolve import NO_CLANS, ResolveError
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import FAILURE, ICONS, SEP, chip, chip_width, fail_embed, ok_embed
@@ -101,12 +101,10 @@ def panel_link(round_row: Mapping[str, Any], text: str) -> str:
 def row_state(a: Mapping[str, Any]) -> str:
     """The ROW_STATES key for an assignment row."""
     status = a["status"]
-    if status == "kept" and a["reason"] == "paused":
-        return "paused"
-    if status == "kept":
-        return "kept" if a["base_id"] is not None else "unknown"
-    if status == "draft" and a["base_id"] is None:
-        return "none"
+    if status == "kept" and a["reason"] in ("paused", "unknown"):
+        return a["reason"]
+    if a["base_id"] is None and status != "withdrawn":
+        return "none"  # there was none for them, or it was deleted
     if status == "sent" and _field(a, "delivered_via") == LISTED:
         return "listed"
     return status
@@ -127,6 +125,11 @@ def without_base_line(without: int) -> str:
     """The same, below what did go out or was picked."""
     who = plural(without, "player")
     return f"{_icon('warning')} No base for {who}: add some with `/bases panel`, then press **Re-pick**."
+
+
+def missing_base_text(names: Sequence[str]) -> str:
+    """Who has no base though there is one for them (``names``: as a line shows them)."""
+    return f"No base: {and_list(names)}. Give them one with **Change a base**."
 
 
 def short_names(bases: Iterable[Mapping[str, Any]], shown: Iterable[int], width: int) -> dict[int, str]:
@@ -417,8 +420,10 @@ class RoundButton(
             embed = rounds.send_answer(
                 rnd, report, interaction.user.id, color=await guild_color(bot, rnd["guild_id"])
             )
-        elif report.without:
-            embed = fail_embed(no_bases_text(report.without))
+        elif report.missing or report.without:
+            lines = [missing_base_text(report.missing)] if report.missing else []
+            lines += [no_bases_text(report.without)] if report.without else []
+            embed = fail_embed("\n".join(lines))
         else:
             embed = ok_embed("Nothing to send: every base drafted for this round has gone out.")
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -1702,14 +1707,16 @@ class BaseCardView(PanelView):
 
 
 async def delete_question(db, base: Mapping[str, Any]) -> discord.Embed:
-    """What is asked before a base is deleted: what goes with it, and who would lose it."""
+    """What is asked before a base is deleted: what goes with it and what stays, and who would lose it."""
     text = (
         f"{ICONS['warning']} Delete **{_md(base['name'])}**? Its usage history goes with it, and "
         "this can't be undone."
     )
+    if base["channel_id"] and base["message_id"]:
+        text += f" Its post in <#{base['channel_id']}> stays."
     if holders := await cwl_repo.open_round_holders(db, base["id"]):
         names = ", ".join(
-            f"**{_md(h['player_name'] or h['player_tag'])}** (round {h['round_no']})" for h in holders
+            f"**{plain_name(h['player_name'], h['player_tag'])}** (round {h['round_no']})" for h in holders
         )
         has = "has" if len(holders) == 1 else "have"
         text += f"\n{names} {has} it in an open CWL round and will lose it."
@@ -1725,9 +1732,12 @@ class ConfirmDelete(PanelView):
 
     @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        from clashhero.cogs._cwl_base_rounds import refresh_open_panels
+
         await require(interaction)
         db = interaction.client.db
         base = await base_repo.get_base(db, self.card.base["id"])
+        holders = await cwl_repo.open_round_holders(db, self.card.base["id"])
         if base is not None:
             await base_repo.delete_base(db, base["id"])
         text = f"Deleted base **{_md(self.card.base['name'])}** and its usage history."
@@ -1738,6 +1748,7 @@ class ConfirmDelete(PanelView):
         self.card.stop()
         if self.card.panel is not None:
             await self.card.panel.refresh()
+        await refresh_open_panels(interaction.client, {h["round_id"] for h in holders})
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

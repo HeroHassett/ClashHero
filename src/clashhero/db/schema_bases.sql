@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS cwl_base_assignments (
     player_name   TEXT,
     town_hall     INTEGER,
     base_id       INTEGER REFERENCES war_bases (id) ON DELETE SET NULL,
-    reason        TEXT,           -- initial | schedule | three_star | leader | kept | unknown | paused
+    reason        TEXT,           -- initial | schedule | three_star | leader | deleted | kept | unknown | paused
     status        TEXT,           -- draft | sent | set | kept | withdrawn
     reused        INTEGER NOT NULL DEFAULT 0,
     three_starred INTEGER NOT NULL DEFAULT 0,
