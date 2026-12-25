@@ -398,6 +398,11 @@ async def set_failed(db: Database, board_id: int, failed: bool) -> None:
     await db.execute("UPDATE autoboards SET failed = ? WHERE id = ?", (int(failed), board_id))
 
 
+async def make_due(db: Database, board_id: int) -> None:
+    """Have a live board edited at the next chance, whatever is left of its interval."""
+    await db.execute("UPDATE autoboards SET last_run = NULL WHERE id = ?", (board_id,))
+
+
 async def release_run(db: Database, board_id: int, claimed: datetime, last_run: str | None) -> None:
     """Take a claim back: that slot wasn't posted after all, so it's due again."""
     await db.execute(

@@ -601,13 +601,14 @@ async def time_autocomplete(interaction: discord.Interaction, current: str) -> l
 
 async def mark_stopped(bot, guild_id: int, tag: str) -> None:
     """Say so below the live boards that showed no other clan than ``tag``, which was just taken off the
-    server. Their next edit, once one of their clans is added again, brings the usual footer back."""
+    server. Their next edit, as soon as one of their clans is added again, brings the usual footer back."""
     linked = await bot.db.get_guild_clans(guild_id)
     for row in await repo.guild_boards(bot.db, guild_id):
         if row["schedule"] != "live" or not row["message_id"] or repo.shown_clans(row, linked):
             continue
         if tag not in (repo.board_clans(row) or [tag]):
             continue  # it stopped before
+        await repo.make_due(bot.db, row["id"])
         try:
             channel = bot.get_channel(row["channel_id"]) or await bot.fetch_channel(row["channel_id"])
             message = await channel.fetch_message(row["message_id"])
@@ -720,10 +721,10 @@ class Autoboards(BaseCog):
 
     async def run_board(self, row, now: datetime) -> str | None:
         """Post a board if it's due, claiming the slot first so it's posted once. Returns the
-        delivery status, or None if nothing was due or the board waits for fresh data."""
+        delivery status, or None if nothing was due, the board has stopped or it waits for fresh data."""
         schedule = repo.Schedule.from_row(row)
         slot = repo.due_slot(schedule, now, repo.from_iso(row["last_run"]), failed=bool(row["failed"]))
-        if slot is None:
+        if slot is None or not await self._clan_tags(row):
             return None
         if repo.can_wait(schedule, slot, now) and not data_fresh(self.bot, *board_loops(row["board_type"])):
             return None  # its numbers are from before an outage
@@ -734,10 +735,7 @@ class Autoboards(BaseCog):
             ref = repo.reference_time(schedule, slot, now)
             unfinished = await self._waits_for_wars(row, ref, now)
             embed = await self.build_embed(row, ref, now)
-            if embed is None:
-                log.info("Autoboard %s: no clans to show", row["id"])
-                status = "failed"
-            else:
+            if embed is not None:  # None: its last clan was taken off a moment ago
                 status = await self.deliver(row, embed, slot, unfinished=unfinished)
         except Exception:
             status = "failed"  # a board that can't be drawn can't be a minute later either
@@ -975,22 +973,21 @@ class Autoboards(BaseCog):
     async def post_now(self, interaction: discord.Interaction, board_id: str) -> None:
         row = await self._board(interaction, board_id)
         await interaction.response.defer(ephemeral=True)
-        now = _now()
-        if row["schedule"] == "live":
-            # Refresh now and restart the interval from here (re-read: the loop may have just
-            # posted it and stored a new message id).
-            await repo.claim_run(self.db, row["id"], row["last_run"], now)
-            row = await repo.get_board(self.db, interaction.guild_id, row["id"]) or row
-        schedule = repo.Schedule.from_row(row)
+        now, schedule = _now(), repo.Schedule.from_row(row)
         ref = repo.reference_time(schedule, None, now)
         # A final war board is edited after the season's last war, unless the scheduled post, which will be
         # edited too, waits already or is still to come.
         scheduled = repo.reference_time(schedule, repo.from_iso(row["last_run"]), now)
         alone = not row["message_id"] and scheduled == ref
-        unfinished = alone and await self._waits_for_wars(row, ref, now)
         embed = await self.build_embed(row, ref, now)
         if embed is None:
             raise ResolveError("None of this board's clans are linked to the server any more.")
+        if schedule.is_live:
+            # Refresh now and restart the interval from here (re-read: the loop may have just
+            # posted it and stored a new message id).
+            await repo.claim_run(self.db, row["id"], row["last_run"], now)
+            row = await repo.get_board(self.db, interaction.guild_id, row["id"]) or row
+        unfinished = alone and await self._waits_for_wars(row, ref, now)
         status = await self.deliver(row, embed, now, unfinished=unfinished)
         if status == "gone":
             raise ResolveError(f"Board `#{row['id']}`'s channel no longer exists, so the board was removed.")
