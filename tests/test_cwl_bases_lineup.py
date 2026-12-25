@@ -320,6 +320,32 @@ async def test_a_base_a_clanmate_has_by_now_isnt_theirs_any_more(db, monkeypatch
     assert got(w, ALPHA)[-1] == first["Bravo"]
 
 
+async def test_a_kept_base_a_clanmate_was_given_meanwhile_isnt_theirs_any_more(db, monkeypatch):
+    """Round 2 swaps nobody, and Charlie, in for Alpha, gets her base: with Reuse when out it's free.
+    She comes back for Bravo, and gets his: nobody has a clanmate's base in a war."""
+    w = await sent(db, monkeypatch, "Ring", "Moat", swap_every=2, reuse_when_out=True)
+    first = await held(w)
+    w.rid = await rounds.prepare_round(w.bot, event(2))
+    for lineup in ((BRAVO, CHARLIE), (ALPHA, CHARLIE)):
+        w.bot.lineups["#W2"] = lineup
+        await minute_check(w)
+    assert await held(w) == {"Alpha": first["Bravo"], "Charlie": first["Alpha"]}
+
+
+async def test_a_base_two_players_have_on_purpose_survives_a_swap_and_back(db, monkeypatch):
+    """A leader gave Alpha the base that Bravo has in round 1, and round 2 swaps nobody."""
+    w = await drafted(db, monkeypatch, "Ring", "Moat", "Spiral", auto_send=False, swap_every=2)
+    rows = await rows_by_tag(db, w.rid)
+    await rounds.change_base(w.bot, w.rid, rows["#P1"]["id"], rows["#P2"]["base_id"])
+    await rounds.send_round(w.bot, w.rid, by=7)
+    both = await held(w)
+    w.rid = await rounds.prepare_round(w.bot, event(2))
+    for lineup in ((BRAVO, CHARLIE), (ALPHA, BRAVO)):
+        w.bot.lineups["#W2"] = lineup
+        await minute_check(w)
+    assert await held(w) == both == dict.fromkeys(("Alpha", "Bravo"), both["Bravo"])
+
+
 # ------------------------------------------------------------------ which base
 
 
