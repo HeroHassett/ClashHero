@@ -19,6 +19,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import zip_longest
 from typing import Any
 
@@ -55,7 +56,7 @@ from clashhero.utils.fmt import (
 from clashhero.utils.ranked import league_groups
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import cwl_season_id
-from clashhero.utils.style import ICONS, SEP, chip, fail_embed, ok_embed
+from clashhero.utils.style import FAILURE, ICONS, SEP, chip, fail_embed, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -1109,6 +1110,16 @@ def post_link(roster) -> str | None:
             f"https://discord.com/channels/{roster['guild_id']}/{roster['channel_id']}/{roster['message_id']}"
         )
     return None
+
+
+async def open_groups(db, roster) -> list[Mapping[str, Any]]:
+    """The groups players may pick themselves."""
+    groups = await repo.list_groups(db, roster["id"]) if roster["allow_group_selection"] else []
+    return [g for g in groups if not g["managers_only"]]
+
+
+def not_participating_group(groups: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    return next((g for g in groups if repo.is_not_participating(g["name"])), None)
 
 
 def autoping_header(roster, kind: str, when: str) -> str:
@@ -2455,11 +2466,13 @@ def signup_choices(
     others: Mapping[str, str],
     *,
     can_pick_group: bool,
+    full: bool = False,
 ) -> tuple[list[Mapping[str, Any]], list[str]]:
-    """(accounts to offer in the Sign up picker, notes about the rest). Accounts already on the
-    roster are offered only when the player can pick a group (to switch); ones that don't meet
-    the requirements, are on another roster of the category or go past the per-player limit are
-    listed with the reason. Accounts the bot hasn't seen yet are offered (the signup checks them).
+    """(accounts to offer in the Sign up form, notes about the rest). Accounts already on the
+    roster are offered only when the player can pick a group (to switch) and no manager put them
+    where they are; ones that don't meet the requirements, are on another roster of the category or
+    go past the per-player limit are listed with the reason, and so is everyone without a place when
+    the roster is ``full``. Accounts the bot hasn't seen yet are offered (the signup checks them).
     "Not participating" signups don't use up the per-player limit."""
     offer: list[Mapping[str, Any]] = []
     notes: list[str] = []
@@ -2467,12 +2480,16 @@ def signup_choices(
     slots = limit - _taking_part(accounts, members) if limit else None
     for a in accounts:
         tag, name = a["player_tag"], md_name(a["name"], a["player_tag"])
-        if tag in members:
-            if can_pick_group:
-                offer.append(a)
-            else:
-                group = members[tag]["group_name"]
+        if m := members.get(tag):
+            group = m["group_name"]
+            if repo.is_not_participating(group) and not can_pick_group:
+                notes.append(f"**{name}** is down as **{md_name(group)}**.")
+            elif not can_pick_group:
                 notes.append(f"**{name}** is signed up" + (f" ({md_name(group)})" if group else "") + ".")
+            elif _val(m, "placed_by_manager"):
+                notes.append(f"**{name}** {_placed(group)}")
+            else:
+                offer.append(a)
             continue
         if a["town_hall"]:
             reason = repo.check_eligibility(roster, a["town_hall"], _val(a, "heroes_total"))
@@ -2484,6 +2501,9 @@ def signup_choices(
             continue
         if slots is not None and slots <= 0:
             notes.append(f"**{name}**: you already have the most accounts allowed ({limit}).")
+            continue
+        if full:
+            notes.append(f"**{name}**: the roster is full ({roster['max_members']}).")
             continue
         offer.append(a)
     return offer, notes
@@ -2522,117 +2542,384 @@ def _picker_options(
     accounts: Sequence[Mapping[str, Any]], members: Mapping[str, Any]
 ) -> list[discord.SelectOption]:
     """The accounts with their Town Hall icons; ones already on the roster say so (and where)."""
-    options = account_options(accounts, None)
+    options = player_options(accounts)
     for opt in options:
         m = members.get(opt.value)
         if m is not None:
-            where = f" ({safe_name(m['group_name'])})" if m["group_name"] else ""
-            opt.description = clip(f"{opt.value}{SEP}signed up{where}", 100)
+            group = m["group_name"]
+            state = f"signed up ({safe_name(group)})" if group else "signed up"
+            if repo.is_not_participating(group):
+                state = f"answered: {safe_name(group)}"
+            opt.description = clip(f"{opt.value}{SEP}{state}", 100)
     return options
 
 
-class SignupPicker(EphemeralView):
-    """Group (optional) and accounts to sign up; the result replaces the picker. The group menu
-    offers the groups players may pick, with the first one ticked and used until another is
-    chosen (so an account already signed up elsewhere moves there)."""
+# ------------------------------------------------------------------ the members' pages
+
+GONE = "This roster no longer exists."
+# What a signup form asks: with several accounts before one is chosen, then once it's known who.
+ASK_WHEN = (
+    "Choose your accounts first, then say when you can play.",
+    "When can you play? One press and you're done.",
+)
+ASK_GROUP = ("Choose your accounts first, then your group.", "Choose your group. One press and you're done.")
+ASK_NOTHING = ("Choose your accounts, then press **Sign up**.", "One press and you're done.")
+
+Page = tuple[discord.Embed, discord.ui.View | None]
+
+
+@dataclass(frozen=True)
+class Person:
+    """A roster as somebody who presses its buttons sees it."""
+
+    roster: Any
+    accounts: Sequence[Mapping[str, Any]]  # theirs, linked
+    members: Mapping[str, Mapping[str, Any]]  # everybody's signups, by tag
+    others: Mapping[str, str]  # tags on another roster of the category, where that rules one out
+    groups: Sequence[Mapping[str, Any]]  # those players may pick
+    color: discord.Color
+
+    @classmethod
+    async def read(cls, interaction: discord.Interaction, roster) -> Person:
+        db = interaction.client.db
+        others = (
+            {}
+            if roster["allow_multi_signup"]
+            else await repo.tags_on_other_rosters(db, roster["guild_id"], roster["category"], roster["id"])
+        )
+        return cls(
+            roster,
+            await repo.user_accounts(db, interaction.user.id),
+            {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])},
+            others,
+            await open_groups(db, roster),
+            await guild_color(interaction.client, interaction.guild_id),
+        )
+
+    @property
+    def roster_name(self) -> str:
+        return f"**{md_name(self.roster['name'])}**"
+
+    @property
+    def no_group(self) -> Mapping[str, Any] | None:
+        """The "Not participating" group, if they may pick it."""
+        return not_participating_group(self.groups)
+
+    def has_place(self, account: Mapping[str, Any]) -> bool:
+        m = self.members.get(account["player_tag"])
+        return m is not None and repo.participates(m)
+
+    def unanswered(self) -> list[Mapping[str, Any]]:
+        """Their accounts the leaders still wait for, as ``unregistered_targets`` counts them."""
+        offer, _ = signup_choices(self.roster, self.accounts, self.members, self.others, can_pick_group=False)
+        return [a for a in offer if a["clan_tag"] == self.roster["clan_tag"]]
+
+
+def names_of(accounts: Sequence[Mapping[str, Any]]) -> str:
+    return who_text([shown_name(a) for a in accounts])
+
+
+async def _open_roster(interaction: discord.Interaction, roster_id: int) -> tuple[Any, str]:
+    """(the roster as it is now, why players can't change anything on it: empty when they can)."""
+    roster = await repo.get_roster(interaction.client.db, roster_id)
+    now = datetime.now(UTC)
+    if roster is None:
+        return None, GONE
+    return roster, "" if repo.signups_open(roster, now) else closed_text(roster, now)
+
+
+async def signup_page(interaction: discord.Interaction, roster_id: int) -> Page:
+    """What **Sign up** opens: the form, or why there's nothing to sign up."""
+    roster, refusal = await _open_roster(interaction, roster_id)
+    if refusal:
+        return fail_embed(refusal), None
+    me = await Person.read(interaction, roster)
+    groups = me.groups if len(me.groups) > 1 or me.no_group else []  # one group is no choice
+    count, most = await repo.signed_up_count(interaction.client.db, roster["id"]), roster["max_members"]
+    full = count >= most
+    offer, notes = signup_choices(
+        roster,
+        me.accounts,
+        me.members,
+        me.others,
+        can_pick_group=bool(groups),
+        full=full and me.no_group is None,
+    )
+    if full and not any(map(me.has_place, offer)):
+        text = f"{me.roster_name} is full ({count} of {most})."
+        if me.no_group and (waiting := me.unanswered()):
+            who = f"{names_of(waiting)} {_arent(waiting)}" if len(me.accounts) > 1 else "you're not"
+            text += f" You can still tell the leaders that {who} playing."
+            return _with_notes(text, me.color, "Not offered", notes), SayNo(me, waiting, "Sign up")
+        if not any(map(me.has_place, me.accounts)):
+            if any(a["player_tag"] in me.members for a in me.accounts):
+                text += f"\n-# Now: {md_name(me.no_group['name'])}" if me.no_group else ""
+            return discord.Embed(description=text, color=me.color), None
+    if offer:
+        view = SignupForm(me, groups, offer, notes, full=(count, most) if full else None)
+        return view.embed(), view
+    if any(a["player_tag"] in me.members for a in me.accounts):
+        return _with_notes(f"You're already on {me.roster_name}.", me.color, "Your accounts", notes), None
+    text = f"❌ None of your linked accounts can sign up for {me.roster_name}."
+    return _with_notes(text, FAILURE, "Your accounts", notes), None
+
+
+def _arent(accounts: Sequence[Any]) -> str:
+    return "isn't" if len(accounts) == 1 else "aren't"
+
+
+def _with_notes(text: str, color, title: str, notes: Sequence[str]) -> discord.Embed:
+    embed = discord.Embed(description=text, color=color)
+    if notes:
+        embed.add_field(name=title, value=clip_lines(notes), inline=False)
+    return embed
+
+
+async def optout_page(interaction: discord.Interaction, roster_id: int) -> Page:
+    """What **Opt out** opens: the person's accounts to take off, or the button to say no."""
+    roster, refusal = await _open_roster(interaction, roster_id)
+    if refusal:
+        return fail_embed(refusal), None
+    me = await Person.read(interaction, roster)
+    order = {a["player_tag"]: i for i, a in enumerate(me.accounts)}
+    signups = [m for tag, m in me.members.items() if tag in order or m["user_id"] == interaction.user.id]
+    signups.sort(key=lambda m: order.get(m["player_tag"], len(order)))  # as in the Sign up form
+    if signups:
+        view = OptOutForm(me, signups)
+        return view.embed(), view
+    text = f"You aren't signed up for {me.roster_name}"
+    if ask := say_no(me):
+        return discord.Embed(description=f"{text}. {ask[0]}", color=me.color), ask[1]
+    return discord.Embed(description=f"{text}, so there is nothing to take off.", color=me.color), None
+
+
+def say_no(me: Person, done: str = "") -> tuple[str, SayNo] | None:
+    """(what to ask, its button) for somebody who isn't signed up: the button puts every account that
+    would be asked again under "Not participating". None when there's none, or no such group.
+    ``done``: what the page says above it and still says when nobody presses."""
+    waiting = me.unanswered()
+    if me.no_group is None or not waiting:
+        return None
+    who = f" with {names_of(waiting)}" if len(me.accounts) > 1 else ""
+    ask = (
+        f"Not playing{who} this time? Press **{md_name(me.no_group['name'])}**: the leaders see it, "
+        "and you won't be asked again."
+    )
+    return ask, SayNo(me, waiting, "Opt out", done)
+
+
+class _Form(EphemeralView):
+    """A private page where one press saves; the result takes its place. ``button``: the one on the
+    roster's post that opens it."""
+
+    def __init__(self, me: Person, button: str) -> None:
+        super().__init__(timeout=180)
+        self.me, self.button = me, button
+
+    def at_timeout(self) -> dict[str, Any]:
+        text = f"{ICONS['time']} Nothing was saved. Press **{self.button}** on the roster again."
+        return {"embed": discord.Embed(description=text, color=self.me.color), "view": None}
+
+    async def save(self, interaction: discord.Interaction, work: Callable[[Any], Awaitable[Page]]) -> None:
+        """Show what ``work`` returns; it gets the roster as it is now."""
+
+        async def go() -> None:
+            await interaction.response.defer()
+            roster = await repo.get_roster(interaction.client.db, self.me.roster["id"])
+            try:
+                page = await work(roster) if roster is not None else (fail_embed(GONE), None)
+            except RosterError as e:
+                page = fail_embed(str(e)), None
+            self.stop()
+            await show_private(interaction, *page)
+
+        await self.once(interaction, go)
+
+    async def sign_up(
+        self, interaction: discord.Interaction, tags: Sequence[str], group: Mapping[str, Any] | None
+    ) -> None:
+        async def work(roster) -> Page:
+            res = await signup(
+                interaction.client,
+                interaction.guild,
+                roster,
+                tags,
+                actor=interaction.user,
+                group_id=group["id"] if group else None,
+            )
+            return res.embed(roster["name"]), None
+
+        await self.save(interaction, work)
+
+
+class SignupForm(_Form):
+    """The accounts somebody can sign up and a button for each group they may pick: that press saves.
+    Several accounts are in a menu above, and the buttons stay grey until one is chosen. On a ``full``
+    roster (signups, places) an account without a place can only be "Not participating"."""
 
     def __init__(
         self,
-        roster,
-        accounts: Sequence[Mapping[str, Any]],
-        members: Mapping[str, Any],
-        groups,
-        most: int = 25,
+        me: Person,
+        groups: Sequence[Mapping[str, Any]],
+        offer: Sequence[Mapping[str, Any]],
+        notes: Sequence[str],
+        *,
+        full: tuple[int, int] | None,
     ) -> None:
-        super().__init__(timeout=180)
-        self.roster_id = roster["id"]
-        groups = [g for g in groups if not _val(g, "managers_only")]
-        self.group_id: int | None = groups[0]["id"] if groups else None
-        if groups:
-            default = self.group_id
-            gsel: discord.ui.Select = discord.ui.Select(
-                placeholder="Group",
-                options=[
-                    discord.SelectOption(
-                        label=clip(safe_name(g["name"]), 100), value=str(g["id"]), default=g["id"] == default
-                    )
-                    for g in groups[:25]
-                ],
+        super().__init__(me, "Sign up")
+        self.groups, self.notes, self.full = groups, notes, full
+        self.accounts = {a["player_tag"]: a for a in offer[:MAX_OPTIONS]}
+        self.chosen = list(self.accounts) if len(self.accounts) == 1 else []
+        self.menu: discord.ui.Select | None = None
+        if len(self.accounts) > 1:
+            self.menu = discord.ui.Select(
+                placeholder="Choose your accounts",
+                options=_picker_options(offer, me.members),
+                max_values=min(picker_max_values(me.roster, offer, me.members, me.accounts), len(offer)),
                 row=0,
             )
+            self.menu.callback = self.choose
+            self.add_item(self.menu)
+        self.buttons: list[tuple[Mapping[str, Any] | None, discord.ui.Button]] = []
+        for i, group in enumerate(groups or [None]):
+            style = discord.ButtonStyle.success if i == 0 else discord.ButtonStyle.primary
+            if group and repo.is_not_participating(group["name"]):
+                style = discord.ButtonStyle.secondary
+            button: discord.ui.Button = discord.ui.Button(
+                label=clip(safe_name(group["name"]), 80) if group else "Sign up",
+                style=style,
+                row=i // 5 + (self.menu is not None),
+            )
+            button.callback = partial(self.press, group)
+            self.buttons.append((group, button))
+            self.add_item(button)
+        self._grey_out()
 
-            async def on_group(interaction: discord.Interaction) -> None:
-                self.group_id = int(gsel.values[0])
-                for opt in gsel.options:
-                    opt.default = opt.value == gsel.values[0]
-                await interaction.response.edit_message(view=self)
+    @property
+    def _without_place(self) -> list[Mapping[str, Any]]:
+        """The chosen accounts for which there's no place left."""
+        chosen = [self.accounts[tag] for tag in self.chosen]
+        return [a for a in chosen if self.full and not self.me.has_place(a)]
 
-            gsel.callback = on_group
-            self.add_item(gsel)
-        options = _picker_options(accounts[:25], members)
-        asel: discord.ui.Select = discord.ui.Select(
-            placeholder="Choose account(s)",
-            options=options,
-            min_values=1,
-            max_values=max(1, min(most, len(options))),
-            row=1,
+    def _grey_out(self) -> None:
+        for group, button in self.buttons:
+            needs_place = not (group and repo.is_not_participating(group["name"]))
+            button.disabled = not self.chosen or (needs_place and bool(self._without_place))
+
+    def embed(self) -> discord.Embed:
+        roster = self.me.roster_name
+        chosen = [self.accounts[tag] for tag in self.chosen]
+        when = any((g["name"] or "").strip().lower().startswith("available") for g in self.groups)
+        first, then = ASK_WHEN if when else ASK_GROUP if self.groups else ASK_NOTHING
+        if self.full and (out := self._without_place):
+            text = (
+                f"{roster} is full ({self.full[0]} of {self.full[1]}), so {names_of(out)} can't join. You "
+                f"can still tell the leaders that {names_of(chosen)} {_arent(chosen)} playing."
+            )
+        elif self.menu is None:
+            [account] = chosen
+            who = player_text(account["name"], account["player_tag"])
+            text = f"Sign up for {roster} with {who}{'.' if self.groups else '?'}\n{then}"
+            if m := self.me.members.get(account["player_tag"]):
+                text += f"\n-# Now: {md_name(m['group_name'], 'signed up')}"
+        elif chosen:
+            text = f"Sign up for {roster}.\n{names_of(chosen)}: {then[0].lower()}{then[1:]}"
+        else:
+            text = f"Sign up for {roster}.\n{first}"
+        return _with_notes(text, self.me.color, "Not offered", self.notes)
+
+    async def choose(self, interaction: discord.Interaction) -> None:
+        self.chosen = list(self.menu.values)
+        for option in self.menu.options:
+            option.default = option.value in self.chosen
+        self._grey_out()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    async def press(self, group: Mapping[str, Any] | None, interaction: discord.Interaction) -> None:
+        await self.sign_up(interaction, self.chosen, group)
+
+
+class SayNo(_Form):
+    """The button "Not participating" for ``accounts``. ``done``: what is already done, so that the
+    page still says it when nobody presses."""
+
+    def __init__(
+        self, me: Person, accounts: Sequence[Mapping[str, Any]], button: str, done: str = ""
+    ) -> None:
+        super().__init__(me, button)
+        self.tags, self.done = [a["player_tag"] for a in accounts], done
+        press: discord.ui.Button = discord.ui.Button(label=clip(safe_name(me.no_group["name"]), 80))
+        press.callback = self.press
+        self.add_item(press)
+
+    def at_timeout(self) -> dict[str, Any]:
+        return {"embed": ok_embed(self.done), "view": None} if self.done else super().at_timeout()
+
+    async def press(self, interaction: discord.Interaction) -> None:
+        await self.sign_up(interaction, self.tags, self.me.no_group)
+
+
+class OptOutForm(_Form):
+    """The accounts to take off the roster: a button for one, a menu for several."""
+
+    def __init__(self, me: Person, signups: Sequence[Mapping[str, Any]]) -> None:
+        super().__init__(me, "Opt out")
+        self.signups = signups
+        self.menu: discord.ui.Select | None = None
+        if len(signups) == 1:
+            label = f"Take {clip(shown_name(signups[0]), 60)} off"
+            button: discord.ui.Button = discord.ui.Button(label=label, style=discord.ButtonStyle.danger)
+            button.callback = self.press
+            self.add_item(button)
+            return
+        options = _picker_options(signups[:MAX_OPTIONS], me.members)
+        self.menu = discord.ui.Select(
+            placeholder="Choose account(s) to remove", options=options, max_values=len(options)
         )
+        self.menu.callback = self.press
+        self.add_item(self.menu)
 
-        async def on_accounts(interaction: discord.Interaction) -> None:
-            await interaction.response.defer()
-            roster_now = await repo.get_roster(interaction.client.db, self.roster_id)
-            if roster_now is None:
-                embed = fail_embed("This roster no longer exists.")
-            else:
-                res = await signup(
-                    interaction.client,
-                    interaction.guild,
-                    roster_now,
-                    list(asel.values),
-                    actor=interaction.user,
-                    group_id=self.group_id,
-                )
-                embed = res.embed(roster_now["name"])
-            self.stop()
-            await interaction.edit_original_response(content=None, embed=embed, view=None)
+    def embed(self) -> discord.Embed:
+        text = f"Choose the accounts to take off {self.me.roster_name}."
+        if self.menu is None:
+            [m] = self.signups
+            text = f"Take {player_text(m['name'], m['player_tag'])} off {self.me.roster_name}?"
+            text += f"\n-# Now: {md_name(m['group_name'])}" if m["group_name"] else ""
+        return discord.Embed(description=text, color=self.me.color)
 
-        asel.callback = on_accounts
-        self.add_item(asel)
+    async def press(self, interaction: discord.Interaction) -> None:
+        tags = list(self.menu.values) if self.menu else [m["player_tag"] for m in self.signups]
+
+        async def work(roster) -> Page:
+            removed = await opt_out(
+                interaction.client, interaction.guild, roster, tags, actor=interaction.user, as_manager=False
+            )
+            return await removed_page(interaction, removed, roster)
+
+        await self.save(interaction, work)
 
 
-class OptOutPicker(EphemeralView):
-    """Accounts to take off the roster; the result replaces the picker."""
+async def not_on_roster(interaction: discord.Interaction, roster, tag: str, *, mine: bool) -> None:
+    """Answer /roster optout for an account that isn't signed up: its owner may say no instead."""
+    player = await interaction.client.db.get_player_row(tag)
+    text = f"{player_text(player['name'] if player else None, tag)} isn't on **{md_name(roster['name'])}**."
+    if mine and repo.signups_open(roster, datetime.now(UTC)):
+        me = await Person.read(interaction, roster)
+        if ask := say_no(me):
+            embed = discord.Embed(description=f"{text} {ask[0]}", color=me.color)
+            await show_private(interaction, embed, ask[1])
+            return
+    raise ResolveError(text)
 
-    def __init__(self, roster, members: Sequence[Mapping[str, Any]]) -> None:
-        super().__init__(timeout=180)
-        self.roster_id = roster["id"]
-        options = _picker_options(members[:25], {m["player_tag"]: m for m in members})
-        sel: discord.ui.Select = discord.ui.Select(
-            placeholder="Choose account(s) to remove", options=options, min_values=1, max_values=len(options)
-        )
 
-        async def on_pick(interaction: discord.Interaction) -> None:
-            await interaction.response.defer()
-            roster_now = await repo.get_roster(interaction.client.db, self.roster_id)
-            try:
-                if roster_now is None:
-                    raise RosterError("This roster no longer exists.")
-                removed = await opt_out(
-                    interaction.client,
-                    interaction.guild,
-                    roster_now,
-                    list(sel.values),
-                    actor=interaction.user,
-                    as_manager=False,
-                )
-                embed = removed_embed(removed, roster_now["name"])
-            except RosterError as e:
-                embed = fail_embed(str(e))
-            self.stop()
-            await interaction.edit_original_response(content=None, embed=embed, view=None)
-
-        sel.callback = on_pick
-        self.add_item(sel)
+async def removed_page(interaction: discord.Interaction, removed: Sequence[str], roster) -> Page:
+    """The result of taking one's own accounts off, with a way to say that one isn't playing."""
+    embed = removed_embed(removed, roster["name"])
+    if removed and repo.signups_open(roster, datetime.now(UTC)):
+        done = embed.description.removeprefix("✅ ")
+        if ask := say_no(await Person.read(interaction, roster), done):
+            return ok_embed(f"{done}\n{ask[0]}"), ask[1]
+    return embed, None
 
 
 # ------------------------------------------------------------------ persistent buttons
@@ -2690,11 +2977,37 @@ class _RosterButton:
         raise NotImplementedError
 
 
-async def _private(interaction: discord.Interaction, embed: discord.Embed, view=None) -> None:
-    kwargs: dict[str, Any] = {"embed": embed, "ephemeral": True}
+async def show_private(interaction: discord.Interaction, embed: discord.Embed, view=None) -> None:
+    """Answer in a private message: in place of the one a deferred press was made on, or of the
+    "thinking" of a deferred command."""
+    if interaction.response.is_done():
+        await interaction.edit_original_response(embed=embed, view=view)
+    else:
+        with_view = {"view": view} if view is not None else {}
+        await interaction.response.send_message(embed=embed, ephemeral=True, **with_view)
     if view is not None:
-        kwargs["view"] = view
-    await interaction.response.send_message(**kwargs)
+        view.origin = interaction
+
+
+async def _open_page(
+    interaction: discord.Interaction,
+    roster,
+    page: Callable[[discord.Interaction, int], Awaitable[Page]],
+    *,
+    known: bool,
+    after: str,
+) -> None:
+    """Show ``page``. Whoever isn't ``known`` (has no linked account) says first which player they are,
+    unless the roster is closed or there's nothing they can do ``after`` that."""
+    if known or not after or not repo.signups_open(roster, datetime.now(UTC)):
+        await show_private(interaction, *await page(interaction, roster["id"]))
+        return
+
+    async def then(linked: discord.Interaction) -> None:
+        await show_private(linked, *await page(linked, roster["id"]))
+
+    accounts = interaction.client.get_cog("Accounts")
+    await accounts.which_player(interaction, roster["clan_tag"], after, then)
 
 
 class SignupButton(
@@ -2707,48 +3020,16 @@ class SignupButton(
 
     async def run(self, interaction: discord.Interaction, roster) -> None:
         db = interaction.client.db
-        now = datetime.now(UTC)
-        if not repo.signups_open(roster, now):
-            await _private(interaction, fail_embed(closed_text(roster, now)))
-            return
-        accounts = await repo.user_accounts(db, interaction.user.id)
-        if not accounts:
-            await _private(interaction, fail_embed("You have no linked accounts. Use `/link create` first."))
-            return
-        members = {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])}
-        others = (
-            {}
-            if roster["allow_multi_signup"]
-            else await repo.tags_on_other_rosters(db, roster["guild_id"], roster["category"], roster["id"])
-        )
-        groups = (
-            [g for g in await repo.list_groups(db, roster["id"]) if not g["managers_only"]]
-            if roster["allow_group_selection"]
-            else []
-        )
-        groups = groups if len(groups) > 1 else []
-        offer, notes = signup_choices(roster, accounts, members, others, can_pick_group=bool(groups))
-        if not offer:
-            text = "None of your linked accounts can sign up for **" + md_name(roster["name"]) + "**."
-            e = fail_embed(text)
-            if notes:
-                e.add_field(name="Your accounts", value=clip_lines(notes), inline=False)
-            await _private(interaction, e)
-            return
-        lines = [f"Choose the accounts to sign up for **{md_name(roster['name'])}**."]
-        if groups:
-            lines.append(
-                f"Pick a group first if you like (default **{md_name(groups[0]['name'])}**). "
-                "Choosing an account that's already signed up moves it to that group."
+        after = "Then you can sign up."
+        count, most = await repo.signed_up_count(db, roster["id"]), roster["max_members"]
+        if count >= most:
+            can_say_no = not_participating_group(await open_groups(db, roster))
+            full = f"**{md_name(roster['name'])}** is full ({count} of {most})"
+            after = (
+                f"{full}, but then you can tell the leaders that you're not playing." if can_say_no else ""
             )
-        color = await guild_color(interaction.client, interaction.guild_id)
-        embed = discord.Embed(description="\n".join(lines), color=color)
-        if notes:
-            embed.add_field(name="Not offered", value=clip_lines(notes), inline=False)
-        most = picker_max_values(roster, offer, members, accounts)
-        view = SignupPicker(roster, offer, members, groups, most)
-        await _private(interaction, embed, view)
-        view.origin = interaction
+        known = bool(await repo.user_accounts(db, interaction.user.id))
+        await _open_page(interaction, roster, signup_page, known=known, after=after)
 
 
 class OptOutButton(
@@ -2760,27 +3041,13 @@ class OptOutButton(
         super().__init__(roster_id, label="Opt out", style=discord.ButtonStyle.danger, disabled=disabled)
 
     async def run(self, interaction: discord.Interaction, roster) -> None:
-        db = interaction.client.db
-        now = datetime.now(UTC)
-        if not repo.signups_open(roster, now):
-            await _private(interaction, fail_embed(closed_text(roster, now)))
-            return
-        mine = set(await db.get_linked_tags(interaction.user.id))
-        members = [
-            m
-            for m in await repo.list_members(db, roster["id"])
-            if m["player_tag"] in mine or m["user_id"] == interaction.user.id
-        ]
-        if not members:
-            await _private(interaction, fail_embed("None of your accounts are on this roster."))
-            return
-        embed = discord.Embed(
-            description=f"Choose the accounts to take off **{md_name(roster['name'])}**.",
-            color=await guild_color(interaction.client, interaction.guild_id),
+        db, me = interaction.client.db, interaction.user.id
+        can_say_no = not_participating_group(await open_groups(db, roster))
+        after = "Then you can tell the leaders that you're not playing." if can_say_no else ""
+        known = bool(await repo.user_accounts(db, me)) or any(  # a signup stays its owner's without the link
+            m["user_id"] == me for m in await repo.list_members(db, roster["id"])
         )
-        view = OptOutPicker(roster, members)
-        await _private(interaction, embed, view)
-        view.origin = interaction
+        await _open_page(interaction, roster, optout_page, known=known, after=after)
 
 
 class RefreshButton(

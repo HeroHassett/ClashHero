@@ -1,10 +1,15 @@
-"""What the answer and the leaders' log say after somebody signs up, says no or is taken off a roster, and
-where the players go whom a leader adds."""
+"""The members' side of a roster: signing up, saying no and taking an account off, each with one press on
+the private page behind a button of the post, and what the answer and the leaders' log say then."""
+
+from types import SimpleNamespace as NS
 
 import discord
 import pytest
+from test_accounts_links import api_player
+from test_link_account import Pages
 from test_roster_flows import (
     FUTURE,
+    PAST,
     FakeBot,
     FakeGuild,
     FakeInteraction,
@@ -17,11 +22,43 @@ from test_roster_flows import (
 
 from clashhero.cogs import _roster_views as views
 from clashhero.cogs import rosters as cog_mod
+from clashhero.cogs.accounts import Accounts
 from clashhero.repos import rosters as repo
-from clashhero.utils.style import SUCCESS
+from clashhero.utils.resolve import ResolveError
+from clashhero.utils.style import FAILURE, SUCCESS
 
 ME, OTHER, LEADER = 7, 8, 1
 SEVEN, SUB, OUT = "Available all 7 days", "Available to sub", "Not participating"
+GREEN, BLUE, GREY = discord.ButtonStyle.success, discord.ButtonStyle.primary, discord.ButtonStyle.secondary
+
+
+class Member(Pages):
+    """Somebody who presses the buttons below a roster's post."""
+
+    def __init__(self, db, roster_id, user_id=ME):
+        super().__init__(FakeBot(db), user_id)
+        self.db, self.roster_id = db, roster_id
+
+    async def _open(self, button):
+        it = self.click()
+        await button.callback(it)
+        self.page = it.response.last("send")
+        assert self.page["ephemeral"] is True
+        return self.page
+
+    async def sign_up(self):
+        return await self._open(views.SignupButton(self.roster_id))
+
+    async def opt_out(self):
+        return await self._open(views.OptOutButton(self.roster_id))
+
+    async def where(self):
+        return await where(self.db, self.roster_id)
+
+    async def asked_again(self):
+        """Whether the ping for who hasn't answered still reaches them."""
+        roster = await repo.get_roster(self.db, self.roster_id)
+        return self.user_id in await views.unregistered_targets(self.db, roster)
 
 
 async def put(db, rid, tag, group=None, *, user_id=None, by_manager=False):
@@ -46,6 +83,13 @@ async def where(db, rid):
     return {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
 
 
+async def fill(db, rid):
+    """Take every slot of the roster."""
+    await add_player(db, "#YYY", name="Somebody", link=OTHER)
+    await repo.update_roster(db, rid, max_members=await repo.signed_up_count(db, rid) + 1)
+    await put(db, rid, "#YYY", "Confirmed")
+
+
 @pytest.fixture
 async def january(db):
     await add_player(db, "#PQL", name="Alice", link=ME)
@@ -56,6 +100,507 @@ async def january(db):
 async def two_accounts(db, january):
     await add_player(db, "#2PP", name="Ber_ta", link=ME)
     return january
+
+
+# ------------------------------------------------------------------ signing up
+
+
+async def test_one_press_on_a_group_signs_up(db, january):
+    me = Member(db, january)
+    page = await me.sign_up()
+    assert me.text == (
+        "Sign up for **January CWL** with **Alice** (`#PQL`).\nWhen can you play? One press and you're done."
+    )
+    assert me.menus() == [] and me.buttons() == [SEVEN, SUB, OUT]
+    assert [me.button(b).style for b in me.buttons()] == [GREEN, BLUE, GREY]
+    assert page["view"].origin is not None  # so that it can say when it ran out
+    it = await me.press(SUB)
+    assert await me.where() == {"#PQL": SUB}
+    assert it.response.calls[0][0] == "defer"  # roles and log posts can take a while
+    assert me.text == "✅ Signed up **Alice** for **January CWL** in **Available to sub**."
+    assert me.page["view"] is None and page["view"].is_finished()
+
+
+async def test_the_form_says_in_which_group_an_account_is(db, january):
+    await put(db, january, "#PQL", SUB)
+    me = Member(db, january)
+    await me.sign_up()
+    assert me.text.splitlines()[-1] == "-# Now: Available to sub"
+    await me.press(SEVEN)
+    assert await me.where() == {"#PQL": SEVEN} and me.text == f"✅ Moved **Alice** to **{SEVEN}**."
+
+
+async def test_with_several_accounts_the_groups_wait_until_one_is_chosen(db, two_accounts):
+    await add_player(db, "#LOW", name="Tiny", th=9, link=ME)
+    await repo.update_roster(db, two_accounts, min_th=14)
+    me = Member(db, two_accounts)
+    await me.sign_up()
+    assert me.text == (
+        "Sign up for **January CWL**.\nChoose your accounts first, then say when you can play."
+    )
+    [menu] = me.menus()
+    assert [o.label for o in menu.options] == ["Alice", "Ber_ta"] and menu.max_values == 2
+    assert me.buttons() == [SEVEN, SUB, OUT] and all(me.button(b).disabled for b in me.buttons())
+    reasons = me.page["embed"].fields[0]
+    assert (reasons.name, reasons.value) == ("Not offered", "**Tiny**: needs TH14+ (is TH9).")
+
+    await me.choose("#PQL", "#2PP")
+    assert me.text == (
+        "Sign up for **January CWL**.\n"
+        "**Alice** and **Ber\\_ta**: when can you play? One press and you're done."
+    )
+    assert me.page["embed"].fields[0].value == reasons.value
+    assert [o.value for o in me.menus()[0].options if o.default] == ["#PQL", "#2PP"]  # they stay ticked
+    assert not any(me.button(b).disabled for b in me.buttons())
+    assert await me.where() == {}
+
+    await me.press(SEVEN)
+    assert await me.where() == {"#PQL": SEVEN, "#2PP": SEVEN}
+    assert me.text == f"✅ Signed up **Alice**, **Ber\\_ta** for **January CWL** in **{SEVEN}**."
+
+
+async def test_the_accounts_chosen_last_are_the_ones_signed_up(db, two_accounts):
+    me = Member(db, two_accounts)
+    await me.sign_up()
+    await me.choose("#PQL", "#2PP")
+    await me.choose("#2PP")
+    assert me.text.endswith("**Ber\\_ta**: when can you play? One press and you're done.")
+    assert [o.value for o in me.menus()[0].options if o.default] == ["#2PP"]
+    await me.press(OUT)
+    assert await me.where() == {"#2PP": OUT}
+
+
+async def test_a_war_roster_asks_for_the_group(db):
+    await add_player(db, "#PQL", name="Alice", link=ME)
+    rid = await make(db, "War", category="war")
+    me = Member(db, rid)
+    await me.sign_up()
+    assert (
+        me.text
+        == "Sign up for **War** with **Alice** (`#PQL`).\nChoose your group. One press and you're done."
+    )
+    await add_player(db, "#2PP", name="Berta", link=ME)
+    await me.sign_up()
+    assert me.text.endswith("Choose your accounts first, then your group.")
+    await me.choose("#2PP")
+    assert me.text.endswith("**Berta**: choose your group. One press and you're done.")
+    await me.press("Substitute")
+    assert await me.where() == {"#2PP": "Substitute"}
+
+
+async def test_without_a_choice_of_groups_one_button_signs_up(db, january):
+    await repo.update_roster(db, january, allow_group_selection=0)
+    me = Member(db, january)
+    await me.sign_up()
+    assert me.text == "Sign up for **January CWL** with **Alice** (`#PQL`)?\nOne press and you're done."
+    assert me.buttons() == ["Sign up"] and me.button("Sign up").style is GREEN
+    await me.press("Sign up")
+    assert await me.where() == {"#PQL": SEVEN}  # the first group open to players
+    await add_player(db, "#2PP", name="Berta", link=ME)
+    await add_player(db, "#2QQ", name="Zoe", link=ME)
+    await me.sign_up()
+    assert me.text.endswith("Choose your accounts, then press **Sign up**.")
+    await me.choose("#2PP")
+    assert me.text.endswith("**Berta**: one press and you're done.")
+    await me.press("Sign up")
+    assert await me.where() == {"#PQL": SEVEN, "#2PP": SEVEN}
+
+
+async def test_the_most_groups_a_roster_can_have_fit(db, two_accounts):
+    for i in range(repo.MAX_GROUPS - 5):
+        await repo.create_group(db, two_accounts, f"Day {i} {'x' * 40}")
+    for gid in (await group_ids(db, two_accounts)).values():
+        await repo.set_group_managers_only(db, gid, False)
+    me = Member(db, two_accounts)
+    await me.sign_up()
+    assert len(me.buttons()) == repo.MAX_GROUPS
+    rows = me.page["view"].to_components()  # discord.py refuses what Discord wouldn't take
+    assert [len(r["components"]) for r in rows] == [1, 5, 5, 5, 5]
+    last = me.buttons()[-1]
+    await me.choose("#PQL")
+    await me.press(last)
+    assert (await me.where())["#PQL"].startswith("Day 14 ")
+
+
+async def test_the_limit_for_each_person_counts_in_the_form(db, two_accounts):
+    await repo.update_roster(db, two_accounts, max_accounts_per_user=1)
+    me = Member(db, two_accounts)
+    await me.sign_up()
+    assert me.menus()[0].max_values == 1
+
+
+async def test_an_account_a_manager_placed_isnt_offered(db, two_accounts):
+    """Its owner can't move it, so the form would end in a refusal."""
+    await put(db, two_accounts, "#PQL", "Confirmed", by_manager=True)
+    me = Member(db, two_accounts)
+    await me.sign_up()
+    assert "with **Ber\\_ta** (`#2PP`)" in me.text
+    placed = "**Alice** was put in **Confirmed** by a roster manager; ask one to move it."
+    assert me.page["embed"].fields[0].value == placed
+    await me.press(SUB)
+    await repo.set_member_group(
+        db, two_accounts, "#2PP", (await group_ids(db, two_accounts))["Confirmed"], by_manager=True
+    )
+    await me.sign_up()
+    assert me.text == "You're already on **January CWL**." and me.buttons() == []
+    assert me.page["embed"].color != FAILURE
+    assert me.page["embed"].fields[0].value.splitlines()[0] == placed
+
+
+async def test_a_form_that_ran_out_says_that_nothing_was_saved(db, two_accounts):
+    for start, name in (("sign_up", "Sign up"), ("opt_out", "Opt out")):
+        await put(db, two_accounts, "#PQL", SUB)
+        me = Member(db, two_accounts)
+        await getattr(me, start)()
+        view = me.page["view"]
+        origin = view.origin
+        await view.on_timeout()
+        [after] = origin.original_edits
+        assert after["embed"].description.endswith(
+            f"Nothing was saved. Press **{name}** on the roster again."
+        )
+        assert after["view"] is None and await me.where() == {"#PQL": SUB}
+
+
+async def test_a_second_press_while_the_first_one_works_does_nothing(db, january, monkeypatch):
+    me = Member(db, january)
+    await me.sign_up()
+    real, again = views.signup, []
+
+    async def slow(*args, **kw):
+        if not again:
+            again.append(None)
+            again[0] = await me._run(me.button(OUT), me.click())
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(views, "signup", slow)
+    await me.press(SEVEN)
+    assert await me.where() == {"#PQL": SEVEN}
+    assert [c[0] for c in again[0].response.calls] == ["defer"]  # no "This interaction failed"
+
+
+async def test_a_roster_closed_or_deleted_while_the_form_was_open(db, january):
+    me = Member(db, january)
+    await me.sign_up()
+    await repo.update_roster(db, january, closed=1)
+    await me.press(SEVEN)
+    assert me.text.startswith("❌ **January CWL** is closed") and await me.where() == {}
+    await repo.update_roster(db, january, closed=0)
+    await me.sign_up()
+    await repo.delete_roster(db, january)
+    await me.press(SEVEN)
+    assert me.text == "❌ This roster no longer exists."
+
+
+# ------------------------------------------------------------------ a full roster
+
+
+async def test_a_full_roster_says_so_at_once_and_what_still_works(db, january):
+    await fill(db, january)
+    me = Member(db, january)
+    await me.sign_up()
+    assert me.text == (
+        "**January CWL** is full (1 of 1). You can still tell the leaders that you're not playing."
+    )
+    assert me.buttons() == [OUT]
+    await me.press(OUT)
+    assert (await me.where())["#PQL"] == OUT
+    assert me.text == "✅ **Alice** is down as **Not participating** for **January CWL**."
+    await me.sign_up()  # answered: nothing left to press
+    assert me.text == "**January CWL** is full (1 of 1).\n-# Now: Not participating" and me.buttons() == []
+
+
+async def test_a_full_roster_with_several_accounts(db, two_accounts):
+    await fill(db, two_accounts)
+    me = Member(db, two_accounts)
+    await me.sign_up()
+    assert me.text == (
+        "**January CWL** is full (1 of 1). You can still tell the leaders that **Alice** and "
+        "**Ber\\_ta** aren't playing."
+    )
+    await me.press(OUT)
+    assert await me.where() == {"#PQL": OUT, "#2PP": OUT, "#YYY": "Confirmed"}
+
+
+async def test_a_full_roster_where_nobody_can_say_no(db):
+    await add_player(db, "#PQL", name="Alice", link=ME)
+    rid = await make(db, "War", category="war")
+    await fill(db, rid)
+    me = Member(db, rid)
+    await me.sign_up()
+    assert me.text == "**War** is full (1 of 1)." and me.buttons() == []
+
+
+async def test_who_has_a_place_can_still_change_the_group_on_a_full_roster(db, two_accounts):
+    await put(db, two_accounts, "#PQL", SEVEN)
+    await fill(db, two_accounts)
+    me = Member(db, two_accounts)
+    await me.sign_up()
+    await me.choose("#PQL")
+    assert not any(me.button(b).disabled for b in me.buttons())
+    await me.choose("#PQL", "#2PP")
+    assert me.text == (
+        "**January CWL** is full (2 of 2), so **Ber\\_ta** can't join. You can still tell the leaders that "
+        "**Alice** and **Ber\\_ta** aren't playing."
+    )
+    assert [b for b in me.buttons() if not me.button(b).disabled] == [OUT]
+    await me.choose("#PQL")
+    await me.press(SUB)
+    assert (await me.where())["#PQL"] == SUB
+
+
+async def test_a_full_war_roster_names_who_cant_join(db):
+    await add_player(db, "#PQL", name="Alice", link=ME)
+    await add_player(db, "#2PP", name="Berta", link=ME)
+    rid = await make(db, "War", category="war")
+    await put(db, rid, "#PQL", "Confirmed")
+    await fill(db, rid)
+    me = Member(db, rid)
+    await me.sign_up()
+    assert "with **Alice** (`#PQL`)" in me.text
+    assert me.page["embed"].fields[0].value == "**Berta**: the roster is full (2)."
+
+
+async def test_a_place_taken_while_the_form_was_open(db, january):
+    me = Member(db, january)
+    await me.sign_up()
+    await fill(db, january)
+    await me.press(SEVEN)
+    assert me.text == "❌ **Alice** (`#PQL`): the roster is full (1)."
+
+
+# ------------------------------------------------------------------ not playing, taking an account off
+
+
+async def test_opt_out_first_offers_to_say_no(db, january):
+    me = Member(db, january)
+    assert await me.asked_again()
+    await me.opt_out()
+    assert me.text == (
+        "You aren't signed up for **January CWL**. Not playing this time? Press **Not participating**: the "
+        "leaders see it, and you won't be asked again."
+    )
+    assert me.buttons() == [OUT]
+    await me.press(OUT)
+    assert await me.where() == {"#PQL": OUT} and not await me.asked_again()
+    assert me.text == "✅ **Alice** is down as **Not participating** for **January CWL**."
+
+
+async def test_saying_no_covers_every_account_that_would_be_asked_again(db, two_accounts):
+    await add_player(db, "#AWAY", name="Away", clan="#D", link=ME)
+    await add_player(db, "#LOW", name="Tiny", th=9, link=ME)
+    await repo.update_roster(db, two_accounts, min_th=14)
+    me = Member(db, two_accounts)
+    await me.opt_out()
+    assert "Not playing with **Alice** and **Ber\\_ta** this time? Press **Not participating**" in me.text
+    await me.press(OUT)
+    assert await me.where() == {"#PQL": OUT, "#2PP": OUT} and not await me.asked_again()
+    assert me.text == ("✅ **Alice** and **Ber\\_ta** are down as **Not participating** for **January CWL**.")
+
+
+async def test_after_an_opt_out_one_can_say_no_too(db, january):
+    await put(db, january, "#PQL", SUB)
+    me = Member(db, january)
+    await me.opt_out()
+    assert me.text == "Take **Alice** (`#PQL`) off **January CWL**?\n-# Now: Available to sub"
+    assert me.buttons() == ["Take Alice off"] and me.menus() == []
+    await me.press("Take Alice off")
+    assert await me.where() == {} and await me.asked_again()
+    assert me.text == (
+        "✅ Removed **Alice** from **January CWL**.\nNot playing this time? Press **Not participating**: the "
+        "leaders see it, and you won't be asked again."
+    )
+    view = me.page["view"]
+    await me.press(OUT)
+    assert await me.where() == {"#PQL": OUT} and not await me.asked_again()
+    assert view.is_finished()
+
+
+async def test_an_opt_out_stays_true_when_the_question_below_it_runs_out(db, january):
+    await put(db, january, "#PQL", SUB)
+    me = Member(db, january)
+    await me.opt_out()
+    it = await me.press("Take Alice off")
+    await me.page["view"].on_timeout()
+    after = it.original_edits[-1]
+    assert (
+        after["embed"].description == "✅ Removed **Alice** from **January CWL**." and after["view"] is None
+    )
+
+
+async def test_opt_out_with_several_accounts_has_a_menu(db, two_accounts):
+    await put(db, two_accounts, "#PQL", SEVEN)
+    await put(db, two_accounts, "#2PP", OUT)
+    me = Member(db, two_accounts)
+    await me.opt_out()
+    [menu] = me.menus()
+    assert [o.description for o in menu.options] == [
+        "#PQL · signed up (Available all 7 days)",
+        "#2PP · answered: Not participating",
+    ]
+    await me.choose("#PQL")
+    assert await me.where() == {"#2PP": OUT}
+    assert "Removed **Alice** from **January CWL**." in me.text
+    assert "Not playing with **Alice** this time?" in me.text  # Ber_ta has answered
+
+
+async def test_nothing_to_take_off(db):
+    await add_player(db, "#PQL", name="Alice", link=ME)
+    rid = await make(db, "War", category="war")  # without "Not participating"
+    me = Member(db, rid)
+    await me.opt_out()
+    assert me.text == "You aren't signed up for **War**, so there is nothing to take off."
+    assert me.buttons() == []
+    await put(db, rid, "#PQL", "Confirmed")
+    await me.opt_out()
+    await me.press("Take Alice off")
+    assert me.text == "✅ Removed **Alice** from **War**." and me.page["view"] is None
+
+
+async def test_nobody_outside_the_clan_is_asked_to_say_no(db):
+    """The leaders don't wait for them, and no ping reaches them."""
+    await add_player(db, "#PQL", name="Alice", clan="#D", link=ME)
+    me = Member(db, await make(db, "January CWL"))
+    await me.opt_out()
+    assert me.text == "You aren't signed up for **January CWL**, so there is nothing to take off."
+
+
+async def test_a_closed_roster_takes_no_answers(db, january):
+    me = Member(db, january)
+    await me.opt_out()
+    await repo.update_roster(db, january, closed=1)
+    await me.press(OUT)
+    assert me.text.startswith("❌ **January CWL** is closed") and await me.where() == {}
+    await me.opt_out()
+    assert me.text.startswith("❌ **January CWL** is closed") and me.buttons() == []
+
+
+async def roster_optout(db, rid, account, user_id=ME):
+    me = Member(db, rid, user_id)
+    cog = cog_mod.Rosters(me.bot)
+    it = me.click()
+    it.permissions = discord.Permissions.none()  # no manager
+    await cog.optout_cmd.callback(cog, it, str(rid), account)
+    me.page = it.response.last("send") or it.original_edits[-1]
+    return me
+
+
+async def test_the_optout_command_offers_to_say_no_too(db, january):
+    me = await roster_optout(db, january, "#PQL")
+    assert me.text == (
+        "**Alice** (`#PQL`) isn't on **January CWL**. Not playing this time? Press **Not participating**: "
+        "the leaders see it, and you won't be asked again."
+    )
+    assert me.page["ephemeral"] is True and me.page["view"].origin is not None
+    await me.press(OUT)
+    assert await me.where() == {"#PQL": OUT}
+    await put(db, january, "#PQL", SUB)
+    me = await roster_optout(db, january, "#PQL")
+    assert me.text.startswith("✅ Removed **Alice** from **January CWL**.\nNot playing this time?")
+    assert me.buttons() == [OUT]
+
+
+async def test_the_optout_command_for_somebody_elses_account(db, january):
+    await add_player(db, "#2PP", name="Berta", link=OTHER)
+    with pytest.raises(ResolveError, match=r"^\*\*Berta\*\* \(`#2PP`\) isn't on \*\*January CWL\*\*\.$"):
+        await roster_optout(db, january, "#2PP")
+
+
+# ------------------------------------------------------------------ without a linked account
+
+
+class Newcomer(Member):
+    """Somebody the bot doesn't know yet, in a clan with one other player."""
+
+    def __init__(self, db, roster_id, *players):
+        super().__init__(db, roster_id)
+        known = {p.tag: p for p in players}
+
+        async def get_player(tag):
+            return known[tag]
+
+        self.bot.coc = NS(get_player=get_player)
+        self.bot.cogs["Accounts"] = Accounts(self.bot)
+
+
+@pytest.fixture
+async def newcomer(db):
+    await add_player(db, "#PQL", name="Alice")
+    await add_player(db, "#2PP", name="Berta")
+    rid = await make(db, "January CWL", end_time=FUTURE)
+    return Newcomer(db, rid, api_player("#PQL", "Alice", 16, clan={"tag": "#C", "name": "Alpha"}))
+
+
+async def test_from_no_account_to_signed_up_in_one_message(db, newcomer):
+    await newcomer.sign_up()
+    assert "Then you can sign up." in newcomer.text
+    await newcomer.choose("#PQL")
+    assert newcomer.text == "Are you **Alice** (`#PQL`), Town Hall 16?"
+    question = newcomer.page["view"]
+    await newcomer.press("Yes, that's me")
+    assert newcomer.text.startswith("Sign up for **January CWL** with **Alice** (`#PQL`).")
+    assert question.is_finished() and newcomer.page["view"].origin is not None
+    await newcomer.press(SEVEN)
+    assert await newcomer.where() == {"#PQL": SEVEN}
+    assert await db.get_linked_tags(ME) == ["#PQL"]
+
+
+async def test_somebody_without_an_account_can_say_no(db, newcomer):
+    await newcomer.opt_out()
+    assert "Then you can tell the leaders that you're not playing." in newcomer.text
+    await newcomer.choose("#PQL")
+    await newcomer.press("Yes, that's me")
+    assert newcomer.buttons() == [OUT]
+    await newcomer.press(OUT)
+    assert await newcomer.where() == {"#PQL": OUT}
+
+
+async def test_a_newcomer_isnt_promised_a_place_on_a_full_roster(db, newcomer):
+    await fill(db, newcomer.roster_id)
+    await newcomer.sign_up()
+    assert newcomer.text.endswith(
+        "You only do this once. **January CWL** is full (1 of 1), but then you can tell the leaders that "
+        "you're not playing."
+    )
+    await newcomer.choose("#PQL")
+    await newcomer.press("Yes, that's me")
+    assert newcomer.text.startswith("**January CWL** is full (1 of 1).") and newcomer.buttons() == [OUT]
+
+
+async def test_a_newcomer_isnt_asked_who_they_are_for_nothing(db, newcomer):
+    """Where nobody can say no, a link opens no way to opt out, nor onto a full roster."""
+    newcomer.roster_id = await make(db, "War", category="war")
+    await newcomer.opt_out()
+    assert newcomer.text == "You aren't signed up for **War**, so there is nothing to take off."
+    await fill(db, newcomer.roster_id)
+    await newcomer.sign_up()
+    assert newcomer.text == "**War** is full (1 of 1)." and newcomer.page.get("view") is None
+
+
+async def test_a_roster_closed_during_the_link(db, newcomer):
+    """The link is made all the same, with its roles and its log post."""
+    await newcomer.sign_up()
+    await newcomer.choose("#PQL")
+    await repo.update_roster(db, newcomer.roster_id, closed=1)
+    await newcomer.press("Yes, that's me")
+    assert newcomer.text.startswith("❌ **January CWL** is closed") and newcomer.page["view"] is None
+    assert await db.get_linked_tags(ME) == ["#PQL"]
+    assert newcomer.bot.dispatched == [("clashhero_account_linked", 1, ME, "#PQL")]
+
+
+async def test_a_closed_roster_asks_nobody_who_they_are(db, newcomer):
+    await repo.update_roster(db, newcomer.roster_id, end_time=PAST)
+    for press in (newcomer.sign_up, newcomer.opt_out):
+        await press()
+        assert newcomer.text.startswith("❌ Signups for **January CWL** closed")
+
+
+async def test_who_was_signed_up_by_a_leader_can_opt_out_without_a_link(db, newcomer):
+    """A signup keeps its owner when the account is unlinked."""
+    await put(db, newcomer.roster_id, "#PQL", SUB, user_id=ME)
+    await newcomer.opt_out()
+    await newcomer.press("Take Alice off")
+    assert await newcomer.where() == {}
 
 
 # ------------------------------------------------------------------ what the answers and the log say

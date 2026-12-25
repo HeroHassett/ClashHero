@@ -272,30 +272,27 @@ async def press(button, it):
 async def test_signup_button_offers_accounts_meeting_hero_minimum(db, monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:1316567890123456789>"})
     await add_player(db, "#MAIN", th=16, heroes=400, link=7)
+    await add_player(db, "#MINI", th=16, heroes=200, link=7)
     await add_player(db, "#WEAK", th=16, heroes=100, link=7)
     await add_player(db, "#LOW", th=11, heroes=50, link=7)
     rid = await make(db, min_th=14, min_heroes=200)
     it = await press(views.SignupButton(rid), FakeInteraction(FakeBot(db)))
     kw = it.response.last("send")
     assert kw["ephemeral"] is True
-    picker = kw["view"]
-    accounts = picker.children[-1]
-    assert [o.value for o in accounts.options] == ["#MAIN"]  # R1: hero levels are checked, not None
-    option = accounts.options[0]
+    form = kw["view"]
+    assert [o.value for o in form.menu.options] == ["#MAIN", "#MINI"]  # R1: hero levels are checked
+    option = form.menu.options[0]
     assert option.emoji.id == 1316567890123456789 and option.description == "#MAIN"  # TH icon, not "TH16"
     notes = kw["embed"].fields[0].value
     assert "**WEAK**: needs 200+ combined hero levels (has 100)." in notes
     assert "**LOW**: needs TH14+ (is TH11)." in notes
-    assert picker.origin is it
+    assert form.origin is it
 
 
 async def test_signup_button_refusals(db):
-    rid = await make(db)
+    rid = await make(db, min_th=14)
     bot = FakeBot(db)
-    it = await press(views.SignupButton(rid), FakeInteraction(bot))
-    assert "no linked accounts" in it.response.last("send")["embed"].description
     await add_player(db, "#A", th=10, link=7)
-    await repo.update_roster(db, rid, min_th=14)
     it = await press(views.SignupButton(rid), FakeInteraction(bot))
     kw = it.response.last("send")
     assert kw["ephemeral"] and "can sign up" in kw["embed"].description and "view" not in kw
@@ -323,7 +320,7 @@ async def test_signup_button_after_deadline(db):
     assert res.added == [("A", "Available all 7 days")]  # managers aren't held to the deadline
 
 
-async def test_signup_picker_cwl_groups_and_marks_signed_accounts(db):
+async def test_signup_form_cwl_groups_and_marks_signed_accounts(db):
     await add_player(db, "#A", link=7)
     await add_player(db, "#B", link=7)
     await add_player(db, "#OTHER", link=7)
@@ -338,69 +335,53 @@ async def test_signup_picker_cwl_groups_and_marks_signed_accounts(db):
     assert (await repo.get_member(db, rid, "#A"))["group_id"] == g["Available all 7 days"]  # R20 default
     it = await press(views.SignupButton(rid), FakeInteraction(bot))
     kw = it.response.last("send")
-    picker = kw["view"]
-    group_select, account_select = picker.children
+    menu, *groups = kw["view"].children
     # players only see the groups they may pick (R20)
-    assert [o.label for o in group_select.options] == [
-        "Available all 7 days",
-        "Available to sub",
-        "Not participating",
-    ]
-    assert [o.value for o in account_select.options] == ["#A", "#B"]
-    assert account_select.options[0].description == "#A · signed up (Available all 7 days)"  # R21
-    assert account_select.max_values == 2
+    assert [b.label for b in groups] == ["Available all 7 days", "Available to sub", "Not participating"]
+    assert [o.value for o in menu.options] == ["#A", "#B"]
+    assert menu.options[0].description == "#A · signed up (Available all 7 days)"  # R21
+    assert menu.max_values == 2
     assert "**OTHER** is already on **Other CWL**." in kw["embed"].fields[0].value
 
-    # choose a group, then accounts: #A switches group, #B signs up there; the result replaces the picker
-    pick = FakeInteraction(bot)
-    group_select._values = [str(g["Available to sub"])]
-    await group_select.callback(pick)
-    assert picker.group_id == g["Available to sub"]
+    # choose the accounts, then a group: #A switches group, #B signs up there; the result replaces the form
+    menu._values = ["#A", "#B"]
+    await menu.callback(FakeInteraction(bot))
     choose = FakeInteraction(bot)
-    account_select._values = ["#A", "#B"]
-    await account_select.callback(choose)
+    await groups[1].callback(choose)
     result = choose.original_edits[-1]
     assert result["view"] is None
     assert "Signed up **B** for **CWL** in **Available to sub**." in result["embed"].description
     assert "Moved **A** to **Available to sub**." in result["embed"].description
-    groups = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
-    assert groups == {"#A": "Available to sub", "#B": "Available to sub"}
+    now = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
+    assert now == {"#A": "Available to sub", "#B": "Available to sub"}
 
 
-async def test_picker_with_a_deleted_group_and_deleted_roster(db):
+async def test_form_with_a_group_deleted_meanwhile(db):  # R14
     await add_player(db, "#A", link=7)
     rid = await make(db)
     bot = FakeBot(db)
     it = await press(views.SignupButton(rid), FakeInteraction(bot))
-    picker = it.response.last("send")["view"]
-    group_select, account_select = picker.children
-    gid = int(group_select.options[1].value)
-    group_select._values = [str(gid)]
-    await group_select.callback(FakeInteraction(bot))
-    await repo.delete_group(db, gid)  # R14: deleted while the picker was open
+    sub_button = it.response.last("send")["view"].children[1]
+    await repo.delete_group(db, (await group_ids(db, rid))[sub_button.label])
     choose = FakeInteraction(bot)
-    account_select._values = ["#A"]
-    await account_select.callback(choose)
+    await sub_button.callback(choose)
     assert "That group no longer exists" in choose.original_edits[-1]["embed"].description
     assert await repo.member_count(db, rid) == 0
-    await repo.delete_roster(db, rid)
-    choose = FakeInteraction(bot)
-    await account_select.callback(choose)
-    assert "no longer exists" in choose.original_edits[-1]["embed"].description
 
 
 async def test_ephemeral_views_answer_errors_and_grey_out_on_timeout(db):
-    await add_player(db, "#A", link=7)
-    rid = await make(db)
-    bot = FakeBot(db)
-    it = await press(views.SignupButton(rid), FakeInteraction(bot))
-    picker = it.response.last("send")["view"]
-    failing = FakeInteraction(bot)
-    await picker.on_error(failing, RuntimeError("boom"), picker.children[0])  # R14: no hang
+    async def boom(interaction):
+        raise RuntimeError("boom")
+
+    view = cog_mod._Confirm("Go", boom)
+    failing = FakeInteraction(FakeBot(db))
+    await view.on_error(failing, RuntimeError("boom"), view.children[0])  # R14: no hang
     assert "Something went wrong" in failing.response.last("send")["embed"].description
-    await picker.on_timeout()  # R21
-    assert all(item.disabled for item in picker.children)
-    assert it.original_edits[-1]["view"] is picker
+    it = FakeInteraction(FakeBot(db))
+    view.origin = it
+    await view.on_timeout()  # R21
+    assert all(item.disabled for item in view.children)
+    assert it.original_edits[-1]["view"] is view
 
 
 # ------------------------------------------------------------ re-signup never undoes a manager (R2, R15)
@@ -547,7 +528,7 @@ async def test_opt_out_button_and_picker(db):
     choose = FakeInteraction(bot, guild=guild)
     select._values = ["#A"]
     await select.callback(choose)
-    assert choose.original_edits[-1]["embed"].description == "✅ Removed **A** from **CWL**."
+    assert choose.original_edits[-1]["embed"].description.startswith("✅ Removed **A** from **CWL**.\n")
     assert guild.has_role(7, 500)  # still has #B on the roster
     await repo.update_roster(db, rid, closed=1)
     it = await press(views.OptOutButton(rid), FakeInteraction(bot, guild=guild))
@@ -581,7 +562,7 @@ async def test_optout_command(db):
     it = FakeInteraction(bot)
     await cog.optout_cmd.callback(cog, it, str(rid), "#PQL")
     assert it.response.calls[0][0] == "defer"  # R17: role calls happen after deferring
-    assert "Removed **PQL**" in it.followup.sent[-1][1]["embed"].description
+    assert "Removed **PQL**" in it.original_edits[-1]["embed"].description
 
 
 # ------------------------------------------------------------------ manage move (R9, R16)
@@ -1779,40 +1760,6 @@ async def test_not_participating_is_left_out_of_suggestions(db):
     assert [(c.tag, why) for c, why in excluded] == [("#OUT", "signed up as not participating")]
 
 
-# ------------------------------------------------------------------ picker default group
-
-
-async def test_picker_starts_on_the_ticked_group(db):
-    """The group menu ticks the first group players may pick and uses it until another is
-    chosen, so picking an account already signed up elsewhere moves it there."""
-    await add_player(db, "#A", link=7)
-    rid = await make(db)
-    g = await group_ids(db, rid)
-    bot = FakeBot(db)
-    roster = await repo.get_roster(db, rid)
-    await views.signup(bot, FakeGuild(), roster, ["#A"], actor=actor(), group_id=g["Available to sub"])
-    it = await press(views.SignupButton(rid), FakeInteraction(bot))
-    picker = it.response.last("send")["view"]
-    group_select, account_select = picker.children
-    assert [o.label for o in group_select.options if o.default] == ["Available all 7 days"]
-    assert picker.group_id == g["Available all 7 days"]
-    choose = FakeInteraction(bot)
-    account_select._values = ["#A"]
-    await account_select.callback(choose)
-    assert "Moved **A** to **Available all 7 days**." in choose.original_edits[-1]["embed"].description
-    assert (await repo.get_member(db, rid, "#A"))["group_id"] == g["Available all 7 days"]
-    # handed every group, the picker leaves out (and never ticks) the managers' ones
-    accounts = await repo.user_accounts(db, 7)
-    picker = views.SignupPicker(roster, accounts, {}, await repo.list_groups(db, rid))
-    group_select = picker.children[0]
-    assert [o.label for o in group_select.options] == [
-        "Available all 7 days",
-        "Available to sub",
-        "Not participating",
-    ]
-    assert group_select.options[0].default and picker.group_id == g["Available all 7 days"]
-
-
 # ------------------------------------------------------------------ "Not participating"
 
 
@@ -1946,7 +1893,7 @@ async def test_manager_moves_into_and_out_of_not_participating(db):
     assert res.moved == ["B"] and not guild.has_role(8, 500) and not guild.has_role(8, 600)
 
 
-async def test_picker_limit_ignores_accounts_sitting_out(db):
+async def test_form_limit_ignores_accounts_sitting_out(db):
     for tag in ("#A", "#B", "#C"):
         await add_player(db, tag, link=7)
     rid = await make(db, max_accounts_per_user=1)
@@ -1956,9 +1903,9 @@ async def test_picker_limit_ignores_accounts_sitting_out(db):
     await views.signup(bot, FakeGuild(), roster, ["#A"], actor=actor(), group_id=g["Not participating"])
     it = await press(views.SignupButton(rid), FakeInteraction(bot))
     kw = it.response.last("send")
-    account_select = kw["view"].children[-1]
-    assert [o.value for o in account_select.options] == ["#A", "#B", "#C"]  # A sitting out uses no slot
-    assert account_select.max_values == 2  # one new account, plus A to switch
+    menu = kw["view"].menu
+    assert [o.value for o in menu.options] == ["#A", "#B", "#C"]  # A sitting out uses no slot
+    assert menu.max_values == 2  # one new account, plus A to switch
 
 
 # ------------------------------------------------------------------ import, channels

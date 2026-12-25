@@ -546,15 +546,20 @@ class ExpiringView(discord.ui.View):
         super().stop()
         self._keep_persistent()
 
-    async def on_timeout(self) -> None:
-        self._keep_persistent()  # first: the edit below can take long, or fail
-        self._cancel_cutoff()
+    def at_timeout(self) -> dict[str, Any]:
+        """What the message is edited to at the timeout: the same, with greyed-out controls."""
         for item in self.expiring_items():
             if hasattr(item, "disabled"):
                 item.disabled = True
+        return {"view": self}
+
+    async def on_timeout(self) -> None:
+        self._keep_persistent()  # first: the edit below can take long, or fail
+        self._cancel_cutoff()
+        final = self.at_timeout()
         for target in self._edit_targets():
             try:
-                await target.edit(view=self)
+                await target.edit(**final)
                 return
             except discord.HTTPException:
                 continue
