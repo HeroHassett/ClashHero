@@ -702,7 +702,7 @@ class Rosters(BaseCog):
             notes=closed_lines(closed, what="No auto-ping"),
         )
         for e in embeds:
-            if AUTOPING_MARK in e.description:
+            if f"** {AUTOPING_MARK}" in e.description:  # behind a name, not in it
                 e.set_footer(text=f"{AUTOPING_MARK} auto-ping on")
         await send_embeds(interaction, embeds, ephemeral=True)
 
