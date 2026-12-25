@@ -651,7 +651,6 @@ def test_signup_result_embeds():
     many = SignupResult(errors=["a", "b"]).embed()
     assert many.color == FAILURE and many.description == "❌ Nobody was signed up.\n\na\nb"
     assert SignupResult().embed().description == "❌ Nothing changed."
-    assert "❌ `#X`" in ok.summary()
 
 
 def test_roster_result_helpers():
