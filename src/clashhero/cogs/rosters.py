@@ -787,6 +787,10 @@ class Rosters(BaseCog):
         mine = linked or member["user_id"] == interaction.user.id
         if not mine and not is_manager:
             raise ResolveError("That account isn't yours.")
+        if mine and not repo.participates(member) and repo.signups_open(row, datetime.now(UTC)):
+            me = await views.Person.read(interaction, row)
+            await views.show_private(interaction, *views.not_playing_page(me, [member]))
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
         removed = await views.opt_out(
             self.bot, interaction.guild, row, [tag], actor=interaction.user, as_manager=is_manager
@@ -1187,7 +1191,7 @@ class Rosters(BaseCog):
         )
         group_name = group
         if gid is None:
-            first = await repo.list_groups(self.db, dst["id"])
+            first = await repo.place_groups(self.db, dst["id"])
             group_name = first[0]["name"] if first else None
         await interaction.followup.send(embed=views.move_embed(res, dst["name"], group_name), ephemeral=True)
 

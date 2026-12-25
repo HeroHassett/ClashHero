@@ -491,10 +491,10 @@ async def signup(
     """Sign accounts up. Self-signups need the accounts to be linked to ``actor``, an open
     roster before its deadline, and a group players may pick; manager adds bypass the lock and
     per-user limit but still respect eligibility. Signing up an account that's already on the
-    roster never moves it unless a group is chosen, and never undoes a manager's placement.
-    Without a group it goes to the first one players may pick. ``placed_by_manager`` (default:
-    a manager chose the group) locks the placement so the player can't change it; an import passes
-    False to leave players free to pick their group.
+    roster never moves it unless a group is chosen or its owner takes "Not participating" back,
+    and never undoes a manager's placement. Without a group it goes to the first one players may
+    pick. ``placed_by_manager`` (default: a manager chose the group) locks the placement so the
+    player can't change it; an import passes False to leave players free to pick their group.
     "Not participating" signups take no slot and don't get the roster role."""
     db = bot.db
     now = now or datetime.now(UTC)
@@ -587,7 +587,8 @@ async def _signup_locked(
         if existing is not None:
             current = groups.get(existing["group_id"])
             was_out = existing["group_id"] in out
-            if not chosen or existing["group_id"] == target:
+            takes_back = was_out and not as_manager
+            if existing["group_id"] == target or not (chosen or takes_back):
                 res.unchanged.append((name, current["name"] if current else None))
                 if owner is not None and not was_out:
                     roles.give.add(owner)
@@ -603,8 +604,11 @@ async def _signup_locked(
                     res.errors.append(f"{md_name(name)}: you can sign up at most {limit} account(s).")
                     continue
             await repo.set_member_group(db, roster["id"], tag, target, by_manager=placed_by_manager)
-            res.moved.append((name, groups[target]["name"]))
-            res.moved_from.append(current["name"] if current else None)
+            if target in groups:
+                res.moved.append((name, groups[target]["name"]))
+                res.moved_from.append(current["name"] if current else None)
+            else:  # back from "Not participating" where no other group is open to players
+                res.added.append((name, None))
             count += int(was_out and not target_out) - int(target_out and not was_out)
             if owner is not None:
                 (roles.check if target_out else roles.give).add(owner)
@@ -2598,34 +2602,36 @@ def signup_choices(
     full: bool = False,
 ) -> tuple[list[Mapping[str, Any]], list[str]]:
     """(accounts to offer in the Sign up form, notes about the rest). Accounts already on the
-    roster are offered only when the player can pick a group (to switch) and no manager put them
-    where they are; ones that don't meet the requirements, are on another roster of the category or
-    go past the per-player limit are listed with the reason, and so is everyone without a place when
-    the roster is ``full``. Accounts the bot hasn't seen yet are offered (the signup checks them).
-    "Not participating" signups don't use up the per-player limit."""
+    roster are offered only when the player can pick a group (to switch) or takes "Not
+    participating" back, and no manager put them where they are; ones that don't meet the
+    requirements, are on another roster of the category or go past the per-player limit are listed
+    with the reason, and so is everyone without a place when the roster is ``full``. Accounts the bot
+    hasn't seen yet are offered (the signup checks them). "Not participating" signups don't use up
+    the per-player limit."""
     offer: list[Mapping[str, Any]] = []
     notes: list[str] = []
     limit = roster["max_accounts_per_user"]
     slots = limit - _taking_part(accounts, members) if limit else None
     for a in accounts:
         tag, name = a["player_tag"], md_name(a["name"], a["player_tag"])
-        if m := members.get(tag):
+        m = members.get(tag)
+        said_no = m is not None and not repo.participates(m)
+        if m and not (can_pick_group or said_no):
             group = m["group_name"]
-            if repo.is_not_participating(group) and not can_pick_group:
-                notes.append(f"**{name}** is down as **{md_name(group)}**.")
-            elif not can_pick_group:
-                notes.append(f"**{name}** is signed up" + (f" ({md_name(group)})" if group else "") + ".")
-            elif _val(m, "placed_by_manager"):
-                notes.append(f"**{name}** {_placed(group)}")
-            else:
-                offer.append(a)
+            notes.append(f"**{name}** is signed up" + (f" ({md_name(group)})" if group else "") + ".")
             continue
-        if a["town_hall"]:
+        if m and _val(m, "placed_by_manager"):
+            notes.append(f"**{name}** {_placed(m['group_name'])}")
+            continue
+        if m and not said_no:
+            offer.append(a)
+            continue
+        if not m and a["town_hall"]:
             reason = repo.check_eligibility(roster, a["town_hall"], _val(a, "heroes_total"))
             if reason:
                 notes.append(f"**{name}**: {reason}.")
                 continue
-        if tag in others:
+        if not m and tag in others:
             notes.append(f"**{name}** is already on **{md_name(others[tag])}**.")
             continue
         if slots is not None and slots <= 0:
@@ -2693,6 +2699,7 @@ ASK_WHEN = (
 )
 ASK_GROUP = ("Choose your accounts first, then your group.", "Choose your group. One press and you're done.")
 ASK_NOTHING = ("Choose your accounts, then press **Sign up**.", "One press and you're done.")
+AFTER_NO = "the leaders see it, and you won't be asked again."  # what "Not participating" does
 
 Page = tuple[discord.Embed, discord.ui.View | None]
 
@@ -2734,6 +2741,15 @@ class Person:
         """The "Not participating" group, if they may pick it."""
         return not_participating_group(self.groups)
 
+    @property
+    def choices(self) -> list[Mapping[str, Any] | None]:
+        """The Sign up form's buttons: the groups they may pick, "Not participating" last wherever a
+        leader's own groups stand. None signs up without a group: a single one is no choice."""
+        places = [g for g in self.groups if not repo.is_not_participating(g["name"])]
+        if self.no_group:
+            return [*(places or [None]), self.no_group]
+        return places if len(places) > 1 else [None]
+
     def has_place(self, account: Mapping[str, Any]) -> bool:
         m = self.members.get(account["player_tag"])
         return m is not None and repo.participates(m)
@@ -2741,7 +2757,8 @@ class Person:
     def unanswered(self) -> list[Mapping[str, Any]]:
         """Their accounts the leaders still wait for, as ``unregistered_targets`` counts them."""
         offer, _ = signup_choices(self.roster, self.accounts, self.members, self.others, can_pick_group=False)
-        return [a for a in offer if a["clan_tag"] == self.roster["clan_tag"]]
+        clan = self.roster["clan_tag"]
+        return [a for a in offer if a["clan_tag"] == clan and a["player_tag"] not in self.members]
 
 
 def names_of(accounts: Sequence[Mapping[str, Any]]) -> str:
@@ -2763,7 +2780,6 @@ async def signup_page(interaction: discord.Interaction, roster_id: int) -> Page:
     if refusal:
         return fail_embed(refusal), None
     me = await Person.read(interaction, roster)
-    groups = me.groups if len(me.groups) > 1 or me.no_group else []  # one group is no choice
     count, most = await repo.signed_up_count(interaction.client.db, roster["id"]), roster["max_members"]
     full = count >= most
     offer, notes = signup_choices(
@@ -2771,7 +2787,7 @@ async def signup_page(interaction: discord.Interaction, roster_id: int) -> Page:
         me.accounts,
         me.members,
         me.others,
-        can_pick_group=bool(groups),
+        can_pick_group=len(me.choices) > 1,
         full=full and me.no_group is None,
     )
     if full and not any(map(me.has_place, offer)):
@@ -2785,7 +2801,7 @@ async def signup_page(interaction: discord.Interaction, roster_id: int) -> Page:
                 text += f"\n-# Now: {md_name(me.no_group['name'])}" if me.no_group else ""
             return discord.Embed(description=text, color=me.color), None
     if offer:
-        view = SignupForm(me, groups, offer, notes, full=(count, most) if full else None)
+        view = SignupForm(me, offer, notes, full=(count, most) if full else None)
         return view.embed(), view
     if any(a["player_tag"] in me.members for a in me.accounts):
         return _with_notes(f"You're already on {me.roster_name}.", me.color, "Your accounts", notes), None
@@ -2805,7 +2821,7 @@ def _with_notes(text: str, color, title: str, notes: Sequence[str]) -> discord.E
 
 
 async def optout_page(interaction: discord.Interaction, roster_id: int) -> Page:
-    """What **Opt out** opens: the person's accounts to take off, or the button to say no."""
+    """What **Opt out** opens: the person's accounts to take off, or without any the button to say no."""
     roster, refusal = await _open_roster(interaction, roster_id)
     if refusal:
         return fail_embed(refusal), None
@@ -2813,13 +2829,25 @@ async def optout_page(interaction: discord.Interaction, roster_id: int) -> Page:
     order = {a["player_tag"]: i for i, a in enumerate(me.accounts)}
     signups = [m for tag, m in me.members.items() if tag in order or m["user_id"] == interaction.user.id]
     signups.sort(key=lambda m: order.get(m["player_tag"], len(order)))  # as in the Sign up form
-    if signups:
-        view = OptOutForm(me, signups)
+    if playing := [m for m in signups if repo.participates(m)]:
+        view = OptOutForm(me, playing)
         return view.embed(), view
+    return not_playing_page(me, signups)
+
+
+def not_playing_page(me: Person, said_no: Sequence[Mapping[str, Any]]) -> Page:
+    """Opting out with nothing to take off. Who ``said_no`` stays down as that, or they'd be asked
+    again; the button is for the accounts the leaders still wait for."""
     text = f"You aren't signed up for {me.roster_name}"
+    if said_no:
+        who = "You're"
+        if len(said_no) > 1 or len(me.accounts) > 1:
+            who = f"{names_of(said_no)} {'is' if len(said_no) == 1 else 'are'}"
+        text = f"{who} already down as **{md_name(said_no[0]['group_name'])}** for {me.roster_name}"
     if ask := say_no(me):
         return discord.Embed(description=f"{text}. {ask[0]}", color=me.color), ask[1]
-    return discord.Embed(description=f"{text}, so there is nothing to take off.", color=me.color), None
+    text += f": {AFTER_NO}" if said_no and not me.unanswered() else ", so there is nothing to take off."
+    return discord.Embed(description=text, color=me.color), None
 
 
 def say_no(me: Person, done: str = "") -> tuple[str, SayNo] | None:
@@ -2830,10 +2858,7 @@ def say_no(me: Person, done: str = "") -> tuple[str, SayNo] | None:
     if me.no_group is None or not waiting:
         return None
     who = f" with {names_of(waiting)}" if len(me.accounts) > 1 else ""
-    ask = (
-        f"Not playing{who} this time? Press **{md_name(me.no_group['name'])}**: the leaders see it, "
-        "and you won't be asked again."
-    )
+    ask = f"Not playing{who} this time? Press **{md_name(me.no_group['name'])}**: {AFTER_NO}"
     return ask, SayNo(me, waiting, "Opt out", done)
 
 
@@ -2889,14 +2914,13 @@ class SignupForm(_Form):
     def __init__(
         self,
         me: Person,
-        groups: Sequence[Mapping[str, Any]],
         offer: Sequence[Mapping[str, Any]],
         notes: Sequence[str],
         *,
         full: tuple[int, int] | None,
     ) -> None:
         super().__init__(me, "Sign up")
-        self.groups, self.notes, self.full = groups, notes, full
+        self.notes, self.full = notes, full
         self.accounts = {a["player_tag"]: a for a in offer[:MAX_OPTIONS]}
         self.chosen = list(self.accounts) if len(self.accounts) == 1 else []
         self.menu: discord.ui.Select | None = None
@@ -2910,7 +2934,7 @@ class SignupForm(_Form):
             self.menu.callback = self.choose
             self.add_item(self.menu)
         self.buttons: list[tuple[Mapping[str, Any] | None, discord.ui.Button]] = []
-        for i, group in enumerate(groups or [None]):
+        for i, group in enumerate(me.choices):
             style = discord.ButtonStyle.success if i == 0 else discord.ButtonStyle.primary
             if group and repo.is_not_participating(group["name"]):
                 style = discord.ButtonStyle.secondary
@@ -2938,8 +2962,9 @@ class SignupForm(_Form):
     def embed(self) -> discord.Embed:
         roster = self.me.roster_name
         chosen = [self.accounts[tag] for tag in self.chosen]
-        when = any((g["name"] or "").strip().lower().startswith("available") for g in self.groups)
-        first, then = ASK_WHEN if when else ASK_GROUP if self.groups else ASK_NOTHING
+        groups = [g for g in self.me.choices if g and not repo.is_not_participating(g["name"])]
+        when = any((g["name"] or "").strip().lower().startswith("available") for g in groups)
+        first, then = ASK_WHEN if when else ASK_GROUP if groups else ASK_NOTHING
         if self.full and (out := self._without_place):
             text = (
                 f"{roster} is full ({self.full[0]} of {self.full[1]}), so {names_of(out)} can't join. You "
@@ -2948,7 +2973,7 @@ class SignupForm(_Form):
         elif self.menu is None:
             [account] = chosen
             who = player_text(account["name"], account["player_tag"])
-            text = f"Sign up for {roster} with {who}{'.' if self.groups else '?'}\n{then}"
+            text = f"Sign up for {roster} with {who}{'.' if groups else '?'}\n{then}"
             if m := self.me.members.get(account["player_tag"]):
                 text += f"\n-# Now: {md_name(m['group_name'], 'signed up')}"
         elif chosen:

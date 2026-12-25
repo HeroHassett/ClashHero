@@ -206,6 +206,35 @@ async def test_without_a_choice_of_groups_one_button_signs_up(db, january):
     assert await me.where() == {"#PQL": SEVEN, "#2PP": SEVEN}
 
 
+async def own_groups(db, rid, *names):
+    """A leader's own groups in place of the two players may pick; new ones go to the end."""
+    for name in (SEVEN, SUB):
+        await repo.delete_group(db, (await group_ids(db, rid))[name])
+    for name in names:
+        await repo.create_group(db, rid, name)
+
+
+async def test_not_participating_is_always_the_last_button(db, january):
+    await own_groups(db, january, "I can play", "Maybe")
+    me = Member(db, january)
+    await me.sign_up()
+    assert me.buttons() == ["I can play", "Maybe", OUT]
+    assert [me.button(b).style for b in me.buttons()] == [GREEN, BLUE, GREY]
+    assert me.text.endswith("Choose your group. One press and you're done.")
+
+
+async def test_where_only_not_participating_is_open_one_can_still_sign_up(db, two_accounts):
+    await own_groups(db, two_accounts)
+    me = Member(db, two_accounts)
+    await me.sign_up()
+    assert me.text.endswith("Choose your accounts, then press **Sign up**.")
+    assert me.buttons() == ["Sign up", OUT] and me.button("Sign up").style is GREEN
+    await me.choose("#PQL")
+    await me.press("Sign up")
+    assert await me.where() == {"#PQL": None}  # the leaders choose the group
+    assert me.text == "✅ Signed up **Alice** for **January CWL**."
+
+
 async def test_the_most_groups_a_roster_can_have_fit(db, two_accounts):
     for i in range(repo.MAX_GROUPS - 5):
         await repo.create_group(db, two_accounts, f"Day {i} {'x' * 40}")
@@ -216,7 +245,7 @@ async def test_the_most_groups_a_roster_can_have_fit(db, two_accounts):
     assert len(me.buttons()) == repo.MAX_GROUPS
     rows = me.page["view"].to_components()  # discord.py refuses what Discord wouldn't take
     assert [len(r["components"]) for r in rows] == [1, 5, 5, 5, 5]
-    last = me.buttons()[-1]
+    last = me.buttons()[-2]  # after it comes "Not participating"
     await me.choose("#PQL")
     await me.press(last)
     assert (await me.where())["#PQL"].startswith("Day 14 ")
@@ -429,19 +458,126 @@ async def test_an_opt_out_stays_true_when_the_question_below_it_runs_out(db, jan
 
 
 async def test_opt_out_with_several_accounts_has_a_menu(db, two_accounts):
-    await put(db, two_accounts, "#PQL", SEVEN)
-    await put(db, two_accounts, "#2PP", OUT)
+    await add_player(db, "#2QQ", name="Zoe", link=ME)
+    for tag, group in (("#PQL", SEVEN), ("#2PP", OUT), ("#2QQ", SUB)):
+        await put(db, two_accounts, tag, group)
     me = Member(db, two_accounts)
     await me.opt_out()
     [menu] = me.menus()
-    assert [o.description for o in menu.options] == [
-        "#PQL · signed up (Available all 7 days)",
-        "#2PP · answered: Not participating",
+    assert [(o.label, o.description) for o in menu.options] == [  # Ber_ta has said no already
+        ("Alice", "#PQL · signed up (Available all 7 days)"),
+        ("Zoe", "#2QQ · signed up (Available to sub)"),
     ]
     await me.choose("#PQL")
-    assert await me.where() == {"#2PP": OUT}
+    assert await me.where() == {"#2PP": OUT, "#2QQ": SUB}
     assert "Removed **Alice** from **January CWL**." in me.text
-    assert "Not playing with **Alice** this time?" in me.text  # Ber_ta has answered
+    assert "Not playing with **Alice** this time?" in me.text
+
+
+async def test_opt_out_after_a_no_asks_for_the_accounts_still_open(db, two_accounts):
+    """The no stays: taking it off again would only bring the pings back."""
+    await put(db, two_accounts, "#PQL", OUT)
+    me = Member(db, two_accounts)
+    assert await me.asked_again()
+    await me.opt_out()
+    assert me.text == (
+        "**Alice** is already down as **Not participating** for **January CWL**. Not playing with "
+        "**Ber\\_ta** this time? Press **Not participating**: the leaders see it, and you won't be asked "
+        "again."
+    )
+    assert me.buttons() == [OUT] and me.menus() == []
+    await me.press(OUT)
+    assert await me.where() == {"#PQL": OUT, "#2PP": OUT} and not await me.asked_again()
+
+
+async def test_opt_out_after_the_last_no_has_nothing_left_to_press(db, january):
+    await put(db, january, "#PQL", OUT)
+    me = Member(db, january)
+    await me.opt_out()
+    done = (
+        "already down as **Not participating** for **January CWL**: the leaders see it, and you won't be "
+        "asked again."
+    )
+    assert me.text == f"You're {done}" and me.page.get("view") is None
+    assert await me.where() == {"#PQL": OUT} and not await me.asked_again()
+    await add_player(db, "#2PP", name="Ber_ta", link=ME)
+    await put(db, january, "#2PP", OUT)
+    await me.opt_out()
+    assert me.text == f"**Alice** and **Ber\\_ta** are {done}"
+
+
+async def test_opt_out_where_one_account_for_each_person_may_play(db, two_accounts):
+    """The Sign up form takes one of them, so this is the way to answer for the others."""
+    await add_player(db, "#2QQ", name="Zoe", link=ME)
+    await repo.update_roster(db, two_accounts, max_accounts_per_user=1)
+    me = Member(db, two_accounts)
+    await me.sign_up()
+    await me.choose("#PQL")
+    await me.press(OUT)
+    await me.opt_out()
+    assert "Not playing with **Ber\\_ta** and **Zoe** this time?" in me.text
+    await me.press(OUT)
+    assert await me.where() == {"#PQL": OUT, "#2PP": OUT, "#2QQ": OUT} and not await me.asked_again()
+
+
+async def test_a_no_where_players_cant_give_one_themselves(db, two_accounts):
+    """A leader put it there. There's no button to say no with, for the other account either."""
+    await put(db, two_accounts, "#PQL", OUT, by_manager=True)
+    await repo.update_roster(db, two_accounts, allow_group_selection=0)
+    me = Member(db, two_accounts)
+    await me.opt_out()
+    assert me.text == (
+        "**Alice** is already down as **Not participating** for **January CWL**, so there is nothing to "
+        "take off."
+    )
+    assert me.buttons() == [] and await me.asked_again()
+
+
+@pytest.mark.parametrize("groups", ["none to choose from", "only the no"])
+async def test_sign_up_takes_a_no_back(db, january, groups):
+    """Also where one can't pick another group instead."""
+    await put(db, january, "#PQL", OUT)
+    to = SEVEN
+    if groups == "only the no":
+        await own_groups(db, january)
+        to = None
+    else:
+        await repo.update_roster(db, january, allow_group_selection=0)
+    me = Member(db, january)
+    await me.sign_up()
+    assert me.text.splitlines()[-1] == "-# Now: Not participating"
+    await me.press("Sign up")
+    assert await me.where() == {"#PQL": to} and me.text.startswith("✅ ")
+    assert "Not participating" not in me.text
+
+
+async def test_a_no_a_leader_put_there_is_the_leaders_to_take_back(db, january):
+    await put(db, january, "#PQL", OUT, by_manager=True)
+    await repo.update_roster(db, january, allow_group_selection=0)
+    placed = "**Alice** was put in **Not participating** by a roster manager; ask one to move it."
+    me = Member(db, january)
+    await me.sign_up()
+    assert me.buttons() == [] and me.page["embed"].fields[0].value == placed
+    said = await command(db, january, "signup_cmd", "#PQL")
+    assert said.description == f"❌ {placed.replace('**Alice**', 'Alice')}"
+    assert await me.where() == {"#PQL": OUT}
+
+
+async def test_a_no_isnt_taken_back_where_theres_no_place(db, two_accounts):
+    """The form would only end in a refusal."""
+    await put(db, two_accounts, "#PQL", SEVEN)
+    await put(db, two_accounts, "#2PP", OUT)
+    me = Member(db, two_accounts)
+    await repo.update_roster(db, two_accounts, max_accounts_per_user=1)
+    await me.sign_up()
+    assert "with **Alice** (`#PQL`)" in me.text
+    why = "**Ber\\_ta**: you already have the most accounts allowed (1)."
+    assert me.page["embed"].fields[0].value == why
+    await repo.update_roster(
+        db, two_accounts, max_accounts_per_user=0, max_members=1, allow_group_selection=0
+    )
+    await me.sign_up()
+    assert me.buttons() == [] and "**Ber\\_ta**: the roster is full (1)." in me.page["embed"].fields[0].value
 
 
 async def test_nothing_to_take_off(db):
@@ -494,10 +630,35 @@ async def test_the_optout_command_offers_to_say_no_too(db, january):
     assert me.page["ephemeral"] is True and me.page["view"].origin is not None
     await me.press(OUT)
     assert await me.where() == {"#PQL": OUT}
+    await repo.remove_member(db, january, "#PQL")
     await put(db, january, "#PQL", SUB)
     me = await roster_optout(db, january, "#PQL")
     assert me.text.startswith("✅ Removed **Alice** from **January CWL**.\nNot playing this time?")
     assert me.buttons() == [OUT]
+
+
+async def test_the_optout_command_keeps_a_no_too(db, two_accounts, monkeypatch):
+    await put(db, two_accounts, "#PQL", OUT)
+    me = await roster_optout(db, two_accounts, "#PQL")
+    assert me.text.startswith(
+        "**Alice** is already down as **Not participating** for **January CWL**. Not playing with "
+        "**Ber\\_ta** this time?"
+    )
+    assert me.page["ephemeral"] is True and me.page["view"].origin is not None
+    await me.press(OUT)
+    assert await me.where() == {"#PQL": OUT, "#2PP": OUT} and not await me.asked_again()
+    me = await roster_optout(db, two_accounts, "#2PP")
+    assert me.text.startswith("**Ber\\_ta** is already down as") and me.buttons() == []
+    await repo.update_roster(db, two_accounts, closed=1)
+    with pytest.raises(views.RosterError, match="is closed"):
+        await roster_optout(db, two_accounts, "#2PP")
+
+    async def yes(interaction):
+        return True
+
+    monkeypatch.setattr(views, "is_roster_manager", yes)
+    await roster_optout(db, two_accounts, "#2PP", LEADER)  # who can still clear somebody's answer
+    assert await me.where() == {"#PQL": OUT}
 
 
 async def test_the_optout_command_for_somebody_elses_account(db, january):
@@ -731,6 +892,19 @@ async def test_manage_add_into_a_group_is_the_leaders_word(db, january):
     assert (await repo.get_member(db, january, "#PQL"))["placed_by_manager"] == 1
 
 
+@pytest.mark.parametrize(
+    ("own", "to"),
+    [((), "Confirmed"), (("I can play",), "I can play"), (("I can play", "Maybe"), "I can play")],
+)
+async def test_manage_add_never_answers_not_participating_for_somebody(db, january, own, to):
+    """A new group stands after "Not participating", which was the first one open to players then."""
+    await own_groups(db, january, *own)
+    said = await manage_add(db, january, "#PQL")
+    assert said.description == f"✅ Signed up **Alice** for **January CWL** in **{to}**."
+    assert await where(db, january) == {"#PQL": to}
+    assert (await repo.get_member(db, january, "#PQL"))["placed_by_manager"] == 0
+
+
 async def test_manage_add_where_every_group_is_for_managers(db, january):
     for gid in (await group_ids(db, january)).values():
         await repo.set_group_managers_only(db, gid, True)
@@ -743,6 +917,17 @@ async def test_manage_add_leaves_who_is_on_the_roster_where_they_are(db, january
     assert (await manage_add(db, january, "#PQL")).description == (
         "✅ **Alice** is already down as **Not participating** for **January CWL**."
     )
+
+
+async def test_a_move_without_a_group_never_answers_for_somebody_either(db, january):
+    g = await group_ids(db, january)
+    await repo.create_group(db, january, "Lineup")
+    for name in ("Confirmed", "Substitutes", SEVEN, SUB):
+        await repo.delete_group(db, g[name])
+    await put(db, january, "#PQL")
+    said = await command(db, january, "manage_move", "#PQL", user_id=LEADER)
+    assert said.description == "✅ Moved **Alice** to **January CWL** · **Lineup**."
+    assert await where(db, january) == {"#PQL": "Lineup"}
 
 
 def test_the_group_option_says_where_players_go_without_it():
