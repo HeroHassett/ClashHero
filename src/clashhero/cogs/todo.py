@@ -15,7 +15,7 @@ from clashhero.cogs._info_embeds import ago
 from clashhero.cogs._live_embeds import clan_row_header
 from clashhero.cogs._log_embeds import player_ref, th_icon
 from clashhero.cogs._options import CLAN_OPTION
-from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH, name_room, rank_table
+from clashhero.cogs._war_embeds import NOTHING_SEEN_LEFT, SMALL_PHONE_WIDTH, name_room, rank_table
 from clashhero.repos import todo as T
 from clashhero.repos.capital import counted_since
 from clashhero.services.emojis import EMOJIS
@@ -166,7 +166,7 @@ class Todo(BaseCog):
         elif all(a.all_done for a in accounts):
             summary = f"{ICONS['done']} All done. Nothing left right now."
         else:
-            summary = "Nothing left that I can see."
+            summary = NOTHING_SEEN_LEFT
         small = "\n".join(small_lines(accounts))[: PAGE_LIMIT // 2]
         pages = todo_pages(accounts, PAGE_LIMIT - len(summary) - len(small) - 4)
         shown = pages[:MAX_PAGES]

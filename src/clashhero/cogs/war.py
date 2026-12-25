@@ -31,6 +31,7 @@ from clashhero.cogs._war_embeds import (
     TOP_PLAYERS,
     WAR_TYPE_CHOICES,
     AccountWar,
+    account_war_line,
     accounts_remaining_embed,
     attack_rank_table,
     attack_totals,
@@ -352,82 +353,107 @@ class War(BaseCog):
         )
         return lines, e, view  # make_embed already shows any maintenance notice
 
-    async def _account_wars(self, tags: Sequence[str]) -> list[AccountWar]:
+    async def _account(self, tag: str, *, typed: bool) -> AccountWar:
+        """An account with its name, Town Hall and clan; while the game can't be asked, as the bot last
+        read them. ``typed``: a tag nobody has raises ``coc.NotFound``, which ``send_error`` explains."""
+        try:
+            p = await self.coc.get_player(tag)
+        except coc.NotFound:
+            if typed:
+                raise
+            return AccountWar(tag, why="couldn't be found")
+        except API_ERRORS:
+            p = await self.db.get_player_row(tag)
+            if p is None:
+                return AccountWar(tag, state="unseen", why="couldn't be read right now")
+            clan = await self.db.get_clan_row(p["clan_tag"]) if p["clan_tag"] else None
+            name = clan["name"] if clan else p["clan_tag"]
+            return AccountWar(tag, p["name"], p["town_hall"], p["clan_tag"], name, stored=True)
+        clan = p.clan
+        return AccountWar(
+            tag,
+            p.name,
+            getattr(p, "town_hall", None),
+            clan.tag if clan else None,
+            clan.name if clan else None,
+        )
+
+    async def _account_wars(self, tags: Sequence[str], *, typed: bool = False) -> list[AccountWar]:
         """Where each account is at war right now (its clan's current war: during CWL, the round
-        on battle day) and how many attacks it has left. One read per account and per clan."""
+        on battle day) and how many attacks it has left. One read per account and per clan; while the
+        API is down, what the bot has stored of them. ``typed``: see :meth:`_account`."""
 
-        async def player(tag: str) -> Any:
-            try:
-                return await self.coc.get_player(tag)
-            except coc.NotFound:
-                return None
-            except coc.ClashOfClansException:
-                return False
-
-        players = await asyncio.gather(*(player(t) for t in tags))
-        clans = list(dict.fromkeys(p.clan.tag for p in players if p and p.clan))
-
-        async def current(clan: str) -> Any:
+        async def current(clan: str) -> tuple[Any, int | None] | str | None:
+            """(the clan's war, its CWL round if that's known), None when it isn't in one, or why the bot
+            can't tell."""
             unread = "its war couldn't be read right now"
             try:
-                w = await self.coc.get_current_war(clan)
-                if w is not None and state_value(w) != "notInWar":
-                    return w
-                cwl_round = await self._cwl_war(clan)
+                try:
+                    w, _ = await self._war_or_stored(clan)
+                    return w, None
+                except ResolveError:  # no current war
+                    cwl_war = await self._cwl_war(clan)
             except coc.PrivateWarLog:
                 return "war log is private"
-            except (RoundNotLoaded, coc.ClashOfClansException):
+            except (RoundNotLoaded, *API_ERRORS):
                 return unread
-            if cwl_round is None:
+            if cwl_war is None:
                 return None
-            _, w, _, _, not_loaded = cwl_round
-            return unread if not_loaded or getattr(w, "stored", False) else w
+            round_no, w, _, _, not_loaded = cwl_war
+            return unread if not_loaded else (w, round_no)
 
+        accounts = await asyncio.gather(*(self._account(t, typed=typed) for t in tags))
+        clans = list(dict.fromkeys(a.clan_tag for a in accounts if a.clan_tag))
         wars = dict(zip(clans, await asyncio.gather(*(current(c) for c in clans)), strict=True))
-        out = []
-        for tag, p in zip(tags, players, strict=True):
-            if not p:
-                why = "couldn't be found" if p is None else "couldn't be read right now"
-                out.append(AccountWar(tag, tag, why=why))
+        for a in accounts:
+            if a.why:
                 continue
-            a = AccountWar(tag, p.name, getattr(p, "town_hall", None))
-            out.append(a)
-            if not p.clan:
+            if a.clan_tag is None:
                 a.why = "not in a clan"
                 continue
-            a.clan = p.clan.name
-            w = wars[p.clan.tag]
-            if isinstance(w, str):
-                a.why = w
-                continue
-            if w is None or state_value(w) == "notInWar":
+            read = wars[a.clan_tag]
+            if read is None:
                 a.why = "not in a war"
                 continue
-            ours, theirs = war_sides(w, p.clan.tag)
-            ranks = war_repo.war_ranks(ours.members)
-            if tag not in ranks:
+            if isinstance(read, str):
+                a.state, a.why = "unseen", read
+                continue
+            w, round_no = read
+            a.stored = a.stored or getattr(w, "stored", False)
+            ranks = war_repo.war_ranks(war_sides(w, a.clan_tag)[0].members)
+            if a.tag not in ranks:
                 a.why = "not in this war's lineup"
                 continue
-            is_cwl = bool(getattr(w, "is_cwl", False))
-            per = getattr(w, "attacks_per_member", None) or (1 if is_cwl else 2)
-            used = sum(1 for x in getattr(w, "attacks", None) or [] if x.attacker_tag == tag)
-            a.left, a.position = max(per - used, 0), ranks[tag]
-            a.label, a.opponent = ("CWL" if is_cwl else "War"), theirs.name
+            a.position, a.war = ranks[a.tag], account_war_line(w, a.clan_tag, a.clan, round_no)
+            per = getattr(w, "attacks_per_member", None) or (1 if getattr(w, "is_cwl", False) else 2)
+            used = sum(1 for x in getattr(w, "attacks", None) or [] if x.attacker_tag == a.tag)
+            a.left = max(per - used, 0)
             state = state_value(w)
             if state == "preparation":
-                a.state, a.when = "prep", w.start_time
+                a.state = "prep"
             elif state == "inWar":
-                a.state, a.when = ("left" if a.left else "done"), w.end_time
+                a.state = "left" if a.left else "done"
             else:
-                a.state, a.when = "over", w.end_time
-        return out
+                a.state = "over"
+                if not getattr(w, "all_seen", True):  # it may have attacked
+                    a.left = 0
+        return accounts
 
     async def render_accounts(
-        self, guild_id: int | None, tags: Sequence[str], *, user_id: int | None = None
+        self,
+        guild_id: int | None,
+        tags: Sequence[str],
+        *,
+        user_id: int | None = None,
+        typed: bool = False,
     ) -> tuple[discord.Embed, discord.ui.View]:
-        """/war remaining player/user: the accounts' attacks left wherever they're at war, with 🔄."""
+        """/war remaining player/user: the accounts' attacks left wherever they're at war, with 🔄.
+        ``typed``: see :meth:`_account`."""
+        accounts = await self._account_wars(tags, typed=typed)
         e = await make_embed(self.bot, guild_id, title="Remaining attacks")
-        accounts_remaining_embed(e, await self._account_wars(tags), user_id)
+        accounts_remaining_embed(e, accounts, user_id)
+        if maintenance_notice(self.bot) is None:  # make_embed shows an outage itself
+            with_notice(e, STORED_NOTICE if any(a.stored for a in accounts) else None)
         e.timestamp = discord.utils.utcnow()
         return e, accounts_view(user_id, None if user_id else tags[0])
 
@@ -559,10 +585,17 @@ class War(BaseCog):
             if missed:
                 raise ResolveError(f"{FOR_ATTACKS_LEFT} Nobody can make up a missed one.")
         if player or user:  # accounts, wherever they're at war
+            if missed or war_id:
+                raise ResolveError(
+                    "`type` and `war` are for a whole clan. "
+                    "One player's missed attacks are in `/war history`."
+                )
             tags = await resolve_player_tags(interaction, player, user)
             await interaction.response.defer()
             user_id = None if player else (user or interaction.user).id
-            e, view = await self.render_accounts(interaction.guild_id, tags, user_id=user_id)
+            e, view = await self.render_accounts(
+                interaction.guild_id, tags, user_id=user_id, typed=bool(player)
+            )
             await interaction.followup.send(
                 embed=e, view=view, allowed_mentions=discord.AllowedMentions.none()
             )

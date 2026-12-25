@@ -104,6 +104,12 @@ async def test_a_tag_nobody_has_says_what_was_looked_for():
     assert await answer(not_found(), player=NOBODY) == text.format("player")
 
 
+async def test_with_a_clan_and_a_player_typed_it_is_the_player_that_was_looked_for():
+    """/war remaining: a player is looked up wherever they are, so the clan isn't what's wrong."""
+    text = "No player has that tag in Clash of Clans. Check it for typos."
+    assert await answer(not_found(), clan=CLAN, player=NOBODY) == text
+
+
 async def test_the_other_kind_is_only_asked_for_once_and_only_after_an_error():
     game = Game()
     await answer(not_found(), game, clan=PLAYER)

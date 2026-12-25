@@ -588,6 +588,7 @@ async def stored_war_object(db: Database, war: Mapping[str, Any]) -> SimpleNames
         is_cwl=war.get("war_type") == "cwl",
         type=war.get("war_type"),
         war_tag=war.get("war_tag"),
+        cwl_round=war.get("cwl_round"),
         preparation_start_time=_stored_time(war.get("preparation_start")),
         start_time=_stored_time(war.get("start_time")),
         end_time=_stored_time(war.get("end_time")),
