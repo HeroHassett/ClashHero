@@ -326,7 +326,7 @@ def test_autorole_list_lines(monkeypatch):
     assert lines("builder_hall", ("", "10")) == ["BH **10** → <@&1>"]
     assert lines("builder_league", ("", "emerald league iii")) == ["**Emerald League III** → <@&1>"]
     assert lines("family", ("", "linked")) == ["**Account linked** → <@&1>"]
-    assert lines("war", ("#C", "war")) == ["**Alpha** → <@&1>"]
+    assert lines("war", ("#C", "war")) == ["⚔️ **Alpha** → <@&1>"]
 
 
 # ------------------------------------------------------------------ instant updates on clan changes
@@ -948,4 +948,4 @@ async def test_the_list_marks_the_roles_of_a_removed_clan(db):
         "**Alpha**, **#C9Q** (removed), **Bravo** (removed)",
         "Every rank → <@&50>",
     ]
-    assert fields["War lineup"] == "**Bravo** (removed) → <@&51>"
+    assert fields["War lineup"] == "⚔️ **Bravo** (removed) → <@&51>"

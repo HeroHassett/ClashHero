@@ -109,7 +109,7 @@ async def test_everything_that_gives_the_same_role_is_on_one_line(db):
     await run("family", **roles, account_linked_role=server.roles[MEMBER])
     page = await parts(run)
     assert page["Town Hall"] == ["TH **18** → <@&50>", "TH **17**, TH **16** → <@&51>"]
-    assert page["War lineup"] == ["**Alpha**, **Bravo** → <@&50>"]
+    assert page["War lineup"] == ["⚔️ **Alpha**, **Bravo** → <@&50>"]
     assert page["Family"] == ["**Family**, **Account linked** → <@&50>", "**Guest** → <@&51>"]
 
 
