@@ -2695,6 +2695,12 @@ def _nice_ticks(lo: float, hi: float, target: int = 4) -> list[int]:
     return list(range(int(start), int(end) + 1, step))
 
 
+def _chart_ticks(trophies: Sequence[int]) -> list[int]:
+    """The trophies at the chart's lines, with room for the labels above and below the points."""
+    pad = (max(trophies) - min(trophies)) * 0.35 + 10
+    return [t for t in _nice_ticks(min(trophies) - pad, max(trophies) + pad) if t >= 0]
+
+
 def _smooth(points: Sequence[tuple[float, float]], steps: int = 12) -> list[tuple[float, float]]:
     """A curve through ``points`` (x increasing) that never overshoots between them (monotone
     cubic interpolation), sampled ``steps`` times a segment."""
@@ -2756,8 +2762,7 @@ def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Sea
     bottom = PLOT_TOP + PLOT_H
     values = [p.end for p in shown if p.end is not None]
     if values:
-        pad = (max(values) - min(values)) * 0.35 + 10  # room for the labels above and below
-        ticks = _nice_ticks(min(values) - pad, max(values) + pad)
+        ticks = _chart_ticks(values)
         lo, hi = ticks[0], ticks[-1]
     else:
         ticks, lo, hi = [], 0, 1

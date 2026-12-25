@@ -337,6 +337,13 @@ def test_no_label_on_the_chart_covers_another(monkeypatch, days):
             assert overlap <= 2.5 or min(b1, b2) <= max(t1, t2), overlap  # no more than their borders
 
 
+def test_the_chart_has_no_trophies_below_zero():
+    """Below Legend League I a week starts at 0: the axis went down to -1,000."""
+    assert cards._chart_ticks([0, 800, 2800])[0] == 0
+    assert cards._chart_ticks([0])[0] == 0
+    assert cards._chart_ticks([4950, 5180])[0] < 4950
+
+
 def test_point_labels():
     def x_at(i, col=60.0):
         return cards.PLOT_L + (i + 0.5) * col
