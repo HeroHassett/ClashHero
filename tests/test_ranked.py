@@ -1,9 +1,8 @@
-from dataclasses import replace
 from types import SimpleNamespace as NS
 
 from clashhero.cogs._legend_embeds import count, week_embed
 from clashhero.repos.legends import DayStats, WeekDay, board_entries, day_stats, legend_members
-from clashhero.services.snapshots import MemberSnap, PlayerSnap, infer_battles
+from clashhero.services.snapshots import MemberSnap
 from clashhero.utils.ranked import (
     LEAGUE_TIERS,
     daily_attack_cap,
@@ -67,37 +66,6 @@ def test_snapshots_read_league_tier():
         received=0,
     )
     assert MemberSnap.from_coc(m).league == "Electro League 32"
-
-
-def _player(league, trophies=5000):
-    return PlayerSnap(
-        tag="#P",
-        name="P",
-        town_hall=17,
-        exp_level=1,
-        trophies=trophies,
-        best_trophies=0,
-        league=league,
-        attack_wins=0,
-        defense_wins=0,
-        war_stars=0,
-        war_opted_in=None,
-        clan_tag=None,
-        clan_role=None,
-        games_points=0,
-        capital_contributions=0,
-        heroes_total=0,
-        donations=0,
-        received=0,
-    )
-
-
-def test_inference_on_lower_tiers_and_zero_win_counters():
-    # The live API reports attackWins/defenseWins as 0, so inference must work from trophies alone.
-    old = _player("Dragon League 29", 2500)
-    assert [(b.kind, b.trophies) for b in infer_battles(old, replace(old, trophies=2538))] == [("attack", 38)]
-    low = _player("Titan League 27", 2000)
-    assert infer_battles(low, replace(low, trophies=2030)) == []
 
 
 def test_count_display():

@@ -157,31 +157,36 @@ async def test_clan_poll_baseline_then_events(setup):
 
 async def test_player_poll_legend_battles(setup):
     bot, coc, col = setup
+    coc.http = FakeHttp()
     coc.player = player_obj()
     await col._poll_player("#A", NOW)
-    coc.player = player_obj(trophies=5035, attack_wins=11)
+    coc.http.items = [battle("20261107T120030.000Z", stars=2, pct=98)]
+    coc.player = player_obj(trophies=5032, attack_wins=11)
     await col._poll_player("#A", NOW + timedelta(minutes=1))
-    coc.player = player_obj(trophies=5010, attack_wins=11)
+    coc.http.items.insert(0, battle("20261107T120130.000Z", attack=False, opp="#D", stars=2, pct=77))
+    coc.player = player_obj(trophies=5007, attack_wins=11)
     await col._poll_player("#A", NOW + timedelta(minutes=2))
     battles = [e for n, e in bot.events if n == "clash_legend_battle"]
     assert [(b.kind, b.trophies, b.trophies_after) for b in battles] == [
-        ("attack", 35, 5035),
-        ("defense", -25, 5010),
+        ("attack", 32, 5032),
+        ("defense", -25, 5007),
     ]
     day = await bot.db.fetchone("SELECT * FROM legend_days WHERE player_tag = '#A'")
-    assert (day["start_trophies"], day["end_trophies"]) == (5000, 5010)
+    assert (day["start_trophies"], day["end_trophies"]) == (5000, 5007)
     assert (await bot.db.get_player_row("#A"))["last_seen"] is not None
 
 
 async def test_snapshots_survive_restart(setup):
     bot, coc, col = setup
+    coc.http = FakeHttp()
     coc.player = player_obj()
     await col._poll_player("#A", NOW)
     col2 = Collector(bot)
     for loop in col2._loops:
         loop.start = lambda *a, **k: None
     await col2.start()
-    coc.player = player_obj(trophies=5030, attack_wins=11)
+    coc.http.items = [battle("20261107T120030.000Z")]
+    coc.player = player_obj(trophies=5040, attack_wins=11)
     await col2._poll_player("#A", NOW + timedelta(minutes=1))
     assert any(n == "clash_legend_battle" for n, _ in bot.events)
 

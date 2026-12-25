@@ -2,9 +2,9 @@
 
 Per-battle alerts, a live leaderboard, day/week/season logs, history, clan boards and
 global/local rankings. The collector reads ranked battles from each player's battle log
-(opponent, stars, destruction, army share code; see services/battlelog.py) and falls back to
-inferring them from trophy changes (services/snapshots.infer_battles), in which case only the
-trophies are known. Everything here handles both.
+(opponent, stars, destruction, army share code; see services/battlelog.py). For a trophy change
+the log doesn't explain it stores a battle of which only the trophies are known
+(services/legend_days.py). Everything here handles both.
 """
 
 from __future__ import annotations

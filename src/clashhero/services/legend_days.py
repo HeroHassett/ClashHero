@@ -37,7 +37,6 @@ from clashhero.services.battlelog import (
     log_reaches,
     rule_trophies,
 )
-from clashhero.services.snapshots import MAX_PLAUSIBLE_DELTA
 from clashhero.utils.ranked import (
     LEGEND_ONE,
     LEGEND_ONE_LOWEST,
@@ -69,6 +68,7 @@ NEXT_BATTLE = timedelta(minutes=10)
 RANKING_MISSES = timedelta(minutes=26)
 ZERO_STAR_MOST = 4  # what an attack without a star brings at most
 FULL = daily_attack_cap(LEGEND_ONE) or 0  # attacks, and defenses, of a full day in Legend League I
+MAX_PLAUSIBLE_DELTA = FULL * RANKED_BATTLE_TROPHIES  # more than this between two reads isn't battles
 
 
 def _iso(at: datetime) -> str:

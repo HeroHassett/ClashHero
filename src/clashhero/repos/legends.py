@@ -168,7 +168,7 @@ def live_day_stats(
 ) -> DayStats:
     """A legend day read straight from a battle log, for a player ClashHero doesn't track: the
     ranked battles of ``day``, oldest first, with their trophies from the stars/destruction rule
-    (0 where the rule can't tell, e.g. a 0-star Legend I battle). Nothing is stored. With
+    (0 where the rule can't tell: a 0-star Legend I attack). Nothing is stored. With
     ``ended`` (the day is over) and a daily ``cap`` (Legend I), the defenses the game auto-filled
     at the reset follow: the log doesn't list them."""
     battles = list(battles)
