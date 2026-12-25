@@ -111,8 +111,17 @@ def _season_name(season_id: str) -> str:
     return season_label(window) if window else season_id
 
 
+def _about(trophies: int, estimated: bool) -> str:
+    """``5,209``, or ``~5,209`` when that's only about right."""
+    return f"~{trophies:,}" if estimated else f"{trophies:,}"
+
+
 def _profile_line(
-    town_hall: int | None, league: str | None, trophies: int | None, day: str | None = None
+    town_hall: int | None,
+    league: str | None,
+    trophies: int | None,
+    day: str | None = None,
+    estimated: bool = False,
 ) -> str:
     """The player's Town Hall and trophies with their game icons (plain words until they're
     uploaded): ``{th} Town Hall 18 · {league} **5,252** trophies``, then ``on Dec 23`` when that's the
@@ -124,7 +133,7 @@ def _profile_line(
     if trophies is not None:
         icon = EMOJIS.league(league) or sym("res_trophy", "")
         when = f" on {_date(day)}" if day else ""
-        parts.append(f"{icon} **{trophies:,}** trophies{when}".strip())
+        parts.append(f"{icon} **{_about(trophies, estimated)}** trophies{when}".strip())
     return SEP.join(parts)
 
 
@@ -426,8 +435,8 @@ def day_embed(
     net = _trophies(stats.net) if stats.tracked else MISSING
     if start is not None:
         trophy = EMOJIS.get("res_trophy", "🏆")
-        after = end if end is not None else start
-        lines.append(f"{trophy} **{start:,}** → **{after:,}** · {net}")
+        after = f"{end:,}" if end is not None else MISSING
+        lines.append(f"{trophy} **{start:,}** → **{after}** · {net}")
     else:
         lines.append(f"Net {net}")
     e.description = "\n".join(lines)
@@ -457,6 +466,7 @@ def armies_embed(
     hits: Sequence[Hit],
     cap: int | None,
     trophies: int | None,
+    estimated: bool = False,
     color: discord.Color | None = None,
     battles: bool = True,
     tracked: bool = True,
@@ -464,14 +474,16 @@ def armies_embed(
     """The /legends armies reply: the day's totals for one side (defenses or attacks). The
     armies themselves are on the image card; with ``battles`` (the text fallback when the card
     can't be drawn) each battle is listed as a line instead. The player is the title; under it
-    which armies these are and the day, then the trophies and the side's total (green up / red
-    down; a dash when nobody recorded the day: it isn't ``tracked``)."""
+    which armies these are and the day, then the trophies (``~`` in front when ``estimated``) and the
+    side's total (green up / red down; a dash when nobody recorded the day: it isn't ``tracked``)."""
     noun = "Defenses" if kind == "defense" else "Attacks"
     e = _player_embed(name, tag, color)
     values = [h.trophies for h in hits]
     side = "Defense" if kind == "defense" else "Attack"
     head = f"{kind_icon(kind)} **{side} armies** · Legend day {_date(day)}"
-    totals = [f"{EMOJIS.get('res_trophy', '🏆')} **{trophies:,}**"] if trophies is not None else []
+    totals = []
+    if trophies is not None:
+        totals.append(f"{EMOJIS.get('res_trophy', '🏆')} **{_about(trophies, estimated)}**")
     if tracked:
         totals += [f"**{count(values, cap)}** {noun.lower()}", _trophies(sum(values))]
     else:
@@ -822,9 +834,11 @@ def summary_block(
     end: int | None,
     weekly: bool = False,
     missing: int = 0,
+    end_estimated: bool = False,
 ) -> str:
     """The ATTACK / DEFENSE / NET / TROPHIES block, in aligned columns (``weekly``: below Legend
-    League I, where defenses earn trophies; ``missing`` as in :func:`week_embed`)."""
+    League I, where defenses earn trophies; ``missing`` as in :func:`week_embed`). The ``end`` has a dash
+    when nobody knows it, a ``~`` in front when it's ``end_estimated``."""
     a = [h.trophies for h in attacks]
     d = [h.trophies for h in defenses]
     rows = [
@@ -833,7 +847,8 @@ def summary_block(
         ("NET", net_change(sum(a) + sum(d) + missing), ""),
     ]
     if start is not None:
-        rows.append(("TROPHIES", str(start), f"→ {end if end is not None else start}"))
+        about = "~" if end is not None and end_estimated else ""
+        rows.append(("TROPHIES", str(start), f"→ {about}{_cell(end)}"))
     width = max(5, *(display_width(v) + 1 for _, v, _ in rows))
     out = []
     for label, value, extra in rows:
@@ -874,19 +889,22 @@ def legends_today_embed(
     trophies_day: str | None = None,
     tracked: bool = True,
     note: str | None = None,
+    end_estimated: bool = False,
 ) -> discord.Embed:
     """The /legends logs "today" view: the player's line (below ``note``), a summary block, then
     each attack and defense as a line (the newest kept when it's too long, with "… N earlier").
     Each list's heading has its total with a green up / red down arrow. When nobody recorded the day,
     it isn't ``tracked``: only its trophies, as far as they're known. ``weekly``: a weekly tournament,
     below Legend League I; ``missing`` as in :func:`week_embed`; ``trophies_day`` as in
-    :func:`season_logs_embed`."""
+    :func:`season_logs_embed`; ``end_estimated``: the ``end`` (and ``trophies``, the same) isn't
+    certain."""
     e = _player_embed(name, tag, color)
     e.set_author(name=author.upper())
     e.timestamp = now or datetime.now().astimezone()
-    head = [line for line in (note, _profile_line(town_hall, league, trophies, trophies_day)) if line]
+    profile = _profile_line(town_hall, league, trophies, trophies_day, end_estimated)
+    head = [line for line in (note, profile) if line]
     if not tracked:
-        change = [f"```\nTROPHIES  {start} → {end}\n```"] if start is not None else []
+        change = [f"```\nTROPHIES  {start} → {_cell(end)}\n```"] if start is not None else []
         e.description = "\n".join(head + change)
         e.set_footer(text=footer)
         return e
@@ -894,7 +912,8 @@ def legends_today_embed(
     d_values = [h.trophies for h in defenses]
     a_head = f"{kind_icon('attack')} **Attacks {count(a_values, cap)}** · {_trophies(sum(a_values))}"
     d_head = f"{kind_icon('defense')} **Defenses {count(d_values, cap)}** · {_trophies(sum(d_values))}"
-    summary = "```\n" + summary_block(attacks, defenses, cap, start, end, weekly, missing) + "\n```"
+    block = summary_block(attacks, defenses, cap, start, end, weekly, missing, end_estimated)
+    summary = f"```\n{block}\n```"
     a_lines = battle_lines(attacks, estimate=estimate)
     d_lines = battle_lines(defenses, estimate=estimate)
     dropped = [0, 0]
@@ -995,7 +1014,7 @@ def season_table(
         rank = rank_now if day == today and rank_now is not None else ranks.get(day)
         battles, end = [MISSING] * 3, ends.get(day)
         if d := tracked.get(day):
-            s, end = d.stats, d.end if d.end is not None else d.start
+            s, end = d.stats, d.end if d.end is not None else end
             battles = [
                 signed(s.offense) + str(len(s.attacks)).translate(SUPERSCRIPT),
                 defense_change(s.defense, gains=s.weekly) + str(len(s.defenses)).translate(SUPERSCRIPT),

@@ -201,6 +201,7 @@ def live_day_stats(
             stars=b.stars,
             destruction=b.destruction,
             army_share_code=b.army_share_code,
+            battle_type=b.battle_type,
         )
         if hit.kind == "attack":
             stats.attacks.append(hit.trophies)
@@ -236,7 +237,14 @@ def _fill_defenses(
         if each is None:
             return
     at = legend_day_bounds(datetime.fromisoformat(f"{day}T12:00:00+00:00"))[1] - timedelta(seconds=1)
-    hit = Hit("defense", each, at.isoformat(), autofill=True, estimated=not (known and certain))
+    hit = Hit(
+        "defense",
+        each,
+        at.isoformat(),
+        autofill=True,
+        battle_type="autofill",
+        estimated=not (known and certain),
+    )
     stats.defenses += [each] * missing
     stats.defense_hits += [hit] * missing
 
@@ -560,20 +568,39 @@ async def player_league(db: Database, player_tag: str, legend_day: str | None = 
 
 @dataclass
 class WeekDay:
+    """A player's legend day: the trophies it began and ended with, None when nobody knows. ``about``: what
+    it ended with more or less, when that isn't certain."""
+
     day: str
     start: int | None
     end: int | None
     stats: DayStats
+    about: int | None = None
 
 
 async def week_days(db: Database, player_tag: str, week_start: datetime) -> list[WeekDay]:
     """The 7 legend days of the ranked week starting at ``week_start`` (Monday 05:00 UTC)."""
+    kind = await day_kind(db, player_tag, week_start.date().isoformat())
     out = []
     for i in range(7):
         day = (week_start + timedelta(days=i)).date().isoformat()
         start, end = await day_trophies(db, player_tag, day)
-        out.append(WeekDay(day, start, end, await day_stats(db, player_tag, day)))
+        out.append(WeekDay(day, start, end, await day_stats(db, player_tag, day, kind)))
     return out
+
+
+async def stored_after(db: Database, player_tag: str, week: Window) -> bool:
+    """Whether the last battles of a ranked ``week`` were only stored by a read after it, with the count of
+    that moment: it stored the first ones of a later week right behind them."""
+    after = week.end.date().isoformat()
+    return bool(
+        await db.fetchval(
+            "SELECT 1 FROM legend_events a JOIN legend_events b ON b.id = a.id + 1 "
+            "AND b.player_tag = a.player_tag AND b.trophies_after = a.trophies_after "
+            "WHERE a.player_tag = ? AND a.legend_day >= ? AND a.legend_day < ? AND b.legend_day >= ?",
+            (player_tag, week.id, after, after),
+        )
+    )
 
 
 async def first_legend_days(db: Database, legend_day: str, tags: Sequence[str]) -> set[str]:
@@ -640,23 +667,29 @@ async def day_kind(
         before = await db.fetchval(f"SELECT MAX(legend_day) {battles} < ?", (player_tag, first))
         after = await db.fetchval(f"SELECT MIN(legend_day) {battles} > ?", (player_tag, last))
         if after is not None:
-            day = date.fromisoformat(legend_day)
-            near = min((d for d in (after, before) if d), key=lambda d: abs(date.fromisoformat(d) - day))
+            middle = date.fromisoformat(first) + timedelta(days=3)  # the same for every day of the week
+            near = min((d for d in (after, before) if d), key=lambda d: abs(date.fromisoformat(d) - middle))
             told = await types(near, near)
     return league_then(told, league or await player_league(db, player_tag, legend_day))
 
 
 async def day_stats(
-    db: Database, player_tag: str, legend_day: str, *, up_to: tuple[datetime, int] | None = None
+    db: Database,
+    player_tag: str,
+    legend_day: str,
+    kind: tuple[bool, str | None] | None = None,
+    *,
+    up_to: tuple[datetime, int] | None = None,
 ) -> DayStats:
-    """The player's battles of a legend day. ``up_to``: only those up to that one (when it was, and its
-    row id), for a post about it: one read of a player can bring several."""
+    """A player's recorded battles of a legend day. ``kind``: its :func:`day_kind`, when that's known.
+    ``up_to``: only those up to that one (when it was, and its row id), for a post about it: one read of
+    a player can bring several."""
     rows = await day_events(db, legend_day, [player_tag])
     if up_to is not None:
         rows = [r for r in rows if (datetime.fromisoformat(r["occurred_at"]), r["id"]) <= up_to]
     stats = aggregate_day(rows).get(player_tag, DayStats(player_tag))
     short = player_tag in await short_days(db, legend_day, [player_tag])
-    stats.weekly, league = await day_kind(db, player_tag, legend_day)
+    stats.weekly, league = kind or await day_kind(db, player_tag, legend_day)
     stats.cap = daily_attack_cap(league, first_day=short)
     stats.tracked = await has_day_data(db, player_tag, legend_day)
     return stats
