@@ -132,7 +132,7 @@ async def track(db, monkeypatch):
         return interaction.user.id == MANAGER
 
     monkeypatch.setattr(cog, "has_permission", managers)
-    monkeypatch.setattr(cog, "_check_channel", lambda interaction, channel: None)
+    monkeypatch.setattr(cog, "check_can_post", lambda interaction, channel: None)
     for tag, name in ((AMY, "Amy"), (BOB, "Bob"), (CAT, "Cat")):
         await insert_player(db, tag, name, 5000)
     for who, tag, channel in ((ALICE, AMY, 0), (ALICE, AMY, 7), (ALICE, BOB, 0), (MANAGER, CAT, 0)):

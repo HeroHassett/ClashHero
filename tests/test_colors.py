@@ -68,7 +68,7 @@ async def test_a_log_takes_no_color_that_would_come_out_as_another(db):
     """#FF880011 used to lose its first two digits: the log was #880011."""
     await db.add_guild_clan(1, "#2PP")
     cog, here = Logs(NS(db=db)), NS(id=5, mention="#war")
-    asked = NS(client=cog.bot, guild_id=1, guild=None, channel_id=5, channel=here)
+    asked = NS(client=cog.bot, guild_id=1, guild=None, user=NS(id=7), channel_id=5, channel=here)
     with pytest.raises(ResolveError, match="`#FF880011` isn't a color code"):
         await cog.logs_clan.callback(cog, asked, "#2PP", NS(name="War", value="war"), color="#FF880011")
     assert not await db.get_clan_logs(1)
