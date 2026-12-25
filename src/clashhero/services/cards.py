@@ -2739,7 +2739,7 @@ class SeasonCard:
     ``today``: the index of today in ``days`` while the season runs, None once it's over;
     ``trophies``: now (or final); ``trophies_day``: the day they're from when they couldn't be read
     today, which is then left out; ``trophies_estimated``: the last count, which isn't the game's own
-    final (``~5,303``); ``rank``: the global rank, live when ``rank_day`` is None, else
+    final (``~5,303``) and isn't called that; ``rank``: the global rank, live when ``rank_day`` is None, else
     at the end of that day; ``cap``: battles a day (None for tiers without a daily cap). The
     per-day averages are over the days with battles of that kind (``attack_days``,
     ``defense_days``; ``net_days`` with either). ``auto_defenses``: how many of ``defenses`` the
@@ -3007,7 +3007,8 @@ def _season_block(draw: ImageDraw.ImageDraw, card: SeasonCard, x: int, right: in
         x += 2 * r + _px(8)
         parts = [("Active season", TEXT), ("  ·  ", DIM), (f"Day {card.today + 1} of {total}", MUTED)]
     else:
-        parts = [("Final", TEXT), ("  ·  ", DIM), (f"{total} days", MUTED)]
+        over = "Season over" if card.trophies_estimated else "Final"
+        parts = [(over, TEXT), ("  ·  ", DIM), (f"{total} days", MUTED)]
     for text, fill in parts:
         draw.text((x, base), text, font=font, fill=fill, anchor="ls")
         x += font.getlength(text)
@@ -3021,6 +3022,8 @@ def _season_trophies(
     row, not on the rank's."""
     right = _px(WIDTH - PAD)
     label = "CURRENT TROPHIES" if card.today is not None else "FINAL TROPHIES"
+    if card.trophies_estimated:
+        label = "LAST COUNT"
     if (day := card.trophies_day) is not None:
         label = f"TROPHIES ON {day:%b} {day.day}".upper()
     label_font = _inter(12, 700)
