@@ -1771,7 +1771,7 @@ STAR_EARNED = ((246, 250, 251), (205, 220, 228))
 STAR_GREY = ((178, 169, 160), (160, 151, 143))  # #a39990 to #aaa099, as sampled
 STAR_GREY_LINE: RGB = (140, 131, 123)
 
-# Geometry at 1x (the card is drawn at 2x and halved), measured from the game.
+# Geometry at 1x (the card is drawn at 2x), measured from the game.
 GW_EDGE = 9  # frame around the body
 GW_TAB_Y0, GW_BODY_Y = 8, 55  # the tabs stand from y=8 down into the body at y=55
 GW_TAB_X0, GW_TAB_W, GW_TAB_GAP, GW_TAB_R = 79.5, 212.0, 5.5, 11
@@ -3541,7 +3541,7 @@ def _army_height(details: SeasonDetails) -> int:
 
 def season_height(card: SeasonCard) -> int:
     """The season card's height: down to the star breakdowns, plus the detail panels when there
-    are any. A long season's day strip takes two rows."""
+    are any. The day strip has a row for each week."""
     height = stars_top(card) + STARS_H
     if card.details is not None:
         d = card.details
