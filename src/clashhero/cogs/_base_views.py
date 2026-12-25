@@ -52,6 +52,7 @@ from clashhero.utils.style import FAILURE, ICONS, SEP, chip, chip_width, fail_em
 BASE_WIDTH = 12  # columns of a base name in a round panel row: on a phone the player still fits beside it
 LIST_NAME_WIDTH = 40  # and at most in a list, where names aren't in a column
 NAME_WIDTH = 20  # columns of a player name (game names are at most 15 characters)
+PLAYERS_NAMED = 3  # in one line about players without a base, at most: more are only counted
 AUTO_SEND_BEFORE_LOCK = timedelta(hours=1)  # a round drafted late still sends by itself this early
 
 # ``delivered_via`` of a base that only a list in the channel names: nobody can message the player.
@@ -144,9 +145,18 @@ def without_base_line(without: int) -> str:
     return f"{_icon('warning')} No base for {who}: add some with `/bases panel`, then press **Re-pick**."
 
 
-def missing_base_text(names: Sequence[str]) -> str:
-    """Who has no base though there is one for them (``names``: as a line shows them)."""
-    return f"No base: {and_list(names)}. Give them one with **Change a base**."
+def missing_base_text(names: Sequence[str], without: int) -> str:
+    """What to do for the players who have no base though there is one for them (``names``: as a line
+    shows them). ``without``: how many more there is none for."""
+    if without:
+        there = "There's a base" if len(names) == 1 else "There are bases"
+        return (
+            f"{there} for {len(names)} of the {len(names) + without} players without one: press "
+            "**Re-pick**, or add more with `/bases panel` first."
+        )
+    if len(names) > PLAYERS_NAMED:
+        return f"There are bases for all {len(names)} players without one: press **Re-pick**."
+    return f"No base: {and_list(names)}. Give them one with **Re-pick** or **Change a base**."
 
 
 def short_names(bases: Iterable[Mapping[str, Any]], shown: Iterable[int], width: int) -> dict[int, str]:
@@ -242,8 +252,8 @@ def _send_line(
     went_out = given and round_row["sent_at"]
     if not (states["draft"] or went_out):
         if states["none"]:
-            none = f"there {'were' if locked else 'are'} no bases for {plural(states['none'], 'player')}"
-            return f"{_icon('warning')} Nothing to send: {none}"
+            have = "had" if locked else "has" if states["none"] == 1 else "have"
+            return f"{_icon('warning')} Nothing to send: {plural(states['none'], 'player')} {have} no base"
         # A swap after a 3-star goes out at once, also in a round where nobody else gets a new base.
         return f"{_icon('done')} Nothing to send: everyone {'else ' if given else ''}keeps their base"
     if locked and not went_out:
@@ -445,10 +455,10 @@ class RoundButton(
             embed = rounds.send_answer(
                 rnd, report, interaction.user.id, color=await guild_color(bot, rnd["guild_id"])
             )
-        elif report.missing or report.without:
-            lines = [missing_base_text(report.missing)] if report.missing else []
-            lines += [no_bases_text(report.without)] if report.without else []
-            embed = fail_embed("\n".join(lines))
+        elif report.missing:
+            embed = fail_embed(missing_base_text(report.missing, report.without))
+        elif report.without:
+            embed = fail_embed(no_bases_text(report.without))
         else:
             embed = ok_embed("Nothing to send: every base drafted for this round has gone out.")
         await interaction.followup.send(embed=embed, ephemeral=True)

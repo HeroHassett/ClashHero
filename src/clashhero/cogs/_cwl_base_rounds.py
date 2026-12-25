@@ -248,6 +248,12 @@ async def _freshness(
     return used | assigned, await base_repo.past_use_counts(db, guild_id, clan_tag), last_used
 
 
+async def _earlier_rounds(db, rnd: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Who had which base in the season's rounds before this one."""
+    history = await repo.season_history(db, rnd["guild_id"], rnd["clan_tag"], rnd["season_id"])
+    return [r for r in history if r["round_no"] < rnd["round_no"]]
+
+
 async def _draft(
     db,
     rnd: Mapping[str, Any],
@@ -261,9 +267,7 @@ async def _draft(
     as ``pick_fresh``."""
     guild_id, clan_tag = rnd["guild_id"], rnd["clan_tag"]
     season, round_no = rnd["season_id"], rnd["round_no"]
-    history = [
-        r for r in await repo.season_history(db, guild_id, clan_tag, season) if r["round_no"] < round_no
-    ]
+    history = await _earlier_rounds(db, rnd)
     # Turned on mid-season: nobody's base is known, and nobody is swapped this round.
     mid_season = not history and round_no > 1
     previous = previous_bases(history)
@@ -745,8 +749,8 @@ def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> 
         head = f"{ICONS['warning']} Round **{round_no}**: {failed} couldn't be sent"
     lines = [head + SEP + sender]
     if report.missing:
-        lines.append(f"{ICONS['warning']} {missing_base_text(report.missing)}")
-    if report.without:
+        lines.append(f"{ICONS['warning']} {missing_base_text(report.missing, report.without)}")
+    elif report.without:
         lines.append(without_base_line(report.without))
     if report.dm_failed:
         lines.append(f"{ICONS['warning']} Couldn't DM (pinged here instead): {', '.join(report.dm_failed)}")
@@ -951,17 +955,26 @@ async def _without_base(
     db, rnd: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], settings: repo.CwlBaseSettings
 ) -> tuple[int, list[str]]:
     """The round's players who have no base (``rows``: everybody's): how many there is none for, and the
-    names of the others. Their base was deleted, or bases were added since."""
+    names of those to whom ``repick_round`` would give one. Theirs was deleted, or bases were added since."""
     none = [a for a in rows if row_state(a) == "none"]
     if not none:
         return 0, []
     guild_id = rnd["guild_id"]
-    out = {a["base_id"] for a in rows if a["status"] != "withdrawn"}
+    previous = previous_bases(await _earlier_rounds(db, rnd))
+    taken = {
+        b for a in rows if a["status"] != "withdrawn" for b in (a["base_id"], previous.get(a["player_tag"]))
+    }
     if not settings.reuse_when_out:
         used, _, _ = await _freshness(db, guild_id, rnd["clan_tag"], rnd["season_id"], rnd["round_no"])
-        out |= used
-    spare = {b.town_hall for b in _library(await base_repo.all_bases(db, guild_id)) if b.id not in out}
-    names = [plain_name(a["player_name"], a["player_tag"]) for a in none if a["town_hall"] in spare]
+        taken |= used
+    spare = Counter(
+        b.town_hall for b in _library(await base_repo.all_bases(db, guild_id)) if b.id not in taken
+    )
+    names = []
+    for a in none:
+        if spare[a["town_hall"]]:
+            spare[a["town_hall"]] -= 1
+            names.append(plain_name(a["player_name"], a["player_tag"]))
     return len(none) - len(names), names
 
 
@@ -1382,11 +1395,7 @@ async def repick_round(bot, round_id: int) -> RepickReport:
         report.redrafted = len(redo)
         if not redo:
             return report
-        history = [
-            r
-            for r in await repo.season_history(db, guild_id, clan_tag, rnd["season_id"])
-            if r["round_no"] < rnd["round_no"]
-        ]
+        history = await _earlier_rounds(db, rnd)
         previous = previous_bases(history)
         players = {a["player_tag"] for a in rows}
         redo_ids = {a["id"] for a in redo}

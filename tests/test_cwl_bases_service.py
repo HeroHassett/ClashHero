@@ -1726,8 +1726,40 @@ async def test_the_summary_names_whoever_has_no_base_though_there_is_one(db, mon
     await rounds.send_round(w.bot, rid, by=7)
     assert summaries(w.channel) == [
         "📨 Round **1** bases sent to 1 player · by <@7>\n"
-        "⚠️ No base: Alpha. Give them one with **Change a base**."
+        "⚠️ No base: Alpha. Give them one with **Re-pick** or **Change a base**."
     ]
+
+
+async def test_the_summary_counts_who_can_get_a_base_by_now(db, monkeypatch):
+    """One TH16 base for four players, so three have none. Then a TH16 and a TH14 base are added."""
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    lineup = (*LINEUP, ("#P3", "Charlie", 16), ("#P4", "Delta", 15))
+    await add_bases(db, "Ring")
+    rid = await rounds.prepare_round(w.bot, event(1, lineup))
+    await add_bases(db, "Moat")
+    await add_bases(db, "Spiral", th=14)
+    await rounds.send_round(w.bot, rid, by=None)
+    assert summaries(w.channel) == [
+        "📨 Round **1** bases sent to 1 player · automatically\n"
+        "⚠️ There's a base for 1 of the 3 players without one: press **Re-pick**, or add more with "
+        "`/bases panel` first."
+    ]
+
+
+async def test_a_clanmates_last_base_isnt_offered(db, monkeypatch):
+    """With "Reuse when out", Re-pick never gives out what a clanmate had until this round."""
+    w = await world(db, monkeypatch, reuse_when_out=True)
+    ring, _, spiral, tower = await add_bases(db, "Ring", "Moat", "Spiral", "Tower")
+    await next_round(w, 1)
+    lineup = (*LINEUP, ("#P3", "Charlie", 16))
+    rid = await rounds.prepare_round(w.bot, event(2, lineup))
+    rows = await rows_by_tag(db, rid)
+    assert (rows["#P1"]["base_id"], rows["#P3"]["base_id"]) == (tower, spiral)  # Ring was Alpha's
+    await bases.delete_base(db, spiral)
+    report = await rounds.send_round(w.bot, rid, by=7)
+    assert (report.without, report.missing) == (1, [])
+    assert (await rounds.repick_round(w.bot, rid)).without == 1
 
 
 @pytest.mark.parametrize(
@@ -2129,12 +2161,14 @@ LOCK = f"{ts(LOCKS, 'f')} ({ts(LOCKS, 'R')})"
 
 @pytest.mark.parametrize("sent", [False, True])
 def test_the_panel_says_that_there_are_no_bases(sent):
-    """Also where nothing went out although a leader pressed Send now."""
+    """Also where nothing went out although a leader pressed Send now. It stays true when bases are
+    added, until Re-pick redraws the panel."""
     assert top_of_panel(*[NONE] * 14, KEPT, sent_at=NOW.isoformat() if sent else None) == [
         f"🔒 Bases lock {LOCK}",
-        "⚠️ Nothing to send: there are no bases for 14 players",
+        "⚠️ Nothing to send: 14 players have no base",
         "15 players · 14 no base · 1 kept",
     ]
+    assert top_of_panel(NONE, KEPT)[1] == "⚠️ Nothing to send: 1 player has no base"
 
 
 def test_the_panel_says_that_everyone_keeps_their_base():
@@ -2157,7 +2191,7 @@ def test_the_locked_panel_says_that_the_bases_were_never_sent():
 
 def test_the_locked_panel_says_that_there_were_no_bases():
     top = top_of_panel(NONE, NONE, locked=True)
-    assert top[1] == "⚠️ Nothing to send: there were no bases for 2 players"
+    assert top[1] == "⚠️ Nothing to send: 2 players had no base"
 
 
 def test_the_locked_panel_says_when_the_bases_went_out():
