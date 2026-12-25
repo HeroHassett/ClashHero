@@ -859,6 +859,13 @@ def _past_league(league: str | None, trophies: int | None) -> str | None:
     return None if is_legend_one(league) else LEGEND_ONE
 
 
+async def _last_count(db, tag: str, window: Window, trophies: int | None) -> bool:
+    """Whether the ``trophies`` a season that's over ended with are ClashHero's last count, as the game's
+    final ranking isn't stored yet or doesn't have the player. The leagues below Legend I have none."""
+    last_day = legend_day_id(window.end - timedelta(seconds=1))
+    return _of_legend_one(trophies) is not None and last_day not in await ranks.final_trophies(db, tag)
+
+
 async def _season_image(
     bot,
     tag: str,
@@ -892,6 +899,9 @@ async def _season_image(
             rank_now=await ranks.current_rank(bot.db, tag, now) if window.contains(now) else None,
             cut_short=await _cut_short(bot, tag, summary.days),
         )
+        if card.today is None:
+            estimated = await _last_count(bot.db, tag, window, card.trophies)
+            card = dataclasses.replace(card, trophies_estimated=estimated)
         clan_name, clan_badge = await _player_clan(bot, player.row)
         if clan_name:
             clan_tag = player.row["clan_tag"]
@@ -1725,6 +1735,7 @@ async def _logs_season_view(
         league=league if today is not None else _past_league(league, trophies),
         trophies=trophies,
         trophies_day=player.trophies_day if today is not None else None,
+        trophies_estimated=today is None and await _last_count(bot.db, tag, window, trophies),
         window=window,
         summary=summary,
         today=today,

@@ -148,12 +148,43 @@ async def test_last_seasons_page_ends_with_the_official_final(db, pages, followe
     assert lines[-1].endswith("`5025` `#7199`")
 
 
+@pytest.mark.parametrize("followed", [True, False])
+async def test_a_final_is_marked_until_the_games_own_is_stored(db, pages, followed):
+    """The game's final ranking comes later than the reset and can say something else: the page called 5,031
+    final while /legends history had ~5031."""
+    await db.execute("DELETE FROM season_finishes")
+    if followed:
+        await days(db, LAST_SEASON, d1129=5031)
+    await ranks.store_full_ranking(db, LAST_DAY, [(TAG, 7010, 5031)])
+    embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
+    assert "**~5,031** trophies" in embed.description.split("\n")[0]
+    assert E.FINAL_KEY in embed.footer.text
+    assert (pages[-1].trophies, pages[-1].trophies_estimated) == (5031, True)
+    await finish(db, 1, 6000, tag="#2YYLQ")  # it's stored, but they aren't in it: as in the history
+    embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
+    assert "**~5,031** trophies" in embed.description.split("\n")[0] and pages[-1].trophies_estimated
+    await finish(db, 7199, 5025)
+    embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
+    assert "**5,025** trophies" in embed.description.split("\n")[0]
+    assert E.FINAL_KEY not in embed.footer.text
+    assert (pages[-1].trophies, pages[-1].trophies_estimated) == (5025, False)
+
+
+async def test_the_running_seasons_trophies_are_not_marked(db, pages):
+    """They are the trophies now: the season has no final yet."""
+    await days(db, SEASON, d1212=5110)
+    embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, "2026-12-12")
+    assert "**5,110** trophies" in embed.description.split("\n")[0]
+    assert E.FINAL_KEY not in embed.footer.text and not pages[-1].trophies_estimated
+
+
 @pytest.mark.parametrize(
     ("league", "recorded", "head", "on_card"),
     [
         ("Legend League II", None, "<:one:1> **5,025** trophies", "Legend League I"),  # the official final
         (None, None, "<:one:1> **5,025** trophies", "Legend League I"),
-        ("Legend League II", 5060, "<:one:1> **5,060** trophies", "Legend League I"),
+        ("Legend League II", 5060, "<:one:1> **~5,060** trophies", "Legend League I"),
+        # The game has no final ranking of the leagues below Legend I.
         ("Legend League II", 1234, "<:two:2> **1,234** trophies", "Legend League II"),
         # A weekly count, but nobody knows of which league.
         ("Legend League I", 1234, "<:trophy:3> **1,234** trophies", None),
@@ -178,7 +209,8 @@ async def test_last_seasons_trophies_stand_beside_their_league(
         )
     embed, _ = await cog.render_legend_view(bot_of(db), None, "season", TAG, LAST_DAY)
     assert embed.description.split("\n")[0].endswith(head)
-    assert pages[-1].league == on_card
+    assert (pages[-1].league, pages[-1].trophies_estimated) == (on_card, "~" in head)
+    assert (E.FINAL_KEY in embed.footer.text) == ("~" in head)
 
 
 async def test_the_running_seasons_trophies_stand_beside_the_league_now(db, pages, monkeypatch):
