@@ -5,9 +5,7 @@ import coc
 import pytest
 
 from clashhero.cogs._info_embeds import (
-    BASE_COST_NOTE,
     NO_UNITS,
-    UNKNOWN_NOTE,
     UnitLevel,
     UpgradeCost,
     chip_grid,
@@ -20,6 +18,7 @@ from clashhero.cogs._info_embeds import (
     units_blocks,
     upgrades_blocks,
 )
+from clashhero.services import units as unit_data
 from clashhero.utils.fmt import duration
 
 
@@ -83,14 +82,14 @@ def test_th19_maxes_come_from_the_api(client):
     assert [u.name for u in report.rushed] == ["Archer", "Barbarian King"]
     assert report.skipped == 1
     page = "\n".join(line for block in upgrades_blocks(list(units.values()), 19) for line in block)
-    assert "Barbarian King 105/115" in page and "~" not in page.replace(UNKNOWN_NOTE, "")
+    assert "Barbarian King 105/115" in page and "~" not in page
 
 
 def test_maxed_th19_player_is_not_called_maxed_early(client):
     p = player(client, 19, heroes=[unit("Archer Queen", 105, 110)])
     blocks = upgrades_blocks(unit_levels(p), 19)
     assert "Everything is maxed" not in blocks[0][-1]
-    assert blocks[0][1] == "**1** upgrade · **5** levels"
+    assert blocks[0][2] == "**1** upgrade · **5** levels"
 
 
 def test_meteor_golem_is_kept_and_seasonal_units_skipped(client):
@@ -164,18 +163,16 @@ def test_upgrade_page_shows_time_and_cost(client, monkeypatch):
     lab, heroes, dark_elixir, equipment, ores = lines
     assert lab.startswith("🧪 **Lab** ") and "🟣 " in lab and "⚫ " in lab  # Elixir and Dark Elixir
     assert heroes.startswith("👑 **Heroes** ") and dark_elixir.startswith("⚫ ")
-    assert heroes.endswith(" · +9\xa0levels\xa0unknown")  # the hero coc.py doesn't know
+    assert heroes.endswith(" · +9\xa0newer\xa0levels")  # the hero coc.py doesn't know
     assert equipment == "🛡️ **Equipment**" and ores.startswith("Shiny ")  # no time: it's instant
     monkeypatch.setattr(EMOJIS, "_by_name", {"res_elixir": "<:res_elixir:1>", "res_shiny_ore": "<:o:2>"})
     lines = cost_lines([u for u in units if u.remaining])
     assert "<:res_elixir:1> " in lines[0] and "<:o:2> " in lines[-1]
-    notes = upgrades_blocks(units, 10)[-1]
-    assert f"-# {UNKNOWN_NOTE}" in notes and notes[-1] == f"-# {BASE_COST_NOTE}"
 
 
-def test_unknown_costs_say_unknown():
+def test_levels_without_a_known_cost_are_called_newer_levels():
     todo = [UnitLevel("Archer Queen", "heroes", 100, 110, 105)]  # no cost data
-    assert cost_lines(todo) == ["👑 **Heroes** unknown"]
+    assert cost_lines(todo) == ["👑 **Heroes** 10\xa0newer\xa0levels"]
     known = [UnitLevel("Archer", "troops", 1, 2, None, cost=UpgradeCost(90_000, (("Elixir", 1_500_000),)))]
     assert cost_lines(known) == ["🧪 **Lab** 1d 1h · 🟣 1.5M"]
 
@@ -188,8 +185,7 @@ def test_a_cost_that_lacks_the_newest_level_counts_as_far_as_its_known(client):
     total = by_name(units)["Giant"].cost + archer.cost
     lab = " · ".join(cost_lines(units))
     assert lab.startswith(f"🧪 **Lab** {duration(total.seconds)} · ")
-    assert f"🟣 {total.resources[0][1] / 1e6:.0f}M" in lab and "+1\xa0level\xa0unknown" in lab
-    assert f"-# {UNKNOWN_NOTE}" in upgrades_blocks(units, 18)[-1]
+    assert f"🟣 {total.resources[0][1] / 1e6:.0f}M" in lab and "+1\xa0newer\xa0level" in lab
 
 
 def test_unknown_costs_are_counted_in_levels(client):
@@ -197,22 +193,85 @@ def test_unknown_costs_are_counted_in_levels(client):
     # Town Hall 18 allows levels 110, 110 and 85, and the data ends at 105, 105 and 80.
     heroes = [unit("Barbarian King", 104, 115), unit("Archer Queen", 104, 115), unit("Grand Warden", 82, 90)]
     lines = cost_lines(unit_levels(player(client, 18, heroes=heroes)))
-    assert lines[0].endswith(" · +13\xa0levels\xa0unknown")
+    assert lines[0].endswith(" · +13\xa0newer\xa0levels")
 
 
 def test_costs_too_wide_for_a_phone_show_the_resources_below():
-    """A phone would end the row between an icon and its amount, or inside "+37 levels unknown"."""
+    """A phone would end the row between an icon and its amount, or inside "+37 newer levels"."""
 
     def lab(unknown):
         elixir, dark_elixir = ("Elixir", 277_500_000), ("Dark Elixir", 2_500_000)
         cost = UpgradeCost(287 * 86400 + 16 * 3600, (elixir, dark_elixir), unknown)
         return cost_lines([UnitLevel("Archer", "troops", 1, 50, None, cost=cost)])
 
-    assert lab(0) == ["🧪 **Lab** 287d 16h · 🟣 277.5M · ⚫ 2.5M"]
-    assert lab(37) == ["🧪 **Lab** 287d 16h · +37\xa0levels\xa0unknown", "🟣 277.5M · ⚫ 2.5M"]
+    assert lab(0) == ["🧪 **Lab** 287d · 🟣 277.5M · ⚫ 2.5M"]
+    assert lab(37) == ["🧪 **Lab** 287d · +37\xa0newer\xa0levels", "🟣 277.5M · ⚫ 2.5M"]
     ores = UpgradeCost(0, (("shiny_ore", 710_220), ("glowy_ore", 49_720), ("starry_ore", 2_320)))
     gauntlet = UnitLevel("Giant Gauntlet", "equipment", 1, 27, None, cost=ores)
     assert cost_lines([gauntlet]) == ["🛡️ **Equipment**", "Shiny 710,220 · Glowy 49,720 · Starry 2,320"]
+
+
+@pytest.mark.parametrize(
+    ("days", "hours", "shown"),
+    [(99, 23, "99d 23h"), (100, 0, "100d"), (287, 16, "287d"), (1434, 5, "1,434d")],
+)
+def test_long_times_are_whole_days(days, hours, shown):
+    """The hours of a time this long say nothing, and take the room of an amount."""
+    cost = UpgradeCost(days * 86400 + hours * 3600)
+    assert cost_lines([UnitLevel("Archer", "troops", 1, 9, None, cost=cost)]) == [f"🧪 **Lab** {shown}"]
+
+
+# ------------------------------------------------------------------ the notes under the costs
+
+R_NOTE = "-# `R` rushed: below the TH17 max"
+APPROXIMATE = "-# `~` this Town Hall's max isn't known yet, so the game's overall max is shown"
+NEWER = "-# Newer levels: time and cost not known yet."
+SINCE = "-# As of December 2025: the game has lowered many since."
+BASE = "-# Without Gold Pass or boosts."
+COST = UpgradeCost(3600, (("Elixir", 1000),))
+ORE = UpgradeCost(0, (("shiny_ore", 100),))
+
+
+@pytest.mark.parametrize(
+    ("units", "notes"),
+    [
+        ([UnitLevel("Giant", "troops", 13, 14, 13, cost=COST)], [SINCE, BASE]),
+        ([UnitLevel("Giant", "troops", 12, 14, 13, cost=COST)], [R_NOTE, SINCE, BASE]),
+        # Ores haven't got cheaper, and no Gold Pass or boost makes them.
+        ([UnitLevel("Giant Gauntlet", "equipment", 1, 27, 27, cost=ORE)], []),
+        ([UnitLevel("Blizzard Axe", "equipment", 1, 33, 30)], [NEWER]),
+        # Nothing on the page has a time or a cost, so nothing says how old it is.
+        ([UnitLevel("Archer Queen", "heroes", 104, 110, 105)], [R_NOTE, NEWER]),
+        ([UnitLevel("Brand New Troop", "troops", 2, 5, None, approximate=True)], [APPROXIMATE, NEWER]),
+        (
+            [
+                UnitLevel("Giant", "troops", 12, 14, 13, cost=COST),
+                UnitLevel("Brand New Troop", "troops", 2, 5, None, approximate=True),
+                UnitLevel("Giant Gauntlet", "equipment", 1, 27, 27, cost=ORE),
+            ],
+            [R_NOTE, APPROXIMATE, NEWER, SINCE, BASE],
+        ),
+    ],
+)
+def test_a_note_stands_under_the_costs_only_when_it_applies(units, notes):
+    maxed = UnitLevel("Barbarian", "troops", 13, 13, 13, cost=UpgradeCost())
+    top, *sections = upgrades_blocks([maxed, *units], 18)
+    assert [line for line in top if line.startswith("-#")] == notes
+    assert top[len(top) - len(notes) :] == notes  # right under the costs, as one group
+    assert not any(line.startswith("-#") for block in sections for line in block)
+
+
+def test_this_coc_version_says_when_its_costs_are_from():
+    assert unit_data.costs_from(), (
+        f"coc.py {coc.__version__} is new here. Look up which month its upgrade times and costs are from, "
+        "and add it to COSTS_FROM in services/units.py: /player upgrades names that month."
+    )
+
+
+def test_a_coc_version_nobody_has_looked_at_names_no_month(monkeypatch):
+    monkeypatch.setattr(coc, "__version__", "99.0")
+    top = upgrades_blocks([UnitLevel("Giant", "troops", 13, 14, 13, cost=COST)], 18)[0]
+    assert top[-1] == BASE and "As of" not in "\n".join(top)
 
 
 def test_chip_grid_icons_line_up_levels(monkeypatch):

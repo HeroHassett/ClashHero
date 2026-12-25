@@ -96,10 +96,10 @@ def test_rushed_page_ends_with_the_units_not_unlocked():
     assert page[:-1] == rushed_blocks(UNITS, 17)  # they change no percentage
 
 
-def test_upgrades_page_has_the_same_line_above_its_total():
+def test_upgrades_page_ends_with_the_same_line():
     page = upgrades_blocks(UNITS, 17, MISSING)
-    assert page[-3] == ["🔒 **Not unlocked yet** · 3 units", "Wizard · Golem · Rage"]
-    assert page[:-3] + page[-2:] == upgrades_blocks(UNITS, 17)
+    assert page[-1] == ["🔒 **Not unlocked yet** · 3 units", "Wizard · Golem · Rage"]
+    assert page[:-1] == upgrades_blocks(UNITS, 17)
 
 
 def test_a_page_with_locked_units_doesnt_say_every_unit():

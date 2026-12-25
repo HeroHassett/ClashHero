@@ -38,6 +38,7 @@ from clashhero.services.units import (  # noqa: F401 (re-exported for the player
     _max_for,
     _static_unit,
     _unit_levels_from_models,
+    costs_from,
     remaining_cost,
     rushed_progress,
     static_top_town_hall,
@@ -48,7 +49,7 @@ from clashhero.services.units import (  # noqa: F401 (re-exported for the player
 from clashhero.utils.fmt import MISSING, clan_link, display_width, duration, pad, role_name, shown_name, ts
 from clashhero.utils.ranked import LEGEND_ONE, league_name
 from clashhero.utils.seasons import season_by_id, season_label
-from clashhero.utils.style import ICONS, SEP, bar, chip, chip_width, grid, header, summary
+from clashhero.utils.style import ICONS, SEP, bar, chip, chip_width, grid, header
 
 # ------------------------------------------------------------------ time
 
@@ -211,7 +212,8 @@ MORE_NOT_SHOWN = "-# … more not shown (too long for one Discord message)"
 _ICON_NAME = re.compile(r"<a?:(\w+):\d+>")
 _LEVEL_CHIP = re.compile(r"`[^`]*\d/[^`]*`")  # one unit: its level against its max
 
-UNIT_GROUPS = ("troops", "dark", "squads", "spells", "heroes", "pets", "equipment", "sieges")
+# Equipment last: it's the longest section, and siege machines belong to the army.
+UNIT_GROUPS = ("troops", "dark", "squads", "spells", "heroes", "pets", "sieges", "equipment")
 GROUP_TITLES = {
     "troops": "Troops",
     "dark": "Dark Troops",
@@ -431,8 +433,6 @@ def pack_blocks(
 
 
 NO_UNITS = "No units found for this player."
-UNKNOWN_NOTE = "unknown: levels newer than ClashHero's game data, so their time and cost aren't shown"
-BASE_COST_NOTE = "Times and costs are the game's base values (no Gold Pass or boosts)."
 # Where upgrades happen, each running alongside the others: (title, icon key, categories).
 UPGRADE_BUCKETS = (
     ("Lab", "🧪", ("troops", "spells", "sieges")),
@@ -457,24 +457,31 @@ def resource_text(resource: str, amount: int) -> str:
     return f"{icon} {compact(amount)}"
 
 
+def cost_time(seconds: int) -> str:
+    """``12d 4h``, and whole days from 100 on (``1,434d``)."""
+    days = seconds // 86400
+    return f"{days:,}d" if days >= 100 else duration(seconds)
+
+
 def cost_rows(place: str, units: Sequence[UnitLevel]) -> list[str]:
-    """What ``units`` still take in one ``place``: time, resources, and how many of their levels have
-    no known cost ("+2 levels unknown"; just "unknown" when none has one). When that's too wide for a
-    phone, which would part an icon from its amount, the resources get a row of their own."""
+    """What ``units`` still take in one ``place``: time, resources, and how many of their levels are
+    too new for the game data to have a cost ("+2 newer levels"; without the + when none has one). When
+    that's too wide for a phone, which would part an icon from its amount, the resources get a row of
+    their own."""
     known = [u.cost for u in units if u.cost is not None]
     total = sum(known, UpgradeCost())
     amounts = dict(total.resources)
     order = [r for r in _RESOURCE_ORDER if r in amounts]
     order += [r for r in amounts if r not in _RESOURCE_ORDER]
-    time = [duration(total.seconds)] if total.seconds else []
+    time = [cost_time(total.seconds)] if total.seconds else []
     resources = [resource_text(r, amounts[r]) for r in order if amounts[r]]
     levels = sum(u.unknown_levels for u in units)
-    unknown = [f"+{plural(levels, 'level')} unknown" if known else "unknown"] if levels else []
-    unknown = [text.replace(" ", "\xa0") for text in unknown]  # moves to the next row as a whole
-    row = f"{place} {SEP.join([*time, *resources, *unknown] or [MISSING])}"
+    newer = [f"{'+' if known else ''}{plural(levels, 'newer level')}"] if levels else []
+    newer = [text.replace(" ", "\xa0") for text in newer]  # moves to the next row as a whole
+    row = f"{place} {SEP.join([*time, *resources, *newer] or [MISSING])}"
     if not resources or row_width(row) <= PHONE_POINTS:
         return [row]
-    return [f"{place} {SEP.join([*time, *unknown])}".rstrip(), SEP.join(resources)]
+    return [f"{place} {SEP.join([*time, *newer])}".rstrip(), SEP.join(resources)]
 
 
 def cost_lines(pending: Sequence[UnitLevel]) -> list[str]:
@@ -487,6 +494,30 @@ def cost_lines(pending: Sequence[UnitLevel]) -> list[str]:
     return lines
 
 
+def cost_notes(pending: Sequence[UnitLevel], town_hall: int) -> list[str]:
+    """What the rows of ``cost_lines`` and the units below them need explained, as small lines."""
+    notes = []
+    if any(counts_as_rushed(u) for u in pending):
+        notes.append(f"`R` rushed: below the TH{town_hall - 1} max")
+    if any(u.approximate for u in pending):
+        notes.append(APPROX_NOTE)
+    if any(u.unknown_levels for u in pending):
+        notes.append("Newer levels: time and cost not known yet.")
+    # Not for equipment: the game lowered what troops, spells, heroes and pets cost, and neither the
+    # Gold Pass nor a boost saves ore.
+    if any(u.cost is not None and u.category != "equipment" for u in pending):
+        if month := costs_from():
+            notes.append(f"As of {month}: the game has lowered many since.")
+        notes.append("Without Gold Pass or boosts.")
+    return [f"-# {note}" for note in notes]
+
+
+def max_levels_line(prog: Progress) -> str:
+    """``▰▰▰▱ **72.3%** of max levels``."""
+    share = percent(prog.done, prog.total, empty=100)
+    return f"{progress_bar(prog.done, prog.total)} **{share}** of max levels"
+
+
 def units_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]:
     """/player units: every unit's level against its max at the player's Town Hall."""
     if not units:
@@ -496,8 +527,7 @@ def units_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]:
     blocks = [
         [
             header("Units", th_header_icon(town_hall, "📊"), f"at TH{town_hall}{SEP}{maxed}"),
-            f"{progress_bar(prog.done, prog.total)} **{percent(prog.done, prog.total, empty=100)}**"
-            " of max levels",
+            max_levels_line(prog),
         ]
     ]
     for group, members in group_units(units):
@@ -515,9 +545,9 @@ def units_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]:
 def upgrades_blocks(
     units: Sequence[UnitLevel], town_hall: int, locked: Sequence[UnitLevel] = ()
 ) -> list[list[str]]:
-    """/player upgrades: units below their max at the player's Town Hall, per section, with the
-    time and resources left for each place upgrades happen (lab, heroes, pets, ...), and the units
-    they haven't unlocked (``locked``), which no number counts."""
+    """/player upgrades: the time and resources left for each place upgrades happen (lab, heroes,
+    pets, ...), the units below their max at the player's Town Hall per section, and the ones they
+    haven't unlocked (``locked``), which no number counts."""
     icon = th_header_icon(town_hall, "⬆️")
     if not units:
         return [[header("Upgrades", icon, f"at TH{town_hall}"), NO_UNITS]]
@@ -531,8 +561,10 @@ def upgrades_blocks(
     blocks = [
         [
             header("Upgrades left", icon, f"at TH{town_hall}"),
+            max_levels_line(prog),
             f"{plural(len(pending), 'upgrade', bold=True)}{SEP}{plural(levels_left, 'level', bold=True)}",
             *cost_lines(pending),
+            *cost_notes(pending, town_hall),
         ]
     ]
     for group, members in group_units(units):
@@ -540,43 +572,17 @@ def upgrades_blocks(
         if not todo:
             continue
         _, gp = upgrade_progress(members)
-        names = [unit_label(u) for u in todo]
-        levels = [level_text(u.level, u.max_for_th, u.approximate) for u in todo]
-        nw, lw = chip_width(names), chip_width(levels)
-        rows = [
-            chip(f"{pad(name, nw)} {pad(lv, lw, right=True)}")
-            + (f" {chip('R')}" if counts_as_rushed(u) else "")
-            for name, lv, u in zip(names, levels, todo, strict=True)
+        cells = [
+            (
+                unit_label(u),
+                level_text(u.level, u.max_for_th, u.approximate),
+                " R" if counts_as_rushed(u) else "",
+            )
+            for u in todo
         ]
-        blocks.append(
-            [
-                group_header(group),
-                *rows,
-                summary(
-                    "time",
-                    plural(len(todo), "upgrade"),
-                    plural(sum(u.remaining for u in todo), "level"),
-                    f"{percent(gp.done, gp.total, digits=0, empty=100)} done",
-                ),
-            ]
-        )
-    blocks += still_locked
-    blocks.append(
-        [
-            f"{progress_bar(prog.done, prog.total)} **{percent(prog.done, prog.total, empty=100)}**"
-            " of max levels"
-        ]
-    )
-    notes = []
-    if any(counts_as_rushed(u) for u in pending):
-        notes.append(f"`R` rushed: below the TH{town_hall - 1} max")
-    if any(u.approximate for u in pending):
-        notes.append(APPROX_NOTE)
-    if any(u.unknown_levels for u in pending):
-        notes.append(UNKNOWN_NOTE)
-    notes.append(BASE_COST_NOTE)
-    blocks.append([f"-# {note}" for note in notes])
-    return blocks
+        done = f"· {percent(gp.done, gp.total, digits=0, empty=100)} done"
+        blocks.append([group_header(group, done), *chip_grid(cells)])
+    return blocks + still_locked
 
 
 @dataclass(frozen=True)
