@@ -28,7 +28,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import lru_cache
-from itertools import zip_longest
+from itertools import groupby, zip_longest
+from operator import itemgetter
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -309,50 +310,62 @@ _READING = {"R": "R", "AL": "R", "L": "L", "EN": "0", "AN": "0", "NSM": "m"}
 # Words read from right to left with all that is between them, and a number behind them: like
 # another word, it stands on their left. x is a character that their font doesn't have.
 _RIGHT_TO_LEFT = re.compile(r"R([^x]*R)?m*([^Lx()]*(0|\(0+\)))?")
+# Their pieces when there are emojis (e) between them: words read from left to right with all that is
+# between them and the numbers beside them, an emoji, or whatever else.
+_PIECE = re.compile(r"0*L([^R]*[L0])?m*|e|(?P<rest>((?!0*L)[^e])+)")
 
 
-def _join_right_to_left(chars: list[Run]) -> None:
-    """Give Arabic and Hebrew words a font that joins their letters and draws them from right to
-    left. Pillow needs FriBiDi for that; without it they stay as they are."""
+def _pieces(chars: Sequence[Run]) -> list[Sequence[Run]]:
+    """``chars`` as they stand from left to right. Arabic and Hebrew words get a font that joins their
+    letters and draws them from right to left. Pillow needs FriBiDi for that; without it they stay as
+    they are."""
     first = next(((ch, f) for ch, f in chars if unicodedata.bidirectional(ch) in ("R", "AL")), None)
     if first is None or not features.check("raqm"):
-        return
+        return [chars]
     font = first[1]
     noto = _script_font(first[0], font.size)
     if any(f is noto for _, f in chars):  # it has a letter that the first font lacks: it draws them all
         font = noto
 
     def reading(ch: str, drawn_by: Font) -> str:
-        if isinstance(drawn_by, _EmojiFont):
-            return " "
-        if not _has_glyph(font, ch):
+        emoji = isinstance(drawn_by, _EmojiFont)
+        if not emoji and not _has_glyph(font, ch):
             return "x"
-        return ch if ch in "()" else _READING.get(unicodedata.bidirectional(ch), " ")
+        return ch if ch in "()" else _READING.get(unicodedata.bidirectional(ch), "e" if emoji else " ")
 
     joining = _joining_font(font.path, font.size, font.index)
+    pieces, done = [], 0
     for match in _RIGHT_TO_LEFT.finditer("".join(reading(ch, f) for ch, f in chars)):
-        words = slice(*match.span())
-        if any(isinstance(f, _EmojiFont) for _, f in chars[words]):
-            chars[words] = _from_the_right(chars[words], joining)
+        pieces.append(chars[done : match.start()])
+        words = [(ch, f if isinstance(f, _EmojiFont) else joining) for ch, f in chars[slice(*match.span())]]
+        if all(f is joining for _, f in words):
+            pieces.append(words)
         else:
-            chars[words] = [(ch, joining) for ch, _ in chars[words]]
+            pieces += _from_the_right(words, match[0], joining)
+        done = match.end()
+    return [*pieces, chars[done:]]
 
 
-def _from_the_right(chars: Sequence[Run], joining: ImageFont.FreeTypeFont) -> list[Run]:
-    """Words with an emoji between them, the first one on the right. ``joining`` turns the letters of a
-    piece around, but it hasn't got the emoji, so the pieces are turned around here."""
-    pieces: list[list[Run]] = [[]]
-    for ch, font in chars:
-        if ch == " " or isinstance(font, _EmojiFont):
-            pieces += [[(ch, font)], []]
-        else:
-            pieces[-1].append((ch, joining))
-    return [char for piece in reversed(pieces) for char in piece]
+def _from_the_right(words: Sequence[Run], reading: str, joining: ImageFont.FreeTypeFont) -> list[list[Run]]:
+    """The pieces of words with an emoji between them, the first one on the right. ``joining`` turns a
+    piece around by itself, but it hasn't got the emoji."""
+    pieces: list[list[Run]] = []
+    for match in _PIECE.finditer(reading):
+        piece = words[slice(*match.span())]
+        if match["rest"]:  # the mark says that it's read from the right: it may have no such letter
+            piece = [("\u200f", joining), *piece]
+        pieces.insert(0, piece)
+    return pieces
 
 
 def _runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
-    """Split ``text`` into runs drawable with one font each (:func:`_font_for`).
-    Characters no font has are left out rather than drawn as boxes, and the
+    """Split ``text`` into runs drawable with one font each, from left to right."""
+    return _in_runs(_drawable(text, fonts))
+
+
+def _drawable(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
+    """The characters of ``text``, each with what draws it (:func:`_font_for`).
+    Those no font has are left out rather than drawn as boxes, and the
     spaces around them collapse."""
     chars: list[Run] = []
     for ch, after in zip(text, f"{text} "[1:], strict=True):
@@ -365,14 +378,15 @@ def _runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
             chars.append((ch, font))
     while chars and chars[-1][0] == " ":
         chars.pop()
-    _join_right_to_left(chars)
-    runs: list[Run] = []
-    for ch, font in chars:
-        if runs and runs[-1][1] is font:
-            runs[-1] = (runs[-1][0] + ch, font)
-        else:
-            runs.append((ch, font))
-    return runs
+    return chars
+
+
+def _in_runs(chars: Sequence[Run]) -> list[Run]:
+    return [
+        ("".join(ch for ch, _ in same), font)
+        for piece in _pieces(chars)
+        for font, same in groupby(piece, key=itemgetter(1))
+    ]
 
 
 def _name_or_tag(name: str | None, tag: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> str:
@@ -388,24 +402,14 @@ def _runs_width(runs: Sequence[Run]) -> float:
 
 def fit_runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont], max_width: float) -> list[Run]:
     """Runs for ``text`` cut with an ellipsis to fit ``max_width`` (drawing-scale px)."""
-    runs = _runs(text, fonts)
-    if _runs_width(runs) <= max_width:
-        return runs
-    ellipsis = ("…", fonts[0])
-    chars = [(ch, font) for s, font in runs for ch in s]
-    while chars:
+    chars = _drawable(text, fonts)
+    runs = _in_runs(chars)
+    while chars and _runs_width(runs) > max_width:
         chars.pop()
         while chars and chars[-1][0] == " ":
             chars.pop()
-        regrouped: list[Run] = []
-        for ch, font in chars:
-            if regrouped and regrouped[-1][1] is font:
-                regrouped[-1] = (regrouped[-1][0] + ch, font)
-            else:
-                regrouped.append((ch, font))
-        if _runs_width([*regrouped, ellipsis]) <= max_width:
-            return [*regrouped, ellipsis]
-    return [ellipsis]
+        runs = [*_in_runs(chars), ("…", fonts[0])]
+    return runs
 
 
 class _Pen(ImageDraw.ImageDraw):
