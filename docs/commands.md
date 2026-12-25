@@ -281,7 +281,7 @@ Signups for CWL and wars, suggested lineups, pings
 | `/roster post <roster> [channel]` | 🔒 Post a roster with Signup / Opt-out buttons (kept up to date) |
 | `/roster suggest <roster> [size] [substitutes] [cwl_seasons] [scoring] [apply]` | Rank eligible players by war history, strength and more |
 | `/roster show <roster>` | Show a roster |
-| `/roster ping <roster> [ping_option] [group] [message]` | 🔒 Ping roster members (asks for confirmation) |
+| `/roster ping <roster> [ping_option] [group] [message] [channel]` | 🔒 Ping roster members (asks for confirmation) |
 | `/roster autoping off <roster> [which]` | 🔒 Stop automatic pings for a roster |
 | `/roster autoping set <roster> [hours_before_end] [hours_before_start] [message] [channel]` | 🔒 Ping unregistered clan members before a roster starts or closes |
 | `/roster clear <roster>` | 🔒 Remove every signup from a roster (asks first) |

@@ -982,6 +982,19 @@ async def test_no_roster_ping_arrives_after_signups_have_closed(db, clock, quick
     assert app.place(HERE).tries and not app.place(HERE).posts
 
 
+async def test_no_ping_before_the_start_arrives_after_signups_have_closed(db, clock, quick_clock, roster):
+    """It asks people to sign up, and for CWL that ends the evening before the start."""
+    start = (START + timedelta(hours=12)).isoformat()
+    await rosters_repo.update_roster(db, roster, start_time=start, autoping_end_hours=None)
+    await rosters_repo.set_autoping(db, roster, start_hours=12)
+    app = App(db, quick_clock)
+    cog = rosters_cog.Rosters(app)
+    clock.set(START + timedelta(minutes=49, seconds=55))
+    app.away = quick_clock() + 6
+    await every_minute(clock, 10, lambda: cog.run_autopings(clock()), step=5)
+    assert app.place(HERE).tries and not app.place(HERE).posts
+
+
 async def test_a_roster_ping_cut_off_by_a_restart_is_due_again(db, clock, quick_clock, roster):
     app = App(db, quick_clock)
     cog = rosters_cog.Rosters(app)

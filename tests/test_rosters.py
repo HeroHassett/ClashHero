@@ -508,10 +508,7 @@ async def test_autopings_stop_with_the_clan_and_come_back_with_it(db):
     assert [r["id"] for r in await repo.autoping_rosters(db)] == [rid]
 
 
-async def test_autoping_columns_and_clone(db):
-    from datetime import UTC, datetime
-
-    now = datetime(2026, 11, 7, tzinfo=UTC)
+async def test_autoping_columns(db):
     await db.add_guild_clan(1, "#C")
     rid = await make(db, end_time="2026-11-08T00:00:00+00:00")
     await repo.set_autoping(db, rid, start_hours=None, end_hours=3, message="go", channel_id=55)
@@ -519,14 +516,10 @@ async def test_autoping_columns_and_clone(db):
     row = await repo.get_roster(db, rid)
     assert (row["autoping_end_hours"], row["autoping_message"], row["autoping_channel_id"]) == (3, "go", 55)
     assert [r["id"] for r in await repo.autoping_rosters(db)] == [rid]
-    clone = await repo.get_roster(db, await repo.clone_roster(db, rid, "Next", now=now))
-    # the clone keeps the "sent" marker, so the window the original already pinged isn't pinged twice
-    assert clone["autoping_end_hours"] == 3 and clone["autoping_end_sent"] == "2026-11-08T00:00:00+00:00"
-    assert repo.autoping_due(clone, now.replace(hour=22)) == []
     await repo.set_autoping(db, rid, start_hours=None, end_hours=None, message=None, channel_id=None)
     row = await repo.get_roster(db, rid)
     assert row["autoping_end_hours"] is None and row["autoping_end_sent"] == "2026-11-08T00:00:00+00:00"
-    assert [r["id"] for r in await repo.autoping_rosters(db)] == [clone["id"]]
+    assert await repo.autoping_rosters(db) == []
     with pytest.raises(ValueError):
         await repo.mark_autoping_sent(db, rid, "middle", "x")
 
@@ -626,7 +619,7 @@ def test_roster_list_line():
         "channel_id": None,
         "message_id": None,
     }
-    assert roster_list_line(r, 5) == "` 3/15` **CWL main** 🔔\n-# #C · 🏆 CWL · 🔒 closed"
+    assert roster_list_line(r, 5) == "` 3/15` **CWL main**\n-# #C · 🏆 CWL · 🔒 closed"  # it won't ping
     plain = {**r, "clan_name": "Clan_1", "closed": 0, "autoping_end_hours": None, "category": "esports"}
     assert roster_list_line(plain) == "`3/15` **CWL main**\n-# Clan\\_1 · 🎮 E-Sports"
     # posted, with a deadline: the name is the way to the post
@@ -636,6 +629,10 @@ def test_roster_list_line():
     assert name == "`3/15` **[CWL\\_1](https://discord.com/channels/1/5/6)**"
     assert about == f"-# Clan\\_1 · 🎮 E-Sports · closes {ts(end, 'R')}"
     assert roster_list_line(posted, now=end).endswith(" · 🔒 closed")
+    pings = {**plain, "end_time": end.isoformat(), "autoping_end_hours": 6}
+    assert roster_list_line(pings, now=end - timedelta(hours=7)).startswith("`3/15` **CWL main** 🔔\n")
+    pinged = {**pings, "autoping_end_sent": end.isoformat()}
+    assert roster_list_line(pinged, now=end - timedelta(hours=5)).startswith("`3/15` **CWL main**\n")
 
 
 def test_signup_result_embeds():

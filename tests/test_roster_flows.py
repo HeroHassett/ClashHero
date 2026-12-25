@@ -1310,7 +1310,9 @@ async def test_the_list_only_explains_a_mark_it_has(db, settings):
     await make(db, "Quiet 🔔", closed=1)
     # that bell is only its name, and "closed" stands beside its lock
     assert (await listed(settings)).footer.text is None
-    await make(db, "Loud", autoping_end_hours=6)
+    await make(db, "Over", autoping_end_hours=6, end_time="2026-01-01T00:00:00+00:00")
+    assert (await listed(settings)).footer.text is None  # nobody is pinged any more
+    await make(db, "Loud", autoping_end_hours=6, end_time="2099-01-01T00:00:00+00:00")
     assert (await listed(settings)).footer.text == "🔔 auto-ping on"
 
 
@@ -1480,10 +1482,10 @@ async def test_unregistered_ping_follows_signup_rules(db):
     roster = await repo.get_roster(db, rid)
     assert await views.unregistered_targets(db, roster) == {4}  # R11
     cog = cog_mod.Rosters(bot)
-    it = FakeInteraction(bot)
+    it = FakeInteraction(bot, channel=FakeChannel(5))
     await cog.ping.callback(cog, it, str(rid), NS(value="unregistered"))
     view = it.response.last("send")["view"]
-    assert view.users == [4] and "**1** user(s)" in it.response.last("send")["embed"].description
+    assert view.users == [4] and "**1** person" in it.response.last("send")["embed"].description
     assert cog_mod.Rosters.ping._params["message"].max_value == 1500  # R10
 
 
@@ -1509,7 +1511,7 @@ async def ask_to_ping(db, channel, **options):
     ("typed", "header"),
     [
         ("Please sign up before Friday!", "**CWL January**: Please sign up before Friday!"),
-        (None, "**CWL January**"),
+        (None, "You're on the roster **CWL January**."),
     ],
 )
 async def test_roster_ping_posts_what_was_typed(db, still_manager, typed, header):
@@ -1520,11 +1522,14 @@ async def test_roster_ping_posts_what_was_typed(db, still_manager, typed, header
     assert [content for content, _ in channel.sent] == [f"{header}\n<@7>"]
 
 
-@pytest.mark.parametrize(("typed", "shown"), [("Sign up!", "\n\nYour message:\nSign up!"), (None, "")])
-async def test_the_ping_question_shows_the_typed_message(db, typed, shown):
+@pytest.mark.parametrize(
+    ("typed", "shown"),
+    [("Sign up!", "**CWL January**: Sign up!"), (None, "You're on the roster **CWL January**.")],
+)
+async def test_the_ping_question_shows_what_will_be_posted(db, typed, shown):
     question = await ask_to_ping(db, FakeChannel(5), message=typed)
-    asked = "Ping **1** user(s) (**everyone**) for **CWL January**?"
-    assert question["embed"].description == asked + shown
+    asked = "Ping **1** person who is signed up for **CWL January** here in <#5>?"
+    assert question["embed"].description == f"{asked}\n\n>>> {shown}"
 
 
 async def test_the_ping_button_asks_for_the_role_again(db):
@@ -1551,18 +1556,21 @@ async def test_roster_ping_checks_the_channel_before_it_asks(db):
 async def test_confirm_ping_sends_chunks_and_answers_errors(db, still_manager):
     channel = FakeChannel(5)
     bot = FakeBot(db)
-    view = cog_mod._ConfirmPing("CWL*", set(range(10**17, 10**17 + 150)), "x" * 1500)
+    everyone = views.PingPlan(set(range(10**17, 10**17 + 150)), text="Hello " + "x" * 1500)
+    view = cog_mod._ConfirmPing("CWL*", everyone, channel)
     it = FakeInteraction(bot, channel=channel)
     await view.confirm.callback(it)
     assert it.response.last("edit")["view"] is None
+    said = it.response.last("edit")["embed"].description
+    assert said == r"✅ Pinging **150** people in <#5> for **CWL\***."
     assert len(channel.sent) >= 3 and all(len(c) <= 2000 for c, _ in channel.sent)
-    assert channel.sent[0][0].startswith(r"**CWL\***: x")
+    assert channel.sent[0][0].startswith("Hello x")
     assert sum(c.count("<@") for c, _ in channel.sent) == 150
     assert all(kw["allowed_mentions"].users is True for _, kw in channel.sent)
     failing = FakeInteraction(bot)
     await view.on_error(failing, discord.Forbidden(NS(status=403, reason="Forbidden"), "no"), view.confirm)
     assert "missing Discord permissions" in failing.response.last("send")["embed"].description
-    cancel = cog_mod._ConfirmPing("CWL", {1}, None)
+    cancel = cog_mod._ConfirmPing("CWL", views.PingPlan({1}), channel)
     it = FakeInteraction(bot, channel=channel)
     await cancel.cancel.callback(it)
     assert it.response.last("edit")["embed"].description == "❌ Cancelled."
@@ -1572,7 +1580,8 @@ async def test_roster_ping_pings_only_the_signed_up_players(db, still_manager):
     """A role or @everyone typed into the ping's message is shown but never pings: only the
     roster's players are mentioned (the bot can ping roles nobody else can)."""
     channel = FakeChannel(5)
-    view = cog_mod._ConfirmPing("CWL", {11}, "@everyone <@&42> war starts soon")
+    plan = views.PingPlan({11}, text="@everyone <@&42> war starts soon")
+    view = cog_mod._ConfirmPing("CWL", plan, channel)
     await view.confirm.callback(FakeInteraction(FakeBot(db), channel=channel))
     [(content, kw)] = channel.sent
     mentions = kw["allowed_mentions"]
@@ -1845,7 +1854,7 @@ async def test_not_participating_and_pings(db):
     # B has answered: only the clan members who haven't (C and D) are "unregistered"
     assert await views.unregistered_targets(db, roster) == {9, 10}
     cog = cog_mod.Rosters(bot)
-    it = FakeInteraction(bot)
+    it = FakeInteraction(bot, channel=FakeChannel(5))
     await cog.ping.callback(cog, it, str(rid), NS(value="everyone"))
     assert it.response.last("send")["view"].users == [7]
 

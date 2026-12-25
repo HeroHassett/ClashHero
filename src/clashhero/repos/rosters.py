@@ -83,8 +83,10 @@ _EDITABLE = frozenset(
         "scoring_weights",
     }
 )
-# A clone keeps the auto-ping "sent" markers, so it doesn't ping the same window a second time.
-_CLONE_COLUMNS = sorted(_EDITABLE - {"name", "channel_id", "message_id", "closed"})
+# A clone starts without the auto-ping: with it, everybody who hasn't answered would be pinged twice.
+_CLONE_COLUMNS = sorted(
+    k for k in _EDITABLE - {"name", "channel_id", "message_id", "closed"} if not k.startswith("autoping_")
+)
 AUTOPING_KINDS = ("start", "end")
 
 
@@ -771,16 +773,18 @@ async def set_autoping(
     end_hours: float | None = _KEEP,
     message: str | None = _KEEP,
     channel_id: int | None = _KEEP,
+    again: Iterable[str] = (),
 ) -> None:
     """Configure the auto-ping; only the settings passed change (None turns one off). Sent
     markers are kept, so turning it off and on again inside a window that already pinged
-    doesn't ping twice."""
+    doesn't ping twice; ``again`` names the kinds that are to ping once more."""
     fields = {
         "autoping_start_hours": start_hours,
         "autoping_end_hours": end_hours,
         "autoping_message": message,
         "autoping_channel_id": channel_id,
     }
+    fields |= {f"autoping_{kind}_sent": None for kind in again}
     await update_roster(db, roster_id, **{k: v for k, v in fields.items() if v is not _KEEP})
 
 
