@@ -748,7 +748,7 @@ class Rosters(BaseCog):
         res = await views.signup(
             self.bot, interaction.guild, row, [tag], actor=interaction.user, group_id=gid
         )
-        await interaction.followup.send(embed=res.embed(), ephemeral=True)
+        await interaction.followup.send(embed=res.embed(row["name"]), ephemeral=True)
 
     @roster.command(name="optout", description="Remove one of your accounts from a roster")
     @app_commands.autocomplete(roster=roster_autocomplete, account=player_autocomplete)
@@ -1042,7 +1042,9 @@ class Rosters(BaseCog):
     )
     @app_commands.autocomplete(roster=roster_autocomplete, group=group_autocomplete)
     @app_commands.describe(
-        tags="Player tags separated by spaces/commas/newlines", user="Add all of this user's accounts"
+        tags="Player tags separated by spaces/commas/newlines",
+        user="Add all of this user's accounts",
+        group="Group to put them in (default: the first one open to players, so that they can change it)",
     )
     @manager("roster")
     async def manage_add(
@@ -1064,7 +1066,7 @@ class Rosters(BaseCog):
         res = await views.signup(
             self.bot, interaction.guild, row, found, actor=interaction.user, group_id=gid, as_manager=True
         )
-        await interaction.followup.send(embed=res.embed(), ephemeral=True)
+        await interaction.followup.send(embed=res.embed(row["name"]), ephemeral=True)
 
     @manage.command(name="remove", description="Remove players from a roster")
     @app_commands.autocomplete(roster=roster_autocomplete)

@@ -13,11 +13,13 @@ import asyncio
 import json
 import logging
 import re
+import unicodedata
 import weakref
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import zip_longest
 from typing import Any
 
 import coc
@@ -25,7 +27,7 @@ import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._accounts_ui import account_options
+from clashhero.cogs._accounts_ui import MAX_OPTIONS, account_options
 from clashhero.cogs._base import ExpiringView, UpdatedReply, send_error
 from clashhero.cogs._info_embeds import PHONE_POINTS, progress_bar, row_width, shorten_icons
 from clashhero.cogs._log_embeds import arrow, clan_author
@@ -42,6 +44,7 @@ from clashhero.services.snapshots import PlayerSnap
 from clashhero.utils.checks import Scope, has_permission, require
 from clashhero.utils.fmt import (
     MISSING,
+    and_list,
     cell_text,
     clan_link,
     clip,
@@ -69,6 +72,7 @@ CATEGORY_ICONS = {"cwl": "cwl", "war": "war", "trophy": "trophy", "esports": "�
 BUTTON_EMOJIS = {"signup": ("ui_arrow_up", "➕"), "optout": ("ui_arrow_down", "➖"), "refresh": ("", "🔄")}
 
 _BIDI = re.compile("[؜‎‏‪-‮⁦-⁩]")
+_BLANK = frozenset("\u115f\u1160\u2800\u3164\uffa0")  # letters that draw nothing
 
 
 class RosterError(app_commands.AppCommandError):
@@ -96,14 +100,26 @@ def th_range(low: int | None, high: int | None) -> str:
     return ""
 
 
+def _seen(ch: str) -> bool:
+    return ch not in _BLANK and unicodedata.category(ch)[0] not in "CZ"
+
+
 def safe_name(name: str | None, fallback: str = MISSING) -> str:
-    """A player or group name without direction controls (they reverse the rest of the line)."""
-    return _BIDI.sub("", name or "").strip() or fallback
+    """A player or group name without direction controls (they reverse the rest of the line);
+    ``fallback`` when there's nothing to see in it."""
+    text = _BIDI.sub("", name or "").strip()
+    return text if any(map(_seen, text)) else fallback
 
 
 def md_name(name: str | None, fallback: str = MISSING) -> str:
     """``safe_name`` escaped for Markdown, so ``*``, ``_`` or ``|`` in a name can't restyle the line."""
     return escape_markdown(safe_name(name, fallback))
+
+
+def player_text(name: str | None, tag: str) -> str:
+    """``**Name** (`#TAG`)``, or only the tag without a name to show."""
+    shown = md_name(name, "")
+    return f"**{shown}** (`{tag}`)" if shown else f"`{tag}`"
 
 
 def clip_items(items: Sequence[str], limit: int = FIELD_LIMIT) -> list[str]:
@@ -140,6 +156,21 @@ def names_text(names: Sequence[str], limit: int = 1500, *, bold: bool = True) ->
         out.append(item)
         used += len(item) + 2
     return ", ".join(out)
+
+
+def who_text(names: Sequence[str]) -> str:
+    """``**A**, **B** and **C**``; more names than fit a sentence are cut short as in ``names_text``."""
+    if len(names) > MAX_OPTIONS:
+        return names_text(names)
+    return and_list([f"**{md_name(n)}**" for n in names])
+
+
+def _by_group(signups: Iterable[tuple[str, str | None]]) -> dict[str | None, list[str]]:
+    """{group: names}."""
+    out: dict[str | None, list[str]] = {}
+    for name, group in signups:
+        out.setdefault(group, []).append(name)
+    return out
 
 
 def _val(row: Mapping[str, Any], key: str) -> Any:
@@ -201,10 +232,29 @@ def with_skipped(text: str, heading: str, errors: Sequence[str]) -> str:
     return f"{text}\n\n{heading}\n{skipped_text(errors)}" if errors else text
 
 
+def _moved_lines(moved: Iterable[tuple[str, str | None]]) -> list[str]:
+    return [f"Moved {names_text(names)} to **{md_name(g)}**." for g, names in _by_group(moved).items()]
+
+
+def _unchanged_line(unchanged: Iterable[tuple[str, str | None]]) -> str:
+    items = [f"**{md_name(n)}**" + (f" ({md_name(g)})" if g else "") for n, g in unchanged]
+    return f"Already signed up: {names_text(items, bold=False)}."
+
+
+def _said_no_lines(signups: Iterable[tuple[str, str | None]], down: str, roster: str) -> list[str]:
+    """``**A** and **B** are down as **Not participating** for **CWL**.``, for those who said so."""
+    said_no = _by_group(x for x in signups if repo.is_not_participating(x[1]))
+    return [
+        f"{who_text(names)} {'is' if len(names) == 1 else 'are'} {down} as **{md_name(g)}** for {roster}."
+        for g, names in said_no.items()
+    ]
+
+
 @dataclass
 class SignupResult:
-    added: list[str] = field(default_factory=list)  # names (raw: escaped when shown)
+    added: list[tuple[str, str | None]] = field(default_factory=list)  # (name, group); names are raw
     moved: list[tuple[str, str]] = field(default_factory=list)  # (name, new group)
+    moved_from: list[str | None] = field(default_factory=list)  # the group each of them was in
     unchanged: list[tuple[str, str | None]] = field(default_factory=list)  # (name, current group)
     errors: list[str] = field(default_factory=list)
 
@@ -212,25 +262,24 @@ class SignupResult:
     def changed(self) -> bool:
         return bool(self.added or self.moved)
 
-    def _moved_lines(self) -> list[str]:
-        by_group: dict[str, list[str]] = {}
-        for name, group in self.moved:
-            by_group.setdefault(group, []).append(name)
-        return [f"Moved {names_text(names)} to **{md_name(g)}**." for g, names in by_group.items()]
-
-    def _unchanged_text(self) -> str:
-        items = [f"**{md_name(n)}**" + (f" ({md_name(g)})" if g else "") for n, g in self.unchanged]
-        return f"Already signed up: {names_text(items, bold=False)}."
-
-    def embed(self) -> discord.Embed:
+    def embed(self, roster_name: str) -> discord.Embed:
         """Green with what changed or was already done (then who wasn't added), or red when nothing
-        was."""
-        parts = []
-        if self.added:
-            parts.append(f"Signed up {names_text(self.added)}.")
-        parts += self._moved_lines()
-        if self.unchanged:
-            parts.append(self._unchanged_text())
+        was. "Not participating" is an answer, not a signup, and reads like one."""
+        roster = f"**{md_name(roster_name)}**"
+        parts = [
+            *_said_no_lines([*self.added, *self.moved], "down", roster),
+            *_said_no_lines(self.unchanged, "already down", roster),
+        ]
+        added, moved, unchanged = (
+            [x for x in signups if not repo.is_not_participating(x[1])]
+            for signups in (self.added, self.moved, self.unchanged)
+        )
+        for group, names in _by_group(added).items():
+            where = f" in **{md_name(group)}**" if group else ""
+            parts.append(f"Signed up {names_text(names)} for {roster}{where}.")
+        parts += _moved_lines(moved)
+        if unchanged:
+            parts.append(_unchanged_line(unchanged))
         if parts:
             return ok_embed(with_skipped(clip_lines(parts, 3000), "Not added:", self.errors))
         if len(self.errors) > 1:
@@ -432,8 +481,9 @@ async def signup(
     roster before its deadline, and a group players may pick; manager adds bypass the lock and
     per-user limit but still respect eligibility. Signing up an account that's already on the
     roster never moves it unless a group is chosen, and never undoes a manager's placement.
-    ``placed_by_manager`` (default: ``as_manager``) locks the placement so the player can't
-    change it; an import passes False to leave players free to pick their group.
+    Without a group it goes to the first one players may pick. ``placed_by_manager`` (default:
+    a manager chose the group) locks the placement so the player can't change it; an import passes
+    False to leave players free to pick their group.
     "Not participating" signups take no slot and don't get the roster role."""
     db = bot.db
     now = now or datetime.now(UTC)
@@ -452,11 +502,13 @@ async def signup(
             actor=actor,
             group_id=group_id,
             as_manager=as_manager,
-            placed_by_manager=as_manager if placed_by_manager is None else placed_by_manager,
+            placed_by_manager=(
+                as_manager and group_id is not None if placed_by_manager is None else placed_by_manager
+            ),
             now=now,
         )
     if roster_now is not None:
-        await _after_signup(bot, guild, roster_now, res, roles, actor)
+        await _after_signup(bot, guild, roster_now, res, roles, actor, as_manager=as_manager)
     return res
 
 
@@ -494,10 +546,10 @@ async def _signup_locked(
             res.errors.append(f"Only roster managers can put players in **{md_name(group['name'])}**.")
             return res, roles
         target = group_id
-    elif as_manager:
-        target = await repo.default_group_id(db, roster["id"])
     else:
         target = await repo.self_group_id(db, roster["id"])
+        if target is None and as_manager:  # every group is for managers only
+            target = await repo.default_group_id(db, roster["id"])
     out = sitting_out_ids(groups.values())
     target_out = target in out
     full = repo.Reason(f"the roster is full ({roster['max_members']})", "The roster is full")
@@ -530,10 +582,7 @@ async def _signup_locked(
                     roles.give.add(owner)
                 continue
             if not as_manager and existing["placed_by_manager"]:
-                where = f"**{md_name(current['name'])}**" if current else "its place"
-                res.errors.append(
-                    f"{md_name(name)} was put in {where} by a roster manager; ask one to move it."
-                )
+                res.errors.append(f"{md_name(name)} {_placed(current['name'] if current else None)}")
                 continue
             if was_out and not target_out:  # back in: it takes a slot again
                 if count >= roster["max_members"]:
@@ -544,6 +593,7 @@ async def _signup_locked(
                     continue
             await repo.set_member_group(db, roster["id"], tag, target, by_manager=placed_by_manager)
             res.moved.append((name, groups[target]["name"]))
+            res.moved_from.append(current["name"] if current else None)
             count += int(was_out and not target_out) - int(target_out and not was_out)
             if owner is not None:
                 (roles.check if target_out else roles.give).add(owner)
@@ -584,23 +634,29 @@ async def _signup_locked(
         )
         if not target_out:
             count += 1
-        res.added.append(name)
+        res.added.append((name, groups[target]["name"] if target in groups else None))
         if owner is not None and not target_out:
             roles.give.add(owner)
     return res, roles
 
 
-async def _after_signup(bot, guild, roster, res: SignupResult, roles: RoleChanges, actor) -> None:
+async def _after_signup(
+    bot, guild, roster, res: SignupResult, roles: RoleChanges, actor, *, as_manager: bool
+) -> None:
     if roster["role_id"]:
         for uid in roles.give:
             await _set_role(guild, uid, roster["role_id"], add=True)
         await _drop_roles(bot, guild, roster, roles.check)
-    if res.added:
-        await _log_change(bot, guild, roster, actor, "joined", res.added)
-    by_group: dict[str, list[str]] = {}
-    for name, group in res.moved:
-        by_group.setdefault(group, []).append(name)
-    for group, names in by_group.items():
+    joined = [(name, group, None) for name, group in res.added]
+    moved = _by_group(res.moved)
+    for group in [g for g in moved if repo.is_not_participating(g) and not as_manager]:
+        # The player's own answer, whether or not the account was on the roster before.
+        joined += [(name, group, old) for name, old in zip(moved.pop(group), res.moved_from, strict=True)]
+    if joined:
+        names, groups, was_in = zip(*joined, strict=True)
+        verb = "added" if as_manager else "joined"
+        await _log_change(bot, guild, roster, actor, verb, names, groups=groups, was_in=was_in)
+    for group, names in moved.items():
         await _log_change(bot, guild, roster, actor, f"moved to {group}", names)
     if res.changed:
         await refresh_post(bot, roster["id"])
@@ -621,7 +677,8 @@ async def opt_out(
     db = bot.db
     now = now or datetime.now(UTC)
     removed: list[str] = []
-    users: set[int] = set()
+    was_in: list[str | None] = []
+    owners: set[int | None] = set()
     async with guild_lock(roster["guild_id"]):
         current = await repo.get_roster(db, roster["id"])
         if current is None:
@@ -634,11 +691,12 @@ async def opt_out(
             if m is None or not await repo.remove_member(db, current["id"], tag):
                 continue
             removed.append(safe_name(m["name"], tag))
-            if m["user_id"]:
-                users.add(m["user_id"])
+            was_in.append(m["group_name"])
+            owners.add(m["user_id"])
     if removed:
-        await _drop_roles(bot, guild, current, users)
-        await _log_change(bot, guild, current, actor, "left", removed)
+        await _drop_roles(bot, guild, current, filter(None, owners))
+        verb = "left" if owners == {actor.id} else "removed"
+        await _log_change(bot, guild, current, actor, verb, removed, was_in=was_in)
         await refresh_post(bot, current["id"])
     return removed
 
@@ -829,12 +887,12 @@ async def apply_suggestion(
     merged = SignupResult(
         added=[n for r in results for n in r.added], moved=[x for r in results for x in r.moved]
     )
-    await _after_signup(bot, guild, current_roster, merged, roles, actor)
+    await _after_signup(bot, guild, current_roster, merged, roles, actor, as_manager=True)
     if benched:
         await _log_change(bot, guild, current_roster, actor, f"moved to {groups[sub_gid]}", benched)
         await refresh_post(bot, roster["id"])
     done.counts = Counter(groups[gid] for tag, gid in picks.items() if placed.get(tag) == gid)
-    done.added = merged.added
+    done.added = [name for name, _ in merged.added]
     done.demoted = [safe_name(m["name"], t) for t, m in was_confirmed.items() if placed.get(t) == sub_gid]
     done.errors += [x for r in results for x in r.errors]
     done.changed = merged.changed or bool(benched)
@@ -918,11 +976,30 @@ async def _set_role(guild: discord.Guild, user_id: int, role_id: int, *, add: bo
 
 CHANGE_STYLES = {  # verb -> (arrow, colour, wording)
     "joined": ("up", discord.Color.green(), "signed up"),
+    "added": ("up", discord.Color.green(), "signed up"),  # by a manager
     "left": ("down", discord.Color.red(), "left"),
+    "removed": ("down", discord.Color.red(), "removed"),  # by somebody else
     "scoring changed": ("", discord.Color.blue(), "is now the suggestion scoring"),
     "locked": ("", discord.Color.blue(), "locked in their group"),
     "unlocked": ("", discord.Color.blue(), "unlocked"),
 }
+
+
+def _change_line(verb: str, names: Sequence[str], group: str | None, old: str | None, room: int) -> str:
+    """``▲ **A** signed up: **Available to sub**`` or ``▼ **A** left, was in **Confirmed**``. Without an
+    arrow when nobody joins or leaves the lineup, as with "Not participating"."""
+    direction, _, wording = CHANGE_STYLES.get(verb, ("", None, verb))
+    was = "was" if len(names) == 1 else "were"
+    said_no = repo.is_not_participating(group)
+    if said_no:
+        text = f"{'answered' if verb == 'joined' else f'{was} put in'} **{md_name(group)}**"
+    else:
+        text = f"{was} {wording}" if verb == "removed" else escape_markdown(wording)
+        text += f": **{md_name(group)}**" if group else ""
+    if old:
+        text += f", {was} in **{md_name(old)}**"
+    lead = arrow(direction) if direction and not said_no and not repo.is_not_participating(old) else ""
+    return f"{lead} {names_text(names, room)} {text}".strip()
 
 
 def change_embed(
@@ -931,17 +1008,26 @@ def change_embed(
     names: Sequence[str],
     actor_mention: str,
     *,
+    groups: Sequence[str | None] = (),
+    was_in: Sequence[str | None] = (),
     signed_up: int | None = None,
     clan_name: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
 ) -> discord.Embed:
     """A roster change for the server log: the clan (badge) as the author, the roster as the
-    title, who signed up (green ▲), left (red ▼) or moved, and who did it."""
-    direction, color, wording = CHANGE_STYLES.get(verb, ("", discord.Color.blue(), verb))
-    who = names_text(names)
-    line = " ".join(x for x in (arrow(direction) if direction else "", who, escape_markdown(wording)) if x)
-    e = discord.Embed(title=roster["name"], description=f"{line}\nby {actor_mention}", color=color)
+    title, who signed up (green ▲), left (red ▼) or moved, and who did it. ``groups`` (where each of
+    them signed up) and ``was_in`` (where each was until now) make one line for each group."""
+    parts: dict[tuple[str | None, str | None], list[str]] = {}
+    for name, group, old in zip_longest(names, groups, was_in):
+        parts.setdefault((group, old), []).append(name)
+    room = 3000 // len(parts)
+    lines = [_change_line(verb, who, group, old, room) for (group, old), who in parts.items()]
+    _, color, _ = CHANGE_STYLES.get(verb, ("", discord.Color.blue(), verb))
+    if all(repo.is_not_participating(group or old) for group, old in parts):
+        color = discord.Color.blue()
+    text = f"{clip_lines(lines, 4000)}\nby {actor_mention}"
+    e = discord.Embed(title=roster["name"], description=text, color=color)
     clan_author(e, clan_name or roster["clan_tag"], roster["clan_tag"], badge_url)
     footer = f"Roster #{roster['id']}"
     if signed_up is not None:
@@ -951,13 +1037,25 @@ def change_embed(
     return e
 
 
-async def _log_change(bot, guild: discord.Guild, roster, actor, verb: str, names: Sequence[str]) -> None:
+async def _log_change(
+    bot,
+    guild: discord.Guild,
+    roster,
+    actor,
+    verb: str,
+    names: Sequence[str],
+    *,
+    groups: Sequence[str | None] = (),
+    was_in: Sequence[str | None] = (),
+) -> None:
     clan = await bot.db.get_clan_row(roster["clan_tag"])
     embed = change_embed(
         roster,
         verb,
         names,
         actor.mention,
+        groups=groups,
+        was_in=was_in,
         signed_up=await repo.signed_up_count(bot.db, roster["id"]),
         clan_name=clan["name"] if clan else None,
         badge_url=clan["badge_url"] if clan else None,
@@ -2369,6 +2467,12 @@ def signup_choices(
     return offer, notes
 
 
+def _placed(group: str | None) -> str:
+    """Why a player can't change the group of an account, after its name."""
+    where = f"**{md_name(group)}**" if group else "its place"
+    return f"was put in {where} by a roster manager; ask one to move it."
+
+
 def _taking_part(accounts: Iterable[Mapping[str, Any]], members: Mapping[str, Mapping[str, Any]]) -> int:
     """How many of ``accounts`` are on the roster and count toward the per-player limit."""
     return sum(a["player_tag"] in members and repo.participates(members[a["player_tag"]]) for a in accounts)
@@ -2466,7 +2570,7 @@ class SignupPicker(EphemeralView):
                     actor=interaction.user,
                     group_id=self.group_id,
                 )
-                embed = res.embed()
+                embed = res.embed(roster_now["name"])
             self.stop()
             await interaction.edit_original_response(content=None, embed=embed, view=None)
 
