@@ -83,14 +83,18 @@ def turn(
     previous_th: Mapping[int, int],
     given: Collection[int],
     held_since: Mapping[str, int],
+    given_away: Collection[str] = (),
 ) -> tuple[int, int]:
     """Who picks first, lowest number first, as there may not be a base for everybody: whoever has none,
-    then whoever can't keep theirs (it's for another Town Hall, or a clanmate was ``given`` it), then the
-    swaps, and among them whoever has had their base the longest (``held_since``: the round they got it)."""
+    then whoever can't keep theirs (it's for another Town Hall, or a clanmate was ``given`` it, or has it
+    since an earlier round: ``given_away``), then the swaps, and among them whoever has had their base the
+    longest (``held_since``: the round they got it)."""
     if player.tag not in previous:
         return 0, 0
     base_id, th = previous[player.tag], player.town_hall
-    can_keep = base_id is None or (previous_th.get(base_id, th) == th and base_id not in given)
+    can_keep = base_id is None or (
+        previous_th.get(base_id, th) == th and base_id not in given and player.tag not in given_away
+    )
     return (2 if can_keep else 1), held_since.get(player.tag, 0)
 
 
@@ -111,19 +115,24 @@ def draft_round(
     mid_season_start: bool = False,
     others: Collection[int] = (),
     given: Collection[int] = (),
+    given_away: Collection[str] = (),
     avoid: Collection[int] = (),
     held_since: Mapping[str, int] | None = None,
 ) -> Draft:
     """The players pick in the order of ``turn``; the draft lists them as ``lineup`` does. ``others``: the
     bases of clanmates who are in the round already, when ``lineup`` is only who came in later. ``given``:
-    those they got in this round. ``avoid``: as ``pick_fresh``. ``held_since``: as ``turn``."""
+    those they got in this round. ``given_away``: the players of ``lineup`` whose base a clanmate has by
+    now. ``avoid``: as ``pick_fresh``. ``held_since``: as ``turn``."""
     # Every base a lineup player holds now is off limits: their own (no no-op swaps) and clanmates'.
     taken: set[int] = {previous[p.tag] for p in lineup if previous.get(p.tag) is not None} | set(others)
     picks: dict[str, Pick] = {}
     out_of_fresh: set[int] = set()
     swap_due = is_swap_round(round_no, swap_every)
 
-    for player in sorted(lineup, key=lambda p: turn(p, previous, previous_th, given, held_since or {})):
+    def picks_at(player: LineupPlayer) -> tuple[int, int]:
+        return turn(player, previous, previous_th, given, held_since or {}, given_away)
+
+    for player in sorted(lineup, key=picks_at):
         is_new = player.tag not in previous
         prev_id = None if is_new else previous[player.tag]
 
@@ -136,7 +145,7 @@ def draft_round(
             reason = "schedule"
         elif swap_due and (not only_three_starred or player.tag in three_starred):
             reason = "three_star" if only_three_starred else "schedule"
-        elif prev_id is not None and prev_id in given:
+        elif prev_id is not None and (prev_id in given or player.tag in given_away):
             reason = "schedule"  # it was free while they were out: now a clanmate has it
         else:
             reason = None

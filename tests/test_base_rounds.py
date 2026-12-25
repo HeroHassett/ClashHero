@@ -345,6 +345,21 @@ def test_whoever_lost_their_base_to_a_clanmate_comes_before_the_swaps():
     assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 3, "schedule")]
 
 
+def test_whoever_lost_their_base_while_they_sat_out_comes_before_the_swaps_too():
+    """In an earlier round, that is: #P3 has it now."""
+    library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
+    draft = _draft(
+        _players("#P1", "#P2", "#P3"),
+        library,
+        round_no=3,
+        previous={"#P1": 1, "#P2": 2, "#P3": 2},
+        previous_th={1: 16, 2: 16},
+        used={1, 2},
+        given_away={"#P2"},
+    )
+    assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 3, "schedule"), ("#P3", 2, "paused")]
+
+
 def test_whoever_has_had_their_base_the_longest_is_swapped_first():
     library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
     draft = _draft(
