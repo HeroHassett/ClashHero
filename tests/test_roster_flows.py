@@ -1302,8 +1302,9 @@ async def test_a_filtered_list_without_a_hit_says_what_else_there_is(db, setting
 
 
 async def test_the_list_only_explains_a_mark_it_has(db, settings):
-    await make(db, "Quiet", closed=1)
-    assert (await listed(settings)).footer.text is None  # "closed" stands beside its lock
+    await make(db, "Quiet 🔔", closed=1)
+    # that bell is only its name, and "closed" stands beside its lock
+    assert (await listed(settings)).footer.text is None
     await make(db, "Loud", autoping_end_hours=6)
     assert (await listed(settings)).footer.text == "🔔 auto-ping on"
 
