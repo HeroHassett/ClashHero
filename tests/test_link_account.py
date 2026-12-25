@@ -10,6 +10,7 @@ import pytest
 from test_accounts_links import api_player
 from test_roster_flows import FakeBot, FakeGuild, FakeInteraction, add_player
 
+from clashhero.cogs import _link_account as pages_mod
 from clashhero.cogs import accounts as accounts_mod
 from clashhero.cogs.accounts import MAX_ACCOUNTS, Accounts
 from clashhero.services.emojis import EMOJIS
@@ -71,8 +72,8 @@ class Pages:
 class Way(Pages):
     """The pages that ask which player somebody is; ``done``: what whoever asked went on with."""
 
-    def __init__(self, db, players=()):
-        super().__init__(FakeBot(db))
+    def __init__(self, db, players=(), guild=None):
+        super().__init__(FakeBot(db), guild=guild)
         self.players = {p.tag: p for p in players}
         self.bot.coc = NS(get_player=self._get_player)
         self.bot.cogs["Accounts"] = Accounts(self.bot)
@@ -204,11 +205,19 @@ async def test_a_name_without_a_letter_to_see(db, clan):
     assert way.text == "Are you `#PQL`, Town Hall 16?"
 
 
-async def test_a_typed_tag(db, clan):
+@pytest.mark.parametrize(
+    "typed",
+    [
+        " 2pp ",
+        "https://link.clashofclans.com/en?action=OpenPlayerProfile&tag=2PP",  # what the game shares
+        "https://link.clashofclans.com/de?action=OpenPlayerProfile&tag=%232PP",
+    ],
+)
+async def test_a_typed_tag(db, clan, typed):
     await add_player(db, "#PQL")
     way = Way(db, [api_player("#2PP", "Al", 17)])
     await way.start()
-    await way.type_tag(" 2pp ")
+    await way.type_tag(typed)
     assert way.text == "Are you **Al** (`#2PP`), Town Hall 17?"  # the game knows who that is
     await way.press("Yes, that's me")
     assert await db.get_linked_tags(ME) == ["#2PP"] and len(way.done) == 1
@@ -216,7 +225,11 @@ async def test_a_typed_tag(db, clan):
 
 @pytest.mark.parametrize(
     ("typed", "answer"),
-    [("#2PP", "Couldn't find that tag in Clash of Clans."), ("Zoé", "`Zoé`")],
+    [
+        ("#2PP", "Couldn't find that tag in Clash of Clans."),
+        ("Zoé", "`Zoé`"),
+        ("https://link.clashofclans.com/en?action=OpenClanProfile&tag=2PP", "link.clashofclans.com"),
+    ],
 )
 async def test_an_unknown_tag_leaves_the_list_where_it_is(db, clan, typed, answer):
     await add_player(db, "#PQL")
@@ -256,6 +269,49 @@ async def test_somebody_elses_account_stays_theirs(db, clan):
     assert (await db.get_link("#PQL"))["discord_user_id"] == OTHER and way.done == []
     await way.press("Back")  # to pick another one, among those who are still free
     assert way.menus() == [] and way.button("Type my player tag")
+
+
+@pytest.fixture
+def links_manager(monkeypatch):
+    """Whoever presses may move the links of the server's members."""
+
+    async def yes(interaction, scope="bot"):
+        return scope == "links"
+
+    for mod in (accounts_mod, pages_mod):
+        monkeypatch.setattr(mod, "has_permission", yes)
+
+
+async def test_a_links_manager_hears_whose_account_a_yes_takes(db, clan, links_manager):
+    """/link create says it too, but this page goes on with something else."""
+    await add_player(db, "#PQL")
+    way = Way(db, [api_player("#2PP", "Berta", 17), api_player("#PQL", "Zoe")])
+    await way.start()
+    await db.link_player("#2PP", OTHER)
+    await way.type_tag("#2PP")
+    assert way.text == (
+        f"Are you **Berta** (`#2PP`), Town Hall 17?\nIt's linked to <@{OTHER}> now. **Yes** moves it to you."
+    )
+    await way.press("Back")
+    await db.link_player("#PQL", OTHER)  # since the list was made
+    await way.choose("#PQL")
+    assert way.text.endswith(f"\nIt's linked to <@{OTHER}> now. **Yes** moves it to you.")
+    await way.press("Yes, that's me")
+    assert (await db.get_link("#PQL"))["discord_user_id"] == ME and len(way.done) == 1
+
+
+@pytest.mark.parametrize("why", ["verified", "not a member here"])
+async def test_no_move_is_announced_where_a_yes_is_refused(db, clan, links_manager, why):
+    way = Way(db, [api_player("#2PP", "Berta", 17)], FakeGuild(without=[OTHER] if why != "verified" else ()))
+    await add_player(db, "#PQL")
+    await way.start()
+    await db.link_player("#2PP", OTHER, verified=why == "verified")
+    await way.type_tag("#2PP")
+    assert way.text == "Are you **Berta** (`#2PP`), Town Hall 17?"
+    it = await way.press("Yes, that's me")
+    said = error_of(it) or it.response.last("send")["embed"].description
+    assert f"linked to <@{OTHER}>" in said and way.done == []
+    assert (await db.get_link("#2PP"))["discord_user_id"] == OTHER
 
 
 async def test_the_limit_of_accounts_counts_here_too(db, clan):
