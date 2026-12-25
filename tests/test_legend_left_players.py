@@ -452,6 +452,9 @@ async def test_a_day_that_doesnt_go_on_from_the_one_before_is_marked(
     [row] = [line for line in embed.description.splitlines() if f"{day[5:7]}/{day[8:]}" in line]
     assert ("*" in row) is in_part
     assert [p.partial for p in drawn["season"].days if p.day.isoformat() == day] == [in_part]
+    note = "ℹ️ Only part of this day was recorded for **Alice**."  # above the day itself too
+    assert (await cog.stored_day_card(NS(db=left), TAG, day, None)).note == (note if in_part else None)
+    assert (note in (await page(left, "day", day)).description) is in_part
 
 
 async def test_a_day_recorded_from_the_middle_on_is_in_no_average(left, drawn):
