@@ -32,6 +32,7 @@ from clashhero.cogs._base_views import (
     missing_base_text,
     panel_link,
     parse_time,
+    repickable,
     round_locked,
     round_panel_message,
     row_state,
@@ -527,7 +528,9 @@ def assignment_message(
     marked it set, shown in place of the deadline (and the button is done with). ``linked``: whether the
     player can press it."""
     card = render_base_card(
-        base, color or discord.Color(DEFAULT_EMBED_COLOR), image_name=image[0] if image else None
+        {**base, "added_by": None},  # the leaders' business
+        color or discord.Color(DEFAULT_EMBED_COLOR),
+        image_name=image[0] if image else None,
     )
     who = plain_name(assignment["player_name"], assignment["player_tag"])
     head = f"{ICONS['cwl']} **CWL round {round_row['round_no']}**{SEP}base for **{who}**"
@@ -1305,12 +1308,6 @@ def _withdrawn_bases(rows: Iterable[Mapping[str, Any]]) -> set[int]:
     return {a["base_id"] for a in rows if a["status"] == "withdrawn" and a["base_id"] is not None}
 
 
-def _repickable(a: Mapping[str, Any]) -> bool:
-    """A base the bot picked that hasn't gone out (not a leader's pick), a swap paused because no
-    fresh base was left, or no base at all: there was none, or it was deleted."""
-    return row_state(a) in ("none", "paused") or (a["status"] == "draft" and a["reason"] != "leader")
-
-
 def _new_reason(
     a: Mapping[str, Any], previous: Mapping[str, int | None], town_halls: Mapping[int, int], three_star: bool
 ) -> str:
@@ -1347,7 +1344,7 @@ async def repick_round(bot, round_id: int) -> RepickReport:
         guild_id, clan_tag = rnd["guild_id"], rnd["clan_tag"]
         everybody = await repo.assignments(db, round_id)
         rows = [a for a in everybody if a["status"] != "withdrawn"]
-        redo = sorted((a for a in rows if _repickable(a)), key=lambda a: a["id"])
+        redo = sorted((a for a in rows if repickable(a)), key=lambda a: a["id"])
         report.redrafted = len(redo)
         if not redo:
             return report

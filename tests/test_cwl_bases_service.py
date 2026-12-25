@@ -2268,6 +2268,15 @@ async def test_the_first_message_says_what_to_do_with_the_base(db, monkeypatch):
     ]
 
 
+async def test_a_players_message_leaves_out_who_added_the_base(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await db.link_player("#P1", 101)
+    (ring,) = await add_bases(db, "Ring")
+    await bases.update_base(db, ring, notes="Anti-root")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1, LINEUP[:1])), by=7)
+    assert [f.name for f in w.dms.to(101)[0].embed.fields] == ["Notes"]
+
+
 async def test_only_whoever_can_mark_their_base_is_asked_to(db, monkeypatch):
     """The button would refuse a player whose account isn't linked."""
     w = await world(db, monkeypatch, delivery="channel")

@@ -32,6 +32,7 @@ from clashhero.cogs._base_views import (
 from clashhero.cogs._log_embeds import player_ref, war_stars
 from clashhero.cogs._roster_views import clip_items
 from clashhero.cogs._war_embeds import cwl_season_label, plural
+from clashhero.cogs.autoroles import NOTHING_GIVEN
 from clashhero.cogs.cwl import _season, cwl_season_autocomplete, season_title
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.db.database import Database
@@ -277,11 +278,12 @@ def render_base_card(
     uses_this_cwl: int | None = None,
     *,
     image_name: str | None = None,
-    clan_uses: int | None = None,
+    clan_uses: tuple[str, int] | None = None,
 ) -> discord.Embed:
     """A posted base: its name as the title, the Town Hall (game icon) and type, the clan castle
     troops to defend with, notes and the screenshot (``image_name``: the file attached to the same
-    message, else an older stored link). ``clan_uses``: how often one clan used it this season."""
+    message, else an older stored link). ``clan_uses``: a clan's name, and how often it used the base
+    this season."""
     th = base["town_hall"]
     th_icon = EMOJIS.town_hall(th)
     head = f"{th_icon} **Town Hall {th}**" if th_icon else f"**Town Hall {th}**"
@@ -291,7 +293,8 @@ def render_base_card(
     if uses_this_cwl is not None:
         embed.add_field(name="Used this CWL", value=f"**{uses_this_cwl}×**")
     if clan_uses is not None:
-        embed.add_field(name="Used by this clan this season", value=f"**{clan_uses}×**")
+        clan, uses = clan_uses
+        embed.add_field(name=f"Used by {_name(clan)} this season", value=f"**{uses}×**")
     if cc_troops := _get(base, "cc_troops"):
         embed.add_field(name="CC troops", value=f"{ICONS['clan']} {cc_troops}"[:1024], inline=False)
     if base["notes"]:
@@ -464,21 +467,22 @@ class Bases(BaseCog):
         cc_troops: app_commands.Range[str, 1, CC_TROOPS_MAX] | None = None,
     ) -> None:
         base = await get_base_or_fail(interaction, name)
-        link = checked_link(link)
-        await interaction.response.defer(ephemeral=True)  # the screenshot may take a while to download
-        picture = await read_image(image) if image else None
         fields = {
             k: v
             for k, v in dict(
                 name=new_name,
                 town_hall=town_hall,
                 type=type.value if type else None,
-                link=link,
+                link=checked_link(link),
                 notes=notes,
                 cc_troops=cc_troops,
             ).items()
             if v is not None
         }
+        if not fields and image is None:
+            raise ResolveError(NOTHING_GIVEN)
+        await interaction.response.defer(ephemeral=True)  # the screenshot may take a while to download
+        picture = await read_image(image) if image else None
         try:
             await repo.update_base(self.db, base["id"], **fields)
         except sqlite3.IntegrityError as e:
@@ -576,7 +580,8 @@ class Bases(BaseCog):
         await interaction.response.send_message(
             embed=ok_embed(
                 f"Marked **{_name(base['name'])}** as used{whose}{where}{SEP}**{uses}×** this CWL.{warn}"
-            )
+            ),
+            ephemeral=True,
         )
 
     @bases.command(name="unuse", description="Undo the latest usage of a base this CWL")
@@ -637,11 +642,14 @@ class Bases(BaseCog):
             clan_tag=tag,
         )
         who = [_name(await clan_label(self.db, tag))] if tag else []
+        empty = "No bases match these filters."
+        if not rows and not await repo.all_bases(self.db, interaction.guild_id):
+            empty = "No bases yet. Add them with `/bases panel`."
         embeds = list_embeds(
             SEP.join(("War bases", *who, f"CWL {cwl_season_label(season)}")),
             base_list_blocks(rows),
             color=await guild_color(self.bot, interaction.guild_id),
-            empty="No bases match. Add one with `/bases add`.",
+            empty=empty,
         )
         await send_embeds(interaction, embeds)
 
