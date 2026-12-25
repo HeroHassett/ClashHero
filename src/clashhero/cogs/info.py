@@ -388,16 +388,16 @@ class Info(BaseCog):
         tag = await resolve_clan(interaction, clan)
         window = season_window(season)
         rows = await stats.clan_donations(self.db, tag, window.id)
-        headers = ["#", "DON", "REC", "RATIO", "NAME"]
+        # Without the places, which the order shows: on a phone the longest names need the room.
+        headers = ["DON", "REC", "RATIO", "NAME"]
         lines = [
             (
-                i,
                 number(r["donations"]),
                 number(r["received"]),
                 f"{r['donations'] / r['received']:,.1f}" if r["received"] else "∞",
                 r["name"],
             )
-            for i, r in enumerate(rows[:DONORS], 1)
+            for r in rows[:DONORS]
         ]
         totals = donation_totals(sum(r["donations"] for r in rows), sum(r["received"] for r in rows))
         body = f"{totals}\n{phone_table(lines, headers)}"
