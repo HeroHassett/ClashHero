@@ -726,6 +726,13 @@ async def suggestion_groups(db: Database, roster_id: int, *, managers_only: bool
     return confirmed, sub
 
 
+async def suggestion_group_names(db: Database, roster_id: int) -> tuple[str, str]:
+    """What the two ``suggestion_groups`` are called; a missing one by the name it would get."""
+    names = {g["id"]: g["name"] for g in await list_groups(db, roster_id)}
+    confirmed, sub = await find_suggestion_groups(db, roster_id)
+    return names.get(confirmed, "Confirmed"), names.get(sub, "Substitute")
+
+
 async def set_scoring(db: Database, roster_id: int, setting: ScoringSetting) -> None:
     await update_roster(db, roster_id, scoring_preset=setting.preset, scoring_weights=encode(setting.weights))
 

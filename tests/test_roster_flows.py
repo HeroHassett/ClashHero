@@ -211,6 +211,19 @@ def roster_managers(monkeypatch):
     return ids
 
 
+@pytest.fixture
+def moves(monkeypatch):
+    """The entries about moved players in the server's log: [(what happened, names)]."""
+    entries = []
+
+    async def log_change(bot, guild, roster, actor, what, names, **kw):
+        if what.startswith("moved"):
+            entries.append((what, names))
+
+    monkeypatch.setattr(views, "_log_change", log_change)
+    return entries
+
+
 def text_of(embed: discord.Embed) -> str:
     return "\n".join([embed.description or ""] + [f"{f.name}\n{f.value}" for f in embed.fields])
 
@@ -2194,6 +2207,36 @@ async def lineup(db, rid):
     return {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
 
 
+async def best_first(db, *names):
+    """Players who can be picked, the best first: Ace is #ACE."""
+    for i, name in enumerate(names):
+        await add_player(db, f"#{name.upper()}", link=7, name=name, th=17 - i)
+
+
+async def place(db, rid, **groups):
+    """Put players on the roster: Ace="Confirmed"."""
+    ids = await group_ids(db, rid)
+    for name, group in groups.items():
+        await repo.add_member(
+            db,
+            rid,
+            f"#{name.upper()}",
+            user_id=7,
+            group_id=ids[group],
+            name=name,
+            town_hall=16,
+            heroes_total=1,
+        )
+
+
+async def apply_lineup(view, bot) -> tuple[list[str], list[str]]:
+    """Press Apply lineup and confirm it: the lines of the question and of the result."""
+    asked = (await click(view, "Apply lineup", bot)).response.last("edit")
+    done = (await click(view, "Apply lineup", bot)).original_edits[-1]
+    question, result = (message["embeds"][-1].description.split("\n") for message in (asked, done))
+    return question, result
+
+
 async def test_a_suggestion_is_applied_with_its_button(db, monkeypatch, still_manager):
     for tag in ("#A", "#B"):
         await add_player(db, tag, link=7)
@@ -2298,22 +2341,120 @@ async def test_the_question_says_when_the_roster_is_too_small(db, limit, warning
     assert [x for x in lines if ICONS["warning"] in x] == expected
 
 
+async def test_everybody_who_leaves_confirmed_is_named(db, monkeypatch, still_manager, moves):
+    """Better players have signed up since Cy and Dee were confirmed: Cy is a substitute now and Dee isn't
+    picked at all, but both lose their place."""
+    await best_first(db, "Ace", "Bo", "Cy", "Dee")
+    rid = await make(db, max_members=6, category="cwl")
+    await place(db, rid, Cy="Confirmed", Dee="Confirmed")
+    _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
+    question, result = await apply_lineup(first["view"], cog.bot)
+    assert await lineup(db, rid) == {
+        "#ACE": "Confirmed",
+        "#BO": "Confirmed",
+        "#CY": "Substitutes",
+        "#DEE": "Substitutes",
+    }
+    down = arrow("down")
+    assert f"{down} **2** move from Confirmed to Substitutes: **Cy**, **Dee**" in question
+    assert f"{down} From Confirmed to Substitutes: **Cy**, **Dee**" in result
+    assert moves == [("moved to Substitutes", ["Cy"]), ("moved to Substitutes", ["Dee"])]  # nobody twice
+
+
 async def test_a_changed_mind_is_respected_when_a_lineup_is_applied(db, monkeypatch, still_manager):
-    """A suggestion can be some minutes old when it's applied."""
-    for tag in ("#A", "#B"):
-        await add_player(db, tag, link=7)
+    """A suggestion can be some minutes old when it's applied. Since then Ace has said no and a leader has
+    locked Bo where he is: the question already counts without them."""
+    await best_first(db, "Ace", "Bo", "Cy")
     rid = await make(db, max_members=10, category="cwl")
-    g = await group_ids(db, rid)
     _, cog, first = await suggested(db, monkeypatch)
-    await repo.add_member(
-        db, rid, "#A", user_id=7, group_id=g["Not participating"], name="A", town_hall=16, heroes_total=1
-    )
-    await click(first["view"], "Apply lineup", cog.bot)
-    done = await click(first["view"], "Apply lineup", cog.bot)
-    assert await lineup(db, rid) == {"#A": "Not participating", "#B": "Confirmed"}
-    text = text_of(done.original_edits[-1]["embeds"][-1])
-    assert "**1** Confirmed" in text
-    assert "Not added:\n**A** (`#A`): signed up as not participating." in text
+    await place(db, rid, Ace="Not participating", Bo="Available to sub")
+    await repo.set_locked(db, rid, "#BO", True)
+    question, result = await apply_lineup(first["view"], cog.bot)
+    assert await lineup(db, rid) == {
+        "#ACE": "Not participating",
+        "#BO": "Available to sub",
+        "#CY": "Confirmed",
+    }
+    why = [
+        "**Ace** (`#ACE`): signed up as not participating.",
+        "**Bo** (`#BO`): locked in Available to sub.",
+    ]
+    assert question == [
+        "Apply this lineup to **CWL**?",
+        "**1** → Confirmed",
+        "**2** stay where they are:",
+        *why,
+        "",
+        f"{ICONS['time']} **1** hasn't signed up: **Cy**",
+        "-# Nobody is removed, and locked players stay where they are.",
+    ]
+    assert result[0] == "✅ Applied to **CWL**: **1** Confirmed." and result[-3:] == ["Not added:", *why]
+
+
+async def test_a_question_has_no_numbers_when_nobody_would_go_anywhere(db, monkeypatch, still_manager):
+    await best_first(db, "Ace")
+    rid = await make(db, max_members=10, category="cwl")
+    _, cog, first = await suggested(db, monkeypatch)
+    await place(db, rid, Ace="Not participating")
+    question, result = await apply_lineup(first["view"], cog.bot)
+    why = "**Ace** (`#ACE`): signed up as not participating."
+    assert question[:4] == ["Apply this lineup to **CWL**?", "**1** stays where they are:", why, ""]
+    assert result == ["❌ Nothing changed on **CWL**.", "", "Not added:", why]
+
+
+async def test_a_lineup_goes_by_the_names_of_the_rosters_groups(db, monkeypatch, still_manager):
+    await best_first(db, "Ace", "Bo", "Cy", "Dee")
+    rid = await make(db, max_members=6, category="cwl")
+    await place(db, rid, Ace="Available to sub", Cy="Confirmed")
+    ids = await group_ids(db, rid)
+    await repo.rename_group(db, ids["Confirmed"], "Line_up")
+    await repo.rename_group(db, ids["Substitutes"], "Bench")
+    _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
+    question, result = await apply_lineup(first["view"], cog.bot)
+    assert await lineup(db, rid) == {"#ACE": "Line_up", "#BO": "Line_up", "#CY": "Bench"}
+    assert question[1:] == [
+        "**2** → Line\\_up · **1** → Bench",
+        "",
+        '🔁 **1** for Line\\_up said "Available to sub": **Ace**',
+        f"{ICONS['time']} **1** hasn't signed up: **Bo**",
+        f"{arrow('down')} **1** moves from Line\\_up to Bench: **Cy**",
+        "-# Nobody is removed, and locked players stay where they are.",
+    ]
+    assert result[0] == "✅ Applied to **CWL**: **2** Line\\_up, **1** Bench."
+    assert result[-1] == f"{arrow('down')} From Line\\_up to Bench: **Cy**"
+
+
+async def test_a_lineup_that_goes_to_one_group_has_one_number(db, monkeypatch, still_manager, moves):
+    """Without a group called Confirmed everybody goes to Substitutes: nobody moves up or down there."""
+    await best_first(db, "Ace", "Bo", "Cy", "Dee")
+    rid = await make(db, max_members=6, category="cwl")
+    await repo.delete_group(db, (await group_ids(db, rid))["Confirmed"])
+    await place(db, rid, Ace="Available to sub", Dee="Substitutes")
+    _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
+    question, result = await apply_lineup(first["view"], cog.bot)
+    assert set((await lineup(db, rid)).values()) == {"Substitutes"}
+    assert question[1:] == [
+        "**3** → Substitutes",
+        "",
+        f"{ICONS['time']} **2** haven't signed up: **Bo**, **Cy**",
+        "-# Nobody is removed, and locked players stay where they are.",
+    ]
+    assert result == ["✅ Applied to **CWL**: **3** Substitutes.", "New on the roster: **Bo**, **Cy**"]
+    assert moves == [("moved to Substitutes", ["Ace"])]  # Dee was there already
+    _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
+    assert (await apply_lineup(first["view"], cog.bot))[1] == ["✅ **CWL** already has this lineup."]
+
+
+async def test_the_question_names_a_group_that_is_still_to_be_made(db, monkeypatch, still_manager):
+    await best_first(db, "Ace", "Bo", "Cy")
+    rid = await make(db, max_members=6, category="cwl")
+    for gid in (await group_ids(db, rid)).values():
+        await repo.delete_group(db, gid)
+    _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
+    question, result = await apply_lineup(first["view"], cog.bot)
+    assert question[1] == "**2** → Confirmed · **1** → Substitute"
+    assert result[0] == "✅ Applied to **CWL**: **2** Confirmed, **1** Substitute."
+    assert await lineup(db, rid) == {"#ACE": "Confirmed", "#BO": "Confirmed", "#CY": "Substitute"}
 
 
 async def test_applying_to_a_roster_that_is_gone_or_fails_says_so(db, monkeypatch, still_manager):
