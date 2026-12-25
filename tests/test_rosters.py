@@ -351,12 +351,12 @@ async def test_apply_suggestion_end_to_end(db):
     }
     placed = {m["player_tag"]: m["placed_by_manager"] for m in await repo.list_members(db, rid)}
     assert placed == {"#A": 0, "#B": 1, "#C1": 1, "#D": 1, "#OLD": 1}  # #A was left as it was
-    assert (done.confirmed, done.substitutes) == (3, 1)
+    assert done.counts == {"Confirmed": 3, "Substitutes": 1}
     assert done.added == ["C1", "D"] and done.demoted == ["OLD"] and not done.errors
     again = await views.apply_suggestion(
         fake_bot(db), fake_guild(), roster, ["#A", "#B", "#C1"], ["#D"], actor=actor
     )
-    assert not again.changed and (again.confirmed, again.substitutes) == (3, 1)
+    assert not again.changed and again.counts == done.counts
 
 
 async def test_apply_suggestion_never_moves_locked_players(db):
@@ -380,7 +380,8 @@ async def test_apply_suggestion_never_moves_locked_players(db):
     )
     groups = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
     assert groups == {"#KEEP": "Confirmed", "#SUB": "Substitutes", "#A": "Confirmed", "#OUT": "Substitutes"}
-    assert done.demoted == [] and (done.confirmed, done.substitutes) == (1, 1)  # as they stand now
+    assert done.demoted == [] and done.counts == {"Confirmed": 1, "Substitutes": 1}  # as they stand now
+    assert done.errors == ["**SUB** (`#SUB`): locked in Substitutes."]  # why a pick isn't in its group
 
 
 def test_render_suggestion_embeds():
