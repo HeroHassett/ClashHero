@@ -9,6 +9,7 @@ import discord
 import pytest
 from discord import app_commands
 
+from clashhero import commands_doc
 from clashhero.bot import ClashHeroBot, discover_extensions
 from clashhero.cogs import _options
 from clashhero.config import Config
@@ -128,8 +129,8 @@ async def test_a_manager_role_opens_its_own_commands_only(bot):
 # Names the game doesn't use (it says Town Hall, Clan Castle, Raid Weekend, Capital Gold, Super Troop) and
 # technical words. A text doesn't need to say who may use the command: /help marks those for managers.
 OTHER_WORDS = re.compile(
-    r"(?<!\{)\b(TH|CC)\b|raid weekend|[Cc]apital gold|super troop"
-    r"|\bembeds?\b|3★|\bhit rate|\((Bot|Flags) Manager\)"
+    r"(?<!\{)\b(TH|CC)\b|[Rr]aid weekend|[Cc]apital gold|[Ss]uper troop"
+    r"|\b[Ee]mbeds?\b|3★|\b[Hh]it rate|\((Bot|Flags) Manager\)"
 )
 
 # How an option that may be left out says what happens then: "(default: this channel)", "0 = today
@@ -154,7 +155,18 @@ async def test_every_command_and_option_says_what_it_does(bot):
 
 async def test_the_texts_use_the_words_of_the_game(bot):
     texts = {c.qualified_name: str(c.description) for c in commands(bot)} | option_texts(bot)
+    # /help and the Commands page show these right above the texts of the commands.
+    texts |= {topic: f"{topic}: {about}" for topic, (_, about) in commands_doc.SECTION_ABOUT.items()}
     assert not {name: text for name, text in texts.items() if OTHER_WORDS.search(text)}
+
+
+async def test_live_remove_calls_a_message_what_its_own_command_calls_it(bot):
+    live = {c.name: c for c in commands(bot) if c.qualified_name.startswith("live ")}
+    [choices] = [option.choices for option in live["remove"].parameters if option.name == "kind"]
+    names = [choice.name.lower() for choice in choices]
+    for command in ("war", "cwl", "clan-games", "clan"):  # `last-seen` says it in the command's name
+        text = live[command].description.lower()
+        assert any(name in text for name in names), (text, names)
 
 
 async def test_no_text_is_longer_than_discord_takes(bot):
