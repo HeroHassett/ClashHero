@@ -1190,10 +1190,10 @@ async def test_the_idle_week_they_left_in_before_a_promotion(db, week_card):  # 
     await store_player(db, trophies=0, read="2026-12-14T20:00:00+00:00", league="Legend League II")
     await store_day(db, "2026-12-14", 0, 0)
     embed = (await week(db, Api(cut_log(), trophies=5100), weeks_ago=1))["embed"]
-    assert embed.description.startswith("**Legend League II** · Week of Dec 14")
+    assert embed.description.startswith("**Legend League II** · Week of Dec\xa014")
     assert week_rows(embed)["Dec 14"][:2] == ["0", "—"] and week_card[-1]["trophies"] is None
     now = (await week(db, Api(cut_log(), trophies=5100)))["embed"]
-    assert now.description.startswith("**Legend League I** · Week of Dec 21")
+    assert now.description.startswith("**Legend League I** · Week of Dec\xa021")
 
 
 async def test_the_first_day_after_a_promotion_has_7_battles(db, monkeypatch, drawn):  # noqa: F811

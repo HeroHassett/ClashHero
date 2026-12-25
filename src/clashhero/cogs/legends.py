@@ -1607,8 +1607,7 @@ async def _logs_day_view(
         week = await _week_record(bot, tag, day, player)
         if not any(map(_known, week.days)):
             return await _no_record(bot, player, day, guild_id, week=True)
-        s, e = week.window.start, week.window.end
-        span = f"{s:%b} {s.day} – {e:%b} {e.day}"
+        span = E.week_span(week.window.id)
         embed = E.legends_today_embed(
             author=f"{league} · Week {span}" if league else f"Ranked week {span}",
             trophies=week.trophies,

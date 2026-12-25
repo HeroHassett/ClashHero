@@ -276,7 +276,7 @@ async def test_text_of_a_day_before_a_promotion(db, drawn):
     await add_player(db, "Legend League I")
     await ranked_week(db)
     e = await cog._logs_day_view(NS(db=db), TAG, "2026-12-16", None)
-    assert e.author.name == "RANKED WEEK DEC 14 – DEC 21"
+    assert e.author.name == "RANKED WEEK DEC\xa014 – DEC\xa021"
     assert "Attacks 12**" in e.description and "Defenses 7**" in e.description
 
 
@@ -285,7 +285,7 @@ async def test_week_before_a_demotion(db, drawn):
     await add_player(db, "Legend League II")
     await legend_week(db)
     msg = await run(db, cog.Legends.legends_week, TAG, None, 1)
-    assert "**Legend League I** · Week of Dec 14 – Dec 21" in msg["embed"].description
+    assert "**Legend League I** · Week of Dec\xa014 – Dec\xa021" in msg["embed"].description
     assert msg["embed"].fields[0].value.startswith("**56** ·")
     assert "file" not in msg and not drawn
 
@@ -295,7 +295,7 @@ async def test_week_before_a_promotion(db, drawn):
     await add_player(db, "Legend League I")
     await ranked_week(db)
     msg = await run(db, cog.Legends.legends_week, TAG, None, 1)
-    assert msg["embed"].description.startswith("**Ranked week of Dec 14 – Dec 21**\n")
+    assert msg["embed"].description.startswith("**Ranked week of Dec\xa014 – Dec\xa021**\n")
     assert msg["embed"].fields[0].value.startswith("**12** ·")
     assert msg["file"].filename == "ranked-week.png"
 

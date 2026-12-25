@@ -518,7 +518,7 @@ def _week(**kw):
 def test_week_embed_layout():
     e = _week()
     assert e.title == "P\\* (#P)" and e.url == player_link("#P")  # the name markdown-escaped
-    assert e.description.startswith("**Legend II** · Week of Nov 2 – Nov 9\n```")
+    assert e.description.startswith("**Legend II** · Week of Nov\xa02 – Nov\xa09\n```")
     fields = {f.name: f.value for f in e.fields}
     assert fields == {
         "Attacks": "**7/30** · ▲ **+280**",
@@ -526,7 +526,9 @@ def test_week_embed_layout():
         "Net": "▲ **+210**",
     }
     assert e.footer.text == "battles are inferred from trophy changes · days reset 05:00 UTC"
-    assert _week(league=None, weekly_cap=None).description.startswith("**Ranked week of Nov 2 – Nov 9**")
+    assert _week(league=None, weekly_cap=None).description.startswith(
+        "**Ranked week of Nov\xa02 – Nov\xa09**"
+    )
 
 
 def test_week_embed_marks_a_day_recorded_only_in_part():
