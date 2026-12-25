@@ -206,22 +206,29 @@ async def settings_lines(db: Database, old, new, typed: Container[str]) -> tuple
     return lines, changed
 
 
+AUTOPING_MARK = "🔔"  # /roster list
+
+
 def roster_count(r) -> str:
     return f"{r['member_count']}/{r['max_members']}"
 
 
-def roster_list_line(r, width: int | None = None) -> str:
-    """One /roster list row: ``` `12/15` **CWL main** · 🏆 CWL · Clan · 🔔 · 🔒```."""
-    parts = [
-        f"{chip(roster_count(r), width)} **{md_name(r['name'])}**",
-        views.category_label(r["category"]),
+def roster_list_line(r, width: int | None = None, now: datetime | None = None) -> str:
+    """One /roster list row: ``` `12/15` **CWL main** 🔔```, linked to its post, and small below it
+    ``Clan · 🏆 CWL · closes in 7 days`` (on a phone that line has no room for the bell)."""
+    name, link = md_name(r["name"]), views.post_link(r)
+    about = [
         md_name(r["clan_name"]) if r["clan_name"] else r["clan_tag"],
+        views.category_label(r["category"]),
     ]
+    if not repo.signups_open(r, now or datetime.now(UTC)):
+        about.append("🔒 closed")
+    elif r["end_time"]:
+        about.append(f"closes {ts(r['end_time'], 'R')}")
+    shown = f"**[{name}]({link})**" if link else f"**{name}**"
     if repo.describe_autoping(r):
-        parts.append("🔔")
-    if r["closed"]:
-        parts.append("🔒")
-    return SEP.join(parts)
+        shown += f" {AUTOPING_MARK}"
+    return f"{chip(roster_count(r), width)} {shown}\n-# {SEP.join(about)}"
 
 
 async def roster_autocomplete(
@@ -677,6 +684,14 @@ class Rosters(BaseCog):
         rows = await repo.list_rosters(
             self.db, interaction.guild_id, tag, category.value if category else None
         )
+        empty = "No rosters yet. Use `/roster create`."
+        if not rows and (others := len(await repo.list_rosters(self.db, interaction.guild_id))):
+            what = f"{views.CATEGORY_LABELS[category.value]} rosters" if category else "rosters"
+            if tag:
+                c = await self.db.get_clan_row(tag)
+                what += f" for **{md_name(c['name']) if c else tag}**"
+            other = f"{others} other{'' if others == 1 else 's'}"
+            empty = f"No {what}. This server has {other}: `/roster list`."
         width = chip_width(roster_count(r) for r in rows)
         pinged = [r["autoping_channel_id"] or r["channel_id"] for r in rows if repo.describe_autoping(r)]
         closed = await closed_channels(self.bot, filter(None, pinged), embeds=False)
@@ -684,12 +699,12 @@ class Rosters(BaseCog):
             "Rosters",
             [roster_list_line(r, width) for r in rows],
             color=await guild_color(self.bot, interaction.guild_id),
-            empty="No rosters yet. Use `/roster create`.",
+            empty=empty,
             notes=closed_lines(closed, what="No auto-ping"),
         )
-        if rows:
-            for e in embeds:
-                e.set_footer(text="🔔 auto-ping on · 🔒 closed")
+        for e in embeds:
+            if AUTOPING_MARK in e.description:
+                e.set_footer(text=f"{AUTOPING_MARK} auto-ping on")
         await send_embeds(interaction, embeds, ephemeral=True)
 
     @roster.command(name="export", description="Download a roster as CSV")
