@@ -669,8 +669,20 @@ async def test_loop_closes_past_deadlines_and_refreshes_changed_posts(db):
     assert (await repo.get_roster(db, rid))["closed"] == 1
     edit = msg.edits[-1]
     assert edit["view"].children[0].item.disabled  # Sign up greyed out
-    assert "🔒 **Closed**" in edit["embed"].description
+    assert "🔒 **Signups closed** <t:" in edit["embed"].description
     assert await cog.close_deadlines(later) == []
+
+
+async def test_the_post_notices_the_deadline_and_the_start(db):
+    now = datetime.now(UTC)
+    starts = {"start_time": (now + timedelta(hours=2)).isoformat()}
+    rid = await make(db, end_time=(now + timedelta(hours=1)).isoformat(), **starts)
+    channel = FakeChannel(77)
+    bot = FakeBot(db, [channel])
+    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    for minutes, edits, line in ((59, 0, None), (61, 1, "🔒 **Signups closed**"), (121, 1, "Started <t:")):
+        assert await views.refresh_posts(bot, now + timedelta(minutes=minutes)) == edits
+        assert line is None or line in msg.edits[-1]["embed"].description
 
 
 async def test_stale_and_missing_posts(db):

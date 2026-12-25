@@ -180,7 +180,7 @@ def test_sort_and_csv_and_embed():
     assert e.description.split("\n\n")[0].split("\n") == [
         "🏆 CWL · `2/15` signed up",
         "Min **TH14**",
-        "🔒 **Closed**: the lineup is locked",
+        "🔒 **Signups are closed**",
     ]
     # the column heads, then each group: a bold header with its count, numbering restarting at 1,
     # the name last
@@ -482,7 +482,7 @@ def test_autoping_due_windows():
     assert repo.autoping_due(sent, later) == []
     moved = {**sent, "end_time": "2026-11-07T14:00:00+00:00"}  # editing the time re-arms it
     assert repo.autoping_due(moved, later) == [("end", "2026-11-07T14:00:00+00:00")]
-    assert repo.autoping_due(r, now.replace(hour=16)) == [("start", r["start_time"])]  # end passed
+    assert repo.autoping_due(r, now.replace(hour=16)) == []  # signups have closed
     assert repo.autoping_due({**r, "closed": 1}, later) == []
     assert repo.autoping_due({"closed": 0, "start_time": None, "end_time": None}, now) == []
 
@@ -557,7 +557,8 @@ def test_ping_chunks_and_embed_line():
         "autoping_end_hours": 6,
         "autoping_start_hours": None,
     }
-    e = render_roster_embed(roster, [], [], None, discord.Color.blue())
+    now = datetime(2026, 11, 7, tzinfo=UTC)
+    e = render_roster_embed(roster, [], [], None, discord.Color.blue(), now=now)
     assert "🔔 Auto-ping unregistered members 6h before signups close" in e.description
 
 
@@ -722,8 +723,9 @@ def test_roster_embed_uses_game_icons(monkeypatch):
     icons = {"th14": "<:th14:14>", "th16": "<:th16:16>", "ui_heroes": "<:ui_heroes:9>"}
     icons |= {"ui_cwl_star": "<:ui_cwl_star:8>", "ui_stopwatch": "<:ui_stopwatch:7>", "res_trophy": "<:t:6>"}
     monkeypatch.setattr(EMOJIS, "_by_name", icons)
+    now = datetime(2026, 11, 7, tzinfo=UTC)
     e = render_roster_embed(
-        ROSTER, [{"id": 1, "name": "Confirmed"}], [_member(1)], "Clan", discord.Color.blue()
+        ROSTER, [{"id": 1, "name": "Confirmed"}], [_member(1)], "Clan", discord.Color.blue(), now=now
     )
     info = e.description.split("\n")
     assert info[0] == "<:ui_cwl_star:8> CWL · `1/65` signed up"

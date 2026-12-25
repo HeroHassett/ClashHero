@@ -1278,7 +1278,8 @@ def roster_info(
 ) -> list[str]:
     """The lines at the top of a roster post: league (CWL) or category and signups; role;
     requirements; times; closed / auto-ping; when it was last updated. Behind another fact the role
-    and the times would break in the middle on a phone, so each has a line of its own."""
+    and the times would break in the middle on a phone, so each has a line of its own. The deadline
+    and the auto-ping stand there only while they're still to come."""
     now = now or datetime.now(UTC)
     if roster["category"] == "cwl" and war_league:
         kind = " ".join(x for x in (EMOJIS.war_league(war_league), f"**{war_league}**") if x)
@@ -1298,20 +1299,19 @@ def roster_info(
     if any(reqs):
         info.append(SEP.join(x for x in reqs if x))
     times = []
-    if roster["start_time"]:
-        times.append(f"Starts {ts(roster['start_time'], 'f')}")
-    if roster["end_time"]:
-        verb = "closed" if repo.deadline_passed(roster, now) else "close"
-        times.append(f"Signups {verb} {ts(roster['end_time'], 'R')}")
+    if start := repo.as_dt(roster["start_time"]):
+        times.append(f"{'Starts' if start > now else 'Started'} {ts(roster['start_time'], 'f')}")
+    if roster["end_time"] and deleted_at is None and repo.signups_open(roster, now):
+        times.append(f"Signups close {ts(roster['end_time'], 'R')}")
     info += [f"{ICONS['time']} {line}" for line in times]
     if deleted_at is not None:
         info.append(f"🗑️ **Deleted** {ts(deleted_at, 'R')}")
+    elif repo.deadline_passed(roster, now):
+        info.append(f"🔒 **Signups closed** {ts(roster['end_time'], 'R')}")
     elif roster["closed"]:
-        info.append("🔒 **Closed**: the lineup is locked")
-    else:
-        autoping = repo.describe_autoping(roster)
-        if autoping:
-            info.append(f"🔔 {autoping}")
+        info.append("🔒 **Signups are closed**")
+    elif autoping := repo.describe_autoping(roster, now):
+        info.append(f"🔔 {autoping}")
     if updated_at is not None:
         info.append(f"-# Updated {ts(updated_at, 'R')}")
     return info

@@ -268,30 +268,40 @@ def format_hours(hours: float) -> str:
     return (f"{h}h" if h else "") + (f"{m}m" if m else "") or "0m"
 
 
+def autoping_at(roster: Mapping[str, Any], kind: str) -> datetime | None:
+    """When the auto-ping before the roster's start or deadline (``kind``) is due, or None when it's off
+    or that time isn't set."""
+    hours, when = _get(roster, f"autoping_{kind}_hours"), as_dt(_get(roster, f"{kind}_time"))
+    return when - timedelta(hours=hours) if hours and when else None
+
+
+def autoping_ahead(roster: Mapping[str, Any], kind: str, now: datetime) -> bool:
+    """That auto-ping can still go out: its time hasn't passed or been pinged for yet, and signups are
+    open when it's due (closed rosters never ping)."""
+    due, when = autoping_at(roster, kind), _get(roster, f"{kind}_time")
+    if due is None or now >= as_dt(when) or _get(roster, f"autoping_{kind}_sent") == when:
+        return False
+    return signups_open(roster, max(now, due))
+
+
 def autoping_due(roster: Mapping[str, Any], now: datetime) -> list[tuple[str, str]]:
     """(kind, time) pairs whose auto-ping window is open: ``now`` is within the configured hours
-    before the roster's start/end time and that exact time hasn't been pinged for yet. Closed
-    rosters never ping."""
-    if _get(roster, "closed"):
-        return []
-    due = []
-    for kind in AUTOPING_KINDS:
-        hours, when = _get(roster, f"autoping_{kind}_hours"), _get(roster, f"{kind}_time")
-        at = as_dt(when)
-        if not hours or at is None or _get(roster, f"autoping_{kind}_sent") == when:
-            continue
-        if at - timedelta(hours=hours) <= now < at:
-            due.append((kind, when))
-    return due
+    before the roster's start/end time, and the ping can go out."""
+    return [
+        (kind, roster[f"{kind}_time"])
+        for kind in AUTOPING_KINDS
+        if autoping_ahead(roster, kind, now) and autoping_at(roster, kind) <= now
+    ]
 
 
-def describe_autoping(roster: Mapping[str, Any]) -> str | None:
-    """Human summary of the auto-ping setting, or None when it's off."""
-    parts = []
-    if _get(roster, "autoping_end_hours"):
-        parts.append(f"{format_hours(roster['autoping_end_hours'])} before signups close")
-    if _get(roster, "autoping_start_hours"):
-        parts.append(f"{format_hours(roster['autoping_start_hours'])} before start")
+def describe_autoping(roster: Mapping[str, Any], now: datetime | None = None) -> str | None:
+    """Human summary of the auto-ping setting, or None when it's off. ``now``: only the pings that can
+    still go out."""
+    parts = [
+        f"{format_hours(roster[f'autoping_{kind}_hours'])} before {what}"
+        for kind, what in (("end", "signups close"), ("start", "start"))
+        if _get(roster, f"autoping_{kind}_hours") and (now is None or autoping_ahead(roster, kind, now))
+    ]
     if not parts:
         return None
     return "Auto-ping unregistered members " + " and ".join(parts)
