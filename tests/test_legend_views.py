@@ -311,7 +311,7 @@ async def test_refresh_shows_the_day(day):
 async def test_historical_data(day):
     edit = await press(day, "season")
     e = edit["embed"]
-    assert e.title == f"Amy ({TAG})" and "Legend Season Logs (2 Nov – 30 Nov 2026)" in e.description
+    assert e.title == f"Amy ({TAG})" and "Legend Season Logs (2\xa0Nov – 30\xa0Nov\xa02026)" in e.description
     assert "DATE" in e.description and "11/07" in e.description and "+60²" in e.description  # the table
     assert [f.filename for f in edit["attachments"]] == ["legend-season.png"]
     assert _current(edit) == ["Season history"]
@@ -338,8 +338,10 @@ async def test_weekly_tiers_list_the_week(day):
     await _insert(day, "attack", 31, 2, day="2026-11-03")
     edit = await press(day, "day")
     e = edit["embed"]
-    assert e.author.name == "LEGEND II · WEEK NOV 2 – NOV 9"
-    assert "**Attacks 3/30** · ▲ **+91**" in e.description and e.footer.text.startswith("Nov 2 – Nov 9 · Net")
+    assert e.author.name == "LEGEND II · WEEK NOV\xa02 – NOV\xa09"
+    assert "**Attacks 3/30** · ▲ **+91**" in e.description and e.footer.text.startswith(
+        "Nov\xa02 – Nov\xa09 · Net"
+    )
 
 
 async def test_failures_answer_with_an_error(day, monkeypatch):

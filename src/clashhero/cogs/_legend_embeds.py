@@ -103,6 +103,17 @@ def _date(day: str) -> str:
     return f"{d:%b} {d.day}"
 
 
+def _range(first: str, last: str) -> str:
+    """Two dates with a dash between them: a phone breaks the line there, never inside a date."""
+    return " – ".join(d.replace(" ", NBSP) for d in (first, last))
+
+
+def week_span(week_id: str) -> str:
+    """A ranked week's dates, ``Dec 28 – Jan 4`` (the last one is the day it ends, at 05:00 UTC)."""
+    end = date.fromisoformat(week_id) + timedelta(days=7)
+    return _range(_date(week_id), _date(end.isoformat()))
+
+
 def _season_name(season_id: str) -> tuple[str, str]:
     """A legend season for a table: the year it ended in and its dates, ``Oct 5–Nov 2`` (28-day seasons
     don't line up with months: two can end in the same one). The id itself when it isn't a date."""
@@ -268,8 +279,7 @@ def week_embed(
             ]
         )
     e = _player_embed(name, tag, color)
-    start = date.fromisoformat(week_id)
-    span = f"{_date(week_id)} – {_date((start + timedelta(days=7)).isoformat())}"
+    span = week_span(week_id)
     if league:
         head = " ".join(x for x in (EMOJIS.league(league), f"**{league}**", f"· Week of {span}") if x)
     else:
@@ -1052,7 +1062,7 @@ def season_span(window: Window) -> str:
     """``2 Nov – 30 Nov 2026`` (the last day shown is the day the season resets)."""
     s, e = window.start, window.end
     first = f"{s.day} {s:%b}" + ("" if s.year == e.year else f" {s.year}")
-    return f"{first} – {e.day} {e:%b %Y}"
+    return _range(first, f"{e.day} {e:%b %Y}")
 
 
 def _table_date(day: str) -> str:

@@ -1001,7 +1001,7 @@ async def test_logs_for_a_past_season_by_date(season_db):
     msg = await run_logs(season_db, season="2026-10-20")
     e = msg["embed"]  # the history view
     assert e.description.endswith("No legend days recorded for this season.")
-    assert "Legend Season Logs (5 Oct – 2 Nov 2026)" in e.description and e.footer.text.startswith(
+    assert "Legend Season Logs (5\xa0Oct – 2\xa0Nov\xa02026)" in e.description and e.footer.text.startswith(
         "Day 28/28"
     )
     assert msg["file"].filename == "legend-season.png"  # an empty season still gets its card
