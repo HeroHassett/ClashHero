@@ -124,7 +124,13 @@ async def world(db, monkeypatch):
             await look(start)
             start += LOOK
 
-    out.look, out.watch = look, watch
+    async def restart() -> None:
+        """The bot read the clan with its last look, and starts anew on the same database."""
+        await out.col._poll_clan(CLAN, Clock.at)
+        out.bot.logs, out.col = logs_mod.Logs(out.bot), Collector(out.bot)
+        await out.col._load()
+
+    out.look, out.watch, out.restart = look, watch, restart
     return out
 
 
@@ -485,3 +491,59 @@ async def test_the_posts_of_a_cwl_rounds_start_have_its_time(world, round_3):
     war = world.api.rounds[2]
     for channel in (world.channel, world.other):
         assert [m.embed.timestamp for m in channel.messages] == [war.prep, war.start]
+
+
+def between(message: Message) -> list[datetime]:
+    """The two times that a post says something happened between, if it does."""
+    [line] = [x for x in message.text.split("\n") if "Some time between" in x] or [""]
+    return [datetime.fromtimestamp(int(at), UTC) for at in re.findall(r"<t:(\d+):[tf]>", line)]
+
+
+HOUR = timedelta(hours=1)
+
+
+@pytest.mark.parametrize(
+    ("last_look", "next_look", "said"),
+    [
+        (HOUR, HOUR + LOOK, None),
+        (HOUR, 5 * HOUR, (HOUR, 5 * HOUR)),
+        (-3 * HOUR, 5 * HOUR, (0 * HOUR, 5 * HOUR)),  # nobody attacks before battle day
+        (-3 * HOUR, 5 * MINUTE, None),
+        (HOUR, 26 * HOUR, (HOUR, 24 * HOUR)),  # nor after its end
+    ],
+)
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_an_attack_found_after_a_break_says_between_which_times_it_was(
+    world, last_look, next_look, said, restarted
+):
+    """The bot was off, or the game's API down. In normal operation it was in the last minutes."""
+    await world.db.set_clan_log(1, CLAN, "war_attacks", 100)
+    war = world.api.war = War(PREP)
+    war.attack(war.start + min(next_look, 24 * HOUR) - MINUTE, "#A1", "#Z1", 3)
+    await world.look(war.start + last_look - LOOK)
+    await world.look(war.start + last_look)
+    if restarted:
+        await world.restart()
+    world.channel.messages.clear()
+    await world.look(war.start + next_look)
+    [attack] = [m for m in world.channel.messages if "[Ann]" in m.text and not m.embed.title]
+    assert attack.embed.timestamp == (None if said else war.start + next_look)
+    if restarted and said and last_look > 0 * HOUR:  # a look has no time across runs, only the clan's read
+        said = (last_look - LOOK, said[1])
+    assert between(attack) == [war.start + at for at in said or ()]
+
+
+async def test_an_attack_in_a_round_that_ended_unseen_says_between_which_times_it_was(world):
+    """The next round is on by then. The game answers for the one before only at the second try."""
+    await world.db.set_clan_log(1, CLAN, "cwl_attacks", 100)
+    world.api.rounds, world.api.others = january()
+    war = world.api.rounds[0]
+    war.attack(war.end - HOUR, "#Z2", "#A2", 2)
+    await world.look(war.end - 5 * HOUR)
+    world.channel.messages.clear()
+    world.api.failing.add(war.war_tag)
+    await world.look(war.end + 2 * HOUR)
+    world.api.failing.clear()
+    await world.look(war.end + 2 * HOUR + LOOK)
+    attack = next(m for m in world.channel.messages if "their attack 2" in (m.embed.footer.text or ""))
+    assert between(attack) == [war.end - 5 * HOUR, war.end]

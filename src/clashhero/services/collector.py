@@ -122,6 +122,8 @@ QUIET_BUDGET_SHARE = 0.75
 # again within a poll, or the bot was down): it's finished from the API on the next war poll. It isn't
 # waited for once the game shows the next war.
 WAR_OVERDUE_AFTER = timedelta(minutes=1)
+# When a war was last read matters for the attacks found next, until nobody is told about them any more.
+WAR_SEEN_KEPT = timedelta(days=2)
 # The war log (cached by the API and by coc.py) can list a war a while after it ends: until then a
 # war missing from it is looked for again each cycle, and only then ended with no result.
 WAR_LOG_GRACE = timedelta(minutes=60)
@@ -255,10 +257,15 @@ def minutes_ago(read: datetime | None, now: datetime) -> bool:
     return read is not None and now - read <= CLAN_CHANGE_WINDOW
 
 
-def dated(events: list[ev.ClashEvent], read: datetime | None, now: datetime) -> list[ev.ClashEvent]:
-    """``events`` that a read at ``now`` found, each knowing the read before it (``read``) if that wasn't
-    minutes ago."""
-    if read is None or minutes_ago(read, now):
+def dated(
+    events: list[ev.ClashEvent],
+    read: datetime | None,
+    now: datetime,
+    usual: timedelta = CLAN_CHANGE_WINDOW,
+) -> list[ev.ClashEvent]:
+    """``events`` that a read at ``now`` found, each knowing the read before it (``read``) if that was longer
+    ago than ``usual``."""
+    if read is None or now - read <= usual:
         return events
     return [replace(e, since=read) if isinstance(e, ev.Change) else e for e in events]
 
@@ -376,6 +383,9 @@ class Collector:
         self._saved: dict[str, bytes] = {}  # digest of each snapshot as last written
         self._member_league: dict[str, tuple[str | None, datetime]] = {}  # league in the latest clan read
         self._clan_seen: dict[str, datetime] = {}  # when each clan was last read
+        self._clan_seen_before: dict[str, datetime] = {}  # ... in the run before this one
+        self._war_seen: dict[int, datetime] = {}  # when each war (by its row) was last stored in this run
+        self._raids_seen: dict[str, datetime] = {}  # ... and each clan's raid log
         self._finish_seen: dict[str, bytes] = {}  # each new final ranking as the last look saw it
         self._finish_stored: dict[str, bytes] = {}  # ... and as stored
         self._active: set[str] = set()  # members a clan read saw playing, read in the next cycle
@@ -473,7 +483,7 @@ class Collector:
             self._clans[key[5:]] = ClanSnap.from_json(data)
             self._saved[key] = _digest(data)
         for key, seen in (await self.db.load_snapshot_times("clan:")).items():
-            self._clan_seen[key[5:]] = datetime.fromisoformat(seen)
+            self._clan_seen[key[5:]] = self._clan_seen_before[key[5:]] = datetime.fromisoformat(seen)
         for key, data in (await self.db.load_snapshots("player:")).items():
             self._players[key[7:]] = PlayerSnap.from_json(data)
             self._saved[key] = _digest(data)
@@ -1410,6 +1420,7 @@ class Collector:
             lambda t: self._isolated(self._poll_cwl_preparation(t), "CWL round", t),
             workers=self._workers,
         )
+        self._war_seen = {k: at for k, at in self._war_seen.items() if now - at < WAR_SEEN_KEPT}
         self._cycle_done("wars", now)
         self._finish_cycle("wars", started, errors, self.bot.config.war_poll_seconds, reads=len(tags))
 
@@ -1556,17 +1567,43 @@ class Collector:
             seen = []
             if len(new_attacks) > 1 and not quiet:
                 seen = await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war_row["id"],))
+        last_seen = self._war_seen.get(war_row["id"])
+        self._war_seen[war_row["id"]] = now
         if quiet:
             return war_row["id"]
+        attacks: list[ev.ClashEvent] = []
         for i, (attack, att_name, def_name) in enumerate(new_attacks, 1):
             at_the_time = war_row  # the last one's score is the game's own
             if i < len(new_attacks):
                 at_the_time = war_row | score_after(seen, attack["attack_order"], war_row["team_size"])
-            self.dispatch(ev.WarAttackMade(clan_tag, at_the_time, attack, att_name, def_name))
+            attacks.append(ev.WarAttackMade(clan_tag, at_the_time, attack, att_name, def_name))
+        every, began = self.bot.config.war_poll_seconds, _ts(war.start_time)
+        for event in self._dated_attacks(attacks, clan_tag, last_seen, now, every=every, began=began):
+            self.dispatch(event)
         if old_state != war_row["state"]:
             self.dispatch(ev.WarStateChanged(clan_tag, war_row, old_state, war_row["state"]))
         self.dispatch(ev.WarUpdated(clan_tag, war_row))
         return war_row["id"]
+
+    def _dated_attacks(
+        self,
+        attacks: list[ev.ClashEvent],
+        clan_tag: str,
+        seen: datetime | None,
+        now: datetime,
+        *,
+        every: int,
+        began: datetime | None,
+    ) -> list[ev.ClashEvent]:
+        """:func:`dated` for a clan's attacks in a war or a raid weekend. It's read ``every`` so many
+        seconds, and was last ``seen`` then (None: not in this run). The battle day or the weekend
+        ``began`` then: no attack is from before."""
+        cycle = timedelta(seconds=every)
+        if seen is None and (clan_seen := self._clan_seen_before.get(clan_tag)):
+            seen = clan_seen - cycle  # in the run before: at most that long before the clan's last read
+        if seen is not None and began is not None:
+            seen = max(seen, began)
+        return dated(attacks, seen, now, max(CLAN_CHANGE_WINDOW, 2 * cycle))
 
     async def _finish_overdue_wars(self, clan_tag: str, now: datetime, current: Any = None) -> None:
         """Finish the clan's wars still stored as running well after their end time, other than
@@ -2146,16 +2183,20 @@ class Collector:
             log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=min(weeks, RAIDS_BACK) + 1))
             if log_:
                 weekends = [w for w in log_ if _iso(_ts(w.start_time)) >= unfinished]
+        now = _utcnow()
         for weekend in weekends:
-            await self._store_raid(clan_tag, weekend)
-        if unfinished is not None and log_:  # one that isn't in the log any more ended as last seen
+            await self._store_raid(clan_tag, weekend, now)
+        if not log_:
+            return
+        if unfinished is not None:  # one that isn't in the log any more ended as last seen
             await self.db.execute(
                 "UPDATE raid_seasons SET state = 'ended' WHERE clan_tag = ? AND state = 'ongoing' "
                 "AND start_time < ?",
                 (clan_tag, _iso(newest)),
             )
+        self._raids_seen[clan_tag] = now
 
-    async def _store_raid(self, clan_tag: str, entry: Any) -> None:
+    async def _store_raid(self, clan_tag: str, entry: Any, now: datetime) -> None:
         start, end = _iso(_ts(entry.start_time)), _ts(entry.end_time)
         state = str(getattr(entry.state, "value", entry.state))
         async with self.db.batch():
@@ -2225,7 +2266,9 @@ class Collector:
                             end,
                         )
                     )
-        for e in events:
+        every, seen = self.bot.config.raid_poll_seconds, self._raids_seen.get(clan_tag)
+        began = _ts(entry.start_time)
+        for e in self._dated_attacks(events, clan_tag, seen, now, every=every, began=began):
             self.dispatch(e)
         if prev_state == "ongoing" and state != "ongoing":
             self.dispatch(ev.RaidWeekendEnded(clan_tag, start))

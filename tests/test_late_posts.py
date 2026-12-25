@@ -1,14 +1,15 @@
 """After a break (the bot was off, or the game's API was down) one read finds what happened over hours. The
 posts about it say between which two times it was, instead of passing for news."""
 
+import asyncio
 import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
-from test_collector import NOW, clan_obj, m, player_obj, restarted, setup  # noqa: F401
-from test_logs import M, cog, sent  # noqa: F401
+from test_collector import NOW, clan_obj, clock, m, player_obj, restarted, setup  # noqa: F401
+from test_logs import M, cog, raid_weekend, sent  # noqa: F401
 
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
@@ -27,6 +28,7 @@ MEMBER_EVENTS = {
     "capital": ev.CapitalContribution("#C", "#A", "Alice", 500),
     "clan_level": ev.ClanAttributeChanged("#C", "Clan", "level", 9, 10),
     "clan_settings": ev.ClanSettingsChanged("#C", "Clan", (("type", "open", "closed"),)),
+    "raid_attacks": ev.RaidAttacksMade("#C", "#A", "Alice", 2, 4000, 4, 6, datetime.now(UTC) + HOURS),
 }
 COLLECTED_EVENTS = {
     "donations": ev.DonationsChanged("#C", "Clan", "#A", "Alice", 20, 5),
@@ -39,7 +41,7 @@ LISTENERS = {type(e): f"on_{e.event_name}" for e in ALL.values()}
 LOGS = (
     "join_leave", "role_change", "name_change", "town_hall", "league_change", "war_preference",
     "capital_contributions", "clan_achievements", "clan_settings", "donations", "upgrades", "super_troops",
-    "clan_games",
+    "clan_games", "capital_raids",
 )  # fmt: skip
 
 
@@ -238,3 +240,48 @@ async def test_the_next_read_finds_nothing_again(setup):  # noqa: F811
     await col._poll_clan("#C", NOW + HOURS + timedelta(minutes=1))
     await col._poll_player("#A", NOW + HOURS + timedelta(minutes=1))
     assert bot.events == []
+
+
+MINUTES = timedelta(minutes=1)
+
+
+@pytest.mark.parametrize(
+    ("restart", "gap", "since"),
+    [
+        (False, 10 * MINUTES + timedelta(seconds=1), None),  # as usual: it's read every ten minutes
+        (False, 20 * MINUTES, None),  # one read had no answer
+        (False, HOURS, NOW),
+        (True, 2 * MINUTES, None),
+        (True, HOURS, NOW - 10 * MINUTES),  # the last read of the run before was that long before at most
+    ],
+)
+async def test_raid_attacks_found_after_a_break(setup, clock, restart, gap, since):  # noqa: F811
+    bot, api, col = setup
+    api.clan, hits = clan_obj([m("#A", "Alice")]), iter((1, 3))
+
+    async def get_raid_log(tag, limit):
+        return raid_weekend(NOW + timedelta(days=1), next(hits))
+
+    api.get_raid_log = get_raid_log
+    await col._poll_raid("#C")
+    await col._poll_clan("#C", NOW)
+    if restart:
+        col = await restarted(bot)
+    clock.now = NOW + gap
+    await col._poll_raid("#C")
+    [attack] = [e for name, e in bot.events if name == "clash_raid_attack"]
+    assert attack.since == since
+
+
+@pytest.mark.parametrize("raiders", [1, 6])
+async def test_raid_attacks_found_after_the_weekend_were_before_its_end(cog, sent, db, raiders):  # noqa: F811
+    """From one raider each has a post, from many there's one for all."""
+    await db.set_clan_log(1, "#C", "capital_raids", 100)
+    now = datetime.now(UTC)
+    since, end = now - HOURS, now - timedelta(hours=2)
+    found = [
+        ev.RaidAttacksMade("#C", f"#P{i}", f"P{i}", 2, 4000, 4, 6, end, since=since) for i in range(raiders)
+    ]
+    await asyncio.gather(*(cog.on_clash_raid_attack(e) for e in found))
+    [post] = [c[3] for c in sent]
+    assert [at for at, _ in times(post)] == [int(since.timestamp()), int(end.timestamp())]
