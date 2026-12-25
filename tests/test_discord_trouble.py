@@ -445,6 +445,32 @@ async def test_trouble_in_one_channel_doesnt_hold_up_the_other_clans_logs(logs, 
     assert len(app.place(HERE).posts) == 1
 
 
+async def test_trouble_in_one_channel_doesnt_hold_up_the_next_minutes_logs(logs, quick_clock):
+    app = logs.bot
+    app.away, app.only = quick_clock() + 90, {HERE}
+    for posts in (2, 3):
+        async with asyncio.timeout(60):  # after which the next minute is over, too
+            await logs.flush_batches()
+        await asyncio.sleep(5)
+        assert (len(app.place(HERE).posts), len(app.place(THERE).posts)) == (0, posts)
+        await logs.on_clash_donations(DonationsChanged("#D", "Clan", "#A", "Alice", 5, 0))
+    await asyncio.sleep(120)
+    assert len(app.place(HERE).posts) == 1  # it's still tried again there
+
+
+async def test_trouble_in_one_channel_doesnt_cost_the_others_the_last_minute(logs, quick_clock):
+    """The bot stops while a channel still holds up a post of the minute before."""
+    app = logs.bot
+    app.away, app.only = quick_clock() + 3600, {HERE}
+    before = asyncio.create_task(logs.flush_batches())
+    await asyncio.sleep(5)
+    await logs.on_clash_donations(DonationsChanged("#D", "Clan", "#A", "Alice", 5, 0))
+    began = quick_clock()
+    await logs.cog_unload()
+    assert len(app.place(THERE).posts) == 3 and quick_clock() - began < 5
+    before.cancel()
+
+
 async def test_a_surprise_in_one_clans_log_doesnt_cost_the_others_theirs(logs, monkeypatch):
     real = logs_cog.E.donations_embed
 
