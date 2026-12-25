@@ -47,7 +47,14 @@ from clashhero.cogs._war_embeds import (
 from clashhero.db.database import Database
 from clashhero.repos import autoboards as repo
 from clashhero.repos import legends, stats, war
-from clashhero.services.outbox import FAILURES, Undelivered, discord_down, not_updated, send_to_channel
+from clashhero.services.outbox import (
+    FAILURES,
+    Undelivered,
+    discord_down,
+    edit_post,
+    not_updated,
+    send_to_channel,
+)
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import (
     MISSING,
@@ -75,6 +82,7 @@ from clashhero.utils.style import ICONS, SEP, list_embeds, ok_embed
 log = logging.getLogger(__name__)
 
 TOP = 20
+RECENT_WARS = 10
 CLAN_TABLE_LIMIT = 1500  # characters for the per-clan table, the rest is for the top players
 FOOTER_CLANS = 600  # characters of clan names in a board's footer
 
@@ -88,6 +96,8 @@ BOARD_ICONS = {
     "capital": "capital",
     "activity": "time",
 }
+# The wars that a war board counts.
+BOARD_WARS = {"war_stats": war.COMPETITIVE, "war_results": "random"}
 BOARD_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.BOARD_TYPES.items()]
 SCHEDULE_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.SCHEDULES.items()]
 WEEKDAY_CHOICES = [app_commands.Choice(name=name, value=i) for i, name in enumerate(repo.WEEKDAYS)]
@@ -241,6 +251,21 @@ async def _final_legends(db: Database, tags: Sequence[str], season: Window) -> s
     return head + "Legend League I only\n" + player_table(rows, ["#", "CUPS"])
 
 
+async def _open_wars(db: Database, board_type: str, tags: Sequence[str], w: Window) -> int:
+    """How many wars of a season that a board counts aren't over yet."""
+    kind = BOARD_WARS.get(board_type)
+    return await stats.open_wars(db, tags, w.start, w.end, war_type=kind) if kind else 0
+
+
+def _still_on(wars: int) -> str:
+    """The small print on a final board that has to do without the end of some wars. They count for the
+    season they started in, so no other board will have them."""
+    if not wars:
+        return ""
+    which = "1 war that started this season is" if wars == 1 else f"{wars} wars that started this season are"
+    return f"-# {which} still on and not fully counted yet.\n"
+
+
 async def _war_stats(
     db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime, final: bool = False
 ) -> str:
@@ -250,7 +275,8 @@ async def _war_stats(
     attacks = sum(s.attacks for _, s in board)
     triples = sum(s.triples for _, s in board)
     missed = sum(s.missed for _, s in board)
-    body = _season_line(w, final) + f"{DEFAULT_TYPE_LABEL}\n"
+    on = await _open_wars(db, "war_stats", tags, w) if final else 0
+    body = _season_line(w, final and not on) + f"{DEFAULT_TYPE_LABEL}\n" + _still_on(on)
     body += await since_text(db, tags, names, w, war.COMPETITIVE)
     if not attacks and not missed:
         return body + _nothing("war attacks", w, ref, final)
@@ -310,16 +336,17 @@ async def _war_results(
         )
         for r in rows
     ]
-    body = _season_line(w, final) + f"{TYPE_NAMES['random']}\n" + await since_text(db, tags, names, w)
+    on = await _open_wars(db, "war_results", tags, w) if final else 0
+    body = _season_line(w, final and not on) + f"{TYPE_NAMES['random']}\n" + _still_on(on)
+    body += await since_text(db, tags, names, w)
     if any(r["total"] for r in rows):
         body += clan_table(counts, ["W", "L", "T", "WIN%"])
     else:
         body += no_results_text(w, "random", w.end if final else ref)
-    ended = [r for r in await stats.wars_rows(db, tags, w.start, w.end) if r["state"] == "warEnded"]
     several = len(tags) > 1
     recent = [
         recent_war_line(r, names.get(r["clan_tag"], r["clan_tag"]) if several else None)
-        for r in reversed(ended[-10:])
+        for r in await stats.recent_wars(db, tags, w.end, RECENT_WARS)
     ]
     if recent:
         body += "\n" + _heading("Recent wars") + "\n".join(recent)
@@ -453,6 +480,12 @@ def clans_label(names: Sequence[str], limit: int = FOOTER_CLANS) -> str:
     return f"{len(names)} clans"
 
 
+def _is_final(row, ref: datetime, now: datetime) -> bool:
+    """Whether a board shows how a season ended. Posted by hand, a season-end board is about today: the
+    season isn't over."""
+    return row["schedule"] == "season_end" and game_season(ref).end <= now
+
+
 # ------------------------------------------------------------------ cog
 
 
@@ -494,9 +527,7 @@ class Autoboards(BaseCog):
             return None
         clan_rows = {r["clan_tag"]: r for r in await self.db.get_guild_clan_rows(row["guild_id"])}
         names = {t: r["name"] or t for t, r in clan_rows.items()}
-        # Posted by hand, a season-end board is about today: the season isn't over.
-        final = row["schedule"] == "season_end" and game_season(ref).end <= now
-        body = await render_body(self.db, row["board_type"], tags, names, ref, final=final)
+        body = await render_body(self.db, row["board_type"], tags, names, ref, final=_is_final(row, ref, now))
         title = board_name(row["board_type"])
         if row["board_type"] == "clan_games":
             title += f" {month_label(latest_clan_games(ref).id)}"
@@ -526,9 +557,16 @@ class Autoboards(BaseCog):
         except discord.NotFound:
             return None
 
-    async def deliver(self, row, embed: discord.Embed, slot: datetime) -> str:
-        """Post (fixed) or edit-or-repost (live). Returns "ok", "failed", "later" (Discord couldn't
-        take it now), or "gone" (the channel no longer exists, so the board was removed)."""
+    async def _waits_for_wars(self, row, ref: datetime, now: datetime) -> bool:
+        """Whether a board has the final standings but for wars that are still on."""
+        if not _is_final(row, ref, now):
+            return False
+        return await _open_wars(self.db, row["board_type"], await self._clan_tags(row), game_season(ref)) > 0
+
+    async def deliver(self, row, embed: discord.Embed, slot: datetime, *, unfinished: bool = False) -> str:
+        """Post (fixed) or edit-or-repost (live). ``unfinished``: a post that :meth:`complete_post` will
+        edit. Returns "ok", "failed", "later" (Discord couldn't take it now), or "gone" (the channel no
+        longer exists, so the board was removed)."""
         live = row["schedule"] == "live"
         what = f"board #{row['id']} (server {row['guild_id']})"
         try:
@@ -557,7 +595,7 @@ class Autoboards(BaseCog):
             return "later" if discord_down(e) else "failed"
         if msg is None:
             return "failed"
-        if live:
+        if live or unfinished:
             await repo.set_message_id(self.db, row["id"], msg.id)
         return "ok"
 
@@ -574,12 +612,14 @@ class Autoboards(BaseCog):
             return None
         status = "later"
         try:
-            embed = await self.build_embed(row, repo.reference_time(schedule, slot, now), now)
+            ref = repo.reference_time(schedule, slot, now)
+            unfinished = await self._waits_for_wars(row, ref, now)
+            embed = await self.build_embed(row, ref, now)
             if embed is None:
                 log.info("Autoboard %s: no clans to show", row["id"])
                 status = "failed"
             else:
-                status = await self.deliver(row, embed, slot)
+                status = await self.deliver(row, embed, slot, unfinished=unfinished)
         except Exception:
             status = "failed"  # a board that can't be drawn can't be a minute later either
             raise
@@ -588,12 +628,33 @@ class Autoboards(BaseCog):
                 await repo.release_run(self.db, row["id"], slot, row["last_run"])
         return status
 
+    async def complete_post(self, row, now: datetime) -> None:
+        """Edit a final war board once, when the last war it was posted without is over. If the post or
+        its channel is gone, that's that: a second post would be one too many."""
+        if row["schedule"] == "live" or not row["message_id"]:
+            return
+        ref = repo.reference_time(repo.Schedule.from_row(row), repo.from_iso(row["last_run"]), now)
+        if await self._waits_for_wars(row, ref, now):
+            return
+        embed = await self.build_embed(row, ref, now)
+        try:
+            ch = await self._channel(row["channel_id"])
+            if ch is not None and embed is not None:
+                await edit_post(row["channel_id"], ch.get_partial_message(row["message_id"]), embed)  # type: ignore[attr-defined]
+        except FAILURES as e:
+            if discord_down(e):
+                return  # tried again a minute later
+            log.info("Autoboard %s: its final post stays as it is: %s", row["id"], e)
+        await repo.set_message_id(self.db, row["id"], None)
+
     @keep_running
     @tasks.loop(minutes=1)
     async def board_loop(self) -> None:
         for row in await repo.all_boards(self.db):
             try:
-                await self.run_board(row, _now())  # one that Discord can't take holds up those after it
+                # One that Discord can't take holds up those after it.
+                if await self.run_board(row, _now()) is None:
+                    await self.complete_post(row, _now())
             except Exception:
                 log.exception("Autoboard %s failed", row["id"])
 

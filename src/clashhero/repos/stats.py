@@ -340,6 +340,28 @@ async def finished_wars(
     return row["ended"], row["seen"]
 
 
+async def open_wars(
+    db: Database, clan_tags: Sequence[str], start: datetime, end: datetime, *, war_type: str | None = None
+) -> int:
+    """How many wars that started in the window aren't over yet."""
+    kind, kind_args = type_clause(war_type)
+    return await db.fetchval(
+        f"SELECT COUNT(*) FROM wars w WHERE w.state != 'warEnded' AND w.clan_tag IN ({_in(clan_tags)}) "
+        f"AND w.preparation_start >= ? AND w.preparation_start < ?{kind}",
+        (*clan_tags, _iso(start), _iso(end), *kind_args),
+        0,
+    )
+
+
+async def recent_wars(db: Database, clan_tags: Sequence[str], until: datetime, limit: int) -> list[Row]:
+    """The wars that ended last, the latest first, of those that started before ``until``."""
+    return await db.fetchall(
+        f"SELECT * FROM wars WHERE state = 'warEnded' AND clan_tag IN ({_in(clan_tags)}) "
+        "AND preparation_start < ? ORDER BY end_time DESC, preparation_start DESC LIMIT ?",
+        (*clan_tags, _iso(until), limit),
+    )
+
+
 async def wars_rows(db: Database, clan_tags: Sequence[str], start: datetime, end: datetime) -> list[Row]:
     return await db.fetchall(
         f"SELECT * FROM wars WHERE clan_tag IN ({_in(clan_tags)}) "

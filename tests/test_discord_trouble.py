@@ -974,6 +974,29 @@ async def test_a_board_discord_couldnt_take_is_posted_once_it_can(db, clock, qui
     assert len(app.place(HERE).posts) == 1 and app.place(HERE).posts[0].at - app.away < 80
 
 
+async def test_a_final_board_is_completed_once_discord_is_back(db, clock, quick_clock):
+    """It was posted while the season's last war was on, and the war ends while Discord is away."""
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    end = datetime(2026, 12, 28, 5, tzinfo=UTC)
+    clock.set(end - timedelta(hours=1))
+    await db.add_guild_clan(1, "#C")
+    season_end = autoboards_repo.Schedule("season_end")
+    await autoboards_repo.create_board(db, 1, "war_results", None, HERE, season_end, 9, clock())
+    await db.execute(
+        "INSERT INTO wars (clan_tag, war_type, state, preparation_start, end_time) "
+        "VALUES ('#C', 'random', 'inWar', ?, ?)",
+        ((end - timedelta(days=1)).isoformat(), (end + timedelta(days=1)).isoformat()),
+    )
+    clock.set(end + timedelta(minutes=15))
+    await cog.board_loop.coro(cog)
+    await db.execute("UPDATE wars SET state = 'warEnded', result = 'win'")
+    app.away = quick_clock() + 1800
+    await every_minute(clock, 45, lambda: cog.board_loop.coro(cog))
+    [edited] = app.place(HERE).edits
+    assert 0 < edited - app.away < 80 and len(app.place(HERE).posts) == 1
+
+
 async def test_a_board_cut_off_by_a_restart_is_due_again(db, clock, quick_clock):
     app = App(db, quick_clock)
     cog = autoboards_cog.Autoboards(app)
