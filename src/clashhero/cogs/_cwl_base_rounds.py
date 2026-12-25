@@ -1,10 +1,12 @@
 """CWL base layouts, run for a clan: when a round's preparation starts, draft every lineup
-player's base and post the round panel for leaders; later send each player their base (DM,
-channel or both, falling back to the channel), by a leader or by itself after a delay; mark it
-set when the player presses **Base set ✅**, and remind them once 4 hours before the lock if they
-haven't; swap a 3-starred player's next-round base at once; record every base held in a round as
-used when its battle day starts; let leaders change a player's base, draft the round again and
-send it from the panel until the round locks; and turn the feature on for a clan."""
+player's base and post the round panel for leaders; follow the lineup until the round locks, as
+leaders can swap players in the game: who comes in gets a base, who goes out is told; send each
+player their base (DM, channel or both, falling back to the channel), by a leader or by itself
+after a delay; mark it set when the player presses **Base set ✅**, and remind them once 4 hours
+before the lock if they haven't; swap a 3-starred player's next-round base at once; record every
+base held in a round as used when its battle day starts; let leaders change a player's base, draft
+the round again and send it from the panel until the round locks; and turn the feature on for a
+clan."""
 
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ import asyncio
 import logging
 import weakref
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -33,17 +35,20 @@ from clashhero.constants import DEFAULT_EMBED_COLOR
 from clashhero.events import CWLRoundPrepared
 from clashhero.repos import bases as base_repo
 from clashhero.repos import cwl_bases as repo
+from clashhero.repos import war as war_repo
 from clashhero.repos.base_rounds import (
     UNKNOWN,
     Draft,
     LibraryBase,
     LineupPlayer,
+    Pick,
     draft_round,
     is_swap_round,
     pick_fresh,
 )
 from clashhero.services.outbox import (
     FAILURES,
+    NOT_SENT,
     Undelivered,
     is_member,
     not_updated,
@@ -51,7 +56,7 @@ from clashhero.services.outbox import (
     send_to_channel,
 )
 from clashhero.utils.checks import has_permission
-from clashhero.utils.fmt import guild_color, ts
+from clashhero.utils.fmt import guild_color, plain_name, ts
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.style import ICONS, SEP, fail_embed
 
@@ -62,15 +67,20 @@ NEEDS_CHANNEL = "Pick a channel for base messages first."
 NOT_LINKED = "This clan isn't linked to this server any more. Link it again with `/setup clan`."
 NOT_YOURS = "Only the player this base is for, or a manager, can mark it set."
 REPLACED = "This base was replaced; use your newer message."
+NOT_PLAYING = "This player isn't in the round's lineup any more, so there's no base to set."
 ROUND_GONE = "This round's bases were deleted."
 HELD = ("sent", "set", "kept")  # a base the player was given or kept
 GIVEN = ("sent", "set")  # a new base the player was given
-# ``delivered_via`` of a draft that Discord couldn't take: ``tick`` sends it again. Its ``sent_at`` is
-# only part of the post's name then, so that Discord knows it again.
+# ``delivered_via`` of what ``tick`` still has to send. A draft that Discord couldn't take, or whose
+# player came in after the round went out: its ``sent_at`` is only part of the post's name then, so that
+# Discord knows it again. For a withdrawn player: the word that there's no base to set any more.
 LATER = "later"
 KEPT_REASONS = ("kept", "unknown", "paused")  # drafted as ``kept``: paused is a swap with nothing fresh
 WARN_BEFORE_LOCK = timedelta(minutes=30)
 REMIND_BEFORE_LOCK = timedelta(hours=4)
+LOOK_EVERY = timedelta(minutes=30)  # how often a round's lineup is looked at again until it locks
+LAST_LOOKS = timedelta(hours=1)  # this long before the lock, every minute
+LOOK_SECONDS = 20  # how long the game may take to answer: a round, or a leader, waits for it
 NOT_RECORDED_YET = "9999"  # sorts after every recorded ``used_at`` time
 REASON_TEXTS = {
     "initial": "Your base for this CWL.",
@@ -89,6 +99,10 @@ _locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[object, asynci
 # Per event loop too: rounds with a panel or a notice that Discord couldn't take, for ``tick`` to post
 # (after a restart the collector announces the round again).
 _unpublished: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, set[int]] = weakref.WeakKeyDictionary()
+# And when each round's lineup was last looked at (after a restart, at the first ``tick``).
+_looked: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, datetime]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _lock(key: object) -> asyncio.Lock:
@@ -111,12 +125,19 @@ async def _update_round(db, round_id: int, **fields: Any) -> None:
 # ------------------------------------------------------------------ drafting
 
 
+def _set_all_the_same(r: Mapping[str, Any]) -> bool:
+    """Whether a player who was taken out of a round's lineup had set its base before that: they
+    still have it."""
+    return r["status"] == "withdrawn" and bool(r["set_at"])
+
+
 def previous_bases(history: Sequence[Mapping[str, Any]]) -> dict[str, int | None]:
     """Each player's base as of their latest round this season: the one they were sent or kept
-    (UNKNOWN when it isn't known). Unsent drafts and withdrawn bases don't count."""
+    (UNKNOWN when it isn't known). Unsent drafts and withdrawn bases don't count, unless they'd set
+    theirs."""
     previous: dict[str, int | None] = {}
     for r in history:  # in round order, so a later round wins
-        if r["status"] in HELD:
+        if r["status"] in HELD or _set_all_the_same(r):
             previous[r["player_tag"]] = r["base_id"]  # None (UNKNOWN) for an unknown base
     return previous
 
@@ -126,7 +147,7 @@ def three_starred_players(history: Sequence[Mapping[str, Any]]) -> set[str]:
     new base (a 3-star on a base they've swapped away from doesn't count)."""
     given: dict[str, int] = {}
     for r in history:
-        if r["status"] in GIVEN:
+        if r["status"] in GIVEN or _set_all_the_same(r):
             given[r["player_tag"]] = r["round_no"]
     return {
         r["player_tag"]
@@ -161,21 +182,30 @@ async def _freshness(
 
 
 async def _draft(
-    db, guild_id: int, event: CWLRoundPrepared, lineup: Sequence[LineupPlayer], settings: repo.CwlBaseSettings
+    db,
+    rnd: Mapping[str, Any],
+    lineup: Sequence[LineupPlayer],
+    settings: repo.CwlBaseSettings,
+    *,
+    staying: Sequence[Mapping[str, Any]] = (),
+    avoid: Collection[int] = (),
 ) -> Draft:
+    """``staying``: the round's other players, when ``lineup`` is only who came in later. ``avoid``:
+    as ``pick_fresh``."""
+    guild_id, clan_tag = rnd["guild_id"], rnd["clan_tag"]
+    season, round_no = rnd["season_id"], rnd["round_no"]
     history = [
-        r
-        for r in await repo.season_history(db, guild_id, event.clan_tag, event.season)
-        if r["round_no"] < event.round_no
+        r for r in await repo.season_history(db, guild_id, clan_tag, season) if r["round_no"] < round_no
     ]
     # Turned on mid-season: nobody's base is known, and nobody is swapped this round.
-    mid_season = not history and event.round_no > 1
+    mid_season = not history and round_no > 1
+    previous = previous_bases(history)
     library = await base_repo.all_bases(db, guild_id)
-    used, past_uses, last_used = await _freshness(db, guild_id, event.clan_tag, event.season, event.round_no)
+    used, past_uses, last_used = await _freshness(db, guild_id, clan_tag, season, round_no)
     return draft_round(
         lineup,
-        round_no=event.round_no,
-        previous={p.tag: UNKNOWN for p in lineup} if mid_season else previous_bases(history),
+        round_no=round_no,
+        previous={p.tag: UNKNOWN for p in lineup} if mid_season else previous,
         previous_th={b["id"]: b["town_hall"] for b in library},
         library=_library(library),
         used=used,
@@ -186,6 +216,8 @@ async def _draft(
         three_starred=three_starred_players(history),
         reuse_when_out=settings.reuse_when_out,
         mid_season_start=mid_season,
+        others={b for a in staying for b in (a["base_id"], previous.get(a["player_tag"])) if b is not None},
+        avoid=avoid,
     )
 
 
@@ -223,37 +255,54 @@ async def prepare_round(bot, event: CWLRoundPrepared) -> int | None:
             event.locks_at.isoformat(),
         )
         if not (rnd["prepared_at"] or await repo.assignments(db, rnd["id"])):
-            await _draft_round(db, rnd["id"], guild_id, event)
+            await _draft_round(db, rnd, [LineupPlayer(*p) for p in event.lineup])
         await publish_round(bot, rnd["id"])
     return rnd["id"]
 
 
-async def _draft_round(db, round_id: int, guild_id: int, event: CWLRoundPrepared) -> None:
+async def _draft_round(db, rnd: Mapping[str, Any], lineup: Sequence[LineupPlayer]) -> None:
     """Draft and save the round, with the Town Halls whose out-of-fresh notice is to be posted."""
-    settings = await repo.get_settings(db, guild_id, event.clan_tag)
-    lineup = [LineupPlayer(tag, name, th) for tag, name, th in event.lineup]
-    draft = await _draft(db, guild_id, event, lineup, settings)
-    players = {p.tag: p for p in lineup}
+    settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
+    draft = await _draft(db, rnd, lineup, settings)
     async with db.batch():
-        for pick in draft.picks:
-            p = players[pick.player_tag]
-            await repo.save_assignment(
-                db,
-                round_id,
-                p.tag,
-                player_name=p.name,
-                town_hall=p.town_hall,
-                base_id=pick.base_id,
-                reason=pick.reason,
-                status="kept" if pick.reason in KEPT_REASONS else "draft",
-                reused=int(pick.reused),
-            )
+        for player, pick in zip(lineup, draft.picks, strict=True):
+            await _save_pick(db, rnd["id"], player, pick)
         await _update_round(
-            db,
-            round_id,
-            prepared_at=_now().isoformat(),
-            pending_notices=",".join(str(th) for th in sorted(draft.out_of_fresh, reverse=True)) or None,
+            db, rnd["id"], prepared_at=_now().isoformat(), pending_notices=_join_notices(draft.out_of_fresh)
         )
+
+
+async def _save_pick(
+    db, round_id: int, player: LineupPlayer, pick: Pick, *, send_at: str | None = None
+) -> None:
+    """Save a player's drafted base, in place of whatever they had in the round. ``send_at``: now, when
+    the round has gone out already, so that a new base goes out by itself."""
+    status = "kept" if pick.reason in KEPT_REASONS else "draft"
+    at_once = send_at is not None and status == "draft" and pick.base_id is not None
+    await repo.save_assignment(
+        db,
+        round_id,
+        player.tag,
+        player_name=player.name,
+        town_hall=player.town_hall,
+        base_id=pick.base_id,
+        reason=pick.reason,
+        status=status,
+        reused=int(pick.reused),
+        sent_at=send_at if at_once else None,
+        set_at=None,
+        reminded_at=None,
+        delivered_via=LATER if at_once else None,
+    )
+
+
+def _join_notices(town_halls: Iterable[int]) -> str | None:
+    """Town Halls as a round's ``pending_notices`` stores them, highest first."""
+    return ",".join(str(th) for th in sorted(town_halls, reverse=True)) or None
+
+
+def _pending_notices(rnd: Mapping[str, Any]) -> list[int]:
+    return [int(th) for th in (rnd["pending_notices"] or "").split(",") if th]
 
 
 async def publish_round(bot, round_id: int) -> None:
@@ -274,7 +323,7 @@ async def publish_round(bot, round_id: int) -> None:
             await post_panel(bot, round_id)
         except Undelivered:
             unpublished.add(round_id)
-    pending = [int(th) for th in (rnd["pending_notices"] or "").split(",") if th]
+    pending = _pending_notices(rnd)
     if not pending:
         return
     without = Counter(  # new players who got no base at all
@@ -296,7 +345,7 @@ async def publish_round(bot, round_id: int) -> None:
             unpublished.add(round_id)
         if posted is None:
             left.append(th)
-    await _update_round(db, round_id, pending_notices=",".join(map(str, left)) or None)
+    await _update_round(db, round_id, pending_notices=_join_notices(left))
 
 
 # ------------------------------------------------------------------ the round panel
@@ -470,6 +519,19 @@ def _channel_text(
     return f"<@{user_id}> here's {what}."
 
 
+async def _recipient(bot, rnd: Mapping[str, Any], player_tag: str) -> tuple[int | None, bool]:
+    """(who gets a player's messages, None for nobody; whether the account is linked to an outsider).
+    Anyone, an opponent too, can link an account nobody has linked yet: only a member of this
+    server, or someone who proved the account is theirs, gets to see its base."""
+    link = await bot.db.get_link(player_tag)
+    if link is None:
+        return None, False
+    user_id = link["discord_user_id"]
+    if link["verified"] or await is_member(bot.get_guild(rnd["guild_id"]), user_id):
+        return user_id, False
+    return None, True
+
+
 async def _deliver(
     bot,
     rnd: Mapping[str, Any],
@@ -488,17 +550,7 @@ async def _deliver(
     ``now`` (default: the clock) sets the deadline line. ``reminder``: the base again, as their
     reminder to set it."""
     name = a["player_name"] or a["player_tag"]
-    link = await bot.db.get_link(a["player_tag"])
-    user_id = link["discord_user_id"] if link else None
-    # Anyone, an opponent too, can link an account nobody has linked yet: only a member of this
-    # server, or someone who proved the account is theirs, gets to see its base.
-    outsider = (
-        user_id is not None
-        and not link["verified"]
-        and not await is_member(bot.get_guild(rnd["guild_id"]), user_id)
-    )
-    if outsider:
-        user_id = None
+    user_id, outsider = await _recipient(bot, rnd, a["player_tag"])
     image = await load_image(bot.db, base["id"])
     text = reminder_text() if reminder else reason_text(a)
     now = now or _now()
@@ -596,17 +648,50 @@ def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> 
     return "\n".join(lines)
 
 
+async def _send_drafts(
+    bot,
+    rnd: Mapping[str, Any],
+    drafts: Iterable[Mapping[str, Any]],
+    settings: repo.CwlBaseSettings,
+    color: discord.Color,
+    report: SendReport,
+) -> None:
+    """Send these drafts, those that have a base, and mark each ``sent`` as it goes out."""
+    for a in drafts:
+        base = await base_repo.get_base(bot.db, a["base_id"]) if a["base_id"] is not None else None
+        if base is None:
+            continue
+        via = await _deliver(bot, rnd, a, base, settings, color, report)
+        report.sent += await _save_delivery(bot.db, a, via, _now())
+
+
+async def _post_summary(
+    bot,
+    rnd: Mapping[str, Any],
+    settings: repo.CwlBaseSettings,
+    color: discord.Color,
+    report: SendReport,
+    by: int | None = None,
+) -> None:
+    """What a send did, in the clan's channel."""
+    if settings.channel_id:
+        summary = discord.Embed(description=send_summary(rnd, report, by), color=color)
+        await send_to_channel(bot, settings.channel_id, embed=summary)
+
+
 async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = False) -> SendReport:
-    """Send every drafted base (``kept`` ones never) and mark each ``sent`` as it goes out; one
-    that reached nobody stays a draft and is reported as undelivered. Then mark the round sent,
-    update its panel and post a summary in the clan's channel. Nothing is sent once the round has
-    locked, as it is when this send gets its turn (``report.locked``). ``by``: the leader who sent
-    it, which sends whatever drafts are left even after an earlier send, or None when it goes by
-    itself, which only sends a round not sent yet (a leader may have sent it meanwhile).
-    ``held_up``: send only the bases that Discord couldn't take before, whether or not the rest of
-    the round has gone out."""
+    """Send every drafted base (``kept`` ones never) to the lineup as it is now, and mark each ``sent``
+    as it goes out; one that reached nobody stays a draft and is reported as undelivered. Then mark
+    the round sent, update its panel and post a summary in the clan's channel. Nothing is sent once
+    the round has locked, as it is when this send gets its turn (``report.locked``). ``by``: the
+    leader who sent it, which sends whatever drafts are left even after an earlier send, or None when
+    it goes by itself, which only sends a round not sent yet (a leader may have sent it meanwhile).
+    ``held_up``: send only what's left over (``LATER``), whether or not the rest of the round has gone
+    out."""
     db = bot.db
     report = SendReport()
+    if not held_up:
+        await _look(bot, round_id, send=False)
     async with _lock(("send", round_id)):
         rnd = await repo.get_round(db, round_id)
         if rnd is None:
@@ -618,26 +703,191 @@ async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = Fals
             return report
         settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
         color = await guild_color(bot, rnd["guild_id"])
-        for a in await repo.assignments(db, round_id):
-            if a["status"] != "draft" or a["base_id"] is None:
-                continue
-            if held_up and a["delivered_via"] != LATER:
-                continue
-            base = await base_repo.get_base(db, a["base_id"])
-            if base is None:
-                continue
-            via = await _deliver(bot, rnd, a, base, settings, color, report)
-            report.sent += await _save_delivery(db, a, via, _now())
+        drafts = [a for a in await repo.assignments(db, round_id) if a["status"] == "draft"]
+        if held_up:
+            drafts = [a for a in drafts if a["delivered_via"] == LATER]
+        await _send_drafts(bot, rnd, drafts, settings, color, report)
         if not held_up:
             await db.execute(
                 "UPDATE cwl_base_rounds SET sent_at = COALESCE(sent_at, ?) WHERE id = ?",
                 (_now().isoformat(), round_id),
             )
     await refresh_panel(bot, round_id)
-    if settings.channel_id and (report.sent or report.undelivered):
-        summary = discord.Embed(description=send_summary(rnd, report, by), color=color)
-        await send_to_channel(bot, settings.channel_id, embed=summary)
+    if report.sent or report.undelivered:
+        await _post_summary(bot, rnd, settings, color, report, by)
     return report
+
+
+# ------------------------------------------------------------------ changes of the lineup
+
+
+async def _lineup_now(bot, rnd: Mapping[str, Any]) -> list[LineupPlayer]:
+    """The round's lineup as the game has it now; empty when it doesn't answer (soon enough)."""
+    collector = getattr(bot, "collector", None)
+    if collector is None or not rnd["war_tag"]:
+        return []
+    answer = collector.cwl_lineup_in_preparation(rnd["clan_tag"], rnd["war_tag"])
+    try:
+        lineup = await asyncio.wait_for(answer, LOOK_SECONDS)
+    except TimeoutError:
+        return []
+    return [LineupPlayer(*p) for p in lineup or ()]
+
+
+async def follow_lineup(bot, round_id: int, *, send: bool = True) -> bool:
+    """Bring a drafted round in line with the lineup the game has now: leaders can swap players until
+    it locks. Whoever was taken out is withdrawn; ``tick`` tells them, if they'd been given a base.
+    Whoever came in gets a base by the drafting rules, never one that a clanmate in the round has, and
+    whoever is back has theirs again. Once the round went out, these bases go out at once (``send``
+    False: the caller sends them). The panel is redrawn in place; leaders get a post only when a
+    newcomer gets no base, or it reaches nobody. Returns whether the game answered: without an answer
+    nothing changes."""
+    db = bot.db
+    rnd = await repo.get_round(db, round_id)
+    if rnd is None or not rnd["prepared_at"] or is_locked(rnd):
+        return False
+    lineup = await _lineup_now(bot, rnd)
+    if not lineup:
+        return False
+    report = SendReport()
+    async with _lock(("send", round_id)):
+        rnd = await repo.get_round(db, round_id)
+        if rnd is None or is_locked(rnd):
+            return False
+        settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
+        came_in = await _change_lineup(db, rnd, lineup, settings)
+        if came_in is None:
+            return True
+        color = await guild_color(bot, rnd["guild_id"])
+        if send:
+            rows = await repo.assignments(db, round_id)
+            due = [a for a in rows if a["player_tag"] in came_in and a["delivered_via"] == LATER]
+            await _send_drafts(bot, rnd, due, settings, color, report)
+    rnd = await repo.get_round(db, round_id) or rnd
+    if _pending_notices(rnd):  # else a panel that the leaders deleted would be posted again
+        await publish_round(bot, round_id)
+    await refresh_panel(bot, round_id)
+    if report.undelivered:
+        await _post_summary(bot, rnd, settings, color, report)
+    return True
+
+
+async def _look(bot, round_id: int, *, send: bool = True) -> bool:
+    """``follow_lineup``, whose failure stops nothing: the bases go out to the lineup that's known."""
+    try:
+        return await follow_lineup(bot, round_id, send=send)
+    except Exception:
+        log.exception("Following the lineup of CWL base round %s failed", round_id)
+        return False
+
+
+async def _change_lineup(
+    db, rnd: Mapping[str, Any], lineup: Sequence[LineupPlayer], settings: repo.CwlBaseSettings
+) -> set[str] | None:
+    """Save what this lineup changes in the round. Returns who came in, or None when nothing changed."""
+    rows = {a["player_tag"]: a for a in await repo.assignments(db, rnd["id"])}
+    tags = {p.tag for p in lineup}
+    out, staying = [], []
+    for tag, a in rows.items():
+        if a["status"] != "withdrawn":
+            (staying if tag in tags else out).append(a)
+    came_in = tags - {a["player_tag"] for a in staying}
+    if not (out or came_in):
+        return None
+    back, new = [], []
+    for player in lineup:
+        if player.tag in came_in:
+            a = rows.get(player.tag)
+            if a is not None and _still_theirs(a, {x["base_id"] for x in (*staying, *back)}):
+                back.append(a)
+            else:
+                new.append(player)
+    away = {a["base_id"] for tag, a in rows.items() if tag not in tags and a["base_id"] is not None}
+    draft = await _draft(db, rnd, new, settings, staying=[*staying, *back], avoid=away)
+    picks = list(zip(new, draft.picks, strict=True))
+    # A Town Hall that ran out of bases is news, unless a player of it got none before.
+    without = {p.town_hall for p, pick in picks if pick.reason == "initial" and pick.base_id is None}
+    without -= {a["town_hall"] for a in rows.values() if a["reason"] == "initial" and a["base_id"] is None}
+    now, went_out = _now().isoformat(), rnd["sent_at"] is not None
+    async with db.batch():
+        for a in out:
+            await repo.update_assignment(db, a["id"], **_taken_out(a))
+        for a in back:
+            await repo.update_assignment(db, a["id"], **_put_back(a, now, went_out=went_out))
+        for player, pick in picks:
+            await _save_pick(db, rnd["id"], player, pick, send_at=now if went_out else None)
+        if without:
+            notices = _join_notices(without.union(_pending_notices(rnd)))
+            await _update_round(db, rnd["id"], pending_notices=notices)
+    return came_in
+
+
+def _still_theirs(a: Mapping[str, Any], taken: Collection[int | None]) -> bool:
+    """Whether a player who is back in the lineup has the base they had: a new one that nobody else in
+    the round has by now, or one a leader picked for them. (Whoever kept theirs keeps it by the
+    drafting rules.)"""
+    if a["base_id"] is None or a["reason"] in KEPT_REASONS:
+        return False
+    return a["reason"] == "leader" or a["base_id"] not in taken
+
+
+def _taken_out(a: Mapping[str, Any]) -> dict[str, Any]:
+    """The row of a player who isn't in the lineup any more. They keep the base in case they come back,
+    and are told only if they'd been given it."""
+    if a["status"] in GIVEN:
+        return {"status": "withdrawn", "delivered_via": LATER}
+    return {"status": "withdrawn", "delivered_via": None, "sent_at": None}
+
+
+def _put_back(a: Mapping[str, Any], now: str, *, went_out: bool) -> dict[str, Any]:
+    """The row of a player who is back in the lineup with the base they had. Told that there's none to
+    set (``dm``), they get it again; if they never heard of it, nothing has changed for them."""
+    if a["sent_at"] and a["delivered_via"] != "dm":
+        return {"status": "set" if a["set_at"] else "sent", "delivered_via": None}
+    if a["sent_at"] or went_out:
+        unset = {"set_at": None, "reminded_at": None}
+        return {"status": "draft", "sent_at": now, "delivered_via": LATER, **unset}
+    return {"status": "draft"}
+
+
+async def _tell_withdrawn(bot, assignment_id: int) -> None:
+    """Tell a player who was given a base that they were taken out of the lineup: by direct message
+    only, once. It's marked first, so a crash doesn't repeat it; one that Discord couldn't take is due
+    again."""
+    db = bot.db
+    a = await repo.get_assignment(db, assignment_id)
+    if a is None:
+        return
+    async with _lock(("send", a["round_id"])):
+        a = await repo.get_assignment(db, assignment_id)
+        rnd = await repo.get_round(db, a["round_id"]) if a is not None else None
+        if a is None or rnd is None or is_locked(rnd):
+            return
+        if a["status"] != "withdrawn" or a["delivered_via"] != LATER:
+            return  # back in the lineup meanwhile
+        user_id, _ = await _recipient(bot, rnd, a["player_tag"])
+        await repo.update_assignment(db, a["id"], delivered_via="dm" if user_id else None)
+        if user_id is None:
+            return
+        who = plain_name(a["player_name"], a["player_tag"])  # they may have several accounts
+        text = (
+            f"{ICONS['cwl']} **{who}**: you're not in round {rnd['round_no']}'s lineup any more, so "
+            "there's no base to set."
+        )
+        try:
+            told = await send_dm(
+                bot,
+                user_id,
+                embed=discord.Embed(description=text, color=await guild_color(bot, rnd["guild_id"])),
+                what=f"CWL lineup change of {a['player_tag']}",
+                once=f"CWL lineup change {a['id']} {a['sent_at']}",
+                until=parse_time(rnd["locks_at"]),
+            )
+        except NOT_SENT:
+            await repo.update_assignment(db, a["id"], delivered_via=LATER)
+            raise
+        if not told:
+            await repo.update_assignment(db, a["id"], delivered_via=None)
 
 
 # ------------------------------------------------------------------ a leader's changes
@@ -769,6 +1019,11 @@ class RepickReport:
     changes: list[Repicked] = field(default_factory=list)
 
 
+def _withdrawn_bases(rows: Iterable[Mapping[str, Any]]) -> set[int]:
+    """What the players who were taken out of the lineup had: they may be put back in."""
+    return {a["base_id"] for a in rows if a["status"] == "withdrawn" and a["base_id"] is not None}
+
+
 def _repickable(a: Mapping[str, Any]) -> bool:
     """A base the bot picked that hasn't gone out (not a leader's pick), or a swap paused because
     no fresh base was left."""
@@ -805,7 +1060,8 @@ async def repick_round(bot, round_id: int) -> RepickReport:
         if is_locked(rnd):
             raise ResolveError(locked_text(rnd))
         guild_id, clan_tag = rnd["guild_id"], rnd["clan_tag"]
-        rows = [a for a in await repo.assignments(db, round_id) if a["status"] != "withdrawn"]
+        everybody = await repo.assignments(db, round_id)
+        rows = [a for a in everybody if a["status"] != "withdrawn"]
         redo = sorted((a for a in rows if _repickable(a)), key=lambda a: a["id"])
         report.redrafted = len(redo)
         if not redo:
@@ -837,6 +1093,7 @@ async def repick_round(bot, round_id: int) -> RepickReport:
                     past_uses=past_uses,
                     last_used=last_used,
                     reuse_when_out=settings.reuse_when_out,
+                    avoid=_withdrawn_bases(everybody),
                 )
                 kept = base_id is None and a["reason"] != "initial"
                 if base_id is not None:
@@ -884,7 +1141,8 @@ async def press_base_set(interaction: discord.Interaction, assignment_id: int, b
     """**Base set ✅** pressed on a base message: the player it's for, or a manager, marks it set
     and the message shows when; anyone else is refused privately. A message whose base was
     replaced since (the assignment now holds another base, or isn't sent any more) is refused
-    too. Pressed again, it shows the first time it was set."""
+    too, and so is one of a player who isn't in the lineup any more. Pressed again, it shows the
+    first time it was set."""
     bot = interaction.client
     db = bot.db
     a = await repo.get_assignment(db, assignment_id)
@@ -903,6 +1161,9 @@ async def press_base_set(interaction: discord.Interaction, assignment_id: int, b
             (_now().isoformat(), assignment_id, base_id),
         )
         a = await repo.get_assignment(db, assignment_id)
+    if a is not None and a["status"] == "withdrawn":
+        await _refuse(interaction, NOT_PLAYING)
+        return
     if base is None or a is None or a["base_id"] != base_id or a["status"] != "set":
         await _refuse(interaction, REPLACED)
         return
@@ -954,8 +1215,41 @@ async def _rounds_to_send(db, now: datetime) -> list[Mapping[str, Any]]:
     return [r for r in rows if _auto_send_due(r, r["auto_send_after_minutes"], now)]
 
 
+async def _rounds_to_look_at(db, looked: Mapping[int, datetime], now: datetime) -> list[int]:
+    """Rounds of clans that are on, drafted and not locked, whose lineup is to be looked at now: every
+    half hour, before a reminder goes out, and every minute in the last hour. (The game's answers stay
+    good for some minutes, so most looks of that hour cost no request.) ``looked``: when each was last."""
+    rows = await db.fetchall(
+        "SELECT r.* FROM cwl_base_rounds r "
+        "JOIN cwl_base_settings s ON s.guild_id = r.guild_id AND s.clan_tag = r.clan_tag "
+        "WHERE s.enabled = 1 AND r.prepared_at IS NOT NULL AND r.recorded_at IS NULL"
+    )
+    reminded = {a["round_id"] for a in await _rows_to_remind(db, now)}
+
+    def due(rnd: Mapping[str, Any]) -> bool:
+        last = looked.get(rnd["id"])
+        if last is None or now - last >= LOOK_EVERY or rnd["id"] in reminded:
+            return True
+        return not _before_lock(rnd["locks_at"], now + LAST_LOOKS)
+
+    return [r["id"] for r in rows if _before_lock(r["locks_at"], now) and due(r)]
+
+
+async def _rows_to_tell(db, now: datetime) -> list[Mapping[str, Any]]:
+    """Players taken out of a lineup after they were given a base, and not told yet, of clans that are
+    on, until the round locks."""
+    rows = await db.fetchall(
+        "SELECT a.*, r.locks_at FROM cwl_base_assignments a "
+        "JOIN cwl_base_rounds r ON r.id = a.round_id "
+        "JOIN cwl_base_settings s ON s.guild_id = r.guild_id AND s.clan_tag = r.clan_tag "
+        "WHERE s.enabled = 1 AND r.recorded_at IS NULL AND a.status = 'withdrawn' AND a.delivered_via = ?",
+        (LATER,),
+    )
+    return [a for a in rows if _before_lock(a["locks_at"], now)]
+
+
 async def _rounds_held_up(db, now: datetime) -> list[Mapping[str, Any]]:
-    """Rounds of clans that are on, not locked, with a base that Discord couldn't take."""
+    """Rounds of clans that are on, not locked, with a base left over to send (``LATER``)."""
     rows = await db.fetchall(
         "SELECT r.* FROM cwl_base_rounds r "
         "JOIN cwl_base_settings s ON s.guild_id = r.guild_id AND s.clan_tag = r.clan_tag "
@@ -1019,15 +1313,20 @@ async def _remind(bot, assignment_id: int, now: datetime) -> bool:
 
 async def tick(bot, now: datetime) -> None:
     """Run once a minute, from stored times only, so a restart neither skips nor repeats
-    anything: send each round whose auto-send time has come, then remind each player who hasn't
-    marked their base set, 4 hours before their round locks. What Discord couldn't take is posted
-    and sent again. A failure is logged and the rest carry on."""
+    anything: look at the lineups again, send each round whose auto-send time has come, tell whoever
+    was taken out of a lineup after they got a base, then remind each player who hasn't marked their
+    base set, 4 hours before their round locks. What Discord couldn't take is posted and sent again. A
+    failure is logged and the rest carry on."""
     db = bot.db
     for round_id in list(_unpublished.get(asyncio.get_running_loop(), ())):
         try:
             await publish_round(bot, round_id)
         except Exception:
             log.exception("Posting the panel of CWL base round %s failed", round_id)
+    looked = _looked.setdefault(asyncio.get_running_loop(), {})
+    for round_id in await _rounds_to_look_at(db, looked, now):
+        if await _look(bot, round_id):  # else again next minute
+            looked[round_id] = now
     due = [(rnd["id"], True) for rnd in await _rounds_held_up(db, now)]
     due += [(rnd["id"], False) for rnd in await _rounds_to_send(db, now)]
     for round_id, held_up in due:
@@ -1035,6 +1334,13 @@ async def tick(bot, now: datetime) -> None:
             await send_round(bot, round_id, by=None, held_up=held_up)
         except Exception:
             log.exception("Auto-sending CWL base round %s failed", round_id)
+    for a in await _rows_to_tell(db, now):
+        try:
+            await _tell_withdrawn(bot, a["id"])
+        except Undelivered:
+            pass  # next minute again
+        except Exception:
+            log.exception("Telling %s about the lineup failed", a["player_tag"])
     for a in await _rows_to_remind(db, now):
         try:
             await _remind(bot, a["id"], now)
@@ -1123,6 +1429,7 @@ async def _three_star_swap(
         past_uses=past_uses,
         last_used=last_used,
         reuse_when_out=settings.reuse_when_out,
+        avoid=_withdrawn_bases(rows),
     )
     base = await base_repo.get_base(db, base_id) if base_id is not None else None
     color = await guild_color(bot, guild_id)
@@ -1148,9 +1455,8 @@ async def _three_star_swap(
     via = await _deliver(bot, rnd, {**row, **swap}, base, settings, color, report, now=now)
     await _save_delivery(db, row, via, now)
     await refresh_panel(bot, rnd["id"])
-    if report.undelivered and settings.channel_id:
-        summary = discord.Embed(description=send_summary(rnd, report, None), color=color)
-        await send_to_channel(bot, settings.channel_id, embed=summary)
+    if report.undelivered:
+        await _post_summary(bot, rnd, settings, color, report)
     return True
 
 
@@ -1159,9 +1465,9 @@ async def _three_star_swap(
 
 async def record_round_usage(bot, war: Mapping[str, Any]) -> int:
     """A CWL round's battle day started (``war`` is its ``wars`` row): every base held in it
-    (``sent``, ``set`` or ``kept``, and known) becomes a usage for the clan, in the server that
-    drafted the round, even if the clan was turned off since, and its panel is redrawn locked. A
-    round is recorded once. Returns the number of usages added."""
+    (``sent``, ``set`` or ``kept``, and known) by a player of its stored lineup becomes a usage for
+    the clan, in the server that drafted the round, even if the clan was turned off since, and its
+    panel is redrawn locked. A round is recorded once. Returns the number of usages added."""
     if not _is_cwl_round(war) or war.get("state") not in ("inWar", "warEnded"):
         return 0
     rows = await bot.db.fetchall(
@@ -1169,10 +1475,13 @@ async def record_round_usage(bot, war: Mapping[str, Any]) -> int:
         "AND recorded_at IS NULL",
         (war["clan_tag"], war["cwl_season"], war["cwl_round"]),
     )
-    return sum([await _record_round(bot, rnd) for rnd in rows])
+    members = await war_repo.war_members(bot.db, war["id"], opponent=False) if war.get("id") else []
+    playing = {m["player_tag"] for m in members}
+    return sum([await _record_round(bot, rnd, playing) for rnd in rows])
 
 
-async def _record_round(bot, rnd: Mapping[str, Any]) -> int:
+async def _record_round(bot, rnd: Mapping[str, Any], playing: Collection[str]) -> int:
+    """``playing``: the round's stored lineup (empty: not known, so everybody counts)."""
     db = bot.db
     # Under the round's send lock: never in the middle of sending its bases or a 3-star swap.
     async with _lock(("send", rnd["id"])), db.batch():
@@ -1182,10 +1491,16 @@ async def _record_round(bot, rnd: Mapping[str, Any]) -> int:
         )
         if not claimed:
             return 0  # recorded already
+        rows = [a for a in await repo.assignments(db, rnd["id"]) if a["status"] != "withdrawn"]
+        for a in rows:  # swapped so late that ``follow_lineup`` never saw it
+            if playing and a["player_tag"] not in playing:
+                await repo.update_assignment(db, a["id"], status="withdrawn")
         held = [
             a
-            for a in await repo.assignments(db, rnd["id"])
-            if a["status"] in HELD and a["base_id"] is not None
+            for a in rows
+            if a["status"] in HELD
+            and a["base_id"] is not None
+            and (not playing or a["player_tag"] in playing)
         ]
         for a in held:
             await base_repo.record_usage(

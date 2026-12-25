@@ -36,17 +36,24 @@ LINEUP = (("#P1", "Alpha", 16), ("#P2", "Bravo", 16))
 
 
 class Bot(FakeBot):
-    """The roster flows' fake bot, plus the collector's preparation lookup."""
+    """The roster flows' fake bot, plus the collector's look-ups: the round in preparation, and a
+    round's lineup now (``lineups``, by war tag; the game doesn't answer for any other)."""
 
     def __init__(self, db, channels=(), prepared=None):
         super().__init__(db, channels)
         self.prepared = prepared
         self.fetched = []
-        self.collector = NS(fetch_cwl_preparation=self._fetch)
+        self.lineups = {}
+        self.looked_up = []
+        self.collector = NS(fetch_cwl_preparation=self._fetch, cwl_lineup_in_preparation=self._lineup)
 
     async def _fetch(self, clan_tag):
         self.fetched.append(clan_tag)
         return self.prepared
+
+    async def _lineup(self, clan_tag, war_tag):
+        self.looked_up.append(war_tag)
+        return self.lineups.get(war_tag)
 
     async def fetch_channel(self, cid):
         raise discord.NotFound(NS(status=404, reason="Not Found"), "gone")
