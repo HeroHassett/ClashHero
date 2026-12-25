@@ -39,6 +39,7 @@ from clashhero.repos import war as war_repo
 from clashhero.repos.war import war_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_hero_total
+from clashhero.utils.fmt import shown_name
 from clashhero.utils.resolve import ResolveError, resolve_clan, tag_or_none
 from clashhero.utils.seasons import cwl_season_key
 from clashhero.utils.style import SEP
@@ -218,8 +219,16 @@ def war_start(war: Any) -> int | None:
 
 # ------------------------------------------------------------------ answering a click
 
-Page = tuple[discord.Embed, discord.ui.View] | tuple[discord.Embed, discord.ui.View, Sequence[discord.File]]
+Shown = discord.Embed | Sequence[discord.Embed] | str
+Page = tuple[Shown, discord.ui.View] | tuple[Shown, discord.ui.View, Sequence[discord.File]]
 Render = Callable[[], Awaitable[Page]]
+
+
+def shown_as(shown: Shown) -> dict[str, Any]:
+    """What a page shows, as a message takes it: an embed, several, or the text above a picture."""
+    if isinstance(shown, str):
+        return {"content": shown, "embeds": []}
+    return {"embed": shown} if isinstance(shown, discord.Embed) else {"embeds": shown}
 
 
 async def answer_click(interaction: discord.Interaction, render: Render, *, private: bool = False) -> None:
@@ -233,16 +242,16 @@ async def answer_click(interaction: discord.Interaction, render: Render, *, priv
         else:
             await interaction.response.defer(ephemeral=True, thinking=True)
         page = await render()
-        embed, view = page[0], page[1]
+        shown, view = shown_as(page[0]), page[1]
         files = list(page[2]) if len(page) > 2 else None
         if in_place:
             extra: dict[str, Any] = {} if files is None else {"attachments": files}
             await interaction.edit_original_response(
-                content=None, embed=embed, view=view, allowed_mentions=NO_PINGS, **extra
+                **{"content": None, **shown}, view=view, allowed_mentions=NO_PINGS, **extra
             )
         else:
             extra = {"files": files} if files else {}
-            await interaction.followup.send(embed=embed, view=view, ephemeral=True, **extra)
+            await interaction.followup.send(**shown, view=view, ephemeral=True, **extra)
     except Exception as e:  # buttons and menus have no command error handler
         await send_error(interaction, e)
 
@@ -666,7 +675,9 @@ def clan_options(clans: Sequence[tuple[str, str | None]], current: str) -> list[
     if all(tag != current for tag, _ in shown):
         shown[24:] = [c for c in clans if c[0] == current][:1] or shown[24:]
     return [
-        discord.SelectOption(label=(name or tag)[:100], value=tag, description=tag, default=tag == current)
+        discord.SelectOption(
+            label=shown_name(name, tag)[:100], value=tag, description=tag, default=tag == current
+        )
         for tag, name in shown
     ]
 

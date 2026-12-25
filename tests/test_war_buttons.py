@@ -3,6 +3,7 @@ Overview · Lineup · Matchup · Attacks · 🔄 buttons, the CWL round menu (an
 and 🔄 under /war remaining."""
 
 import asyncio
+import io
 import re
 from collections import Counter
 from datetime import UTC, datetime
@@ -689,6 +690,35 @@ async def test_others_get_a_private_copy():
     await V.answer_click(interaction, render)
     assert edited == [] and sent[0]["ephemeral"] is True
     assert deferred == {"ephemeral": True, "thinking": True}
+
+
+async def test_a_page_may_have_several_embeds():
+    embeds = [discord.Embed(title="1/2"), discord.Embed(title="2/2")]
+
+    async def render():
+        return embeds, discord.ui.View()
+
+    own, edited, _, _ = click(1, runner=1)
+    await V.answer_click(own, render)
+    assert edited[0]["embeds"] == embeds and edited[0]["content"] is None and "embed" not in edited[0]
+    other, _, sent, _ = click(2, runner=1)
+    await V.answer_click(other, render)
+    assert sent[0]["embeds"] == embeds and sent[0]["ephemeral"] is True and "embed" not in sent[0]
+
+
+async def test_a_page_may_be_a_text_above_a_picture():
+    picture = discord.File(io.BytesIO(b"png"), "x.png")
+
+    async def render():
+        return "Busiest at 8 PM", discord.ui.View(), [picture]
+
+    own, edited, _, _ = click(1, runner=1)
+    await V.answer_click(own, render)
+    assert edited[0]["content"] == "Busiest at 8 PM" and edited[0]["attachments"] == [picture]
+    assert edited[0]["embeds"] == []  # when the message had one
+    other, _, sent, _ = click(2, runner=1)
+    await V.answer_click(other, render)
+    assert sent[0]["content"] == "Busiest at 8 PM" and sent[0]["files"] == [picture]
 
 
 # ------------------------------------------------------------------ the war cog

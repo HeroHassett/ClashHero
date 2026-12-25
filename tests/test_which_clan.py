@@ -114,18 +114,20 @@ class Discord:
 
     def new(self, data, *, private, thinking=False, answer=True):
         message = NS(id=next(self.ids), data=data, private=private, thinking=thinking, deleted=False)
-        message.answer = answer
+        message.answer, message.asked_by = answer, self.asking if answer else None
         self.messages[message.id] = message
         return message
 
     def payload(self, m):
         flags = (PRIVATE if m.private else 0) | (THINKING if m.thinking else 0)
+        told = {"id": "1", "type": COMMAND, "user": person(m.asked_by)} if m.asked_by else None
         return {
             "id": str(m.id), "channel_id": str(CHANNEL), "author": person(APP), "type": 0, "tts": False,
             "content": m.data.get("content") or "", "embeds": m.data.get("embeds") or [],
             "components": m.data.get("components") or [], "flags": flags, "pinned": False,
             "timestamp": "2026-12-05T09:00:00+00:00", "edited_timestamp": None, "mentions": [],
             "mention_roles": [], "mention_everyone": False, "attachments": [],
+            **({"interaction_metadata": told} if told else {}),
         }  # fmt: skip
 
     # what people send
@@ -142,7 +144,8 @@ class Discord:
         }  # fmt: skip
         if message is not None:
             event["message"] = self.payload(message)
-        self.clicked, before, running = message, set(self.messages), asyncio.all_tasks()
+        self.clicked, self.asking = message, user
+        before, running = set(self.messages), asyncio.all_tasks()
         self.state.parse_interaction_create(event)
         while busy := [t for t in asyncio.all_tasks() - running if "timeout" not in t.get_coro().__name__]:
             done, late = await asyncio.wait(busy, timeout=10)
@@ -417,7 +420,7 @@ async def test_a_question_discord_refuses_is_the_text_it_was(server, monkeypatch
 async def test_what_was_typed_beside_the_clan_stays(server):
     question = await ask(server, "clan members", {"name": "view", "type": 3, "value": "role"})
     [page] = await server.pick(question, BETA)
-    assert page.data["embeds"][0]["title"] == "Members (2) · Role"
+    assert page.data["embeds"][0]["title"] == "🏰 Members (2) · Role"
 
 
 async def test_the_clan_was_taken_off_the_server_meanwhile(server):

@@ -9,11 +9,13 @@ import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, send_embeds
+from clashhero.cogs._base import BaseCog
+from clashhero.cogs._clan_views import NOTHING, clan_page_view
 from clashhero.cogs._info_embeds import sym, with_icon
 from clashhero.cogs._log_embeds import clan_author, th_icon
 from clashhero.cogs._options import CLAN_OPTION
 from clashhero.cogs._war_embeds import BLANK, plural, with_notice
+from clashhero.cogs._war_views import Page
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import active_super_troops
 from clashhero.utils.fmt import guild_color, maintenance_notice, name_and_tag, shown_name
@@ -105,20 +107,27 @@ class Boosts(BaseCog):
     async def boosts(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
-        c = await self.coc.get_clan(tag)
+        embeds, view = await self.clan_page(interaction.guild_id, "boosts", tag)
+        await interaction.followup.send(embeds=embeds, view=view)
+
+    async def clan_page(self, guild_id: int | None, page: str, clan: str, arg: str = NOTHING) -> Page:
+        """The page for the command and for each click under it (see ``_clan_views``). The game is asked
+        for the clan and for each member; coc.py keeps the answers for as long as the game says."""
+        c = await self.coc.get_clan(clan)
         tags = [m.tag for m in c.members]
         players = []
         async for p in self.coc.get_players(tags):
             players.append((p.name, p.town_hall or 0, active_super_troops(getattr(p, "_raw_data", None))))
         by_troop = group_boosts(players)
         boosted = sum(1 for _, _, troops in players if troops)
-        color = await guild_color(self.bot, interaction.guild_id)
+        color = await guild_color(self.bot, guild_id)
         badge = getattr(getattr(c, "badge", None), "url", None)
         notice = maintenance_notice(self.bot)
         embeds = boosts_embeds(
             c.name, c.tag, by_troop, boosted, len(players), color, badge_url=badge, notice=notice
         )
-        await send_embeds(interaction, embeds)
+        embeds[-1].timestamp = discord.utils.utcnow()
+        return embeds, await clan_page_view(self.db, guild_id, page, clan, arg)
 
 
 async def setup(bot) -> None:
