@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
+from discord.utils import escape_markdown
 
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
@@ -30,6 +31,7 @@ from clashhero.cogs._base import (
     closed_channels,
     closed_lines,
     keep_running,
+    private_log_line,
 )
 from clashhero.cogs._options import CHANNEL_OPTION, NEEDED_CLAN_OPTION
 from clashhero.constants import CLAN_LOG_TYPES, ROLE_RANK, SERVER_LOG_TYPES
@@ -39,6 +41,7 @@ from clashhero.repos.war import (
     mark_lineup_told,
     mark_round_post,
     outside_clan,
+    private_war_logs,
     round_lineup,
     summarize_war,
 )
@@ -57,6 +60,7 @@ from clashhero.utils.fmt import (
     clan_link,
     guild_color,
     name_and_tag,
+    shown_name,
 )
 from clashhero.utils.ranked import tier_number
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, resolve_clan
@@ -157,6 +161,25 @@ LOG_FIELD_NAMES = {
     "welcome": "Account linked",
 }
 MAX_EMBED_FIELDS = 25
+# What a log leaves out in a channel that has War start / end too, as that post says it already.
+SAID_THERE = {
+    "cwl_lineup_change": "the names stand in that post",
+    "war_missed": "that post says it when nobody missed",
+    "cwl_missed": "that post says it when nobody missed",
+}
+# The logs that need the clan's war log to be public. Whether a private one hides CWL rounds too isn't known.
+NEED_WAR_LOG = frozenset({"war_state", "war_attacks", "war_missed"})
+
+
+def private_lines(
+    private: Collection[str], clans: Iterable[tuple[str, str | None]], kinds: Collection[str]
+) -> list[str]:
+    """The warning for those of the clans (tag, name) whose war log is ``private``, if it matters for one of
+    these log types."""
+    names = [escape_markdown(shown_name(name, tag)) for tag, name in clans if tag in private]
+    if not names or NEED_WAR_LOG.isdisjoint(kinds):
+        return []
+    return [f"{ICONS['warning']} {private_log_line(names)}"]
 
 
 @dataclass(frozen=True)
@@ -176,10 +199,11 @@ def log_list_embeds(
     server_rows,
     color: discord.Color | int | None = None,
     closed: Mapping[int, str] | None = None,
+    private: Collection[str] = (),
 ) -> list[discord.Embed]:
     """/logs list: an embed per clan, its badge beside its name, the channels it posts to (with what's
-    wrong with the ``closed`` ones) and every log type in a grid with its channel ("—" when off); then
-    the server's own logs."""
+    wrong with the ``closed`` ones, and with a ``private`` war log) and every log type in a grid with its
+    channel ("—" when off); then the server's own logs."""
     closed = closed or {}
     by_clan: dict[str, dict[str, Any]] = defaultdict(dict)
     for r in clan_rows:
@@ -199,7 +223,8 @@ def log_list_embeds(
             continue
         channels = dict.fromkeys(r["channel_id"] for r in logs.values())
         posting = "Posting to " + ", ".join(f"<#{c}>" for c in channels)
-        e.description = "\n".join([posting, *closed_lines(closed, channels)])
+        silent = private_lines(private, [(tag, clan.name)], logs)
+        e.description = "\n".join([posting, *closed_lines(closed, channels), *silent])
         kinds = [*CLAN_LOG_TYPES, *sorted(k for k in logs if k not in CLAN_LOG_TYPES)]
         for kind in kinds[:MAX_EMBED_FIELDS]:
             r = logs.get(kind)
@@ -370,7 +395,11 @@ class Logs(BaseCog):
         else:
             posts = posts_now(target, old and old["channel_id"])
             when = "in the game (a join or leave shows up about a minute after it happens)"
-            notes.insert(0, f"{NOTHING_YET} {when}.")
+            once = SAID_THERE.get(log_type.value)
+            there = [f"In a channel that also has War start / end, {once}."] if once else []
+            notes = [f"{NOTHING_YET} {when}.", *there, *notes]
+        private = await private_war_logs(self.db, [tag])
+        notes += private_lines(private, [(tag, row["name"] if row else None)], [log_type.value])
         if ping_id:
             posts += f", pinging <@&{ping_id}>"
         if tint is not None:
@@ -426,7 +455,8 @@ class Logs(BaseCog):
                 clans.append(LogClan(tag, row["name"] if row else None, row["badge_url"] if row else None))
         color = await guild_color(self.bot, interaction.guild_id)
         closed = await closed_channels(self.bot, [r["channel_id"] for r in (*clan_rows, *server_rows)])
-        first, *rest = embed_pages(log_list_embeds(clans, clan_rows, server_rows, color, closed))
+        private = await private_war_logs(self.db, [c.tag for c in clans])
+        first, *rest = embed_pages(log_list_embeds(clans, clan_rows, server_rows, color, closed, private))
         await interaction.response.send_message(embeds=first, ephemeral=True)
         for page in rest:
             await interaction.followup.send(embeds=page, ephemeral=True)
