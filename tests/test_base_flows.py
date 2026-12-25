@@ -2512,7 +2512,7 @@ async def test_usage_names_players_whose_names_are_odd(db, monkeypatch):
 
 def game_icons(monkeypatch):
     """Uploaded icons: what they are in a text counts, and that's long."""
-    ids = {name: f"<:{name}:1300000000000000000>" for name in ("th16", "ui_star_new", "ui_star_empty")}
+    ids = {name: f"<:{name}:1300000000000000000>" for name in ("th16", "ui_star_new", "ui_star_none")}
     monkeypatch.setattr(EMOJIS, "_by_name", ids)
 
 

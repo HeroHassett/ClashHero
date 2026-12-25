@@ -18,7 +18,7 @@ Naming (2-32 chars, lowercase letters, digits, underscores):
 - town halls: ``th1`` ... ``th20``
 - drawn by the bot itself: coloured arrows (``ui_arrow_up``, ``ui_arrow_down``,
   ``ui_arrow_up_blue``), a dash for a drawn war (``ui_draw``), an empty one that keeps the place of
-  an icon (``ui_blank``) and war stars (``ui_star_new``, ``ui_star_old``, ``ui_star_empty``),
+  an icon (``ui_blank``) and war stars (``ui_star_new``, ``ui_star_old``, ``ui_star_none``),
   uploaded at startup, and coloured numbers up to 999 for the donation log (``n2d_119`` donated,
   ``n2r_119`` received), uploaded the first time an amount comes up. After a change of how they're
   drawn they need a new prefix (what's uploaded already is never replaced), and the old one goes
@@ -267,11 +267,12 @@ ARROWS = {
     "ui_blank": ("none", DRAW_GREY),
 }
 # name -> (fill, outline): war stars, gold for a new star, silver for one an earlier attack
-# already took, and an empty slot for a star not won.
+# already took, and an empty slot for a star not won. That one is see-through: the one before,
+# ``ui_star_empty``, had a dark inside and looked like a solid black star in Discord's light theme.
 STARS = {
     "ui_star_new": ((255, 196, 54), (176, 104, 18)),
     "ui_star_old": ((168, 176, 190), (96, 102, 116)),
-    "ui_star_empty": ((58, 60, 70), (112, 116, 128)),
+    "ui_star_none": (None, (112, 116, 128)),
 }
 NUMBER_COLORS = {"d": DONATED_BLUE, "r": LOSS_RED}  # donated, received
 MAX_NUMBER = 999  # four digits would have to be tiny to fit
@@ -308,8 +309,8 @@ def arrow_image(direction: str, color: tuple[int, int, int]) -> bytes:
     return _png(im.resize((EMOJI_SIZE, EMOJI_SIZE), Image.Resampling.LANCZOS))
 
 
-def star_image(fill: tuple[int, int, int], outline: tuple[int, int, int]) -> bytes:
-    """A five-point star with a darker rim, drawn 4x and scaled down."""
+def star_image(fill: tuple[int, int, int] | None, outline: tuple[int, int, int]) -> bytes:
+    """A five-point star with a darker rim, or only the rim (no ``fill``), drawn 4x and scaled down."""
     import math
 
     from PIL import Image, ImageDraw
@@ -328,7 +329,7 @@ def star_image(fill: tuple[int, int, int], outline: tuple[int, int, int]) -> byt
 
     draw = ImageDraw.Draw(im)
     draw.polygon(points(big * 0.46), fill=(*outline, 255))
-    draw.polygon(points(big * 0.36), fill=(*fill, 255))
+    draw.polygon(points(big * 0.36), fill=(*fill, 255) if fill else (0, 0, 0, 0))
     return _png(im.resize((EMOJI_SIZE, EMOJI_SIZE), Image.Resampling.LANCZOS))
 
 

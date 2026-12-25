@@ -238,7 +238,7 @@ def test_war_embed_with_game_icons(monkeypatch):
                 "ui_war_star",
                 "ui_star_new",
                 "ui_star_old",
-                "ui_star_empty",
+                "ui_star_none",
                 "th16",
                 "th15",
             )
@@ -256,7 +256,7 @@ def test_war_embed_with_game_icons(monkeypatch):
     assert e.fields[2].value == f"{icons['th16']}×1"
     ours, theirs, *more = e.fields[4].value.split("\n")
     assert len(e.fields[4].value) <= 1024 and len(more) == 4
-    stars = icons["ui_star_old"] + icons["ui_star_new"] + icons["ui_star_empty"]
+    stars = icons["ui_star_old"] + icons["ui_star_new"] + icons["ui_star_none"]
     assert ours == f"{icons['ui_sword']} {stars} **100%** A{JOINED}→{JOINED}**#1**"  # attack 20
     assert theirs.startswith(icons["ui_shield"])  # attack 19
     assert len(e) <= 6000
