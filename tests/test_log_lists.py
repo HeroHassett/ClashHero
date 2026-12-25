@@ -127,6 +127,12 @@ def raided_by(players, used=()):
     return E.raid_summary_embed("Clan", WEEKEND, raiders)
 
 
+def test_the_raid_summary_names_the_games_days():
+    """A date that Discord converts would be a day early on Pacific time: a weekend starts at 11 PM there."""
+    days = {"start_time": "2026-12-18T07:00:00+00:00", "end_time": "2026-12-21T07:00:00+00:00"}
+    assert E.raid_summary_embed("Clan", WEEKEND | days, []).description.split("\n")[0] == "Dec 18 – 21"
+
+
 @pytest.mark.parametrize(("players", "links"), [(20, 20), (50, 0)])
 def test_raid_summary_lists_all_raiders_in_one_piece(icons, players, links):
     e = raided_by([(name(i), tag(i)) for i in range(players)])

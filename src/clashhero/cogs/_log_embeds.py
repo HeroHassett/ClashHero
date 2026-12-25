@@ -32,6 +32,7 @@ from clashhero.utils.fmt import (
     ts,
 )
 from clashhero.utils.ranked import league_name, tier_number
+from clashhero.utils.seasons import day_range
 from clashhero.utils.style import ICONS
 
 GREEN = discord.Color.green()
@@ -1489,7 +1490,7 @@ def raid_summary_embed(
     attacks = bold_count(_get(season, "attack_count", 0), "attack")
     districts = bold_count(_get(season, "districts_destroyed", 0), "district")
     head = [
-        *([f"{ts(start, 'd')} – {ts(end, 'd')}"] if start and end else []),
+        *([day_range(_as_time(start), _as_time(end))] if start and end else []),  # for every reader the same
         *_ended(end, at),
         f"{gold} **{_get(season, 'total_loot', 0):,}** Capital Gold looted".strip(),
         f"{sword} {attacks} · {districts} destroyed".strip(),

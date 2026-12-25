@@ -17,7 +17,7 @@ from clashhero.repos.war import TopAttacker, WarSummary, summarize_war
 from clashhero.services.collector import Collector
 from clashhero.services.snapshots import MemberSnap
 from clashhero.utils.fmt import player_link
-from clashhero.utils.seasons import Window
+from clashhero.utils.seasons import Window, day_range
 
 M = MemberSnap(
     tag="#A",
@@ -615,10 +615,9 @@ async def test_the_raid_summary_says_which_weekend_it_was(cog, sent, db, ago, la
     *_, over = await raid_events(db, raid_weekend(end, 3), raid_weekend(end, 5))
     await cog.on_clash_raid_end(over)
     [post] = [c[3] for c in sent]
-    start, over_at = (int(t.timestamp()) for t in (end - timedelta(days=3), end))
     dates, ended, *_ = post.description.split("\n")
-    assert dates == f"<t:{start}:d> – <t:{over_at}:d>" and post.timestamp == end
-    assert (ended == f"Ended <t:{over_at}:R>") is late
+    assert dates == day_range(end - timedelta(days=3), end) and post.timestamp == end
+    assert (ended == f"Ended <t:{int(end.timestamp())}:R>") is late
 
 
 async def read_raids(db, log) -> tuple[list, list[int]]:
