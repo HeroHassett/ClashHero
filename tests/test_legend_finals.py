@@ -195,6 +195,11 @@ async def test_the_last_days_card_has_the_official_end_and_rank(db, pages):
     await ranks.store_full_ranking(db, LAST_DAY, [(TAG, 7010, 5031)])
     await cog._day_reply(NS(db=db), TAG, LAST_DAY, None)
     assert (pages[-1].eod, pages[-1].eod_rank) == (5025, 7199)
+
+
+async def test_the_first_day_of_a_season_began_without_a_rank(db, pages):
+    """#7199 was the place of last season's 5025: everybody begins the new one at 5000."""
+    await days(db, LAST_SEASON, d1129=5031)
     await days(db, SEASON, d1130=5040)
-    await cog._day_reply(NS(db=db), TAG, SEASON, None)  # the day after: where it began has that rank
-    assert (pages[-1].bod, pages[-1].bod_rank) == (5000, 7199)
+    await cog._day_reply(NS(db=db), TAG, SEASON, None)
+    assert (pages[-1].bod, pages[-1].bod_rank, pages[-1].eod) == (5000, None, 5040)

@@ -219,11 +219,11 @@ async def test_the_day_of_an_attack_without_a_star(db, now, drawn):  # noqa: F81
 
 
 @pytest.mark.parametrize(
-    ("sunday", "ended"),
-    [("2026-12-06", 4990), ("2026-11-29", 5300)],  # below 5000 | the last day of a season
+    ("sunday", "ended", "rank"),
+    [("2026-12-06", 4990, 2), ("2026-11-29", 5300, None)],  # below 5000 | the last day of a season
 )
-async def test_a_day_after_a_reset_begins_at_5000(db, now, drawn, sunday, ended):  # noqa: F811
-    """Not where Sunday ended."""
+async def test_a_day_after_a_reset_begins_at_5000(db, now, drawn, sunday, ended, rank):  # noqa: F811
+    """Not where Sunday ended. Last season's place has nothing to do with the new one."""
     monday, tuesday = ((datetime.fromisoformat(sunday) + timedelta(days=n)).date() for n in (1, 2))
     now(f"{tuesday}T06:10")
     await nightly_ranking(db, sunday, ended)
@@ -231,7 +231,7 @@ async def test_a_day_after_a_reset_begins_at_5000(db, now, drawn, sunday, ended)
     log += [api_battle(f"{tuesday}T04:52"), *battles(tuesday, 1, stars=1, pct=71)]
     older = [api_battle("2026-11-28T04:00", kind="homeVillage")]
     await live(db, older + log, str(monday), trophies=5000 - 96 + 40 - 12)
-    assert (drawn[-1]["bod"], drawn[-1]["bod_estimated"]) == (5000, False)
+    assert (drawn[-1]["bod"], drawn[-1]["bod_estimated"], drawn[-1]["bod_rank"]) == (5000, False, rank)
 
 
 @pytest.mark.parametrize(
