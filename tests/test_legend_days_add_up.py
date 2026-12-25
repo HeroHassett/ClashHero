@@ -1,6 +1,7 @@
 """Legend days that add up: every battle once and on its own day, no invented ones, and the right start, end
 and totals, however late the battle log, the trophy count or the bot's own read is."""
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -253,6 +254,25 @@ async def test_a_battle_listed_an_hour_late_is_told_once(game):
     await game.read("12-08 11:12", 5030, hit("12-08 10:05", 30))
     assert await game.battles("12-08") == [("attack", 30)] and await game.invented() == 0
     assert game.alerts() == [("attack", 30, 5030)]
+
+
+async def test_a_battle_is_told_once_it_is_stored(game, monkeypatch):
+    """Saving a read can fail, as on a full disk. The next look at the log finds the battle again."""
+    await game.read("12-08 10:00", 5000)
+    conn = game.bot.db.conn
+    with monkeypatch.context() as patch:
+        patch.setattr(conn, "commit", _full)
+        with pytest.raises(sqlite3.OperationalError):
+            await game.read("12-08 10:06", 5040, hit("12-08 10:05", 40))
+        with pytest.raises(sqlite3.OperationalError):
+            await game.read("12-08 10:17")
+    assert game.alerts() == [] and await game.battles("12-08") == []
+    await game.keep_reading("12-08 10:18", "12-08 10:40")
+    assert game.alerts() == [("attack", 40, 5040)] and await game.battles("12-08") == [("attack", 40)]
+
+
+async def _full():
+    raise sqlite3.OperationalError("database or disk is full")
 
 
 # ------------------------------------------------------------------ which day a battle is on
