@@ -196,7 +196,7 @@ async def test_a_reminder_role_lets_people_in_or_keeps_them_out(db, mode, pinged
 async def track(db):
     """``run`` /track add, edit or remove for Alice's battles as somebody in the server."""
     alice = NS(tag=ALICE, name="Alice", league=NS(name="Legend League I"))
-    client = bot(db, coc=NS(get_player=AsyncMock(return_value=alice)))
+    client = bot(db, Channel(100), coc=NS(get_player=AsyncMock(return_value=alice)))
     cog = Legends(client)
 
     async def run(command, user_id=10, *, manager=False, **options):
