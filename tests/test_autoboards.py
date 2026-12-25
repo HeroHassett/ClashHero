@@ -365,6 +365,55 @@ async def test_run_fixed_board_posts_once(db):
     assert "**Top donors**" in embed.description
 
 
+async def _due_board(db, schedule, created, *, kind="trophies", fresh=()):
+    """A board, its channel, and the bot's collector, which has read only the ``fresh`` loops lately."""
+    await _seed(db, game_season(created).id)
+    ch = _Channel()
+    bot = _Bot(db, {100: ch})
+    bot.collector = NS(in_maintenance=False, fresh=set(fresh))
+    bot.collector.fresh_for = lambda *loops: bot.collector.fresh >= set(loops)
+    bid = await repo.create_board(db, 1, kind, None, 100, schedule, 9, created)
+    return cog.Autoboards(bot), await repo.get_board(db, 1, bid), ch
+
+
+async def test_the_final_standings_wait_for_the_seasons_last_battles(db):
+    """The API was down over the reset: what is stored is from before it."""
+    boards, row, ch = await _due_board(db, Schedule("season_end"), at(27, month=12), fresh=["wars"])
+    assert await boards.run_board(row, at(28, 5, 15, month=12)) is None
+    assert await boards.run_board(row, at(28, 9, 0, month=12)) is None and ch.sent == []
+    boards.bot.collector.fresh = {"clans", "players"}
+    assert await boards.run_board(row, at(28, 9, 1, month=12)) == "ok" and len(ch.sent) == 1
+
+
+async def test_a_board_shows_what_there_is_before_its_time_is_over(db):
+    """A daily board may be two hours late, no more. It says itself that its numbers may be old."""
+    boards, row, ch = await _due_board(db, Schedule("daily", 18, 0), at(7, 10))
+    vars(boards.bot.collector).update(in_maintenance=True, outage=True, maintenance_since=at(7, 17))
+    assert await boards.run_board(row, at(7, 19, 54)) is None
+    assert await boards.run_board(row, at(7, 19, 55)) == "ok"
+    [embed] = [sent["embed"] for sent in ch.sent]
+    assert "hasn't responded since 17:00 UTC: data is paused" in embed.author.name
+
+
+@pytest.mark.parametrize(
+    ("kind", "loops"),
+    [("trophies", ["clans", "players"]), ("war_stats", ["wars"]), ("war_results", ["wars"])],
+)
+async def test_a_board_waits_only_for_the_numbers_it_shows(db, kind, loops):
+    others = {"clans", "players", "wars"} - set(loops)
+    daily = Schedule("daily", 18, 0)
+    boards, row, _ = await _due_board(db, daily, at(7, 10), kind=kind, fresh=others)
+    assert await boards.run_board(row, at(7, 18)) is None
+    boards.bot.collector.fresh = set(loops)
+    assert await boards.run_board(row, at(7, 18, 1)) == "ok"
+
+
+async def test_a_live_board_doesnt_wait(db):
+    """It is edited again soon."""
+    boards, row, _ = await _due_board(db, Schedule("live", interval_minutes=10), at(7, 12))
+    assert await boards.run_board(row, at(7, 12)) == "ok"
+
+
 async def test_a_clan_games_board_posts_the_final_result(db):
     await _seed(db, game_season(at(24, month=12)).id)
     ch = _Channel()

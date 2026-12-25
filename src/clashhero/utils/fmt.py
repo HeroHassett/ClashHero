@@ -250,7 +250,8 @@ STORED_NOTICE = "⚠️ The Clash of Clans API didn't answer: shown from the bot
 
 def data_fresh(client, *loops: str) -> bool:
     """Whether the bot's stored data from these collector loops is current (see
-    ``Collector.fresh_for``): summaries and reminders wait for it after the API was down."""
+    ``Collector.fresh_for``): summaries, boards and reminders wait for it after the API or the bot was
+    down."""
     collector = getattr(client, "collector", None)
     fresh_for = getattr(collector, "fresh_for", None)
     if fresh_for is not None:
