@@ -390,10 +390,10 @@ async def send_clan_log(
 ) -> list[tuple[Any, discord.Message, discord.Embed]]:
     """Send ``embed`` to every channel subscribed to ``log_type`` for ``clan_tag``, all at the same
     time: no server waits for trouble in another's. Applies each subscription's color override and
-    ping role (``ping`` is False for the further pages of a post). Returns (subscription, message, embed
-    as sent) for each post that went out, so a caller can edit them later. ``once`` and ``until``: as
-    ``send_to_channel``; when Discord couldn't take it for some channels, ``Undelivered`` names them, for
-    ``only`` in the next attempt."""
+    ping role (``ping`` is False for the further pages of a post, and for old news). Returns (subscription,
+    message, embed as sent) for each post that went out, so a caller can edit them later. ``once`` and
+    ``until``: as ``send_to_channel``; when Discord couldn't take it for some channels, ``Undelivered``
+    names them, for ``only`` in the next attempt."""
 
     async def send(target: Any) -> tuple[Any, discord.Message, discord.Embed] | None:
         e = embed.copy()

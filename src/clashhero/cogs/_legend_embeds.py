@@ -300,11 +300,14 @@ def alert_embed(
     battle_type: str | None = None,
     clan_name: str | None = None,
     badge_url: str | None = None,
+    now: datetime | None = None,
+    over: bool = False,
 ) -> discord.Embed:
     """A battle alert, laid out like the other player posts: "Name (#TAG)" linked as the title;
     attack or defense with the trophy change (green up / red down) and the new total; the stars,
     destruction and opponent when read from the battle log; the day so far; the clan's badge and
-    name in the footer."""
+    name in the footer. One that comes long after the battle says how long ago that ended (``now``),
+    and ``over``: its day isn't today any more."""
     is_attack = kind == "attack"
     change = signed(trophies) if is_attack else defense_change(trophies, gains=battle_type == "ranked")
     icon = sym("ui_sword", "⚔️") if is_attack else sym("ui_shield", "🛡️")
@@ -342,6 +345,7 @@ def alert_embed(
                 if x
             )
         )
+    lines += L._ended(occurred_at, now)
     e = discord.Embed(
         title=name_and_tag(name, tag),
         url=player_link(tag),
@@ -350,7 +354,7 @@ def alert_embed(
     )
     e.add_field(name="Attacks", value=f"**{count(stats.attacks, stats.cap)}** · {_trophies(stats.offense)}")
     e.add_field(name="Defenses", value=f"**{count(stats.defenses, stats.cap)}** · {_trophies(stats.defense)}")
-    e.add_field(name="Net today", value=_trophies(stats.net))
+    e.add_field(name="Net that day" if over else "Net today", value=_trophies(stats.net))
     kind_label = {"legend": f"{LEGEND_ONE} battle", "ranked": "Ranked battle"}.get(battle_type or "")
     footer = " · ".join(x for x in (clan_name, kind_label) if x)
     if footer:
