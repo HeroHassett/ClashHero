@@ -1176,14 +1176,14 @@ async def set_caller(
 ) -> bool:
     """Store a claim, in the place of the one it ``replaces`` (from ``get_callers``; None: the base
     was free). False when the base has another claim by now, which stays."""
-    old_user, old_by = (replaces["user_id"], replaces["assigned_by"]) if replaces else (None, None)
+    old = [replaces[key] if replaces else None for key in ("player_tag", "user_id", "assigned_by")]
     stored = await db.execute_rowcount(
         "INSERT INTO war_calls (guild_id, war_id, position, player_tag, user_id, note, assigned_by) "
         "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (guild_id, war_id, position) DO UPDATE SET "
         "player_tag = excluded.player_tag, user_id = excluded.user_id, note = excluded.note, "
         "assigned_by = excluded.assigned_by, assigned_at = datetime('now') "
-        "WHERE war_calls.user_id IS ? AND war_calls.assigned_by = ?",
-        (guild_id, war_id, position, player_tag, user_id, note, assigned_by, old_user, old_by),
+        "WHERE war_calls.player_tag IS ? AND war_calls.user_id IS ? AND war_calls.assigned_by = ?",
+        (guild_id, war_id, position, player_tag, user_id, note, assigned_by, *old),
     )
     return stored > 0
 
@@ -1205,3 +1205,40 @@ async def get_callers(db: Database, guild_id: int, war_id: int) -> list[dict]:
         "SELECT * FROM war_calls WHERE guild_id = ? AND war_id = ? ORDER BY position", (guild_id, war_id)
     )
     return [dict(r) for r in rows]
+
+
+async def attacked_bases(db: Database, war_id: int) -> dict[str, list[int]]:
+    """By player tag, the positions of the bases each one attacked in a war, one for every attack."""
+    rows = await db.fetchall(
+        "SELECT a.attacker_tag, d.map_position FROM war_attacks a LEFT JOIN war_members d "
+        "ON d.war_id = a.war_id AND d.player_tag = a.defender_tag WHERE a.war_id = ?",
+        (war_id,),
+    )
+    bases: dict[str, list[int]] = defaultdict(list)
+    for r in rows:
+        bases[r["attacker_tag"]].append(r["map_position"])
+    return bases
+
+
+async def can_attack(db: Database, clan_tags: Sequence[str]) -> list[dict]:
+    """Who has an attack left in these clans' current wars, on battle day or in preparation: tag, name
+    and Town Hall, from the top of the map."""
+    rows = await db.fetchall(
+        "SELECT m.player_tag, m.name, m.town_hall FROM wars w "
+        "JOIN war_members m ON m.war_id = w.id AND m.is_opponent = 0 "
+        f"WHERE w.clan_tag IN ({','.join('?' * len(clan_tags))}) AND w.state IN ('preparation', 'inWar') "
+        "AND NOT EXISTS (SELECT 1 FROM wars later WHERE later.clan_tag = w.clan_tag "
+        "AND later.preparation_start > w.preparation_start) "
+        "AND (SELECT COUNT(*) FROM war_attacks a WHERE a.war_id = w.id AND a.attacker_tag = m.player_tag) "
+        f"< {ATTACKS_PER_SQL} ORDER BY m.map_position",
+        list(clan_tags),
+    )
+    return [dict(r) for r in rows]
+
+
+def claim_over(claim: Mapping[str, Any], attacked: Mapping[str, Sequence[int]], per: int) -> bool:
+    """Whether a claim no longer holds its base: its account ``attacked`` it (nobody can attack the same
+    base twice in a war), or has none of its ``per`` attacks left. A claim without an account stays: the
+    bot can't tell whose attacks to look at."""
+    made = attacked.get(claim["player_tag"], ())
+    return claim["position"] in made or len(made) >= per

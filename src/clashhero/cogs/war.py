@@ -20,6 +20,7 @@ from clashhero.cogs._base import (
     NOBODY_PINGED,
     BaseCog,
     answered_not_followed,
+    make_log_public,
     not_pinged_lines,
     send_answer,
 )
@@ -67,6 +68,7 @@ from clashhero.services.collector import api_down
 from clashhero.services.outbox import not_on_server
 from clashhero.utils.checks import has_permission, require
 from clashhero.utils.fmt import (
+    MISSING,
     STORED_NOTICE,
     chunk_lines,
     guild_color,
@@ -80,7 +82,10 @@ from clashhero.utils.resolve import (
     RoundNotLoaded,
     clan_autocomplete,
     clans_autocomplete,
+    mentioned_user,
+    no_accounts,
     player_autocomplete,
+    player_choice_label,
     resolve_clan,
     resolve_clans,
     resolve_player,
@@ -122,6 +127,32 @@ async def war_autocomplete(interaction: discord.Interaction, current: str) -> li
     typed = current.strip().lower()
     names = [(war_choice_name(r, with_clan=len(clans) > 1), r["id"]) for r in rows]
     return [app_commands.Choice(name=n, value=str(i)) for n, i in names if typed in n.lower()][:25]
+
+
+async def attacker_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """Who can still attack in the war a claim is for, as the command finds it (in every war of the
+    server's clans, while it can't know the clan yet): the caller's own accounts first, then from the
+    top of the map."""
+    db, gid = interaction.client.db, interaction.guild_id
+    if gid is None:
+        return []
+    try:
+        clans = [await resolve_clan(interaction, getattr(interaction.namespace, "clan", None))]
+    except ResolveError:
+        clans = await db.get_guild_clans(gid)
+    names = {
+        m["player_tag"]: player_choice_label(m["name"], m["town_hall"], m["player_tag"])
+        for m in await war_repo.can_attack(db, clans)
+    }
+    own = [tag for tag in await db.get_linked_tags(interaction.user.id) if tag in names]
+    typed = current.strip().casefold()
+    return [
+        app_commands.Choice(name=names[tag], value=tag)
+        for tag in dict.fromkeys([*own, *names])
+        if typed in names[tag].casefold()
+    ][:25]
 
 
 @dataclass(frozen=True)
@@ -692,19 +723,31 @@ class War(BaseCog):
 
     # ------------------------------------------------------------------ /caller
 
-    async def _caller_war(self, interaction: discord.Interaction, clan: str | None) -> dict:
+    async def _caller_war(
+        self, interaction: discord.Interaction, clan: str | None, *, claims: bool = False
+    ) -> dict:
+        """The clan's war that is on or in preparation. ``claims``: the command is about those already
+        made, so once the war is over it says what became of them."""
         tag = await resolve_clan(interaction, clan)
         w = await war_repo.current_war(self.db, tag)
-        if w is None or w["state"] == "warEnded":
+        if w is not None and w["state"] != "warEnded":
+            return w
+        if await war_repo.private_war_logs(self.db, [tag]):
             raise ResolveError(
-                "No active war found for that clan yet (it may take a couple of minutes to appear)."
+                f"{await self._clan(tag)} has a private war log, so I can't see its wars. "
+                + make_log_public(1)
             )
-        return w
+        if w is not None and claims:
+            opponent = escape(w["opponent_name"], w["opponent_tag"] or MISSING)
+            raise ResolveError(f"The war against **{opponent}** is over, and its claims with it.")
+        raise ResolveError(
+            "No active war found for that clan yet (it may take a couple of minutes to appear)."
+        )
 
     async def _check_claim(self, interaction: discord.Interaction, w: dict, position: int) -> dict | None:
-        """Refuse a base with three stars, or one somebody else claimed: only they, whoever claimed
-        it for them or a manager may change that. A claim ends with their attack, since nobody can
-        attack the same base twice in a war. Returns the claim that may be replaced, if there is one."""
+        """Refuse a base with three stars, or one somebody else claimed: until that claim is over, only
+        they, whoever claimed it for them or a manager may change it. Returns the claim that may be
+        replaced, if there is one."""
         enemies = await war_repo.war_members(self.db, w["id"], opponent=True)
         base = {m["player_tag"] for m in enemies if m["map_position"] == position}
         hits = [a for a in await war_repo.war_attacks(self.db, w["id"]) if a["defender_tag"] in base]
@@ -714,23 +757,80 @@ class War(BaseCog):
         claim = next((c for c in callers if c["position"] == position), None)
         if claim is None or interaction.user.id in (claim["user_id"], claim["assigned_by"]):
             return claim
-        if any(a["attacker_tag"] == claim["player_tag"] for a in hits):
+        attacked = await war_repo.attacked_bases(self.db, w["id"])
+        if war_repo.claim_over(claim, attacked, war_repo.attacks_per(w)):
             return claim
         if not await has_permission(interaction, "bot"):
-            who = f"<@{claim['user_id']}>" if claim["user_id"] else "someone else"
-            raise ResolveError(
-                f"Base {position} is already claimed by {who}. They or a manager can clear it."
-            )
+            raise ResolveError(f"Base {position} is already claimed {await self._claimed_by(claim)}")
         return claim
+
+    async def _claimed_by(self, claim: dict) -> str:
+        """Whose claim it is and who can clear it. A player nobody has linked can't do that themselves:
+        whoever claimed the base for them can (nobody, once they deleted their data)."""
+        if claim["user_id"]:
+            return f"by <@{claim['user_id']}>. They or a manager can clear it."
+        tag, maker = claim["player_tag"], claim["assigned_by"]
+        name = escape((await war_repo.player_names(self.db, [tag])).get(tag), tag or "somebody")
+        return f"for **{name}**. {f'<@{maker}> or a' if maker else 'A'} manager can clear it."
+
+    async def _attacker(
+        self, interaction: discord.Interaction, w: dict, position: int, player: str
+    ) -> tuple[str | None, int | None]:
+        """(the account that will attack the base, its Discord user if it's linked): the ``player``
+        typed, or the first account of whoever is asking (or of the user they mention) that can.
+        Somebody without a linked account claims as themselves."""
+        members = await war_repo.war_members(self.db, w["id"], opponent=False)
+        lineup = {m["player_tag"]: m["name"] for m in members}
+        user = mentioned_user(player) if player else interaction.user.id
+        if user is None:  # a name means the player in this war, whoever else is called that
+            tags = [tag for tag, name in lineup.items() if (name or "").casefold() == player.casefold()]
+            if len(tags) != 1:
+                tags = [await resolve_player(interaction, player)]
+        else:
+            tags = await self.db.get_linked_tags(user)
+            if not tags and user == interaction.user.id:
+                return None, user
+            if not tags:
+                raise ResolveError(no_accounts(interaction, user, "", "Give a player tag instead."))
+        attacked, per = await war_repo.attacked_bases(self.db, w["id"]), war_repo.attacks_per(w)
+        names = {**await war_repo.player_names(self.db, tags), **lineup}
+        clan = await self._clan(w["clan_tag"])
+        why = {}
+        for tag in tags:
+            name, made = f"**{escape(names.get(tag), tag)}**", attacked.get(tag, [])
+            if tag not in lineup:
+                why[tag] = f"{name} isn't in the lineup of {clan}'s war, so it can't attack there."
+            elif len(made) >= per:
+                why[tag] = f"{name} has no attack left in this war."
+            elif position in made:
+                why[tag] = (
+                    f"{name} has already attacked base {position}. "
+                    "Nobody can attack the same base twice in a war."
+                )
+            else:
+                return tag, (await self.db.links_for_tags([tag])).get(tag)
+        here = [tag for tag in tags if tag in lineup]
+        if user is None or len(here) == 1:
+            raise ResolveError(why[(here or tags)[0]])
+        whose = "your" if user == interaction.user.id else f"<@{user}>'s"
+        if here:
+            raise ResolveError(
+                f"None of {whose} accounts in this war can attack base {position}: "
+                "they have no attack left or attacked it already."
+            )
+        raise ResolveError(
+            f"None of {whose} linked accounts is in the lineup of {clan}'s war. "
+            "Pick the attacking account with `player`."
+        )
 
     @caller.command(name="assign", description="Claim an enemy base in the current war")
     @app_commands.describe(
         position="Enemy map position",
-        player="Your attacking account (default: your default account)",
+        player="Who attacks (default: your own account in this war)",
         note="Short note for the others (optional)",
         clan=CLAN_OPTION,
     )
-    @app_commands.autocomplete(clan=clan_autocomplete, player=player_autocomplete)
+    @app_commands.autocomplete(clan=clan_autocomplete, player=attacker_autocomplete)
     async def caller_assign(
         self,
         interaction: discord.Interaction,
@@ -743,13 +843,7 @@ class War(BaseCog):
         if position > (w["team_size"] or 50):
             raise ResolveError(f"This war only has {w['team_size']} bases.")
         claim = await self._check_claim(interaction, w, position)
-        if player:
-            tag = await resolve_player(interaction, player)
-        else:
-            linked = await self.db.get_linked_tags(interaction.user.id)
-            tag = linked[0] if linked else None
-        link = await self.db.get_link(tag) if tag else None
-        owner = link["discord_user_id"] if link else interaction.user.id
+        tag, owner = await self._attacker(interaction, w, position, (player or "").strip())
         while not await war_repo.set_caller(
             self.db,
             interaction.guild_id,
@@ -776,7 +870,7 @@ class War(BaseCog):
         position: app_commands.Range[int, 1, 50] | None = None,
         clan: str | None = None,
     ) -> None:
-        w = await self._caller_war(interaction, clan)
+        w = await self._caller_war(interaction, clan, claims=True)
         if position is None:
             await require(interaction, "bot")
         else:
@@ -787,7 +881,7 @@ class War(BaseCog):
             ]
             if (
                 existing
-                and existing[0]["user_id"] != interaction.user.id
+                and interaction.user.id not in (existing[0]["user_id"], existing[0]["assigned_by"])
                 and not await has_permission(interaction, "bot")
             ):
                 raise ResolveError("Only the person who claimed that base (or a manager) can clear it.")
@@ -799,7 +893,7 @@ class War(BaseCog):
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.describe(clan=CLAN_OPTION)
     async def caller_list(self, interaction: discord.Interaction, clan: str | None = None) -> None:
-        w = await self._caller_war(interaction, clan)
+        w = await self._caller_war(interaction, clan, claims=True)
         await interaction.response.send_message(embed=await self._callers_embed(interaction, w))
 
     async def _callers_embed(self, interaction: discord.Interaction, w: dict) -> discord.Embed:
@@ -810,15 +904,17 @@ class War(BaseCog):
         for a in attacks:
             if not a["is_opponent"]:
                 best[a["defender_tag"]] = max(best.get(a["defender_tag"], 0), a["stars"])
+        attacked, per = await war_repo.attacked_bases(self.db, w["id"]), war_repo.attacks_per(w)
+        over = {c["position"] for c in callers if war_repo.claim_over(c, attacked, per)}
         names = await war_repo.player_names(self.db, [c["player_tag"] for c in callers if c["player_tag"]])
-        e = await make_embed(self.bot, interaction.guild_id)
-        calls_embed(e, w, callers, enemies, best, names)
         name, badge = w.get("clan_name"), w.get("clan_badge_url")
         if not name or not badge:  # wars stored before the clan's name and badge were
             row = await self.db.get_clan_row(w["clan_tag"])
             name = name or (row["name"] if row else None)
             badge = badge or (row["badge_url"] if row else None)
-        return set_clan(e, name, w["clan_tag"], badge)
+        e = await make_embed(self.bot, interaction.guild_id)
+        w = {**w, "clan_name": name, "clan_badge_url": badge}
+        return calls_embed(e, w, callers, enemies, best, names, over)
 
     async def _one_clan(self, e: discord.Embed, tags: list[str]) -> discord.Embed:
         """With a single clan, show it (badge and name) on the stats embed."""
