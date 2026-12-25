@@ -1017,11 +1017,12 @@ def season_table(
         battles, end = [MISSING] * 3, ends.get(day)
         if d := tracked.get(day):
             s, end = d.stats, d.end if d.end is not None else end
-            battles = [
-                signed(s.offense) + str(len(s.attacks)).translate(SUPERSCRIPT),
-                defense_change(s.defense, gains=s.weekly) + str(len(s.defenses)).translate(SUPERSCRIPT),
-                net_change(s.net),
-            ]
+            if s.tracked:
+                battles = [
+                    signed(s.offense) + str(len(s.attacks)).translate(SUPERSCRIPT),
+                    defense_change(s.defense, gains=s.weekly) + str(len(s.defenses)).translate(SUPERSCRIPT),
+                    net_change(s.net),
+                ]
         rows.append([_table_date(day), *battles, _cell(end), f"#{rank}" if rank else MISSING])
     widths = [max(display_width(r[i]) for r in rows) for i in range(len(rows[0]))]
     marks = [PART_MARK * (day in cut_short) + RESET_MARK * (day in resets) for day in days]
