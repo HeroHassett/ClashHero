@@ -411,6 +411,24 @@ async def test_a_game_that_takes_too_long_doesnt_hold_the_bases_up(db, monkeypat
     assert (await asyncio.wait_for(rounds.send_round(w.bot, w.rid, by=7), 30)).sent == 2
 
 
+async def test_clans_dont_wait_for_each_others_lineups(db, monkeypatch):
+    """Else a game that doesn't answer would hold the minute check up once for every clan."""
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral")
+    await db.add_guild_clan(1, "#D")
+    await cwl_bases.save_settings(db, 1, "#D", await cwl_bases.get_settings(db, 1, "#C"), by=7)
+    await rounds.prepare_round(w.bot, event(clan="#D"))
+    monkeypatch.setattr(rounds, "LOOK_SECONDS", 5)
+    both_asked = asyncio.Barrier(2)
+
+    async def answer(clan_tag, war_tag):
+        await both_asked.wait()
+        return (BRAVO, CHARLIE)
+
+    w.bot.collector.cwl_lineup_in_preparation = answer
+    await minute_check(w)
+    assert set(await held(w)) == {"Bravo", "Charlie"}
+
+
 async def test_a_look_that_fails_doesnt_hold_the_bases_up(db, monkeypatch, caplog):
     w = await drafted(db, monkeypatch, "Ring", "Moat")
 

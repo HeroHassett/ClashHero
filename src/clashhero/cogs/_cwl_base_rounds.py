@@ -1330,8 +1330,9 @@ async def tick(bot, now: datetime) -> None:
         except Exception:
             log.exception("Posting the panel of CWL base round %s failed", round_id)
     looked = _looked.setdefault(asyncio.get_running_loop(), {})
-    for round_id in await _rounds_to_look_at(db, looked, now):
-        await _look(bot, round_id, now)
+    to_look_at = await _rounds_to_look_at(db, looked, now)
+    # All at once: a game that doesn't answer holds the rest up once, not for every clan.
+    await asyncio.gather(*(_look(bot, round_id, now) for round_id in to_look_at))
     due = [(rnd["id"], True) for rnd in await _rounds_held_up(db, now)]
     due += [(rnd["id"], False) for rnd in await _rounds_to_send(db, now)]
     for round_id, held_up in due:
