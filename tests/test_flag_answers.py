@@ -17,7 +17,8 @@ BAN, STRIKE = cog.TYPE_CHOICES
 CLAN, OTHER_CLAN, ALICE, NOBODY = "#2PP", "#8QQ", "#2PY", "#9LL"
 LOG = 50  # the channel of the "Flagged player joined" log
 FLAGS_MANAGER = 70
-SWITCH_ON = "switch on **Flagged player joined** in `/logs panel` under **Server logs**."
+THE_LOG = "**Flagged player joined** in `/logs panel` under **Server logs**."
+SWITCH_ON = f"switch on {THE_LOG}"
 
 
 @pytest.fixture
@@ -85,6 +86,9 @@ async def test_somebody_who_cant_open_the_panel_reads_who_can(server):
     assert text.endswith(
         f"\n🚩 Nobody is warned if they join one of the clans: a bot manager can {SWITCH_ON}"
     )
+    await server.set_server_log(1, "flag_alert", 99)  # its channel was deleted
+    text = await give(server, BAN, manager=False, roles=[FLAGS_MANAGER])
+    assert text.endswith(f" hidden from me.\nA bot manager can pick another channel for {THE_LOG}")
 
 
 async def test_a_ban_says_where_a_warning_is_posted(server):
@@ -100,13 +104,16 @@ async def test_a_ban_says_where_a_warning_is_posted(server):
 
 @pytest.mark.parametrize(
     ("channel", "why"),
-    [(Channel(LOG, SILENT), "I need Send Messages"), (Channel(99), "deleted, or hidden from me")],
+    [
+        (Channel(LOG, SILENT), "I need Send Messages."),
+        (Channel(99), f"deleted, or hidden from me.\nPick another channel for {THE_LOG}"),
+    ],
 )
 async def test_a_ban_says_when_the_logs_channel_takes_no_posts(server, channel, why):
     await server.set_server_log(1, "flag_alert", LOG)
     text = await give(server, BAN, channel=channel)
     assert text.endswith(
-        f"\n\n🚩 Nobody is warned if they join one of the clans.\n⚠️ Nothing arrives in <#50>: {why}."
+        f"\n\n🚩 Nobody is warned if they join one of the clans.\n⚠️ Nothing arrives in <#50>: {why}"
     )
 
 

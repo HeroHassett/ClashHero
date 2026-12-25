@@ -11,7 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, closed_channels, send_embeds
+from clashhero.cogs._base import BaseCog, closed_channels, closed_lines, send_embeds
 from clashhero.cogs._log_embeds import clan_author, player_embed, player_ref, profile_view
 from clashhero.cogs.logs import log_field_name
 from clashhero.constants import SERVER_LOG_TYPES
@@ -295,18 +295,19 @@ class Flags(BaseCog):
                 "🚩 Nobody is warned if they join: no clans are linked to this server yet. Use `/setup clan`."
             ]
         joins = f"if they join one of the clans{' again' if member else ''}"
+        the_log = f"**{log_field_name(ALERT_LOG, SERVER_LOG_TYPES)}** in `/logs panel` under **Server logs**"
         channel_id = await self.db.server_log_channel(interaction.guild_id, ALERT_LOG)
         if channel_id is None:
             who = "" if await has_permission(interaction) else "a bot manager can "
-            name = log_field_name(ALERT_LOG, SERVER_LOG_TYPES)
-            return [
-                f"🚩 Nobody is warned {joins}: {who}switch on **{name}** in `/logs panel` under "
-                "**Server logs**."
-            ]
+            return [f"🚩 Nobody is warned {joins}: {who}switch on {the_log}."]
         closed = await closed_channels(self.bot, [channel_id])
-        if closed:
-            return [f"🚩 Nobody is warned {joins}.", *closed.values()]
-        return [f"🚩 {joins.capitalize()}, it's posted in <#{channel_id}>."]
+        if not closed:
+            return [f"🚩 {joins.capitalize()}, it's posted in <#{channel_id}>."]
+        lines = [f"🚩 Nobody is warned {joins}.", *closed_lines(closed)]
+        if self.bot.get_channel(channel_id) is None:  # else the line names the permission to give
+            pick = "Pick" if await has_permission(interaction) else "A bot manager can pick"
+            lines.append(f"{pick} another channel for {the_log}.")
+        return lines
 
     async def _notify(self, interaction: discord.Interaction, flag, total: int | None) -> str:
         """DM the users linked to the flagged player about it; returns a status line. Only members
