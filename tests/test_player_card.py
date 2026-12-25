@@ -228,7 +228,7 @@ async def test_long_history_stays_within_discord_limits(db):
     clans = [f"#{a}{b}Q" for a in "PYLQGRJCUV" for b in "PYL"]
     for i, tag in enumerate(clans):
         await db.execute(
-            "INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, f"海神 Clan_{i} 👑")
+            "INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, f"青竹 Clan_{i} 👑")
         )
     events = [
         (clans[i % 30], "join" if i % 2 else "leave", f"2026-11-{1 + i % 28:02d}T00:00:00+00:00")
