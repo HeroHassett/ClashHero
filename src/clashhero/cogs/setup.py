@@ -28,6 +28,7 @@ from clashhero.cogs._base import (
 )
 from clashhero.cogs._info_embeds import plural
 from clashhero.cogs._log_panel import SetUpLogs
+from clashhero.cogs._roster_views import md_name
 from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.logs import log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
@@ -149,6 +150,26 @@ def posting_lines(
                 "else is missing."
             )
         lines.append(fix)
+    return lines
+
+
+def deleted_role_lines(guild: discord.Guild, there: overview.SetUp) -> list[str]:
+    """What gives a role that isn't in Discord any more. A closed roster is left out: it takes no signups, so
+    nobody misses its role."""
+
+    def gone(row: Any) -> bool:
+        return row["role_id"] is not None and guild.get_role(row["role_id"]) is None
+
+    lines = []
+    if n := sum(gone(r) for r in there.autoroles):
+        gives = "gives a role that was" if n == 1 else "give roles that were"
+        lines.append(f"{bold_count(n, 'autorole')} {gives} deleted in Discord. `/autorole list` shows which.")
+    lines += [
+        f"The roster **{md_name(r['name'])}** gives a role that was deleted in Discord. Pick another with "
+        "`/roster edit`."
+        for r in there.rosters
+        if gone(r) and not r["closed"]
+    ]
     return lines
 
 
@@ -615,9 +636,11 @@ class Setup(BaseCog):
             out.append(("Where ClashHero posts", posting_lines(posts, rights, say_again=say_again)))
         ids = {r["role_id"] for r in (*there.autoroles, *there.rosters)} - {None}
         roles = [role for i in sorted(ids) if (role := guild.get_role(i))]
-        if roles and guild.me.guild_permissions.manage_roles:  # else that's what is missing server-wide
-            problems = [f"{ICONS['not_done']} {line}" for line in role_problems(guild, roles)]
-            out.append(("Roles it gives", problems or [all_good(len(roles), "role")]))
+        if guild.me.guild_permissions.manage_roles:  # else that's what is missing server-wide
+            problems = [*deleted_role_lines(guild, there), *role_problems(guild, roles)]
+            if problems or roles:
+                lines = [f"{ICONS['not_done']} {line}" for line in problems]
+                out.append(("Roles it gives", lines or [all_good(len(roles), "role")]))
         return out
 
 
