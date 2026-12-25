@@ -1535,6 +1535,13 @@ def test_three_star_switch_and_setting_use_the_game_star(monkeypatch):
     assert str(views._Toggle("only_three_starred").emoji) == "⭐"
 
 
+def test_every_switch_has_a_settings_line_of_its_own():
+    """Two on one line: a phone broke "Only if 3-starred" in the middle."""
+    text = settings_embed(cwl_bases.CwlBaseSettings(), clan_name="Alpha", color=None).description
+    names = [line.partition(" ")[2].partition(":")[0] for line in text.split("\n")]  # after the icon
+    assert {name for name, _ in views.TOGGLES.values()} <= set(names)
+
+
 def test_settings_say_that_no_channel_is_set():
     text = settings_embed(cwl_bases.CwlBaseSettings(), clan_name="Alpha", color=None).description
     assert "channel: **not set**" in text
@@ -1550,8 +1557,9 @@ def test_settings_say_the_three_star_switch_needs_a_swap_schedule():
     """ "Only if 3-starred" picks who is swapped on a swap round, so with "New bases: never" it
     does nothing: the settings say so."""
     never = replace(cwl_bases.CwlBaseSettings(), swap_every=0, only_three_starred=True)
-    text = settings_embed(never, clan_name="Alpha", color=None).description
-    assert "Only if 3-starred has no effect until a swap schedule is chosen" in text
+    lines = settings_embed(never, clan_name="Alpha", color=None).description.split("\n")
+    (at,) = [i for i, line in enumerate(lines) if "Only if 3-starred: **on**" in line]
+    assert "Only if 3-starred has no effect until a swap schedule is chosen" in lines[at + 1]
     for other in (replace(never, swap_every=1), replace(never, only_three_starred=False)):
         assert "no effect" not in settings_embed(other, clan_name="Alpha", color=None).description
 

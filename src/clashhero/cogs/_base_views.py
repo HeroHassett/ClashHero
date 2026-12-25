@@ -840,14 +840,15 @@ def settings_embed(
     lines = [
         f"{ICONS['cwl']} {switch('enabled')}",
         f"📨 Delivery: **{DELIVERY_LABELS.get(s.delivery, s.delivery)}**{SEP}channel: {channel}",
-        f"🔄 New bases: **{swap_label(s.swap_every)}**{SEP}{star_icon()} {switch('only_three_starred')}",
+        f"🔄 New bases: **{swap_label(s.swap_every)}**",
+        f"{star_icon()} {switch('only_three_starred')}",
         f"{ICONS['time']} {switch('auto_send')}{SEP}after **{delay_label(s.auto_send_after_minutes)}**",
         f"🔔 {switch('reminders')}",
         f"♻️ {switch('reuse_when_out')}{SEP}sends a used base again when no fresh one is left",
     ]
     if s.only_three_starred and s.swap_every == 0:  # it picks who is swapped on a swap round
         lines.insert(
-            3,
+            4,
             f"-# {ICONS['warning']} Only if 3-starred has no effect until a swap schedule is chosen: "
             "with New bases **never**, nobody is swapped.",
         )

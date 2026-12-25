@@ -169,7 +169,8 @@ async def test_the_base_settings_say_it_until_another_channel_is_picked(db, bot,
     lines = sent["embed"].description.splitlines()
     assert lines[1].endswith(f"channel: <#{CLOSED}>")
     assert lines[2] == f"⚠️ Nothing arrives in <#{CLOSED}>: I need Send Messages."
-    assert "New bases" in lines[3] and "has no effect" in lines[4]  # the other warning stays in its place
+    # The other warning stays in its place, below its switch.
+    assert "Only if 3-starred: **on**" in lines[4] and "has no effect" in lines[5]
     await sent["view"]._set(it, "channel_id", FINE)
     now = it.original_edits[-1]["embeds"][-1].description
     assert f"channel: <#{FINE}>" in now and "Nothing arrives" not in now
