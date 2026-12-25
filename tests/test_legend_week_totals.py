@@ -215,13 +215,18 @@ async def test_a_past_weeks_total_is_its_own(db, show):
     assert (await show(cog.Legends.legends_week, 1)).total == 40
 
 
-async def test_a_past_week_keeps_the_battles_that_were_missed(db, show):
-    """995 on Sunday can't become 697 on Monday."""
+async def missed_last_week(db):
+    """The battles on record come to 697, and the player ended that week with 995."""
     await add_day(db, "2026-12-15", 938, 938, attacks=[40] * 16)
     await add_day(db, "2026-12-16", 938, 995, defenses=[20, 20, 17])
     await quiet(db, 17, 20, 995)
     await quiet(db, 21, 24)
     await add_player(db, 0)
+
+
+async def test_a_past_week_keeps_the_battles_that_were_missed(db, show):
+    """995 on Sunday can't become 697 on Monday."""
+    await missed_last_week(db)
     shown = await show(cog.Legends.legends_week, 1)
     assert shown.total == 995 and BATTLES_MISSING in shown.embed.description
 
@@ -806,9 +811,22 @@ async def test_an_alert_says_that_battles_of_the_week_are_missing(db, alert):
     assert embed.description.split("\n")[-1] == f"-# {BATTLES_MISSING}"
 
 
-async def test_an_alert_says_that_battles_of_the_week_may_be_missing(db, alert):
+async def test_an_alert_told_after_its_week_says_that_week_everywhere(db, alert):
+    """Below "Attacks that week" it said "Some battles of this week are missing here."."""
+    await missed_last_week(db)
+    embed = await alert("2026-12-16")
+    assert list(counts(embed)) == ["Attacks that week", "Defenses that week"]
+    assert embed.description.split("\n")[-1] == "-# ℹ️ Some battles of that week are missing here."
+
+
+@pytest.mark.parametrize(
+    ("now", "when"),
+    [(datetime(2026, 12, 21, 4, 59, tzinfo=UTC), "this week"), (NOW, "that week")],
+)
+async def test_an_alert_says_that_battles_of_the_week_may_be_missing(db, alert, now, when):
     await full_log(db, {"2026-12-20": 16})
-    assert (await alert("2026-12-20")).description.split("\n")[-1] == f"-# {MAY_BE_MISSING}"
+    embed = await alert("2026-12-20", now=now)
+    assert embed.description.split("\n")[-1] == f"-# ℹ️ Some battles of {when} may be missing here."
 
 
 async def test_an_alert_doesnt_miss_a_battle_that_the_log_lists_later(db, alert):

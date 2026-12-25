@@ -2707,6 +2707,8 @@ class Legends(BaseCog):
         if stats.weekly:
             week, stats, note = await _week_so_far(self.bot, event.player_tag, event.legend_day, stats)
             over = week.window.end <= now
+            if over and note:
+                note = note.replace("this week", "that week")
         embed = E.alert_embed(
             name=event.name,
             tag=event.player_tag,
