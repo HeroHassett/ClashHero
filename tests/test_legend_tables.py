@@ -5,6 +5,7 @@ and nothing shows "None", "?" or a raw date."""
 import dataclasses
 from types import SimpleNamespace as NS
 
+import pytest
 from test_legend_phone_tables import week_rows
 
 from clashhero.cogs import _legend_embeds as E
@@ -109,6 +110,28 @@ def test_top_players_and_clans_put_names_last():
     clans = [NS(tag="#A", rank=1, name=FULLWIDTH, points=50000, member_count=50)]
     c = E.top_clans_embed(title="t", clans=clans, page=0, pages=1, highlight={"#A"})
     assert code_rows(c.description)[1] == "★1   50000   50  H I M A W A R I"
+
+
+@pytest.mark.parametrize("show_clans", [False, True])
+def test_the_star_of_the_top_players_is_explained_where_there_is_one(show_clans):
+    """Who is on the live leaderboard has one too, in whatever clan. There's none in a private chat."""
+    players = [NS(tag="#A", rank=26, name="Alice", trophies=6000, clan=None)]
+    pages = [
+        E.top_players_embed(
+            title="t", players=players, page=1, pages=8, highlight=stars, show_clans=show_clans
+        ).footer.text
+        for stars in ({"#A"}, {"#B"}, set())
+    ]
+    assert pages == ["Page 2/8 · ★ = in this server's clans or on its leaderboard", "Page 2/8", "Page 2/8"]
+
+
+def test_the_star_of_the_top_clans_is_explained_where_there_is_one():
+    clans = [NS(tag="#A", rank=1, name="Home", points=50000, member_count=50)]
+    pages = [
+        E.top_clans_embed(title="t", clans=clans, page=0, pages=8, highlight=stars).footer.text
+        for stars in ({"#A"}, {"#B"}, set())
+    ]
+    assert pages == ["Page 1/8 · ★ = linked to this server", "Page 1/8", "Page 1/8"]
 
 
 def test_a_location_without_a_ranking_says_so():

@@ -10,6 +10,7 @@ from clashhero.utils.resolve import ResolveError
 
 NAMES = {  # as in the game's list
     "AL": "Albania",
+    "AP": "Asia",
     "AR": "Argentina",
     "AS": "American Samoa",
     "AT": "Austria",
@@ -119,14 +120,22 @@ async def test_global_is_only_offered_when_it_fits(top):
         ("Türkiye", "Türkiye"),
         ("turkey", "Türkiye"),
         ("Guinea", "Guinea"),
-        (
-            str(IDS["Germany"]),
-            "Germany",
-        ),  # what a picked country is sent as; nobody has typed since a restart
     ],
 )
 async def test_a_country_that_was_typed_and_not_picked(top, typed, country):
-    assert await top._location(typed) == (IDS[country], country)
+    location, _ = await top._location(typed)
+    assert location == IDS[country]
+
+
+async def test_a_picked_country_comes_with_its_flag(top):
+    """As in /player info. A picked one is sent as its id; nobody has typed since the last restart."""
+    picked = str(IDS["Germany"])
+    assert await top._location(picked) == (IDS["Germany"], "🇩🇪 Germany")
+
+
+async def test_what_the_game_calls_asia_has_no_flag(top):
+    """It's among the countries, with a code of its own: that showed as the letters A and P."""
+    assert await top._location("asia") == (IDS["Asia"], "Asia")
 
 
 @pytest.mark.parametrize("typed", [None, "global", "Global "])

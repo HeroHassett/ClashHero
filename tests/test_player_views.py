@@ -550,6 +550,9 @@ def test_profile_shows_country_flag():
     assert desc.splitlines()[1].endswith("🇺🇸 United States")
     assert "#57" not in desc  # the flag only; ranks shown are global
     assert "🇺🇸" not in profile_text(profile_player())
+    # Among the game's countries there's one with a code that has no flag: it showed as two letters.
+    asia = profile_text(profile_player(), country=CountryRank(57, "AP", "Asia"))
+    assert asia.splitlines()[1].endswith(" · Asia")
 
 
 def test_profile_best_finish():
