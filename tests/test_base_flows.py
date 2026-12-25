@@ -565,6 +565,97 @@ async def test_panel_fresh_count_matches_the_draft(db, monkeypatch):
     assert drafted == fresh | {None} and farm not in drafted
 
 
+CWL_OFF = (
+    "🏆 **CWL bases: off** · turn them on under **Settings**, and I pick every player a base for each round"
+)
+CWL_ON = f"🏆 **CWL bases: on** · each round's bases come to <#{CLAN_CHANNEL}> when its preparation starts"
+
+
+def about_cwl(embed):
+    (line,) = [x for x in embed.description.split("\n") if "**CWL bases" in x]
+    return line
+
+
+async def test_the_panel_says_whether_a_clan_gets_cwl_bases(db, monkeypatch):
+    w = await world(db, monkeypatch, clan=ALPHA)
+    leaders(monkeypatch)
+    await clans(db)
+    await add_bases(db, "Ring")
+    panel, it = await open_panel(w.bot)
+    lines = it.response.last("send")["embed"].description.split("\n")
+    assert lines[-4:-1] == ["", CWL_ON, ""] and lines[-1].startswith("-# Fresh: ")
+    pick = act(w.bot)
+    panel.children[0]._values = [BRAVO]
+    await panel.children[0].callback(pick)
+    assert about_cwl(pick.response.last("edit")["embed"]) == CWL_OFF
+
+
+async def test_the_panel_says_that_another_server_hands_out_the_cwl_bases(db, monkeypatch):
+    """Not which one: its leaders decide who knows."""
+    w = await world(db, monkeypatch, clan=ALPHA, guild=2)
+    leaders(monkeypatch)
+    await clans(db)
+    await add_bases(db, "Ring")
+    await rounds.prepare_round(w.bot, event(1, clan=ALPHA))
+    panel, _ = await open_panel(w.bot)
+    assert about_cwl(panel.embed()) == "🏆 **CWL bases** for this clan are handed out in another server."
+
+
+async def test_during_a_round_the_panel_leads_to_its_bases(db, monkeypatch):
+    w = await world(db, monkeypatch, clan=ALPHA)
+    leaders(monkeypatch)
+    await clans(db)
+    await add_bases(db, "Ring", "Moat", "Spiral", "Tower")
+    for round_no in (1, 2):
+        rid = await rounds.prepare_round(w.bot, event(round_no, clan=ALPHA))
+        post = (await cwl_bases.get_round(db, rid))["panel_message_id"]
+        link = f"https://discord.com/channels/1/{CLAN_CHANNEL}/{post}"
+        panel, _ = await open_panel(w.bot)
+        assert about_cwl(panel.embed()) == f"🏆 **CWL bases: on** · [Round {round_no}'s bases]({link})"
+    # Its battle day has started: nothing can be changed any more.
+    await db.execute("UPDATE cwl_base_rounds SET locks_at = ?", ((NOW - timedelta(minutes=1)).isoformat(),))
+    await panel.reload()
+    assert about_cwl(panel.embed()) == CWL_ON
+
+
+async def test_a_deleted_round_panel_isnt_linked(db, monkeypatch):
+    w = await world(db, monkeypatch, clan=ALPHA)
+    leaders(monkeypatch)
+    await clans(db)
+    rid = await rounds.prepare_round(w.bot, event(1, clan=ALPHA))
+    await db.execute("UPDATE cwl_base_rounds SET panel_message_id = NULL WHERE id = ?", (rid,))
+    panel, _ = await open_panel(w.bot)
+    assert about_cwl(panel.embed()) == CWL_ON
+
+
+async def test_an_empty_library_says_what_it_is_for(db, monkeypatch):
+    leaders(monkeypatch)
+    await clans(db)
+    panel, _ = await open_panel(FakeBot(db))
+    first, *rest = panel.embed().description.split("\n")
+    assert first.startswith("No bases yet.") and rest == ["", CWL_OFF]
+
+
+async def test_the_panel_follows_the_settings_opened_from_it(db, monkeypatch):
+    w = await world(db, monkeypatch, clan=ALPHA, channel=PostChannel(CLAN_CHANNEL))
+    w.bot.channels[61] = PostChannel(61)
+    leaders(monkeypatch)
+    await clans(db)
+    panel, opened = await open_panel(w.bot)
+    it = act(w.bot)
+    await button(panel, "Settings").callback(it)
+    view = it.response.last("send")["view"]
+
+    async def shown(control, *values):
+        control._values = list(values)
+        await control.callback(act(w.bot, guild=ServerGuild()))
+        return about_cwl(opened.original_edits[-1]["embed"])
+
+    assert await shown(view.channel_select, NS(id=61)) == CWL_ON.replace(f"{CLAN_CHANNEL}", "61")
+    assert await shown(view.toggles["enabled"]) == CWL_OFF
+    assert await shown(view.toggles["enabled"]) == CWL_ON.replace(f"{CLAN_CHANNEL}", "61")
+
+
 async def browse_to(bot, panel, th, base_id, *, label="Browse"):
     """Open the browser from the panel, pick the Town Hall then the base; returns the interaction
     that picked the base and the browser."""
@@ -1707,6 +1798,7 @@ async def test_settings_save_each_toggle(db, monkeypatch):
         "Reuse when out: off",
     ]
     # The page above them calls each setting the same.
+    assert view.channel_select.placeholder == "Channel for CWL bases"  # short enough for a phone
     menus = (view.delivery_select, view.swap_select)
     for label in [i.label for i in view.toggles.values()] + [m.options[0].label for m in menus]:
         assert f"{label.partition(': ')[0]}: **" in kw["embed"].description
@@ -1772,7 +1864,7 @@ async def test_settings_save_each_toggle(db, monkeypatch):
     expected = replace(expected, enabled=True)
     it = await change(view.toggles["enabled"])
     assert (await cwl_bases.get_settings(db, 1, "#C")).enabled and w.bot.fetched == ["#C"]
-    assert "CWL bases: **off** → **on**" in it.original_edits[-1]["embeds"][0].description
+    assert it.original_edits[-1]["embeds"][0].description.startswith("✅ CWL bases are **on**. ")
     assert view.toggles["enabled"].label == "CWL bases: on"
 
     # Only managers.
@@ -1786,6 +1878,30 @@ async def test_settings_save_each_toggle(db, monkeypatch):
     it = act(w.bot)
     await button(panel, "Settings").callback(it)
     assert isinstance(it.response.last("send")["view"], views.SettingsView)
+
+
+@pytest.mark.parametrize(
+    ("settings", "then"),
+    [
+        ({}, "**3 hours** later they go out by themselves."),
+        ({"auto_send_after_minutes": 60}, "**1 hour** later they go out by themselves."),
+        ({"auto_send": False}, "They go out when a leader presses **Send now**."),
+    ],
+)
+async def test_turning_cwl_bases_on_says_what_happens_next(db, monkeypatch, settings, then):
+    leaders(monkeypatch)
+    await clans(db)
+    ready = replace(cwl_bases.CwlBaseSettings(), channel_id=CLAN_CHANNEL, **settings)
+    await cwl_bases.save_settings(db, 1, ALPHA, ready, by=7)
+    bot = FakeBot(db)
+    it = act(bot)
+    await views.SettingsView.show(it, bot, 1, ALPHA)
+    turn_on = act(bot)
+    await it.response.last("send")["view"].toggles["enabled"].callback(turn_on)
+    assert turn_on.original_edits[-1]["embeds"][0].description == (
+        "✅ CWL bases are **on**. When a round's preparation starts, I post who gets which base in "
+        f"<#{CLAN_CHANNEL}>, for you to change. {then}"
+    )
 
 
 async def test_settings_refuse_second_server(db, monkeypatch):
@@ -2273,9 +2389,34 @@ def test_every_switch_has_a_settings_line_of_its_own():
     assert {name for name, _ in views.TOGGLES.values()} <= set(names)
 
 
+def settings_lines(**settings):
+    s = replace(cwl_bases.CwlBaseSettings(), **settings)
+    return settings_embed(s, clan_name="Alpha", color=None).description.split("\n")
+
+
+def test_settings_start_with_what_the_bot_does():
+    assert settings_lines()[:3] == [
+        "Before each CWL round I post who gets which base. You can change any of them before they go out.",
+        "",
+        "🏆 CWL bases: **off**",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("delivery", "label", "gets"),
+    [
+        ("dm", "DM", "round panels, and the bases of players I can't message"),
+        ("channel", "channel", "round panels and everybody's base"),
+        ("both", "DM and channel", "round panels and everybody's base"),
+    ],
+)
+def test_settings_say_what_the_channel_gets(delivery, label, gets):
+    lines = settings_lines(delivery=delivery, channel_id=5)
+    assert lines[3:5] == [f"📨 Delivery: **{label}**", f"💬 Channel: <#5> ({gets})"]
+
+
 def test_settings_say_that_no_channel_is_set():
-    text = settings_embed(cwl_bases.CwlBaseSettings(), clan_name="Alpha", color=None).description
-    assert "channel: **not set**" in text
+    assert "💬 Channel: **not set** (" in settings_lines()[4]
     assert views.SettingsView._change_text("channel_id", None, 5) == "Channel: **not set** → **<#5>**"
 
 

@@ -823,6 +823,7 @@ class Library:
     clan_tag: str | None = None
     used: set[int] = field(default_factory=set)  # used or handed out this season
     uses: Counter[int] = field(default_factory=Counter)  # recorded uses this season
+    cwl: str | None = None  # whether the clan's players get CWL bases (``cwl_line``)
 
     def town_halls(self) -> list[int]:
         """The Town Halls that have bases, highest first."""
@@ -848,6 +849,22 @@ async def clan_use_counts(db, guild_id: int, clan_tag: str) -> Counter[int]:
     return Counter(r["base_id"] for r in rows if r["clan_tag"] in (clan_tag, None))
 
 
+async def cwl_line(db, guild_id: int, clan_tag: str) -> str:
+    """Whether the clan's players get CWL bases from the bot, and where to see those of the round in
+    preparation."""
+    if await managed_elsewhere(db, guild_id, clan_tag):
+        return f"{ICONS['cwl']} **CWL bases** for this clan are handed out in another server."
+    s = await cwl_repo.get_settings(db, guild_id, clan_tag)
+    line = f"{ICONS['cwl']} **CWL bases: {'on' if s.enabled else 'off'}**{SEP}"
+    if not s.enabled:
+        return f"{line}turn them on under **Settings**, and I pick every player a base for each round"
+    now = datetime.now(UTC)
+    for rnd in reversed(await cwl_repo.open_rounds(db, guild_id, clan_tag)):
+        if rnd["panel_message_id"] and not round_locked(rnd, now):
+            return line + panel_link(rnd, f"Round {rnd['round_no']}'s bases")
+    return f"{line}each round's bases come to <#{s.channel_id}> when its preparation starts"
+
+
 async def load_library(db, guild_id: int, clan_tag: str | None) -> Library:
     """The library, with ``clan_tag``'s use this season counted as drafting counts it."""
     bases = list(await base_repo.all_bases(db, guild_id))
@@ -856,16 +873,18 @@ async def load_library(db, guild_id: int, clan_tag: str | None) -> Library:
     season = cwl_season_id()
     used = await base_repo.used_this_season(db, guild_id, clan_tag, season)
     used |= await cwl_repo.assigned_this_season(db, guild_id, clan_tag, season, before_round=ALL_ROUNDS)
-    return Library(bases, clan_tag, used, await clan_use_counts(db, guild_id, clan_tag))
+    uses = await clan_use_counts(db, guild_id, clan_tag)
+    return Library(bases, clan_tag, used, uses, await cwl_line(db, guild_id, clan_tag))
 
 
 def library_embed(lib: Library, *, clan_name: str | None, color: discord.Color | None) -> discord.Embed:
     """The panel: the totals, then per Town Hall (highest first) its bases and how many are fresh
-    for the clan, in padded chips so the columns line up."""
+    for the clan, in padded chips so the columns line up, and whether its players get CWL bases."""
     title = "Base library" + (f"{SEP}{escape_markdown(clan_name)}" if clan_name else "")
+    about_cwl = ["", lib.cwl] if lib.cwl else []
     if not lib.bases:
         text = f"{NO_BASES} A base takes a screenshot, a name, its copy link, CC troops and notes."
-        return discord.Embed(title=title, description=text, color=color)
+        return discord.Embed(title=title, description="\n".join([text, *about_cwl]), color=color)
     ths = lib.town_halls()
     rows = {th: lib.at(th) for th in ths}
     counts = {th: plural(len(rows[th]), "base") for th in ths}
@@ -884,6 +903,7 @@ def library_embed(lib: Library, *, clan_name: str | None, color: discord.Color |
         if clan_name:
             parts.append(chip(fresh[th], fresh_width))
         lines.append(SEP.join(parts))
+    lines += about_cwl
     if clan_name:
         lines += [
             "",
@@ -1019,7 +1039,13 @@ class LibraryPanel(PanelView):
         if self.clan_tag is None:
             raise ResolveError(NO_CLANS)
         await SettingsView.show(
-            interaction, self.bot, self.guild_id, self.clan_tag, clan_name=self.clan_name, color=self.color
+            interaction,
+            self.bot,
+            self.guild_id,
+            self.clan_tag,
+            clan_name=self.clan_name,
+            color=self.color,
+            panel=self,
         )
 
     async def _open_browser(self, interaction: discord.Interaction, mode: str) -> None:
@@ -1040,32 +1066,48 @@ def delay_label(minutes: int) -> str:
     return plural(minutes // 60, "hour") if minutes % 60 == 0 else plural(minutes, "minute")
 
 
+def turned_on_text(s: CwlBaseSettings) -> str:
+    """What happens next, once a clan's CWL bases are turned on."""
+    if s.auto_send:
+        then = f"**{delay_label(s.auto_send_after_minutes)}** later they go out by themselves."
+    else:
+        then = "They go out when a leader presses **Send now**."
+    return (
+        "CWL bases are **on**. When a round's preparation starts, I post who gets which base in "
+        f"<#{s.channel_id}>, for you to change. {then}"
+    )
+
+
 def settings_embed(
     s: CwlBaseSettings, *, clan_name: str, color: discord.Color | None, closed: Sequence[str] = ()
 ) -> discord.Embed:
-    """A clan's CWL base settings, one line each, and who changed them last and when (left out until
-    they're first saved). ``closed``: why the channel takes no posts."""
+    """What the bot does, then a clan's CWL base settings, one line each, and who changed them last and
+    when (left out until they're first saved). ``closed``: why the channel takes no posts."""
 
     def switch(key: str) -> str:  # by the name on its button
         return f"{TOGGLES[key][0]}: **{'on' if getattr(s, key) else 'off'}**"
 
     channel = f"<#{s.channel_id}>" if s.channel_id else f"**{NOT_SET}**"
+    no_effect = []
+    if s.only_three_starred and s.swap_every == 0:  # it picks who is swapped on a swap round
+        no_effect = [
+            f"-# {ICONS['warning']} Only if 3-starred has no effect until a swap schedule is chosen: "
+            "with New bases **never**, nobody is swapped."
+        ]
     lines = [
+        "Before each CWL round I post who gets which base. You can change any of them before they go out.",
+        "",
         f"{ICONS['cwl']} {switch('enabled')}",
-        f"📨 Delivery: **{DELIVERY_LABELS.get(s.delivery, s.delivery)}**{SEP}channel: {channel}",
+        f"📨 Delivery: **{DELIVERY_LABELS.get(s.delivery, s.delivery)}**",
+        f"💬 Channel: {channel} ({CHANNEL_GETS.get(s.delivery, CHANNEL_GETS['both'])})",
+        *closed,
         f"🔄 New bases: **{swap_label(s.swap_every)}**",
         f"{star_icon()} {switch('only_three_starred')}",
+        *no_effect,
         f"{ICONS['time']} {switch('auto_send')}{SEP}after **{delay_label(s.auto_send_after_minutes)}**",
         f"🔔 {switch('reminders')}",
         f"♻️ {switch('reuse_when_out')}{SEP}sends a used base again when no fresh one is left",
     ]
-    if s.only_three_starred and s.swap_every == 0:  # it picks who is swapped on a swap round
-        lines.insert(
-            4,
-            f"-# {ICONS['warning']} Only if 3-starred has no effect until a swap schedule is chosen: "
-            "with New bases **never**, nobody is swapped.",
-        )
-    lines[2:2] = closed  # under the channel
     if s.updated_by:  # 0 once the person asked for their data to be deleted
         when = parse_time(s.updated_at)  # stored by SQLite as UTC without an offset
         lines += ["", f"-# Last changed by <@{s.updated_by}>" + (f" {ts(when, 'R')}" if when else "")]
@@ -1085,6 +1127,11 @@ DELIVERY_TEXTS = {
     "dm": "By DM. Closed DMs: pinged in the channel. Not linked: listed there.",
     "channel": "In the channel, pinging each player",
     "both": "By DM and in the channel",
+}
+CHANNEL_GETS = {
+    "dm": "round panels, and the bases of players I can't message",
+    "channel": "round panels and everybody's base",
+    "both": "round panels and everybody's base",
 }
 SWAP_CHOICES = (0, 1, 2, 3)
 DELAY_CHOICES = (60, 120, 180, 240, 360)  # minutes after a round's preparation starts
@@ -1148,7 +1195,8 @@ class SettingsView(PanelView):
     delivery, the channel, how often bases are swapped and the auto-send delay. Every change is
     saved at once and the reply says what changed. Turning it on goes through the same checks as
     anywhere (a channel first; one server per clan). In a server other than the one running the
-    clan's bases it offers nothing."""
+    clan's bases it offers nothing. ``panel``: the library panel it was opened from, which says whether
+    CWL bases are on, and in which channel."""
 
     def __init__(
         self,
@@ -1159,15 +1207,16 @@ class SettingsView(PanelView):
         *,
         clan_name: str,
         color: discord.Color | None,
+        panel: LibraryPanel | None = None,
     ) -> None:
         super().__init__(timeout=900)
         self.bot, self.guild_id, self.clan_tag, self.settings = bot, guild_id, clan_tag, settings
-        self.clan_name, self.color = clan_name, color
+        self.clan_name, self.color, self.panel = clan_name, color, panel
         self.closed: dict[int, str] = {}  # the channel, when it takes no posts, and why
         self.toggles = {key: _Toggle(key) for key in TOGGLES}
         self.delivery_select = discord.ui.Select(placeholder="Delivery", row=1)
         self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Channel for base messages and round panels",
+            placeholder="Channel for CWL bases",
             channel_types=[discord.ChannelType.text, discord.ChannelType.news],
             row=2,
         )
@@ -1197,6 +1246,7 @@ class SettingsView(PanelView):
         *,
         clan_name: str | None = None,
         color: discord.Color | None = None,
+        panel: LibraryPanel | None = None,
     ) -> None:
         """Answer ``interaction`` privately with the clan's settings view (or, when another server
         runs the clan's bases, only that)."""
@@ -1211,7 +1261,7 @@ class SettingsView(PanelView):
             clan_name = clan["name"] if clan and clan["name"] else clan_tag
         settings = await cwl_repo.get_settings(db, guild_id, clan_tag)
         color = color if color is not None else await guild_color(bot, guild_id)
-        view = cls(bot, guild_id, clan_tag, settings, clan_name=clan_name, color=color)
+        view = cls(bot, guild_id, clan_tag, settings, clan_name=clan_name, color=color, panel=panel)
         view.closed = await closed_channels(bot, filter(None, [settings.channel_id]))
         await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
         view.origin = interaction
@@ -1290,6 +1340,8 @@ class SettingsView(PanelView):
         )
         self.settings = await cwl_repo.get_settings(db, self.guild_id, self.clan_tag)  # with who saved it
         await self._answer(interaction, ok_embed(self._change_text(key, old, value)))
+        if self.panel is not None and key in ("enabled", "channel_id"):
+            await self.panel.refresh()
         await refresh_clan_panels(self.bot, self.guild_id, self.clan_tag)
 
     @staticmethod
@@ -1317,8 +1369,10 @@ class SettingsView(PanelView):
             await self._refuse_managed(interaction, refusal)
             return
         self.settings = await cwl_repo.get_settings(self.bot.db, self.guild_id, self.clan_tag)
-        head = fail_embed(refusal) if refusal else ok_embed(self._change_text("enabled", False, True))
+        head = fail_embed(refusal) if refusal else ok_embed(turned_on_text(self.settings))
         await self._answer(interaction, head)
+        if self.panel is not None:
+            await self.panel.refresh()
 
     async def pick_delivery(self, interaction: discord.Interaction) -> None:
         await require(interaction)
