@@ -1257,6 +1257,31 @@ async def test_final_standings_leave_out_who_wasnt_seen_on_the_last_day(db):
     assert "Dee" not in await _posted_after_the_season(db, "legends", "season_end")
 
 
+async def _add_dee(db):
+    """Dee ended the season with 5,700 trophies and went to another clan ten minutes later."""
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, trophies, league, updated_at) VALUES "
+        "('#P4','Dee',17,5000,'Legend I','x')"
+    )
+    await db.executemany(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+        "VALUES ('#P4', ?, ?, ?, ?)",
+        [("2026-11-29", "2026-11-02", 5690, 5700), ("2026-11-30", "2026-11-30", 5000, 5000)],
+    )
+    await db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES "
+        "('#C1', '#P4', 'leave', '2026-11-30T05:10:00+00:00')"
+    )
+
+
+async def test_final_standings_have_a_star_for_who_has_left_since(db):
+    """As on the page of /legends clan."""
+    await _add_dee(db)
+    body = await _posted_after_the_season(db, "legends", "season_end")
+    assert _rows(body) == [["1", "5700", "Dee*"], ["2", "5611", "Ann"], ["3", "5420", "Cid"]]
+    assert body.endswith("```\n-# \\* = not in the clans now")
+
+
 async def _add_eve(db, clan: str):
     """Eve ended the season's last week with 892 trophies in a league below: they count from 0 there."""
     await db.execute(
@@ -1298,14 +1323,15 @@ async def test_a_weekly_legend_board_below_legend_league_one_is_the_usual_one_on
 async def test_that_legend_board_is_the_usual_one_too_unless_most_were_in_legend_league_one(
     db, that_monday, below, final
 ):
-    """The final standings have Ann and Cid only."""
+    """Of the members, the final standings have Ann and Cid only."""
     await db.executemany(
         "INSERT INTO players (player_tag, name, trophies, league, clan_tag, updated_at) "
         "VALUES (?, 'Flo', 12, 'Electro League 31', '#C1', 'x')",
         [(f"#F{n}",) for n in range(below)],
     )
+    await _add_dee(db)  # she's in the final standings too, but that says nothing about the clans
     body = await _posted_after_the_season(db, "legends", "weekly")
-    assert ("Final standings" in body) == final and len(_rows(body)) == (2 if final else 4)
+    assert ("Final standings" in body) == final and len(_rows(body)) == (3 if final else 4)
 
 
 async def test_a_season_end_board_posted_late_has_the_games_final_ranking(db):

@@ -1,19 +1,20 @@
-"""A finished season in /legends clan and /legends leaderboard: how today's members finished it."""
+"""A finished season in /legends clan and /legends leaderboard: how the players of the clans finished it."""
 
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import pytest
+from test_autoboards import tracked_since
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import ranks
 from clashhero.utils.resolve import ResolveError
 
 SEASON = "2026-11-30"  # ended on December 28
-LAST_DAY = "2026-12-27"
+LAST_DAY, NEXT_DAY = "2026-12-27", "2026-12-28"  # the reset at 05:00 UTC ends the one and begins the other
 OFFICIAL = "v2-2026-12-21T05:00:00Z"  # the game names a season's final ranking after its last week
 CLAN, OTHER = "#2PP", "#8QQ"
-ALICE, BOB, CAROL, DAVE = "#2P", "#8P", "#9P", "#UP"
+ALICE, BOB, CAROL, DAVE, EVE = "#2P", "#8P", "#9P", "#UP", "#VP"
 HEADERS = ["#", "CUPS", "PEAK", "DAYS", "NAME"]
 NOT_FINAL = (
     "⏱️ **Not final yet.** The game hasn't published its final ranking. These are the bot's own numbers.\n"
@@ -41,6 +42,7 @@ async def clan(db, monkeypatch):
     for tag, name in ((CLAN, "Home"), (OTHER, "Away")):
         await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
         await db.add_guild_clan(1, tag)
+    await tracked_since(db, datetime(2026, 12, 3, 19, tzinfo=UTC), CLAN, OTHER)
     await member(db, BOB, "Bob", {LAST_DAY: 5524})
     await member(db, ALICE, "Alice", {"2026-12-26": 5640, LAST_DAY: 5611})
     return db
@@ -97,7 +99,7 @@ async def test_a_finished_season_shows_how_it_ended(clan):
     e = await clan_page(clan)
     assert e.title == "Season standings · Nov 30 – Dec 28, 2026" and e.author.name == "Home"
     assert rows(e) == ["1 5611 5640 2 Alice", "2 5524 5524 1 Bob"]
-    assert e.footer.text == "Today's members · Legend League I only"
+    assert e.footer.text == "Legend League I only"
 
 
 @pytest.mark.parametrize("page", [clan_page, family_page])
@@ -119,6 +121,98 @@ async def test_who_finished_in_another_league_isnt_listed(clan):
     # the leagues below count a week's trophies from 0; Dave was promoted after the reset
     await member(clan, DAVE, "Dave", {"2026-12-20": 1980, LAST_DAY: 2310})
     assert [r.split()[-1] for r in rows(await clan_page(clan))] == ["Alice", "Bob"]
+
+
+NOT_HERE = "\n-# \\* = not in the clan now"
+
+
+async def moved(db, tag, *moves, clan=CLAN):
+    """The joins and leaves the bot saw in a clan, the last of which says whether the player is in it."""
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES (?, ?, ?, ?)",
+        [(clan, tag, kind, f"{at}+00:00") for kind, at in moves],
+    )
+    here = clan if moves[-1][0] == "join" else None
+    await db.execute("UPDATE players SET clan_tag = ? WHERE player_tag = ?", (here, tag))
+
+
+async def read_since(db, tag):
+    """The bot has read the player after the reset: that completes their last day."""
+    await db.execute(
+        "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
+        "VALUES (?1, ?2, ?2, 5000, 5000)",
+        (tag, NEXT_DAY),
+    )
+
+
+async def test_who_visits_another_clan_afterwards_keeps_their_place(clan):
+    assert NOT_HERE not in (await clan_page(clan)).description
+    await read_since(clan, ALICE)
+    await moved(clan, ALICE, ("leave", "2026-12-28T05:20:00"))
+    e = await clan_page(clan)
+    assert rows(e) == ["1 5611 5640 2 Alice*", "2 5524 5524 1 Bob"]
+    assert e.description.endswith("```" + NOT_HERE)
+    await moved(clan, ALICE, ("join", "2026-12-28T07:00:00"))
+    e = await clan_page(clan)
+    assert rows(e)[0] == "1 5611 5640 2 Alice" and NOT_HERE not in e.description
+
+
+async def test_who_was_there_on_the_last_day_is_listed_but_nobody_from_before(clan):
+    """Players are often away over the reset itself. Carol left on Sunday evening, Dave the day before."""
+    await member(clan, CAROL, "Carol", {"2026-12-26": 5600, LAST_DAY: 5700})
+    await moved(clan, CAROL, ("leave", "2026-12-27T22:30:00"))
+    await member(clan, DAVE, "Dave", {"2026-12-26": 5650, LAST_DAY: 5690})
+    await moved(clan, DAVE, ("leave", "2026-12-27T04:59:00"))
+    await member(clan, EVE, "Eve", {LAST_DAY: 5400})
+    await moved(clan, EVE, ("join", "2026-12-27T10:00:00"), ("leave", "2026-12-27T11:00:00"))
+    # Nobody read Carol and Eve to the end: their last battles are missing.
+    assert rows(await clan_page(clan))[2:] == ["— — 5600 2 Carol*", "— — — 1 Eve*"]
+    await publish(clan, (CAROL, 5655), (DAVE, 5650), (ALICE, 5611), (BOB, 5524), (EVE, 5390))
+    assert rows(await clan_page(clan)) == [
+        "1 5655 5655 2 Carol*",
+        "2 5611 5640 2 Alice",
+        "3 5524 5524 1 Bob",
+        "4 5390 5390 1 Eve*",
+    ]
+
+
+async def test_who_leaves_before_the_bot_has_read_them_after_the_reset_has_no_place_yet(clan):
+    """The game fills in the last day's missing defenses at the reset, which costs trophies."""
+    await moved(clan, ALICE, ("leave", "2026-12-28T05:00:40"))
+    assert rows(await clan_page(clan)) == ["1 5524 5524 1 Bob", "— — 5640 2 Alice*"]
+
+
+async def test_who_went_to_another_clan_of_the_server_is_read_to_the_end(clan):
+    await read_since(clan, ALICE)
+    await moved(clan, ALICE, ("leave", "2026-12-27T22:30:00"))
+    await moved(clan, ALICE, ("join", "2026-12-27T22:31:00"), clan=OTHER)
+    assert rows(await clan_page(clan)) == ["1 5611 5640 2 Alice*", "2 5524 5524 1 Bob"]
+    e = await family_page(clan)  # of both clans: she's there once, and she's there now
+    assert rows(e) == ["1 5611 5640 2 Alice", "2 5524 5524 1 Bob"] and e.description.endswith("```")
+    await moved(clan, ALICE, ("leave", "2026-12-28T06:00:00"), clan=OTHER)
+    e = await family_page(clan)
+    assert rows(e)[0] == "1 5611 5640 2 Alice*"
+    assert e.description.endswith("\n-# \\* = not in the clans now")
+
+
+async def test_a_season_from_before_the_clan_was_followed_has_the_members_of_now(clan):
+    """Nobody knows who was there. Alice left after the clan was added."""
+    await read_since(clan, ALICE)
+    await moved(clan, ALICE, ("leave", "2026-12-30T12:00:00"))
+    await tracked_since(clan, datetime(2026, 12, 29, 12, tzinfo=UTC), CLAN, OTHER)
+    await publish(clan, (ALICE, 5611), (BOB, 5524))
+    e = await clan_page(clan)
+    assert rows(e) == ["1 5524 5524 1 Bob"]
+    assert e.footer.text == "Today's members · Legend League I only"
+    assert (await family_page(clan)).footer.text == "Today's members of 2 clans · Legend League I only"
+
+
+async def test_a_season_whose_days_are_deleted_has_the_members_of_now(clan):
+    """The joins and leaves of that time are deleted with them, so a later one would tell wrong things."""
+    await publish(clan, (ALICE, 5611), (BOB, 5524))
+    await moved(clan, ALICE, ("leave", "2028-03-01T12:00:00"))
+    await clan.execute("DELETE FROM legend_days")
+    assert [r.split()[-1] for r in rows(await clan_page(clan))] == ["Bob"]
 
 
 async def test_the_games_final_ranking_decides_once_its_stored(clan):
@@ -144,17 +238,19 @@ async def test_the_final_standings_of_several_clans(clan):
     e = await family_page(clan)
     assert e.title == "Season standings · Nov 30 – Dec 28, 2026" and not e.fields
     assert [r.split()[-1] for r in rows(e)] == ["Alice", "Carol", "Bob"]
-    assert e.footer.text == "Today's members of 2 clans · Legend League I only"
+    assert e.footer.text == "2 clans · Legend League I only"
     e = await family_page(clan, clans=OTHER)
     assert [r.split()[-1] for r in rows(e)] == ["Carol"]
-    assert e.footer.text == "Today's members · Legend League I only"
+    assert e.footer.text == "Legend League I only"
 
 
 async def test_a_season_without_a_recorded_finish(clan):
     e = await clan_page(clan, "2026-11-02")
     assert e.title == "Season standings · Nov 2 – Nov 30, 2026"
-    assert e.description == "No finishes in Legend League I recorded for today's members."
+    assert e.description == "No finishes in Legend League I recorded for this clan."
     assert e.footer.text is None
+    e = await family_page(clan, "2026-11-02")
+    assert e.description == "No finishes in Legend League I recorded for these clans."
 
 
 @pytest.mark.parametrize("page", [clan_page, family_page])
