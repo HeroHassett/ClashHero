@@ -1,12 +1,12 @@
 """CWL base layouts, run for a clan: when a round's preparation starts, draft every lineup
 player's base and post the round panel for leaders; follow the lineup until the round locks, as
 leaders can swap players in the game: who comes in gets a base, who goes out is told; send each
-player their base (DM, channel or both, falling back to the channel), by a leader or by itself
-after a delay; mark it set when the player presses **Base set ✅**, and remind them once 4 hours
-before the lock if they haven't; swap a 3-starred player's next-round base at once; record every
-base held in a round as used when its battle day starts; let leaders change a player's base, draft
-the round again and send it from the panel until the round locks; and turn the feature on for a
-clan."""
+player their base (DM, channel or both, falling back to the channel, where the players nobody can
+message share one list), by a leader or by itself after a delay; mark it set when the player presses
+**Base set ✅**, and remind them once 4 hours before the lock if they haven't; swap a 3-starred
+player's next-round base at once; record every base held in a round as used when its battle day
+starts; let leaders change a player's base, draft the round again and send it from the panel until
+the round locks; and turn the feature on for a clan."""
 
 from __future__ import annotations
 
@@ -14,15 +14,17 @@ import asyncio
 import logging
 import weakref
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base_views import (
+    LISTED,
     BaseSetButton,
     auto_send_at,
     parse_time,
@@ -30,7 +32,14 @@ from clashhero.cogs._base_views import (
     round_panel_message,
 )
 from clashhero.cogs._war_embeds import plural
-from clashhero.cogs.bases import copy_button, image_file, load_image, render_base_card
+from clashhero.cogs.bases import (
+    base_link,
+    copy_button,
+    image_file,
+    load_image,
+    render_base_card,
+    th_cell,
+)
 from clashhero.constants import DEFAULT_EMBED_COLOR
 from clashhero.events import CWLRoundPrepared
 from clashhero.repos import bases as base_repo
@@ -57,9 +66,9 @@ from clashhero.services.outbox import (
     send_to_channel,
 )
 from clashhero.utils.checks import has_permission
-from clashhero.utils.fmt import guild_color, plain_name, ts
+from clashhero.utils.fmt import guild_color, plain_name, plain_text, ts
 from clashhero.utils.resolve import ResolveError
-from clashhero.utils.style import ICONS, SEP, fail_embed
+from clashhero.utils.style import ICONS, SEP, chip_width, fail_embed, ok_embed
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +93,7 @@ LAST_LOOKS = timedelta(hours=1)  # from this long before the lock on, more often
 LAST_LOOKS_EVERY = timedelta(minutes=5)
 LOOK_AGAIN = timedelta(minutes=11)  # after a send: the lineup the game gave may have been ten minutes old
 LOOK_SECONDS = 20  # how long the game may take to answer: a round, or a leader, waits for it
+LIST_MAX = 3900  # characters of a post that lists bases, which leaves room for the lines below them
 NOT_RECORDED_YET = "9999"  # sorts after every recorded ``used_at`` time
 REASON_TEXTS = {
     "initial": "Your base for this CWL.",
@@ -460,13 +470,14 @@ def locked_text(rnd: Mapping[str, Any]) -> str:
     )
 
 
-def _deadline(locks_at: str | None, now: datetime) -> str | None:
+def _deadline(locks_at: str | None, now: datetime, then: str = "") -> str | None:
+    """Until when a base has to be set. ``then``: how the sentence goes on."""
     locks = parse_time(locks_at)
     if locks is None:
         return None
     if now >= locks:
         return f"{ICONS['warning']} **Too late**: this round's bases locked {ts(locks, 'R')}."
-    text = f"{ICONS['lock']} Set it before {ts(locks, 'f')} ({ts(locks, 'R')})"
+    text = f"{ICONS['lock']} Set it before {ts(locks, 'f')} ({ts(locks, 'R')}){then}"
     if locks - now < WARN_BEFORE_LOCK:
         text += f"\n{ICONS['warning']} **Under 30 minutes left**: set it now."
     return text
@@ -504,18 +515,38 @@ def assignment_message(
     return card, view, image_file(image)
 
 
+@dataclass(frozen=True)
+class Listed:
+    """A player in a list of bases. ``outsider``: their account is linked to somebody who isn't in this
+    server."""
+
+    a: Mapping[str, Any]
+    base: Mapping[str, Any]
+    outsider: bool = False
+
+    @property
+    def name(self) -> str:
+        return plain_name(self.a["player_name"], self.a["player_tag"])
+
+
 @dataclass
 class SendReport:
-    """Player names by outcome. ``unlinked`` and ``outsiders`` are facts about the player; the
-    others say where their base went."""
+    """Player names by outcome, as a message shows them. ``unlinked`` and ``outsiders`` are facts about
+    a player whose base was posted; the others say where a base went."""
 
-    sent: int = 0
+    messaged: int = 0  # got a DM, or a post of their own
+    listed: list[Listed] = field(default_factory=list)  # nobody can message them: a list has their base
     dm_failed: list[str] = field(default_factory=list)  # DM failed, pinged in the channel instead
     unlinked: list[str] = field(default_factory=list)  # no linked Discord account
     outsiders: list[str] = field(default_factory=list)  # linked to someone who isn't in this server
     undelivered: list[str] = field(default_factory=list)  # reached nobody: still to send (draft)
     held_up: list[str] = field(default_factory=list)  # Discord couldn't take it: sent again by itself
     locked: bool = False  # nothing was sent: the round had locked
+    summary_in: int | None = None  # the channel that has the summary
+
+    @property
+    def sent(self) -> int:
+        return self.messaged + len(self.listed)
 
 
 def _channel_text(
@@ -532,7 +563,7 @@ def _channel_text(
         what = f"a reminder to set {what}"
     if user_id is None:
         why = "the linked Discord user isn't in this server" if outsider else "not linked to Discord"
-        return f"**{escape_markdown(name)}**, here's {what} ({why})."
+        return f"**{name}**, here's {what} ({why})."
     if dm_failed:
         return f"<@{user_id}> I couldn't DM you, so here's {what}."
     return f"<@{user_id}> here's {what}."
@@ -564,12 +595,17 @@ async def _deliver(
     reminder: bool = False,
 ) -> str:
     """Send one player their base per the delivery setting; returns how it went out (dm,
-    channel, both, none or LATER). A failed DM, or a player with no linked account in this server,
-    goes to the channel; "none" means it reached nobody, LATER that Discord couldn't take it now.
-    ``now`` (default: the clock) sets the deadline line. ``reminder``: the base again, as their
-    reminder to set it."""
-    name = a["player_name"] or a["player_tag"]
+    channel, both, none, LATER or LISTED). A failed DM goes to the channel; "none" means it reached
+    nobody, LATER that Discord couldn't take it now. A player nobody can message is only noted in the
+    report (LISTED: ``_send_drafts`` lists their bases, which a copy link opens), unless each player
+    gets a post anyway. ``now`` (default: the clock) sets the deadline line. ``reminder``: the base
+    again, as their reminder to set it."""
+    name = plain_name(a["player_name"], a["player_tag"])
     user_id, outsider = await _recipient(bot, rnd, a["player_tag"])
+    list_it = settings.delivery == "dm" and settings.channel_id and not reminder
+    if user_id is None and list_it and base_repo.is_copy_link(base["link"]):
+        report.listed.append(Listed(a, base, outsider))
+        return LISTED
     image = await load_image(bot.db, base["id"])
     text = reminder_text() if reminder else reason_text(a)
     now = now or _now()
@@ -617,8 +653,8 @@ async def _deliver(
 
 
 async def _save_delivery(db, a: Mapping[str, Any], via: str, now: datetime) -> bool:
-    """Record what ``_deliver`` did with a drafted base. False when it reached nobody: it stays a
-    draft, to send again (``tick`` does that for LATER, as the same post)."""
+    """Record how a drafted base went out (as ``_deliver`` says it). False when it reached nobody: it
+    stays a draft, to send again (``tick`` does that for LATER, as the same post)."""
     if via == LATER:
         await repo.update_assignment(db, a["id"], delivered_via=via, sent_at=a["sent_at"])
     elif via == "none":
@@ -629,43 +665,110 @@ async def _save_delivery(db, a: Mapping[str, Any], via: str, now: datetime) -> b
 
 
 def send_summary(rnd: Mapping[str, Any], report: SendReport, by: int | None) -> str:
-    """What a send did, posted in the clan's channel (and the leader's reply to **Send now**)."""
+    """What a send did, posted in the clan's channel (above the list of ``report.listed``)."""
     sender = f"by <@{by}>" if by else "automatically"
     round_no = rnd["round_no"]
-    if report.sent:
-        head = f"📨 Round **{round_no}** bases sent to {plural(report.sent, 'player')}"
+    if report.messaged:
+        head = f"📨 Round **{round_no}** bases sent to {plural(report.messaged, 'player')}"
+    elif report.listed:
+        head = f"📨 Round **{round_no}** bases are out"
     else:
         failed = plural(len(report.undelivered) + len(report.held_up), "base")
         head = f"{ICONS['warning']} Round **{round_no}**: {failed} couldn't be sent"
     lines = [head + SEP + sender]
     if report.dm_failed:
-        names = ", ".join(escape_markdown(n) for n in report.dm_failed)
-        lines.append(f"{ICONS['warning']} Couldn't DM (pinged here instead): {names}")
+        lines.append(f"{ICONS['warning']} Couldn't DM (pinged here instead): {', '.join(report.dm_failed)}")
     if report.unlinked:
-        names = ", ".join(escape_markdown(n) for n in report.unlinked)
         lines.append(
-            f"{ICONS['warning']} Not linked to Discord: {names}. Tell them their base, "
+            f"{ICONS['warning']} Not linked to Discord: {', '.join(report.unlinked)}. Tell them their base, "
             "or ask them to link with `/link create`."
         )
     if report.outsiders:
-        names = ", ".join(escape_markdown(n) for n in report.outsiders)
         lines.append(
-            f"{ICONS['warning']} Linked to someone who isn't in this server, so not sent to them: {names}. "
-            "Tell them their base; if the link is wrong, they can take it back with `/verify`."
+            f"{ICONS['warning']} Linked to someone who isn't in this server, so not sent to them: "
+            f"{', '.join(report.outsiders)}. Tell them their base; if the link is wrong, they can take it "
+            "back with `/verify`."
         )
+    return "\n".join(lines + _not_out(report))
+
+
+def _not_out(report: SendReport) -> list[str]:
+    """Whose base reached nobody, and what becomes of it."""
+    lines = []
     if report.undelivered:
-        names = ", ".join(escape_markdown(n) for n in report.undelivered)
         lines.append(
-            f"{ICONS['warning']} Still to send (no DM and no post here): {names}. Check that I can "
-            "post here with Embed Links and Attach Files, then send again."
+            f"{ICONS['warning']} Still to send (no DM and no post here): {', '.join(report.undelivered)}. "
+            "Check that I can post here with Embed Links and Attach Files, then send again."
         )
     if report.held_up:
-        names = ", ".join(escape_markdown(n) for n in report.held_up)
         lines.append(
             f"{ICONS['time']} Discord can't take these right now, so I keep trying until the round "
-            f"locks: {names}."
+            f"locks: {', '.join(report.held_up)}."
         )
-    return "\n".join(lines)
+    return lines
+
+
+def send_answer(
+    rnd: Mapping[str, Any], report: SendReport, by: int, *, color: discord.Color
+) -> discord.Embed:
+    """The leader's private answer to **Send now**. The summary is in the clan's channel, so it only
+    repeats whose base reached nobody."""
+    if not report.sent or report.summary_in is None:
+        return discord.Embed(description=send_summary(rnd, report, by), color=color)
+    text = f"Round **{rnd['round_no']}** went out. Who got what is in <#{report.summary_in}>."
+    return ok_embed("\n".join([text, *_not_out(report)]))
+
+
+def _base_lines(player: Listed, th_width: int | None = None, *, troops: bool = True) -> str:
+    """``<th16> **Alpha** · [14 | box](copy link)``, and below it what goes into the clan castle."""
+    a, base = player.a, player.base
+    text = f"{th_cell(a['town_hall'], th_width)} **{player.name}**{SEP}{base_link(base)}"
+    if player.outsider:
+        text += " (linked to somebody who isn't in this server)"
+    if troops and base["cc_troops"]:
+        text += f"\n-# {ICONS['clan']} {plain_text(' '.join(base['cc_troops'].split()))}"
+    return text
+
+
+def _list_posts(
+    players: Sequence[Listed], top: str, end: str = "", *, troops: bool = True
+) -> list[tuple[str, list[Listed]]]:
+    """The posts it takes to list these players' bases: the text of each, and who is in it. A player's
+    lines stay together. ``top`` stands above the first, ``end`` below the last."""
+    width = chip_width(f"TH{p.a['town_hall']}" for p in players)
+    posts: list[tuple[list[str], list[Listed]]] = [([top], [])]
+    for player in players:
+        text, listed = posts[-1]
+        lines = _base_lines(player, width, troops=troops)
+        if listed and len("\n".join((*text, lines))) > LIST_MAX:
+            text, listed = [], []
+            posts.append((text, listed))
+        text.append(lines)
+        listed.append(player)
+    posts[-1][0].append(end)
+    return [("\n".join(filter(None, text)), listed) for text, listed in posts]
+
+
+def _list_name(what: str, players: Iterable[Listed]) -> str:
+    """What Discord knows a post with these bases by (its ``once``)."""
+    return " ".join((what, *(f"{p.a['id']}:{p.base['id']}:{p.a['sent_at'] or ''}" for p in players)))
+
+
+def _not_messaged(players: Sequence[Listed]) -> tuple[str, str]:
+    """What stands above and below the bases of the players nobody can message."""
+    one, outsiders = len(players) == 1, sum(p.outsider for p in players)
+    who = "1 player isn't" if one else f"{len(players)} players aren't"
+    top = (
+        f"{ICONS['warning']} **{who} linked to {'anybody in this server' if outsiders else 'Discord'}**, so "
+        f"I can't message them. {'Their base (tap it' if one else 'Their bases (tap one'} to open it in "
+        "the game):"
+    )
+    hints = []
+    if outsiders < len(players):
+        hints.append("Once linked with `/link create`, a player gets their next base by DM.")
+    if outsiders:
+        hints.append(f"If {'the' if one else 'a'} link is wrong, they can take it back with `/verify`.")
+    return top, f"-# {' '.join(hints)}"
 
 
 async def _send_drafts(
@@ -675,14 +778,72 @@ async def _send_drafts(
     settings: repo.CwlBaseSettings,
     color: discord.Color,
     report: SendReport,
-) -> None:
-    """Send these drafts, those that have a base, and mark each ``sent`` as it goes out."""
+    *,
+    now: datetime | None = None,
+    summary: Callable[[SendReport], str] | None = None,
+) -> dict[int, str]:
+    """Send these drafts, those that have a base, and mark each ``sent`` as it goes out; last, in one
+    list, the bases of the players nobody can message. ``summary`` writes what stands above that list
+    (without one it's what's new since the round went out). Returns how each went out, by assignment."""
+    went: dict[int, str] = {}
     for a in drafts:
         base = await base_repo.get_base(bot.db, a["base_id"]) if a["base_id"] is not None else None
         if base is None:
             continue
-        via = await _deliver(bot, rnd, a, base, settings, color, report)
-        report.sent += await _save_delivery(bot.db, a, via, _now())
+        via = went[a["id"]] = await _deliver(bot, rnd, a, base, settings, color, report, now=now)
+        if via != LISTED:
+            report.messaged += await _save_delivery(bot.db, a, via, now or _now())
+    if report.listed:
+        went |= await _post_list(bot, rnd, settings, color, report, now=now, summary=summary)
+    return went
+
+
+async def _post_list(
+    bot,
+    rnd: Mapping[str, Any],
+    settings: repo.CwlBaseSettings,
+    color: discord.Color,
+    report: SendReport,
+    *,
+    now: datetime | None,
+    summary: Callable[[SendReport], str] | None,
+) -> dict[int, str]:
+    """Post the bases of the players nobody can message (``report.listed``) in the clan's channel, in one
+    go, and mark them ``sent`` once they're out. The other arguments and the answer: ``_send_drafts``."""
+    players, went = report.listed, {}
+    if summary is not None:
+        intro, hint = _not_messaged(players)
+        posts = _list_posts(players, f"{summary(report)}\n{intro}", hint)
+    elif len(players) == 1:
+        posts = [(f"🔁 New base for round **{rnd['round_no']}**: {_base_lines(players[0])}", players)]
+    else:
+        posts = _list_posts(players, f"🔁 New bases for round **{rnd['round_no']}**:")
+    report.listed = []
+    for n, (text, listed) in enumerate(posts):
+        try:
+            post = await send_to_channel(
+                bot,
+                settings.channel_id,
+                embed=discord.Embed(description=text, color=color),
+                what=f"bases of CWL round {rnd['id']} (server {rnd['guild_id']})",
+                once=_list_name("CWL bases", listed),
+                until=parse_time(rnd["locks_at"]),
+            )
+            via = "none" if post is None else LISTED
+        except Undelivered:
+            via = LATER
+        async with bot.db.batch():
+            for p in listed:
+                await _save_delivery(bot.db, p.a, via, now or _now())
+        went |= {p.a["id"]: via for p in listed}
+        if via == LISTED:
+            report.listed += listed
+            if n == 0 and summary is not None:
+                report.summary_in = settings.channel_id
+        else:
+            names = report.held_up if via == LATER else report.undelivered
+            names += [p.name for p in listed]
+    return went
 
 
 async def _post_summary(
@@ -696,7 +857,8 @@ async def _post_summary(
     """What a send did, in the clan's channel."""
     if settings.channel_id:
         summary = discord.Embed(description=send_summary(rnd, report, by), color=color)
-        await send_to_channel(bot, settings.channel_id, embed=summary)
+        if await send_to_channel(bot, settings.channel_id, embed=summary) is not None:
+            report.summary_in = settings.channel_id
 
 
 async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = False) -> SendReport:
@@ -726,7 +888,8 @@ async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = Fals
         drafts = [a for a in await repo.assignments(db, round_id) if a["status"] == "draft"]
         if held_up:
             drafts = [a for a in drafts if a["delivered_via"] == LATER]
-        await _send_drafts(bot, rnd, drafts, settings, color, report)
+        summary = partial(send_summary, rnd, by=by)
+        await _send_drafts(bot, rnd, drafts, settings, color, report, summary=summary)
         # With no base to send yet the round hasn't gone out: bases picked later still go by themselves.
         if not held_up and any(a["base_id"] is not None for a in drafts):
             await db.execute(
@@ -734,7 +897,7 @@ async def send_round(bot, round_id: int, *, by: int | None, held_up: bool = Fals
                 (_now().isoformat(), round_id),
             )
     await refresh_panel(bot, round_id)
-    if report.sent or report.undelivered:
+    if (report.sent or report.undelivered) and report.summary_in is None:  # else it's above the list
         await _post_summary(bot, rnd, settings, color, report, by)
     return report
 
@@ -857,9 +1020,9 @@ def _still_theirs(a: Mapping[str, Any], taken: Collection[int | None]) -> bool:
 
 def _taken_out(a: Mapping[str, Any]) -> dict[str, Any]:
     """The row of a player who isn't in the lineup any more. They keep the base in case they come back,
-    and are told only if they'd been given it."""
+    and are told only if they'd been given it (and somebody could tell them that)."""
     if a["status"] in GIVEN:
-        return {"status": "withdrawn", "delivered_via": LATER}
+        return {"status": "withdrawn", "delivered_via": LISTED if a["delivered_via"] == LISTED else LATER}
     return {"status": "withdrawn", "delivered_via": None, "sent_at": None}
 
 
@@ -875,11 +1038,16 @@ def _put_back(a: Mapping[str, Any], now: str, *, went_out: bool) -> dict[str, An
     set (``dm``), they get it again; if they never heard of it, nothing has changed for them."""
     had = _had(a)
     if had and a["delivered_via"] != "dm":
-        return {"status": had, "delivered_via": None}
+        return _as_before(a, had)
     if had or went_out:
         unset = {"set_at": None, "reminded_at": None}
         return {"status": "draft", "sent_at": now, "delivered_via": LATER, **unset}
     return {"status": "draft"}
+
+
+def _as_before(a: Mapping[str, Any], had: str) -> dict[str, Any]:
+    """The row of a withdrawn player for whom nothing has changed. ``had``: as ``_had`` says."""
+    return {"status": had, "delivered_via": LISTED if a["delivered_via"] == LISTED else None}
 
 
 async def _tell_withdrawn(bot, assignment_id: int) -> None:
@@ -969,8 +1137,8 @@ async def change_choices(db, rnd: Mapping[str, Any], row: Mapping[str, Any]) -> 
 @dataclass(frozen=True)
 class BaseChange:
     """What a leader's base change did. ``outcome``: ``same`` (the player had it already),
-    ``draft`` (saved, to go out with the round), ``sent`` (sent at once, ``via`` dm, channel or
-    both), ``undelivered`` (sent at once but it reached nobody: kept as a draft to send again) or
+    ``draft`` (saved, to go out with the round), ``sent`` (sent at once, ``via`` dm, channel, both
+    or LISTED), ``undelivered`` (sent at once but it reached nobody: kept as a draft to send again) or
     LATER (Discord couldn't take it: ``tick`` sends it again)."""
 
     player: str
@@ -1021,14 +1189,14 @@ async def change_base(bot, round_id: int, assignment_id: int, base_id: int) -> B
             await repo.update_assignment(db, a["id"], **pick, **unsent)
             settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
             color = await guild_color(bot, rnd["guild_id"])
-            now = _now()
             # The time tells this post from an earlier one: changed back, a base goes out a second time.
-            row = {**a, **pick, **unsent, "sent_at": now.isoformat()}
-            via = await _deliver(bot, rnd, row, base, settings, color, SendReport(), now=now)
-            if await _save_delivery(db, row, via, _now()):
-                change = BaseChange(player, base["name"], "sent", via)
+            row = {**a, **pick, **unsent, "sent_at": _now().isoformat()}
+            report = SendReport()
+            went = await _send_drafts(bot, rnd, [row], settings, color, report)
+            if report.sent:
+                change = BaseChange(player, base["name"], "sent", went[a["id"]])
             else:
-                change = BaseChange(player, base["name"], LATER if via == LATER else "undelivered")
+                change = BaseChange(player, base["name"], LATER if report.held_up else "undelivered")
     await refresh_panel(bot, round_id)
     return change
 
@@ -1299,22 +1467,35 @@ async def _rounds_held_up(db, now: datetime) -> list[Mapping[str, Any]]:
 
 
 async def _rows_to_remind(db, now: datetime) -> list[Mapping[str, Any]]:
-    """Bases sent and not marked set, not reminded yet, of clans with reminders on, now due."""
+    """Bases sent and not marked set, not reminded yet, of clans with reminders on, now due. Whoever
+    nobody can message isn't reminded: the channel would get the same list again."""
     rows = await db.fetchall(
-        "SELECT a.*, r.locks_at FROM cwl_base_assignments a "
+        "SELECT a.*, r.locks_at, s.delivery FROM cwl_base_assignments a "
         "JOIN cwl_base_rounds r ON r.id = a.round_id "
         "JOIN cwl_base_settings s ON s.guild_id = r.guild_id AND s.clan_tag = r.clan_tag "
         "WHERE s.enabled = 1 AND s.reminders = 1 AND r.recorded_at IS NULL "
-        "AND a.status = 'sent' AND a.reminded_at IS NULL AND a.base_id IS NOT NULL"
+        "AND a.status = 'sent' AND a.reminded_at IS NULL AND a.base_id IS NOT NULL "
+        "AND a.delivered_via IS NOT ?",
+        (LISTED,),
     )
     return [a for a in rows if _reminder_due(a["locks_at"], a["sent_at"], now)]
 
 
+async def _claim_reminder(db, assignment_id: int, now: datetime) -> bool:
+    """Mark a player reminded, unless they've set their base or were reminded meanwhile."""
+    claimed = await db.execute_rowcount(
+        "UPDATE cwl_base_assignments SET reminded_at = ? "
+        "WHERE id = ? AND status = 'sent' AND reminded_at IS NULL",
+        (now.isoformat(), assignment_id),
+    )
+    return bool(claimed)
+
+
 async def _remind(bot, assignment_id: int, now: datetime) -> bool:
-    """Send the player their base again as their one reminder to set it, by the same delivery,
-    if it's still due once it's this round's turn to send. It's marked reminded first, so a crash
-    doesn't repeat it; one that Discord couldn't take is due again. Returns True when a reminder went
-    out."""
+    """Send the player their base again as their one reminder to set it, by direct message (else in the
+    channel), if it's still due once it's this round's turn to send. It's marked reminded first, so a
+    crash doesn't repeat it; one that Discord couldn't take is due again. Returns True when a reminder
+    went out."""
     db = bot.db
     a = await repo.get_assignment(db, assignment_id)
     if a is None:
@@ -1326,14 +1507,7 @@ async def _remind(bot, assignment_id: int, now: datetime) -> bool:
         if a is None or rnd is None or not _reminder_due(rnd["locks_at"], a["sent_at"], now):
             return False
         base = await base_repo.get_base(db, a["base_id"])
-        if base is None:
-            return False
-        claimed = await db.execute_rowcount(
-            "UPDATE cwl_base_assignments SET reminded_at = ? "
-            "WHERE id = ? AND status = 'sent' AND reminded_at IS NULL",
-            (now.isoformat(), assignment_id),
-        )
-        if not claimed:
+        if base is None or not await _claim_reminder(db, assignment_id, now):
             return False
         settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
         color = await guild_color(bot, rnd["guild_id"])
@@ -1347,6 +1521,83 @@ async def _remind(bot, assignment_id: int, now: datetime) -> bool:
     if via == "none":
         log.info("The CWL base reminder for %s reached nobody", a["player_tag"])
     return via != LATER
+
+
+async def _pings(bot, rnd: Mapping[str, Any], players: Iterable[Listed]) -> str:
+    """Mentions of whoever among these players can be messaged, each person once."""
+    users = [(await _recipient(bot, rnd, p.a["player_tag"]))[0] for p in players]
+    return " ".join(f"<@{user_id}>" for user_id in dict.fromkeys(users) if user_id is not None)
+
+
+async def _reminded_by_dm(
+    bot,
+    rnd: Mapping[str, Any],
+    player: Listed,
+    settings: repo.CwlBaseSettings,
+    color: discord.Color,
+    now: datetime,
+) -> bool:
+    """Whether the player got their base again by direct message."""
+    only_dm = replace(settings, channel_id=None)
+    try:
+        via = await _deliver(
+            bot, rnd, player.a, player.base, only_dm, color, SendReport(), now=now, reminder=True
+        )
+    except Exception:  # the others still get theirs
+        log.exception("The CWL base reminder for %s failed", player.a["player_tag"])
+        return False
+    return via == "dm"
+
+
+async def _remind_in_channel(bot, round_id: int, due: Collection[int], now: datetime) -> None:
+    """Remind these players of a round whose bases go to the channel: in one post, which pings them and
+    names their bases, after the direct message that each gets as well with delivery "both". As in
+    ``_remind`` they're marked first; while Discord can't take the post, whoever got no message is due
+    again."""
+    db = bot.db
+    async with _lock(("send", round_id)):
+        now = max(now, _now())  # the given time may be from before waiting for the lock
+        rnd = await repo.get_round(db, round_id)
+        players = []
+        for a in await repo.assignments(db, round_id) if rnd is not None else ():
+            if a["id"] in due and _reminder_due(rnd["locks_at"], a["sent_at"], now):
+                base = await base_repo.get_base(db, a["base_id"]) if a["base_id"] is not None else None
+                if base is not None and await _claim_reminder(db, a["id"], now):
+                    players.append(Listed(a, base))
+        if not players:
+            return
+        settings = await repo.get_settings(db, rnd["guild_id"], rnd["clan_tag"])
+        color = await guild_color(bot, rnd["guild_id"])
+        then = ", then press **Base set ✅** on the post with your base."
+        posts = _list_posts(
+            players,
+            f"{ICONS['time']} **Reminder**: these bases aren't marked as set yet.",
+            _deadline(rnd["locks_at"], now, then) or "",
+            troops=False,
+        )
+        left = {p.a["id"] for p in players}
+        try:
+            for p in players if settings.delivery == "both" else ():
+                if await _reminded_by_dm(bot, rnd, p, settings, color, now):
+                    left.discard(p.a["id"])
+            for text, listed in posts:
+                pings = await _pings(bot, rnd, listed)
+                await send_to_channel(
+                    bot,
+                    settings.channel_id,
+                    content=f"{pings} here's a reminder to set your base for CWL round {rnd['round_no']}."
+                    if pings
+                    else None,
+                    embed=discord.Embed(description=text, color=color),
+                    what=f"reminder of CWL base round {round_id} (server {rnd['guild_id']})",
+                    once=_list_name("CWL base reminder", listed),
+                    until=parse_time(rnd["locks_at"]),
+                )
+                left.difference_update(p.a["id"] for p in listed)
+        except NOT_SENT:
+            for assignment_id in left:
+                await repo.update_assignment(db, assignment_id, reminded_at=None)
+            raise
 
 
 async def tick(bot, now: datetime) -> None:
@@ -1379,11 +1630,22 @@ async def tick(bot, now: datetime) -> None:
             pass  # next minute again
         except Exception:
             log.exception("Telling %s about the lineup failed", a["player_tag"])
+    in_channel: dict[int, set[int]] = {}
     for a in await _rows_to_remind(db, now):
+        if a["delivery"] != "dm":
+            in_channel.setdefault(a["round_id"], set()).add(a["id"])
+            continue
         try:
             await _remind(bot, a["id"], now)
         except Exception:
             log.exception("The CWL base reminder for assignment %s failed", a["id"])
+    for round_id, due_ids in in_channel.items():
+        try:
+            await _remind_in_channel(bot, round_id, due_ids, now)
+        except Undelivered:
+            pass  # next minute again
+        except Exception:
+            log.exception("The reminders of CWL base round %s failed", round_id)
 
 
 # ------------------------------------------------------------------ 3-star swaps
@@ -1490,8 +1752,7 @@ async def _three_star_swap(
     # waits for this round's send lock, so it never sees the row half-way.
     await repo.update_assignment(db, row["id"], **swap, status="draft")
     report = SendReport()
-    via = await _deliver(bot, rnd, {**row, **swap}, base, settings, color, report, now=now)
-    await _save_delivery(db, row, via, now)
+    await _send_drafts(bot, rnd, [{**row, **swap}], settings, color, report, now=now)
     await refresh_panel(bot, rnd["id"])
     if report.undelivered:
         await _post_summary(bot, rnd, settings, color, report)
@@ -1534,7 +1795,7 @@ async def _record_round(bot, rnd: Mapping[str, Any], playing: Collection[str]) -
             if a["player_tag"] not in playing:
                 await repo.update_assignment(db, a["id"], status="withdrawn")
             elif a["status"] == "withdrawn" and (had := _had(a)):
-                await repo.update_assignment(db, a["id"], status=had, delivered_via=None)
+                await repo.update_assignment(db, a["id"], **_as_before(a, had))
         rows = await repo.assignments(db, rnd["id"])
         held = [a for a in rows if a["status"] in HELD and a["base_id"] is not None]
         for a in held:

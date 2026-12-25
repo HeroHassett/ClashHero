@@ -18,7 +18,9 @@ from test_cwl_bases_service import (
     add_bases,
     attack,
     event,
+    lines_of,
     notices,
+    row,
     rows_by_tag,
     summaries,
     war,
@@ -158,6 +160,48 @@ async def test_a_player_swapped_in_after_the_bases_went_out_gets_theirs_at_once(
     text = await panel_text(w)
     assert "Charlie" in text and "Alpha" not in text
     assert len(w.channel.sent) == posts  # the panel is redrawn: no new post
+
+
+async def test_a_player_swapped_in_whom_nobody_can_message_is_one_line(db, monkeypatch):
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral", linked={})
+    posts = len(w.channel.sent)
+    playing(w, BRAVO, CHARLIE)
+    for _ in range(2):
+        await minute_check(w)
+    (post,) = w.channel.sent[posts:]
+    assert lines_of(post) == [f"🔁 New base for round **1**: {row('Charlie', 'Spiral')}"]
+    charlie = (await rows_by_tag(db, w.rid))["#P3"]
+    assert (charlie["status"], charlie["delivered_via"]) == ("sent", "list")
+
+
+async def test_two_players_swapped_in_whom_nobody_can_message_share_a_post(db, monkeypatch):
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral", "Tower", linked={})
+    posts = len(w.channel.sent)
+    playing(w, CHARLIE, DELTA)
+    await minute_check(w)
+    now = await held(w)
+    (post,) = w.channel.sent[posts:]
+    assert lines_of(post) == [
+        "🔁 New bases for round **1**:",
+        row("Charlie", now["Charlie"]),
+        row("Delta", now["Delta"]),
+    ]
+
+
+async def test_whoever_is_on_the_list_and_comes_back_is_still_on_it(db, monkeypatch):
+    """Nobody could tell them that they were out, so nothing has changed for them; and no reminder
+    with their base goes to the channel."""
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral", linked={"#P2": 102, "#P3": 103})
+    posts = len(w.channel.sent)
+    playing(w, BRAVO, CHARLIE)
+    await minute_check(w)
+    playing(w, ALPHA, BRAVO)
+    await minute_check(w)
+    alpha = (await rows_by_tag(db, w.rid))["#P1"]
+    assert (alpha["status"], alpha["delivered_via"]) == ("sent", "list")
+    await minute_check(w, LOCKS - 4 * HOUR)
+    assert len(w.channel.sent) == posts
+    assert "Alpha" in await panel_text(w) and "1 not linked to Discord" in await panel_text(w)
 
 
 async def test_whoever_got_a_base_and_is_taken_out_is_told_once(db, monkeypatch):
@@ -735,6 +779,15 @@ async def test_whoever_was_put_back_too_late_to_notice_and_plays_uses_up_their_b
     assert (await rows_by_tag(db, w.rid))["#P1"]["status"] == ("set" if was_set else "sent")
     used = {(u["player_tag"], u["base_name"]) for u in await bases.usage_report(db, 1, SEASON)}
     assert used == {("#P1", first["Alpha"]), ("#P2", first["Bravo"])}
+
+
+async def test_whoever_is_on_the_list_and_was_put_back_too_late_to_notice_is_still_on_it(db, monkeypatch):
+    w = await sent(db, monkeypatch, "Ring", "Moat", "Spiral", linked={})
+    playing(w, BRAVO, CHARLIE)
+    await minute_check(w)
+    await rounds.record_round_usage(w.bot, await battle_day(db, ALPHA, BRAVO))
+    alpha = (await rows_by_tag(db, w.rid))["#P1"]
+    assert (alpha["status"], alpha["delivered_via"]) == ("sent", "list")
 
 
 async def test_whoever_kept_their_base_and_was_put_back_too_late_to_notice_still_has_it(db, monkeypatch):

@@ -40,11 +40,14 @@ BASE_WIDTH = 16  # columns of a base name in a round panel row
 NAME_WIDTH = 20  # columns of a player name (game names are at most 15 characters)
 AUTO_SEND_BEFORE_LOCK = timedelta(hours=1)  # a round drafted late still sends by itself this early
 
+# ``delivered_via`` of a base that only a list in the channel names: nobody can message the player.
+LISTED = "list"
 # A round panel row's state: (icon, an ICONS key or emoji; what it means).
 ROW_STATES = {
     "draft": ("📝", "to send"),
     "none": ("warning", "no base"),
     "sent": ("📨", "sent"),
+    "listed": ("🔗", "not linked to Discord"),
     "set": ("done", "set"),
     "kept": ("📌", "kept"),
     "paused": ("⏸️", "swap paused"),  # no fresh base was left for their swap: Re-pick retries it
@@ -89,6 +92,8 @@ def row_state(a: Mapping[str, Any]) -> str:
         return "kept" if a["base_id"] is not None else "unknown"
     if status == "draft" and a["base_id"] is None:
         return "none"
+    if status == "sent" and _field(a, "delivered_via") == LISTED:
+        return "listed"
     return status
 
 
@@ -320,9 +325,8 @@ class RoundButton(
             await rounds.refresh_panel(bot, rnd["id"])
             return
         if report.sent or report.undelivered or report.held_up:
-            color = await guild_color(bot, rnd["guild_id"])
-            embed = discord.Embed(
-                description=rounds.send_summary(rnd, report, interaction.user.id), color=color
+            embed = rounds.send_answer(
+                rnd, report, interaction.user.id, color=await guild_color(bot, rnd["guild_id"])
             )
         else:
             embed = ok_embed("Nothing to send: every base drafted for this round has gone out.")
@@ -562,6 +566,10 @@ def change_embed(change: Any) -> discord.Embed:
         return ok_embed(f"**{who}** already has **{base}**: nothing changed.")
     if change.outcome == "draft":
         return ok_embed(f"**{who}** gets **{base}**. It goes out with the round's other bases.")
+    if change.outcome == "sent" and change.via == LISTED:
+        return ok_embed(
+            f"**{who}** now has **{base}**. I can't message them, so I posted it in the clan's channel."
+        )
     if change.outcome == "sent":
         return ok_embed(
             f"Sent **{base}** to **{who}** {VIA_TEXTS[change.via]}. The **Base set ✅** button on "
@@ -888,7 +896,7 @@ TOGGLES = {
     "reuse_when_out": ("Reuse when out", "♻️"),
 }
 DELIVERY_TEXTS = {
-    "dm": "Each player by DM (pinged in the channel if their DMs are closed)",
+    "dm": "By DM. Closed DMs: pinged in the channel. Not linked: listed there.",
     "channel": "In the channel, pinging each player",
     "both": "By DM and in the channel",
 }

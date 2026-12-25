@@ -16,6 +16,7 @@ from test_cwl_bases_service import (
     LINK,
     NOW,
     SEASON,
+    NoFilesChannel,
     add_bases,
     add_image,
     due_time,
@@ -23,6 +24,7 @@ from test_cwl_bases_service import (
     labels,
     notices,
     rows_by_tag,
+    summaries,
     war,
     world,
 )
@@ -39,6 +41,7 @@ from clashhero.repos import bases as base_repo
 from clashhero.repos import cwl_bases
 from clashhero.services import privacy
 from clashhero.services.emojis import EMOJIS
+from clashhero.services.outbox import Undelivered
 from clashhero.utils import checks, seasons
 from clashhero.utils.checks import MissingManagerRole
 from clashhero.utils.fmt import ts
@@ -1139,7 +1142,8 @@ async def test_send_button_requires_manager(db, monkeypatch):
 
     it = await press_round(view, "send", act(w.bot))
     assert it.response.last("defer") == {"ephemeral": True, "thinking": True}
-    assert "bases sent to 2 players" in reply(it) and f"<@{MANAGER}>" in reply(it)
+    assert reply(it) == f"✅ Round **1** went out. Who got what is in <#{CLAN_CHANNEL}>."
+    assert f"bases sent to 2 players · by <@{MANAGER}>" in summaries(w.channel)[0]
     assert sorted(c.user_id for c in w.dms.calls) == [101, 102]
     assert {r["status"] for r in (await rows_by_tag(db, rid)).values()} == {"sent"}
 
@@ -1167,8 +1171,57 @@ async def test_send_after_an_earlier_send_sends_the_remaining_draft(db, monkeypa
     it = await press_round(view, "send", act(w.bot))
     bravo = (await rows_by_tag(db, rid))["#P2"]
     assert (bravo["status"], bravo["delivered_via"]) == ("sent", "channel")
-    assert "bases sent to 1 player" in reply(it)
+    assert "went out" in reply(it) and "bases sent to 1 player" in summaries(w.channel)[-1]
     assert len(w.dms.to(101)) == 1  # Alpha isn't sent theirs again
+
+
+async def test_send_now_names_whose_base_reached_nobody(db, monkeypatch):
+    """Bravo's DMs are closed and the channel takes no pictures; Discord can't take Charlie's now."""
+    w = await world(db, monkeypatch, closed={102}, channel=NoFilesChannel(CLAN_CHANNEL))
+    leaders(monkeypatch)
+    for tag, user in (("#P1", 101), ("#P2", 102), ("#P3", 103)):
+        await db.link_player(tag, user)
+    for base_id in await add_bases(db, "Ring", "Moat", "Spiral"):
+        await add_image(db, base_id)
+    dms = w.dms
+
+    async def busy(bot, user_id, **kw):
+        if user_id == 103:
+            raise Undelivered([user_id])
+        return await dms(bot, user_id, **kw)
+
+    monkeypatch.setattr(rounds, "send_dm", busy)
+    rid = await rounds.prepare_round(w.bot, event(1, (*LINEUP, ("#P3", "Charlie", 16))))
+    it = await press_round(await panel_view(w, rid), "send", act(w.bot))
+    out, still, later = reply(it).split("\n")
+    assert out == f"✅ Round **1** went out. Who got what is in <#{CLAN_CHANNEL}>."
+    assert "Still to send" in still and "Bravo" in still
+    assert "keep trying" in later and "Charlie" in later
+
+
+async def test_send_now_says_it_all_when_the_channel_has_no_summary(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    view = await panel_view(w, rid)
+    w.bot.channels.clear()
+    head, still = reply(await press_round(view, "send", act(w.bot))).split("\n")
+    assert head == f"📨 Round **1** bases sent to 1 player · by <@{MANAGER}>"
+    assert "Still to send" in still and "Bravo" in still
+
+
+async def test_a_change_for_a_player_nobody_can_message_is_posted_in_the_channel(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, rid, by=MANAGER)
+    (spiral,) = await add_bases(db, "Spiral")
+    assert reply(await change_to(w, rid, "#P1", spiral)) == (
+        "✅ **Alpha** now has **Spiral**. I can't message them, so I posted it in the clan's channel."
+    )
 
 
 async def test_send_now_without_any_base_leaves_the_round_to_the_auto_send(db, monkeypatch):

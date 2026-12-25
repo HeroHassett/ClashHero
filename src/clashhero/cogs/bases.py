@@ -33,7 +33,7 @@ from clashhero.db.database import Database
 from clashhero.repos import bases as repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import MISSING, guild_color, player_link, ts, typed_text
+from clashhero.utils.fmt import MISSING, guild_color, player_link, shown_name, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import ICONS, SEP, chip, chip_width, list_embeds, ok_embed
@@ -134,6 +134,14 @@ def type_label(base_type: str) -> str:
 def th_cell(level: int, width: int | None = None) -> str:
     """The Town Hall's game icon, else a ``TH16`` chip padded to ``width`` so a list lines up."""
     return EMOJIS.town_hall(level) or chip(f"TH{level}", width)
+
+
+def base_link(base) -> str:
+    """The base's name, which opens it in the game when it has a copy link."""
+    name = escape_markdown(shown_name(base["name"]))
+    if not repo.is_copy_link(base["link"]):
+        return name
+    return f"[{name.replace('[', '(').replace(']', ')')}]({base['link']})"  # a lone [ would break the link
 
 
 def base_list_line(r, th_width: int | None = None) -> str:
