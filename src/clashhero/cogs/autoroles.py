@@ -223,7 +223,9 @@ def _joined(names: Iterable[str]) -> list[str]:
         if lines and len(lines[-1]) + len(name) <= ROW_CHARS:
             lines[-1] += f", {name}"
         else:
-            lines = [*(f"{line}," if line is lines[-1] else line for line in lines), name]
+            if lines:
+                lines[-1] += ","
+            lines.append(name)
     return lines
 
 
