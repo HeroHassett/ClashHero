@@ -129,6 +129,24 @@ async def test_clan_games_todos(db):
     assert await T.games_items(db, {"#B": {"clan_tag": "#C"}}, NOW) == {}
 
 
+@pytest.mark.parametrize(("town_hall", "listed"), [(5, []), (6, ["#F"]), (None, ["#F"])])
+async def test_whoever_is_too_low_for_raids_and_clan_games_has_none_left(db, town_hall, listed):
+    """Both begin at Town Hall 6."""
+    await seed(db)
+    account = {"#F": {"clan_tag": "#C", "town_hall": town_hall}}
+    assert list(await T.raid_items(db, account, NOW)) == listed
+    assert list(await T.games_items(db, account, GAMES_NOW)) == listed
+
+
+async def test_whoever_takes_part_is_never_too_low(db):
+    """Bob has raided and scored."""
+    await seed(db)
+    bob = {"#B": {"clan_tag": "#C", "town_hall": 5}}
+    [raid] = (await T.raid_items(db, bob, NOW))["#B"]
+    [games] = (await T.games_items(db, bob, GAMES_NOW))["#B"]
+    assert (raid.left, games.done) == (3, 1200)
+
+
 def test_ranked_item():
     assert T.ranked_item("Legend I", 8, 0, NOW) is None
     item = T.ranked_item("Legend I", 3, 40, NOW)

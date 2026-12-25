@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from clashhero.db.database import Database, Row
-from clashhero.repos.capital import GAMES_GOAL
+from clashhero.repos.capital import GAMES_GOAL, can_take_part
 from clashhero.repos.legends import short_days
 from clashhero.repos.war import attacks_per
 from clashhero.utils.ranked import daily_attack_cap, is_tracked_ranked, weekly_attack_cap
@@ -175,7 +175,7 @@ async def raid_items(
     db: Database, players: Mapping[str, Mapping[str, Any]], now: datetime
 ) -> dict[str, list[TodoItem]]:
     """Raid attacks left in an ongoing raid weekend: the player's raid row if they've raided,
-    else 0 of 5 when their current clan is tracked and mid-raid."""
+    else 0 of 5 when their current clan is tracked and mid-raid, and their Town Hall high enough."""
     tags = list(players)
     if not tags:
         return {}
@@ -212,7 +212,7 @@ async def raid_items(
     for tag, p in players.items():
         raid = ongoing.get(p["clan_tag"]) if tag not in has_row else None
         end = _dt(raid["end_time"]) if raid else None
-        if raid is None or (end is not None and end <= now):
+        if raid is None or (end is not None and end <= now) or not can_take_part(p["town_hall"]):
             continue
         out.setdefault(tag, []).append(TodoItem("raid", raid["clan_name"], 0, RAID_BASE_ATTACKS, end))
     return out
@@ -237,7 +237,7 @@ async def games_items(
     out: dict[str, list[TodoItem]] = {}
     for tag in tags:
         item = TodoItem("games", "", points.get(tag, 0), GAMES_GOAL, window.end)
-        if item.pending:
+        if item.pending and (item.done or can_take_part(players[tag]["town_hall"])):
             out[tag] = [item]
     return out
 
