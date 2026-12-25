@@ -1309,11 +1309,14 @@ def _withdrawn_bases(rows: Iterable[Mapping[str, Any]]) -> set[int]:
 
 
 def _new_reason(
-    a: Mapping[str, Any], previous: Mapping[str, int | None], town_halls: Mapping[int, int], three_star: bool
+    a: Mapping[str, Any],
+    previous: Mapping[str, int | None],
+    town_halls: Mapping[int, int],
+    starred: Collection[str],
 ) -> str:
     """Why a re-pick gives a base to a player whose base, or leader's pick, was deleted or whose swap
-    was paused: a swap is said to be due as drafting says it, for a new Town Hall or else by the clan's
-    settings."""
+    was paused: a swap is said to be due as drafting says it. ``starred``: the players who are swapped
+    because their base was 3-starred."""
     if a["status"] in GIVEN or a["reason"] == "deleted":
         return "deleted"
     if a["player_tag"] not in previous:
@@ -1321,7 +1324,7 @@ def _new_reason(
     prev = previous[a["player_tag"]]
     if prev is not None and town_halls.get(prev, a["town_hall"]) != a["town_hall"]:
         return "schedule"
-    return "three_star" if three_star and a["reason"] == "paused" else "schedule"
+    return "three_star" if a["player_tag"] in starred else "schedule"
 
 
 async def repick_round(bot, round_id: int) -> RepickReport:
@@ -1366,6 +1369,7 @@ async def repick_round(bot, round_id: int) -> RepickReport:
         )
         settings = await repo.get_settings(db, guild_id, clan_tag)
         since, given = held_since(history), _given(rows)
+        starred = three_starred_players(history) if settings.only_three_starred else set()
 
         def picks_at(a: Mapping[str, Any]) -> tuple[int, int]:
             if a["status"] in GIVEN:  # what they were sent was deleted
@@ -1391,7 +1395,7 @@ async def repick_round(bot, round_id: int) -> RepickReport:
                     taken.add(base_id)
                     fields = {"base_id": base_id, "reused": int(reused)}
                     if a["status"] != "draft" or a["reason"] == "leader":
-                        reason = _new_reason(a, previous, town_halls, settings.only_three_starred)
+                        reason = _new_reason(a, previous, town_halls, starred)
                         fields |= {"reason": reason, **UNSENT}
                 elif a["status"] in GIVEN:  # they were told to swap the base from before this round
                     continue
