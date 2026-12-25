@@ -59,10 +59,14 @@ def flag_kind(r) -> str:
     return "Strike" + (f" ×{r['weight']}" if r["weight"] != 1 else "")
 
 
+def has_expired(r) -> bool:
+    return bool(r["expires_at"]) and r["expires_at"] <= datetime.now(UTC).isoformat()
+
+
 def flag_line(r, *, player: bool = True, reason_chars: int = REASON_SHOWN) -> str:
     """One flag: its id, ban or strike (with the strike's weight) and, with ``player``, who it's
     on; then the reason (at most ``reason_chars`` of it), and who added it, when, and when it
-    expires."""
+    expires or expired."""
     head = f"`#{r['id']}` {FLAG_ICONS[r['flag_type']]} **{flag_kind(r)}**"
     if player:
         head += f" · {player_label(r['name'], r['player_tag'])}"
@@ -74,7 +78,7 @@ def flag_line(r, *, player: bool = True, reason_chars: int = REASON_SHOWN) -> st
     if r["created_by"]:  # 0 once they asked for their data to be deleted
         meta = f"by <@{r['created_by']}> {meta}"
     if r["expires_at"]:
-        meta += f" · expires {ts(r['expires_at'], 'R')}"
+        meta += f" · {'expired' if has_expired(r) else 'expires'} {ts(r['expires_at'], 'R')}"
     lines.append(f"-# {meta}")
     return "\n".join(lines)
 
@@ -209,7 +213,7 @@ async def flag_autocomplete(interaction: discord.Interaction, current: str) -> l
     words, number = current.casefold().rstrip("…").split(), current.strip().lstrip("#")
     first, active, expired = [], [], []
     for r in await repo.list_flags(interaction.client.db, interaction.guild_id, now, include_expired=True):
-        over = bool(r["expires_at"]) and r["expires_at"] <= now.isoformat()
+        over = has_expired(r)
         kind = flag_kind(r) + (" (expired)" if over else "")
         name = SEP.join(x for x in (f"#{r['id']}", kind, r["name"] or r["player_tag"], r["reason"]) if x)
         if all(word in f"{name} {r['player_tag']}".casefold() for word in words):
