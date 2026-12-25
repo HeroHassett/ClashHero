@@ -109,6 +109,8 @@ def test_empty_day():
     e = today_embed(attacks=[], defenses=[], trophies=None, town_hall=None)
     blocks = code_blocks(e.description)
     assert blocks[1] == ["No attacks yet"] and blocks[2] == ["No defenses yet"]
+    blocks = code_blocks(today_embed(attacks=[], defenses=[], over=True).description)
+    assert blocks[1] == ["No attacks"] and blocks[2] == ["No defenses"]
     assert e.footer.text == "Nov 07 · Net 0"
 
 

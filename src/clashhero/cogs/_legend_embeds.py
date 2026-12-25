@@ -1023,6 +1023,7 @@ def legends_today_embed(
     tracked: bool = True,
     note: str | None = None,
     end_estimated: bool = False,
+    over: bool = False,
 ) -> discord.Embed:
     """The /legends logs "today" view: the player's line (below ``note``), a summary block, then
     each attack and defense as a line (the newest kept when it's too long, with "… N earlier").
@@ -1030,7 +1031,7 @@ def legends_today_embed(
     it isn't ``tracked``: only its trophies, as far as they're known. ``weekly``: a weekly tournament,
     below Legend League I; ``missing`` as in :func:`week_embed`; ``trophies_day`` as in
     :func:`season_logs_embed`; ``end_estimated``: the ``end`` (and ``trophies``, the same) isn't
-    certain."""
+    certain; ``over``: the day or week is, so that nothing more comes."""
     e = _player_embed(name, tag, color)
     e.set_author(name=author.upper())
     e.timestamp = now or datetime.now().astimezone()
@@ -1049,7 +1050,7 @@ def legends_today_embed(
     summary = f"```\n{block}\n```"
     a_lines = battle_lines(attacks, estimate=estimate)
     d_lines = battle_lines(defenses, estimate=estimate)
-    dropped = [0, 0]
+    dropped, yet = [0, 0], "" if over else " yet"
 
     def build() -> str:
         parts = [
@@ -1057,9 +1058,9 @@ def legends_today_embed(
             *head,
             summary,
             a_head,
-            _block(a_lines[dropped[0] :], dropped[0], "No attacks yet"),
+            _block(a_lines[dropped[0] :], dropped[0], f"No attacks{yet}"),
             d_head,
-            _block(d_lines[dropped[1] :], dropped[1], "No defenses yet"),
+            _block(d_lines[dropped[1] :], dropped[1], f"No defenses{yet}"),
         ]
         return "\n".join(parts)
 
