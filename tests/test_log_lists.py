@@ -42,21 +42,33 @@ def within_limits(e) -> bool:
     )
 
 
-def test_missed_attacks_lists_all_fifty(icons):
+def missed_by(players):
+    """The missed attacks post of a war in which these (name, tag) didn't attack at all."""
     members = [
-        {"player_tag": tag(i), "name": name(i), "map_position": i + 1, "is_opponent": 0, "town_hall": 17}
-        for i in range(50)
+        {"player_tag": tag, "name": name, "map_position": i, "is_opponent": 0, "town_hall": 17}
+        for i, (name, tag) in enumerate(players, 1)
     ]
-    e = E.missed_attacks_embed(WAR, E.missed_attacks(members, [], 2), 2)
-    assert within_limits(e)
-    text = listed(e)
-    assert all(f"**{i + 1}.**" in text for i in range(50)) and "more" not in text
-    assert e.fields[0].name.endswith("2 attacks missed") and all(f.name == "​" for f in e.fields[1:])
+    return E.missed_attacks_embed(WAR, E.missed_attacks(members, [], 2), 2)
+
+
+@pytest.mark.parametrize(("players", "links"), [(20, 20), (50, 0)])
+def test_missed_attacks_are_listed_in_one_piece(icons, players, links):
+    e = missed_by([(name(i), tag(i)) for i in range(players)])
+    assert within_limits(e) and not e.fields
+    heading, *lines = e.description.split("\n")
+    assert heading == f"<:ui_arrow_down:{ID}> **2 attacks missed**"
+    assert [line.split(" ")[0] for line in lines] == [f"**{i}.**" for i in range(1, players + 1)]
+    assert e.description.count(f"<:th17:{ID}>") == players
+    assert e.description.count("](https://link.clashofclans.com") == links
 
 
 def test_missed_attacks_without_a_map_position(icons):
     e = E.missed_attacks_embed(WAR, [({"player_tag": "#A", "name": "A", "map_position": None}, 0)], 2)
-    assert "None" not in listed(e) and e.fields[0].value.startswith("[A](")
+    assert "None" not in e.description and e.description.split("\n")[1].startswith("[A](")
+
+
+def players_of(who) -> list:
+    return [E.LineupPlayer(name, tag, 17) for name, tag in who]
 
 
 def lineup_posts(added, removed) -> list:
@@ -84,23 +96,64 @@ def test_lineup_changes_are_listed_in_one_piece(icons, players, links):
         assert text.count("](https://link.clashofclans.com") == links and "more" not in text
 
 
-def test_a_tag_tells_two_of_the_same_name_in_a_lineup_apart(icons):
-    added = [E.LineupPlayer("Alex", "#A", 17), E.LineupPlayer("Kim", "#K", 17)]
-    for e in lineup_posts(added, [E.LineupPlayer("Alex", "#B", 16)]):
-        assert ") (#A)" in e.description and ") (#B)" in e.description and "(#K)" not in e.description
+WEEKEND = {"total_loot": 1_234_567, "attack_count": 300, "districts_destroyed": 45}
 
 
-def test_raid_summary_lists_all_raiders(icons):
-    season = {"total_loot": 1_234_567, "attack_count": 300, "districts_destroyed": 45}
+def raided_by(players, used=()):
+    """The summary of a raid weekend of these (name, tag), of whom the first ``used`` that many of their six
+    attacks, and the others all."""
     raiders = [
-        {"name": name(i), "loot": 30_000 - i * 100, "attacks": 6, "attack_limit": 6} for i in range(50)
+        {"player_tag": tag, "name": name, "town_hall": 17, "loot": 30_000 - i * 100, "attack_limit": 6}
+        | {"attacks": used[i] if i < len(used) else 6}
+        for i, (name, tag) in enumerate(players)
     ]
-    e = E.raid_summary_embed("Clan", season, raiders)
-    assert within_limits(e)
-    assert "?" not in e.description
-    text = listed(e)
-    assert all(f"**{i}.**" in text for i in range(1, 51)) and "more" not in text
-    assert e.fields[0].name == "Raiders (50)"
+    return E.raid_summary_embed("Clan", WEEKEND, raiders)
+
+
+@pytest.mark.parametrize(("players", "links"), [(20, 20), (50, 0)])
+def test_raid_summary_lists_all_raiders_in_one_piece(icons, players, links):
+    e = raided_by([(name(i), tag(i)) for i in range(players)])
+    assert within_limits(e) and not e.fields
+    lines = e.description.split("\n")
+    at = lines.index("**Raiders**")
+    assert [line.split(" ")[0] for line in lines[at + 1 :]] == [f"**{i}.**" for i in range(1, players + 1)]
+    assert e.description.count(f"<:th17:{ID}>") == players
+    assert e.description.count("](https://link.clashofclans.com") == links
+
+
+@pytest.mark.parametrize("post", [missed_by, raided_by, lambda who: lineup_posts([], players_of(who))[0]])
+def test_a_tag_tells_two_of_the_same_name_apart(icons, post):
+    """Also when the list is so long that names are no links."""
+    e = post([("Alex", "#A"), ("Kim", "#K"), ("Alex", "#B")])
+    assert ") (#A)" in e.description and ") (#B)" in e.description and "(#K)" not in e.description
+    e = post([("Alex", "#A"), ("Alex", "#B"), *((f"{name(i)}Long", tag(i)) for i in range(45))])
+    assert "Alex (#A)" in e.description and "Alex (#B)" in e.description
+
+
+def test_a_tag_tells_two_of_the_same_name_in_a_lineup_apart(icons):
+    """One came in for the other."""
+    for e in lineup_posts([E.LineupPlayer("Alex", "#A", 17)], [E.LineupPlayer("Alex", "#B", 16)]):
+        assert ") (#A)" in e.description and ") (#B)" in e.description
+
+
+@pytest.mark.parametrize(
+    ("raiders", "used", "arrow", "said"),
+    [
+        (3, [6, 5, 6], "down", "**1** of 3 raiders left attacks unused"),
+        (3, [6, 5, 1], "down", "**2** of 3 raiders left attacks unused"),
+        (3, [], "up", "All **3** raiders used every attack"),
+        (2, [], "up", "Both raiders used every attack"),
+        (1, [], None, None),
+        (1, [5], None, None),
+    ],
+)
+def test_the_raid_summary_says_who_left_attacks_unused(icons, raiders, used, arrow, said):
+    lines = raided_by([(name(i), tag(i)) for i in range(raiders)], used).description.split("\n")
+    assert [line for line in lines if "raiders" in line] == (
+        [f"<:ui_arrow_{arrow}:{ID}> {said}"] if said else []
+    )
+    behind = [line.split("** · ")[1:] for line in lines[-raiders:]]
+    assert behind == [[f"<:ui_arrow_down:{ID}> {n}/6"] if n < 6 else [] for n in used or [6] * raiders]
 
 
 @pytest.mark.parametrize("rewards", [{}, {"offensive_reward": 0, "defensive_reward": 0}])

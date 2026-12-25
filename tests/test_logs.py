@@ -70,8 +70,13 @@ def test_missed_attacks():
     missed = E.missed_attacks(members, attacks, 2)
     assert [(m["player_tag"], used) for m, used in missed] == [("#B", 1), ("#C", 0)]
     embed = E.missed_attacks_embed(WAR, missed, 2)
-    assert [f.name for f in embed.fields] == ["▼ 2 attacks missed", "▼ 1 attack missed"]
-    assert embed.fields[0].value == f"**3.** [C]({player_link('#C')})"
+    assert embed.description.split("\n") == [
+        "▼ **2 attacks missed**",
+        f"**3.** [C]({player_link('#C')})",
+        "",
+        "▼ **1 attack missed**",
+        f"**2.** [B]({player_link('#B')})",
+    ]
     assert "Everyone used all their attacks" in E.missed_attacks_embed(WAR, [], 2).description
 
 
@@ -543,6 +548,20 @@ async def test_a_raid_weekend_found_over_long_after_its_end_isnt_posted(
     assert await db.fetchval("SELECT attacks FROM raid_members WHERE player_tag = '#A'") == last_hits
 
 
+async def test_the_raid_summary_shows_the_raiders_town_halls(cog, sent, db, monkeypatch):
+    from clashhero.services.emojis import EMOJIS
+
+    monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:6>"})
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, updated_at) VALUES ('#A', 'Alice', 16, 'x')"
+    )
+    end = datetime.now(UTC) - timedelta(minutes=2)
+    *_, over = await raid_events(db, raid_weekend(end, 3), raid_weekend(end, 5))
+    await cog.on_clash_raid_end(over)
+    [(*_, post)] = [c[:4] for c in sent]
+    assert post.description.endswith(f"\n**1.** <:th16:6> [Alice]({player_link('#A')}) · **9,000**")
+
+
 async def read_raids(db, log) -> tuple[list, list[int]]:
     """Read a clan's raid log, newest weekend first: the events, and how many entries were asked for."""
     coc, asked = FakeCoc(), []
@@ -674,7 +693,17 @@ def test_clan_posts(monkeypatch):
             "offensive_reward": 216,  # for each attack
             "defensive_reward": 350,
         },
-        [{"name": "Al", "loot": 24_000, "attacks": 6, "attack_limit": 6}],
+        [
+            {
+                "player_tag": "#A",
+                "name": "Al",
+                "loot": 24_000,
+                "attacks": 6,
+                "attack_limit": 6,
+                "town_hall": 16,
+            },
+            {"player_tag": "#B", "name": "Bo", "loot": 24_100, "attacks": 5, "attack_limit": 6},
+        ],
         clan_tag="#C",
     )
     assert summary.description.split("\n") == [
@@ -682,8 +711,12 @@ def test_clan_posts(monkeypatch):
         "**150** attacks · **50** districts destroyed",
         "<:medal:8> **216** medals per attack · **350** for defense",
         "<:medal:8> **1,646** with all 6 attacks",
+        "<:down:2> **1** of 2 raiders left attacks unused",
+        "",
+        "**Raiders**",
+        f"**1.** [Bo]({player_link('#B')}) · **24,100** · <:down:2> 5/6",
+        f"**2.** <:th16:6> [Al]({player_link('#A')}) · **24,000**",
     ]
-    assert summary.fields[0].value == "**1.** Al · <:gold:7> **24,000** · 6/6"
 
 
 def test_clan_settings_embed():
@@ -876,10 +909,9 @@ async def test_missed_attacks_post_from_stored_rows(cog, sent, db, war_logs):
     assert "**3**/6 used" in attacks
     missed = posts["war_missed"]
     assert missed.title == "Missed attacks"
-    fields = {f.name: f.value for f in missed.fields}
-    assert list(fields) == ["▼ 2 attacks missed", "▼ 1 attack missed"]
-    assert "Cara" in fields["▼ 2 attacks missed"] and "Bob" in fields["▼ 1 attack missed"]
-    assert "Alice" not in "".join(fields.values())
+    two, cara, gap, one, bob = missed.description.split("\n")
+    assert (two, gap, one) == ("▼ **2 attacks missed**", "", "▼ **1 attack missed**")
+    assert "[Cara]" in cara and "[Bob]" in bob
 
 
 async def test_missed_attacks_post_marks_who_had_left_the_clan(cog, sent, db, war_logs):
@@ -900,10 +932,10 @@ async def test_missed_attacks_post_marks_who_had_left_the_clan(cog, sent, db, wa
     )
     await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
     missed = {c[2]: c[3] for c in sent}["war_missed"]
-    fields = {f.name: f.value for f in missed.fields}
-    assert fields["▼ 2 attacks missed"].endswith(" · left the clan")  # Cara
-    assert "the clan" not in fields["▼ 1 attack missed"]  # Bob
-    assert missed.description == "▼ **3** attacks missed · **2** players (**1** had left the clan)"
+    head, _, _, cara, _, _, bob = missed.description.split("\n")
+    assert head == "▼ **3** attacks missed · **2** players (**1** had left the clan)"
+    assert "[Cara]" in cara and cara.endswith(" · left the clan")
+    assert "[Bob]" in bob and "the clan" not in bob
 
 
 async def test_result_post_survives_a_failing_summary(cog, sent, db, war_logs, monkeypatch):

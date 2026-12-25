@@ -198,12 +198,39 @@ def player_ref(name: str | None, tag: str, linked: bool = True) -> str:
     return f"[{shown}]({player_link(tag)})" if linked else shown
 
 
-def same_names(players: Iterable[tuple[str | None, str]]) -> set[str]:
+def same_names(players: Iterable[tuple[str | None, str | None]]) -> set[str]:
     """The tags of those of a list's players (name, tag) who share their name with another one of them."""
     tags = defaultdict(set)
     for name, tag in players:
-        tags[shown_name(name, tag)].add(tag)
+        if tag:
+            tags[shown_name(name, tag)].add(tag)
     return {tag for group in tags.values() if len(group) > 1 for tag in group}
+
+
+# How a list of players is written, in the order in which it's tried until it fits: (names as links, icons).
+LIST_STYLES = ((True, True), (False, True), (False, False))
+
+
+def _list_line(
+    name: str | None,
+    tag: str | None,
+    town_hall: int | None,
+    linked: bool,
+    icons: bool,
+    twice: Collection[str | None],
+) -> str:
+    """A player in a list: Town Hall icon and name, with the tag behind it if it's in ``twice``."""
+    who = player_ref(name, tag or MISSING, linked and bool(tag)) + (f" ({tag})" if tag in twice else "")
+    return " ".join(x for x in (th_icon(town_hall) if icons else "", who) if x)
+
+
+def _in_one_piece(head: Sequence[str], sections: Iterable[Section]) -> list[str]:
+    """``head``, then each section (heading, lines) after a gap: the lines of a post's description."""
+    out = list(head)
+    for heading, lines in sections:
+        if lines:
+            out += [*([""] if out else []), heading, *lines]
+    return out
 
 
 def war_stars(stars: int, new: int | None = None) -> str:
@@ -1250,37 +1277,40 @@ def missed_attacks_embed(
     and linked name, with a note (and a count) of those who had left the clan (``outside``).
     Everyone is listed (names lose their links when that's what it takes)."""
     gone = sum(m.get("player_tag") in outside for m, _ in missed)
+    twice = same_names((m.get("name"), m.get("player_tag")) for m, _ in missed)
+    head = []
+    if not missed:
+        head.append(f"{_arrow('up')} Everyone used all their attacks.")
+    elif gone and len(missed) > 1:
+        total = sum(per_member - used for _, used in missed)
+        head.append(
+            f"{_arrow('down')} **{total}** attacks missed · **{len(missed)}** players"
+            + outside_count(gone, ended=True)
+        )
 
     def build() -> discord.Embed:
         e = discord.Embed(title="Missed attacks", color=RED if missed else GREEN)
         clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
-        if not missed:
-            e.description = f"{_arrow('up')} Everyone used all their attacks."
-        elif gone and len(missed) > 1:
-            total = sum(per_member - used for _, used in missed)
-            e.description = (
-                f"{_arrow('down')} **{total}** attacks missed · **{len(missed)}** players"
-                + outside_count(gone, ended=True)
-            )
         return _war_footer(e, war, war_label(war), at)
 
-    def sections(linked: bool) -> list[Section]:
+    def lines(linked: bool, icons: bool) -> list[str]:
         by_missing: dict[int, list[str]] = {}
         for m, used in missed:
-            name = m.get("name") or m.get("player_tag") or MISSING
             tag = m.get("player_tag")
-            who = player_ref(name, tag or MISSING, linked and bool(tag))
             pos = f"**{m['map_position']}.**" if m.get("map_position") else ""
+            who = _list_line(m.get("name"), tag, m.get("town_hall"), linked, icons, twice)
             by_missing.setdefault(per_member - used, []).append(
-                " ".join(x for x in (pos, th_icon(m.get("town_hall")), who) if x)
-                + (outside_note(ended=True) if tag in outside else "")
+                " ".join(x for x in (pos, who) if x) + (outside_note(ended=True) if tag in outside else "")
             )
-        return [
-            (f"{_arrow('down')} {n} {'attack' if n == 1 else 'attacks'} missed", by_missing[n])
-            for n in sorted(by_missing, reverse=True)
-        ]
+        return _in_one_piece(
+            head,
+            [
+                (f"{_arrow('down')} **{n} {'attack' if n == 1 else 'attacks'} missed**", by_missing[n])
+                for n in sorted(by_missing, reverse=True)
+            ],
+        )
 
-    return _fitted(build, [sections(True), sections(False)])
+    return _described(build, [lines(*style) for style in LIST_STYLES])
 
 
 def month_label(month: str) -> str:
@@ -1291,32 +1321,13 @@ def month_label(month: str) -> str:
         return str(month)
 
 
-def _in_one_piece(head: Sequence[str], sections: Iterable[Section]) -> list[str]:
-    """``head``, then each section (heading, lines) after a gap: the lines of a post's description."""
-    out = list(head)
-    for heading, lines in sections:
-        if lines:
-            out += [*([""] if out else []), heading, *lines]
-    return out
-
-
-# How a list of players is written, in the order in which it's tried until it fits: (names as links, icons).
-LIST_STYLES = ((True, True), (False, True), (False, False))
-
-
-def _list_line(p: LineupPlayer, linked: bool, icons: bool, twice: Collection[str]) -> str:
-    """A player in a list: Town Hall icon and name, with the tag behind it if it's in ``twice``."""
-    who = player_ref(p.name, p.tag, linked) + (f" ({p.tag})" if p.tag in twice else "")
-    return " ".join(x for x in (th_icon(p.town_hall) if icons else "", who) if x)
-
-
 def _changes_section(
     round_no: int, added: Sequence[LineupPlayer], removed: Sequence[LineupPlayer], linked: bool, icons: bool
 ) -> list[Section]:
     """Who came into the lineup of a CWL round (▲) and who went out (▼) since the round before."""
     twice = same_names((p.name, p.tag) for p in (*added, *removed))
     lines = [
-        f"{_arrow(direction)} {_list_line(p, linked, icons, twice)}"
+        f"{_arrow(direction)} {_list_line(p.name, p.tag, p.town_hall, linked, icons, twice)}"
         for direction, players in (("up", added), ("down", removed))
         for p in players
     ]
@@ -1348,7 +1359,7 @@ def cwl_lineup_embed(
         sections = [
             (
                 f"{_arrow(direction)} **{label}**" + (f" ({len(players)})" if len(players) > 1 else ""),
-                [_list_line(p, linked, icons, twice) for p in players],
+                [_list_line(p.name, p.tag, p.town_hall, linked, icons, twice) for p in players],
             )
             for direction, label, players in (("up", "Added", added), ("down", "Removed", removed))
         ]
@@ -1414,46 +1425,45 @@ def raid_summary_embed(
     badge_url: str | None = None,
     at: datetime | None = None,
 ) -> discord.Embed:
-    """A raid weekend's totals with their icons, then the raiders by loot."""
+    """A raid weekend's totals with their icons, how many left attacks unused, then the raiders by loot."""
     from clashhero.cogs._war_embeds import bold_count  # _war_embeds imports this module
 
     gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
     attacks = bold_count(_get(season, "attack_count", 0), "attack")
     districts = bold_count(_get(season, "districts_destroyed", 0), "district")
-    lines = [
+    head = [
         f"{gold} **{_get(season, 'total_loot', 0):,}** Capital Gold looted".strip(),
         f"{sword} {attacks} · {districts} destroyed".strip(),
         *raid_medal_lines(season),
     ]
     ranked = sorted(members, key=lambda m: -(m["loot"] or 0))
-
-    def raiders(icons: bool) -> list[str]:
-        return [
-            " ".join(
-                x
-                for x in (
-                    f"**{i}.**",
-                    escape_markdown(shown_name(m["name"])),
-                    "·",
-                    gold if icons else "",
-                    f"**{m['loot'] or 0:,}**",
-                )
-                if x
-            )
-            + f" · {m['attacks']}/{m['attack_limit']}"
-            for i, m in enumerate(ranked, 1)
-        ]
+    twice = same_names((m["name"], _get(m, "player_tag")) for m in ranked)
+    not_all, everyone = sum(m["attacks"] < m["attack_limit"] for m in ranked), len(ranked)
+    if not_all and everyone > 1:
+        head.append(f"{_arrow('down')} **{not_all}** of {everyone} raiders left attacks unused")
+    elif everyone > 1:
+        all_of_them = "Both" if everyone == 2 else f"All **{everyone}**"
+        head.append(f"{_arrow('up')} {all_of_them} raiders used every attack")
 
     def build() -> discord.Embed:
-        e = discord.Embed(title="Raid weekend summary", description="\n".join(lines), color=GOLD)
+        e = discord.Embed(title="Raid weekend summary", color=GOLD)
         clan_author(e, clan_name, clan_tag, badge_url)
         e.timestamp = at
         return e
 
-    if not ranked:
-        return build()
-    name = f"Raiders ({len(ranked)})" if len(ranked) > 1 else "Raiders"
-    return _fitted(build, [[(name, raiders(True))], [(name, raiders(False))]])
+    def raider(i: int, m: Mapping[str, Any], linked: bool, icons: bool) -> str:
+        who = _list_line(m["name"], _get(m, "player_tag"), _get(m, "town_hall"), linked, icons, twice)
+        used = f"{m['attacks']}/{m['attack_limit']}"
+        left = f" · {_arrow('down')} {used}" if m["attacks"] < m["attack_limit"] else ""
+        return f"**{i}.** {who} · **{m['loot'] or 0:,}**{left}"
+
+    return _described(
+        build,
+        [
+            _in_one_piece(head, [("**Raiders**", [raider(i, m, *style) for i, m in enumerate(ranked, 1)])])
+            for style in LIST_STYLES
+        ],
+    )
 
 
 def maintenance_embed(
