@@ -2737,7 +2737,8 @@ def _picker_options(
             state = f"signed up ({safe_name(group)})" if group else "signed up"
             if repo.is_not_participating(group):
                 state = f"answered: {safe_name(group)}"
-            opt.description = clip(f"{opt.value}{SEP}{state}", 100)
+            shown = "" if opt.label == opt.value else f"{opt.value}{SEP}"  # no tag twice
+            opt.description = clip(f"{shown}{state}", 100)
     return options
 
 

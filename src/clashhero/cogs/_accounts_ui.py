@@ -32,8 +32,8 @@ def _get(row: Mapping[str, Any] | Any, key: str) -> Any:
 def account_options(accounts: Sequence[Mapping[str, Any]], current: str | None) -> list[discord.SelectOption]:
     """Select options for linked accounts (rows with ``player_tag``, ``name``, ``town_hall``):
     the name as the label, the tag (and Town Hall, until its icon is uploaded) as the
-    description, the Town Hall icon, and ``current`` ticked. At most 25, always keeping
-    ``current``."""
+    description, the Town Hall icon, and ``current`` ticked. Without a name the tag is the label
+    alone. At most 25, always keeping ``current``."""
     rows = list(accounts)
     if len(rows) > MAX_OPTIONS:
         shown = rows[:MAX_OPTIONS]
@@ -46,12 +46,15 @@ def account_options(accounts: Sequence[Mapping[str, Any]], current: str | None) 
     for r in rows:
         tag, name, th = _get(r, "player_tag"), _get(r, "name"), _get(r, "town_hall")
         emoji = th_emoji(th)
-        description = tag if emoji is not None or not th else f"{tag} · TH{th}"
+        label = clip(name or tag, 100)
+        details = [tag] if label != tag else []
+        if th and emoji is None:
+            details.append(f"TH{th}")
         options.append(
             discord.SelectOption(
-                label=clip(name or tag, 100),
+                label=label,
                 value=tag,
-                description=description,
+                description=" · ".join(details) or None,
                 emoji=emoji,
                 default=tag == current,
             )
