@@ -20,6 +20,7 @@ from clashhero.cogs.autoboards import recent_war_line
 from clashhero.cogs.info import clan_heading
 from clashhero.cogs.logs import LogClan, log_list_embeds
 from clashhero.utils import fmt
+from clashhero.utils.resolve import ResolveError
 
 TAG = "#2PP0"
 MARK = "\u200e"  # invisible: what follows a name written from right to left stays on its right
@@ -131,7 +132,9 @@ async def test_the_clan_in_answers_and_lists(db, name, shown):
     clan = f"`{TAG}`" if shown == TAG else f"**{shown}** `{TAG}`"
     await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (TAG, name))
     await db.add_guild_clan(1, TAG)
-    assert await RoleCommands(db, Server())("wars", clan=TAG) == f"✅ War role for {clan} → removed."
+    with pytest.raises(ResolveError) as refused:
+        await RoleCommands(db, Server())("wars", clan=TAG)
+    assert str(refused.value) == f"There was no war role for {clan}."
     row = {"clan_tag": TAG, "name": name, "alias": "main", "category": None}
     assert setup.alias_lines([row]) == [f"`main` → {clan}"]
     assert setup.category_lines([row])[-1] == f"• {clan}"

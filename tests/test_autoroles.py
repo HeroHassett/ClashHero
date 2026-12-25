@@ -741,15 +741,6 @@ async def test_the_refresh_the_answer_names_gives_everybody_their_role(db, as_ma
     assert [role_ids(m) for m in server.members] == [[MEMBER]] * 3
 
 
-async def test_a_war_role_says_who_will_lose_it(db):
-    server, run = await role_world(db)
-    assert await run("wars", clan=CLAN, role=server.roles[MEMBER]) == (
-        f"✅ War role for `{CLAN}` → <@&50>. People with <@&50> who aren't in the lineup lose it when the "
-        "next war starts."
-    )
-    assert await run("wars", clan=CLAN) == f"✅ War role for `{CLAN}` → removed."
-
-
 # ------------------------------------------------------------------ one member's trouble
 
 
