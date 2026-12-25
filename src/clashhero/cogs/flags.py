@@ -12,7 +12,7 @@ from discord.ext import commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, closed_channels, closed_lines, send_embeds
-from clashhero.cogs._log_embeds import clan_author, player_embed, player_ref, profile_view
+from clashhero.cogs._log_embeds import clan_author, found_late, player_embed, player_ref, profile_view
 from clashhero.cogs.logs import log_field_name
 from clashhero.constants import SERVER_LOG_TYPES
 from clashhero.events import MemberJoined
@@ -450,6 +450,7 @@ class Flags(BaseCog):
             badge_url=clan["badge_url"] if clan else None,
             at=now,
         )
+        found_late(embed, event.since, now)
         await send_server_log(self.bot, guild_id, ALERT_LOG, embed, view=profile_view(event.member.tag))
 
 

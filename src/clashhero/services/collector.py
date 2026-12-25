@@ -23,7 +23,7 @@ from collections import ChainMap, Counter, defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from datetime import time as dtime
 from typing import TYPE_CHECKING, Any
@@ -252,6 +252,14 @@ def minutes_ago(read: datetime | None, now: datetime) -> bool:
     """Whether a read (None: not known) was at most CLAN_CHANGE_WINDOW ago. After a longer gap, such as
     the bot being off, a clan change since may be days old, and there may have been several."""
     return read is not None and now - read <= CLAN_CHANGE_WINDOW
+
+
+def dated(events: list[ev.ClashEvent], read: datetime | None, now: datetime) -> list[ev.ClashEvent]:
+    """``events`` that a read at ``now`` found, each knowing the read before it (``read``) if that wasn't
+    minutes ago."""
+    if read is None or minutes_ago(read, now):
+        return events
+    return [replace(e, since=read) if isinstance(e, ev.Change) else e for e in events]
 
 
 def finish_problem(
@@ -909,7 +917,7 @@ class Collector:
         settings = diff_settings(old.settings, new.settings)
         if settings:
             events.append(ev.ClanSettingsChanged(new.tag, new.name, tuple(settings)))
-        return events
+        return dated(events, last_read, now)
 
     async def _catch_up_donations(self, clan: ClanSnap, now: datetime) -> None:
         """Raise the members' stored donations of this season to the game's own counts, which start with
@@ -1129,7 +1137,7 @@ class Collector:
         self._players[tag] = new
         self._player_seen[tag] = now
         self._active.discard(tag)
-        for event in events:
+        for event in dated(events, seen, now):
             self.dispatch(event)
         for fight in fights:
             self.dispatch(_battle_event(new, fight))
