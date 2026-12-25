@@ -90,13 +90,14 @@ class RunningBot(ClashHeroBot):
             await asyncio.wait(running)
 
     async def read(self, *what, ago=timedelta(0)):
-        """Read clans (by tag) and players, one after the other."""
+        """Read clans (by tag) and players, one after the other, within a minute that ends then."""
         for tag in what:
             if tag in self.coc.clans:
                 await self.collector._poll_clan(tag, datetime.now(UTC) - ago)
             else:
                 await self.collector._poll_player(tag, datetime.now(UTC) - ago)
             await self.heard()
+        await self.get_cog("Logs").flush_now()
 
 
 @pytest.fixture

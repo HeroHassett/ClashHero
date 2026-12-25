@@ -1177,6 +1177,7 @@ async def _setup_move_logs(db):
 async def test_clan_move_follow_up_marks_own_clans(cog, sent, db):
     await _setup_move_logs(db)
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", "#OLD", "#NEW", "New Clan"))
+    await cog.flush_now()
     assert [(c[0], c[1], c[2]) for c in sent] == [("channel", 100, "<@&7>"), ("channel", 200, None)]
     by_channel = {c[1]: c[3] for c in sent}
     assert "this server's clans" in by_channel[100].description
@@ -1191,6 +1192,7 @@ async def test_clan_move_skips_untracked_or_incomplete(cog, sent, db):
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", "#OLD", None, None))
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", "#ELSE", "#NEW", "New"))
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", None, "#NEW", "New"))
+    await cog.flush_now()
     assert sent == []
 
 
