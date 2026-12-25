@@ -166,13 +166,13 @@ async def cancel_removals(db: Database, guild_id: int, user_id: int, role_ids: I
         )
 
 
-async def due_removals(db: Database, guild_id: int, user_id: int, now_iso: str) -> set[int]:
+async def pending_removals(db: Database, guild_id: int, user_id: int) -> dict[int, datetime]:
+    """The roles that wait to be taken from somebody -> when their time is over."""
     rows = await db.fetchall(
-        "SELECT role_id FROM autorole_pending_removals WHERE guild_id = ? AND user_id = ? "
-        "AND remove_after <= ?",
-        (guild_id, user_id, now_iso),
+        "SELECT role_id, remove_after FROM autorole_pending_removals WHERE guild_id = ? AND user_id = ?",
+        (guild_id, user_id),
     )
-    return {r["role_id"] for r in rows}
+    return {r["role_id"]: datetime.fromisoformat(r["remove_after"]) for r in rows}
 
 
 async def clear_removal(db: Database, guild_id: int, user_id: int, role_id: int) -> None:

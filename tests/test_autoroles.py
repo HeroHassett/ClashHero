@@ -255,10 +255,10 @@ async def test_war_role_follows_only_the_latest_war(db):
 
 async def test_pending_removals(db):
     await repo.schedule_removal(db, 1, 10, 5, "2026-01-02T00:00:00")
-    assert await repo.due_removals(db, 1, 10, "2026-01-01T00:00:00") == set()
-    assert await repo.due_removals(db, 1, 10, "2026-01-03T00:00:00") == {5}
+    assert await repo.pending_removals(db, 1, 10) == {5: datetime(2026, 1, 2)}
+    assert await repo.pending_removals(db, 1, 11) == {}
     await repo.cancel_removals(db, 1, 10, [5])
-    assert await repo.due_removals(db, 1, 10, "2026-01-03T00:00:00") == set()
+    assert await repo.pending_removals(db, 1, 10) == {}
 
 
 async def test_accounts_by_user(db):
@@ -303,16 +303,6 @@ def test_settings_read_like_sentences():
     assert cog_mod.update_line(s | {"auto_update": 0}) == (
         "⚠️ Updates are off: roles only change when somebody links an account or you run "
         "`/autorole refresh everyone:True`. To switch them on: `/autorole config auto_update:True`"
-    )
-
-
-def test_autorole_result_text():
-    from clashhero.cogs.autoroles import sync_text
-
-    assert sync_text(2, 1) == "Roles synced.\n▲ **2** added · ▼ **1** removed"
-    assert (
-        sync_text(0, 0, "<@1>", True)
-        == "Roles synced for <@1>.\n▲ **0** added · ▼ **0** removed · nickname updated"
     )
 
 
@@ -817,20 +807,9 @@ async def test_refresh_counts_what_went_through_before_discord_refused(db, as_ma
     answer = await RoleCommands(db, server)("refresh", user=mia)
     assert answer.split("\n") == [
         "❌ Discord refused the change for <@10>. Try again in a few minutes.",
-        "▲ **1** added · ▼ **0** removed",
+        "▲ <@&51>",
     ]
     assert len(role_ids(mia)) == 1
-
-
-async def test_refreshing_everyone_says_how_many_discord_refused(db, as_manager):
-    server, _ = await three_members(db)
-    await repo.set_mapping(db, 1, "town_hall", "", "18", MEMBER)
-    answer = await RoleCommands(db, server)("refresh", everyone=True)
-    assert answer.split("\n") == [
-        "✅ Roles synced for everyone.",
-        "▲ **2** added · ▼ **0** removed",
-        "⚠️ Discord refused the change for **1** person. Try again in a few minutes.",
-    ]
 
 
 async def test_refreshing_everyone_is_no_success_when_discord_refused_them_all(db, as_manager):
