@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -254,6 +255,14 @@ async def test_an_alert_can_be_added_again_to_change_it_when_there_are_enough(tr
     assert await alerts_left(db, BOB) == [(ALICE, 0, 0)]
     await track.run("add", ALICE, AMY, channel=NS(id=7), attacks=False)
     assert await alerts_left(db, AMY) == [(ALICE, 0, 1), (ALICE, 7, 0)]
+
+
+async def test_two_alerts_moved_to_the_same_channel_stay_where_they_are(track, db):
+    """Also what else the command would have changed. The one to Alice's DMs was moved into the channel."""
+    refusal = f"Two alerts for [Amy]({player_link(AMY)}) would post in <#8>, so nothing was changed."
+    with pytest.raises(ResolveError, match=re.escape(refusal)):
+        await track.run("edit", ALICE, AMY, channel=NS(id=8, mention="<#8>"), attacks=False)
+    assert await alerts_left(db, AMY) == [(ALICE, 0, 1), (ALICE, 7, 1)]
 
 
 async def test_an_alert_moved_from_dms_to_a_channel_needs_a_place_there(track, db, monkeypatch):

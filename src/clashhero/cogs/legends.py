@@ -3052,11 +3052,15 @@ class Legends(BaseCog):
                 where = channel or self.bot.get_channel(s["channel_id"])
                 if cant_ping := check_can_ping(interaction, ping_role, where):
                     note = f"\n{cant_ping}"
-        for s in subs:
-            try:
-                await repo.update_subscription(self.db, s["id"], **changes)
-            except sqlite3.IntegrityError as e:  # would duplicate an existing alert
-                raise ResolveError("That would duplicate an existing alert.") from e
+        try:
+            async with self.db.batch():  # all of them or none
+                for s in subs:
+                    await repo.update_subscription(self.db, s["id"], **changes)
+        except sqlite3.IntegrityError as e:  # a person has one alert for a player in a channel
+            who = L.player_ref(await _player_name(self.bot, tag), tag)
+            raise ResolveError(
+                f"Two alerts for {who} would post in {channel.mention}, so nothing was changed."
+            ) from e
         await interaction.response.send_message(
             embed=ok_embed(f"Updated {_alerts(len(subs))} for {await self._stored_who(tag)}.{note}"),
             ephemeral=True,
