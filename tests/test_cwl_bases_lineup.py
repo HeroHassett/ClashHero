@@ -417,6 +417,21 @@ async def test_a_kept_base_a_clanmate_was_given_meanwhile_isnt_theirs_any_more(d
     assert await held(w) == {"Alpha": first["Bravo"], "Charlie": first["Alpha"]}
 
 
+async def test_a_swap_because_a_clanmate_has_the_base_by_now_blames_no_three_star(db, monkeypatch):
+    """Only 3-starred bases are swapped, and nobody's was. Alpha comes back when Charlie has her base, and
+    waits for another one until a leader adds some and presses Re-pick."""
+    w = await sent(db, monkeypatch, "Ring", "Moat", reuse_when_out=True, only_three_starred=True)
+    w.rid = await rounds.prepare_round(w.bot, event(2))
+    for lineup in ((BRAVO, CHARLIE), (ALPHA, BRAVO, CHARLIE)):
+        w.bot.lineups["#W2"] = lineup
+        await minute_check(w)
+    assert (await rows_by_tag(db, w.rid))["#P1"]["reason"] == "paused"
+    await add_bases(db, "Spiral", "Tower")
+    await rounds.repick_round(w.bot, w.rid)
+    await rounds.send_round(w.bot, w.rid, by=7)
+    assert "Time to swap: here's a fresh base." in w.dms.to(101)[-1].embed.description
+
+
 async def test_a_base_two_players_have_on_purpose_survives_a_swap_and_back(db, monkeypatch):
     """A leader gave Alpha the base that Bravo has in round 1, and round 2 swaps nobody."""
     w = await drafted(db, monkeypatch, "Ring", "Moat", "Spiral", auto_send=False, swap_every=2)
