@@ -515,6 +515,17 @@ def test_the_rank_under_the_trophies_doesnt_cut_the_season(monkeypatch):
     assert "Nov 30 – Dec 28, 2026" in texts and " · end of Dec 27" in texts
 
 
+@pytest.mark.parametrize("trophies", [5303, 4444])  # the widest number there is
+def test_a_final_that_isnt_the_games_own_is_marked(monkeypatch, trophies):
+    """Also beside the longest season name there is: the mark took its room."""
+    summary, _ = build(28, season="2026-11-30")
+    now = datetime(2026, 12, 28, 18, tzinfo=UTC)
+    card = replace(card_for(summary, season="2026-11-30", now=now), trophies=trophies)
+    assert f"{trophies:,}" in _texts_in(monkeypatch, "_season_header", card)
+    head = _texts_in(monkeypatch, "_season_header", replace(card, trophies_estimated=True))
+    assert f"~{trophies:,}" in head and "Nov 30 – Dec 28, 2026" in head
+
+
 def test_each_average_says_its_days(monkeypatch):
     texts, _ = _season_texts(monkeypatch, 6, {})
     assert texts.count("5 active days") == 3

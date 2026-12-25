@@ -1186,6 +1186,7 @@ def season_logs_embed(
     ends: Mapping[str, int] | None = None,
     rank_now: int | None = None,
     trophies_day: str | None = None,
+    trophies_estimated: bool = False,
     cut_short: Collection[str] = (),
 ) -> discord.Embed:
     """The /legends logs history view: the player's line, the attacks and defenses won, and a
@@ -1193,9 +1194,10 @@ def season_logs_embed(
     the footer. ``today``: the day's index in the season while it runs, None once it's over;
     ``ranks``: end-of-day global ranks by legend day; ``ends``: the trophies in the same rankings, for the
     days that aren't recorded; ``rank_now``: today's live rank; ``trophies_day``: the day ``trophies`` are
-    from, when they couldn't be read today; ``cut_short``: days recorded only in part."""
+    from, when they couldn't be read today; ``trophies_estimated``: they aren't the game's official final,
+    and get the mark of :func:`history_embed`; ``cut_short``: days recorded only in part."""
     e = _player_embed(name, tag, color)
-    line = _profile_line(town_hall, league, trophies, trophies_day)
+    line = _profile_line(town_hall, league, trophies, trophies_day, trophies_estimated)
     span = season_span(window)
     attacks_won = sum(1 for h in summary.attack_hits if h.stars is not None and h.stars >= 1)
     defenses_won = sum(1 for h in summary.defense_hits if h.stars == 0 and not h.autofill)
@@ -1223,6 +1225,8 @@ def season_logs_embed(
         shown = body[dropped:]
     days = (window.end.date() - window.start.date()).days
     footer = [f"Day {today + 1 if today is not None else days}/{days} ({span})"]
+    if trophies_estimated:
+        footer.append(FINAL_KEY)
     for mark, key in ((RESET_MARK, RESET_KEY), (PART_MARK, PART_KEY)):
         if any(mark in row for row in shown):
             footer.append(key)

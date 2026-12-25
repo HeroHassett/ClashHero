@@ -2728,7 +2728,8 @@ class SeasonCard:
     """What the season card shows. ``days``: every legend day of the season window, in order;
     ``today``: the index of today in ``days`` while the season runs, None once it's over;
     ``trophies``: now (or final); ``trophies_day``: the day they're from when they couldn't be read
-    today, which is then left out; ``rank``: the global rank, live when ``rank_day`` is None, else
+    today, which is then left out; ``trophies_estimated``: the last count, which isn't the game's own
+    final (``~5,303``); ``rank``: the global rank, live when ``rank_day`` is None, else
     at the end of that day; ``cap``: battles a day (None for tiers without a daily cap). The
     per-day averages are over the days with battles of that kind (``attack_days``,
     ``defense_days``; ``net_days`` with either). ``auto_defenses``: how many of ``defenses`` the
@@ -2741,6 +2742,7 @@ class SeasonCard:
     today: int | None = None
     trophies: int | None = None
     trophies_day: date | None = None
+    trophies_estimated: bool = False
     league: str | None = None
     rank: int | None = None
     rank_day: date | None = None
@@ -2926,7 +2928,7 @@ def _season_header(
     _draw_logo(canvas, draw)
     right = _season_trophies(canvas, draw, card, images)
     middle = _px(SEASON_CENTER_X)
-    _season_block(draw, card, middle, right - _px(24))
+    _season_block(draw, card, middle, right - _px(14))
 
     x = _px(PAD + LOGO_SIZE + 22)
     max_w = middle - _px(24) - x
@@ -3011,7 +3013,7 @@ def _season_trophies(
     _tracked(draw, right, _px(HEADER_TOP + 18), label, label_font, DIM, _px(1.6), "right")
     left = right - sum(label_font.getlength(c) for c in label) - _px(1.6) * (len(label) - 1)
 
-    value = f"{card.trophies:,}" if card.trophies is not None else "—"
+    value = _approx(card.trophies, card.trophies_estimated, ",") if card.trophies is not None else "—"
     big = _inter(46, 700)
     base = _px(HEADER_TOP + 62)
     vx = right - big.getlength(value)
