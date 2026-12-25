@@ -293,7 +293,7 @@ async def test_a_form_that_ran_out_says_that_nothing_was_saved(db, two_accounts)
         assert after["view"] is None and await me.where() == {"#PQL": SUB}
 
 
-async def test_a_second_press_while_the_first_one_works_does_nothing(db, january, monkeypatch):
+async def test_a_second_press_while_the_first_one_works_does_nothing(db, january, logged, monkeypatch):
     me = Member(db, january)
     await me.sign_up()
     real, again = views.signup, []
@@ -306,8 +306,9 @@ async def test_a_second_press_while_the_first_one_works_does_nothing(db, january
 
     monkeypatch.setattr(views, "signup", slow)
     await me.press(SEVEN)
-    assert await me.where() == {"#PQL": SEVEN}
+    assert await me.where() == {"#PQL": SEVEN} and len(logged) == 1  # not saved as the other one before
     assert [c[0] for c in again[0].response.calls] == ["defer"]  # no "This interaction failed"
+    assert again[0].original_edits == []
 
 
 async def test_a_roster_closed_or_deleted_while_the_form_was_open(db, january):
