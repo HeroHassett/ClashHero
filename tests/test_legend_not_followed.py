@@ -774,6 +774,14 @@ async def test_a_player_never_seen_has_a_name(db, drawn):  # noqa: F811
     assert ids(msg["view"]) == [f"lg:dcl:{TAG[1:]}:{YESTERDAY}"]  # there's no season history
 
 
+@pytest.mark.parametrize("night, known", [(YESTERDAY, True), (SEASON, True), ("2026-11-29", False)])
+async def test_a_player_only_the_ranking_knows_has_a_season_page(db, drawn, night, known):  # noqa: F811
+    """Its nights of this season are there to look at. It had no button to them."""
+    await ranks.store_full_ranking(db, night, [(TAG, 606, 5324)])
+    msg = await day_command(db, Api(today_log(), name="Zoe"))
+    assert (ids(msg["view"])[-1] == f"lg:logs:{TAG[1:]}") is known
+
+
 async def test_a_day_followed_to_its_end_needs_no_read(left, drawn):  # noqa: F811
     api = Api()
     msg = await day_command(left, api, days_ago=15)
