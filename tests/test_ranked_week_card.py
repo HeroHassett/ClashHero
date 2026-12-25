@@ -111,6 +111,31 @@ def test_overflow_cjk_and_missing_values():
     assert open_png(render(trophies=None, player_name="", trophy_icon=None, rank=43)).width == 1000
 
 
+@pytest.fixture
+def texts(monkeypatch):
+    """What's written on a picture: where each text begins and ends."""
+    seen = {}
+    real = cards._game_text
+
+    def draw(pen, x, cy, text, size, fill=cards.WHITE, anchor="l"):
+        width = real(pen, x, cy, text, size, fill, anchor)
+        left = x - {"l": 0, "m": width / 2, "r": width}[anchor]
+        seen[text if isinstance(text, str) else "".join(s for s, _ in text)] = (left, left + width)
+        return width
+
+    monkeypatch.setattr(cards, "_game_text", draw)
+    return seen
+
+
+def test_the_dates_of_a_past_week_have_room_beside_a_long_name(texts):
+    render(player_name="M" * 15, trophies=10000, rank=10000, when="Week of Nov\xa030 – Dec\xa028")
+    [name] = [span for text, span in texts.items() if text.startswith("MM")]
+    rank, label, total, when = (texts[t] for t in ("#10000", "Total:", "10000", "Week of Nov 30 – Dec 28"))
+    assert rank[1] < name[0] and name[1] < label[0]
+    trophy, view_signs = cards._px(6 + 38), cards._px(881)
+    assert total[1] + trophy < when[0] and when[1] < view_signs
+
+
 # ------------------------------------------------------------------ commands
 
 
@@ -249,6 +274,18 @@ async def test_day_shows_the_week_grid_below_legend_one(db, monkeypatch, spy):
     kw = spy["week"]
     assert (kw["cap"], kw["trophies"]) == (30, 67)
     assert [(b.trophies, b.stars) for b in kw["attacks"]] == [(40, 3), (1, 0)]
+
+
+async def test_only_a_past_weeks_picture_names_the_week(db, monkeypatch, texts):
+    """Two of them looked the same. The game has no dates there, and /legends week has them in its text."""
+    await _setup(db, monkeypatch, "Legend II")
+    await db.execute("INSERT INTO legend_days VALUES (?, '2026-11-08', ?, 67, 67)", (TAG, SEASON))
+    await run(db, cog.Legends.legends_day, 0)
+    monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 11, 9, 5, 1, tzinfo=UTC))
+    await run(db, cog.Legends.legends_week, 1)
+    assert not any("Nov" in text for text in texts)
+    await run(db, cog.Legends.legends_day, 6)
+    assert "Week of Nov 2 – Nov 9" in texts
 
 
 async def test_day_keeps_the_list_for_legend_one(db, monkeypatch, spy):

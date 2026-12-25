@@ -1183,9 +1183,11 @@ async def _week_image(
     trophies: int | None,
     rank: int | None = None,
     flag: bytes | None = None,
+    window: Window | None = None,
 ) -> discord.File | None:
     """The weekly-tournament grid (the game's battle log for tiers below Legend I), or None
-    (logged) if it can't be drawn."""
+    (logged) if it can't be drawn. ``window``: the week, for a reply that is only the image: once it's
+    over, the picture says which one it was."""
     try:
         png = await asyncio.to_thread(
             cards.render_ranked_week,
@@ -1199,6 +1201,7 @@ async def _week_image(
             rank=rank,
             flag=flag,
             tracked=_tracked(days),
+            when=E.week_period(window.id) if window is not None and window.end <= _now() else None,
         )
     except Exception:
         log.exception("Couldn't draw the ranked week card for %s", tag)
@@ -1319,7 +1322,7 @@ async def _day_reply(
     flag = await _country_flag(bot, tag)
     file = None
     if weekly:
-        file = await _week_image(tag, name, league, week.days, week.trophies, rank, flag)
+        file = await _week_image(tag, name, league, week.days, week.trophies, rank, flag, week.window)
     else:
         today = day == legend_day_id(now)
         trophies = end
@@ -1933,7 +1936,9 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
         if not any(map(_known, played.days)):
             card.embed = await _no_record(bot, player, day, guild_id, week=True)
             return card
-        card.file = await _week_image(tag, name, league, played.days, played.trophies, rank, flag)
+        card.file = await _week_image(
+            tag, name, league, played.days, played.trophies, rank, flag, played.window
+        )
         if card.file is None:
             card.embed = fail_embed(f"Couldn't draw {discord.utils.escape_markdown(name)}'s week.")
         if played.trophies is None:

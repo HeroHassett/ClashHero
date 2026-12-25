@@ -120,8 +120,8 @@ def week_span(week_id: str) -> str:
 
 
 def week_period(week_id: str, through: str | None = None) -> str:
-    """What the armies of a ranked week are headed with: ``Week of Dec 21 – Dec 28``, and ``· through
-    Dec 23`` when there are only those up to that day."""
+    """A ranked week by name: ``Week of Dec 21 – Dec 28``, and ``· through Dec 23`` for a page that has only
+    the battles up to that day."""
     return f"Week of {week_span(week_id)}" + (f" · through {_unbroken(_date(through))}" if through else "")
 
 
