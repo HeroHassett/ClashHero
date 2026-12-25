@@ -28,10 +28,11 @@ from clashhero.cogs._base import (
     BaseCog,
     check_can_ping,
     check_can_post,
+    clans_text,
     closed_channels,
     closed_lines,
     keep_running,
-    private_log_line,
+    make_log_public,
 )
 from clashhero.cogs._options import CHANNEL_OPTION, NEEDED_CLAN_OPTION
 from clashhero.constants import CLAN_LOG_TYPES, ROLE_RANK, SERVER_LOG_TYPES
@@ -163,11 +164,12 @@ LOG_FIELD_NAMES = {
 MAX_EMBED_FIELDS = 25
 # What a log leaves out in a channel that has War start / end too, as that post says it already.
 SAID_THERE = {
-    "cwl_lineup_change": "the names stand in that post",
-    "war_missed": "that post says it when nobody missed",
-    "cwl_missed": "that post says it when nobody missed",
+    "cwl_lineup_change": "that post already names the changes",
+    "war_missed": "that post already says when nobody missed",
+    "cwl_missed": "that post already says when nobody missed",
 }
-# The logs that need the clan's war log to be public. Whether a private one hides CWL rounds too isn't known.
+# The logs that need the clan's war log to be public. Whether a private one hides CWL rounds too isn't known,
+# so the warning is about regular wars only.
 NEED_WAR_LOG = frozenset({"war_state", "war_attacks", "war_missed"})
 
 
@@ -179,7 +181,9 @@ def private_lines(
     names = [escape_markdown(shown_name(name, tag)) for tag, name in clans if tag in private]
     if not names or NEED_WAR_LOG.isdisjoint(kinds):
         return []
-    return [f"{ICONS['warning']} {private_log_line(names)}"]
+    has, its = ("has a private war log", "its") if len(names) == 1 else ("have private war logs", "their")
+    unseen = f"so I can't see {its} regular wars and nothing is posted about them"
+    return [f"{ICONS['warning']} {clans_text(names)} {has}, {unseen}. {make_log_public(len(names))}"]
 
 
 @dataclass(frozen=True)

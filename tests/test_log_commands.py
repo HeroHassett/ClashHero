@@ -26,7 +26,7 @@ NOTHING_YET = (
     "leave shows up about a minute after it happens)."
 )
 PRIVATE = (
-    "⚠️ **Alpha** has a private war log, so I can't see its wars and nothing is posted for it. "
+    "⚠️ **Alpha** has a private war log, so I can't see its regular wars and nothing is posted about them. "
     "Its leader can make it public in the clan's settings in the game."
 )
 CANT_PING = "\n⚠️ I can't ping <@&9> yet: make the role mentionable, or give me Mention Everyone."
@@ -200,9 +200,9 @@ async def test_a_server_log_says_the_same(bot):
 @pytest.mark.parametrize(
     ("kind", "twice"),
     [
-        ("cwl_lineup_change", "the names stand in that post."),
-        ("war_missed", "that post says it when nobody missed."),
-        ("cwl_missed", "that post says it when nobody missed."),
+        ("cwl_lineup_change", "that post already names the changes."),
+        ("war_missed", "that post already says when nobody missed."),
+        ("cwl_missed", "that post already says when nobody missed."),
         ("war_state", None),
     ],
 )
