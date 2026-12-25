@@ -2695,7 +2695,8 @@ class SeasonPoint:
         return _signed(self.defense) if self.defense else "+0" if self.weekly else "−0"
 
 
-MAX_DETAIL_HEROES = 4
+DETAIL_HEROES = 4  # the most used, on every detailed card
+OFTEN_USED = 0.1  # of the attacks: another hero with that many is on it too
 
 
 @dataclass(frozen=True)
@@ -2713,10 +2714,16 @@ class SeasonDetails:
     def level(self, unit: Unit) -> int | None:
         return self.levels.get(unit.name) if self.levels and unit.name else None
 
+    @property
+    def shown_heroes(self) -> tuple[HeroUsage, ...]:
+        """The heroes on the card, most used first: whoever switches between two armies has up to six."""
+        often = sum(h.uses >= OFTEN_USED * self.attacks for h in self.heroes)
+        return self.heroes[: max(DETAIL_HEROES, often)]
+
     def icon_names(self) -> set[str]:
         """Units drawn on the card, for fetching their icons."""
         names: set[str] = set()
-        for h in self.heroes[:MAX_DETAIL_HEROES]:
+        for h in self.shown_heroes:
             names |= {u.name for u in (h.hero, *h.equipment, *([h.pet] if h.pet else [])) if u.name}
         if self.army is not None:
             names |= self.army.army.names()
@@ -3622,7 +3629,7 @@ def army_columns(army: Army) -> tuple[list[ArmyColumn], int]:
 def _heroes_height(details: SeasonDetails) -> int:
     if not details.heroes:
         return HEROES_EMPTY_H
-    rows = math.ceil(len(details.heroes[:MAX_DETAIL_HEROES]) / HERO_COLS)
+    rows = math.ceil(len(details.shown_heroes) / HERO_COLS)
     return HEROES_HEAD + rows * HERO_CELL_H + (rows - 1) * HERO_GAP + HEROES_FOOT
 
 
@@ -3687,8 +3694,8 @@ def _details_heroes(
     images: _IconImages,
     over: bool,
 ) -> None:
-    """Up to four heroes, most used first, two a row. The levels are today's, which a season that's
-    ``over`` has to say."""
+    """The heroes, most used first, two a row. The levels are today's, which a season that's ``over`` has
+    to say."""
     height = _heroes_height(details)
     _card_panel(canvas, top, height)
     _panel_title(draw, top, "HEROES, PETS & EQUIPMENT")
@@ -3697,7 +3704,7 @@ def _details_heroes(
         return
     _panel_rate(draw, top, "", "most-used gear" + " · current levels" * (over and bool(details.levels)))
     cell_w = (DETAILS_W - (HERO_COLS - 1) * HERO_GAP) / HERO_COLS
-    for i, usage in enumerate(details.heroes[:MAX_DETAIL_HEROES]):
+    for i, usage in enumerate(details.shown_heroes):
         row, col = divmod(i, HERO_COLS)
         x = DETAILS_L + col * (cell_w + HERO_GAP)
         y = top + HEROES_HEAD + row * (HERO_CELL_H + HERO_GAP)
