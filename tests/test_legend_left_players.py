@@ -386,6 +386,20 @@ async def test_the_tables_mark_the_day_a_player_left(left):
     assert week_rows(embed)["Dec 24"][:2] == ["5000", "5040"] and "*" not in embed.footer.text
 
 
+async def test_the_season_card_leaves_the_day_a_player_left_out_of_the_averages(left, drawn):
+    """She attacked on December 3, and once more on the 4th before she left."""
+    for day, won, count in (("2026-12-03", 20, 5120), ("2026-12-04", 40, 5160)):
+        await left.execute(
+            "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+            "occurred_at) VALUES (?, ?, ?, 'attack', ?, ?, ?)",
+            (TAG, day, SEASON, won, count, f"{day}T09:00:00+00:00"),
+        )
+    await page(left, "season")
+    card = drawn["season"]
+    assert (card.offense_per_day, card.net_per_day, card.net_days) == (20, 20, 1)
+    assert [p.day.isoformat() for p in card.shown if p.partial] == ["2026-12-04"]
+
+
 async def test_the_text_of_a_day_nobody_recorded(left, monkeypatch):
     """The reply when the image can't be drawn."""
 
