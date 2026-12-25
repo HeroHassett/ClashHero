@@ -123,15 +123,34 @@ def parse_tags(text: str) -> list[str]:
     return out
 
 
-def check_eligibility(roster: Mapping[str, Any], town_hall: int | None, heroes: int | None) -> str | None:
+class Reason(str):
+    """Why one player can't be on a roster ("needs TH14+ (is TH12)"), with the ``heading`` for
+    several with the same reason ("Town Hall below 14"; default: the text itself). Both may hold a
+    roster's name: escape them when shown."""
+
+    heading: str
+
+    def __new__(cls, text: str, heading: str = "") -> Reason:
+        reason = super().__new__(cls, text)
+        reason.heading = heading or text[:1].upper() + text[1:]
+        return reason
+
+
+NOT_LINKED = Reason("not linked to a Discord user")
+SITS_OUT = Reason("signed up as not participating", "Not participating")
+
+
+def check_eligibility(roster: Mapping[str, Any], town_hall: int | None, heroes: int | None) -> Reason | None:
     """Reason the account can't join, or None if it can."""
     th = town_hall or 0
-    if roster["min_th"] and th < roster["min_th"]:
-        return f"needs TH{roster['min_th']}+ (is TH{th})"
-    if roster["max_th"] and th > roster["max_th"]:
-        return f"max TH{roster['max_th']} (is TH{th})"
-    if roster["min_heroes"] and (heroes or 0) < roster["min_heroes"]:
-        return f"needs {roster['min_heroes']}+ combined hero levels (has {heroes or 0})"
+    low, high, levels = roster["min_th"], roster["max_th"], roster["min_heroes"]
+    if low and th < low:
+        return Reason(f"needs TH{low}+ (is TH{th})", f"Town Hall below {low}")
+    if high and th > high:
+        return Reason(f"max TH{high} (is TH{th})", f"Town Hall above {high}")
+    if levels and (heroes or 0) < levels:
+        text = f"needs {levels}+ combined hero levels (has {heroes or 0})"
+        return Reason(text, f"Fewer than {levels} hero levels")
     return None
 
 

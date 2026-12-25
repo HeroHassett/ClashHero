@@ -34,6 +34,7 @@ from clashhero.repos import cwl_stars
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights_mod
 from clashhero.repos import rosters as repo
+from clashhero.repos import war as war_repo
 from clashhero.repos.push_events import cwl_over
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import FAILURES, not_updated, send_server_log, send_to_channel
@@ -145,6 +146,61 @@ def _val(row: Mapping[str, Any], key: str) -> Any:
     return row[key] if key in row.keys() else None
 
 
+class Skipped(str):
+    """The sentence that says why one player was left out. By its ``heading`` and ``name`` (Markdown)
+    ``skipped_text`` lists several together."""
+
+    heading: str
+    name: str
+
+    def __new__(cls, name: str, tag: str, reason: repo.Reason) -> Skipped:
+        shown = f"`{tag}`" if name == tag else md_name(name)
+        who = shown if name == tag else f"**{shown}** (`{tag}`)"
+        skipped = super().__new__(cls, f"{who}: {md_name(reason)}.")
+        skipped.heading, skipped.name = reason.heading, shown
+        return skipped
+
+
+# What a roster manager can do about a reason, by its heading.
+WAYS_ON = {
+    repo.NOT_LINKED.heading: "Link them with `/link create`, or let players in without a link: "
+    "`/roster edit allow_unlinked:True`."
+}
+
+
+def skipped_text(errors: Sequence[str], limit: int = 1000, *, ways_on: bool = True) -> str:
+    """Why players were left out (``Skipped``; other errors come last): one or two with a sentence
+    each, more under every reason once, the most common first. ``ways_on``: with what a roster
+    manager can do about it."""
+    by_reason: dict[str, list[Skipped]] = {}
+    others = []
+    for e in errors:
+        if isinstance(e, Skipped):
+            by_reason.setdefault(e.heading, []).append(e)
+        else:
+            others.append(e)
+    lines: list[str] = []
+    for room in (700, 300, 150, 60, 1):  # characters of names per reason, until it all fits
+        lines = []
+        for heading, players in sorted(by_reason.items(), key=lambda reason: -len(reason[1])):
+            if len(errors) <= 2:
+                lines += players
+            else:
+                names = names_text([p.name for p in players], room, bold=False)
+                lines += [f"**{md_name(heading)} ({len(players)})**", names]
+            if ways_on and heading in WAYS_ON:
+                lines.append(f"-# {WAYS_ON[heading]}")
+        lines += others
+        if len("\n".join(lines)) <= limit:
+            break
+    return clip_lines(lines, limit)
+
+
+def with_skipped(text: str, heading: str, errors: Sequence[str]) -> str:
+    """``text``, then who was left out under ``heading``."""
+    return f"{text}\n\n{heading}\n{skipped_text(errors)}" if errors else text
+
+
 @dataclass
 class SignupResult:
     added: list[str] = field(default_factory=list)  # names (raw: escaped when shown)
@@ -177,8 +233,8 @@ class SignupResult:
         return "\n".join(lines) or "Nothing changed."
 
     def embed(self) -> discord.Embed:
-        """Green with what changed or was already done (and a "Skipped" field for errors), or
-        red when nothing was."""
+        """Green with what changed or was already done (then who wasn't added), or red when nothing
+        was."""
         parts = []
         if self.added:
             parts.append(f"Signed up {names_text(self.added)}.")
@@ -186,21 +242,10 @@ class SignupResult:
         if self.unchanged:
             parts.append(self._unchanged_text())
         if parts:
-            e = ok_embed(clip_lines(parts, 3900))
-            if self.errors:
-                e.add_field(
-                    name=f"Skipped ({len(self.errors)})",
-                    value=clip_lines([f"❌ {x}" for x in self.errors]),
-                    inline=False,
-                )
-            return e
-        if len(self.errors) == 1:
-            return fail_embed(self.errors[0])
-        if not self.errors:
-            return fail_embed("Nothing changed.")
-        e = fail_embed(f"Nobody was signed up ({len(self.errors)} skipped).")
-        e.add_field(name="Why", value=clip_lines([f"• {x}" for x in self.errors]), inline=False)
-        return e
+            return ok_embed(with_skipped(clip_lines(parts, 3000), "Not added:", self.errors))
+        if len(self.errors) > 1:
+            return fail_embed(f"Nobody was signed up.\n\n{skipped_text(self.errors)}")
+        return fail_embed(skipped_text(self.errors) or "Nothing changed.")
 
 
 @dataclass
@@ -218,17 +263,16 @@ def removed_embed(removed: Sequence[str], roster_name: str) -> discord.Embed:
 
 
 def move_embed(res: MoveResult, roster_name: str, group: str | None) -> discord.Embed:
-    """Result of /roster manage move: green if anyone moved, with a "Not moved" field."""
+    """Result of /roster manage move: green if anyone moved, then who didn't."""
     where = f"**{md_name(roster_name)}**" + (f" · **{md_name(group)}**" if group else "")
     lines = []
     if res.moved:
         lines.append(f"Moved {names_text(res.moved)} to {where}.")
     if res.unchanged:
         lines.append(f"Already there: {names_text(res.unchanged)}.")
-    e = ok_embed("\n".join(lines)) if lines else fail_embed(f"Nobody was moved to {where}.")
-    if res.errors:
-        e.add_field(name=f"Not moved ({len(res.errors)})", value=clip_lines(res.errors), inline=False)
-    return e
+    if lines:
+        return ok_embed(with_skipped("\n".join(lines), "Not moved:", res.errors))
+    return fail_embed(f"Nobody was moved to {where}.\n\n{skipped_text(res.errors)}".rstrip())
 
 
 @dataclass
@@ -254,14 +298,10 @@ def apply_embed(roster_name: str, done: Applied) -> discord.Embed:
             lines.append(f"New on the roster: {names_text(done.added, 600)}")
         if done.demoted:
             lines.append(f"{arrow('down')} From Confirmed to Substitutes: {names_text(done.demoted, 600)}")
-        e = ok_embed("\n".join(lines))
-    elif done.errors:
-        e = fail_embed(f"Nothing changed on **{name}**.")
-    else:
-        e = ok_embed(f"**{name}** already has this lineup.")
+        return ok_embed(with_skipped("\n".join(lines), "Not added:", done.errors))
     if done.errors:
-        e.add_field(name=f"Not added ({len(done.errors)})", value=clip_lines(done.errors), inline=False)
-    return e
+        return fail_embed(with_skipped(f"Nothing changed on **{name}**.", "Not added:", done.errors))
+    return ok_embed(f"**{name}** already has this lineup.")
 
 
 def closed_text(roster: Mapping[str, Any], now: datetime) -> str:
@@ -470,6 +510,7 @@ async def _signup_locked(
         target = await repo.self_group_id(db, roster["id"])
     out = sitting_out_ids(groups.values())
     target_out = target in out
+    full = repo.Reason(f"the roster is full ({roster['max_members']})", "The roster is full")
     links = await db.links_for_tags(tags)
     count = await repo.signed_up_count(db, roster["id"])
     limit = roster["max_accounts_per_user"]
@@ -506,7 +547,7 @@ async def _signup_locked(
                 continue
             if was_out and not target_out:  # back in: it takes a slot again
                 if count >= roster["max_members"]:
-                    res.errors.append(f"{md_name(name)}: the roster is full ({roster['max_members']}).")
+                    res.errors.append(Skipped(name, tag, full))
                     continue
                 if await over_limit(owner):
                     res.errors.append(f"{md_name(name)}: you can sign up at most {limit} account(s).")
@@ -518,27 +559,24 @@ async def _signup_locked(
                 (roles.check if target_out else roles.give).add(owner)
             continue
         if not target_out and count >= roster["max_members"]:
-            res.errors.append(f"`{tag}`: the roster is full ({roster['max_members']}).")
+            res.errors.append(Skipped(name, tag, full))
             continue
         if owner is None and not roster["allow_unlinked"]:
-            res.errors.append(f"`{tag}` isn't linked to a Discord user (this roster needs linked accounts).")
+            res.errors.append(Skipped(name, tag, repo.NOT_LINKED))
             continue
         if info is None:
-            res.errors.append(f"`{tag}`: player not found.")
+            res.errors.append(Skipped(name, tag, repo.Reason("player not found")))
             continue
         reason = repo.check_eligibility(roster, info["town_hall"], info["heroes_total"])
         if reason:
-            res.errors.append(f"{md_name(name)} `{tag}`: {reason}.")
+            res.errors.append(Skipped(name, tag, reason))
             continue
         if not roster["allow_multi_signup"]:
             other = await repo.other_roster_in_category(
                 db, roster["guild_id"], roster["category"], tag, roster["id"]
             )
             if other is not None:
-                res.errors.append(
-                    f"{md_name(name)} is already on **{md_name(other['name'])}** "
-                    f"({CATEGORY_LABELS.get(roster['category'], roster['category'])})."
-                )
+                res.errors.append(Skipped(name, tag, repo.Reason(f"already on {other['name']}")))
                 continue
         if not target_out and await over_limit(owner):
             res.errors.append(f"{md_name(name)}: you can sign up at most {limit} account(s).")
@@ -644,11 +682,13 @@ async def move_members(
         target_out = target in sitting_out_ids(groups.values())
         same = src_now["id"] == dst_now["id"]
         members = {m["player_tag"]: m for m in await repo.list_members(db, src_now["id"])}
+        others = await war_repo.player_names(db, [t for t in dict.fromkeys(tags) if t not in members])
         count = await repo.signed_up_count(db, dst_now["id"])
         for tag in dict.fromkeys(tags):
             m = members.get(tag)
             if m is None:
-                res.errors.append(f"`{tag}` isn't on **{md_name(src_now['name'])}**.")
+                reason = repo.Reason(f"not on {src_now['name']}")
+                res.errors.append(Skipped(safe_name(others.get(tag), tag), tag, reason))
                 continue
             name = safe_name(m["name"], tag)
             was_out = not repo.participates(m)
@@ -657,17 +697,14 @@ async def move_members(
                     res.unchanged.append(name)
                     continue
                 if was_out and not target_out and count >= dst_now["max_members"]:
-                    res.errors.append(
-                        f"{md_name(name)} `{tag}`: {safe_name(dst_now['name'])} is full "
-                        f"({dst_now['max_members']})."
-                    )
+                    res.errors.append(Skipped(name, tag, _full(dst_now)))
                     continue
                 await repo.set_member_group(db, src_now["id"], tag, target, by_manager=True)
                 count += int(was_out and not target_out) - int(target_out and not was_out)
             else:
                 reason = await _move_blocker(db, src_now, dst_now, m, count, takes_slot=not target_out)
                 if reason:
-                    res.errors.append(f"{md_name(name)} `{tag}`: {reason}.")
+                    res.errors.append(Skipped(name, tag, reason))
                     continue
                 await repo.move_member(db, src_now["id"], tag, to_roster_id=dst_now["id"], group_id=target)
                 if not target_out:
@@ -694,16 +731,20 @@ async def move_members(
     return res
 
 
-async def _move_blocker(db, src, dst, member, count: int, *, takes_slot: bool = True) -> str | None:
+def _full(roster) -> repo.Reason:
+    return repo.Reason(f"{roster['name']} is full ({roster['max_members']})", f"{roster['name']} is full")
+
+
+async def _move_blocker(db, src, dst, member, count: int, *, takes_slot: bool = True) -> repo.Reason | None:
     """Why a signup can't move from ``src`` to ``dst`` (a roster manager's move), or None.
     ``count``: the destination's signups taking a slot; ``takes_slot``: the move needs one (not
     into "Not participating")."""
     if await repo.get_member(db, dst["id"], member["player_tag"]) is not None:
-        return f"already on {safe_name(dst['name'])}"
+        return repo.Reason(f"already on {dst['name']}")
     if takes_slot and count >= dst["max_members"]:
-        return f"{safe_name(dst['name'])} is full ({dst['max_members']})"
+        return _full(dst)
     if not member["user_id"] and not dst["allow_unlinked"]:
-        return "not linked to a Discord user"
+        return repo.NOT_LINKED
     reason = repo.check_eligibility(dst, member["town_hall"], member["heroes_total"])
     if reason:
         return reason
@@ -712,7 +753,7 @@ async def _move_blocker(db, src, dst, member, count: int, *, takes_slot: bool = 
             db, dst["guild_id"], dst["category"], member["player_tag"], dst["id"], src["id"]
         )
         if other is not None:
-            return f"already on {safe_name(other['name'])}"
+            return repo.Reason(f"already on {other['name']}")
     return None
 
 
@@ -752,9 +793,7 @@ async def apply_suggestion(
         locked = {tag for tag, m in current.items() if m["locked"]}  # a manager's lock: never moved
         declined = {tag for tag, m in current.items() if repo.is_not_participating(m["group_name"])}
         done.errors += [
-            f"**{md_name(current[t]['name'], t)}** signed up as not participating."
-            for t in picked
-            if t in declined
+            Skipped(safe_name(current[t]["name"], t), t, repo.SITS_OUT) for t in picked if t in declined
         ]
         for tag, m in current.items():
             if m["group_id"] == conf_gid and tag not in picked and tag not in locked:
@@ -1723,7 +1762,7 @@ def suggestion_head(
 def render_suggestion_embeds(
     roster,
     scored: Sequence[scoring.Scored],
-    excluded: Sequence[tuple[scoring.Candidate, str]],
+    excluded: Sequence[tuple[scoring.Candidate, repo.Reason]],
     *,
     size: int,
     substitutes: int,
@@ -1738,13 +1777,13 @@ def render_suggestion_embeds(
     """Pure: the ranked suggestion table plus how the score works and who was left out.
     ``picked``: (Confirmed, Substitutes) from ``scoring.pick``; by score when not given.
     ``locked_confirmed``: locked players already in Confirmed (a note when more than ``size``).
-    ``show_scoring``: name the preset and weights (roster managers only, so a clan's priorities
-    aren't shown to members)."""
+    ``show_scoring``: for a roster manager, so with the preset and weights (a clan's priorities
+    aren't shown to members) and what to do about players who aren't eligible."""
     confirmed, subs = picked or (scored[:size], scored[size : size + substitutes])
     fields = [("How the score works", scoring_text(setting, seasons, show_scoring=show_scoring))]
     if excluded:
-        lines = [f"{md_name(c.name, c.tag)} `{c.tag}`: {reason}" for c, reason in excluded]
-        fields.append((f"Not eligible ({len(excluded)})", clip_lines(lines, 1000)))
+        left_out = [Skipped(safe_name(c.name, c.tag), c.tag, reason) for c, reason in excluded]
+        fields.append(("Not eligible", skipped_text(left_out, ways_on=show_scoring)))
 
     title = f"Suggested lineup · {safe_name(roster['name'])}"
     room = EMBED_LIMIT - len(title) - sum(len(name) + len(value) for name, value in fields)

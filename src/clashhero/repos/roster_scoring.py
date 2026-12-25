@@ -31,7 +31,13 @@ from typing import Any
 
 from clashhero.db import Database
 from clashhero.repos.roster_weights import FACTORS
-from clashhero.repos.rosters import check_eligibility, is_not_participating
+from clashhero.repos.rosters import (
+    NOT_LINKED,
+    SITS_OUT,
+    Reason,
+    check_eligibility,
+    is_not_participating,
+)
 from clashhero.repos.war import ALL_ATTACKS_SEEN
 from clashhero.utils.ranked import is_legend_one, tier_key
 
@@ -423,25 +429,25 @@ def split_eligible(
     *,
     linked: Iterable[str],
     other_rosters: Mapping[str, str],
-) -> tuple[list[Candidate], list[tuple[Candidate, str]]]:
+) -> tuple[list[Candidate], list[tuple[Candidate, Reason]]]:
     """(eligible, [(excluded, reason)]) under the roster's rules: TH/hero limits, linked
     accounts (unless unlinked are allowed) and one roster per category (unless allowed).
     Players who signed up as "Not participating" are left out too. A signup a manager locked
     stays eligible whatever the rules say (it's their call), unless it sits out."""
     linked = set(linked)
     ok: list[Candidate] = []
-    excluded: list[tuple[Candidate, str]] = []
+    excluded: list[tuple[Candidate, Reason]] = []
     for c in candidates:
         reason = check_eligibility(roster, c.town_hall, c.heroes)
         if reason is None and c.signed_up and is_not_participating(c.group):
-            reason = "signed up as not participating"
+            reason = SITS_OUT
         elif c.locked and c.signed_up and not is_not_participating(c.group):
             ok.append(c)
             continue
         if reason is None and not roster["allow_unlinked"] and c.tag not in linked:
-            reason = "not linked to a Discord user"
+            reason = NOT_LINKED
         if reason is None and not roster["allow_multi_signup"] and c.tag in other_rosters:
-            reason = f"already on {other_rosters[c.tag]}"
+            reason = Reason(f"already on {other_rosters[c.tag]}")
         if reason is None:
             ok.append(c)
         else:

@@ -29,6 +29,16 @@ def test_check_eligibility():
     assert repo.check_eligibility(roster_row(), None, None) is None
 
 
+def test_a_broken_rule_has_a_heading_for_several_players():
+    r = roster_row(min_th=14, max_th=16, min_heroes=200)
+    reasons = [repo.check_eligibility(r, *player) for player in ((13, 300), (17, 300), (15, 100))]
+    assert [reason.heading for reason in reasons] == [
+        "Town Hall below 14",
+        "Town Hall above 16",
+        "Fewer than 200 hero levels",
+    ]
+
+
 def m(tag, user=None, group=None):
     return {"player_tag": tag, "user_id": user, "group_id": group}
 
@@ -216,7 +226,7 @@ async def test_signup_rules_end_to_end(db):
     assert any("isn't linked to you" in e for e in res.errors)
 
     res = await views.signup(bot, guild, roster, ["#U"], actor=other, as_manager=True)
-    assert any("isn't linked to a Discord user" in e for e in res.errors)
+    assert any("not linked to a Discord user" in e for e in res.errors)
 
     await repo.update_roster(db, rid, closed=1)
     roster = await repo.get_roster(db, rid)
@@ -392,7 +402,7 @@ def test_render_suggestion_embeds():
     ranked = S.score_candidates(cands, hist, now, setting.weights, roster_clan_tag="#C", clan_tracked=True)
     conf, subs = S.pick(ranked, 5, 2, confirmed_gid=1, substitute_gid=2)
     roster = {"name": "CWL", "clan_tag": "#C"}
-    excluded = [(S.Candidate("#LOW", "Low", 12), "needs TH14+ (is TH12)")]
+    excluded = [(S.Candidate("#LOW", "Low", 12), repo.check_eligibility(roster_row(min_th=14), 12, 0))]
 
     def render(**kw):
         args = dict(size=5, substitutes=2, setting=setting, counts=(4, 1), seasons=["2026-10"],
@@ -411,10 +421,10 @@ def test_render_suggestion_embeds():
     rows = [x for x in e.description.split("\n") if "Player" in x]
     assert len(rows) == 8 and all(x.count("`") == 2 for x in rows)  # names can't break the boxes
     assert "locked players are already" not in e.description
-    assert [f.name for f in e.fields] == ["How the score works", "Not eligible (1)"]
+    assert [f.name for f in e.fields] == ["How the score works", "Not eligible"]
     how = e.fields[0].value
     assert setting.label in how and describe(setting.weights) in how and "in CWL Oct 2026 and in wars" in how
-    assert "Low `#LOW`: needs TH14+" in e.fields[1].value
+    assert e.fields[1].value == "**Low** (`#LOW`): needs TH14+ (is TH12)."
     assert "No CWL round or war on record yet" in render(counts=(0, 0))[0].description
     assert "1 CWL round and 2 wars on record" in render(counts=(1, 2))[0].description
     over = render(size=3, locked_confirmed=4)[0].description
@@ -622,12 +632,13 @@ def test_signup_result_embeds():
     ok = SignupResult(added=["A", "B_c"], moved=[("C", "Subs")], errors=["`#X`: player not found."])
     e = ok.embed()
     assert e.color == SUCCESS
-    assert e.description == "✅ Signed up **A**, **B\\_c**.\nMoved **C** to **Subs**."
-    assert e.fields[0].name == "Skipped (1)" and e.fields[0].value == "❌ `#X`: player not found."
+    assert e.description == (
+        "✅ Signed up **A**, **B\\_c**.\nMoved **C** to **Subs**.\n\nNot added:\n`#X`: player not found."
+    )
     one = SignupResult(errors=["This roster is closed."]).embed()
     assert one.color == FAILURE and one.description == "❌ This roster is closed." and not one.fields
     many = SignupResult(errors=["a", "b"]).embed()
-    assert many.description == "❌ Nobody was signed up (2 skipped)." and many.fields[0].value == "• a\n• b"
+    assert many.color == FAILURE and many.description == "❌ Nobody was signed up.\n\na\nb"
     assert SignupResult().embed().description == "❌ Nothing changed."
     assert "❌ `#X`" in ok.summary()
 
@@ -649,11 +660,13 @@ def test_roster_result_helpers():
     assert views.names_text([f"N{i}" for i in range(50)], limit=30) == "**N0**, **N1**, **N2**, … 47 more"
     assert views.removed_embed(["A"], "CWL").description == "✅ Removed **A** from **CWL**."
     assert views.removed_embed([], "CWL").color == FAILURE
-    res = views.MoveResult(moved=["A"], unchanged=["C"], errors=["B `#B`: Subs is full (15)"])
+    res = views.MoveResult(moved=["A"], unchanged=["C"], errors=["**B** (`#B`): Subs is full (15)."])
     moved = views.move_embed(res, "Subs", "Confirmed")
     assert moved.color == SUCCESS
-    assert moved.description == "✅ Moved **A** to **Subs** · **Confirmed**.\nAlready there: **C**."
-    assert moved.fields[0].name == "Not moved (1)" and moved.fields[0].value == "B `#B`: Subs is full (15)"
+    assert moved.description == (
+        "✅ Moved **A** to **Subs** · **Confirmed**.\nAlready there: **C**."
+        "\n\nNot moved:\n**B** (`#B`): Subs is full (15)."
+    )
     assert views.move_embed(views.MoveResult(errors=["x"]), "Subs", None).color == FAILURE
 
 

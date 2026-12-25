@@ -405,17 +405,22 @@ class Rosters(BaseCog):
             # Into the first group players may pick (on CWL: "Available all 7 days", not the
             # managers' Confirmed), and not as a manager's placement, so players can still change
             # their availability.
+            into = await repo.self_group_id(self.db, rid)
             res = await views.signup(
                 self.bot,
                 interaction.guild,
                 roster,
                 tags,
                 actor=interaction.user,
-                group_id=await repo.self_group_id(self.db, rid),
+                group_id=into,
                 as_manager=True,
                 placed_by_manager=False,
             )
-            lines.append(f"Imported **{len(res.added)}** member(s){SEP}skipped **{len(res.errors)}**.")
+            text = "Nobody was imported."
+            if n := len(res.added):
+                group = next(f"**{md_name(g['name'])}**" for g in groups if g["id"] == into)
+                text = f"Imported **{n}** member{'' if n == 1 else 's'} into {group}."
+            lines.append(views.with_skipped(text, "Not added:", res.errors))
         await _answer_new(interaction, rid, ok_embed("\n".join(lines)))
 
     @roster.command(name="edit", description="Change a roster's settings")
