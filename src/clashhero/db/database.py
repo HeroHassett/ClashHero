@@ -785,6 +785,10 @@ class Database:
             (message_id, guild_id, kind, scope),
         )
 
+    async def forget_live_message(self, message_id: int) -> None:
+        """Somebody deleted the message: its row has none until another one is posted."""
+        await self.execute("UPDATE live_messages SET message_id = NULL WHERE message_id = ?", (message_id,))
+
     async def delete_live_message(self, guild_id: int, kind: str, scope: str) -> None:
         await self.execute(
             "DELETE FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ?",

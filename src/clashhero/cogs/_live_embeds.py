@@ -51,10 +51,10 @@ GOLD = discord.Color.gold()
 GREEN = discord.Color.green()
 RED = discord.Color.red()
 GREY = discord.Color.light_grey()
-# How often the live messages are refreshed that have no news of their own to wait for, in minutes.
+# How often a live message is refreshed when there's no news for it, in minutes.
 GAMES_MINUTES = 10
-SLOW_MINUTES = 30  # last seen and the clan
-RECENT_ATTACKS = 6  # as many as always fit into one field
+SLOW_MINUTES = 30  # all but the Clan Games
+RECENT_ATTACKS = 6  # as many as fit into one field, whatever the names (but for some made of signs only)
 SIDES = ("clan", "opponent")  # what the names of a war's columns begin with
 
 
@@ -143,10 +143,10 @@ def th_breakdown(members: Sequence[Mapping[str, Any]], opponent: bool | None = N
     return " ".join(f"{th_icon(th)}×{n}" for th, n in sorted(counts.items(), reverse=True)) or "—"
 
 
-def live_footer(e: discord.Embed, text: str = "Live") -> discord.Embed:
-    """How a live message goes on by itself, and when it was last brought up to date."""
+def live_footer(e: discord.Embed, text: str = "Live", at: datetime | None = None) -> discord.Embed:
+    """How a live message goes on by itself, and when it was last brought up to date (``at``, else now)."""
     e.set_footer(text=text)
-    e.timestamp = datetime.now(UTC)
+    e.timestamp = at or datetime.now(UTC)
     return e
 
 
@@ -231,12 +231,13 @@ def war_embed(
     badge_url: str | None = None,
     upcoming: str = "war",
     private: bool = False,
+    looked_at: datetime | None = None,
 ) -> discord.Embed:
     """The live war board: our clan (badge) as the author, the opponent (linked, its badge as
     the thumbnail) in the title, the day and its time, both clans' stars, destruction and attacks
     side by side, each lineup's Town Halls and the latest attacks. ``upcoming``: what the message shows
     after this war ("war", "round" or "CWL"). ``private``: the clan's war log is, so what it shows gets
-    old."""
+    old. ``looked_at``: when the bot last saw a war that's on (None: not since it was started)."""
     if war is None:
         e = clan_author(_no_war_embed(upcoming, private), clan_name, clan_tag, badge_url)
         return live_footer(e, "Updated" if private else "Live")
@@ -276,11 +277,14 @@ def war_embed(
         e.add_field(
             name="Recent attacks", value=_fit_recent([_attack_line(a, names) for a in recent]), inline=False
         )
-    if private:
-        return live_footer(e, "Updated")
     if over:
-        return live_footer(e, f"Shows the next {upcoming} by itself")
-    return live_footer(e, "Live, with every new attack" if war.get("state") == "inWar" else "Live")
+        return live_footer(e, "Updated" if private else f"Shows the next {upcoming} by itself")
+    # A war that's on is as old as the bot's last look at it, however often it's drawn: the game may not
+    # answer for this clan, or its log is private by now. After a start only its last attack is known.
+    at = looked_at or max((datetime.fromisoformat(a["seen_at"]) for a in attacks), default=None)
+    if private:
+        return live_footer(e, "Updated", at) if at else e
+    return live_footer(e, "Live, with every new attack" if war.get("state") == "inWar" else "Live", at)
 
 
 # ------------------------------------------------------------------ Clan Games

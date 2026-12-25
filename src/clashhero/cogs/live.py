@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 import discord
@@ -48,6 +49,7 @@ from clashhero.utils.style import ICONS, SEP, ok_embed
 log = logging.getLogger(__name__)
 
 OUR_KINDS = ("war_embed", "cwl_embed", "clan_games", "last_seen", "clan_embed")
+SLOW_KINDS = tuple(kind for kind in OUR_KINDS if kind != "clan_games")  # refreshed by slow_loop
 WHOLE_SERVER = "legend_board"  # not for a clan; cogs/legends.py keeps it up to date
 KIND_CHOICES = [app_commands.Choice(name=LIVE_KINDS[k], value=k) for k in (*OUR_KINDS, WHOLE_SERVER)]
 # The collector loops that each kind shows data of.
@@ -133,6 +135,10 @@ def board_cap(options: dict | None, games_id: str) -> int | None:
 class Live(BaseCog):
     live = app_commands.Group(name="live", description="Auto-updating embeds", guild_only=True)
 
+    def __init__(self, bot) -> None:
+        super().__init__(bot)
+        self._looked_at: dict[int, datetime] = {}  # when the bot last saw each war that's on, by its id
+
     async def cog_load(self) -> None:
         self.games_loop.start()
         self.slow_loop.start()
@@ -163,13 +169,14 @@ class Live(BaseCog):
         badge = {"clan_tag": clan_tag, "badge_url": clan["badge_url"] if clan else None}
         if kind in ("war_embed", "cwl_embed"):
             war, upcoming, private = await self._war(kind, clan_tag)
-            members, attacks = [], []
+            members, attacks, looked_at = [], [], None
             if war:
+                looked_at = self._looked_at.get(war["id"])
                 members = await self.db.fetchall("SELECT * FROM war_members WHERE war_id = ?", (war["id"],))
                 attacks = await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war["id"],))
             names = {m["player_tag"]: m["name"] for m in members}
-            after = {"upcoming": upcoming, "private": private}
-            return L.war_embed(war, name, members, attacks, names, **after, **badge)
+            more = {"upcoming": upcoming, "private": private, "looked_at": looked_at}
+            return L.war_embed(war, name, members, attacks, names, **more, **badge)
         color = await guild_color(self.bot, guild_id)
         if kind == "clan_games":
             games = latest_clan_games()
@@ -247,6 +254,10 @@ class Live(BaseCog):
 
     @commands.Cog.listener()
     async def on_clash_war_update(self, e: ev.WarUpdated) -> None:
+        if e.war.get("state") == "warEnded":
+            self._looked_at.pop(e.war.get("id"), None)
+        else:
+            self._looked_at[e.war.get("id")] = utcnow()
         await self.refresh_kind("war_embed", e.clan_tag)
         if e.war.get("war_type") == "cwl":
             await self.refresh_kind("cwl_embed", e.clan_tag)
@@ -264,21 +275,25 @@ class Live(BaseCog):
         to 30 minutes). It came back: each drops the notice once everything was read again."""
         await asyncio.gather(*(self._refresh_when_read(kind) for kind in OUR_KINDS))
 
+    async def _post_missing(self, kind: str) -> None:
+        """Try those of a kind again that aren't there, because Discord didn't take them."""
+        missing = [row for row in await self.db.live_messages(kind) if not row["message_id"]]
+        if missing:
+            await self._until_read(kind)
+        for row in missing:
+            await self.refresh_row(row)
+
     @keep_running
     @tasks.loop(minutes=L.GAMES_MINUTES)
     async def games_loop(self) -> None:
-        await self._refresh_when_read("clan_games")
-        for kind in OUR_KINDS:  # what Discord didn't take when it was set up
-            for row in await self.db.live_messages(kind):
-                if not row["message_id"]:
-                    await self._until_read(kind)
-                    await self.refresh_row(row)
+        await asyncio.gather(self._refresh_when_read("clan_games"), *map(self._post_missing, SLOW_KINDS))
 
     @keep_running
     @tasks.loop(minutes=L.SLOW_MINUTES)
     async def slow_loop(self) -> None:
-        await self._refresh_when_read("last_seen")
-        await self._refresh_when_read("clan_embed")
+        """The wars too: between two of them there's no news, and an update that Discord didn't take, a
+        message that somebody deleted or a notice from before a restart would wait for days."""
+        await asyncio.gather(*map(self._refresh_when_read, SLOW_KINDS))
 
     @games_loop.before_loop
     @slow_loop.before_loop
