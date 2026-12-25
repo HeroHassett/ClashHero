@@ -3,7 +3,8 @@
 battle day starts, and once a minute changes of the lineup are followed, drafts go out by
 themselves and players who haven't pressed **Base set ✅** get their one reminder. The work is in
 ``_cwl_base_rounds``; this cog wires it to the collector's events, the minute loop and the
-persistent buttons (**Base set ✅** and the round panel's)."""
+persistent buttons (**Base set ✅** and the round panel's, and what answers for the private panels
+from before a restart)."""
 
 from __future__ import annotations
 

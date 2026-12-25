@@ -8,12 +8,13 @@ functions."""
 
 from __future__ import annotations
 
+import secrets
 import sqlite3
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Self
 
 import discord
 from discord.utils import escape_markdown
@@ -21,7 +22,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._accounts_ui import MAX_OPTIONS, th_emoji
 from clashhero.cogs._base import check_can_post, closed_channels, closed_lines, send_error
 from clashhero.cogs._log_embeds import star_icon
-from clashhero.cogs._roster_views import ChannelPicker, EphemeralView
+from clashhero.cogs._roster_views import ChannelPicker, EphemeralView, PostButton
 from clashhero.cogs._war_embeds import bold_count, cwl_season_label, plural
 from clashhero.constants import NEWEST_TOWN_HALL
 from clashhero.repos import bases as base_repo
@@ -322,9 +323,6 @@ class RoundButton(
         await SettingsView.show(interaction, interaction.client, rnd["guild_id"], rnd["clan_tag"])
 
 
-DYNAMIC_ITEMS = (BaseSetButton, RoundButton)
-
-
 def repick_embed(report: Any) -> discord.Embed:
     """What a re-pick changed (``report``: a ``RepickReport``)."""
     if not report.redrafted:
@@ -342,6 +340,63 @@ def repick_embed(report: Any) -> discord.Embed:
         "round, or with **Send now** once it went out."
     )
     return ok_embed("\n".join(lines))
+
+
+# ------------------------------------------------------------------ private panels, and a restart
+
+RUN = secrets.token_hex(4)  # this run of the bot
+REOPEN = {  # how leaders get back to a private view, by the word in the ids of its controls
+    "panel": "Open a new panel with `/bases panel`.",
+    "round": "Press **Change a base** on the round's panel again.",
+}
+
+
+class PanelView(EphemeralView):
+    """A private view. After a restart nothing stands behind it any more, though its buttons and menus
+    still look alive. So their ids name the run of the bot that made them, and ``OldControl`` answers
+    for those of an earlier one."""
+
+    reopen = "panel"  # a key of REOPEN
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        for item in self.children:  # its decorated buttons, which don't come by ``add_item``
+            self._name_run(item)
+
+    def add_item(self, item: discord.ui.Item) -> Self:
+        self._name_run(item)
+        return super().add_item(item)
+
+    def _name_run(self, item: discord.ui.Item) -> None:
+        if item.is_dispatchable() and not item.custom_id.startswith("bases:"):
+            item.custom_id = f"bases:{RUN}:{self.reopen}:{item.custom_id}"
+
+
+class OldControl(
+    discord.ui.DynamicItem[discord.ui.Item], template=rf"bases:(?!{RUN}:)\w+:(?P<reopen>\w+):.+"
+):
+    """A button or menu of a private view that an earlier run of the bot made: the message turns into
+    how to open a new one."""
+
+    def __init__(self, item: discord.ui.Item, reopen: str) -> None:
+        super().__init__(item)
+        self.reopen = reopen
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: discord.ui.Item, match: Any
+    ) -> OldControl:
+        return cls(item, match["reopen"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        text = (
+            "ClashHero has restarted since this was opened, so its buttons don't work any more. "
+            + REOPEN.get(self.reopen, REOPEN["panel"])
+        )
+        await interaction.response.edit_message(embed=fail_embed(text), view=None, attachments=[])
+
+
+DYNAMIC_ITEMS = (BaseSetButton, RoundButton, OldControl)
 
 
 # ------------------------------------------------------------------ changing a base
@@ -366,12 +421,14 @@ class _PlayerSelect(discord.ui.Select):
         await flow.pick_player(interaction, int(self.values[0]))
 
 
-class ChangeBaseFlow(EphemeralView):
+class ChangeBaseFlow(PanelView):
     """**Change a base** on a round panel: pick a player (two menus for a lineup over 25), then a
     base for their Town Hall: fresh ones first, then the ones the clan used this season (marked),
     and one another player has this round named (the leader may still give it). Picking one saves
     it as the leader's pick; once the round went out, it's sent to the player at once. The menus
     stay, for the next change."""
+
+    reopen = "round"
 
     def __init__(self, bot, rnd: Mapping[str, Any], *, color: discord.Color | None) -> None:
         super().__init__(timeout=900)
@@ -655,7 +712,7 @@ class _ClanSelect(discord.ui.Select):
         await panel.select_clan(interaction, self.values[0])
 
 
-class LibraryPanel(EphemeralView):
+class LibraryPanel(PanelView):
     """``/bases panel``: how many bases the server has per Town Hall and how many are fresh for a
     clan this CWL season, a menu to pick that clan, and buttons to add, browse and post bases and
     to change the clan's CWL base settings. Private, for managers; every control checks again."""
@@ -872,7 +929,7 @@ class _Toggle(discord.ui.Button):
         await view.toggle(interaction, self.key)
 
 
-class SettingsView(EphemeralView):
+class SettingsView(PanelView):
     """A clan's CWL base settings, for managers: the switches (``TOGGLES``) and menus for the
     delivery, the channel, how often bases are swapped and the auto-send delay. Every change is
     saved at once and the reply says what changed. Turning it on goes through the same checks as
@@ -1078,7 +1135,7 @@ class SettingsView(EphemeralView):
 # ------------------------------------------------------------------ adding and editing a base
 
 
-class AddBaseFlow(EphemeralView):
+class AddBaseFlow(PanelView):
     """Adding a base, step one: its Town Hall (a form holds at most five fields), highest first.
     Picking one opens the form."""
 
@@ -1261,7 +1318,7 @@ class AddBaseModal(discord.ui.Modal):
 # ------------------------------------------------------------------ browsing and posting bases
 
 
-class BaseBrowser(EphemeralView):
+class BaseBrowser(PanelView):
     """Pick a Town Hall, then one of its bases (fresh ones first). ``browse`` shows the base's card
     privately, with Edit, Delete and Post; ``post`` asks at once where to post it. The menus are
     put back after each pick, so the browser can be used again."""
@@ -1355,7 +1412,7 @@ class BaseBrowser(EphemeralView):
         await card.remember(interaction, sent)
 
 
-class BaseCardView(EphemeralView):
+class BaseCardView(PanelView):
     """A base's card, privately, with its copy link, **Edit** (the base form, filled in),
     **Delete** (asks first) and **Post** (pick a channel)."""
 
@@ -1451,7 +1508,7 @@ class BaseCardView(EphemeralView):
         picker.origin = interaction
 
 
-class ConfirmDelete(EphemeralView):
+class ConfirmDelete(PanelView):
     """**Delete** again to delete the card's base, or **Cancel** to go back to the card."""
 
     def __init__(self, card: BaseCardView) -> None:
@@ -1481,7 +1538,11 @@ class ConfirmDelete(EphemeralView):
         self.card.origin = interaction
 
 
-class PostPicker(ChannelPicker):
+class PostNewBase(PanelView, PostButton):
+    """**Post** below the answer to ``/bases add``."""
+
+
+class PostPicker(PanelView, ChannelPicker):
     """Where to post a base (as ``/bases post``)."""
 
     def __init__(self, base: Mapping[str, Any], *, color: discord.Color | None) -> None:
