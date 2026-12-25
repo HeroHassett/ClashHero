@@ -346,6 +346,15 @@ def check_can_give(interaction: discord.Interaction, *roles: discord.Role | None
         raise ResolveError("\n".join(problems))
 
 
+def cant_ping_line(roles: Sequence[discord.Role]) -> str:
+    """What to do about roles the bot can't ping: one line for all of them."""
+    them = "the role" if len(roles) == 1 else "the roles"
+    return (
+        f"{ICONS['warning']} I can't ping {and_list([role.mention for role in roles])} yet: make {them} "
+        "mentionable, or give me Mention Everyone."
+    )
+
+
 def check_can_ping(interaction: discord.Interaction, role: discord.Role, channel: Any) -> str | None:
     """Refuse @everyone as the role to ping with posts: the bot never pings it. For a role it can't
     ping in ``channel`` (None: one it doesn't know), a line for the answer that says what to do about
@@ -358,10 +367,7 @@ def check_can_ping(interaction: discord.Interaction, role: discord.Role, channel
     rights = me.guild_permissions if channel is None else channel.permissions_for(me)
     if rights.mention_everyone or role.mentionable:
         return None
-    return (
-        f"{ICONS['warning']} I can't ping {role.mention} yet: make the role mentionable, or give me "
-        "Mention Everyone."
-    )
+    return cant_ping_line([role])
 
 
 def add_maintenance_notice(client: Any, embed: discord.Embed) -> discord.Embed:

@@ -17,6 +17,7 @@ from discord.utils import escape_markdown
 from clashhero.cogs._base import (
     BaseCog,
     answer_privately,
+    cant_ping_line,
     check_can_ping,
     check_can_post,
     closed_channels,
@@ -583,13 +584,12 @@ class Reminders(BaseCog):
         text, lines = rem["message"], []
         if any(x in text for x in ("@everyone", "@here", f"<@&{interaction.guild_id}>")):
             lines.append(NOT_EVERYONE)
+        channel, muted = self.bot.get_channel(rem["channel_id"]), []
         for role_id in dict.fromkeys(map(int, re.findall(r"<@&(\d+)>", text))):
             role = interaction.guild.get_role(role_id)
-            if role is None or role_id == interaction.guild_id:
-                continue
-            if line := check_can_ping(interaction, role, self.bot.get_channel(rem["channel_id"])):
-                lines.append(line)
-        return lines
+            if role and role_id != interaction.guild_id and check_can_ping(interaction, role, channel):
+                muted.append(role)
+        return [*lines, cant_ping_line(muted)] if muted else lines
 
     # ------------------------------------------------------------------ commands
 
