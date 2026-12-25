@@ -649,8 +649,8 @@ def daily_post(db, monkeypatch):
         await legends.daily_loop.coro(legends)
         [embed] = posts
         run.footer = embed.footer.text
-        table = [line.split() for line in embed.description.split("```")[1].strip().split("\n")[2:]]
-        rows = [row for row in table if row[0].isdigit()]  # the others name a league
+        tables = "".join(embed.description.split("```")[1::2])  # a box for each league
+        rows = [row for line in tables.split("\n") if (row := line.split()) and row[0].isdigit()]
         return [[row[-1], row[1], row[2], row[4], row[5]] for row in rows]
 
     return run

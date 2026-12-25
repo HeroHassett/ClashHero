@@ -17,8 +17,10 @@ from clashhero.cogs.capital import history_text, raid_weekend_lines
 from clashhero.cogs.summary import Summary
 from clashhero.cogs.todo import Todo
 from clashhero.repos.reminders import games_pending
+from clashhero.services.emojis import EMOJIS, slug
 from clashhero.services.privacy import HISTORY_DAYS
 from clashhero.utils.fmt import display_width, ts
+from clashhero.utils.ranked import LEAGUE_TIERS
 from clashhero.utils.seasons import game_season, previous_game_season
 
 CLAN = "#2CC"
@@ -171,15 +173,104 @@ async def test_the_donations_fit_a_phone(db, clan, donated, received, name, with
 @pytest.mark.parametrize(
     ("view", "lines"),
     [
-        ("role", ["ROLE    NAME", "Leader  Alice", "Elder   Bob", "Member  Carol"]),
         ("heroes", ["TH  HEROES  NAME", "18     482  Alice", " 9      95  Bob", " 4       —  Carol"]),
-        ("war-pref", ["WAR  TH  NAME", "IN   18  Alice", "OUT   9  Bob", "—     4  Carol"]),
         ("join-date", ["JOINED  NAME", "    5d  Bob", "   40d  Alice", "     —  Carol"]),
     ],
 )
 async def test_every_view_of_the_members_is_the_same_kind_of_table(db, clan, view, lines):
     await moves(db, ("#2PP", "join", 40), ("#2QQ", "join", 5))
     assert table_lines(await page(db, "members", NS(value=view))) == lines
+
+
+@pytest.mark.parametrize(
+    ("view", "headings"),
+    [
+        ("role", ["**Leader** (1)", "**Elders** (1)", "**Members** (1)"]),
+        ("war-pref", ["✅ **In** (1)", "❌ **Out** (1)", "**Not known** (1)"]),
+    ],
+)
+async def test_the_members_stand_in_boxes_by_role_and_by_war_preference(db, clan, view, headings):
+    [first, second, third] = headings
+    assert (await page(db, "members", NS(value=view))).description.splitlines() == [
+        *(first, "```", "TH  NAME", "18  Alice", "```"),
+        *(second, "```", " 9  Bob", "```"),
+        *(third, "```", " 4  Carol", "```"),
+    ]
+
+
+async def fill(db, names) -> None:
+    """The clan with these members, spread over the Town Halls, leagues, roles and war preferences."""
+    await db.execute("DELETE FROM players")
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, town_hall, league, trophies, clan_tag, clan_role, "
+        f"war_opted_in, updated_at) VALUES (?, ?, ?, ?, ?, '{CLAN}', ?, ?, 'x')",
+        [
+            (
+                f"#{i}",
+                name,
+                [19, 18, 9, None][i % 4],
+                [*LEAGUE_TIERS, None][-(i % 38) - 1],
+                5000 - i,
+                ["member", "admin", "coLeader", None][i % 4] if i else "leader",
+                [1, 0, None][i % 3],
+            )
+            for i, name in enumerate(names)
+        ],
+    )
+
+
+def headings(text: str) -> dict[str, int]:
+    """The groups of a list with their sizes."""
+    found = re.findall(r"^(?:\S+ )?\*\*(.+)\*\* \((\d+)\)$", text, re.M)
+    assert len({name for name, _ in found}) == len(found)
+    return {name: int(size) for name, size in found}
+
+
+@pytest.fixture
+def game_icons(monkeypatch) -> None:
+    """The icons of all leagues and Town Halls, as long as Discord writes them."""
+    names = [*(f"lt_{slug(league)}" for league in LEAGUE_TIERS), *(f"th{n}" for n in range(1, 20))]
+    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1300000000000000321>" for n in names})
+
+
+@pytest.mark.parametrize("view", ["th", "trophies", "role", "war-pref"])
+async def test_a_full_clan_of_the_longest_names_fits_in_the_boxes(db, clan, game_icons, view):
+    """Every league has a player here, the most boxes there can be."""
+    await fill(db, ["WWWWWWWWWWWWWWW"] * 25 + ["江" * 15] * 25)
+    text = (await page(db, "members", NS(value=view))).description
+    boxes = [block.strip("\n").split("\n") for block in text.split("```")[1::2]]
+    sizes = [len(box) - (not i) for i, box in enumerate(boxes)]  # without the column heads
+    assert list(headings(text).values()) == sizes and sum(sizes) == 50
+    assert max(display_width(line) for box in boxes for line in box) <= SMALL_PHONE_WIDTH
+    assert len(text) <= 4096 and "more" not in text
+
+
+async def test_the_best_players_have_a_line_each_though_nobody_shares_a_league(db, clan, game_icons):
+    """On the trophy board and in the summary, where the clans' table takes room as well."""
+    await fill(db, [f"Lancelot of {i:03}" for i in range(20)])
+    await db.execute("UPDATE players SET league = NULL")
+    leagues = [*LEAGUE_TIERS[-3:], *LEAGUE_TIERS[:-3:3]]  # a box for each of the 15
+    await db.executemany(
+        "UPDATE players SET league = ? WHERE player_tag = ?", [(x, f"#{i}") for i, x in enumerate(leagues)]
+    )
+    board = await RENDERERS["trophies"](db, [CLAN], {CLAN: "Main"}, NOW)
+    summary = (await Summary(NS(db=db, coc=None))._page_trophies(1, [CLAN], {CLAN: "Main"}, None)).description
+    for text, players in ((board, 20), (summary, 15)):
+        assert text.count("> **") >= 15  # their icons and names
+        assert text.count("Lancelot of ") == players and "more" not in text
+
+
+@pytest.mark.parametrize("view", ["role", "war-pref"])
+async def test_the_members_of_a_group_go_by_town_hall_and_name(db, clan, view):
+    """Without looking at capital letters."""
+    await db.execute("UPDATE players SET clan_role = 'admin', war_opted_in = 1")
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, town_hall, clan_tag, clan_role, war_opted_in, updated_at) "
+        f"VALUES (?, ?, 18, '{CLAN}', 'admin', 1, 'x')",
+        [("#2RR", "carl"), ("#2UU", "Zoe"), ("#2GG", "Dan")],
+    )
+    lines = table_lines(await page(db, "members", NS(value=view)))
+    assert [line.split()[-1] for line in lines[1:]] == ["Alice", "carl", "Dan", "Zoe", "Bob", "Carol"]
 
 
 async def moves(db, *events) -> None:

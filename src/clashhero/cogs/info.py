@@ -53,11 +53,11 @@ from clashhero.cogs._info_embeds import (
     with_icon,
     zone_label,
 )
-from clashhero.cogs._live_embeds import ACTIVITY, clan_header
+from clashhero.cogs._live_embeds import ACTIVITY, clan_header, trophy_table
 from clashhero.cogs._log_embeds import arrow, result_arrow
 from clashhero.cogs._options import CLAN_OPTION, PLAYER_OPTION, SEASON_OPTION, USER_OPTION
-from clashhero.cogs._war_embeds import phone_table, plural, rank_table
-from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
+from clashhero.cogs._war_embeds import grouped_table, phone_table, plural, rank_table
+from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
 from clashhero.repos import ranks, stats
 from clashhero.repos.capital import counted_since
 from clashhero.services import cards
@@ -75,12 +75,11 @@ from clashhero.utils.fmt import (
     name_and_tag,
     plain_text,
     player_link,
-    role_name,
     saved_line,
     shown_name,
     ts,
 )
-from clashhero.utils.ranked import league_groups, league_name, short_league, trophy_order
+from clashhero.utils.ranked import league_name, short_league, trophy_order
 from clashhero.utils.resolve import (
     clan_autocomplete,
     player_autocomplete,
@@ -88,7 +87,7 @@ from clashhero.utils.resolve import (
     resolve_player,
 )
 from clashhero.utils.seasons import game_season, previous_game_season, season_label, season_reach
-from clashhero.utils.style import ICONS
+from clashhero.utils.style import ICONS, header
 
 __all__ = ["membership_lines"]  # /clan history's list, shared with the player card's Clan History
 
@@ -107,6 +106,22 @@ MEMBER_VIEWS = [
     app_commands.Choice(name="War preference", value="war-pref"),
     app_commands.Choice(name="Join date", value="join-date"),
 ]
+
+# The views with a box for each group of members: the column that tells it, and for each value the group's
+# heading (and icon). None: it isn't known.
+MEMBER_GROUPS: dict[str, tuple[str, dict[Any, tuple[str, ...]]]] = {
+    "role": (
+        "clan_role",
+        {
+            "leader": ("Leader",),
+            "coLeader": ("Co-Leaders",),
+            "admin": ("Elders",),
+            "member": ("Members",),
+            None: ("Role not known",),
+        },
+    ),
+    "war-pref": ("war_opted_in", {1: ("In", "done"), 0: ("Out", "not_done"), None: ("Not known",)}),
+}
 
 # What the game doesn't tell with a clan's members: only known of clans the bot reads itself.
 TRACKED_ONLY = {"heroes": "Hero levels", "war-pref": "War preferences", "join-date": "Join dates"}
@@ -242,6 +257,10 @@ def ratio(donated: int, received: int) -> str:
     return "∞" if donated else MISSING
 
 
+def town_hall_heading(level: int | None) -> str:
+    return header(f"Town Hall {level}", EMOJIS.town_hall(level)) if level else header("Town Hall not known")
+
+
 @dataclass(frozen=True)
 class Members:
     """A clan's members for a page, with the clan's name and badge."""
@@ -363,33 +382,30 @@ class Info(BaseCog):
         await interaction.followup.send(embed=e)
 
     async def _members_table(self, tag: str, rows: list[dict], mode: str) -> str:
-        """The /clan members table for a view, names last (unknown values as "—")."""
+        """The /clan members table for a view, names last (unknown values as "—"): in one box, or in one for
+        each Town Hall, league, role or war preference."""
 
         def th(r: dict) -> object:
             return r["town_hall"] or MISSING
 
         if mode == "trophies":
             rows.sort(key=lambda r: trophy_order(r["league"], r["trophies"]))
-            lines = [(i, number(r["trophies"]), r["name"]) for i, r in enumerate(rows, 1)]
-            groups = league_groups([r["league"] for r in rows])
-            return rank_table(lines, ["#", "CUPS", "NAME"], groups=groups)
-        if mode == "role":
-            rows.sort(key=lambda r: (-ROLE_RANK.get(r["clan_role"] or "", 0), r["name"] or ""))
-            return rank_table(
-                [(role_name(r["clan_role"]), r["name"]) for r in rows], ["ROLE", "NAME"], left=[0]
-            )
+            return trophy_table(rows, whole_clan=True)
+        if mode in MEMBER_GROUPS:
+            column, headings = MEMBER_GROUPS[mode]
+            order = list(headings)
+
+            def group(r: dict) -> int:
+                return order.index(r[column] if r[column] in headings else None)
+
+            rows.sort(key=lambda r: (group(r), -(r["town_hall"] or 0), (r["name"] or "").casefold()))
+            lines = [(th(r), r["name"]) for r in rows]
+            groups = [header(*headings[order[group(r)]]) for r in rows]
+            return grouped_table(lines, ["TH", "NAME"], groups)
         if mode == "heroes":
             rows.sort(key=lambda r: r["heroes_total"] or 0, reverse=True)
             lines = [(th(r), number(r["heroes_total"]), r["name"]) for r in rows]
             return rank_table(lines, ["TH", "HEROES", "NAME"])
-        if mode == "war-pref":
-
-            def pref(v: Any) -> str:
-                return "IN" if v == 1 else "OUT" if v == 0 else MISSING
-
-            rows.sort(key=lambda r: (pref(r["war_opted_in"]) != "IN", -(r["town_hall"] or 0)))
-            lines = [(pref(r["war_opted_in"]), th(r), r["name"]) for r in rows]
-            return rank_table(lines, ["WAR", "TH", "NAME"], left=[0])
         if mode == "join-date":
             now = datetime.now(UTC)
             joins = await stats.join_dates(self.db, tag)
@@ -401,8 +417,8 @@ class Info(BaseCog):
             return f"{table}\n{unknown_joins(await counted_since(self.db, tag, now), now)}"
         rows.sort(key=lambda r: (-(r["town_hall"] or 0), *trophy_order(r["league"], r["trophies"])))
         lines = [(number(r["trophies"]), short_league(r["league"] or MISSING), r["name"]) for r in rows]
-        groups = [f"Town Hall {th(r)}" for r in rows]
-        return rank_table(lines, ["CUPS", "LEAGUE", "NAME"], left=[1], groups=groups)
+        groups = [town_hall_heading(r["town_hall"]) for r in rows]
+        return grouped_table(lines, ["CUPS", "LEAGUE", "NAME"], groups, left=[1])
 
     @clan.command(name="compo", description="Town Hall composition of a clan")
     @app_commands.describe(clan=CLAN_OPTION)

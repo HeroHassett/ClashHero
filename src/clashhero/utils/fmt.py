@@ -230,12 +230,10 @@ def pad(text: str, width: int, *, right: bool = False) -> str:
     return fill + text if right else text + fill
 
 
-def table(
-    rows: Sequence[Sequence[object]], headers: Sequence[str] | None = None, groups: Sequence[str] = ()
-) -> str:
+def table(rows: Sequence[Sequence[object]], headers: Sequence[str] | None = None) -> str:
     """Monospace table in a code block, column widths fitted to content (by display width, so
     names in Chinese, Japanese, Korean or with emoji stay aligned). A sentence without rows: bare
-    column heads look broken. ``groups``: each row's, named on a line above the group's first row."""
+    column heads look broken."""
     if not rows:
         return NO_ROWS
     data = [[str(c).replace("`", "'") for c in r] for r in rows]  # a ` would end the code block
@@ -243,9 +241,6 @@ def table(
         data.insert(0, list(headers))
     widths = [max(display_width(r[i]) for r in data if i < len(r)) for i in range(len(data[0]))]
     lines = [" ".join(pad(c, widths[i]) for i, c in enumerate(r)).rstrip() for r in data]
-    for i in reversed(range(len(groups))):
-        if i == 0 or groups[i] != groups[i - 1]:
-            lines.insert(i + bool(headers), groups[i])
     if headers:
         lines.insert(1, " ".join("-" * w for w in widths))
     return "```\n" + "\n".join(lines) + "\n```"

@@ -971,7 +971,8 @@ async def test_a_weekly_trophies_board_has_the_trophies_of_now_on_that_monday_to
     body = await _posted_after_the_season(db, "trophies", "weekly", ["#C2"])
     assert body.startswith("**Top players**\n")
     assert _rows(body) == [["1", "5,000", "17", "Cid"], ["2", "4,100", "15", "Bob"]]
-    assert "\nLegend League I\n1" in body and "\nUnranked\n2" in body
+    assert "\n**Legend League I**\n```\n#  CUPS   TH  NAME\n1  5,000" in body
+    assert "\n**Unranked**\n```\n2  4,100" in body
 
 
 SEASONAL = ["donations", "war_stats", "war_results", "capital", "activity"]
@@ -1260,7 +1261,7 @@ async def test_a_weekly_legend_board_below_legend_league_one_is_the_usual_one_on
     await db.add_guild_clan(1, "#C3")
     await _add_eve(db, "#C3")
     body = await _posted_after_the_season(db, "legends", "weekly", ["#C3"])
-    assert body.startswith("**Legend day Nov 30**\n") and "\nElectro League 33\n1" in body
+    assert body.startswith("**Legend day Nov 30**\n**Electro League 33**\n")
     assert _rows(body) == [["1", "0", "0", "0", "Eve"]]
 
 

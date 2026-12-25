@@ -3217,9 +3217,13 @@ class Legends(BaseCog):
             )
         else:
             tags = await repo.legend_members(self.db, clan_tags)
-            entries = (await repo.board_entries(self.db, tags, legend_day_id()))[:50]
+            entries = await repo.board_entries(self.db, tags, legend_day_id())
             embed = E.board_embed(
-                title="Family legend leaderboard", entries=entries, color=color, latest=E.LATEST_BATTLES
+                title="Family legend leaderboard",
+                entries=entries[:50],
+                color=color,
+                latest=E.LATEST_BATTLES,
+                complete=len(entries) <= 50,
             )
             end = game_season().end
             embed.add_field(name="Season ends", value=f"{ts(end, 'D')} · {ts(end, 'R')}")

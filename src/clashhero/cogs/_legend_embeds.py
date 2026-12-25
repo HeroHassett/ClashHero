@@ -9,6 +9,7 @@ from typing import Any
 import discord
 
 from clashhero.cogs import _log_embeds as L
+from clashhero.cogs._war_embeds import in_boxes, league_headings
 from clashhero.repos.legends import BoardEntry, DayStats, Hit, SeasonSummary, Standing, WeekDay, has_details
 from clashhero.services.battlelog import estimate_legend_result
 from clashhero.services.emojis import EMOJIS
@@ -29,7 +30,7 @@ from clashhero.utils.fmt import (
     ts,
 )
 from clashhero.utils.fmt import stars as text_stars
-from clashhero.utils.ranked import LEGEND_ONE, LEGEND_RESET_TROPHIES, league_groups
+from clashhero.utils.ranked import LEGEND_ONE, LEGEND_RESET_TROPHIES
 from clashhero.utils.seasons import Window, season_by_id, season_for_date, season_label
 from clashhero.utils.style import SEP
 
@@ -72,13 +73,18 @@ def fit_table(
     headers: Sequence[str],
     limit: int = TABLE_LIMIT,
     leagues: Sequence[str | None] = (),
+    *,
+    sizes: bool = True,
 ) -> str:
     """``table()`` in at most ``limit`` characters: rows that don't fit are left off the end, the
-    code block still closed, and counted under it ("… 12 more"). ``leagues``: each row's, named above
-    its players (a column would make lines that are as wide as a phone much wider)."""
-    keep, groups = len(rows), league_groups(leagues)
+    code block still closed, and counted under it ("… 12 more"). ``leagues``: each row's, with a box for
+    its players (a column would make lines that are as wide as a phone much wider) and their number
+    (``sizes``: see ``in_boxes``)."""
+    if rows and (groups := league_headings(leagues)):
+        return in_boxes(table(rows, headers), groups, limit, heads=2, sizes=sizes)
+    keep = len(rows)
     while True:
-        text = table(rows[:keep], headers, groups[:keep])
+        text = table(rows[:keep], headers)
         if keep < len(rows):
             text += f"\n… {len(rows) - keep} more"
         if len(text) <= limit or keep == 0:
@@ -662,15 +668,18 @@ def board_embed(
     clan_name: str | None = None,
     clan_tag: str | None = None,
     badge_url: str | None = None,
+    complete: bool = True,
 ) -> discord.Embed:
     """Leaderboard table; with ``latest`` > 0 also a "Latest battles" field listing that many of
     today's most recent battles (opponent, stars and % when known). A board of one clan has the
-    clan (badge and name, linked) as its author."""
+    clan (badge and name, linked) as its author. ``complete``: False when ``entries`` are only the first
+    of more, so nothing says how many are in a league."""
     e = discord.Embed(title=title, color=color)
     L.clan_author(e, clan_name, clan_tag, badge_url)
     if entries:
         leagues = [entry.league for entry in entries]
-        e.description = fit_table(board_lines(entries), board_headers(entries), leagues=leagues)
+        lines, headers = board_lines(entries), board_headers(entries)
+        e.description = fit_table(lines, headers, leagues=leagues, sizes=complete)
     else:
         e.description = "No players yet."
     battles = latest_battles(entries, latest) if latest > 0 else []

@@ -84,8 +84,10 @@ def tier_number(name: str | None) -> int | None:
 
 def trophy_order(league: str | None, trophies: int | None) -> tuple[int, int]:
     """Sort key for players as the game lists them, best first: by league, then by trophies. Below
-    Legend League I trophies count from 0 every week, so they only compare within a league."""
-    return -(tier_number(league) or 0), -(trophies or 0)
+    Legend League I trophies count from 0 every week, so they only compare within a league. Players
+    whose league isn't known come last."""
+    tier = tier_number(league)
+    return 1 if tier is None else -tier, -(trophies or 0)
 
 
 def current_name(league: str) -> str:
@@ -105,6 +107,13 @@ def league_groups(leagues: Sequence[str | None]) -> list[str]:
     if not any(leagues):
         return []
     return [current_name(league) if league else "League not known" for league in leagues]
+
+
+def split_tier(league: str) -> tuple[str, str]:
+    """A league without the number of its tier, and that number: "Dragon League 29" -> ("Dragon League",
+    "29"). Legend League's tiers have none, and stay leagues of their own."""
+    name, _, number = league.rpartition(" ")
+    return (name, number) if number.isdigit() else (league, "")
 
 
 def is_tracked_ranked(name: str | None) -> bool:

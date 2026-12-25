@@ -1,7 +1,8 @@
 """Lists that rank players by trophies follow the game: the league first, then the trophies. Below
 Legend League I those count from 0 every week, so 847 in Electro League 33 comes after 0 in Legend
-League II, and each league is named above its players."""
+League II, and each league's players have a box of their own under its name."""
 
+import re
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
@@ -29,18 +30,19 @@ MEMBERS = [
     ("Dave", 18, "Unranked", 0),
 ]
 ORDER = [name for name, *_ in MEMBERS]
-LEAGUES = ("Legend League", "Electro League", "Unranked", "League not known")
-BY_LEAGUE = [
-    "Legend League I",
+BY_TIER = [
+    "Legend League I (1)",
     "Alice",
-    "Legend League II",  # its name today, for Eve too
+    "Legend League II (2)",  # its name today, for Eve too
     "Eve",
     "Carol",
-    "Electro League 33",
+    "Electro League 33 (1)",
     "Bob",
-    "Unranked",
+    "Unranked (1)",
     "Dave",
 ]
+# The best of several clans: the tiers are a column, and a number would only be of those who made the list.
+BEST = [re.sub(r"( \d+)? \(\d+\)$", "", line) for line in BY_TIER]
 
 
 @pytest.fixture
@@ -71,20 +73,24 @@ async def ended(db, day: str, trophies: dict[str, int]) -> None:
     )
 
 
-def lines(text: str, block: int = 0) -> list[str]:
-    """The lines of a code block in ``text``."""
-    return text.split("```")[1::2][block].strip("\n").split("\n")
+def lines(text: str, start: str = "") -> list[str]:
+    """The headings and the lines of the tables in ``text``, from ``start`` on."""
+    return [line for line in text[text.index(start) :].split("\n") if line != "```"]
 
 
-def names(text: str, block: int = 0) -> list[str]:
-    """The players in a code block's table, from top to bottom."""
-    return [line.split()[-1] for line in lines(text, block) if line.split()[-1] in ORDER]
+def leagues_and_names(text: str) -> list[str]:
+    """The leagues, with their sizes if they have one, and the players in a list, from top to bottom."""
+    found = []
+    for line in lines(text):
+        heading = re.fullmatch(r"\*\*(.*(?:League|Unranked).*)\*\*( \(\d+\))?", line)
+        if heading or line.split()[-1] in ORDER:
+            found.append("".join(filter(None, heading.groups())) if heading else line.split()[-1])
+    return found
 
 
-def leagues_and_names(text: str, block: int = 0) -> list[str]:
-    """The same with the lines that name a league."""
-    rows = lines(text, block)[1:]
-    return [line if line.startswith(LEAGUES) else line.split()[-1] for line in rows if line[0] != "-"]
+def names(text: str) -> list[str]:
+    """The players in a list, from top to bottom."""
+    return [x for x in leagues_and_names(text) if x in ORDER]
 
 
 # ------------------------------------------------------------------ the order
@@ -105,6 +111,11 @@ def test_players_without_a_ranked_league_come_last(league):
     assert trophy_order(league, None) > trophy_order(league, 1)
 
 
+def test_players_whose_league_isnt_known_come_after_the_unranked_ones():
+    """They'd stand between them otherwise, and the unranked ones in two boxes."""
+    assert trophy_order(None, 3000) > trophy_order("Unranked", 0)
+
+
 # ------------------------------------------------------------------ /clan members
 
 
@@ -118,39 +129,59 @@ async def members_page(db, view: str | None) -> str:
 
 async def test_the_trophies_view_goes_by_league_and_shows_it(db, clan):
     assert lines(await members_page(db, "trophies")) == [
-        "#  CUPS   NAME",
-        "Legend League I",
-        "1  5,120  Alice",
-        "Legend League II",
-        "2    173  Eve",
-        "3      0  Carol",
-        "Electro League 33",
-        "4    847  Bob",
-        "Unranked",
-        "5      0  Dave",
+        "**Legend League I** (1)",
+        "#  CUPS   TIER  NAME",
+        "1  5,120        Alice",
+        "**Legend League II** (2)",
+        "2    173        Eve",
+        "3      0        Carol",
+        "**Electro League** (1)",
+        "4    847    33  Bob",
+        "**Unranked** (1)",
+        "5      0        Dave",
     ]
+
+
+async def test_the_tiers_of_a_league_share_a_box(db, clan):
+    """A clan of beginners has players in a dozen leagues, and three tiers in each."""
+    await db.execute("UPDATE players SET league = 'Electro League 31' WHERE name IN ('Carol', 'Eve')")
+    assert lines(await members_page(db, "trophies"))[2:] == [
+        "1  5,120        Alice",
+        "**Electro League** (3)",
+        "2    847    33  Bob",
+        "3    173    31  Eve",
+        "4      0    31  Carol",
+        "**Unranked** (1)",
+        "5      0        Dave",
+    ]
+
+
+async def test_a_clan_without_numbered_tiers_has_no_column_for_them(db, clan):
+    await db.execute("UPDATE players SET league = 'Legend League III' WHERE name = 'Bob'")
+    assert lines(await members_page(db, "trophies"))[1] == "#  CUPS   NAME"
 
 
 async def test_the_town_hall_view_goes_by_league_within_a_town_hall(db, clan):
     assert lines(await members_page(db, None)) == [
-        "CUPS   LEAGUE      NAME",
-        "Town Hall 18",
-        "  173  Legend II   Eve",
-        "  847  Electro 33  Bob",
-        "    0  Unranked    Dave",
-        "Town Hall 17",
-        "5,120  Legend I    Alice",
-        "    0  Legend II   Carol",
+        "**Town Hall 18** (3)",
+        "CUPS  LEAGUE     NAME",
+        "  173 Legend II  Eve",
+        "  847 Electro 33 Bob",
+        "    0 Unranked   Dave",
+        "**Town Hall 17** (2)",
+        "5,120 Legend I   Alice",
+        "    0 Legend II  Carol",
     ]
 
 
 async def test_the_member_lists_fit_a_small_phone(db, clan):
     """It shows 33 letters in a line, and the game allows 15 in a name."""
     await db.execute(
-        "UPDATE players SET name = 'Fifteen Letters', league = 'P.E.K.K.A League 23' WHERE town_hall = 18"
+        "UPDATE players SET name = 'Fifteen Letters', league = 'Valkyrie League 13' WHERE town_hall = 18"
     )
     for view in (None, "trophies"):
-        assert max(len(line) for line in lines(await members_page(db, view))) <= 33
+        shown = lines(await members_page(db, view))
+        assert max(map(len, shown)) <= 33 and sum(line.endswith("Fifteen Letters") for line in shown) == 3
 
 
 # ------------------------------------------------------------------ /summary trophies and the scheduled board
@@ -158,8 +189,12 @@ async def test_the_member_lists_fit_a_small_phone(db, clan):
 
 async def test_the_trophy_summary_goes_by_league_and_shows_it(db, clan):
     page = await Summary(NS(db=db, coc=None))._page_trophies(1, [CLAN], {CLAN: "Main"}, None)
-    assert lines(page.description, 1)[:3] == ["#  CUPS   TH  NAME", "Legend League I", "1  5,120  17  Alice"]
-    assert leagues_and_names(page.description, 1) == BY_LEAGUE
+    assert lines(page.description, "**Top players**")[1:4] == [
+        "**Legend League I**",
+        "# CUPS  TIER TH NAME",
+        "1 5,120      17 Alice",
+    ]
+    assert leagues_and_names(page.description) == BEST
 
 
 async def test_the_trophy_summary_lists_the_best_of_all_members(db, clan):
@@ -170,7 +205,7 @@ async def test_the_trophy_summary_lists_the_best_of_all_members(db, clan):
         [(f"#E{i}", f"Extra {i}", CLAN) for i in range(15)],
     )
     page = await Summary(NS(db=db, coc=None))._page_trophies(1, [CLAN], {CLAN: "Main"}, None)
-    assert names(page.description, 1) == ["Alice", "Eve", "Carol", "Bob"]
+    assert names(page.description) == ["Alice", "Eve", "Carol", "Bob"]
 
 
 async def trophies_board(db, ref: datetime) -> str:
@@ -179,13 +214,13 @@ async def trophies_board(db, ref: datetime) -> str:
 
 async def test_the_trophies_board_goes_by_league_and_shows_it(db, clan):
     body = await trophies_board(db, datetime(2026, 12, 24, 12, tzinfo=UTC))
-    assert leagues_and_names(body) == BY_LEAGUE
+    assert leagues_and_names(body) == BEST
 
 
 async def test_a_day_of_this_week_goes_by_league_too(db, clan):
     await ended(db, "2026-12-23", {"Bob": 800, "Eve": 160})
     body = await trophies_board(db, datetime(2026, 12, 23, 12, tzinfo=UTC))
-    assert leagues_and_names(body) == BY_LEAGUE and "\n4    800  18  Bob" in body
+    assert leagues_and_names(body) == BEST and "\n4   800   33 18 Bob" in body
 
 
 async def test_a_day_of_an_earlier_week_shows_no_leagues(db, clan):
@@ -193,7 +228,11 @@ async def test_a_day_of_an_earlier_week_shows_no_leagues(db, clan):
     1,300 trophies in another."""
     await ended(db, "2026-12-20", {"Alice": 5300, "Eve": 1300, "Bob": 1200, "Carol": 40, "Dave": 0})
     body = await trophies_board(db, datetime(2026, 12, 20, 12, tzinfo=UTC))
-    assert lines(body)[:3] == ["#  CUPS   TH  NAME", "1  5,300  17  Alice", "2  1,300  18  Eve"]
+    assert lines(body)[1:4] == [
+        "Dragon League 28 or higher only",
+        "#  CUPS   TH  NAME",
+        "1  5,300  17  Alice",
+    ]
     assert names(body) == ["Alice", "Eve", "Bob", "Carol", "Dave"]
 
 
@@ -212,13 +251,13 @@ def test_the_legend_board_goes_by_league():
 
 
 def test_the_legend_board_names_each_league_above_its_players():
-    assert leagues_and_names(E.board_embed(title="t", entries=ENTRIES).description) == BY_LEAGUE
+    assert leagues_and_names(E.board_embed(title="t", entries=ENTRIES).description) == BY_TIER
 
 
 def test_the_legend_board_says_when_a_league_isnt_known():
     """They'd read as members of the league above otherwise."""
     text = E.board_embed(title="t", entries=[ENTRIES[0], entry("Dave", None, 10)]).description
-    assert "\nLeague not known\n2" in text
+    assert "\n**League not known** (1)\n```\n2" in text
 
 
 def test_a_full_legend_board_counts_the_leagues_lines_too():
@@ -228,23 +267,43 @@ def test_a_full_legend_board_counts_the_leagues_lines_too():
     stats = DayStats("#P", [40] * 8, [-16] * 8, attack_hits=hits)
     entries = [BoardEntry("#P", "👨‍👩‍👧‍👦" * 7, 17, 5000 - i, stats, leagues[i // 10]) for i in range(50)]
     text = E.board_embed(title="t", entries=entries).description
-    shown = sum(line[0].isdigit() for line in lines(text)[2:])
-    assert shown < 50 and text.endswith(f"\n```\n… {50 - shown} more")
+    shown = sum(line[0].isdigit() for line in lines(text))
+    assert shown < 50 and text.endswith(f"\n```\n… and {50 - shown} more")
     assert 3900 < len(text) <= E.TABLE_LIMIT
 
 
 async def test_the_scheduled_legend_board_names_each_league(db, clan):
     now = datetime(2026, 12, 24, 12, tzinfo=UTC)
     body = await boards.render_body(db, "legends", [CLAN], {CLAN: "Main"}, now)
-    assert lines(body) == [
+    assert lines(body)[1:] == [
+        "**Legend League I**",
         "# CUPS ATK DEF NAME",
-        "Legend League I",
         "1 5120   0   0 Alice",
-        "Legend League II",
+        "**Legend League II**",
         "2  173   0   0 Eve",
         "3    0   0   0 Carol",
-        "Electro League 33",
+        "**Electro League 33**",
         "4  847   0   0 Bob",
+    ]
+
+
+async def leaderboard(db) -> str:
+    """/legends leaderboard, which lists the first fifty."""
+    inter, bot = interaction(db, 1)
+    cog = legends_cog.Legends(bot)
+    await cog.legends_leaderboard.callback(cog, inter)
+    return inter.response.sent[0]["embed"].description
+
+
+async def test_the_leaderboard_says_how_many_are_in_a_league_when_it_lists_them_all(db, clan):
+    assert leagues_and_names(await leaderboard(db)) == BY_TIER[:-2]
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, league, trophies, clan_tag, updated_at) "
+        "VALUES (?, 'Extra', 'Electro League 33', 900, ?, 'x')",
+        [(f"#E{i}", CLAN) for i in range(50)],
+    )
+    assert leagues_and_names(await leaderboard(db)) == [
+        re.sub(r" \(\d+\)$", "", line) for line in BY_TIER[:-3]
     ]
 
 
@@ -271,7 +330,7 @@ async def test_the_daily_legend_summary_goes_by_league(db, clan):
     rows = await legends.clan_day_rows(db, CLAN, "2026-12-23")
     text = E.clan_day_embed(clan_name="Main", clan_tag=CLAN, day="2026-12-23", rows=rows).description
     assert names(text) == ["Alice", "Carol", "Bob"]
-    assert "\nElectro League 33\n3" in text
+    assert "\n**Electro League 33** (1)\n```\n3" in text
 
 
 async def test_an_import_fills_the_legend_board_with_the_best_first(db, monkeypatch):
