@@ -204,9 +204,10 @@ async def _clans_season_autocomplete(
     picked = getattr(interaction.namespace, "clan", None) or getattr(interaction.namespace, "clans", None)
     try:
         clans = await resolve_clans(interaction, picked)
-    except ResolveError:
-        return []
-    return _season_choices(await repo.seasons_of_clans(interaction.client.db, clans), current)
+        seasons = await repo.seasons_of_clans(interaction.client.db, clans)
+    except ResolveError:  # no clan of this server
+        seasons = [previous_game_season(_now()).id]
+    return _season_choices(seasons, current)
 
 
 async def _player_name(bot, tag: str) -> str:
@@ -3658,12 +3659,15 @@ class Legends(BaseCog):
         await interaction.followup.send(**await week_page(self.bot, tag, week, interaction.guild_id))
 
     async def _season_autocomplete(self, interaction: discord.Interaction, current: str):
-        raw = getattr(interaction.namespace, "player", None)
+        """The seasons with days stored for the player that the other options stand for; the last two when
+        that's nobody known."""
+        player, user = (getattr(interaction.namespace, option, None) for option in ("player", "user"))
         try:
-            tag = parse_tag(raw) if raw else (await self.db.get_linked_tags(interaction.user.id) or [""])[0]
+            tag = await self._resolve_player(interaction, player, user)
+            seasons = await repo.seasons_for_player(self.db, tag)
         except ResolveError:
-            return []
-        return _season_choices(await repo.seasons_for_player(self.db, tag) if tag else [], current)
+            seasons = []
+        return _season_choices(seasons or [previous_game_season(_now()).id], current)
 
     @legends.command(name="logs", description="Day-by-day legend stats for a season")
     @app_commands.autocomplete(player=player_autocomplete, season=_season_autocomplete)

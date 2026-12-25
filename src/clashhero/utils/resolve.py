@@ -282,8 +282,8 @@ async def resolve_player(
     else:  # a name first: "Lucy" or "Guy" are also valid tags
         tag = await _tag_for_name(interaction, raw, user.id if user else None, own_first)
     if user is not None and tag not in await interaction.client.db.get_linked_tags(user.id):
-        raise ResolveError(
-            f"`{tag}` isn't linked to {user.mention}. Give a player or a user, not both "
+        raise ResolveError(  # while Discord asks for suggestions, only the user's id is known
+            f"`{tag}` isn't linked to <@{user.id}>. Give a player or a user, not both "
             "(the user shows their default account)."
         )
     return tag

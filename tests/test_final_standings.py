@@ -338,7 +338,7 @@ async def test_the_seasons_offered_are_those_of_the_clans(clan):
     assert await offered(page, clan, clan=CLAN) == [running, last]
     assert await offered(page, clan, clan=OTHER) == [running, first]
     assert await offered(page, clan) == [running, last, first]  # no clan picked yet: all the server's
-    assert await offered(page, clan, clan="#LLL") == []  # not a clan of this server
+    assert await offered(page, clan, clan="#LLL") == [running, last]  # not a clan of this server
     assert await offered(family, clan) == [running, last, first]
     assert await offered(family, clan, clans=OTHER) == [running, first]
     assert await offered(family, clan, "dec 28,") == [last]
