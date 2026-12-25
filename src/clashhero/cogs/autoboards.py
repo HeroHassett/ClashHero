@@ -32,6 +32,7 @@ from clashhero.cogs._live_embeds import (
     games_cap_line,
     games_clan_rows,
     games_dates_lines,
+    games_since,
     games_since_text,
     no_games_points,
     since_text,
@@ -398,7 +399,8 @@ async def _clan_games(
     over = repo.games_over(games, ref)
     dates, *following = (f"{line}\n" for line in games_dates_lines(games, ref))
     body = "".join([_final_heading(games) if over else dates, *following])
-    body += await games_since_text(db, tags, names, games)
+    since = await games_since(db, tags, games)
+    body += games_since_text(since, names, games)
     players = await stats.clan_games_players(db, tags, games.id)
     if not players:
         return body + (no_games_points(games) if over else "No Clan Games points yet.")
@@ -406,7 +408,7 @@ async def _clan_games(
     return (
         body
         + f"{games_cap_line(games_cap())}\n"
-        + clan_table(games_clan_rows(players, tags, names), GAMES_CLAN_HEADERS)
+        + clan_table(games_clan_rows(players, names, games, since), GAMES_CLAN_HEADERS)
         + "\n"
         + _heading("Top scorers")
         + player_table(top, ["#", "PTS"])

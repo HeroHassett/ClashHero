@@ -9,6 +9,7 @@ from datetime import datetime
 from clashhero.db import Database
 from clashhero.repos.autoboards import from_iso
 from clashhero.repos.stats import in_clan_at
+from clashhero.utils.seasons import clan_games_by_id
 from clashhero.utils.seasons import raid_weekend as raid_weekend_window
 
 RAID_ATTACKS = 6  # a raid weekend's attacks: 5, and a bonus one for finishing off a district
@@ -155,8 +156,10 @@ def summarize_games(rows: Sequence[dict], cap: int = GAMES_PLAYER_CAP) -> GamesS
 
 
 async def clan_games_rows(db: Database, clan_tag: str, games_id: str) -> list[dict]:
+    """Who scored for the clan. ``gone``: they aren't in it any more."""
     rows = await db.fetchall(
-        "SELECT g.player_tag, g.points, COALESCE(p.name, g.player_tag) AS name "
+        "SELECT g.player_tag, g.points, COALESCE(p.name, g.player_tag) AS name, "
+        "p.clan_tag IS NOT g.clan_tag AS gone "
         "FROM clan_games_points g LEFT JOIN players p ON p.player_tag = g.player_tag "
         "WHERE g.games_id = ? AND g.clan_tag = ?",
         (games_id, clan_tag),
@@ -175,21 +178,25 @@ async def clan_games_months(db: Database, clan_tags: Sequence[str]) -> list[str]
 
 
 async def clan_games_elsewhere(db: Database, clan_tag: str, games_id: str) -> list[dict]:
-    """Current members whose points this month aren't the clan's (the game counts a player's points for one
-    clan only), most first. ``clan_tag``: whose they are, "" when that isn't known."""
+    """Members (as for :func:`clan_games_missing`) whose points this month aren't the clan's, most first:
+    the game counts a player's points for one clan only. ``clan_tag``: whose they are, "" when that isn't
+    known."""
     rows = await db.fetchall(
-        "SELECT p.player_tag, p.name, g.points, g.clan_tag FROM players p JOIN clan_games_points g "
-        "ON g.player_tag = p.player_tag AND g.games_id = ? WHERE p.clan_tag = ? AND g.clan_tag != ?",
-        (games_id, clan_tag, clan_tag),
+        "WITH w(clan_tag, end_time) AS (SELECT ?, ?) SELECT p.player_tag, p.name, g.points, g.clan_tag "
+        "FROM w, players p JOIN clan_games_points g ON g.player_tag = p.player_tag AND g.games_id = ? "
+        f"WHERE {in_clan_at('w.clan_tag', 'w.end_time')} AND g.clan_tag != w.clan_tag",
+        (clan_tag, clan_games_by_id(games_id).end.isoformat(), games_id),
     )
     return sorted(map(dict, rows), key=lambda r: (-r["points"], *by_name(r)))
 
 
 async def clan_games_missing(db: Database, clan_tag: str, games_id: str) -> list[dict]:
-    """Current members with no recorded Clan Games points this month."""
+    """Who was in the clan when the month's Clan Games ended (who is in it, while they're on) and has no
+    recorded points."""
     rows = await db.fetchall(
-        "SELECT player_tag, name, town_hall FROM players WHERE clan_tag = ? AND player_tag NOT IN "
-        "(SELECT player_tag FROM clan_games_points WHERE games_id = ?)",
-        (clan_tag, games_id),
+        "WITH w(clan_tag, end_time) AS (SELECT ?, ?) SELECT p.player_tag, p.name, p.town_hall "
+        f"FROM w, players p WHERE {in_clan_at('w.clan_tag', 'w.end_time')} "
+        "AND p.player_tag NOT IN (SELECT player_tag FROM clan_games_points WHERE games_id = ?)",
+        (clan_tag, clan_games_by_id(games_id).end.isoformat(), games_id),
     )
     return sorted((dict(r) for r in rows if can_take_part(r["town_hall"])), key=by_name)
