@@ -16,12 +16,13 @@ from clashhero.cogs._log_embeds import (
     arrow,
     clan_author,
     month_label,
+    result_arrow,
     star_icon,
     th_icon,
     war_label,
     war_stars,
 )
-from clashhero.cogs._war_embeds import last_score_line, rank_table
+from clashhero.cogs._war_embeds import LIVE_WORDS, last_score_line, rank_table
 from clashhero.db.database import Database
 from clashhero.repos.capital import (
     GAMES_GOAL,
@@ -31,7 +32,7 @@ from clashhero.repos.capital import (
     games_counted_since,
     games_tier,
 )
-from clashhero.repos.war import COMPETITIVE, attacks_per, end_unseen
+from clashhero.repos.war import COMPETITIVE, attacks_per, end_unseen, war_result
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import MISSING, cell_text, clan_link, clip, name_and_tag, plain_text, shown_name, ts
 from clashhero.utils.ranked import league_groups
@@ -48,6 +49,8 @@ GOLD = discord.Color.gold()
 GREEN = discord.Color.green()
 RED = discord.Color.red()
 GREY = discord.Color.light_grey()
+RECENT_ATTACKS = 6  # as many as always fit into one field
+SIDES = ("clan", "opponent")  # what the names of a war's columns begin with
 
 
 def _val(row: Mapping[str, Any] | None, key: str, default: Any = None) -> Any:
@@ -139,6 +142,7 @@ def th_breakdown(members: Sequence[Mapping[str, Any]], opponent: bool | None = N
 
 
 def _war_status(war: Mapping[str, Any], size: int) -> tuple[list[str], discord.Color]:
+    """The day, on battle day who leads, and the day's time."""
     state = war.get("state")
     teams = f"{size} vs {size}"
     clock = EMOJIS.get("ui_stopwatch")
@@ -146,34 +150,40 @@ def _war_status(war: Mapping[str, Any], size: int) -> tuple[list[str], discord.C
         when = icon_text(clock, f"Battle day starts {ts(war.get('start_time'))}")
         return [f"**Preparation day** · {teams}", when], BLUE
     if state == "inWar":
-        return [f"**Battle day** · {teams}", icon_text(clock, f"Ends {ts(war.get('end_time'))}")], GOLD
+        score = [war.get(f"{side}_{n}") or 0 for n in ("stars", "destruction") for side in SIDES]
+        so_far = war_result(*score)
+        leads = icon_text(result_arrow(so_far), f"**{LIVE_WORDS[so_far]}**")
+        ends = icon_text(clock, f"Ends {ts(war.get('end_time'))}")
+        return [f"**Battle day** · {teams}", leads, ends], GOLD
     result = war.get("result")
     word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
     mark = arrow("up") if result == "win" else arrow("down") if result == "lose" else ""
     lines = [icon_text(mark, f"**{word}** · {teams}")]
     if war.get("end_time"):
-        lines.append(f"Ended {ts(war['end_time'])}")
+        lines.append(icon_text(clock, f"Ended {ts(war['end_time'])}"))
     if end_unseen(war):
         lines.append(last_score_line())
     return lines, {"win": GREEN, "lose": RED}.get(result, GREY)
 
 
-def short_name(name: str | None, width: int = 14) -> str:
+def short_name(name: str | None, width: int = 16, fallback: str = MISSING) -> str:
     """A name clipped to ``width`` columns (never inside an emoji or accent) for a line of text,
-    markdown escaped; MISSING when unknown."""
-    return escape_markdown(shown_name(clip(name or "", width)))
+    markdown escaped; ``fallback`` when it's unknown or shows nothing."""
+    return escape_markdown(shown_name(clip(name or "", width), "")) or fallback
 
 
 def _attack_line(a: Mapping[str, Any], names: Mapping[str, str]) -> str:
-    """``⚔ Alice → 5. Bob ★★☆ 87%``: sword for our attacks, shield for theirs."""
-    icon = EMOJIS.get("ui_shield", "🛡️") if a["is_opponent"] else EMOJIS.get("ui_sword", "⚔️")
-    who = short_name(names.get(a["attacker_tag"]))
-    pos = _val(a, "defender_pos")
-    defender = names.get(_val(a, "defender_tag", ""))
-    spot = f"**{pos}.**" if pos else ""
-    target = icon_text(spot, short_name(defender) if defender else "") or MISSING
+    """``⚔ ★★☆ 87% Alice → #5`` for our attacks, ``🛡 ★★★ 100% #3 → Bob`` for theirs: the result first,
+    then our player by name and the other clan's by number, which is what they're looked for by."""
+    theirs = a["is_opponent"]
+    icon = EMOJIS.get("ui_shield", "🛡️") if theirs else EMOJIS.get("ui_sword", "⚔️")
     result = f"{war_stars(a['stars'], _val(a, 'new_stars'))} **{a['destruction']:.0f}%**"
-    return f"{icon} {who} → {target} {result}"
+    our_tag = a["defender_tag" if theirs else "attacker_tag"]
+    us = short_name(names.get(our_tag), fallback=our_tag)
+    spot = _val(a, "attacker_pos" if theirs else "defender_pos")
+    them = f"**#{spot}**" if spot else MISSING
+    who = f"{them} → {us}" if theirs else f"{us} → {them}"
+    return f"{icon} {result} " + who.replace(" ", "\xa0")  # moves to the next row as a whole
 
 
 def _fit_recent(lines: Sequence[str], limit: int = 1024) -> str:
@@ -224,7 +234,7 @@ def war_embed(
         e.set_thumbnail(url=war["opponent_badge_url"])
     if war.get("state") != "preparation":
         star, sword = star_icon(), EMOJIS.get("ui_sword", "⚔️")
-        for side, name in (("clan", ours), ("opponent", opponent)):
+        for side, name in zip(SIDES, (ours, opponent), strict=True):
             value = f"{star} **{war.get(f'{side}_stars') or 0}** · {war.get(f'{side}_destruction') or 0:.2f}%"
             used = war.get(f"{side}_attacks", 0)
             # The bot missed the end: the war log doesn't count theirs (None), or doesn't have the war.
@@ -233,7 +243,7 @@ def war_embed(
             e.add_field(name=_truncate(escape_markdown(name), 256), value=value)
     e.add_field(name="Our lineup", value=th_breakdown(members, False)[:1024], inline=False)
     e.add_field(name="Their lineup", value=th_breakdown(members, True)[:1024], inline=False)
-    recent = sorted(attacks, key=lambda a: -a["attack_order"])[:8]
+    recent = sorted(attacks, key=lambda a: -a["attack_order"])[:RECENT_ATTACKS]
     if recent:
         e.add_field(
             name="Recent attacks", value=_fit_recent([_attack_line(a, names) for a in recent]), inline=False
