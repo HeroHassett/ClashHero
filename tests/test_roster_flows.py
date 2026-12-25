@@ -858,7 +858,11 @@ async def test_create_and_edit_read_the_times_back(db, settings):
     at = ts(FUTURE, "f")
     it = FakeInteraction(settings.bot)
     await settings.create.callback(settings, it, "#C", "X", start_time=FUTURE, end_time=FUTURE)
-    assert f"Starts {at} · signups close {at}\n" in it.response.last("send")["embed"].description
+    # a line each: side by side they would break in the middle on a phone
+    assert it.response.last("send")["embed"].description.split("\n")[1:3] == [
+        f"{ICONS['time']} Starts {at}",
+        f"{ICONS['time']} Signups close {at}",
+    ]
     # also when it's the time the roster had
     same = await edited(settings, "X", start_time=FUTURE, end_time=FUTURE)
     assert same[1:] == [f"Starts: **{at}** (unchanged)", f"Signups close: **{at}** (unchanged)"]
@@ -937,7 +941,8 @@ async def test_clone_names_the_times_and_the_role_it_copied(db, settings):
     assert await cloned(settings, start_time=FUTURE, end_time=FUTURE, role_id=500) == [
         "✅ Cloned **CWL** → **Next** `#2`. Post it with `/roster post`.",
         "Copied too, change it with `/roster edit`:",
-        f"{ICONS['time']} Starts {at} · signups close {at}",
+        f"{ICONS['time']} Starts {at}",
+        f"{ICONS['time']} Signups close {at}",
         "Role <@&500>",
     ]
 
