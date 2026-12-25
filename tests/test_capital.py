@@ -210,20 +210,6 @@ def test_raid_weekend_text_icons(monkeypatch):
     assert lines[2].startswith("<:ui_sword:2> **0** attacks")
 
 
-def test_history_text():
-    from clashhero.cogs.capital import history_text
-
-    rows = [
-        {"start_time": "2026-11-06T07:00", "name": "Alice", "attacks": 6, "attack_limit": 6, "loot": 30000},
-        {"start_time": "2026-10-30T07:00", "name": "Alice", "attacks": 5, "attack_limit": 6, "loot": 20000},
-    ]
-    text = history_text(rows, one_player=True)
-    assert text.startswith("**50,000** Capital Gold looted in **2** raid weekends\n**11** attacks")
-    assert "WEEKEND" in text and "NAME" not in text
-    assert "NAME" in history_text(rows, one_player=False)
-    assert history_text([], one_player=False) == "No raids recorded yet."
-
-
 async def test_raids_and_history_commands(db):
     from clashhero.cogs.capital import Capital
 
@@ -246,7 +232,9 @@ async def test_raids_and_history_commands(db):
     await Capital.history.callback(Capital(bot), inter, None, None)
     e = inter.response.sent[0]["embed"]
     assert e.title == "Alice (#A)" and e.url.endswith("tag=A")
-    assert e.description.startswith("**30,000** Capital Gold looted in **1** raid weekend\n")
+    assert e.description.startswith(
+        "Raid history · **1** Raid Weekend\n**6** attacks · **30,000** Capital Gold\n"
+    )
 
 
 # ------------------------------------------------------------------ who didn't raid

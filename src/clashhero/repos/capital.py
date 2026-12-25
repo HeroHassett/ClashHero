@@ -70,15 +70,16 @@ async def raid_non_participants(db: Database, clan_tag: str, start_time: str) ->
     return sorted((dict(r) for r in rows if can_take_part(r["town_hall"])), key=by_name)
 
 
-async def player_raid_history(db: Database, player_tags: Sequence[str], limit: int = 12) -> list[dict]:
+async def player_raid_history(db: Database, player_tags: Sequence[str]) -> list[dict]:
+    """What the players did in every weekend that's stored, newest first, then by loot."""
     if not player_tags:
         return []
     q = ",".join("?" * len(player_tags))
     rows = await db.fetchall(
         "SELECT m.*, s.state, s.total_loot FROM raid_members m LEFT JOIN raid_seasons s "
         "ON s.clan_tag = m.clan_tag AND s.start_time = m.start_time "
-        f"WHERE m.player_tag IN ({q}) ORDER BY m.start_time DESC LIMIT ?",
-        (*player_tags, limit),
+        f"WHERE m.player_tag IN ({q}) ORDER BY m.start_time DESC, m.loot DESC, m.clan_tag, m.player_tag",
+        tuple(player_tags),
     )
     return [dict(r) for r in rows]
 
