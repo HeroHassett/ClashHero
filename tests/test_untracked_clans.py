@@ -67,7 +67,7 @@ class Game:
         self._ask()
         return NS(name="Far Away", tag=tag, badge=None, members=MEMBERS)
 
-    async def get_raid_log(self, tag, limit):
+    async def get_raid_log(self, tag, limit, **_):
         self._ask()
         weekend = NS(
             start_time=NS(time=datetime(2026, 12, 18, 7, tzinfo=UTC)),
