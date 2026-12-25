@@ -279,17 +279,25 @@ async def _open_wars(db: Database, board_type: str, tags: Sequence[str], w: Wind
     return await stats.open_wars(db, tags, w.start, w.end, war_type=kind) if kind else 0
 
 
-def _still_on(wars: int) -> str:
+def _still_on(wars: int, edited: bool) -> str:
     """The small print on a final board that has to do without the end of some wars. They count for the
-    season they started in, so no other board will have them."""
+    season they started in, so no other board will have them. ``edited``: this one will, once they're over."""
     if not wars:
         return ""
-    which = "1 war that started this season is" if wars == 1 else f"{wars} wars that started this season are"
-    return f"-# {which} still on and not fully counted yet.\n"
+    which = "1 war that started this season" if wars == 1 else f"{wars} wars that started this season"
+    if edited:
+        return f"-# {which} {'is' if wars == 1 else 'are'} still on and not fully counted yet.\n"
+    was, isnt = ("was", "isn't") if wars == 1 else ("were", "aren't")
+    return f"-# {which} {was} still on and {isnt} fully counted.\n"
 
 
 async def _war_stats(
-    db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime, final: bool = False
+    db: Database,
+    tags: Sequence[str],
+    names: dict[str, str],
+    ref: datetime,
+    final: bool = False,
+    edited: bool = True,
 ) -> str:
     w = game_season(ref)
     board = await war.attack_leaderboard(db, tags, since=w.start, until=w.end, war_type=war.COMPETITIVE)
@@ -298,7 +306,7 @@ async def _war_stats(
     triples = sum(s.triples for _, s in board)
     missed = sum(s.missed for _, s in board)
     on = await _open_wars(db, "war_stats", tags, w) if final else 0
-    body = _season_line(w, final and not on) + f"{DEFAULT_TYPE_LABEL}\n" + _still_on(on)
+    body = _season_line(w, final and not on) + f"{DEFAULT_TYPE_LABEL}\n" + _still_on(on, edited)
     body += await since_text(db, tags, names, w, war.COMPETITIVE)
     if not attacks and not missed:
         return body + _nothing("war attacks", w, ref, final)
@@ -344,7 +352,12 @@ def recent_war_line(r, clan: str | None) -> str:
 
 
 async def _war_results(
-    db: Database, tags: Sequence[str], names: dict[str, str], ref: datetime, final: bool = False
+    db: Database,
+    tags: Sequence[str],
+    names: dict[str, str],
+    ref: datetime,
+    final: bool = False,
+    edited: bool = True,
 ) -> str:
     w = game_season(ref)
     rows = await stats.war_results(db, tags, w.start, w.end, war_type="random")
@@ -359,7 +372,7 @@ async def _war_results(
         for r in rows
     ]
     on = await _open_wars(db, "war_results", tags, w) if final else 0
-    body = _season_line(w, final and not on) + f"{TYPE_NAMES['random']}\n" + _still_on(on)
+    body = _season_line(w, final and not on) + f"{TYPE_NAMES['random']}\n" + _still_on(on, edited)
     body += await since_text(db, tags, names, w)
     if any(r["total"] for r in rows):
         body += clan_table(counts, ["W", "L", "T", "WIN%"])
@@ -468,10 +481,13 @@ async def render_body(
     ref: datetime,
     *,
     final: bool = False,
+    edited: bool = True,
 ) -> str:
     """The embed description for a board (≤ 4096 chars, never cut inside a table). ``final``: it's
-    about the season that ended with ``ref``, not just that day."""
-    return fit_body(await RENDERERS[board_type](db, tags, names, ref, final))
+    about the season that ended with ``ref``, not just that day. ``edited``: a final war board gets the
+    numbers of the wars that are still on when they're over."""
+    more = (edited,) if board_type in BOARD_WARS else ()
+    return fit_body(await RENDERERS[board_type](db, tags, names, ref, final, *more))
 
 
 def lists_clans(body: str) -> bool:
@@ -636,8 +652,10 @@ class Autoboards(BaseCog):
         """Stored clans still linked to the server, or every server clan if none were given."""
         return repo.shown_clans(row, await self.db.get_guild_clans(row["guild_id"]))
 
-    async def build_embed(self, row, ref: datetime, now: datetime) -> discord.Embed | None:
-        """A board's post (None: no clan of it is linked any more)."""
+    async def build_embed(
+        self, row, ref: datetime, now: datetime, *, edited: bool = True
+    ) -> discord.Embed | None:
+        """A board's post (None: no clan of it is linked any more). ``edited`` as for :func:`render_body`."""
         tags = await self._clan_tags(row)
         if not tags:
             return None
@@ -647,7 +665,7 @@ class Autoboards(BaseCog):
         clan_rows = {r["clan_tag"]: r for r in await self.db.get_guild_clan_rows(row["guild_id"])}
         names = {t: r["name"] or t for t, r in clan_rows.items()}
         final = _is_final(row, ref, now)
-        body = await render_body(self.db, row["board_type"], tags, names, ref, final=final)
+        body = await render_body(self.db, row["board_type"], tags, names, ref, final=final, edited=edited)
         title = board_name(row["board_type"])
         if row["board_type"] == "clan_games":
             title += f" {month_label(latest_clan_games(ref).id)}"
@@ -734,7 +752,8 @@ class Autoboards(BaseCog):
         try:
             ref = repo.reference_time(schedule, slot, now)
             unfinished = await self._waits_for_wars(row, ref, now)
-            embed = await self.build_embed(row, ref, now)
+            # At the legend-day reset the next post comes a day later, before most wars are over.
+            embed = await self.build_embed(row, ref, now, edited=schedule.kind != "legend_reset")
             if embed is not None:  # None: its last clan was taken off a moment ago
                 status = await self.deliver(row, embed, slot, unfinished=unfinished)
         except Exception:
@@ -977,9 +996,10 @@ class Autoboards(BaseCog):
         ref = repo.reference_time(schedule, None, now)
         # A final war board is edited after the season's last war, unless the scheduled post, which will be
         # edited too, waits already or is still to come.
-        scheduled = repo.reference_time(schedule, repo.from_iso(row["last_run"]), now)
-        alone = not row["message_id"] and scheduled == ref
-        embed = await self.build_embed(row, ref, now)
+        last = repo.from_iso(row["last_run"])
+        coming = repo.next_post_time(schedule, now, last, failed=bool(row["failed"]))
+        alone = not row["message_id"] and repo.reference_time(schedule, None, coming) != ref
+        embed = await self.build_embed(row, ref, now, edited=alone)
         if embed is None:
             raise ResolveError("None of this board's clans are linked to the server any more.")
         if schedule.is_live:

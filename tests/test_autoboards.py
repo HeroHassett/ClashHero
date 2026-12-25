@@ -1046,6 +1046,18 @@ async def test_a_final_war_board_says_that_wars_are_still_on(db, board):
     assert "still on" not in during  # there's always one, and the season goes on
 
 
+@pytest.mark.parametrize("board", ["war_stats", "war_results"])
+async def test_a_board_at_the_daily_reset_doesnt_promise_the_last_wars_numbers(db, board):
+    """Its next post comes a day later, before most of those wars are over, and ends the wait for them."""
+    await add_war(db, at(29, 9), None, state="inWar")
+    body = await _posted_after_the_season(db, board, "legend_reset")
+    assert body.splitlines()[2] == "-# 1 war that started this season was still on and isn't fully counted."
+    await add_war(db, at(29, 20), None, state="preparation", clan_tag="#C2")
+    body = await cog.render_body(db, board, ["#C1", "#C2"], {}, at(29, 12), final=True, edited=False)
+    line = "-# 2 wars that started this season were still on and aren't fully counted."
+    assert body.splitlines()[2] == line
+
+
 @pytest.mark.parametrize(("kind", "boards"), [("cwl", ["war_stats"]), ("friendly", [])])
 async def test_a_final_war_board_waits_only_for_wars_it_counts(db, kind, boards):
     await _seed(db, "2026-11-02")
@@ -1329,17 +1341,25 @@ async def test_a_final_board_posted_by_hand_is_completed_too(db, tick, monkeypat
     assert message == 1001 and "still on" not in edit["embed"].description
 
 
-async def test_a_post_by_hand_leaves_the_scheduled_one_its_edit(db, tick, monkeypatch):
-    """One comes before the scheduled post, one after it."""
+@pytest.mark.parametrize(
+    ("schedule", "before", "posted"),
+    [(("season_end",), at(30, 5, 5), at(30, 5, 15)), (("weekly", 18, 0, 0), at(30, 12), at(30, 18))],
+)
+async def test_a_post_by_hand_leaves_the_scheduled_one_its_edit(
+    db, tick, monkeypatch, schedule, before, posted
+):
+    """One comes before the scheduled post, one after it. They don't promise the last war's numbers."""
     await _seed(db, "2026-11-02")
     await add_war(db, at(29, 9), None, state="inWar")
-    boards = await _board(db, "war_results", Schedule("season_end"), at(29, 12))
+    boards = await _board(db, "war_results", Schedule(*schedule), at(29, 12))
     ch = boards.bot.channels[100]
-    assert "still on" in await _by_hand(boards, monkeypatch, at(30, 5, 5))
-    await tick(boards, at(30, 5, 6))
+    was = "-# 1 war that started this season was still on and isn't fully counted."
+    assert was in await _by_hand(boards, monkeypatch, before)
+    await tick(boards, before + timedelta(minutes=1))
     assert ch.edits == []  # not the season before, which has no war left
-    await tick(boards, at(30, 5, 15))
-    await _by_hand(boards, monkeypatch, at(30, 9))
+    await tick(boards, posted)
+    assert "still on and not fully counted yet." in ch.sent[-1]["embed"].description
+    assert was in await _by_hand(boards, monkeypatch, at(30, 19))
     await _war_ends(db)
     await tick(boards, at(1, 8, 5, month=12))
     assert len(ch.sent) == 3 and [message for message, _ in ch.edits] == [1002]
