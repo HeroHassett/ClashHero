@@ -312,6 +312,7 @@ def test_day_card_items():
         cog.DayCardToggle(TAG, TODAY, live=True),
         cog.LegendLogsButton(TAG),
         cog.LegendLogsButton(TAG, TODAY),
+        cog.LegendWeekButton(TAG, TODAY),
     ],
 )
 async def test_buttons_survive_a_restart(clock, item):

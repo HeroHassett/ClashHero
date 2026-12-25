@@ -461,6 +461,21 @@ async def test_the_week_in_a_league_without_records(db, week_card):  # noqa: F81
     assert week_totals(embed)[0].startswith("⚔️ **2") and week_card[-1]["trophies"] == 80
 
 
+async def test_the_week_page_of_a_stranger_has_no_buttons(db, week_card):  # noqa: F811
+    """As their day card: the battle log rarely reaches back to last week, and there's no season history."""
+    api = Api([api_battle(f"{TODAY}T06:00", kind="ranked")], trophies=40, league="Legend League II")
+    assert "view" not in await week(db, api) and "view" not in await week(db, api, weeks_ago=1)
+
+
+async def test_the_week_page_of_somebody_who_left_has_the_buttons(left):
+    """Also under a week that nobody recorded, which was the end of the way."""
+    api = Api(today_log())
+    this, last = await week(left, api), await week(left, api, weeks_ago=1)
+    assert [b.item.label for b in this["view"].children] == ["Last Week", "Legend Logs"]
+    assert last["embed"].description == NO_RECORD.format("in the week of Dec 14")
+    assert [b.item.label for b in last["view"].children] == ["This Week", "Legend Logs"]
+
+
 async def test_last_weeks_count_after_mondays_first_battle(db, week_card, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 21, 17, 10, tzinfo=UTC))
     log = [api_battle(f"{day}T17:05", kind="ranked") for day in ("2026-12-20", "2026-12-21")]
