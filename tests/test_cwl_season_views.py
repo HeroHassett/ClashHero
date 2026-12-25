@@ -199,17 +199,55 @@ async def test_a_month_the_clan_skipped_isnt_called_yet_to_come(db, monkeypatch)
     assert stars[:2] == ("CWL stars · November 2026", "⏱️ No round of December 2026 is recorded.")
 
 
-async def test_a_clan_without_any_cwl_still_gets_this_month(db, monkeypatch):
+NOTHING = "No CWL data recorded for this season."
+
+
+async def added_on(db, day):
+    """Clan A was linked at noon on this day."""
     await db.add_guild_clan(1, A)
+    await db.execute("UPDATE guild_clans SET added_at = ?", (f"{day} 12:00:00",))
+
+
+async def test_a_clan_without_any_cwl_still_gets_this_month(db, monkeypatch):
+    await added_on(db, "2026-12-01")
     at(monkeypatch, 2026, 12, 2)
     assert await pages_without_a_season(db) == [
-        ("CWL stars · December 2026", "No CWL data recorded for this season.", "cs:r:stars:2PP:2612"),
-        ("CWL attacks · December 2026", "No CWL data recorded for this season.", "cs:r:attacks:2PP:2612"),
+        ("CWL stars · December 2026", NOTHING, "cs:r:stars:2PP:2612"),
+        ("CWL attacks · December 2026", NOTHING, "cs:r:attacks:2PP:2612"),
     ]
+
+
+@pytest.mark.parametrize("day", ["2026-11-20", "2026-12-05"])  # before December's CWL, and during it
+async def test_a_clan_the_bot_knew_during_cwl_has_nothing_recorded(db, monkeypatch, day):
+    await added_on(db, day)
+    at(monkeypatch, 2026, 12, 24)
+    assert [line for _, line, _ in await pages_without_a_season(db)] == [NOTHING, NOTHING]
+
+
+async def test_a_clan_added_after_cwl_says_so(db, monkeypatch):
+    await added_on(db, "2026-12-22")
+    at(monkeypatch, 2026, 12, 24)
+    noon = int(datetime(2026, 12, 22, 12, tzinfo=UTC).timestamp())
+    text = f"ClashHero started tracking this clan on <t:{noon}:D>, after this CWL."
+    assert [line for _, line, _ in await pages_without_a_season(db)] == [text, text]
+    at(monkeypatch, 2027, 1, 2)  # the page is about January now, which is only beginning
+    assert [line for _, line, _ in await pages_without_a_season(db)] == [NOTHING, NOTHING]
+
+
+async def test_a_clan_added_again_after_cwl_was_known_during_it(db, monkeypatch):
+    await added_on(db, "2026-12-22")
+    await db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        "VALUES (?, '#2PQ', 'join', '2026-12-04T10:00:00+00:00')",
+        (A,),
+    )
+    at(monkeypatch, 2026, 12, 24)
+    assert [line for _, line, _ in await pages_without_a_season(db)] == [NOTHING, NOTHING]
 
 
 async def test_a_picked_season_is_never_replaced(db, monkeypatch):
     await add_cwl_season(db)
+    await added_on(db, "2026-10-01")
     await add_round(db, "2026-10", "warEnded")
     at(monkeypatch, 2026, 12, 2)
     interaction = fake_interaction(db)
@@ -218,7 +256,7 @@ async def test_a_picked_season_is_never_replaced(db, monkeypatch):
     await CWL.stars_.callback(cog, interaction, A, season="October 2026")
     empty, october = (m["embed"] for m in interaction.response.sent)
     assert empty.title == "CWL stars · December 2026"
-    assert empty.description == "No CWL data recorded for this season."
+    assert empty.description == NOTHING
     assert october.title == "CWL stars · October 2026"
     assert "No round of" not in october.description
 
@@ -692,6 +730,7 @@ async def test_the_clan_menu_wont_show_season_stats_of_a_clan_the_server_dropped
 
 async def test_stars_and_attacks_send_the_stat_view(db):
     await add_cwl_season(db)
+    await added_on(db, "2026-10-01")
     interaction = fake_interaction(db)
     cog = CWL(interaction.client)
     await CWL.stars_.callback(cog, interaction, A, season="2026-11")
@@ -704,7 +743,7 @@ async def test_stars_and_attacks_send_the_stat_view(db):
     assert e.title == "CWL defense · November 2026"
     assert (e.author.name, e.author.icon_url) == ("Heroes", "https://b/h.png")
     e, _ = await cog.render_season_page(1, A, "stars", "2026-10")
-    assert e.description == "No CWL data recorded for this season." and e.footer.text is None
+    assert e.description == NOTHING and e.footer.text is None
 
 
 async def test_stars_for_a_user_uses_their_clan(db):
