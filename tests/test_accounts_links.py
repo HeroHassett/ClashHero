@@ -9,6 +9,7 @@ import pytest
 
 from clashhero.cogs import accounts as accounts_mod
 from clashhero.cogs.accounts import MAX_ACCOUNTS, Accounts, account_label
+from clashhero.services.collector import ClashNotSignedIn
 from clashhero.utils.fmt import clan_link
 from clashhero.utils.resolve import (
     ResolveError,
@@ -675,7 +676,15 @@ async def test_whois_says_that_an_account_is_gone_also_when_nothing_was_saved(db
     assert (embed.title, embed.description) == ("#2PP", f"-# {GONE}")
 
 
-@pytest.mark.parametrize("down", [TimeoutError(), coc.GatewayError(504, "x"), coc.Maintenance(503, "x")])
+@pytest.mark.parametrize(
+    "down",
+    [
+        TimeoutError(),
+        coc.GatewayError(504, "x"),
+        coc.Maintenance(503, "x"),
+        ClashNotSignedIn(),  # every request, when the bot was started while the API is down
+    ],
+)
 async def test_whois_shows_what_was_saved_while_the_api_cant_be_reached(db, down):
     embed = await whois(db, down)
     assert (embed.title, embed.description) == ("Saved (#2PP)", f"-# {UNREACHABLE} {SAVED}")
