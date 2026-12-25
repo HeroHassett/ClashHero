@@ -31,7 +31,8 @@ jobs:
       - name: Install fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core libfribidi0
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core \
+            fonts-noto-core fonts-noto-color-emoji libfribidi0
 
       - uses: actions/setup-python@v7
         with:

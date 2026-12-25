@@ -11,10 +11,12 @@ ENV PATH="/app/.venv/bin:$PATH" \
     UV_PYTHON_DOWNLOADS=never
 
 # Fonts so image cards can draw player and clan names in any script: Noto CJK for Chinese,
-# Japanese and Korean, DejaVu for Arabic, Cyrillic, Greek and symbols. FriBiDi turns on Pillow's
+# Japanese and Korean, DejaVu for Arabic, Cyrillic, Greek and symbols, Noto's core fonts for the
+# other scripts (Thai, Hindi, Khmer) and its color font for the emojis. FriBiDi turns on Pillow's
 # text shaping, so Arabic names come out joined and right-to-left.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core libfribidi0 \
+    && apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core \
+        fonts-noto-core fonts-noto-color-emoji libfribidi0 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

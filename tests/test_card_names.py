@@ -414,10 +414,21 @@ def test_a_sign_beside_its_letter_stands_by_itself():
     assert 0 < font.getlength(curl) < shaped.getlength(curl)
 
 
+def packages(file):
+    """What a file installs with apt."""
+    text = (Path(__file__).parents[1] / file).read_text().replace("\\\n", " ")
+    return set(re.search(r"install -y --no-install-recommends ([^&\n]+)", text)[1].split())
+
+
+def test_the_docker_image_has_every_font_the_cards_look_for():
+    # of FALLBACK_FONT_PATHS, NOTO_FONTS and EMOJI_FONT
+    assert packages("Dockerfile") >= {
+        "fonts-noto-cjk",
+        "fonts-dejavu-core",
+        "fonts-noto-core",
+        "fonts-noto-color-emoji",
+    }
+
+
 def test_the_checks_have_the_fonts_of_the_docker_image():
-    root = Path(__file__).parents[1]
-    docker, checks = (
-        re.search(r"install -y --no-install-recommends (.+?)(?: \\)?\n", (root / file).read_text())[1].split()
-        for file in ("Dockerfile", ".github/workflows/checks.yml")
-    )
-    assert set(docker) == set(checks) and "fonts-noto-cjk" in docker
+    assert packages(".github/workflows/checks.yml") == packages("Dockerfile")
