@@ -494,6 +494,7 @@ async def test_no_weekly_count_on_the_card_of_a_legend_league_one_day(db, day_ca
     await cog.stored_day_card(NS(db=db), TAG, "2026-12-20", None)
     [card] = day_cards
     assert (card["eod"], card["bod"], card["bod_rank"]) == (None, None, None)
+    assert [battle.trophies for battle in card["attacks"]] == [39]
 
 
 async def test_no_weekly_count_as_yesterdays_end_after_a_promotion(db, day_cards, monkeypatch):
@@ -510,10 +511,9 @@ async def test_no_weekly_count_as_yesterdays_end_after_a_promotion(db, day_cards
 async def test_no_weekly_count_in_the_texts_of_a_legend_league_one_day(db, monkeypatch):
     await first_read_after_a_demotion(db)
     monkeypatch.setattr(cog, "_now", lambda: NOW)
-    menu = await cog._day_card(NS(db=db), TAG, "2026-12-20", None)
     day = await cog._logs_day_view(NS(db=db), TAG, "2026-12-20", None)
     armies, _ = await cog._armies_card(NS(db=db), TAG, "2026-12-20", "attack", None)
-    for embed in (menu, day, armies):
+    for embed in (day, armies):
         assert "39" in embed.description and "129" not in embed.description
 
 
@@ -553,8 +553,14 @@ async def test_armies_name_the_same_trophies_as_the_week(db, monkeypatch):
     assert "230" in embed.description and "409" not in embed.description
 
 
+async def test_the_card_of_a_day_has_the_same_total_as_the_week(db, show):
+    await late_counts(db)
+    week, day = await show(cog.Legends.legends_week, 0), await show(cog.Legends.legends_day, 2)
+    assert week.total == day.total == 588 and rows(week.embed)["Dec 22"] == ["0", "230", "+230"]
+
+
 async def test_the_text_of_a_day_names_the_same_trophies_as_the_week(db, monkeypatch):
-    """In the menu under the live leaderboard, and /legends day when its picture can't be drawn."""
+    """What /legends day says when its picture can't be drawn."""
     await late_counts(db)
 
     async def no_picture(*args):
@@ -562,12 +568,8 @@ async def test_the_text_of_a_day_names_the_same_trophies_as_the_week(db, monkeyp
 
     monkeypatch.setattr(cog, "_now", lambda: NOW)
     monkeypatch.setattr(cog, "_week_image", no_picture)
-    menu, (reply, _) = (
-        await cog._day_card(NS(db=db), TAG, TUE, None),
-        await cog._day_reply(NS(db=db), TAG, TUE, None),
-    )
-    for embed in (menu, reply):
-        assert "**0** → **230**" in embed.description
+    reply, _ = await cog._day_reply(NS(db=db), TAG, TUE, None)
+    assert "**0** → **230**" in reply.description
 
 
 async def test_the_season_page_names_the_same_trophies_as_the_week(db, monkeypatch):
