@@ -542,10 +542,10 @@ class Summary(BaseCog):
         body += section("Top donors") + player_table(
             [(i + 1, f"{r['value']:,}", r["name"]) for i, r in enumerate(top)], ["#", "DON"]
         )
-        totals = donation_totals(
-            sum(r["donations"] or 0 for r in per_clan), sum(r["received"] or 0 for r in per_clan)
-        )
-        return await self._embed(guild_id, title, f"{totals}\n{body}", season_footer(w))
+        if len(per_clan) > 1:  # of one clan the table says it
+            donated, received = (sum(r[k] or 0 for r in per_clan) for k in ("donations", "received"))
+            body = f"{donation_totals(donated, received)}\n{body}"
+        return await self._embed(guild_id, title, body, season_footer(w))
 
     async def _page_trophies(
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
@@ -681,9 +681,11 @@ class Summary(BaseCog):
         players = await stats.clan_games_players(self.db, tags, games.id)
         body = "No Clan Games points yet."
         if players:
-            reached = sum(r["points"] >= GAMES_GOAL for r in players)
-            body = f"{bold_count(len(players), 'player')} took part{SEP}"
-            body += f"**{reached}** reached **{GAMES_GOAL:,}**\n"
+            totals = [f"{bold_count(len(players), 'player')} took part"]
+            if len(set(tags)) > 1:  # of one clan the table says it
+                reached = sum(r["points"] >= GAMES_GOAL for r in players)
+                totals.append(f"**{reached}** reached **{GAMES_GOAL:,}**")
+            body = f"{SEP.join(totals)}\n"
             body += clan_table(games_clan_rows(players, tags, names), GAMES_CLAN_HEADERS)
             body += section("Top scorers") + player_table(
                 [(i + 1, f"{r['points']:,}", r["name"]) for i, r in enumerate(players[:15])], ["#", "PTS"]
@@ -716,7 +718,8 @@ class Summary(BaseCog):
                 head = f"{ICONS['time']} Ends {ts(end)}\n"
             attacks = bold_count(sum(r["member_attacks"] or 0 for r in rows), "attack")
             districts = bold_count(sum(r["districts_destroyed"] or 0 for r in rows), "district")
-            head += f"{ICONS['war']} {attacks}{SEP}{districts} destroyed\n"
+            totals = [attacks] if len(set(tags)) > 1 else []  # of one clan the table says it
+            head += f"{ICONS['war']} {SEP.join([*totals, districts])} destroyed\n"
         body = head + clan_table(data, ["LOOT", "ATK", "PLR"], empty="No raid weekend recorded yet.")
         return await self._embed(guild_id, with_icon(sym("res_capital_gold"), title), body)
 

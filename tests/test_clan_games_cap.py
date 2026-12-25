@@ -84,7 +84,7 @@ async def test_the_clan_games_summary_counts_each_player_up_to_10000(db, monkeyp
     )
     e = await Summary(NS(db=db, coc=None))._page_clan_games(1, ["#C"], {"#C": "Main"}, None)
     totals, table = e.description.split("```")[:2]
-    assert totals == "**3** players took part · **2** reached **4,000**\n"
+    assert totals == "**3** players took part\n"
     assert table.split() == ["POINTS", "TIER", "4K+", "CLAN", "15,500", "3/6", "2", "Main"]
 
 
