@@ -444,7 +444,7 @@ class Accounts(BaseCog):
         else:
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @link.command(name="default", description="Choose the account commands show when you don't name one")
+    @link.command(name="default", description="Choose which account is shown when you don't name one")
     @app_commands.describe(player_tag="One of your linked accounts")
     @app_commands.autocomplete(player_tag=linked_autocomplete)
     async def link_default(self, interaction: discord.Interaction, player_tag: str) -> None:
