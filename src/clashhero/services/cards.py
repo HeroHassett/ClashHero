@@ -67,7 +67,8 @@ SAME: RGB = (102, 97, 91)
 BRAND_GRADIENT = ((0.0, CRIMSON), (0.45, EMBER), (1.0, GOLD))
 TITLE_GRADIENT = ((0.0, CREAM), (0.55, GOLD_LIGHT), (1.0, GOLD))
 
-SCALE = 2  # everything is drawn at 2x and downscaled, for smooth shape edges
+SCALE = 2  # a card is drawn and sent at twice the size of the numbers here: it stays sharp when enlarged
+OVERSAMPLE = 4  # a shape's mask is drawn this many times as large: Pillow gives shapes an edge in steps
 
 # Fonts for characters Inter doesn't have (CJK, Hangul, symbols), if the host has them.
 FALLBACK_FONT_PATHS = (
@@ -408,11 +409,67 @@ def fit_runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont], max_width: floa
 
 
 class _Pen(ImageDraw.ImageDraw):
-    """Draws on ``canvas`` and knows it: an emoji in a text is a picture to paste there."""
+    """Draws on ``canvas`` and knows it: an emoji in a text is a picture to paste there, and a shape is
+    painted through a mask with a smooth edge."""
 
     def __init__(self, canvas: Image.Image) -> None:
         super().__init__(canvas, "RGBA")
         self.canvas = canvas
+
+    def _paint(self, color: Sequence[int], x: int, y: int, mask: Image.Image) -> None:
+        if len(color) == 4:
+            mask = mask.point([v * color[3] // 255 for v in range(256)])
+        self.canvas.paste(tuple(color[:3]), (x, y), mask)
+
+    def _shape(self, points: Sequence[tuple[float, float]], margin: int, color, draw) -> None:
+        """Paint what ``draw(pen, points)`` draws on a mask, up to ``margin`` pixels around its points."""
+        x0, y0 = (math.floor(min(v)) - margin for v in zip(*points, strict=True))
+        x1, y1 = (math.ceil(max(v)) + margin + 1 for v in zip(*points, strict=True))
+        at = [((x - x0 + 0.5) * OVERSAMPLE, (y - y0 + 0.5) * OVERSAMPLE) for x, y in points]
+        self._paint(color, x0, y0, _mask(x1 - x0, y1 - y0, lambda pen: draw(pen, at)))
+
+    def polygon(self, xy, fill) -> None:
+        self._shape(xy, 0, fill, lambda pen, points: pen.polygon(points, fill=255))
+
+    def chord(self, xy, start, end, fill) -> None:
+        self._shape((xy[:2], xy[2:]), 0, fill, lambda pen, box: pen.chord(box, start, end, fill=255))
+
+    def arc(self, xy, start, end, fill, width) -> None:
+        self._shape(
+            (xy[:2], xy[2:]),
+            0,
+            fill,
+            lambda pen, box: pen.arc(box, start, end, fill=255, width=width * OVERSAMPLE),
+        )
+
+    def line(self, xy, fill, width, joint=None) -> None:
+        if joint is None:  # level or upright
+            super().line(xy, fill, width)
+            return
+        for i in range(0, len(xy) - 1, 24):  # in pieces on small masks, a step of each under the next
+            self._shape(
+                xy[i : i + 26],
+                width,
+                fill,
+                lambda pen, points: pen.line(points, fill=255, width=width * OVERSAMPLE, joint=joint),
+            )
+
+    def rounded_rectangle(self, xy, radius, fill=None, outline=None, width=1, *, corners=(True,) * 4) -> None:
+        x0, y0, x1, y1 = map(round, xy)
+        w, h = x1 + 1 - x0, y1 + 1 - y0
+        mask = _rounded_mask(w, h, radius, corners)
+        if fill is not None:
+            self._paint(fill, x0, y0, mask)
+        if outline is not None:
+            ring = mask.copy()
+            ring.paste(
+                0, (width, width), _rounded_mask(w - 2 * width, h - 2 * width, radius - width, corners)
+            )
+            self._paint(outline, x0, y0, ring)
+
+    def ellipse(self, xy, fill=None, outline=None, width=1) -> None:
+        """A circle: the cards have no other ellipse."""
+        self.rounded_rectangle(xy, math.inf, fill, outline, width)
 
 
 def _draw_runs(
@@ -486,10 +543,28 @@ def _gradient(size: tuple[int, int], stops: Sequence[tuple[float, RGB]], *, vert
     return strip.resize(size, Image.Resampling.BILINEAR)
 
 
+def _mask(w: int, h: int, draw: Callable[[ImageDraw.ImageDraw], None]) -> Image.Image:
+    """What ``draw`` paints white, ``OVERSAMPLE`` times as large: scaled down, its edge is smooth."""
+    big = Image.new("L", (w * OVERSAMPLE, h * OVERSAMPLE), 0)
+    draw(ImageDraw.Draw(big))
+    return big.reduce(OVERSAMPLE)
+
+
+@lru_cache(maxsize=64)
+def _disc(r: int) -> Image.Image:
+    end = 2 * r * OVERSAMPLE - 1
+    return _mask(2 * r, 2 * r, lambda pen: pen.ellipse((0, 0, end, end), fill=255))
+
+
 @lru_cache(maxsize=32)
-def _rounded_mask(w: int, h: int, radius: int) -> Image.Image:
-    mask = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius=radius, fill=255)
+def _rounded_mask(w: int, h: int, radius: float, corners: tuple[bool, ...] = (True,) * 4) -> Image.Image:
+    """A box with round ``corners`` (clockwise from the top left)."""
+    mask = Image.new("L", (w, h), 255)
+    r = int(min(radius, w // 2, h // 2))
+    for on, right, low in zip(corners, (0, 1, 1, 0), (0, 0, 1, 1), strict=True):
+        if on and r > 0:
+            quarter = _disc(r).crop((right * r, low * r, (right + 1) * r, (low + 1) * r))
+            mask.paste(quarter, (right * (w - r), low * (h - r)))
     return mask
 
 
@@ -513,9 +588,8 @@ def _panel(canvas: Image.Image, box: tuple[int, int, int, int], radius: int, fil
 @lru_cache(maxsize=4)
 def _logo(size: int) -> Image.Image:
     logo = Image.open(LOGO_PATH).convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
-    big = Image.new("L", (size * 4, size * 4), 0)
-    ImageDraw.Draw(big).ellipse((6, 6, size * 4 - 7, size * 4 - 7), fill=255)
-    logo.putalpha(big.resize((size, size), Image.Resampling.LANCZOS))
+    end = size * OVERSAMPLE - 7
+    logo.putalpha(_mask(size, size, lambda pen: pen.ellipse((6, 6, end, end), fill=255)))
     return logo
 
 
@@ -709,7 +783,7 @@ def _render_standings(
         is_hl = bool(hl) and (row.tag == hl if row.tag else row.name == hl)
         _row(canvas, draw, top, row, is_hl, col_rank, images)
 
-    return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
+    return canvas
 
 
 def _backdrop(canvas: Image.Image) -> None:
@@ -1229,6 +1303,7 @@ def _render_armies(
             fill=DIM,
             anchor="ms",
         )
+    # Half as large as the other cards: with all its icons, a day of eight battles would weigh 5 MB.
     return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
 
 
@@ -1858,8 +1933,8 @@ def _game_star(canvas: Image.Image, draw: ImageDraw.ImageDraw, cx: float, cy: fl
     mid grey with a soft grey outline when not."""
     size = math.ceil(2 * r) + 4
     x0, y0 = round(cx - size / 2), round(cy - size / 2)
-    mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).polygon(_star_points(cx - x0, cy - y0, r, 0.55), fill=255)
+    points = _star_points((cx - x0) * OVERSAMPLE, (cy - y0) * OVERSAMPLE, r * OVERSAMPLE, 0.55)
+    mask = _mask(size, size, lambda pen: pen.polygon(points, fill=255))
     top, bottom = STAR_EARNED if earned else STAR_GREY
     canvas.paste(_gradient((size, size), ((0.25, top), (0.85, bottom)), vertical=True), (x0, y0), mask)
     points = _star_points(cx, cy, r, 0.55)
@@ -1920,13 +1995,7 @@ def _window(canvas: Image.Image, draw: ImageDraw.ImageDraw, height: int) -> None
         if i == GW_ACTIVE_TAB:
             continue
         box = (_px(tx), _px(GW_TAB_Y0), _px(tx + GW_TAB_W), _px(GW_BODY_Y) + radius)
-        mask = Image.new("L", (box[2] - box[0], box[3] - box[1]), 0)
-        ImageDraw.Draw(mask).rounded_rectangle(
-            (0, 0, mask.width - 1, mask.height - 1),
-            radius=radius,
-            fill=255,
-            corners=(True, True, False, False),
-        )
+        mask = _rounded_mask(box[2] - box[0], box[3] - box[1], radius, (True, True, False, False))
         stops = ((0.0, GW_TAB), (0.45, GW_TAB), (0.85, GW_TAB_FOOT), (1.0, GW_TAB_FOOT))
         canvas.paste(_gradient(mask.size, stops, vertical=True), box[:2], mask)
 
@@ -2223,7 +2292,7 @@ def _render_day(
         shown = battles[-rows:]
         for i in range(rows):
             _day_slot(canvas, draw, trophy, day_slot_box(side, i), kind, shown[i] if i < len(shown) else None)
-    return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
+    return canvas
 
 
 BAR_NUMBER = 18  # trophy numbers in the player bar (labels are 19)
@@ -2411,7 +2480,7 @@ def _render_week(
             _grid_tile(
                 canvas, draw, trophy, grid_tile_box(side, i), kind, shown[i] if i < len(shown) else None
             )
-    return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
+    return canvas
 
 
 def _week_band(
@@ -2719,7 +2788,7 @@ def _render_season(card: SeasonCard) -> Image.Image:
     )
     if card.details is not None:
         _season_details(canvas, draw, card.details, top + STARS_H + DETAILS_GAP)
-    return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
+    return canvas
 
 
 def _count(n: int, noun: str) -> str:
@@ -3065,7 +3134,7 @@ def _season_trajectory(
                 runs.append([])
             continue
         runs[-1].append((x_at(i), y_at(p.end)))
-    curves = [[(_px(x), _px(y)) for x, y in _smooth(r)] for r in runs if r]
+    curves = [_smooth([(_px(x), _px(y)) for x, y in r]) for r in runs if r]
     if curves:
         _season_area(canvas, curves)
         for c in curves:
@@ -3870,7 +3939,7 @@ def _render_activity(card: ActivityCard) -> Image.Image:
         font = _inter(26, 500)
         base = _baseline(font, _px(ACT_CHART_TOP + ACT_CHART_H / 2))
         draw.text((_px(WIDTH / 2), base), NO_ACTIVITY, font=font, fill=MUTED, anchor="ms")
-    return canvas.resize((WIDTH, ACT_HEIGHT), Image.Resampling.LANCZOS)
+    return canvas
 
 
 def _activity_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: ActivityCard) -> None:

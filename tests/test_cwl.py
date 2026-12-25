@@ -4,6 +4,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 from PIL import Image
+from test_cards import open_png
 
 from clashhero.cogs import cwl as cwl_mod
 from clashhero.cogs.cwl import (
@@ -217,8 +218,7 @@ async def test_stats_attaches_the_card(db, monkeypatch):
 
     assert msg["embed"].image.url == "attachment://cwl.png"
     assert msg["file"].filename == "cwl.png"
-    im = Image.open(io.BytesIO(msg["file"].fp.read()))
-    assert im.size == (1000, cards.card_height(8))
+    assert open_png(msg["file"].fp.read()).size == (1000, cards.card_height(8))
     e = msg["embed"]
     assert e.title == "CWL standings · November 2026"
     assert (e.author.name, e.author.icon_url) == (

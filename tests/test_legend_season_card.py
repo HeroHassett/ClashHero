@@ -1,6 +1,5 @@
 """The /legends logs season card: builder, renderer and command."""
 
-import io
 import itertools
 import logging
 from dataclasses import replace
@@ -9,8 +8,8 @@ from types import SimpleNamespace as NS
 
 import coc
 import pytest
-from PIL import Image, ImageDraw
-from test_cards import CYAN, LIME, PINK, picture, spot
+from PIL import ImageDraw
+from test_cards import CYAN, LIME, PINK, open_png, picture, spot
 from test_legend_not_followed import Api
 
 from clashhero.cogs import _legend_embeds as E
@@ -24,13 +23,6 @@ from clashhero.utils.seasons import season_by_id
 SEASON = "2026-11-02"
 TAG = "#2PQ8VLYC0"
 NOW = datetime(2026, 11, 7, 18, tzinfo=UTC)  # day 6 of the season
-
-
-def open_png(data: bytes) -> Image.Image:
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    im = Image.open(io.BytesIO(data))
-    im.load()
-    return im
 
 
 def ev(day, kind, trophies, stars=None, battle_type=None):
@@ -339,7 +331,7 @@ def test_render_is_a_png_of_the_expected_size(days, kw, now):
         summary, season=kw.get("season", SEASON), now=now, trophies_now=trophies if days else None
     )
     im = open_png(cards.render_legend_season(card))
-    assert im.format == "PNG" and im.size == (cards.WIDTH, cards.season_height(card))
+    assert im.size == (cards.WIDTH, cards.season_height(card))
 
 
 @pytest.mark.parametrize("name", ["龍の騎士 Alice", "قراف Night Owl", "전설의 용사", "⚡🔥", ""])
@@ -391,7 +383,7 @@ def test_each_row_of_the_strip_is_a_week(monkeypatch):
 def _boxes(monkeypatch, card, wanted) -> list[tuple[float, ...]]:
     """The boxes on the season card (left, top, right, bottom) whose drawing options are ``wanted``."""
     boxes = []
-    draw_box = ImageDraw.ImageDraw.rounded_rectangle
+    draw_box = cards._Pen.rounded_rectangle
 
     def box(self, xy, *args, **kw):
         if wanted(kw):
@@ -399,7 +391,7 @@ def _boxes(monkeypatch, card, wanted) -> list[tuple[float, ...]]:
         return draw_box(self, xy, *args, **kw)
 
     with monkeypatch.context() as m:
-        m.setattr(ImageDraw.ImageDraw, "rounded_rectangle", box)
+        m.setattr(cards._Pen, "rounded_rectangle", box)
         cards.render_legend_season(card)
     return boxes
 
@@ -788,6 +780,24 @@ def test_the_longest_tag_and_league_fit_with_the_badge(monkeypatch, league):
     card = with_pictures(replace(card_for(build(3)[0], league=league), player_tag="#QQQQQQQQQ"))
     head = {t.text: t for t in _drawn_in(monkeypatch, "_season_header", card)}
     assert "#QQQQQQQQQ" in head and head[league].right <= cards.SEASON_CENTER_X - 14
+
+
+def test_the_line_on_the_card_has_no_steps(monkeypatch):
+    """Between two days it went from one whole pixel to the next: a slow rise looked like stairs."""
+    lines = []
+    draw_line = cards._Pen.line
+
+    def line(self, xy, *args, **kw):
+        if kw.get("fill") == cards.GOLD:
+            lines.append(xy)
+        return draw_line(self, xy, *args, **kw)
+
+    monkeypatch.setattr(cards._Pen, "line", line)
+    points = [cards.SeasonPoint(date(2026, 11, 2) + timedelta(i), 5000 + 5 * i) for i in range(20)]
+    cards.render_legend_season(replace(card_for(build(1)[0]), days=points, today=19))
+    [xy] = lines
+    slopes = [(y2 - y1) / (x2 - x1) for (x1, y1), (x2, y2) in itertools.pairwise(xy)]
+    assert max(slopes) < 0 and max(slopes) - min(slopes) < 0.05
 
 
 def test_the_line_is_smooth_but_never_overshoots():

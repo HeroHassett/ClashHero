@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 from PIL import Image
+from test_cards import open_png
 
 from clashhero.cogs import legends as cog
 from clashhero.services import cards
@@ -22,13 +23,6 @@ def png(color=(250, 200, 40)) -> bytes:
     buf = io.BytesIO()
     Image.new("RGBA", (74, 78), (*color, 255)).save(buf, "PNG")
     return buf.getvalue()
-
-
-def open_png(data: bytes) -> Image.Image:
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    im = Image.open(io.BytesIO(data))
-    im.load()
-    return im
 
 
 def hit(trophies, stars):
@@ -62,7 +56,6 @@ def test_rows(attacks, defenses, cap, rows):
 @pytest.mark.parametrize(("cap", "rows"), [(30, 5), (24, 4), (None, 2)])
 def test_render_is_a_png_of_the_expected_size(cap, rows):
     im = open_png(render([hit(40, 3)] * 8, [hit(0, 3)] * 5, cap=cap))
-    assert im.format == "PNG"
     assert im.size == (cards.WIDTH, cards.ranked_week_height(rows))
 
 

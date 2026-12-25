@@ -2,14 +2,13 @@
 season card, and the view buttons keeping it."""
 
 import dataclasses
-import io
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import discord
 import pytest
-from PIL import Image
 from test_armies_card import count_sizes
+from test_cards import open_png
 
 from clashhero.cogs import legends as cog
 from clashhero.repos.legends import DayStats, Hit, SeasonDay, SeasonSummary
@@ -31,10 +30,6 @@ OTHER = "h1p11e32_15u4x7-3x28s3x35"  # one more troop count off, other pet and g
 
 def armies(*codes):
     return [parse_army(c) for c in codes]
-
-
-def open_png(data: bytes) -> Image.Image:
-    return Image.open(io.BytesIO(data))
 
 
 # ------------------------------------------------------------------ usage

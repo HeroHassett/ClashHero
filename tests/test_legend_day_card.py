@@ -9,6 +9,7 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from PIL import Image
+from test_cards import open_png
 from test_reply_views import Message, press
 
 from clashhero.cogs import legends as cog
@@ -27,13 +28,6 @@ def png(color=(250, 200, 40)) -> bytes:
     return buf.getvalue()
 
 
-def open_png(data: bytes) -> Image.Image:
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    im = Image.open(io.BytesIO(data))
-    im.load()
-    return im
-
-
 def hit(trophies, opp="Opp", stars=2, pct=80):
     return B(trophies=trophies, opponent=opp, opponent_th=17, stars=stars, destruction=pct)
 
@@ -48,7 +42,6 @@ def render(attacks=(), defenses=(), cap=8, **kw):
 
 def test_render_is_a_png_of_the_expected_size():
     im = open_png(render([hit(40, stars=3, pct=100)] * 8, [hit(-40, stars=3, pct=100)] * 8))
-    assert im.format == "PNG"
     assert im.size == (cards.WIDTH, cards.legend_day_height(8))
 
 
