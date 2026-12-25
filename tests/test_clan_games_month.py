@@ -477,18 +477,44 @@ async def test_a_few_known_points_are_no_result(db, clan, clock):
     assert november.startswith(f"Only the points of **1** player are known.\n{small}\n```")
 
 
-@pytest.mark.parametrize("display", ["board", "summary"])
-async def test_a_clan_compared_has_no_tier_for_games_from_before_it_was_added(db, clan, clock, display):
-    await db.add_guild_clan(1, "#2VV")
-    await add_points(db, "2026-12", {"#2UU": 9000}, clan="#2VV")
-    clock.now = at(1, 6, year=2027)
-    await db.execute("UPDATE guild_clans SET added_at = '2027-01-05 12:00:00' WHERE clan_tag = '#2VV'")
-    tags, names = ["#2CC", "#2VV"], {"#2CC": "Main", "#2VV": "Other"}
+async def clans_compared(db, display: str, now: datetime, names: dict[str, str]) -> str:
+    """The text of the scheduled board or of /summary clan-games about these clans (names by tag)."""
     if display == "board":
-        text = await render_body(db, "clan_games", tags, names, clock.now)
-    else:
-        text = (await Summary(NS(db=db, coc=None))._page_clan_games(1, tags, names, None)).description
-    assert " 9,000    —   1 Other\n 5,200  1/6   1 Main\n" in text
+        return await render_body(db, "clan_games", list(names), names, now)
+    return (await Summary(NS(db=db, coc=None))._page_clan_games(1, list(names), names, None)).description
+
+
+@pytest.mark.parametrize("display", ["board", "summary"])
+async def test_a_clan_added_after_the_games_has_no_result_beside_the_others(db, clan, clock, display):
+    """Uma's points are known, but not those of the others in her clan."""
+    await db.add_guild_clan(1, "#2VV")
+    await db.execute(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES ('#2UU', 'Uma', '#2VV', 'x')"
+    )
+    await add_points(db, "2026-12", {"#2UU": 9000}, clan="#2VV")
+    clock.now = late = at(1, 6, year=2027)
+    await db.execute("UPDATE guild_clans SET added_at = '2027-01-06 12:00:00' WHERE clan_tag = '#2VV'")
+    text = await clans_compared(db, display, clock.now, {"#2VV": "Other", "#2CC": "Main"})
+    clans, players = text.split("```")[1::2]
+    assert clans == "\nPOINTS TIER 4K+ CLAN\n 5,200  1/6   1 Main\n     —    —   — Other\n"
+    assert players == "\n#  POINTS  NAME\n1   4,000  Alice\n2   1,200  Bob\n"
+    assert f"-# ClashHero started tracking Other on {ts(late, 'D')}, after these games.\n" in text
+    if display == "summary":
+        assert text.startswith("**2** players took part · **1** reached **4,000**\n")
+
+
+@pytest.mark.parametrize("display", ["board", "summary"])
+async def test_without_a_followed_clan_the_games_have_no_result(db, clan, clock, display):
+    clock.now = late = at(1, 6, year=2027)
+    await added(db, late)
+    small = f"-# ClashHero started tracking this clan on {ts(late, 'D')}, after these games."
+    text = await clans_compared(db, display, clock.now, {"#2CC": "Main"})
+    lines = text.split("\n")
+    assert "Only the points of **2** players are known." in lines and small in lines
+    assert "```" not in text and "Top scorers" not in text and "points count per player" not in text
+    await db.execute("DELETE FROM clan_games_points WHERE games_id = '2026-12'")
+    lines = (await clans_compared(db, display, clock.now, {"#2CC": "Main"})).split("\n")
+    assert "ClashHero has no points recorded for December 2026." in lines and small in lines
 
 
 async def test_the_best_of_a_season_leave_out_clans_added_after_its_games(db, clan, clock):

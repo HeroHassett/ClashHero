@@ -25,12 +25,13 @@ from clashhero.cogs._live_embeds import (
     games_cap,
     games_cap_line,
     games_clan_rows,
+    games_counted,
     games_dates_lines,
     games_players_line,
     games_since,
     games_since_text,
     games_unseen,
-    no_games_points,
+    no_games_result,
     since_lines,
     since_text,
     trophy_table,
@@ -926,10 +927,11 @@ class Summary(BaseCog):
         self, guild_id: int | None, tags: Sequence[str], names: Mapping[str, str], season: str | None
     ) -> discord.Embed:
         games = games_window(season)
-        players = await stats.clan_games_players(self.db, tags, games.id)
-        top = await stats.with_gone(self.db, tags, players[:15])
         since = await games_since(self.db, tags, games)
-        body = no_games_points(games) if games.end <= utcnow() else "No Clan Games points yet."
+        known = await stats.clan_games_players(self.db, tags, games.id)
+        players = games_counted(known, games, since)
+        top = await stats.with_gone(self.db, tags, players[:15])
+        body = no_games_result(games, len(known), games.end <= utcnow())
         if players:
             played = f"{bold_count(len(players), 'player')} took part"  # of one clan the table says the rest
             body = f"{games_players_line(players) if len(set(tags)) > 1 else played}\n"
@@ -941,7 +943,8 @@ class Summary(BaseCog):
             )
         body += "\n" + "\n".join(games_dates_lines(games))
         since_lines = games_since_text(since, names, games)
-        small = small_print(who_left(top, tags), since_lines, games_cap_line(games_cap()))
+        cap = games_cap_line(games_cap()) if players else ""
+        small = small_print(who_left(top, tags), since_lines, cap)
         return await self._embed(
             guild_id, page_title("clan-games", cwl_season_label(games.id)), body, small=small
         )
