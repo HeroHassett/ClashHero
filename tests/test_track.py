@@ -199,6 +199,16 @@ async def test_a_reminder_that_went_out_already_comes_next_the_day_after(track, 
     assert answer.endswith(f"\n\n⏱️ Next reminder {ts(on_day(28, 4), 'f')}, if attacks are left.")
 
 
+async def test_a_channel_that_has_got_todays_reminder_gets_the_next_one_tomorrow(track, monkeypatch):
+    """It's one for all alerts there. A direct message is another one."""
+    monkeypatch.setattr(cog, "_now", lambda: on_day(27, 4, 30))
+    await repo.mark_reminder_sent(track.db, await track.alert(SAM, LEGENDS, reminder=True), "2026-11-26")
+    [there] = await track.run("add", ANN, EVE, channel=track.to(LEGENDS), reminder=True)
+    [direct] = await track.run("add", ANN, EVE, reminder=True)
+    assert f"Next reminder {ts(on_day(28, 4), 'f')}," in there
+    assert f"Next reminder {ts(on_day(27, 4, 30), 'f')}," in direct
+
+
 async def test_a_player_without_ranked_battles_yet_has_no_next_reminder(track):
     track.league = "Titan League 25"
     [answer] = await track.run("add", ANN, EVE, reminder=True)

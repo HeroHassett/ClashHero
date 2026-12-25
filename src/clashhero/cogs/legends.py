@@ -2724,17 +2724,7 @@ class Legends(BaseCog):
             **await self._clan_footer(event.clan_tag),
         )
         # Nobody can do anything about a battle of hours ago, and after an outage they come by the dozen.
-        ping = now - event.occurred_at <= L.LATE
-        posts = []
-        if event.clan_tag:
-            view = alert_view(event)
-            posts.append(
-                send_clan_log(self.bot, event.clan_tag, "legend_battles", embed, view=view, ping=ping)
-            )
-        for sub in await repo.subscriptions_for_player(self.db, event.player_tag):
-            if sub["attacks"] if event.kind == "attack" else sub["defenses"]:
-                posts.append(self._deliver(sub, embed, event, ping=ping))
-        await send_all(posts)
+        await self._deliver(embed, event, ping=now - event.occurred_at <= L.LATE)
 
     async def _clan_footer(self, clan_tag: str | None) -> dict[str, Any]:
         """The clan's name and badge for an alert's footer (nothing without a clan)."""
@@ -2743,16 +2733,54 @@ class Legends(BaseCog):
             return {}
         return {"clan_name": row["name"], "badge_url": row["badge_url"]}
 
-    async def _deliver(self, sub, embed: discord.Embed, event: LegendBattle, *, ping: bool = True) -> None:
-        view = alert_view(event)
-        if sub["channel_id"] == 0:
-            await send_dm(self.bot, sub["user_id"], embed=embed, view=view, what="legend alert")
-            return
-        role = sub["ping_role_id"] if ping and event.kind == "defense" else None
-        content = f"<@&{role}>" if role else None
-        await send_to_channel(
-            self.bot, sub["channel_id"], content=content, embed=embed, view=view, what="legend alert"
-        )
+    async def _deliver(self, embed: discord.Embed, event: LegendBattle, *, ping: bool) -> None:
+        """Send an alert to everybody who follows the player, and to the logs of their clan. A channel gets
+        it once, however many of them it's for: as the log's post if one goes there, and with the roles of
+        them all."""
+        logs = await self.db.clan_log_targets(event.clan_tag, "legend_battles") if event.clan_tag else []
+        attack, people = event.kind == "attack", []
+        channels: dict[int, list[int | None]] = {}  # with the role of each alert there
+        for sub in await repo.subscriptions_for_player(self.db, event.player_tag):
+            if not sub["attacks" if attack else "defenses"]:
+                continue
+            if sub["channel_id"] == 0:
+                people.append(sub["user_id"])
+            else:
+                role = sub["ping_role_id"] if ping and not attack else None
+                channels.setdefault(sub["channel_id"], []).append(role)
+
+        def mentions(roles: Sequence[int | None], besides: int | None = None) -> str | None:
+            return " ".join(f"<@&{r}>" for r in dict.fromkeys(roles) if r not in (None, besides)) or None
+
+        posts = [
+            send_dm(self.bot, user_id, embed=embed, view=alert_view(event), what="legend alert")
+            for user_id in people
+        ]
+        for to in logs:
+            posts.append(
+                send_clan_log(
+                    self.bot,
+                    event.clan_tag,
+                    "legend_battles",
+                    embed,
+                    content=mentions(channels.pop(to["channel_id"], []), besides=to["ping_role_id"]),
+                    view=alert_view(event),
+                    only=[to["channel_id"]],
+                    ping=ping,
+                )
+            )
+        for channel_id, roles in channels.items():
+            posts.append(
+                send_to_channel(
+                    self.bot,
+                    channel_id,
+                    content=mentions(roles),
+                    embed=embed,
+                    view=alert_view(event),
+                    what="legend alert",
+                )
+            )
+        await send_all(posts)
 
     # -------------------------------------------------------------- background loops
 
@@ -2841,18 +2869,23 @@ class Legends(BaseCog):
     async def reminder_loop(self) -> None:
         if not data_fresh(self.bot, "players"):  # stored attacks may be behind: nobody is reminded on them
             return
+        places: dict[Any, list] = {}  # a channel gets a player's reminder once, for all alerts there
         for sub in await repo.reminder_subscriptions(self.db):
+            place = sub["channel_id"] or ("DM", sub["user_id"])
+            places.setdefault((sub["player_tag"], place), []).append(sub)
+        for subs in places.values():
             try:
-                await self._remind(sub, _now())  # one that Discord can't take holds up those after it
+                await self._remind(subs, _now())  # one that Discord can't take holds up those after it
             except Undelivered:
                 pass  # next minute again
             except Exception:
-                log.exception("Legend reminder failed for subscription %s", sub["id"])
+                log.exception("Legend reminder failed for subscription %s", subs[0]["id"])
 
-    async def _remind(self, sub, now: datetime) -> bool:
-        """Send ``sub``'s one-hour reminder if one is due and the player has attacks left; True
-        when it went out. Recorded before sending, so a crash doesn't repeat it; one that Discord
-        couldn't take is due again."""
+    async def _remind(self, subs: Sequence[Any], now: datetime) -> bool:
+        """Send the one-hour reminder of ``subs``, alerts for one player to one place, if one is due and the
+        player has attacks left; True when it went out. Recorded before sending, so a crash doesn't repeat
+        it; one that Discord couldn't take is due again."""
+        sub = subs[0]
         window = repo.reminder_window(now, sub["league"])
         if window is None or await repo.reminder_sent(self.db, sub["id"], window.period):
             return False
@@ -2865,11 +2898,13 @@ class Legends(BaseCog):
             done, cap = len(stats.attacks), stats.cap
         if not cap or done >= cap:
             return False
-        await repo.mark_reminder_sent(self.db, sub["id"], window.period)
+        for s in subs:
+            await repo.mark_reminder_sent(self.db, s["id"], window.period)
         try:
             await self._send_reminder(sub, window, cap - done, cap, now)
         except NOT_SENT:
-            await repo.unmark_reminder_sent(self.db, sub["id"], window.period)
+            for s in subs:
+                await repo.unmark_reminder_sent(self.db, s["id"], window.period)
             raise
         return True
 
@@ -2897,7 +2932,7 @@ class Legends(BaseCog):
         if linked and await not_on_server(self.bot.get_guild(sub["guild_id"]), [linked]):
             linked = None  # it wouldn't reach them
         post = {"embed": embed, "view": view, "file": card.file, "what": "legend reminder"}
-        post |= {"once": f"legend reminder {sub['id']} {window.period}", "until": window.ends_at}
+        post |= {"once": f"legend reminder {tag} {window.period}", "until": window.ends_at}
         if sub["channel_id"] == 0:
             await send_dm(self.bot, sub["user_id"], **post)
         else:

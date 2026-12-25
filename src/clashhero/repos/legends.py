@@ -484,9 +484,13 @@ async def reminder_subscriptions(db: Database) -> list[Row]:
 
 
 async def reminder_sent(db: Database, sub_id: int, period: str) -> bool:
+    """Whether the player's reminder went out where this alert goes. In a channel it's one for all alerts."""
     return bool(
         await db.fetchval(
-            "SELECT 1 FROM legend_reminders_sent WHERE sub_id = ? AND period = ?", (sub_id, period)
+            "SELECT 1 FROM legend_subscriptions me JOIN legend_subscriptions s ON s.id = me.id "
+            "OR (s.player_tag = me.player_tag AND s.channel_id = me.channel_id AND s.channel_id != 0) "
+            "JOIN legend_reminders_sent r ON r.sub_id = s.id AND r.period = ? WHERE me.id = ?",
+            (period, sub_id),
         )
     )
 

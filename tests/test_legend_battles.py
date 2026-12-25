@@ -236,6 +236,7 @@ async def test_listener_sends_details_and_buttons(db, monkeypatch):
     sid = await repo.add_subscription(
         db, guild_id=1, user_id=10, player_tag="#A", channel_id=55, created_by=10
     )
+    await db.set_clan_log(1, "#C", "legend_battles", 66)
     sent = []
 
     async def fake_clan_log(bot, clan_tag, log_type, embed, *, view=None, **kw):

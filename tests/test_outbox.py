@@ -204,7 +204,7 @@ async def test_a_burst_of_dms_to_one_user_all_arrive():
     assert sorted(m["embed"].title for m in user.sent) == ["0", "1", "2"]
 
 
-async def test_legend_alert_dms_go_through_the_retrying_sender(monkeypatch):
+async def test_legend_alert_dms_go_through_the_retrying_sender(db, monkeypatch):
     sent = []
 
     async def fake_send_dm(bot, user_id, *, embed, view=None, what="message"):
@@ -212,14 +212,18 @@ async def test_legend_alert_dms_go_through_the_retrying_sender(monkeypatch):
         return True
 
     monkeypatch.setattr(legends_cog, "send_dm", fake_send_dm)
-    cog = legends_cog.Legends(NS(db=None))
+    cog = legends_cog.Legends(NS(db=db))
+    await legends_cog.repo.add_subscription(
+        db, guild_id=None, user_id=10, player_tag="#2PQ8VLYC0", channel_id=0, created_by=10
+    )
     event = NS(
         kind="defense",
         event_id=None,
         opponent_tag=None,
         army_share_code=None,
         player_tag="#2PQ8VLYC0",
+        clan_tag=None,
         legend_day="2026-11-30",
     )
-    await cog._deliver({"id": 3, "user_id": 10, "channel_id": 0}, discord.Embed(), event)
+    await cog._deliver(discord.Embed(), event, ping=True)
     assert sent == [(10, "legend alert")]
