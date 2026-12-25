@@ -133,12 +133,11 @@ def check_ping_time(roster, kind: str, now: datetime) -> None:
     )
 
 
-def times_line(start_time: str | None, end_time: str | None) -> str | None:
-    """The times just set, read back as dates (so a slip in one shows), or None without any."""
-    times = [f"Starts {ts(start_time, 'f')}"] if start_time else []
-    if end_time:
-        times.append(f"{'signups' if times else 'Signups'} close {ts(end_time, 'f')}")
-    return f"{ICONS['time']} {SEP.join(times)}" if times else None
+def time_lines(start_time: str | None, end_time: str | None) -> list[str]:
+    """The times just set, read back as dates (so a slip in one shows). A line each, as on the post: side
+    by side they would break in the middle on a phone."""
+    times = (("Starts", start_time), ("Signups close", end_time))
+    return [f"{ICONS['time']} {what} {ts(at, 'f')}" for what, at in times if at]
 
 
 # What the answer to /roster edit calls the settings (columns of ``rosters``).
@@ -468,8 +467,7 @@ class Rosters(BaseCog):
             scoring_preset=preset.value if preset else None,
         )
         lines = [f"Created roster **{md_name(name)}** `#{rid}`. Post it with `/roster post`."]
-        if times := times_line(start, end):
-            lines.append(times)
+        lines += time_lines(start, end)
         groups = await repo.list_groups(self.db, rid)
         lines.append("Groups: " + SEP.join(group_label(g) for g in groups))
         lines.append(scoring_line(await repo.get_roster(self.db, rid)))
@@ -620,10 +618,11 @@ class Rosters(BaseCog):
             f"Cloned **{md_name(row['name'])}** → **{md_name(new_name)}** `#{rid}`. "
             "Post it with `/roster post`."
         ]
-        copied = [times_line(new["start_time"], new["end_time"])]
-        copied.append(f"Role <@&{new['role_id']}>" if new["role_id"] else None)
-        if any(copied):
-            lines += ["Copied too, change it with `/roster edit`:", *filter(None, copied)]
+        copied = time_lines(new["start_time"], new["end_time"])
+        if new["role_id"]:
+            copied.append(f"Role <@&{new['role_id']}>")
+        if copied:
+            lines += ["Copied too, change it with `/roster edit`:", *copied]
         dropped = [k for k in ("start_time", "end_time") if row[k] and not new[k]]
         if dropped:
             lines.append("-# Times that had already passed weren't copied; set new ones with `/roster edit`.")
