@@ -362,10 +362,10 @@ def test_attack_rank_table():
     b = AttackSummary(attacks=12, triples=12, stars=36, town_hall=17)
     lines = code_lines(attack_rank_table([("#B", b), ("#A", a), ("#Z", AttackSummary())], {"#A": "Alice"}))
     assert lines == [
-        "# TH RATE  HITS  NAME",
-        "1 17 100.0 12/12 #B",
-        "2 18  93.9 31/33 Alice",
-        "3  —     —   0/0 #Z",  # never attacked: no rate
+        "# TH RATE 3★    NAME",
+        "1 17 100% 12/12 #B",
+        "2 18  94% 31/33 Alice",
+        "3  —    —   0/0 #Z",  # never attacked: no rate
     ]
     assert attack_totals([("#A", a), ("#B", b)]).split("\n") == [
         "⚔️ **45** attacks · ▼ **2** missed",
@@ -377,16 +377,28 @@ def test_attack_rank_table():
 def test_defense_rank_table():
     d = DefenseSummary(defenses=20, triples_allowed=4, stars_allowed=37, town_hall=16)
     lines = code_lines(defense_rank_table([("#A", d)], {"#A": "Alice"}))
-    assert lines == ["# TH RATE HITS  NAME", "1 16 80.0 16/20 Alice"]
+    assert lines == ["# TH RATE HELD  NAME", "1 16  80% 16/20 Alice"]
     assert defense_totals([("#A", d)]).split("\n") == [
         "🛡️ **20** defenses",
-        "**80.0%** held, not tripled · ★ **1.85** avg stars allowed",
+        "**80.0%** held, not tripled",
+        "★ **1.85** avg stars allowed",  # beside the rate a phone would break it before the last word
     ]
     assert defense_totals([]) == "🛡️ **0** defenses"
 
 
 def test_a_rate_is_only_100_percent_when_it_is_all_of_them():
+    nearly = AttackSummary(attacks=300, triples=299)
+    assert code_lines(attack_rank_table([("#A", nearly)], {}))[1] == "1  —  99% 299/300 #A"
     assert pct(299 / 300) == "99%" and pct(1) == "100%" and pct(0) == "0%"
+
+
+def test_a_later_page_of_a_ranking_goes_on_with_its_numbers():
+    rows = [("#A", AttackSummary(attacks=2, triples=1, town_hall=16)), ("#B", AttackSummary(town_hall=9))]
+    assert code_lines(attack_rank_table(rows, {"#A": "Alice"}, first=99, tails=("*", ""))) == [
+        "#   TH RATE 3★  NAME",
+        " 99 16  50% 1/2 Alice*",
+        "100  9    — 0/0 #B",
+    ]
 
 
 def test_totals_icons(monkeypatch):
@@ -400,10 +412,13 @@ def test_totals_icons(monkeypatch):
 
 
 def test_stats_footer():
-    # No type given: the commands' default, regular wars and CWL.
-    assert stats_footer(None, "last 30 days", 12) == "Regular wars and CWL · last 30 days · 12 wars"
     assert stats_footer("All wars", "last 30 days", 12) == "All wars · last 30 days · 12 wars"
-    assert stats_footer("CWL", "this season", 1, 16) == "CWL · TH16 · this season · 1 war"
+    assert (
+        stats_footer("CWL", "all time", 1, 16, least=1) == "CWL · TH16 · all time · 1 war · at least 1 attack"
+    )
+    assert stats_footer("CWL", "all time", 2, key="A = B", players="9 players") == (
+        "A = B · CWL · all time · 2 wars · 9 players"
+    )
 
 
 def test_cwl_member_table():

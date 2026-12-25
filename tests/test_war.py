@@ -1099,12 +1099,11 @@ async def test_stats_commands_default_to_regular_wars_and_cwl(db):
     await _three_types(db)
     for name in ("stats_attacks", "stats_defense"):
         e = await _run_command(db, name, period=NS(value="all"))
-        assert e.footer.text.startswith("Regular wars and CWL · "), name
-        assert "2 wars" in e.footer.text, name
+        assert " · Regular wars and CWL · all time · 2 wars" in e.footer.text, name
         picked = await _run_command(
             db, name, period=NS(value="all"), war_type=NS(name="Friendly wars", value="friendly")
         )
-        assert picked.footer.text.startswith("Friendly wars · ") and "1 war" in picked.footer.text, name
+        assert " · Friendly wars · all time · 1 war" in picked.footer.text, name
     e = await _run_command(db, "history", period=NS(value="all"))
     assert "Regular wars and CWL" in e.description and "**2** wars" in e.description
     e = await _run_command(db, "history", period=NS(value="all"), war_type=NS(name="All wars", value="all"))
@@ -1112,6 +1111,9 @@ async def test_stats_commands_default_to_regular_wars_and_cwl(db):
 
 
 async def test_stats_attacks_counts_and_lists_players_who_never_attacked(db, seeded):
+    await db.execute(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES ('#B', 'Bob', '#C', 'x')"
+    )
     e = await _run_command(db, "stats_attacks", period=NS(value="all"))
     totals, _, table = e.description.partition("```")
     assert "**2** attacks · ▼ **2** missed" in totals  # both missed by Bob
@@ -1128,6 +1130,16 @@ async def test_players_with_equal_numbers_keep_their_order(db):
     assert [t for t, _ in await wr.attack_leaderboard(db, ["#C"])] == sorted(tags)
 
 
+async def test_defenders_with_equal_numbers_keep_their_order(db):
+    """The same one as on the attack list, whichever of them was attacked first."""
+    war = await add_war(db)
+    tags = [f"#{c}" for c in "GQCYPJRLV"]
+    for n, tag in enumerate(tags, 1):
+        await add_member(db, war, tag, f"P{n}", 16, n)
+        await add_attack(db, war, n, "#X", tag, 3, 100.0, 16, 16, opp=True)
+    assert [t for t, _ in await wr.defense_leaderboard(db, ["#C"])] == sorted(tags)
+
+
 async def test_a_typed_minimum_hides_players_from_the_table_not_from_the_totals(db, seeded):
     e = await _run_command(db, "stats_attacks", period=NS(value="all"), min_attacks=2)
     totals, _, table = e.description.partition("```")
@@ -1139,33 +1151,33 @@ async def test_a_typed_minimum_hides_players_from_the_table_not_from_the_totals(
     assert "Nobody made 50 attacks or more." in e.description
 
 
-async def test_the_worst_of_those_who_never_attacked_are_named_when_the_table_stops_before_them(db):
-    """The table shows 40 players; whoever never attacked sorts last and would be cut off."""
+async def test_the_worst_of_those_who_never_attacked_are_named_when_there_are_more_pages(db):
+    """A page shows 50 players; whoever never attacked sorts last and would only be on another one."""
     w = await add_war(db)
-    for i in range(1, 41):
+    for i in range(1, 51):
         await add_member(db, w, f"#A{i}", f"Player {i}", 16, i)
         await add_attack(db, w, i, f"#A{i}", "#X", 3, 100.0, 16, 16)
-    for i, name in enumerate(("Bob", "Cy_1", "Dee"), 41):
+    for i, name in enumerate(("Bob", "Cy_1", "Dee"), 51):
         await add_member(db, w, f"#A{i}", name, 15, i)
     second = await add_war(db, days_ago=3, opp="Second")
-    await add_member(db, second, "#A42", "Cy_1", 15, 1)
+    await add_member(db, second, "#A52", "Cy_1", 15, 1)
     e = await _run_command(db, "stats_attacks", period=NS(value="all"))
     totals, _, table = e.description.partition("```")
-    assert "**40** attacks · ▼ **48** missed" in totals  # 40 with one attack left, 8 never made
+    assert "**50** attacks · ▼ **58** missed" in totals  # 50 with one attack left, 8 never made
     # A no-break space between a name and its number: they stay on one line on a phone.
     named = "Cy\\_1\u00a0**4**, Bob\u00a0**2**, Dee\u00a0**2**"
     assert f"▼ **3** players never attacked (**8** of the missed attacks): {named}\n" in totals
-    assert "Bob" not in table and "top 40 of 43 players" in e.footer.text
+    assert "Bob" not in table and e.footer.text.endswith("53 players · Page 1/2")
 
 
 async def test_with_a_town_hall_picked_the_line_says_never_attacked_at_that_one(db):
     first, second = await add_war(db, days_ago=5), await add_war(db, days_ago=2, opp="Second")
-    for i in range(1, 41):
+    for i in range(1, 51):
         await add_member(db, second, f"#A{i}", f"Player {i}", 16, i)
         await add_attack(db, second, i, f"#A{i}", "#X", 3, 100.0, 16, 16)
     await add_member(db, first, "#Z", "Zed", 15, 1)
     await add_attack(db, first, 1, "#Z", "#X", 3, 100.0, 15, 15)
-    await add_member(db, second, "#Z", "Zed", 16, 41)  # upgraded, and missed that war
+    await add_member(db, second, "#Z", "Zed", 16, 51)  # upgraded, and missed that war
     e = await _run_command(db, "stats_attacks", period=NS(value="all"), town_hall=16)
     line = "▼ **1** player never attacked at TH16 (**2** of the missed attacks): Zed\u00a0**2**\n"
     assert line in e.description

@@ -984,7 +984,7 @@ async def defense_leaderboard(
     by_player: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         by_player[r["defender_tag"]].append(r)
-    out = [(t, summarize_defenses(rs)) for t, rs in by_player.items()]
+    out = [(t, summarize_defenses(rs)) for t, rs in sorted(by_player.items())]
     return sorted(out, key=lambda x: (-x[1].hold_rate, -x[1].defenses))
 
 

@@ -258,10 +258,14 @@ async def test_of_one_clan_only_that_stands_above_the_table(db, name, total):
     assert e.description.splitlines()[0] == total
 
 
+@pytest.mark.parametrize("mark", ["", "*"], ids=["in the clans", "gone"])
 @pytest.mark.parametrize("command", ["stats_attacks", "stats_defense"])
-async def test_the_war_statistics_fit_a_small_phone_with_whole_names(db, command):
+async def test_the_war_statistics_fit_a_small_phone_with_whole_names(db, command, mark):
     await big_family(db)
+    if mark:
+        await db.execute("UPDATE players SET clan_tag = NULL")
     cog, interaction, sent = interaction_for(db)
     await getattr(cog, command).callback(cog, interaction)
     text = sent[0]["embed"].description
-    assert widest(text) <= SMALL_PHONE_WIDTH and all(who in text for who in PLAYERS.values()), text
+    assert widest(text) <= SMALL_PHONE_WIDTH, text
+    assert all(f" {who}{mark}\n" in text for who in PLAYERS.values()), text
