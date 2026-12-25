@@ -1245,7 +1245,7 @@ class CWL(BaseCog):
             clans = sorted({r["clan_tag"] for r in rows if r["cwl_season"] == month})
             for clan_tag, line in (await self._recorded_rounds(clans, month)).items():
                 notes[month, clan_tag] = line
-        await send_answer(interaction, embed=fill_cwl_history(e, rows, notes))
+        await send_answer(interaction, embeds=fill_cwl_history(e, rows, notes))
 
 
 async def setup(bot) -> None:
