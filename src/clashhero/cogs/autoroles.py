@@ -637,14 +637,15 @@ class Autoroles(BaseCog):
         accounts = await repo.accounts_by_user(self.db)
         managed = {r.id for r in self._assignable(guild, ctx.managed)}
 
-        def loses(member: discord.Member) -> bool:
+        def lost(member: discord.Member) -> set[int]:
             theirs = accounts.get(member.id, [])
-            lost = self._desired(theirs, ctx) - self._desired(theirs, rest)
-            return any(r.id in lost and r.id in managed for r in member.roles)
+            through_it = self._desired(theirs, ctx) - self._desired(theirs, rest)
+            return {r.id for r in member.roles if r.id in through_it & managed}
 
         lines = []
-        if n := sum(loses(m) for m in guild.members if not m.bot):
-            who = _counted(n, "person loses", "people lose")
+        if losing := [roles for m in guild.members if not m.bot and (roles := lost(m))]:
+            await repo.restart_removals(self.db, guild.id, set().union(*losing))  # as in _effects
+            who = _counted(len(losing), "person loses", "people lose")
             lines.append(f"{who} the roles they have through it {when_lost(ctx.settings)}.")
         # The next update, or the next war of another clan, looks after a role that they use too.
         if kept := keeping_text(guild, ctx.looked_after - rest.looked_after):
@@ -797,6 +798,8 @@ class Autoroles(BaseCog):
         else:
             touched = {m.role_id for m in set(before.mappings) ^ set(ctx.mappings)}
             touched |= {role.id for role in given if role is not None}
+        # Some may wait for a while already, by the settings before: the time in the answer is for all.
+        await repo.restart_removals(self.db, guild.id, touched)
         out = ""
         losses = await self.losses(guild, ctx, touched)
         if losses.roles:
