@@ -112,7 +112,7 @@ Ping members who still have attacks left
 | `/reminders create <type> <duration> [message] [clans] [channel] [exclude_participant_list] [min_th] [max_th] [clan_roles] [war_type] [games_below] [raid_min_left]` | 🔒 Ping members who still have attacks before an event ends |
 | `/reminders config <type> [role] [mode]` | 🔒 Limit who gets pinged with a role |
 | `/reminders delete <id>` | 🔒 Delete a reminder |
-| `/reminders edit <id> [duration] [message] [channel] [clans] [min_th] [max_th] [clan_roles] [war_type] [games_below] [raid_min_left]` | 🔒 Edit a reminder (0 or "any" clears a filter) |
+| `/reminders edit <id> [duration] [message] [channel] [clans] [exclude_participant_list] [min_th] [max_th] [clan_roles] [war_type] [games_below] [raid_min_left]` | 🔒 Edit a reminder (0 or "any" clears a filter) |
 | `/reminders list [type]` | List reminders |
 | `/reminders now <type> [message] [clans]` | 🔒 Ping members with remaining attacks right now |
 
