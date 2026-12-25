@@ -111,6 +111,25 @@ async def test_stats_wars(db):
     assert [(r["attacker_name"], r["defender_name"]) for r in attacks] == [("Ann", "Xeno")]
 
 
+async def test_the_war_being_fought_is_the_current_one(db):
+    """A regular war can still be on its battle day while the first CWL round is being prepared."""
+    now = datetime.now(UTC)
+    for war_id, kind, state, prep, end in (
+        (1, "random", "inWar", now - timedelta(hours=30), now + timedelta(hours=17)),
+        (2, "cwl", "preparation", now - timedelta(hours=1), now + timedelta(hours=47)),
+    ):
+        await db.execute(
+            "INSERT INTO wars (id, clan_tag, war_type, state, preparation_start, end_time) "
+            "VALUES (?, '#C', ?, ?, ?, ?)",
+            (war_id, kind, state, prep.isoformat(), end.isoformat()),
+        )
+    assert [r["id"] for r in await stats.current_wars(db, ["#C"])] == [1]
+    # One whose end the bot missed isn't being fought any more.
+    missed = (now - timedelta(minutes=1)).isoformat()
+    await db.execute("UPDATE wars SET end_time = ? WHERE id = 1", (missed,))
+    assert [r["id"] for r in await stats.current_wars(db, ["#C"])] == [2]
+
+
 async def seed_typed_wars(db):
     rows = [
         (11, "random", "win", "2026-11-03T00:00:00+00:00"),
