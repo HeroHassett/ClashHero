@@ -192,9 +192,9 @@ def current_round(rounds: Sequence[Sequence[dict]]) -> int | None:
 
 def cwl_movement(rounds: Sequence[Sequence[dict]]) -> dict[str, str]:
     """'up' / 'down' / 'same' per clan tag (cwl_standings order): while a round is being fought, its
-    rank now against its rank when the round before ended, so the arrow fits the live place it
-    stands next to; between rounds, its rank after the latest finished round against its rank one
-    round earlier. Clans missing from either are left out; empty with no earlier standing."""
+    rank now against its rank when the round before ended, so that it fits the live place it stands
+    under; between rounds, its rank after the latest finished round against its rank one round
+    earlier. Clans missing from either are left out; empty with no earlier standing."""
     finished = [
         i for i, wars in enumerate(rounds) if wars and all(w.get("state") == "warEnded" for w in wars)
     ]
@@ -775,7 +775,7 @@ class CWL(BaseCog):
             round_no=round_no,
             rounds=rounds,
             league=league,
-            movement=cwl_movement(by_round),
+            movement=None if final else cwl_movement(by_round),
             final=final,
             war_size=our_war_size(by_round, clan_tag),
             won=won,
@@ -1010,13 +1010,14 @@ class CWL(BaseCog):
         if wars.missing:
             lines.append(missing_wars_line(wars.missing, wars.asked, "our place is left out"))
         elif wars.fought:
+            final = group_ended(group)
             try:
-                league = await self._season_league(clan_tag, group_season, running=not group_ended(group))
+                league = await self._season_league(clan_tag, group_season, running=not final)
             except Exception:  # the place still goes out without zones
                 log.exception("Couldn't look up the war league of %s", clan_tag)
                 league = None
             final = season_over(group, self._round_tags(group), wars.by_round)
-            movement = cwl_movement(wars.by_round)
+            movement = None if final else cwl_movement(wars.by_round)
             lines.append(cwl_place_line(wars.standings, clan_tag, movement, league, final=final))
         next_round = our_next_round(wars.wars, clan_tag)
         if next_round:

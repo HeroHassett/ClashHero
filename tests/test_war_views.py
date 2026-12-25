@@ -473,21 +473,20 @@ def test_standings_description_names_our_place(monkeypatch):
     table_text += "\n```"
     assert under == "🏅 Up to **269** medals for 2nd"
     assert head == "**Crystal League I** · Round **3**/7"
-    assert ours == "▲ **Us\\_** · **2nd** of 2 · ★ **45** stars"
+    assert ours == "🏆 **2nd** of 2 · ★ **45** stars · moved up"
     assert code_lines(table_text) == [
         "# ★  DEST% W-L CLAN",
         "1 60     0 3-0 Top",
         "2 45     0 2-1 Us_",
     ]
-    # No league known, our clan didn't move: no icon, no arrow.
-    head, ours, _ = standings_description(rows, "#C", round_no=1, rounds=7).split("\n", 2)
-    assert head == "Round **1**/7" and ours.startswith("**Us\\_** · **2nd**")
-    icons(monkeypatch, "cwl_crystal_i", "ui_arrow_down", "ui_war_star")
+    head, ours, _ = standings_description(rows, "#C", round_no=1, rounds=7).split("\n", 2)  # no league known
+    assert (head, ours) == ("Round **1**/7", "🏆 **2nd** of 2 · ★ **45** stars")
+    icons(monkeypatch, "cwl_crystal_i", "ui_cwl_star", "ui_war_star")
     head, ours, _ = standings_description(
         rows, "#C", round_no=3, rounds=7, league="Crystal League I", movement={"#C": "down"}
     ).split("\n", 2)
     assert head == "<:cwl_crystal_i:1> **Crystal League I** · Round **3**/7"
-    assert ours.startswith("<:ui_arrow_down:1> **Us\\_**") and "<:ui_war_star:1> **45** stars" in ours
+    assert ours == "<:ui_cwl_star:1> **2nd** of 2 · <:ui_war_star:1> **45** stars · moved down"
 
 
 def eight_clans():
@@ -557,6 +556,35 @@ def test_a_small_groups_standings_show_no_rules_of_a_full_group():
         assert not any(word in text for word in ("promot", "demot", "spot", "▲", "▼", "bonus"))
 
 
+def test_a_clan_that_fell_within_the_promotion_zone_has_one_arrow():
+    """It's the zone's: on this page the green and the red arrow never mean anything else."""
+    fell, league = {"#2": "down"}, "Crystal League I"
+    assert cwl_place_line(eight_clans(), "#2", fell, league) == (
+        "🏆 **2nd** of 8 · ▲ promotion spot\n★ **88** stars · **0%** · moved down"
+    )
+    text = standings_description(eight_clans(), "#2", round_no=3, rounds=7, league=league, movement=fell)
+    assert text.split("\n")[1:3] == [
+        "🏆 **2nd** of 8 · ▲ promotion spot",
+        "★ **88** stars · moved down",
+    ]
+
+
+@pytest.mark.parametrize("league", ["Crystal League I", "Mystery League"])  # 4th isn't in a zone; none known
+def test_a_place_without_a_zone_takes_one_line_above_the_table(league):
+    text = standings_description(
+        eight_clans(), "#4", round_no=3, rounds=7, league=league, movement={"#4": "up"}
+    )
+    assert text.split("\n")[1:3] == ["🏆 **4th** of 8 · ★ **66** stars · moved up", "```"]
+
+
+def test_the_place_fits_a_phone(monkeypatch):
+    icons(monkeypatch, "ui_cwl_star", "ui_war_star", "ui_arrow_up", "ui_arrow_down")
+    rows = [Standing(f"#{i}", "W" * 15, stars=580 - i, destruction=20190.4, wins=7) for i in range(1, 9)]
+    for tag in ("#1", "#4", "#8"):
+        for line in cwl_place_line(rows, tag, {tag: "down"}, "Crystal League I").split("\n"):
+            assert row_width(line) <= PHONE_POINTS
+
+
 def test_cwl_place_line_marks_promotion_and_demotion_spots():
     rows = eight_clans()
     assert "promotion spot" in cwl_place_line(rows, "#1", league="Crystal League I")
@@ -579,9 +607,9 @@ def test_after_the_season_a_zone_is_no_spot_any_more():
 
 def test_place_lines_separate_the_zone_with_a_dot():
     rows = eight_clans()
-    up = cwl_place_line(rows, "#2", league="Crystal League I")
+    up = cwl_place_line(rows, "#2", league="Crystal League I").split("\n")[0]
     assert "**2nd** of 8 · " in up and "promotion spot" in up
-    down = cwl_place_line(rows, "#7", league="Crystal League I")
+    down = cwl_place_line(rows, "#7", league="Crystal League I").split("\n")[0]
     assert "**7th** of 8 · " in down and "demotion spot" in down
     text = standings_description(rows, "#2", round_no=3, rounds=7, league="Crystal League I")
     assert "**2nd** of 8 · " in text.split("\n")[1] and "promotion spot" in text.split("\n")[1]

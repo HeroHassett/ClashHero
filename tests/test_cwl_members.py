@@ -79,7 +79,9 @@ def test_place_line_has_the_place_stars_destruction_and_movement():
         Standing("#C", "Us", stars=19, destruction=4005.0, wins=1),
     ]
     assert cwl_place_line(rows, "#C") == "🏆 **2nd** of 2\n★ **29** stars · **4,005%**"
-    assert cwl_place_line(rows, "#C", {"#C": "down"}) == "🏆 ▼ **2nd** of 2\n★ **29** stars · **4,005%**"
+    assert cwl_place_line(rows, "#C", {"#C": "down"}) == (
+        "🏆 **2nd** of 2\n★ **29** stars · **4,005%** · moved down"
+    )
     assert cwl_place_line(rows, "#Q") == ""
 
 
@@ -208,8 +210,8 @@ async def test_members_shows_the_table_our_place_and_the_next_round(db):
     assert e.title == "CWL group · November 2026"
     assert (e.author.name, e.author.url) == (f"Clan {A}", clan_link(A))
     place, stars, matchup, table, *_ = e.description.split("\n")
-    assert place == "🏆 ▲ **2nd** of 8 · ▲ promotion spot"  # 3rd when round 2 ended
-    assert stars == "★ **17** stars · **1,100%**"
+    assert place == "🏆 **2nd** of 8 · ▲ promotion spot"
+    assert stars == "★ **17** stars · **1,100%** · moved up"  # 3rd when round 2 ended
     assert matchup.startswith(f"⚔️ **Round 4** vs Clan {B} · battle day <t:")
     assert matchup.endswith("TH17 **1**  TH16 **3**  TH15 **1** vs TH17 **2**  TH16 **3**")
     assert table == "```"  # no hole above it
@@ -223,6 +225,16 @@ async def test_members_shows_the_table_our_place_and_the_next_round(db):
     ]
     assert e.footer.text == "Players at each Town Hall level · » this clan"
     assert ids(view) == ["cm:group:2PP:2611", "cv:lineup:2PP:2611:4", "cm:roster:2PP:2611"]
+
+
+async def test_a_finished_cwl_doesnt_say_who_moved_in_its_last_round(db):
+    interaction = fake_interaction(db)
+    group_with_round_4(interaction).group.state = "ended"
+    await CWL.members.callback(CWL(interaction.client), interaction, A)
+    await CWL.stats.callback(CWL(interaction.client), interaction, A)
+    members, stats = (msg["embed"].description for msg in interaction.followup.sent)
+    assert "★ **17** stars · **1,100%**\n" in members and "moved" not in members
+    assert "★ **17** stars\n" in stats and "moved" not in stats
 
 
 async def test_members_still_shows_the_table_when_the_wars_wont_load(db):
