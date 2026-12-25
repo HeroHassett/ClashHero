@@ -1,5 +1,6 @@
 """/capital raids: which Raid Weekend the page shows, who raided in it, and who still can."""
 
+import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
@@ -78,16 +79,22 @@ def entry(start: datetime, raiders=(), state: str = "ended") -> NS:
 
 class Game:
     """The Clash API: a clan's raid log, newest first, and its members. ``down``: what it answers with
-    instead."""
+    instead. coc.py repeats an answer for as long as the game said that it stays good, unless it's told
+    not to."""
 
     def __init__(self, *log: NS, members=(), down: Exception | None = None):
-        self.log, self.members, self.down = log, members, down
+        self.log, self.members, self.down = [*log], members, down
         self.asked = 0  # how often for the log
+        self.memory = {}
 
-    async def get_raid_log(self, tag, limit):
+    async def get_raid_log(self, tag, *, limit, lookup_cache=True, update_cache=True):
+        if lookup_cache and limit in self.memory:
+            return iter(self.memory[limit])
         self.asked += 1
         if self.down:
             raise self.down
+        if update_cache:
+            self.memory[limit] = self.log[:limit]
         return iter(self.log[:limit])
 
     async def get_clan(self, tag):
@@ -266,6 +273,18 @@ async def test_a_weekend_that_was_just_started_is_read_from_the_game(db, clan, c
     ]
 
 
+async def test_the_page_never_repeats_what_the_game_said_before(db, clan, clock):
+    """The bot's own read a minute ago was the same question: its answer is from before the start. Nor
+    does the bot's next read get the answer that the page got."""
+    clock.now = FRIDAY
+    await weekend(db, LAST, RAIDERS)
+    game = Game(entry(LAST, RAIDERS))
+    await game.get_raid_log(CLAN, limit=1)
+    game.log.insert(0, entry(LIVE, state="ongoing"))
+    assert (await raids(db, game=game)).title == "Raid Weekend · Dec 25 – 28"
+    assert game.memory == {1: [game.log[1]]}
+
+
 async def test_a_clan_in_the_weekend_needs_no_question(db, clan, clock):
     clock.now = FRIDAY
     await weekend(db, LAST, RAIDERS)
@@ -332,6 +351,48 @@ async def test_nothing_is_said_about_a_weekend_the_game_couldnt_be_asked_for(db,
     assert e.title == "Raid Weekend · Dec 18 – 21" and e.description.startswith("Ended <t:")
 
 
+class Silent(Game):
+    """The Clash API while it doesn't answer at all: coc.py tries again and again, for three minutes."""
+
+    async def get_raid_log(self, tag, **_):
+        self.asked += 1
+        await asyncio.sleep(180)
+
+
+@pytest.mark.parametrize(
+    ("now", "start", "state"), [(FRIDAY, LAST, "ended"), (MONDAY, LIVE, "ongoing")], ids=["start", "end"]
+)
+@pytest.mark.parametrize("tag", [CLAN, "#2YY"], ids=["followed", "saved"])
+async def test_what_is_stored_doesnt_wait_minutes_for_the_game(
+    db, clan, clock, monkeypatch, now, start, state, tag
+):
+    clock.now = now
+    monkeypatch.setattr("clashhero.cogs.capital.ANSWER_SECONDS", 0.01)
+    await weekend(db, start, RAIDERS, state=state, clan=tag)
+    e = await asyncio.wait_for(raids(db, clan=tag, game=(game := Silent())), 2)
+    assert "Bo_b" in e.description and "isn't in it" not in e.description and game.asked == 1
+
+
+async def test_with_nothing_stored_the_page_waits_for_the_game(db, clan, clock, monkeypatch):
+    class Slow(Game):
+        async def get_raid_log(self, tag, **asking):
+            await asyncio.sleep(0.05)
+            return await super().get_raid_log(tag, **asking)
+
+    monkeypatch.setattr("clashhero.cogs.capital.ANSWER_SECONDS", 0.01)
+    assert "Bo_b" in (await raids(db, game=Slow(entry(LAST, RAIDERS)))).description
+
+
+async def test_a_game_that_is_known_to_be_down_isnt_asked(db, clan, clock):
+    """The page says so itself."""
+    clock.now = FRIDAY
+    await weekend(db, LAST, RAIDERS)
+    out = NS(in_maintenance=True, maintenance_since=None, outage=True, refused=False)
+    e = await raids(db, game=(game := Game()), collector=out)
+    assert e.title == "Raid Weekend · Dec 18 – 21" and not game.asked
+    assert "API hasn't responded" in e.description and "isn't in it" not in e.description
+
+
 async def test_a_weekend_nobody_raided_in_doesnt_say_yet(db, clan, clock):
     await weekend(db, LAST)
     clock.now = MONDAY
@@ -368,6 +429,16 @@ async def test_a_clan_that_was_never_followed_has_its_name_and_badge(db, clan, c
     e = await raids(db, clan=FAR, game=Game(entry(LAST, RAIDERS)))
     assert (e.author.name, e.author.icon_url) == ("Far_Away", "https://badge/far.png")
     assert (await raids(db, clan=FAR, game=Game())).author.name == "Far_Away"  # also without a weekend
+
+
+async def test_its_raids_dont_wait_minutes_for_its_name(db, clan, clock, monkeypatch):
+    class Nameless(Game):
+        async def get_clan(self, tag):
+            await asyncio.sleep(180)
+
+    monkeypatch.setattr("clashhero.cogs.capital.ANSWER_SECONDS", 0.01)
+    e = await asyncio.wait_for(raids(db, clan=FAR, game=Nameless(entry(LAST, RAIDERS))), 2)
+    assert e.author.name == FAR and "Bo_b" in e.description
 
 
 async def test_its_raiders_with_one_name_and_attacks_left_are_told_apart(db, clan, clock):

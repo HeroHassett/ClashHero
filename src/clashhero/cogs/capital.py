@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
@@ -39,9 +40,9 @@ from clashhero.cogs._war_views import Page
 from clashhero.repos import capital as cap_repo
 from clashhero.repos.autoboards import from_iso
 from clashhero.repos.war import player_names
-from clashhero.services.collector import api_down
+from clashhero.services.collector import ANEW, ANSWER_SECONDS, api_down
 from clashhero.services.emojis import EMOJIS
-from clashhero.utils.fmt import make_embed, name_and_tag, player_link, saved_line, ts
+from clashhero.utils.fmt import maintenance_notice, make_embed, name_and_tag, player_link, saved_line, ts
 from clashhero.utils.resolve import clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.seasons import (
     day_range,
@@ -313,9 +314,9 @@ class Capital(BaseCog):
         self, shown: Shown, weekends: Sequence[Mapping[str, Any]], followed: bool
     ) -> FoundWeekend:
         """The weekend that's asked for, from the stored ones if it can be. The clans the bot follows are
-        read every ten minutes. When that can be too old, it asks the game once: a leader may just have
-        started the weekend that is on, or the stored one has ended since. It also asks for what isn't
-        stored, and about every other clan."""
+        read every ten minutes. When that can be too old, it asks the game once, unless that's known to be
+        down: a leader may just have started the weekend that is on, or the stored one has ended since. It
+        also asks for what isn't stored, and about every other clan."""
         now = utcnow()
         live = raid_weekend(now)  # by the calendar: a clan is only in it once a leader has started it
         tag, picked = shown.tag, shown.picked
@@ -328,13 +329,14 @@ class Capital(BaseCog):
         waiting = live.contains(now) and not picked and not back and (begun is None or begun < live.id)
         closing = stored is not None and not is_on(stored) and not is_final(stored)
         members = await cap_repo.raid_members(self.db, tag, stored["start_time"]) if stored else []
-        if followed and stored and not waiting and not closing:
+        if followed and stored and (maintenance_notice(self.bot) or not (waiting or closing)):
             return FoundWeekend(stored, members)
         # Counted back, the stored one can have another place in the game's log.
         day = picked or (begun if followed and back else None)
         back = (live.start - from_iso(day)) // WEEK if day else back
+        question = self.coc.get_raid_log(tag, limit=back + 1, **ANEW)
         try:
-            answer = await self.coc.get_raid_log(tag, limit=back + 1)
+            answer = await asyncio.wait_for(question, ANSWER_SECONDS if stored else None)
         except Exception as error:
             if stored and followed:  # whatever is wrong there: what the bot has read is better than nothing
                 return FoundWeekend(stored, members)
@@ -364,7 +366,7 @@ class Capital(BaseCog):
         game, unless that just couldn't be asked."""
         if ask and not followed:
             try:
-                clan = await self.coc.get_clan(tag)
+                clan = await asyncio.wait_for(self.coc.get_clan(tag), ANSWER_SECONDS)
             except Exception as error:
                 if not api_down(error):
                     raise

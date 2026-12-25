@@ -309,6 +309,10 @@ OUTAGE_CLEAR_SECONDS = 60
 FAILURES_LOGGED = 5  # failed requests a minute, and tracebacks a cycle, written to the log
 START_RETRY_SECONDS = 30  # between tries to load what was last seen, when the database can't be read
 RAIDS_BACK = 9  # raid weekends before the newest that are read again after an outage, as far as pages go
+# For a question that has to reach the game: coc.py repeats an answer for as long as the game said that it
+# stays good (ten minutes for a war), and the loops shouldn't find the one that's given now.
+ANEW = {"lookup_cache": False, "update_cache": False}
+ANSWER_SECONDS = 5  # a command waits this long for an answer it can do without: coc.py tries for minutes
 LEGEND_RANK_RETRY_SECONDS = 20  # the Legend I ranking keeps this long to read failed players again
 
 # The collector loop a read belongs to, for telling whether that loop's cycle got any answers.

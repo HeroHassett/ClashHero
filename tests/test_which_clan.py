@@ -199,7 +199,7 @@ class Game(LeagueCoc):
     async def get_war_log(self, tag, limit):
         return []
 
-    async def get_raid_log(self, tag, limit):
+    async def get_raid_log(self, tag, limit, **_):
         return []
 
 
