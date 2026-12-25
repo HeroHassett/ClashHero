@@ -98,19 +98,22 @@ def verified_line(s) -> str:
     return _setting("Clan and family leader roles only for verified accounts", s["only_verified_clan_roles"])
 
 
-def update_line(s) -> str:
+def update_lines(ctx: GuildContext) -> list[str]:
     """Whether the roles and nicknames follow the game by themselves."""
-    what = "roles and nicknames" if s["nick_enabled"] else "roles"
-    if s["auto_update"]:
-        return f"{ICONS['done']} {what.capitalize()} update by themselves every 10 minutes."
-    return (
+    what = "roles and nicknames" if ctx.settings["nick_enabled"] else "roles"
+    if ctx.settings["auto_update"]:
+        return [f"{ICONS['done']} {what.capitalize()} update by themselves every 10 minutes."]
+    lines = [
         f"{ICONS['warning']} Updates are off: {what} only change when somebody links an account or you run "
         f"{REFRESH}. To switch them on: `/autorole config auto_update:True`"
-    )
+    ]
+    if ctx.war_roles:
+        lines.append(f"{ICONS['war']} War roles still follow the wars.")
+    return lines
 
 
 def settings_lines(s) -> list[str]:
-    """The other settings, one a line, as they work (see ``update_line`` for the first)."""
+    """The other settings, one a line, as they work (see ``update_lines`` for the first)."""
     hours = s["removal_delay_hours"]
     delay = f"after {hours} hour{'' if hours == 1 else 's'}" if hours else "at once"
     return [
@@ -286,11 +289,14 @@ class GuildContext:
     family: dict[str, object]  # clan_tag -> guild_clans row (name, alias)
 
     @property
+    def war_roles(self) -> set[int]:
+        """The war roles of the clans on the server: their wars give and take them, not the update."""
+        return {m.role_id for m in self.mappings if m.kind == "war" and m.scope in self.family}
+
+    @property
     def looked_after(self) -> set[int]:
-        """The roles the bot takes from people they no longer fit: the update does it, and for a war
-        role the wars of a clan that is on the server."""
-        wars = {m.role_id for m in self.mappings if m.kind == "war" and m.scope in self.family}
-        return self.managed | wars
+        """The roles the bot takes from people they no longer fit."""
+        return self.managed | self.war_roles
 
 
 @dataclass
@@ -1072,7 +1078,7 @@ class Autoroles(BaseCog):
     @autorole.command(name="list", description="Show autorole configuration")
     async def list_(self, interaction: discord.Interaction) -> None:
         ctx = await self.context(interaction.guild_id)
-        top = [update_line(ctx.settings), *self._refresh_notes(interaction.guild, ctx)]
+        top = [*update_lines(ctx), *self._refresh_notes(interaction.guild, ctx)]
         if not ctx.mappings:
             top = [*(top if ctx.settings["nick_enabled"] else []), NO_AUTOROLES]
         embeds = section_embeds(
@@ -1249,8 +1255,8 @@ class Autoroles(BaseCog):
         given = {column: int(value) for column, value in given.items() if value is not None}
         before = await self.context(interaction.guild_id)
         await repo.update_settings(self.db, interaction.guild_id, **given)
-        s = await repo.get_settings(self.db, interaction.guild_id)
-        now = "\n\n" + "\n".join([update_line(s), *settings_lines(s)])
+        ctx = await self.context(interaction.guild_id)
+        now = "\n\n" + "\n".join([*update_lines(ctx), *settings_lines(ctx.settings)])
         if not given:
             raise ResolveError(NOTHING_GIVEN + now)
         text = "Autorole settings saved." + now + await self._effects(interaction.guild, before)
