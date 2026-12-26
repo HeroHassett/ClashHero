@@ -427,6 +427,15 @@ async def test_the_armies_of_a_week_nobody_recorded(db):
     assert embed.description == NO_RECORD.format("in the week of Dec 14")
 
 
+async def buttons_under(db, api, view, day=TODAY):
+    """The names of the buttons under a page of /legends logs or /legends armies."""
+    inter = _interaction(db)
+    inter.client = NS(db=db, coc=api)
+    await cog._send_view(inter, view, TAG, day)
+    [msg] = inter.followup.sent
+    return [b.item.label for b in msg["view"].children]
+
+
 @pytest.mark.parametrize(
     ("league", "kind", "label"),
     [("Legend League III", "ranked", "This Week"), ("Legend League I", "legend", "Today")],
@@ -434,18 +443,38 @@ async def test_the_armies_of_a_week_nobody_recorded(db):
 async def test_the_button_to_the_page_of_a_strangers_day(db, league, kind, label):
     """In a weekly league it opens the whole week. Only the game knows which league they're in."""
     api = Api([api_battle(f"{TODAY}T06:00", kind=kind)], league=league)
-    row = await cog._view_row(NS(db=db, coc=api), "def", TAG, TODAY)
-    assert row.children[0].item.label == label
-    api.error = TimeoutError()  # it answered for the page, and not for the name of a button
-    row = await cog._view_row(NS(db=db, coc=api), "def", TAG, TODAY)
-    assert row.children[0].item.label == "Today"
+    assert (await buttons_under(db, api, "def"))[0] == label
+    assert api.reads == 2  # their profile and battle log, once for the page and its buttons
+
+
+@pytest.mark.parametrize("view", ["season", "def"])
+@pytest.mark.parametrize(
+    ("before", "league", "kind", "label"),
+    [
+        ("Legend League II", "Legend League I", "legend", "Today"),
+        ("Legend League I", "Legend League II", "ranked", "This Week"),
+    ],
+)
+async def test_the_button_to_the_page_of_somebody_who_changed_leagues_since_they_left(
+    db, view, before, league, kind, label
+):
+    """ClashHero still has the league from before, and the page behind the button the one of now."""
+    await store_player(db, league=before)
+    api = Api([api_battle(f"{TODAY}T06:00", kind=kind)], league=league)
+    assert (await buttons_under(db, api, view))[0] == label
 
 
 async def test_the_buttons_of_a_followed_player_need_no_answer(db):
-    await store_player(db, trophies=80, league="Legend League II")
+    await store_player(db, trophies=80, read=A_MOMENT_AGO, league="Legend League II")
+    await store_day(db, TODAY, 0, 80, attacks=[40, 40], battle_type="ranked")
     api = Api()
-    row = await cog._view_row(NS(db=db, coc=api), "def", TAG, "2026-12-16")
-    assert row.children[0].item.label == "Week of Dec 14" and api.reads == 0
+    assert (await buttons_under(db, api, "def"))[0] == "This Week" and api.reads == 0
+
+
+async def test_a_game_that_does_not_answer_is_asked_once(left):
+    """The page and the name of its button are from the records then."""
+    api = Api(error=TimeoutError())
+    assert (await buttons_under(left, api, "def"))[0] == "Today" and api.reads == 1
 
 
 async def week(db, api, weeks_ago=0):
@@ -984,12 +1013,45 @@ async def test_a_player_only_the_ranking_knows_has_a_season_page(db, drawn, nigh
     assert (ids(msg["view"])[-1] == f"lg:logs:{TAG[1:]}:{TODAY}") is known
 
 
-async def test_a_day_followed_to_its_end_needs_no_read(left, drawn):  # noqa: F811
+async def test_a_day_followed_to_its_end_needs_no_read(db, drawn):  # noqa: F811
+    await store_player(db, read="2026-12-23T12:00:00+00:00")
+    await store_day(db, "2026-12-22", 5100, 5180, attacks=[40, 40])
+    await store_day(db, YESTERDAY, 5180, 5206, attacks=[26])
     api = Api()
-    msg = await day_command(left, api, days_ago=15)
+    msg = await day_command(db, api, days_ago=2)
     assert api.reads == 0
-    assert (drawn[-1]["day"], len(drawn[-1]["attacks"])) == ("2026-12-09", 2)
-    assert ids(msg["view"])[-1] == f"lg:logs:{TAG[1:]}:2026-12-09"
+    assert (drawn[-1]["day"], len(drawn[-1]["attacks"])) == ("2026-12-22", 2)
+    assert ids(msg["view"])[-1] == f"lg:logs:{TAG[1:]}:2026-12-22"
+
+
+def day_buttons(msg):
+    return [b.item.label for b in msg["view"].children]
+
+
+@pytest.mark.parametrize("days_ago", [15, 14])
+async def test_the_button_under_a_card_from_before_a_demotion_nobody_saw(left, drawn, days_ago):  # noqa: F811
+    """The day before Alice left is all in the records, the one she left on isn't, and the battle log has
+    neither. She has gone down since, so the button to today opens a week."""
+    api = Api([api_battle(f"{TODAY}T06:00", kind="ranked")], trophies=40, league="Legend League II")
+    msg = await day_command(left, api, days_ago=days_ago)
+    assert (drawn[-1]["day"], drawn[-1]["today"]) == (f"2026-12-{24 - days_ago:02d}", False)
+    assert day_buttons(msg) == ["This Week", "Legend Logs"]
+    assert api.reads == 2
+
+
+async def test_the_button_under_a_week_from_before_a_promotion_nobody_saw(db, week_card):  # noqa: F811
+    await left_last_week(db)
+    await store_day(db, "2026-12-13", 0, 80, attacks=[40, 40], battle_type="ranked")
+    msg = await day_command(db, Api([api_battle(f"{TODAY}T06:00")]), days_ago=11)
+    assert week_card[-1]["trophies"] == 80  # the week that ended on Dec 13, from the records
+    assert day_buttons(msg) == ["Today", "Legend Logs"]
+
+
+async def test_an_old_card_needs_no_answer(left, drawn):  # noqa: F811
+    """The game is only asked for what the button to today opens, so the card says nothing about it."""
+    msg = await day_command(left, Api(error=TimeoutError()), days_ago=15)
+    assert drawn[-1]["day"] == "2026-12-09" and "content" not in msg
+    assert day_buttons(msg) == ["Today", "Legend Logs"]
 
 
 async def test_the_day_they_left_while_the_log_has_it(db, drawn):  # noqa: F811
