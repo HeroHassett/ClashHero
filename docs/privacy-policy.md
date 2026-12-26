@@ -117,8 +117,9 @@ The bot's technical log can hold Discord IDs, player and clan tags, and parts of
 We only use it to find faults. It has a fixed size, so new entries replace the oldest ones.
 
 Copies of the database are kept by the company that hosts our server and on the operator's own
-computer, to restore it after a fault. If we delete your data, an older copy can still hold it until
-that copy is deleted.
+computer, to restore it after a fault. On the operator's computer, we delete copies older than 30 days
+each time we make a new one. If we delete your data, an older copy can still hold it until that copy is
+deleted.
 
 ### This website
 
